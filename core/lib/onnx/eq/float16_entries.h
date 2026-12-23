@@ -35,7 +35,7 @@ static inline int64_t load_pattern(const uint8_t* src, size_t element_size) {
 static void device_upload_bits(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
-   DeviceBuf* buf = (DeviceBuf*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 1);
    size_t* array = arg_array(context, 2);
    if(!buf || !array) {
       say("upload needs a device tensor and patterns");
@@ -73,7 +73,7 @@ static void device_upload_bits(VMContext& context) {
 static void device_download_bits(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
-   DeviceBuf* buf = (DeviceBuf*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 1);
    size_t* array = arg_array(context, 2);
    if(!buf || !array) {
       say("download needs a device tensor and an Int[] to fill");

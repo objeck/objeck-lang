@@ -214,6 +214,45 @@ struct DeviceBuf {
    void* data() { return value.GetTensorMutableRawData(); }
 };
 
+static constexpr HandleTable::Kind TENSOR_KIND = HandleKind("onnx.device_tensor");
+static constexpr HandleTable::Kind BOUND_KIND = HandleKind("onnx.io_binding");
+
+static void free_device_buf(size_t native) {
+   delete (DeviceBuf*)native;
+}
+
+//
+// The device tensors an IO binding points at. The binding shares their values but not
+// the allocators the values go back to, so a tensor closed first has to stay until it
+// is unbound.
+//
+class BoundTensors {
+   std::map<std::string, size_t> handles;     // by direction and name
+
+public:
+   ~BoundTensors() { clear(); }
+
+   void add(const std::string& name, size_t handle) {
+      size_t native = 0;
+      const bool found = handle && HandleTable::Enter(TENSOR_KIND, handle, native);
+      const std::map<std::string, size_t>::iterator before = handles.find(name);
+      if(before != handles.end()) {
+         HandleTable::Leave(before->second);
+         handles.erase(before);
+      }
+      if(found) {
+         handles[name] = handle;
+      }
+   }
+
+   void clear() {
+      for(std::map<std::string, size_t>::iterator it = handles.begin(); it != handles.end(); ++it) {
+         HandleTable::Leave(it->second);
+      }
+      handles.clear();
+   }
+};
+
 static size_t elem_type_size(ONNXTensorElementDataType type) {
    switch(type) {
    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT:   return 4;
@@ -388,7 +427,7 @@ static bool buffer_for_values(DeviceBuf* buf, const double* values, size_t n) {
 static void device_new(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
-   Ort::Session* session = (Ort::Session*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
    const wchar_t* type_arg = APITools_GetStringValue(context, 2);
    size_t* shape_array = arg_array(context, 3);
    if(!session || !type_arg || !shape_array) {
@@ -443,7 +482,7 @@ static void device_new(VMContext& context) {
       buf->count = count;
       buf->bytes = count * elem_type_size(type);
 
-      APITools_SetIntValue(context, 0, (size_t)buf.release());
+      APITools_SetIntValue(context, 0, APITools_OpenHandle(TENSOR_KIND, buf.release(), free_device_buf));
    }
    catch(const std::exception& e) {
       std::wcerr << L">>> ONNX: allocating a device tensor failed: " << BytesToUnicode(e.what()) << L" <<<" << std::endl;
@@ -452,8 +491,7 @@ static void device_new(VMContext& context) {
 
 //   0: in Int handle
 static void device_free(VMContext& context) {
-   DeviceBuf* buf = (DeviceBuf*)APITools_GetIntValue(context, 0);
-   delete buf;
+   APITools_CloseHandle(context, TENSOR_KIND, APITools_GetIntValue(context, 0));
 }
 
 //   0: out Int   1 on success, 0 on failure
@@ -462,7 +500,7 @@ static void device_free(VMContext& context) {
 static void device_upload(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
-   DeviceBuf* buf = (DeviceBuf*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 1);
    size_t* array = arg_array(context, 2);
    if(!buf || !array) {
       say("upload needs a device tensor and values");
@@ -502,7 +540,7 @@ static void device_upload(VMContext& context) {
 static void device_download(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
-   DeviceBuf* buf = (DeviceBuf*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 1);
    size_t* array = arg_array(context, 2);
    if(!buf || !array) {
       say("download needs a device tensor and a Float[] to fill");
@@ -544,7 +582,7 @@ static void device_download(VMContext& context) {
 static void device_meta(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
-   DeviceBuf* buf = (DeviceBuf*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 1);
    const int64_t which = (int64_t)APITools_GetIntValue(context, 2);
    if(!buf) {
       return;
@@ -580,6 +618,7 @@ struct BoundSession {
    bool retained;
    bool cuda;
    int device_id;
+   BoundTensors tensors;
    Ort::IoBinding io;
    Ort::MemoryInfo mem;
    std::vector<std::string> output_names;   // in the order they were bound
@@ -590,18 +629,25 @@ struct BoundSession {
       mem(make_memory_info(is_cuda, device)), run_options(nullptr) {}
 
    ~BoundSession() {
+      // the binding before the tensors, those before the session
+      io = Ort::IoBinding(nullptr);
+      tensors.clear();
       if(retained) {
          registry_release(session);
       }
    }
 };
 
+static void free_bound_session(size_t native) {
+   delete (BoundSession*)native;
+}
+
 //   0: out Int  handle, 0 on failure
 //   1: in  Int  session
 static void bound_new(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
-   Ort::Session* session = (Ort::Session*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
    if(!session) {
       say("an IO binding needs an open session");
       return;
@@ -625,7 +671,7 @@ static void bound_new(VMContext& context) {
          return;
       }
       bound->retained = true;
-      APITools_SetIntValue(context, 0, (size_t)bound.release());
+      APITools_SetIntValue(context, 0, APITools_OpenHandle(BOUND_KIND, bound.release(), free_bound_session));
    }
    catch(const std::exception& e) {
       std::wcerr << L">>> ONNX: creating an IO binding failed: " << BytesToUnicode(e.what()) << L" <<<" << std::endl;
@@ -634,8 +680,7 @@ static void bound_new(VMContext& context) {
 
 //   0: in Int handle
 static void bound_free(VMContext& context) {
-   BoundSession* bound = (BoundSession*)APITools_GetIntValue(context, 0);
-   delete bound;
+   APITools_CloseHandle(context, BOUND_KIND, APITools_GetIntValue(context, 0));
 }
 
 //   0: out Int   1 on success
@@ -646,9 +691,9 @@ static void bound_free(VMContext& context) {
 static void bound_bind(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
-   BoundSession* bound = (BoundSession*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(BoundSession, bound, BOUND_KIND, 1);
    const wchar_t* name_arg = APITools_GetStringValue(context, 2);
-   DeviceBuf* buf = (DeviceBuf*)APITools_GetIntValue(context, 3);
+   APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 3);
    const bool is_output = APITools_GetIntValue(context, 4) != 0;
    if(!bound || !name_arg) {
       say("bind needs an IO binding and a name");
@@ -671,13 +716,16 @@ static void bound_bind(VMContext& context) {
       const std::string name = UnicodeToBytes(name_arg);
       if(!is_output) {
          bound->io.BindInput(name.c_str(), buf->value);
+         bound->tensors.add("in " + name, APITools_GetIntValue(context, 3));
       }
       else if(buf) {
          bound->io.BindOutput(name.c_str(), buf->value);
+         bound->tensors.add("out " + name, APITools_GetIntValue(context, 3));
          bound->output_names.push_back(name);
       }
       else {
          bound->io.BindOutput(name.c_str(), bound->mem);
+         bound->tensors.add("out " + name, 0);
          bound->output_names.push_back(name);
       }
       APITools_SetIntValue(context, 0, 1);
@@ -689,10 +737,11 @@ static void bound_bind(VMContext& context) {
 
 //   0: in Int bound handle
 static void bound_clear(VMContext& context) {
-   BoundSession* bound = (BoundSession*)APITools_GetIntValue(context, 0);
+   APITOOLS_ARG(BoundSession, bound, BOUND_KIND, 0);
    if(bound) {
       bound->io.ClearBoundInputs();
       bound->io.ClearBoundOutputs();
+      bound->tensors.clear();
       bound->output_names.clear();
    }
 }
@@ -702,7 +751,7 @@ static void bound_clear(VMContext& context) {
 static void bound_run(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
-   BoundSession* bound = (BoundSession*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(BoundSession, bound, BOUND_KIND, 1);
    if(!bound) {
       say("run needs an IO binding");
       return;
@@ -730,7 +779,7 @@ static void bound_run(VMContext& context) {
 static void bound_output(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
-   BoundSession* bound = (BoundSession*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(BoundSession, bound, BOUND_KIND, 1);
    const size_t at = APITools_GetIntValue(context, 2);
    if(!bound || at >= bound->output_names.size()) {
       say("no such bound output");
@@ -757,7 +806,7 @@ static void bound_output(VMContext& context) {
       buf->bytes = buf->count * elem_type_size(buf->type);
       buf->value = std::move(values[at]);
 
-      APITools_SetIntValue(context, 0, (size_t)buf.release());
+      APITools_SetIntValue(context, 0, APITools_OpenHandle(TENSOR_KIND, buf.release(), free_device_buf));
    }
    catch(const std::exception& e) {
       std::wcerr << L">>> ONNX: reading a bound output failed: " << BytesToUnicode(e.what()) << L" <<<" << std::endl;

@@ -716,13 +716,9 @@ static std::vector<float> resnet_preprocess(const cv::Mat& img, int resize_heigh
 
 // close a yolo session
 static void close_session(VMContext & context) {
-   Ort::Session* session = (Ort::Session*)APITools_GetIntValue(context, 0);
-
-   if(session) {
-      // Deferred while device tensors or IO bindings still use it (session_registry.h)
-      registry_close(session);
-      session = nullptr;
-   }
+   // Deferred while a thread runs it, or device tensors or IO bindings still use it
+   // (session_registry.h)
+   APITools_CloseHandle(context, SESSION_KIND, APITools_GetIntValue(context, 0));
 
    // The Env is global and shared by every session, so closing one session must
    // not tear it down. Resetting it here left any other live session pointing
@@ -865,7 +861,7 @@ static size_t* opencv_raw_write(cv::Mat& image, VMContext& context) {
 static void yolo_image_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
-   Ort::Session* session = (Ort::Session*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
 
    size_t* input_array = (size_t*)APITools_GetArray(context, 2)[0];
    const long input_size = ((long)APITools_GetArraySize(input_array));
@@ -890,11 +886,6 @@ static void yolo_image_inf(VMContext& context) {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
       cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
-         if(session) {
-            delete session;
-            session = nullptr;
-         }
-
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
       }
@@ -1153,7 +1144,7 @@ static void yolo_image_inf(VMContext& context) {
 // Process Resnet image using ONNX model
 static void resnet_image_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
-   Ort::Session* session = (Ort::Session*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
 
    size_t* input_array = (size_t*)APITools_GetArray(context, 2)[0];
    const long input_size = ((long)APITools_GetArraySize(input_array));
@@ -1175,11 +1166,6 @@ static void resnet_image_inf(VMContext& context) {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
       cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
-         if(session) {
-            delete session;
-            session = nullptr;
-         }
-
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
       }
@@ -1290,7 +1276,7 @@ static void resnet_image_inf(VMContext& context) {
 static void deeplab_image_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
-   Ort::Session* session = (Ort::Session*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
 
    size_t* input_array = (size_t*)APITools_GetArray(context, 2)[0];
    const long input_size = ((long)APITools_GetArraySize(input_array));
@@ -1307,11 +1293,6 @@ static void deeplab_image_inf(VMContext& context) {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
       cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
-         if(session) {
-            delete session;
-            session = nullptr;
-         }
-
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
       }
@@ -1373,11 +1354,6 @@ static void deeplab_image_inf(VMContext& context) {
       auto shape = info.GetShape(); // {1,num_channel,H,W}
 
       if(shape.size() != 4) {
-         if(session) {
-            delete session;
-            session = nullptr;
-         }
-
          std::wcerr << L"Unexpected output shape!" << std::endl;
          return;
       }
@@ -1500,7 +1476,7 @@ static void deeplab_image_inf(VMContext& context) {
 static void openpose_image_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
-   Ort::Session* session = (Ort::Session*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
 
    size_t* input_array = (size_t*)APITools_GetArray(context, 2)[0];
    const long input_size = ((long)APITools_GetArraySize(input_array));
@@ -1519,11 +1495,6 @@ static void openpose_image_inf(VMContext& context) {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
       cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
-         if(session) {
-            delete session;
-            session = nullptr;
-         }
-
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
       }
@@ -1613,11 +1584,6 @@ static void openpose_image_inf(VMContext& context) {
       }
       // bail if truly nothing plausible
       if(heat_i == SIZE_MAX) {
-         if(session) {
-            delete session;
-            session = nullptr;
-         }
-
          std::wcerr << L"No heatmap-like output found (none were 4D with N=1 and reasonable HxW)." << std::endl;
          return;
       }
@@ -1957,7 +1923,7 @@ static std::vector<float> extract_last_logits(Ort::Value& logits_tensor, int& vo
 static void phi3_text_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
-   Ort::Session* session = (Ort::Session*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
 
    // Get input token IDs
    size_t* token_array = (size_t*)APITools_GetArray(context, 2)[0];
@@ -2371,9 +2337,9 @@ static bool phi3v_preprocess_image(
 static void phi3_vision_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
-   Ort::Session* vision_session = (Ort::Session*)APITools_GetIntValue(context, 1);
-   Ort::Session* embed_session = (Ort::Session*)APITools_GetIntValue(context, 2);
-   Ort::Session* decoder_session = (Ort::Session*)APITools_GetIntValue(context, 3);
+   APITOOLS_ARG(Ort::Session, vision_session, SESSION_KIND, 1);
+   APITOOLS_ARG(Ort::Session, embed_session, SESSION_KIND, 2);
+   APITOOLS_ARG(Ort::Session, decoder_session, SESSION_KIND, 3);
 
    // Image bytes
    size_t* img_array = (size_t*)APITools_GetArray(context, 4)[0];
@@ -3124,7 +3090,7 @@ static size_t* make_face_detection_obj(VMContext& context, const FaceDet& d) {
 static void face_detect_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
-   Ort::Session* det = (Ort::Session*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(Ort::Session, det, SESSION_KIND, 1);
 
    size_t* img_arr  = (size_t*)APITools_GetArray(context, 2)[0];
    const long img_sz = (long)APITools_GetArraySize(img_arr);
@@ -3167,8 +3133,8 @@ static void face_detect_inf(VMContext& context) {
 static void face_recognize_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
-   Ort::Session* det = (Ort::Session*)APITools_GetIntValue(context, 1);
-   Ort::Session* rec = (Ort::Session*)APITools_GetIntValue(context, 2);
+   APITOOLS_ARG(Ort::Session, det, SESSION_KIND, 1);
+   APITOOLS_ARG(Ort::Session, rec, SESSION_KIND, 2);
 
    size_t* img_arr   = (size_t*)APITools_GetArray(context, 3)[0];
    const long img_sz = (long)APITools_GetArraySize(img_arr);
@@ -3538,7 +3504,7 @@ static void model_info(VMContext& context) {
    // accident -- the #1028 shape.
    APITools_SetObjectValue(context, 0, nullptr);
 
-   Ort::Session* session = (Ort::Session*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
    if(!session) {
       std::wcerr << L">>> ONNX: model info requested for a session that is not open. <<<" << std::endl;
       return;
@@ -3645,7 +3611,7 @@ static void model_info(VMContext& context) {
 static void generic_run(VMContext& context) {
    APITools_SetObjectValue(context, 0, nullptr);
 
-   Ort::Session* session = (Ort::Session*)APITools_GetIntValue(context, 1);
+   APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
    if(!session) {
       std::wcerr << L">>> ONNX: run on a session that is not open. <<<" << std::endl;
       return;

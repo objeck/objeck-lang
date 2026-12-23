@@ -65,7 +65,8 @@ typedef void(*APITools_InvalidHandle_Ptr) ();
 // The version of VMContext this header describes. Bump it, and append the
 // field, in the same change; never reuse or reorder a slot.
 //   1: abi_version and struct_size (every field above them is present too)
-#define APITOOLS_ABI_VERSION ((size_t)1)
+//   2: invalid_handle
+#define APITOOLS_ABI_VERSION ((size_t)2)
 
 //
 // Optional ABI declaration. A library may export
@@ -222,18 +223,16 @@ class APITools_Parked {
 //
 //   static constexpr HandleTable::Kind WINDOW = HandleKind("mylib.window");
 //
-//   APITools_SetIntValue(context, 0, HandleTable::Open(WINDOW, (size_t)window));
+//   APITools_SetIntValue(context, 0, APITools_OpenHandle(WINDOW, window, delete_window));
 //
-//   APITools_Handle<Window> window(context, WINDOW, APITools_GetIntValue(context, 0));
-//   if(window.Invalid()) {
-//     return;               // the program gets a runtime error
-//   }
-//   if(window.Get()) ...    // nullptr for 0, which a program passes for "none"
+//   APITOOLS_ARG(Window, window, WINDOW, 1);   // Window* const window, from argument 1
 //
-//   HandleTable::Close(WINDOW, handle)
+//   APITools_CloseHandle(context, WINDOW, APITools_GetIntValue(context, 0));
 //
-// What Get() returns is not released before the APITools_Handle goes, whoever closes
-// the handle meanwhile. (The table is this library's own: see handle_table.h.)
+// APITOOLS_ARG leaves the function if the argument is no such handle, and the program
+// gets a runtime error; the pointer is nullptr for 0, which a program passes for "none".
+// What it points to is not deleted before the function returns, whoever closes the
+// handle meanwhile. (The table is this library's own: see handle_table.h.)
 //
 inline void APITools_InvalidHandle(VMContext& context) {
   if(APITools_HasField(context, offsetof(VMContext, invalid_handle) + sizeof(context.invalid_handle)) && context.invalid_handle) {
@@ -271,6 +270,48 @@ class APITools_Handle {
   bool Invalid() const { return invalid; }
   T* Get() const { return (T*)native; }
 };
+
+#define APITOOLS_WORD(type, name, kind, word) \
+  APITools_Handle<type> name##_handle(context, kind, word); \
+  if(name##_handle.Invalid()) { \
+    return; \
+  } \
+  type* const name = name##_handle.Get()
+
+#define APITOOLS_ARG(type, name, kind, index) \
+  APITOOLS_WORD(type, name, kind, APITools_GetIntValue(context, index))
+
+// where 0 is as much of an error as any other word that is no handle
+#define APITOOLS_ARG_REQUIRED(type, name, kind, index) \
+  APITOOLS_ARG(type, name, kind, index); \
+  if(!name) { \
+    APITools_InvalidHandle(context); \
+    return; \
+  }
+
+// the first field of an object, which may be Nil
+#define APITOOLS_FIELD(type, name, kind, object) \
+  APITOOLS_WORD(type, name, kind, (object) ? HandleSlot::Word((const size_t*)(object)) : 0)
+
+// A handle for 'native', which 'release' deletes once the handle is closed and out of
+// use; 0 for nullptr
+inline size_t APITools_OpenHandle(HandleTable::Kind kind, const void* native, HandleTable::Release release) {
+  if(!native) {
+    return 0;
+  }
+  const size_t handle = HandleTable::Open(kind, (size_t)native, release);
+  if(!handle && release) {
+    release((size_t)native);
+  }
+  return handle;
+}
+
+// Nothing for 0; an error for a word that is no such handle, or not any more
+inline void APITools_CloseHandle(VMContext& context, HandleTable::Kind kind, size_t word) {
+  if(!HandleSlot::NotOpen(word) && !HandleTable::Close(kind, word)) {
+    APITools_InvalidHandle(context);
+  }
+}
 
 //
 // Gets the number of parameters being passes

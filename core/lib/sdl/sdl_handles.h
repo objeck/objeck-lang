@@ -390,24 +390,6 @@ class SdlHandles {
     HandleTable::Close(kind, word);
   }
 
-  // as Close, for the kinds that are in the table only
-  static void CloseAlone(VMContext& context, HandleTable::Kind kind, size_t word) {
-    if(!HandleSlot::NotOpen(word) && !HandleTable::Close(kind, word)) {
-      APITools_InvalidHandle(context);
-    }
-  }
-
-  static size_t OpenAlone(HandleTable::Kind kind, const void* native, HandleTable::Release release) {
-    if(!native) {
-      return 0;
-    }
-    const size_t handle = HandleTable::Open(kind, (size_t)native, release);
-    if(!handle) {
-      release((size_t)native);
-    }
-    return handle;
-  }
-
   // SDL_Quit, SDL_QuitSubSystem or SDL_VideoQuit was called: what is gone with it
   static void AfterQuit() {
     // not SDL_WasInit, which does not know of SDL_VideoInit
@@ -522,32 +504,6 @@ class SdlPixels {
     return data.pixels && index < rows ? (Uint32*)data.pixels + index : nullptr;
   }
 };
-
-//
-// What an argument stands for, as 'name', and in use until the function returns.
-// For ARG 0 gives nullptr, which the SDL function called is known to check for; for
-// ARG_REQUIRED 0 is as much of an error as any other word that is no handle.
-//
-#define OBJK_WORD(type, name, kind, word) \
-  APITools_Handle<type> name##_handle(context, kind, word); \
-  if(name##_handle.Invalid()) { \
-    return; \
-  } \
-  type* const name = name##_handle.Get()
-
-#define OBJK_ARG(type, name, kind, index) \
-  OBJK_WORD(type, name, kind, APITools_GetIntValue(context, index))
-
-#define OBJK_ARG_REQUIRED(type, name, kind, index) \
-  OBJK_ARG(type, name, kind, index); \
-  if(!name) { \
-    APITools_InvalidHandle(context); \
-    return; \
-  }
-
-// the same for the first field of an object that may be Nil
-#define OBJK_FIELD(type, name, kind, object) \
-  OBJK_WORD(type, name, kind, (object) ? HandleSlot::Word((const size_t*)(object)) : 0)
 
 // SDL returns NULL for a name it does not have
 inline std::string SdlText(const char* text) {

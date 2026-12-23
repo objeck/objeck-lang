@@ -321,6 +321,7 @@ if(cap->Open("video.mp4")) {
 			array_args[0] := IntRef->New(@capture);
 			if(@fn_opencv_release_video_capture = Nil) { @fn_opencv_release_video_capture := "opencv_release_video_capture"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_opencv_release_video_capture, array_args);
+			@capture := 0;
 		}
 	}
 
@@ -1381,6 +1382,7 @@ cropped->Save("cropped.jpg");
 			array_args[0] := IntRef->New(@writer);
 			if(@fn_opencv_video_writer_release = Nil) { @fn_opencv_video_writer_release := "opencv_video_writer_release"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_opencv_video_writer_release, array_args);
+			@writer := 0;
 		}
 	}
 

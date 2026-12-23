@@ -1530,6 +1530,9 @@ def main():
     check_loader_refuses_changed(obc, obr, env, bin_dir)
     check_loader_generic_arguments(obc, obr, env, bin_dir)
     check_native_handle_words(obc, obr, env, bin_dir)
+    check_library_handle_words(obc, obr, env, bin_dir)
+    check_library_handle_words(obc, obr, env, bin_dir)
+    check_library_handle_words(obc, obr, env, bin_dir)
     check_nil_trap_receiver(obc, obr, env, bin_dir)
     check_loader_depth_limit(obc, obr, env, bin_dir)
     check_address_int_array(obc, obr, env, bin_dir)
@@ -4344,6 +4347,108 @@ def check_native_handle_words(obc, obr, env, bin_dir):
                 if kind == "file" and what == "stale" and image == changed and taken == "handled":
                     check(f"native handles: a closed file's word does not reach the file opened since (operation {op}, {label})",
                           later == b"", repr(later))
+
+
+# What in a library's source says that an argument is a handle
+LIBRARY_SOURCES = {
+    "sdl": ("sdl/sdl.cpp", "sdl/sdl_handles.h"), "odbc": ("odbc/odbc.cpp",), "opencv": ("opencv/opencv.cpp",),
+    "diags": ("diags/diags.cpp",),
+    "onnx": ("onnx/eq/onnx.cpp", "onnx/eq/common.h", "onnx/eq/device_tensor.h", "onnx/eq/float16_entries.h"),
+}
+
+
+def library_handle_arguments(texts):
+    """{exported function: the indexes of its arguments that are handles}, from the C++ source
+    of a native library, and what looks like a handle and could not be placed."""
+    text = "\n".join(texts)
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"^[ \t]*#[ \t]*define\b(?:[^\n]*\\\n)*[^\n]*", "", text, flags=re.M)
+    functions, exported, unplaced = {}, set(), []
+    for m in re.finditer(r"([^\n]*)\bvoid\s+(\w+)\s*\(\s*VMContext\s*&\s*(\w+)[^)]*\)\s*\{", text):
+        depth, at = 1, m.end()
+        while depth:
+            depth += {"{": 1, "}": -1}.get(text[at], 0)
+            at += 1
+        functions[m[2]] = text[m.end():at]
+        if "static" not in m[1]:
+            exported.add(m[2])
+
+    def indexes(name, seen=()):
+        body, found = functions[name], []
+        objects = dict(re.findall(r"size_t\*\s+(?:const\s+)?(\w+)\s*=\s*APITools_GetObjectValue\(\w+,\s*(\d+)\)", body))
+        words = dict(re.findall(r"size_t\s+(\w+)\s*=\s*APITools_GetIntValue\(\w+,\s*(\d+)\)", body))
+        def place(value):
+            value = value.strip()
+            got = re.match(r"APITools_Get(?:Int|Object)Value\(\w+,\s*(\d+)\)?$", value)
+            index = got[1] if got else value if value.isdigit() else objects.get(value, words.get(value))
+            if index is None:
+                unplaced.append(f"{name}: {value}")
+            else:
+                found.append(int(index))
+        for value in re.findall(r"(?:APITOOLS_ARG|APITOOLS_ARG_REQUIRED|APITOOLS_FIELD|APITOOLS_WORD)\((?:[^,()]*,){3}\s*([^;]*)\);", body):
+            place(value)
+        for value in re.findall(r"STATEMENT_ARG\(\w+,\s*(\d+)\)", body) + re.findall(r"SafeCallDiag\(\w+,\s*\w+,\s*(\d+)\)", body):
+            place(value)
+        for value in re.findall(r"(?:APITools_CloseHandle|SdlHandles::\w*Close\w*)\(\w+,\s*\w+,\s*([^;]*)\);", body):
+            place(value)
+        for called in re.findall(r"\b(\w+)\(\s*\w+\s*\);", body):
+            if called in functions and called != name and called not in seen:
+                found += indexes(called, seen + (name,))
+        return found
+
+    return {name: sorted(set(indexes(name))) for name in sorted(exported)}, unplaced
+
+
+def check_library_handle_words(obc, obr, env, bin_dir):
+    # ---- 34d. a number that is no handle, passed to a native library, is a runtime error ----
+    src = os.path.join(SCRIPT_DIR, "vm_flag_fixtures", "library_handle_words.obs")
+    lib_dir = env.get("OBJECK_LIB_PATH", "") or os.path.join(bin_dir, "..", "lib")
+    message = b"Invalid native handle"
+    # a small number, the address of nothing, a negative one (not -1, which is "none"), and a
+    # handle's own shape
+    numbers = (7, 0x7FF612345678, -2, (1 << 62) | (12345 << 28) | 3)
+    with tempfile.TemporaryDirectory() as scratch:
+        program = os.path.join(scratch, "library_handle_words.obe")
+        rc, out, err = run([obc, "-src", src, "-opt", "s0", "-dest", program], env=env, cwd=bin_dir)
+        check("library_handle_words compiles", rc == 0 and os.path.exists(program), (out + err).decode(errors="replace")[-300:])
+        if rc != 0:
+            return
+        for library, sources in LIBRARY_SOURCES.items():
+            texts = []
+            for source in sources:
+                with open(os.path.join(SCRIPT_DIR, "..", "..", "core", "lib", source), encoding="utf-8") as f:
+                    texts.append(f.read())
+            # an address must neither come in as a number nor go out as one
+            joined = "\n".join(texts)
+            raw = [line.strip() for line in joined.split("\n")
+                   if re.search(r"\((?!size_t)[\w:]+\s*\*\)\s*APITools_GetIntValue\(|\(SQLH\w+\)\s*APITools_GetIntValue\(", line)]
+            check(f"library {library}: no argument is used as an address", not raw, repr(raw[:5]))
+            functions, unplaced = library_handle_arguments(texts)
+            check(f"library {library}: every handle is an argument this check can find", not unplaced, repr(unplaced[:5]))
+            if not any(os.path.exists(os.path.join(lib_dir, "native", f"libobjk_{library}{ext}")) for ext in (".dll", ".so", ".dylib")):
+                print(f"  [SKIP] library {library}: not built here")
+                continue
+            calls = [(name, index, number) for name, indexes in functions.items() for index in indexes for number in numbers]
+            check(f"library {library}: has functions that take handles", len(calls) > 0)
+            listing = os.path.join(scratch, f"{library}.txt")
+            with open(listing, "w", newline="\n") as f:
+                f.write("".join(f"{name} {index} {number}\n" for name, index, number in calls))
+            for label, flags in (("the default JIT", []), ("--jit=off", ["--jit=off"]), ("--jit=1", ["--jit=1"])):
+                bad, at, ended = {}, 0, 0
+                while at < len(calls) and ended < 400:
+                    rc, out, err = run([obr] + flags + [program, "libobjk_" + library, listing, str(at)], env=env, cwd=bin_dir, timeout=120)
+                    said = {int(m[1]): m[2] for m in re.finditer(rb"^(\d+) (error: [^\r\n]*|nothing)", out, re.M)}
+                    for k, what in said.items():
+                        if message not in what:
+                            bad[k] = what.decode(errors="replace")
+                    if rc == 0 and out.rstrip().endswith(b"done"):
+                        break
+                    started = [int(k) for k in re.findall(rb"^(\d+)\r?$", out, re.M)]
+                    k = started[-1] if started else at
+                    bad[k] = f"rc={rc} {err[-150:]!r}"
+                    at, ended = k + 1, ended + 1
+                check(f"library {library}: {len(calls)} calls with a number that is no handle are errors ({label})", not bad,
+                      f"{len(bad)} were not, {ended} ended the program: " + "; ".join(f"{calls[k]}: {bad[k]}" for k in sorted(bad)[:int(os.environ.get("OBJECK_TEST_SHOW", 6))]))
 
 
 def check_loader_refuses_changed(obc, obr, env, bin_dir):

@@ -506,7 +506,7 @@ extern "C" {
          }
          registry_add(session, ep, device_id);
 
-         APITools_SetIntValue(context, 0, (size_t)session);
+         APITools_SetIntValue(context, 0, APITools_OpenHandle(SESSION_KIND, session, close_session_handle));
       }
       catch(const std::exception& ex) {
          // Write the failure into the return slot rather than leaving it as the

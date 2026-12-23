@@ -6,6 +6,7 @@ namespace fs = std::filesystem;
 
 #include <atomic>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -23,12 +24,13 @@ struct BatchJob {
    std::atomic<size_t> next;
    std::vector<std::thread> workers;
    size_t failed;
-   bool joined;
+   std::mutex join_mutex;             // of two threads that wait, one joins the workers
+   std::atomic<bool> joined;
    BatchJob() : size(0), next(0), failed(0), joined(false) {}
 };
 
 static std::mutex batch_mutex;
-static std::map<size_t, BatchJob*> batch_jobs;
+static std::map<size_t, std::shared_ptr<BatchJob> > batch_jobs;
 static size_t batch_next_id = 1;
 
 static void batch_decode_one(BatchJob* job, size_t i) {
@@ -69,6 +71,7 @@ static void batch_worker(BatchJob* job) {
 }
 
 static void batch_join(BatchJob* job) {
+   std::lock_guard<std::mutex> lock(job->join_mutex);
    if(!job->joined) {
       for(size_t t = 0; t < job->workers.size(); ++t) {
          job->workers[t].join();
@@ -84,10 +87,27 @@ static void batch_join(BatchJob* job) {
    }
 }
 
-static BatchJob* batch_find(size_t id) {
+// shared: opencv_batch_free on another thread does not take it from under its reader
+static std::shared_ptr<BatchJob> batch_find(size_t id) {
    std::lock_guard<std::mutex> lock(batch_mutex);
-   std::map<size_t, BatchJob*>::iterator found = batch_jobs.find(id);
+   std::map<size_t, std::shared_ptr<BatchJob> >::iterator found = batch_jobs.find(id);
    return found == batch_jobs.end() ? nullptr : found->second;
+}
+
+// What a VideoCapture or a VideoWriter object holds: a handle (shared/handle_table.h)
+static constexpr HandleTable::Kind CAPTURE_KIND = HandleKind("opencv.capture");
+static constexpr HandleTable::Kind WRITER_KIND = HandleKind("opencv.writer");
+
+static void free_capture(size_t native) {
+   cv::VideoCapture* capture = (cv::VideoCapture*)native;
+   capture->release();
+   delete capture;
+}
+
+static void free_writer(size_t native) {
+   cv::VideoWriter* writer = (cv::VideoWriter*)native;
+   writer->release();
+   delete writer;
 }
 
 extern "C" {
@@ -110,18 +130,17 @@ extern "C" {
       // Take the jobs out under the lock, then join with the lock RELEASED: joining
       // while holding batch_mutex would deadlock against any thread that needs the
       // mutex to finish (opencv_batch_free, batch_find, a new batch).
-      std::map<size_t, BatchJob*> jobs;
+      std::map<size_t, std::shared_ptr<BatchJob> > jobs;
       {
          std::lock_guard<std::mutex> lock(batch_mutex);
          jobs.swap(batch_jobs);
       }
       // nobody can read these results any more: the images not yet started are skipped
-      for(std::map<size_t, BatchJob*>::iterator it = jobs.begin(); it != jobs.end(); ++it) {
+      for(std::map<size_t, std::shared_ptr<BatchJob> >::iterator it = jobs.begin(); it != jobs.end(); ++it) {
          it->second->next = it->second->paths.size();
       }
-      for(std::map<size_t, BatchJob*>::iterator it = jobs.begin(); it != jobs.end(); ++it) {
-         batch_join(it->second);
-         delete it->second;
+      for(std::map<size_t, std::shared_ptr<BatchJob> >::iterator it = jobs.begin(); it != jobs.end(); ++it) {
+         batch_join(it->second.get());
       }
    }
 
@@ -130,7 +149,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_get(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          const int prop_id = (int)APITools_GetIntValue(context, 2);
          APITools_SetFloatValue(context, 0, capture->get(prop_id));
@@ -142,7 +161,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_open_id_pref(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          const int device_id = (int)APITools_GetIntValue(context, 2);
          const int pref_id = (int)APITools_GetIntValue(context, 3);
@@ -162,7 +181,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_open_id(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          const int device_id = (int)APITools_GetIntValue(context, 2);
          bool opened;
@@ -179,7 +198,7 @@ extern "C" {
       __declspec(dllexport)
 #endif
    void opencv_open_name(VMContext & context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          const std::wstring w_name = APITools_GetStringValue(context, 2);
          const std::string name = UnicodeToBytes(w_name);
@@ -198,7 +217,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_read(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          cv::Mat image;
          {
@@ -218,7 +237,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_set(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          const int prop_id = (int)APITools_GetIntValue(context, 2);
          const double value = APITools_GetFloatValue(context, 3);
@@ -232,7 +251,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_is_open(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          APITools_SetIntValue(context, 0, capture->isOpened());
       }
@@ -243,13 +262,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_release_video_capture(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 0);
-      if(capture) {
-         capture->release();
-
-         delete capture;
-         capture = nullptr;
-      }
+      APITools_CloseHandle(context, CAPTURE_KIND, APITools_GetIntValue(context, 0));
    }
 
    // Load video
@@ -267,7 +280,10 @@ extern "C" {
          capture = new cv::VideoCapture(video_path);
       }
       if(capture->isOpened()) {
-         APITools_SetIntValue(context, 0, (size_t)capture);
+         APITools_SetIntValue(context, 0, APITools_OpenHandle(CAPTURE_KIND, capture, free_capture));
+      }
+      else {
+         delete capture;
       }
    }
 
@@ -287,7 +303,7 @@ extern "C" {
          APITools_Parked parked(context);
          capture = new cv::VideoCapture(video_path, prop_id);
       }
-      APITools_SetIntValue(context, 0, (size_t)capture);
+      APITools_SetIntValue(context, 0, APITools_OpenHandle(CAPTURE_KIND, capture, free_capture));
    }
 
    // Turn on device
@@ -304,7 +320,10 @@ extern "C" {
          capture = new cv::VideoCapture(dev_id);
       }
       if(capture->isOpened()) {
-         APITools_SetIntValue(context, 0, (size_t)capture);
+         APITools_SetIntValue(context, 0, APITools_OpenHandle(CAPTURE_KIND, capture, free_capture));
+      }
+      else {
+         delete capture;
       }
    }
 
@@ -323,7 +342,10 @@ extern "C" {
          capture = new cv::VideoCapture(dev_id, prop_id);
       }
       if(capture->isOpened()) {
-         APITools_SetIntValue(context, 0, (size_t)capture);
+         APITools_SetIntValue(context, 0, APITools_OpenHandle(CAPTURE_KIND, capture, free_capture));
+      }
+      else {
+         delete capture;
       }
    }
 
@@ -347,14 +369,13 @@ extern "C" {
          return;
       }
 
-      BatchJob* job = nullptr;
+      std::shared_ptr<BatchJob> job;
       try {
-         job = new BatchJob();
+         job = std::make_shared<BatchJob>();
          job->size = (int)size;
          for(size_t i = 0; i < count; ++i) {
             const wchar_t* path = APITools_GetStringValue(array, i);
             if(!path) {
-               delete job;
                return;
             }
             job->paths.push_back(UnicodeToBytes(path));
@@ -372,7 +393,7 @@ extern "C" {
             threads = (long)count;
          }
          for(long t = 0; t < threads; ++t) {
-            job->workers.push_back(std::thread(batch_worker, job));
+            job->workers.push_back(std::thread(batch_worker, job.get()));
          }
       }
       catch(...) {
@@ -382,7 +403,6 @@ extern "C" {
             for(size_t t = 0; t < job->workers.size(); ++t) {
                job->workers[t].join();
             }
-            delete job;
          }
          return;
       }
@@ -400,7 +420,7 @@ extern "C" {
 #endif
    void opencv_batch_wait(VMContext& context) {
       const size_t id = APITools_GetIntValue(context, 1);
-      BatchJob* job = batch_find(id);
+      const std::shared_ptr<BatchJob> job = batch_find(id);
       if(!job) {
          APITools_SetIntValue(context, 0, (size_t)-1);
          return;
@@ -408,7 +428,7 @@ extern "C" {
 
       {
          APITools_Parked parked(context);
-         batch_join(job);
+         batch_join(job.get());
       }
       APITools_SetIntValue(context, 0, job->failed);
    }
@@ -421,7 +441,7 @@ extern "C" {
    void opencv_batch_get(VMContext& context) {
       const size_t id = APITools_GetIntValue(context, 1);
       const size_t index = APITools_GetIntValue(context, 2);
-      BatchJob* job = batch_find(id);
+      const std::shared_ptr<BatchJob> job = batch_find(id);
       if(!job || !job->joined || index >= job->paths.size() || !job->ok[index]) {
          return;
       }
@@ -443,21 +463,19 @@ extern "C" {
 #endif
    void opencv_batch_free(VMContext& context) {
       const size_t id = APITools_GetIntValue(context, 0);
-      BatchJob* job = nullptr;
+      std::shared_ptr<BatchJob> job;
       {
          std::lock_guard<std::mutex> lock(batch_mutex);
-         std::map<size_t, BatchJob*>::iterator found = batch_jobs.find(id);
+         std::map<size_t, std::shared_ptr<BatchJob> >::iterator found = batch_jobs.find(id);
          if(found != batch_jobs.end()) {
             job = found->second;
             batch_jobs.erase(found);
          }
       }
       if(job) {
-         {
-            APITools_Parked parked(context);
-            batch_join(job);
-         }
-         delete job;
+         APITools_Parked parked(context);
+         batch_join(job.get());
+         job.reset();
       }
    }
 
@@ -1392,7 +1410,7 @@ extern "C" {
 
       cv::VideoWriter* writer = new cv::VideoWriter(filename, fourcc, fps, cv::Size(width, height));
       if(writer->isOpened()) {
-         APITools_SetIntValue(context, 0, (size_t)writer);
+         APITools_SetIntValue(context, 0, APITools_OpenHandle(WRITER_KIND, writer, free_writer));
       }
       else {
          delete writer;
@@ -1405,7 +1423,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_writer_write(VMContext& context) {
-      cv::VideoWriter* writer = (cv::VideoWriter*)APITools_GetIntValue(context, 0);
+      APITOOLS_ARG(cv::VideoWriter, writer, WRITER_KIND, 0);
       size_t* image_obj = APITools_GetObjectValue(context, 1);
 
       if(writer && image_obj) {
@@ -1421,7 +1439,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_writer_is_open(VMContext& context) {
-      cv::VideoWriter* writer = (cv::VideoWriter*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoWriter, writer, WRITER_KIND, 1);
       if(writer) {
          APITools_SetIntValue(context, 0, writer->isOpened() ? 1 : 0);
       }
@@ -1435,12 +1453,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_writer_release(VMContext& context) {
-      cv::VideoWriter* writer = (cv::VideoWriter*)APITools_GetIntValue(context, 0);
-      if(writer) {
-         writer->release();
-         delete writer;
-         writer = nullptr;
-      }
+      APITools_CloseHandle(context, WRITER_KIND, APITools_GetIntValue(context, 0));
    }
 
    // Compute FourCC code
