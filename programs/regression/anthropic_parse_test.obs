@@ -205,6 +205,26 @@ class AnthropicParseTest {
 
     reply := Reply->Parse("[1,2,3]");
     Check("a JSON array yields Nil without crashing", reply = Nil);
+
+    # a message that carries an error is not a reply
+    EndPoint->SetLastError(Nil);
+    reply := Reply->Parse("{\"type\":\"message\",\"content\":[],\"stop_reason\":\"end_turn\",\"error\":{\"message\":\"Request failed\"}}");
+    err := EndPoint->GetLastError();
+    Check("a message with an error yields Nil", reply = Nil);
+    Check("and says what the error said", err <> Nil & err->Find("Request failed") > -1);
+
+    # a repeated member is not named: its name may be the key the request went out with
+    EndPoint->SetLastError(Nil);
+    assembler := StreamAssembler->New("qa-secret-123456");
+    assembler->Apply("message_start", "{\"qa-secret-123456\":1,\"qa-secret-123456\":2}");
+    err := EndPoint->GetLastError();
+    Check("a repeated member in an event is refused", err <> Nil & err->Find("twice") > -1);
+    Check("without the key in the message", err <> Nil & err->Find("qa-secret") < 0);
+
+    EndPoint->SetLastError(Nil);
+    reply := Reply->Parse("{\"qa-secret-123456\":1,\"qa-secret-123456\":2}");
+    err := EndPoint->GetLastError();
+    Check("nor in a whole reply's", reply = Nil & err <> Nil & err->Find("qa-secret") < 0);
   }
 
   function : TestRequest() ~ Nil {

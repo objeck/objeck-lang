@@ -213,8 +213,9 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			if(Field->Is(json, "type", "error")) {
-				error_json := json->Get("error");
+			# a body that says why it failed is a failure, whatever its type says
+			error_json := Field->Given(json, "error");
+			if(error_json <> Nil | Field->Is(json, "type", "error")) {
 				message := Field->Text(error_json, "message");
 				kind := Field->Text(error_json, "type");
 				message := message ?? "the API returned an error";
@@ -277,7 +278,7 @@ bundle API.Anthropic {
 				if(response->GetCode() <> 200 | reply = Nil) {
 					return struck;
 				};
-				if(reply->GetType() <> JsonElement->JsonType->OBJECT | Field->Is(reply, "type", "error")) {
+				if(reply->GetType() <> JsonElement->JsonType->OBJECT | Field->Is(reply, "type", "error") | Field->Given(reply, "error") <> Nil) {
 					return struck;
 				};
 			};
@@ -1198,7 +1199,7 @@ bundle API.Anthropic {
 		}
 
 		method : private : Refuse(message : String) ~ Nil {
-			EndPoint->SetLastError(message);
+			EndPoint->SetLastError(Strike(message));
 			@failed := true;
 		}
 

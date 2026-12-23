@@ -3571,15 +3571,15 @@ Spinner->Last();
 		#~
 		Says what is wrong when the text has a member twice
 		@param text JSON text
-		@return a sentence naming the member, or Nil when no object of the text repeats one
+		@return a sentence saying so, or Nil when no object of the text repeats a member
 		~#
 		function : Repeated(text : String) ~ String {
-			name := JsonDuplicates->Find(text);
-			if(name = Nil) {
+			if(JsonDuplicates->Find(text) = Nil) {
 				return Nil;
 			};
 
-			return "an object has the member '{$name}' twice";
+			# The member is not named: its name is the server's, and may be the key the request went out with
+			return "an object has a member twice";
 		}
 	}
 

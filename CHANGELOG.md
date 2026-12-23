@@ -98,7 +98,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   symbolic link, and an old tape was lost when the write failed. It now writes a new file beside the one
   named, made with `File->WritePrivate` (mode 0600; on Windows a protected access list for the owner and
   SYSTEM), and renames it over the one named; a symbolic link or a directory is refused, a failed save
-  leaves the old tape and no other file, and `GetSaveError()` says why. A tape is not saved on a file
+  leaves the old tape, and `GetSaveError()` says why. `Save` deletes nothing: a finished file that could
+  not be renamed over the one named is left beside it, and the message names it. A tape is not saved on a file
   system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata,
   some network shares); there is no setting that saves it anyway. The text is written through the file
   that was made and checked, never by opening its name a second time, so someone who can write the
