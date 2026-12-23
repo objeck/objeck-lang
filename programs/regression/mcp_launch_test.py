@@ -745,15 +745,21 @@ def main():
                       code == 1 and message in err and "was started" not in err and out.strip() == "",
                       "rc=%s out=%s err=%s" % (code, out, err))
 
-        # An instance method whose record claims to be a function (a file obc did not write) is started as
-        # the function it says it is. Its first use of the instance it does not have is the VM's error for
-        # a Nil reference, in every mode; never a crash.
+        # An instance method whose record claims to be a function is a file obc did not write: the method
+        # reads the instance it would have as a function, and the loader refuses the file for it, in every
+        # mode and with or without the flag, before anything runs. (It used to be started as the function it
+        # said it was and to end in the VM's error for a Nil reference; the loader now checks every variable
+        # a method names against the class it belongs to, so the file never starts.)
         liar = crafted("liar", instance, [(ENTRY_SIGNATURE, "function", 1)])
         if liar:
             for label, flags, extra in modes:
-                code, out, err = run(flags + ["--mcp", liar], extra_env=extra)
-                check("an instance method whose record says 'function' ends in the VM's Nil error, not a crash (%s)" % label,
-                      code == 1 and "Nil" in err, "rc=%s out=%s err=%s" % (code, out, err))
+                for use in (["--mcp"], []):
+                    code, out, err = run(flags + use + [liar], extra_env=extra)
+                    check("an instance method whose record says 'function' is refused when the file is loaded, not started (%s%s)"
+                          % (label, ", --mcp" if use else ", no flag"),
+                          code == 1 and "Invalid bytecode" in err and "a variable the object's class does not declare" in err
+                          and "was started" not in err and out.strip() == "",
+                          "rc=%s out=%s err=%s" % (code, out, err))
 
         # ---- nothing changes without the flags ----
         code, out, err = run([shop])
