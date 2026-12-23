@@ -11466,7 +11466,7 @@ bundle System.IO.Filesystem {
 		directory's real location. A hard link in the directory is a file of the directory
 		@param directory the directory, which may itself be reached through a link
 		@param path the file's path below the directory
-		@param max_bytes the most to read; a longer file is refused
+		@param max_bytes the most to read; a longer file is refused. No more than 1 GiB is read, whatever is asked
 		@return the bytes, or Nil if there is no such regular file under the directory or it is longer than max_bytes
 		```
 		bytes := System.IO.Filesystem.File->ReadWithin("notes", "today/plan.txt", 65536);

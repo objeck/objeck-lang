@@ -478,7 +478,8 @@ def census(dirs, shapes, ids):
                 flags = img[r.pos:r.pos + len(oi.METHOD_FLAGS)]
                 oi.skip_method_flags(r)
                 r.string()
-                rtrn = r.string()
+                # an object or function return type has its class or type after it
+                rtrn = oi.read_return(r)[0]
                 params = r.int()
                 # a declaration is its type, then a class id or a function type where it has one
                 dclrs = [dclr.type for dclr in oi.read_dclrs(oi.Reader(img, d), c["debug"])]

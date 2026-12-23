@@ -15381,13 +15381,16 @@ bool TrapProcessor::FileReadWithin([[maybe_unused]] StackProgram* program, [[may
   directory = (size_t*)directory[0];
   path = (size_t*)path[0];
 
+  // an array's size is kept in a long, 32 bits on Windows: no more than this is ever read
+  const size_t limit = (size_t)std::min((unsigned long long)max_bytes, 1ULL << 30);
+
   const wchar_t* directory_name = (const wchar_t*)(directory + 3);
   const wchar_t* path_name = (const wchar_t*)(path + 3);
   std::vector<char> bytes;
 #ifdef _WIN32
-  const bool is_read = *directory_name && *path_name && ReadFileWithin(std::wstring(directory_name), std::wstring(path_name), (size_t)max_bytes, bytes);
+  const bool is_read = *directory_name && *path_name && ReadFileWithin(std::wstring(directory_name), std::wstring(path_name), limit, bytes);
 #else
-  const bool is_read = *directory_name && *path_name && ReadFileWithin(UnicodeToBytes(directory_name), UnicodeToBytes(path_name), (size_t)max_bytes, bytes);
+  const bool is_read = *directory_name && *path_name && ReadFileWithin(UnicodeToBytes(directory_name), UnicodeToBytes(path_name), limit, bytes);
 #endif
   if(!is_read) {
     PushInt(0, op_stack, stack_pos);

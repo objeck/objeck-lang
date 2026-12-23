@@ -12768,14 +12768,14 @@ seconds := EndPoint->GetRetryAfter();
 			names := headers->GetKeys();
 			each(i : names) {
 				name := names->Get(i);
-				# a key this short is a word a count may be spelled with, so the headers that say how long to
-				# wait and what is left are kept as they came
-				lower := name->ToLower();
-				if(key <> Nil & key->Size() < 4 & (lower->StartsWith("x-ratelimit-") | lower->StartsWith("retry-after"))) {
-					struck->Insert(name, headers->Find(name));
+				# a key this short may be the very digits of a count, so a value that is a count or a span of
+				# time is kept as it came. Anything else is struck, whatever the header is named
+				value := headers->Find(name);
+				if(key <> Nil & key->Size() < 4 & IsCountOrSpan(value)) {
+					struck->Insert(name, value);
 				}
 				else {
-					struck->Insert(name, Struck(headers->Find(name), key));
+					struck->Insert(name, Struck(value, key));
 				};
 			};
 
@@ -12883,6 +12883,23 @@ seconds := EndPoint->GetRetryAfter();
 			};
 
 			return response;
+		}
+
+		# digits, and after them the letters and points a span such as '6m0s' or '1.5ms' is written with
+		function : private : IsCountOrSpan(value : String) ~ Bool {
+			if(value = Nil | value->Size() = 0) {
+				return false;
+			};
+
+			each(i : value) {
+				c := value->Get(i);
+				digit := c >= '0' & c <= '9';
+				if(<>digit & (i = 0 | (c <> '.' & c <> 'h' & c <> 'm' & c <> 's'))) {
+					return false;
+				};
+			};
+
+			return true;
 		}
 
 		# a reply which quotes the key its request sent is replaced by one without it. A reply that

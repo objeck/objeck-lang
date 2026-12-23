@@ -22,6 +22,8 @@ class FileReadWithinTest {
 
 		Reads("a file below the directory", dir, "sub/in.txt", 100, "inside");
 		Reads("a limit of its size", dir, "sub/in.txt", 6, "inside");
+		# one past what 32 bits hold: the limit must not wrap to 1
+		Reads("a limit past any file", dir, "sub/in.txt", 4294967297, "inside");
 		Reads("an empty file", dir, "empty.txt", 100, "");
 		Refuses("a file longer than the limit", dir, "sub/in.txt", 5);
 		Refuses("a missing file", dir, "in.txt", 100);

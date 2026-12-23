@@ -134,6 +134,13 @@ class AiKeyEchoTest {
 		header := API.OpenAI.EndPoint->GetResponseHeader("x-gateway-diagnostic");
 		Held("OpenAI, a response header that quotes the key", key, true, header);
 
+		# a header named for a rate limit is no different when its value is not a count
+		Mock->Set("401 Unauthorized", "application/json", error);
+		Mock->AddHeader("X-RateLimit-Diagnostic: {$key}");
+		API.OpenAI.Batch->Get("batch_1", key);
+		header := API.OpenAI.EndPoint->GetResponseHeader("x-ratelimit-diagnostic");
+		Held("OpenAI, a rate limit header that quotes the key", key, true, header);
+
 		Mock->Set("200 OK", "application/json", quoted);
 		Held("OpenAI responses, a reply that says it is the key", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
 
