@@ -211,6 +211,10 @@ class LoaderVerifyControl {
 		return (a + b)->As(Float) / 2.0;
 	}
 
+	function : Zero() ~ () ~ Int {
+		return \() ~ Int : () => 0;
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		square := Square->New(7, 2.0);
 		shape : Shape := square;
@@ -223,9 +227,10 @@ class LoaderVerifyControl {
 		length := Length();
 		text := Text();
 		join := Join();
+		zero := Zero();
 		bytes := Byte->New[2];
 		# every term is 0 (Fill(1) leaves 4 in the last element)
-		extra := Twice(add_n, 0) + join(0, 0) + add_both(0) + length("") + text(1)->Size() - 1 + CallsOwn(0) + Low(bytes) + Pair("", IntRef->New(0)) + Tally->New()->Bump(0) + square->TwiceFilled(1) - 8 + Ledger->New(Square->New(1, 1.0), Tally->New())->Check() + Guarded(8);
+		extra := Twice(add_n, 0) + join(0, 0) + add_both(0) + length("") + text(1)->Size() - 1 + CallsOwn(0) + Low(bytes) + Pair("", IntRef->New(0)) + Tally->New()->Bump(0) + square->TwiceFilled(1) - 8 + Ledger->New(Square->New(1, 1.0), Tally->New())->Check() + Guarded(8) + zero();
 		# 10 + 7 + 7 + 5 + 1 + 6 = 36
 		total := Sum(ints) + Twice(add, 1) + square->GetId() + square->Fill(2) + Shape->Count() + square->GetName()->Size() + extra;
 		# 4.0, 3.0, 2.0 and 20.0
