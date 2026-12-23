@@ -83,9 +83,11 @@ if(reply = Nil) {
 				return text;
 			};
 
-			json := JsonParser->TextToElementStrict(text);
+			json := System.Utility.StrictJson->Parse(text);
 			if(json = Nil) {
-				return text;
+				# a body with a member twice is left for its reader to refuse, with the key out of it:
+				# written out again here it would lose one of the two
+				return System.Utility.StrictJson->Repeated(text) <> Nil ? Without(text, key) : text;
 			};
 			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
 				return text;

@@ -204,6 +204,9 @@ class LlmUtilExtractTest {
   function : TestStrict() ~ Nil {
     "-- the strict checker (the repair table's yardstick)"->PrintLine();
     Strict("empty object", "{}", true);
+    Strict("a member given twice", "{\"a\":1,\"a\":2}", false);
+    Strict("twice, one of them by an escape", "{\"a\":1,\"\\u0061\":2}", false);
+    Strict("one name in several objects", "[{\"a\":1},{\"a\":2,\"b\":{\"a\":3}}]", true);
     Strict("empty array", " [ ] ", true);
     Strict("nested", "{\"a\":[1,2,{\"b\":null}],\"c\":true,\"d\":false}", true);
     Strict("numbers", "[0,-1,1.5,-0.5e+3,2E-2,10]", true);

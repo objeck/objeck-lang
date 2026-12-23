@@ -277,6 +277,7 @@ class McpCoreTest {
 		Check("an empty message is a parse error", ErrorCode(Ask(server, "")) = -32700);
 		Check("text after the value is a parse error", ErrorCode(Ask(server, "{\"jsonrpc\":\"2.0\",\"id\":1} trailing")) = -32700);
 		Check("a number is an invalid request", ErrorCode(Ask(server, "42")) = -32600);
+		Check("a member given twice is not read", ErrorCode(Ask(server, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\",\"method\":\"tools/list\"}")) = -32700);
 		Check("a batch is an invalid request", ErrorCode(Ask(server, "[]")) = -32600);
 		Check("a wrong jsonrpc version is an invalid request", ErrorCode(Ask(server, "{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}")) = -32600);
 		Check("a missing jsonrpc is an invalid request", ErrorCode(Ask(server, "{\"id\":1,\"method\":\"ping\"}")) = -32600);

@@ -1593,7 +1593,11 @@ EndPoint->SetCertificate("gateway.pem");
 					line := text->SubString(start, i - start);
 					if(line->Has("\\") | line->Has("\"error\"") | line->Has("\"finishMessage\"") |
 							line->Has("\"blockReason") | line->Has("\"candidates\"") | line->Has("\"steps\"")) {
-						parsed := JsonParser->TextToElementStrict(line);
+						parsed := System.Utility.StrictJson->Parse(line);
+						# a line with a member twice can't be cleaned member by member: it is not kept
+						if(parsed = Nil & System.Utility.StrictJson->Repeated(line) <> Nil) {
+							line := "{\"error\":\"a line with a member twice is not kept\"}";
+						};
 						if(parsed <> Nil) {
 							# a failed line is masked as an error is, so a short key is looked for too. The
 							# name is read from the parsed line, as it may be spelled with an escape itself

@@ -2843,13 +2843,20 @@ each(i : errors) { errors->Get(i)->ToString()->PrintLine(); };   # /id: expected
 				return true;
 			};
 
+			names := Hash->New()<String, String>;
 			while(true) {
 				SkipSpace();
 				if(@pos >= @chars->Size() | @chars[@pos] <> '"') {
 					Fail("expected a quoted member name");
 					return false;
 				};
+				start := @pos;
 				if(<>Str()) {
+					return false;
+				};
+				# the parser keeps the last of two members of one name, so the first would be lost
+				if(<>names->InsertIfAbsent(Name(start), "")) {
+					Fail("a member is given twice");
 					return false;
 				};
 				SkipSpace();
@@ -2920,6 +2927,17 @@ each(i : errors) { errors->Get(i)->ToString()->PrintLine(); };   # /id: expected
 			};
 
 			return false;
+		}
+
+		# the member name that runs from the quote at start to here, its escapes read
+		method : Name(start : Int) ~ String {
+			name := String->New(@chars, start + 1, @pos - start - 2);
+			if(<>name->Has('\\')) {
+				return name;
+			};
+
+			decoded := JsonParser->TextToElement("[\"" + name + "\"]");
+			return decoded = Nil ? name : decoded->Get(0)->GetString();
 		}
 
 		#~

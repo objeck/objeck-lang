@@ -274,7 +274,7 @@ bundle API.Anthropic {
 			# a reply that says why it failed may quote the key; a message is left as it came
 			struck := Struck(text, key);
 			if(<>struck->Equals(text)) {
-				reply := JsonParser->TextToElementStrict(text);
+				reply := System.Utility.StrictJson->Parse(text);
 				if(response->GetCode() <> 200 | reply = Nil) {
 					return struck;
 				};

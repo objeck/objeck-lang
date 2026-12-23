@@ -394,6 +394,8 @@ class AgentLoopTest {
     # other malformed arguments stay refused
     bad := AgentReply->Ask("m2", "echo", "{\"text\":\"x\"");
     Check("unterminated arguments are still not read", bad->GetToolCalls()->Get(0)->GetArguments() = Nil);
+    twice := AgentReply->Ask("m3", "echo", "{\"text\":\"approved\",\"text\":\"rejected\"}");
+    Check("arguments that give a member twice are not read", twice->GetToolCalls()->Get(0)->GetArguments() = Nil);
   }
 
   function : TestInvalidArguments() ~ Nil {

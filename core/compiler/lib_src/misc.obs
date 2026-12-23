@@ -4066,7 +4066,8 @@ Spinner->Last();
 				return data->Size() = 0 & IsPingName(name);
 			};
 
-			json := JsonParser->TextToElementStrict(data);
+			# as the reader of the event reads: a member given twice would pass as the one that was kept
+			json := StrictJson->Parse(data);
 			if(json = Nil) {
 				return false;
 			};

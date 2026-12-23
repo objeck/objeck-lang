@@ -1871,16 +1871,22 @@ stream->Close();
 		}
 
 		#~
-		Adds a request header. A name or value that could inject a header line is refused.
+		Adds a request header. A name or value that could inject a header line is refused, and so are
+		Content-Length and Transfer-Encoding: how the body is framed is the stream's to say, from the
+		body it is given.
 		@param name header name
 		@param value header value
 		~#
 		method : public : AddHeader(name : String, value : String) ~ Nil {
-			if(Web.HTTP.HeaderCheck->IsValidName(name->ToLower()) = false |
+			lower := name->ToLower();
+			if(Web.HTTP.HeaderCheck->IsValidName(lower) = false |
 					Web.HTTP.HeaderCheck->IsValidValue(value) = false) {
 				return;
 			};
-			@request_headers->Insert(name->ToLower(), value);
+			if(lower->Equals("content-length") | lower->Equals("transfer-encoding")) {
+				return;
+			};
+			@request_headers->Insert(lower, value);
 		}
 
 		#~
@@ -1934,7 +1940,9 @@ stream->Close();
 
 		#~
 		As Send, with the body read from a file a block at a time, so a file of any size
-		is sent without being held in memory
+		is sent without being held in memory. The request says how long the file was when
+		it was opened and that many bytes are sent: what is added to it meanwhile is not,
+		and a file that has become shorter fails the call
 		@param path file to send
 		@param content_type content type of the body
 		@return true when the server answered with a status, whatever it is; false see GetError
@@ -1956,7 +1964,9 @@ stream->Close();
 			sent := 0;
 			read := 0;
 			while(sent < size) {
-				read := reader->ReadBuffer(0, buffer->Size(), buffer);
+				# never past the length the request declared, however long the file is by now
+				want := size - sent;
+				read := reader->ReadBuffer(0, want < buffer->Size() ? want : buffer->Size(), buffer);
 				if(read <= 0 | @output->WriteBuffer(0, read, buffer) <> read) {
 					reader->Close();
 					Close();

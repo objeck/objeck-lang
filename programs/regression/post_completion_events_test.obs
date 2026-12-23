@@ -386,6 +386,7 @@ class PostCompletionEventsTest {
 		list->AddBack(After->New("a ping that the body ends inside of", "event: ping\ndata: {}", true));
 		list->AddBack(After->New("a ping named for a delta", Event("ping", "{'type':'response.output_text.delta'}"), false));
 		list->AddBack(After->New("a delta named for a ping", Event("response.output_text.delta", "{'type':'ping'}"), false));
+		list->AddBack(After->New("a ping that says its type twice", Data("{'type':'response.output_text.delta','type':'ping'}"), false));
 	}
 
 	# named events that hold nothing, or hold the end mark: a name that is not a ping's fails the reply whatever

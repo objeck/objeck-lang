@@ -7172,7 +7172,7 @@ result->GetText()->PrintLine();
 			};
 
 			# the text a model wrote: a raw control character in a string is read
-			json := JsonParser->TextToElementLenient(text);
+			json := System.Utility.StrictJson->ParseLenient(text);
 			if(IsObject(json)) {
 				return json;
 			};
@@ -10057,7 +10057,7 @@ backend := ScriptedBackend->New(script);
 		function : Body(text : String) ~ AgentOutcome {
 			json : JsonElement;
 			if(text <> Nil & text->Size() > 0) {
-				json := JsonParser->TextToElementStrict(text);
+				json := System.Utility.StrictJson->Parse(text);
 			};
 
 			if(<>AgentJs->IsObject(json)) {
@@ -10114,7 +10114,7 @@ backend := ScriptedBackend->New(script);
 
 			json : JsonElement;
 			if(text <> Nil & text->Size() > 0) {
-				json := JsonParser->TextToElementStrict(text);
+				json := System.Utility.StrictJson->Parse(text);
 			};
 
 			if(code < 200 | code > 299) {
@@ -10126,6 +10126,9 @@ backend := ScriptedBackend->New(script);
 			};
 
 			if(<>AgentJs->IsObject(json)) {
+				if(text <> Nil & System.Utility.StrictJson->Repeated(text) <> Nil) {
+					return AgentOutcome->New(Nil, "the response from {$who} has an object with a member twice (HTTP {$code})");
+				};
 				return AgentOutcome->New(Nil, "the response was not JSON (HTTP {$code})");
 			};
 

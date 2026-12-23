@@ -1,0 +1,184 @@
+# EXTRA_LIBS: net
+# TIMEOUT: 120
+#~
+What Web.HTTP.HttpStream puts on the wire for a request body. SendFile declares the length the
+file had when it was opened and sends that many bytes, also when the file grows while it is
+being sent; and a caller can't add a header that says otherwise about the framing.
+
+The server is on loopback, over plain http. A filter that rewrites what it sees there (AdGuard
+on a Windows dev box) can change the framing this looks at.
+~#
+use Web.HTTP, System.IO.Filesystem, System.IO.Net;
+
+class UploadRecorder from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+	@grow : String;
+	@done : Bool;
+	@declared : Int;
+	@lengths : Int;
+	@encodings : Int;
+	@received : Int;
+	@added : Int;
+	@extra : Int;
+
+	New(server : TCPSocketServer) {
+		Parent("upload-recorder");
+		@server := server;
+	}
+
+	# the file to add to once a request's head has arrived, Nil for none
+	method : public : Expect(grow : String) ~ Nil {
+		@grow := grow;
+		@done := false;
+		@declared := -1;
+		@lengths := 0;
+		@encodings := 0;
+		@received := 0;
+		@added := 0;
+		@extra := 0;
+	}
+
+	method : public : Wait() ~ Bool {
+		for(i := 0; i < 2000 & <>@done; i += 1;) {
+			System.Concurrency.Thread->Sleep(20);
+		};
+		return @done;
+	}
+
+	method : public : GetDeclared() ~ Int { return @declared; }
+	method : public : GetLengths() ~ Int { return @lengths; }
+	method : public : GetEncodings() ~ Int { return @encodings; }
+	method : public : GetReceived() ~ Int { return @received; }
+	method : public : GetAdded() ~ Int { return @added; }
+	method : public : GetExtra() ~ Int { return @extra; }
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client <> Nil & client->IsOpen()) {
+				client->SetRecvTimeout(10000);
+				Serve(client);
+				client->Close();
+				@done := true;
+			};
+		};
+	}
+
+	method : Serve(client : TCPSocket) ~ Nil {
+		line := client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			lower := line->ToLower();
+			if(lower->StartsWith("content-length:")) {
+				@lengths += 1;
+				@declared := lower->SubString(15, lower->Size() - 15)->Trim()->ToInt();
+			};
+			if(lower->StartsWith("transfer-encoding:")) {
+				@encodings += 1;
+			};
+			line := client->ReadLine();
+		};
+
+		# the client is still sending: what is written now is past what it declared
+		if(@grow <> Nil) {
+			writer := FileWriter->New(@grow, true);
+			if(writer->IsOpen()) {
+				writer->WriteString("b"->PadRight(3 * 1048576, 'b'));
+				writer->Close();
+			};
+		};
+
+		buffer := Byte->New[65536];
+		while(@received < @declared) {
+			left := @declared - @received;
+			read := client->ReadBuffer(0, left < buffer->Size() ? left : buffer->Size(), buffer);
+			if(read <= 0) {
+				return;
+			};
+			for(i := 0; i < read; i += 1;) {
+				if(buffer[i] = 'b') {
+					@added += 1;
+				};
+			};
+			@received += read;
+		};
+
+		client->WriteString("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+
+		# anything else the client sends before it closes is past the request's end
+		read := client->ReadBuffer(0, buffer->Size(), buffer);
+		while(read > 0) {
+			@extra += read;
+			read := client->ReadBuffer(0, buffer->Size(), buffer);
+		};
+	}
+}
+
+class HttpStreamUploadTest {
+	@failed : static : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		server := TCPSocketServer->New(0);
+		if(<>server->Listen(4)) {
+			"  [FAIL] the test server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		recorder := UploadRecorder->New(server);
+		recorder->Execute(Nil);
+		url := "http://127.0.0.1:{$server->GetPort()}/upload";
+
+		# not a whole number of the blocks SendFile reads, and more than a socket holds
+		size := 32 * 1048576 + 5;
+		path := "http-stream-upload-{$Runtime->GetProcessId()}.bin";
+		writer := FileWriter->New(path);
+		block := Byte->New[1048576];
+		for(i := 0; i < block->Size(); i += 1;) {
+			block[i] := 'a';
+		};
+		for(i := 0; i < 32; i += 1;) {
+			writer->WriteBuffer(block);
+		};
+		writer->WriteBuffer(0, 5, block);
+		writer->Close();
+
+		recorder->Expect(path);
+		stream := HttpStream->New("POST", Url->New(url));
+		sent := stream->SendFile(path, "application/octet-stream");
+		stream->Close();
+		Check("the server finished", recorder->Wait());
+		Check("the file was sent", sent);
+		Check("it grew while it was sent", File->Size(path) > size);
+		Check("the declared length is the length it had", recorder->GetDeclared() = size);
+		Check("that many bytes arrived", recorder->GetReceived() = size);
+		Check("none of them added later", recorder->GetAdded() = 0);
+		Check("and nothing after them", recorder->GetExtra() = 0);
+		File->Delete(path);
+
+		recorder->Expect(Nil);
+		stream := HttpStream->New("POST", Url->New(url));
+		stream->AddHeader("Transfer-Encoding", "chunked");
+		stream->AddHeader("content-LENGTH", "1");
+		sent := stream->Send("hello"->ToByteArray(), "text/plain");
+		stream->Close();
+		Check("the server finished again", recorder->Wait());
+		Check("the body was sent", sent & recorder->GetReceived() = 5);
+		Check("one Content-Length, the body's", recorder->GetLengths() = 1 & recorder->GetDeclared() = 5);
+		Check("no Transfer-Encoding", recorder->GetEncodings() = 0);
+		Check("nothing after the body", recorder->GetExtra() = 0);
+
+		if(@failed) {
+			Runtime->Exit(1);
+		};
+		"All HttpStream upload tests passed"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failed := true;
+		};
+	}
+}

@@ -226,7 +226,8 @@ bundle API.MCP {
 
 			# a message from the other end, read as Python's json.loads reads it: a comment, or white space that JSON does not
 			# have, is not part of one
-			root := JsonParser->TextToElementStrict(text);
+			# and one with a member twice is none: the parser would keep the last of the two without a word
+			root := System.Utility.StrictJson->Parse(text);
 			if(root = Nil) {
 				return Nil;
 			};
@@ -4257,7 +4258,8 @@ bundle API.MCP {
 		method : public : CallTool(name : String, arguments : String) ~ McpToolResult {
 			args := McpMessage->EmptyObject();
 			if(arguments <> Nil) {
-				args := JsonParser->TextToElement(arguments);
+				# a model may have written them: a member given twice is no argument list
+				args := System.Utility.StrictJson->Repeated(arguments) = Nil ? JsonParser->TextToElement(arguments) : Nil;
 				if(args = Nil) {
 					Fail(McpProtocol->InvalidParams(), "arguments are not JSON");
 					return Nil;
