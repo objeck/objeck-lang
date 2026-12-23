@@ -72,7 +72,7 @@ class JsonMaker {
 					short_class_name := class_key_value->GetFirst();
 					class_name += short_class_name;
 
-					classes_bundle->AddBack(Foo->New(short_class_name, bundle_name, bundle_snippet->GetFile()));
+					classes_bundle->AddBack(Foo->New(short_class_name, bundle_name, class_key_value->GetSecond()->GetLibFile()));
 					ProcessClass(class_name, class_key_value->GetSecond(), buffer);
 
 					if(j + 1 < class_key_values->Size()) {

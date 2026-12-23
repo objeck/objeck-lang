@@ -15,6 +15,8 @@ class SnippetParser {
 	@uses : Vector<String>;
 	@bundles : Map<String, BundleSnippet>;
 	@class_inf_block : ClassSnippet;
+	# the library of the file being read. Bundles of one name are merged, and a bundle may span libraries
+	@lib_file : String;
 	@level : Int;
 	@class_level : Int;
 	@bundle_block : BundleSnippet;
@@ -276,6 +278,7 @@ class SnippetParser {
 			if(@class_inf_block->IsParsed()) {
 				class_inf_name := @class_inf_block->GetShortName();
 				@class_inf_block->SetBundleName(@bundle_block->GetName());
+				@class_inf_block->SetLibFile(@lib_file);
 				if(@class_inf_block->IsHidden()) {
 					# kept as the class its functions are read into, and not listed
 					"\tSkipped hidden class: name='{$class_inf_name}'"->PrintLine();
@@ -296,6 +299,7 @@ class SnippetParser {
 				# bundle's, so every interface in a bundle read as the bundle
 				class_inf_name := @class_inf_block->GetShortName();
 				@class_inf_block->SetBundleName(@bundle_block->GetName());
+				@class_inf_block->SetLibFile(@lib_file);
 				if(@class_inf_block->IsHidden()) {
 					# kept as the class its functions are read into, and not listed
 					"\tSkipped hidden interface: name='{$class_inf_name}'"->PrintLine();
@@ -509,6 +513,8 @@ class SnippetParser {
 			start := 0;
 			bundle_block := BundleSnippet->New(@uses, file);
 			bundle_block->SetName("Default");
+			# every class of this file is in the library of this file, whichever bundle it is declared in
+			@lib_file := bundle_block->GetFile();
 			SetBundle(bundle_block);
 
 			block := "";
@@ -1333,6 +1339,16 @@ class ClassSnippet from Snippet {
 	@is_generic : Bool;
 	@is_hidden : Bool;
 	
+	@lib_file : String;
+
+	method : public : SetLibFile(lib_file : String) ~ Nil {
+		@lib_file := lib_file;
+	}
+
+	method : public : GetLibFile() ~ String {
+		return @lib_file;
+	}
+
 	New(buffer : String, is_inf : Bool) {
 		Parent(buffer);
 		@is_inf := is_inf;

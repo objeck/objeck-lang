@@ -661,7 +661,7 @@
 					"descriptions": ["**Starts replaying from the first event**\n\n```method : public : Rewind() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"Save": {
-					"descriptions": ["**Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was, and removes the file it began, and only that file; if it can't be removed, or it can't be told that it was, GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a tape is not saved there, and there is no setting that saves it anyway**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
+					"descriptions": ["**Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. Save deletes nothing: when the finished file cannot take the place of the one named, it is left beside it, holding the tape, and GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a tape is not saved there, and there is no setting that saves it anyway**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
 				},
 				"SetCheckSettings": {
 					"descriptions": ["**Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit and the temperature, as the backend's GetSettings() gives them (see ChatSettings). It does unless this is called with false, for a tape that is to be replayed with another model or a stand-in backend**\n\n```method : public : SetCheckSettings(check:Bool) ~ AgentTape```\n\n\n\ncheck: Bool\n\nreturn: AgentTape"]
@@ -19499,10 +19499,10 @@
 					"descriptions": ["**Creates an empty file, but only if no file of that name exists, as one step: when two processes race to create the same file, exactly one succeeds. This is what a lock file needs.**\n\n```function : CreateNew(n:System.String) ~ Bool```\n\n\n\nn: System.String\n\nreturn: Bool\n\n```\nif(System.IO.Filesystem.File->CreateNew(\"data.lock\")) {\n  # this process holds the lock\n};\n```"]
 				},
 				"CreatePrivate": {
-					"descriptions": ["**Creates an empty file that only its owner can read or write, if no file of that name exists. Like CreateNew it is one step, and it never creates anything through a symbolic link: a name that exists, a link included, is refused. The file has its protection from the moment it exists (mode 0600 on Linux and macOS; on Windows an access list that grants the file's owner and SYSTEM and inherits nothing), so text written to it afterwards is never readable by another user. The new file is read back, and where the protection is not there the file is deleted again (it is empty; if it can't be deleted it stays, which CreatePrivateStatus reports) and the call returns false: on a volume that keeps no access lists or permissions (FAT32, exFAT, some network shares) and on a mount that makes them up (vfat, a Windows drive under WSL without metadata, some FUSE and SMB mounts). An access list beside the permissions that names anyone else (a POSIX list on Linux, an extended list on macOS) is refused the same way. There is no way to turn that check off. The file is closed again before the call returns, so this is for a file that must exist and be private, such as a lock or a marker; it is not a safe way to write confidential text, because opening the name again to write trusts the name, and whoever can write the directory can put another file or a link under it in between. Write such text with WritePrivate, which writes through the file it made.**\n\n```function : CreatePrivate(n:System.String) ~ Bool```\n\n\n\nn: System.String\n\nreturn: Bool\n\n```\nif(System.IO.Filesystem.File->CreatePrivate(\"notes.tmp\")) {\n  # only this user can open notes.tmp\n};\n```"]
+					"descriptions": ["**Creates an empty file that only its owner can read or write, if no file of that name exists. Like CreateNew it is one step, and it never creates anything through a symbolic link: a name that exists, a link included, is refused. The file has its protection from the moment it exists (mode 0600 on Linux and macOS; on Windows an access list that grants the file's owner and SYSTEM and inherits nothing), so text written to it afterwards is never readable by another user. The new file is read back, and where the protection is not there the call returns false. On Windows the file is then deleted again; on Linux and macOS it is left, empty, since a file can only be removed there by its name, which may by then be another's (CreatePrivateStatus reports a file that is left). That happens on a volume that keeps no access lists or permissions (FAT32, exFAT, some network shares) and on a mount that makes them up (vfat, a Windows drive under WSL without metadata, some FUSE and SMB mounts). An access list beside the permissions that names anyone else (a POSIX list on Linux, an extended list on macOS) is refused the same way. There is no way to turn that check off. The file is closed again before the call returns, so this is for a file that must exist and be private, such as a lock or a marker; it is not a safe way to write confidential text, because opening the name again to write trusts the name, and whoever can write the directory can put another file or a link under it in between. Write such text with WritePrivate, which writes through the file it made.**\n\n```function : CreatePrivate(n:System.String) ~ Bool```\n\n\n\nn: System.String\n\nreturn: Bool\n\n```\nif(System.IO.Filesystem.File->CreatePrivate(\"notes.tmp\")) {\n  # only this user can open notes.tmp\n};\n```"]
 				},
 				"CreatePrivateStatus": {
-					"descriptions": ["**CreatePrivate, with what became of the file when it fails. A failed call removes only a file that it made itself, and never looks the name up again to do so on Windows; on Linux and macOS it removes the name only while the name is still the file it made. A name that was taken is never touched.**\n\n```function : CreatePrivateStatus(n:System.String) ~ Int```\n\n\n\nn: System.String\n\nreturn: Int"]
+					"descriptions": ["**CreatePrivate, with what became of the file when it fails. A failed call removes only a file that it made itself, and only on Windows, through the open file; on Linux and macOS it deletes nothing, and the empty file it made stays. A name that was taken is never touched.**\n\n```function : CreatePrivateStatus(n:System.String) ~ Int```\n\n\n\nn: System.String\n\nreturn: Int"]
 				},
 				"CreateTime": {
 					"descriptions": ["**Returns the time in which the file was created**\n\n```function : CreateTime(n:System.String) ~ Date```\n\n\n\nn: System.String\n\nreturn: Date", "**Returns the time in which the file was created**\n\n```method : public : CreateTime() ~ Date```\n\n\n\nreturn: Date", "**Returns the time in which the file was created**\n\n```function : CreateTime(n:System.String, gmt:Bool) ~ Date```\n\n\n\nn: System.String\n\ngmt: Bool\n\nreturn: Date", "**Returns the time in which the file was created**\n\n```method : public : CreateTime(gmt:Bool) ~ Date```\n\n\n\ngmt: Bool\n\nreturn: Date"]
@@ -19571,10 +19571,10 @@
 					"descriptions": ["**Returns the size of the file**\n\n```function : Size(n:System.String) ~ Int```\n\n\n\nn: System.String\n\nreturn: Int\n\n```\nbytes := System.IO.File->Size(\"data.bin\");\n\"Size: {$bytes} bytes\"->PrintLine();\n```", "**Returns the size of the file**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"WritePrivate": {
-					"descriptions": ["**Writes bytes to a new file that only its owner can read or write, if no file of that name exists. The file is made and checked as CreatePrivate makes and checks it (mode 0600 on Linux and macOS; on Windows an access list that grants the file's owner and SYSTEM and inherits nothing; never through a symbolic link; refused where the file system cannot protect it), and the bytes are then written through that same open file, never by opening the name a second time, so they cannot end up in a file or behind a link that someone else put under the name. The bytes are flushed to the disk before the file is closed. It is all or nothing as far as the file system allows: when the file cannot be made or protected, or any of the bytes cannot be written, the call returns false and removes the file again. Should the file system refuse that removal too, the file stays, unfinished: WritePrivateStatus tells that case (-1) from a call that left nothing (0). The call never deletes a file it did not make. To replace a file with new contents, write a new file beside it and move it into place with Rename.**\n\n```function : WritePrivate(n:System.String, data:Byte[]) ~ Bool```\n\n\n\nn: System.String\n\ndata: Byte[]\n\nreturn: Bool\n\n```\nif(System.IO.Filesystem.File->WritePrivate(\"notes.tmp\", \"for my eyes only\"->ToByteArray())) {\n  System.IO.Filesystem.File->Rename(\"notes.tmp\", \"notes.txt\");\n};\n```"]
+					"descriptions": ["**Writes bytes to a new file that only its owner can read or write, if no file of that name exists. The file is made and checked as CreatePrivate makes and checks it (mode 0600 on Linux and macOS; on Windows an access list that grants the file's owner and SYSTEM and inherits nothing; never through a symbolic link; refused where the file system cannot protect it), and the bytes are then written through that same open file, never by opening the name a second time, so they cannot end up in a file or behind a link that someone else put under the name. The bytes are flushed to the disk before the file is closed. It is all or nothing as far as the file system allows: when the file cannot be made or protected, or any of the bytes cannot be written, the call returns false. On Windows it removes the file again, through the open file; should the file system refuse that, the file stays, unfinished. On Linux and macOS it deletes nothing: the file it made is emptied and left. WritePrivateStatus tells a file that is left (-1) from a call that left nothing (0). The call never deletes a file it did not make. To replace a file with new contents, write a new file beside it and move it into place with Rename.**\n\n```function : WritePrivate(n:System.String, data:Byte[]) ~ Bool```\n\n\n\nn: System.String\n\ndata: Byte[]\n\nreturn: Bool\n\n```\nif(System.IO.Filesystem.File->WritePrivate(\"notes.tmp\", \"for my eyes only\"->ToByteArray())) {\n  System.IO.Filesystem.File->Rename(\"notes.tmp\", \"notes.txt\");\n};\n```"]
 				},
 				"WritePrivateStatus": {
-					"descriptions": ["**WritePrivate, with what became of the file when it fails. A failed call removes only a file that it made itself: through the open file on Windows, and on Linux and macOS by its name only while the name is still the file it made. A name that was taken, or that someone else has since put another file under, is never deleted. Do not delete the name yourself after a 0: nothing of this call is there, and what is there is not yours.**\n\n```function : WritePrivateStatus(n:System.String, data:Byte[]) ~ Int```\n\n\n\nn: System.String\n\ndata: Byte[]\n\nreturn: Int"]
+					"descriptions": ["**WritePrivate, with what became of the file when it fails. A failed call removes only a file that it made itself, and only on Windows, through the open file; on Linux and macOS it deletes nothing, and the file it made is left, empty. A name that was taken, or that someone else has since put another file under, is never deleted. Do not delete the name yourself after a 0: nothing of this call is there, and what is there is not yours.**\n\n```function : WritePrivateStatus(n:System.String, data:Byte[]) ~ Int```\n\n\n\nn: System.String\n\ndata: Byte[]\n\nreturn: Int"]
 				}
 			}
 		},
@@ -28714,7 +28714,7 @@
 			"description": "One HTTP or HTTPS exchange whose response body is read as it arrives, for a reply a server writes a piece at a time such as newline-delimited JSON. The request goes out with any method (HEAD and DELETE with a body included), and its body comes from memory or is streamed from a file. Chunked transfer encoding is decoded. Each exchange uses a connection of its own; redirects are not followed and nothing is retried. Server-sent events over HTTPS are read with HttpsClient->StreamPost instead.\n\nReadLine holds a line to Limit->LINE_BYTES (SetLimits changes it), ReadBody the body to Limit->BODY_BYTES (SetBodyLimit) and a chunk-size line to Limit->FRAMING_BYTES; a body that passes one is cut short, see GetError.",
 			"functions": {
 				"AddHeader": {
-					"descriptions": ["**Adds a request header. A name or value that could inject a header line is refused.**\n\n```method : public : AddHeader(name:String, value:String) ~ Nil```\n\n\n\nname: String\n\nvalue: String\n\nreturn: Nil"]
+					"descriptions": ["**Adds a request header. A name or value that could inject a header line is refused, and so are Content-Length and Transfer-Encoding: how the body is framed is the stream's to say, from the body it is given.**\n\n```method : public : AddHeader(name:String, value:String) ~ Nil```\n\n\n\nname: String\n\nvalue: String\n\nreturn: Nil"]
 				},
 				"Close": {
 					"descriptions": ["**Closes the connection. A body not yet read is dropped.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
@@ -28747,7 +28747,7 @@
 					"descriptions": ["**Connects, sends the request and reads the status line and headers**\n\n```method : public : Send(data:Byte[], content_type:String) ~ Bool```\n\n\n\ndata: Byte[]\n\ncontent_type: String\n\nreturn: Bool"]
 				},
 				"SendFile": {
-					"descriptions": ["**As Send, with the body read from a file a block at a time, so a file of any size is sent without being held in memory**\n\n```method : public : SendFile(path:String, content_type:String) ~ Bool```\n\n\n\npath: String\n\ncontent_type: String\n\nreturn: Bool"]
+					"descriptions": ["**As Send, with the body read from a file a block at a time, so a file of any size is sent without being held in memory. The request says how long the file was when it was opened and that many bytes are sent: what is added to it meanwhile is not, and a file that has become shorter fails the call**\n\n```method : public : SendFile(path:String, content_type:String) ~ Bool```\n\n\n\npath: String\n\ncontent_type: String\n\nreturn: Bool"]
 				},
 				"SetBodyLimit": {
 					"descriptions": ["**Sets the largest body ReadBody returns; a larger one is cut short, see GetError. The default is HttpStream->Limit->BODY_BYTES.**\n\n```method : public : SetBodyLimit(max_body:Int) ~ Nil```\n\n\n\nmax_body: Int\n\nreturn: Nil"]
@@ -30736,7 +30736,7 @@
 		"McpAgentTools": [
 			{
 				"bundle": "API.MCP",
-				"file": "mcp.obl"
+				"file": "mcp_agent.obl"
 			}
 		],
 		"McpCall": [
@@ -33134,19 +33134,19 @@
 		"AgentActorBehavior": [
 			{
 				"bundle": "System.Actor",
-				"file": "actor.obl"
+				"file": "actor_agents.obl"
 			}
 		],
 		"AgentActorFactory": [
 			{
 				"bundle": "System.Actor",
-				"file": "actor.obl"
+				"file": "actor_agents.obl"
 			}
 		],
 		"AgentBuilder": [
 			{
 				"bundle": "System.Actor",
-				"file": "actor.obl"
+				"file": "actor_agents.obl"
 			}
 		],
 		"BehaviorFactory": [
@@ -33218,7 +33218,7 @@
 		"Barrier": [
 			{
 				"bundle": "System.Concurrency",
-				"file": "lang.obl"
+				"file": "concurrent.obl"
 			}
 		],
 		"Condition": [
@@ -33230,31 +33230,31 @@
 		"CountDownLatch": [
 			{
 				"bundle": "System.Concurrency",
-				"file": "lang.obl"
+				"file": "concurrent.obl"
 			}
 		],
 		"Monitor": [
 			{
 				"bundle": "System.Concurrency",
-				"file": "lang.obl"
+				"file": "concurrent.obl"
 			}
 		],
 		"Semaphore": [
 			{
 				"bundle": "System.Concurrency",
-				"file": "lang.obl"
+				"file": "concurrent.obl"
 			}
 		],
 		"Task": [
 			{
 				"bundle": "System.Concurrency",
-				"file": "lang.obl"
+				"file": "concurrent.obl"
 			}
 		],
 		"TaskScope": [
 			{
 				"bundle": "System.Concurrency",
-				"file": "lang.obl"
+				"file": "concurrent.obl"
 			}
 		],
 		"Thread": [
@@ -34040,13 +34040,13 @@
 		"RagAnthropicGenerator": [
 			{
 				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
+				"file": "rag_adapters.obl"
 			}
 		],
 		"RagBertEmbedder": [
 			{
 				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
+				"file": "rag_adapters.obl"
 			}
 		],
 		"RagChunk": [
@@ -34064,7 +34064,7 @@
 		"RagClipImageEmbedder": [
 			{
 				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
+				"file": "rag_adapters.obl"
 			}
 		],
 		"RagEmbedder": [
@@ -34076,13 +34076,13 @@
 		"RagGeminiEmbedder": [
 			{
 				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
+				"file": "rag_adapters.obl"
 			}
 		],
 		"RagGeminiGenerator": [
 			{
 				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
+				"file": "rag_adapters.obl"
 			}
 		],
 		"RagGenerator": [
@@ -34112,25 +34112,25 @@
 		"RagOllamaEmbedder": [
 			{
 				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
+				"file": "rag_adapters.obl"
 			}
 		],
 		"RagOllamaGenerator": [
 			{
 				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
+				"file": "rag_adapters.obl"
 			}
 		],
 		"RagOpenAIEmbedder": [
 			{
 				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
+				"file": "rag_adapters.obl"
 			}
 		],
 		"RagOpenAIGenerator": [
 			{
 				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
+				"file": "rag_adapters.obl"
 			}
 		],
 		"RagPipeline": [
@@ -34814,7 +34814,7 @@
 		"DateUtility": [
 			{
 				"bundle": "System.Time",
-				"file": "lang.obl"
+				"file": "misc.obl"
 			}
 		],
 		"CodeFormatter": [
@@ -34856,13 +34856,13 @@
 		"Http2Client": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net.obl"
+				"file": "net_h2.obl"
 			}
 		],
 		"Http3Client": [
 			{
 				"bundle": "Web.HTTP",
-				"file": "net.obl"
+				"file": "net_quic.obl"
 			}
 		],
 		"HttpClient": [
@@ -37649,6 +37649,7 @@
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
 		"StrikeKey": ["API.Google.Gemini.EndPoint"],
 		"StrikeMessage": ["API.Google.Gemini.EndPoint"],
+		"StrikeShortKey": ["Web.HTTP.KeyGuard"],
 		"StrikeSpelled": ["Web.HTTP.KeyGuard"],
 		"Struck": ["API.Anthropic.EndPoint", "API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
 		"StruckHeaders": ["API.OpenAI.EndPoint"],
