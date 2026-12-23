@@ -2824,15 +2824,15 @@ static bool InvalidHandleError()
   return TrapError(Runtime::StackInterpreter::RECOVERED_OTHER, OBJECK_INVALID_HANDLE_MESSAGE);
 }
 
-bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
-                                size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
+bool TrapProcessor::RunTrap(StackProgram* program, size_t* inst,
+                            size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
-  const bool done = RunTrap(program, inst, op_stack, stack_pos, frame);
+  const bool done = ProcessTrap(program, inst, op_stack, stack_pos, frame);
   return HandleTable::TakeBad() ? InvalidHandleError() : done;
 }
 
-bool TrapProcessor::RunTrap(StackProgram* program, size_t* inst,
-                            size_t* &op_stack, size_t* &stack_pos, StackFrame* frame) {
+bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
+                                size_t* &op_stack, size_t* &stack_pos, StackFrame* frame) {
   const INT64_VALUE id = (INT64_VALUE)PopInt(op_stack, stack_pos);
   switch(id) {
   case LOAD_CLS_INST_ID:

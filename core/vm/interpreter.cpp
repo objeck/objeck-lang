@@ -738,7 +738,7 @@ loop_exit: ;
 
 bool StackInterpreter::ProcessTrap(size_t* &op_stack, size_t* &stack_pos)
 {
-  if(TrapProcessor::ProcessTrap(program, (size_t*)(*stack_frame)->mem[0], op_stack, stack_pos, (*stack_frame))) {
+  if(TrapProcessor::RunTrap(program, (size_t*)(*stack_frame)->mem[0], op_stack, stack_pos, (*stack_frame))) {
     return true;
   }
 
@@ -3796,7 +3796,7 @@ void StackInterpreter::SharedLibraryLoad([[maybe_unused]] StackInstr* instr)
 
 //
 // The thread, lock or library handle an instruction read from an object was not a
-// handle (HandleSlot): the runtime error the traps give (TrapProcessor::ProcessTrap),
+// handle (HandleSlot): the runtime error the traps give (TrapProcessor::RunTrap),
 // recovered under a handler. The instruction has used nothing.
 //
 void StackInterpreter::InvalidHandle(size_t* &stack_pos)
