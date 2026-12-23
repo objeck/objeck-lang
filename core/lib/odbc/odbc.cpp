@@ -878,15 +878,15 @@ extern "C" {
   {
     STATEMENT_ARG(stmt, 1);
     if(!stmt) {
-      APITools_SetIntValue(context, 0, 0);
+      APITools_SetObjectValue(context, 0, nullptr);      // the argument is Nil: there is no Int to set
       return;
     }
 
-    SQLSMALLINT columns;
+    SQLSMALLINT columns = 0;
     SQLRETURN status = SQLNumResultCols(stmt, &columns);
-    if(SQL_FAIL && columns > 0) {
+    if(SQL_FAIL) {
       // ShowError(SQL_HANDLE_STMT, stmt);
-      APITools_SetIntValue(context, 0, 0);
+      APITools_SetObjectValue(context, 0, nullptr);      // the argument is Nil: there is no Int to set
       return;
     }
 
@@ -904,7 +904,7 @@ extern "C" {
       status = SQLDescribeCol(stmt, i + 1, (SQLCHAR*)column_name, SMALL_BUFFER_MAX, &column_name_length,
                               &column_type, &column_size, &column_decimal_digits, &column_nullable);
       if(SQL_FAIL) {
-        APITools_SetIntValue(context, 0, 0);
+        APITools_SetObjectValue(context, 0, nullptr);      // the argument is Nil: there is no Int to set
         return;
       }
 

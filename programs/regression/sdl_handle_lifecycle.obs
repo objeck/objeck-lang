@@ -1,0 +1,164 @@
+# SKIP_ALLOWED: SDL video could not start with the dummy driver
+# EXTRA_LIBS: sdl2
+#~
+SDL frees things of its own accord: a renderer's textures, a window's renderer and
+surface, everything when it quits. The program still has objects for them, and calling
+Destroy() or anything else on one used freed memory. Such an object now stands for
+nothing: SDL reports an error for a use of it, or, where SDL has no way to say so (the
+size of a surface), it is a runtime error, and Destroy() does nothing.
+
+A second object made from the number of one that is gone is a runtime error.
+
+Runs headless, with the dummy driver and a software renderer.
+~#
+use System.IO;
+use Game.SDL2;
+
+class SdlHandleLifecycle {
+	@failures : static : Int;
+
+	New() {
+	}
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"PASS: {$what}"->PrintLine();
+			Console->Flush();
+		}
+		else {
+			"FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : NewWindow() ~ Window {
+		return Window->New("lifecycle", 0, 0, 64, 48, WindowFlags->SDL_WINDOW_HIDDEN);
+	}
+
+	function : NewTexture(renderer : Renderer) ~ Texture {
+		return Texture->New(renderer, PixelValue->SDL_PIXELFORMAT_ARGB8888, TextureAccess->SDL_TEXTUREACCESS_STREAMING, 16, 16);
+	}
+
+	function : Width(texture : Texture) ~ Int {
+		w := IntRef->New(-1);
+		return texture->Query(IntRef->New(), IntRef->New(), w, IntRef->New()) = 0 ? w->Get() : -1;
+	}
+
+	method : public : FreeAgain(number : Int) ~ Nil {
+		Surface->New(number)->Free();
+	}
+
+	method : public : WidthOf(number : Int) ~ Int {
+		return Surface->New(number)->GetW();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		Runtime->SetEnvironmentVariable("SDL_VIDEODRIVER", "dummy");
+		Runtime->SetEnvironmentVariable("SDL_AUDIODRIVER", "dummy");
+		if(Core->Init(SubsystemFlags->SDL_INIT_VIDEO) <> 0) {
+			error := Core->GetError();
+			"SKIP: SDL video could not start with the dummy driver: {$error}"->PrintLine();
+			return;
+		};
+
+		# the renderer goes before its texture
+		surface := Surface->New(0, 40, 20, 32, PixelValue->SDL_PIXELFORMAT_ARGB8888);
+		renderer := Renderer->CreateSoftwareRenderer(surface);
+		texture := NewTexture(renderer);
+		Check("a texture is 16 wide", Width(texture) = 16);
+		renderer->Destroy();
+		Check("a texture whose renderer is gone reports an error", Width(texture) = -1);
+		texture->Destroy();
+		texture->Destroy();
+		Check("Destroy() after its renderer, twice, does nothing", true);
+
+		# what a renderer draws on goes before it
+		renderer := Renderer->CreateSoftwareRenderer(surface);
+		surface->Free();
+		renderer->Clear();
+		renderer->Destroy();
+		Check("a renderer outlives the surface it draws on, and no longer uses it", true);
+
+		# the window goes before its renderer, its texture and its surface
+		window := NewWindow();
+		renderer := Renderer->New(window, -1, RendererFlags->SDL_RENDERER_SOFTWARE);
+		texture := NewTexture(renderer);
+		Check("a window's texture is 16 wide", Width(texture) = 16);
+		window->Destroy();
+		Check("a renderer whose window is gone reports an error", renderer->Clear() <> 0);
+		Check("and so does its texture", Width(texture) = -1);
+		texture->Destroy();
+		renderer->Destroy();
+		window->Destroy();
+
+		window := NewWindow();
+		drawn := window->GetSurface();
+		Check("a window's surface has its size", drawn->GetW() = 64);
+		again := window->GetSurface();
+		Check("asked for twice it is the same one", drawn->GetSurface() = again->GetSurface());
+		window->Destroy();
+		Runtime->ClearError();
+		drawn?->GetW();
+		error := Runtime->GetError();
+		Check("a surface whose window is gone has no size to give ({$error})", error <> Nil & error->Has("Invalid native handle"));
+		drawn->Free();
+
+		# many windows: an address SDL uses again is another window
+		each(i : 50) {
+			window := NewWindow();
+			renderer := Renderer->New(window, -1, RendererFlags->SDL_RENDERER_SOFTWARE);
+			texture := NewTexture(renderer);
+			if(Width(texture) <> 16) {
+				Check("texture {$i} of a window made again", false);
+			};
+			if(i % 3 = 0) { texture->Destroy(); };
+			if(i % 2 = 0) { renderer->Destroy(); };
+			window->Destroy();
+			texture->Destroy();
+			renderer->Destroy();
+		};
+		Check("50 windows, freed in different orders", true);
+
+		# a second object made from the number of a surface that is gone
+		surface := Surface->New(0, 40, 20, 32, PixelValue->SDL_PIXELFORMAT_ARGB8888);
+		number := surface->GetSurface();
+		lifecycle := SdlHandleLifecycle->New();
+		Check("a second object of the same surface works", lifecycle->WidthOf(number) = 40);
+		surface->Free();
+		newer := Surface->New(0, 30, 20, 32, PixelValue->SDL_PIXELFORMAT_ARGB8888);
+		Runtime->ClearError();
+		lifecycle?->WidthOf(number);
+		error := Runtime->GetError();
+		Check("its number after Free() is an error ({$error})", error <> Nil & error->Has("Invalid native handle"));
+		Runtime->ClearError();
+		lifecycle?->FreeAgain(number);
+		error := Runtime->GetError();
+		Check("and freeing it again too ({$error})", error <> Nil & error->Has("Invalid native handle"));
+		Check("the surface made since is untouched", newer->GetW() = 30);
+		newer->Free();
+
+		# events are the program's own
+		event := Event->New();
+		event->Free();
+		event->Free();
+
+		# SDL goes before all of them
+		window := NewWindow();
+		renderer := Renderer->New(window, -1, RendererFlags->SDL_RENDERER_SOFTWARE);
+		texture := NewTexture(renderer);
+		kept := Surface->New(0, 8, 8, 32, PixelValue->SDL_PIXELFORMAT_ARGB8888);
+		Core->Quit();
+		Check("a texture after Core->Quit() reports an error", Width(texture) = -1);
+		texture->Destroy();
+		renderer->Destroy();
+		window->Destroy();
+		Check("a surface is not freed by Core->Quit()", kept->GetW() = 8);
+		kept->Free();
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: SDL objects that outlive what SDL frees"->PrintLine();
+	}
+}

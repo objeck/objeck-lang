@@ -230,6 +230,10 @@ extern "C" {
          size_t* image_obj = opencv_raw_write(image, context);
          APITools_SetObjectValue(context, 0, image_obj);
       }
+      else {
+         // no image, rather than the Int the argument came with
+         APITools_SetObjectValue(context, 0, nullptr);
+      }
    }
 
    // Set video property
