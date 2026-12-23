@@ -292,7 +292,7 @@ bundle API.Inference {
 					return false;
 				};
 
-				root := Wire->ParseResponse(JsonParser->BytesToText(content));
+				root := Wire->ParseResponse(JsonParser->BytesToReplyText(content));
 				if(root = Nil) {
 					return false;
 				};
@@ -352,7 +352,7 @@ bundle API.Inference {
 				return Nil;
 			};
 
-			root := Wire->ParseResponse(JsonParser->BytesToText(content));
+			root := Wire->ParseResponse(JsonParser->BytesToReplyText(content));
 			if(root = Nil) {
 				return Nil;
 			};
@@ -643,7 +643,7 @@ bundle API.Inference {
 				return Nil;
 			};
 
-			return Wire->ParseResponse(JsonParser->BytesToText(content));
+			return Wire->ParseResponse(JsonParser->BytesToReplyText(content));
 		}
 
 		function : ShapeToJson(shape : Int[]) ~ JsonElement {

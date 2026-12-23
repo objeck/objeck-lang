@@ -254,7 +254,7 @@ bundle API.Anthropic {
 
 			# the bytes are checked before they become text: the VM's conversion ends at a NUL, and `{}`, a NUL
 			# and an error document would read as `{}`
-			text := JsonParser->BytesToText(content);
+			text := JsonParser->BytesToReplyText(content);
 			if(text = Nil) {
 				SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
 				return Nil;

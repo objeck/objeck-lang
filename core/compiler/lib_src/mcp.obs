@@ -3647,7 +3647,7 @@ bundle API.MCP {
 				return Nil;
 			};
 
-			text := JsonParser->BytesToText(content);
+			text := JsonParser->BytesToReplyText(content);
 			if(text = Nil) {
 				@last_error := "the reply holds a NUL byte or bytes that are not UTF-8";
 				return Nil;

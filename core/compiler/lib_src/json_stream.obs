@@ -209,7 +209,9 @@ stream->Close();
 		Reads the document as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment
 		is an error, white space is space, tab, line feed and carriage return only (form feed, vertical tab and the white space
 		that String->Trim() takes off are errors, also before and after the document), and NaN, Infinity and -Infinity are numbers,
-		as in Python (GetValue() gives the spelling). The default is unchanged. Call it before the first Next().
+		as in Python (GetValue() gives the spelling). One UTF-8 byte order mark (EF BB BF) at the very start of what a file, a socket or a pipe
+		delivers is skipped, as Python's json.loads(bytes) does; a second one, or one anywhere else, is an error, and so is one that
+		a stream of characters (a plain InputStream) delivers as text, as json.loads(str) has it. The default is unchanged. Call it before the first Next().
 		@param strict true for the strict reading
 		@return this parser
 		```
@@ -1346,6 +1348,12 @@ stream->Close();
 		method : ReadNextLine() ~ Nil {
 			if(<>@eof) {
 				line := ReadSourceLine();
+				# Strict(true) reads bytes (a file, a socket, a pipe) as Python's json.loads(bytes) does: one UTF-8 byte order mark
+				# (EF BB BF, U+FEFF once decoded) at the start of the input is skipped; a second one, or one anywhere else, is read as
+				# the stray character it is
+				if(line <> Nil & @strict & @bytes & @stream_line = 0 & line->Size() > 0 & line->Get(0)->As(Int) = 65279) {
+					line := line->SubString(1, line->Size() - 1);
+				};
 				if(line <> Nil) {
 					if(line->IsEmpty()) {
 						@empty_lines += 1;

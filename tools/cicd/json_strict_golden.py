@@ -6,6 +6,10 @@ refuse the same documents as Python's json.loads. This script builds a corpus of
 style of the RFC 8259 test suites, and mutations of real provider replies from programs/regression/data/live_captures),
 reads each with json.loads, and writes down what Python did: `err`, or `ok` and a fingerprint of the value.
 
+A document is bytes, read as json.loads(bytes) reads them (so one UTF-8 byte order mark at the start is skipped); a row whose
+name starts with "text " is text, read as json.loads(str) reads it (U+FEFF at the start is refused). The test reads the first
+kind with BytesToElementStrict and StreamParser, the second with TextToElementStrict.
+
 The test does the same with the strict mode and compares. Where the two differ on purpose, the row names the reason in KNOWN
 and carries what the strict mode is expected to do instead (the fourth column); the rows are listed in
 docs/AI.md and CHANGELOG.md for a decision.
@@ -77,12 +81,17 @@ def has_constant(v):
     return False
 
 
-def python_says(raw):
-    """err, or ok and the first 16 hex digits of the SHA-256 of the fingerprint; ok~ for a value the test cannot compare"""
+def python_says(raw, is_text=False):
+    """err, or ok and the first 16 hex digits of the SHA-256 of the fingerprint; ok~ for a value the test cannot compare.
+    A document is bytes, read as json.loads(bytes) reads them: one UTF-8 byte order mark at the start is skipped (utf-8-sig, which
+    json.detect_encoding picks); a second one stays and is refused. A document whose name starts with "text " is text, read as
+    json.loads(str) does: U+FEFF at the start is refused."""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return "err", False
+    if not is_text and text.startswith("\ufeff"):
+        text = text[1:]
     try:
         v = json.loads(text, parse_int=Num, parse_float=Num, parse_constant=lambda name: ("C", name))
     except (ValueError, RecursionError):
@@ -227,6 +236,26 @@ def hand_written():
     docs.append(("bytes past 10ffff", b'{"a":"\xf4\x90\x80\x80"}'))
     docs.append(("bytes truncated sequence", b'{"a":"\xe2\x82"}'))
     docs.append(("bytes bom", b'\xef\xbb\xbf{"a":1}'))
+    docs.append(("bytes two boms", b'\xef\xbb\xbf\xef\xbb\xbf{"a":1}'))
+    docs.append(("bytes bom space", b'\xef\xbb\xbf {"a":1}'))
+    docs.append(("bytes space bom", b' \xef\xbb\xbf{"a":1}'))
+    docs.append(("bytes bom only", b'\xef\xbb\xbf'))
+    docs.append(("bytes bom comment", b'\xef\xbb\xbf// c\n{"a":1}'))
+    docs.append(("bytes bom number", b'\xef\xbb\xbf1.5e3'))
+    docs.append(("bytes bom nan", b'\xef\xbb\xbfNaN'))
+    docs.append(("bytes bom in string", b'\xef\xbb\xbf{"a":"\xef\xbb\xbf"}'))
+    docs.append(("bytes bom after value", b'{"a":1}\xef\xbb\xbf'))
+    docs.append(("bytes bom half", b'\xef\xbb{"a":1}'))
+    docs.append(("bytes bom wrong third byte", b'\xef\xbb\xbe{"a":1}'))
+    # text: json.loads(str) refuses U+FEFF at the start; the same characters as bytes (above) are read
+    docs.append(("text bom", '\ufeff{"a":1}'.encode("utf-8")))
+    docs.append(("text two boms", '\ufeff\ufeff{"a":1}'.encode("utf-8")))
+    docs.append(("text bom space", '\ufeff {"a":1}'.encode("utf-8")))
+    docs.append(("text bom only", '\ufeff'.encode("utf-8")))
+    docs.append(("text bom in string", '{"a":"\ufeff"}'.encode("utf-8")))
+    docs.append(("text bom after value", '{"a":1}\ufeff'.encode("utf-8")))
+    docs.append(("text no bom", '{"a":1}'.encode("utf-8")))
+    docs.append(("text no bom nan", 'NaN'.encode("utf-8")))
     docs.append(("bytes utf16 bom", b'\xff\xfe{\x00}\x00'))
     docs.append(("bytes latin1", b'{"a":"\xe9"}'))
     docs.append(("bytes ok 2 3 4", '{"a":"\u00e9\u20ac\U0001F600"}'.encode("utf-8")))
@@ -332,11 +361,12 @@ def rows():
     for name, raw in docs:
         if isinstance(raw, str):
             raw = raw.encode("utf-8", "surrogatepass")
-        key = raw
+        is_text = name.startswith("text ")
+        key = (raw, is_text)
         if key in seen:
             continue
         seen.add(key)
-        says, constant = python_says(raw)
+        says, constant = python_says(raw, is_text)
         ours = says
         why = ""
         if says != "err" and depth(raw) > 64:

@@ -850,7 +850,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			};
 
 			# the bytes are checked before they become text (a NUL ends it, a bad sequence is dropped)
-			text := JsonParser->BytesToText(content);
+			text := JsonParser->BytesToReplyText(content);
 			if(text = Nil) {
 				SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
 				return Nil;

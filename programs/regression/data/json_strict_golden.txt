@@ -66,7 +66,7 @@ ws after ideographic	{"a":1}\xe3\x80\x80	err	err
 ws inside ideographic	{\xe3\x80\x80"a"\xe3\x80\x80:\xe3\x80\x80[1\xe3\x80\x80,\xe3\x80\x802]\xe3\x80\x80}	err	err	
 ws only ideographic	\xe3\x80\x80	err	err	
 ws between literal ideographic	[true\xe3\x80\x80]	err	err	
-ws before bom	\xef\xbb\xbf{"a":1}	err	err	
+ws before bom	\xef\xbb\xbf{"a":1}	ok 7e566df4fa3c786f	ok 7e566df4fa3c786f	
 ws after bom	{"a":1}\xef\xbb\xbf	err	err	
 ws inside bom	{\xef\xbb\xbf"a"\xef\xbb\xbf:\xef\xbb\xbf[1\xef\xbb\xbf,\xef\xbb\xbf2]\xef\xbb\xbf}	err	err	
 ws only bom	\xef\xbb\xbf	err	err	
@@ -706,6 +706,23 @@ bytes overlong	{"a":"\xc0\xaf"}	err	err
 bytes surrogate	{"a":"\xed\xa0\x80"}	err	err	
 bytes past 10ffff	{"a":"\xf4\x90\x80\x80"}	err	err	
 bytes truncated sequence	{"a":"\xe2\x82"}	err	err	
+bytes two boms	\xef\xbb\xbf\xef\xbb\xbf{"a":1}	err	err	
+bytes bom space	\xef\xbb\xbf {"a":1}	ok 7e566df4fa3c786f	ok 7e566df4fa3c786f	
+bytes space bom	 \xef\xbb\xbf{"a":1}	err	err	
+bytes bom comment	\xef\xbb\xbf// c\x0a{"a":1}	err	err	
+bytes bom number	\xef\xbb\xbf1.5e3	ok d1fa3d68acc85854	ok d1fa3d68acc85854	
+bytes bom nan	\xef\xbb\xbfNaN	ok 8a54f35aafe70c7a	ok 8a54f35aafe70c7a	
+bytes bom in string	\xef\xbb\xbf{"a":"\xef\xbb\xbf"}	ok 65bf073293c94468	ok 65bf073293c94468	
+bytes bom half	\xef\xbb{"a":1}	err	err	
+bytes bom wrong third byte	\xef\xbb\xbe{"a":1}	err	err	
+text bom	\xef\xbb\xbf{"a":1}	err	err	
+text two boms	\xef\xbb\xbf\xef\xbb\xbf{"a":1}	err	err	
+text bom space	\xef\xbb\xbf {"a":1}	err	err	
+text bom only	\xef\xbb\xbf	err	err	
+text bom in string	{"a":"\xef\xbb\xbf"}	ok 65bf073293c94468	ok 65bf073293c94468	
+text bom after value	{"a":1}\xef\xbb\xbf	err	err	
+text no bom	{"a":1}	ok 7e566df4fa3c786f	ok 7e566df4fa3c786f	
+text no bom nan	NaN	ok 8a54f35aafe70c7a	ok 8a54f35aafe70c7a	
 bytes utf16 bom	\xff\xfe{\x00}\x00	err	err	
 bytes latin1	{"a":"\xe9"}	err	err	
 bytes ok 2 3 4	{"a":"\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80"}	ok af1a8ac776f5aa70	ok af1a8ac776f5aa70	

@@ -575,6 +575,15 @@ class StrictReadersTest {
 		if(which = 6) {
 			return VT() + doc;
 		};
+		if(which = 8) {
+			return "\uFEFF" + doc;
+		};
+		if(which = 9) {
+			return "\uFEFF\uFEFF" + doc;
+		};
+		if(which = 10) {
+			return doc + "\uFEFF";
+		};
 		# the white space that JSON has: a space, a tab, a line feed and a carriage return
 		return " \t\r\n" + doc + " \r\n";
 	}
@@ -586,7 +595,8 @@ class StrictReadersTest {
 
 	function : VariantName(which : Int) ~ String {
 		names := ["the whole reply", "a comment after the reply", "a comment line before the reply", "a comment inside the reply", "a comment line after the reply",
-			"a form feed after the reply", "a vertical tab before the reply", "the white space that JSON has"];
+			"a form feed after the reply", "a vertical tab before the reply", "the white space that JSON has",
+			"a byte order mark before the reply", "two byte order marks before the reply", "a byte order mark after the reply"];
 		return names[which];
 	}
 
@@ -602,7 +612,7 @@ class StrictReadersTest {
 		names := ["Anthropic", "Gemini", "Ollama", "OpenAI chat", "OpenAI Transcribe", "OpenAI TranscribeJson"];
 		none : Byte[];
 		each(who : 6) {
-			each(which : 8) {
+			each(which : 11) {
 				text := Variant(valid[who], which);
 				Fixture->Set(Reply(text->ToByteArray(), "application/json"));
 				took := false;
@@ -624,9 +634,10 @@ class StrictReadersTest {
 				else {
 					took := OpenAiTranscribeJson(none);
 				};
-				Check(names[who], VariantName(which), took, which = 0 | which = 7);
-				# the default parser would have read it
-				Check("the default parser", names[who] + ": " + VariantName(which), JsonParser->TextToElement(text) <> Nil, true);
+				# a byte order mark is skipped once, at the start of the bytes: the reply is text on the wire, bytes to the reader
+				Check(names[who], VariantName(which), took, which = 0 | which = 7 | which = 8);
+				# the default parser would have read it (text with U+FEFF in front is refused by it)
+				Check("the default parser", names[who] + ": " + VariantName(which), JsonParser->TextToElement(text) <> Nil, which < 8);
 			};
 		};
 	}
@@ -707,6 +718,16 @@ class StrictReadersTest {
 			"-- {$who}: a stream"->PrintLine();
 			events := Script(provider);
 			Check(who, "the stream as it is", Reads(provider, Body(provider, events)), true);
+
+			# one UTF-8 byte order mark before the stream is not part of it (as Python's json.loads(bytes) and the SSE specification have it);
+			# a second one, or one in the middle of the stream, is a stray character
+			stream_bytes := Body(provider, events)->ToByteArray();
+			Check(who, "a byte order mark before the stream", ReadsBytes(provider, Join(Hex("ef bb bf"), stream_bytes)), true);
+			if(provider >= 5) {
+				# a JSON Lines stream: its first line starts with the second mark, which is no JSON. (A server-sent stream reads that line as a field it
+				# does not know, which its specification has it ignore.)
+				Check(who, "two byte order marks before the stream", ReadsBytes(provider, Join(Hex("ef bb bf ef bb bf"), stream_bytes)), false);
+			};
 
 			places := Vector->New()<IntRef>;
 			places->AddBack(0);

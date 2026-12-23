@@ -13024,7 +13024,7 @@ seconds := EndPoint->GetRetryAfter();
 
 			# a NUL or a byte sequence that is not UTF-8 would be cut or dropped by the conversion, and what
 			# it dropped could be an error: such a reply is not read, and the text says why (it is no JSON)
-			text := JsonParser->BytesToText(content);
+			text := JsonParser->BytesToReplyText(content);
 			if(text = Nil) {
 				return "[the reply holds a NUL byte or bytes that are not UTF-8]";
 			};

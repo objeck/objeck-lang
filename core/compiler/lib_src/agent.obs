@@ -10110,7 +10110,7 @@ backend := ScriptedBackend->New(script);
 			text : String;
 			content := response->GetContent();
 			if(content <> Nil) {
-				text := JsonParser->BytesToText(content);
+				text := JsonParser->BytesToReplyText(content);
 				if(text = Nil) {
 					return AgentOutcome->New(Nil, "the response from {$who} holds a NUL byte or bytes that are not UTF-8");
 				};
