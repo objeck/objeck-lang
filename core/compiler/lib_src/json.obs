@@ -380,7 +380,8 @@ builder->Pop()->ToString()->PrintLine();
 	nowhere inside it. Data.JSON.Stream.StreamParser reads the same documents, with no such limit on nesting.
 	These extensions are for a document that a person writes. What a server sends is read with
 	TextToElementStrict, BytesToElementStrict or Strict(true), which take none of them (no comment, white space of
-	four kinds, nothing trimmed), as Python's json.loads has it.
+	four kinds, nothing trimmed), as Python's json.loads has it, with two differences: nesting is limited to 64 levels, and bytes must be
+	UTF-8, as RFC 8259 requires (Python's json.loads(bytes) also decodes UTF-16 and UTF-32, which are refused here as bytes that are not UTF-8).
 
 	```
 doc := Web.HTTP.HttpsClient->QuickGet(Web.HTTP.Url->New("https://dummyjson.com/carts"));
