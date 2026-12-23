@@ -734,6 +734,10 @@ def main():
              "method flag out of range"),
             ("an image that ends before a method's function flag", entry, [], (ENTRY_SIGNATURE, "function"), "bytecode"),
             ("an image that ends before a method's entry mark", entry, [], (ENTRY_SIGNATURE, "mcp_entry"), "bytecode"),
+            # an instance method whose record says 'function' reads the instance it would not have as a
+            # function: the loader holds every variable a method names to the class it belongs to
+            ("an instance method whose record says 'function'", instance, [(ENTRY_SIGNATURE, "function", 1)], None,
+             "a variable the object's class does not declare"),
         )
         for number, (about, source, changes, cut_at, message) in enumerate(refused):
             made = crafted("refused%d" % number, source, changes, cut_at)
@@ -744,22 +748,6 @@ def main():
                 check("%s is refused when the file is loaded (%s)" % (about, "--mcp" if flags else "no flag"),
                       code == 1 and message in err and "was started" not in err and out.strip() == "",
                       "rc=%s out=%s err=%s" % (code, out, err))
-
-        # An instance method whose record claims to be a function is a file obc did not write: the method
-        # reads the instance it would have as a function, and the loader refuses the file for it, in every
-        # mode and with or without the flag, before anything runs. (It used to be started as the function it
-        # said it was and to end in the VM's error for a Nil reference; the loader now checks every variable
-        # a method names against the class it belongs to, so the file never starts.)
-        liar = crafted("liar", instance, [(ENTRY_SIGNATURE, "function", 1)])
-        if liar:
-            for label, flags, extra in modes:
-                for use in (["--mcp"], []):
-                    code, out, err = run(flags + use + [liar], extra_env=extra)
-                    check("an instance method whose record says 'function' is refused when the file is loaded, not started (%s%s)"
-                          % (label, ", --mcp" if use else ", no flag"),
-                          code == 1 and "Invalid bytecode" in err and "a variable the object's class does not declare" in err
-                          and "was started" not in err and out.strip() == "",
-                          "rc=%s out=%s err=%s" % (code, out, err))
 
         # ---- nothing changes without the flags ----
         code, out, err = run([shop])
