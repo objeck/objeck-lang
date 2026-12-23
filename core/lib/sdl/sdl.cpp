@@ -5635,6 +5635,13 @@ __declspec(dllexport)
     APITools_SetIntValue(context, 0, return_value);
   }
 
+  // A GL call needs a context current on the calling thread. Without one most drivers do
+  // nothing and macOS's ends the process, so every path that reaches GL asks first. Being
+  // loaded is not enough: the pointers stay after the context is gone.
+  static bool objk_gl_current() {
+    return SDL_GL_GetCurrentContext() != nullptr;
+  }
+
   // ==========================================================================
   // OpenGL ("Game.OpenGL", core/compiler/lib_src/sdl_gl.obs)
   // ==========================================================================
@@ -5708,7 +5715,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_version_string(VMContext& context) {
-    const GLubyte* version = glGetString(GL_VERSION);
+    const GLubyte* version = objk_gl_current() ? glGetString(GL_VERSION) : nullptr;
     const std::string return_value = version ? reinterpret_cast<const char*>(version) : "";
     const std::wstring w_return_value = BytesToUnicode(return_value);
     APITools_SetStringValue(context, 0, w_return_value);
@@ -5768,6 +5775,9 @@ __declspec(dllexport)
     const GLclampf b = (GLclampf)APITools_GetFloatValue(context, 2);
     const GLclampf a = (GLclampf)APITools_GetFloatValue(context, 3);
     APITOOLS_ARGS_OK;
+    if(!objk_gl_current()) {
+      return;
+    }
     glClearColor(r, g, b, a);
   }
 
@@ -5775,7 +5785,11 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_clear(VMContext& context) {
-    glClear((GLbitfield)APITools_GetIntValue(context, 0));
+    const GLbitfield mask = (GLbitfield)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glClear(mask);
+    }
   }
 
 #ifdef _WIN32
@@ -5787,6 +5801,9 @@ __declspec(dllexport)
     const GLsizei w = (GLsizei)APITools_GetIntValue(context, 2);
     const GLsizei h = (GLsizei)APITools_GetIntValue(context, 3);
     APITOOLS_ARGS_OK;
+    if(!objk_gl_current()) {
+      return;
+    }
     glViewport(x, y, w, h);
   }
 
@@ -5803,7 +5820,12 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_blend_func(VMContext& context) {
-    glBlendFunc((GLenum)APITools_GetIntValue(context, 0), (GLenum)APITools_GetIntValue(context, 1));
+    const GLenum source = (GLenum)APITools_GetIntValue(context, 0);
+    const GLenum destination = (GLenum)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glBlendFunc(source, destination);
+    }
   }
 
   //
@@ -5813,7 +5835,11 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_cull_face(VMContext& context) {
-    glCullFace((GLenum)APITools_GetIntValue(context, 0));
+    const GLenum mode = (GLenum)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glCullFace(mode);
+    }
   }
 
   //
@@ -5825,7 +5851,11 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_depth_mask(VMContext& context) {
-    glDepthMask(APITools_GetIntValue(context, 0) != 0 ? GL_TRUE : GL_FALSE);
+    const GLboolean write = APITools_GetIntValue(context, 0) != 0 ? GL_TRUE : GL_FALSE;
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glDepthMask(write);
+    }
   }
 
   //
@@ -5836,7 +5866,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_get_error(VMContext& context) {
-    APITools_SetIntValue(context, 0, glGetError());
+    APITools_SetIntValue(context, 0, objk_gl_current() ? glGetError() : 0);
   }
 }
 
@@ -5918,7 +5948,7 @@ static void objk_gl_fail(const std::string& reason) {
 // The reason every function below gives when nothing is loaded. Named once so
 // the six call sites cannot drift apart.
 static const char OBJK_GL_NOT_LOADED[] =
-  "GL functions are not loaded -- call GL->LoadFunctions() after the context is current";
+  "GL functions are not loaded or no context is current -- call GL->LoadFunctions() after the context is current";
 
 // Every entry point is resolved and checked up front, so a driver missing one
 // is reported once by name instead of crashing on first use.
@@ -6256,7 +6286,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_program_create(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->New: ") + OBJK_GL_NOT_LOADED);
       APITools_SetIntValue(context, 0, 0);
       APITools_SetStringValue(context, 3, BytesToUnicode(OBJK_GL_NOT_LOADED));
@@ -6286,7 +6316,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_program_create_tess(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->New (tessellation): ") + OBJK_GL_NOT_LOADED);
       APITools_SetIntValue(context, 0, 0);
       APITools_SetStringValue(context, 5, BytesToUnicode(OBJK_GL_NOT_LOADED));
@@ -6329,8 +6359,8 @@ extern "C" {
     // the count as the program passed it: narrowed first, 2^32 + 3 would read as 3
     const int64_t count = (int64_t)APITools_GetIntValue(context, 0);
     APITOOLS_ARGS_OK;
-    if(!objk_gl_loaded || count < 1 || !objk_gl_has_tessellation()) {
-      objk_gl_fail(!objk_gl_loaded ? std::string("GL->SetPatchVertices: ") + OBJK_GL_NOT_LOADED :
+    if(!objk_gl_loaded || !objk_gl_current() || count < 1 || !objk_gl_has_tessellation()) {
+      objk_gl_fail(!objk_gl_loaded || !objk_gl_current() ? std::string("GL->SetPatchVertices: ") + OBJK_GL_NOT_LOADED :
         count < 1 ? std::string("GL->SetPatchVertices: a patch needs at least one vertex") :
         "GL->SetPatchVertices: tessellation needs OpenGL 4.0 or better; this context is " + objk_gl_version_string());
       APITools_SetIntValue(context, 1, 0);
@@ -6354,7 +6384,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_program_use(VMContext& context) {
-    if(objk_gl_loaded) {
+    if(objk_gl_loaded && objk_gl_current()) {
       objk_glUSEPROGRAM((GLuint)APITools_GetIntValue(context, 0));
     }
   }
@@ -6363,7 +6393,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_program_delete(VMContext& context) {
-    if(objk_gl_loaded) {
+    if(objk_gl_loaded && objk_gl_current()) {
       const GLuint program = (GLuint)APITools_GetIntValue(context, 0);
       if(program) {
         objk_glDELETEPROGRAM(program);
@@ -6385,7 +6415,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_uniform_matrix4(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->SetMatrix4: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -6433,7 +6463,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_uniform_int(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->SetInt: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -6472,7 +6502,7 @@ extern "C" {
 #endif
   void sdl_gl_uniform_exists(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       return;
     }
 
@@ -6490,7 +6520,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_uniform_float(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->SetFloat: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -6522,7 +6552,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_uniform_vec4(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->SetVec4: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -6560,7 +6590,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_uniform_vec3(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->SetVec3: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -6590,7 +6620,7 @@ extern "C" {
   static void objk_gl_free_mesh(size_t native) {
     ObjkMesh* mesh = (ObjkMesh*)native;
     if(mesh) {
-      if(objk_gl_loaded) {
+      if(objk_gl_loaded && objk_gl_current()) {
         if(mesh->ebo) { objk_glDELETEBUFFERS(1, &mesh->ebo); }
         // Its own guard: nesting this inside the ebo one leaked the instance
         // buffer of any mesh that had no index buffer. Harmless today because
@@ -6620,7 +6650,7 @@ extern "C" {
 #endif
   void sdl_gl_mesh_create(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Mesh->New: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -6782,7 +6812,7 @@ extern "C" {
   void sdl_gl_mesh_instances(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
     APITOOLS_ARG(ObjkMesh, mesh, MESH_KIND, 1);
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Mesh->SetInstances: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -6880,7 +6910,7 @@ extern "C" {
 #endif
   void sdl_gl_mesh_draw(VMContext& context) {
     APITOOLS_ARG(ObjkMesh, mesh, MESH_KIND, 0);
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Mesh->Draw: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -6948,7 +6978,7 @@ extern "C" {
   void sdl_gl_texture_from_surface(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
     APITOOLS_ARG(SDL_Surface, source, SURFACE_KIND, 1);
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Texture2D->New: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -7045,7 +7075,7 @@ extern "C" {
     // 0 means the driver does not offer it. Queried rather than assumed: the
     // cap is 16 on most desktop hardware but the spec does not promise it.
     GLfloat largest = 0.0f;
-    if(SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")) {
+    if(objk_gl_current() && SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")) {
       glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &largest);
     }
 
@@ -7056,7 +7086,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_texture_bind(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Texture2D->Bind: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -7074,7 +7104,7 @@ extern "C" {
   void sdl_gl_texture_delete(VMContext& context) {
     const GLuint texture = (GLuint)APITools_GetIntValue(context, 0);
     APITOOLS_ARGS_OK;
-    if(texture) {
+    if(texture && objk_gl_current()) {
       glDeleteTextures(1, &texture);
     }
   }
@@ -7094,7 +7124,7 @@ extern "C" {
 #endif
   void sdl_gl_extensions(VMContext& context) {
     APITools_SetStringValue(context, 0, L"");
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("GL->GetExtensions: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -7130,7 +7160,7 @@ extern "C" {
   static void objk_gl_free_target(size_t native) {
     ObjkRenderTarget* target = (ObjkRenderTarget*)native;
     if(target) {
-      if(objk_gl_loaded) {
+      if(objk_gl_loaded && objk_gl_current()) {
         objk_glDELETEFRAMEBUFFERS(1, &target->framebuffer);
         if(target->depth) {
           objk_glDELETERENDERBUFFERS(1, &target->depth);
@@ -7159,7 +7189,7 @@ extern "C" {
   void sdl_gl_target_create(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
     APITools_SetStringValue(context, 4, L"");
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("RenderTarget->New: ") + OBJK_GL_NOT_LOADED);
       APITools_SetStringValue(context, 4, BytesToUnicode(OBJK_GL_NOT_LOADED));
       return;
@@ -7282,7 +7312,7 @@ extern "C" {
   void sdl_gl_target_create_cube(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
     APITools_SetStringValue(context, 2, L"");
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("PointShadow: ") + OBJK_GL_NOT_LOADED);
       APITools_SetStringValue(context, 2, BytesToUnicode(OBJK_GL_NOT_LOADED));
       return;
@@ -7377,7 +7407,7 @@ extern "C" {
 #endif
   void sdl_gl_target_bind_face(VMContext& context) {
     APITOOLS_ARG(ObjkRenderTarget, target, TARGET_KIND, 0);
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("PointShadow->BeginFace: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -7407,7 +7437,7 @@ extern "C" {
 #endif
   void sdl_gl_target_bind_cube(VMContext& context) {
     APITOOLS_ARG(ObjkRenderTarget, target, TARGET_KIND, 0);
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       return;
     }
 
@@ -7437,7 +7467,7 @@ extern "C" {
 #endif
   void sdl_gl_target_bind(VMContext& context) {
     APITOOLS_ARG(ObjkRenderTarget, target, TARGET_KIND, 0);
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("RenderTarget->Bind: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -7477,22 +7507,34 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_enable(VMContext& context) {
-    glEnable((GLenum)APITools_GetIntValue(context, 0));
+    const GLenum capability = (GLenum)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glEnable(capability);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_polygon_offset(VMContext& context) {
-    glPolygonOffset((GLfloat)APITools_GetFloatValue(context, 0),
-                    (GLfloat)APITools_GetFloatValue(context, 1));
+    const GLfloat factor = (GLfloat)APITools_GetFloatValue(context, 0);
+    const GLfloat units = (GLfloat)APITools_GetFloatValue(context, 1);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glPolygonOffset(factor, units);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_point_size(VMContext& context) {
-    glPointSize((GLfloat)APITools_GetFloatValue(context, 0));
+    const GLfloat size = (GLfloat)APITools_GetFloatValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glPointSize(size);
+    }
   }
 
 #ifdef _WIN32
@@ -7501,6 +7543,9 @@ extern "C" {
   void sdl_gl_line_width(VMContext& context) {
     const GLfloat width = (GLfloat)APITools_GetFloatValue(context, 0);
     APITOOLS_ARGS_OK;
+    if(!objk_gl_current()) {
+      return;
+    }
     glLineWidth(width);
 
     // A CORE profile is allowed to reject anything but 1.0 outright with
@@ -7525,40 +7570,62 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_stencil_func(VMContext& context) {
-    glStencilFunc((GLenum)APITools_GetIntValue(context, 0),
-                  (GLint)APITools_GetIntValue(context, 1),
-                  (GLuint)APITools_GetIntValue(context, 2));
+    const GLenum function = (GLenum)APITools_GetIntValue(context, 0);
+    const GLint reference = (GLint)APITools_GetIntValue(context, 1);
+    const GLuint mask = (GLuint)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glStencilFunc(function, reference, mask);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_stencil_op(VMContext& context) {
-    glStencilOp((GLenum)APITools_GetIntValue(context, 0),
-                (GLenum)APITools_GetIntValue(context, 1),
-                (GLenum)APITools_GetIntValue(context, 2));
+    const GLenum stencil_fail = (GLenum)APITools_GetIntValue(context, 0);
+    const GLenum depth_fail = (GLenum)APITools_GetIntValue(context, 1);
+    const GLenum pass = (GLenum)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glStencilOp(stencil_fail, depth_fail, pass);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_stencil_mask(VMContext& context) {
-    glStencilMask((GLuint)APITools_GetIntValue(context, 0));
+    const GLuint mask = (GLuint)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glStencilMask(mask);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_depth_func(VMContext& context) {
-    glDepthFunc((GLenum)APITools_GetIntValue(context, 0));
+    const GLenum function = (GLenum)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glDepthFunc(function);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_scissor(VMContext& context) {
-    glScissor((GLint)APITools_GetIntValue(context, 0), (GLint)APITools_GetIntValue(context, 1),
-              (GLsizei)APITools_GetIntValue(context, 2), (GLsizei)APITools_GetIntValue(context, 3));
+    const GLint x = (GLint)APITools_GetIntValue(context, 0);
+    const GLint y = (GLint)APITools_GetIntValue(context, 1);
+    const GLsizei width = (GLsizei)APITools_GetIntValue(context, 2);
+    const GLsizei height = (GLsizei)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glScissor(x, y, width, height);
+    }
   }
 
 #ifdef _WIN32
@@ -7566,14 +7633,20 @@ extern "C" {
 #endif
   void sdl_gl_is_enabled(VMContext& context) {
     // glIsEnabled is GL 1.1 as well, so no loaded pointer.
-    APITools_SetIntValue(context, 0, glIsEnabled((GLenum)APITools_GetIntValue(context, 1)) ? 1 : 0);
+    const GLenum capability = (GLenum)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
+    APITools_SetIntValue(context, 0, objk_gl_current() && glIsEnabled(capability) ? 1 : 0);
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_disable(VMContext& context) {
-    glDisable((GLenum)APITools_GetIntValue(context, 0));
+    const GLenum capability = (GLenum)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glDisable(capability);
+    }
   }
 
   //
@@ -7594,7 +7667,9 @@ extern "C" {
     APITOOLS_ARGS_OK;
 
     GLubyte rgba[4] = {0, 0, 0, 0};
-    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if(objk_gl_current()) {
+      glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    }
 
     const size_t packed = ((size_t)rgba[3] << 24) | ((size_t)rgba[0] << 16) |
                           ((size_t)rgba[1] << 8) | (size_t)rgba[2];
