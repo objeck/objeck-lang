@@ -114,6 +114,8 @@ class ProbLimitsTest {
 		Logs();
 		Begin("Parts");
 		Parts();
+		Begin("Counting");
+		Counting();
 
 		if(@fails = 0) {
 			"OK"->PrintLine();
@@ -287,6 +289,15 @@ class ProbLimitsTest {
 		same := Normal->New(0.0, 1.0)->LogProbParts(1.0);
 		Near(same[0] + same[1], -1.4189385332046727, 1.0e-15, "an ordinary density");
 		Check(Normal->New(0.0, 1.0)->LogProbParts(Float->Inf())[0] = Float->NegInf(), "an infinite value");
+	}
+
+	# one observation counts as one toward the limit, however many terms its likelihood is added in
+	function : Counting() ~ Nil {
+		Infer->SetMaxDraws(1);
+		trace := ProbTrace->Sampling(42);
+		Poisson->New(3.0)->Observe(trace, 0, 2);
+		Near(trace->GetLogWeight(), Poisson->New(3.0)->LogProb(2), 1.0e-12, "a Poisson observation under a limit of 1");
+		Infer->SetMaxDraws(1000000);
 	}
 
 	function : Near(got : Float, want : Float, tolerance : Float, what : String) ~ Nil {

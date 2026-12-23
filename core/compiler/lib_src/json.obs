@@ -878,6 +878,12 @@ if(doc <> Nil) {
 				};
 				@input := source->ToCharArray();
 				CheckInput();
+			}
+			else if(<>strict & @strict & @source <> Nil) {
+				# back to the input as the constructor took it: trimmed
+				@input_error := Nil;
+				@input := @source->Trim()->ToCharArray();
+				CheckInput();
 			};
 			@strict := strict;
 			return @self;

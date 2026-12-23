@@ -2037,16 +2037,7 @@ stream->Close();
 			found := -1;
 			more := true;
 			while(found < 0 & more) {
-				# the LF that follows the CR ending the last line belongs to that ending
-				if(@skip_lf & @head < @tail) {
-					if(@pending[@head] = 10) {
-						@head += 1;
-						if(@scan < @head) {
-							@scan := @head;
-						};
-					};
-					@skip_lf := false;
-				};
+				SkipLineFeed();
 
 				while(found < 0 & @scan < @tail) {
 					if(@pending[@scan] = 10 | @pending[@scan] = 13) {
@@ -2128,6 +2119,20 @@ stream->Close();
 			return line;
 		}
 
+		# the LF that follows the CR ending the last line belongs to that ending, whichever
+		# method reads on; it is dropped as soon as it has arrived
+		method : private : SkipLineFeed() ~ Nil {
+			if(@skip_lf & @head < @tail) {
+				if(@pending[@head] = 10) {
+					@head += 1;
+					if(@scan < @head) {
+						@scan := @head;
+					};
+				};
+				@skip_lf := false;
+			};
+		}
+
 		#~
 		Reads what is left of the body
 		@return the bytes, empty when there are none or the body passes the limit, which GetError
@@ -2136,6 +2141,7 @@ stream->Close();
 		method : public : ReadBody() ~ Byte[] {
 			more := true;
 			while(more) {
+				SkipLineFeed();
 				if(@tail - @head > @max_body) {
 					TooLarge("the body is larger than the limit of {$@max_body} bytes");
 					more := false;
@@ -2145,6 +2151,7 @@ stream->Close();
 				};
 			};
 
+			SkipLineFeed();
 			bytes := Byte->New[@tail - @head];
 			if(bytes->Size() > 0) {
 				Runtime->Copy(bytes, 0, @pending, @head, bytes->Size());

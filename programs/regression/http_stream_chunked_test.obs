@@ -366,6 +366,15 @@ class Replies {
 		else if(path->Equals("/both")) {
 			return Head("Transfer-Encoding: Chunked\r\nContent-Length: 3") + ndjson;
 		}
+		else if(path->Equals("/crlf_body")) {
+			return Head("Content-Length: 4") + "a\r\nb";
+		}
+		else if(path->Equals("/crlf_split")) {
+			return Head("Transfer-Encoding: chunked") + Chunked(["a\r", "\nb"]);
+		}
+		else if(path->Equals("/two_feeds")) {
+			return Head("Content-Length: 5") + "a\r\n\nb";
+		}
 		else if(path->Equals("/plain_chunked")) {
 			return Head("Content-Type: text/plain\r\nTransfer-Encoding: Chunked") + Chunked(["hello wo", "rld"]);
 		}
@@ -580,6 +589,11 @@ class HttpStreamChunkedTest {
 	function : HttpStreamCases(cert : String) ~ Nil {
 		both := "{\"n\":1}|{\"n\":2}";
 
+		# the LF of a line ending CR LF belongs to the line, whichever method reads on
+		Check("a line, then the body: the LF is the line's", LineThenBody(cert, "/crlf_body")->Equals("a|b"));
+		Check("a line, then the body: CR and LF in two chunks", LineThenBody(cert, "/crlf_split")->Equals("a|b"));
+		Check("a line, then the body: a second LF is the body's", LineThenBody(cert, "/two_feeds")->Equals("a|\nb"));
+
 		Check("lower case chunked", Lines(cert, "/lower")->Equals(both));
 		Check("lower case chunked: no error", @error = Nil);
 		Check("Chunked", Lines(cert, "/mixed")->Equals(both));
@@ -747,6 +761,22 @@ class HttpStreamChunkedTest {
 		stream->Close();
 
 		return ok;
+	}
+
+	# the first line of `path`, then what ReadBody gives, joined with '|'
+	function : LineThenBody(cert : String, path : String) ~ String {
+		stream := HttpStream->New("GET", Url->New("https://localhost:{$@secure_port}{$path}"));
+		stream->SetCertificate(cert);
+		stream->SetReadTimeout(3000);
+		got := "send failed";
+		if(stream->Send(Nil, Nil)) {
+			line := stream->ReadLine();
+			body := stream->ReadBody()->ToString();
+			got := "{$line}|{$body}";
+		};
+		stream->Close();
+
+		return got;
 	}
 
 	# the first line of `path`, then FinishBody's answer; @elapsed is the time FinishBody took

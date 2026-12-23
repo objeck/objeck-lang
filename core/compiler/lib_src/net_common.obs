@@ -4921,7 +4921,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@tail_read : Int;
 		@tail_clock : System.Time.Timer;
 		@tail_spent : Float;        # seconds the tail has taken, read from the clock
-		@tail_cut : Bool;           # latched: a tail limit ended the body before its end
+		@tail_cut : Bool;           # latched: a tail limit, or a failed read in the tail, ended the body before its end
 		@tail_strict : Bool;        # the tail is a framed body read to its declared end: a limit is an error
 		@end_name : String;         # the name the end mark came under
 		@tail_policy : TailPolicy;  # what may follow the end of the reply, Nil for any event that is whole
@@ -5031,8 +5031,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		#~
 		Checks whether the body was read to its end: the last chunk and its trailer, the
 		declared Content-Length, or, for a body that runs to the close, the close. False
-		while it is still open, after an error, and when a SetTail limit ended a body that
-		runs to the close first.
+		while it is still open, after an error, and when a SetTail limit, or a failed read
+		after SetTail, ended a body that runs to the close first.
 		@return true when the whole body has been read
 		~#
 		method : public : IsBodyComplete() ~ Bool {
@@ -5861,9 +5861,15 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					};
 					Fail("the stream timed out waiting for the server");
 				}
-				else if(@tail_bytes < 0 & <>@is_chunked & @content_length < 0 & <>WebCommon->IsClosed(@socket, read)) {
-					# the read failed (a reset, say): that is not the close such a body ends at
-					Fail("the connection failed before the server closed it");
+				else if(<>@is_chunked & @content_length < 0 & <>WebCommon->IsClosed(@socket, read)) {
+					# the read failed (a reset, say): that is not the close such a body ends at. Once the
+					# reply is in it is no error, but the body was not seen to its end
+					if(@tail_bytes >= 0) {
+						@tail_cut := true;
+					}
+					else {
+						Fail("the connection failed before the server closed it");
+					};
 				};
 				return -1;
 			};

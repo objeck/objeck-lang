@@ -126,6 +126,15 @@ class JsonStrictSyntax {
 			fails += 1;
 		};
 
+		# Strict(false) goes back to the input as it is read by default, white space that Trim()
+		# takes off and all
+		parser := JsonParser->New("{$'\u00a0'}{}{$'\u00a0'}");
+		parser->Strict(true)->Strict(false);
+		if(<>parser->Parse()) {
+			"FAIL Strict(true) then Strict(false): {$(parser->GetError())}"->PrintLine();
+			fails += 1;
+		};
+
 		if(fails = 0) {
 			"PASS: json strict syntax"->PrintLine();
 		}

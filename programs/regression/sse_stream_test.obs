@@ -110,6 +110,40 @@ class Pinger from System.Concurrency.Thread {
 	}
 }
 
+# gives its text and then fails, as a connection that is reset does; its socket never says it closed
+class FailingInput implements System.IO.InputStream {
+	@data : Byte[];
+	@pos : Int;
+
+	New(text : String) {
+		@data := text->ToByteArray();
+	}
+
+	method : public : ReadByte() ~ Byte {
+		return 0;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
+		if(@pos >= @data->Size() | num < 1) {
+			return -1;
+		};
+		buffer[offset] := @data[@pos];
+		@pos += 1;
+		return 1;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int {
+		return -1;
+	}
+
+	method : public : ReadLine() ~ String {
+		return Nil;
+	}
+
+	method : public : Close() ~ Nil {
+	}
+}
+
 class SseStreamTest {
 	@failed : static : Bool;
 	@error : static : String;
@@ -709,6 +743,15 @@ class SseStreamTest {
 		Check("tail cut short of the length: an error", @error <> Nil & <>@complete);
 		Check("tail cut inside a chunk", TailClosed("40\r\ndata: one\n\n", "chunked", Nil)->Equals("one"));
 		Check("tail cut inside a chunk: an error", @error <> Nil & <>@complete);
+
+		# a body that runs to the close, whose connection fails once the reply is in: no error for a
+		# reply that is whole, but the body was not seen to its end
+		failing := SSEStream->New(FailingInput->New("data: one\n\n"), Nil, 200, Nil, Nil, Nil);
+		Check("tail that fails: the event", failing->HasNext() & failing->Next()->GetData()->Equals("one"));
+		failing->SetTail(4096, 3000);
+		failing->Drain();
+		Check("tail that fails: no error", failing->GetError() = Nil);
+		Check("tail that fails: not complete", <>failing->IsBodyComplete());
 	}
 
 	function : Framed(transfer_encoding : String, content_length : String) ~ Bool {

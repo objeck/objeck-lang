@@ -2386,7 +2386,8 @@ arrivals := Poisson->New(4.5)->Draw(trace, 0);   # an Int, 0 or more
 			trace->ScoreProduct(rate_log[0], low->As(Float));
 			trace->ScoreProduct(rate_log[1], high);
 			trace->ScoreProduct(rate_log[1], low->As(Float));
-			trace->Score(0.0 - ProbMath->LogFactorial(value));
+			# (a term of the same observation: Score would count it as another one)
+			trace->ScoreProduct(0.0 - ProbMath->LogFactorial(value), 1.0);
 		}
 
 		#~
