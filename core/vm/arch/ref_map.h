@@ -3735,7 +3735,7 @@
         term.kind = kind;
         term.value = value;
         term.args = args;
-        context->terms.push_back(term);
+        context->terms.push_back(std::move(term));
       }
       return added.first->second;
     }

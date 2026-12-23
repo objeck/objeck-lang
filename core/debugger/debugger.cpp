@@ -2503,7 +2503,7 @@ std::wstring Runtime::Debugger::PrintMethod(StackMethod* method)
       return MethodFormatter::Format(name.substr(0, found + 1) + name.substr(found + trace.size()));
     }
   }
-  return MethodFormatter::Format(name);
+  return MethodFormatter::Format(std::move(name));
 }
 
 bool Runtime::Debugger::FileExists(const std::wstring&file_name, [[maybe_unused]] bool is_exe /*= false*/)
@@ -4502,12 +4502,16 @@ void Runtime::Debugger::ClearProgram(bool clear_loader) {
   is_step_out = false;
   eval_frame = nullptr;
   eval_frame_pos = 0;
-  until_line = -1;
-  until_file.clear();
   run_id = NextRunId();
-  stop_thread = std::thread::id();
-  stop_pos = stop_depth = -1;
-  stop_frame_left = false;
+  {
+    // Tried, not waited for: a thread that did not drain may hold the lock in a stop
+    std::unique_lock<std::recursive_mutex> step_guard(hook_lock, std::try_to_lock);
+    until_line = -1;
+    until_file.clear();
+    stop_thread = std::thread::id();
+    stop_pos = stop_depth = -1;
+    stop_frame_left = false;
+  }
   {
     std::lock_guard<std::recursive_mutex> guard(state_lock);
     hidden_methods.clear();

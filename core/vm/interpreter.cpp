@@ -1761,10 +1761,9 @@ void StackInterpreter::AsyncMthdCall([[maybe_unused]] size_t* &op_stack, size_t*
 
   std::wstring method_name = impl_class->GetName() + L":Run:o.System.Base,";
   StackMethod* called = impl_class->GetMethod(method_name);
-  while(!called && impl_class->GetParent()) {
-    impl_class = impl_class->GetParent();
-    method_name = impl_class->GetName() + L":Run:o.System.Base,";
-    called = impl_class->GetMethod(method_name);
+  for(StackClass* parent = impl_class->GetParent(); !called && parent; parent = parent->GetParent()) {
+    method_name = parent->GetName() + L":Run:o.System.Base,";
+    called = parent->GetMethod(method_name);
   }
   // no Run(Base) anywhere up the hierarchy: the walk used to step off the root
   // and dereference nullptr. System.Concurrency.Thread declares Run(Base)

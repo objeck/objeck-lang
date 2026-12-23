@@ -1254,9 +1254,9 @@ namespace frontend {
     std::unordered_map<Expression*, LibraryMethod*> lib_method_to_string;
 
     StringConcat(std::list<Expression*> e, std::unordered_map<Expression*, Method*> ms, std::unordered_map<Expression*, LibraryMethod*> ls) : Expression(L"", -1, -1) {
-      concat_exprs = e;
-      method_to_string = ms;
-      lib_method_to_string = ls;
+      concat_exprs = std::move(e);
+      method_to_string = std::move(ms);
+      lib_method_to_string = std::move(ls);
       concat = nullptr;
 
       SetEvalType(TypeFactory::Instance()->MakeType(CLASS_TYPE, L"System.String"), true);
@@ -4291,7 +4291,7 @@ namespace frontend {
     }
 
     StringConcat* MakeStringConcat(std::list<Expression*> e, std::unordered_map<Expression*, Method*> ms, std::unordered_map<Expression*, LibraryMethod*> ls) {
-      StringConcat* tmp = new StringConcat(e, ms, ls);
+      StringConcat* tmp = new StringConcat(std::move(e), std::move(ms), std::move(ls));
       expressions.push_back(tmp);
       return tmp;
     }

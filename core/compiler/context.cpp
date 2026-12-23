@@ -9384,7 +9384,7 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
 
   // '@func(x)' in a function, which has no instance to load '@func' from: its frame's
   // instance word is its caller's, and was read as an object of this class
-  if(entry && InvalidStatic(entry) && !capture_lambda) {
+  if(InvalidStatic(entry) && !capture_lambda) {
     ProcessError(static_cast<Expression*>(method_call), L"Cannot reference an instance variable from this context");
     return;
   }
@@ -15589,7 +15589,8 @@ PARSER_NO_INLINE StringConcat* ContextAnalyzer::MakeStringConcat(Expression* exp
   }
 
   // create temporary variable for concat of strings and variables
-  StringConcat* str_concat = TreeFactory::Instance()->MakeStringConcat(concat_exprs, methods_to_string, lib_methods_to_string);
+  StringConcat* str_concat = TreeFactory::Instance()->MakeStringConcat(std::move(concat_exprs), std::move(methods_to_string),
+                                                                          std::move(lib_methods_to_string));
   Type * type = TypeFactory::Instance()->MakeType(CLASS_TYPE, L"System.String");
   // Each concatenation needs its OWN accumulator. EmitStringConcat lowers a
   // concatenation to "allocate a System.String, store it in this slot, then

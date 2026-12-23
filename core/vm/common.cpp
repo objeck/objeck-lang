@@ -15181,6 +15181,7 @@ static bool PrivateFileHasNoOtherAccess([[maybe_unused]] int fd)
 static bool DiscardPrivateFile(const std::string &name, const struct stat &made)
 {
   struct stat named;
+  // coverity[fs_check_call]
   if(lstat(name.c_str(), &named) != 0) {
     return errno == ENOENT;
   }
@@ -15188,6 +15189,7 @@ static bool DiscardPrivateFile(const std::string &name, const struct stat &made)
     return false;
   }
 
+  // coverity[toctou]
   return unlink(name.c_str()) == 0;
 }
 
