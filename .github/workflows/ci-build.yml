@@ -681,6 +681,19 @@ jobs:
           echo "  libobjk_onnx.so: $(stat -c%s libobjk_onnx.so) bytes"
         done
 
+    # The tests that have caught a JIT code-generation fault before, every method compiled, first
+    # and with a small failure cap: a broken JIT stops this leg in minutes instead of after the hour
+    # the full suite takes (the unreachable-code skip dropped labels and crashed 108 tests on every
+    # ARM64 leg, and each one reported only at the end of its pass). Add a test here when it catches one.
+    - name: JIT smoke tests, every method compiled (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      env:
+        OBJECK_JIT_THRESHOLD: "1"
+        REGRESSION_ONLY: "math_bigint math_rational json_class_test checkers_engine collect_sort_stable ml_outlier_mcd nlp_tfidf_native opt_dead_store_chain jit_loop_dead_code core_arithmetic"
+        REGRESSION_MAX_FAILURES: "3"
+      run: ./run_regression.sh ${{ matrix.arch }}
+
     - name: Run regression tests (POSIX)
       if: runner.os != 'Windows'
       working-directory: ./programs/regression
@@ -698,6 +711,8 @@ jobs:
         # Same for the ODBC tests: every leg has the objeck_sqlite_test data
         # source (see "Configure ODBC test DSN"), so a skip is a broken setup.
         OBJECK_REQUIRE_ODBC: "1"
+        # a pass that breaks reports its first failures and stops, not every test after them
+        REGRESSION_MAX_FAILURES: "10"
       run: |
         chmod +x run_regression.sh
         ARCH="${{ matrix.arch }}"
@@ -724,6 +739,7 @@ jobs:
         OBJECK_JIT_THRESHOLD: "1"
         OBJECK_GL_REQUIRED: "1"
         OBJECK_REQUIRE_ODBC: "1"
+        REGRESSION_MAX_FAILURES: "10"
       run: ./run_regression.sh ${{ matrix.arch }}
 
     - name: Run debugger tests (POSIX)
