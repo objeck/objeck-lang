@@ -668,11 +668,6 @@
    "reason": "written for an older library or language version, or wrong on purpose (not recorded which): refused with every library linked too. First error: (1,1): Bundle name 'XML' not defined in program or linked libraries"
   },
   {
-   "source": "programs/tests/prgm78.obs",
-   "refusal": "Class 'X' defined in shared libraries",
-   "reason": "defines a class of a name a library has since taken. First error: (5,2): Class 'FuncRef' defined in shared libraries"
-  },
-  {
    "source": "programs/tests/prgm85.obs",
    "refusal": "Generic type mismatch for class 'X': expected N type parameter(s), got N",
    "reason": "written for an older library or language version, or wrong on purpose (not recorded which): refused with every library linked too. First error: (5,9): Generic type mismatch for class 'Collection.Vector': expected 1 type parameter(s), got 0"

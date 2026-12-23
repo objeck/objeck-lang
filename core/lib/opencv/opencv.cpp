@@ -6,6 +6,7 @@ namespace fs = std::filesystem;
 
 #include <atomic>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -23,12 +24,13 @@ struct BatchJob {
    std::atomic<size_t> next;
    std::vector<std::thread> workers;
    size_t failed;
-   bool joined;
+   std::mutex join_mutex;             // of two threads that wait, one joins the workers
+   std::atomic<bool> joined;
    BatchJob() : size(0), next(0), failed(0), joined(false) {}
 };
 
 static std::mutex batch_mutex;
-static std::map<size_t, BatchJob*> batch_jobs;
+static std::map<size_t, std::shared_ptr<BatchJob> > batch_jobs;
 static size_t batch_next_id = 1;
 
 static void batch_decode_one(BatchJob* job, size_t i) {
@@ -69,6 +71,7 @@ static void batch_worker(BatchJob* job) {
 }
 
 static void batch_join(BatchJob* job) {
+   std::lock_guard<std::mutex> lock(job->join_mutex);
    if(!job->joined) {
       for(size_t t = 0; t < job->workers.size(); ++t) {
          job->workers[t].join();
@@ -84,10 +87,27 @@ static void batch_join(BatchJob* job) {
    }
 }
 
-static BatchJob* batch_find(size_t id) {
+// shared: opencv_batch_free on another thread does not take it from under its reader
+static std::shared_ptr<BatchJob> batch_find(size_t id) {
    std::lock_guard<std::mutex> lock(batch_mutex);
-   std::map<size_t, BatchJob*>::iterator found = batch_jobs.find(id);
+   std::map<size_t, std::shared_ptr<BatchJob> >::iterator found = batch_jobs.find(id);
    return found == batch_jobs.end() ? nullptr : found->second;
+}
+
+// What a VideoCapture or a VideoWriter object holds: a handle (shared/handle_table.h)
+static constexpr HandleTable::Kind CAPTURE_KIND = HandleKind("opencv.capture");
+static constexpr HandleTable::Kind WRITER_KIND = HandleKind("opencv.writer");
+
+static void free_capture(size_t native) {
+   cv::VideoCapture* capture = (cv::VideoCapture*)native;
+   capture->release();
+   delete capture;
+}
+
+static void free_writer(size_t native) {
+   cv::VideoWriter* writer = (cv::VideoWriter*)native;
+   writer->release();
+   delete writer;
 }
 
 extern "C" {
@@ -110,18 +130,17 @@ extern "C" {
       // Take the jobs out under the lock, then join with the lock RELEASED: joining
       // while holding batch_mutex would deadlock against any thread that needs the
       // mutex to finish (opencv_batch_free, batch_find, a new batch).
-      std::map<size_t, BatchJob*> jobs;
+      std::map<size_t, std::shared_ptr<BatchJob> > jobs;
       {
          std::lock_guard<std::mutex> lock(batch_mutex);
          jobs.swap(batch_jobs);
       }
       // nobody can read these results any more: the images not yet started are skipped
-      for(std::map<size_t, BatchJob*>::iterator it = jobs.begin(); it != jobs.end(); ++it) {
+      for(std::map<size_t, std::shared_ptr<BatchJob> >::iterator it = jobs.begin(); it != jobs.end(); ++it) {
          it->second->next = it->second->paths.size();
       }
-      for(std::map<size_t, BatchJob*>::iterator it = jobs.begin(); it != jobs.end(); ++it) {
-         batch_join(it->second);
-         delete it->second;
+      for(std::map<size_t, std::shared_ptr<BatchJob> >::iterator it = jobs.begin(); it != jobs.end(); ++it) {
+         batch_join(it->second.get());
       }
    }
 
@@ -130,9 +149,10 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_get(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          const int prop_id = (int)APITools_GetIntValue(context, 2);
+         APITOOLS_ARGS_OK;
          APITools_SetFloatValue(context, 0, capture->get(prop_id));
       }
    }
@@ -142,10 +162,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_open_id_pref(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          const int device_id = (int)APITools_GetIntValue(context, 2);
          const int pref_id = (int)APITools_GetIntValue(context, 3);
+         APITOOLS_ARGS_OK;
 
          // opening a device or stream can block for seconds; park for it
          bool opened;
@@ -162,9 +183,10 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_open_id(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          const int device_id = (int)APITools_GetIntValue(context, 2);
+         APITOOLS_ARGS_OK;
          bool opened;
          {
             APITools_Parked parked(context);
@@ -179,9 +201,10 @@ extern "C" {
       __declspec(dllexport)
 #endif
    void opencv_open_name(VMContext & context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
-         const std::wstring w_name = APITools_GetStringValue(context, 2);
+         const std::wstring w_name = APITools_GetText(context, 2);
+         APITOOLS_ARGS_OK;
          const std::string name = UnicodeToBytes(w_name);
 
          bool opened;
@@ -198,7 +221,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_read(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          cv::Mat image;
          {
@@ -211,6 +234,10 @@ extern "C" {
          size_t* image_obj = opencv_raw_write(image, context);
          APITools_SetObjectValue(context, 0, image_obj);
       }
+      else {
+         // no image, rather than the Int the argument came with
+         APITools_SetObjectValue(context, 0, nullptr);
+      }
    }
 
    // Set video property
@@ -218,12 +245,13 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_set(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          const int prop_id = (int)APITools_GetIntValue(context, 2);
          const double value = APITools_GetFloatValue(context, 3);
+         APITOOLS_ARGS_OK;
 
-         APITools_SetFloatValue(context, 0, capture->set(prop_id, value));
+         APITools_SetIntValue(context, 0, capture->set(prop_id, value) ? 1 : 0);
       }
    }
 
@@ -232,7 +260,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_is_open(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoCapture, capture, CAPTURE_KIND, 1);
       if(capture) {
          APITools_SetIntValue(context, 0, capture->isOpened());
       }
@@ -243,13 +271,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_release_video_capture(VMContext& context) {
-      cv::VideoCapture* capture = (cv::VideoCapture*)APITools_GetIntValue(context, 0);
-      if(capture) {
-         capture->release();
-
-         delete capture;
-         capture = nullptr;
-      }
+      APITools_CloseHandle(context, CAPTURE_KIND, APITools_GetIntValue(context, 0));
    }
 
    // Load video
@@ -257,8 +279,9 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_new_video_capture(VMContext& context) {
-      const std::wstring w_video_path = APITools_GetStringValue(context, 1);
+      const std::wstring w_video_path = APITools_GetText(context, 1);
       const std::string video_path = UnicodeToBytes(w_video_path);
+      APITOOLS_ARGS_OK;
 
       cv::VideoCapture* capture;
       {
@@ -267,7 +290,10 @@ extern "C" {
          capture = new cv::VideoCapture(video_path);
       }
       if(capture->isOpened()) {
-         APITools_SetIntValue(context, 0, (size_t)capture);
+         APITools_SetIntValue(context, 0, APITools_OpenHandle(CAPTURE_KIND, capture, free_capture));
+      }
+      else {
+         delete capture;
       }
    }
 
@@ -276,10 +302,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_new_video_capture_prop(VMContext& context) {
-      const std::wstring w_video_path = APITools_GetStringValue(context, 1);
+      const std::wstring w_video_path = APITools_GetText(context, 1);
       const std::string video_path = UnicodeToBytes(w_video_path);
 
       const int prop_id = (int)APITools_GetIntValue(context, 2);
+      APITOOLS_ARGS_OK;
 
       cv::VideoCapture* capture;
       {
@@ -287,7 +314,7 @@ extern "C" {
          APITools_Parked parked(context);
          capture = new cv::VideoCapture(video_path, prop_id);
       }
-      APITools_SetIntValue(context, 0, (size_t)capture);
+      APITools_SetIntValue(context, 0, APITools_OpenHandle(CAPTURE_KIND, capture, free_capture));
    }
 
    // Turn on device
@@ -296,6 +323,7 @@ extern "C" {
 #endif
    void opencv_new_video_capture_id(VMContext& context) {
       const int dev_id = (int)APITools_GetIntValue(context, 1);
+      APITOOLS_ARGS_OK;
 
       cv::VideoCapture* capture;
       {
@@ -304,7 +332,10 @@ extern "C" {
          capture = new cv::VideoCapture(dev_id);
       }
       if(capture->isOpened()) {
-         APITools_SetIntValue(context, 0, (size_t)capture);
+         APITools_SetIntValue(context, 0, APITools_OpenHandle(CAPTURE_KIND, capture, free_capture));
+      }
+      else {
+         delete capture;
       }
    }
 
@@ -315,6 +346,7 @@ extern "C" {
    void opencv_new_video_capture_prop_id(VMContext& context) {
       const int dev_id = (int)APITools_GetIntValue(context, 1);
       const int prop_id = (int)APITools_GetIntValue(context, 2);
+      APITOOLS_ARGS_OK;
 
       cv::VideoCapture* capture;
       {
@@ -323,7 +355,10 @@ extern "C" {
          capture = new cv::VideoCapture(dev_id, prop_id);
       }
       if(capture->isOpened()) {
-         APITools_SetIntValue(context, 0, (size_t)capture);
+         APITools_SetIntValue(context, 0, APITools_OpenHandle(CAPTURE_KIND, capture, free_capture));
+      }
+      else {
+         delete capture;
       }
    }
 
@@ -335,9 +370,10 @@ extern "C" {
    void opencv_batch_start(VMContext& context) {
       APITools_SetIntValue(context, 0, 0);
 
-      size_t* array = APITools_GetArrayAddress(APITools_GetObjectValue(context, 1));
+      APITOOLS_ARRAY(array, 1, APITOOLS_STRING_ARRAY);
       const long size = (long)APITools_GetIntValue(context, 2);
       long threads = (long)APITools_GetIntValue(context, 3);
+      APITOOLS_ARGS_OK;
       if(!array || size < 1 || size > 16384) {
          return;
       }
@@ -347,14 +383,13 @@ extern "C" {
          return;
       }
 
-      BatchJob* job = nullptr;
+      std::shared_ptr<BatchJob> job;
       try {
-         job = new BatchJob();
+         job = std::make_shared<BatchJob>();
          job->size = (int)size;
          for(size_t i = 0; i < count; ++i) {
             const wchar_t* path = APITools_GetStringValue(array, i);
             if(!path) {
-               delete job;
                return;
             }
             job->paths.push_back(UnicodeToBytes(path));
@@ -372,7 +407,7 @@ extern "C" {
             threads = (long)count;
          }
          for(long t = 0; t < threads; ++t) {
-            job->workers.push_back(std::thread(batch_worker, job));
+            job->workers.push_back(std::thread(batch_worker, job.get()));
          }
       }
       catch(...) {
@@ -382,7 +417,6 @@ extern "C" {
             for(size_t t = 0; t < job->workers.size(); ++t) {
                job->workers[t].join();
             }
-            delete job;
          }
          return;
       }
@@ -400,7 +434,8 @@ extern "C" {
 #endif
    void opencv_batch_wait(VMContext& context) {
       const size_t id = APITools_GetIntValue(context, 1);
-      BatchJob* job = batch_find(id);
+      APITOOLS_ARGS_OK;
+      const std::shared_ptr<BatchJob> job = batch_find(id);
       if(!job) {
          APITools_SetIntValue(context, 0, (size_t)-1);
          return;
@@ -408,7 +443,7 @@ extern "C" {
 
       {
          APITools_Parked parked(context);
-         batch_join(job);
+         batch_join(job.get());
       }
       APITools_SetIntValue(context, 0, job->failed);
    }
@@ -421,7 +456,8 @@ extern "C" {
    void opencv_batch_get(VMContext& context) {
       const size_t id = APITools_GetIntValue(context, 1);
       const size_t index = APITools_GetIntValue(context, 2);
-      BatchJob* job = batch_find(id);
+      APITOOLS_ARGS_OK;
+      const std::shared_ptr<BatchJob> job = batch_find(id);
       if(!job || !job->joined || index >= job->paths.size() || !job->ok[index]) {
          return;
       }
@@ -429,7 +465,7 @@ extern "C" {
       const size_t bytes = (size_t)job->size * job->size * 3;
       size_t* array = APITools_MakeByteArray(context, bytes);
       memcpy((unsigned char*)(array + 3), &job->pixels[index * bytes], bytes);
-      size_t* holder = APITools_GetObjectValue(context, 0);
+      APITOOLS_ARRAY_REF(holder, 0, APITOOLS_BYTE_ARRAY);
       if(holder) {
          holder[0] = (size_t)array;
          APITools_SetObjectValue(context, 0, holder);
@@ -443,21 +479,20 @@ extern "C" {
 #endif
    void opencv_batch_free(VMContext& context) {
       const size_t id = APITools_GetIntValue(context, 0);
-      BatchJob* job = nullptr;
+      APITOOLS_ARGS_OK;
+      std::shared_ptr<BatchJob> job;
       {
          std::lock_guard<std::mutex> lock(batch_mutex);
-         std::map<size_t, BatchJob*>::iterator found = batch_jobs.find(id);
+         std::map<size_t, std::shared_ptr<BatchJob> >::iterator found = batch_jobs.find(id);
          if(found != batch_jobs.end()) {
             job = found->second;
             batch_jobs.erase(found);
          }
       }
       if(job) {
-         {
-            APITools_Parked parked(context);
-            batch_join(job);
-         }
-         delete job;
+         APITools_Parked parked(context);
+         batch_join(job.get());
+         job.reset();
       }
    }
 
@@ -467,9 +502,14 @@ extern "C" {
 #endif
    void opencv_load_image_bytes(VMContext& context) {
       // get parameters
-      size_t* input_array = (size_t*)APITools_GetArray(context, 1)[0];
+      APITOOLS_ARRAY(input_array, 1, APITOOLS_BYTE_ARRAY);
       const long input_size = (long)APITools_GetArraySize(input_array);
       const unsigned char* input_bytes = (unsigned char*)APITools_GetArray(input_array);
+      if(!input_size) {
+         // no image; imdecode throws for it
+         APITools_SetIntValue(context, 0, 0);
+         return;
+      }
 
       std::vector<uchar> image_data(input_bytes, input_bytes + input_size);
       cv::Mat image = cv::imdecode(image_data, cv::IMREAD_UNCHANGED);
@@ -487,7 +527,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_is_empty_image(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
 
       cv::Mat image = opencv_raw_read(image_obj, context);
       APITools_SetIntValue(context, 0, image.empty());
@@ -498,8 +538,9 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_load_image_path(VMContext& context) {
-      const std::wstring w_image_path = APITools_GetStringValue(context, 1);
+      const std::wstring w_image_path = APITools_GetText(context, 1);
       const std::string image_path = UnicodeToBytes(w_image_path);
+      APITOOLS_ARGS_OK;
 
       cv::Mat image = cv::imread(image_path, cv::IMREAD_COLOR);
       if(image.empty()) {
@@ -516,12 +557,13 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_show_image(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 0);
+      APITOOLS_OBJECT(image_obj, 0, L"API.OpenCV.Image");
 
-      const std::wstring w_title = APITools_GetStringValue(context, 1);
+      const std::wstring w_title = APITools_GetText(context, 1);
       const std::string title = UnicodeToBytes(w_title);
 
       const double scaling = APITools_GetFloatValue(context, 2);
+      APITOOLS_ARGS_OK;
 
       cv::Mat image = opencv_raw_read(image_obj, context);
 
@@ -543,14 +585,15 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_show_image_ms(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 0);
+      APITOOLS_OBJECT(image_obj, 0, L"API.OpenCV.Image");
 
-      const std::wstring w_title = APITools_GetStringValue(context, 1);
+      const std::wstring w_title = APITools_GetText(context, 1);
       const std::string title = UnicodeToBytes(w_title);
 
       const double scaling = APITools_GetFloatValue(context, 2);
 
       const int wait = (int)APITools_GetIntValue(context, 3);
+      APITOOLS_ARGS_OK;
 
       cv::Mat image = opencv_raw_read(image_obj, context);
 
@@ -572,11 +615,12 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_draw_rect(VMContext& context) {
-      size_t* image_in_obj = APITools_GetObjectValue(context, 1);
-      size_t* rect_obj = APITools_GetObjectValue(context, 2);
-      size_t* color_obj = APITools_GetObjectValue(context, 3);
+      APITOOLS_OBJECT(image_in_obj, 1, L"API.OpenCV.Image");
+      APITOOLS_OBJECT(rect_obj, 2, L"API.OpenCV.Rect");
+      APITOOLS_OBJECT(color_obj, 3, L"API.OpenCV.Scalar");
       const long thickness = (long)APITools_GetIntValue(context, 4);
       const long type = (long)APITools_GetIntValue(context, 5);
+      APITOOLS_ARGS_OK;
 
       if(!image_in_obj || !rect_obj || !color_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -610,12 +654,13 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_draw_circle(VMContext& context) {
-      size_t* image_in_obj = APITools_GetObjectValue(context, 1);
-      size_t* pt_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT(image_in_obj, 1, L"API.OpenCV.Image");
+      APITOOLS_OBJECT(pt_obj, 2, L"API.OpenCV.Point");
       const long radius = (long)APITools_GetIntValue(context, 3);
-      size_t* color_obj = APITools_GetObjectValue(context, 4);
+      APITOOLS_OBJECT(color_obj, 4, L"API.OpenCV.Scalar");
       const long thickness = (long)APITools_GetIntValue(context, 5);
       const long type = (long)APITools_GetIntValue(context, 6);
+      APITOOLS_ARGS_OK;
 
       if(!image_in_obj || !pt_obj || !color_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -647,17 +692,18 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_draw_text(VMContext& context) {
-      size_t* image_in_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_in_obj, 1, L"API.OpenCV.Image");
 
-      const std::wstring w_text = APITools_GetStringValue(context, 2);
+      const std::wstring w_text = APITools_GetText(context, 2);
       const std::string text = UnicodeToBytes(w_text);
 
-      size_t* pt_obj = APITools_GetObjectValue(context, 3);
+      APITOOLS_OBJECT(pt_obj, 3, L"API.OpenCV.Point");
       const long font_face = (long)APITools_GetIntValue(context, 4);
       const double scale = APITools_GetFloatValue(context, 5);
-      size_t* color_obj = APITools_GetObjectValue(context, 6);
+      APITOOLS_OBJECT(color_obj, 6, L"API.OpenCV.Scalar");
       const long thickness = (long)APITools_GetIntValue(context, 7);
       const long type = (long)APITools_GetIntValue(context, 8);
+      APITOOLS_ARGS_OK;
 
       if(!image_in_obj || !pt_obj || !color_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -689,11 +735,12 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_resize_image(VMContext& context) {
-      size_t* image_in_obj = APITools_GetObjectValue(context, 1);
-      size_t* size_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT(image_in_obj, 1, L"API.OpenCV.Image");
+      APITOOLS_OBJECT(size_obj, 2, L"API.OpenCV.Size");
       const double fx = APITools_GetFloatValue(context, 3);
       const double fy = APITools_GetFloatValue(context, 4);
       const long interpolation = (long)APITools_GetIntValue(context, 5);
+      APITOOLS_ARGS_OK;
 
       if(!image_in_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -729,8 +776,9 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_cvt_color(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int code = (int)APITools_GetIntValue(context, 2);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -759,10 +807,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_gaussian_blur(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int ksize_w = (int)APITools_GetIntValue(context, 2);
       const int ksize_h = (int)APITools_GetIntValue(context, 3);
       const double sigmaX = APITools_GetFloatValue(context, 4);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -787,8 +836,9 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_median_blur(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int ksize = (int)APITools_GetIntValue(context, 2);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -813,10 +863,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_bilateral_filter(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int d = (int)APITools_GetIntValue(context, 2);
       const double sigmaColor = APITools_GetFloatValue(context, 3);
       const double sigmaSpace = APITools_GetFloatValue(context, 4);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -845,9 +896,10 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_canny(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const double threshold1 = APITools_GetFloatValue(context, 2);
       const double threshold2 = APITools_GetFloatValue(context, 3);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -872,10 +924,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_sobel(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int ddepth = (int)APITools_GetIntValue(context, 2);
       const int dx = (int)APITools_GetIntValue(context, 3);
       const int dy = (int)APITools_GetIntValue(context, 4);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -904,10 +957,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_threshold(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const double thresh = APITools_GetFloatValue(context, 2);
       const double maxval = APITools_GetFloatValue(context, 3);
       const int type = (int)APITools_GetIntValue(context, 4);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -932,12 +986,13 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_adaptive_threshold(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const double maxval = APITools_GetFloatValue(context, 2);
       const int adaptive_method = (int)APITools_GetIntValue(context, 3);
       const int threshold_type = (int)APITools_GetIntValue(context, 4);
       const int block_size = (int)APITools_GetIntValue(context, 5);
       const double C = APITools_GetFloatValue(context, 6);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -966,10 +1021,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_erode(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int shape = (int)APITools_GetIntValue(context, 2);
       const int ksize_w = (int)APITools_GetIntValue(context, 3);
       const int ksize_h = (int)APITools_GetIntValue(context, 4);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -995,10 +1051,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_dilate(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int shape = (int)APITools_GetIntValue(context, 2);
       const int ksize_w = (int)APITools_GetIntValue(context, 3);
       const int ksize_h = (int)APITools_GetIntValue(context, 4);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -1024,11 +1081,12 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_morphology_ex(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int op = (int)APITools_GetIntValue(context, 2);
       const int shape = (int)APITools_GetIntValue(context, 3);
       const int ksize_w = (int)APITools_GetIntValue(context, 4);
       const int ksize_h = (int)APITools_GetIntValue(context, 5);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -1058,9 +1116,10 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_save_image(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
-      const std::wstring w_path = APITools_GetStringValue(context, 2);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
+      const std::wstring w_path = APITools_GetText(context, 2);
       const std::string path = UnicodeToBytes(w_path);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetIntValue(context, 0, 0);
@@ -1082,8 +1141,9 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_flip(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int flip_code = (int)APITools_GetIntValue(context, 2);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -1108,8 +1168,8 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_crop(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
-      size_t* rect_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
+      APITOOLS_OBJECT(rect_obj, 2, L"API.OpenCV.Rect");
 
       if(!image_obj || !rect_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -1139,7 +1199,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_clone(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
 
       if(!image_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -1163,10 +1223,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_convert_image_format(VMContext& context) {
-      size_t* output_holder = APITools_GetArray(context, 0);
+      APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_BYTE_ARRAY);
 
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const size_t output_format = APITools_GetIntValue(context, 2);
+      APITOOLS_ARGS_OK;
 
       cv::Mat image = opencv_raw_read(image_obj, context);
       if(image.empty()) {
@@ -1193,11 +1254,12 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_find_contours(VMContext& context) {
-      size_t* output_holder = APITools_GetArray(context, 0);
+      APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_INT_ARRAY);
 
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const int mode = (int)APITools_GetIntValue(context, 2);
       const int method = (int)APITools_GetIntValue(context, 3);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          output_holder[0] = 0;
@@ -1248,11 +1310,12 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_draw_contours(VMContext& context) {
-      size_t* image_in_obj = APITools_GetObjectValue(context, 1);
-      size_t* contours_array = (size_t*)APITools_GetArray(context, 2)[0];
+      APITOOLS_OBJECT(image_in_obj, 1, L"API.OpenCV.Image");
+      APITOOLS_ARRAY(contours_array, 2, APITOOLS_INT_ARRAY);
       const int contour_idx = (int)APITools_GetIntValue(context, 3);
-      size_t* color_obj = APITools_GetObjectValue(context, 4);
+      APITOOLS_OBJECT(color_obj, 4, L"API.OpenCV.Scalar");
       const int thickness = (int)APITools_GetIntValue(context, 5);
+      APITOOLS_ARGS_OK;
 
       if(!image_in_obj || !contours_array || !color_obj) {
          APITools_SetObjectValue(context, 0, 0);
@@ -1296,8 +1359,9 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_contour_area(VMContext& context) {
-      size_t* contours_array = (size_t*)APITools_GetArray(context, 1)[0];
+      APITOOLS_ARRAY(contours_array, 1, APITOOLS_INT_ARRAY);
       const int index = (int)APITools_GetIntValue(context, 2);
+      APITOOLS_ARGS_OK;
 
       if(!contours_array) {
          APITools_SetFloatValue(context, 0, 0.0);
@@ -1334,8 +1398,9 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_bounding_rect(VMContext& context) {
-      size_t* contours_array = (size_t*)APITools_GetArray(context, 1)[0];
+      APITOOLS_ARRAY(contours_array, 1, APITOOLS_INT_ARRAY);
       const int index = (int)APITools_GetIntValue(context, 2);
+      APITOOLS_ARGS_OK;
 
       if(!contours_array) {
          APITools_SetObjectValue(context, 0, 0);
@@ -1383,16 +1448,17 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_new_video_writer(VMContext& context) {
-      const std::wstring w_filename = APITools_GetStringValue(context, 1);
+      const std::wstring w_filename = APITools_GetText(context, 1);
       const std::string filename = UnicodeToBytes(w_filename);
       const int fourcc = (int)APITools_GetIntValue(context, 2);
       const double fps = APITools_GetFloatValue(context, 3);
       const int width = (int)APITools_GetIntValue(context, 4);
       const int height = (int)APITools_GetIntValue(context, 5);
+      APITOOLS_ARGS_OK;
 
       cv::VideoWriter* writer = new cv::VideoWriter(filename, fourcc, fps, cv::Size(width, height));
       if(writer->isOpened()) {
-         APITools_SetIntValue(context, 0, (size_t)writer);
+         APITools_SetIntValue(context, 0, APITools_OpenHandle(WRITER_KIND, writer, free_writer));
       }
       else {
          delete writer;
@@ -1405,8 +1471,8 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_writer_write(VMContext& context) {
-      cv::VideoWriter* writer = (cv::VideoWriter*)APITools_GetIntValue(context, 0);
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_ARG(cv::VideoWriter, writer, WRITER_KIND, 0);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
 
       if(writer && image_obj) {
          cv::Mat image = opencv_raw_read(image_obj, context);
@@ -1421,7 +1487,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_writer_is_open(VMContext& context) {
-      cv::VideoWriter* writer = (cv::VideoWriter*)APITools_GetIntValue(context, 1);
+      APITOOLS_ARG(cv::VideoWriter, writer, WRITER_KIND, 1);
       if(writer) {
          APITools_SetIntValue(context, 0, writer->isOpened() ? 1 : 0);
       }
@@ -1435,12 +1501,7 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_video_writer_release(VMContext& context) {
-      cv::VideoWriter* writer = (cv::VideoWriter*)APITools_GetIntValue(context, 0);
-      if(writer) {
-         writer->release();
-         delete writer;
-         writer = nullptr;
-      }
+      APITools_CloseHandle(context, WRITER_KIND, APITools_GetIntValue(context, 0));
    }
 
    // Compute FourCC code
@@ -1452,6 +1513,7 @@ extern "C" {
       const int c2 = (int)APITools_GetIntValue(context, 2);
       const int c3 = (int)APITools_GetIntValue(context, 3);
       const int c4 = (int)APITools_GetIntValue(context, 4);
+      APITOOLS_ARGS_OK;
 
       const int fourcc = cv::VideoWriter::fourcc((char)c1, (char)c2, (char)c3, (char)c4);
       APITools_SetIntValue(context, 0, fourcc);
@@ -1466,12 +1528,13 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_get_rotation_matrix_2d(VMContext& context) {
-      size_t* output_holder = APITools_GetArray(context, 0);
+      APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_FLOAT_ARRAY);
 
       const double center_x = APITools_GetFloatValue(context, 1);
       const double center_y = APITools_GetFloatValue(context, 2);
       const double angle = APITools_GetFloatValue(context, 3);
       const double scale = APITools_GetFloatValue(context, 4);
+      APITOOLS_ARGS_OK;
 
       cv::Mat mat = cv::getRotationMatrix2D(cv::Point2f((float)center_x, (float)center_y), angle, scale);
 
@@ -1492,10 +1555,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_warp_affine(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
-      size_t* matrix_array = (size_t*)APITools_GetArray(context, 2)[0];
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
+      APITOOLS_ARRAY(matrix_array, 2, APITOOLS_FLOAT_ARRAY);
       const int width = (int)APITools_GetIntValue(context, 3);
       const int height = (int)APITools_GetIntValue(context, 4);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj || !matrix_array) {
          APITools_SetObjectValue(context, 0, 0);
@@ -1528,10 +1592,11 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_warp_perspective(VMContext& context) {
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
-      size_t* matrix_array = (size_t*)APITools_GetArray(context, 2)[0];
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
+      APITOOLS_ARRAY(matrix_array, 2, APITOOLS_FLOAT_ARRAY);
       const int width = (int)APITools_GetIntValue(context, 3);
       const int height = (int)APITools_GetIntValue(context, 4);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj || !matrix_array) {
          APITools_SetObjectValue(context, 0, 0);
@@ -1568,15 +1633,16 @@ extern "C" {
    __declspec(dllexport)
 #endif
    void opencv_normalize(VMContext& context) {
-      size_t* output_holder = APITools_GetArray(context, 0);
+      APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_FLOAT_ARRAY);
 
-      size_t* image_obj = APITools_GetObjectValue(context, 1);
+      APITOOLS_OBJECT(image_obj, 1, L"API.OpenCV.Image");
       const double mean_r = APITools_GetFloatValue(context, 2);
       const double mean_g = APITools_GetFloatValue(context, 3);
       const double mean_b = APITools_GetFloatValue(context, 4);
       const double std_r = APITools_GetFloatValue(context, 5);
       const double std_g = APITools_GetFloatValue(context, 6);
       const double std_b = APITools_GetFloatValue(context, 7);
+      APITOOLS_ARGS_OK;
 
       if(!image_obj) {
          output_holder[0] = 0;

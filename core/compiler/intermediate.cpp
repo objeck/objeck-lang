@@ -797,7 +797,10 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
     if(method->GetMethodType() == NEW_PUBLIC_METHOD || method->GetMethodType() == NEW_PRIVATE_METHOD) {
       rtrn_type_name = imm_klass->GetSelfTypeName();
     }
-    imm_method->SetReturnTypeName(kind == INT_PARM || kind == INT_ARY_PARM ? RETURNS_ENUM : rtrn_type_name);
+    if(kind == INT_PARM || kind == INT_ARY_PARM) {
+      rtrn_type_name = RETURNS_ENUM;
+    }
+    imm_method->SetReturnTypeName(rtrn_type_name);
   }
 
   // the parameters' names as written, and which take a default (#1244)
@@ -3172,7 +3175,7 @@ long IntermediateEmitter::NewArrayTemp(Type* type, bool is_element)
   std::vector<long> &free_temps = free_array_temps[temp_type];
   if(free_temps.empty()) {
     const long temp = NewHiddenLocal(temp_type.first, L"#array#", temp_type.second);
-    array_temp_types[temp] = temp_type;
+    array_temp_types[temp] = std::move(temp_type);
     return temp;
   }
 

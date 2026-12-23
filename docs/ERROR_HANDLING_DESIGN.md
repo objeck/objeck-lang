@@ -186,6 +186,11 @@ finally {
   of them goes on. A `try` sits on the emitter's exit stack beside `critical` sections. A
   `return`, `break` or `continue` that leaves it closes the region still open, then emits
   the `finally` statements, innermost first, as `leaving` does for a return.
+- **Locks:** an error skips the end of each `critical` section it leaves, so the VM releases
+  the locks. A region records how many locks the thread holds where it begins
+  (`TryHandlerState::locks_held`), and the recovery releases those taken since. A section
+  opened outside the region keeps its lock, and a `finally` or a clause inside a section
+  runs under it. `Condition->Wait` puts the lock back at the place it had.
 - **Found on the way:**
   - The emitter counts string literals to decide when two must be swapped. A returned
     literal was still counted when the first literal of a `leaving` block (or of `finally`)

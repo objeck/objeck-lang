@@ -1,0 +1,178 @@
+# SKIP_ALLOWED: no ODBC data source
+# EXTRA_LIBS: odbc
+#~
+A connection that is closed frees its statements. Closing a result set or a prepared
+statement after its connection freed them a second time, and reading from one used freed
+memory. Both now find nothing: a read has no rows, and Close() does nothing.
+
+A result set of a prepared statement that is closed is a runtime error to read from.
+
+Uses the objeck_sqlite_test data source, as odbc_sqlite_test does, or on Windows the
+Access driver for text files, which comes with Office.
+~#
+use System.IO;
+use System.IO.Filesystem;
+use System.Concurrency;
+use Database.ODBC;
+
+class Reader from Thread {
+	@rs : ResultSet;
+	@rows : Int;
+
+	New(rs : ResultSet) {
+		Parent("reader");
+		@rs := rs;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		while(@rs->Next()) {
+			@rs->GetVarchar(2);
+			@rows += 1;
+		};
+	}
+
+	method : public : GetRows() ~ Int {
+		return @rows;
+	}
+}
+
+class OdbcHandleLifecycle {
+	@failures : static : Int;
+	@text : static : Bool;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"PASS: {$what}"->PrintLine();
+			Console->Flush();
+		}
+		else {
+			"FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Connect() ~ Connection {
+		conn := Connection->New("objeck_sqlite_test", "", "");
+		if(<>conn->IsOpen()) {
+			@text := true;
+			conn := Connection->New("Driver={Microsoft Access Text Driver (*.txt, *.csv)};DefaultDir=.;Dbq=.;Extensions=txt;");
+		};
+		return conn;
+	}
+
+	function : TableName() ~ String {
+		id := Runtime->GetProcessId();
+		return @text ? "odbc_life_{$id}.txt" : "odbc_life";
+	}
+
+	# a connection to a data source with a table of 500 rows
+	function : Open() ~ Connection {
+		conn := Connect();
+		if(conn->IsOpen()) {
+			table := TableName();
+			if(@text) {
+				if(<>File->Exists(table)) {
+					out := FileWriter->New(table);
+					out->WriteString("id,name\r\n");
+					each(i : 500) { out->WriteString("{$i},row {$i}\r\n"); };
+					out->Close();
+				};
+			}
+			else {
+				conn->Update("CREATE TABLE {$table} (id INTEGER, name VARCHAR(40))");
+				conn->SetAutoCommit(false);
+				ps := conn->CreateParameterStatement("INSERT INTO {$table} (id, name) VALUES (?, ?)");
+				each(i : 500) {
+					ps->SetInt(1, i);
+					ps->SetVarchar(2, "row {$i}");
+					ps->Update();
+				};
+				ps->Close();
+				conn->Commit();
+			};
+		};
+		return conn;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		conn := Open();
+		if(<>conn->IsOpen()) {
+			error := conn->GetLastError();
+			if(Runtime->HasEnvironmentVariable("OBJECK_REQUIRE_ODBC")) {
+				"FAIL: OBJECK_REQUIRE_ODBC is set but there is no data source ({$error})"->PrintLine();
+				Runtime->Exit(1);
+			};
+			"SKIP: no ODBC data source ({$error})"->PrintLine();
+			return;
+		};
+		table := TableName();
+		all := "SELECT id, name FROM {$table}";
+		one := "SELECT id, name FROM {$table} WHERE id = ?";
+
+		rs := conn->Select(all);
+		Check("a result set has a row", rs->Next() & rs->GetInt(1) = 0);
+		rs->Close();
+		rs->Close();
+		Check("closed twice it has none", <>rs->IsOpen());
+
+		# the connection goes before what it made
+		rs := conn->Select(all);
+		Check("a second one has a row too", rs->Next() & rs->GetVarchar(2)->Equals("row 0"));
+		ps := conn->CreateParameterStatement(one);
+		ps->SetInt(1, 7);
+		found := ps->Select();
+		Check("a prepared one finds its row", found->Next() & found->GetInt("id") = 7);
+		conn->Close();
+		conn->Close();
+		Check("no row after the connection closed", <>rs->Next());
+		rs->GetInt(1);
+		rs->GetVarchar("name");
+		rs->GetColumnInfo();
+		ps->SetInt(1, 8);
+		Check("nor from the prepared statement", <>found->Next());
+		Check("which does not run", ps->Update() = -1);
+		found->Close();
+		ps->Close();
+		rs->Close();
+		rs->Close();
+		ps->Close();
+		Check("closing them after their connection does nothing", true);
+
+		# a statement goes before its result set
+		conn := Open();
+		ps := conn->CreateParameterStatement(one);
+		ps->SetInt(1, 9);
+		found := ps->Select();
+		Check("another finds its row", found->Next() & found->GetInt(1) = 9);
+		ps->Close();
+		found?->Next();
+		error := Runtime->GetError();
+		Check("its result set after the statement closed is an error ({$error})", error <> Nil & error->Has("Invalid native handle"));
+		found->Close();
+		# (a connection's handle and a statement's are not the same thing)
+		Check("an update of no table fails", conn->Update("UPDATE no_such_table SET id = 1") = -1);
+
+		# the connection goes while another thread reads
+		each(i : 10) {
+			rs := conn->Select(all);
+			reader := Reader->New(rs);
+			reader->Execute(Nil);
+			if(i > 4) { Thread->Sleep(1); };
+			conn->Close();
+			reader->Join();
+			rows := reader->GetRows();
+			if(rows > 500) { Check("no more rows than there are ({$rows})", false); };
+			rs->Close();
+			conn := Open();
+		};
+		Check("a connection closed under a reader, 10 times", conn->IsOpen());
+		conn->Close();
+
+		if(@text) { File->Delete(table); };
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ODBC statements that outlive their connection"->PrintLine();
+	}
+}

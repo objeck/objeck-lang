@@ -1,0 +1,29 @@
+#~
+Fixture for run_vm_flag_tests.py section 33: loads the native library named by the first
+argument, under a ?-> when there is a second, and prints what came of it.
+~#
+use System.API;
+
+class VmNativeName {
+	New() {}
+
+	method : public : Load(name : String) ~ Nil {
+		lib := DllProxy->New(name);
+		"loaded {$lib->IsLoaded()}"->PrintLine();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		loader := VmNativeName->New();
+		if(args->Size() > 1) {
+			loader?->Load(args[0]);
+			error := Runtime->GetError();
+			if(error <> Nil) {
+				"recovered: {$error}"->PrintLine();
+			};
+		}
+		else {
+			loader->Load(args[0]);
+		};
+		"still running"->PrintLine();
+	}
+}

@@ -48,7 +48,7 @@ Scanner::Scanner(std::wstring f, bool a, const std::wstring c, bool compiler_wri
   // copy file name
   alt_syntax = a;
   compiler_text = compiler_written;
-  cur_char = L'\0';
+  cur_char = nxt_char = nxt_nxt_char = L'\0';
 
   // create tokens
   for(int i = 0; i < LOOK_AHEAD; ++i) {
@@ -60,7 +60,7 @@ Scanner::Scanner(std::wstring f, bool a, const std::wstring c, bool compiler_wri
 
   // read file into memory
   if(!c.empty()) {
-    filename = f;
+    filename = std::move(f);
     buffer_pos = 0;
     is_first_token = true;
     buffer_size = c.size() + 1;
@@ -77,7 +77,7 @@ Scanner::Scanner(std::wstring f, bool a, const std::wstring c, bool compiler_wri
 #endif
   }
   else {
-    filename = f;
+    filename = std::move(f);
     ReadFile();
   }
   // set line number to 1

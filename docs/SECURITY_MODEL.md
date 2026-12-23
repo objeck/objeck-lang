@@ -25,11 +25,11 @@ neither.
    write any file the process can, open sockets, run shell commands
    (`TrapProcessor::SysCmd` passes its argument to `_wsystem`/`system`,
    `core/vm/common.cpp:4195-4213`), and load native code: `DllProxy->New(name)`
-   appends `name` to the native library directory with no check for path
-   separators and loads the result (`StackInterpreter::SharedLibraryLoad`,
-   `core/vm/interpreter.cpp:3080-3132` for `LoadLibraryW`, `:3198` for
-   `dlopen`), so a name with `../` in it loads any file the process can read
-   that carries the platform's library suffix, which the VM appends. A native library runs in-process with no restriction at
+   loads the file of that name in the native library directory
+   (`StackInterpreter::SharedLibraryLoad`, `core/vm/interpreter.cpp`). A name with
+   `/`, `\` or `..` in it is a runtime error, so the file cannot be one of another
+   directory; that any file placed there loads, whatever its name starts with, is by
+   design. A native library runs in-process with no restriction at
    all (see [native_interface.md](native_interface.md)).
 2. **By lying.** An `.obe` that was not produced by `obc` -- or was edited after
    -- can contain instructions the compiler never emits. The interpreter trusts
@@ -191,6 +191,21 @@ with no value after a `try`), or a rule that was wrong and was dropped: the
 class rules in particular are weaker than first written because of what the
 compiler does in valid programs (the design page says what).
 
+## Native handles
+
+`File`, `Pipe`, the sockets, `Thread`, `ThreadMutex`, `ThreadCondition`, `DllProxy`
+and the SDL, ODBC, OpenCV, ONNX and diagnostics classes keep what they opened in an
+`Int` of their own. That number is a handle, not an address: an index into a table with
+a random 35-bit generation (`core/shared/handle_table.h`), which every use looks up.
+
+- A number that was made up, a handle that was closed, or a handle of something else (a
+  socket's in a `File`) is not found, and the program gets the runtime error
+  `Invalid native handle`, which `?->` recovers from as it does from any other.
+- A handle that is closed while another thread uses it is found by nobody from then
+  on, and what it stands for is freed when that thread is done.
+- A program that guesses has 1 chance in 2^35 per try for one entry. The handle of an
+  object the program can read is no secret from that program.
+
 ## What is still not checked
 
 - **A value whose class the image does not say.** The image records the class of every
@@ -204,15 +219,17 @@ compiler does in valid programs (the design page says what).
   a loader rule. The four traps no library method holds as written
   (`FILE_TEMP_NAME`'s unused word, `SOCK_UDP_BIND`, and the two `*_SRV_CERT`
   traps nothing calls) are typed by count only.
-- **A native handle in an `Int` variable.** `Thread` keeps its thread's handle, `File`
-  its file's and `ThreadMutex` its lock's address in an `Int` of their own. The
-  compiler lets no other class write them; a changed program can store any number
-  there, which every rule about types allows, and the VM then uses it.
+- **What a native library makes of its arguments.** `DllProxy->CallFunction` takes a
+  `Base[]`, so neither the compiler nor the loader knows the class a function expects.
+  The helpers of `lib_api.h` ask the VM when the function reads an argument, and one of
+  another class is a runtime error. All of the bundled libraries read their arguments
+  that way (`run_vm_flag_tests.py`, section 34e, calls every function with objects of the
+  wrong class). What is left: a library of your own that reads a field after
+  `APITools_GetObjectValue` or `APITools_GetArray(context, i)`, or was built with an
+  older header; and a changed file that declares a class of the right name with other
+  fields, which the check does not look at but for the value and array classes.
 - **Values nothing types.** A variable read through a value whose class is not
   said, and an untyped trap's result, may be read through unchecked.
-- **Instructions no path reaches.** The verifier walks the paths of a method;
-  the JIT compiles its instructions in order, the unreachable ones too, and one
-  that pops an empty stack stops the compile with a null dereference.
 - **The dimensions of an array in compiled code.** The interpreter checks that
   an array indexed with several indices has that many dimensions; the compiled
   array access does not, and an `Int[]` can be returned where a `String[,]` is
@@ -221,7 +238,7 @@ compiler does in valid programs (the design page says what).
   bounds-checked while it is read.
 
 So the rule at the top of this page still stands: a crafted `.obe` can still
-corrupt memory, through a trap's arguments, a native handle or a value whose class the image does not say
+corrupt memory, through a trap's arguments, a native library's or a value whose class the image does not say
 ([design/OBE_TYPE_VERIFIER.md](design/OBE_TYPE_VERIFIER.md), section 0).
 
 ---

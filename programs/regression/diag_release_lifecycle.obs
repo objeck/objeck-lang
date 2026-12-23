@@ -1,0 +1,80 @@
+# EXTRA_LIBS: diags,gen_collect
+#~
+An Analysis after Release(). It kept the address of the freed program: releasing it twice
+freed the program twice, and a query, or a release while another thread was asking, used
+freed memory. A released one now answers nothing.
+~#
+use System.Diagnostics;
+use System.Concurrency;
+
+class Asker from Thread {
+	@analysis : Analysis;
+	@answers : Int;
+
+	New(analysis : Analysis) {
+		Parent("asker");
+		@analysis := analysis;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		each(i : 200) {
+			@analysis->GetDiagnostics(BoolRef->New(), "file:///life.obs", "");
+			@answers += 1;
+		};
+	}
+
+	method : public : GetAnswers() ~ Int {
+		return @answers;
+	}
+}
+
+class DiagReleaseLifecycle {
+	@failures : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"PASS: {$what}"->PrintLine();
+		}
+		else {
+			"FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Parse() ~ Analysis {
+		texts := String->New[1, 2];
+		texts[0, 0] := "file:///life.obs";
+		texts[0, 1] := "class Life {\n@count : Int;\nNew() { @count := 0; }\nmethod : public : Add() ~ Int { @count += 1; return @count; }\n}\n";
+		return Analyzer->ParseText(texts);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		analysis := Parse();
+		Check("the source parses", analysis->IsParsed());
+		Check("and has symbols", analysis->GetSymbols("file:///life.obs", "") <> Nil);
+		analysis->Release();
+		analysis->Release();
+		Check("released twice it has no references", analysis->FindReferences("file:///life.obs", 2, 2, "") = Nil);
+		Check("nor a hover", analysis->Hover("file:///life.obs", 1, 7, "", "", "") = Nil);
+		Check("nor references", analysis->FindReferences("file:///life.obs", 1, 7, "") = Nil);
+		analysis->GetDiagnostics(BoolRef->New(), "file:///life.obs", "");
+
+		each(i : 40) {
+			analysis := Parse();
+			asker := Asker->New(analysis);
+			asker->Execute(Nil);
+			if(i % 2 = 0) { Thread->Sleep(1); };
+			analysis->Release();
+			asker->Join();
+			answers := asker->GetAnswers();
+			if(answers <> 200) { Check("{$answers} questions asked", false); };
+		};
+		Check("40 released while another thread asked", true);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: an analysis after Release()"->PrintLine();
+	}
+}

@@ -175,12 +175,45 @@ static std::shared_ptr<ProgramState> TakeProgramState(ParsedProgram* program)
   return state;
 }
 
-// Reads the ParsedProgram out of the diagnostics object the Objeck side passes.
-// Its index differs per entry point, hence the argument.
-static ParsedProgram* ProgramArg(VMContext& context, int index)
+// What an Analysis object holds of its program: a handle (shared/handle_table.h)
+static constexpr HandleTable::Kind PROGRAM_KIND = HandleKind("diags.program");
+
+// The program of the query this thread is answering (SafeCallDiag)
+static thread_local ParsedProgram* s_current_program = nullptr;
+
+// Frees a program that was released, once no query is using it
+static void FreeProgram(size_t native)
 {
-  size_t* prgm_obj = APITools_GetObjectValue(context, index);
-  return prgm_obj ? (ParsedProgram*)prgm_obj[0] : nullptr;
+  ParsedProgram* program = (ParsedProgram*)native;
+
+  // freeing a program frees its Linker too, and that was a share of an edit
+  const std::chrono::steady_clock::time_point release_start = std::chrono::steady_clock::now();
+
+  // Unregister first, so no further request can find this program, then take
+  // its lock: any request already inside one is finished before the AST goes
+  // away, and any request blocked on the lock sees `released` and returns.
+  std::shared_ptr<ProgramState> state = TakeProgramState(program);
+  if(state) {
+    std::lock_guard<std::recursive_mutex> lock(state->mutex);
+    state->released = true;
+    delete state->analyzer;
+    state->analyzer = nullptr;
+    state->lib_path.clear();
+  }
+
+  void* released = (void*)program;
+  delete program;
+  program = nullptr;
+
+  if(TimingEnabled()) {
+    fwprintf(stderr, L"[lsp-timing] release program=%p ms=%.3f\n", released, ElapsedMs(release_start));
+    fflush(stderr);
+  }
+}
+
+static size_t open_program(ParsedProgram* program)
+{
+  return APITools_OpenHandle(PROGRAM_KIND, program, FreeProgram);
 }
 
 // SEH guard: prevents access violations from crashing the LSP server process.
@@ -207,12 +240,20 @@ static inline void SafeCallDiagGuarded(void (*fn)(VMContext&), VMContext& ctx) {
 // Runs a query under the lock of the program it is about. Requests against two
 // different documents no longer wait for each other.
 static void SafeCallDiag(void (*fn)(VMContext&), VMContext& ctx, int prgm_index) {
-  ParsedProgram* program = ProgramArg(ctx, prgm_index);
+  // The program is not freed while this has it. One that was released, before this or
+  // while this waited, has nothing to answer from.
+  size_t* prgm_obj;
+  if(!APITools_GetObjectOf(ctx, prgm_index, APITOOLS_OBJECT_KIND, L"System.Diagnostics.Analysis", prgm_obj)) {
+    return;
+  }
+  const HandleUse use(PROGRAM_KIND, prgm_obj);
+  if(HandleTable::TakeBad()) {
+    APITools_InvalidHandle(ctx);
+    return;
+  }
+  ParsedProgram* program = (ParsedProgram*)use.Native();
   std::shared_ptr<ProgramState> state = GetProgramState(program);
   if(!state) {
-    // No program to guard -- the entry points that reach here allocate nothing
-    // shared, so running unguarded is correct rather than a fallback.
-    SafeCallDiagGuarded(fn, ctx);
     return;
   }
 
@@ -227,6 +268,7 @@ static void SafeCallDiag(void (*fn)(VMContext&), VMContext& ctx, int prgm_index)
   // call -- and those nodes belong to the program being queried. Without this they
   // would land in the per-thread fallback factory and never be freed.
   ScopedProgramFactories scoped_factories(program);
+  s_current_program = program;
   try {
     SafeCallDiagGuarded(fn, ctx);
   }
@@ -235,6 +277,7 @@ static void SafeCallDiag(void (*fn)(VMContext&), VMContext& ctx, int prgm_index)
     // reaches here would unwind through the VM's native-call frame and end the
     // process; the query answers with what it had instead.
   }
+  s_current_program = nullptr;
 }
 
 static inline size_t safe_pos(int p) { return p > 0 ? static_cast<size_t>(p - 1) : 0; }
@@ -342,32 +385,7 @@ extern "C" {
 #endif
   void diag_tree_release(VMContext& context)
   {
-    ParsedProgram* program = (ParsedProgram*)APITools_GetIntValue(context, 0);
-    if(program) {
-      // freeing a program frees its Linker too, and that was a share of an edit
-      const std::chrono::steady_clock::time_point release_start = std::chrono::steady_clock::now();
-
-      // Unregister first, so no further request can find this program, then take
-      // its lock: any request already inside one is finished before the AST goes
-      // away, and any request blocked on the lock sees `released` and returns.
-      std::shared_ptr<ProgramState> state = TakeProgramState(program);
-      if(state) {
-        std::lock_guard<std::recursive_mutex> lock(state->mutex);
-        state->released = true;
-        delete state->analyzer;
-        state->analyzer = nullptr;
-        state->lib_path.clear();
-      }
-
-      void* released = (void*)program;
-      delete program;
-      program = nullptr;
-
-      if(TimingEnabled()) {
-        fwprintf(stderr, L"[lsp-timing] release program=%p ms=%.3f\n", released, ElapsedMs(release_start));
-        fflush(stderr);
-      }
-    }
+    APITools_CloseHandle(context, PROGRAM_KIND, APITools_GetIntValue(context, 0));
   }
 
   //
@@ -378,7 +396,8 @@ extern "C" {
 #endif
   void diag_parse_file(VMContext& context)
   {
-    const std::wstring src_file(APITools_GetStringValue(context, 2));
+    const std::wstring src_file(APITools_GetText(context, 2));
+    APITOOLS_ARGS_OK;
 
     std::vector<std::pair<std::wstring, std::wstring> > programs;
 
@@ -388,9 +407,9 @@ extern "C" {
 
     ParsedProgram* progam = parser.GetProgram();
     ReportParse(progam, parse_start, 1, 0, 0);
-    APITools_SetIntValue(context, 0, (size_t)progam);
+    APITools_SetIntValue(context, 0, open_program(progam));
     APITools_SetIntValue(context, 1, was_parsed ? 1 : 0);
-    APITools_SetIntValue(context, 3, (size_t)parser.GetSymbolTable());
+    APITools_SetIntValue(context, 3, 0);    // was the address of the symbol table, which nothing read
     APITools_SetIntValue(context, 4, HasUserUses(progam));
   }
 
@@ -402,10 +421,10 @@ extern "C" {
 #endif
   void diag_parse_text(VMContext& context)
   {
-    size_t* names_array = APITools_GetArrayAddress(APITools_GetObjectValue(context, 2));
+    APITOOLS_ARRAY(names_array, 2, APITOOLS_STRING_ARRAY);
     const size_t names_array_size = APITools_GetArraySize(names_array);
 
-    size_t* texts_array = APITools_GetArrayAddress(APITools_GetObjectValue(context, 3));
+    APITOOLS_ARRAY(texts_array, 3, APITOOLS_STRING_ARRAY);
     const size_t texts_array_size = APITools_GetArraySize(texts_array);
 
     if(names_array_size > 0 && names_array_size == texts_array_size) {
@@ -432,9 +451,9 @@ extern "C" {
 
       ParsedProgram* progam = parser.GetProgram();
       ReportParse(progam, parse_start, texts.size(), chars, lines);
-      APITools_SetIntValue(context, 0, (size_t)progam);
+      APITools_SetIntValue(context, 0, open_program(progam));
       APITools_SetIntValue(context, 1, was_parsed ? 1 : 0);
-      APITools_SetIntValue(context, 4, (size_t)parser.GetSymbolTable());
+      APITools_SetIntValue(context, 4, 0);    // as in diag_parse_file
       APITools_SetIntValue(context, 5, HasUserUses(progam));
     }
   }
@@ -447,11 +466,15 @@ extern "C" {
 #endif
   void diag_get_diagnosis_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 0);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 0, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 1);
-    const std::wstring lib_path = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 1);
+    const std::wstring lib_path = APITools_GetText(context, 2);
+    APITOOLS_ARGS_OK;
 
     // if parsed
     if(prgm_obj[1]) {
@@ -485,12 +508,16 @@ extern "C" {
 #endif
   void diag_get_symbols_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 0);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 0, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 1);
+    const std::wstring uri = APITools_GetText(context, 1);
 
-    const std::wstring lib_path = APITools_GetStringValue(context, 2);
+    const std::wstring lib_path = APITools_GetText(context, 2);
+    APITOOLS_ARGS_OK;
 
     // if parsed
     bool was_analyzed = false;
@@ -665,14 +692,18 @@ extern "C" {
 #endif
   void diag_find_definition_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int line_num = (int)APITools_GetIntValue(context, 3);
     const int line_pos = (int)APITools_GetIntValue(context, 4);
 
-    const std::wstring lib_path = APITools_GetStringValue(context, 5);
+    const std::wstring lib_path = APITools_GetText(context, 5);
+    APITOOLS_ARGS_OK;
 
     // TODO: check the right file
     Class* klass; Method* method; SymbolTable* table;
@@ -750,14 +781,18 @@ extern "C" {
 #endif
   void diag_find_declaration_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int line_num = (int)APITools_GetIntValue(context, 3);
     const int line_pos = (int)APITools_GetIntValue(context, 4);
 
-    const std::wstring lib_path = APITools_GetStringValue(context, 5);
+    const std::wstring lib_path = APITools_GetText(context, 5);
+    APITOOLS_ARGS_OK;
 
     Class* klass; Method* method; SymbolTable* table;
     if(program->FindMethodOrClass(uri, line_num, klass, method, table)) {
@@ -791,16 +826,20 @@ extern "C" {
 #endif
   void diag_completion_help_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int line_num = (int)APITools_GetIntValue(context, 3);
     const int line_pos = (int)APITools_GetIntValue(context, 4);
 
-    const std::wstring var_str = APITools_GetStringValue(context, 5);
-    const std::wstring mthd_str = APITools_GetStringValue(context, 6);
-    const std::wstring lib_path = APITools_GetStringValue(context, 7);
+    const std::wstring var_str = APITools_GetText(context, 5);
+    const std::wstring mthd_str = APITools_GetText(context, 6);
+    const std::wstring lib_path = APITools_GetText(context, 7);
+    APITOOLS_ARGS_OK;
 
     Class* klass; Method* method; SymbolTable* table;
     if(program->FindMethodOrClass(uri, line_num, klass, method, table)) {
@@ -847,13 +886,17 @@ extern "C" {
 #endif
   void diag_code_action_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int start_line = (int)APITools_GetIntValue(context, 3);
     const int start_char = (int)APITools_GetIntValue(context, 4);
-    const std::wstring cls_var_name = APITools_GetStringValue(context, 5);
+    const std::wstring cls_var_name = APITools_GetText(context, 5);
+    APITOOLS_ARGS_OK;
 
     size_t* code_action_obj = nullptr;
 
@@ -916,16 +959,20 @@ extern "C" {
 #endif
   void diag_hover_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int line_num = (int)APITools_GetIntValue(context, 3);
     const int line_pos = (int)APITools_GetIntValue(context, 4);
 
-    const std::wstring var_str = APITools_GetStringValue(context, 5);
-    const std::wstring mthd_str = APITools_GetStringValue(context, 6);
-    std::wstring lib_path = APITools_GetStringValue(context, 7);
+    const std::wstring var_str = APITools_GetText(context, 5);
+    const std::wstring mthd_str = APITools_GetText(context, 6);
+    std::wstring lib_path = APITools_GetText(context, 7);
+    APITOOLS_ARGS_OK;
     Class* klass = nullptr; Method* method = nullptr; SymbolTable* table = nullptr;
     if(program && program->FindMethodOrClass(uri, line_num, klass, method, table)) {
       if(method) {
@@ -1023,18 +1070,22 @@ extern "C" {
   //
   void diag_signature_help_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
 
     const int line_num = (int)APITools_GetIntValue(context, 3);
     const int line_pos = (int)APITools_GetIntValue(context, 4);
     (void)line_pos;
 
-    const std::wstring var_str = APITools_GetStringValue(context, 5);
-    const std::wstring mthd_str = APITools_GetStringValue(context, 6);
-    const std::wstring lib_path = APITools_GetStringValue(context, 7);
+    const std::wstring var_str = APITools_GetText(context, 5);
+    const std::wstring mthd_str = APITools_GetText(context, 6);
+    const std::wstring lib_path = APITools_GetText(context, 7);
+    APITOOLS_ARGS_OK;
 
     Class* klass; Method* method; SymbolTable* table;
     if(program->FindMethodOrClass(uri, line_num, klass, method, table)) {
@@ -1123,14 +1174,18 @@ extern "C" {
   //
   void diag_code_rename_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 0);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 0, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 1);
+    const std::wstring uri = APITools_GetText(context, 1);
 
     const int line_num = (int)APITools_GetIntValue(context, 2);
     const int line_pos = (int)APITools_GetIntValue(context, 3);
-    const std::wstring lib_path = APITools_GetStringValue(context, 4);
+    const std::wstring lib_path = APITools_GetText(context, 4);
+    APITOOLS_ARGS_OK;
 
     // Slot 5, not 4. Analysis declares @references_results at 4 and
     // @rename_results at 5, and Analysis::CodeRename() returns @rename_results
@@ -1163,14 +1218,18 @@ extern "C" {
 #endif
   void diag_find_references_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 0);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 0, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 1);
+    const std::wstring uri = APITools_GetText(context, 1);
 
     const int line_num = (int)APITools_GetIntValue(context, 2);
     const int line_pos = (int)APITools_GetIntValue(context, 3);
-    const std::wstring lib_path = APITools_GetStringValue(context, 4);
+    const std::wstring lib_path = APITools_GetText(context, 4);
+    APITOOLS_ARGS_OK;
 
     constexpr size_t ANALYSIS_SLOT_REFERENCES_RESULTS = 4;  // Analysis::@references_results
     prgm_obj[ANALYSIS_SLOT_REFERENCES_RESULTS] = (size_t)GetExpressionsCalls(context, program, uri, line_num, line_pos, lib_path);
@@ -1181,13 +1240,17 @@ extern "C" {
   //
   void diag_find_type_definition_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int line_num = (int)APITools_GetIntValue(context, 3);
     const int line_pos = (int)APITools_GetIntValue(context, 4);
-    const std::wstring lib_path = APITools_GetStringValue(context, 5);
+    const std::wstring lib_path = APITools_GetText(context, 5);
+    APITOOLS_ARGS_OK;
 
     Class* klass; Method* method; SymbolTable* table;
     if(program->FindMethodOrClass(uri, line_num, klass, method, table)) {
@@ -1264,13 +1327,17 @@ extern "C" {
   //
   void diag_find_implementation_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int line_num = (int)APITools_GetIntValue(context, 3);
     const int line_pos = (int)APITools_GetIntValue(context, 4);
-    const std::wstring lib_path = APITools_GetStringValue(context, 5);
+    const std::wstring lib_path = APITools_GetText(context, 5);
+    APITOOLS_ARGS_OK;
 
     Class* klass; Method* method; SymbolTable* table;
     if(program->FindMethodOrClass(uri, line_num, klass, method, table)) {
@@ -1409,11 +1476,15 @@ extern "C" {
     // The local-array output pattern (used by InlayHints, OutgoingCalls, etc.)
     // appears unreliable for Result[] casts â€” those tests have never returned
     // non-Nil data so the cast was never exercised.
-    size_t* prgm_obj = APITools_GetObjectValue(context, 0);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 0, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 1);
+    const std::wstring uri = APITools_GetText(context, 1);
     const int line_num = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     // line_pos (slot 3) and lib_path (slot 4) read but unused â€” chain walking
     // only needs the parsed AST, not the analyzer.
 
@@ -1487,13 +1558,17 @@ extern "C" {
   //
   void diag_prepare_call_hierarchy_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int line_num = (int)APITools_GetIntValue(context, 3);
     const int line_pos = (int)APITools_GetIntValue(context, 4);
-    const std::wstring lib_path = APITools_GetStringValue(context, 5);
+    const std::wstring lib_path = APITools_GetText(context, 5);
+    APITOOLS_ARGS_OK;
 
     Class* klass; Method* method; SymbolTable* table;
     if(program->FindMethodOrClass(uri, line_num, klass, method, table)) {
@@ -1547,13 +1622,17 @@ extern "C" {
   //
   void diag_incoming_calls_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int line_num = (int)APITools_GetIntValue(context, 3);
     const int line_pos = (int)APITools_GetIntValue(context, 4);
-    const std::wstring lib_path = APITools_GetStringValue(context, 5);
+    const std::wstring lib_path = APITools_GetText(context, 5);
+    APITOOLS_ARGS_OK;
 
     Class* klass; Method* method; SymbolTable* table;
     if(program->FindMethodOrClass(uri, line_num, klass, method, table)) {
@@ -1639,13 +1718,17 @@ extern "C" {
   //
   void diag_outgoing_calls_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int line_num = (int)APITools_GetIntValue(context, 3);
     const int line_pos = (int)APITools_GetIntValue(context, 4);
-    const std::wstring lib_path = APITools_GetStringValue(context, 5);
+    const std::wstring lib_path = APITools_GetText(context, 5);
+    APITOOLS_ARGS_OK;
 
     Class* klass; Method* method; SymbolTable* table;
     if(program->FindMethodOrClass(uri, line_num, klass, method, table)) {
@@ -1723,13 +1806,17 @@ extern "C" {
   //
   void diag_inlay_hints_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
+    const std::wstring uri = APITools_GetText(context, 2);
     const int start_line = (int)APITools_GetIntValue(context, 3);
     const int end_line = (int)APITools_GetIntValue(context, 4);
-    const std::wstring lib_path = APITools_GetStringValue(context, 5);
+    const std::wstring lib_path = APITools_GetText(context, 5);
+    APITOOLS_ARGS_OK;
 
     std::wstring full_lib_path = L"lang.obl";
     if(!lib_path.empty()) {
@@ -1833,11 +1920,15 @@ extern "C" {
   //
   void diag_semantic_tokens_impl(VMContext& context)
   {
-    size_t* prgm_obj = APITools_GetObjectValue(context, 1);
-    ParsedProgram* program = (ParsedProgram*)prgm_obj[0];
+    APITOOLS_OBJECT(prgm_obj, 1, L"System.Diagnostics.Analysis");
+    ParsedProgram* program = s_current_program;
+    if(!program) {
+      return;
+    }
 
-    const std::wstring uri = APITools_GetStringValue(context, 2);
-    const std::wstring lib_path = APITools_GetStringValue(context, 3);
+    const std::wstring uri = APITools_GetText(context, 2);
+    const std::wstring lib_path = APITools_GetText(context, 3);
+    APITOOLS_ARGS_OK;
 
     std::wstring full_lib_path = L"lang.obl";
     if(!lib_path.empty()) {

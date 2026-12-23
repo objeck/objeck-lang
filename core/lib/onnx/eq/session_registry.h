@@ -4,8 +4,8 @@
 // What this library remembers about each session it opened: which provider, which
 // device, and how many objects (device tensors, IO bindings) still depend on it.
 //
-// The Objeck side hands the native layer a bare Ort::Session* in an Int. That was
-// enough while a session stood alone. A device tensor or an IO binding is different:
+// The Objeck side holds a handle for the Ort::Session (shared/handle_table.h), closed
+// once no thread runs it. That is enough while a session stands alone. A device tensor or an IO binding is different:
 // it carries memory that was allocated through the session's allocator and is freed
 // through it again, so deleting the session first frees it into an allocator that is
 // gone. close_session therefore asks this table, and a session that still has
@@ -105,4 +105,11 @@ static void registry_close(Ort::Session* session) {
       }
    }
    delete session;
+}
+
+// what a Session object holds: a handle, and what its close does
+static constexpr HandleTable::Kind SESSION_KIND = HandleKind("onnx.session");
+
+static void close_session_handle(size_t native) {
+   registry_close((Ort::Session*)native);
 }

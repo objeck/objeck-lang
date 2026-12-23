@@ -8769,11 +8769,12 @@ bundle System.API {
 		@ptr : Int;
 
 		#~
-		<p>Path to the shared library.</p></strong>The file
-		name must start with 'libobjk_'. The file
-		ending should not include the extension
-		name (i.e. .dll, .so, etc.) for portability.
-		@param name shared library path<strong>
+		Loads a shared library from the 'native' directory of
+		the Objeck libraries. By convention the name starts with
+		'libobjk_'. It does not include the extension (.dll, .so,
+		.dylib), which is added. It is a name and not a path: one
+		with '/', '\' or '..' in it is a runtime error.
+		@param name shared library name
 		~#
 		New(name : String) {
 			Parent();

@@ -11251,7 +11251,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
           splices[item.splice].pos = first_pos;
           AgentToolClass tool_class;
           tool_class.file_name = file_name;
-          tool_class.class_name = shape_name;
+          tool_class.class_name = std::move(shape_name);
           tool_class.agent_name = name;
           tool_class.line = first_line;
           tool_class.pos = first_pos;

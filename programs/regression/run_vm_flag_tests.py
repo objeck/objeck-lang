@@ -204,7 +204,7 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     nothing bounded the recursion and it died in the OS (0xC00000FD, SIGSEGV)
     with no output. The same library also reads the VMContext it is handed:
     APITools_GetAbiVersion must report 1 and struct_size must cover every
-    field lib_api.h declares ("abi 1 1").
+    field lib_api.h declares ("abi 2 1").
  19. Transparent huge pages stay off the stacks of the threads the VM starts
     (Linux only). While vm_thread_stack_pages.obs holds 100 idle threads, every
     thread's 8 MB native stack carries the kernel's no-huge-page flag ("nh" in
@@ -774,7 +774,7 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     nothing bounded the recursion and it died in the OS (0xC00000FD, SIGSEGV)
     with no output. The same library also reads the VMContext it is handed:
     APITools_GetAbiVersion must report 1 and struct_size must cover every
-    field lib_api.h declares ("abi 1 1").
+    field lib_api.h declares ("abi 2 1").
  19. Transparent huge pages stay off the stacks of the threads the VM starts
     (Linux only). While vm_thread_stack_pages.obs holds 100 idle threads, every
     thread's 8 MB native stack carries the kernel's no-huge-page flag ("nh" in
@@ -971,6 +971,8 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     (every library shipped today). native_callback/callback_lib.cpp is built four
     ways for this (no export, matching, newer ABI, other toolchain) and
     vm_native_abi.obs loads each.
+    33b: a library is loaded by its name. One with '/', '\' or '..' in it is a
+    runtime error, though a library is where it points; any other name loads.
  34. An exception that leaves the MAIN thread's interpreter while other threads
     run ends the program by its status, never by a crash. Execute's catch used
     to return at once, past the code that stops the program's threads when Main
@@ -1122,6 +1124,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 EXE = ".exe" if os.name == "nt" else ""
@@ -1473,6 +1476,7 @@ def main():
 
     check_native_callback_depth(obc, obr, env, bin_dir)
     check_native_abi_declaration(obc, obr, env, bin_dir)
+    check_native_library_name(obc, obr, env, bin_dir)
 
     check_thread_stack_pages(obc, obr, env, bin_dir)
 
@@ -1529,6 +1533,8 @@ def main():
     check_loader_rejects_malformed(obc, obr, env, bin_dir)
     check_loader_refuses_changed(obc, obr, env, bin_dir)
     check_loader_generic_arguments(obc, obr, env, bin_dir)
+    check_native_handle_words(obc, obr, env, bin_dir)
+    check_library_handle_words(obc, obr, env, bin_dir)
     check_nil_trap_receiver(obc, obr, env, bin_dir)
     check_loader_depth_limit(obc, obr, env, bin_dir)
     check_address_int_array(obc, obr, env, bin_dir)
@@ -2174,6 +2180,12 @@ def build_callback_library(out_dir, name="libobjk_callback_test", defines=()):
     return out, None
 
 
+def header_abi_version():
+    """APITOOLS_ABI_VERSION of core/vm/lib_api.h"""
+    with open(os.path.join(SCRIPT_DIR, "..", "..", "core", "vm", "lib_api.h"), encoding="utf-8") as f:
+        return int(re.search(r"#define\s+APITOOLS_ABI_VERSION\s+\(\(size_t\)(\d+)\)", f.read()).group(1))
+
+
 def check_native_abi_declaration(obc, obr, env, bin_dir):
     # ---- 33. a native library's optional ABI declaration is verified on load ----------
     # A library that exports objk_lib_abi (lib_api.h) is refused when it needs a newer
@@ -2182,8 +2194,7 @@ def check_native_abi_declaration(obc, obr, env, bin_dir):
     # library shipped today), load as before.
     root = os.path.dirname(os.path.dirname(SCRIPT_DIR))
     ver_num = int(re.search(r"#define\s+VER_NUM\s+(\d+)", open(os.path.join(root, "core", "shared", "version.h")).read()).group(1))
-    abi_ver = int(re.search(r"#define\s+APITOOLS_ABI_VERSION\s+\(\(size_t\)(\d+)\)",
-                            open(os.path.join(root, "core", "vm", "lib_api.h")).read()).group(1))
+    abi_ver = header_abi_version()
     scratch = tempfile.mkdtemp(prefix="objeck-abi-")
     try:
         native_dir = os.path.join(scratch, "lib", "native")
@@ -2191,6 +2202,8 @@ def check_native_abi_declaration(obc, obr, env, bin_dir):
         variants = [
             ("libobjk_abi_none", [], True, None),
             ("libobjk_abi_ok", ["OBJK_TEST_ABI_VERSION=%d" % abi_ver, "OBJK_TEST_TOOLCHAIN=%d" % ver_num], True, None),
+            # built with the header of the release before: loads, and its own helpers check less
+            ("libobjk_abi_older", ["OBJK_TEST_ABI_VERSION=%d" % (abi_ver - 1), "OBJK_TEST_TOOLCHAIN=%d" % ver_num], True, None),
             ("libobjk_abi_newer", ["OBJK_TEST_ABI_VERSION=%d" % (abi_ver + 1), "OBJK_TEST_TOOLCHAIN=%d" % ver_num], False,
              "ABI version %d" % (abi_ver + 1)),
             ("libobjk_abi_toolchain", ["OBJK_TEST_ABI_VERSION=%d" % abi_ver, "OBJK_TEST_TOOLCHAIN=%d" % (ver_num - 1)], False,
@@ -2228,6 +2241,54 @@ def check_native_abi_declaration(obc, obr, env, bin_dir):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def check_native_library_name(obc, obr, env, bin_dir):
+    # ---- 33b. a native library is loaded by a name, not by a path ---------------------
+    message = "Invalid native library name"
+    scratch = tempfile.mkdtemp(prefix="objeck-name-")
+    try:
+        # the same library in the directory, below it and beside it: each path does name a file
+        native_dir = os.path.join(scratch, "lib", "native")
+        os.makedirs(native_dir)
+        try:
+            lib, reason = build_callback_library(native_dir, "lib_foo")
+        except RuntimeError as e:
+            check("the library name test library builds", False, str(e))
+            return
+        if not lib:
+            print(f"  [SKIP] native library name: {reason}")
+            return
+        ext = os.path.splitext(lib)[1]
+        for place in (os.path.join(native_dir, "sub"), os.path.join(scratch, "lib")):
+            os.makedirs(place, exist_ok=True)
+            shutil.copy(lib, os.path.join(place, "lib_foo" + ext))
+        for name in ("libobjk_foo", "foo.v2"):
+            shutil.copy(lib, os.path.join(native_dir, name + ext))
+
+        dest = os.path.join(scratch, "vm_native_name.obe")
+        rc, out, err = run([obc, "-src", os.path.join(SCRIPT_DIR, "native_callback", "vm_native_name.obs"), "-dest", dest], env=env, cwd=bin_dir)
+        check("native library name fixture compiles", rc == 0 and os.path.exists(dest), (out + err).decode(errors="replace")[-300:])
+        if rc != 0:
+            return
+        lib_flag = "--lib-path=" + os.path.join(scratch, "lib")
+        for label, flags in (("jit=off", ["--jit=off"]), ("default", []), ("jit=1", ["--jit=1"])):
+            for name in ("lib_foo", "libobjk_foo", "foo.v2"):
+                rc, out, err = run([obr, lib_flag] + flags + [dest, name], env=env, cwd=bin_dir)
+                check(f"the native library '{name}' loads ({label})", rc == 0 and b"loaded true" in out and b"still running" in out,
+                      f"rc={rc} out={out[-160:]!r} stderr={err[-300:]!r}")
+            for name in ("../lib_foo", "..\\lib_foo", "sub/lib_foo", "sub\\lib_foo", "./lib_foo", "/lib_foo", "..", "lib..foo",
+                         os.path.join(native_dir, "lib_foo")):
+                rc, out, err = run([obr, lib_flag] + flags + [dest, name], env=env, cwd=bin_dir)
+                text = err.decode(errors="replace")
+                check(f"the native library name '{os.path.basename(name) if os.path.isabs(name) and len(name) > 12 else name}' is a runtime error ({label})",
+                      rc == 1 and message in text and b"loaded" not in out and b"still running" not in out,
+                      f"rc={rc} out={out[-160:]!r} stderr={text[-300:]!r}")
+                rc, out, err = run([obr, lib_flag] + flags + [dest, name, "guarded"], env=env, cwd=bin_dir)
+                check(f"and one a ?-> recovers ({label})", rc == 0 and b"recovered: " + message.encode() in out and b"still running" in out and b"loaded" not in out,
+                      f"rc={rc} out={out[-200:]!r} stderr={err[-300:]!r}")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def check_native_callback_depth(obc, obr, env, bin_dir):
     # ---- 18. a native library's call back into Objeck is bounded ---------------------
     scratch = tempfile.mkdtemp(prefix="objeck-callback-")
@@ -2255,9 +2316,23 @@ def check_native_callback_depth(obc, obr, env, bin_dir):
         # the VMContext a library is handed names its version and size, so a
         # library built against a newer lib_api.h can tell what an older VM lacks
         rc, out, err = run([obr, lib_flag, dest, "abi"], env=env, cwd=bin_dir)
-        check("a native library reads VMContext abi_version 1 and a struct_size covering its header",
-              rc == 0 and out.strip().endswith(b"abi 1 1"),
+        check("a native library reads the header's abi_version from VMContext and a struct_size covering its header",
+              rc == 0 and out.strip().endswith(b"abi %d 1" % header_abi_version()),
               f"rc={rc} out={out[-160:]!r} stderr={err[-300:]!r}")
+
+        # every helper that reads or writes an argument, with an object of every class
+        arguments = os.path.join(scratch, "vm_native_argument.obe")
+        rc, out, err = run([obc, "-src", os.path.join(SCRIPT_DIR, "native_callback", "vm_native_argument.obs"), "-dest", arguments], env=env, cwd=bin_dir)
+        check("native argument fixture compiles", rc == 0 and os.path.exists(arguments), (out + err).decode(errors="replace")[-300:])
+        for label, flags in (("jit=off", ["--jit=off"]), ("default", []), ("jit=1", ["--jit=1"])) if rc == 0 else ():
+            rc, out, err = run([obr, lib_flag] + flags + [arguments, "libobjk_callback_test"], env=env, cwd=bin_dir, timeout=120)
+            check(f"a native library's helpers read an argument of their own class and refuse any other ({label})",
+                  rc == 0 and out.strip().endswith(b"arguments done, wrong 0"), f"rc={rc} out={out[-400:]!r} stderr={err[-300:]!r}")
+            rc, out, err = run([obr, lib_flag] + flags + [arguments, "libobjk_callback_test", "fatal"], env=env, cwd=bin_dir, timeout=120)
+            check(f"an argument of the wrong class ends a program that does not recover ({label})",
+                  rc == 1 and b"still running" not in out and
+                  b"Invalid argument 2 of a native library function: 'System.IntRef' where a 'System.String' is expected" in err,
+                  f"rc={rc} out={out[-200:]!r} stderr={err[-300:]!r}")
 
         for label, flags in (("jit=off", ["--jit=off"]), ("default", []), ("jit=1", ["--jit=1"])):
             rc, out, err = run([obr, lib_flag] + flags + [dest, "300"], env=env, cwd=bin_dir)
@@ -4261,6 +4336,380 @@ def check_loader_generic_arguments(obc, obr, env, bin_dir):
                     text = err.decode(errors="replace")
                     check(f"the loader refuses another class's method in {name} (-opt {opt}, {label})",
                           loader_refused(rc, text, message if "(" not in name else "a variable the object's class does not declare") and b"generic arguments" not in out, f"rc={rc} out={out[-60:]!r} err={text[-300:]!r}")
+
+
+def handle_word_image(image):
+    """The native_handle_words program with Peek and Poke of each class reading and
+    writing the class's handle word."""
+    import obe_image
+    locl, inst = -3498, -3499
+    _, classes, _ = obe_image.parse(image)
+    names = [m[0] for c in classes if c["name"] == "Words" for m in c["methods"]]
+    for name in names:
+        does = name.split(":")[1]
+        if not does.startswith(("Peek", "Poke")):
+            continue
+        c, start = [(c, m[1]) for c in obe_image.parse(image)[1] for m in c["methods"] if m[0] == name][0]
+        code = obe_image.method_code(image, start, c["debug"])[1]
+        # @handle, @sock or @ctx, the first field; @m0 and @ptr, after a name; @addr, after @sock
+        slot = 1 if does[4:] in ("Mutex", "Library", "Udp") else 0
+        end = [k for k, (which, _, _) in enumerate(code) if which == obe_image.OP["RTRN"]][0]
+        added = [("LOAD_INT_VAR", 0, locl), ("LOAD_INT_VAR", slot, inst), ("ADD_INT",)] if does.startswith("Peek") else \
+                [("LOAD_INT_VAR", 1, locl), ("LOAD_INT_VAR", 0, locl), ("STOR_INT_VAR", slot, inst)]
+        image = with_instructions(image, code, end, added)
+    return image
+
+
+# the kinds of native_handle_words.obs: how many operations each has, and whether it can
+# show a handle used after its close
+HANDLE_WORD_KINDS = (("file", 4, True), ("reader", 7, True), ("pipe", 6, False), ("tcp", 7, True), ("tcp_server", 3, True),
+                     ("tls", 4, False), ("tls_server", 2, False), ("dtls_server", 2, False), ("udp", 4, True),
+                     ("http2", 2, False), ("http3", 2, False), ("mutex", 2, False), ("condition", 3, False),
+                     ("thread", 1, True), ("library", 2, True))
+
+
+def check_native_handle_words(obc, obr, env, bin_dir):
+    # ---- 34c. a word that is not the object's own handle is a runtime error, in every JIT mode ----
+    sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "..", "tools", "fuzz", "loader"))
+    import concurrent.futures
+    src = os.path.join(SCRIPT_DIR, "vm_flag_fixtures", "native_handle_words.obs")
+    message = "Invalid native handle"
+    library = any(os.path.exists(os.path.join(lib, "native", "libobjk_crypto" + ext)) for ext in (".dll", ".so", ".dylib")
+                  for lib in (env.get("OBJECK_LIB_PATH", ""), os.path.join(bin_dir, "..", "lib")))
+    with tempfile.TemporaryDirectory() as scratch:
+        control = os.path.join(scratch, "native_handle_words.obe")
+        rc, out, err = run([obc, "-src", src, "-opt", "s0", "-dest", control], env=env, cwd=bin_dir)
+        check("native_handle_words compiles", rc == 0 and os.path.exists(control), (out + err).decode(errors="replace")[-300:])
+        if rc != 0:
+            return
+        changed = os.path.join(scratch, "changed.obe")
+        with open(changed, "wb") as f:
+            f.write(obe_file_of(handle_word_image(obe_image_of(control))))
+
+        def one(case):
+            label, flags, kind, what, op, taken, image, k = case
+            path = os.path.join(scratch, f"data{k}")
+            with open(path + ".in", "wb") as f:
+                f.write(b"line one\nline two\n")
+            rc, out, err = run([obr] + flags + [image, kind, what, str(op), taken, path], env=env, cwd=bin_dir, timeout=60)
+            later = b""
+            if kind == "file" and os.path.exists(path + ".later"):
+                with open(path + ".later", "rb") as f:
+                    later = f.read()
+            return case, rc, out, err.decode(errors="replace"), later
+
+        cases = []
+        for label, flags in (("the default JIT", []), ("--jit=off", ["--jit=off"]), ("--jit=1", ["--jit=1"])):
+            for kind, ops, stale in HANDLE_WORD_KINDS:
+                if kind == "library" and not library:
+                    continue
+                for op in range(ops):
+                    cases.append((label, flags, kind, "stale", op, "handled", control, len(cases)))
+                    for what in ("forged", "small", "negative", "other") + (("stale",) if stale else ()):
+                        for taken in ("handled", "fatal"):
+                            cases.append((label, flags, kind, what, op, taken, changed, len(cases)))
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            for (label, _, kind, what, op, taken, image, _), rc, out, err, later in pool.map(one, cases):
+                detail = f"rc={rc} out={out[-120:]!r} err={err[-200:]!r}"
+                if image == control:
+                    # (the program as written closes and uses its own handles, which is no error)
+                    check(f"native handles: {kind} {op} as written runs ({label})", rc == 0 and b"clean" in out, detail)
+                elif taken == "handled":
+                    check(f"native handles: {what} word in a {kind}, operation {op}, is an error a ?-> takes ({label})",
+                          rc == 0 and b"recovered: " + message.encode() in out and b"still running" in out, detail)
+                else:
+                    check(f"native handles: {what} word in a {kind}, operation {op}, ends the program with the error ({label})",
+                          rc == 1 and message in err and b"clean" not in out, detail)
+                if kind == "file" and what == "stale" and image == changed and taken == "handled":
+                    check(f"native handles: a closed file's word does not reach the file opened since (operation {op}, {label})",
+                          later == b"", repr(later))
+
+
+# What in a library's source says that an argument is a handle
+LIBRARY_SOURCES = {
+    "sdl": ("sdl/sdl.cpp", "sdl/sdl_handles.h"), "odbc": ("odbc/odbc.cpp",), "opencv": ("opencv/opencv.cpp",),
+    "diags": ("diags/diags.cpp",),
+    "onnx": ("onnx/eq/onnx.cpp", "onnx/eq/common.h", "onnx/eq/device_tensor.h", "onnx/eq/float16_entries.h"),
+}
+
+
+def library_handle_arguments(texts):
+    """{exported function: the indexes of its arguments that are handles}, from the C++ source
+    of a native library, and what looks like a handle and could not be placed."""
+    text = "\n".join(texts)
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"^[ \t]*#[ \t]*define\b(?:[^\n]*\\\n)*[^\n]*", "", text, flags=re.M)
+    functions, exported, unplaced = {}, set(), []
+    for m in re.finditer(r"([^\n]*)\bvoid\s+(\w+)\s*\(\s*VMContext\s*&\s*(\w+)[^)]*\)\s*\{", text):
+        depth, at = 1, m.end()
+        while depth:
+            depth += {"{": 1, "}": -1}.get(text[at], 0)
+            at += 1
+        functions[m[2]] = text[m.end():at]
+        if "static" not in m[1]:
+            exported.add(m[2])
+
+    def indexes(name, seen=()):
+        body, found = functions[name], []
+        objects = dict(re.findall(r"APITOOLS_OBJECT(?:_REQUIRED)?\((\w+),\s*(\d+),", body))
+        words = dict(re.findall(r"size_t\s+(\w+)\s*=\s*APITools_GetIntValue\(\w+,\s*(\d+)\)", body))
+        def place(value):
+            value = value.strip()
+            got = re.match(r"APITools_Get(?:Int|Object)Value\(\w+,\s*(\d+)\)?$", value)
+            index = got[1] if got else value if value.isdigit() else objects.get(value, words.get(value))
+            if index is None:
+                unplaced.append(f"{name}: {value}")
+            else:
+                found.append(int(index))
+        for value in re.findall(r"(?:APITOOLS_ARG|APITOOLS_ARG_REQUIRED|APITOOLS_FIELD|APITOOLS_WORD)\((?:[^,()]*,){3}\s*([^;]*)\);", body):
+            place(value)
+        for value in re.findall(r"STATEMENT_ARG\(\w+,\s*(\d+)\)", body) + re.findall(r"SafeCallDiag\(\w+,\s*\w+,\s*(\d+)\)", body):
+            place(value)
+        for value in re.findall(r"(?:APITools_CloseHandle|SdlHandles::\w*Close\w*)\(\w+,\s*\w+,\s*([^;]*)\);", body):
+            place(value)
+        for called in re.findall(r"\b(\w+)\(\s*\w+\s*\);", body):
+            if called in functions and called != name and called not in seen:
+                found += indexes(called, seen + (name,))
+        return found
+
+    return {name: sorted(set(indexes(name))) for name in sorted(exported)}, unplaced
+
+
+# The letter of library_handle_words.obs for the class each helper asks for ("o" is a class
+# of the library itself). FloatMatrixRef is a class of ml.obl, which the program does not use.
+LIBRARY_ARGUMENT_KINDS = {
+    "INT": "i", "FLOAT": "f", "BOOL": "b", "CHAR": "c", "BYTE": "y", "STRING": "s", "INT_ARRAY": "I", "FLOAT_ARRAY": "F",
+    "FLOAT_MATRIX": "n", "BOOL_ARRAY": "B", "CHAR_ARRAY": "C", "BYTE_ARRAY": "Y", "STRING_ARRAY": "S", "ANY_ARRAY": "I",
+}
+# the matrix library's own helpers that take an argument's index
+LIBRARY_ARGUMENT_HELPERS = {
+    "IntArg": "INT", "FloatArg": "FLOAT_ARRAY", "ByteArg": "BYTE_ARRAY", "IntArrArg": "INT_ARRAY", "SpFloatArg": "FLOAT_ARRAY",
+    "SpIntArg": "INT_ARRAY", "SpMatrixArg": "FLOAT_MATRIX", "Docs": "STRING_ARRAY", "read_string_array": "STRING_ARRAY",
+    "APITools_GetStringsValues": "STRING_ARRAY",
+}
+LIBRARY_ALL_SOURCES = dict(LIBRARY_SOURCES, crypto=("crypto/crypto.cpp",), lame=("lame/lame.cpp",),
+                           ml=("matrix/matrix.cpp", "matrix/cnn_api.h", "matrix/sparse_api.h", "matrix/textvec_api.h"))
+
+
+def library_argument_classes(texts):
+    """{exported function: {argument index: letter}}, and the lines that read an argument
+    whatever its class is, from the C++ source of a native library."""
+    text = "\n".join(texts)
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"^[ \t]*#[ \t]*define\b(?:[^\n]*\\\n)*[^\n]*", "", text, flags=re.M)
+    unchecked = [line.strip() for line in text.split("\n") if re.search(r"APITools_Get(?:ObjectValue|Array)\(\w+, ", line)
+                 or "data_array[" in line and "context" in line]
+    functions, exported = {}, set()
+    for m in re.finditer(r"([^\n]*)\bvoid\s+(\w+)\s*\(\s*VMContext\s*&\s*(\w+)[^)]*\)\s*\{", text):
+        depth, at = 1, m.end()
+        while depth:
+            depth += {"{": 1, "}": -1}.get(text[at], 0)
+            at += 1
+        functions[m[2]] = text[m.end():at]
+        if re.search(r"dllexport|_EXPORT\b", text[max(0, m.start() - 80):m.start()] + m[1]):
+            exported.add(m[2])
+
+    def classes(name, seen=()):
+        body, found = functions[name], {}
+        def add(index, letter):
+            found.setdefault(int(index), letter)
+        for index, cls in re.findall(r"APITOOLS_OBJECT(?:_REQUIRED)?\(\w+,\s*(\d+),\s*L\"([^\"]*)\"", body):
+            add(index, "i" if cls == "System.IntRef" else "o")
+        for index, kind in re.findall(r"(?:APITOOLS_ARRAY(?:_REF|_HOLDER)?\(\w+|APITools_GetArray(?:Ref|Of)\(\w+|arg_array\(\w+),\s*(\d+),\s*APITOOLS_(\w+)", body):
+            add(index, LIBRARY_ARGUMENT_KINDS[kind])
+        for kind, index in re.findall(r"APITools_(?:Get|Set)(Int|Float|Bool|Char|Byte)Value\(\w+,\s*(\d+)", body):
+            add(index, LIBRARY_ARGUMENT_KINDS[kind.upper()])
+        for index in re.findall(r"APITools_Get(?:StringValue|Text)\(\w+,\s*(\d+)", body):
+            add(index, "s")
+        for helper, index in re.findall(r"\b(\w+)\(\w+,\s*(\d+)", body):
+            if helper in LIBRARY_ARGUMENT_HELPERS:
+                add(index, LIBRARY_ARGUMENT_KINDS[LIBRARY_ARGUMENT_HELPERS[helper]])
+        for index in re.findall(r"APITOOLS_ARG(?:_REQUIRED)?\((?:[^,()]*,){3}\s*(\d+)\)|STATEMENT_ARG\(\w+,\s*(\d+)\)", body):
+            add(index[0] or index[1], "i")
+        for index in re.findall(r"SafeCallDiag\(\w+,\s*\w+,\s*(\d+)\)", body):
+            add(index, "o")
+        for called in re.findall(r"\b(\w+)\(\s*(?:\w+\s*,\s*)?context\b", body) + re.findall(r"SafeCallDiag\((\w+),", body):
+            if called in functions and called != name and called not in seen:
+                for index, letter in classes(called, seen + (name,)).items():
+                    add(index, letter)
+        return found
+
+    return {name: classes(name) for name in sorted(exported)}, unchecked
+
+
+def library_words(classes, changed=(), word="0"):
+    """The words of a call's arguments: each of its class, but 'word' at the indexes in 'changed'."""
+    letters = [classes.get(i, "i") for i in range(14)]
+    return " ".join(word if i in changed else "n" if letter == "o" else letter for i, letter in enumerate(letters))
+
+
+# Functions that show something, or open a camera, whatever the environment says: a
+# window or a dialog would wait for somebody to close it. They are never called here;
+# what is checked is that each leaves before it does so when an argument was refused.
+LIBRARY_NOT_CALLED = {
+    "sdl_window_show_simple_messagebox": "SDL_ShowSimpleMessageBox(", "sdl_display_video_init": "SDL_VideoInit(",
+    "opencv_show_image": "cv::imshow(", "opencv_show_image_ms": "cv::imshow(",
+    "opencv_new_video_capture": "new cv::VideoCapture(", "opencv_new_video_capture_prop": "new cv::VideoCapture(",
+    "opencv_new_video_capture_id": "new cv::VideoCapture(", "opencv_new_video_capture_prop_id": "new cv::VideoCapture(",
+    "opencv_open_id": "capture->open(", "opencv_open_id_pref": "capture->open(", "opencv_open_name": "capture->open(",
+}
+# and what makes one: any function with one of these is in the list above, or is SDL's own
+# window, which its dummy driver makes without a display
+LIBRARY_SHOWS = re.compile(r"MessageBox|SDL_VideoInit\(|cv::(?:imshow|namedWindow|waitKey|selectROI)|new cv::VideoCapture|->open\(|SDL_OpenURL|ShellExecute|SQL_DRIVER_(?:PROMPT|COMPLETE)")
+
+
+def library_functions(texts):
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", "\n".join(texts), flags=re.S)
+    functions = {}
+    for m in re.finditer(r"\bvoid\s+(\w+)\s*\(\s*VMContext\s*&\s*\w+[^)]*\)\s*\{", text):
+        depth, at = 1, m.end()
+        while depth:
+            depth += {"{": 1, "}": -1}.get(text[at], 0)
+            at += 1
+        functions[m[1]] = text[m.end():at]
+    return functions
+
+
+def windows_of(pid):
+    """The titles and classes of the visible windows of a process (Windows only)."""
+    import ctypes
+    from ctypes import wintypes
+    user32, found = ctypes.WinDLL("user32"), []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(window, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(window):
+            title, cls = ctypes.create_unicode_buffer(200), ctypes.create_unicode_buffer(200)
+            user32.GetWindowTextW(window, title, 200)
+            user32.GetClassNameW(window, cls, 200)
+            found.append(f"{cls.value} {title.value!r}")
+        return True
+    user32.EnumWindows(each, 0)
+    return found
+
+
+def run_unseen(cmd, env, cwd, timeout):
+    """run(), with no display to show a window on; and one that is shown ends the program at once."""
+    env = dict(env, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+    for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+        env.pop(name, None)
+    windows = []
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        p = subprocess.Popen(cmd, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        end = time.monotonic() + timeout
+        while p.poll() is None:
+            if os.name == "nt":
+                windows = windows_of(p.pid)
+            if windows or time.monotonic() > end:
+                p.kill()
+                p.wait()
+                break
+            time.sleep(0.01)
+        out.seek(0)
+        err.seek(0)
+        text = err.read() + (b" OPENED A WINDOW: " + "; ".join(windows).encode() if windows else b"")
+        return p.returncode, out.read(), text
+
+
+def run_library_calls(obr, flags, program, library, listing, lines, env, bin_dir):
+    """What came of each call in 'lines': {index: "error: ..", "nothing" or how the program ended}."""
+    with open(listing, "w", newline="\n") as f:
+        f.write("".join(line + "\n" for line in lines))
+    results, at, ended = {}, 0, 0
+    while at < len(lines) and ended < 400:
+        rc, out, err = run_unseen([obr] + flags + [program, "libobjk_" + library, listing, str(at)], env, bin_dir, 60)
+        for m in re.finditer(rb"^(\d+) (error: [^\r\n]*|nothing)", out, re.M):
+            results[int(m[1])] = m[2].decode(errors="replace")
+        if rc == 0 and out.rstrip().endswith(b"done"):
+            break
+        started = [int(k) for k in re.findall(rb"^(\d+)\r?$", out, re.M)]
+        k = started[-1] if started else at
+        results[k] = f"ended: rc={rc} {err[-150:]!r}"
+        at, ended = k + 1, ended + 1
+    return results
+
+
+def library_texts(sources):
+    texts = []
+    for source in sources:
+        with open(os.path.join(SCRIPT_DIR, "..", "..", "core", "lib", source), encoding="utf-8") as f:
+            texts.append(f.read())
+    return texts
+
+
+def check_library_handle_words(obc, obr, env, bin_dir):
+    # ---- 34d. a number that is no handle, passed to a native library, is a runtime error ----
+    # ---- 34e. and so is an object of the wrong class ----
+    src = os.path.join(SCRIPT_DIR, "vm_flag_fixtures", "library_handle_words.obs")
+    lib_dir = env.get("OBJECK_LIB_PATH", "") or os.path.join(bin_dir, "..", "lib")
+    modes = (("the default JIT", []), ("--jit=off", ["--jit=off"]), ("--jit=1", ["--jit=1"]))
+    # a small number, the address of nothing, a negative one (not -1, which is "none"), and a
+    # handle's own shape
+    numbers = (7, 0x7FF612345678, -2, (1 << 62) | (12345 << 28) | 3)
+    show = int(os.environ.get("OBJECK_TEST_SHOW", 6))
+    with tempfile.TemporaryDirectory() as scratch:
+        program = os.path.join(scratch, "library_handle_words.obe")
+        rc, out, err = run([obc, "-src", src, "-opt", "s0", "-dest", program], env=env, cwd=bin_dir)
+        check("library_handle_words compiles", rc == 0 and os.path.exists(program), (out + err).decode(errors="replace")[-300:])
+        if rc != 0:
+            return
+        listing = os.path.join(scratch, "calls.txt")
+        for library, sources in LIBRARY_ALL_SOURCES.items():
+            texts = library_texts(sources)
+            classes, unchecked = library_argument_classes(texts)
+            # (a holder read again after a wait, whose class was asked before it)
+            unchecked = [line for line in unchecked if line != "output_holder = APITools_GetArray(context, 0);"]
+            check(f"library {library}: no argument is read whatever its class is", not unchecked, repr(unchecked[:5]))
+            bodies = library_functions(texts)
+            shows = [name for name, body in bodies.items() if LIBRARY_SHOWS.search(body) and name not in LIBRARY_NOT_CALLED]
+            check(f"library {library}: what shows a window or a dialog is known to this check, and not called", not shows, repr(shows))
+            late = [name for name, does in LIBRARY_NOT_CALLED.items() if name in bodies and
+                    not 0 < bodies[name].find("APITOOLS_ARGS_OK;") < bodies[name].find(does)]
+            check(f"library {library}: and it leaves before that when an argument was refused", not late, repr(late))
+            for name in LIBRARY_NOT_CALLED:
+                classes.pop(name, None)
+            calls = []
+            if library in LIBRARY_SOURCES:
+                # an address must neither come in as a number nor go out as one
+                raw = [line.strip() for line in "\n".join(texts).split("\n")
+                       if re.search(r"\([\w:]+\s*\*\)\s*APITools_GetIntValue\(|\(SQLH\w+\)\s*APITools_GetIntValue\(", line)]
+                check(f"library {library}: no argument is used as an address", not raw, repr(raw[:5]))
+                functions, unplaced = library_handle_arguments(texts)
+                check(f"library {library}: every handle is an argument this check can find", not unplaced, repr(unplaced[:5]))
+                calls = [(name, index, number) for name, indexes in functions.items() if name in classes for index in indexes for number in numbers]
+                check(f"library {library}: has functions that take handles", len(calls) > 0)
+            if not any(os.path.exists(os.path.join(lib_dir, "native", f"libobjk_{library}{ext}")) for ext in (".dll", ".so", ".dylib")):
+                print(f"  [SKIP] library {library}: not built here")
+                continue
+
+            # 34d: a handle inside an object of the library cannot be reached from here, as the
+            # object is of the wrong class: 34e's error
+            handles = [f"{name} {library_words(classes[name], (index,), str(number))}" for name, index, number in calls]
+            # 34e: every argument wrong, then one at a time
+            typed = {name: found for name, found in classes.items() if found}
+            wrong = [(name, tuple(range(14)), word) for name in typed for word in ("j", "e")]
+            single = [(name, (index,), "j") for name, found in typed.items() for index in sorted(found) if len(found) > 1]
+            lines = [f"{name} {library_words(typed[name], changed, word)}" for name, changed, word in wrong + single]
+            for label, flags in modes:
+                if handles:
+                    said = run_library_calls(obr, flags, program, library, listing, handles, env, bin_dir)
+                    bad = {k: said.get(k) for k in range(len(calls)) if not (said.get(k) or "").startswith(
+                        ("error: Invalid argument", "error: Invalid native handle") if classes[calls[k][0]].get(calls[k][1]) == "o" else "error: Invalid native handle")}
+                    check(f"library {library}: {len(calls)} calls with a number that is no handle are errors ({label})", not bad,
+                          f"{len(bad)} were not: " + "; ".join(f"{calls[k]}: {bad[k]}" for k in sorted(bad)[:show]))
+                said = run_library_calls(obr, flags, program, library, listing, lines, env, bin_dir)
+                # (an OpenGL function reads nothing, and does nothing, without a context)
+                bad = {k: said.get(k) for k in range(len(wrong)) if not (said.get(k) or "").startswith("error: Invalid argument")
+                       and not (said.get(k) == "nothing" and "objk_gl_loaded" in bodies[wrong[k][0]])}
+                check(f"library {library}: {len(typed)} functions called with objects of the wrong class are errors ({label})", not bad,
+                      f"{len(bad)} were not: " + "; ".join(f"{lines[k]}: {bad[k]}" for k in sorted(bad)[:show]))
+                rest = range(len(wrong), len(lines))
+                bad = {k: said.get(k) for k in rest if not (said.get(k) or "").startswith(("error: Invalid argument", "error: Invalid native handle", "nothing"))}
+                quiet = sum(said.get(k) == "nothing" for k in rest)
+                check(f"library {library}: {len(single)} calls with one argument of the wrong class, of which {quiet} did not get to read it, do no harm ({label})",
+                      not bad, f"{len(bad)} did: " + "; ".join(f"{lines[k]}: {bad[k]}" for k in sorted(bad)[:show]))
 
 
 def check_loader_refuses_changed(obc, obr, env, bin_dir):

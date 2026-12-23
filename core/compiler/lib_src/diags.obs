@@ -895,6 +895,8 @@ bundle System.Diagnostics {
 		method : public : Release() ~ Nil {
 			array_args := Base->New[1];
 			array_args[0] := IntRef->New(@progam_handle);
+			# before it is freed: a query on another thread then finds no program, which is no error
+			@progam_handle := 0;
 			# the name is made, and seen made, under the library's lock (Proxy->Lock)
 			lib_lock := Proxy->Lock();
 			critical(lib_lock) { if(@fn_diag_tree_release = Nil) { @fn_diag_tree_release := "diag_tree_release"; }; };

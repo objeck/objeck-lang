@@ -72,6 +72,7 @@
 #include "../shared/traps.h"
 #include "../shared/int_ops.h"
 #include "../shared/num_parse.h"
+#include "../shared/handle_table.h"
 #include <mbedtls/ssl.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/entropy.h>
@@ -1852,6 +1853,8 @@ class StackClass {
   long inst_num_dclrs;
   size_t* cls_mem;
   bool is_debug;
+  // which of the argument classes of a native library this is (lib_api.h), -1 until asked
+  std::atomic<int> native_kind{-1};
 
   // The override each virtual declaration reaches for a receiver of this class, filled
   // in as calls resolve (ResolveVirtualTarget). Every thread making a virtual call reads
@@ -2106,6 +2109,9 @@ class StackClass {
   }
 
   StackClass* GetParent();
+
+  // APITOOLS_INT and the like for System.IntRef and the like, or a class below one; 0 for others
+  int GetNativeKind();
 
   inline bool IsVirtual() {
     return is_virtual;
@@ -4033,6 +4039,7 @@ class TrapProcessor {
  public:
 
   static bool ProcessTrap(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
+  static bool RunTrap(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
 
 #ifdef _MODULE
   static StackProgram* program;
@@ -4056,6 +4063,14 @@ void ThreadMutexUnlock(size_t* instance);
 // Releases every lock the calling thread still holds (thread-fault isolation:
 // a thread that ends in a fault inside a critical section); returns how many
 size_t ThreadMutexReleaseAll();
+// How many locks this thread holds, and releasing those it took after it held 'count'
+// (a plain count beside the list: every guarded call reads it)
+// (in a function: some native libraries include this file and are built as C++14)
+inline size_t& ThreadMutexesHeld() {
+  static thread_local size_t held = 0;
+  return held;
+}
+size_t ThreadMutexReleaseTo(size_t count);
 
 /********************************
  * Call back for DLL method calls

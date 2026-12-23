@@ -994,8 +994,8 @@ static std::shared_ptr<ModelBase> Find(size_t id) {
 }
 
 // the argument as a 1-D array of Float (double) or Byte; false for Nil or another rank
-static bool ArrayArg(VMContext& context, size_t index, size_t*& array, size_t& size) {
-  size_t* holder = APITools_GetArray(context, index);
+static bool ArrayArg(VMContext& context, size_t index, size_t kind, size_t*& array, size_t& size) {
+  size_t* holder = APITools_GetArrayRef(context, index, kind);
   if(!holder) {
     return false;
   }
@@ -1009,7 +1009,7 @@ static bool ArrayArg(VMContext& context, size_t index, size_t*& array, size_t& s
 
 static bool FloatArg(VMContext& context, size_t index, const double*& data, size_t& size) {
   size_t* array = nullptr;
-  if(!ArrayArg(context, index, array, size)) {
+  if(!ArrayArg(context, index, APITOOLS_FLOAT_ARRAY, array, size)) {
     return false;
   }
   data = (const double*)(array + 3);
@@ -1018,7 +1018,7 @@ static bool FloatArg(VMContext& context, size_t index, const double*& data, size
 
 static bool ByteArg(VMContext& context, size_t index, const unsigned char*& data, size_t& size) {
   size_t* array = nullptr;
-  if(!ArrayArg(context, index, array, size)) {
+  if(!ArrayArg(context, index, APITOOLS_BYTE_ARRAY, array, size)) {
     return false;
   }
   data = (const unsigned char*)(array + 3);
@@ -1031,7 +1031,7 @@ static void ReturnFloats(VMContext& context, const std::vector<double>& values) 
   for(size_t i = 0; i < values.size(); ++i) {
     out[i] = values[i];
   }
-  size_t* holder = APITools_GetObjectValue(context, 0);
+  size_t* holder = APITools_GetArrayRef(context, 0, APITOOLS_FLOAT_ARRAY);
   if(holder) {
     holder[0] = (size_t)array;
     APITools_SetObjectValue(context, 0, holder);
@@ -1046,7 +1046,8 @@ static int IntArg(VMContext& context, size_t index) {
 // "no result": the holder object the caller passed in (a FloatArrayRef or IntArrayRef)
 // stays, its array is left unset, and Get() on it answers Nil
 static void Nothing(VMContext& context) {
-  size_t* holder = APITools_GetObjectValue(context, 0);
+  size_t* holder = APITools_GetArrayRef(context, 0, APITOOLS_ANY_ARRAY);
+  APITOOLS_ARGS_OK;
   if(holder) {
     holder[0] = 0;
   }
@@ -1584,7 +1585,7 @@ OBJK_CNN_EXPORT void ml_cnn_level(VMContext& context) {
 
 static bool IntArrArg(VMContext& context, size_t index, const long long*& data, size_t& size) {
   size_t* array = nullptr;
-  if(!ArrayArg(context, index, array, size)) {
+  if(!ArrayArg(context, index, APITOOLS_INT_ARRAY, array, size)) {
     return false;
   }
   data = (const long long*)(array + 3);
@@ -1778,7 +1779,7 @@ OBJK_CNN_EXPORT void ml_cnn_permutation(VMContext& context) {
   for(long long i = 0; i < n; ++i) {
     array[3 + i] = (size_t)perm[(size_t)i];
   }
-  size_t* holder = APITools_GetObjectValue(context, 0);
+  size_t* holder = APITools_GetArrayRef(context, 0, APITOOLS_INT_ARRAY);
   if(holder) {
     holder[0] = (size_t)array;
     APITools_SetObjectValue(context, 0, holder);
