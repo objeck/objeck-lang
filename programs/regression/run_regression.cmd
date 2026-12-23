@@ -256,8 +256,8 @@ for /f "usebackq delims=" %%f in ("%SHARD_LIST%") do (
             if exist "%TIMED_OUT_FILE%" findstr /X /C:"%%~nf" "%TIMED_OUT_FILE%" >nul 2>&1 && set TIMED_OUT=1
 
             if defined TIMED_OUT (
-                echo   FAIL ^(timed out after %TEST_TIMEOUT%s^)
-                >>"%FAILED_FILE%" echo %%~nf - timed out after %TEST_TIMEOUT%s ^(possible hang / infinite loop^)
+                echo   FAIL ^(timed out: %TEST_TIMEOUT%s, or the test's own TIMEOUT if longer^)
+                >>"%FAILED_FILE%" echo %%~nf - timed out: %TEST_TIMEOUT%s, or its own TIMEOUT if longer ^(possible hang / infinite loop^)
                 echo   --- output ---
                 type "%RESULTS_DIR%\%%~nf_output.txt" 2>nul
                 echo   --------------
