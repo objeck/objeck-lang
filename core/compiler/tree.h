@@ -2116,11 +2116,21 @@ namespace frontend {
   class CriticalSection : public Statement {
     Variable* variable;
     StatementList* statements;
+    long lock_local; // the emitter's: where the mutex that was taken is kept
 
   public:
   CriticalSection(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos, Variable* v, StatementList* s) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       variable = v;
       statements = s;
+      lock_local = -1;
+    }
+
+    void SetLockLocal(long l) {
+      lock_local = l;
+    }
+
+    long GetLockLocal() {
+      return lock_local;
     }
 
     ~CriticalSection() {

@@ -3747,7 +3747,14 @@ void IntermediateEmitter::EmitCriticalSection(CriticalSection* critical_stmt)
   StatementList* statement_list = critical_stmt->GetStatements();
   std::vector<Statement*> statements = statement_list->GetStatements();
 
+  // The variable is read once. The mutex it names is kept in a local of the section's
+  // own and that one is released: the body may give the variable another mutex, or
+  // Nil, and the one taken then stayed held for ever
   EmitVariable(critical_stmt->GetVariable());
+  const long lock_local = NewHiddenLocal(OBJ_PARM, L"#critical#", L"System.Concurrency.ThreadMutex");
+  critical_stmt->SetLockLocal(lock_local);
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(critical_stmt, cur_line_num, STOR_INT_VAR, lock_local, LOCL));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(critical_stmt, cur_line_num, LOAD_INT_VAR, lock_local, LOCL));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(critical_stmt, cur_line_num, CRITICAL_START));
 
   active_criticals.push_back(critical_stmt);
@@ -3756,7 +3763,7 @@ void IntermediateEmitter::EmitCriticalSection(CriticalSection* critical_stmt)
   }
   active_criticals.pop_back();
 
-  EmitVariable(critical_stmt->GetVariable());
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(critical_stmt, cur_line_num, LOAD_INT_VAR, critical_stmt->GetLockLocal(), LOCL));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(critical_stmt, cur_line_num, CRITICAL_END));
 }
 
@@ -3809,7 +3816,7 @@ void IntermediateEmitter::EmitCriticalUnlocks(size_t keep_depth, Statement* stat
     }
     else {
       CriticalSection* critical_stmt = static_cast<CriticalSection*>(active);
-      EmitVariable(critical_stmt->GetVariable());
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, critical_stmt->GetLockLocal(), LOCL));
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, CRITICAL_END));
     }
   }
