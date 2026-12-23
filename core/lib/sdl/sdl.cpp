@@ -4157,7 +4157,7 @@ __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_product_version(VMContext& context) {
     APITOOLS_ARG(SDL_Joystick, joystick, JOYSTICK_KIND, 1);
-    APITools_SetIntValue(context, 0, SDL_JoystickGetProductVersion(joystick));
+    APITools_SetIntValue(context, 0, joystick ? SDL_JoystickGetProductVersion(joystick) : 0);
   }
 
 #ifdef _WIN32
@@ -4183,7 +4183,7 @@ __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_product(VMContext& context) {
     APITOOLS_ARG(SDL_Joystick, joystick, JOYSTICK_KIND, 1);
-    APITools_SetIntValue(context, 0, SDL_JoystickGetProduct(joystick));
+    APITools_SetIntValue(context, 0, joystick ? SDL_JoystickGetProduct(joystick) : 0);
   }
 
 #ifdef _WIN32
@@ -4191,7 +4191,7 @@ __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_vendor(VMContext& context) {
     APITOOLS_ARG(SDL_Joystick, joystick, JOYSTICK_KIND, 1);
-    APITools_SetIntValue(context, 0, SDL_JoystickGetVendor(joystick));
+    APITools_SetIntValue(context, 0, joystick ? SDL_JoystickGetVendor(joystick) : 0);
   }
 
 #ifdef _WIN32
