@@ -837,7 +837,9 @@ bundle Web.HTTP {
 		}
 
 		# text with a key of one to three characters struck where it stands as a word of its own: struck wherever
-		# it is spelled, it would cut up ordinary words. A longer key is StrikeJson's, and the text is left as it is
+		# it is spelled, it would cut up ordinary words. A quoted string is judged as it reads, with its JSON and
+		# percent escapes undone, so a key spelled with escapes is found. A longer key is StrikeJson's, and the
+		# text is left as it is
 		#~
 		@hidden
 		~#
@@ -845,6 +847,59 @@ bundle Web.HTTP {
 			if(text = Nil | key = Nil | key->Size() < 1 | key->Size() > 3) {
 				return text;
 			};
+			if(text->Find(key) < 0 & text->Find('\\') < 0 & text->Find('%') < 0) {
+				return text;
+			};
+
+			out := String->New();
+			size := text->Size();
+			begin := 0;
+			i := 0;
+			while(i < size) {
+				end := -1;
+				if(text->Get(i) = '"') {
+					end := EndOfJsonString(text, i);
+				};
+				if(end > i + 1) {
+					if(text->Get(end - 1) = '"') {
+						out->Append(StrikeKeyWords(text->SubString(begin, i - begin), key));
+						out->Append(StrikeShortToken(text->SubString(i, end - i), key));
+						begin := end;
+						i := end;
+					}
+					else {
+						i += 1;
+					};
+				}
+				else {
+					i += 1;
+				};
+			};
+			out->Append(StrikeKeyWords(text->SubString(begin, size - begin), key));
+
+			return out->ToString();
+		}
+
+		# a quoted string, rewritten only when what it says holds the key as a word
+		function : private : StrikeShortToken(token : String, key : String) ~ String {
+			raw := token->SubString(1, token->Size() - 2);
+			value := DecodedString(raw);
+			struck := StrikeKeyWords(value, key);
+			if(struck->Equals(value) & value->Find('%') > -1) {
+				plain := Web.HTTP.Url->DecodePath(value);
+				if(plain <> Nil) {
+					value := plain;
+					struck := StrikeKeyWords(value, key);
+				};
+			};
+			if(struck->Equals(value)) {
+				return token;
+			};
+
+			return "\"" + EncodedString(struck) + "\"";
+		}
+
+		function : private : StrikeKeyWords(text : String, key : String) ~ String {
 			if(text->Find(key) < 0) {
 				return text;
 			};

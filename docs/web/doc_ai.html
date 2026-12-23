@@ -1010,7 +1010,7 @@ answer: It is 18C and sunny in Paris.</pre>
      <li>Arguments are checked against the tool's schema before the handler runs. Write schemas with <code>required</code>, <code>enum</code>, bounds and <code>"additionalProperties": false</code>; a path or command line still needs checking inside the handler.</li>
      <li>Model output and tool output are untrusted. Do not give one agent both a tool that reads untrusted content and a tool that can send or delete without approval.</li>
      <li>API keys are masked in error messages and in <code>AgentResult-&gt;ToString()</code> and <code>ToJson()</code> (<code>Redactor-&gt;Scrub(text)</code> does the same for anything else you log). <code>Redactor-&gt;Add(secret)</code> registers a key of any length: one of 8 characters or more is masked wherever it is written, a shorter one where it stands alone.</li>
-     <li><code>AgentTools</code> has three ready-made, non-dangerous tools: <code>Calculator()</code>, <code>CurrentTime()</code> and <code>ReadFile(directory)</code>. The file reader refuses <code>..</code>, absolute paths, a path that goes through a symbolic link inside the directory, and a file larger than 4 MiB.</li>
+     <li><code>AgentTools</code> has three ready-made, non-dangerous tools: <code>Calculator()</code>, <code>CurrentTime()</code> and <code>ReadFile(directory)</code>. The file reader refuses <code>..</code>, absolute paths, a path that goes through a symbolic link inside the directory, and a file larger than 4 MiB. It looks for links before it opens the file, so do not share the directory with a process you do not trust to change it while the agent runs.</li>
     </ul>
     <p><strong>Limits.</strong></p>
     <ul>

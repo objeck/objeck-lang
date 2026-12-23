@@ -112,6 +112,11 @@ class AiKeyEchoTest {
 		Mock->Set("401 Unauthorized", "application/json", error);
 		Held("OpenAI responses, an error", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
 
+		# the key spelled with a JSON escape
+		rest := key->SubString(1, key->Size() - 1);
+		Mock->Set("401 Unauthorized", "application/json", "{\"error\":{\"message\":\"Rejected credential \\u00{Hex(key->Get(0))}{$rest}\",\"type\":\"invalid_request_error\"}}");
+		Held("OpenAI responses, an error with the key escaped", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
+
 		Mock->Set("200 OK", "application/json", quoted);
 		Held("OpenAI responses, a reply that says it is the key", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
 
@@ -141,6 +146,10 @@ class AiKeyEchoTest {
 		Mock->Set("401 Unauthorized", "application/json", error);
 		Held("Anthropic, an error", key, API.Anthropic.Chat->New("m", key)->Send("hi") = Nil, API.Anthropic.EndPoint->GetLastError());
 
+		rest := key->SubString(1, key->Size() - 1);
+		Mock->Set("401 Unauthorized", "application/json", "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Rejected credential \\u00{Hex(key->Get(0))}{$rest}\"}}");
+		Held("Anthropic, an error with the key escaped", key, API.Anthropic.Chat->New("m", key)->Send("hi") = Nil, API.Anthropic.EndPoint->GetLastError());
+
 		Mock->Set("200 OK", "text/event-stream", "event: error\ndata: {$error}\n\n");
 		stream := API.Anthropic.Chat->New("m", key)->Stream("hi", Nil);
 		if(stream <> Nil) {
@@ -153,6 +162,16 @@ class AiKeyEchoTest {
 		Mock->Set("401 Unauthorized", "application/json", "{\"error\":{\"code\":401,\"message\":\"Rejected credential {$key}\",\"status\":\"UNAUTHENTICATED\"}}");
 		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
 		Held("Gemini, an error", key, API.Google.Gemini.Model->CountTokens("models/m", content, key) < 1, API.Google.Gemini.EndPoint->GetLastError());
+	}
+
+	# the two hex digits of an ASCII letter
+	function : Hex(c : Char) ~ String {
+		digits := "0123456789abcdef";
+		code := c->As(Int);
+		out := String->New();
+		out->Append(digits->Get(code / 16));
+		out->Append(digits->Get(code % 16));
+		return out->ToString();
 	}
 
 	# the call failed, said why, and the reason does not hold the key

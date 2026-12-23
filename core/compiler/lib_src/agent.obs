@@ -11737,8 +11737,10 @@ registry->Add(AgentTools->ReadFile("notes"));
 
 		#~
 		Reads a text file from under a directory. The path must be relative and may not contain .. or start with a
-		slash or a drive letter; the checks are on the text of the path, so a symbolic link inside the directory
-		can still lead out of it. Results over 64000 characters are cut.
+		slash or a drive letter, and a path that goes through a symbolic link inside the directory is refused. The
+		links are looked for before the file is opened, so a process that can change the directory while the agent
+		runs can swap one in between: do not share the directory with writers you do not trust. Results over 64000
+		characters are cut.
 		@param sandbox the directory
 		@return the tool, named read_file, taking {"path": string}
 		~#

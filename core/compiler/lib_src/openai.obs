@@ -12764,16 +12764,19 @@ seconds := EndPoint->GetRetryAfter();
 			if(headers = Nil) {
 				return Nil;
 			};
-			# a header is not an error message, and a key this short is a word a count may be spelled with
-			if(key <> Nil & key->Size() < 4) {
-				return headers;
-			};
-
 			struck := Hash->New()<String, String>;
 			names := headers->GetKeys();
 			each(i : names) {
 				name := names->Get(i);
-				struck->Insert(name, Struck(headers->Find(name), key));
+				# a key this short is a word a count may be spelled with, so the headers that say how long to
+				# wait and what is left are kept as they came
+				lower := name->ToLower();
+				if(key <> Nil & key->Size() < 4 & (lower->StartsWith("x-ratelimit-") | lower->StartsWith("retry-after"))) {
+					struck->Insert(name, headers->Find(name));
+				}
+				else {
+					struck->Insert(name, Struck(headers->Find(name), key));
+				};
 			};
 
 			return struck;
