@@ -3968,10 +3968,10 @@ def changed_program_cases(image):
                   put(code[k][2], "<q", literal(code[k][2]) | 0xFFFF)))
     # the lambda's body cut down to its return: what a compiler intrinsic's placeholder looks like
     made_in = next(c for c in classes if c["name"] == "LoaderVerifyControl")
-    start = next(m[1] for m in made_in["methods"] if struct.unpack_from("<i", image, m[1])[0] == literal(three) & 0xFFFF)
+    start = next(m[1] for m in made_in["methods"] if re.search(r":#\{L\d+\}#:$", m[0]))
     body = obe_image.method_code(image, start, made_in["debug"])[1]
     if body[-1][0] != op["RTRN"]:
-        raise RuntimeError("AddThree's lambda does not end with its return")
+        raise RuntimeError("the lambda that takes nothing does not end with its return")
     bare = image[:body[0][1] - 4] + struct.pack("<I", 1) + image[body[-1][1]:]
     cases.append(("a function value whose method is a bare return",
                   "a function value whose method returns no value where its type names one", bare))
