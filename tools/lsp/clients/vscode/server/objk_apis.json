@@ -37648,6 +37648,7 @@
 		"StreamTable": ["API.Ollama.ReplyStream"],
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
 		"StrikeKey": ["API.Google.Gemini.EndPoint"],
+		"StrikeMessage": ["API.Google.Gemini.EndPoint"],
 		"StrikeSpelled": ["Web.HTTP.KeyGuard"],
 		"Struck": ["API.Anthropic.EndPoint", "API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
 		"StruckHeaders": ["API.OpenAI.EndPoint"],
