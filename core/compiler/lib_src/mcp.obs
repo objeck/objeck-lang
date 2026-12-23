@@ -3778,7 +3778,7 @@ bundle API.MCP {
 				return true;
 			};
 			if(token->Size() >= 2 & token->StartsWith("\"") & token->EndsWith("\"")) {
-				return token->SubString(1, token->Size() - 2)->Equals(id);
+				return Unescaped(token->SubString(1, token->Size() - 2))->Equals(id);
 			};
 			if(wanted <> Nil) {
 				if(wanted->GetType() = JsonElement->JsonType->NUMBER) {
@@ -3787,6 +3787,41 @@ bundle API.MCP {
 			};
 
 			return false;
+		}
+
+		# a name or a string as it reads: what is between its quotes, with the escapes resolved
+		function : private : Unescaped(raw : String) ~ String {
+			if(raw->Find('\\') < 0) {
+				return raw;
+			};
+			decoded := Data.JSON.JsonParser->TextToElementLenient("[\"" + raw + "\"]");
+			if(decoded = Nil) {
+				return raw;
+			};
+
+			return decoded->Get(0)->GetString();
+		}
+
+		# the next character of an event that means anything: past white space and '//' comments
+		function : private : PastSpace(data : String, at : Int) ~ Int {
+			size := data->Size();
+			i := at;
+			while(i < size) {
+				c := data->Get(i);
+				if(c = ' ' | c = '\t' | c = '\n' | c = '\r') {
+					i += 1;
+				}
+				else if(c = '/' & i + 1 < size & data->Get(i + 1) = '/') {
+					while(i < size & (data->Get(i) <> '\n' & data->Get(i) <> '\r')) {
+						i += 1;
+					};
+				}
+				else {
+					return i;
+				};
+			};
+
+			return size;
 		}
 
 		# the values, as they are written, that members named 'key' have at the top level of the text of an event, however the
@@ -3812,17 +3847,11 @@ bundle API.MCP {
 					};
 					text := data->SubString(start, j - start);
 					i := j + 1;
-					if(depth = 1 & text->Equals(key)) {
-						k := i;
-						while(k < size & (data->Get(k) = ' ' | data->Get(k) = '\t' | data->Get(k) = '\n' | data->Get(k) = '\r')) {
-							k += 1;
-						};
+					if(depth = 1 & Unescaped(text)->Equals(key)) {
+						k := PastSpace(data, i);
 						if(k < size) {
 							if(data->Get(k) = ':') {
-								k += 1;
-								while(k < size & (data->Get(k) = ' ' | data->Get(k) = '\t' | data->Get(k) = '\n' | data->Get(k) = '\r')) {
-									k += 1;
-								};
+								k := PastSpace(data, k + 1);
 								end := k;
 								if(end < size) {
 									if(data->Get(end) = '"') {
@@ -3836,7 +3865,7 @@ bundle API.MCP {
 										end += 1;
 									}
 									else {
-										while(end < size & data->Get(end) <> ',' & data->Get(end) <> '}' & data->Get(end) <> ']') {
+										while(end < size & data->Get(end) <> ',' & data->Get(end) <> '}' & data->Get(end) <> ']' & data->Get(end) <> '/') {
 											end += 1;
 										};
 									};
@@ -3848,6 +3877,9 @@ bundle API.MCP {
 							};
 						};
 					};
+				}
+				else if(c = '/' & i + 1 < size & data->Get(i + 1) = '/') {
+					i := PastSpace(data, i);
 				}
 				else {
 					if(c = '{' | c = '[') {

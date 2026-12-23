@@ -339,8 +339,9 @@ class McpServerMalformedRequests {
 		# a real backslash: decoded once by the parser, never again by the handler
 		Check("string id with a backslash", "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"C:\\\\new\"}", 200, 0, "C:\\new");
 
-		# duplicate keys: Data.JSON keeps the last, the request is still a ping
-		Check("duplicate keys", "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1,\"id\":2,\"method\":\"ping\"}", 200, 0, "2");
+		# a member twice: the parser would keep the last, so the request is not read
+		Check("duplicate keys", "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1,\"id\":2,\"method\":\"ping\"}", 400, -32700, "<null>");
+		Check("duplicate keys, one of them by an escape", "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1,\"\\u0069d\":2}", 400, -32700, "<null>");
 
 		# --- a well-formed request for something the server lacks: in-band errors, HTTP 200
 		Check("unknown method", "{\"jsonrpc\":\"2.0\",\"method\":\"nope/zip\",\"id\":9}", 200, -32601, "9");

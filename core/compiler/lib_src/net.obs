@@ -1954,15 +1954,28 @@ stream->Close();
 				return false;
 			};
 
-			size := reader->Size();
+			# the length is counted from the file that is open, never asked of the path, which may
+			# name another file by now, or none
+			buffer := Byte->New[1024 * 1024];
+			size := 0;
+			read := reader->ReadBuffer(0, buffer->Size(), buffer);
+			while(read > 0) {
+				size += read;
+				read := reader->ReadBuffer(0, buffer->Size(), buffer);
+			};
+			if(<>reader->IsOK()) {
+				reader->Close();
+				@error := "unable to read file: {$path}";
+				return false;
+			};
+			reader->Rewind();
+
 			if(<>Open(size, content_type)) {
 				reader->Close();
 				return false;
 			};
 
-			buffer := Byte->New[1024 * 1024];
 			sent := 0;
-			read := 0;
 			while(sent < size) {
 				# never past the length the request declared, however long the file is by now
 				want := size - sent;

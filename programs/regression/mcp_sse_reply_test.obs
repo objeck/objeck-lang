@@ -91,6 +91,12 @@ class McpSseReplyTest {
 		Check("one with the id as text twice, the request's, is no reply", Reply("data: {'jsonrpc':'2.0','id':'a','id':'b','result':{}}\n\ndata: {'jsonrpc':'2.0','id':'b','result':{'text':'second'}}\n\n", "b") = Nil);
 		Check("an id that is inside another member is not the id", Reply("data: {'jsonrpc':'2.0','id':2,'result':{'id':1,'id':1}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'text':'second'}}\n\n", "1") <> Nil);
 
+		# a name or an id is compared as it reads, not as it is spelled, and a comment does not hide it
+		escaped := McpHttpTransport->New("http://127.0.0.1:1/mcp");
+		Check("an unreadable event whose 'id' is spelled with an escape is the request's", escaped->FromEvents("data: {\"jsonrpc\":\"2.0\",\"\\u0069d\":1,\"result\":{},\"result\":{\"x\":1}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"x\":2}}\n\n", "1") = Nil);
+		Check("and so is one whose id is spelled with an escape", Reply("data: {'jsonrpc':'2.0','id':'\\u0061','result':{},'result':{}}\n\ndata: {'jsonrpc':'2.0','id':'a','result':{}}\n\n", "a") = Nil);
+		Check("and one with a comment before the colon", Reply("data: {'jsonrpc':'2.0','id' // n\ndata: :1,'result':{}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{}}\n\n", "1") = Nil);
+
 		# what a server sends is read strictly: a comment is not part of a message, in an event of a stream or in a message of its own
 		note := Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}} // note\n\n", "1");
 		Check("a comment after the data of an event is no reply", note = Nil);

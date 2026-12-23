@@ -4925,6 +4925,12 @@ bundle Web.HTTP.Server.MCP {
 				return false;
 			};
 
+			# the parser keeps the last of two members of one name, so a request could say two things
+			if(System.Utility.JsonDuplicates->Find(content->ToString()) <> Nil) {
+				WriteError(McpRequestHandler->ErrorCode->PARSE_ERROR->As(Int), "Parse error: an object has a member twice", Nil, response, 400);
+				return false;
+			};
+
 			# one request object; a batch (array) is not supported by MCP
 			root_json := parser->GetRoot();
 			if(root_json = Nil | root_json->GetType() <> JsonElement->JsonType->OBJECT) {

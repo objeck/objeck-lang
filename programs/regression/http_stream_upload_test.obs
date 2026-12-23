@@ -171,6 +171,17 @@ class HttpStreamUploadTest {
 		Check("no Transfer-Encoding", recorder->GetEncodings() = 0);
 		Check("nothing after the body", recorder->GetExtra() = 0);
 
+		# a file whose size its path does not tell (Linux's /proc says 0): the length is the open file's
+		if(File->Exists("/proc/version")) {
+			recorder->Expect(Nil);
+			stream := HttpStream->New("POST", Url->New(url));
+			sent := stream->SendFile("/proc/version", "text/plain");
+			stream->Close();
+			Check("the server finished a third time", recorder->Wait());
+			Check("a file with no size of its own was sent whole", sent & recorder->GetReceived() > 0);
+			Check("and declared as what was read", recorder->GetDeclared() = recorder->GetReceived());
+		};
+
 		if(@failed) {
 			Runtime->Exit(1);
 		};
