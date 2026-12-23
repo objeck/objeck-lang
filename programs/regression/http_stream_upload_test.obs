@@ -82,7 +82,13 @@ class UploadRecorder from System.Concurrency.Thread {
 		if(@grow <> Nil) {
 			writer := FileWriter->New(@grow, true);
 			if(writer->IsOpen()) {
-				writer->WriteString("b"->PadRight(3 * 1048576, 'b'));
+				late := Byte->New[1048576];
+				for(i := 0; i < late->Size(); i += 1;) {
+					late[i] := 'b';
+				};
+				for(i := 0; i < 3; i += 1;) {
+					writer->WriteBuffer(late);
+				};
 				writer->Close();
 			};
 		};
