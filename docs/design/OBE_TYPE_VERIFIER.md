@@ -113,10 +113,11 @@ argument, a receiver, a return), only where the loader could not prove it.
 **A native handle is not a matter of classes at all.** `Thread`, `File`, `ThreadMutex` and
 their like keep a native handle in an `Int` variable. The compiler lets only the
 class's own methods name it; a changed program can store any number there, an Int in
-an Int, and the VM uses it as the handle. The campaign of 2026-12-22 (20,000 changes,
-`--focus closures --seed 3`) has one such crash, a constructor's Int stored to
-`Thread`'s `@id`. A rule for it would be about who may store to those variables, and
-has to allow for the inliner, which puts one class's code in another's methods.
+an Int. A rule about who may store to those variables would have to allow for the
+inliner, which puts one class's code in another's methods, so it is not the loader that
+answers this but the VM and the native libraries: the number is looked up in a table
+each time it is used, and one that is not found is a runtime error
+([SECURITY_MODEL.md](../SECURITY_MODEL.md), "Native handles").
 
 ## Where things are
 

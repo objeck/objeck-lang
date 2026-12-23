@@ -63,7 +63,7 @@
     <p class="page-lead">Objeck reaches C and C++ through shared libraries it loads at runtime. Every binding in the standard library works this way — SDL2 and OpenGL, ODBC, OpenCV, ONNX, mbedTLS, LAME, the diagnostics engine behind the language server. If you want Objeck to call something the VM does not already know about, this is the mechanism, and it is the only one.</p>
 
     <p>This document is the whole contract: what the VM guarantees, what your library must guarantee back, what the collector does with the memory you allocate, and what a call costs.</p>
-    <p><strong>Status:</strong> implemented and in use by every binding under <code>core/lib/</code>. The interface is <strong>unverified by design</strong>: nothing checks a call's name, argument count or argument layout, and a library runs with the VM's full privileges (see <a href="doc_security.html">SECURITY_MODEL.md</a>). Where the collector treats native code specially (old-generation allocation, the write-barrier hook, parking) the rules are stated below with the function that enforces them, so they can be checked against the source. <code>VMContext</code> is append-only and carries an ABI version (currently <code>APITOOLS_ABI_VERSION</code> 1 in <code>core/vm/lib_api.h</code>).</p>
+    <p><strong>Status:</strong> implemented and in use by every binding under <code>core/lib/</code>. The interface is <strong>unverified by design</strong>: nothing checks a call's name, argument count or argument layout, and a library runs with the VM's full privileges (see <a href="doc_security.html">SECURITY_MODEL.md</a>). Where the collector treats native code specially (old-generation allocation, the write-barrier hook, parking) the rules are stated below with the function that enforces them, so they can be checked against the source. <code>VMContext</code> is append-only and carries an ABI version (currently <code>APITOOLS_ABI_VERSION</code> 2 in <code>core/vm/lib_api.h</code>).</p>
     <hr class="section-end">
     <h2 id="the-shape-of-a-call">The shape of a call</h2>
     <p>A native library is two halves that meet at a name.</p>
@@ -221,6 +221,38 @@ APITools_WriteBarrier(context, result_obj);   // &lt;- required
     <p><code>APITools_MakeIntArray</code> allocates with the generic integer tag (<code>INT_TYPE</code>), the tag the collector marks through and relocates elements of, because an object array carries the same tag. Since GC roots phase 6 the compiler allocates a plain <code>Int[]</code> with a separate tag (<code>INT_ARY_TYPE</code>) that the collector never scans, but an array a native library makes keeps <code>INT_TYPE</code> (<a href="doc_gc_roots.html">GC_ROOTS_DESIGN.md</a>, section 10 and the phase 6 status block). So an element of such an array that happens to equal the address of a young object may be treated as a reference to it. Do not store raw addresses in an <code>Int[]</code> you return; keep native pointers in a holder <code>Int</code> instead, or in your own memory.</p>
     <h3 id="parking-long-calls-must-not-hold-up-the-collector">Parking: long calls must not hold up the collector</h3>
     <p>The collector is stop-the-world, and a thread inside a native call is not at a safepoint, so a collection started by another thread waits for your function to return. A call that blocks for a long time (a database round trip, waiting on a device, a long inference) should wrap the blocking part in <code>APITools_Parked parked(context);</code>, which calls the VM's <code>begin_blocking</code> and <code>end_blocking</code> (<code>MemoryManager::BeginBlocking</code> and <code>EndBlocking</code>). While parked, a collection can run and move young objects, so inside the scope do not touch anything the VM manages: read your arguments into C values first and set results after. <code>core/lib/odbc</code>, <code>core/lib/opencv</code> and <code>core/lib/sdl</code> use it. Against a VM that predates parking it does nothing.</p>
+    <h3 id="handles-what-to-give-the-program-for-a-thing-of-your-own">Handles: what to give the program for a thing of your own</h3>
+    <p>A window, a connection, a session: the program keeps it in an <code>Int</code> and passes it back. Do not give it the address. A program can keep a number after it freed the thing, and a changed program can put any number there, and your function would follow it. Give it a handle (<code>core/shared/handle_table.h</code>, included by <code>lib_api.h</code>):</p>
+<pre class="line-numbers"><code class="language-cpp">static constexpr HandleTable::Kind WINDOW_KIND = HandleKind("mylib.window");
+
+static void free_window(size_t native) {
+  delete (Window*)native;
+}
+
+void mylib_window_new(VMContext&amp; context) {
+  APITools_SetIntValue(context, 0, APITools_OpenHandle(WINDOW_KIND, new Window, free_window));
+}
+
+void mylib_window_show(VMContext&amp; context) {
+  APITOOLS_ARG(Window, window, WINDOW_KIND, 0);     // Window* const window, from argument 0
+  if(window) {                                      // nullptr: the program passed 0, "none"
+    window-&gt;Show();
+  }
+}
+
+void mylib_window_free(VMContext&amp; context) {
+  APITools_CloseHandle(context, WINDOW_KIND, APITools_GetIntValue(context, 0));
+}
+</code></pre>
+    <ul>
+     <li><code>APITOOLS_ARG</code> returns from your function when the argument is no such handle, or not any more, and the program gets the runtime error <code>Invalid native handle</code>. 0 and -1 mean "none" and are <code>nullptr</code>; <code>APITOOLS_ARG_REQUIRED</code> makes an error of them too.</li>
+     <li>The thing is not freed before your function returns, whoever closes the handle meanwhile; <code>free_window</code> then runs on the thread that was last to use it. It must not touch the VM.</li>
+     <li>Look handles up first, before you read other arguments and before you park.</li>
+     <li>In the Objeck class, set the <code>Int</code> to 0 before you call the native free, so that a second <code>Free()</code> is no error.</li>
+     <li>If your library frees a thing when another goes (SDL frees a window's renderer), call <code>HandleTable::Empty</code> for it before: the handle stays open and stands for <code>nullptr</code>.</li>
+     <li>Each library has its own table. A handle of one is not found in another, or in the VM.</li>
+    </ul>
+    <p><code>run_vm_flag_tests.py</code> section 34d reads the sources of the libraries in <code>core/lib</code>, calls every function that takes a handle with numbers that are none, and fails if one uses an argument as an address.</p>
     <h3 id="what-you-still-own">What you still own</h3>
     <p>The collector manages what it allocated. It knows nothing about anything else.</p>
     <ul>
@@ -259,6 +291,7 @@ APITools_WriteBarrier(context, result_obj);   // &lt;- required
       <tr><td data-label="field"><code>write_barrier</code></td><td data-label="present when">set by every VM since #864; an older VM's struct ends before it, and no marker says so</td><td data-label="how to check"><code>APITools_WriteBarrier</code> no-ops on null only</td></tr>
       <tr><td data-label="field"><code>blocking_abi</code>, <code>begin_blocking</code>, <code>end_blocking</code></td><td data-label="present when"><code>blocking_abi == APITOOLS_BLOCKING_ABI</code> ("OBJKPARK")</td><td data-label="how to check"><code>APITools_Parked</code> checks it</td></tr>
       <tr><td data-label="field"><code>abi_version</code>, <code>struct_size</code></td><td data-label="present when"><code>APITools_GetAbiVersion(context) &gt;= 1</code></td><td data-label="how to check">it checks <code>blocking_abi</code>, then the "OBJK" tag in the high half of <code>abi_version</code></td></tr>
+      <tr><td data-label="field"><code>invalid_handle</code></td><td data-label="present when">version 2</td><td data-label="how to check"><code>APITools_InvalidHandle</code> checks <code>struct_size</code>; on an older VM the function returns and the program sees no error</td></tr>
      </tbody>
     </table>
     <p><code>abi_version</code> is <code>APITOOLS_ABI_TAG | APITOOLS_ABI_VERSION</code> and <code>struct_size</code> is <code>sizeof(VMContext)</code>, both as the VM was built; every construction site in <code>core/vm/interpreter.cpp</code> sets them. A field appended after <code>struct_size</code> is present exactly when it ends within <code>struct_size</code>:</p>
@@ -266,7 +299,7 @@ APITools_WriteBarrier(context, result_obj);   // &lt;- required
   // safe to read context.new_field
 }
 </code></pre>
-    <p><code>APITools_GetAbiVersion</code> returns 0 for any VM that predates the field, which says nothing about the fields before it: check those by their own markers. Whoever appends a field bumps <code>APITOOLS_ABI_VERSION</code> in the same change and adds a line for it to the comment beside the define. <code>run_vm_flag_tests.py</code> section 18 builds a library that reads both fields back and expects version 1 and a <code>struct_size</code> that covers the whole header.</p>
+    <p><code>APITools_GetAbiVersion</code> returns 0 for any VM that predates the field, which says nothing about the fields before it: check those by their own markers. Whoever appends a field bumps <code>APITOOLS_ABI_VERSION</code> in the same change and adds a line for it to the comment beside the define. <code>run_vm_flag_tests.py</code> section 18 builds a library that reads both fields back and expects the version of the header and a <code>struct_size</code> that covers the whole header.</p>
     <p>The helpers in <code>lib_api.h</code> are all <code>inline</code>, so a library may include the header from more than one source file without duplicate-symbol errors.</p>
     <hr class="section-end">
     <h2 id="what-a-call-costs">What a call costs</h2>
@@ -351,6 +384,7 @@ array_args[<span class="t-num">2</span>] <span class="t-op">:=</span> <span clas
      <li><strong>A changed <code>.obs</code> requires committing the rebuilt <code>.obl</code>.</strong> The <code>.obl</code> files under <code>core/lib/</code> are tracked, and a stale one fails on the platforms that do not rebuild it — usually as a pile of "undefined method" errors on macOS.</li>
      <li><strong>Never widen an existing trap's arity.</strong> Append a new trap after <code>EXIT</code> instead. The bytecode is positional and the loader has its own parser.</li>
      <li><strong><code>String[]</code> is indexed directly</strong>, without the <code>[0]</code> holder indirection the other array types need.</li>
+     <li><strong>An address in an <code>Int</code> is a crash waiting for its number.</strong> Give the program a handle (<a href="#handles-what-to-give-the-program-for-a-thing-of-your-own">above</a>).</li>
      <li><strong>A native handle in an <code>Int</code> is invisible to the collector.</strong> If it needs releasing, the Objeck side needs a <code>Free</code>.</li>
      <li><strong>HTTP/1.1 serialises headers in Objeck; HTTP/2 and /3 do it natively.</strong> Any validation that must apply to all three belongs on the Objeck side.</li>
      <li><strong>Silent failure is the default.</strong> A misspelled uniform, an unloaded entry point, an oversized texture and a rejected mesh were all silent in the GL bindings until each was deliberately given a way to report.</li>

@@ -17,7 +17,7 @@ count or argument layout, and a library runs with the VM's full privileges
 code specially (old-generation allocation, the write-barrier hook, parking) the
 rules are stated below with the function that enforces them, so they can be
 checked against the source. `VMContext` is append-only and carries an ABI
-version (currently `APITOOLS_ABI_VERSION` 1 in `core/vm/lib_api.h`).
+version (currently `APITOOLS_ABI_VERSION` 2 in `core/vm/lib_api.h`).
 
 ---
 
@@ -418,6 +418,53 @@ anything the VM manages: read your arguments into C values first and set results
 after. `core/lib/odbc`, `core/lib/opencv` and `core/lib/sdl` use it. Against a VM
 that predates parking it does nothing.
 
+### Handles: what to give the program for a thing of your own
+
+A window, a connection, a session: the program keeps it in an `Int` and passes it back.
+Do not give it the address. A program can keep a number after it freed the thing, and
+a changed program can put any number there, and your function would follow it. Give it
+a handle (`core/shared/handle_table.h`, included by `lib_api.h`):
+
+```cpp
+static constexpr HandleTable::Kind WINDOW_KIND = HandleKind("mylib.window");
+
+static void free_window(size_t native) {
+  delete (Window*)native;
+}
+
+void mylib_window_new(VMContext& context) {
+  APITools_SetIntValue(context, 0, APITools_OpenHandle(WINDOW_KIND, new Window, free_window));
+}
+
+void mylib_window_show(VMContext& context) {
+  APITOOLS_ARG(Window, window, WINDOW_KIND, 0);     // Window* const window, from argument 0
+  if(window) {                                      // nullptr: the program passed 0, "none"
+    window->Show();
+  }
+}
+
+void mylib_window_free(VMContext& context) {
+  APITools_CloseHandle(context, WINDOW_KIND, APITools_GetIntValue(context, 0));
+}
+```
+
+- `APITOOLS_ARG` returns from your function when the argument is no such handle, or not
+  any more, and the program gets the runtime error `Invalid native handle`. 0 and -1
+  mean "none" and are `nullptr`; `APITOOLS_ARG_REQUIRED` makes an error of them too.
+- The thing is not freed before your function returns, whoever closes the handle
+  meanwhile; `free_window` then runs on the thread that was last to use it. It must not
+  touch the VM.
+- Look handles up first, before you read other arguments and before you park.
+- In the Objeck class, set the `Int` to 0 before you call the native free, so that a
+  second `Free()` is no error.
+- If your library frees a thing when another goes (SDL frees a window's renderer), call
+  `HandleTable::Empty` for it before: the handle stays open and stands for `nullptr`.
+- Each library has its own table. A handle of one is not found in another, or in the VM.
+
+`run_vm_flag_tests.py` section 34d reads the sources of the libraries in `core/lib`,
+calls every function that takes a handle with numbers that are none, and fails if one
+uses an argument as an address.
+
 ### What you still own
 
 The collector manages what it allocated. It knows nothing about anything else.
@@ -491,6 +538,7 @@ Two markers make that detectable, and each field added since is guarded by one:
 | `write_barrier` | set by every VM since #864; an older VM's struct ends before it, and no marker says so | `APITools_WriteBarrier` no-ops on null only |
 | `blocking_abi`, `begin_blocking`, `end_blocking` | `blocking_abi == APITOOLS_BLOCKING_ABI` ("OBJKPARK") | `APITools_Parked` checks it |
 | `abi_version`, `struct_size` | `APITools_GetAbiVersion(context) >= 1` | it checks `blocking_abi`, then the "OBJK" tag in the high half of `abi_version` |
+| `invalid_handle` | version 2 | `APITools_InvalidHandle` checks `struct_size`; on an older VM the function returns and the program sees no error |
 
 `abi_version` is `APITOOLS_ABI_TAG | APITOOLS_ABI_VERSION` and `struct_size` is
 `sizeof(VMContext)`, both as the VM was built; every construction site in
@@ -508,7 +556,7 @@ says nothing about the fields before it: check those by their own markers.
 Whoever appends a field
 bumps `APITOOLS_ABI_VERSION` in the same change and adds a line for it to the
 comment beside the define. `run_vm_flag_tests.py` section 18 builds a library
-that reads both fields back and expects version 1 and a `struct_size` that
+that reads both fields back and expects the version of the header and a `struct_size` that
 covers the whole header.
 
 The helpers in `lib_api.h` are all `inline`, so a library may include the header
@@ -686,6 +734,8 @@ Collected from things that have actually gone wrong here.
   instead. The bytecode is positional and the loader has its own parser.
 - **`String[]` is indexed directly**, without the `[0]` holder indirection the
   other array types need.
+- **An address in an `Int` is a crash waiting for its number.** Give the program a
+  handle ([above](#handles-what-to-give-the-program-for-a-thing-of-your-own)).
 - **A native handle in an `Int` is invisible to the collector.** If it needs
   releasing, the Objeck side needs a `Free`.
 - **HTTP/1.1 serialises headers in Objeck; HTTP/2 and /3 do it natively.** Any
