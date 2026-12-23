@@ -44,7 +44,8 @@ def fingerprint(v):
     if v is None:
         return "z"
     if isinstance(v, tuple):
-        return "c" + v[1]
+        # NaN, Infinity and -Infinity: numbers in Python, kept as written like every number (NaN != NaN, so not by value)
+        return "n" + v[1]
     if isinstance(v, list):
         return "[" + ",".join(fingerprint(e) for e in v) + "]"
     if isinstance(v, dict):
@@ -115,7 +116,6 @@ def depth(raw):
 
 # What the strict mode is expected to do where it does not follow Python, and why (see the docs of Strict())
 KNOWN = {
-    "constant": ("err", "NaN, Infinity and -Infinity are not RFC 8259 numbers: a server that sends one has not sent a number"),
     "depth": ("err", "the parser stops at 64 levels of nesting, where Python goes on to about 1000 (the recursion limit)"),
 }
 
@@ -164,6 +164,12 @@ def hand_written():
     for text in ["NaN", "Infinity", "-Infinity", "+Infinity", "nan", "inf", "infinity", "-NaN", "Inf", "INFINITY"]:
         add("constant " + text, text)
         add("constant in array " + text, "[" + text + "]")
+    for text in ["[NaN,Infinity,-Infinity]", '{"a":NaN,"b":-Infinity,"c":[Infinity]}', " NaN ", "\tInfinity\n", "[-Infinity]", "-Infinity2",
+                 "[Infinity-1]", "[- Infinity]", "[--Infinity]", "[NaNNaN]", "[NaN NaN]", "[NaN,]", "[,NaN]", "-Infinityx", "Infinityx",
+                 "[Infinit]", "[infinity]", "[Nan]", "[NAN]", "[INFINITY]", "[-infinity]", "[-Inf]", "NaN//c", "NaN // c", "{NaN:1}", '{"NaN":NaN}',
+                 '["NaN","Infinity","-Infinity"]', "[+NaN]", "[NaN\x00]", "[Infinity\x0c]", "\x0cNaN", "[1,NaN,2]", "[NaN:1]", "{\"a\":NaN,}",
+                 "[-Infinity,-Infinity]", "[Infinity\u00a0]", "-Infinity-Infinity", "NaN NaN", "[1e999,NaN]"]:
+        add("constant case " + text.replace("\n", " "), text)
 
     # literals
     for text in ["true", "false", "null", "True", "False", "None", "TRUE", "NULL", "nul", "tru", "truee", "nulll", "falsey",
@@ -333,9 +339,7 @@ def rows():
         says, constant = python_says(raw)
         ours = says
         why = ""
-        if says != "err" and constant:
-            ours, why = KNOWN["constant"]
-        elif says != "err" and depth(raw) > 64:
+        if says != "err" and depth(raw) > 64:
             ours, why = KNOWN["depth"]
         short = "".join(c if 0x20 <= ord(c) < 0x7F and c not in "\t|\\" else "_" for c in name)[:60]
         result.append((short, escape(raw), says, ours, why))

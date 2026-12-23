@@ -5,11 +5,12 @@ JsonParser->TextToElementStrict / BytesToElementStrict (and StreamParser->Strict
 same documents as Python: no comment, white space of four kinds (space, tab, LF, CR), nothing trimmed from either end, a raw
 control character in a string refused, no leading zero, no '+', no '.5' or '1.', an unpaired surrogate escape read as U+FFFD.
 
-data/json_strict_golden.txt is what Python did with each of 1100 documents (cases written by hand, in the style of the RFC
+data/json_strict_golden.txt is what Python did with each of 1700 documents (cases written by hand, in the style of the RFC
 8259 test suites, and mutations of the real provider replies in data/live_captures: a comment after, before and inside a
 reply, a form feed, a cut, a deleted character). tools/cicd/json_strict_golden.py makes it, so Python is needed to change
 the corpus and not to run this test. The fourth column is what the strict mode must do: the same as Python, except for the
-rows that name a reason (NaN, Infinity and -Infinity, which a server must not send as numbers; nesting deeper than 64).
+rows that name a reason (nesting deeper than 64 levels, which the strict mode refuses where Python goes on to its recursion limit).
+NaN, Infinity and -Infinity are numbers in both, in these spellings only (nan, inf, +Infinity, -NaN and Infinit are refused by both).
 
 Every document is read three ways: BytesToElementStrict (accept or refuse, and a fingerprint of the value: numbers as
 written, strings as the hex of their UTF-8, members sorted), StreamParser with Strict(true) (accept or refuse), and the
@@ -280,6 +281,34 @@ class JsonPythonDifferential {
 		parser := JsonParser->New("{\"ok\":1} // x")->Strict(true);
 		if(parser->Parse() | parser->GetError() = Nil | parser->GetError()->Find("comment") < 0) {
 			Report("the strict parser's error", "does not say that a comment is the problem");
+		};
+
+		# NaN, Infinity and -Infinity are numbers in the strict mode (as in Python), kept as written, and read as the Float they name;
+		# the default parser refuses all three (it reads a document a person wrote, and RFC 8259 has no such number)
+		@checks += 1;
+		constants := JsonParser->TextToElementStrict("[NaN,Infinity,-Infinity,1.5]");
+		if(constants = Nil) {
+			Report("the strict parser", "does not read NaN, Infinity and -Infinity");
+		}
+		else {
+			@checks += 4;
+			not_a_number := constants->Get(0)->GetFloat();
+			if(constants->Get(0)->GetType() <> JsonElement->JsonType->NUMBER | not_a_number = not_a_number) {
+				Report("NaN", "is not a number that is not equal to itself");
+			};
+			if(constants->Get(1)->GetFloat() <= 1.0e308) {
+				Report("Infinity", "is not larger than every number");
+			};
+			if(constants->Get(2)->GetFloat() >= -1.0e308) {
+				Report("-Infinity", "is not smaller than every number");
+			};
+			if(<>constants->ToString()->Equals("[NaN,Infinity,-Infinity,1.5]")) {
+				Report("the constants", "are not written as they came: " + constants->ToString());
+			};
+		};
+		@checks += 3;
+		if(JsonParser->TextToElement("[NaN]") <> Nil | JsonParser->TextToElement("[Infinity]") <> Nil | JsonParser->TextToElement("[-Infinity]") <> Nil) {
+			Report("the default parser", "reads NaN, Infinity or -Infinity: it never did");
 		};
 
 		"{$@checks} checks over {$known} documents that differ from Python on purpose and {$accepted} that are read"->PrintLine();

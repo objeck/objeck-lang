@@ -825,8 +825,10 @@ if(doc <> Nil) {
 		#~
 		Reads the input as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment is
 		an error (it was skipped), white space is space, tab, line feed and carriage return only (form feed, vertical tab and
-		the white space that String->Trim() took off are errors), and nothing is trimmed from either end of the input. The
-		default stays as it was, for configuration files and anything else a person writes. Use it for what a server sends: a
+		the white space that String->Trim() took off are errors), and nothing is trimmed from either end of the input. NaN, Infinity
+		and -Infinity (exactly these spellings, as Python has them) are numbers, kept as the text they were written in: GetFloat() reads them as
+		the Float value (not a number, or an infinity) and ToString() writes them as they came. The default
+		stays as it was, for configuration files and anything else a person writes (it refuses all three). Use it for what a server sends: a
 		comment after a reply could hide an error from every check made on the reply. Call it before Parse().
 		@param strict true for the strict reading
 		@return this parser
@@ -1124,6 +1126,12 @@ if(doc <> Nil) {
 	 		};
 		}
 
+		# whether the word at the offset is one that Python's json.loads reads as a number: NaN or Infinity, in these spellings
+		method : IsConstantWord(offset : Int, len : Int) ~ Bool {
+			word := String->New(@input, offset, len);
+			return word->Equals("NaN") | word->Equals("Infinity");
+		}
+
 		method : native : Scan() ~ Nil {
 			# The digit and letter tests are written out rather than asked of Char->IsDigit
 			# and Char->IsChar: they are the same comparisons, and a call from compiled code
@@ -1258,6 +1266,11 @@ if(doc <> Nil) {
 										};
 										AddToken(@null_token);
 									}
+									else if(@strict & (len = 3 | len = 8) & IsConstantWord(offset, len)) {
+										# Python's json.loads reads NaN and Infinity as numbers (RFC 8259 has none); the strict
+										# mode takes them as it does, and only in these spellings
+										AddToken(Token->New(Token->Type->FLOAT_NUM, String->New(@input, offset, len)));
+									}
 									else if(len > 0) {
 										# RFC 8259 has three bare words: true, false and null. Any other
 										# ('{a:1}', '[foo]') used to become a string; it is refused, and
@@ -1269,6 +1282,11 @@ if(doc <> Nil) {
 										AddToken(Token->New(Token->Type->IDENT, ""));
 									};
 								};
+							}
+							# -Infinity, which the strict mode reads as Python does
+							else if(@strict & @input_index + 8 < @input->Size() & @input[@input_index] = '-' & String->New(@input, @input_index + 1, 8)->Equals("Infinity")) {
+								AddToken(Token->New(Token->Type->FLOAT_NUM, "-Infinity"));
+								@input_index += 9;
 							}
 							# parse number
 							else if(@input_index < @input->Size() & ((@input[@input_index] >= '0' & @input[@input_index] <= '9') | @input[@input_index] = '-' | @input[@input_index] = '.')) {

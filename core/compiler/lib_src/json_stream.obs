@@ -20,7 +20,8 @@ bundle Data.JSON.Stream {
 	that String->Trim() takes off is ignored before and after the document. JsonParser stops at 64
 	levels of nesting; this parser goes on to 1048576. Strict(true) reads the document as a program sent it, as
 	Python's json.loads has it: a comment is an error, white space is space, tab, line feed and carriage return
-	only, and nothing is skipped before or after the document.
+	only, nothing is skipped before or after the document, and NaN, Infinity and -Infinity are numbers (the three
+	spellings Python has; the default refuses them).
 
 	The input is read a line at a time, the first one by the first Next(). A file (FileReader or
 	FileReaderWriter, as itself or as an InputStream), a socket (TCPSocket, TCPSecureSocket) and a
@@ -207,8 +208,8 @@ stream->Close();
 		#~
 		Reads the document as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment
 		is an error, white space is space, tab, line feed and carriage return only (form feed, vertical tab and the white space
-		that String->Trim() takes off are errors, also before and after the document). The default is unchanged. Call it before the
-		first Next().
+		that String->Trim() takes off are errors, also before and after the document), and NaN, Infinity and -Infinity are numbers,
+		as in Python (GetValue() gives the spelling). The default is unchanged. Call it before the first Next().
 		@param strict true for the strict reading
 		@return this parser
 		```
@@ -407,6 +408,15 @@ stream->Close();
 				return ReadNumber();
 			};
 
+			# Python's json.loads reads NaN and Infinity as numbers; the strict reading takes them as it does
+			if(@strict & @cur_char = 'N') {
+				return ReadConstant("NaN");
+			};
+
+			if(@strict & @cur_char = 'I') {
+				return ReadConstant("Infinity");
+			};
+
 			if(@cur_char = 'n') {
 				@type := StreamParser->Type->NULL;
 				return Match("null");
@@ -516,6 +526,16 @@ stream->Close();
 			return escape;
 		}
 
+		# NaN or Infinity, as a number that keeps its spelling
+		method : native : ReadConstant(word : String) ~ Bool {
+			if(<>Match(word)) {
+				return false;
+			};
+			@type := StreamParser->Type->NUMBER;
+			@value := word;
+			return true;
+		}
+
 		# Collects any run of digits, '-', '+', '.', 'e' and 'E', and checks it
 		# against the RFC 8259 grammar, so "1-2", "01" and "1." are errors
 		method : native : ReadNumber() ~ Bool {
@@ -523,6 +543,16 @@ stream->Close();
 			while(<>@eof & (@cur_char->IsDigit() | @cur_char = '-' | @cur_char = '+' | @cur_char = '.' | @cur_char = 'e' | @cur_char = 'E')) {
 				buffer->Append(@cur_char);
 				NextChar();
+			};
+
+			# -Infinity, in the strict reading
+			if(@strict & buffer->Equals("-") & <>@eof & @cur_char = 'I') {
+				if(<>Match("Infinity")) {
+					return false;
+				};
+				@type := StreamParser->Type->NUMBER;
+				@value := "-Infinity";
+				return true;
 			};
 
 			if(<>IsNumber(buffer)) {

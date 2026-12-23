@@ -322,12 +322,12 @@ number in object 0e	{"n":0e}	err	err
 number -e5	-e5	err	err	
 number in array -e5	[-e5]	err	err	
 number in object -e5	{"n":-e5}	err	err	
-constant NaN	NaN	ok 80e9c15db64de5de	err	NaN, Infinity and -Infinity are not RFC 8259 numbers: a server that sends one has not sent a number
-constant in array NaN	[NaN]	ok 8d5925fc8d154ae1	err	NaN, Infinity and -Infinity are not RFC 8259 numbers: a server that sends one has not sent a number
-constant Infinity	Infinity	ok 3ba3098c047731a2	err	NaN, Infinity and -Infinity are not RFC 8259 numbers: a server that sends one has not sent a number
-constant in array Infinity	[Infinity]	ok 31f5f02c2437f14a	err	NaN, Infinity and -Infinity are not RFC 8259 numbers: a server that sends one has not sent a number
-constant -Infinity	-Infinity	ok 882464c279480c0a	err	NaN, Infinity and -Infinity are not RFC 8259 numbers: a server that sends one has not sent a number
-constant in array -Infinity	[-Infinity]	ok 126aa6fe58141f77	err	NaN, Infinity and -Infinity are not RFC 8259 numbers: a server that sends one has not sent a number
+constant NaN	NaN	ok 8a54f35aafe70c7a	ok 8a54f35aafe70c7a	
+constant in array NaN	[NaN]	ok 0ec8694fb3f79dc4	ok 0ec8694fb3f79dc4	
+constant Infinity	Infinity	ok 6fbd9133c4068efc	ok 6fbd9133c4068efc	
+constant in array Infinity	[Infinity]	ok c296aa027739605e	ok c296aa027739605e	
+constant -Infinity	-Infinity	ok a11714be31532f4a	ok a11714be31532f4a	
+constant in array -Infinity	[-Infinity]	ok 1270f8db7b347ea6	ok 1270f8db7b347ea6	
 constant +Infinity	+Infinity	err	err	
 constant in array +Infinity	[+Infinity]	err	err	
 constant nan	nan	err	err	
@@ -342,6 +342,42 @@ constant Inf	Inf	err	err
 constant in array Inf	[Inf]	err	err	
 constant INFINITY	INFINITY	err	err	
 constant in array INFINITY	[INFINITY]	err	err	
+constant case [NaN,Infinity,-Infinity]	[NaN,Infinity,-Infinity]	ok 05e7b846102fa501	ok 05e7b846102fa501	
+constant case {"a":NaN,"b":-Infinity,"c":[Infinity]}	{"a":NaN,"b":-Infinity,"c":[Infinity]}	ok 1ce162fbc0b108bc	ok 1ce162fbc0b108bc	
+constant case  NaN 	 NaN 	ok 8a54f35aafe70c7a	ok 8a54f35aafe70c7a	
+constant case _Infinity 	\x09Infinity\x0a	ok 6fbd9133c4068efc	ok 6fbd9133c4068efc	
+constant case -Infinity2	-Infinity2	err	err	
+constant case [Infinity-1]	[Infinity-1]	err	err	
+constant case [- Infinity]	[- Infinity]	err	err	
+constant case [--Infinity]	[--Infinity]	err	err	
+constant case [NaNNaN]	[NaNNaN]	err	err	
+constant case [NaN NaN]	[NaN NaN]	err	err	
+constant case [NaN,]	[NaN,]	err	err	
+constant case [,NaN]	[,NaN]	err	err	
+constant case -Infinityx	-Infinityx	err	err	
+constant case Infinityx	Infinityx	err	err	
+constant case [Infinit]	[Infinit]	err	err	
+constant case [Nan]	[Nan]	err	err	
+constant case [NAN]	[NAN]	err	err	
+constant case [-infinity]	[-infinity]	err	err	
+constant case [-Inf]	[-Inf]	err	err	
+constant case NaN//c	NaN//c	err	err	
+constant case NaN // c	NaN // c	err	err	
+constant case {NaN:1}	{NaN:1}	err	err	
+constant case {"NaN":NaN}	{"NaN":NaN}	ok 9d485383a946f4e8	ok 9d485383a946f4e8	
+constant case ["NaN","Infinity","-Infinity"]	["NaN","Infinity","-Infinity"]	ok c5f8833b6282f273	ok c5f8833b6282f273	
+constant case [+NaN]	[+NaN]	err	err	
+constant case [NaN_]	[NaN\x00]	err	err	
+constant case [Infinity_]	[Infinity\x0c]	err	err	
+constant case _NaN	\x0cNaN	err	err	
+constant case [1,NaN,2]	[1,NaN,2]	ok 67316a3e908df4cc	ok 67316a3e908df4cc	
+constant case [NaN:1]	[NaN:1]	err	err	
+constant case {"a":NaN,}	{"a":NaN,}	err	err	
+constant case [-Infinity,-Infinity]	[-Infinity,-Infinity]	ok 15590db381298aed	ok 15590db381298aed	
+constant case [Infinity_]	[Infinity\xc2\xa0]	err	err	
+constant case -Infinity-Infinity	-Infinity-Infinity	err	err	
+constant case NaN NaN	NaN NaN	err	err	
+constant case [1e999,NaN]	[1e999,NaN]	ok af3640d543b8a850	ok af3640d543b8a850	
 literal true	true	ok e3b98a4da31a127d	ok e3b98a4da31a127d	
 literal false	false	ok 252f10c83610ebca	ok 252f10c83610ebca	
 literal null	null	ok 594e519ae499312b	ok 594e519ae499312b	

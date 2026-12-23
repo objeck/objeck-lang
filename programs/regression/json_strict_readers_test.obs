@@ -10,6 +10,8 @@ follows it. Every reader of a reply uses the strict mode (JsonParser->TextToElem
  * the events of the streams of all seven readers (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama
    generate and chat): a comment before, after and inside one event (an event of a server-sent stream may have its data on
    several lines), at the first, a middle and the last event; and the bytes of an event that hold a NUL or are not UTF-8
+ * NaN, Infinity and -Infinity (the three spellings that Python's json.loads reads as numbers) in a member of every reply and every
+   stream (read exactly where 1.5 is read), and nan, Infinit, +Infinity, -NaN and the like (refused, as Python refuses them)
  * the JSON-RPC client (a reply with a comment after it) and server (a request with a comment, or a form feed, in it)
 
 Each case is also read by the default parser, to show that it would have taken the text. The documents a person writes still
@@ -831,6 +833,101 @@ class StrictReadersTest {
 		};
 	}
 
+
+	# ----- NaN, Infinity and -Infinity, which Python's json.loads reads as numbers: the strict mode reads them where it reads a number
+
+	function : NumberReaders() ~ Nil {
+		"-- NaN, Infinity and -Infinity where a number may stand"->PrintLine();
+		valid := String->New[6];
+		valid[0] := "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+		valid[1] := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}";
+		valid[2] := "{\"model\":\"m\",\"created_at\":\"2024-01-01T00:00:00Z\",\"response\":\"hi\",\"done\":true,\"done_reason\":\"stop\"}";
+		valid[3] := "{\"id\":\"c1\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
+		valid[4] := "{\"text\":\"hi\"}";
+		valid[5] := "{\"text\":\"hi\",\"languages\":[{\"code\":\"en\"}]}";
+		names := ["Anthropic", "Gemini", "Ollama", "OpenAI chat", "OpenAI Transcribe", "OpenAI TranscribeJson"];
+		none : Byte[];
+		# a member that no reader knows, with each value in turn: the three constants are read exactly where 1.5 is
+		slots := ["1.5", "NaN", "Infinity", "-Infinity", "nan", "Infinit", "+Infinity", "-NaN", "NAN", "inf", "Infinityx", "-Infinityx"];
+		each(who : 6) {
+			verdicts := Bool->New[slots->Size()];
+			each(s : slots) {
+				doc := valid[who]->SubString(0, valid[who]->Size() - 1);
+				doc += ",\"zz\":";
+				doc += slots[s];
+				doc += "}";
+				Fixture->Set(Reply(doc->ToByteArray(), "application/json"));
+				if(who = 0) { verdicts[s] := Anthropic(none); }
+				else if(who = 1) { verdicts[s] := Gemini(none); }
+				else if(who = 2) { verdicts[s] := Ollama(none); }
+				else if(who = 3) { verdicts[s] := OpenAiChat(none); }
+				else if(who = 4) { verdicts[s] := OpenAiTranscribe(none); }
+				else { verdicts[s] := OpenAiTranscribeJson(none); };
+			};
+			Check(names[who], "a number is read in a member nobody knows", verdicts[0], true);
+			each(s : slots) {
+				if(s > 0) {
+					Check(names[who], "zz: " + slots[s], verdicts[s], s <= 3);
+				};
+			};
+		};
+
+		each(provider : 7) {
+			who := ProviderName(provider);
+			events := Script(provider);
+			event := Q(events->Get(events->Size() - 1));
+			verdicts := Bool->New[slots->Size()];
+			each(s : slots) {
+				changed := event->SubString(0, event->Size() - 1);
+				changed += ",\"zz\":";
+				changed += slots[s];
+				changed += "}";
+				verdicts[s] := Reads(provider, Body(provider, events)->ReplaceAll(event, changed));
+			};
+			# the reader of OpenAI chat refuses a member it does not know in its last event, whatever the value
+			if(verdicts[0]) {
+				each(s : slots) {
+					if(s > 0) {
+						Check(who, "stream zz: " + slots[s], verdicts[s], s <= 3);
+					};
+				};
+			}
+			else {
+				each(s : slots) {
+					Check(who, "stream zz: " + slots[s] + " is not read where 1.5 is not", verdicts[s], false);
+				};
+			};
+		};
+
+		"-- JSON-RPC server"->PrintLine();
+		funcs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;
+		funcs->Insert("add", Func2Ref->New(\(JsonElement) ~ JsonElement : (p) => JsonElement->New(p->Get("a")->GetInt() + p->Get("b")->GetInt()))<JsonElement, JsonElement>);
+		server := Data.JSON.RPC.Server->New(funcs, 0);
+		ServerThread->New(server)->Execute(Nil);
+		waited := 0;
+		while(<>server->IsListening() & waited < 10000) {
+			System.Concurrency.Thread->Sleep(10);
+			waited += 10;
+		};
+		port := server->GetPort();
+		each(s : slots) {
+			message := "{\"jsonrpc\":\"2.0\",\"method\":\"add\",\"params\":{\"a\":";
+			message += slots[s];
+			message += ",\"b\":2},\"id\":1}\n";
+			socket := System.IO.Net.TCPSocket->New("127.0.0.1", port);
+			socket->SetRecvTimeout(5000);
+			socket->WriteBuffer(message->ToByteArray());
+			line := ByteBuffer->New();
+			one := Byte->New[1];
+			while(socket->ReadBuffer(0, 1, one) = 1 & one[0] <> 10) {
+				line->Append(one[0]);
+			};
+			socket->Close();
+			said := String->New(line->ToByteArray()->ToUnicode());
+			Check("Data.JSON.RPC.Server", "a parameter " + slots[s], said->Has("\"result\""), s <= 3);
+		};
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
 		@checks := 0;
@@ -880,6 +977,7 @@ class StrictReadersTest {
 		Replies();
 		Streams();
 		Rpc();
+		NumberReaders();
 
 		File->Delete(@cert);
 		File->Delete(key);
