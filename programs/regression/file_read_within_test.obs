@@ -33,7 +33,7 @@ class FileReadWithinTest {
 		Refuses("no path", dir, "", 100);
 		Refuses("a directory that is not there", "{$dir}/none", "in.txt", 100);
 
-		windows := Runtime->GetProperty("path_separator")->Equals("\\");
+		windows := Runtime->GetPlatform()->Has("Windows");
 		if(windows) {
 			# a junction needs no privilege, where a symbolic link does
 			Runtime->Command("cmd /c mklink /J {$dir}\\out {$outside} >nul");
@@ -43,9 +43,14 @@ class FileReadWithinTest {
 			Reads("a directory reached through a junction", "file_read_within_test_way", "sub/in.txt", 100, "inside");
 			Runtime->Command("cmd /c rmdir {$dir}\\out");
 			Runtime->Command("cmd /c rmdir file_read_within_test_way");
-		}
-		else {
-			Check("the link to a file was made", SymbolicLink->Create("{$dir}/file", "../{$outside}/secret.txt"));
+		};
+
+		# symbolic links: always made on Linux and macOS; on Windows only for a user who may make them
+		linked := SymbolicLink->Create("{$dir}/file", "../{$outside}/secret.txt");
+		if(<>windows) {
+			Check("the link to a file was made", linked);
+		};
+		if(linked) {
 			Check("the link to a directory was made", SymbolicLink->Create("{$dir}/out", "../{$outside}"));
 			Check("the link to the directory was made", SymbolicLink->Create("file_read_within_test_way", dir));
 			Refuses("a link to a file outside", dir, "file", 100);
