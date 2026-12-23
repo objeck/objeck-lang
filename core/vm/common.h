@@ -4060,8 +4060,11 @@ void ThreadMutexUnlock(size_t* instance);
 size_t ThreadMutexReleaseAll();
 // How many locks this thread holds, and releasing those it took after it held 'count'
 // (a plain count beside the list: every guarded call reads it)
-inline thread_local size_t thread_mutexes_held = 0;
-inline size_t ThreadMutexesHeld() { return thread_mutexes_held; }
+// (in a function: some native libraries include this file and are built as C++14)
+inline size_t& ThreadMutexesHeld() {
+  static thread_local size_t held = 0;
+  return held;
+}
 size_t ThreadMutexReleaseTo(size_t count);
 
 /********************************

@@ -11038,7 +11038,7 @@ static void LockNative(NativeThreadMutex* mutex, const size_t* place = nullptr)
 #endif
   std::vector<NativeThreadMutex*>& held = HeldThreadMutexes();
   held.insert(place ? held.begin() + (long)*place : held.end(), mutex);
-  thread_mutexes_held = held.size();
+  ThreadMutexesHeld() = held.size();
 }
 
 void ThreadMutexLock(size_t* instance)
@@ -11056,7 +11056,7 @@ size_t ThreadMutexReleaseTo(size_t count)
   while(held.size() > count) {
     NativeThreadMutex* mutex = held.back();
     held.pop_back();
-    thread_mutexes_held = held.size();
+    ThreadMutexesHeld() = held.size();
 #ifdef _WIN32
     LeaveCriticalSection(mutex);
 #else
@@ -11086,7 +11086,7 @@ static bool UnlockNative(NativeThreadMutex* mutex, size_t* place = nullptr)
     return false;
   }
   held.erase(held.begin() + (long)(i - 1));
-  thread_mutexes_held = held.size();
+  ThreadMutexesHeld() = held.size();
   if(place) {
     *place = i - 1;
   }
