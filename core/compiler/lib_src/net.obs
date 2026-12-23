@@ -2616,18 +2616,22 @@ stream->Close();
 
 			read := Raw(0, wanted, @block);
 			if(read <= 0) {
-				# a body that runs to the close ends here. What the tail ran out on is not a
+				# a body that runs to the close ends at that close and nowhere else: a read that
+				# failed, a reset say, leaves it cut short. What the tail ran out on is not a
 				# failure, so it is asked about before any error is recorded
 				ended := false;
 				if(@remaining < 0 & <>TailOver()) {
-					# a TLS peer that closes says so (close_notify): that is how a body with no
-					# framing ends over TLS, not a failure
-					closing := SocketError();
-					if(closing <> Nil & closing->Has("peer notified us that the connection is going to be closed")) {
+					if(WebCommon->IsClosed(@input, read)) {
 						ended := true;
 					}
-					else {
-						ended := <>Failed(closing, false);
+					else if(@in_tail) {
+						# the reply had ended when FinishBody was asked: as with SSEStream, what
+						# breaks after it is not a cut. A time limit is judged by Truncated()
+						error := SocketError();
+						if(error = Nil | <>error->ToLower()->Has("timed out")) {
+							@tail_cut := true;
+							ended := true;
+						};
 					};
 				};
 

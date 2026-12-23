@@ -5185,6 +5185,15 @@ digest := Model->PushBlob("model.gguf");
 				stream->Close();
 				return Nil;
 			};
+
+			# the server has not answered until all of its reply has come
+			stream->ReadBody();
+			if(stream->IsTruncated()) {
+				error := stream->GetError();
+				SetLastError(Struck("the response from {$target} was cut off: {$error}", authorization));
+				stream->Close();
+				return Nil;
+			};
 			stream->Close();
 
 			return digest;

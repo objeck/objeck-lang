@@ -1795,13 +1795,13 @@ suggestions := checker->Suggest("teh", 2, 3);
 				return -1;
 			};
 
-			added := 0;
+			# kept aside: a list that could not be read whole adds nothing
+			words := Vector->New()<String>;
 			line := reader->ReadLine();
 			while(line <> Nil) {
 				line := line->Trim();
 				if(<>line->IsEmpty() & line->Get(0) <> '#') {
-					@words->Insert(line->ToLower(), BoolRef->New(true));
-					added += 1;
+					words->AddBack(line->ToLower());
 				};
 				line := reader->ReadLine();
 			};
@@ -1811,6 +1811,10 @@ suggestions := checker->Suggest("teh", 2, 3);
 				@error := "the word list '{$path}' could not be read whole";
 				@loaded := false;
 				return -1;
+			};
+			added := words->Size();
+			each(i : words) {
+				@words->Insert(words->Get(i), BoolRef->New(true));
 			};
 
 			@error := Nil;
@@ -2907,7 +2911,9 @@ SentimentAnalyzer->LoadLexicon("vader_lexicon.txt");
 				return -1;
 			};
 
-			added := 0;
+			# kept aside: a lexicon that could not be read whole adds nothing
+			words := Vector->New()<String>;
+			scores := Vector->New()<FloatRef>;
 			line := reader->ReadLine();
 			while(line <> Nil) {
 				line := line->Trim();
@@ -2916,8 +2922,8 @@ SentimentAnalyzer->LoadLexicon("vader_lexicon.txt");
 					if(fields->Size() >= 2) {
 						word := fields[0]->Trim()->ToLower();
 						if(<>word->IsEmpty()) {
-							@lexicon->Insert(word, FloatRef->New(fields[1]->Trim()->ToFloat()));
-							added += 1;
+							words->AddBack(word);
+							scores->AddBack(FloatRef->New(fields[1]->Trim()->ToFloat()));
 						};
 					};
 				};
@@ -2929,7 +2935,11 @@ SentimentAnalyzer->LoadLexicon("vader_lexicon.txt");
 				return -1;
 			};
 
-			return added;
+			each(i : words) {
+				@lexicon->Insert(words->Get(i), scores->Get(i));
+			};
+
+			return words->Size();
 		}
 
 		#~

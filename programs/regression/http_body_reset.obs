@@ -264,9 +264,11 @@ class HttpBodyReset {
 		error := stream->GetError();
 		if(reset) {
 			Check(error <> Nil, "a stream: a body cut by a reset is an error");
+			Check(stream->IsTruncated(), "a stream: and the body counts as cut short");
 		}
 		else {
 			Check(error = Nil & body <> Nil, "a stream: a body ended by a close [{$error}]");
+			Check(<>stream->IsTruncated(), "a stream: and the close is its end");
 		};
 		stream->Close();
 	}

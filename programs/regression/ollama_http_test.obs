@@ -59,12 +59,19 @@ class Mock {
 	@script : static : Vector<String>;
 	# a blob upload is refused, quoting the key percent-encoded
 	@refuse_blob : static : Bool;
+	# a blob upload is accepted, and the reply to it ends before all of its bytes
+	@cut_blob : static : Bool;
 
 	function : Script(lines : String[]) ~ Nil {
 		@script := Vector->New()<String>;
 		each(line in lines) {
 			@script->AddBack(line);
 		};
+	}
+
+	function : CutBlob(cut : Bool) ~ Nil {
+		@cut_blob := cut;
+		@blob_held := false;
 	}
 
 	function : RefuseBlob(refuse : Bool) ~ Nil {
@@ -305,6 +312,9 @@ class Mock {
 				else {
 					Send(output, "404 Not Found", "text/plain", ""->ToByteArray(), "");
 				};
+			}
+			else if(@cut_blob) {
+				Put(output, "HTTP/1.1 201 Created\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc");
 			}
 			else {
 				@blob_held := true;
@@ -1903,6 +1913,12 @@ class OllamaHttpTest {
 		error := EndPoint->GetLastError();
 		Check("a refused upload that encodes the key", pushed = Nil & Has(error, "Rejected") & error->Find("echo%2D77") < 0 & Has(error, "[redacted]"));
 		Mock->RefuseBlob(false);
+		Mock->CutBlob(true);
+		EndPoint->SetLastError(Nil);
+		pushed := Model->PushBlob("ollama_http_test.gguf");
+		error := EndPoint->GetLastError();
+		Check("an upload whose reply is cut off", pushed = Nil & Has(error, "cut off"));
+		Mock->CutBlob(false);
 		File->Delete("ollama_http_test.gguf");
 		EndPoint->SetApiKey(Nil);
 	}

@@ -3954,7 +3954,11 @@ posterior->Outcomes();                         # every distinct result, most pro
 				return text;
 			};
 
-			if(outcomes->Get(0)->GetValue()->IsNumeric()) {
+			numeric := true;
+			each(i : outcomes) {
+				numeric := numeric & outcomes->Get(i)->GetValue()->IsNumeric();
+			};
+			if(numeric) {
 				mean := Round4(Mean());
 				sd := Round4(StdDev());
 				return head + "mean {$mean}, standard deviation {$sd}";

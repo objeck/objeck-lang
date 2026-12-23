@@ -350,6 +350,18 @@ class ProbEnumerateTest {
 	}
 
 	function : Summaries() ~ Nil {
+		# seven results, the most probable a number and another a word: no mean is asked of them
+		mixed := ProbModel->New("mixed", \(ProbTrace) ~ ProbValue : (t) => {
+			w := Float->New[7];
+			each(k : w) {
+				w[k] := k = 0 ? 0.4 : 0.1;
+			};
+			drawn := Categorical->New(w)->Draw(t, 0);
+			return drawn = 6 ? ProbValue->Of("six") : ProbValue->Of(drawn);
+		});
+		summary := Infer->Enumerate(mixed)->ToString();
+		Check(summary->Find("7 distinct results") > -1, "a mixed result is counted: {$summary}");
+
 		# a posterior over three results, most probable first
 		model := ProbModel->New("three", \(ProbTrace) ~ ProbValue : (t) => {
 			w := Float->New[3];
