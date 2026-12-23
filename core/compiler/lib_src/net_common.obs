@@ -5237,7 +5237,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			while(line <> Nil) {
 				event_size += @line_bytes + 1;
 				if(event_size > @max_event) {
-					Fail("an SSE event is larger than the limit of {$@max_event} bytes");
+					FailBytes("an SSE event is larger than the limit of {$@max_event} bytes");
 					return Nil;
 				};
 
@@ -5465,7 +5465,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			high := false;
 			while(value >= 0 & value <> 10 & value <> 13) {
 				if(size >= @max_line) {
-					Fail("an SSE line is longer than the limit of {$@max_line} bytes");
+					FailBytes("an SSE line is longer than the limit of {$@max_line} bytes");
 					return Nil;
 				};
 
@@ -5831,8 +5831,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			return error <> Nil & error->ToLower()->Has("timed out");
 		}
 
-		# ends the body at once because of what its bytes are, which no wait cut off: the reason
-		# is kept whatever the tail's limits did, and it counts against the reply even when the
+		# ends the body at once because of what its bytes are, or how many of them there are, which no
+		# wait cut off: the reason is kept whatever the tail's limits did, and it counts against the reply even when the
 		# body has no framing to check
 		method : FailBytes(reason : String) ~ Nil {
 			@error := @error ?? reason;

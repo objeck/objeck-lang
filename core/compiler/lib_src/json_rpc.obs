@@ -123,6 +123,11 @@ bundle Data.JSON.RPC {
 		# A request's id is a string, a number or null (JSON-RPC 2.0 section 4)
 		function : IsId(id : JsonElement) ~ Bool {
 			type := id->GetType();
+			# the parser reads NaN and the infinities as numbers; written back they are not JSON
+			if(type = JsonElement->JsonType->NUMBER) {
+				word := id->ToString();
+				return <>(word->Equals("NaN") | word->Equals("Infinity") | word->Equals("-Infinity"));
+			};
 			return type = JsonElement->JsonType->STRING | type = JsonElement->JsonType->NUMBER | type = JsonElement->JsonType->NULL;
 		}
 

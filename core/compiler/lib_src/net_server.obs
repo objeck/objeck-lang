@@ -4945,6 +4945,14 @@ bundle Web.HTTP.Server.MCP {
 				WriteError(McpRequestHandler->ErrorCode->INVALID_REQUEST->As(Int), "Invalid Request: \"id\" must be a string or a number", Nil, response, 400);
 				return false;
 			};
+			# the parser reads NaN and the infinities as numbers, and written back they are not JSON
+			if(id_json <> Nil & id_json->GetType() = JsonElement->JsonType->NUMBER) {
+				word := id_json->ToString();
+				if(word->Equals("NaN") | word->Equals("Infinity") | word->Equals("-Infinity")) {
+					WriteError(McpRequestHandler->ErrorCode->INVALID_REQUEST->As(Int), "Invalid Request: \"id\" must be a string or a finite number", Nil, response, 400);
+					return false;
+				};
+			};
 			# a string id is echoed as the element itself: the parser decodes it and
 			# the serializer escapes it again on the way out, so it comes back as sent
 

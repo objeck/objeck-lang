@@ -339,6 +339,9 @@ class McpServerMalformedRequests {
 		# a real backslash: decoded once by the parser, never again by the handler
 		Check("string id with a backslash", "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"C:\\\\new\"}", 200, 0, "C:\\new");
 
+		# NaN and the infinities are read as numbers, and are no ids: echoed, they would not be JSON
+		Check("an id of NaN", "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":NaN}", 400, -32600, "<null>");
+		Check("an id of -Infinity", "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":-Infinity}", 400, -32600, "<null>");
 		# a member twice: the parser would keep the last, so the request is not read
 		Check("duplicate keys", "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1,\"id\":2,\"method\":\"ping\"}", 400, -32700, "<null>");
 		Check("duplicate keys, one of them by an escape", "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1,\"\\u0069d\":2}", 400, -32700, "<null>");

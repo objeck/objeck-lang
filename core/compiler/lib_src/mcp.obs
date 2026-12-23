@@ -101,11 +101,12 @@ bundle API.MCP {
 		function : Error(id : JsonElement, code : Int, message : String) ~ JsonElement {
 			reply := JsonElement->New(JsonElement->JsonType->OBJECT);
 			reply->Insert("jsonrpc", "2.0");
-			if(id = Nil) {
-				reply->Insert("id", NullId());
+			# what is no id is answered as null, so the reply is JSON whatever the request held
+			if(IsId(id)) {
+				reply->Insert("id", id);
 			}
 			else {
-				reply->Insert("id", id);
+				reply->Insert("id", NullId());
 			};
 
 			err := JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -185,11 +186,16 @@ bundle API.MCP {
 		#~
 		Says whether a value can be a JSON-RPC request id, which is a string or a number
 		@param id the value, may be Nil
-		@return true for a string or a number, false for Nil or any other type
+		@return true for a string or a finite number, false for Nil, NaN, an infinity or any other type
 		~#
 		function : IsId(id : JsonElement) ~ Bool {
 			if(id = Nil) {
 				return false;
+			};
+			# the parser reads these words as numbers; written back they are not JSON
+			if(id->GetType() = JsonElement->JsonType->NUMBER) {
+				word := id->ToString();
+				return <>(word->Equals("NaN") | word->Equals("Infinity") | word->Equals("-Infinity"));
 			};
 			return id->GetType() = JsonElement->JsonType->STRING | id->GetType() = JsonElement->JsonType->NUMBER;
 		}
@@ -2817,6 +2823,10 @@ bundle API.MCP {
 			meta := params->Get("_meta");
 			if(meta <> Nil & meta->GetType() = JsonElement->JsonType->OBJECT) {
 				token := meta->Get("progressToken");
+				# a token goes back to the caller as it came, so it is held to what an id may be
+				if(<>McpMessage->IsId(token)) {
+					token := Nil;
+				};
 			};
 
 			# The call takes its place among those in progress, under its connection and its id. A slot the
@@ -3774,19 +3784,27 @@ bundle API.MCP {
 		# whether the text of a value that an event gives as its 'id' is the id of the request
 		function : private : IsId(token : String, id : String, wanted : JsonElement) ~ Bool {
 			token := token->Trim();
-			if(token->Equals(id)) {
-				return true;
-			};
-			if(token->Size() >= 2 & token->StartsWith("\"") & token->EndsWith("\"")) {
-				return Unescaped(token->SubString(1, token->Size() - 2))->Equals(id);
-			};
-			if(wanted <> Nil) {
-				if(wanted->GetType() = JsonElement->JsonType->NUMBER) {
-					return System.Utility.JsonSame->SameNumber(token, wanted->GetString());
+			quoted := false;
+			text := token;
+			if(token->Size() >= 2) {
+				if(token->StartsWith("\"") & token->EndsWith("\"")) {
+					quoted := true;
+					text := Unescaped(token->SubString(1, token->Size() - 2));
 				};
 			};
 
-			return false;
+			# by value, as a reply that can be read is compared: a text is not a number
+			if(wanted <> Nil) {
+				if(wanted->GetType() = JsonElement->JsonType->STRING) {
+					return quoted & text->Equals(wanted->GetString());
+				};
+				if(wanted->GetType() = JsonElement->JsonType->NUMBER) {
+					return <>quoted & System.Utility.JsonSame->SameNumber(token, wanted->GetString());
+				};
+			};
+
+			# the request's id was given as text that is no JSON
+			return token->Equals(id) | (quoted & text->Equals(id));
 		}
 
 		# a name or a string as it reads: what is between its quotes, with the escapes resolved

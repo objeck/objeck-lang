@@ -124,6 +124,7 @@ class StreamCutTailTest {
 	@failures : static : Int;
 	@checks : static : Int;
 	@port : static : Int;
+	@max_line : static : Int;
 	@error : static : String;
 
 	function : Joined(head : String, raw : Int[], tail : String) ~ Byte[] {
@@ -257,6 +258,9 @@ class StreamCutTailTest {
 		};
 		stream := SSEStream->New(client, client, 200, Nil, length, Nil);
 		stream->SetTailTimeout(500);
+		if(@max_line > 0) {
+			stream->SetLimits(@max_line, 4096);
+		};
 		while(stream->HasNext()) {
 			stream->Next();
 		};
@@ -273,6 +277,9 @@ class StreamCutTailTest {
 		Peer->Set(body, mode, false);
 		stream := HttpStream->New("GET", Url->New("http://127.0.0.1:{$@port}/x"));
 		stream->SetReadTimeout(5000);
+		if(@max_line > 0) {
+			stream->SetLimits(@max_line);
+		};
 		if(<>stream->Send(Nil, Nil)) {
 			stream->Close();
 			return false;
@@ -283,6 +290,43 @@ class StreamCutTailTest {
 		clean := @error = Nil;
 		stream->Close();
 		return whole & clean;
+	}
+
+	# a line past the limit after the reply is the server's doing, not a cut of ours: the body is
+	# refused however it ends, and the same comment within the limit is taken
+	function : TryLimit(sse : Bool, long : Bool, mode : Int) ~ Nil {
+		reply := "data: one\n\ndata: [DONE]\n\n";
+		if(<>sse) {
+			reply := "{\"n\":1}\n";
+		};
+		comment := ": ok";
+		if(long) {
+			for(i := 0; i < 8; i += 1;) {
+				comment += " past the limit";
+			};
+		};
+		comment += "\n\n";
+		body := Cat(reply, comment->ToByteArray());
+
+		@max_line := 64;
+		took := false;
+		if(sse) {
+			took := RunSse(body, mode);
+		}
+		else {
+			took := RunLines(body, mode);
+		};
+		@max_line := 0;
+		Peer->Release();
+
+		@checks += 1;
+		if(took = long) {
+			@failures += 1;
+			kind := sse ? "SSEStream" : "HttpStream";
+			size := long ? "over" : "within";
+			how := ModeName(mode);
+			"  [FAIL] {$kind}, a line {$size} the limit after the reply, {$how}: {$@error}"->PrintLine();
+		};
 	}
 
 	function : Try(sse : Bool, shape : Shape, more : Bool, mode : Int) ~ Nil {
@@ -360,6 +404,14 @@ class StreamCutTailTest {
 					};
 					Try(false, shapes->Get(s), more = 1, mode);
 				};
+			};
+		};
+
+		"-- a line past the limit"->PrintLine();
+		each(mode : 3) {
+			each(long : 2) {
+				TryLimit(true, long = 1, mode);
+				TryLimit(false, long = 1, mode);
 			};
 		};
 

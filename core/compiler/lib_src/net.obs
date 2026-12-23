@@ -1822,7 +1822,7 @@ stream->Close();
 		@verdict : Bool;
 		@lines : Int;               # lines of the body handed out so far
 		@skip_lf : Bool;            # the last line ended in a CR: an LF that follows it is part of that ending
-		@bad_bytes : Bool;          # a line held a NUL byte or bytes that are not UTF-8, and the body was ended
+		@bad_bytes : Bool;          # what was received is not allowed (a NUL byte, not UTF-8, past a limit), and the body was ended
 		@cut_line : String;         # what a tail limit left of a last line with no ending, for FinishBody to judge
 		@tail_ms : Int;             # most milliseconds the tail may take
 		@tail_bytes : Int;          # most raw bytes the tail may read
@@ -2137,7 +2137,7 @@ stream->Close();
 			more := true;
 			while(more) {
 				if(@tail - @head > @max_body) {
-					CutShort("the body is larger than the limit of {$@max_body} bytes");
+					TooLarge("the body is larger than the limit of {$@max_body} bytes");
 					more := false;
 				}
 				else {
@@ -2730,7 +2730,14 @@ stream->Close();
 		}
 
 		method : LineTooLong() ~ Nil {
-			CutShort("a line of the body is longer than the limit of {$@max_line} bytes");
+			TooLarge("a line of the body is longer than the limit of {$@max_line} bytes");
+		}
+
+		# ends the body at a limit on its lines or its size: the bytes that passed it were received, so
+		# it counts against the reply even when the body has no framing to check
+		method : TooLarge(reason : String) ~ Nil {
+			@bad_bytes := true;
+			CutShort(reason);
 		}
 
 		# The last line, which a tail limit ended before its ending came, is taken out of the buffer

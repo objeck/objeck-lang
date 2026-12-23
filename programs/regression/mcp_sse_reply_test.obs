@@ -97,6 +97,11 @@ class McpSseReplyTest {
 		Check("and so is one whose id is spelled with an escape", Reply("data: {'jsonrpc':'2.0','id':'\\u0061','result':{},'result':{}}\n\ndata: {'jsonrpc':'2.0','id':'a','result':{}}\n\n", "a") = Nil);
 		Check("and one with a comment before the colon", Reply("data: {'jsonrpc':'2.0','id' // n\ndata: :1,'result':{}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{}}\n\n", "1") = Nil);
 
+		# the requested id as JSON text: a string is compared by its value, and is not a number
+		Check("an unreadable event with the string id, escaped, is the request's", Reply("data: {'jsonrpc':'2.0','id':'\\u0061','result':{},'result':{}}\n\ndata: {'jsonrpc':'2.0','id':'a','result':{}}\n\n", "\"a\"") = Nil);
+		Check("one with the text \"1\" is not the request 1's", Reply("data: {'jsonrpc':'2.0','id':'1','result':{},'result':{}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{}}\n\n", "1") <> Nil);
+		Check("one with the number 1 is not the request \"1\"'s", Reply("data: {'jsonrpc':'2.0','id':1,'result':{},'result':{}}\n\ndata: {'jsonrpc':'2.0','id':'1','result':{}}\n\n", "\"1\"") <> Nil);
+
 		# what a server sends is read strictly: a comment is not part of a message, in an event of a stream or in a message of its own
 		note := Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}} // note\n\n", "1");
 		Check("a comment after the data of an event is no reply", note = Nil);
