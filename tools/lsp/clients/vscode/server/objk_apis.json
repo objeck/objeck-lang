@@ -29032,7 +29032,7 @@
 					"descriptions": ["**Checks if more events are available. An event the stream ended before its blank line is not one, as the SSE specification has it, and is not handed out; but it is judged as an event after the end of a reply is: it fails the stream (GetError says so) when it reports an error (an \"error\" event, or data that is an error object) or when its data is neither \"[DONE]\" nor a well-formed JSON object or array. The \"[DONE]\" event ends the stream.**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"IsBodyComplete": {
-					"descriptions": ["**Checks whether the body was read to its end: the last chunk and its trailer, the declared Content-Length, or, for a body that runs to the close, the close. False while it is still open, after an error, and when a SetTail limit ended a body that runs to the close first.**\n\n```method : public : IsBodyComplete() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Checks whether the body was read to its end: the last chunk and its trailer, the declared Content-Length, or, for a body that runs to the close, the close. False while it is still open, after an error, and when a SetTail limit, or a failed read after SetTail, ended a body that runs to the close first.**\n\n```method : public : IsBodyComplete() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"IsFramed": {
 					"descriptions": ["**Checks whether the headers frame the body, as chunked or with a Content-Length. Only a framed body can show that it was cut short: one that runs to the close ends the same way whole or cut.**\n\n```method : public : IsFramed() ~ Bool```\n\n\n\nreturn: Bool"]
