@@ -18,7 +18,9 @@ bundle Data.JSON.Stream {
 	Data.JSON.JsonParser reads: a `//` comment, to the end of its line, is skipped wherever white
 	space may stand, form feed and vertical tab are white space, and white space of any other kind
 	that String->Trim() takes off is ignored before and after the document. JsonParser stops at 64
-	levels of nesting; this parser goes on to 1048576.
+	levels of nesting; this parser goes on to 1048576. Strict(true) reads the document as a program sent it, as
+	Python's json.loads has it: a comment is an error, white space is space, tab, line feed and carriage return
+	only, and nothing is skipped before or after the document.
 
 	The input is read a line at a time, the first one by the first Next(). A file (FileReader or
 	FileReaderWriter, as itself or as an InputStream), a socket (TCPSocket, TCPSecureSocket) and a
@@ -101,6 +103,9 @@ stream->Close();
 
 		@has_error : Bool;
 		@error_msg : String;
+
+		# a document a program sent: no comment, four kinds of white space, nothing skipped at the ends
+		@strict : Bool;
 
 		#~
 		Stream JSON type
@@ -196,6 +201,22 @@ stream->Close();
 			if(size > 0) {
 				@max_line := size;
 			};
+			return @self;
+		}
+
+		#~
+		Reads the document as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment
+		is an error, white space is space, tab, line feed and carriage return only (form feed, vertical tab and the white space
+		that String->Trim() takes off are errors, also before and after the document). The default is unchanged. Call it before the
+		first Next().
+		@param strict true for the strict reading
+		@return this parser
+		```
+		parser := Data.JSON.Stream.StreamParser->New(socket)->Strict(true);
+		```
+		~#
+		method : public : Strict(strict : Bool) ~ StreamParser {
+			@strict := strict;
 			return @self;
 		}
 
@@ -918,10 +939,10 @@ stream->Close();
 		method : native : Whitespace() ~ Nil {
 			more := true;
 			while(more) {
-				while(@cur_char = ' ' | @cur_char = '\t' | @cur_char = '\r' | @cur_char = '\n' | @cur_char = '\f' | @cur_char = '\v') {
+				while(@cur_char = ' ' | @cur_char = '\t' | @cur_char = '\r' | @cur_char = '\n' | (<>@strict & (@cur_char = '\f' | @cur_char = '\v'))) {
 					NextChar();
 				};
-				more := @cur_char = '/' & SkipComment();
+				more := <>@strict & @cur_char = '/' & SkipComment();
 			};
 		}
 
@@ -945,7 +966,7 @@ stream->Close();
 
 		# Skips what String->Trim() takes off, as JsonParser does at the two ends of its input
 		method : SkipBlanks() ~ Nil {
-			while(<>@eof & IsBlank(@cur_char)) {
+			while(<>@strict & <>@eof & IsBlank(@cur_char)) {
 				NextChar();
 			};
 		}

@@ -57,7 +57,8 @@ bundle API.Inference {
 				return Nil;
 			};
 
-			parser := JsonParser->New(body);
+			# what a server sent: no comment, as Python's json.loads has it
+			parser := JsonParser->New(body)->Strict(true);
 			if(<>parser->Parse()) {
 				EndPoint->SetLastError("response was not JSON: {$body}");
 				return Nil;

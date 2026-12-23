@@ -378,6 +378,9 @@ builder->Pop()->ToString()->PrintLine();
 	feed and vertical tab are white space, as space, tab, CR and LF are. White space of any kind that
 	String->Trim() takes off (a no-break space, say) is ignored before and after the document, and
 	nowhere inside it. Data.JSON.Stream.StreamParser reads the same documents, with no such limit on nesting.
+	These extensions are for a document that a person writes. What a server sends is read with
+	TextToElementStrict, BytesToElementStrict or Strict(true), which take none of them (no comment, white space of
+	four kinds, nothing trimmed), as Python's json.loads has it.
 
 	```
 doc := Web.HTTP.HttpsClient->QuickGet(Web.HTTP.Url->New("https://dummyjson.com/carts"));
@@ -439,6 +442,11 @@ if(doc <> Nil) {
 		# true for model-generated text, where a raw control character in a string is read
 		@allow_control : Bool;
 
+		# true for a document a program sent (see Strict): no comment, white space of four kinds, nothing trimmed
+		@strict : Bool;
+		# the input as it came, before Trim(): what Strict() reads from
+		@source : String;
+
 		#~
 		Constructor. The text must hold no NUL and no unpaired surrogate, as the byte and character
 		constructors require: such an input is not read at all, Parse() fails and GetError() says why.
@@ -450,6 +458,7 @@ if(doc <> Nil) {
 				@input := Char->New[0];
 			}
 			else {
+				@source := stream_in;
 				# Trim() copies, and a document rarely has anything to trim: one that starts and
 				# ends with visible ASCII is read as it is
 				size := stream_in->Size();
@@ -481,6 +490,7 @@ if(doc <> Nil) {
 			else {
 				text := String->New();
 				text->Append(stream_in, 0, stream_in->Size());
+				@source := text;
 				@input := text->Trim()->ToCharArray();
 			};
 			CheckInput();
@@ -506,7 +516,8 @@ if(doc <> Nil) {
 				@input_error := "*** The input holds a NUL byte or bytes that are not UTF-8 ***";
 			}
 			else {
-				@input := stream_in->ToString()->Trim()->ToCharArray();
+				@source := stream_in->ToString();
+				@input := @source->Trim()->ToCharArray();
 			};
 			@input_index := 0;
 
@@ -734,6 +745,44 @@ if(doc <> Nil) {
 		}
 
 		#~
+		Parses the JSON text that a server or a program sent, as Python's json.loads reads a document. TextToElement
+		reads a document that a person may have written: a `//` comment to the end of a line is skipped wherever white space may stand, form
+		feed and vertical tab are white space, and the white space that String->Trim() takes off is ignored at both
+		ends. A reply on a network is not such a document: `{"ok":1} // {"error":"x"}` read as `{"ok":1}` and hid the
+		error. This entry point refuses a comment, takes only space, tab, line feed and carriage return as white space, and
+		trims nothing, so a no-break space or a byte order mark at the start is a stray character. Everything else is as
+		TextToElement has it. See Strict().
+		@param text JSON text a server sent
+		@return root document element, Nil if the text is not JSON (GetError of a parser made by hand says why)
+
+		```
+		elem := Data.JSON.JsonParser->TextToElementStrict("{\"ok\":1}");
+		```
+		~#
+		function : TextToElementStrict(text : String) ~ JsonElement {
+			parser := JsonParser->New(text)->Strict(true);
+			if(parser->Parse()) {
+				return parser->GetRoot();
+			};
+
+			return Nil;
+		}
+
+		#~
+		Parses JSON bytes the way TextToElementStrict parses text, after IsValidText
+		@param bytes JSON bytes a server sent
+		@return root document element, Nil if the bytes hold a NUL byte, are not UTF-8 or are not JSON by the rules of Strict()
+		~#
+		function : BytesToElementStrict(bytes : Byte[]) ~ JsonElement {
+			parser := JsonParser->New(bytes)->Strict(true);
+			if(parser->Parse()) {
+				return parser->GetRoot();
+			};
+
+			return Nil;
+		}
+
+		#~
 		Parses JSON text the way TextToElement does, except that a raw control character
 		(U+0001 to U+001F, such as a tab or a line break) inside a string is read as the
 		character it is. A NUL is refused, here as everywhere. RFC 8259 forbids it and TextToElement refuses it; this entry point
@@ -770,6 +819,31 @@ if(doc <> Nil) {
 		~#
 		method : public : AllowControlCharacters(allow : Bool) ~ JsonParser {
 			@allow_control := allow;
+			return @self;
+		}
+
+		#~
+		Reads the input as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment is
+		an error (it was skipped), white space is space, tab, line feed and carriage return only (form feed, vertical tab and
+		the white space that String->Trim() took off are errors), and nothing is trimmed from either end of the input. The
+		default stays as it was, for configuration files and anything else a person writes. Use it for what a server sends: a
+		comment after a reply could hide an error from every check made on the reply. Call it before Parse().
+		@param strict true for the strict reading
+		@return this parser
+
+		```
+		parser := Data.JSON.JsonParser->New(body)->Strict(true);
+		if(<>parser->Parse()) {
+		  parser->GetError()->PrintLine();
+		};
+		```
+		~#
+		method : public : Strict(strict : Bool) ~ JsonParser {
+			if(strict & <>@strict & @source <> Nil & @input_error = Nil) {
+				@input := @source->ToCharArray();
+				CheckInput();
+			};
+			@strict := strict;
 			return @self;
 		}
 
@@ -1066,12 +1140,16 @@ if(doc <> Nil) {
 						# skip whitespace
 						if(@input_index < @input->Size()) {
 							char := @input[@input_index];
-							while(@input_index < @input->Size() & (char = '\r' | char = '\n' | char = '\t' | char = ' ' | char = '\f' | char = '\v')) {
-								char := @input[++@input_index];
+							while(@input_index < @input->Size() & (char = '\r' | char = '\n' | char = '\t' | char = ' ' | (<>@strict & (char = '\f' | char = '\v')))) {
+								# a document that is not trimmed may end in white space: the last index is the end
+								@input_index += 1;
+								if(@input_index < @input->Size()) {
+									char := @input[@input_index];
+								};
 							};
 						};
-						# comment
-						if(@input_index + 1 < @input->Size() & @input[@input_index] = '/' & @input[@input_index + 1] = '/') {
+						# comment: a document a program sent has none
+						if(<>@strict & @input_index + 1 < @input->Size() & @input[@input_index] = '/' & @input[@input_index + 1] = '/') {
 							@input_index += 2;
 							while(@input_index < @input->Size() & (@input[@input_index] <> '\r' & @input[@input_index] <> '\n')) {
 								# update
@@ -1321,7 +1399,12 @@ if(doc <> Nil) {
 										# it is not mistaken for the end of the input, which is the
 										# value-less OTHER token below
 										stray := @input_index;
-										AddToken(Token->New(Token->Type->OTHER, "*** Unexpected character at offset {$stray} ***"));
+										if(@strict & @input[@input_index] = '/') {
+											AddToken(Token->New(Token->Type->OTHER, "*** A comment is not allowed at offset {$stray} ***"));
+										}
+										else {
+											AddToken(Token->New(Token->Type->OTHER, "*** Unexpected character at offset {$stray} ***"));
+										};
 									}
 								};
 								# update

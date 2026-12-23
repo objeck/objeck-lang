@@ -10061,7 +10061,7 @@ backend := ScriptedBackend->New(script);
 		function : Body(text : String) ~ AgentOutcome {
 			json : JsonElement;
 			if(text <> Nil & text->Size() > 0) {
-				json := JsonParser->TextToElement(text);
+				json := JsonParser->TextToElementStrict(text);
 			};
 
 			if(<>AgentJs->IsObject(json)) {
@@ -10118,7 +10118,7 @@ backend := ScriptedBackend->New(script);
 
 			json : JsonElement;
 			if(text <> Nil & text->Size() > 0) {
-				json := JsonParser->TextToElement(text);
+				json := JsonParser->TextToElementStrict(text);
 			};
 
 			if(code < 200 | code > 299) {

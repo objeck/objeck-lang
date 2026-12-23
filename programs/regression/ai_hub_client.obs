@@ -156,6 +156,15 @@ class FakeHub from Thread {
 			@seen->Api(auth);
 			Send(client, "200 OK", Fixture->Api()->ToByteArray());
 		}
+		else if(line->Has(" /api/models/commented-org/model/")) {
+			# a comment after the document of an answer is not JSON (a server's answer is read strictly)
+			@seen->Api(auth);
+			Send(client, "200 OK", (Fixture->Api()->ReplaceAll("test-org/tiny-model", "commented-org/model") + " // {\"error\": \"x\"}")->ToByteArray());
+		}
+		else if(line->Has(" /api/models/commented-org/plain/")) {
+			@seen->Api(auth);
+			Send(client, "200 OK", Fixture->Api()->ReplaceAll("test-org/tiny-model", "commented-org/plain")->ToByteArray());
+		}
 		else if(line->Has(" /api/models/gated-org/model/")) {
 			@seen->Api(auth);
 			Send(client, "401 Unauthorized", "{\"error\": \"gated\"}"->ToByteArray());
@@ -297,6 +306,8 @@ class AiHubClient {
 		gated->SetEndpoint(endpoint);
 		gated->SetToken(Nil);
 		gated->SetOffline(false);
+		Check("a comment after the Hub's answer: it is not JSON", hub->Download("commented-org/model", "config.json") = Nil & hub->GetError()->Has("is not JSON"));
+		Check("and the same answer without the comment is read", hub->Download("commented-org/plain", "config.json") = Nil & <>hub->GetError()->Has("is not JSON"));
 		Check("gated: a 401 names HF_TOKEN", gated->Download("gated-org/model", "config.json") = Nil & gated->GetError()->Has("HF_TOKEN"));
 
 		# --- names that would leave the cache: refused before any request ---

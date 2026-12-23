@@ -272,7 +272,7 @@ if(triplet <> Nil) {
 		function : GetNetworkTime() ~ Collection.Tuple.Triplet<IntRef, Date, Date> {
 			response := HttpClient->QuickGet(Url->New("http://worldtimeapi.org/api/ip"));
 			if(response <> Nil & response->GetCode() = 200 & response->GetContent() <> Nil) {
-				response_json := JsonParser->BytesToElement(response->GetContent());
+				response_json := JsonParser->BytesToElementStrict(response->GetContent());
 				if(response_json <> Nil) {
 					unix_time_json := response_json->Get("unixtime");
 					utc_time_json := response_json->Get("utc_datetime");
@@ -3529,7 +3529,9 @@ Spinner->Last();
 
 	#~
 	JSON text of an AI reply, an event or an error body, read so that nothing in it is lost on the way in: text that
-	has an object with a member twice is refused (see JsonDuplicates) and reads as Nil, as text that is not JSON does
+	has an object with a member twice is refused (see JsonDuplicates) and reads as Nil, as text that is not JSON does,
+	and so does text with a comment or with white space that JSON does not have (see JsonParser->TextToElementStrict):
+	`{"ok":1} // {"error":"x"}` is not a reply
 	@hidden
 	~#
 	class StrictJson {
@@ -3546,7 +3548,8 @@ Spinner->Last();
 				return Nil;
 			};
 
-			return JsonParser->TextToElement(text);
+			# what a server sent, read as Python's json.loads reads it: a comment after the document would hide an error
+			return JsonParser->TextToElementStrict(text);
 		}
 
 		#~
@@ -4020,7 +4023,7 @@ Spinner->Last();
 				return <>@sealed;
 			};
 
-			given := JsonParser->TextToElement(@usage);
+			given := JsonParser->TextToElementStrict(@usage);
 			if(given = Nil) {
 				return false;
 			};
@@ -4053,7 +4056,7 @@ Spinner->Last();
 				return data->Size() = 0 & IsPingName(name);
 			};
 
-			json := JsonParser->TextToElement(data);
+			json := JsonParser->TextToElementStrict(data);
 			if(json = Nil) {
 				return false;
 			};

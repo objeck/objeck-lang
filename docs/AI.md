@@ -462,6 +462,8 @@ The test checks a datum structurally: each leaf of a stream is looked for in the
 
 Booleans and nulls (for example `done`) are protocol state that the strict member tables check; they carry no data of their own.
 
+**What a server sends is read strictly.** The default `JsonParser` takes `//` comments and form feed and vertical tab as white space, which suits a document a person writes. The libraries do not use it for a reply: every reader of what a server sends (the replies and events of OpenAI, Gemini, Anthropic and Ollama, the agent backends, the model hub, MCP over HTTP, the inference client, JSON-RPC) reads it with `JsonParser->TextToElementStrict`, `BytesToElementStrict` or `Strict(true)`, which take what Python's `json.loads` takes and fail with the reader's error for a body that is not JSON when a comment, a form feed or a vertical tab is in it. Only the text of a model (the arguments of a tool call, read by `TextToElementLenient`) keeps an extension: a raw control character in a string. A body that is text and not JSON is read with `Response->GetContentText()` (or `Request->GetContentText()`, `WebSocket->ReadSocketText()`), which gives `Nil` for a NUL byte or bytes that are not UTF-8 and not the text that ends at the NUL; a body that is data is read as bytes (`GetContent()`).
+
 ## Anthropic (Claude)
 
 `API.Anthropic` is a client for the Anthropic Messages API: chat with a system prompt, tool use, streaming over server-sent events, structured output, and extended-thinking blocks. Compile with `-lib anthropic`. A failed call returns `Nil`, and `EndPoint->GetLastError()` says why, as in the other clients. Requests go over HTTPS; `EndPoint->SetBaseUrl` points the client at a gateway and `EndPoint->SetCertificate` pins its certificate.

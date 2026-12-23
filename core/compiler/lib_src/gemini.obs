@@ -1593,7 +1593,7 @@ EndPoint->SetCertificate("gateway.pem");
 					line := text->SubString(start, i - start);
 					if(line->Has("\\") | line->Has("\"error\"") | line->Has("\"finishMessage\"") |
 							line->Has("\"blockReason") | line->Has("\"candidates\"") | line->Has("\"steps\"")) {
-						parsed := JsonParser->TextToElement(line);
+						parsed := JsonParser->TextToElementStrict(line);
 						if(parsed <> Nil) {
 							# a failed line is masked as an error is, so a short key is looked for too. The
 							# name is read from the parsed line, as it may be spelled with an escape itself
@@ -6126,7 +6126,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			};
 
 			# data that is not JSON is for the reader of it to refuse
-			json := JsonParser->TextToElement(data);
+			json := JsonParser->TextToElementStrict(data);
 			if(json = Nil) {
 				return false;
 			};

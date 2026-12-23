@@ -91,6 +91,17 @@ class McpSseReplyTest {
 		Check("one with the id as text twice, the request's, is no reply", Reply("data: {'jsonrpc':'2.0','id':'a','id':'b','result':{}}\n\ndata: {'jsonrpc':'2.0','id':'b','result':{'text':'second'}}\n\n", "b") = Nil);
 		Check("an id that is inside another member is not the id", Reply("data: {'jsonrpc':'2.0','id':2,'result':{'id':1,'id':1}}\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'text':'second'}}\n\n", "1") <> Nil);
 
+		# what a server sends is read strictly: a comment is not part of a message, in an event of a stream or in a message of its own
+		note := Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}} // note\n\n", "1");
+		Check("a comment after the data of an event is no reply", note = Nil);
+		note := Reply("data: // note\ndata: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\n\n", "1");
+		Check("a comment line before the document of an event is no reply", note = Nil);
+		note := Reply("data: {'jsonrpc':'2.0','id':1,\ndata: // note\ndata: 'result':{'value':1}}\n\n", "1");
+		Check("a comment inside the document of an event is no reply", note = Nil);
+		note := Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\f\n\n", "1");
+		Check("a form feed after the data of an event is no reply", note = Nil);
+		Check("an event for another request that has a comment is passed over", Reply("data: {'jsonrpc':'2.0','id':2,'result':{}} // note\n\ndata: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\n\n", "1") <> Nil);
+		Check("the same events without the comments are read", Reply("data: {'jsonrpc':'2.0','id':1,\ndata: 'result':{'value':1}}\n\n", "1") <> Nil);
 		# a bare CR ends a line, as the SSE specification says
 		Check("a bare CR ends a line", Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\r\r", "1") <> Nil);
 		Check("so does CR LF", Reply("data: {'jsonrpc':'2.0','id':1,'result':{'value':1}}\r\n\r\n", "1") <> Nil);
