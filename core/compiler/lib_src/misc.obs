@@ -3474,7 +3474,9 @@ Spinner->Last();
 						if(kinds->Get(kinds->Size() - 1)->Equals("o")) {
 							name := text->SubString(start, i - start);
 							if(<>plain) {
-								decoded := JsonParser->TextToElement("[\"" + name + "\"]");
+								# as leniently as any reader of this class reads: a raw tab in the name must not
+								# end the scan
+								decoded := JsonParser->TextToElementLenient("[\"" + name + "\"]");
 								if(decoded = Nil) {
 									return Nil;
 								};
@@ -3487,6 +3489,14 @@ Spinner->Last();
 						};
 					};
 					i += 1;
+				}
+				else if(c = '/' & i + 1 < size & text->Get(i + 1) = '/') {
+					# a comment, which the lenient reader skips to the end of the line: a brace, a comma
+					# or a quote in it is none
+					i += 2;
+					while(i < size & (text->Get(i) <> '\r' & text->Get(i) <> '\n')) {
+						i += 1;
+					};
 				}
 				else if(c = '{') {
 					scopes->AddBack(Hash->New()<String, String>);

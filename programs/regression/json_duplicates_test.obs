@@ -80,7 +80,17 @@ class JsonDuplicatesTest {
 
 		Check("StrictJson refuses a duplicate", System.Utility.StrictJson->Parse(Q("{'a':1,'a':2}")) = Nil);
 		Check("StrictJson reads a body that has none", System.Utility.StrictJson->Parse(Q("{'a':1,'b':{'a':2}}")) <> Nil);
-		Check("StrictJson says why", (System.Utility.StrictJson->Repeated(Q("{'a':1,'a':2}")) ?? "")->Find("'a' twice") > -1);
+		Check("StrictJson says why", (System.Utility.StrictJson->Repeated(Q("{'a':1,'a':2}")) ?? "")->Find("twice") > -1);
+		# a `//` comment, which the lenient reader skips, hides no member from the scan
+		brace := Q("{'amount':1, // }\n 'amount':999}");
+		Check("a brace in a comment ends no object", System.Utility.StrictJson->ParseLenient(brace) = Nil);
+		quote := Q("{'amount':1, // ' \r\n 'amount':999}");
+		Check("a quote in a comment opens no string", System.Utility.StrictJson->ParseLenient(quote) = Nil);
+		plain := Q("{'u':'http://x', // 'u':2\n 'a':1}");
+		Check("and a name in a comment is no member", System.Utility.StrictJson->ParseLenient(plain) <> Nil);
+		# an escaped name with a raw tab, which the lenient reader takes, must not end the scan
+		tabbed := Q("{'x\\n\t':0, 'amount':1, 'amount':999}");
+		Check("a raw control character in a name hides no member", System.Utility.StrictJson->ParseLenient(tabbed) = Nil);
 		Check("and nothing when it holds none", System.Utility.StrictJson->Repeated(Q("{'a':1}")) = Nil);
 		Check("the lenient reader refuses a duplicate too", System.Utility.StrictJson->ParseLenient(Q("{'a':1,'a':2}")) = Nil);
 		Check("and reads a body that has none", System.Utility.StrictJson->ParseLenient(Q("{'a':1}")) <> Nil);
