@@ -15,7 +15,7 @@ Method: id=N,0; name='SelectLabelOrder.Probe:Check:i,i,'; return='i';
 memory types:
   0: INT_PARM
   1: INT_PARM
-  2: OBJ_PARM
+  2: OBJ_PARM 'System.String'
 ---------------------------------------------------------
 instructions:
   0     STOR_INT_VAR: id=1; local=true
@@ -590,7 +590,7 @@ Method: id=N,7; name='SelectLabelOrder.Probe:Words:i,'; return='i';
 memory types:
   0: INT_PARM
   1: INT_PARM
-  2: OBJ_PARM
+  2: OBJ_PARM 'System.String'
   3: INT_PARM
 ---------------------------------------------------------
 instructions:
