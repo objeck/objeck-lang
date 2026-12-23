@@ -11460,6 +11460,23 @@ bundle System.IO.Filesystem {
 		}
 
 		#~
+		Reads a file that is under a directory. The read is judged by the file that was opened, not by its name, so
+		a symbolic link swapped in while the call runs can't lead it outside the directory. On Linux and macOS no
+		step of the path below the directory may be a symbolic link; on Windows the opened file must be under the
+		directory's real location. A hard link in the directory is a file of the directory
+		@param directory the directory, which may itself be reached through a link
+		@param path the file's path below the directory
+		@param max_bytes the most to read; a longer file is refused
+		@return the bytes, or Nil if there is no such regular file under the directory or it is longer than max_bytes
+		```
+		bytes := System.IO.Filesystem.File->ReadWithin("notes", "today/plan.txt", 65536);
+		```
+		~#
+		function : ReadWithin(directory : System.String, path : System.String, max_bytes : Int) ~ Byte[] {
+			FILE_READ_WITHIN;
+		}
+
+		#~
 		Copies a file
 		@param s source filename
 		@param d destination filename

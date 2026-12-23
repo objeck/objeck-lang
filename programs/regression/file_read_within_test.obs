@@ -1,0 +1,102 @@
+# TIMEOUT: 90
+#~
+File->ReadWithin, which the agent's file reader reads with: the bytes of a regular file under a
+directory, and nothing that a link, a junction or a '..' reaches outside it. It works only in
+its own directories under the current one, and needs no network.
+~#
+use System.IO.Filesystem;
+
+class FileReadWithinTest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		dir := "file_read_within_test_dir";
+		outside := "file_read_within_test_outside";
+		Directory->Create(dir);
+		Directory->Create("{$dir}/sub");
+		Directory->Create(outside);
+		Write("{$dir}/sub/in.txt", "inside");
+		Write("{$dir}/empty.txt", "");
+		Write("{$outside}/secret.txt", "outside");
+
+		Reads("a file below the directory", dir, "sub/in.txt", 100, "inside");
+		Reads("a limit of its size", dir, "sub/in.txt", 6, "inside");
+		Reads("an empty file", dir, "empty.txt", 100, "");
+		Refuses("a file longer than the limit", dir, "sub/in.txt", 5);
+		Refuses("a missing file", dir, "in.txt", 100);
+		Refuses("a directory", dir, "sub", 100);
+		Refuses("a way out with '..'", dir, "../{$outside}/secret.txt", 100);
+		Refuses("no directory", "", "{$dir}/sub/in.txt", 100);
+		Refuses("no path", dir, "", 100);
+		Refuses("a directory that is not there", "{$dir}/none", "in.txt", 100);
+
+		windows := Runtime->GetProperty("path_separator")->Equals("\\");
+		if(windows) {
+			# a junction needs no privilege, where a symbolic link does
+			Runtime->Command("cmd /c mklink /J {$dir}\\out {$outside} >nul");
+			Check("the junction was made", Directory->Exists("{$dir}/out"));
+			Refuses("a junction that leads out", dir, "out/secret.txt", 100);
+			Runtime->Command("cmd /c mklink /J file_read_within_test_way {$dir} >nul");
+			Reads("a directory reached through a junction", "file_read_within_test_way", "sub/in.txt", 100, "inside");
+			Runtime->Command("cmd /c rmdir {$dir}\\out");
+			Runtime->Command("cmd /c rmdir file_read_within_test_way");
+		}
+		else {
+			Check("the link to a file was made", SymbolicLink->Create("{$dir}/file", "../{$outside}/secret.txt"));
+			Check("the link to a directory was made", SymbolicLink->Create("{$dir}/out", "../{$outside}"));
+			Check("the link to the directory was made", SymbolicLink->Create("file_read_within_test_way", dir));
+			Refuses("a link to a file outside", dir, "file", 100);
+			Refuses("a link to a directory outside", dir, "out/secret.txt", 100);
+			Reads("a directory reached through a link", "file_read_within_test_way", "sub/in.txt", 100, "inside");
+			SymbolicLink->Delete("{$dir}/file");
+			SymbolicLink->Delete("{$dir}/out");
+			SymbolicLink->Delete("file_read_within_test_way");
+		};
+
+		File->Delete("{$dir}/sub/in.txt");
+		File->Delete("{$dir}/empty.txt");
+		File->Delete("{$outside}/secret.txt");
+		Directory->Delete("{$dir}/sub");
+		Directory->Delete(dir);
+		Directory->Delete(outside);
+
+		if(@failures = 0) {
+			"PASS: {$@checks} checks"->PrintLine();
+		}
+		else {
+			"FAIL: {$@failures} of {$@checks} checks"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Write(name : String, text : String) ~ Nil {
+		writer := FileWriter->New(name);
+		writer->WriteString(text);
+		writer->Close();
+	}
+
+	function : Check(name : String, held : Bool) ~ Nil {
+		@checks += 1;
+		if(<>held) {
+			@failures += 1;
+			"  [FAIL] {$name}"->PrintLine();
+		};
+	}
+
+	function : Reads(name : String, dir : String, path : String, max : Int, text : String) ~ Nil {
+		bytes := File->ReadWithin(dir, path, max);
+		held := bytes <> Nil;
+		if(held) {
+			held := bytes->Size() = text->Size();
+		};
+		if(held & text->Size() > 0) {
+			held := bytes->ToString()->Equals(text);
+		};
+		Check(name, held);
+	}
+
+	function : Refuses(name : String, dir : String, path : String, max : Int) ~ Nil {
+		Check(name, File->ReadWithin(dir, path, max) = Nil);
+	}
+}

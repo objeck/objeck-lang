@@ -772,7 +772,8 @@ extern "C" {
     const int b = (int)APITools_GetIntValue(context, 4);
     APITOOLS_ARGS_OK;
 
-    APITools_SetIntValue(context, 0, SDL_MapRGB(pixel_format_obj ? &pixel_format : nullptr , r, g, b));
+    // SDL reads the format without looking: none is no color
+    APITools_SetIntValue(context, 0, pixel_format_obj ? SDL_MapRGB(&pixel_format, r, g, b) : 0);
   }
 
 #ifdef _WIN32
@@ -790,7 +791,8 @@ extern "C" {
     const int a = (int)APITools_GetIntValue(context, 5);
     APITOOLS_ARGS_OK;
 
-    APITools_SetIntValue(context, 0, SDL_MapRGBA(pixel_format_obj ? &pixel_format : nullptr , r, g, b, a));
+    // SDL reads the format without looking: none is no color
+    APITools_SetIntValue(context, 0, pixel_format_obj ? SDL_MapRGBA(&pixel_format, r, g, b, a) : 0);
   }
 
 #ifdef _WIN32
@@ -2536,7 +2538,8 @@ extern "C" {
 #endif
   void sdl_renderer_get_target(VMContext& context) {
     APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
-    APITools_SetIntValue(context, 0, SdlHandles::FoundTexture(SDL_GetRenderTarget(renderer), renderer));
+    // SDL_GetRenderTarget reads the renderer without looking
+    APITools_SetIntValue(context, 0, renderer ? SdlHandles::FoundTexture(SDL_GetRenderTarget(renderer), renderer) : 0);
   }
 
 #ifdef _WIN32

@@ -1293,7 +1293,7 @@ class Live {
 - Arguments are checked against the tool's schema before the handler runs. Write schemas with `required`, `enum`, bounds and `"additionalProperties": false`; a path or command line still needs checking inside the handler.
 - Model output and tool output are untrusted. Do not give one agent both a tool that reads untrusted content and a tool that can send or delete without approval.
 - API keys are masked in error messages and in `AgentResult->ToString()` and `ToJson()` (`Redactor->Scrub(text)` does the same for anything else you log). `Redactor->Add(secret)` registers a key of any length: one of 8 characters or more is masked wherever it is written, a shorter one where it stands alone.
-- `AgentTools` has three ready-made, non-dangerous tools: `Calculator()`, `CurrentTime()` and `ReadFile(directory)`. The file reader refuses `..`, absolute paths, a path that goes through a symbolic link inside the directory, and a file larger than 4 MiB. It looks for links before it opens the file, so do not share the directory with a process you do not trust to change it while the agent runs.
+- `AgentTools` has three ready-made, non-dangerous tools: `Calculator()`, `CurrentTime()` and `ReadFile(directory)`. The file reader refuses `..`, absolute paths, a path that goes through a symbolic link inside the directory, and a file larger than 4 MiB. It reads with `File->ReadWithin`, so a link swapped in while the agent runs can't lead the read outside the directory.
 
 **Limits.**
 

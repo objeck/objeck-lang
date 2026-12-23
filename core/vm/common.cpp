@@ -3565,6 +3565,9 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
   case FILE_WRITE_PRIVATE:
     return FileWritePrivate(program, inst, op_stack, stack_pos, frame);
 
+  case FILE_READ_WITHIN:
+    return FileReadWithin(program, inst, op_stack, stack_pos, frame);
+
   case PROCESS_ID:
     return ProcessId(program, inst, op_stack, stack_pos, frame);
 
@@ -15244,6 +15247,164 @@ bool TrapProcessor::FileCreatePrivate([[maybe_unused]] StackProgram* program, [[
     PushInt(1, op_stack, stack_pos);
   }
 #endif
+
+  return true;
+}
+
+// function : ReadWithin(directory : String, path : String, max_bytes : Int) ~ Byte[]: the bytes
+// of a regular file under 'directory'. Both answers come from what was opened, never from a
+// second look at the name, so a link swapped in while the call runs can't lead the read outside
+#ifdef _WIN32
+// where an open handle really is, after every link and junction on the way to it
+static bool FinalPathOf(HANDLE handle, std::wstring& out)
+{
+  std::vector<wchar_t> buffer(32768);
+  const DWORD size = GetFinalPathNameByHandleW(handle, buffer.data(), (DWORD)buffer.size(), FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+  if(size == 0 || size >= buffer.size()) {
+    return false;
+  }
+
+  out.assign(buffer.data(), size);
+  while(!out.empty() && out.back() == L'\\') {
+    out.pop_back();
+  }
+  return true;
+}
+
+static bool ReadFileWithin(const std::wstring& directory, const std::wstring& path, size_t max_bytes, std::vector<char>& bytes)
+{
+  const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+  HANDLE root = CreateFileW(directory.c_str(), FILE_READ_ATTRIBUTES, share, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if(root == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  HANDLE file = CreateFileW((directory + L'\\' + path).c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+  std::wstring root_path;
+  std::wstring file_path;
+  // a device such as CON is not a file, and a file whose real place is not under the
+  // directory's real place was reached through a link that leads out
+  bool is_read = file != INVALID_HANDLE_VALUE && GetFileType(file) == FILE_TYPE_DISK &&
+    FinalPathOf(root, root_path) && FinalPathOf(file, file_path) && file_path.size() > root_path.size() + 1 &&
+    file_path.compare(0, root_path.size(), root_path) == 0 && file_path[root_path.size()] == L'\\';
+
+  char chunk[65536];
+  while(is_read) {
+    DWORD done = 0;
+    if(!ReadFile(file, chunk, sizeof(chunk), &done, nullptr)) {
+      is_read = false;
+    }
+    else if(done == 0) {
+      break;
+    }
+    else if(done > max_bytes - bytes.size()) {
+      is_read = false;
+    }
+    else {
+      bytes.insert(bytes.end(), chunk, chunk + done);
+    }
+  }
+
+  if(file != INVALID_HANDLE_VALUE) {
+    CloseHandle(file);
+  }
+  CloseHandle(root);
+
+  return is_read;
+}
+#else
+static bool ReadFileWithin(const std::string& directory, const std::string& path, size_t max_bytes, std::vector<char>& bytes)
+{
+  // the directory is the caller's to name, a link or not; no step below it may be one
+  int at = open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  size_t begin = 0;
+  bool is_opened = false;
+  while(at >= 0 && !is_opened) {
+    const size_t end = path.find('/', begin);
+    const bool is_last = end == std::string::npos || path.find_first_not_of('/', end) == std::string::npos;
+    const std::string step = path.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+    begin = end == std::string::npos ? path.size() : end + 1;
+
+    if(step.empty() || step == ".") {
+      if(is_last) {
+        break;
+      }
+      continue;
+    }
+
+    // without waiting: a pipe under the name would hold the open until it has a writer
+    const int next = step == ".." ? -1 :
+      openat(at, step.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (is_last ? O_NONBLOCK : O_DIRECTORY));
+    close(at);
+    at = next;
+    is_opened = is_last;
+  }
+
+  struct stat info;
+  bool is_read = is_opened && at >= 0 && fstat(at, &info) == 0 && S_ISREG(info.st_mode);
+
+  char chunk[65536];
+  while(is_read) {
+    const ssize_t done = read(at, chunk, sizeof(chunk));
+    if(done == 0) {
+      break;
+    }
+
+    if(done < 0) {
+      is_read = errno == EINTR;
+    }
+    else if((size_t)done > max_bytes - bytes.size()) {
+      is_read = false;
+    }
+    else {
+      bytes.insert(bytes.end(), chunk, chunk + done);
+    }
+  }
+
+  if(at >= 0) {
+    close(at);
+  }
+
+  return is_read;
+}
+#endif
+
+bool TrapProcessor::FileReadWithin([[maybe_unused]] StackProgram* program, [[maybe_unused]] size_t* inst, size_t*& op_stack, size_t*& stack_pos, [[maybe_unused]] StackFrame* frame)
+{
+  const long long max_bytes = (long long)PopInt(op_stack, stack_pos);
+  size_t* path = (size_t*)PopInt(op_stack, stack_pos);
+  size_t* directory = (size_t*)PopInt(op_stack, stack_pos);
+  if(!directory || !path || max_bytes < 0) {
+    PushInt(0, op_stack, stack_pos);
+    return true;
+  }
+  directory = (size_t*)directory[0];
+  path = (size_t*)path[0];
+
+  const wchar_t* directory_name = (const wchar_t*)(directory + 3);
+  const wchar_t* path_name = (const wchar_t*)(path + 3);
+  std::vector<char> bytes;
+#ifdef _WIN32
+  const bool is_read = *directory_name && *path_name && ReadFileWithin(std::wstring(directory_name), std::wstring(path_name), (size_t)max_bytes, bytes);
+#else
+  const bool is_read = *directory_name && *path_name && ReadFileWithin(UnicodeToBytes(directory_name), UnicodeToBytes(path_name), (size_t)max_bytes, bytes);
+#endif
+  if(!is_read) {
+    PushInt(0, op_stack, stack_pos);
+    return true;
+  }
+
+  // the names are not used past here: the allocation may move them
+  const long byte_array_size = (long)bytes.size();
+  const long byte_array_dim = 1;
+  size_t* byte_array = MemoryManager::AllocateArray(byte_array_size + 1 + ((byte_array_dim + 2) * sizeof(size_t)), BYTE_ARY_TYPE, op_stack, *stack_pos, false);
+  byte_array[0] = byte_array_size;
+  byte_array[1] = byte_array_dim;
+  byte_array[2] = byte_array_size;
+  if(byte_array_size > 0) {
+    memcpy(byte_array + 3, bytes.data(), bytes.size());
+  }
+  PushInt((size_t)byte_array, op_stack, stack_pos);
 
   return true;
 }

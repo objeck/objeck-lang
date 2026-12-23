@@ -440,6 +440,11 @@ OBJK_TRAP(STD_IN_ERROR, PARSED, RTRN, "i")
 // emits: function : WritePrivateStatus(n : String, data : Byte[]) ~ Int (1, 0, -1 as
 // for FILE_CREATE_PRIVATE); WritePrivate is that = 1
 OBJK_TRAP(FILE_WRITE_PRIVATE, PARSED, RTRN, "ii")
+// File->ReadWithin(directory, path, max_bytes): the bytes of a regular file under
+// 'directory', judged by the file that was opened and not by its name, so nothing
+// swapped in at the name can lead the read outside
+// emits: function : ReadWithin(d : String, p : String, max : Int) ~ Byte[], Nil if refused
+OBJK_TRAP(FILE_READ_WITHIN, PARSED, RTRN, "iii")
 
 #undef OBJK_TRAP_FIRST
 #undef OBJK_TRAP

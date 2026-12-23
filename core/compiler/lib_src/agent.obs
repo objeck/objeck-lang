@@ -11738,9 +11738,8 @@ registry->Add(AgentTools->ReadFile("notes"));
 		#~
 		Reads a text file from under a directory. The path must be relative and may not contain .. or start with a
 		slash or a drive letter, and a path that goes through a symbolic link inside the directory is refused. The
-		links are looked for before the file is opened, so a process that can change the directory while the agent
-		runs can swap one in between: do not share the directory with writers you do not trust. Results over 64000
-		characters are cut.
+		file is read with File->ReadWithin, so a link swapped in while the agent runs can't lead the read outside
+		the directory. Results over 64000 characters are cut.
 		@param sandbox the directory
 		@return the tool, named read_file, taking {"path": string}
 		~#
@@ -11912,10 +11911,12 @@ registry->Add(AgentTools->ReadFile("notes"));
 				Runtime->Raise(Error->New("the file is larger than 4 MiB: {$path}"));
 			};
 
-			text := System.IO.Filesystem.FileReader->ReadFile(full);
-			if(text = Nil) {
+			# the checks above name what is wrong; this read is the one that holds if the directory changes under them
+			bytes := System.IO.Filesystem.File->ReadWithin(@sandbox, path->ReplaceAll('\\', '/')->Trim(), 4194304);
+			if(bytes = Nil) {
 				Runtime->Raise(Error->New("no such file: {$path}"));
 			};
+			text := bytes->Size() = 0 ? String->New() : bytes->ToString();
 
 			if(text->Size() > 64000) {
 				return text->Truncate(64000, "... [truncated]");
