@@ -3833,6 +3833,11 @@ def changed_program_cases(image):
     cases.append(("a start method that takes another class's array", "the start method does not take a String[]",
                   put(args.of_at, "<i", class_ids["Shape"])))
 
+    # --- what the walk does not model: it stopped there, and left the rest unchecked ---
+    code, k = find("LoaderVerifyControl:Guarded", lambda c, k: is_op(c, k, "TRY_START"))
+    cases.append(("a jump table's slot that no table has", "an instruction the map does not model",
+                  with_instructions(image, code, k, [("JMP_TABLE_SLOT", operand(code[k][2]) + 1)])))
+
     # --- the regions of a 'try': the interpreter keeps the handlers beside the call stack ---
     code, k = find("LoaderVerifyControl:Guarded", lambda c, k: is_op(c, k, "TRY_START"))
     leaves = len(code) - 1

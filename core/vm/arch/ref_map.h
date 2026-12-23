@@ -225,10 +225,6 @@
   class RefMap {
   public:
     bool ok;
-    // set with a failure that makes the method unsafe to run (an empty operand stack
-    // popped, a join at two heights, a non-address read through), as opposed to one
-    // that only means the map cannot be built (an instruction it does not model)
-    bool refuse;
     std::wstring error;
     long error_ip;
     // per instruction: operand-stack height on entry, -1 where unreachable
@@ -246,7 +242,7 @@
     // (Loader::Verify), which checks the compiler's count of it against this one.
     long growth;
 
-    RefMap() : ok(false), refuse(false), error_ip(-1), growth(-1) {}
+    RefMap() : ok(false), error_ip(-1), growth(-1) {}
 
     inline uint8_t Kind(long ip, int depth) const {
       return kinds[offset[ip] + depth];
@@ -795,7 +791,7 @@
         const uint8_t shape = given.shape_made | (given.from_self && !method->IsLambda() ? SHAPE_OBJECT : SHAPE_NONE);
         if(lit_ip[v] >= 0 || (given.made & (F_INT | F_FLOAT | F_CLS | F_FUNC)) ||
            ((shape & SHAPE_OBJECT) && declared.shape == SHAPE_ARRAY) || ((shape & SHAPE_ARRAY) && declared.shape == SHAPE_OBJECT)) {
-          return Fail(ip, why, true);
+          return Fail(ip, why);
         }
         given_refs.push_back({ value, ip, declared, why });
         return true;
@@ -1200,7 +1196,7 @@
       Fit FieldOf(int value, long context_of, long index, DeclaredType& out);
       // where a verdict is met: false refuses the program
       bool Accept(Fit fit, long ip, const wchar_t* why) {
-        return fit != REFUSED || Fail(ip, why, true);
+        return fit != REFUSED || Fail(ip, why);
       }
       std::unordered_map<int, long> new_array_class;
       long BaseClass() {
@@ -1493,10 +1489,9 @@
         }
       }
 
-      bool Fail(long ip, const std::wstring& why, bool unsafe = false) {
+      bool Fail(long ip, const std::wstring& why) {
         if(map->ok) {
           map->ok = false;
-          map->refuse = unsafe;
           map->error = why;
           map->error_ip = ip;
         }
@@ -1506,7 +1501,7 @@
       // control reaches 'to' with 'stack' and 'andor'
       bool Flow(long from, long to, const std::vector<int>& stack, int andor) {
         if(to < 0 || to >= count) {
-          return Fail(from, L"a jump outside the method", true);
+          return Fail(from, L"a jump outside the method");
         }
         if(verify) {
           // The depth limit (see Run), before this state is kept: a copy of the stack
@@ -1516,7 +1511,7 @@
           // compiled one), and a crafted image is as long as its author likes.
           if(stack.size() > entry_stack.size() + MAX_OPERAND_GROWTH) {
             return Fail(to, L"the operand stack grows to " + std::to_wstring(stack.size() - entry_stack.size()) +
-                        L" words past the arguments, more than a call's room", true);
+                        L" words past the arguments, more than a call's room");
           }
           edges.push_back({ from, to });
         }
@@ -1533,13 +1528,13 @@
           return true;
         }
         if(verify && try_state[to] != cur_try) {
-          return Fail(to, L"control flow joins inside different try regions", true);
+          return Fail(to, L"control flow joins inside different try regions");
         }
         const size_t known_size = state_size[to];
         const size_t known_at = state_at[to];
         if(known_size != stack.size()) {
           return Fail(to, L"stack heights differ where control flow joins (" +
-                      std::to_wstring(known_size) + L" and " + std::to_wstring(stack.size()) + L")", true);
+                      std::to_wstring(known_size) + L" and " + std::to_wstring(stack.size()) + L")");
         }
         for(size_t i = 0; i < stack.size(); ++i) {
           Union(arena[known_at + i], stack[i]);
@@ -1559,7 +1554,7 @@
 
       bool Pop(std::vector<int>& stack, long ip, int& v, bool consume = true) {
         if(stack.empty()) {
-          return Fail(ip, L"the operand stack runs out", true);
+          return Fail(ip, L"the operand stack runs out");
         }
         v = stack.back();
         stack.pop_back();
@@ -1854,7 +1849,7 @@
         if(dimensions > MAX_ARRAY_DIMENSIONS) {
           return Fail(ip, L"an array of " + std::to_wstring(dimensions) + L" dimensions is created, and an array has at most " +
                       std::to_wstring(MAX_ARRAY_DIMENSIONS) + L". An array literal nested that deep ('[[[...]]]') makes one:"
-                      L" use fewer dimensions, or hold arrays in a jagged array ('Type[][]') or a class", true);
+                      L" use fewer dimensions, or hold arrays in a jagged array ('Type[][]') or a class");
         }
         return true;
       }
@@ -1883,7 +1878,7 @@
           // no declaration covers the word: the collector does not see what it holds,
           // and compiled code has no place for it
           if(verify && context) {
-            return Fail(ip, L"a word of the frame the method does not declare", true);
+            return Fail(ip, L"a word of the frame the method does not declare");
           }
           if(verify && id >= 0) {
             out = { RK_UNKNOWN, RK_UNKNOWN };
@@ -2016,14 +2011,14 @@
           row = trap_signatures::Find(instrs[ip - 1].GetInt64Operand());
         }
         if(!row) {
-          return Fail(ip, L"a trap id the compiler does not write", true);
+          return Fail(ip, L"a trap id the compiler does not write");
         }
         if(row->rtrn != rtrn) {
-          return Fail(ip, std::wstring(L"trap ") + row->name + (row->rtrn ? L" is written TRAP_RTRN" : L" is written TRAP"), true);
+          return Fail(ip, std::wstring(L"trap ") + row->name + (row->rtrn ? L" is written TRAP_RTRN" : L" is written TRAP"));
         }
         if(row->count >= 0 && row->count != count) {
           return Fail(ip, std::wstring(L"trap ") + row->name + L" takes " + std::to_wstring(row->count) +
-                      L" words, not " + std::to_wstring(count), true);
+                      L" words, not " + std::to_wstring(count));
         }
         // a handler that reads its caller's frame or instance is given them by the
         // library method the directive was written in, and by no other
@@ -2032,7 +2027,7 @@
           track_consumed = false;
         }
         if(row->contexts && !ListHolds(row->contexts, method->GetName())) {
-          return Fail(ip, std::wstring(L"trap ") + row->name + L" outside the library method whose frame it reads", true);
+          return Fail(ip, std::wstring(L"trap ") + row->name + L" outside the library method whose frame it reads");
         }
         int v;
         // the id
@@ -2077,7 +2072,7 @@
           return false;
         }
         if(verify && id >= 0 && id < (long)locals.size() && !AndOrLocal(id) && locals[id].part != 1) {
-          return Fail(ip, L"a function value read from or stored to a local that is not one", true);
+          return Fail(ip, L"a function value read from or stored to a local that is not one");
         }
         return true;
       }
@@ -2095,10 +2090,10 @@
           return true;
         }
         if(as_float && (locals[id].kind == RK_REF || locals[id].part != 0)) {
-          return Fail(ip, L"a Float read from or stored to a local that holds a reference", true);
+          return Fail(ip, L"a Float read from or stored to a local that holds a reference");
         }
         if(!as_float && locals[id].kind == RK_FLOAT) {
-          return Fail(ip, L"an integer or a reference read from or stored to a Float local", true);
+          return Fail(ip, L"an integer or a reference read from or stored to a Float local");
         }
         return true;
       }
@@ -2328,7 +2323,7 @@
           if(!Pop(stack, ip, v, false)) return false;
         }
         else {
-          if(stack.empty()) return Fail(ip, L"the operand stack runs out", true);
+          if(stack.empty()) return Fail(ip, L"the operand stack runs out");
           v = stack.back();
         }
         if(AndOrLocal(op1)) {
@@ -2372,7 +2367,7 @@
       case COPY_CLS_INST_INT_VAR: {
         int receiver;
         if(!PopReceiver(stack, ip, op2, receiver)) return false;
-        if(stack.empty()) return Fail(ip, L"the operand stack runs out", true);
+        if(stack.empty()) return Fail(ip, L"the operand stack runs out");
         field_links.push_back({ receiver, op1, stack.back(), false, op2, ip });
       }
         break;
@@ -2392,7 +2387,7 @@
       case COPY_FLOAT_VAR:
         if(op2 == LOCL && !FloatLocal(ip, op1, true)) return false;
         if(op2 != LOCL && !PopReceiver(stack, ip, op2, v)) return false;
-        if(stack.empty()) return Fail(ip, L"the operand stack runs out", true);
+        if(stack.empty()) return Fail(ip, L"the operand stack runs out");
         Constrain(stack.back(), RK_FLOAT);
         break;
 
@@ -2605,7 +2600,7 @@
         }
         // (one that is virtual is looked up when it is called: ResolveVirtualTarget)
         if(verify && !callee->IsVirtual() && callee->GetInstructionCount() < 1) {
-          return Fail(ip, L"a call to a method that has no body", true);
+          return Fail(ip, L"a call to a method that has no body");
         }
         // the receiver on top, then the arguments, the last one nearest it
         int receiver_value;
@@ -2670,7 +2665,7 @@
         // a placeholder body returns without the value its type names, and the
         // caller would go on to read a word nobody pushed
         if(verify && ReturnsWithoutValue(callee)) {
-          return Fail(ip, L"a call to a method whose body returns no value where its type names one", true);
+          return Fail(ip, L"a call to a method whose body returns no value where its type names one");
         }
         PushWords(stack, rtrn);
         if(verify && rtrn.size() == 1) {
@@ -2760,7 +2755,7 @@
       case TRY_END:
         if(verify) {
           if(!cur_try) {
-            return Fail(ip, L"the end of a try region that is not open", true);
+            return Fail(ip, L"the end of a try region that is not open");
           }
           cur_try = tries[cur_try].outer;
         }
@@ -2771,7 +2766,7 @@
         if(verify) {
           // the handler would name a frame that is gone
           if(cur_try) {
-            return Fail(ip, L"a return inside a try region", true);
+            return Fail(ip, L"a return inside a try region");
           }
           returns.push_back({ ip, (long)stack.size() });
         }
@@ -2953,7 +2948,7 @@
         break;
 
       case SWAP_INT: {
-        if(stack.size() < 2) return Fail(ip, L"the operand stack runs out", true);
+        if(stack.size() < 2) return Fail(ip, L"the operand stack runs out");
         std::swap(stack[stack.size() - 1], stack[stack.size() - 2]);
       }
         break;
@@ -3002,7 +2997,7 @@
       // on the stack when it opened, and with whatever the and/or slot holds by then.
       for(int region = entry_try; region; region = tries[region].outer) {
         if(min_height < tries[region].height) {
-          return Fail(ip, L"a try region that takes what was on the stack before it", true);
+          return Fail(ip, L"a try region that takes what was on the stack before it");
         }
         if(andor != entry_andor && andor >= 0 && andor_state[tries[region].handler] >= 0) {
           andor_joins.push_back({ tries[region].handler, andor_state[tries[region].handler], andor });
@@ -3101,30 +3096,30 @@
         const Facts& f = facts[v];
         // arithmetic, a comparison or a float is not an address
         if(deref[v] && (f.made & (F_INT | F_FLOAT | F_FUNC))) {
-          return Fail(f.deref_ip, L"a number used as a reference", true);
+          return Fail(f.deref_ip, L"a number used as a reference");
         }
         if(f.func_ip >= 0 && (f.made & (F_INT | F_FLOAT | F_REF | F_CLS))) {
-          return Fail(f.func_ip, L"a number or a reference used as a function value", true);
+          return Fail(f.func_ip, L"a number or a reference used as a function value");
         }
         if((f.made & F_FLOAT) && (f.used & (F_INT | F_REF))) {
-          return Fail(f.word_ip, L"a float used as an integer or a reference", true);
+          return Fail(f.word_ip, L"a float used as an integer or a reference");
         }
         // (an integer literal may be: the zero an inlined 'try' leaves for a Float)
         if((f.made & (F_INT | F_REF | F_CLS | F_FUNC)) && (f.used & F_FLOAT)) {
-          return Fail(f.float_ip, L"an integer or a reference used as a float", true);
+          return Fail(f.float_ip, L"an integer or a reference used as a float");
         }
         if((f.shape_made & SHAPE_OBJECT) && (f.shape_used & SHAPE_ARRAY)) {
-          return Fail(f.array_ip, L"an object used as an array", true);
+          return Fail(f.array_ip, L"an object used as an array");
         }
         if((f.shape_made & SHAPE_ARRAY) && (f.shape_used & SHAPE_OBJECT)) {
-          return Fail(f.object_ip, L"an array used as an object", true);
+          return Fail(f.object_ip, L"an array used as an object");
         }
         if(f.ary_made & ~f.ary_used) {
-          return Fail(f.ary_ip, L"an array of one element type used as an array of another", true);
+          return Fail(f.ary_ip, L"an array of one element type used as an array of another");
         }
         if((f.made & F_CLS) && (f.shape_used || (f.used & F_REF))) {
           return Fail(f.array_ip >= 0 ? f.array_ip : (f.object_ip >= 0 ? f.object_ip : f.word_ip),
-                      L"class memory used as an object or an array", true);
+                      L"class memory used as an object or an array");
         }
       }
 
@@ -3139,7 +3134,7 @@
         for(size_t i = 0; i < returns.size(); ++i) {
           if(returns[i].height != (long)rtrn.size()) {
             return Fail(returns[i].ip, L"a return with " + std::to_wstring(returns[i].height) +
-                        L" words on the operand stack where the method returns " + std::to_wstring(rtrn.size()), true);
+                        L" words on the operand stack where the method returns " + std::to_wstring(rtrn.size()));
           }
         }
       }
@@ -3227,7 +3222,7 @@
           const std::vector<SlotType>& layout = LayoutOf(cls);
           if(link.index >= 0 && link.index < (long)layout.size() && !layout[link.index].part &&
              (layout[link.index].kind == RK_INT || layout[link.index].kind == RK_FLOAT)) {
-            return Fail(link.ip, L"a field its class declares a number used as a reference", true);
+            return Fail(link.ip, L"a field its class declares a number used as a reference");
           }
         }
       }
@@ -3239,7 +3234,7 @@
         const Facts& f = facts[Find(receivers[i].value)];
         if(receivers[i].context == CLS) {
           if(f.made != F_CLS) {
-            return Fail(receivers[i].ip, L"a class variable read from something other than class memory", true);
+            return Fail(receivers[i].ip, L"a class variable read from something other than class memory");
           }
         }
         else {
@@ -3247,7 +3242,7 @@
           // a lambda's own instance is its closure: the captures and no more
           if(f.cls_made == NO_CLASS && origin[r] == ORIGIN_SELF && method->IsLambda() &&
              receivers[i].end > (long)closure_fields.size()) {
-            return Fail(receivers[i].ip, L"a captured variable beyond the lambda's closure", true);
+            return Fail(receivers[i].ip, L"a captured variable beyond the lambda's closure");
           }
           // An object NEW_OBJ_INST just made, and the method's own instance, hold
           // their class's fields and no more (the loader bounded the id by the
@@ -3266,7 +3261,7 @@
             int member = r;
             do {
               if(tag[member] == TAG_CLOSURE_NEW && receivers[i].end * (long)sizeof(size_t) > instrs[made_ip[member]].GetOperand()) {
-                return Fail(receivers[i].ip, L"a captured variable beyond the closure", true);
+                return Fail(receivers[i].ip, L"a captured variable beyond the closure");
               }
               member = ring[member];
             } while(member != r);
@@ -3277,10 +3272,10 @@
               std::vector<SlotType> layout;
               DclrLayout(captures.second, captures.first, layout);
               if(index < 0 || receivers[i].end > (long)layout.size()) {
-                return Fail(receivers[i].ip, L"a captured variable beyond the lambda's closure", true);
+                return Fail(receivers[i].ip, L"a captured variable beyond the lambda's closure");
               }
               if(as_float != (layout[index].kind == RK_FLOAT) || (as_func && layout[index].part != 1)) {
-                return Fail(receivers[i].ip, L"a captured variable stored as another kind than the lambda declares", true);
+                return Fail(receivers[i].ip, L"a captured variable stored as another kind than the lambda declares");
               }
             }
           }
@@ -3290,7 +3285,7 @@
           StackClass* known = cls >= 0 ? prgm->GetClass(cls) : nullptr;
           if(known) {
             if(receivers[i].end * (long)sizeof(size_t) > known->GetInstanceMemorySize()) {
-              return Fail(receivers[i].ip, L"an instance variable beyond the object's class", true);
+              return Fail(receivers[i].ip, L"an instance variable beyond the object's class");
             }
             const InstructionType access = instrs[receivers[i].ip].GetType();
             const bool as_float = access == LOAD_FLOAT_VAR || access == STOR_FLOAT_VAR || access == COPY_FLOAT_VAR;
@@ -3300,7 +3295,7 @@
               const std::vector<SlotType>& layout = LayoutOf(cls);
               if(index >= 0 && index < (long)layout.size() &&
                  (as_float != (layout[index].kind == RK_FLOAT) || (as_func && layout[index].part != 1))) {
-                return Fail(receivers[i].ip, L"an instance variable read as another kind than its class declares", true);
+                return Fail(receivers[i].ip, L"an instance variable read as another kind than its class declares");
               }
             }
           }
@@ -3309,7 +3304,7 @@
             // largest object of that class's family
             const long claimed = StaticClass(receivers[i].value);
             if(claimed >= 0 && !IsInterface(claimed) && receivers[i].end * (INT64_VALUE)sizeof(size_t) > FamilySize(claimed)) {
-              return Fail(receivers[i].ip, L"an instance variable beyond every class the object can be", true);
+              return Fail(receivers[i].ip, L"an instance variable beyond every class the object can be");
             }
           }
         }
@@ -3320,10 +3315,10 @@
       for(size_t i = 0; i < calls.size(); ++i) {
         const Facts& f = facts[Find(calls[i].receiver)];
         if(f.cls_made >= 0 && f.made == F_REF && !IsA(f.cls_made, calls[i].callee_cls)) {
-          return Fail(calls[i].ip, L"a method called on a new object of another class", true);
+          return Fail(calls[i].ip, L"a method called on a new object of another class");
         }
         if(f.cls_made == CLOSURE && f.made == F_REF) {
-          return Fail(calls[i].ip, L"a method called on a closure", true);
+          return Fail(calls[i].ip, L"a method called on a closure");
         }
       }
       if(!CheckClasses()) {
@@ -3407,7 +3402,7 @@
                 (!local.ary || !given.declared.ary || (local.ary == given.declared.ary && local.elem == given.declared.elem));
             }
             if(!fits) {
-              return Fail(given.ip, given.why, true);
+              return Fail(given.ip, given.why);
             }
           }
         }
@@ -3419,13 +3414,13 @@
           const int v = Find(ld.value);
           const LocalFacts& lf = stored[ld.id];
           if(deref[v] && lf.number_ip >= 0) {
-            return Fail(lf.number_ip, L"a number stored to a local that is used as a reference", true);
+            return Fail(lf.number_ip, L"a number stored to a local that is used as a reference");
           }
           if((lf.shape_made & SHAPE_OBJECT) && (facts[v].shape_used & SHAPE_ARRAY)) {
-            return Fail(facts[v].array_ip, L"an object used as an array", true);
+            return Fail(facts[v].array_ip, L"an object used as an array");
           }
           if((lf.shape_made & SHAPE_ARRAY) && (facts[v].shape_used & SHAPE_OBJECT)) {
-            return Fail(facts[v].object_ip, L"an array used as an object", true);
+            return Fail(facts[v].object_ip, L"an array used as an object");
           }
         }
       }
@@ -3467,7 +3462,7 @@
           }
         }
         if(returns_number && use.result >= 0 && deref[Find(use.result)]) {
-          return Fail(use.ip, L"a function value whose method returns a number the caller uses as a reference", true);
+          return Fail(use.ip, L"a function value whose method returns a number the caller uses as a reference");
         }
         if(CLASS_RULES && use.result >= 0) {
           Claim(use.result, sig.return_class);
@@ -3497,7 +3492,7 @@
               if(word < sig.object_param.size() && sig.object_param[word] &&
                  (at - start == 1 || (CLASS_RULES && given.qualified_class >= 0 && sig.param_class[word] >= 0 &&
                                       !Related(given.qualified_class, sig.param_class[word])))) {
-                return Fail(use.ip, L"a function value whose method takes another kind of argument than its type's", true);
+                return Fail(use.ip, L"a function value whose method takes another kind of argument than its type's");
               }
               ++word;
             }
@@ -3509,7 +3504,7 @@
           if(wanted.names_object && !(type.size() > at + 2 && type[at + 1] == L'm' && type[at + 2] == L'.') &&
              (returns_number || (CLASS_RULES && wanted.qualified_class >= 0 && sig.return_class >= 0 &&
                                  !Related(wanted.qualified_class, sig.return_class)))) {
-            return Fail(use.ip, L"a function value whose method returns another kind of value than its type's", true);
+            return Fail(use.ip, L"a function value whose method returns another kind of value than its type's");
           }
         }
       }
@@ -3594,18 +3589,18 @@
               // the runtime's Nil error)
               StackMethod* named = FunctionOf(instrs[made_ip[member]].GetInt64Operand());
               if(!named) {
-                return Fail(made_ip[member], L"a function value that names no method", true);
+                return Fail(made_ip[member], L"a function value that names no method");
               }
               // (as a direct call of one is refused: MTHD_CALL)
               if(ReturnsWithoutValue(named)) {
-                return Fail(made_ip[member], L"a function value whose method returns no value where its type names one", true);
+                return Fail(made_ip[member], L"a function value whose method returns no value where its type names one");
               }
               if(use.words >= 0) {
                 std::vector<SlotType> rtrn;
                 ReturnWords(named->GetReturnName(), named->GetReturn(), rtrn);
                 if(named->GetParamCount() != use.words || static_cast<int>(rtrn.size()) != use.rtrn_words ||
                    (rtrn.size() == 1 && (rtrn[0].kind == RK_FLOAT) != use.rtrn_float)) {
-                  return Fail(use.ip, L"a function value used with other parameters or another return than its method's", true);
+                  return Fail(use.ip, L"a function value used with other parameters or another return than its method's");
                 }
                 if(!FitsFunctionType(use, named)) {
                   return false;
@@ -3624,7 +3619,7 @@
               bool rtrn_float;
               if(ParseFunctionType(*spelled[member], words, rtrn_words, rtrn_float) &&
                  (words != use.words || rtrn_words != use.rtrn_words || (rtrn_words == 1 && rtrn_float != use.rtrn_float))) {
-                return Fail(use.ip, L"a function value used with other parameters or another return than its type's", true);
+                return Fail(use.ip, L"a function value used with other parameters or another return than its type's");
               }
               if(use.args >= 0 && !FitsSpelledType(use, *spelled[member])) {
                 return false;
@@ -3655,7 +3650,7 @@
         if(paired && one_literal && tag[Find(use.closure)] == TAG_CLOSURE_NEW &&
            (!paired->IsLambda() || !paired->GetClass() ||
             paired->GetClass()->GetClosureDeclarations(static_cast<int>(paired->GetId())).first < 1)) {
-          return Fail(use.ip, L"a closure given to a method that captures nothing", true);
+          return Fail(use.ip, L"a closure given to a method that captures nothing");
         }
         if(paired && paired->IsLambda() && paired->GetClass()) {
           const std::pair<int, StackDclr**> captures = paired->GetClass()->GetClosureDeclarations(static_cast<int>(paired->GetId()));
@@ -3685,7 +3680,7 @@
               member = ring[member];
             } while(member != closure);
             if(!fits) {
-              return Fail(use.ip, L"a lambda paired with a closure that was not made for its captures", true);
+              return Fail(use.ip, L"a lambda paired with a closure that was not made for its captures");
             }
           }
           if(facts[closure].cls_made == CLOSURE) {
@@ -4746,13 +4741,13 @@
           if(!fits) {
             switch(req.kind) {
             case REQ_STORE:
-              return Fail(req.ip, L"an object stored to a parameter of another class", true);
+              return Fail(req.ip, L"an object stored to a parameter of another class");
             case REQ_ARGUMENT:
-              return Fail(req.ip, L"an object passed where the parameter is of another class", true);
+              return Fail(req.ip, L"an object passed where the parameter is of another class");
             case REQ_RETURN:
-              return Fail(req.ip, L"an object returned where the method returns another class", true);
+              return Fail(req.ip, L"an object returned where the method returns another class");
             default:
-              return Fail(req.ip, L"a trap given an object of another class than it reads", true);
+              return Fail(req.ip, L"a trap given an object of another class than it reads");
             }
           }
         }
@@ -5096,7 +5091,7 @@
       if(verify) {
         for(size_t v = 0; v < parent.size(); ++v) {
           if(Find(static_cast<int>(v)) == static_cast<int>(v) && deref[v] && lit_ip[v] >= 0) {
-            Fail(lit_ip[v], L"an integer literal used as a reference", true);
+            Fail(lit_ip[v], L"an integer literal used as a reference");
             return;
           }
         }
@@ -5129,7 +5124,7 @@
         }
         if(deepest > entry.size() + MAX_OPERAND_GROWTH) {
           Fail(0, L"the operand stack grows to " + std::to_wstring(deepest - entry.size()) +
-                  L" words past the arguments, more than a call's room", true);
+                  L" words past the arguments, more than a call's room");
           return;
         }
         map->growth = static_cast<long>(deepest - entry.size());
@@ -5175,7 +5170,6 @@
     }
     RefMap* map = context->map;
     map->ok = false;
-    map->refuse = false;
     map->error.clear();
     map->error_ip = -1;
     map->growth = -1;
@@ -5187,9 +5181,10 @@
       context->builder->Reset(method, map);
     }
     context->builder->Run();
-    // only a failure that makes the method unsafe refuses the program; one that only
-    // means the map cannot be built (an instruction it does not model) is not a verdict
-    if(!map->ok && map->refuse) {
+    // A walk that did not finish has checked nothing after the place it stopped, so it
+    // refuses the program whatever stopped it: a method was let through unchecked with
+    // an instruction in it the walk does not model (a JMP_TABLE_SLOT that is no table's).
+    if(!map->ok) {
       why = map->error;
       where = map->error_ip;
       return true;
