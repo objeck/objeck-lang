@@ -92,7 +92,8 @@
    "deps": ["gen_collect"],
    "bundles": {
     "Data.JSON": ["JsonBuilder", "JsonElement", "JsonParser", "Token"],
-    "Data.JSON.Scheme": ["FunctionType", "ParameterType"]
+    "Data.JSON.Scheme": ["FunctionType", "ParameterType"],
+    "System.Utility": ["JsonDuplicates"]
    }
   },
   "json_rpc": {
@@ -154,7 +155,7 @@
    "deps": ["gen_collect", "net", "json"],
    "bundles": {
     "System.Time": ["DateUtility"],
-    "System.Utility": ["CodeFormatter", "JsonDuplicates", "JsonSame", "JsonUnion", "Parser", "RowShape", "Spinner", "StrictJson", "TailEvents"]
+    "System.Utility": ["CodeFormatter", "JsonSame", "JsonUnion", "Parser", "RowShape", "Spinner", "StrictJson", "TailEvents"]
    }
   },
   "ml": {
