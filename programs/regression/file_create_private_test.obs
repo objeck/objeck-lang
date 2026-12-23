@@ -7,7 +7,8 @@ mode is 0600 whatever the umask; on Windows the access list names the owner and 
 inherits nothing from the directory.
 
 File->WritePrivate: the same file with its bytes, written through the file that was made and
-checked and not by opening the name again. All of the bytes, or no file.
+checked and not by opening the name again. All of the bytes, or none: a file that can't be
+handed over is removed on Windows and left empty on Linux and macOS, where nothing is deleted.
 ~#
 use System.IO.Filesystem;
 
@@ -127,8 +128,9 @@ class CreatePrivateTest {
           File->Delete(probe);
           if(emulated) {
             tried := true;
-            Check("nothing is written on a mount that does not keep permissions", <>File->WritePrivate(probe, spare));
-            Check("and no file is left there", <>File->Exists(probe));
+            Check("nothing is written on a mount that does not keep permissions", File->WritePrivateStatus(probe, spare) = -1);
+            Check("and what is left there is empty", File->Exists(probe) & File->Size(probe) = 0);
+            File->Delete(probe);
           };
         };
       };
@@ -143,9 +145,12 @@ class CreatePrivateTest {
       Runtime->Command("setfacl -d -m u:nobody:rw {$shared}");
       if(Listing("getfacl -c {$shared}")->Has("default:user:nobody:rw-")) {
         inherited := "{$shared}/inherited.txt";
-        Check("a file that would inherit an entry for another user is not written", <>File->WritePrivate(inherited, spare));
-        Check("nor made empty", <>File->CreatePrivate(inherited));
-        Check("and none is left there", <>File->Exists(inherited));
+        Check("a file that would inherit an entry for another user is not written", File->WritePrivateStatus(inherited, spare) = -1);
+        Check("and what is left there is empty", File->Exists(inherited) & File->Size(inherited) = 0);
+        Check("its name is now taken", File->WritePrivateStatus(inherited, spare) = 0);
+        File->Delete(inherited);
+        Check("nor is an empty one handed over", File->CreatePrivateStatus(inherited) = -1);
+        File->Delete(inherited);
       }
       else {
         "  [SKIP] no access lists to inherit here (setfacl, or the file system)"->PrintLine();
@@ -232,8 +237,9 @@ class CreatePrivateTest {
           File->Delete(probe);
           if(emulated) {
             tried := true;
-            Check("a mount that does not keep permissions is refused", <>File->CreatePrivate(probe));
-            Check("and no file is left there", <>File->Exists(probe));
+            Check("a mount that does not keep permissions is refused", File->CreatePrivateStatus(probe) = -1);
+            Check("and what is left there is empty", File->Exists(probe) & File->Size(probe) = 0);
+            File->Delete(probe);
           };
         };
       };

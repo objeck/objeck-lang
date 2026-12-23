@@ -136,8 +136,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`File->CreatePrivate(name)`**: makes a new, empty file that only its owner can open (mode 0600; on
   Windows a protected access list for the owner and SYSTEM), and refuses a name that is taken, a symbolic
   link included. The new file's protection is read back (the volume keeps access lists and the list is
-  the one asked for; the mode is 0600 and the owner is this user), and where it is not there the file is
-  deleted again and the call returns false, as on FAT32, exFAT or a mount that makes permissions up. On
+  the one asked for; the mode is 0600 and the owner is this user), and where it is not there the call
+  returns false, as on FAT32, exFAT or a mount that makes permissions up. Windows deletes the file again;
+  Linux and macOS leave it, empty. On
   Windows each of the two entries must be an allow entry with the full mask and no flags; on Linux a POSIX access list
   that names another user or group, and on macOS any extended access list, even an empty one, is refused as well (a
   directory whose new files inherit such entries). The file is closed before the call returns, so it is
@@ -146,14 +147,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   file is made and checked as `CreatePrivate` makes and checks it, and the bytes go through that same open
   file, never through a second look at the name, so they cannot land in a file or behind a link that
   someone else put there. The bytes are flushed to the disk; when the file cannot be made or protected,
-  or any byte cannot be written, the call returns false and removes the file. Only a file the call
-  made itself is ever removed: on Windows through the handle that created it, never by name; on Linux
-  and macOS by name, and only while the name is still that file (same device and inode; the name can
-  still change hands in the instant between that look and the unlink). A name that was taken is not
-  touched. If the removal fails or can't be confirmed, the unfinished file may stay; what is promised is
-  that no finished file is reported, not that nothing is ever left. `File->WritePrivateStatus` and
-  `File->CreatePrivateStatus` return 1 (made), 0 (not made, and nothing of the call left) or -1 (made, and
-  not confirmed removed). Move the file into place
+  or any byte cannot be written, the call returns false. Only a file the call made itself is ever
+  removed, and only on Windows, through the handle that created it, never by name. Linux and macOS have
+  no way to remove a file through its descriptor, and by name it may by then be another's, so they delete
+  nothing: the file the call made is emptied and left. A name that was taken is not touched.
+  `File->WritePrivateStatus` and `File->CreatePrivateStatus` return 1 (made), 0 (not made, and nothing of
+  the call left) or -1 (made, and still there or possibly there). Move the file into place
   with `File->Rename`. Test: `file_create_private_test`.
 - **A replay compares the model and its settings** (`ChatSettings`, `AgentTape->SetCheckSettings`). The
   four agent backends say which provider, model, address, token limit and temperature they ask with

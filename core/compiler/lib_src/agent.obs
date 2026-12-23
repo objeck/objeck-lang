@@ -7639,14 +7639,14 @@ if(tape->GetMismatch() <> Nil) {
 				# made, checked and written through one open file: the name is never opened a
 				# second time to write, so the text can't go to whatever another user put there.
 				# A name that is taken is refused there, and the next one is tried. Nothing is
-				# deleted here: the call itself removes the file it made and no
-				# other, and a file found under the name afterwards may be someone else's.
+				# deleted here: a file found under the name after a failure may be someone else's. One
+				# that the call made and could not take away (empty on Linux and macOS) is named below
 				status := File->WritePrivateStatus(name, bytes);
 				if(status = 1) {
 					temp := name;
 				}
 				else if(status < 0) {
-					left := "; the unfinished file '{$name}' could not be removed, or it can't be told that it was, and it may still be there";
+					left := "; the unfinished file '{$name}' was not removed and may still be there";
 				};
 			};
 			if(temp = Nil) {

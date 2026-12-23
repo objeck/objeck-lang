@@ -1557,7 +1557,7 @@ What a tape covers, and what it does not:
   seen from WSL without metadata, on some network shares and FUSE mounts, or in a directory whose new
   files inherit an access list entry for another user. `File->WritePrivate` reads the
   new file's protection back and fails when it is not there, so `Save` returns false with the reason and
-  the old tape stays. There is no setting to save anyway: save to a disk that keeps permissions.
+  the old tape stays; on Linux and macOS an empty file is left beside it, and the message names it. There is no setting to save anyway: save to a disk that keeps permissions.
 - `Load` reads a file only when it is no symbolic link and no larger than `AgentTape->MaxBytes()` (256
   MiB), which is checked before anything is read; `Load(path, max_bytes, follow_links)` takes a limit of
   your own and can be told to read through a link.
