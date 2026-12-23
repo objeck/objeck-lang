@@ -1,4 +1,5 @@
 # EXTRA_LIBS: ai
+# TIMEOUT: 120
 #~
 The edges of what a Float holds, where a probabilistic answer used to lose a result or return 0:
 two Poisson rates one unit apart in their last digit, observed with a count in the quintillions;
@@ -90,15 +91,28 @@ model Poles() ~ Float {
 class ProbLimitsTest {
 	@fails : static : Int;
 
+	function : Begin(part : String) ~ Nil {
+		part->PrintLine();
+		System.IO.Console->Flush();
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		@fails := 0;
 
+		# each part says it has begun, flushed, so that a run stopped for its time shows where it was
+		Begin("Poissons");
 		Poissons();
+		Begin("Normals");
 		Normals();
+		Begin("Spreads");
 		Spreads();
+		Begin("Means");
 		Means();
+		Begin("Tiny");
 		Tiny();
+		Begin("Logs");
 		Logs();
+		Begin("Parts");
 		Parts();
 
 		if(@fails = 0) {
