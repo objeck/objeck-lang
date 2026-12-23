@@ -4058,6 +4058,11 @@ void ThreadMutexUnlock(size_t* instance);
 // Releases every lock the calling thread still holds (thread-fault isolation:
 // a thread that ends in a fault inside a critical section); returns how many
 size_t ThreadMutexReleaseAll();
+// How many locks this thread holds, and releasing those it took after it held 'count'
+// (a plain count beside the list: every guarded call reads it)
+inline thread_local size_t thread_mutexes_held = 0;
+inline size_t ThreadMutexesHeld() { return thread_mutexes_held; }
+size_t ThreadMutexReleaseTo(size_t count);
 
 /********************************
  * Call back for DLL method calls

@@ -11010,16 +11010,18 @@ void ThreadMutexCreate(size_t* instance)
   instance[1] = HandleTable::Open(MUTEX_HANDLE, (size_t)mutex);
 }
 
-// The locks this thread holds, in the order it took them. Kept so a thread that
-// ends in a fault (thread-fault isolation) can release them: a lock owned by a
-// thread that is gone would otherwise block every other thread that wants it.
+// The locks this thread holds, in the order it took them. Kept so an error can release
+// them: one recovered outside a critical section skips the section's CRITICAL_END
+// (StackInterpreter::TryErrorRecovery), and a thread that ends in a fault (thread-fault
+// isolation) skips them all. The lock would block every other thread that wants it.
 static std::vector<NativeThreadMutex*>& HeldThreadMutexes()
 {
   static thread_local std::vector<NativeThreadMutex*> held;
   return held;
 }
 
-static void LockNative(NativeThreadMutex* mutex)
+// 'place' puts it back where it stood among the locks held (Condition->Wait)
+static void LockNative(NativeThreadMutex* mutex, const size_t* place = nullptr)
 {
 #ifdef _WIN32
   if(!TryEnterCriticalSection(mutex)) {
@@ -11034,7 +11036,9 @@ static void LockNative(NativeThreadMutex* mutex)
     MemoryManager::EndBlocking();
   }
 #endif
-  HeldThreadMutexes().push_back(mutex);
+  std::vector<NativeThreadMutex*>& held = HeldThreadMutexes();
+  held.insert(place ? held.begin() + (long)*place : held.end(), mutex);
+  thread_mutexes_held = held.size();
 }
 
 void ThreadMutexLock(size_t* instance)
@@ -11045,25 +11049,33 @@ void ThreadMutexLock(size_t* instance)
   }
 }
 
-size_t ThreadMutexReleaseAll()
+size_t ThreadMutexReleaseTo(size_t count)
 {
   std::vector<NativeThreadMutex*>& held = HeldThreadMutexes();
-  const size_t count = held.size();
-  while(!held.empty()) {
+  size_t released = 0;
+  while(held.size() > count) {
     NativeThreadMutex* mutex = held.back();
     held.pop_back();
+    thread_mutexes_held = held.size();
 #ifdef _WIN32
     LeaveCriticalSection(mutex);
 #else
     pthread_mutex_unlock(mutex);
 #endif
+    ++released;
   }
-  return count;
+  return released;
+}
+
+size_t ThreadMutexReleaseAll()
+{
+  return ThreadMutexReleaseTo(0);
 }
 
 // False when this thread does not hold the lock: only a changed image unlocks one that it
-// has not locked, and what the system then does to the lock is undefined
-static bool UnlockNative(NativeThreadMutex* mutex)
+// has not locked, and what the system then does to the lock is undefined. 'place' is where
+// it stood among the locks held.
+static bool UnlockNative(NativeThreadMutex* mutex, size_t* place = nullptr)
 {
   std::vector<NativeThreadMutex*>& held = HeldThreadMutexes();
   size_t i = held.size();
@@ -11074,6 +11086,10 @@ static bool UnlockNative(NativeThreadMutex* mutex)
     return false;
   }
   held.erase(held.begin() + (long)(i - 1));
+  thread_mutexes_held = held.size();
+  if(place) {
+    *place = i - 1;
+  }
 #ifdef _WIN32
   LeaveCriticalSection(mutex);
 #else
@@ -11497,7 +11513,8 @@ bool TrapProcessor::CondWait(StackProgram* program, size_t* inst, size_t*& op_st
 
   bool signaled = true;
   std::unique_lock<std::mutex> guard(condition->lock);
-  const bool was_held = held_mutex && UnlockNative(held_mutex);
+  size_t place = 0;
+  const bool was_held = held_mutex && UnlockNative(held_mutex, &place);
   MemoryManager::BeginBlocking();
   if(millis < 0) {
     condition->cond.wait(guard);
@@ -11510,7 +11527,7 @@ bool TrapProcessor::CondWait(StackProgram* program, size_t* inst, size_t*& op_st
 
   // a lock the caller did not hold is not left held
   if(was_held) {
-    LockNative(held_mutex);
+    LockNative(held_mutex, &place);
   }
 
   PushInt(signaled ? 1 : 0, op_stack, stack_pos);

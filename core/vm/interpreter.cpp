@@ -4514,6 +4514,7 @@ void StackInterpreter::EnterIsolatedThread()
   state.stack.assign(1, THREAD_FAULT_IP);
   state.stack_pos.assign(1, 0);
   state.call_stack_pos.assign(1, -1);
+  state.locks_held.assign(1, 0);
   state.pos = 1;
   state.recovery_ip = -1;
 }
