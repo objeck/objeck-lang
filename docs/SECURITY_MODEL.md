@@ -118,9 +118,9 @@ standard libraries; a quarter are compiled again with `-debug`) all pass.
 program for each rule and require the refusal (section 34 with the default JIT,
 `--jit=off` and `--jit=1`). The stack rules were also run
 over 684 regression programs and 613 example, deploy and test programs, each
-compiled with every library: none is refused. The builder is run in a lenient
-mode here (a method it cannot model, or an instruction it has no rule for, is
-not a verdict); only a failure that makes the method unsafe refuses the program.
+compiled with every library: none is refused. A method the walk cannot finish,
+whatever stopped it (an instruction it has no rule for included), refuses the
+program: what it did not reach was not checked.
 
 **What it costs.** One builder and one map serve every method of a program, the
 entry stacks live in one arena and a step works in a buffer it reuses, so the

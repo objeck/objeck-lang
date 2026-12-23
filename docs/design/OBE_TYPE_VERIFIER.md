@@ -430,8 +430,8 @@ that site is the missing Nil check of the first row, not a class problem.
 2. (done) Declared classes and function types and the builder's rules over them:
    section 0.
 3. A generic's result: one of the two ways at the end of section 0.
-4. Turn the lenient mode off: an instruction the builder does not model, or a
-   read through an untyped value, refuses the program.
+4. (done for an instruction the builder does not model: it refuses the program) Turn
+   the lenient mode off for a read through an untyped value too.
 
 After each step: the campaign, and the valid-program corpus must load with no
 refusal. A refusal there is either a rule that is wrong or a compiler bug; the
