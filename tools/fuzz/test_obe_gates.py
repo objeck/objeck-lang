@@ -120,7 +120,7 @@ class AcceptedFile(unittest.TestCase):
     def test_the_checked_in_file_is_complete(self):
         if os.path.isfile(camp.DEFAULT_ACCEPTED):
             data = camp.load_accepted(camp.DEFAULT_ACCEPTED)
-            self.assertTrue(data["entries"])
+            # (none since v2026.12.1: the file says why)
             for e in data["entries"]:
                 self.assertTrue(all(1 <= c <= 8 for c in e["classes"]), e)
 

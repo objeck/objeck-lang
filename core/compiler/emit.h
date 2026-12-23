@@ -740,7 +740,7 @@ namespace backend {
       blocks = std::move(b);
     }
 
-    void Write(bool emit_lib, bool is_debug, const ClassIds* class_ids, OutputStream &out_stream);
+    void Write(bool emit_lib, bool is_debug, ClassIds* class_ids, OutputStream &out_stream);
 
     void Debug();
   };
@@ -756,6 +756,8 @@ namespace backend {
     std::wstring parent_name;
     std::vector<std::wstring> interface_names;
     std::vector<std::wstring> generic_classes;
+    // for each type parameter, whether it is declared 'out' or 'in'
+    std::vector<bool> generic_varies;
     int cls_space;
     int inst_space;
     std::vector<IntermediateBlock*> blocks;
@@ -782,6 +784,11 @@ namespace backend {
       interface_ids = infs;
       interface_names = in;
       generic_classes = gen;
+      for(const std::wstring& generic : gen) {
+        const size_t last = generic.rfind(L'|');
+        const std::wstring variance = last == std::wstring::npos ? L"" : generic.substr(last + 1);
+        generic_varies.push_back(variance == L"out" || variance == L"in");
+      }
       is_interface = is_inf;
       is_public = is_pub;
       is_virtual = is_vrtl;
@@ -802,6 +809,9 @@ namespace backend {
       interface_ids = lib_klass->GetInterfaceIds();
       parent_name = lib_klass->GetParentName();
       interface_names = lib_klass->GetInterfaceNames();
+      for(LibraryClass* generic : lib_klass->GetGenericClasses()) {
+        generic_varies.push_back(generic->GetVariance() != frontend::GENERIC_INVARIANT);
+      }
       is_interface = lib_klass->IsInterface();
       is_public = lib_klass->IsPublic();
       is_virtual = lib_klass->IsVirtual();
@@ -823,6 +833,20 @@ namespace backend {
 
       file_name = lib_klass->GetFileName();
       is_lib = true;
+    }
+
+    // the type of an instance within the class: 'Collection.Vector<o.$0,>' (IntermediateEmitter::VaryingParameters
+    // says why an 'out' or 'in' parameter is '?')
+    std::wstring GetSelfTypeName() const {
+      std::wstring type_name = name;
+      if(!generic_varies.empty()) {
+        type_name += L'<';
+        for(size_t i = 0; i < generic_varies.size(); ++i) {
+          type_name += generic_varies[i] ? L"o.?," : L"o.$" + std::to_wstring(i) + L',';
+        }
+        type_name += L'>';
+      }
+      return type_name;
     }
 
     ~IntermediateClass() {
@@ -918,7 +942,7 @@ namespace backend {
       closure_entries[dclrs] = std::pair<std::wstring, int>(mthd_name, mthd_id);
     }
 
-    void Write(bool emit_lib, const ClassIds* class_ids, OutputStream& out_stream);
+    void Write(bool emit_lib, ClassIds* class_ids, OutputStream& out_stream);
 
     void Debug() {
       GetLogger() << L"=========================================================" << std::endl;

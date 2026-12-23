@@ -236,6 +236,10 @@ class Loader {
   void LoadMethods(StackClass* cls, bool is_debug);
   StackDclr** LoadDeclarations(const int num_dclrs, const bool is_debug);
   long ReadDeclaredClass(const int lowest);
+  // the types the program's declarations name by more than a class
+  std::vector<std::wstring> declared_types;
+  void ResolveDeclaredTypes(StackClass** classes, const int num_classes);
+  long ResolveDeclaredType(long cls, int &type_id);
   void LoadInitializationCode(StackMethod* mthd);
   void LoadStatements(StackMethod* mthd, bool is_debug);
 

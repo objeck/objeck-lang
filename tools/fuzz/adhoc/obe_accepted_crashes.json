@@ -1,6 +1,6 @@
 {
  "format": 1,
- "comment": "Crash signatures the loader campaign accepts, derived with obe_campaign.py --replay from the crashing images of the 30,000-mutant run below (19 at ed24d1edb2, 15 now). Each entry: the faulting function (interpreter frame under --jit=off; '(jit code)' for generated code), the assessment's class numbers, a reason, and the witness mutants. Removed since: TrapProcessor::SerializeObject (class 1, witness gc_bool_array_declaration_2_3755), because the trap handlers check a Nil receiver and that mutant now ends with the Nil runtime error; and the three class-2 witnesses (core_ternary_call_chain_type_2_13096 and json_nil_string_null_2_17281 under LoadClsInstIntVar, fix_chained_calls_2_3297 under CpyCharAry), because the loader's class rules (CLASS_RULES, on) refuse those images at load: 'a method called on an object of another class' twice, 'an object returned where the method returns another class'. Their signatures stay for the other classes that fault there. If CLASS_RULES is switched off again, put the three witnesses and class 2 back.",
+ "comment": "Crash signatures the loader campaign accepts, derived with obe_campaign.py --replay. None now: the entries that were here (19 images of a 30,000-mutant run at ed24d1edb2, 2026-11) were faults on objects of a class the image did not record, and since v2026.12.1 a declaration says its class and its type arguments. Two campaigns of 20,000 changes (356 general seeds, seed 201; 56 closure seeds, --focus closures, seed 203) had no crash. A crash is a finding: look at docs/design/OBE_TYPE_VERIFIER.md, section 0a, before adding one here (a native handle in an Int variable is the known way left).",
  "inputs": {
   "seed": 2,
   "count": 30000,
@@ -9,93 +9,5 @@
   "modes": "default,off,jit1",
   "structured": 0.7
  },
- "entries": [
-  {
-   "signature": "Runtime::StackInterpreter::LoadClsInstIntVar",
-   "classes": [
-    3
-   ],
-   "reason": "Residual crash of crafted .obe images, measured at ed24d1edb2 (docs: OBE_RESIDUAL_ASSESSMENT 2026-11-27). Class 3a/3b/3e/3f: a field read through a reference whose class the image does not record; needs the declared-class format change. (Its two class-2 witnesses are refused at load by CLASS_RULES and were removed.)",
-   "witnesses": [
-    "closure_body_call_result_2_26891",
-    "closure_lambda_params_2_23917",
-    "core_boxing_rules_2_9469",
-    "core_collections_perf_2_19752",
-    "core_generic_inference_2_27763",
-    "func_closure_field_2_27805"
-   ]
-  },
-  {
-   "signature": "Runtime::StackInterpreter::StorClsInstIntVar",
-   "classes": [
-    3
-   ],
-   "reason": "Residual crash of crafted .obe images, measured at ed24d1edb2 (docs: OBE_RESIDUAL_ASSESSMENT 2026-11-27). Class 3a: store through a closure capture whose class the image does not record.",
-   "witnesses": [
-    "collect_set_algebra_2_22501"
-   ]
-  },
-  {
-   "signature": "Runtime::StackInterpreter::ObjInstCast",
-   "classes": [
-    3
-   ],
-   "reason": "A -g build may show this fault as MemoryManager::GetClass < GetObjectID < ValidObjectCast < ObjInstCast (the validators inlined or not): the signature is the handler, ObjInstCast, either way (obe_campaign.py INLINED_HELPERS). Residual crash of crafted .obe images, measured at ed24d1edb2 (docs: OBE_RESIDUAL_ASSESSMENT 2026-11-27). Class 3b/3d: a cast applied to a number read through an object field or interface-typed parameter whose class the image does not record. (Signature re-derived with the Nil-receiver checks in: the fault is where it was, but the optimizer now leaves this function out of line and gdb names it; at ed24d1edb2 the same two mutants were reported under MemoryManager::GetClass.)",
-   "witnesses": [
-    "core_array_element_interface_return_2_25347",
-    "core_generic_fbound_2_23821"
-   ]
-  },
-  {
-   "signature": "Runtime::StackInterpreter::CpyCharAry",
-   "classes": [
-    4
-   ],
-   "reason": "Residual crash of crafted .obe images, measured at ed24d1edb2 (docs: OBE_RESIDUAL_ASSESSMENT 2026-11-27). Class 4: a new array left as the receiver of an instance method. (Its class-2 witness, String:Append on the StrBuilder itself, is refused at load by CLASS_RULES and was removed.)",
-   "witnesses": [
-    "fix534_substring_crash_2_28560"
-   ]
-  },
-  {
-   "signature": "Runtime::StackInterpreter::ProcessLoadIntArrayElement",
-   "classes": [
-    5
-   ],
-   "reason": "Residual crash of crafted .obe images, measured at ed24d1edb2 (docs: OBE_RESIDUAL_ASSESSMENT 2026-11-27). Class 5: an Int[] element read through as an array (the assessment lists boxing_before_after under 3b; its measured fault site is this one). (Signature re-derived with the Nil-receiver checks in: the fault is where it was, but the optimizer now leaves this function out of line and gdb names it; at ed24d1edb2 the same two mutants were reported under Handle_LOAD_INT_ARY_ELM.)",
-   "witnesses": [
-    "array_index_nested_2_17487",
-    "boxing_before_after_2_1989"
-   ]
-  },
-  {
-   "signature": "(jit code)",
-   "classes": [
-    6
-   ],
-   "reason": "Residual crash of crafted .obe images, measured at ed24d1edb2 (docs: OBE_RESIDUAL_ASSESSMENT 2026-11-27). Class 6: an Int[] returned as String[][] and the compiled array index has no dimension check (JIT only).",
-   "witnesses": [
-    "serializer_multidim_arrays_2_27291"
-   ]
-  },
-  {
-   "signature": "Runtime::StackInterpreter::ProcessStoreFunctionVar",
-   "classes": [
-    7
-   ],
-   "reason": "Residual crash of crafted .obe images, measured at ed24d1edb2 (docs: OBE_RESIDUAL_ASSESSMENT 2026-11-27). Class 7: a word of a function-typed local loaded as an Int and used as a reference.",
-   "witnesses": [
-    "lambda_capture_after_func_2_24560"
-   ]
-  },
-  {
-   "signature": "Runtime::JitAmd64::ProcessStore",
-   "classes": [
-    8
-   ],
-   "reason": "Residual crash of crafted .obe images, measured at ed24d1edb2 (docs: OBE_RESIDUAL_ASSESSMENT 2026-11-27). Class 8: the JIT compiles instructions no path reaches (null dereference while compiling; interpreter runs).",
-   "witnesses": [
-    "lang_array_copy_2_9993"
-   ]
-  }
- ]
+ "entries": []
 }

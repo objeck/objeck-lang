@@ -1,9 +1,9 @@
 # Completing the `.obe` verifier: what is still trusted, and how to stop trusting it
 
-**Status (2026-12, v2026.12.1): the declarations are in the image and the loader
-holds every value to them (section 0). What it still lets through is a value whose
-class the image does not say, nearly always what a generic returned
-(`names->Get(0)`): section 0 says what that is worth and how many places it is.**
+**Status (2026-12, v2026.12.1): the declarations are in the image, with the type
+arguments of a generic, and the loader holds every value to them (sections 0 and
+0a). What it still lets through is a value whose class the image does not say:
+section 0a says which those are.**
 The later sections are the history of how the rules came to be and what was
 measured on the way; each says what section 0 has changed. What the loader checks
 is in [SECURITY_MODEL.md](../SECURITY_MODEL.md); the rule at the top of that page --
@@ -19,11 +19,13 @@ the linker looks it up. Three ids are not classes (`core/shared/sys.h`):
 
 | id | meaning | what it may hold |
 |---|---|---|
-| -1 `DCLR_CLASS_UNSAID` | the declaration names a generic's parameter | anything |
+| -1 `DCLR_CLASS_UNSAID` | nothing is said of the class (a row of a jagged array taken as an element) | anything |
 | -2 `DCLR_CLASS_ABSENT` | a class nothing else in the program uses, so it is not in the image | `Nil` |
 | -3 `DCLR_CLASS_ENUM` | (a return) an enum | a number |
 
-The magics are `0xffc1` and `0xffbd`. The ids are read when a program loads and by
+The ids from -16 (`DCLR_TYPE_FIRST`) down are types with type arguments (section 0a).
+
+The magics are `0xffc3` and `0xffc2`. The ids are read when a program loads and by
 nothing after that: no instruction changed.
 
 **What is held to it** (`Builder::CheckDeclaredTypes`, `core/vm/arch/ref_map.h`).
@@ -36,6 +38,10 @@ parameters and return fit, and a reference is not kept as a number. A variable r
 or written through a reference is one its class declares, of the kind the
 instruction takes. A word of the frame that nothing declares is not read or written.
 
+**A `try` region** is opened and closed in pairs on every path: a method that returned
+inside one left a handler naming a frame that was gone. Its code takes nothing that was
+on the stack before it, because its handler resumes with what was there.
+
 The declarations are held to each other too: a method's to the classes its name
 spells, an override's to what it overrides, and a class's variables begin with its
 parent's.
@@ -47,35 +53,70 @@ its class and shared only by values of it, and an enum's array is allocated as t
 Int array it is declared as. The gate that compiles and loads every program in the
 tree (9,121 images) refuses none.
 
-**What is let through.** The compiler checks a generic's type arguments and does
-not record them: `Vector:Get` is declared to return its parameter, and
-`names->Get(0)->Size()` calls a String's method on it with nothing between. Such a
-value is accepted wherever a class is wanted, as is one declared an interface or
-`System.Base` used as a class below it, and the error a handler is given. Of the uses
-held to a declaration, 0.6 to 0.7% are of this kind (2,443 of 341,901 in all
-libraries at `-opt s3`), nearly all of them a generic's result or a variable read
-through one. None is in a program with no collections: the six CLBG programs
-execute no such instruction, and a benchmark that does nothing but use
-String-keyed maps executes 7% of them.
+## 0a. Type arguments (v2026.12.1)
 
-A second thing is not a matter of classes at all. `Thread`, `File`, `ThreadMutex` and
+`Vector:Get` is declared to return `Vector`'s parameter, and `names->Get(0)->Size()`
+calls a String's method on it with nothing between. With only the class recorded the
+loader had to take the result for whatever the program used it as.
+
+**What an image records.** A declaration of a generic class says its arguments, and
+one of a type parameter says which. The notation is that of a function type:
+
+| written | meaning |
+|---|---|
+| `o.Collection.Vector<o.System.String,>` | a `Vector` of Strings; arguments nest |
+| `o.$0` | the first type parameter of the method's own class |
+| `o.%T` | the method's own type parameter `T` (`function : Pick<T>(..)`) |
+| `o.&3$0`, `o.&3%T` | those of the third method inlined into this one |
+| `o.?` as an argument | not said |
+
+A program holds each such type once, in a list after its classes, and a declaration
+or an object return names it by `-16 - index`. A library holds the text itself. A
+constructor is recorded as returning its class with its own parameters
+(`Vector<o.$0,>`).
+
+**What the loader does with it** (`Builder::TermFits`, `core/vm/arch/ref_map.h`). At
+a call the callee's type parameters are fresh unknowns, one set per call. An
+argument passed as `T` says what `T` is at least; a use of the result says what it
+is at most; every "at least" is held to every "at most". So nothing beside a call
+has to record what the compiler inferred, and a constructor needs no arguments
+recorded either. Type arguments are held both ways: a `Vector<Dog>` is not a
+`Vector<Animal>`. Within a generic class its own parameter is only itself.
+
+**What the compiler does not say**, because it would refuse a valid program:
+
+- the argument of a parameter declared `out` or `in`: a `Producer<Dog>` is passed as
+  a `Producer<Animal>`;
+- the arguments written after a call where they are not what the call returns.
+  `map->GetValues()<Foo>` is taken at its word by the compiler, whatever the map
+  holds. **This is a hole in the language, not only in the image:** a valid program
+  can call a method of `Foo` on something else through it.
+
+A class cannot derive from a generic class and an interface takes no type arguments,
+so there is nothing to record of what a class gives its parent.
+
+**What is still let through**: 486 of the 342,734 uses held to a declaration in all
+libraries at `-opt s3` (0.14%; 2,443, or 0.7%, before the arguments were recorded). They are
+
+- a value declared an interface or `System.Base` and used as a class below it, and the
+  error a handler is given;
+- a value of a type parameter used as its bound (`K : Compare`): the image does not say
+  the bound (a *variable* of such a value is refused: the compiler casts first);
+- a row of a jagged array, which is held as an Int;
+- an argument recorded as `?`.
+
+A changed program can write any of these in a declaration, so the rule makes a
+mistake or a random change visible; it does not make a hostile file safe. Closing
+that takes a check at run time where the value *becomes* the class (a store, an
+argument, a receiver, a return), only where the loader could not prove it.
+
+**A native handle is not a matter of classes at all.** `Thread`, `File`, `ThreadMutex` and
 their like keep a native handle in an `Int` variable. The compiler lets only the
 class's own methods name it; a changed program can store any number there, an Int in
 an Int, and the VM uses it as the handle. The campaign of 2026-12-22 (20,000 changes,
 `--focus closures --seed 3`) has one such crash, a constructor's Int stored to
 `Thread`'s `@id`. A rule for it would be about who may store to those variables, and
 has to allow for the inliner, which puts one class's code in another's methods.
-
-So a changed program can still use a generic's result as another class, and read
-or write past the end of an object with it. Two ways to close it, neither made:
-
-- record the type arguments (`Vector<String>`) in the declarations and substitute
-  them at each call, which costs nothing at run time;
-- check at run time, only where the loader could not prove the class, that the
-  object is of it. The check has to be where the value *becomes* the class (a
-  store, an argument, a receiver, a return), not only at a variable read through
-  it: a method called on the wrong object reads that object as its own instance,
-  which every instruction in it is entitled to do.
 
 ## Where things are
 
@@ -389,8 +430,8 @@ that site is the missing Nil check of the first row, not a class problem.
 2. (done) Declared classes and function types and the builder's rules over them:
    section 0.
 3. A generic's result: one of the two ways at the end of section 0.
-4. Turn the lenient mode off: an instruction the builder does not model, or a
-   read through an untyped value, refuses the program.
+4. (done for an instruction the builder does not model: it refuses the program) Turn
+   the lenient mode off for a read through an untyped value too.
 
 After each step: the campaign, and the valid-program corpus must load with no
 refusal. A refusal there is either a rule that is wrong or a compiler bug; the

@@ -124,6 +124,9 @@ namespace instructions {
   const int DCLR_CLASS_ABSENT = -2;
   // (a method's return only) an enum, which is an Int
   const int DCLR_CLASS_ENUM = -3;
+  // from here down, the types a program lists after its classes: a generic class with
+  // its type arguments, or a type parameter
+  const int DCLR_TYPE_FIRST = -16;
 }
 
 /**

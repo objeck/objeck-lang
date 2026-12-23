@@ -1553,6 +1553,16 @@ IntermediateBlock* ItermediateOptimizer::InlineMethod(IntermediateBlock* inputs)
   }
   lbl_jmp_offsets.insert(++unconditional_label);
 
+  // what an earlier pass inlined has its type parameters numbered already
+  int inlined_type_parameters = 0;
+  const std::vector<IntermediateDeclaration*> own_entries = current_method->GetEntries()->GetParameters();
+  for(size_t i = 0; i < own_entries.size(); ++i) {
+    std::unique_ptr<IntermediateDeclaration> numbered(own_entries[i]->Copy());
+    if(numbered->GetTypeName().find(L'&') != std::wstring::npos) {
+      inlined_type_parameters = (std::max)(inlined_type_parameters, numbered->InlineTypeParameters(-1));
+    }
+  }
+
   for(size_t i = 0; i < input_instrs.size(); ++i) {
     IntermediateInstruction* instr = input_instrs[i];
 
@@ -1643,7 +1653,9 @@ IntermediateBlock* ItermediateOptimizer::InlineMethod(IntermediateBlock* inputs)
         // the callee's instance: an object of its class, but a function is handed
         // whatever instance its caller has
         current_entries->AddParameter(new IntermediateDeclaration(L"", OBJ_PARM, false,
-                                                                  mthd_called->IsFunction() ? L"" : mthd_called->GetClass()->GetName()));
+                                                                  mthd_called->IsFunction() ? L"" : mthd_called->GetClass()->GetSelfTypeName()));
+        const int first_type_parameter = inlined_type_parameters;
+        inlined_type_parameters = (std::max)(inlined_type_parameters, current_entries->GetParameters().back()->InlineTypeParameters(first_type_parameter));
         if(mthd_called->HasAndOr()) {
           // declared as what it holds, so an object a conditional leaves there
           // is a root (InlinedAndOrType; CanInlineMethod refused the rest)
@@ -1652,7 +1664,9 @@ IntermediateBlock* ItermediateOptimizer::InlineMethod(IntermediateBlock* inputs)
 
         std::vector<IntermediateDeclaration*> entries = mthd_called->GetEntries()->GetParameters();
         for(size_t j = 0; j < entries.size(); ++j) {
-          current_entries->AddParameter(entries[j]->Copy());
+          IntermediateDeclaration* inlined = entries[j]->Copy();
+          inlined_type_parameters = (std::max)(inlined_type_parameters, inlined->InlineTypeParameters(first_type_parameter));
+          current_entries->AddParameter(inlined);
         }
 
         // inline instructions

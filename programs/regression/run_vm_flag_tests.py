@@ -1528,6 +1528,7 @@ def main():
 
     check_loader_rejects_malformed(obc, obr, env, bin_dir)
     check_loader_refuses_changed(obc, obr, env, bin_dir)
+    check_loader_generic_arguments(obc, obr, env, bin_dir)
     check_nil_trap_receiver(obc, obr, env, bin_dir)
     check_loader_depth_limit(obc, obr, env, bin_dir)
     check_address_int_array(obc, obr, env, bin_dir)
@@ -3823,6 +3824,11 @@ def changed_program_cases(image):
     cases.append(("a start method that takes another class's array", "the start method does not take a String[]",
                   put(args.of_at, "<i", class_ids["Shape"])))
 
+    # --- what the walk does not model: it stopped there, and left the rest unchecked ---
+    code, k = find("LoaderVerifyControl:Guarded", lambda c, k: is_op(c, k, "TRY_START"))
+    cases.append(("a jump table's slot that no table has", "an instruction the map does not model",
+                  with_instructions(image, code, k, [("JMP_TABLE_SLOT", operand(code[k][2]) + 1)])))
+
     # --- the regions of a 'try': the interpreter keeps the handlers beside the call stack ---
     code, k = find("LoaderVerifyControl:Guarded", lambda c, k: is_op(c, k, "TRY_START"))
     leaves = len(code) - 1
@@ -3934,6 +3940,10 @@ def changed_program_cases(image):
     code, k = find("LoaderVerifyControl:Twice", lambda c, k: is_op(c, k, "DYN_MTHD_CALL"))
     cases.append(("a function call with an unknown return type", "function call with an unknown return type",
                   put(code[k][2] + 4, "<i", 7)))
+    # (an array comes back as any other reference does: the JIT took no result for these)
+    for name, kind in (("Byte[]", 1001), ("Char[]", 1002), ("Int[]", 1006)):
+        cases.append((f"a function call said to leave a {name}", "function call with an unknown return type",
+                      put(code[k][2] + 4, "<i", kind)))
 
     # --- traps: the instruction and count its id takes (core/shared/trap_signatures.h) ---
     k = next(k for k in range(len(main)) if is_op(main, k, "TRAP_RTRN") and literal(main[k - 1][2]) == literal_ids["char"])
@@ -3957,6 +3967,15 @@ def changed_program_cases(image):
                   put(code[k][2], "<q", literal(join[j][2]))))
     cases.append(("a function value that names no method", "a function value that names no method",
                   put(code[k][2], "<q", literal(code[k][2]) | 0xFFFF)))
+    # the lambda's body cut down to its return: what a compiler intrinsic's placeholder looks like
+    made_in = next(c for c in classes if c["name"] == "LoaderVerifyControl")
+    start = next(m[1] for m in made_in["methods"] if re.search(r":#\{L\d+\}#:$", m[0]))
+    body = obe_image.method_code(image, start, made_in["debug"])[1]
+    if body[-1][0] != op["RTRN"]:
+        raise RuntimeError("the lambda that takes nothing does not end with its return")
+    bare = image[:body[0][1] - 4] + struct.pack("<I", 1) + image[body[-1][1]:]
+    cases.append(("a function value whose method is a bare return",
+                  "a function value whose method returns no value where its type names one", bare))
     code, k = find("LoaderVerifyControl:AddN", lambda c, k: is_op(c, k, "NEW_FUNC_INST"))
     cases.append(("a closure of the size of another lambda's captures",
                   "a lambda paired with a closure that was not made for its captures",
@@ -4182,6 +4201,66 @@ def check_loader_depth_limit(obc, obr, env, bin_dir):
             text = err.decode(errors="replace")
             check(f"the loader refuses {label} ({time.time() - started:.1f} s)", loader_refused(rc, text, message),
                   f"rc={rc} err={text[-300:]!r}")
+
+
+def check_loader_generic_arguments(obc, obr, env, bin_dir):
+    # ---- 34b. what a generic gives is of the class the generic was given, in every JIT mode ----
+    import struct
+    sys.path.insert(0, os.path.join(SCRIPT_DIR, "..", "..", "tools", "fuzz", "loader"))
+    import obe_image
+    src = os.path.join(SCRIPT_DIR, "vm_flag_fixtures", "loader_generic_arguments.obs")
+    message = "a method called on an object of another class"
+    modes = (("the default JIT", []), ("--jit=off", ["--jit=off"]), ("--jit=1", ["--jit=1"]))
+    ways = ("Local", "Parameter", "Field", "Nested", "Mapped", "OwnClass", "Element", "Captured")
+    with tempfile.TemporaryDirectory() as scratch:
+        for opt in ("s0", "s3"):
+            control = os.path.join(scratch, f"loader_generic_arguments_{opt}.obe")
+            rc, out, err = run([obc, "-src", src, "-lib", "collect", "-opt", opt, "-dest", control], env=env, cwd=bin_dir)
+            check(f"loader_generic_arguments compiles at -opt {opt}", rc == 0 and os.path.exists(control),
+                  err.decode(errors="replace")[-300:])
+            if rc != 0:
+                continue
+            for label, flags in modes:
+                rc, out, err = run([obr] + flags + [control], env=env, cwd=bin_dir)
+                check(f"the unchanged program runs with {label} (-opt {opt})", rc == 0 and b"generic arguments 8" in out,
+                      f"rc={rc} out={out[-200:]!r} err={err[-300:]!r}")
+            image = obe_image_of(control)
+            _, classes, _ = obe_image.parse(image)
+            see = {}
+            for c in classes:
+                for name, start, _ in c["methods"]:
+                    if name.startswith(("Num:See:", "Wide:See:")):
+                        see[c["name"]] = struct.unpack_from("<i", image, c["start"]) + struct.unpack_from("<i", image, start)
+            changed = {}
+            for c in (c for c in classes if c["name"] == "GenericArguments"):
+                for name, start, _ in c["methods"]:
+                    for which, _, at in obe_image.method_code(image, start, c["debug"])[1]:
+                        if which == obe_image.OP["MTHD_CALL"] and struct.unpack_from("<2i", image, at) == see.get("Num"):
+                            changed.setdefault(name, bytearray(image))[at:at + 8] = struct.pack("<2i", *see["Wide"])
+            # what nothing says the class of: a value of the class's own type parameter, and
+            # what a generic gives read through twice
+            def code_in(name):
+                c, start = [(c, m[1]) for c in classes for m in c["methods"] if m[0].startswith(name)][0]
+                return obe_image.method_code(image, start, c["debug"])[1]
+            code = code_in("Holder:Item:")
+            changed["Holder:Item (a variable of a T)"] = with_instructions(image, code, len(code) - 1, [("LOAD_INT_VAR", 0, -3499)])
+            code = code_in("GenericArguments:Field:")
+            at = [k for k, (which, _, _) in enumerate(code) if which == obe_image.OP["MTHD_CALL"]][0] + 1
+            changed["GenericArguments:Field (a variable of a variable)"] = with_instructions(
+                image, code, at, [("LOAD_INT_VAR", 0, -3499), ("LOAD_INT_VAR", 0, -3499)])
+            # (the lambda's name is its creator's: 'GenericArguments:#Captured...')
+            lost = [way for way in ways if not any(way in name for name in changed)]
+            check(f"every way of getting an object from a generic has its call (-opt {opt})", not lost or lost == ["Captured"] and
+                  len(changed) >= len(ways), repr((lost, sorted(changed))))
+            for name, case in sorted(changed.items()):
+                path = os.path.join(scratch, "changed.obe")
+                with open(path, "wb") as f:
+                    f.write(obe_file_of(bytes(case)))
+                for label, flags in modes:
+                    rc, out, err = run([obr] + flags + [path], env=env, cwd=bin_dir, timeout=60)
+                    text = err.decode(errors="replace")
+                    check(f"the loader refuses another class's method in {name} (-opt {opt}, {label})",
+                          loader_refused(rc, text, message if "(" not in name else "a variable the object's class does not declare") and b"generic arguments" not in out, f"rc={rc} out={out[-60:]!r} err={text[-300:]!r}")
 
 
 def check_loader_refuses_changed(obc, obr, env, bin_dir):
