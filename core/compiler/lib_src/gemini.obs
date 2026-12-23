@@ -496,6 +496,15 @@ EndPoint->SetCertificate("gateway.pem");
 			return StrikeCredential(StrikeCredential(text, @api_key), key);
 		}
 
+		# the text of an error message, from which even a short key is struck
+		#~
+		@hidden
+		~#
+		function : StrikeMessage(text : String, key : String) ~ String {
+			clean := Web.HTTP.WebCommon->StrikeShortKey(StrikeKey(text, key), @api_key);
+			return Web.HTTP.WebCommon->StrikeShortKey(clean, key);
+		}
+
 		# every reply and stream event is passed through this as it arrives, so that nothing built
 		# from one holds the key: an error, a block reason, a name or a value
 		#~
@@ -1225,7 +1234,8 @@ EndPoint->SetCertificate("gateway.pem");
 				text := StrikeShortGrants(text, upload_url);
 			};
 
-			return StrikeCredential(text, key);
+			# what says why something failed loses even a short key
+			return Web.HTTP.WebCommon->StrikeShortKey(StrikeCredential(text, key), key);
 		}
 
 		# a short (one to three characters) query value or path piece, struck from an error where it stands
@@ -7262,7 +7272,7 @@ stream->Close();
 			error_json := chunk_json->Get("error");
 			if(error_json <> Nil) {
 				@failed := true;
-				EndPoint->SetLastError(EndPoint->StrikeKey(EndPoint->ErrorText(error_json), @key));
+				EndPoint->SetLastError(EndPoint->StrikeMessage(EndPoint->ErrorText(error_json), @key));
 				return Nil;
 			};
 
@@ -7343,7 +7353,7 @@ stream->Close();
 				if(block_reason_json <> Nil) {
 					@failed := true;
 					block_reason := block_reason_json->GetString();
-					EndPoint->SetLastError(EndPoint->StrikeKey("Prompt blocked: {$block_reason}", @key));
+					EndPoint->SetLastError(EndPoint->StrikeMessage("Prompt blocked: {$block_reason}", @key));
 				};
 				return Nil;
 			};
@@ -7994,7 +8004,7 @@ stream->Close();
 				@failed := true;
 				message := "The stream ended before the reply was complete";
 				if(reason <> Nil) {
-					message += ": " + EndPoint->StrikeKey(reason, @key);
+					message += ": " + EndPoint->StrikeMessage(reason, @key);
 				};
 				EndPoint->SetLastError(message);
 			};
@@ -11607,7 +11617,7 @@ stream->Close();
 				if(own_json <> Nil) {
 					if(<>own_json->IsNull()) {
 						@failed := true;
-						EndPoint->SetLastError(EndPoint->StrikeKey(EndPoint->ErrorText(own_json), @key));
+						EndPoint->SetLastError(EndPoint->StrikeMessage(EndPoint->ErrorText(own_json), @key));
 						return Nil;
 					};
 				};
@@ -11725,7 +11735,7 @@ stream->Close();
 					}
 					else if(<>(told->Equals("in_progress") | told->Equals("requires_action"))) {
 						@failed := true;
-						EndPoint->SetLastError(EndPoint->StrikeKey("The interaction was reported as '{$told}'", @key));
+						EndPoint->SetLastError(EndPoint->StrikeMessage("The interaction was reported as '{$told}'", @key));
 						return Nil;
 					}
 					else if(@told <> Nil) {
@@ -11842,7 +11852,7 @@ stream->Close();
 				@failed := true;
 				error_json := event_json->Get("error");
 				if(error_json <> Nil) {
-					EndPoint->SetLastError(EndPoint->StrikeKey(EndPoint->ErrorText(error_json), @key));
+					EndPoint->SetLastError(EndPoint->StrikeMessage(EndPoint->ErrorText(error_json), @key));
 				}
 				else {
 					EndPoint->SetLastError("The stream reported an error");
@@ -11958,7 +11968,7 @@ stream->Close();
 					error_text := EndPoint->ErrorText(completed_json->Get("error"));
 					message += ": {$error_text}";
 				};
-				EndPoint->SetLastError(EndPoint->StrikeKey(message, @key));
+				EndPoint->SetLastError(EndPoint->StrikeMessage(message, @key));
 				return false;
 			};
 
@@ -11968,7 +11978,7 @@ stream->Close();
 				if(<>own_json->IsNull()) {
 					@failed := true;
 					error_text := EndPoint->ErrorText(own_json);
-					EndPoint->SetLastError(EndPoint->StrikeKey("The interaction carried an error: {$error_text}", @key));
+					EndPoint->SetLastError(EndPoint->StrikeMessage("The interaction carried an error: {$error_text}", @key));
 					return false;
 				};
 			};
@@ -12041,7 +12051,7 @@ stream->Close();
 				@failed := true;
 				message := "The stream ended before the interaction was complete";
 				if(reason <> Nil) {
-					message += ": " + EndPoint->StrikeKey(reason, @key);
+					message += ": " + EndPoint->StrikeMessage(reason, @key);
 				};
 				EndPoint->SetLastError(message);
 				return;

@@ -836,6 +836,52 @@ bundle Web.HTTP {
 			return IsBillingError(content->ToString());
 		}
 
+		# text with a key of one to three characters struck where it stands as a word of its own: struck wherever
+		# it is spelled, it would cut up ordinary words. A longer key is StrikeJson's, and the text is left as it is
+		#~
+		@hidden
+		~#
+		function : StrikeShortKey(text : String, key : String) ~ String {
+			if(text = Nil | key = Nil | key->Size() < 1 | key->Size() > 3) {
+				return text;
+			};
+			if(text->Find(key) < 0) {
+				return text;
+			};
+
+			out := String->New();
+			size := text->Size();
+			length := key->Size();
+			pos := 0;
+			while(pos < size) {
+				found := pos + length <= size;
+				if(found) {
+					found := key->Equals(text->SubString(pos, length));
+				};
+				if(found & pos > 0) {
+					found := <>IsKeyWordChar(text->Get(pos - 1));
+				};
+				if(found & pos + length < size) {
+					found := <>IsKeyWordChar(text->Get(pos + length));
+				};
+
+				if(found) {
+					out->Append("[redacted]");
+					pos += length;
+				}
+				else {
+					out->Append(text->Get(pos));
+					pos += 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		function : private : IsKeyWordChar(c : Char) ~ Bool {
+			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9');
+		}
+
 		# text with a secret struck out of it, as StrikeSpelled does, but a JSON document stays one: the secret is
 		# looked for in each string of it (a name or a value) after the string's escapes are undone, and only a string
 		# that holds it is written again, so the rest of the document is exactly as it was and reads back as the same
@@ -5139,7 +5185,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		#~
 		Sets the size limits; a stream that passes one ends and reports it, see GetError
 		@param max_line most bytes of one decoded line, a value below 1 keeps the current one
-		@param max_event most bytes one event may gather before its blank line, a value below 1 keeps the current one
+		@param max_event most bytes one event may gather before its blank line, a value below 1 keeps the current one.
+		It does not count what FinishBody reads after the reply, which the tail's own limits bound
 		~#
 		method : public : SetLimits(max_line : Int, max_event : Int) ~ Nil {
 			if(max_line > 0) {

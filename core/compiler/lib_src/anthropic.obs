@@ -47,9 +47,9 @@ bundle API.Anthropic {
 			if(key = Nil) {
 				return text;
 			};
-			# a shorter one is not treated as a key: it would strike ordinary words
+			# a shorter one is struck only as a word of its own
 			if(key->Size() < 4) {
-				return text;
+				return Web.HTTP.WebCommon->StrikeShortKey(text, key);
 			};
 			return Web.HTTP.WebCommon->StrikeJson(text, key);
 		}

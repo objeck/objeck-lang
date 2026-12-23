@@ -962,7 +962,8 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 			# a reply that says what it is is a response
 			object := TextMember(body_json, "object");
 			if(object <> Nil & <>object->Equals("response")) {
-				SetLastError("Unexpected response: the reply is a '{$object}', not a response");
+				# (its value is not quoted: it is the server's, and may be the key the request went out with)
+				SetLastError("Unexpected response: the reply says it is another kind of object, not a response");
 				return Nil;
 			};
 
@@ -6187,7 +6188,8 @@ bundle API.OpenAI.Chat {
 				# a reply that says what it is is a chat completion
 				object := TextMember(body_json, "object");
 				if(object <> Nil & <>object->Equals("chat.completion")) {
-					fault := "Unexpected response: the reply is a '{$object}', not a chat completion";
+					# (its value is not quoted: it is the server's, and may be the key the request went out with)
+					fault := "Unexpected response: the reply says it is another kind of object, not a chat completion";
 				};
 			};
 			if(fault <> Nil) {
@@ -12734,9 +12736,9 @@ seconds := EndPoint->GetRetryAfter();
 			if(key = Nil) {
 				return text;
 			};
-			# a shorter one is not treated as a key: it would strike ordinary words
+			# a shorter one is struck only as a word of its own
 			if(key->Size() < 4) {
-				return text;
+				return Web.HTTP.WebCommon->StrikeShortKey(text, key);
 			};
 			return Web.HTTP.WebCommon->StrikeJson(text, key);
 		}
@@ -12761,6 +12763,10 @@ seconds := EndPoint->GetRetryAfter();
 		function : StruckHeaders(headers : Hash<String, String>, key : String) ~ Hash<String, String> {
 			if(headers = Nil) {
 				return Nil;
+			};
+			# a header is not an error message, and a key this short is a word a count may be spelled with
+			if(key <> Nil & key->Size() < 4) {
+				return headers;
 			};
 
 			struck := Hash->New()<String, String>;
@@ -12907,6 +12913,24 @@ seconds := EndPoint->GetRetryAfter();
 			};
 
 			code := response->GetCode();
+			# a key this short is a word a reply may hold on its own account: of a success, only one that
+			# says why it failed is touched
+			if(code >= 200 & code < 300 & key->Size() < 4) {
+				reply := System.Utility.StrictJson->Parse(text);
+				if(reply = Nil) {
+					return response;
+				};
+				if(reply->GetType() <> JsonElement->JsonType->OBJECT) {
+					return response;
+				};
+				failure := reply->Get("error");
+				if(failure = Nil) {
+					return response;
+				};
+				if(failure->IsNull()) {
+					return response;
+				};
+			};
 			upload := path->Equals("/files") | path->Equals("/images/edits") | path->Equals("/audio/transcriptions");
 			if(code >= 200 & code < 300 & (<>upload | key->Size() < 12)) {
 				json := System.Utility.StrictJson->Parse(text);
@@ -13082,9 +13106,8 @@ seconds := EndPoint->GetRetryAfter();
 			# every one of these endpoints answers with an object; the JSON reader
 			# accepts some bare words (a proxy's plain-text error page) as a value
 			if(body_json->GetType() <> JsonElement->JsonType->OBJECT) {
-				# struck before it is cut, or half of a key would be left
-				shown := Redacted(body);
-				SetLastError("Unexpected response: " + shown->SubString(shown->Size() < 64 ? shown->Size() : 64));
+				# the body is not quoted: it may hold the key the request went out with, which is not at hand
+				SetLastError("Unexpected response: the reply is not a JSON object");
 				return Nil;
 			};
 
