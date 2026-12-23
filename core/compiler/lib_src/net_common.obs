@@ -1490,6 +1490,45 @@ bundle Web.HTTP {
 			return true;
 		}
 
+		#~
+		Whether the first size bytes are text a program can read as a String: UTF-8 as RFC 3629 has it and no NUL
+		byte. The VM turns bytes into text up to the first NUL, so a body of `ok`, a NUL and `x` would read as `ok`; this is the
+		rule that Data.JSON.JsonParser->IsValidText applies to a JSON reply, for a body that is text and not JSON
+		@param bytes the bytes
+		@param size how many of them to check
+		@return true when they hold no NUL and are UTF-8
+		@hidden
+		~#
+		function : IsText(bytes : Byte[], size : Int) ~ Bool {
+			if(bytes = Nil | size < 0 | size > bytes->Size()) {
+				return bytes = Nil & size = 0;
+			};
+			for(i := 0; i < size; i += 1;) {
+				if(bytes[i] = 0) {
+					return false;
+				};
+			};
+
+			return IsUtf8(bytes, size);
+		}
+
+		#~
+		A body as text, after IsText: the one place a body that is not JSON becomes a String
+		@param bytes the body
+		@return the text, an empty string for no bytes, Nil when the bytes hold a NUL byte or are not UTF-8
+		@hidden
+		~#
+		function : BytesToText(bytes : Byte[]) ~ String {
+			if(bytes = Nil | bytes->Size() = 0) {
+				return "";
+			};
+			if(<>IsText(bytes, bytes->Size())) {
+				return Nil;
+			};
+
+			return bytes->ToString();
+		}
+
 		# Whether the text is one JSON object or array, well formed (RFC 8259: strings with no raw
 		# control character and only valid escapes, numbers, true, false, null), with nothing but
 		# blank space after it. It reads the text once, with a stack of its own and no recursion, so
@@ -4094,6 +4133,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@type : String;
 		@error_code : Int;
 		@error : String;
+		@text_error : String;
 
 		New(code : Int) {
 			@content := Nil;
@@ -4168,6 +4208,49 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		~#
 		method : public : GetContent() ~ Byte[] {
 			return @content;
+		}
+
+		#~
+		Gets the response content as text, when it is text: the bytes hold no NUL and are UTF-8. A String made from
+		the bytes any other way (`String->New(response->GetContent())`) ends at the first NUL and drops what is not UTF-8,
+		so a body of `ok`, a NUL and `error` reads as `ok`. Use this for a body that is read as text and not
+		as JSON (a JSON reply is read with Data.JSON.JsonParser->BytesToElementStrict, which makes the same check).
+		A download, an image, audio or any other binary body is read with GetContent() and is not checked.
+		@return the text, an empty string for an empty body, Nil for no body, and Nil when the body holds a NUL byte or is not UTF-8 (GetTextError() says which)
+
+		```
+		response := Web.HTTP.HttpsClient->QuickGet(Web.HTTP.Url->New("https://example.com/status.txt"));
+		if(response <> Nil) {
+		  text := response->GetContentText();
+		  if(text = Nil) {
+		    response->GetTextError()->PrintLine();
+		  }
+		  else {
+		    text->PrintLine();
+		  };
+		};
+		```
+		~#
+		method : public : GetContentText() ~ String {
+			@text_error := Nil;
+			if(@content = Nil) {
+				return Nil;
+			};
+
+			text := WebCommon->BytesToText(@content);
+			if(text = Nil) {
+				@text_error := "the body holds a NUL byte or bytes that are not UTF-8";
+			};
+
+			return text;
+		}
+
+		#~
+		Why the last GetContentText() gave no text
+		@return the reason, Nil when it gave text or the response has no body
+		~#
+		method : public : GetTextError() ~ String {
+			return @text_error;
 		}
 
 		#~
@@ -5009,7 +5092,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		is not a stream (an error). Call it only for a status other than 200; it stops at the end of
 		the body, at max, or at the first read that fails
 		@param max the most bytes to read
-		@return the text read
+		@return the text read, Nil when what was read holds a NUL byte or is not UTF-8
 		@hidden
 		~#
 		method : public : ReadErrorBody(max : Int) ~ String {
@@ -5022,7 +5105,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				body->Append(value->As(Byte));
 			};
 
-			return body->Size() = 0 ? "" : body->ToByteArray()->ToString();
+			# a body that holds a NUL or is not UTF-8 is no text: Nil, so what it said is not read short
+			return body->Size() = 0 ? "" : WebCommon->BytesToText(body->ToByteArray());
 		}
 
 		#~

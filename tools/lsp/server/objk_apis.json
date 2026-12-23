@@ -9875,13 +9875,19 @@
 			}
 		},
 		"Data.JSON.JsonParser": {
-			"description": "Support for JSON parsing\n\nThe input is one JSON document (RFC 8259), nested 64 levels deep at most, with two extensions: a comment, from `//` to the end of its line, is skipped wherever white space may stand, and form feed and vertical tab are white space, as space, tab, CR and LF are. White space of any kind that String->Trim() takes off (a no-break space, say) is ignored before and after the document, and nowhere inside it. Data.JSON.Stream.StreamParser reads the same documents, with no such limit on nesting.",
+			"description": "Support for JSON parsing\n\nThe input is one JSON document (RFC 8259), nested 64 levels deep at most, with two extensions: a comment, from `//` to the end of its line, is skipped wherever white space may stand, and form feed and vertical tab are white space, as space, tab, CR and LF are. White space of any kind that String->Trim() takes off (a no-break space, say) is ignored before and after the document, and nowhere inside it. Data.JSON.Stream.StreamParser reads the same documents, with no such limit on nesting. These extensions are for a document that a person writes. What a server sends is read with TextToElementStrict, BytesToElementStrict or Strict(true), which take none of them (no comment, white space of four kinds, nothing trimmed), as Python's json.loads has it, with two differences: nesting is limited to 64 levels, and bytes must be UTF-8, as RFC 8259 requires (Python's json.loads(bytes) also decodes UTF-16 and UTF-32, which are refused here as bytes that are not UTF-8).",
 			"functions": {
 				"AllowControlCharacters": {
 					"descriptions": ["**Sets whether a raw control character (U+0001 to U+001F) inside a string is read as the character it is; a NUL never is. It is refused by default, as RFC 8259 requires; allow it only for text a language model generated. Call it before Parse().**\n\n```method : public : AllowControlCharacters(allow:Bool) ~ JsonParser```\n\n\n\nallow: Bool\n\nreturn: JsonParser\n\n```\nparser := Data.JSON.JsonParser->New(model_text)->AllowControlCharacters(true);\n```"]
 				},
 				"BytesToElement": {
 					"descriptions": ["**Parses JSON bytes the way TextToElement parses text, after IsValidText**\n\n```function : BytesToElement(bytes:Byte[]) ~ JsonElement```\n\n\n\nbytes: Byte[]\n\nreturn: JsonElement"]
+				},
+				"BytesToElementStrict": {
+					"descriptions": ["**Parses JSON bytes the way TextToElementStrict parses text, after IsValidText, except that one UTF-8 byte order mark (the bytes EF BB BF) at the very start is skipped, as Python's json.loads(bytes), the fetch API of JavaScript, Json.NET and Jackson read it. A second mark, or one anywhere else, is refused. TextToElement and BytesToElement (the default reading) refuse the mark.**\n\n```function : BytesToElementStrict(bytes:Byte[]) ~ JsonElement```\n\n\n\nbytes: Byte[]\n\nreturn: JsonElement"]
+				},
+				"BytesToReplyText": {
+					"descriptions": ["**The bytes of a reply that a server sent, as text: BytesToText, except that one UTF-8 byte order mark (the bytes EF BB BF) at the very start is left out, as the strict reading of bytes does (BytesToElementStrict, Python's json.loads(bytes)). A reader that takes the text of a reply from here and reads it with TextToElementStrict reads what BytesToElementStrict would read. A second mark, or one anywhere else, stays in the text, and the strict reading refuses it.**\n\n```function : BytesToReplyText(bytes:Byte[]) ~ String```\n\n\n\nbytes: Byte[]\n\nreturn: String"]
 				},
 				"BytesToText": {
 					"descriptions": ["**A reply's bytes as text, after IsValidText: the one place a reply becomes text before it is read as JSON**\n\n```function : BytesToText(bytes:Byte[]) ~ String```\n\n\n\nbytes: Byte[]\n\nreturn: String"]
@@ -9907,11 +9913,17 @@
 				"Parse": {
 					"descriptions": ["**Parses a Json string**\n\n```method : public : Parse() ~ Bool```\n\n\n\nreturn: Bool\n\n```\nparser := Data.JSON.JsonParser->New(\"{\\\"name\\\":\\\"Alice\\\",\\\"age\\\":30}\");\nif(parser->Parse()) {\n  name := parser->GetRoot()->Get(\"name\");   # Nil for a missing member\n  if(name <> Nil) {\n    name->GetString()->PrintLine();\n  };\n} else {\n  parser->GetError()->PrintLine();\n};\n```"]
 				},
+				"Strict": {
+					"descriptions": ["**Reads the input as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment is an error (it was skipped), white space is space, tab, line feed and carriage return only (form feed, vertical tab and the white space that String->Trim() took off are errors), and nothing is trimmed from either end of the input. A parser made from bytes skips one UTF-8 byte order mark (EF BB BF) at the start, as Python's json.loads(bytes) does; one made from text refuses U+FEFF there, as json.loads(str) does, and the default reading refuses it in both. NaN, Infinity and -Infinity (exactly these spellings, as Python has them) are numbers, kept as the text they were written in: GetFloat() reads them as the Float value (not a number, or an infinity) and ToString() writes them as they came. The default stays as it was, for configuration files and anything else a person writes (it refuses all three). Use it for what a server sends: a comment after a reply could hide an error from every check made on the reply. Call it before Parse().**\n\n```method : public : Strict(strict:Bool) ~ JsonParser```\n\n\n\nstrict: Bool\n\nreturn: JsonParser\n\n```\nparser := Data.JSON.JsonParser->New(body)->Strict(true);\nif(<>parser->Parse()) {\n  parser->GetError()->PrintLine();\n};\n```"]
+				},
 				"TextToElement": {
 					"descriptions": ["**Parses JSON text**\n\n```function : TextToElement(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement\n\n```\nelem := Data.JSON.JsonParser->TextToElement(\"{\\\"k\\\":\\\"v\\\"}\");\nif(elem <> Nil) {\n  k := elem->Get(\"k\");   # Nil for a missing member\n  if(k <> Nil) {\n    k->GetString()->PrintLine();  # v\n  };\n};\n```"]
 				},
 				"TextToElementLenient": {
 					"descriptions": ["**Parses JSON text the way TextToElement does, except that a raw control character (U+0001 to U+001F, such as a tab or a line break) inside a string is read as the character it is. A NUL is refused, here as everywhere. RFC 8259 forbids it and TextToElement refuses it; this entry point exists for text a language model wrote, such as tool-call arguments and structured output, where a raw newline inside a string is a common slip. Everything else is as strict as TextToElement. Use TextToElement for anything a program or a server wrote.**\n\n```function : TextToElementLenient(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement\n\n```\nelem := Data.JSON.JsonParser->TextToElementLenient(\"{\\\"note\\\":\\\"a\\tb\\\"}\");\n```"]
+				},
+				"TextToElementStrict": {
+					"descriptions": ["**Parses the JSON text that a server or a program sent, as Python's json.loads reads a document. TextToElement reads a document that a person may have written: a `//` comment to the end of a line is skipped wherever white space may stand, form feed and vertical tab are white space, and the white space that String->Trim() takes off is ignored at both ends. A reply on a network is not such a document: `{\"ok\":1} // {\"error\":\"x\"}` read as `{\"ok\":1}` and hid the error. This entry point refuses a comment, takes only space, tab, line feed and carriage return as white space, and trims nothing, so a no-break space or a byte order mark at the start is a stray character. Everything else is as TextToElement has it. See Strict(). This is the text entry point: a document that starts with U+FEFF is refused, as Python's json.loads(str) refuses it; BytesToElementStrict skips one UTF-8 byte order mark.**\n\n```function : TextToElementStrict(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement\n\n```\nelem := Data.JSON.JsonParser->TextToElementStrict(\"{\\\"ok\\\":1}\");\n```"]
 				}
 			}
 		},
@@ -10029,7 +10041,7 @@
 			}
 		},
 		"Data.JSON.Stream.StreamParser": {
-			"description": "Event driven stream JSON parser\n\nThe input is one JSON document (RFC 8259). Next() reports its tokens in order and returns false at the end of the document, or at the first thing that is not JSON, after which HasError() is true and GetError() says why. Level 0 is outside the document's object or array, level 1 is inside it. The documents are the ones Data.JSON.JsonParser reads: a `//` comment, to the end of its line, is skipped wherever white space may stand, form feed and vertical tab are white space, and white space of any other kind that String->Trim() takes off is ignored before and after the document. JsonParser stops at 64 levels of nesting; this parser goes on to 1048576.\n\nThe input is read a line at a time, the first one by the first Next(). A file (FileReader or FileReaderWriter, as itself or as an InputStream), a socket (TCPSocket, TCPSecureSocket) and a Pipe are read as bytes: a file in blocks, the others a byte at a time. A NUL byte, or bytes that are not UTF-8, anywhere in that input fail the document; the stream's own ReadLine() would end a line at a NUL and drop the rest of it. A read that fails or times out fails the document too, even after a value that looks whole: only the end of a file, or a peer that closed the connection, ends the input. So on a connection that stays open, stop at the token that brings the level back to 0; another Next() waits for what follows the document.\n\nA line from a socket or a pipe may hold 16777216 bytes (16 MiB) and a longer one fails the document as soon as it is one byte too long, so a peer that never ends its line cannot use up the memory. SetMaxLineSize() sets another limit. A file's lines are bounded by the file, and have no limit until one is set.\n\nA stream of any other kind (a datagram socket, one of your own) is read by its ReadLine(), and each string it returns is one line: a line break stands after it, whatever its length, so a number, a word or a string never continues in the next one. A ReadLine() that hands back a long line in pieces fails the document when a piece ends inside a token. Nil ends the input, and so do 65536 empty lines in a row, since a closed datagram socket's ReadLine() returns \"\" for ever.",
+			"description": "Event driven stream JSON parser\n\nThe input is one JSON document (RFC 8259). Next() reports its tokens in order and returns false at the end of the document, or at the first thing that is not JSON, after which HasError() is true and GetError() says why. Level 0 is outside the document's object or array, level 1 is inside it. The documents are the ones Data.JSON.JsonParser reads: a `//` comment, to the end of its line, is skipped wherever white space may stand, form feed and vertical tab are white space, and white space of any other kind that String->Trim() takes off is ignored before and after the document. JsonParser stops at 64 levels of nesting; this parser goes on to 1048576. Strict(true) reads the document as a program sent it, as Python's json.loads has it: a comment is an error, white space is space, tab, line feed and carriage return only, nothing is skipped before or after the document, and NaN, Infinity and -Infinity are numbers (the three spellings Python has; the default refuses them).\n\nThe input is read a line at a time, the first one by the first Next(). A file (FileReader or FileReaderWriter, as itself or as an InputStream), a socket (TCPSocket, TCPSecureSocket) and a Pipe are read as bytes: a file in blocks, the others a byte at a time. A NUL byte, or bytes that are not UTF-8, anywhere in that input fail the document; the stream's own ReadLine() would end a line at a NUL and drop the rest of it. A read that fails or times out fails the document too, even after a value that looks whole: only the end of a file, or a peer that closed the connection, ends the input. So on a connection that stays open, stop at the token that brings the level back to 0; another Next() waits for what follows the document.\n\nA line from a socket or a pipe may hold 16777216 bytes (16 MiB) and a longer one fails the document as soon as it is one byte too long, so a peer that never ends its line cannot use up the memory. SetMaxLineSize() sets another limit. A file's lines are bounded by the file, and have no limit until one is set.\n\nA stream of any other kind (a datagram socket, one of your own) is read by its ReadLine(), and each string it returns is one line: a line break stands after it, whatever its length, so a number, a word or a string never continues in the next one. A ReadLine() that hands back a long line in pieces fails the document when a piece ends inside a token. Nil ends the input, and so do 65536 empty lines in a row, since a closed datagram socket's ReadLine() returns \"\" for ever.",
 			"functions": {
 				"AtLevel": {
 					"descriptions": ["**Checks the current parse level**\n\n```method : public : AtLevel(level:Int) ~ Bool```\n\n\n\nlevel: Int\n\nreturn: Bool\n\n```\nstream := FileReader->New(\"data.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\nwhile(parser->Next()) {\n  if(parser->AtLevel(1)) { # only process tokens at depth 1\n    parser->GetTypeValue()->PrintLine();\n  };\n};\nstream->Close();\n```"]
@@ -10063,6 +10075,9 @@
 				},
 				"SetMaxLineSize": {
 					"descriptions": ["**Sets the most a line of the input may hold, without its line ending: bytes from a file, a socket or a pipe, characters from a stream read by its ReadLine(). A longer line fails the document; one that is read as bytes fails as soon as it is too long. The limit is 16777216 (16 MiB) unless set, and none for a file. Call it before the first Next().**\n\n```method : public : SetMaxLineSize(size:Int) ~ StreamParser```\n\n\n\nsize: Int\n\nreturn: StreamParser\n\n```\nparser := Data.JSON.Stream.StreamParser->New(socket)->SetMaxLineSize(65536);\n```"]
+				},
+				"Strict": {
+					"descriptions": ["**Reads the document as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment is an error, white space is space, tab, line feed and carriage return only (form feed, vertical tab and the white space that String->Trim() takes off are errors, also before and after the document), and NaN, Infinity and -Infinity are numbers, as in Python (GetValue() gives the spelling). One UTF-8 byte order mark (EF BB BF) at the very start of what a file, a socket or a pipe delivers is skipped, as Python's json.loads(bytes) does; a second one, or one anywhere else, is an error, and so is one that a stream of characters (a plain InputStream) delivers as text, as json.loads(str) has it. The default is unchanged. Call it before the first Next().**\n\n```method : public : Strict(strict:Bool) ~ StreamParser```\n\n\n\nstrict: Bool\n\nreturn: StreamParser\n\n```\nparser := Data.JSON.Stream.StreamParser->New(socket)->Strict(true);\n```"]
 				}
 			}
 		},
@@ -28940,11 +28955,17 @@
 				"GetContent": {
 					"descriptions": ["**Gets response content**\n\n```method : public : GetContent() ~ Byte[]```\n\n\n\nreturn: Byte[]\n\n```\nresponse := Web.HTTP.HttpsClient->QuickGet(Web.HTTP.Url->New(\"https://httpbin.org/get\"));\nif(response <> Nil) {\n  bytes := response->GetContent();\n  String->New(bytes)->PrintLine();  # raw response body\n};\n```"]
 				},
+				"GetContentText": {
+					"descriptions": ["**Gets the response content as text, when it is text: the bytes hold no NUL and are UTF-8. A String made from the bytes any other way (`String->New(response->GetContent())`) ends at the first NUL and drops what is not UTF-8, so a body of `ok`, a NUL and `error` reads as `ok`. Use this for a body that is read as text and not as JSON (a JSON reply is read with Data.JSON.JsonParser->BytesToElementStrict, which makes the same check). A download, an image, audio or any other binary body is read with GetContent() and is not checked.**\n\n```method : public : GetContentText() ~ String```\n\n\n\nreturn: String\n\n```\nresponse := Web.HTTP.HttpsClient->QuickGet(Web.HTTP.Url->New(\"https://example.com/status.txt\"));\nif(response <> Nil) {\n  text := response->GetContentText();\n  if(text = Nil) {\n    response->GetTextError()->PrintLine();\n  }\n  else {\n    text->PrintLine();\n  };\n};\n```"]
+				},
 				"GetError": {
 					"descriptions": ["**Why the request ended, when it ended on a time limit (see RequestLimits)**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetErrorCode": {
 					"descriptions": ["**Which time limit the request ended on**\n\n```method : public : GetErrorCode() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetTextError": {
+					"descriptions": ["**Why the last GetContentText() gave no text**\n\n```method : public : GetTextError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetType": {
 					"descriptions": ["**Gets content type**\n\n```method : public : GetType() ~ String```\n\n\n\nreturn: String\n\n```\nurl := Web.HTTP.Url->New(\"https://httpbin.org/get\");\nresponse := Web.HTTP.HttpsClient->QuickGet(url);\nif(response <> Nil) {\n  response->GetType()->PrintLine();     # application/json\n  response->GetCode()->PrintLine();     # 200\n};\n```"]
@@ -29069,6 +29090,9 @@
 				"GetSubject": {
 					"descriptions": ["**Gets the socket's X.509 certificate subject name**\n\n```method : public : GetSubject() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetTextError": {
+					"descriptions": ["**Why the last ReadSocketText() gave no text because of what it read**\n\n```method : public : GetTextError() ~ String```\n\n\n\nreturn: String"]
+				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(url:Web.HTTP.Url, cookies_enabled:Bool)```\n\n\n\nurl: Web.HTTP.Url\n\ncookies_enabled: Bool", "**Constructor**\n\n```New(url:Web.HTTP.Url)```\n\n\n\nurl: Web.HTTP.Url"]
 				},
@@ -29079,7 +29103,7 @@
 					"descriptions": ["**Reads binary input from the web socket**\n\n```method : public : ReadSocketBinary() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
 				},
 				"ReadSocketText": {
-					"descriptions": ["**Reads text from the web socket**\n\n```method : public : ReadSocketText() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Reads text from the web socket. A message that holds a NUL byte or bytes that are not UTF-8 is not text: a String made from it would end at the NUL and drop the rest, and RFC 6455 section 5.6 requires a text message to be UTF-8, so it is refused (the answer is Nil and GetTextError() says why). Read it with ReadSocketBinary() when it is data.**\n\n```method : public : ReadSocketText() ~ String```\n\n\n\nreturn: String"]
 				},
 				"RemoveHeader": {
 					"descriptions": ["**Removes a HTTPS request header**\n\n```method : public : RemoveHeader(name:String) ~ Nil```\n\n\n\nname: String\n\nreturn: Nil"]
@@ -29203,6 +29227,9 @@
 				"GetSubject": {
 					"descriptions": ["**Gets the socket's X.509 certificate subject name**\n\n```method : public : GetSubject() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetTextError": {
+					"descriptions": ["**Why the last ReadSocketText() gave no text because of what it read**\n\n```method : public : GetTextError() ~ String```\n\n\n\nreturn: String"]
+				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(url:Web.HTTP.Url, cookies_enabled:Bool)```\n\n\n\nurl: Web.HTTP.Url\n\ncookies_enabled: Bool", "**Constructor**\n\n```New(url:Web.HTTP.Url)```\n\n\n\nurl: Web.HTTP.Url"]
 				},
@@ -29213,7 +29240,7 @@
 					"descriptions": ["**Reads binary input from the web socket**\n\n```method : public : ReadSocketBinary() ~ Byte[]```\n\n\n\nreturn: Byte[]\n\n```\nws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New(\"wss://binary.example.com\"));\nif(ws->Connect()) {\n  data := ws->ReadSocketBinary();\n  data->Size()->PrintLine();\n  ws->CloseSocket();\n};\n```"]
 				},
 				"ReadSocketText": {
-					"descriptions": ["**Reads text from the web socket**\n\n```method : public : ReadSocketText() ~ String```\n\n\n\nreturn: String\n\n```\nws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(ws->Connect()) {\n  ws->WriteSocket(\"Hello\");\n  msg := ws->ReadSocketText();\n  msg->PrintLine();\n  ws->CloseSocket();\n};\n```"]
+					"descriptions": ["**Reads text from the web socket. A message that holds a NUL byte or bytes that are not UTF-8 is not text: a String made from it would end at the NUL and drop the rest, and RFC 6455 section 5.6 requires a text message to be UTF-8, so it is refused (the answer is Nil and GetTextError() says why). Read it with ReadSocketBinary() when it is data.**\n\n```method : public : ReadSocketText() ~ String```\n\n\n\nreturn: String\n\n```\nws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New(\"wss://echo.websocket.org\"));\nif(ws->Connect()) {\n  ws->WriteSocket(\"Hello\");\n  msg := ws->ReadSocketText();\n  msg->PrintLine();\n  ws->CloseSocket();\n};\n```"]
 				},
 				"RemoveHeader": {
 					"descriptions": ["**Removes a HTTPS request header**\n\n```method : public : RemoveHeader(name:String) ~ Nil```\n\n\n\nname: String\n\nreturn: Nil"]
@@ -29383,10 +29410,13 @@
 			"description": "Web server request",
 			"functions": {
 				"GetContent": {
-					"descriptions": ["**Gets the request body content as text. The text ends at a NUL byte and a byte sequence that is not UTF-8 is dropped, so a body that is read as JSON should come from GetContentBytes() through Data.JSON.JsonParser->BytesToText, which refuses both**\n\n```method : public : GetContent() ~ String```\n\n\n\nreturn: String\n\n```\n# inside ProcessPost:\nif(request->HasContent()) {\n  body := request->GetContent();\n  body->PrintLine();  # raw POST body string\n};\n```"]
+					"descriptions": ["**Gets the request body content as text. The text ends at a NUL byte and a byte sequence that is not UTF-8 is dropped, so a body that is read as text should come from GetContentText(), and one that is read as JSON from GetContentBytes() through Data.JSON.JsonParser->BytesToText, which refuse both**\n\n```method : public : GetContent() ~ String```\n\n\n\nreturn: String\n\n```\n# inside ProcessPost:\nif(request->HasContent()) {\n  body := request->GetContent();\n  body->PrintLine();  # raw POST body string\n};\n```"]
 				},
 				"GetContentBytes": {
 					"descriptions": ["**Gets the request body content as bytes**\n\n```method : public : GetContentBytes() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
+				},
+				"GetContentText": {
+					"descriptions": ["**Gets the request body content as text, when it is text: it holds no NUL byte and is UTF-8. GetContent() ends its text at a NUL and drops what is not UTF-8, so a form or a message that carries one would be read short and the rest of it never seen. Use this for a body that a handler reads as text; a binary body (an upload) is read with GetContentBytes()**\n\n```method : public : GetContentText() ~ String```\n\n\n\nreturn: String\n\n```\n# inside ProcessPost:\ntext := request->GetContentText();\nif(text = Nil) {\n  \"the body is not text\"->PrintLine();\n};\n```"]
 				},
 				"GetCookie": {
 					"descriptions": ["**Gets a cookie value**\n\n```method : public : GetCookie(name:String) ~ Cookie```\n\n\n\nname: String\n\nreturn: Cookie"]
@@ -37448,6 +37478,7 @@
 		"Append": ["API.Agent.AgentTape"],
 		"Beyond": ["System.AI.ProbTrace"],
 		"BlockTable": ["API.Anthropic.StreamAssembler"],
+		"BytesToText": ["Web.HTTP.KeyGuard"],
 		"Cancel": ["API.Google.Gemini.Candidate", "API.MCP.McpCall", "API.OpenAI.Chat.Completion"],
 		"CaptureDebug": ["API.OpenAI.EndPoint"],
 		"CheckOutcome": ["API.Agent.AgentTape"],
@@ -37504,6 +37535,7 @@
 		"IsOptionalKind": ["API.OpenAI.Responses.Response"],
 		"IsOriginAllowed": ["API.MCP.McpService"],
 		"IsReplaying": ["API.Agent.Agent"],
+		"IsText": ["Web.HTTP.KeyGuard"],
 		"IsThought": ["API.Google.Gemini.EndPoint"],
 		"IsUploadUrl": ["API.Google.Gemini.EndPoint"],
 		"IsUtf8": ["Web.HTTP.KeyGuard"],

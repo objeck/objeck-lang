@@ -280,7 +280,7 @@ bundle Data.JSON.RPC {
 
 		# the reply to one message, Nil when it asks for none
 		method : Answer(text : String) ~ String {
-			message := JsonParser->TextToElement(text);
+			message := JsonParser->TextToElementStrict(text);
 			if(message = Nil) {
 				return Failure(Nil, -32700, "Parse error")->ToString();
 			};
@@ -577,7 +577,7 @@ bundle Data.JSON.RPC {
 					return Fail(line->GetCode(), line->GetError());
 				};
 
-				response_json := JsonParser->TextToElement(line->GetText());
+				response_json := JsonParser->TextToElementStrict(line->GetText());
 				if(response_json = Nil) {
 					return Fail(-32700, "Parse error");
 				};

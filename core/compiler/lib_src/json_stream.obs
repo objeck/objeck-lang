@@ -18,7 +18,10 @@ bundle Data.JSON.Stream {
 	Data.JSON.JsonParser reads: a `//` comment, to the end of its line, is skipped wherever white
 	space may stand, form feed and vertical tab are white space, and white space of any other kind
 	that String->Trim() takes off is ignored before and after the document. JsonParser stops at 64
-	levels of nesting; this parser goes on to 1048576.
+	levels of nesting; this parser goes on to 1048576. Strict(true) reads the document as a program sent it, as
+	Python's json.loads has it: a comment is an error, white space is space, tab, line feed and carriage return
+	only, nothing is skipped before or after the document, and NaN, Infinity and -Infinity are numbers (the three
+	spellings Python has; the default refuses them).
 
 	The input is read a line at a time, the first one by the first Next(). A file (FileReader or
 	FileReaderWriter, as itself or as an InputStream), a socket (TCPSocket, TCPSecureSocket) and a
@@ -101,6 +104,9 @@ stream->Close();
 
 		@has_error : Bool;
 		@error_msg : String;
+
+		# a document a program sent: no comment, four kinds of white space, nothing skipped at the ends
+		@strict : Bool;
 
 		#~
 		Stream JSON type
@@ -196,6 +202,24 @@ stream->Close();
 			if(size > 0) {
 				@max_line := size;
 			};
+			return @self;
+		}
+
+		#~
+		Reads the document as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment
+		is an error, white space is space, tab, line feed and carriage return only (form feed, vertical tab and the white space
+		that String->Trim() takes off are errors, also before and after the document), and NaN, Infinity and -Infinity are numbers,
+		as in Python (GetValue() gives the spelling). One UTF-8 byte order mark (EF BB BF) at the very start of what a file, a socket or a pipe
+		delivers is skipped, as Python's json.loads(bytes) does; a second one, or one anywhere else, is an error, and so is one that
+		a stream of characters (a plain InputStream) delivers as text, as json.loads(str) has it. The default is unchanged. Call it before the first Next().
+		@param strict true for the strict reading
+		@return this parser
+		```
+		parser := Data.JSON.Stream.StreamParser->New(socket)->Strict(true);
+		```
+		~#
+		method : public : Strict(strict : Bool) ~ StreamParser {
+			@strict := strict;
 			return @self;
 		}
 
@@ -386,6 +410,15 @@ stream->Close();
 				return ReadNumber();
 			};
 
+			# Python's json.loads reads NaN and Infinity as numbers; the strict reading takes them as it does
+			if(@strict & @cur_char = 'N') {
+				return ReadConstant("NaN");
+			};
+
+			if(@strict & @cur_char = 'I') {
+				return ReadConstant("Infinity");
+			};
+
 			if(@cur_char = 'n') {
 				@type := StreamParser->Type->NULL;
 				return Match("null");
@@ -495,6 +528,16 @@ stream->Close();
 			return escape;
 		}
 
+		# NaN or Infinity, as a number that keeps its spelling
+		method : native : ReadConstant(word : String) ~ Bool {
+			if(<>Match(word)) {
+				return false;
+			};
+			@type := StreamParser->Type->NUMBER;
+			@value := word;
+			return true;
+		}
+
 		# Collects any run of digits, '-', '+', '.', 'e' and 'E', and checks it
 		# against the RFC 8259 grammar, so "1-2", "01" and "1." are errors
 		method : native : ReadNumber() ~ Bool {
@@ -502,6 +545,16 @@ stream->Close();
 			while(<>@eof & (@cur_char->IsDigit() | @cur_char = '-' | @cur_char = '+' | @cur_char = '.' | @cur_char = 'e' | @cur_char = 'E')) {
 				buffer->Append(@cur_char);
 				NextChar();
+			};
+
+			# -Infinity, in the strict reading
+			if(@strict & buffer->Equals("-") & <>@eof & @cur_char = 'I') {
+				if(<>Match("Infinity")) {
+					return false;
+				};
+				@type := StreamParser->Type->NUMBER;
+				@value := "-Infinity";
+				return true;
 			};
 
 			if(<>IsNumber(buffer)) {
@@ -918,10 +971,10 @@ stream->Close();
 		method : native : Whitespace() ~ Nil {
 			more := true;
 			while(more) {
-				while(@cur_char = ' ' | @cur_char = '\t' | @cur_char = '\r' | @cur_char = '\n' | @cur_char = '\f' | @cur_char = '\v') {
+				while(@cur_char = ' ' | @cur_char = '\t' | @cur_char = '\r' | @cur_char = '\n' | (<>@strict & (@cur_char = '\f' | @cur_char = '\v'))) {
 					NextChar();
 				};
-				more := @cur_char = '/' & SkipComment();
+				more := <>@strict & @cur_char = '/' & SkipComment();
 			};
 		}
 
@@ -945,7 +998,7 @@ stream->Close();
 
 		# Skips what String->Trim() takes off, as JsonParser does at the two ends of its input
 		method : SkipBlanks() ~ Nil {
-			while(<>@eof & IsBlank(@cur_char)) {
+			while(<>@strict & <>@eof & IsBlank(@cur_char)) {
 				NextChar();
 			};
 		}
@@ -1295,6 +1348,12 @@ stream->Close();
 		method : ReadNextLine() ~ Nil {
 			if(<>@eof) {
 				line := ReadSourceLine();
+				# Strict(true) reads bytes (a file, a socket, a pipe) as Python's json.loads(bytes) does: one UTF-8 byte order mark
+				# (EF BB BF, U+FEFF once decoded) at the start of the input is skipped; a second one, or one anywhere else, is read as
+				# the stray character it is
+				if(line <> Nil & @strict & @bytes & @stream_line = 0 & line->Size() > 0 & line->Get(0)->As(Int) = 65279) {
+					line := line->SubString(1, line->Size() - 1);
+				};
 				if(line <> Nil) {
 					if(line->IsEmpty()) {
 						@empty_lines += 1;

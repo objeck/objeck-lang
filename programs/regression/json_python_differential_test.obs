@@ -1,0 +1,470 @@
+# EXTRA_LIBS: json_stream,cipher
+#~
+The strict mode of the JSON parsers against Python's json.loads. A reply from a server is read with
+JsonParser->TextToElementStrict / BytesToElementStrict (and StreamParser->Strict(true)), which are meant to accept and refuse the
+same documents as Python: no comment, white space of four kinds (space, tab, LF, CR), nothing trimmed from either end, a raw
+control character in a string refused, no leading zero, no '+', no '.5' or '1.', an unpaired surrogate escape read as U+FFFD.
+
+data/json_strict_golden.txt is what Python did with each of 1700 documents (cases written by hand, in the style of the RFC
+8259 test suites, and mutations of the real provider replies in data/live_captures: a comment after, before and inside a
+reply, a form feed, a cut, a deleted character). tools/cicd/json_strict_golden.py makes it, so Python is needed to change
+the corpus and not to run this test. The fourth column is what the strict mode must do: the same as Python, except for the
+rows that name a reason (nesting deeper than 64 levels, which the strict mode refuses where Python goes on to its recursion limit).
+NaN, Infinity and -Infinity are numbers in both, in these spellings only (nan, inf, +Infinity, -NaN and Infinit are refused by both).
+
+Every document is read three ways: BytesToElementStrict (accept or refuse, and a fingerprint of the value: numbers as
+written, strings as the hex of their UTF-8, members sorted), StreamParser with Strict(true) (accept or refuse), and the
+default parser, which must still accept a document that only differs from an accepted one by a comment.
+~#
+
+use Data.JSON;
+use Data.JSON.Stream;
+use System.IO.Filesystem;
+use Collection;
+
+class JsonPythonDifferential {
+	@failures : static : Int;
+	@checks : static : Int;
+	@shown : static : Int;
+
+	function : Report(name : String, what : String) ~ Nil {
+		@failures += 1;
+		if(@shown < 40) {
+			@shown += 1;
+			"  [FAIL] {$name}: {$what}"->PrintLine();
+		};
+	}
+
+	function : HexValue(c : Char) ~ Int {
+		code := c->As(Int);
+		if(code >= 48 & code <= 57) {
+			return code - 48;
+		};
+		if(code >= 97 & code <= 102) {
+			return code - 97 + 10;
+		};
+		return -1;
+	}
+
+	# the bytes of a document written with \\ and \xNN
+	function : Unescape(text : String) ~ Byte[] {
+		buffer := ByteBuffer->New();
+		i := 0;
+		size := text->Size();
+		while(i < size) {
+			c := text->Get(i);
+			if(c = '\\' & i + 1 < size) {
+				if(text->Get(i + 1) = '\\') {
+					buffer->Append('\\'->As(Byte));
+					i += 2;
+				}
+				else {
+					value := HexValue(text->Get(i + 2)) * 16 + HexValue(text->Get(i + 3));
+					buffer->Append(value->As(Byte));
+					i += 4;
+				};
+			}
+			else {
+				buffer->Append(c->As(Byte));
+				i += 1;
+			};
+		};
+
+		return buffer->ToByteArray();
+	}
+
+	function : Hex(bytes : Byte[]) ~ String {
+		digits := "0123456789abcdef";
+		out := String->New();
+		each(i : bytes) {
+			value := bytes[i]->As(Int);
+			out->Append(digits->Get(value / 16));
+			out->Append(digits->Get(value % 16));
+		};
+
+		return out;
+	}
+
+	# the fingerprint that tools/cicd/json_strict_golden.py makes; Nil when a string holds a NUL (not comparable)
+	function : Fingerprint(element : JsonElement) ~ String {
+		type := element->GetType();
+		if(type = JsonElement->JsonType->NUMBER) {
+			return "n" + element->GetValue();
+		};
+		if(type = JsonElement->JsonType->STRING) {
+			text := element->GetString();
+			each(i : text) {
+				if(text->Get(i)->As(Int) = 0) {
+					return Nil;
+				};
+			};
+			return "s" + Hex(text->ToByteArray());
+		};
+		if(type = JsonElement->JsonType->TRUE) {
+			return "t";
+		};
+		if(type = JsonElement->JsonType->FALSE) {
+			return "f";
+		};
+		if(type = JsonElement->JsonType->NULL) {
+			return "z";
+		};
+		if(type = JsonElement->JsonType->ARRAY) {
+			out := String->New();
+			out->Append('[');
+			each(i : element->Size()) {
+				if(i > 0) {
+					out->Append(',');
+				};
+				inner := Fingerprint(element->Get(i));
+				if(inner = Nil) {
+					return Nil;
+				};
+				out->Append(inner);
+			};
+			out->Append(']');
+			return out;
+		};
+
+		# an object: its members, sorted
+		names := element->GetNames();
+		parts := Vector->New()<String>;
+		each(i : names) {
+			name := names->Get(i);
+			inner := Fingerprint(element->Get(name));
+			if(inner = Nil) {
+				return Nil;
+			};
+			parts->AddBack(Hex(name->ToByteArray()) + ":" + inner);
+		};
+		# insertion sort: the members are few
+		count := parts->Size();
+		for(i := 1; i < count; i += 1;) {
+			current := parts->Get(i);
+			j := i - 1;
+			while(j >= 0 & parts->Get(j)->Compare(current) > 0) {
+				parts->Set(parts->Get(j), j + 1);
+				j -= 1;
+			};
+			parts->Set(current, j + 1);
+		};
+		out := String->New();
+		out->Append('{');
+		each(i : parts) {
+			if(i > 0) {
+				out->Append(',');
+			};
+			out->Append(parts->Get(i));
+		};
+		out->Append('}');
+
+		return out;
+	}
+
+	# err, ok, or ok and the first 16 hex digits of the SHA-256 of the fingerprint
+	# bytes are read with BytesToElementStrict (one leading UTF-8 byte order mark is skipped, as json.loads(bytes) does), text, the
+	# rows named "text ...", with TextToElementStrict (U+FEFF at the start is refused, as json.loads(str) does)
+	function : StrictSays(bytes : Byte[], as_text : Bool) ~ String {
+		root : JsonElement := Nil;
+		if(as_text) {
+			root := JsonParser->TextToElementStrict(bytes->ToString());
+		}
+		else {
+			root := JsonParser->BytesToElementStrict(bytes);
+		};
+		if(root = Nil) {
+			return "err";
+		};
+		print := Fingerprint(root);
+		if(print = Nil) {
+			return "ok~";
+		};
+		digest := Cipher.Hash->SHA256(print->ToByteArray());
+		return "ok " + Hex(digest)->SubString(0, 16);
+	}
+
+	# the documents the stream parser can compare: it goes deeper than 64 levels
+	function : StreamSays(bytes : Byte[], path : String) ~ String {
+		File->Delete(path);
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(bytes);
+		writer->Close();
+
+		reader := FileReader->New(path);
+		parser := StreamParser->New(reader)->Strict(true);
+		tokens := 0;
+		while(parser->Next()) {
+			tokens += 1;
+		};
+		failed := parser->HasError();
+		reader->Close();
+		File->Delete(path);
+
+		return failed | tokens = 0 ? "err" : "ok";
+	}
+
+	function : Split(line : String) ~ String[] {
+		fields := String->New[5];
+		start := 0;
+		for(n := 0; n < 5; n += 1;) {
+			at := line->Find(start, "\t");
+			if(at < 0 | n = 4) {
+				fields[n] := line->SubString(start, line->Size() - start);
+				start := line->Size() + 1;
+			}
+			else {
+				fields[n] := line->SubString(start, at - start);
+				start := at + 1;
+			};
+		};
+
+		return fields;
+	}
+
+	# Is `text` read by the strict and by the default parser, and is it the same document?
+	function : ReadsBoth(text : String) ~ Bool {
+		@checks += 1;
+		strict := JsonParser->TextToElementStrict(text);
+		plain := JsonParser->TextToElement(text);
+		if(strict = Nil | plain = Nil) {
+			return false;
+		};
+		return strict->ToString()->Equals(plain->ToString());
+	}
+
+	# a Float that is not finite is written as null, valid JSON that every parser reads (JSON.stringify and serde_json do the same);
+	# a number read from the words NaN, Infinity or -Infinity (strict mode only) is written as it was read
+	function : WriterChecks() ~ Nil {
+		parsed := JsonParser->TextToElementStrict("[NaN,Infinity,-Infinity]");
+		if(parsed = Nil) {
+			Report("the writer", "NaN, Infinity and -Infinity were not read");
+			return;
+		};
+
+		values := Float->New[3];
+		each(i : 3) {
+			values[i] := parsed->Get(i)->GetFloat();
+		};
+		names := ["NaN", "Infinity", "-Infinity"];
+		each(i : 3) {
+			name := names[i];
+			value := values[i];
+
+			# at the root
+			@checks += 2;
+			root := JsonElement->New(value);
+			if(<>root->ToString()->Equals("null") | <>root->IsNull()) {
+				Report("the writer", "{$name} at the root is {$root->ToString()}, not null");
+			};
+			if(<>ReadsBoth(root->ToString())) {
+				Report("the writer", "{$name} at the root was written as {$root->ToString()}, which is not read by both parsers");
+			};
+
+			# in an array
+			array := JsonElement->New(JsonElement->JsonType->ARRAY);
+			array->Add(1.5);
+			array->Add(value);
+			array->Add(2);
+			@checks += 2;
+			array_text := array->ToString();
+			if(<>array_text->Equals("[1.5,null,2]")) {
+				Report("the writer", "{$name} in an array is {$array_text}");
+			};
+			if(<>ReadsBoth(array_text) | <>ReadsBoth(array->ToFormattedString())) {
+				Report("the writer", "{$name} in an array was written as {$array_text}, which is not read by both parsers");
+			};
+
+			# in an object member
+			object := JsonElement->New(JsonElement->JsonType->OBJECT);
+			object->Insert("x", value);
+			@checks += 2;
+			object_text := object->ToString();
+			if(<>object_text->Equals("{\"x\":null}")) {
+				Report("the writer", "{$name} in a member is {$object_text}");
+			};
+			if(<>ReadsBoth(object_text) | <>ReadsBoth(object->ToFormattedString())) {
+				Report("the writer", "{$name} in a member was written as {$object_text}, which is not read by both parsers");
+			};
+
+			# through the builder
+			builder := JsonBuilder->New();
+			builder->PushObject()->Insert("x", value);
+			built := builder->PopAll();
+			@checks += 1;
+			if(built = Nil | <>ReadsBoth(built->ToString()) | <>built->ToString()->Equals("{\"x\":null}")) {
+				Report("the writer", "{$name} through the builder was not written as null");
+			};
+		};
+
+		# a finite Float is a number as it was
+		@checks += 1;
+		finite := JsonElement->New(JsonElement->JsonType->ARRAY);
+		finite->Add(0.1);
+		finite->Add(1.0e-7);
+		finite_text := finite->ToString();
+		if(<>finite_text->Equals("[0.1,1e-07]")) {
+			Report("the writer", "finite Floats are written as {$finite_text}");
+		};
+
+		# what was read from the words is written as it was read, and by no other parser
+		@checks += 2;
+		parsed_text := parsed->ToString();
+		if(<>parsed_text->Equals("[NaN,Infinity,-Infinity]")) {
+			Report("the writer", "numbers read from NaN, Infinity and -Infinity are written as {$parsed_text}");
+		};
+		if(JsonParser->TextToElement(parsed_text) <> Nil) {
+			Report("the writer", "the default parser reads what the strict mode wrote back from NaN");
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		text := FileReader->ReadFile("data/json_strict_golden.txt");
+		if(text = Nil) {
+			"  [FAIL] data/json_strict_golden.txt is not there"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		path := "json_python_differential_{$Runtime->GetProcessId()}.tmp";
+		lines := text->Split("\n");
+		known := 0;
+		accepted := 0;
+		each(l : lines) {
+			line := lines[l];
+			if(line->Size() = 0 | line->StartsWith("#")) {
+				continue;
+			};
+
+			fields := Split(line);
+			name := fields[0];
+			bytes := Unescape(fields[1]);
+			python := fields[2];
+			wanted := fields[3];
+			why := fields[4];
+			if(why->Size() > 0) {
+				known += 1;
+			};
+			if(wanted->StartsWith("ok")) {
+				accepted += 1;
+			};
+
+			@checks += 1;
+			as_text := name->StartsWith("text ");
+			got := StrictSays(bytes, as_text);
+			if(as_text) {
+				# the same text as characters and as a parser made by hand
+				@checks += 2;
+				by_chars := JsonParser->New(bytes->ToString()->ToCharArray())->Strict(true)->Parse();
+				by_text := JsonParser->New(bytes->ToString())->Strict(true)->Parse();
+				if(by_chars <> got->StartsWith("ok") | by_text <> got->StartsWith("ok")) {
+					Report(name, "text read from characters said {$by_chars}, from a String {$by_text}, TextToElementStrict {$got}");
+				};
+			};
+			if(wanted->Equals("ok~") | got->Equals("ok~")) {
+				# a value with a NUL in a string cannot be fingerprinted: the verdict only
+				if(<>(wanted->StartsWith("ok") = got->StartsWith("ok"))) {
+					Report(name, "the strict mode said {$got}, Python {$python}");
+				};
+			}
+			else if(<>got->Equals(wanted)) {
+				Report(name, "the strict mode said {$got}, expected {$wanted} (Python said {$python}) for " + fields[1]->SubString(0, fields[1]->Size() > 60 ? 60 : fields[1]->Size()));
+			};
+
+			# the stream parser: the same verdict, but for the nesting limit
+			if(<>as_text & <>why->StartsWith("the parser stops at 64")) {
+				@checks += 1;
+				verdict := StreamSays(bytes, path);
+				expect := wanted->StartsWith("ok") ? "ok" : "err";
+				if(<>verdict->Equals(expect)) {
+					Report(name, "StreamParser said {$verdict}, expected {$expect} (Python said {$python})");
+				};
+			};
+		};
+
+		# the default parser still reads the comments and the white space it always read
+		@checks += 1;
+		if(JsonParser->TextToElement("{\"ok\":1} // {\"error\":\"x\"}") = Nil | JsonParser->TextToElement("// c\n{\"ok\":1}") = Nil | JsonParser->TextToElement("[1,\f2]") = Nil) {
+			Report("the default parser", "no longer reads a comment or a form feed");
+		};
+		@checks += 1;
+		if(JsonParser->TextToElementStrict("{\"ok\":1} // {\"error\":\"x\"}") <> Nil | JsonParser->TextToElementStrict("[1,\f2]") <> Nil | JsonParser->TextToElementStrict("\u00a0[1]") <> Nil) {
+			Report("the strict parser", "reads a comment, a form feed or a no-break space");
+		};
+		@checks += 1;
+		parser := JsonParser->New("{\"ok\":1} // x")->Strict(true);
+		if(parser->Parse() | parser->GetError() = Nil | parser->GetError()->Find("comment") < 0) {
+			Report("the strict parser's error", "does not say that a comment is the problem");
+		};
+
+		# NaN, Infinity and -Infinity are numbers in the strict mode (as in Python), kept as written, and read as the Float they name;
+		# the default parser refuses all three (it reads a document a person wrote, and RFC 8259 has no such number)
+		@checks += 1;
+		constants := JsonParser->TextToElementStrict("[NaN,Infinity,-Infinity,1.5]");
+		if(constants = Nil) {
+			Report("the strict parser", "does not read NaN, Infinity and -Infinity");
+		}
+		else {
+			@checks += 4;
+			not_a_number := constants->Get(0)->GetFloat();
+			if(constants->Get(0)->GetType() <> JsonElement->JsonType->NUMBER | not_a_number = not_a_number) {
+				Report("NaN", "is not a number that is not equal to itself");
+			};
+			if(constants->Get(1)->GetFloat() <= 1.0e308) {
+				Report("Infinity", "is not larger than every number");
+			};
+			if(constants->Get(2)->GetFloat() >= -1.0e308) {
+				Report("-Infinity", "is not smaller than every number");
+			};
+			if(<>constants->ToString()->Equals("[NaN,Infinity,-Infinity,1.5]")) {
+				Report("the constants", "are not written as they came: " + constants->ToString());
+			};
+		};
+		@checks += 3;
+		if(JsonParser->TextToElement("[NaN]") <> Nil | JsonParser->TextToElement("[Infinity]") <> Nil | JsonParser->TextToElement("[-Infinity]") <> Nil) {
+			Report("the default parser", "reads NaN, Infinity or -Infinity: it never did");
+		};
+
+		# the default reading refuses a byte order mark, in bytes as in text, and the strict mode of bytes alone skips one
+		bom_bytes := Byte->New[3 + 7];
+		bom_bytes[0] := 239;
+		bom_bytes[1] := 187;
+		bom_bytes[2] := 191;
+		body := "{\"a\":1}"->ToByteArray();
+		each(i : body) {
+			bom_bytes[3 + i] := body[i];
+		};
+		@checks += 6;
+		if(JsonParser->BytesToElement(bom_bytes) <> Nil | JsonParser->TextToElement(bom_bytes->ToString()) <> Nil) {
+			Report("the default parser", "reads a byte order mark: it never did");
+		};
+		if(JsonParser->BytesToElementStrict(bom_bytes) = Nil | JsonParser->New(bom_bytes)->Strict(true)->Parse() = false) {
+			Report("the strict parser", "does not skip a UTF-8 byte order mark of bytes");
+		};
+		if(JsonParser->TextToElementStrict(bom_bytes->ToString()) <> Nil) {
+			Report("the strict parser", "reads text that starts with U+FEFF");
+		};
+		early := JsonParser->New(bom_bytes);
+		early->Strict(true);
+		if(early->Parse() = false) {
+			Report("the strict parser", "does not skip the byte order mark when Strict is called after New");
+		};
+		if(<>JsonParser->BytesToElementStrict(bom_bytes)->ToString()->Equals("{\"a\":1}")) {
+			Report("the strict parser", "reads the document after the byte order mark wrongly");
+		};
+		if(JsonParser->BytesToElementStrict(bom_bytes)->Get("a")->GetInt() <> 1) {
+			Report("the strict parser", "reads a value after the byte order mark wrongly");
+		};
+
+		# a Float that is not finite is written as null, which every parser reads; a number read from the words NaN, Infinity or -Infinity
+		# stays as it was read
+		WriterChecks();
+
+		"{$@checks} checks over {$known} documents that differ from Python on purpose and {$accepted} that are read"->PrintLine();
+		if(@failures > 0) {
+			"FAIL: {$@failures} failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: json_python_differential_test ({$@checks} checks)"->PrintLine();
+	}
+}

@@ -83,7 +83,7 @@ if(reply = Nil) {
 				return text;
 			};
 
-			json := JsonParser->TextToElement(text);
+			json := JsonParser->TextToElementStrict(text);
 			if(json = Nil) {
 				return text;
 			};
@@ -850,7 +850,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			};
 
 			# the bytes are checked before they become text (a NUL ends it, a bad sequence is dropped)
-			text := JsonParser->BytesToText(content);
+			text := JsonParser->BytesToReplyText(content);
 			if(text = Nil) {
 				SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
 				return Nil;
@@ -861,7 +861,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 		# the last error for a reply whose status is not a success
 		function : private : Failure(code : Int, content : Byte[]) ~ Nil {
 			if(content <> Nil & content->Size() > 0) {
-				json := JsonParser->BytesToElement(content);
+				json := JsonParser->BytesToElementStrict(content);
 				if(json <> Nil) {
 					if(json->GetType() = JsonElement->JsonType->OBJECT & json->Has("error")) {
 						ReportError(json);

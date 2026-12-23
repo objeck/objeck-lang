@@ -224,7 +224,9 @@ bundle API.MCP {
 				return Nil;
 			};
 
-			root := JsonParser->TextToElement(trimmed);
+			# a message from the other end, read as Python's json.loads reads it: a comment, or white space that JSON does not
+			# have, is not part of one
+			root := JsonParser->TextToElementStrict(text);
 			if(root = Nil) {
 				return Nil;
 			};
@@ -3645,7 +3647,7 @@ bundle API.MCP {
 				return Nil;
 			};
 
-			text := JsonParser->BytesToText(content);
+			text := JsonParser->BytesToReplyText(content);
 			if(text = Nil) {
 				@last_error := "the reply holds a NUL byte or bytes that are not UTF-8";
 				return Nil;

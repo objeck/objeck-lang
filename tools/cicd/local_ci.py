@@ -60,6 +60,8 @@ CHECKS = [
      lambda: py("tools/cicd/test_gen_trap_signatures.py")),
     ("The JSON integer reference test agrees with its generator",
      lambda: py("programs/regression/gen_json_int_reference.py", "--check")),
+    ("The strict JSON test's golden file agrees with Python's json.loads",
+     lambda: py("tools/cicd/json_strict_golden.py", "--check")),
     ("The instruction table agrees with every site that restates it (advisory)",
      lambda: py("tools/cicd/check_instr_table.py")),
     ("The instruction table check can still detect a broken site",

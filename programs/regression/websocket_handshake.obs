@@ -1518,6 +1518,42 @@ class WebSocketHandshakeTest {
 			Fail("/echo: text echo was '{$text}'");
 		};
 
+		# a message is text only when it holds no NUL and is UTF-8: a String made of one that holds a NUL would end there and drop
+		# the rest, so ReadSocketText() refuses it and says why, and ReadSocketBinary() gives it whole
+		kinds := ["a NUL in the middle", "a NUL after valid text", "a NUL at the end", "a NUL first", "a lone continuation byte", "a sequence cut short at the end", "an overlong form", "a surrogate", "a valid multi-byte text"];
+		messages := [[111, 107, 0, 120], [111, 107, 33, 0, 123, 125], [111, 107, 0], [0, 111, 107], [111, 128, 107], [111, 107, 195], [111, 192, 128, 107], [111, 237, 160, 128, 107], [111, 195, 169, 226, 130, 172, 107]];
+		each(k : kinds) {
+		  raw := messages[k];
+		  sent := Byte->New[raw->Size()];
+		  each(i : raw) {
+		    sent[i] := raw[i]->As(Byte);
+		  };
+		  if(<>ws->WriteSocket(sent)) {
+		    Fail("/echo: {$kinds[k]}: the write failed");
+		  };
+		  got := ws->ReadSocketText();
+		  if(k = 8) {
+		    if(got = Nil) {
+		      Fail("/echo: {$kinds[k]}: valid text was refused");
+		    };
+		  }
+		  else {
+		    if(got <> Nil) {
+		      Fail("/echo: {$kinds[k]}: read as text");
+		    };
+		    if(ws->GetTextError() = Nil) {
+		      Fail("/echo: {$kinds[k]}: refused without saying why");
+		    };
+		  };
+		  if(<>ws->WriteSocket(sent)) {
+		    Fail("/echo: {$kinds[k]}: the second write failed");
+		  };
+		  whole := ws->ReadSocketBinary();
+		  if(whole = Nil | whole->Size() <> sent->Size()) {
+		    Fail("/echo: {$kinds[k]}: a binary read did not give the message whole");
+		  };
+		};
+
 		# an empty payload is in bounds
 		empty := Byte->New[0];
 		if(<>ws->WriteSocket(empty)) {

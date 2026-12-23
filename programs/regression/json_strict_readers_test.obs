@@ -1,0 +1,1013 @@
+# EXTRA_LIBS: json_stream,json_rpc,openai,gemini,ollama,anthropic,net,net_server,misc,json,cipher
+# TIMEOUT: 600
+#~
+What a server sends is read as JSON as Python's json.loads reads it: no comment, and no white space that JSON does not have.
+JsonParser reads a `//` comment and a form feed or vertical tab as white space, an extension that is for a document a person writes
+(a configuration, a schema, an example). A reply is not one, and a comment after the document of a reply would hide what
+follows it. Every reader of a reply uses the strict mode (JsonParser->TextToElementStrict, BytesToElementStrict, Strict(true)):
+
+ * the replies of Anthropic, Gemini, Ollama and OpenAI over HTTP (a comment before, after and inside the reply, a form feed)
+ * the events of the streams of all seven readers (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama
+   generate and chat): a comment before, after and inside one event (an event of a server-sent stream may have its data on
+   several lines), at the first, a middle and the last event; and the bytes of an event that hold a NUL or are not UTF-8
+ * NaN, Infinity and -Infinity (the three spellings that Python's json.loads reads as numbers) in a member of every reply and every
+   stream (read exactly where 1.5 is read), and nan, Infinit, +Infinity, -NaN and the like (refused, as Python refuses them)
+ * the JSON-RPC client (a reply with a comment after it) and server (a request with a comment, or a form feed, in it)
+
+Each case is also read by the default parser, to show that it would have taken the text. The documents a person writes still
+take comments (json_parse_strings, json_control_chars). The corpus that compares the strict mode with Python is
+json_python_differential_test.
+~#
+
+use Collection;
+use System.IO.Filesystem;
+use System.IO.Net;
+use Data.JSON;
+use Data.JSON.Stream;
+use Web.HTTP;
+use API.Google.Gemini;
+
+class Fixture {
+	@response : static : Byte[];
+
+	function : Set(response : Byte[]) ~ Nil {
+		@response := response;
+	}
+
+	function : Get() ~ Byte[] {
+		return @response;
+	}
+}
+
+# a request is read (head and any body) and the fixture's bytes are the reply
+class PlainMock from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("plain-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class TlsMock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("tls-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+# the other end of a socket: it writes the fixture and closes
+class Pump from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("pump");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+# a JSON-RPC server: it reads the request, and answers with the id the request carried
+class RpcPump from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("rpc-pump");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			line := client->ReadLine();
+			id := 1;
+			if(line <> Nil) {
+				request := JsonParser->TextToElement(line);
+				if(request <> Nil & request->Has("id")) {
+					id := request->Get("id")->GetInt();
+				};
+			};
+
+			before := "{\"jsonrpc\":\"2.0\",\"result\":7,\"id\":{$id}}"->ToByteArray();
+			after := Fixture->Get();
+			reply := Byte->New[before->Size() + after->Size()];
+			Runtime->Copy(reply, 0, before, 0, before->Size());
+			Runtime->Copy(reply, before->Size(), after, 0, after->Size());
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class ServerThread from System.Concurrency.Thread {
+	@server : Data.JSON.RPC.Server;
+
+	New(server : Data.JSON.RPC.Server) {
+		Parent("rpc");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		@server->Process();
+	}
+}
+
+class StrictReadersTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@plain_port : static : Int;
+	@tls_port : static : Int;
+	@rpc_port : static : Int;
+	@cert : static : String;
+	@raw : static : Bool;
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	function : Join(first : Byte[], second : Byte[]) ~ Byte[] {
+		joined := Byte->New[first->Size() + second->Size()];
+		Runtime->Copy(joined, 0, first, 0, first->Size());
+		Runtime->Copy(joined, first->Size(), second, 0, second->Size());
+		return joined;
+	}
+
+	function : Reply(body : Byte[], type : String) ~ Byte[] {
+		head := "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\nContent-Length: {$body->Size()}\r\nConnection: close\r\n\r\n"->ToByteArray();
+		reply := Byte->New[head->Size() + body->Size()];
+		Runtime->Copy(reply, 0, head, 0, head->Size());
+		Runtime->Copy(reply, head->Size(), body, 0, body->Size());
+		return reply;
+	}
+
+	function : Hex(text : String) ~ Byte[] {
+		values := Vector->New()<IntRef>;
+		high := -1;
+		each(i : text) {
+			c := text->Get(i);
+			n := -1;
+			if(c >= '0' & c <= '9') {
+				n := c->As(Int) - '0'->As(Int);
+			}
+			else if(c >= 'a' & c <= 'f') {
+				n := c->As(Int) - 'a'->As(Int) + 10;
+			};
+			if(n >= 0) {
+				if(high < 0) {
+					high := n;
+				}
+				else {
+					values->AddBack(high * 16 + n);
+					high := -1;
+				};
+			};
+		};
+
+		bytes := Byte->New[values->Size()];
+		each(i : values) {
+			bytes[i] := values->Get(i)->Get()->As(Byte);
+		};
+		return bytes;
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Script(provider : Int) ~ Vector<String> {
+		events := Vector->New()<String>;
+		if(provider = 0) {
+			events->AddBack("{'type':'response.created','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'in_progress','output':[]}}");
+			events->AddBack("{'type':'response.output_item.added','output_index':1,'item':{'type':'function_call','id':'fc_c72'}}");
+			events->AddBack("{'type':'response.output_text.delta','delta':'Hel','item_id':'msg_c73','output_index':0,'content_index':0}");
+			events->AddBack("{'type':'response.output_text.delta','delta':'lo','item_id':'msg_c73','output_index':0,'content_index':0}");
+			events->AddBack("{'type':'response.function_call_arguments.delta','delta':'{\\'city\\':','item_id':'fc_c72','output_index':1}");
+			events->AddBack("{'type':'response.function_call_arguments.delta','delta':'\\'Cairo\\'}','item_id':'fc_c72','output_index':1}");
+			events->AddBack("{'type':'response.completed','response':{'id':'resp_c71','object':'response','created_at':1700041,'model':'mdl-r7','status':'completed','output':[{'type':'message','id':'msg_c73','role':'assistant','content':[{'type':'output_text','text':'Hello','annotations':[]}]},{'type':'function_call','id':'fc_c72','name':'fn_c75','call_id':'call_c74','arguments':'{\\'city\\':\\'Cairo\\'}','status':'completed'}],'usage':{'input_tokens':4243,'output_tokens':5167,'total_tokens':9410}}}");
+		}
+		else if(provider = 1) {
+			events->AddBack("{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[{'index':0,'delta':{'role':'assistant','content':'Hi'},'finish_reason':null}]}");
+			events->AddBack("{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'id':'call_c83','type':'function','function':{'name':'fn_c84','arguments':'{\\'q\\':'}}]},'finish_reason':null}]}");
+			events->AddBack("{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'function':{'arguments':'\\'x\\'}'}}]},'finish_reason':null}]}");
+			events->AddBack("{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[{'index':0,'delta':{},'finish_reason':'tool_calls'}]}");
+			events->AddBack("{'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[],'usage':{'prompt_tokens':4243,'completion_tokens':5167,'total_tokens':9410}}");
+		}
+		else if(provider = 2) {
+			events->AddBack("{'type':'message_start','message':{'id':'msg_c91','model':'mdl-c92','usage':{'input_tokens':4243,'output_tokens':11}}}");
+			events->AddBack("{'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}}");
+			events->AddBack("{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'Hel'}}");
+			events->AddBack("{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'lo'}}");
+			events->AddBack("{'type':'content_block_stop','index':0}");
+			events->AddBack("{'type':'content_block_start','index':1,'content_block':{'type':'tool_use','id':'toolu_c93','name':'fn_c94','input':{}}}");
+			events->AddBack("{'type':'content_block_delta','index':1,'delta':{'type':'input_json_delta','partial_json':'{\\'k\\':'}}");
+			events->AddBack("{'type':'content_block_delta','index':1,'delta':{'type':'input_json_delta','partial_json':'\\'v\\'}'}}");
+			events->AddBack("{'type':'content_block_stop','index':1}");
+			events->AddBack("{'type':'message_delta','delta':{'stop_reason':'tool_use'},'usage':{'output_tokens':5167}}");
+			events->AddBack("{'type':'message_stop'}");
+		}
+		else if(provider = 3) {
+			events->AddBack("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hel'}]},'index':0}],'responseId':'resp_c95','modelVersion':'mdl-c96'}");
+			events->AddBack("{'candidates':[{'content':{'role':'model','parts':[{'text':'lo'},{'functionCall':{'name':'fn_c98','args':{'a':7919}}}]},'finishReason':'STOP','citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':4,'uri':'https://c97.example/'}]}}],'usageMetadata':{'promptTokenCount':4243,'candidatesTokenCount':5167,'totalTokenCount':9410},'responseId':'resp_c95','modelVersion':'mdl-c96'}");
+		}
+		else if(provider = 4) {
+			events->AddBack("{'event_type':'interaction.created','interaction':{'id':'v1_c99','status':'in_progress'}}");
+			events->AddBack("{'event_type':'step.start','index':0,'step':{'type':'model_output','content':[{'type':'text','text':'He'}]}}");
+			events->AddBack("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'llo'}}");
+			events->AddBack("{'event_type':'step.stop','index':0}");
+			events->AddBack("{'event_type':'step.start','index':1,'step':{'type':'function_call','id':'call_c100','name':'fn_c101','arguments':{}}}");
+			events->AddBack("{'event_type':'step.delta','index':1,'delta':{'type':'arguments_delta','arguments':'{\\'z\\':7919}'}}");
+			events->AddBack("{'event_type':'step.stop','index':1}");
+			events->AddBack("{'event_type':'interaction.completed','interaction':{'id':'v1_c99','status':'requires_action','usage':{'total_tokens':9410}}}");
+		}
+		else if(provider = 5) {
+			events->AddBack("{'model':'mdl-c102','created_at':'2024-01-01T00:00:01Z','response':'Hi','done':false}");
+			events->AddBack("{'model':'mdl-c102','created_at':'2024-01-01T00:00:01Z','response':'','done':true,'done_reason':'stop','total_duration':70001,'load_duration':70002,'prompt_eval_count':4243,'prompt_eval_duration':70003,'eval_count':5167,'eval_duration':70004}");
+		}
+		else {
+			events->AddBack("{'model':'mdl-c102','created_at':'2024-01-01T00:00:01Z','message':{'role':'assistant','content':'Hi'},'done':false}");
+			events->AddBack("{'model':'mdl-c102','created_at':'2024-01-01T00:00:01Z','message':{'role':'assistant','content':''},'done':true,'done_reason':'stop','total_duration':70001,'load_duration':70002,'prompt_eval_count':4243,'prompt_eval_duration':70003,'eval_count':5167,'eval_duration':70004}");
+		};
+
+		return events;
+	}
+
+	function : EventName(provider : Int, json : String) ~ String {
+		type := "message";
+		parsed := JsonParser->TextToElement(Q(json));
+		if(parsed <> Nil & (provider = 0 | provider = 2)) {
+			named := parsed->Get("type");
+			if(named <> Nil) {
+				type := named->GetString();
+			};
+		};
+
+		return type;
+	}
+
+	function : Body(provider : Int, events : Vector<String>) ~ String {
+		body := "";
+		each(i : events) {
+			text := Q(events->Get(i));
+			if(provider = 0 | provider = 2) {
+				name := EventName(provider, events->Get(i));
+				body += "event: {$name}\ndata: {$text}\n\n";
+			}
+			else if(provider >= 5) {
+				body += "{$text}\n";
+			}
+			else {
+				body += "data: {$text}\n\n";
+			};
+		};
+		if(provider = 1) {
+			body += "data: [DONE]\n\n";
+		};
+
+		return body;
+	}
+
+	function : Frame(provider : Int, body : String) ~ Byte[] {
+		type := provider >= 5 ? "application/x-ndjson" : "text/event-stream";
+		size := body->ToByteArray()->Size();
+		return "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
+	}
+
+	function : Dump(provider : Int, body : String) ~ String {
+		if(<>@raw) {
+			Fixture->Set(Frame(provider, body));
+		};
+		if(provider = 0) {
+			API.OpenAI.EndPoint->SetLastError(Nil);
+			stream := API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			response := stream->GetResponse();
+			if(response = Nil | stream->IsFailed()) {
+				return Nil;
+			};
+			return "x";
+		};
+
+		if(provider = 1) {
+			API.OpenAI.EndPoint->SetLastError(Nil);
+			messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+			tools := JsonParser->TextToElement("[]");
+			chat := API.OpenAI.Chat.Completion->StreamWithTools("m", messages, tools, -1, API.OpenAI.Responses.ReasoningEffort->NA, "test-key");
+			if(chat = Nil) {
+				return Nil;
+			};
+			while(chat->HasNext()) {
+				chat->Next();
+			};
+			completion := chat->GetCompletion();
+			if(completion = Nil | chat->IsFailed()) {
+				return Nil;
+			};
+			return "x";
+		};
+
+		if(provider = 2) {
+			API.Anthropic.EndPoint->SetLastError(Nil);
+			chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
+			stream := chat->Stream("hello", Nil);
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			told := stream->GetReply();
+			if(told = Nil) {
+				return Nil;
+			};
+			return "x";
+		};
+
+		if(provider = 3) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+			stream := API.Google.Gemini.Model->StreamContent("gemini-3.8-flash", content, "test-key");
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			candidate := stream->GetCandidate();
+			if(candidate = Nil | API.Google.Gemini.EndPoint->GetLastError() <> Nil) {
+				return Nil;
+			};
+			return "x";
+		};
+
+		if(provider = 4) {
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			request := API.Google.Gemini.InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+			stream := API.Google.Gemini.Interaction->Stream(request, "test-key");
+			if(stream = Nil) {
+				return Nil;
+			};
+			pieces := "";
+			while(stream->HasNext()) {
+				pieces += stream->Next() + "~";
+			};
+			interaction := stream->GetInteraction();
+			if(interaction = Nil | API.Google.Gemini.EndPoint->GetLastError() <> Nil) {
+				return Nil;
+			};
+			return "x";
+		};
+
+		API.Ollama.EndPoint->SetLastError(Nil);
+		reply : API.Ollama.Reply := Nil;
+		if(provider = 5) {
+			stream := API.Ollama.Completion->GenerateStream("m", "greet", Nil);
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			reply := stream->GetReply();
+		}
+		else {
+			stream := API.Ollama.Chat->New("m", false)->Stream("hi");
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			reply := stream->GetReply();
+		};
+		if(reply = Nil | API.Ollama.EndPoint->GetLastError() <> Nil | <>reply->IsDone()) {
+			return Nil;
+		};
+
+		return "x";
+	}
+
+	function : JsonFrame(body : String) ~ Byte[] {
+		size := body->Size();
+		return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
+	}
+
+	function : Anthropic(body : Byte[]) ~ Bool {
+		API.Anthropic.EndPoint->SetLastError(Nil);
+		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
+		return chat->Send("hello") <> Nil;
+	}
+
+	function : Gemini(body : Byte[]) ~ Bool {
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+		candidates := API.Google.Gemini.Model->GenerateContent("gemini-3.8-flash", content, "test-key");
+		return candidates <> Nil;
+	}
+
+	function : Ollama(body : Byte[]) ~ Bool {
+		API.Ollama.EndPoint->SetLastError(Nil);
+		return API.Ollama.Completion->Generate("m", "hi") <> Nil;
+	}
+
+	function : OpenAiChat(body : Byte[]) ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		return API.OpenAI.Chat.Completion->Complete("m", Pair->New("user", "hi")<String, String>, "test-key") <> Nil;
+	}
+
+	function : OpenAiTranscribe(body : Byte[]) ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		return API.OpenAI.Audio.Transcription->Transcribe("a.wav", "pcm"->ToByteArray(), "gpt-transcribe", "test-key") <> Nil;
+	}
+
+	function : OpenAiTranscribeJson(body : Byte[]) ~ Bool {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		return API.OpenAI.Audio.Transcription->TranscribeJson("a.wav", "pcm"->ToByteArray(), "gpt-transcribe", Nil, Nil, Nil, "test-key") <> Nil;
+	}
+
+	function : Check(who : String, name : String, took : Bool, want : Bool) ~ Nil {
+		@checks += 1;
+		if(took <> want) {
+			said := took ? "read" : "refused";
+			should := want ? "read" : "refused";
+			"  [FAIL] {$who}: {$name}: {$said}, should be {$should}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : ProviderName(provider : Int) ~ String {
+		names := ["OpenAI Responses", "OpenAI chat", "Anthropic", "Gemini content", "Gemini interactions", "Ollama generate", "Ollama chat"];
+		return names[provider];
+	}
+
+	# ----- the replies
+
+	# the document with a comment, or white space that JSON does not have, at the given place
+	function : Variant(doc : String, which : Int) ~ String {
+		if(which = 0) {
+			return doc;
+		};
+		if(which = 1) {
+			return doc + " // {\"error\":{\"message\":\"no\"}}";
+		};
+		if(which = 2) {
+			return "// note\n" + doc;
+		};
+		if(which = 3) {
+			return "{ // note\n" + doc->SubString(1, doc->Size() - 1);
+		};
+		if(which = 4) {
+			return doc + "\n// {\"error\":1}\n";
+		};
+		if(which = 5) {
+			return doc + "\f";
+		};
+		if(which = 6) {
+			return VT() + doc;
+		};
+		if(which = 8) {
+			return "\uFEFF" + doc;
+		};
+		if(which = 9) {
+			return "\uFEFF\uFEFF" + doc;
+		};
+		if(which = 10) {
+			return doc + "\uFEFF";
+		};
+		# the white space that JSON has: a space, a tab, a line feed and a carriage return
+		return " \t\r\n" + doc + " \r\n";
+	}
+
+	# a vertical tab
+	function : VT() ~ String {
+		return Hex("0b")->ToString();
+	}
+
+	function : VariantName(which : Int) ~ String {
+		names := ["the whole reply", "a comment after the reply", "a comment line before the reply", "a comment inside the reply", "a comment line after the reply",
+			"a form feed after the reply", "a vertical tab before the reply", "the white space that JSON has",
+			"a byte order mark before the reply", "two byte order marks before the reply", "a byte order mark after the reply"];
+		return names[which];
+	}
+
+	function : Replies() ~ Nil {
+		"-- the replies of the AI libraries"->PrintLine();
+		valid := String->New[6];
+		valid[0] := "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+		valid[1] := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}";
+		valid[2] := "{\"model\":\"m\",\"created_at\":\"2024-01-01T00:00:00Z\",\"response\":\"hi\",\"done\":true,\"done_reason\":\"stop\"}";
+		valid[3] := "{\"id\":\"c1\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
+		valid[4] := "{\"text\":\"hi\"}";
+		valid[5] := "{\"text\":\"hi\",\"languages\":[{\"code\":\"en\"}]}";
+		names := ["Anthropic", "Gemini", "Ollama", "OpenAI chat", "OpenAI Transcribe", "OpenAI TranscribeJson"];
+		none : Byte[];
+		each(who : 6) {
+			each(which : 11) {
+				text := Variant(valid[who], which);
+				Fixture->Set(Reply(text->ToByteArray(), "application/json"));
+				took := false;
+				if(who = 0) {
+					took := Anthropic(none);
+				}
+				else if(who = 1) {
+					took := Gemini(none);
+				}
+				else if(who = 2) {
+					took := Ollama(none);
+				}
+				else if(who = 3) {
+					took := OpenAiChat(none);
+				}
+				else if(who = 4) {
+					took := OpenAiTranscribe(none);
+				}
+				else {
+					took := OpenAiTranscribeJson(none);
+				};
+				# a byte order mark is skipped once, at the start of the bytes: the reply is text on the wire, bytes to the reader
+				Check(names[who], VariantName(which), took, which = 0 | which = 7 | which = 8);
+				# the default parser would have read it (text with U+FEFF in front is refused by it)
+				Check("the default parser", names[who] + ": " + VariantName(which), JsonParser->TextToElement(text) <> Nil, which < 8);
+			};
+		};
+	}
+
+	# ----- the events of a stream
+
+	# the stream, with one event changed: mode 1 a comment after its document, 2 a comment before it, 3 a comment inside it (an
+	# event of a server-sent stream may have its data on several lines; a line of a JSON Lines stream is one line)
+	function : Mutated(provider : Int, events : Vector<String>, at : Int, mode : Int) ~ String {
+		sse := provider < 5;
+		out := "";
+		each(i : events) {
+			text := Q(events->Get(i));
+			name := EventName(provider, events->Get(i));
+			if(sse) {
+				if(provider = 0 | provider = 2) {
+					out += "event: {$name}\n";
+				};
+				if(i = at & mode = 1) {
+					out += "data: {$text} // note\n\n";
+				}
+				else if(i = at & mode = 2) {
+					out += "data: // note\ndata: {$text}\n\n";
+				}
+				else if(i = at & mode = 3) {
+					rest := text->SubString(1, text->Size() - 1);
+					out += "data: {\ndata: // note\ndata: {$rest}\n\n";
+				}
+				else {
+					out += "data: {$text}\n\n";
+				};
+			}
+			else {
+				if(i = at & mode = 1) {
+					out += "{$text} // note\n";
+				}
+				else {
+					out += "{$text}\n";
+				};
+			};
+		};
+		if(provider = 1) {
+			out += "data: [DONE]\n\n";
+		};
+
+		return out;
+	}
+
+	# the text of the event as the default parser would be given it
+	function : Joined(text : String, mode : Int) ~ String {
+		if(mode = 1) {
+			return text + " // note";
+		};
+		if(mode = 2) {
+			return "// note\n" + text;
+		};
+		return "{\n// note\n" + text->SubString(1, text->Size() - 1);
+	}
+
+	function : Reads(provider : Int, body : String) ~ Bool {
+		@raw := false;
+		return Dump(provider, body) <> Nil;
+	}
+
+	function : ReadsBytes(provider : Int, bytes : Byte[]) ~ Bool {
+		type := provider >= 5 ? "application/x-ndjson" : "text/event-stream";
+		head := "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\nContent-Length: {$bytes->Size()}\r\nConnection: close\r\n\r\n"->ToByteArray();
+		Fixture->Set(Join(head, bytes));
+		@raw := true;
+		took := Dump(provider, "") <> Nil;
+		@raw := false;
+		return took;
+	}
+
+	function : Streams() ~ Nil {
+		each(provider : 7) {
+			who := ProviderName(provider);
+			"-- {$who}: a stream"->PrintLine();
+			events := Script(provider);
+			Check(who, "the stream as it is", Reads(provider, Body(provider, events)), true);
+
+			# one UTF-8 byte order mark before the stream is not part of it (as Python's json.loads(bytes) and the SSE specification have it);
+			# a second one, or one in the middle of the stream, is a stray character
+			stream_bytes := Body(provider, events)->ToByteArray();
+			Check(who, "a byte order mark before the stream", ReadsBytes(provider, Join(Hex("ef bb bf"), stream_bytes)), true);
+			if(provider >= 5) {
+				# a JSON Lines stream: its first line starts with the second mark, which is no JSON. (A server-sent stream reads that line as a field it
+				# does not know, which its specification has it ignore.)
+				Check(who, "two byte order marks before the stream", ReadsBytes(provider, Join(Hex("ef bb bf ef bb bf"), stream_bytes)), false);
+			};
+
+			places := Vector->New()<IntRef>;
+			places->AddBack(0);
+			if(events->Size() > 2) {
+				places->AddBack(events->Size() / 2);
+			};
+			places->AddBack(events->Size() - 1);
+			last_mode := provider < 5 ? 3 : 1;
+			each(p : places) {
+				at := places->Get(p)->Get();
+				for(mode := 1; mode <= last_mode; mode += 1;) {
+					kind := mode = 1 ? "after" : (mode = 2 ? "before" : "inside");
+					name := "a comment {$kind} the data of event {$at}";
+					Check("the default parser", who + ": " + name, JsonParser->TextToElement(Joined(Q(events->Get(at)), mode)) <> Nil, true);
+					Check(who, name, Reads(provider, Mutated(provider, events, at, mode)), false);
+				};
+			};
+
+			# the bytes of an event: a NUL (in the document, after it, with an error document after it) and bytes that are not UTF-8
+			whole := Body(provider, events);
+			event := Q(events->Get(events->Size() - 1));
+			where := whole->Find(event);
+			if(where < 0) {
+				"  [FAIL] {$who}: the last event is not in the stream"->PrintLine();
+				@failures += 1;
+				continue;
+			};
+			before := whole->SubString(0, where)->ToByteArray();
+			middle := event->ToByteArray();
+			after := whole->SubString(where + event->Size(), whole->Size() - where - event->Size())->ToByteArray();
+			injected := ["a NUL in the document", "a NUL after the document", "a NUL and an error document after the document", "a continuation byte in the document", "a sequence cut short after the document"];
+			each(k : injected) {
+				bytes : Byte[];
+				if(k = 0) {
+					bytes := Join(Join(Join(before, middle->Size() > 1 ? Hex("7b 00") : Hex("00")), middle->Size() > 1 ? Subset(middle, 1) : middle), after);
+				}
+				else if(k = 1) {
+					bytes := Join(Join(Join(before, middle), Hex("00")), after);
+				}
+				else if(k = 2) {
+					bytes := Join(Join(Join(Join(before, middle), Hex("00")), "{\"error\":1}"->ToByteArray()), after);
+				}
+				else if(k = 3) {
+					bytes := Join(Join(Join(before, Hex("7b 80")), Subset(middle, 1)), after);
+				}
+				else {
+					bytes := Join(Join(Join(before, middle), Hex("c3")), after);
+				};
+				Check(who, injected[k], ReadsBytes(provider, bytes), false);
+			};
+		};
+	}
+
+	function : Subset(bytes : Byte[], start : Int) ~ Byte[] {
+		part := Byte->New[bytes->Size() - start];
+		Runtime->Copy(part, 0, bytes, start, part->Size());
+		return part;
+	}
+
+	# ----- JSON-RPC
+
+	function : Rpc() ~ Nil {
+		"-- JSON-RPC client"->PrintLine();
+		client := Data.JSON.RPC.Client->New("127.0.0.1", @rpc_port);
+		params := JsonParser->TextToElement("{}");
+		# the reply is a whole document, then what each case adds on the same line
+		tails := String->New[7];
+		tails[0] := "";
+		tails[1] := " ";
+		tails[2] := " \t";
+		tails[3] := " // note";
+		tails[4] := " // {\"error\":1}";
+		tails[5] := "\f";
+		tails[6] := VT();
+		names := ["nothing", "a space", "a space and a tab", "a comment", "a comment that is an error document", "a form feed", "a vertical tab"];
+		each(i : tails) {
+			tail := String->New(tails[i]);
+			tail += "\n";
+			Fixture->Set(tail->ToByteArray());
+			result := client->Call("m", params);
+			Check("Data.JSON.RPC.Client", "a reply followed by " + names[i], result <> Nil, i <= 2);
+			whole := "{\"jsonrpc\":\"2.0\",\"result\":7,\"id\":1}";
+			whole += tails[i];
+			Check("the default parser", "a reply followed by " + names[i], JsonParser->TextToElement(whole) <> Nil, true);
+		};
+
+		"-- JSON-RPC server"->PrintLine();
+		funcs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;
+		funcs->Insert("add", Func2Ref->New(\(JsonElement) ~ JsonElement : (p) => JsonElement->New(p->Get("a")->GetInt() + p->Get("b")->GetInt()))<JsonElement, JsonElement>);
+		server := Data.JSON.RPC.Server->New(funcs, 0);
+		ServerThread->New(server)->Execute(Nil);
+		waited := 0;
+		while(<>server->IsListening() & waited < 10000) {
+			System.Concurrency.Thread->Sleep(10);
+			waited += 10;
+		};
+		port := server->GetPort();
+		request := "{\"jsonrpc\":\"2.0\",\"method\":\"add\",\"params\":{\"a\":1,\"b\":2},\"id\":1}";
+		sent := String->New[6];
+		sent[0] := request;
+		sent[1] := request + " // note";
+		sent[2] := "// note\n" + request;
+		sent[3] := "\f" + request;
+		sent[4] := "{ // note\n" + request->SubString(1, request->Size() - 1);
+		sent[5] := " \t" + request + " \t";
+		sent_names := ["a request", "a comment after it", "a comment line before it", "a form feed before it", "a comment inside it", "a space and a tab around it"];
+		each(i : sent) {
+			socket := System.IO.Net.TCPSocket->New("127.0.0.1", port);
+			socket->SetRecvTimeout(5000);
+			message := String->New(sent[i]);
+			message += "\n";
+			socket->WriteBuffer(message->ToByteArray());
+			line := ByteBuffer->New();
+			one := Byte->New[1];
+			while(socket->ReadBuffer(0, 1, one) = 1 & one[0] <> 10) {
+				line->Append(one[0]);
+			};
+			socket->Close();
+			said := String->New(line->ToByteArray()->ToUnicode());
+			Check("Data.JSON.RPC.Server", sent_names[i], said->Has("\"result\":3"), i = 0 | i = 5);
+			if(i > 0 & i <> 5) {
+				Check("Data.JSON.RPC.Server", sent_names[i] + " is answered with a parse error", said->Has("-32700"), true);
+			};
+		};
+	}
+
+
+	# ----- NaN, Infinity and -Infinity, which Python's json.loads reads as numbers: the strict mode reads them where it reads a number
+
+	function : NumberReaders() ~ Nil {
+		"-- NaN, Infinity and -Infinity where a number may stand"->PrintLine();
+		valid := String->New[6];
+		valid[0] := "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+		valid[1] := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\"}]}";
+		valid[2] := "{\"model\":\"m\",\"created_at\":\"2024-01-01T00:00:00Z\",\"response\":\"hi\",\"done\":true,\"done_reason\":\"stop\"}";
+		valid[3] := "{\"id\":\"c1\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
+		valid[4] := "{\"text\":\"hi\"}";
+		valid[5] := "{\"text\":\"hi\",\"languages\":[{\"code\":\"en\"}]}";
+		names := ["Anthropic", "Gemini", "Ollama", "OpenAI chat", "OpenAI Transcribe", "OpenAI TranscribeJson"];
+		none : Byte[];
+		# a member that no reader knows, with each value in turn: the three constants are read exactly where 1.5 is
+		slots := ["1.5", "NaN", "Infinity", "-Infinity", "nan", "Infinit", "+Infinity", "-NaN", "NAN", "inf", "Infinityx", "-Infinityx"];
+		each(who : 6) {
+			verdicts := Bool->New[slots->Size()];
+			each(s : slots) {
+				doc := valid[who]->SubString(0, valid[who]->Size() - 1);
+				doc += ",\"zz\":";
+				doc += slots[s];
+				doc += "}";
+				Fixture->Set(Reply(doc->ToByteArray(), "application/json"));
+				if(who = 0) { verdicts[s] := Anthropic(none); }
+				else if(who = 1) { verdicts[s] := Gemini(none); }
+				else if(who = 2) { verdicts[s] := Ollama(none); }
+				else if(who = 3) { verdicts[s] := OpenAiChat(none); }
+				else if(who = 4) { verdicts[s] := OpenAiTranscribe(none); }
+				else { verdicts[s] := OpenAiTranscribeJson(none); };
+			};
+			Check(names[who], "a number is read in a member nobody knows", verdicts[0], true);
+			each(s : slots) {
+				if(s > 0) {
+					Check(names[who], "zz: " + slots[s], verdicts[s], s <= 3);
+				};
+			};
+		};
+
+		each(provider : 7) {
+			who := ProviderName(provider);
+			events := Script(provider);
+			event := Q(events->Get(events->Size() - 1));
+			verdicts := Bool->New[slots->Size()];
+			each(s : slots) {
+				changed := event->SubString(0, event->Size() - 1);
+				changed += ",\"zz\":";
+				changed += slots[s];
+				changed += "}";
+				verdicts[s] := Reads(provider, Body(provider, events)->ReplaceAll(event, changed));
+			};
+			# the reader of OpenAI chat refuses a member it does not know in its last event, whatever the value
+			if(verdicts[0]) {
+				each(s : slots) {
+					if(s > 0) {
+						Check(who, "stream zz: " + slots[s], verdicts[s], s <= 3);
+					};
+				};
+			}
+			else {
+				each(s : slots) {
+					Check(who, "stream zz: " + slots[s] + " is not read where 1.5 is not", verdicts[s], false);
+				};
+			};
+		};
+
+		"-- JSON-RPC server"->PrintLine();
+		funcs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;
+		funcs->Insert("add", Func2Ref->New(\(JsonElement) ~ JsonElement : (p) => JsonElement->New(p->Get("a")->GetInt() + p->Get("b")->GetInt()))<JsonElement, JsonElement>);
+		server := Data.JSON.RPC.Server->New(funcs, 0);
+		ServerThread->New(server)->Execute(Nil);
+		waited := 0;
+		while(<>server->IsListening() & waited < 10000) {
+			System.Concurrency.Thread->Sleep(10);
+			waited += 10;
+		};
+		port := server->GetPort();
+		each(s : slots) {
+			message := "{\"jsonrpc\":\"2.0\",\"method\":\"add\",\"params\":{\"a\":";
+			message += slots[s];
+			message += ",\"b\":2},\"id\":1}\n";
+			socket := System.IO.Net.TCPSocket->New("127.0.0.1", port);
+			socket->SetRecvTimeout(5000);
+			socket->WriteBuffer(message->ToByteArray());
+			line := ByteBuffer->New();
+			one := Byte->New[1];
+			while(socket->ReadBuffer(0, 1, one) = 1 & one[0] <> 10) {
+				line->Append(one[0]);
+			};
+			socket->Close();
+			said := String->New(line->ToByteArray()->ToUnicode());
+			Check("Data.JSON.RPC.Server", "a parameter " + slots[s], said->Has("\"result\""), s <= 3);
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@cert := "json-strict-{$Runtime->GetProcessId()}-cert.pem";
+		key := "json-strict-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		plain := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>plain->Listen(8)) {
+			"  [FAIL] the plain server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@plain_port := plain->GetPort();
+		PlainMock->New(plain)->Execute(Nil);
+
+		rpc := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>rpc->Listen(8)) {
+			"  [FAIL] the RPC server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@rpc_port := rpc->GetPort();
+		RpcPump->New(rpc)->Execute(Nil);
+
+		secure := TCPSecureSocketServer->New(@cert, key, "", 0);
+		if(<>secure->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@tls_port := secure->GetPort();
+		TlsMock->New(secure)->Execute(Nil);
+
+		# the mock is self-signed and the keys are dummies
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		port := @tls_port;
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetCertificate(@cert);
+		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
+		API.Google.Gemini.EndPoint->SetCertificate(@cert);
+		plain_port := @plain_port;
+		API.Ollama.EndPoint->SetHost("http://127.0.0.1:{$plain_port}");
+
+		Replies();
+		Streams();
+		Rpc();
+		NumberReaders();
+
+		File->Delete(@cert);
+		File->Delete(key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} readings were wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: json_strict_readers_test ({$@checks} readings)"->PrintLine();
+		# the mock threads block in accept; end the process
+		Runtime->Exit(0);
+	}
+}

@@ -1393,7 +1393,8 @@ bundle Web.HTTP.Server {
 		~#
 		method : ParseParams() ~ Nil {
 			if(@content <> Nil & @request_params = Nil) {
-				@request_params := ParseQuery(@content->ToString());
+				# a body that holds a NUL or is not UTF-8 is no text: its text would end at the NUL and hide the rest
+				@request_params := ParseQuery(WebCommon->BytesToText(@content));
 			};
 		}
 
@@ -1509,8 +1510,8 @@ bundle Web.HTTP.Server {
 
 		#~
 		Gets the request body content as text. The text ends at a NUL byte and a byte sequence that is not
-		UTF-8 is dropped, so a body that is read as JSON should come from GetContentBytes() through
-		Data.JSON.JsonParser->BytesToText, which refuses both
+		UTF-8 is dropped, so a body that is read as text should come from GetContentText(), and one that is read as
+		JSON from GetContentBytes() through Data.JSON.JsonParser->BytesToText, which refuse both
 		@return request content
 
 		```
@@ -1539,6 +1540,28 @@ bundle Web.HTTP.Server {
 		~#
 		method : public : GetContentBytes() ~ Byte[] {
 			return @content;
+		}
+
+		#~
+		Gets the request body content as text, when it is text: it holds no NUL byte and is UTF-8. GetContent() ends its
+		text at a NUL and drops what is not UTF-8, so a form or a message that carries one would be read short and the rest of
+		it never seen. Use this for a body that a handler reads as text; a binary body (an upload) is read with GetContentBytes()
+		@return the text, an empty string for an empty body, Nil when there is no body or it is not text
+
+		```
+		# inside ProcessPost:
+		text := request->GetContentText();
+		if(text = Nil) {
+		  "the body is not text"->PrintLine();
+		};
+		```
+		~#
+		method : public : GetContentText() ~ String {
+			if(@content = Nil) {
+				return Nil;
+			};
+
+			return WebCommon->BytesToText(@content);
 		}
 
 		#~
@@ -4894,7 +4917,7 @@ bundle Web.HTTP.Server.MCP {
 
 			# the parser bounds nesting itself (64 levels), so a deeply nested
 			# body is a parse error rather than a stack overflow
-			parser := JsonParser->New(content);
+			parser := JsonParser->New(content)->Strict(true);
 			if(<>parser->Parse()) {
 				reason := parser->GetError();
 				reason := reason ?? "invalid JSON";
@@ -6314,7 +6337,7 @@ each(i : 3) {
 				if(post_response <> Nil) {
 					response_json : JsonElement;
 					if(post_response->GetContent() <> Nil) {
-						response_json := JsonParser->BytesToElement(post_response->GetContent());
+						response_json := JsonParser->BytesToElementStrict(post_response->GetContent());
 					};
 
 					if(response_json <> Nil & response_json->Has("access_token")) {
@@ -6431,7 +6454,7 @@ each(i : 3) {
 					# post_response->GetContent()->ToString()->PrintLine();
 					response_json : JsonElement;
 					if(post_response->GetContent() <> Nil) {
-						response_json := JsonParser->BytesToElement(post_response->GetContent());
+						response_json := JsonParser->BytesToElementStrict(post_response->GetContent());
 					};
 
 					if(response_json <> Nil & response_json->Has("access_token")) {

@@ -37,6 +37,13 @@ class AgentMock from HttpsRequestHandler {
         return false;
       };
 
+      if(key->StartsWith("comment-") | key->StartsWith("plain-")) {
+        text := "{\"id\":\"m9\",\"content\":[{\"type\":\"text\",\"text\":\"anthropic plain\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+        # a reply is read strictly: a comment after it is not JSON
+        response->SetCodeContent(200, key->StartsWith("comment-") ? text + " // {\"error\":{\"message\":\"x\"}}" : text);
+        return false;
+      };
+
       if(body->Find("tool_result") > -1) {
         version := request->GetHeader("anthropic-version");
         seen := body->Find("\"content\":\"42\"") > -1;
@@ -55,6 +62,12 @@ class AgentMock from HttpsRequestHandler {
         return false;
       };
 
+      if(auth->Find("comment-") > -1 | auth->Find("plain-") > -1) {
+        text := "{\"id\":\"c9\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"openai plain\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}";
+        response->SetCodeContent(200, auth->Find("comment-") > -1 ? text + " // {\"error\":{\"message\":\"x\"}}" : text);
+        return false;
+      };
+
       if(body->Find("\"role\":\"tool\"") > -1) {
         seen := body->Find("\"tool_call_id\":\"call_1\"") > -1;
         response->SetCodeContent(200, "{\"id\":\"c2\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"openai ok auth={$auth} tool_call_id_ok={$seen}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":6}}");
@@ -69,6 +82,12 @@ class AgentMock from HttpsRequestHandler {
       key := request->GetHeader("x-goog-api-key");
       if(key = Nil | key->StartsWith("bad-")) {
         response->SetCodeContent(400, "{\"error\":{\"code\":400,\"message\":\"API key not valid: {$key}\",\"status\":\"INVALID_ARGUMENT\"}}");
+        return false;
+      };
+
+      if(key->StartsWith("comment-") | key->StartsWith("plain-")) {
+        text := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"gemini plain\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":1,\"totalTokenCount\":2}}";
+        response->SetCodeContent(200, key->StartsWith("comment-") ? text + " // {\"error\":{\"message\":\"x\"}}" : text);
         return false;
       };
 
@@ -211,6 +230,13 @@ class AgentHttpTest {
     Check("a 401 ends the run with the provider's message", Same(result->GetStatus(), "error") & Has(result->GetError(), "authentication_error"));
     Check("the key the server echoed is masked", <>Has(result->GetError(), "bad-key-bbbb2222") & Has(result->GetError(), "[REDACTED]"));
     Check("the backend's error is masked too", <>Has(bad->GetLastError(), "bad-key-bbbb2222"));
+
+    plain := AnthropicBackend->New("claude-sonnet-5-5", "plain-key-1234")->SetBaseUrl("https://localhost:{$@port}/v1")->SetCertificate(cert);
+    result := Agent->New(plain, Registry())->Run("hello");
+    Check("a reply with no comment completes", result->IsCompleted());
+    commented := AnthropicBackend->New("claude-sonnet-5-5", "comment-key-5678")->SetBaseUrl("https://localhost:{$@port}/v1")->SetCertificate(cert);
+    result := Agent->New(commented, Registry())->Run("hello");
+    Check("a comment after the reply ends the run: it is not JSON", Same(result->GetStatus(), "error") & Has(result->GetError(), "not JSON"));
   }
 
   function : TestOpenAI(cert : String) ~ Nil {
@@ -227,6 +253,13 @@ class AgentHttpTest {
     result := Agent->New(bad, Registry())->Run("hello");
     Check("a 401 ends the run", Same(result->GetStatus(), "error") & Has(result->GetError(), "invalid_request_error"));
     Check("the key the server echoed is masked", <>Has(result->GetError(), "bad-key-dddd4444") & Has(result->GetError(), "[REDACTED]"));
+
+    plain := OpenAIBackend->New("gpt-5", "plain-key-1234")->SetBaseUrl("https://localhost:{$@port}/v1")->SetCertificate(cert);
+    result := Agent->New(plain, Registry())->Run("hello");
+    Check("a reply with no comment completes", result->IsCompleted());
+    commented := OpenAIBackend->New("gpt-5", "comment-key-5678")->SetBaseUrl("https://localhost:{$@port}/v1")->SetCertificate(cert);
+    result := Agent->New(commented, Registry())->Run("hello");
+    Check("a comment after the reply ends the run: it is not JSON", Same(result->GetStatus(), "error") & Has(result->GetError(), "not JSON"));
   }
 
   function : TestGemini(cert : String) ~ Nil {
@@ -243,6 +276,13 @@ class AgentHttpTest {
     result := Agent->New(bad, Registry())->Run("hello");
     Check("a 400 ends the run", Same(result->GetStatus(), "error") & Has(result->GetError(), "INVALID_ARGUMENT"));
     Check("the key the server echoed is masked", <>Has(result->GetError(), "bad-key-ffff6666"));
+
+    plain := GeminiBackend->New("gemini-x", "plain-key-1234")->SetBaseUrl("https://localhost:{$@port}/v1beta")->SetCertificate(cert);
+    result := Agent->New(plain, Registry())->Run("hello");
+    Check("a reply with no comment completes", result->IsCompleted());
+    commented := GeminiBackend->New("gemini-x", "comment-key-5678")->SetBaseUrl("https://localhost:{$@port}/v1beta")->SetCertificate(cert);
+    result := Agent->New(commented, Registry())->Run("hello");
+    Check("a comment after the reply ends the run: it is not JSON", Same(result->GetStatus(), "error") & Has(result->GetError(), "not JSON"));
   }
 
   function : TestUnreachable() ~ Nil {

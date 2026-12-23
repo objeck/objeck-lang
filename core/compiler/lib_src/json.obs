@@ -378,6 +378,10 @@ builder->Pop()->ToString()->PrintLine();
 	feed and vertical tab are white space, as space, tab, CR and LF are. White space of any kind that
 	String->Trim() takes off (a no-break space, say) is ignored before and after the document, and
 	nowhere inside it. Data.JSON.Stream.StreamParser reads the same documents, with no such limit on nesting.
+	These extensions are for a document that a person writes. What a server sends is read with
+	TextToElementStrict, BytesToElementStrict or Strict(true), which take none of them (no comment, white space of
+	four kinds, nothing trimmed), as Python's json.loads has it, with two differences: nesting is limited to 64 levels, and bytes must be
+	UTF-8, as RFC 8259 requires (Python's json.loads(bytes) also decodes UTF-16 and UTF-32, which are refused here as bytes that are not UTF-8).
 
 	```
 doc := Web.HTTP.HttpsClient->QuickGet(Web.HTTP.Url->New("https://dummyjson.com/carts"));
@@ -439,6 +443,13 @@ if(doc <> Nil) {
 		# true for model-generated text, where a raw control character in a string is read
 		@allow_control : Bool;
 
+		# true for a document a program sent (see Strict): no comment, white space of four kinds, nothing trimmed
+		@strict : Bool;
+		# the input as it came, before Trim(): what Strict() reads from
+		@source : String;
+		# true when the input was given as bytes: Strict() skips one leading UTF-8 byte order mark of bytes, and of nothing else
+		@from_bytes : Bool;
+
 		#~
 		Constructor. The text must hold no NUL and no unpaired surrogate, as the byte and character
 		constructors require: such an input is not read at all, Parse() fails and GetError() says why.
@@ -450,6 +461,7 @@ if(doc <> Nil) {
 				@input := Char->New[0];
 			}
 			else {
+				@source := stream_in;
 				# Trim() copies, and a document rarely has anything to trim: one that starts and
 				# ends with visible ASCII is read as it is
 				size := stream_in->Size();
@@ -481,6 +493,7 @@ if(doc <> Nil) {
 			else {
 				text := String->New();
 				text->Append(stream_in, 0, stream_in->Size());
+				@source := text;
 				@input := text->Trim()->ToCharArray();
 			};
 			CheckInput();
@@ -506,7 +519,9 @@ if(doc <> Nil) {
 				@input_error := "*** The input holds a NUL byte or bytes that are not UTF-8 ***";
 			}
 			else {
-				@input := stream_in->ToString()->Trim()->ToCharArray();
+				@source := stream_in->ToString();
+				@from_bytes := true;
+				@input := @source->Trim()->ToCharArray();
 			};
 			@input_index := 0;
 
@@ -701,6 +716,24 @@ if(doc <> Nil) {
 		}
 
 		#~
+		The bytes of a reply that a server sent, as text: BytesToText, except that one UTF-8 byte order mark (the bytes
+		EF BB BF) at the very start is left out, as the strict reading of bytes does (BytesToElementStrict, Python's
+		json.loads(bytes)). A reader that takes the text of a reply from here and reads it with TextToElementStrict
+		reads what BytesToElementStrict would read. A second mark, or one anywhere else, stays in the text, and the
+		strict reading refuses it.
+		@param bytes the bytes of the reply, Nil for none
+		@return the text, an empty string for no bytes, Nil if they hold a NUL byte or are not UTF-8
+		~#
+		function : BytesToReplyText(bytes : Byte[]) ~ String {
+			text := JsonParser->BytesToText(bytes);
+			if(text <> Nil & text->Size() > 0 & text->Get(0)->As(Int) = 65279) {
+				return text->SubString(1, text->Size() - 1);
+			};
+
+			return text;
+		}
+
+		#~
 		A file's text for a JSON reader: its bytes, read whole, after IsValidText (the file reader's own text
 		conversion ends at a NUL)
 		@param path the file
@@ -726,6 +759,48 @@ if(doc <> Nil) {
 		~#
 		function : BytesToElement(bytes : Byte[]) ~ JsonElement {
 			parser := JsonParser->New(bytes);
+			if(parser->Parse()) {
+				return parser->GetRoot();
+			};
+
+			return Nil;
+		}
+
+		#~
+		Parses the JSON text that a server or a program sent, as Python's json.loads reads a document. TextToElement
+		reads a document that a person may have written: a `//` comment to the end of a line is skipped wherever white space may stand, form
+		feed and vertical tab are white space, and the white space that String->Trim() takes off is ignored at both
+		ends. A reply on a network is not such a document: `{"ok":1} // {"error":"x"}` read as `{"ok":1}` and hid the
+		error. This entry point refuses a comment, takes only space, tab, line feed and carriage return as white space, and
+		trims nothing, so a no-break space or a byte order mark at the start is a stray character. Everything else is as
+		TextToElement has it. See Strict(). This is the text entry point: a document that starts with U+FEFF is refused, as
+		Python's json.loads(str) refuses it; BytesToElementStrict skips one UTF-8 byte order mark.
+		@param text JSON text a server sent
+		@return root document element, Nil if the text is not JSON (GetError of a parser made by hand says why)
+
+		```
+		elem := Data.JSON.JsonParser->TextToElementStrict("{\"ok\":1}");
+		```
+		~#
+		function : TextToElementStrict(text : String) ~ JsonElement {
+			parser := JsonParser->New(text)->Strict(true);
+			if(parser->Parse()) {
+				return parser->GetRoot();
+			};
+
+			return Nil;
+		}
+
+		#~
+		Parses JSON bytes the way TextToElementStrict parses text, after IsValidText, except that one UTF-8 byte order
+		mark (the bytes EF BB BF) at the very start is skipped, as Python's json.loads(bytes), the fetch API of JavaScript,
+		Json.NET and Jackson read it. A second mark, or one anywhere else, is refused. TextToElement and BytesToElement
+		(the default reading) refuse the mark.
+		@param bytes JSON bytes a server sent
+		@return root document element, Nil if the bytes hold a NUL byte, are not UTF-8 or are not JSON by the rules of Strict()
+		~#
+		function : BytesToElementStrict(bytes : Byte[]) ~ JsonElement {
+			parser := JsonParser->New(bytes)->Strict(true);
 			if(parser->Parse()) {
 				return parser->GetRoot();
 			};
@@ -770,6 +845,41 @@ if(doc <> Nil) {
 		~#
 		method : public : AllowControlCharacters(allow : Bool) ~ JsonParser {
 			@allow_control := allow;
+			return @self;
+		}
+
+		#~
+		Reads the input as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment is
+		an error (it was skipped), white space is space, tab, line feed and carriage return only (form feed, vertical tab and
+		the white space that String->Trim() took off are errors), and nothing is trimmed from either end of the input. A parser made from
+		bytes skips one UTF-8 byte order mark (EF BB BF) at the start, as Python's json.loads(bytes) does; one made from text refuses
+		U+FEFF there, as json.loads(str) does, and the default reading refuses it in both. NaN, Infinity
+		and -Infinity (exactly these spellings, as Python has them) are numbers, kept as the text they were written in: GetFloat() reads them as
+		the Float value (not a number, or an infinity) and ToString() writes them as they came. The default
+		stays as it was, for configuration files and anything else a person writes (it refuses all three). Use it for what a server sends: a
+		comment after a reply could hide an error from every check made on the reply. Call it before Parse().
+		@param strict true for the strict reading
+		@return this parser
+
+		```
+		parser := Data.JSON.JsonParser->New(body)->Strict(true);
+		if(<>parser->Parse()) {
+		  parser->GetError()->PrintLine();
+		};
+		```
+		~#
+		method : public : Strict(strict : Bool) ~ JsonParser {
+			if(strict & <>@strict & @source <> Nil & @input_error = Nil) {
+				source := @source;
+				# bytes that start with the UTF-8 byte order mark EF BB BF (U+FEFF as text) are read without it, once, as Python's
+				# json.loads(bytes) and the JSON readers of JavaScript, Json.NET and Jackson do; text that starts with U+FEFF is not bytes
+				if(@from_bytes & source->Size() > 0 & source->Get(0)->As(Int) = 65279) {
+					source := source->SubString(1, source->Size() - 1);
+				};
+				@input := source->ToCharArray();
+				CheckInput();
+			};
+			@strict := strict;
 			return @self;
 		}
 
@@ -1050,6 +1160,12 @@ if(doc <> Nil) {
 	 		};
 		}
 
+		# whether the word at the offset is one that Python's json.loads reads as a number: NaN or Infinity, in these spellings
+		method : IsConstantWord(offset : Int, len : Int) ~ Bool {
+			word := String->New(@input, offset, len);
+			return word->Equals("NaN") | word->Equals("Infinity");
+		}
+
 		method : native : Scan() ~ Nil {
 			# The digit and letter tests are written out rather than asked of Char->IsDigit
 			# and Char->IsChar: they are the same comparisons, and a call from compiled code
@@ -1066,12 +1182,16 @@ if(doc <> Nil) {
 						# skip whitespace
 						if(@input_index < @input->Size()) {
 							char := @input[@input_index];
-							while(@input_index < @input->Size() & (char = '\r' | char = '\n' | char = '\t' | char = ' ' | char = '\f' | char = '\v')) {
-								char := @input[++@input_index];
+							while(@input_index < @input->Size() & (char = '\r' | char = '\n' | char = '\t' | char = ' ' | (<>@strict & (char = '\f' | char = '\v')))) {
+								# a document that is not trimmed may end in white space: the last index is the end
+								@input_index += 1;
+								if(@input_index < @input->Size()) {
+									char := @input[@input_index];
+								};
 							};
 						};
-						# comment
-						if(@input_index + 1 < @input->Size() & @input[@input_index] = '/' & @input[@input_index + 1] = '/') {
+						# comment: a document a program sent has none
+						if(<>@strict & @input_index + 1 < @input->Size() & @input[@input_index] = '/' & @input[@input_index + 1] = '/') {
 							@input_index += 2;
 							while(@input_index < @input->Size() & (@input[@input_index] <> '\r' & @input[@input_index] <> '\n')) {
 								# update
@@ -1180,6 +1300,11 @@ if(doc <> Nil) {
 										};
 										AddToken(@null_token);
 									}
+									else if(@strict & (len = 3 | len = 8) & IsConstantWord(offset, len)) {
+										# Python's json.loads reads NaN and Infinity as numbers (RFC 8259 has none); the strict
+										# mode takes them as it does, and only in these spellings
+										AddToken(Token->New(Token->Type->FLOAT_NUM, String->New(@input, offset, len)));
+									}
 									else if(len > 0) {
 										# RFC 8259 has three bare words: true, false and null. Any other
 										# ('{a:1}', '[foo]') used to become a string; it is refused, and
@@ -1191,6 +1316,11 @@ if(doc <> Nil) {
 										AddToken(Token->New(Token->Type->IDENT, ""));
 									};
 								};
+							}
+							# -Infinity, which the strict mode reads as Python does
+							else if(@strict & @input_index + 8 < @input->Size() & @input[@input_index] = '-' & String->New(@input, @input_index + 1, 8)->Equals("Infinity")) {
+								AddToken(Token->New(Token->Type->FLOAT_NUM, "-Infinity"));
+								@input_index += 9;
 							}
 							# parse number
 							else if(@input_index < @input->Size() & ((@input[@input_index] >= '0' & @input[@input_index] <= '9') | @input[@input_index] = '-' | @input[@input_index] = '.')) {
@@ -1321,7 +1451,12 @@ if(doc <> Nil) {
 										# it is not mistaken for the end of the input, which is the
 										# value-less OTHER token below
 										stray := @input_index;
-										AddToken(Token->New(Token->Type->OTHER, "*** Unexpected character at offset {$stray} ***"));
+										if(@strict & @input[@input_index] = '/') {
+											AddToken(Token->New(Token->Type->OTHER, "*** A comment is not allowed at offset {$stray} ***"));
+										}
+										else {
+											AddToken(Token->New(Token->Type->OTHER, "*** Unexpected character at offset {$stray} ***"));
+										};
 									}
 								};
 								# update
@@ -1656,11 +1791,23 @@ obj->ToString()->PrintLine();
 		Constructor
 		@param value Json float value; written as the shortest text that reads back
 		as the same value ("1.2e-05", "0.1", "3.0"), not ToString's six decimals,
-		which wrote 1.2e-05 as 0.000012 and 1e-07 as 0.000000
+		which wrote 1.2e-05 as 0.000012 and 1e-07 as 0.000000. JSON has no number for NaN or an infinity, so
+		a Float that is not finite makes a null element, written as `null` (valid JSON, as JSON.stringify of
+		JavaScript writes it); it used to be written as `nan`, `inf` or `-inf`, which no JSON parser reads. This is
+		the one place a Float becomes JSON text (Add and Insert of a Float, and JsonBuilder's, call it). A number
+		that was read from the words NaN, Infinity or -Infinity by the strict mode (JsonParser->Strict) is another
+		matter: it keeps the text it was read from and is written as it was read
 		~#
 		New(value : Float) {
-			@type := JsonElement->JsonType->NUMBER;
-			@value := value->ToShortString();
+			# value - value is 0.0 for every finite number, and NaN for NaN and for both infinities
+			if(value - value <> 0.0) {
+				@type := JsonElement->JsonType->NULL;
+				@value := "";
+			}
+			else {
+				@type := JsonElement->JsonType->NUMBER;
+				@value := value->ToShortString();
+			};
 		}
 
 		#~

@@ -3118,6 +3118,7 @@ if(client->Connect()) {
 		}
 		@socket : TCPSocket;
 		@header : Byte[];
+		@text_error : String;
 		# application frames read while PingSocket waited for its Pong, handed out first by the next read
 		@pending : Vector<WebSocketPending>;
 		@pong_seen : Bool;
@@ -3487,7 +3488,9 @@ if(ws->Connect()) {
 		}
 
 		#~
-		Reads text from the web socket
+		Reads text from the web socket. A message that holds a NUL byte or bytes that are not UTF-8 is not text: a String
+		made from it would end at the NUL and drop the rest, and RFC 6455 section 5.6 requires a text message to be UTF-8, so
+		it is refused (the answer is Nil and GetTextError() says why). Read it with ReadSocketBinary() when it is data.
 		@return text read, Nil otherwise
 ```
 ws := Web.HTTP.WebSocket->New(Web.HTTP.Url->New("wss://echo.websocket.org"));
@@ -3500,12 +3503,26 @@ if(ws->Connect()) {
 ```
 		~#
 		method : public : ReadSocketText() ~ String {
+			@text_error := Nil;
 			data := ReadFrame();
 			if(data <> Nil) {
-				return String->New(data);
+				text := WebCommon->BytesToText(data);
+				if(text = Nil) {
+					@text_error := "the message holds a NUL byte or bytes that are not UTF-8";
+				};
+
+				return text;
 			};
 
 			return Nil;
+		}
+
+		#~
+		Why the last ReadSocketText() gave no text because of what it read
+		@return the reason, Nil when it gave text or failed for another reason (no message, a closed connection)
+		~#
+		method : public : GetTextError() ~ String {
+			return @text_error;
 		}
 
 		# One line of the handshake reply without its line ending, or Nil if the peer
