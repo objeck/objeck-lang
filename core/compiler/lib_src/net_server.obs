@@ -4926,7 +4926,7 @@ bundle Web.HTTP.Server.MCP {
 			};
 
 			# the parser keeps the last of two members of one name, so a request could say two things
-			if(System.Utility.JsonDuplicates->Find(content->ToString()) <> Nil) {
+			if(Data.JSON.JsonDuplicates->Find(content->ToString()) <> Nil) {
 				WriteError(McpRequestHandler->ErrorCode->PARSE_ERROR->As(Int), "Parse error: an object has a member twice", Nil, response, 400);
 				return false;
 			};

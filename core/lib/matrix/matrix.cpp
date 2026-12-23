@@ -496,7 +496,7 @@ extern "C" {
       APITools_SetObjectValue(context, 0, 0);
       return;
     }
-    size_t* lhs_data_ptr = lhs_matrix_obj ? (size_t*)*lhs_matrix_obj : nullptr; // pointer to double array
+    size_t* lhs_data_ptr = (size_t*)*lhs_matrix_obj; // pointer to double array
     Eigen::MatrixXd lhs_matrix = PtrToMatrix(lhs_data_ptr);
     if(!lhs_matrix.size()) {
       APITools_SetObjectValue(context, 0, 0);
@@ -531,7 +531,7 @@ extern "C" {
       APITools_SetObjectValue(context, 0, 0);
       return;
     }
-    size_t* lhs_data_ptr = lhs_matrix_obj ? (size_t*)*lhs_matrix_obj : nullptr; // pointer to double array
+    size_t* lhs_data_ptr = (size_t*)*lhs_matrix_obj; // pointer to double array
     Eigen::MatrixXd lhs_matrix = PtrToMatrix(lhs_data_ptr);
     if(!lhs_matrix.size()) {
       APITools_SetObjectValue(context, 0, 0);
@@ -543,7 +543,7 @@ extern "C" {
       std::wcerr << L">>> Attempting to dereference a 'Nil' memory element <<<" << std::endl;
       return;
     }
-    size_t* rhs_data_ptr = rhs_matrix_obj ? (size_t*)*rhs_matrix_obj : nullptr; // pointer to double array
+    size_t* rhs_data_ptr = (size_t*)*rhs_matrix_obj; // pointer to double array
     Eigen::MatrixXd rhs_matrix = PtrToMatrix(rhs_data_ptr);
     if(!rhs_matrix.size()) {
       APITools_SetObjectValue(context, 0, 0);

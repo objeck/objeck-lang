@@ -7130,7 +7130,7 @@ calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 		# stack, so the nesting depth of the text costs memory in proportion and nothing else.
 		function : IsStrictObject(text : String) ~ Bool {
 			# an object that has a member twice has lost one of them to the reader
-			if(System.Utility.JsonDuplicates->Find(text) <> Nil) {
+			if(Data.JSON.JsonDuplicates->Find(text) <> Nil) {
 				return false;
 			};
 			chars := text->ToCharArray();

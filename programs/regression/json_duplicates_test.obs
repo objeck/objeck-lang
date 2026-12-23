@@ -4,7 +4,7 @@
 A member that an object gives twice (gate 79). The shared JSON parser keeps the last of two members of one name, so a
 reader that parsed an AI reply with it lost the first without a word: an error object followed by a null one, a
 second text, a second usage. The readers now scan every reply, event and error body for such an object before they
-parse it, and refuse the text. This test holds the scanner (System.Utility.JsonDuplicates) to what it must find at
+parse it, and refuse the text. This test holds the scanner (Data.JSON.JsonDuplicates) to what it must find at
 every depth and in every spelling, and that it does not cry wolf, and it gives every reader of a whole reply a body
 with a duplicate. It also times the scan on a large body: the scan is linear.
 ~#
@@ -30,7 +30,7 @@ class JsonDuplicatesTest {
 	}
 
 	function : Found(name : String, text : String, member : String) ~ Nil {
-		got := System.Utility.JsonDuplicates->Find(Q(text));
+		got := Data.JSON.JsonDuplicates->Find(Q(text));
 		Check("{$name}: found", got <> Nil);
 		if(got <> Nil) {
 			Check("{$name}: the member is named {$member}", got->Equals(member));
@@ -38,7 +38,7 @@ class JsonDuplicatesTest {
 	}
 
 	function : Clean(name : String, text : String) ~ Nil {
-		got := System.Utility.JsonDuplicates->Find(Q(text));
+		got := Data.JSON.JsonDuplicates->Find(Q(text));
 		Check("{$name}: no duplicate", got = Nil);
 	}
 
@@ -75,8 +75,8 @@ class JsonDuplicatesTest {
 		Clean("an array of numbers", "[1,2,2,3]");
 		Clean("text that is not JSON", "nothing to scan");
 		Clean("an unclosed string", "{'a':1,'b");
-		Check("Nil text", System.Utility.JsonDuplicates->Find(Nil) = Nil);
-		Check("empty text", System.Utility.JsonDuplicates->Find("") = Nil);
+		Check("Nil text", Data.JSON.JsonDuplicates->Find(Nil) = Nil);
+		Check("empty text", Data.JSON.JsonDuplicates->Find("") = Nil);
 
 		Check("StrictJson refuses a duplicate", System.Utility.StrictJson->Parse(Q("{'a':1,'a':2}")) = Nil);
 		Check("StrictJson reads a body that has none", System.Utility.StrictJson->Parse(Q("{'a':1,'b':{'a':2}}")) <> Nil);
@@ -138,10 +138,10 @@ class JsonDuplicatesTest {
 		small := Body(2000);
 		large := Body(20000);
 		timer := System.Time.Timer->New(true);
-		Check("the small body has no duplicate", System.Utility.JsonDuplicates->Find(small) = Nil);
+		Check("the small body has no duplicate", Data.JSON.JsonDuplicates->Find(small) = Nil);
 		small_ms := (timer->GetElapsedTime() * 1000.0)->As(Int);
 		timer := System.Time.Timer->New(true);
-		Check("the large body has no duplicate", System.Utility.JsonDuplicates->Find(large) = Nil);
+		Check("the large body has no duplicate", Data.JSON.JsonDuplicates->Find(large) = Nil);
 		large_ms := (timer->GetElapsedTime() * 1000.0)->As(Int);
 		bytes := large->Size();
 		small_bytes := small->Size();
@@ -149,7 +149,7 @@ class JsonDuplicatesTest {
 		Check("the large body (10 times the small one) is not scanned in more than 40 times its time", large_ms <= 40 * (small_ms + 50));
 		Check("and not in more than 30 s", large_ms < 30000);
 		last := large->SubString(0, large->Size() - 1) + ",{\"a\":1,\"a\":2}]";
-		Check("a duplicate at the very end of the large body is found", (System.Utility.JsonDuplicates->Find(last) ?? "")->Equals("a"));
+		Check("a duplicate at the very end of the large body is found", (Data.JSON.JsonDuplicates->Find(last) ?? "")->Equals("a"));
 	}
 
 	function : Main(args : String[]) ~ Nil {
