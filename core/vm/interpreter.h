@@ -51,6 +51,13 @@
 
 #undef max
 
+// Kept out of the instruction handlers: what is rare must not cost what is not
+#ifdef _MSC_VER
+#define OBJECK_NOINLINE __declspec(noinline)
+#else
+#define OBJECK_NOINLINE __attribute__((noinline))
+#endif
+
 namespace Runtime {
   class Debugger;
   // The one debugger in the process, or nullptr. A free function because this
@@ -836,10 +843,10 @@ namespace Runtime {
     void ObjTypeOf(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void ObjInstCast(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void AsyncMthdCall(size_t* &op_stack, size_t* &stack_pos);
-    void ThreadJoin(size_t* &op_stack, size_t* &stack_pos);
+    OBJECK_NOINLINE void ThreadJoin(size_t* &op_stack, size_t* &stack_pos);
     void ThreadMutex(size_t* &op_stack, size_t* &stack_pos);
-    void CriticalStart(size_t* &op_stack, size_t* &stack_pos);
-    void CriticalEnd(size_t* &op_stack, size_t* &stack_pos);
+    OBJECK_NOINLINE void CriticalStart(size_t* &op_stack, size_t* &stack_pos);
+    OBJECK_NOINLINE void CriticalEnd(size_t* &op_stack, size_t* &stack_pos);
 
     void ProcessNewArray(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos, instructions::MemoryType elem_type);
     void ProcessNewByteArray(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
@@ -887,11 +894,11 @@ namespace Runtime {
     void ProcessLoadFloat(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void ProcessCopyFloat(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
 
-    void SharedLibraryLoad(StackInstr* instr);
-    void SharedLibraryUnload(StackInstr* instr, size_t* &stack_pos);
+    OBJECK_NOINLINE void SharedLibraryLoad(StackInstr* instr);
+    OBJECK_NOINLINE void SharedLibraryUnload(StackInstr* instr, size_t* &stack_pos);
     void SharedLibraryNilInstance(size_t* &stack_pos);
-    void InvalidHandle(size_t* &stack_pos);
-    void SharedLibraryCall(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
+    OBJECK_NOINLINE void InvalidHandle(size_t* &stack_pos);
+    OBJECK_NOINLINE void SharedLibraryCall(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void SharedLibraryCallbackFailure(size_t* &stack_pos);
     // Drops every thread's cache of resolved native entry points. Called
     // when a shared library is unloaded, so nothing keeps a pointer into it.
