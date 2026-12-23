@@ -267,6 +267,11 @@ mutating (to re-derive signatures), `--write-accepted FILE` writes a skeleton to
 `--no-accepted` accepts nothing. What still crashes, and why, is in
 [docs/design/OBE_TYPE_VERIFIER.md](../../docs/design/OBE_TYPE_VERIFIER.md).
 
+`--focus handles` puts every change where a native handle is kept (`File`, the sockets, locks,
+`Thread`, `DllProxy`, the classes of the native libraries): a number that was made up, the handle
+with a bit changed, another variable, or the handle of before a close or an open put back after it.
+Each must be a runtime error or do nothing; none may crash the VM.
+
 `--focus closures` puts every change where a lambda's captures are described: the size
 `NEW_FUNC_INST` asks for, the closure, instance and class declarations and sizes of a class
 record, a method's lambda flag, and the ids of captured variables and lambdas. With

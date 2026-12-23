@@ -204,7 +204,7 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     nothing bounded the recursion and it died in the OS (0xC00000FD, SIGSEGV)
     with no output. The same library also reads the VMContext it is handed:
     APITools_GetAbiVersion must report 1 and struct_size must cover every
-    field lib_api.h declares ("abi 1 1").
+    field lib_api.h declares ("abi 2 1").
  19. Transparent huge pages stay off the stacks of the threads the VM starts
     (Linux only). While vm_thread_stack_pages.obs holds 100 idle threads, every
     thread's 8 MB native stack carries the kernel's no-huge-page flag ("nh" in
@@ -774,7 +774,7 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     nothing bounded the recursion and it died in the OS (0xC00000FD, SIGSEGV)
     with no output. The same library also reads the VMContext it is handed:
     APITools_GetAbiVersion must report 1 and struct_size must cover every
-    field lib_api.h declares ("abi 1 1").
+    field lib_api.h declares ("abi 2 1").
  19. Transparent huge pages stay off the stacks of the threads the VM starts
     (Linux only). While vm_thread_stack_pages.obs holds 100 idle threads, every
     thread's 8 MB native stack carries the kernel's no-huge-page flag ("nh" in
@@ -2178,6 +2178,12 @@ def build_callback_library(out_dir, name="libobjk_callback_test", defines=()):
     return out, None
 
 
+def header_abi_version():
+    """APITOOLS_ABI_VERSION of core/vm/lib_api.h"""
+    with open(os.path.join(SCRIPT_DIR, "..", "..", "core", "vm", "lib_api.h"), encoding="utf-8") as f:
+        return int(re.search(r"#define\s+APITOOLS_ABI_VERSION\s+\(\(size_t\)(\d+)\)", f.read()).group(1))
+
+
 def check_native_abi_declaration(obc, obr, env, bin_dir):
     # ---- 33. a native library's optional ABI declaration is verified on load ----------
     # A library that exports objk_lib_abi (lib_api.h) is refused when it needs a newer
@@ -2186,8 +2192,7 @@ def check_native_abi_declaration(obc, obr, env, bin_dir):
     # library shipped today), load as before.
     root = os.path.dirname(os.path.dirname(SCRIPT_DIR))
     ver_num = int(re.search(r"#define\s+VER_NUM\s+(\d+)", open(os.path.join(root, "core", "shared", "version.h")).read()).group(1))
-    abi_ver = int(re.search(r"#define\s+APITOOLS_ABI_VERSION\s+\(\(size_t\)(\d+)\)",
-                            open(os.path.join(root, "core", "vm", "lib_api.h")).read()).group(1))
+    abi_ver = header_abi_version()
     scratch = tempfile.mkdtemp(prefix="objeck-abi-")
     try:
         native_dir = os.path.join(scratch, "lib", "native")
@@ -2259,8 +2264,8 @@ def check_native_callback_depth(obc, obr, env, bin_dir):
         # the VMContext a library is handed names its version and size, so a
         # library built against a newer lib_api.h can tell what an older VM lacks
         rc, out, err = run([obr, lib_flag, dest, "abi"], env=env, cwd=bin_dir)
-        check("a native library reads VMContext abi_version 1 and a struct_size covering its header",
-              rc == 0 and out.strip().endswith(b"abi 1 1"),
+        check("a native library reads the header's abi_version from VMContext and a struct_size covering its header",
+              rc == 0 and out.strip().endswith(b"abi %d 1" % header_abi_version()),
               f"rc={rc} out={out[-160:]!r} stderr={err[-300:]!r}")
 
         for label, flags in (("jit=off", ["--jit=off"]), ("default", []), ("jit=1", ["--jit=1"])):

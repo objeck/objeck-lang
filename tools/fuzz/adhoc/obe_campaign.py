@@ -21,6 +21,9 @@ land in the program's own classes (the ones that run), the rest anywhere.
 NEW_FUNC_INST asks for, the class record's closure, instance and class declarations and
 sizes (counts, types, ids; bytes flipped, put in and taken out), the method's lambda flag,
 the ids of captured variables and of the lambda; one to three changes to a mutant.
+--focus handles puts every change where a native handle is kept (File, the sockets, locks,
+Thread, DllProxy, and the native libraries' classes): a number made up, the handle with a bit
+changed, another variable, or the handle of before a close put back after it.
 --checker names a loader built with sanitizers (tools/fuzz/loader/build.sh --check): each
 mutant is loaded by it first, and a report or a hang there is a crash. An image it accepts
 must also hold what the loader promises of closures (closure_faults), or the mutant is a
@@ -516,7 +519,68 @@ def closures(rng, seed):
 
 _FIELD_OPS = {OP[n] for n in ("LOAD_INT_VAR", "LOAD_FUNC_VAR", "LOAD_FLOAT_VAR", "STOR_INT_VAR", "STOR_FUNC_VAR",
                               "STOR_FLOAT_VAR", "COPY_INT_VAR", "COPY_FLOAT_VAR")}
-FOCUS = {"closures": closures}
+# The classes that keep a native handle in an Int of their own, and where: the first variable,
+# or the second after a name
+_HANDLE_CLASSES = re.compile(r"^(System\.IO\.|System\.Concurrency\.|System\.API\.DllProxy$|System\.Diagnostics\.Analysis$|"
+                             r"Game\.SDL2\.|Database\.ODBC\.|API\.OpenCV\.|API\.Onnx\.)")
+_LEAVES = {OP[name] for name in ("JMP", "RTRN", "LBL", "TRY_START", "JMP_TABLE", "JMP_TABLE_SLOT") if name in OP}
+
+
+def handles(rng, seed):
+    """One to three instructions put into a method of a class that keeps a native handle, which
+    store to the handle: a number, the handle with a bit changed, the class's other variable, or
+    (replay) what was there some instructions before, across a close or an open between the two.
+    Returns (description, image)."""
+    if not hasattr(seed, "keeps"):
+        seed.keeps = [m for m in seed.methods if _HANDLE_CLASSES.match(seed.classes[m[0]]["name"])
+                      and any(op == OP["LOAD_INST_MEM"] for op, _, _ in seed.code(m)[1])]
+        seed.traps = [m for m in seed.keeps if any(op in (OP["TRAP"], OP["TRAP_RTRN"], OP["EXT_LIB_FUNC_CALL"]) for op, _, _ in seed.code(m)[1])]
+    if not seed.keeps:
+        return structured(rng, seed)
+    method = rng.choice(seed.traps if seed.traps and rng.random() < 0.7 else seed.keeps)
+    code = seed.code(method)[1]
+    slot = rng.choice([0, 0, 0, 1, 2])
+    target = [("LOAD_INST_MEM",), ("STOR_INT_VAR", slot, INST_CONTEXT)]
+    own = [("LOAD_INST_MEM",), ("LOAD_INT_VAR", slot, INST_CONTEXT)]
+    at = rng.randrange(len(code))
+    kind = rng.choice(["forge", "tweak", "move", "replay", "replay", "replay"])
+    if kind == "forge":
+        value = rng.choice([3, 255, 65536, 0x7ff612345678, -2, 1 << 62, (rng.getrandbits(35) << 28) | rng.randrange(64), rng.getrandbits(62)])
+        put = [(at, [("LOAD_INT_LIT", value)] + target)]
+        about = "%#x" % value
+    elif kind == "tweak":
+        value = rng.choice([1, 2, 1 << 20, 1 << 27, 1 << 28, 1 << 40, 1 << 61])
+        put = [(at, [("LOAD_INT_LIT", value)] + own + [("ADD_INT",)] + target)]
+        about = "+ %#x" % value
+    elif kind == "move":
+        source = rng.choice([v for v in range(4) if v != slot])
+        put = [(at, [("LOAD_INST_MEM",), ("LOAD_INT_VAR", source, INST_CONTEXT)] + target)]
+        about = "from @%d" % source
+    else:
+        # nothing is joined between the two, so the word that waits under the stack is balanced
+        last = at
+        while last < len(code) and code[last][0] not in _LEAVES:
+            last += 1
+        until = rng.randint(at, last) if last < len(code) else at
+        put = [(until, target), (at, own)]
+        about = "to [%d]" % until
+    image = seed.image
+    count_at = code[0][1] - 4
+    out = bytearray(image)
+    jumps = [o for op, _, o in code if op in (OP["JMP"], OP["TRY_START"])]
+    for index, added in put:
+        for o in jumps:
+            if get_int(image, o) > index:
+                put_int(out, o, get_int(out, o) + len(added))
+    struct.pack_into("<I", out, count_at, len(code) + sum(len(added) for _, added in put))
+    for index, added in put:
+        raw = b"".join(bytes([OP[name]]) + (struct.pack("<q", ints[0]) if name == "LOAD_INT_LIT" else struct.pack("<%di" % len(ints), *ints))
+                       for name, *ints in added)
+        out[code[index][1]:code[index][1]] = raw
+    return "%s %s[%d] @%d %s" % (kind, method[1], at, slot, about), bytes(out)
+
+
+FOCUS = {"closures": closures, "handles": handles}
 
 
 def blind(rng, seed):
