@@ -1393,8 +1393,9 @@ void Loader::LoadStatements(StackMethod* method, bool is_debug)
     case DYN_MTHD_CALL: {
       const long num_params = ReadInt();
       const long rtrn_type = ReadInt();
-      // the words the call pops, and what it leaves: a MemoryType
-      if(num_params < 0 || rtrn_type < NIL_TYPE || rtrn_type > INT_ARY_TYPE) {
+      // the words the call pops, and what it leaves. An array is left as any other
+      // reference (INT_TYPE): the JIT takes no result for one of the array types.
+      if(num_params < 0 || (rtrn_type != NIL_TYPE && rtrn_type != INT_TYPE && rtrn_type != FLOAT_TYPE && rtrn_type != FUNC_TYPE)) {
         VerifyFailed(cls, method, ip, L"function call with an unknown return type or a negative parameter count");
       }
       mthd_instrs[i] = StackInstr(line_num, DYN_MTHD_CALL, num_params, rtrn_type);

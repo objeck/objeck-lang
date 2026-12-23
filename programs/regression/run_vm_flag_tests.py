@@ -3935,6 +3935,10 @@ def changed_program_cases(image):
     code, k = find("LoaderVerifyControl:Twice", lambda c, k: is_op(c, k, "DYN_MTHD_CALL"))
     cases.append(("a function call with an unknown return type", "function call with an unknown return type",
                   put(code[k][2] + 4, "<i", 7)))
+    # (an array comes back as any other reference does: the JIT took no result for these)
+    for name, kind in (("Byte[]", 1001), ("Char[]", 1002), ("Int[]", 1006)):
+        cases.append((f"a function call said to leave a {name}", "function call with an unknown return type",
+                      put(code[k][2] + 4, "<i", kind)))
 
     # --- traps: the instruction and count its id takes (core/shared/trap_signatures.h) ---
     k = next(k for k in range(len(main)) if is_op(main, k, "TRAP_RTRN") and literal(main[k - 1][2]) == literal_ids["char"])
@@ -3958,6 +3962,15 @@ def changed_program_cases(image):
                   put(code[k][2], "<q", literal(join[j][2]))))
     cases.append(("a function value that names no method", "a function value that names no method",
                   put(code[k][2], "<q", literal(code[k][2]) | 0xFFFF)))
+    # the lambda's body cut down to its return: what a compiler intrinsic's placeholder looks like
+    made_in = next(c for c in classes if c["name"] == "LoaderVerifyControl")
+    start = next(m[1] for m in made_in["methods"] if struct.unpack_from("<i", image, m[1])[0] == literal(three) & 0xFFFF)
+    body = obe_image.method_code(image, start, made_in["debug"])[1]
+    if body[-1][0] != op["RTRN"]:
+        raise RuntimeError("AddThree's lambda does not end with its return")
+    bare = image[:body[0][1] - 4] + struct.pack("<I", 1) + image[body[-1][1]:]
+    cases.append(("a function value whose method is a bare return",
+                  "a function value whose method returns no value where its type names one", bare))
     code, k = find("LoaderVerifyControl:AddN", lambda c, k: is_op(c, k, "NEW_FUNC_INST"))
     cases.append(("a closure of the size of another lambda's captures",
                   "a lambda paired with a closure that was not made for its captures",

@@ -778,6 +778,7 @@
         return mthd && mthd->GetInstructionCount() > 0 ? mthd : nullptr;
       }
 
+      static bool ReturnsWithoutValue(StackMethod* m);
       bool CheckFunctions();
 
       // A value given where a reference is declared for the collector or a callee to read
@@ -2668,7 +2669,7 @@
         const std::vector<SlotType>& rtrn = words ? words->rtrn : scratch_rtrn;
         // a placeholder body returns without the value its type names, and the
         // caller would go on to read a word nobody pushed
-        if(verify && !rtrn.empty() && callee->GetInstructionCount() == 1 && callee->GetInstruction(0)->GetType() == RTRN) {
+        if(verify && ReturnsWithoutValue(callee)) {
           return Fail(ip, L"a call to a method whose body returns no value where its type names one", true);
         }
         PushWords(stack, rtrn);
@@ -3557,6 +3558,11 @@
       return true;
     }
 
+    // a compiler intrinsic's placeholder: a body that is a lone RTRN, whatever its type
+    inline bool Builder::ReturnsWithoutValue(StackMethod* m) {
+      return m->GetReturnName() != L"n" && m->GetInstructionCount() == 1 && m->GetInstruction(0)->GetType() == RTRN;
+    }
+
     // Load-time verification: every use of two words as a function value against
     // the methods its id may name. An id's sources are the literals it has met on
     // the stack, a spelled function type (a parameter, a call's result), and, for
@@ -3589,6 +3595,10 @@
               StackMethod* named = FunctionOf(instrs[made_ip[member]].GetInt64Operand());
               if(!named) {
                 return Fail(made_ip[member], L"a function value that names no method", true);
+              }
+              // (as a direct call of one is refused: MTHD_CALL)
+              if(ReturnsWithoutValue(named)) {
+                return Fail(made_ip[member], L"a function value whose method returns no value where its type names one", true);
               }
               if(use.words >= 0) {
                 std::vector<SlotType> rtrn;
