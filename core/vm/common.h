@@ -1853,6 +1853,8 @@ class StackClass {
   long inst_num_dclrs;
   size_t* cls_mem;
   bool is_debug;
+  // which of the argument classes of a native library this is (lib_api.h), -1 until asked
+  std::atomic<int> native_kind{-1};
 
   // The override each virtual declaration reaches for a receiver of this class, filled
   // in as calls resolve (ResolveVirtualTarget). Every thread making a virtual call reads
@@ -2107,6 +2109,9 @@ class StackClass {
   }
 
   StackClass* GetParent();
+
+  // APITOOLS_INT and the like for System.IntRef and the like, or a class below one; 0 for others
+  int GetNativeKind();
 
   inline bool IsVirtual() {
     return is_virtual;

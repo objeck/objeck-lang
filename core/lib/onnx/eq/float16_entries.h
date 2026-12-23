@@ -36,7 +36,7 @@ static void device_upload_bits(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
    APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 1);
-   size_t* array = arg_array(context, 2);
+   size_t* array = arg_array(context, 2, APITOOLS_INT_ARRAY);
    if(!buf || !array) {
       say("upload needs a device tensor and patterns");
       return;
@@ -74,7 +74,7 @@ static void device_download_bits(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
    APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 1);
-   size_t* array = arg_array(context, 2);
+   size_t* array = arg_array(context, 2, APITOOLS_INT_ARRAY);
    if(!buf || !array) {
       say("download needs a device tensor and an Int[] to fill");
       return;
@@ -115,8 +115,9 @@ static void convert_float16(VMContext& context) {
 
    const size_t kind = APITools_GetIntValue(context, 1);
    const size_t direction = APITools_GetIntValue(context, 2);
-   size_t* source = arg_array(context, 3);
-   size_t* target = arg_array(context, 4);
+   APITOOLS_ARGS_OK;
+   size_t* source = arg_array(context, 3, direction == 0 ? APITOOLS_FLOAT_ARRAY : APITOOLS_INT_ARRAY);
+   size_t* target = arg_array(context, 4, direction == 0 ? APITOOLS_INT_ARRAY : APITOOLS_FLOAT_ARRAY);
    if(!source || !target || kind > 1 || direction > 1) {
       say("a conversion needs a kind, a direction, a source and a destination");
       return;

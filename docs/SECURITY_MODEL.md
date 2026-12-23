@@ -221,8 +221,13 @@ a random 35-bit generation (`core/shared/handle_table.h`), which every use looks
   traps nothing calls) are typed by count only.
 - **What a native library makes of its arguments.** `DllProxy->CallFunction` takes a
   `Base[]`, so neither the compiler nor the loader knows the class a function expects.
-  A program, changed or not, that passes an `IntRef` where the function reads a
-  `String` has the number used as an address.
+  The helpers of `lib_api.h` ask the VM when the function reads an argument, and one of
+  another class is a runtime error. All of the bundled libraries read their arguments
+  that way (`run_vm_flag_tests.py`, section 34e, calls every function with objects of the
+  wrong class). What is left: a library of your own that reads a field after
+  `APITools_GetObjectValue` or `APITools_GetArray(context, i)`, or was built with an
+  older header; and a changed file that declares a class of the right name with other
+  fields, which the check does not look at but for the value and array classes.
 - **Values nothing types.** A variable read through a value whose class is not
   said, and an untyped trap's result, may be read through unchecked.
 - **The dimensions of an array in compiled code.** The interpreter checks that

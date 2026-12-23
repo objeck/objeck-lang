@@ -3545,6 +3545,99 @@ void StackInterpreter::ProcessStoreFloatArrayElement(StackInstr* instr, size_t* 
 
 typedef void (*ext_load_def)(VMContext& callbacks);
 
+// The classes a native library's argument helpers ask for, by their APITOOLS_ numbers
+// (lib_api.h), and the type of the field the helper reads
+static const struct {
+  const wchar_t* name;
+  ParamType field;
+} NATIVE_KIND_CLASSES[] = {
+  { L"", OBJ_PARM },
+  { L"System.IntRef", INT_PARM },
+  { L"System.FloatRef", FLOAT_PARM },
+  { L"System.BoolRef", INT_PARM },
+  { L"System.CharRef", CHAR_PARM },
+  { L"System.ByteRef", INT_PARM },
+  { L"System.String", CHAR_ARY_PARM },
+  { L"System.IntArrayRef", INT_ARY_PARM },
+  { L"System.FloatArrayRef", FLOAT_ARY_PARM },
+  { L"System.ML.FloatMatrixRef", FLOAT_ARY_PARM },
+  { L"System.BoolArrayRef", BYTE_ARY_PARM },
+  { L"System.CharArrayRef", CHAR_ARY_PARM },
+  { L"System.ByteArrayRef", BYTE_ARY_PARM },
+  { L"System.StringArrayRef", OBJ_ARY_PARM },
+  { L"System.IntArrayRef or another array class", OBJ_PARM }
+};
+static constexpr size_t NATIVE_KINDS = sizeof(NATIVE_KIND_CLASSES) / sizeof(NATIVE_KIND_CLASSES[0]);
+static_assert(NATIVE_KINDS == APITOOLS_ANY_ARRAY + 1, "one class for each kind of argument");
+
+// 'cls' or the class above it with the name; a changed image can make a circle of parents
+static bool IsClassNamed(StackClass* cls, const wchar_t* name)
+{
+  for(int depth = 0; cls && depth < 4096; ++depth) {
+    if(cls->GetName() == name) {
+      return true;
+    }
+    cls = cls->GetParent();
+  }
+  return false;
+}
+
+int StackClass::GetNativeKind()
+{
+  int kind = native_kind.load(std::memory_order_relaxed);
+  if(kind < 0) {
+    kind = 0;
+    for(size_t i = 1; i < NATIVE_KINDS && !kind; ++i) {
+      // (a changed image can also declare the class otherwise)
+      if(IsClassNamed(this, NATIVE_KIND_CLASSES[i].name) && inst_num_dclrs > 0 && inst_dclrs[0]->type == NATIVE_KIND_CLASSES[i].field) {
+        kind = (int)i;
+      }
+    }
+    native_kind.store(kind, std::memory_order_relaxed);
+  }
+  return kind;
+}
+
+// The first argument of the running native call that was of the wrong class, for the
+// error the call then ends with (SharedLibraryArgument)
+struct NativeArgumentError {
+  bool found = false;
+  std::wstring message;
+};
+
+static NativeArgumentError& ArgumentError()
+{
+  static thread_local NativeArgumentError error;
+  return error;
+}
+
+static bool CheckNativeArgument(const size_t* object, size_t kind, const wchar_t* cls_name, size_t index)
+{
+  if(kind == APITOOLS_ARGS_READ) {
+    return !ArgumentError().found;
+  }
+
+  StackClass* cls = MemoryManager::GetClass((size_t*)object);
+  if(kind) {
+    const size_t found = cls ? (size_t)cls->GetNativeKind() : 0;
+    if(cls && (found == kind || (kind == APITOOLS_ANY_ARRAY && found >= APITOOLS_INT_ARRAY))) {
+      return true;
+    }
+    cls_name = kind < NATIVE_KINDS ? NATIVE_KIND_CLASSES[kind].name : L"(unknown)";
+  }
+  else if(cls_name && IsClassNamed(cls, cls_name)) {
+    return true;
+  }
+
+  NativeArgumentError& error = ArgumentError();
+  if(!error.found) {
+    error.found = true;
+    error.message = L"Invalid argument " + std::to_wstring(index) + L" of a native library function: '" +
+      (cls ? cls->GetName() : std::wstring(object ? L"an array" : L"Nil")) + L"' where a '" + (cls_name ? cls_name : L"") + L"' is expected";
+  }
+  return false;
+}
+
 // The one place a VMContext is built, for the load call and for every function call
 static void InitVMContext(VMContext& context, size_t* args, size_t* op_stack, size_t* stack_pos)
 {
@@ -3562,6 +3655,7 @@ static void InitVMContext(VMContext& context, size_t* args, size_t* op_stack, si
   context.abi_version = APITOOLS_ABI_TAG | APITOOLS_ABI_VERSION;
   context.struct_size = sizeof(VMContext);
   context.invalid_handle = HandleTable::SetBad;
+  context.check_argument = CheckNativeArgument;
 }
 
 // A native library may export "objk_lib_abi" (see lib_api.h) to say which VMContext
@@ -4144,7 +4238,19 @@ void StackInterpreter::SharedLibraryCall([[maybe_unused]] StackInstr* instr, siz
     // call function
     VMContext context{};
     InitVMContext(context, args, op_stack, stack_pos);
+    // (a library that found one and then calls back into Objeck keeps it for its own return)
+    NativeArgumentError outer_error;
+    if(ArgumentError().found) {
+      std::swap(outer_error, ArgumentError());
+    }
     (*ext_func)(context);
+    const bool argument_error = SharedLibraryArgument(stack_pos);
+    if(outer_error.found) {
+      ArgumentError() = std::move(outer_error);
+    }
+    if(argument_error) {
+      return;
+    }
     if(HandleTable::TakeBad() && !CallbackFailed()) {
       InvalidHandle(stack_pos);
       return;
@@ -4173,7 +4279,19 @@ void StackInterpreter::SharedLibraryCall([[maybe_unused]] StackInstr* instr, siz
     // call function
     VMContext context{};
     InitVMContext(context, args, op_stack, stack_pos);
+    // (a library that found one and then calls back into Objeck keeps it for its own return)
+    NativeArgumentError outer_error;
+    if(ArgumentError().found) {
+      std::swap(outer_error, ArgumentError());
+    }
     (*ext_func)(context);
+    const bool argument_error = SharedLibraryArgument(stack_pos);
+    if(outer_error.found) {
+      ArgumentError() = std::move(outer_error);
+    }
+    if(argument_error) {
+      return;
+    }
     if(HandleTable::TakeBad() && !CallbackFailed()) {
       InvalidHandle(stack_pos);
       return;
@@ -4181,6 +4299,36 @@ void StackInterpreter::SharedLibraryCall([[maybe_unused]] StackInstr* instr, siz
     SharedLibraryCallbackFailure(stack_pos);
   }
 #endif
+}
+
+//
+// After a native call returns: whether an argument was of the wrong class, which the
+// library did not read (CheckNativeArgument), and is this call's runtime error. A
+// failed call back is the error that is reported when there are both.
+//
+bool StackInterpreter::SharedLibraryArgument(size_t* &stack_pos)
+{
+  NativeArgumentError& error = ArgumentError();
+  if(!error.found) {
+    return false;
+  }
+  error.found = false;
+  if(CallbackFailed()) {
+    return false;
+  }
+  HandleTable::TakeBad();
+
+  if(TryErrorRecovery(stack_pos, RECOVERED_OTHER, error.message)) {
+    return true;
+  }
+  std::wcerr << L">>> " << error.message << L" <<<" << std::endl;
+  StackErrorUnwind();
+#ifdef _NO_HALT
+  halt = true;
+#else
+  VmExit(1);
+#endif
+  return true;
 }
 
 //

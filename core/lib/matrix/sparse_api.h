@@ -51,8 +51,8 @@ static size_t SpRegister(std::shared_ptr<Csr> m) {
 }
 
 // the Float / Int array behind argument `index` (a FloatArrayRef / IntArrayRef holder); false for Nil or another rank
-static bool SpArray1(VMContext& context, size_t index, size_t*& array, int64_t& size) {
-  size_t* holder = APITools_GetArray(context, index);
+static bool SpArray1(VMContext& context, size_t index, size_t kind, size_t*& array, int64_t& size) {
+  size_t* holder = APITools_GetArrayRef(context, index, kind);
   if(!holder) {
     return false;
   }
@@ -66,7 +66,7 @@ static bool SpArray1(VMContext& context, size_t index, size_t*& array, int64_t& 
 
 static bool SpFloatArg(VMContext& context, size_t index, const double*& data, int64_t& size) {
   size_t* a = nullptr;
-  if(!SpArray1(context, index, a, size)) {
+  if(!SpArray1(context, index, APITOOLS_FLOAT_ARRAY, a, size)) {
     return false;
   }
   data = (const double*)(a + 3);
@@ -75,7 +75,7 @@ static bool SpFloatArg(VMContext& context, size_t index, const double*& data, in
 
 static bool SpIntArg(VMContext& context, size_t index, const int64_t*& data, int64_t& size) {
   size_t* a = nullptr;
-  if(!SpArray1(context, index, a, size)) {
+  if(!SpArray1(context, index, APITOOLS_INT_ARRAY, a, size)) {
     return false;
   }
   data = (const int64_t*)(a + 3);
@@ -84,7 +84,7 @@ static bool SpIntArg(VMContext& context, size_t index, const int64_t*& data, int
 
 // the Float[,] behind argument `index` (a FloatMatrixRef): column-major, rows = a[3], cols = a[2]
 static bool SpMatrixArg(VMContext& context, size_t index, double*& data, int64_t& rows, int64_t& cols) {
-  size_t* holder = APITools_GetObjectValue(context, index);
+  size_t* holder = APITools_GetArrayRef(context, index, APITOOLS_FLOAT_MATRIX);
   if(!holder) {
     return false;
   }
@@ -98,9 +98,10 @@ static bool SpMatrixArg(VMContext& context, size_t index, double*& data, int64_t
   return true;
 }
 
-// stores `array` in the holder object the caller passed as argument 0
-static void SpReturn(VMContext& context, size_t* array) {
-  size_t* holder = APITools_GetObjectValue(context, 0);
+// stores `array` in the holder object of the class `kind` the caller passed as argument 0
+static void SpReturn(VMContext& context, size_t kind, size_t* array) {
+  size_t* holder = APITools_GetArrayRef(context, 0, kind);
+  APITOOLS_ARGS_OK;
   if(holder) {
     holder[0] = (size_t)array;
     APITools_SetObjectValue(context, 0, holder);
@@ -108,14 +109,14 @@ static void SpReturn(VMContext& context, size_t* array) {
 }
 
 static void SpNothing(VMContext& context) {
-  SpReturn(context, nullptr);
+  SpReturn(context, APITOOLS_ANY_ARRAY, nullptr);
 }
 
 static void SpReturnFloats(VMContext& context, const Vec& v) {
   size_t* array = APITools_MakeFloatArray(context, v.size());
   double* out = (double*)(array + 3);
   std::copy(v.begin(), v.end(), out);
-  SpReturn(context, array);
+  SpReturn(context, APITOOLS_FLOAT_ARRAY, array);
 }
 
 static void SpReturnHandle(VMContext& context, Csr&& m) {
@@ -349,7 +350,7 @@ OBJK_SPARSE_EXPORT void ml_sp_to_dense(VMContext& context) {
     return;
   }
   size_t* out = APITools_MakeFloatMatrix(context, (size_t)s->rows, (size_t)s->cols);
-  SpReturn(context, out);
+  SpReturn(context, APITOOLS_FLOAT_MATRIX, out);
   std::string err;
   ToDense(*s, (double*)(out + 4), err);
 }
@@ -388,7 +389,7 @@ OBJK_SPARSE_EXPORT void ml_sp_mul(VMContext& context) {
     return;
   }
   size_t* out = APITools_MakeFloatMatrix(context, (size_t)orow, (size_t)ocol);
-  SpReturn(context, out);
+  SpReturn(context, APITOOLS_FLOAT_MATRIX, out);
   // the argument array may have been moved by the allocation above: read it again
   if(!SpMatrixArg(context, 3, b, br, bc)) {
     return;
@@ -468,13 +469,13 @@ OBJK_SPARSE_EXPORT void ml_sp_row(VMContext& context) {
     for(int64_t p = b; p < e; ++p) {
       array[3 + p - b] = (size_t)(int64_t)s->indices[p];
     }
-    SpReturn(context, array);
+    SpReturn(context, APITOOLS_INT_ARRAY, array);
   } else {
     size_t* array = APITools_MakeFloatArray(context, (size_t)(e - b));
     for(int64_t p = b; p < e; ++p) {
       ((double*)(array + 3))[p - b] = s->data[p];
     }
-    SpReturn(context, array);
+    SpReturn(context, APITOOLS_FLOAT_ARRAY, array);
   }
 }
 

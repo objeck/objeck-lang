@@ -63,7 +63,7 @@
     <p class="page-lead">Objeck reaches C and C++ through shared libraries it loads at runtime. Every binding in the standard library works this way — SDL2 and OpenGL, ODBC, OpenCV, ONNX, mbedTLS, LAME, the diagnostics engine behind the language server. If you want Objeck to call something the VM does not already know about, this is the mechanism, and it is the only one.</p>
 
     <p>This document is the whole contract: what the VM guarantees, what your library must guarantee back, what the collector does with the memory you allocate, and what a call costs.</p>
-    <p><strong>Status:</strong> implemented and in use by every binding under <code>core/lib/</code>. The interface is <strong>unverified by design</strong>: nothing checks a call's name, argument count or argument layout, and a library runs with the VM's full privileges (see <a href="doc_security.html">SECURITY_MODEL.md</a>). Where the collector treats native code specially (old-generation allocation, the write-barrier hook, parking) the rules are stated below with the function that enforces them, so they can be checked against the source. <code>VMContext</code> is append-only and carries an ABI version (currently <code>APITOOLS_ABI_VERSION</code> 2 in <code>core/vm/lib_api.h</code>).</p>
+    <p><strong>Status:</strong> implemented and in use by every binding under <code>core/lib/</code>. The interface is <strong>unverified by design</strong>: nothing checks a call's name, argument count or argument layout, and a library runs with the VM's full privileges (see <a href="doc_security.html">SECURITY_MODEL.md</a>). Where the collector treats native code specially (old-generation allocation, the write-barrier hook, parking) the rules are stated below with the function that enforces them, so they can be checked against the source. <code>VMContext</code> is append-only and carries an ABI version (currently <code>APITOOLS_ABI_VERSION</code> 3 in <code>core/vm/lib_api.h</code>).</p>
     <hr class="section-end">
     <h2 id="the-shape-of-a-call">The shape of a call</h2>
     <p>A native library is two halves that meet at a name.</p>
@@ -143,12 +143,15 @@ double         f   = APITools_GetFloatValue(context, 1);
 wchar_t        c   = APITools_GetCharValue(context, 1);
 unsigned char  y   = APITools_GetByteValue(context, 1);
 const wchar_t* s   = APITools_GetStringValue(context, 1);
-size_t*        obj = APITools_GetObjectValue(context, 1);
+APITOOLS_OBJECT(rect_obj, 1, L"MyBundle.Rect");   // size_t* rect_obj, or nullptr for Nil
 </code></pre>
-    <p>Every one of these is bounds-checked against the argument count and returns a zero value (or <code>nullptr</code>) when the index is out of range or the slot is empty. That is a guard against a mismatched call, not a licence to skip checking: <code>APITools_GetStringValue</code> returns <code>nullptr</code> for a <code>Nil</code> string, and dereferencing it is your bug, not the VM's.</p>
-    <p>Arrays arrive as a <em>holder</em> — an <code>IntArrayRef</code>, <code>FloatArrayRef</code>, <code>ByteArrayRef</code> and so on — which is an object wrapping the array. So there are two steps:</p>
-<pre class="line-numbers"><code class="language-cpp">size_t* holder = APITools_GetArray(context, 1);      // the holder
-size_t* array  = (size_t*)holder[0];                 // the array itself
+    <p>Every one of these is bounds-checked against the argument count and returns a zero value (or <code>nullptr</code>) when the index is out of range or the slot is empty. That is a guard against a mismatched call, not a licence to skip checking: <code>APITools_GetStringValue</code> returns <code>nullptr</code> for a <code>Nil</code> string, and dereferencing it is your bug, not the VM's; use <code>APITools_GetText</code> where there has to be one.</p>
+    <p>They also ask the VM for the argument's class. The program passes a <code>Base[]</code>, so nothing before the call knows what your function expects: an <code>IntRef</code> where you read a <code>String</code> is an address made of the program's number. A helper that finds another class, or <code>Nil</code> where it has to read a value, reads nothing. It gives 0, <code>false</code> or an empty string, a <code>Set</code> helper stores nothing, and the program gets a runtime error that names the argument when your function returns, for <code>?-&gt;</code> or <code>try</code> to recover:</p>
+<pre class="plain">&gt;&gt;&gt; Invalid argument 1 of a native library function: 'System.IntRef' where a 'System.String' is expected &lt;&lt;&lt;</pre>
+    <p>The 0 or the empty string is no reason to act. Read the arguments first and put <code>APITOOLS_ARGS_OK;</code> after them: it leaves your function if one was refused, before you open a window or run a statement with it. <code>APITOOLS_ARG</code> for a handle and the macros below leave by themselves. <code>APITools_GetText(context, i)</code> is <code>APITools_GetStringValue</code> where <code>Nil</code> is an error too, so a <code>std::wstring</code> can be made of its result.</p>
+    <p><code>APITOOLS_OBJECT</code> is for an object whose fields you read. It leaves your function when the argument is of another class, so nothing after it sees the object; <code>APITOOLS_OBJECT_REQUIRED</code> refuses <code>Nil</code> too. A subclass is accepted. <code>APITools_GetObjectValue(context, i)</code> and <code>APITools_GetArray(context, i)</code> give the argument <strong>whatever its class is</strong>: do not read its fields.</p>
+    <p>Arrays arrive as a <em>holder</em> — an <code>IntArrayRef</code>, <code>FloatArrayRef</code>, <code>ByteArrayRef</code> and so on — which is an object wrapping the array. Name the class you expect:</p>
+<pre class="line-numbers"><code class="language-cpp">APITOOLS_ARRAY(array, 1, APITOOLS_FLOAT_ARRAY);      // size_t* array, or nullptr
 size_t  count  = APITools_GetArraySize(array);
 double* values = (double*)APITools_GetArray(array);  // past the 3-word header
 </code></pre>
@@ -163,7 +166,7 @@ APITools_SetObjectValue(context, 0, some_object);
 </code></pre>
     <p>The primitive setters write <em>through</em> the holder the caller supplied — they mutate the <code>IntRef</code> that is already in the slot. <code>SetStringValue</code> and <code>SetObjectValue</code> allocate something new and replace the slot's contents.</p>
     <p>To hand back a new array, allocate one and store it in the holder:</p>
-<pre class="line-numbers"><code class="language-cpp">size_t* holder = APITools_GetArray(context, 0);
+<pre class="line-numbers"><code class="language-cpp">APITOOLS_ARRAY_HOLDER(holder, 0, APITOOLS_BYTE_ARRAY);    // size_t* holder, never Nil
 size_t* result = APITools_MakeByteArray(context, bytes.size());
 memcpy(result + ARRAY_HEADER_OFFSET, bytes.data(), bytes.size());
 holder[0] = (size_t)result;
@@ -292,6 +295,7 @@ void mylib_window_free(VMContext&amp; context) {
       <tr><td data-label="field"><code>blocking_abi</code>, <code>begin_blocking</code>, <code>end_blocking</code></td><td data-label="present when"><code>blocking_abi == APITOOLS_BLOCKING_ABI</code> ("OBJKPARK")</td><td data-label="how to check"><code>APITools_Parked</code> checks it</td></tr>
       <tr><td data-label="field"><code>abi_version</code>, <code>struct_size</code></td><td data-label="present when"><code>APITools_GetAbiVersion(context) &gt;= 1</code></td><td data-label="how to check">it checks <code>blocking_abi</code>, then the "OBJK" tag in the high half of <code>abi_version</code></td></tr>
       <tr><td data-label="field"><code>invalid_handle</code></td><td data-label="present when">version 2</td><td data-label="how to check"><code>APITools_InvalidHandle</code> checks <code>struct_size</code>; on an older VM the function returns and the program sees no error</td></tr>
+      <tr><td data-label="field"><code>check_argument</code></td><td data-label="present when">version 3</td><td data-label="how to check"><code>APITools_CheckArgument</code> checks <code>struct_size</code>; on an older VM an argument's class is not checked, as before</td></tr>
      </tbody>
     </table>
     <p><code>abi_version</code> is <code>APITOOLS_ABI_TAG | APITOOLS_ABI_VERSION</code> and <code>struct_size</code> is <code>sizeof(VMContext)</code>, both as the VM was built; every construction site in <code>core/vm/interpreter.cpp</code> sets them. A field appended after <code>struct_size</code> is present exactly when it ends within <code>struct_size</code>:</p>

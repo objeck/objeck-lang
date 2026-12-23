@@ -429,7 +429,8 @@ static void device_new(VMContext& context) {
 
    APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
    const wchar_t* type_arg = APITools_GetStringValue(context, 2);
-   size_t* shape_array = arg_array(context, 3);
+   APITOOLS_ARGS_OK;
+   size_t* shape_array = arg_array(context, 3, APITOOLS_INT_ARRAY);
    if(!session || !type_arg || !shape_array) {
       say("a device tensor needs an open session, an element type and a shape");
       return;
@@ -501,7 +502,7 @@ static void device_upload(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
    APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 1);
-   size_t* array = arg_array(context, 2);
+   size_t* array = arg_array(context, 2, APITOOLS_FLOAT_ARRAY);
    if(!buf || !array) {
       say("upload needs a device tensor and values");
       return;
@@ -541,7 +542,7 @@ static void device_download(VMContext& context) {
    APITools_SetIntValue(context, 0, 0);
 
    APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 1);
-   size_t* array = arg_array(context, 2);
+   size_t* array = arg_array(context, 2, APITOOLS_FLOAT_ARRAY);
    if(!buf || !array) {
       say("download needs a device tensor and a Float[] to fill");
       return;
@@ -584,6 +585,7 @@ static void device_meta(VMContext& context) {
 
    APITOOLS_ARG(DeviceBuf, buf, TENSOR_KIND, 1);
    const int64_t which = (int64_t)APITools_GetIntValue(context, 2);
+   APITOOLS_ARGS_OK;
    if(!buf) {
       return;
    }
@@ -781,6 +783,7 @@ static void bound_output(VMContext& context) {
 
    APITOOLS_ARG(BoundSession, bound, BOUND_KIND, 1);
    const size_t at = APITools_GetIntValue(context, 2);
+   APITOOLS_ARGS_OK;
    if(!bound || at >= bound->output_names.size()) {
       say("no such bound output");
       return;

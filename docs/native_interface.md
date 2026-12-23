@@ -17,7 +17,7 @@ count or argument layout, and a library runs with the VM's full privileges
 code specially (old-generation allocation, the write-barrier hook, parking) the
 rules are stated below with the function that enforces them, so they can be
 checked against the source. `VMContext` is append-only and carries an ABI
-version (currently `APITOOLS_ABI_VERSION` 2 in `core/vm/lib_api.h`).
+version (currently `APITOOLS_ABI_VERSION` 3 in `core/vm/lib_api.h`).
 
 ---
 
@@ -144,21 +144,43 @@ double         f   = APITools_GetFloatValue(context, 1);
 wchar_t        c   = APITools_GetCharValue(context, 1);
 unsigned char  y   = APITools_GetByteValue(context, 1);
 const wchar_t* s   = APITools_GetStringValue(context, 1);
-size_t*        obj = APITools_GetObjectValue(context, 1);
+APITOOLS_OBJECT(rect_obj, 1, L"MyBundle.Rect");   // size_t* rect_obj, or nullptr for Nil
 ```
 
 Every one of these is bounds-checked against the argument count and returns a
 zero value (or `nullptr`) when the index is out of range or the slot is empty.
 That is a guard against a mismatched call, not a licence to skip checking:
 `APITools_GetStringValue` returns `nullptr` for a `Nil` string, and dereferencing
-it is your bug, not the VM's.
+it is your bug, not the VM's; use `APITools_GetText` where there has to be one.
+
+They also ask the VM for the argument's class. The program passes a `Base[]`, so
+nothing before the call knows what your function expects: an `IntRef` where you read
+a `String` is an address made of the program's number. A helper that finds another
+class, or `Nil` where it has to read a value, reads nothing. It gives 0, `false` or an
+empty string, a `Set` helper stores nothing, and the program gets a runtime error that
+names the argument when your function returns, for `?->` or `try` to recover:
+
+```
+>>> Invalid argument 1 of a native library function: 'System.IntRef' where a 'System.String' is expected <<<
+```
+
+The 0 or the empty string is no reason to act. Read the arguments first and put
+`APITOOLS_ARGS_OK;` after them: it leaves your function if one was refused, before you
+open a window or run a statement with it. `APITOOLS_ARG` for a handle and the macros
+below leave by themselves. `APITools_GetText(context, i)` is `APITools_GetStringValue`
+where `Nil` is an error too, so a `std::wstring` can be made of its result.
+
+`APITOOLS_OBJECT` is for an object whose fields you read. It leaves your function when
+the argument is of another class, so nothing after it sees the object; `APITOOLS_OBJECT_REQUIRED`
+refuses `Nil` too. A subclass is accepted. `APITools_GetObjectValue(context, i)` and
+`APITools_GetArray(context, i)` give the argument **whatever its class is**: do not read
+its fields.
 
 Arrays arrive as a *holder* — an `IntArrayRef`, `FloatArrayRef`, `ByteArrayRef`
-and so on — which is an object wrapping the array. So there are two steps:
+and so on — which is an object wrapping the array. Name the class you expect:
 
 ```cpp
-size_t* holder = APITools_GetArray(context, 1);      // the holder
-size_t* array  = (size_t*)holder[0];                 // the array itself
+APITOOLS_ARRAY(array, 1, APITOOLS_FLOAT_ARRAY);      // size_t* array, or nullptr
 size_t  count  = APITools_GetArraySize(array);
 double* values = (double*)APITools_GetArray(array);  // past the 3-word header
 ```
@@ -192,7 +214,7 @@ mutate the `IntRef` that is already in the slot. `SetStringValue` and
 To hand back a new array, allocate one and store it in the holder:
 
 ```cpp
-size_t* holder = APITools_GetArray(context, 0);
+APITOOLS_ARRAY_HOLDER(holder, 0, APITOOLS_BYTE_ARRAY);    // size_t* holder, never Nil
 size_t* result = APITools_MakeByteArray(context, bytes.size());
 memcpy(result + ARRAY_HEADER_OFFSET, bytes.data(), bytes.size());
 holder[0] = (size_t)result;
@@ -539,6 +561,7 @@ Two markers make that detectable, and each field added since is guarded by one:
 | `blocking_abi`, `begin_blocking`, `end_blocking` | `blocking_abi == APITOOLS_BLOCKING_ABI` ("OBJKPARK") | `APITools_Parked` checks it |
 | `abi_version`, `struct_size` | `APITools_GetAbiVersion(context) >= 1` | it checks `blocking_abi`, then the "OBJK" tag in the high half of `abi_version` |
 | `invalid_handle` | version 2 | `APITools_InvalidHandle` checks `struct_size`; on an older VM the function returns and the program sees no error |
+| `check_argument` | version 3 | `APITools_CheckArgument` checks `struct_size`; on an older VM an argument's class is not checked, as before |
 
 `abi_version` is `APITOOLS_ABI_TAG | APITOOLS_ABI_VERSION` and `struct_size` is
 `sizeof(VMContext)`, both as the VM was built; every construction site in

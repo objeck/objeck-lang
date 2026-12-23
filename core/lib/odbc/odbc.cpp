@@ -438,9 +438,10 @@ extern "C" {
   {
     SQLHDBC conn;
 
-    const std::wstring wds(APITools_GetStringValue(context, 1));
-    const std::wstring wusername(APITools_GetStringValue(context, 2));
-    const std::wstring wpassword(APITools_GetStringValue(context, 3));
+    const std::wstring wds(APITools_GetText(context, 1));
+    const std::wstring wusername(APITools_GetText(context, 2));
+    const std::wstring wpassword(APITools_GetText(context, 3));
+    APITOOLS_ARGS_OK;
 
 #ifdef _DEBUG
     std::wcout << L"### connect: " << L"ds=" << wds << L", username="
@@ -488,7 +489,8 @@ extern "C" {
   {
     SQLHDBC conn;
 
-    const std::wstring wconn_str(APITools_GetStringValue(context, 1));
+    const std::wstring wconn_str(APITools_GetText(context, 1));
+    APITOOLS_ARGS_OK;
 
 #ifdef _DEBUG
     std::wcout << L"### connect_string: " << wconn_str << L" ###" << std::endl;
@@ -534,6 +536,7 @@ extern "C" {
   {
     // parked: it may wait for the data source, and for a statement on another thread
     const size_t word = APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
     APITools_Parked parked(context);
     APITools_CloseHandle(context, CONNECTION_KIND, word);
 #ifdef _DEBUG
@@ -550,7 +553,8 @@ extern "C" {
     void odbc_update_statement(VMContext& context)
   {
     APITOOLS_ARG(void, conn, CONNECTION_KIND, 1);
-    const std::wstring wsql(APITools_GetStringValue(context, 2));
+    const std::wstring wsql(APITools_GetText(context, 2));
+    APITOOLS_ARGS_OK;
 
 #ifdef _DEBUG
     std::wcout << L"### update: conn=" << conn << L", stmt=" << wsql << L"  ###" << std::endl;
@@ -653,7 +657,8 @@ extern "C" {
     void odbc_select_statement(VMContext& context)
   {
     APITOOLS_ARG(void, conn, CONNECTION_KIND, 3);
-    const std::wstring wsql(APITools_GetStringValue(context, 4));
+    const std::wstring wsql(APITools_GetText(context, 4));
+    APITOOLS_ARGS_OK;
 
 #ifdef _DEBUG
     std::wcout << L"### select: conn=" << conn << L", stmt=" << wsql << L"  ###" << std::endl;
@@ -777,7 +782,8 @@ extern "C" {
     void odbc_prepare_statement(VMContext& context)
   {
     APITOOLS_ARG(void, conn, CONNECTION_KIND, 3);
-    const std::wstring wsql(APITools_GetStringValue(context, 4));
+    const std::wstring wsql(APITools_GetText(context, 4));
+    APITOOLS_ARGS_OK;
 
 #ifdef _DEBUG
     std::wcout << L"### select: conn=" << conn << L", stmt=" << wsql << L"  ###" << std::endl;
@@ -1038,6 +1044,7 @@ extern "C" {
   void odbc_stmt_set_smallint_null(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 2);
 
 #ifdef _DEBUG
@@ -1065,6 +1072,7 @@ extern "C" {
 
     const SQLSMALLINT value = (SQLSMALLINT)APITools_GetIntValue(context, 1);
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     bind_value(context, stmt, i, SQL_C_SSHORT, SQL_SMALLINT, &value, sizeof(value));
   }
@@ -1078,6 +1086,7 @@ extern "C" {
   void odbc_stmt_set_bit_null(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 2);
 
 #ifdef _DEBUG
@@ -1105,6 +1114,7 @@ extern "C" {
 
     const unsigned char value = APITools_GetIntValue(context, 1) ? 1 : 0;
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     bind_value(context, stmt, i, SQL_C_BIT, SQL_BIT, &value, sizeof(value));
   }
@@ -1118,6 +1128,7 @@ extern "C" {
   void odbc_stmt_set_int_null(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 2);
 
 #ifdef _DEBUG
@@ -1145,6 +1156,7 @@ extern "C" {
 
     const SQLINTEGER value = (SQLINTEGER)APITools_GetIntValue(context, 1);
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     bind_value(context, stmt, i, SQL_C_LONG, SQL_INTEGER, &value, sizeof(value));
   }
@@ -1158,6 +1170,7 @@ extern "C" {
   void odbc_stmt_set_bigint_null(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 2);
 
 #ifdef _DEBUG
@@ -1185,6 +1198,7 @@ extern "C" {
 
     const SQLBIGINT value = (SQLBIGINT)APITools_GetIntValue(context, 1);
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     bind_value(context, stmt, i, SQL_C_SBIGINT, SQL_BIGINT, &value, sizeof(value));
   }
@@ -1198,6 +1212,7 @@ extern "C" {
   void odbc_stmt_set_double_null(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 2);
 
 #ifdef _DEBUG
@@ -1226,6 +1241,7 @@ extern "C" {
 
     const SQLDOUBLE value = APITools_GetFloatValue(context, 1);
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     bind_value(context, stmt, i, SQL_C_DOUBLE, SQL_DOUBLE, &value, sizeof(value));
   }
@@ -1239,6 +1255,7 @@ extern "C" {
   void odbc_stmt_set_real_null(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 2);
 
 #ifdef _DEBUG
@@ -1267,6 +1284,7 @@ extern "C" {
 
     const SQLREAL value = (SQLREAL)APITools_GetFloatValue(context, 1);
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     bind_value(context, stmt, i, SQL_C_FLOAT, SQL_REAL, &value, sizeof(value));
   }
@@ -1280,6 +1298,7 @@ extern "C" {
   void odbc_result_get_int_by_id(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1319,6 +1338,7 @@ extern "C" {
   void odbc_result_get_int_by_name(VMContext& context)
   {
     const wchar_t* name = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1366,6 +1386,7 @@ extern "C" {
   void odbc_result_get_bigint_by_id(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1405,6 +1426,7 @@ extern "C" {
   void odbc_result_get_bigint_by_name(VMContext& context)
   {
     const wchar_t* name = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1452,6 +1474,7 @@ extern "C" {
   void odbc_result_get_smallint_by_id(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1490,6 +1513,7 @@ extern "C" {
   void odbc_result_get_smallint_by_name(VMContext& context)
   {
     const wchar_t* name = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1536,6 +1560,7 @@ extern "C" {
   void odbc_result_get_bit_by_id(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1575,6 +1600,7 @@ extern "C" {
   void odbc_result_get_bit_by_name(VMContext& context)
   {
     const wchar_t* name = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1622,6 +1648,7 @@ extern "C" {
   void odbc_result_get_double_by_id(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1661,6 +1688,7 @@ extern "C" {
   void odbc_result_get_double_by_name(VMContext& context)
   {
     const wchar_t* name = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1708,6 +1736,7 @@ extern "C" {
   void odbc_result_get_real_by_id(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1747,6 +1776,7 @@ extern "C" {
   void odbc_result_get_real_by_name(VMContext& context)
   {
     const wchar_t* name = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -1794,6 +1824,7 @@ extern "C" {
   void odbc_stmt_set_varchar_null(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 2);
 
 #ifdef _DEBUG
@@ -1820,7 +1851,7 @@ extern "C" {
   void odbc_stmt_set_varchar(VMContext& context)
   {
 
-    size_t* byte_array = (size_t*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARRAY(byte_array, 1, APITOOLS_BYTE_ARRAY);
     const char* value = (const char*)APITools_GetArray(byte_array);
     // The text ends at its first zero byte or at the end of the array, whichever comes first: a search
     // for the zero alone (strlen) rests on the spare byte after a Byte[]'s data and reads on without it.
@@ -1828,6 +1859,7 @@ extern "C" {
     const void* first_zero = value && array_size > 0 ? memchr(value, 0, array_size) : nullptr;
     const size_t value_size = first_zero ? (size_t)((const char*)first_zero - value) : array_size;
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
 
     BoundParam* param = keep_param(stmt, i, value, value_size);
@@ -1845,6 +1877,7 @@ extern "C" {
   void odbc_stmt_set_blob_null(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 2);
 
 #ifdef _DEBUG
@@ -1871,10 +1904,11 @@ extern "C" {
   void odbc_stmt_set_blob(VMContext& context)
   {
 
-    size_t* byte_array = (size_t*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARRAY(byte_array, 1, APITOOLS_BYTE_ARRAY);
     const char* value = (const char*)APITools_GetArray(byte_array);
     const size_t value_size = APITools_GetArraySize(byte_array);
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
 
     // the length goes in an indicator: bound without one, ODBC reads binary data as
@@ -1894,14 +1928,16 @@ extern "C" {
   void odbc_stmt_set_bytes(VMContext& context)
   {
 
-    size_t* byte_array = (size_t*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARRAY(byte_array, 1, APITOOLS_BYTE_ARRAY);
     const char* value = (const char*)APITools_GetArray(byte_array);
     size_t value_size = (size_t)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     const size_t array_size = APITools_GetArraySize(byte_array);
     if(value_size > array_size) {
       value_size = array_size;
     }
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 4);
 
     BoundParam* param = keep_param(stmt, i, value, value_size);
@@ -1920,6 +1956,7 @@ extern "C" {
   void odbc_stmt_set_timestamp_null(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 2);
 
 #ifdef _DEBUG
@@ -1945,8 +1982,9 @@ extern "C" {
   void odbc_stmt_set_timestamp(VMContext& context)
   {
 
-    size_t* value = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT(value, 1, L"Database.ODBC.Timestamp");
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     if(!value) {
       APITools_SetIntValue(context, 0, 0);
@@ -1973,6 +2011,7 @@ extern "C" {
   void odbc_stmt_set_date_null(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 2);
 
 #ifdef _DEBUG
@@ -1999,8 +2038,9 @@ extern "C" {
   void odbc_stmt_set_date(VMContext& context)
   {
 
-    size_t* value = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT(value, 1, L"Database.ODBC.Date");
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     if(!value) {
       APITools_SetIntValue(context, 0, 0);
@@ -2023,6 +2063,7 @@ extern "C" {
   void odbc_result_get_varchar_by_id(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -2050,7 +2091,7 @@ extern "C" {
   {
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
-    size_t* byte_array = (size_t*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARRAY(byte_array, 1, APITOOLS_BYTE_ARRAY);
     if(!byte_array) {
       APITools_SetIntValue(context, 0, 0);
       return;
@@ -2059,6 +2100,7 @@ extern "C" {
     const size_t buffer_size = APITools_GetArraySize(byte_array);
 
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
 #ifdef _DEBUG
     std::wcout << L"### get_blob_by_id: stmt=" << stmt << L", column=" << i
@@ -2091,7 +2133,7 @@ extern "C" {
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
-    size_t* byte_array = (size_t*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARRAY(byte_array, 1, APITOOLS_BYTE_ARRAY);
     if(!byte_array) {
       APITools_SetIntValue(context, 0, 0);
       return;
@@ -2100,6 +2142,7 @@ extern "C" {
     const size_t buffer_size = APITools_GetArraySize(byte_array);
 
     const wchar_t* name = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     ColumnNames::iterator result;
     if(!names || !name || (result = names->find(name)) == names->end()) {
@@ -2138,8 +2181,9 @@ extern "C" {
 #endif
   void odbc_result_get_bytes_by_id(VMContext& context)
   {
-    size_t* holder = APITools_GetObjectValue(context, 1);
+    APITOOLS_ARRAY_REF(holder, 1, APITOOLS_BYTE_ARRAY);
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -2175,6 +2219,7 @@ extern "C" {
   void odbc_result_get_varchar_by_name(VMContext& context)
   {
     const wchar_t* name = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -2209,6 +2254,7 @@ extern "C" {
   void odbc_result_get_timestamp_by_id(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -2266,6 +2312,7 @@ extern "C" {
   void odbc_result_get_timestamp_by_name(VMContext& context)
   {
     const wchar_t* name = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -2331,6 +2378,7 @@ extern "C" {
   void odbc_result_get_date_by_id(VMContext& context)
   {
     SQLUSMALLINT i = (SQLUSMALLINT)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -2379,6 +2427,7 @@ extern "C" {
   void odbc_result_get_date_by_name(VMContext& context)
   {
     const wchar_t* name = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
     STATEMENT_ARG(stmt, 3);
     APITOOLS_ARG(ColumnNames, names, NAMES_KIND, 4);
 
@@ -2437,6 +2486,7 @@ extern "C" {
   {
     APITOOLS_ARG(void, conn, CONNECTION_KIND, 0);
     size_t enable = APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
 
 #ifdef _DEBUG
     std::wcout << L"### set_autocommit: conn=" << conn << L", enable=" << enable << L" ###" << std::endl;
@@ -2523,6 +2573,7 @@ extern "C" {
   {
     SQLSMALLINT handle_type_id = (SQLSMALLINT)APITools_GetIntValue(context, 1);
     const size_t word = APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     const StatementUse statement(handle_type_id == 3 ? word : 0);
     APITools_Handle<void> connection(context, CONNECTION_KIND, handle_type_id == 3 ? 0 : word);
     if(statement.Invalid()) {
@@ -2654,7 +2705,8 @@ extern "C" {
   void odbc_get_columns(VMContext& context)
   {
     APITOOLS_ARG(void, conn, CONNECTION_KIND, 1);
-    const std::wstring wtable(APITools_GetStringValue(context, 2));
+    const std::wstring wtable(APITools_GetText(context, 2));
+    APITOOLS_ARGS_OK;
 
 #ifdef _DEBUG
     std::wcout << L"### get_columns: conn=" << conn << L", table=" << wtable << L" ###" << std::endl;
@@ -2750,6 +2802,7 @@ extern "C" {
     // The statement may have been closed before its result set, and its cursor with it:
     // that is no error, so neither is a word that is not found
     const StatementUse use(APITools_GetIntValue(context, 0));
+    APITOOLS_ARGS_OK;
     if(use.Get()) {
       SQLFreeStmt(use.Get(), SQL_CLOSE);
     }

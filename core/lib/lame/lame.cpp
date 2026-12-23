@@ -34,23 +34,23 @@ extern "C" {
 #endif
   void lame_pcm_mp3(VMContext& context) {
     // get input
-    size_t* input_array = (size_t*)APITools_GetArray(context, 1)[0];
+    APITOOLS_ARRAY(input_array, 1, APITOOLS_BYTE_ARRAY);
     const long input_size = ((long)APITools_GetArraySize(input_array));
     const unsigned char* input = (unsigned char*)APITools_GetArray(input_array);
 
     // get output
-    size_t* output_holder = APITools_GetArray(context, 0);
+    APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_BYTE_ARRAY);
 
     const int sample_rate = 22050;  // Hz
     const int num_channels = 1;     // 1=mono, 2=stereo
 
     if(input_size <= 0) {
-      APITools_SetIntValue(context, 0, 0);
+      output_holder[0] = 0;
       return;
     }
 
     std::vector<short> pcm_data(static_cast<size_t>(input_size) / sizeof(short));
-    memcpy(pcm_data.data(), input, static_cast<size_t>(input_size));
+    memcpy(pcm_data.data(), input, pcm_data.size() * sizeof(short));
 
     lame_t lame_context = lame_init();
     lame_set_in_samplerate(lame_context, sample_rate);
@@ -58,7 +58,7 @@ extern "C" {
     lame_set_VBR(lame_context, vbr_default);
     if(lame_init_params(lame_context) < 0) {
       lame_close(lame_context);
-      APITools_SetIntValue(context, 0, 0);
+      output_holder[0] = 0;
       return;
     }
 

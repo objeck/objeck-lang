@@ -1,37 +1,77 @@
 #~
-Section 34d of run_vm_flag_tests.py: calls the functions of a native library with a number
-in place of a handle. Each must be an ordinary runtime error.
+Sections 34d and 34e of run_vm_flag_tests.py: calls the functions of a native library with
+a number in place of a handle, and with objects of the wrong class. Each must be an
+ordinary runtime error.
 
 Arguments: the library, a file of calls and the call to start at. A line of the file is a
-function's name, the argument that is the handle, and the number to put there; the other
-arguments are 0. A call prints its number before it is made and what came of it after, so
-the caller knows which one ended the program.
+function's name and a word for each argument, the last one for those that follow too:
+  i f b c y s         an IntRef, FloatRef, BoolRef, CharRef, ByteRef or String: 0 or empty
+  I F B C Y S         an IntArrayRef, FloatArrayRef, BoolArrayRef, CharArrayRef,
+                      ByteArrayRef or StringArrayRef that holds no array
+  n                   Nil
+  j                   an object of a class of this program, whose field is a number
+  e                   an object of a class with no fields
+  a number            an IntRef that holds it
+A call prints its number before it is made and what came of it after, so the caller knows
+which one ended the program.
 ~#
 use System.IO.Filesystem;
 use System.API;
 
+class Junk {
+	@word : Int;
+
+	New() {
+		@word := 0x414141414140;
+	}
+}
+
+class Empty {
+	New() {}
+}
+
 class LibraryHandleWords {
 	@proxy : DllProxy;
-	@name : String;
-	@index : Int;
-	@word : Int;
+	@call : String[];
 
 	New(proxy : DllProxy) {
 		@proxy := proxy;
 	}
 
-	method : public : Set(name : String, index : Int, word : Int) ~ Nil {
-		@name := name;
-		@index := index;
-		@word := word;
+	method : public : Set(call : String[]) ~ Nil {
+		@call := call;
+	}
+
+	method : Argument(word : String) ~ Base {
+		if(word->Size() = 1) {
+			select(word->Get(0)) {
+				label 'i': { return IntRef->New(0); }
+				label 'f': { return FloatRef->New(0.0); }
+				label 'b': { return BoolRef->New(false); }
+				label 'c': { return CharRef->New('a'); }
+				label 'y': { return ByteRef->New(0); }
+				label 's': { return ""; }
+				label 'I': { return IntArrayRef->New(); }
+				label 'F': { return FloatArrayRef->New(); }
+				label 'B': { return BoolArrayRef->New(); }
+				label 'C': { return CharArrayRef->New(); }
+				label 'Y': { return ByteArrayRef->New(); }
+				label 'S': { return StringArrayRef->New(); }
+				label 'n': { return Nil; }
+				label 'j': { return Junk->New(); }
+				label 'e': { return Empty->New(); }
+			};
+		};
+		return IntRef->New(word->ToInt());
 	}
 
 	method : public : Call() ~ Nil {
 		args := Base->New[14];
 		each(i : args) {
-			args[i] := IntRef->New(i = @index ? @word : 0);
+			at := i + 1;
+			args[i] := Argument(@call[at < @call->Size() ? at : @call->Size() - 1]);
 		};
-		@proxy->CallFunction(@name, args);
+		@proxy->CallFunction(@call[0], args);
 	}
 
 	function : Main(args : String[]) ~ Nil {
@@ -39,11 +79,11 @@ class LibraryHandleWords {
 		words := LibraryHandleWords->New(DllProxy->New(args[0]));
 		for(i := args[2]->ToInt(); i < calls->Size(); i += 1;) {
 			call := calls[i]->Trim()->Split(" ");
-			if(call->Size() = 3) {
+			if(call->Size() > 1) {
 				"{$i}"->PrintLine();
 				System.IO.Console->Flush();
 				Runtime->ClearError();
-				words->Set(call[0], call[1]->ToInt(), call[2]->ToInt());
+				words->Set(call);
 				words?->Call();
 				error := Runtime->GetError();
 				if(error <> Nil) {

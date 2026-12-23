@@ -729,7 +729,7 @@ static void close_session(VMContext & context) {
 // Get available execution provider names
 void get_provider_names(VMContext& context) {
    // Get output parameter
-   size_t* output_holder = APITools_GetArray(context, 0);
+   APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_STRING_ARRAY);
 
    // Get execution provider names
    std::vector<std::wstring> execution_provider_names;
@@ -863,7 +863,7 @@ static void yolo_image_inf(VMContext& context) {
 
    APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
 
-   size_t* input_array = (size_t*)APITools_GetArray(context, 2)[0];
+   APITOOLS_ARRAY(input_array, 2, APITOOLS_BYTE_ARRAY);
    const long input_size = ((long)APITools_GetArraySize(input_array));
    const unsigned char* input_bytes = (unsigned char*)APITools_GetArray(input_array);
 
@@ -871,9 +871,10 @@ static void yolo_image_inf(VMContext& context) {
    const int resize_width = (int)APITools_GetIntValue(context, 4);
 
    const double conf_threshold = APITools_GetFloatValue(context, 5);
+   APITOOLS_ARGS_OK;
    const double iou_threshold = 0.45; //  default NMS IoU
 
-   size_t* labels_array = (size_t*)APITools_GetArray(context, 6)[0];
+   APITOOLS_ARRAY(labels_array, 6, APITOOLS_STRING_ARRAY);
    const long labels_size = ((long)APITools_GetArraySize(labels_array));
    const size_t* labels_objs = APITools_GetArray(labels_array);
 
@@ -1146,14 +1147,15 @@ static void resnet_image_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
    APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
 
-   size_t* input_array = (size_t*)APITools_GetArray(context, 2)[0];
+   APITOOLS_ARRAY(input_array, 2, APITOOLS_BYTE_ARRAY);
    const long input_size = ((long)APITools_GetArraySize(input_array));
    const unsigned char* input_bytes = (unsigned char*)APITools_GetArray(input_array);
 
    const int resize_height = (int)APITools_GetIntValue(context, 3);
    const int resize_width = (int)APITools_GetIntValue(context, 4);
+   APITOOLS_ARGS_OK;
 
-   size_t* labels_array = (size_t*)APITools_GetArray(context, 5)[0];
+   APITOOLS_ARRAY(labels_array, 5, APITOOLS_STRING_ARRAY);
    const long labels_size = (long)APITools_GetArraySize(labels_array);
    const size_t* labels_objs = APITools_GetArray(labels_array);
 
@@ -1278,7 +1280,7 @@ static void deeplab_image_inf(VMContext& context) {
 
    APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
 
-   size_t* input_array = (size_t*)APITools_GetArray(context, 2)[0];
+   APITOOLS_ARRAY(input_array, 2, APITOOLS_BYTE_ARRAY);
    const long input_size = ((long)APITools_GetArraySize(input_array));
    const unsigned char* input_bytes = (unsigned char*)APITools_GetArray(input_array);
 
@@ -1478,11 +1480,11 @@ static void openpose_image_inf(VMContext& context) {
 
    APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
 
-   size_t* input_array = (size_t*)APITools_GetArray(context, 2)[0];
+   APITOOLS_ARRAY(input_array, 2, APITOOLS_BYTE_ARRAY);
    const long input_size = ((long)APITools_GetArraySize(input_array));
    const unsigned char* input_bytes = (unsigned char*)APITools_GetArray(input_array);
 
-   size_t* labels_array = (size_t*)APITools_GetArray(context, 3)[0];
+   APITOOLS_ARRAY(labels_array, 3, APITOOLS_STRING_ARRAY);
    const long labels_size = ((long)APITools_GetArraySize(labels_array));
    const size_t* labels_objs = APITools_GetArray(labels_array);
 
@@ -1926,15 +1928,16 @@ static void phi3_text_inf(VMContext& context) {
    APITOOLS_ARG(Ort::Session, session, SESSION_KIND, 1);
 
    // Get input token IDs
-   size_t* token_array = (size_t*)APITools_GetArray(context, 2)[0];
+   APITOOLS_ARRAY(token_array, 2, APITOOLS_INT_ARRAY);
    const long token_count = (long)APITools_GetArraySize(token_array);
    const size_t* token_data = APITools_GetArray(token_array);
 
    const int max_new_tokens = (int)APITools_GetIntValue(context, 3);
    const double temperature = APITools_GetFloatValue(context, 4);
+   APITOOLS_ARGS_OK;
 
    // Get EOS token IDs
-   size_t* eos_array = (size_t*)APITools_GetArray(context, 5)[0];
+   APITOOLS_ARRAY(eos_array, 5, APITOOLS_INT_ARRAY);
    const long eos_count = (long)APITools_GetArraySize(eos_array);
    const size_t* eos_data = APITools_GetArray(eos_array);
 
@@ -2342,25 +2345,26 @@ static void phi3_vision_inf(VMContext& context) {
    APITOOLS_ARG(Ort::Session, decoder_session, SESSION_KIND, 3);
 
    // Image bytes
-   size_t* img_array = (size_t*)APITools_GetArray(context, 4)[0];
+   APITOOLS_ARRAY(img_array, 4, APITOOLS_BYTE_ARRAY);
    const long img_size = (long)APITools_GetArraySize(img_array);
    const unsigned char* img_data = (unsigned char*)APITools_GetArray(img_array);
 
    // Prefix tokens (before image placeholder)
-   size_t* prefix_array = (size_t*)APITools_GetArray(context, 5)[0];
+   APITOOLS_ARRAY(prefix_array, 5, APITOOLS_INT_ARRAY);
    const long prefix_count = (long)APITools_GetArraySize(prefix_array);
    const size_t* prefix_data = APITools_GetArray(prefix_array);
 
    // Suffix tokens (after image placeholder)
-   size_t* suffix_array = (size_t*)APITools_GetArray(context, 6)[0];
+   APITOOLS_ARRAY(suffix_array, 6, APITOOLS_INT_ARRAY);
    const long suffix_count = (long)APITools_GetArraySize(suffix_array);
    const size_t* suffix_data = APITools_GetArray(suffix_array);
 
    const int max_new_tokens = (int)APITools_GetIntValue(context, 7);
    const double temperature = APITools_GetFloatValue(context, 8);
+   APITOOLS_ARGS_OK;
 
    // EOS tokens
-   size_t* eos_array = (size_t*)APITools_GetArray(context, 9)[0];
+   APITOOLS_ARRAY(eos_array, 9, APITOOLS_INT_ARRAY);
    const long eos_count = (long)APITools_GetArraySize(eos_array);
    const size_t* eos_data = APITools_GetArray(eos_array);
 
@@ -3092,11 +3096,12 @@ static void face_detect_inf(VMContext& context) {
 
    APITOOLS_ARG(Ort::Session, det, SESSION_KIND, 1);
 
-   size_t* img_arr  = (size_t*)APITools_GetArray(context, 2)[0];
+   APITOOLS_ARRAY(img_arr, 2, APITOOLS_BYTE_ARRAY);
    const long img_sz = (long)APITools_GetArraySize(img_arr);
    const unsigned char* img_bytes = (unsigned char*)APITools_GetArray(img_arr);
 
    const float conf_threshold = (float)APITools_GetFloatValue(context, 3);
+   APITOOLS_ARGS_OK;
 
    if(!det || !img_bytes || img_sz < 1) return;
    if(std::isnan(conf_threshold) || conf_threshold < 0.0f || conf_threshold > 1.0f) return;
@@ -3136,11 +3141,12 @@ static void face_recognize_inf(VMContext& context) {
    APITOOLS_ARG(Ort::Session, det, SESSION_KIND, 1);
    APITOOLS_ARG(Ort::Session, rec, SESSION_KIND, 2);
 
-   size_t* img_arr   = (size_t*)APITools_GetArray(context, 3)[0];
+   APITOOLS_ARRAY(img_arr, 3, APITOOLS_BYTE_ARRAY);
    const long img_sz = (long)APITools_GetArraySize(img_arr);
    const unsigned char* img_bytes = (unsigned char*)APITools_GetArray(img_arr);
 
    const float conf_threshold = (float)APITools_GetFloatValue(context, 4);
+   APITOOLS_ARGS_OK;
 
    if(!det || !rec || !img_bytes || img_sz < 1) return;
    if(std::isnan(conf_threshold) || conf_threshold < 0.0f || conf_threshold > 1.0f) return;
@@ -3486,8 +3492,8 @@ static bool read_output_block(const Ort::Value& value, ONNXTensorElementDataType
 // An argument that is an Objeck array, or nullptr when the slot held Nil. Taking
 // holder[0] without the null check is a fault on a Nil argument, which is an
 // ordinary thing for a caller to pass.
-static inline size_t* arg_array(VMContext& context, size_t index) {
-   return APITools_GetArrayAddress(APITools_GetArray(context, index));
+static inline size_t* arg_array(VMContext& context, size_t index, size_t kind) {
+   return APITools_GetArrayOf(context, index, kind);
 }
 
 // What a model wants and returns, so a caller can size its inputs.
@@ -3625,9 +3631,9 @@ static void generic_run(VMContext& context) {
    const std::vector<std::wstring> given_input_names = APITools_GetStringsValues(context, 2);
    const std::vector<std::wstring> wanted_output_names = APITools_GetStringsValues(context, 6);
 
-   size_t* ranks_array = arg_array(context, 3);
-   size_t* dims_array = arg_array(context, 4);
-   size_t* data_array = arg_array(context, 5);
+   size_t* ranks_array = arg_array(context, 3, APITOOLS_INT_ARRAY);
+   size_t* dims_array = arg_array(context, 4, APITOOLS_INT_ARRAY);
+   size_t* data_array = arg_array(context, 5, APITOOLS_FLOAT_ARRAY);
    if(!ranks_array || !dims_array || !data_array) {
       std::wcerr << L">>> ONNX: run needs input ranks, dimensions and data. <<<" << std::endl;
       return;

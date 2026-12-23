@@ -1865,7 +1865,7 @@ bundle Game.SDL2 {
 		method : public : GetBrightness() ~ Float {
 			if(@window <> 0) {
 				array_args := Base->New[2];
-				array_args[0] := IntRef->New();
+				array_args[0] := FloatRef->New();
 				array_args[1] := IntRef->New(@window);
 
 				if(@fn_sdl_window_get_brightness = Nil) { @fn_sdl_window_get_brightness := "sdl_window_get_brightness"; };

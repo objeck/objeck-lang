@@ -124,10 +124,10 @@ static int evp_bytes_to_key(mbedtls_md_type_t md_type,
 // Generic hash helper using mbedTLS message digest API
 //
 static void hash_data(VMContext& context, mbedtls_md_type_t md_type, int digest_len) {
-  size_t* input_array = (size_t*)APITools_GetArray(context, 1)[0];
+  APITOOLS_ARRAY(input_array, 1, APITOOLS_BYTE_ARRAY);
   const long input_size = ((long)APITools_GetArraySize(input_array));
   const unsigned char* input = (unsigned char*)APITools_GetArray(input_array);
-  size_t* output_holder = APITools_GetArray(context, 0);
+  APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_BYTE_ARRAY);
 
   const mbedtls_md_info_t* md_info = mbedtls_md_info_from_type(md_type);
   if(!md_info) {
@@ -156,10 +156,11 @@ static void hash_data(VMContext& context, mbedtls_md_type_t md_type, int digest_
 // be opened or read.
 //
 static void hash_file(VMContext& context, mbedtls_md_type_t md_type, int digest_len) {
-  size_t* output_holder = APITools_GetArray(context, 0);
+  APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_BYTE_ARRAY);
   output_holder[0] = 0;
 
-  const std::wstring w_path = APITools_GetStringValue(context, 1);
+  const std::wstring w_path = APITools_GetText(context, 1);
+  APITOOLS_ARGS_OK;
 #ifdef _WIN32
   FILE* file = nullptr;
   if(_wfopen_s(&file, w_path.c_str(), L"rb") != 0) {
@@ -455,15 +456,15 @@ extern "C" {
 #endif
   void crypto_encrypt_aes256(VMContext& context) {
     // get parameters
-    size_t* key_array = (size_t*)APITools_GetArray(context, 1)[0];
+    APITOOLS_ARRAY(key_array, 1, APITOOLS_BYTE_ARRAY);
     const long key_size = ((long)APITools_GetArraySize(key_array));
     const unsigned char* key = (unsigned char*)APITools_GetArray(key_array);
 
-    size_t* input_array = (size_t*)APITools_GetArray(context, 2)[0];
+    APITOOLS_ARRAY(input_array, 2, APITOOLS_BYTE_ARRAY);
     const long input_size = ((long)APITools_GetArraySize(input_array));
     const unsigned char* input = (unsigned char*)APITools_GetArray(input_array);
 
-    size_t* output_holder = APITools_GetArray(context, 0);
+    APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_BYTE_ARRAY);
     output_holder[0] = 0;
 
     // header: magic, version, iterations, salt, nonce
@@ -522,15 +523,15 @@ extern "C" {
 #endif
   void crypto_decrypt_aes256(VMContext& context) {
     // get parameters
-    size_t* key_array = (size_t*)APITools_GetArray(context, 1)[0];
+    APITOOLS_ARRAY(key_array, 1, APITOOLS_BYTE_ARRAY);
     const long key_size = ((long)APITools_GetArraySize(key_array));
     const unsigned char* key = (unsigned char*)APITools_GetArray(key_array);
 
-    size_t* input_array = (size_t*)APITools_GetArray(context, 2)[0];
+    APITOOLS_ARRAY(input_array, 2, APITOOLS_BYTE_ARRAY);
     const long input_size = (long)APITools_GetArraySize(input_array);
     const unsigned char* input = (unsigned char*)APITools_GetArray(input_array);
 
-    size_t* output_holder = APITools_GetArray(context, 0);
+    APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_BYTE_ARRAY);
     output_holder[0] = 0;
 
     if(input_size >= 4 && memcmp(input, CIPHER_MAGIC, 4) == 0) {
@@ -591,7 +592,7 @@ extern "C" {
 #endif
   void crypto_encrypt_base64(VMContext& context) {
     // get parameters
-    size_t* input_array = (size_t*)APITools_GetArray(context, 1)[0];
+    APITOOLS_ARRAY(input_array, 1, APITOOLS_BYTE_ARRAY);
     const long input_size = ((long)APITools_GetArraySize(input_array));
     const unsigned char* input = (unsigned char*)APITools_GetArray(input_array);
 
@@ -621,8 +622,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void crypto_decrypt_base64(VMContext& context) {
-    const std::wstring w_input = APITools_GetStringValue(context, 1);
+    const std::wstring w_input = APITools_GetText(context, 1);
     const std::string input = UnicodeToBytes(w_input);
+    APITOOLS_ARGS_OK;
 
     // determine output size
     size_t olen = 0;
@@ -633,13 +635,13 @@ extern "C" {
 
     if(mbedtls_base64_decode(buffer, olen, &olen, (const unsigned char*)input.c_str(), input.size()) != 0) {
       delete[] buffer;
-      size_t* output_holder = APITools_GetArray(context, 0);
+      APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_BYTE_ARRAY);
       output_holder[0] = 0;
       return;
     }
 
     const size_t total_size = olen;
-    size_t* output_holder = APITools_GetArray(context, 0);
+    APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_BYTE_ARRAY);
     size_t* output_byte_array = APITools_MakeByteArray(context, total_size);
     unsigned char* output_byte_array_buffer = reinterpret_cast<unsigned char*>(output_byte_array + 3);
     memcpy(output_byte_array_buffer, buffer, total_size * sizeof(unsigned char));

@@ -54,6 +54,8 @@ typedef void(*APITools_WriteBarrier_Ptr) (size_t* target_obj);
 // APITools_Parked below).
 typedef void(*APITools_Blocking_Ptr) ();
 typedef void(*APITools_InvalidHandle_Ptr) ();
+// Whether 'object' is of the class an argument has to be of (see APITools_CheckArgument)
+typedef bool(*APITools_CheckArgument_Ptr) (const size_t* object, size_t kind, const wchar_t* cls_name, size_t index);
 // Set in VMContext::blocking_abi by a VM that provides begin_blocking and
 // end_blocking ("OBJKPARK").
 #define APITOOLS_BLOCKING_ABI ((size_t)0x4B5241504B4A424FULL)
@@ -66,7 +68,8 @@ typedef void(*APITools_InvalidHandle_Ptr) ();
 // field, in the same change; never reuse or reorder a slot.
 //   1: abi_version and struct_size (every field above them is present too)
 //   2: invalid_handle
-#define APITOOLS_ABI_VERSION ((size_t)2)
+//   3: check_argument
+#define APITOOLS_ABI_VERSION ((size_t)3)
 
 //
 // Optional ABI declaration. A library may export
@@ -132,6 +135,9 @@ struct VMContext {
   // the kind it asked for: the program gets a runtime error when the function
   // returns. Use APITools_InvalidHandle, which checks that the VM has the field.
   APITools_InvalidHandle_Ptr invalid_handle;
+  // Asks the class of an argument. Use the helpers below, which check that the VM
+  // has the field.
+  APITools_CheckArgument_Ptr check_argument;
 };
 
 //
@@ -278,8 +284,12 @@ class APITools_Handle {
   } \
   type* const name = name##_handle.Get()
 
+// the word of an argument that is a handle; leaves the function if the argument is no
+// IntRef, as the 0 read from one means "none"
 #define APITOOLS_ARG(type, name, kind, index) \
-  APITOOLS_WORD(type, name, kind, APITools_GetIntValue(context, index))
+  const size_t name##_word = APITools_GetIntValue(context, index); \
+  APITOOLS_ARGS_OK; \
+  APITOOLS_WORD(type, name, kind, name##_word)
 
 // where 0 is as much of an error as any other word that is no handle
 #define APITOOLS_ARG_REQUIRED(type, name, kind, index) \
@@ -314,6 +324,153 @@ inline void APITools_CloseHandle(VMContext& context, HandleTable::Kind kind, siz
 }
 
 //
+// Argument classes
+//
+// A program passes its arguments in a Base[], so nothing before the call knows the
+// class a function expects. The helpers below ask the VM: an argument of another
+// class, or Nil where a value has to be read, is not read. The helper gives 0, false
+// or nullptr, a Set helper stores nothing, and the program gets a runtime error that
+// names the argument when the function returns.
+//
+//   APITools_GetIntValue(context, 1)                     an IntRef
+//   APITools_GetStringValue(context, 1)                  a String, nullptr for Nil
+//   APITools_GetText(context, 1)                         a String, never nullptr: Nil
+//                                                        is an error too
+//   APITOOLS_ARGS_OK;                                    leaves the function if one of the
+//                                                        arguments read so far was refused
+//   APITools_GetArrayOf(context, 1, APITOOLS_BYTE_ARRAY) the Byte[] of a ByteArrayRef
+//   APITOOLS_OBJECT(rect_obj, 1, L"Game.SDL2.Rect");     size_t* rect_obj, which may be
+//                                                        nullptr; leaves the function if
+//                                                        the argument is another class
+//
+// APITools_GetObjectValue and APITools_GetArray(context, index) give the object
+// whatever it is: a function that reads the object's fields has to ask first. The macros
+// leave the function, so where the text of a String is wanted and the argument is
+// something else, APITools_GetStringValue gives an empty one, not nullptr. A
+// subclass is accepted, as its first fields are its parent's.
+//
+// A VM built before check_argument does not check, as before. The VM refuses a
+// library built with this header that declares its ABI (OBJK_DECLARE_LIB_ABI) when
+// the VM is older, and still loads a library built with an older header, unchecked.
+//
+#define APITOOLS_OBJECT_KIND ((size_t)0)   // the class named
+#define APITOOLS_INT ((size_t)1)
+#define APITOOLS_FLOAT ((size_t)2)
+#define APITOOLS_BOOL ((size_t)3)
+#define APITOOLS_CHAR ((size_t)4)
+#define APITOOLS_BYTE ((size_t)5)
+#define APITOOLS_STRING ((size_t)6)
+#define APITOOLS_INT_ARRAY ((size_t)7)
+#define APITOOLS_FLOAT_ARRAY ((size_t)8)
+#define APITOOLS_FLOAT_MATRIX ((size_t)9)   // a System.ML.FloatMatrixRef
+#define APITOOLS_BOOL_ARRAY ((size_t)10)
+#define APITOOLS_CHAR_ARRAY ((size_t)11)
+#define APITOOLS_BYTE_ARRAY ((size_t)12)
+#define APITOOLS_STRING_ARRAY ((size_t)13)
+#define APITOOLS_ANY_ARRAY ((size_t)14)    // any of the array classes, to store Nil in
+#define APITOOLS_ARGS_READ ((size_t)15)    // no object: whether every argument read so far was right
+
+inline bool APITools_CheckArgument(VMContext& context, const size_t* object, size_t kind, size_t index, const wchar_t* cls_name = nullptr) {
+  if(APITools_HasField(context, offsetof(VMContext, check_argument) + sizeof(context.check_argument)) && context.check_argument) {
+    return context.check_argument(object, kind, cls_name, index);
+  }
+  return true;
+}
+
+// Leaves the function if an argument it read was of the wrong class. The helpers give 0
+// or an empty text for one, which is no reason to open a window or write a file: put it
+// after the arguments are read and before the function does anything with them.
+inline bool APITools_ArgsOk(VMContext& context) {
+  return APITools_CheckArgument(context, nullptr, APITOOLS_ARGS_READ, 0);
+}
+
+#define APITOOLS_ARGS_OK \
+  if(!APITools_ArgsOk(context)) { \
+    return; \
+  }
+
+// Where a value argument's value is, or nullptr for one that has none of the kind
+inline size_t* APITools_GetValueHolder(VMContext& context, size_t index, size_t kind) {
+  size_t* data_array = context.data_array;
+  if(data_array && index < data_array[0]) {
+    size_t* value_holder = (size_t*)data_array[ARRAY_HEADER_OFFSET + index];
+    if(APITools_CheckArgument(context, value_holder, kind, index)) {
+      return value_holder;
+    }
+  }
+
+  return nullptr;
+}
+
+// Gets the object at 'index' if it is of the class, or Nil. False, with 'object' nullptr
+// and the error reported, for any other.
+inline bool APITools_GetObjectOf(VMContext& context, size_t index, size_t kind, const wchar_t* cls_name, size_t*& object) {
+  object = nullptr;
+  size_t* data_array = context.data_array;
+  if(data_array && index < data_array[0]) {
+    size_t* const found = (size_t*)data_array[ARRAY_HEADER_OFFSET + index];
+    if(found) {
+      if(!APITools_CheckArgument(context, found, kind, index, cls_name)) {
+        return false;
+      }
+      object = found;
+    }
+  }
+
+  return true;
+}
+
+#define APITOOLS_OBJECT(name, index, cls_name) \
+  size_t* name; \
+  if(!APITools_GetObjectOf(context, index, APITOOLS_OBJECT_KIND, cls_name, name)) { \
+    return; \
+  }
+
+// where Nil is as much of an error as another class
+#define APITOOLS_OBJECT_REQUIRED(name, index, cls_name) \
+  APITOOLS_OBJECT(name, index, cls_name) \
+  if(!name) { \
+    APITools_CheckArgument(context, nullptr, APITOOLS_OBJECT_KIND, index, cls_name); \
+    return; \
+  }
+
+// the same for an array argument: 'name' is the ByteArrayRef, IntArrayRef, .. or nullptr
+#define APITOOLS_ARRAY_REF(name, index, kind) \
+  size_t* name; \
+  if(!APITools_GetObjectOf(context, index, kind, nullptr, name)) { \
+    return; \
+  }
+
+// 'name' is the array that argument holds, or nullptr
+#define APITOOLS_ARRAY(name, index, kind) \
+  size_t* name; \
+  if(!APITools_GetObjectOf(context, index, kind, nullptr, name)) { \
+    return; \
+  } \
+  name = name ? (size_t*)name[0] : nullptr
+
+// the holder of an array, to store another array in: never Nil
+#define APITOOLS_ARRAY_HOLDER(name, index, kind) \
+  size_t* name = APITools_GetValueHolder(context, index, kind); \
+  if(!name) { \
+    return; \
+  }
+
+// Gets an array argument (a ByteArrayRef, an IntArrayRef, ..): nullptr for Nil, and for
+// an argument of another class
+inline size_t* APITools_GetArrayRef(VMContext& context, size_t index, size_t kind) {
+  size_t* holder;
+  APITools_GetObjectOf(context, index, kind, nullptr, holder);
+  return holder;
+}
+
+// The array it holds, nullptr where that is Nil too
+inline size_t* APITools_GetArrayOf(VMContext& context, size_t index, size_t kind) {
+  size_t* const holder = APITools_GetArrayRef(context, index, kind);
+  return holder ? (size_t*)holder[0] : nullptr;
+}
+
+//
 // Gets the number of parameters being passes
 //
 inline size_t APITools_GetArgumentCount(VMContext& context) {
@@ -336,7 +493,7 @@ inline size_t* APITools_GetArrayAddress(size_t* array_holder) {
 }
 
 //
-// Gets an array by index
+// Gets an argument by index, whatever its class is: see APITools_GetArrayOf
 //
 inline size_t* APITools_GetArray(VMContext &context, size_t index) {
   size_t* data_array = context.data_array;
@@ -621,101 +778,48 @@ inline void APITools_SetFloatArrayElement(size_t* data_array, size_t index, doub
 // Gets an indexed Bool value
 //
 inline bool APITools_GetBoolValue(VMContext& context, size_t index) {
-  size_t* data_array = context.data_array;
-  if(data_array && index < data_array[0]) {
-    data_array += ARRAY_HEADER_OFFSET;
-    const size_t* value_holder = (size_t*)data_array[index];
-#ifdef _DEBUG
-    assert(value_holder);
-#endif
-    return !(*value_holder) ? false : true;
-  }
-
-  return false;
+  const size_t* value_holder = APITools_GetValueHolder(context, index, APITOOLS_BOOL);
+  return value_holder && *value_holder;
 }
 
 //
 // Gets an indexed Int value
 //
 inline size_t APITools_GetIntValue(VMContext &context, size_t index) {
-  size_t* data_array = context.data_array;
-  if(data_array && index < data_array[0]) {
-    data_array += ARRAY_HEADER_OFFSET;
-    const size_t* value_holder = (size_t*)data_array[index];
-#ifdef _DEBUG
-    assert(value_holder);
-#endif
-    return *value_holder;
-  }
-
-  return 0;
+  const size_t* value_holder = (const size_t*)APITools_GetValueHolder(context, index, APITOOLS_INT);
+  return value_holder ? *value_holder : 0;
 }
 
 //
 // Gets an indexed Float value
 //
 inline double APITools_GetFloatValue(VMContext& context, size_t index) {
-  size_t* data_array = context.data_array;
-  if(data_array && index < data_array[0]) {
-    data_array += ARRAY_HEADER_OFFSET;
-    const double* value_holder = (double*)data_array[index];
-
-#ifdef _DEBUG
-    assert(value_holder);
-#endif
-    return *value_holder;
-  }
-
-  return 0.0;
+  const double* value_holder = (const double*)APITools_GetValueHolder(context, index, APITOOLS_FLOAT);
+  return value_holder ? *value_holder : 0.0;
 }
 
 //
 // Gets an indexed Char value
 //
 inline wchar_t APITools_GetCharValue(VMContext& context, size_t index) {
-  size_t* data_array = context.data_array;
-  if(data_array && index < data_array[0]) {
-    data_array += ARRAY_HEADER_OFFSET;
-    const wchar_t* value_holder = (wchar_t*)data_array[index];
-
-#ifdef _DEBUG
-    assert(value_holder);
-#endif
-    return *value_holder;
-  }
-
-  return 0;
+  const wchar_t* value_holder = (const wchar_t*)APITools_GetValueHolder(context, index, APITOOLS_CHAR);
+  return value_holder ? *value_holder : 0;
 }
 
 //
 // Gets an indexed Byte value
 //
 inline unsigned char APITools_GetByteValue(VMContext& context, size_t index) {
-  size_t* data_array = context.data_array;
-  if(data_array && index < data_array[0]) {
-    data_array += ARRAY_HEADER_OFFSET;
-    const unsigned char* value_holder = (unsigned char*)data_array[index];
-
-#ifdef _DEBUG
-    assert(value_holder);
-#endif
-    return *value_holder;
-  }
-
-  return 0;
+  const unsigned char* value_holder = (const unsigned char*)APITools_GetValueHolder(context, index, APITOOLS_BYTE);
+  return value_holder ? *value_holder : 0;
 }
 
 //
 // Sets an indexed Bool value
 //
 inline void APITools_SetBoolValue(VMContext& context, int index, bool value) {
-  size_t* data_array = context.data_array;
-  if(data_array && index < (int)data_array[0]) {
-    data_array += ARRAY_HEADER_OFFSET;
-    size_t* value_holder = (size_t*)data_array[index];
-#ifdef _DEBUG
-    assert(value_holder);
-#endif
+  size_t* value_holder = APITools_GetValueHolder(context, (size_t)index, APITOOLS_BOOL);
+  if(value_holder) {
     *value_holder = !value ? 0 : 1;
   }
 }
@@ -724,13 +828,8 @@ inline void APITools_SetBoolValue(VMContext& context, int index, bool value) {
 // Sets an indexed Int value
 //
 inline void APITools_SetIntValue(VMContext &context, int index, size_t value) {
-  size_t* data_array = context.data_array;
-  if(data_array && index < (int)data_array[0]) {
-    data_array += ARRAY_HEADER_OFFSET;
-    size_t* value_holder = (size_t*)data_array[index];
-#ifdef _DEBUG
-    assert(value_holder);
-#endif
+  size_t* value_holder = APITools_GetValueHolder(context, (size_t)index, APITOOLS_INT);
+  if(value_holder) {
     *value_holder = value;
   }
 }
@@ -739,13 +838,8 @@ inline void APITools_SetIntValue(VMContext &context, int index, size_t value) {
 // Gets an indexed Char value
 //
 inline void APITools_SetCharValue(VMContext& context, size_t index, wchar_t value) {
-  size_t* data_array = context.data_array;
-  if(data_array && index < data_array[0]) {
-    data_array += ARRAY_HEADER_OFFSET;
-    wchar_t* value_holder = (wchar_t*)data_array[index];
-#ifdef _DEBUG
-    assert(value_holder);
-#endif
+  wchar_t* value_holder = (wchar_t*)APITools_GetValueHolder(context, index, APITOOLS_CHAR);
+  if(value_holder) {
     *value_holder = value;
   }
 }
@@ -754,13 +848,8 @@ inline void APITools_SetCharValue(VMContext& context, size_t index, wchar_t valu
 // Gets an indexed Byte value
 //
 inline void APITools_SetByteValue(VMContext& context, size_t index, unsigned char value) {
-  size_t* data_array = context.data_array;
-  if(data_array && index < data_array[0]) {
-    data_array += ARRAY_HEADER_OFFSET;
-    unsigned char* value_holder = (unsigned char*)data_array[index];
-#ifdef _DEBUG
-    assert(value_holder);
-#endif
+  unsigned char* value_holder = (unsigned char*)APITools_GetValueHolder(context, index, APITOOLS_BYTE);
+  if(value_holder) {
     *value_holder = value;
   }
 }
@@ -769,19 +858,14 @@ inline void APITools_SetByteValue(VMContext& context, size_t index, unsigned cha
 // Sets an indexed Float value
 //
 inline void APITools_SetFloatValue(VMContext &context, int index, double value) {
-  size_t* data_array = context.data_array;
-  if(data_array && index < (int)data_array[0]) {
-    data_array += ARRAY_HEADER_OFFSET;
-    double* value_holder = (double*)data_array[index];
-#ifdef _DEBUG
-    assert(value_holder);
-#endif
+  double* value_holder = (double*)APITools_GetValueHolder(context, (size_t)index, APITOOLS_FLOAT);
+  if(value_holder) {
     *value_holder = value;
   }
 }
 
 //
-// Gets an object reference value
+// Gets an object reference value, whatever its class is: see APITOOLS_OBJECT
 //
 inline size_t* APITools_GetObjectValue(VMContext& context, size_t index) {
   size_t* data_array = context.data_array;
@@ -910,7 +994,7 @@ inline const wchar_t* APITools_GetStringValue(size_t* str_obj, size_t index) {
 inline std::vector<std::wstring> APITools_GetStringsValues(VMContext& context, size_t index) {
   std::vector<std::wstring> strings_values;
 
-  size_t* string_array = APITools_GetArrayAddress(APITools_GetObjectValue(context, index));
+  size_t* string_array = APITools_GetArrayOf(context, index, APITOOLS_STRING_ARRAY);
   const size_t string_array_size = APITools_GetArraySize(string_array);
 
   for(size_t i = 0; i < string_array_size; ++i) {
@@ -931,7 +1015,26 @@ inline std::vector<std::wstring> APITools_GetStringsValues(VMContext& context, s
 // Gets the C++ string value from an Objeck reference by index (i.e. String)
 //
 inline const wchar_t* APITools_GetStringValue(VMContext &context, size_t index) {
+  size_t* str_obj;
+  if(!APITools_GetObjectOf(context, index, APITOOLS_STRING, nullptr, str_obj)) {
+    // many a caller makes a std::wstring of it
+    return L"";
+  }
+
   return APITools_GetStringValue(context.data_array, index);
+}
+
+//
+// The same where the text has to be there: Nil is an error as another class is, and
+// the result is never nullptr, so a std::wstring can be made of it
+//
+inline const wchar_t* APITools_GetText(VMContext &context, size_t index) {
+  if(!APITools_GetValueHolder(context, index, APITOOLS_STRING)) {
+    return L"";
+  }
+
+  const wchar_t* text = APITools_GetStringValue(context.data_array, index);
+  return text ? text : L"";
 }
 
 //

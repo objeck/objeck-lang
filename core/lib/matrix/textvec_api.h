@@ -19,7 +19,7 @@ namespace objk_text_api {
 
 // the String[] behind argument `index` copied out; false for Nil, or a Nil element
 static bool Docs(VMContext& context, size_t index, std::vector<objk_text::Str>& docs) {
-  size_t* holder = APITools_GetObjectValue(context, index);
+  size_t* holder = APITools_GetArrayRef(context, index, APITOOLS_STRING_ARRAY);
   if(!holder) {
     return false;
   }
@@ -58,8 +58,9 @@ static objk_text::Options OptionsArg(VMContext& context, size_t first) {
   return o;
 }
 
-static void HolderSet(VMContext& context, size_t index, size_t* array) {
-  size_t* holder = APITools_GetObjectValue(context, index);
+static void HolderSet(VMContext& context, size_t index, size_t kind, size_t* array) {
+  size_t* holder = APITools_GetArrayRef(context, index, kind);
+  APITOOLS_ARGS_OK;
   if(holder) {
     holder[0] = (size_t)array;
     APITools_SetObjectValue(context, (int)index, holder);
@@ -74,7 +75,7 @@ extern "C" {
 // the vocabulary, one term per line in index order (Nil when refused); df gets each term's document frequency
 OBJK_SPARSE_EXPORT void ml_tf_fit(VMContext& context) {
   APITools_SetObjectValue(context, 0, nullptr);
-  objk_text_api::HolderSet(context, 1, nullptr);
+  objk_text_api::HolderSet(context, 1, APITOOLS_INT_ARRAY, nullptr);
   std::vector<objk_text::Str> docs;
   if(!objk_text_api::Docs(context, 2, docs)) {
     objk_sparse_api::SpSetError("the documents are Nil or hold a Nil");
@@ -105,7 +106,7 @@ OBJK_SPARSE_EXPORT void ml_tf_fit(VMContext& context) {
   for(size_t t = 0; t < fit.df.size(); ++t) {
     df[3 + t] = (size_t)fit.df[t];
   }
-  objk_text_api::HolderSet(context, 1, df);
+  objk_text_api::HolderSet(context, 1, APITOOLS_INT_ARRAY, df);
   APITools_SetStringValue(context, 0, text);
 }
 
@@ -113,9 +114,9 @@ OBJK_SPARSE_EXPORT void ml_tf_fit(VMContext& context) {
 //                 String[] docs, String terms, Float[] idf, sk, min_n, max_n, sublinear, l2)
 OBJK_SPARSE_EXPORT void ml_tf_transform(VMContext& context) {
   APITools_SetIntValue(context, 0, 0);
-  objk_text_api::HolderSet(context, 1, nullptr);
-  objk_text_api::HolderSet(context, 2, nullptr);
-  objk_text_api::HolderSet(context, 3, nullptr);
+  objk_text_api::HolderSet(context, 1, APITOOLS_INT_ARRAY, nullptr);
+  objk_text_api::HolderSet(context, 2, APITOOLS_INT_ARRAY, nullptr);
+  objk_text_api::HolderSet(context, 3, APITOOLS_FLOAT_ARRAY, nullptr);
   std::vector<objk_text::Str> docs;
   if(!objk_text_api::Docs(context, 4, docs)) {
     objk_sparse_api::SpSetError("the documents are Nil or hold a Nil");
@@ -167,15 +168,15 @@ OBJK_SPARSE_EXPORT void ml_tf_transform(VMContext& context) {
   for(size_t i = 0; i < rows.indptr.size(); ++i) {
     indptr[3 + i] = (size_t)rows.indptr[i];
   }
-  objk_text_api::HolderSet(context, 1, indptr);
+  objk_text_api::HolderSet(context, 1, APITOOLS_INT_ARRAY, indptr);
   size_t* indices = APITools_MakeIntArray(context, rows.indices.size());
   for(size_t i = 0; i < rows.indices.size(); ++i) {
     indices[3 + i] = (size_t)rows.indices[i];
   }
-  objk_text_api::HolderSet(context, 2, indices);
+  objk_text_api::HolderSet(context, 2, APITOOLS_INT_ARRAY, indices);
   size_t* values = APITools_MakeFloatArray(context, rows.values.size());
   std::copy(rows.values.begin(), rows.values.end(), (double*)(values + 3));
-  objk_text_api::HolderSet(context, 3, values);
+  objk_text_api::HolderSet(context, 3, APITOOLS_FLOAT_ARRAY, values);
   APITools_SetIntValue(context, 0, 1);
 }
 

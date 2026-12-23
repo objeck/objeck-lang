@@ -909,6 +909,7 @@ namespace Runtime {
     OBJECK_NOINLINE void InvalidHandle(size_t* &stack_pos);
     OBJECK_NOINLINE void SharedLibraryCall(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void SharedLibraryCallbackFailure(size_t* &stack_pos);
+    bool SharedLibraryArgument(size_t* &stack_pos);
     // Drops every thread's cache of resolved native entry points. Called
     // when a shared library is unloaded, so nothing keeps a pointer into it.
     static void InvalidateSharedLibraryCache();
