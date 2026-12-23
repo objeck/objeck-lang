@@ -30,6 +30,16 @@ if [ -n "${REGRESSION_SHARD:-}" ]; then
     if [ "$SHARD_COUNT" -lt 1 ] || [ "$SHARD_INDEX" -ge "$SHARD_COUNT" ]; then echo "REGRESSION_SHARD out of range: '${REGRESSION_SHARD}'"; exit 2; fi
 fi
 
+# REGRESSION_ONLY="name1 name2" runs only those tests (names without .obs), so a handful of
+# tests that have caught a bug before can run first and fail a build in minutes.
+# REGRESSION_MAX_FAILURES=n stops the run after n failures: when a change breaks the build under
+# test, the remaining tests only repeat the failure for the rest of the hour. Unset: every test
+# runs, and every failure is reported, as before.
+ONLY="${REGRESSION_ONLY:-}"
+MAX_FAILURES="${REGRESSION_MAX_FAILURES:-}"
+case "$MAX_FAILURES" in *[!0-9]*) echo "REGRESSION_MAX_FAILURES must be a number, got '${MAX_FAILURES}'"; exit 2 ;; esac
+STOPPED_EARLY=0
+
 PASS_COUNT=0
 FAIL_COUNT=0
 SKIP_COUNT=0
@@ -131,6 +141,14 @@ fi
 # Run each test
 for test in *.obs; do
     [ -f "$test" ] || continue
+    if [ -n "$MAX_FAILURES" ] && [ "$MAX_FAILURES" -gt 0 ] && [ "$FAIL_COUNT" -ge "$MAX_FAILURES" ]; then
+        STOPPED_EARLY=1
+        echo "Stopping early: ${FAIL_COUNT} failures reached REGRESSION_MAX_FAILURES=${MAX_FAILURES}; the rest of the suite did not run."
+        break
+    fi
+    if [ -n "$ONLY" ]; then
+        case " $ONLY " in *" ${test%.obs} "*) ;; *) continue ;; esac
+    fi
     if [ -n "$SHARD_COUNT" ]; then
         TEST_INDEX=$((TEST_INDEX + 1))
         [ $((TEST_INDEX % SHARD_COUNT)) -eq "$SHARD_INDEX" ] || continue
@@ -301,6 +319,7 @@ cd "$REGRESSION_DIR"
 echo ""
 echo "========================================"
 echo "  Results: $PASS_COUNT passed, $SKIP_COUNT skipped, $FAIL_COUNT failed"
+[ "$STOPPED_EARLY" -eq 1 ] && echo "  (stopped early at REGRESSION_MAX_FAILURES=${MAX_FAILURES}: not every test ran)"
 echo "========================================"
 
 # List exactly what failed so the reader never has to scroll the full log.
