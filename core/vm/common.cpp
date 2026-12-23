@@ -6187,7 +6187,14 @@ static std::wstring SocketErrorText(const SocketError& error)
 //
 // The whole word: a Windows SOCKET is 64 bits wide, so the descriptor is taken from
 // this, and only the "is it open" test from SocketHandle's long (32 bits there).
+// MSVC 14.44 for ARM64 gets this wrong where it inlines it: with the call inlined into the socket traps, connects,
+// accepts and reads failed on a Windows ARM64 machine, and they work with it kept a call (the body is compiled the
+// same either way). No other compiler or target shows it.
+#if defined(_MSC_VER) && defined(_M_ARM64)
+static __declspec(noinline) size_t SocketWord(const size_t* instance)
+#else
 static inline size_t SocketWord(const size_t* instance)
+#endif
 {
   size_t sock;
   return HandleSlot::Find(TCP_HANDLE, &instance[0], sock) ? sock : (size_t)-1;
