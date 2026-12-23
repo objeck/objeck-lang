@@ -91,9 +91,8 @@
   "json": {
    "deps": ["gen_collect"],
    "bundles": {
-    "Data.JSON": ["JsonBuilder", "JsonElement", "JsonParser", "Token"],
-    "Data.JSON.Scheme": ["FunctionType", "ParameterType"],
-    "System.Utility": ["JsonDuplicates"]
+    "Data.JSON": ["JsonBuilder", "JsonDuplicates", "JsonElement", "JsonParser", "Token"],
+    "Data.JSON.Scheme": ["FunctionType", "ParameterType"]
    }
   },
   "json_rpc": {
