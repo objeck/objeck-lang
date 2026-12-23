@@ -560,6 +560,12 @@ void JitAmd64::ProcessInstructions() {
     // with the ended block's registers.
     if(ref_map && ref_map->ok && ref_map->height[ref_map_ip] < 0 && instr->GetType() != JMP_TABLE_SLOT &&
        instr->GetType() != LBL) {
+      // F3: a pinned loop may end in a jump back that nothing reaches (its body always
+      // returns). What follows the loop is outside it all the same: its locals are in
+      // their slots, and the registers were never loaded if the loop was not entered.
+      if(active_pin_region >= 0 && ref_map_ip == pin_regions[active_pin_region].end) {
+        active_pin_region = -1;
+      }
       continue;
     }
     // F3: a pinned loop's header (the back-edge target, the instruction after

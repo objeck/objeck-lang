@@ -1,0 +1,148 @@
+#~
+# Loops with code that nothing reaches, compiled. A compiled loop keeps its busiest locals in registers: it loads them where the loop is entered, and what follows the loop reads them from the frame again.
+#
+# The JITs leave out code that nothing reaches (after a return). Two things went out with it:
+#   - the end of a loop whose body always returns. The JIT went on as if still inside the loop, and what follows it read the registers. When the loop was not entered they held whatever the caller had left there: wrong numbers, silently, on every platform (Skipped, SkippedFloat, SkippedTwo);
+#   - on ARM64, the label of a loop that is only entered by a jump, as one that comes first in an 'else' is. The registers were not loaded and the loop's own jump back went to a bad address: a crash (InElse, InElseFloat, AfterReturn).
+#
+# The values come from the arithmetic, worked out in Main without a loop of that shape.
+~#
+
+class JitLoopDeadCode {
+	@fails : static : Int;
+
+	function : Check(name : String, got : Int, want : Int) ~ Nil {
+		if(got <> want) {
+			@fails += 1;
+			"FAIL: {$name}: {$got}, not {$want}"->PrintLine();
+		};
+	}
+
+	function : CheckFloat(name : String, got : Float, want : Float) ~ Nil {
+		if(got <> want) {
+			@fails += 1;
+			"FAIL: {$name}: {$got}, not {$want}"->PrintLine();
+		};
+	}
+
+	# the loop's body always returns
+	function : Skipped(enter : Bool, n : Int) ~ Int {
+		i := 5;
+		s := 7;
+		if(enter) {
+			while(i < n) {
+				s += i;
+				i += 1;
+				return s;
+			};
+		};
+		s += i * 100;
+		return s;
+	}
+
+	function : SkippedFloat(enter : Bool, n : Int) ~ Float {
+		i := 5;
+		s := 7.5;
+		if(enter) {
+			while(i < n) {
+				s += 1.25;
+				i += 1;
+				return s;
+			};
+		};
+		s += i->As(Float) * 100.0;
+		return s;
+	}
+
+	# and another loop follows it
+	function : SkippedTwo(enter : Bool, n : Int) ~ Int {
+		i := 5;
+		s := 7;
+		if(enter) {
+			while(i < n) {
+				s += i;
+				if(s > 0) { return s; } else { return 0 - s; };
+			};
+		};
+		for(j := 0; j < 4; j += 1;) {
+			s += i * j;
+		};
+		return s;
+	}
+
+	# the loop is the first thing in an else
+	function : InElse(first : Bool, n : Int) ~ Int {
+		i := 0;
+		s := 3;
+		if(first) {
+			s := 1000;
+		}
+		else {
+			while(i < n) {
+				s += i;
+				i += 1;
+			};
+		};
+		return s * 10 + i;
+	}
+
+	function : InElseFloat(first : Bool, n : Int) ~ Float {
+		i := 0;
+		s := 0.5;
+		if(first) {
+			s := 1000.0;
+		}
+		else {
+			while(i < n) {
+				s += 0.25;
+				i += 1;
+			};
+		};
+		return s + i->As(Float);
+	}
+
+	# or comes right after a branch that returns, and allocates: the collector has to
+	# be able to stop it
+	function : AfterReturn(n : Int) ~ Int {
+		text := "";
+		i := 0;
+		if(n < 0) {
+			return 0 - 1;
+		}
+		else {
+			while(i < n) {
+				text += "ab";
+				i += 1;
+			};
+		};
+		return text->Size() + i;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		for(k := 0; k < 2000; k += 1;) {
+			n := 6 + k % 5;
+			Check("a loop that returns, entered", Skipped(true, n), 12);
+			Check("a loop that returns, not entered", Skipped(false, n), 507);
+			Check("a loop that returns, with nothing to do", Skipped(true, 2), 507);
+			CheckFloat("a Float in it, entered", SkippedFloat(true, n), 8.75);
+			CheckFloat("a Float in it, not entered", SkippedFloat(false, n), 507.5);
+			Check("two returns, entered", SkippedTwo(true, n), 12);
+			Check("two returns, not entered", SkippedTwo(false, n), 37);
+			Check("a loop first in an else", InElse(false, n), (3 + n * (n - 1) / 2) * 10 + n);
+			Check("the branch before it", InElse(true, n), 10000);
+			CheckFloat("a Float loop first in an else", InElseFloat(false, n), 0.5 + 1.25 * n);
+			CheckFloat("the branch before that", InElseFloat(true, n), 1000.0);
+			Check("a loop after a return", AfterReturn(n), n * 3);
+			Check("the return", AfterReturn(0 - n), 0 - 1);
+			if(@fails > 5) {
+				"FAIL: stopped at round {$k}"->PrintLine();
+				Runtime->Exit(1);
+			};
+		};
+
+		if(@fails > 0) {
+			Runtime->Exit(1);
+		};
+		"PASS: loops with code that nothing reaches"->PrintLine();
+	}
+}
