@@ -1097,11 +1097,20 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			code := response->GetCode();
-			if(code >= 200 & code < 300) {
-				return true;
+			success := code >= 200 & code < 300;
+			if(success) {
+				# a success status can still carry an error, and nothing else reads a start's body
+				said := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				if(said = Nil | said->GetType() <> JsonElement->JsonType->OBJECT) {
+					return true;
+				};
+				error_json := said->Get("error");
+				if(error_json = Nil | error_json->IsNull()) {
+					return true;
+				};
 			};
 
-			if(code >= 400) {
+			if(success | code >= 400) {
 				# a start that is refused has named no upload URL: this one stands for it, so that
 				# the server's words lose every address as they would with one
 				grant := upload_url <> Nil ? upload_url : Url->New("https://upload.invalid/");

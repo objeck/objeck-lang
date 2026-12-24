@@ -1074,6 +1074,12 @@ class OpenAIFeaturesTest {
 		if(body->Find("error-200-upload") > -1) {
 			return MockReply->New(200, "{\"error\":{\"message\":\"the upload was not kept\"}}");
 		};
+		if(path->Equals("/v1/responses/resp_kept") & verb->Equals("DELETE")) {
+			return MockReply->New(200, "{\"id\":\"resp_kept\",\"object\":\"response\",\"deleted\":false}");
+		};
+		if(path->Equals("/v1/conversations/conv_kept") & verb->Equals("DELETE")) {
+			return MockReply->New(200, "{\"id\":\"conv_kept\",\"object\":\"conversation.deleted\",\"deleted\":false}");
+		};
 		if(path->Equals("/v1/responses/resp_err")) {
 			return MockReply->New(200, "{\"error\":{\"message\":\"it was not deleted\"}}");
 		};
@@ -1573,6 +1579,10 @@ class OpenAIFeaturesTest {
 		Sends("DELETE", "/v1/responses/resp_bg");
 		deleted := API.OpenAI.Responses.Response->Delete("resp_err", "test-key");
 		Check("a delete answered with an error", <>deleted);
+		deleted := API.OpenAI.Responses.Response->Delete("resp_kept", "test-key");
+		Check("a delete the server says it did not do", <>deleted);
+		deleted := API.OpenAI.Responses.Conversations->Delete("conv_kept", "test-key");
+		Check("and a conversation's", <>deleted);
 		uploaded := API.OpenAI.File->Create("error-200-upload.txt", "assistants", "x"->ToByteArray(), "test-key");
 		Check("an upload answered with an error", <>uploaded);
 

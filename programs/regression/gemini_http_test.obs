@@ -95,6 +95,8 @@ class GeminiHttpTest {
 	@echo : static : Bool;
 	# true to end the reply to a start request before the blank line of its head
 	@cut_head : static : Bool;
+	# a start answered with a success status, an upload address and an error
+	@start_error : static : Bool;
 	# header lines put ahead of the others in every reply
 	@head : static : String;
 	@say : static : String;
@@ -308,7 +310,8 @@ class GeminiHttpTest {
 			return;
 		};
 		extra := location->IsEmpty() ? "" : "X-Goog-Upload-URL: {$location}\r\n";
-		Answer(client, 200, extra, "");
+		reply := @start_error ? J("{'error':{'code':500,'message':'the start was not kept','status':'INTERNAL'}}") : "";
+		Answer(client, 200, extra, reply);
 	}
 
 	function : FinishSession(client : TCPSecureSocket, headers : Map<String, String>, data : Byte[]) ~ Nil {
@@ -349,6 +352,7 @@ class GeminiHttpTest {
 		@session_open := false;
 		@uploaded := Nil;
 		@start_code := 0;
+		@start_error := false;
 		@finalize_code := 0;
 		@upload_url := Nil;
 		@start_redirect := Nil;
@@ -1566,6 +1570,11 @@ class GeminiHttpTest {
 		ResetUpload();
 		@upload_url := "";
 		Fails("no upload URL", "the response has no x-goog-upload-url header", 1);
+
+		# the file is not sent after a start that says it failed
+		ResetUpload();
+		@start_error := true;
+		Fails("a start that reports an error under a success status", "the start was not kept", 1);
 
 		ResetUpload();
 		@finalize_code := 400;

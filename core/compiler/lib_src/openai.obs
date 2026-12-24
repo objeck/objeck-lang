@@ -6043,7 +6043,9 @@ Conversations->Delete(conversation->GetId(), token);
 		@return true if successful
 		~#
 		function : Delete(id : String, token : String) ~ Bool {
-			return ReadKind(Transmit("DELETE", "/conversations/{$id}", Nil, "application/json", token, Nil), "deleted") <> Nil;
+			gone := ReadKind(Transmit("DELETE", "/conversations/{$id}", Nil, "application/json", token, Nil), "deleted");
+			deleted := TextMember(gone, "deleted");
+			return deleted <> Nil & deleted->Equals("true");
 		}
 
 		#~
@@ -10763,8 +10765,8 @@ each(i : file_ids) {
   file_id := file_ids[i];
   file := API.OpenAI.File->Load(file_id, token);
   if(file <> Nil) {
-  	file->ToString()->PrintLine();
-  	files->AddBack(file);
+	file->ToString()->PrintLine();
+	files->AddBack(file);
   };
 };
 
@@ -13068,11 +13070,17 @@ seconds := EndPoint->GetRetryAfter();
 			};
 
 			error_json := json->Get("error");
-			if(error_json = Nil | error_json->IsNull()) {
-				return false;
+			if(error_json <> Nil & <>error_json->IsNull()) {
+				SetLastError(ParseErrorMessage(json));
+				return true;
 			};
-			SetLastError(ParseErrorMessage(json));
-			return true;
+
+			flag := TextMember(json, "deleted");
+			if(flag <> Nil & flag->Equals("false")) {
+				SetLastError("the server answered that it did not delete it");
+				return true;
+			};
+			return false;
 		}
 
 		#~

@@ -307,6 +307,9 @@ class Mock {
 		}
 		else if(path->Equals("/api/delete") | path->Equals("/api/copy")) {
 			said := text->Find("error-200") > -1 ? "{\"error\":\"it was not done\"}" : "";
+			if(text->Find("error-null") > -1) {
+				said := "{\"error\":null}";
+			};
 			Send(output, "200 OK", "text/plain", said->ToByteArray(), "");
 		}
 		else if(path->StartsWith("/api/blobs/")) {
@@ -1960,6 +1963,7 @@ class OllamaHttpTest {
 		EndPoint->SetLastError(Nil);
 		deleted := Model->Delete("error-200");
 		Check("a delete answered with an error", <>deleted & Has(EndPoint->GetLastError(), "it was not done"));
+		Check("a null error member is no error", Model->Delete("error-null"));
 		EndPoint->SetLastError(Nil);
 		copied := Model->Copy("error-200", "other");
 		Check("a copy answered with an error", <>copied & Has(EndPoint->GetLastError(), "it was not done"));

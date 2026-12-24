@@ -867,7 +867,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			if(content <> Nil & content->Size() > 0) {
 				json := JsonParser->BytesToElementStrict(content);
 				if(json <> Nil) {
-					if(json->GetType() = JsonElement->JsonType->OBJECT & json->Has("error")) {
+					if(json->GetType() = JsonElement->JsonType->OBJECT & Field->Errs(json)) {
 						ReportError(json);
 						return;
 					};
@@ -914,7 +914,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				SetLastError(System.Utility.StrictJson->Repeated(text) ?? "the reply is not JSON");
 				return false;
 			};
-			if(json->GetType() <> JsonElement->JsonType->OBJECT | json->Has("error")) {
+			if(json->GetType() <> JsonElement->JsonType->OBJECT | Field->Errs(json)) {
 				ReportError(json);
 				return false;
 			};
@@ -999,6 +999,19 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 	# a value read here is the text itself and an element can be sent back as
 	# it is: the serializer escapes it once on the way out.
 	class : private : Field {
+		# whether a reply reports an error: it has an "error" member, and the member is not null
+		#~
+		@hidden
+		~#
+		function : Errs(json : JsonElement) ~ Bool {
+			if(json = Nil | json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			error_json := json->Get("error");
+			return error_json <> Nil & <>error_json->IsNull();
+		}
+
 		# decoded string value, or Nil when absent or null
 		#~
 		Reads a JSON value as text: a string as is, any other value in its JSON form
@@ -2079,11 +2092,11 @@ if(reply <> Nil) {
 			# 'message' that is text is how a proxy or a gateway words its own error
 			is_reply := false;
 			# a reply is of one kind: with the text of both, one of the two would be dropped
-			if(Field->Text(json, "message") <> Nil & Field->Text(json, "response") <> Nil & <>json->Has("error")) {
+			if(Field->Text(json, "message") <> Nil & Field->Text(json, "response") <> Nil & <>Field->Errs(json)) {
 				EndPoint->SetLastError("the reply held both a 'message' and a 'response'");
 				return Nil;
 			};
-			if(<>json->Has("error")) {
+			if(<>Field->Errs(json)) {
 				message_json := json->Get("message");
 				if(message_json <> Nil) {
 					is_reply := message_json->GetType() = JsonElement->JsonType->OBJECT;
@@ -2451,7 +2464,7 @@ if(stream <> Nil) {
 				return;
 			};
 
-			if(json->GetType() <> JsonElement->JsonType->OBJECT | json->Has("error")) {
+			if(json->GetType() <> JsonElement->JsonType->OBJECT | Field->Errs(json)) {
 				EndPoint->ReportError(json);
 				Fail();
 				return;
@@ -3020,7 +3033,7 @@ chat->Send("What are the major landmarks?")->PrintLine();
 					json := ParseResponse(body);
 					if(json <> Nil) {
 						model_name := Field->Text(json, "model");
-						if(model_name <> Nil & <>json->Has("error")) {
+						if(model_name <> Nil & <>Field->Errs(json)) {
 							@model := model_name;
 						}
 						else {
@@ -4442,7 +4455,7 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			};
 
 			status := Field->Text(json, "status");
-			if(status = Nil | json->Has("error")) {
+			if(status = Nil | Field->Errs(json)) {
 				EndPoint->ReportError(json);
 				Fail();
 				return false;
@@ -4849,7 +4862,7 @@ if(models <> Nil) {
 				return Nil;
 			};
 
-			if(json->Has("error") | json->GetType() <> JsonElement->JsonType->OBJECT) {
+			if(Field->Errs(json) | json->GetType() <> JsonElement->JsonType->OBJECT) {
 				ReportError(json);
 				return Nil;
 			};
@@ -4900,7 +4913,7 @@ if(models <> Nil) {
 			};
 
 			status := Field->Text(json, "status");
-			if(status = Nil | json->Has("error")) {
+			if(status = Nil | Field->Errs(json)) {
 				ReportError(json);
 				return false;
 			};
@@ -5312,7 +5325,7 @@ Model->BuildEmbedRequest("embeddinggemma2", inputs, true, 0, Nil)->ToString()->P
 			};
 
 			rows_json := json->Get("embeddings");
-			if(rows_json = Nil | rows_json->GetType() <> JsonElement->JsonType->ARRAY | json->Has("error")) {
+			if(rows_json = Nil | rows_json->GetType() <> JsonElement->JsonType->ARRAY | Field->Errs(json)) {
 				ReportError(json);
 				return Nil;
 			};
@@ -6071,7 +6084,7 @@ each(name in result->GetNames()) {
 			};
 
 			answers := Field->Object(json, "answers");
-			if(answers = Nil | json->Has("error")) {
+			if(answers = Nil | Field->Errs(json)) {
 				EndPoint->ReportError(json);
 				return Nil;
 			};
@@ -6381,7 +6394,7 @@ text := Audio->Transcribe("gemma4:e2b", file, "de", "Names: Objeck", Nil);
 			};
 
 			text := Field->Text(json, "text");
-			if(text = Nil | json->Has("error")) {
+			if(text = Nil | Field->Errs(json)) {
 				ReportError(json);
 				return Nil;
 			};
@@ -6469,7 +6482,7 @@ results := Cloud->Search("Objeck language", 10);
 			};
 
 			results_json := Field->Array(json, "results");
-			if(results_json = Nil | json->Has("error")) {
+			if(results_json = Nil | Field->Errs(json)) {
 				ReportError(json);
 				return Nil;
 			};
@@ -6501,7 +6514,7 @@ if(page <> Nil) {
 				return Nil;
 			};
 
-			if(json->Has("error") | (json->Get("content") = Nil & json->Get("title") = Nil)) {
+			if(Field->Errs(json) | (json->Get("content") = Nil & json->Get("title") = Nil)) {
 				ReportError(json);
 				return Nil;
 			};
@@ -6558,7 +6571,7 @@ if(usage <> Nil) {
 				return Nil;
 			};
 
-			if(json->Has("error") | Field->Object(json, "totals") = Nil) {
+			if(Field->Errs(json) | Field->Object(json, "totals") = Nil) {
 				ReportError(json);
 				return Nil;
 			};
@@ -6583,7 +6596,7 @@ if(balance <> Nil) {
 				return Nil;
 			};
 
-			if(json->Has("error") | (Field->Object(json, "included") = Nil & Field->Object(json, "purchased") = Nil)) {
+			if(Field->Errs(json) | (Field->Object(json, "included") = Nil & Field->Object(json, "purchased") = Nil)) {
 				ReportError(json);
 				return Nil;
 			};
