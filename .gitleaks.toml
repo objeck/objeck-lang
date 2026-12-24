@@ -78,6 +78,9 @@ regexes = [
   '''scoped-key-123''',
   '''echo-key-7Qp2x9''',
   '''echo-stream-5Rt8w1''',
+  # the made-up value programs/regression/api_key_environment_test.obs puts in ANTHROPIC_API_KEY to check that
+  # it is read; it belongs to no account
+  '''env-anthropic-key-6''',
 ]
 
 # The seventeen historical commits behind the 326 findings a FULL-HISTORY scan
