@@ -341,6 +341,11 @@
      <li>The streams recorded from the real APIs cover OpenAI Responses and chat, Anthropic, Gemini content and Gemini interactions, and (new) Ollama 0.40.18: nine streams of chat and generate (plain, a tool call, thinking, log probabilities, raw, an option that does not exist) and the whole replies, listings and errors of the same server (<code>ollama_live_captures_test</code>). The error events of the other providers, Gemini log probabilities (the API refuses them in a stream), and the OpenAI audio, image and file endpoints are covered by scripted bodies only: what a provider sends there is taken from its documentation, not from a recording.</li>
      <li>The OpenAI Responses reader does not read the audio events of the Realtime family (<code>response.audio.delta</code>, <code>response.audio.done</code>, <code>response.audio_transcript.*</code>): they are let by as events of a type it does not recognise. <code>Realtime-&gt;Respond</code> (a WebSocket exchange) reads only the text, transcript and audio deltas and the <code>response.done</code> of its own response, and checks their kinds and that the events belong to one response; every other event of the connection is let by unread. Its audio and file-content calls (<code>Speak</code>, <code>Transcribe</code>, <code>File-&gt;GetContent</code>) hand on the bytes or text of the body as the server sent them, so there is no record whose members a reader could drop.</li>
     </ul>
+    <h3 id="known-limitations-of-retry-waits">Known limitations of retry waits</h3>
+    <ul>
+     <li>On Windows, JIT-compiled code reads at most 2147483647 milliseconds (about 24 days) from <code>Sleep</code>; a longer sleep, such as an OpenAI retry wait under a cap set that high, can return at once.</li>
+     <li>The Ollama library's <code>GetRetryAfter</code> gives whole seconds and drops a fraction: a <code>Retry-After</code> of 0.9 reads as 0.</li>
+    </ul>
     <h2 id="v2026120---2026-12-06">[v2026.12.0] - 2026-12-06</h2>
     <h3 id="added-1">Added</h3>
     <ul>

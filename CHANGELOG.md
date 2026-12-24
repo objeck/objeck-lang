@@ -539,6 +539,12 @@ found by review, not by a provider. What they do not promise:
   audio and file-content calls (`Speak`, `Transcribe`, `File->GetContent`) hand on the bytes or text of the body as the
   server sent them, so there is no record whose members a reader could drop.
 
+### Known limitations of retry waits
+
+- On Windows, JIT-compiled code reads at most 2147483647 milliseconds (about 24 days) from `Sleep`; a longer
+  sleep, such as an OpenAI retry wait under a cap set that high, can return at once.
+- The Ollama library's `GetRetryAfter` gives whole seconds and drops a fraction: a `Retry-After` of 0.9 reads as 0.
+
 ## [v2026.12.0] - 2026-12-06
 
 ### Added
