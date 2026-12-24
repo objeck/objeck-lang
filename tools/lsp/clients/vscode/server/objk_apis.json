@@ -37611,6 +37611,7 @@
 		"Release": ["API.MCP.McpService"],
 		"ReplayRefused": ["API.Agent.Agent"],
 		"ReplyTable": ["API.Ollama.EndPoint"],
+		"ReportsError": ["API.OpenAI.EndPoint"],
 		"ReserveForTest": ["API.MCP.McpService"],
 		"ResourceName": ["API.Google.Gemini.EndPoint"],
 		"ResourceTable": ["API.Google.Gemini.EndPoint"],
