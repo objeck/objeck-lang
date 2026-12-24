@@ -12962,17 +12962,22 @@ seconds := EndPoint->GetRetryAfter();
 			if(code >= 200 & code < 300 & key->Size() < 4) {
 				reply := System.Utility.StrictJson->Parse(text);
 				if(reply = Nil) {
-					return response;
-				};
-				if(reply->GetType() <> JsonElement->JsonType->OBJECT) {
-					return response;
-				};
-				failure := reply->Get("error");
-				if(failure = Nil) {
-					return response;
-				};
-				if(failure->IsNull()) {
-					return response;
+					# one that opens an object and cannot be read, with a member twice say, is no success
+					if(<>OpensObject(response->GetContent())) {
+						return response;
+					};
+				}
+				else {
+					if(reply->GetType() <> JsonElement->JsonType->OBJECT) {
+						return response;
+					};
+					failure := reply->Get("error");
+					if(failure = Nil) {
+						return response;
+					};
+					if(failure->IsNull()) {
+						return response;
+					};
 				};
 			};
 			upload := path->Equals("/files") | path->Equals("/images/edits") | path->Equals("/audio/transcriptions");
@@ -13130,6 +13135,11 @@ seconds := EndPoint->GetRetryAfter();
 				return false;
 			};
 			json := System.Utility.StrictJson->Parse(text);
+			# a member twice leaves no telling whether it reports an error
+			if(json = Nil & System.Utility.StrictJson->Repeated(text) <> Nil & OpensObject(content)) {
+				SetLastError("the reply is JSON with a member twice");
+				return true;
+			};
 			if(json = Nil | json->GetType() <> JsonElement->JsonType->OBJECT) {
 				return false;
 			};

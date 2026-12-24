@@ -1131,6 +1131,9 @@ class OpenAIFeaturesTest {
 		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-word") > -1) {
 			return MockReply->New(200, "text/plain", "{\"\\u0065rror\":{\"message\":\"Rejected error\"}}");
 		};
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-twice") > -1) {
+			return MockReply->New(200, "text/plain", "{\"error\":{\"message\":\"Rejected q7z\"},\"request_id\":\"a\",\"request_id\":\"b\"}");
+		};
 		if(path->Equals("/v1/audio/speech") & body->Find("m-said-quiet") > -1) {
 			return MockReply->New(200, "audio/mpeg", "{\"status\":\"queued\"}");
 		};
@@ -2013,6 +2016,9 @@ class OpenAIFeaturesTest {
 		Check("with the message", Has(EndPoint->GetLastError(), "Rejected"));
 		plain := Transcription->Translate("a.wav", sound, "m-said-word", "", "text", -1.0, "error");
 		Check("and a transcript too, spelled with an escape", plain = Nil & Has(EndPoint->GetLastError(), "Rejected"));
+		plain := Transcription->Translate("a.wav", sound, "m-said-twice", "", "text", -1.0, "q7z");
+		Check("an error with a member twice is no transcript", plain = Nil);
+		Check("and its short key is not kept", <>Has(EndPoint->GetLastError(), "q7z"));
 		spoken := Speech->Speak("m-said-quiet", "Hello", "coral", "mp3", 1.0, "", "test-key");
 		Check("no audio is a JSON object", spoken = Nil & Has(EndPoint->GetLastError(), "not audio"));
 		Check("transcript", reply <> Nil & Same(At(reply, "text"), "hello objeck") & Same(At(reply, "languages/0/code"), "en"));

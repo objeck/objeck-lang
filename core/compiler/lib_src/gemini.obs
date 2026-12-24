@@ -1628,12 +1628,16 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			# the API's error reply under a success status is not a results file, whatever else it says: a
-			# line of one that reports an error names its request by 'key', or holds a 'response'
+			# line of one that reports an error names its request by a 'key' string, or holds a 'response'
+			# object
 			whole := System.Utility.StrictJson->Parse(text);
-			if(whole <> Nil & whole->GetType() = JsonElement->JsonType->OBJECT & whole->Get("key") = Nil &
-					whole->Get("response") = Nil) {
+			if(whole <> Nil & whole->GetType() = JsonElement->JsonType->OBJECT) {
+				key_json := whole->Get("key");
+				response_json := whole->Get("response");
+				names_request := key_json <> Nil & key_json->GetType() = JsonElement->JsonType->STRING;
+				answers := response_json <> Nil & response_json->GetType() = JsonElement->JsonType->OBJECT;
 				error_json := whole->Get("error");
-				if(error_json <> Nil & <>error_json->IsNull()) {
+				if(<>names_request & <>answers & error_json <> Nil & <>error_json->IsNull()) {
 					ReadReply(response, false, key, Nil);
 					return Nil;
 				};
@@ -1664,6 +1668,10 @@ EndPoint->SetCertificate("gateway.pem");
 							failed := parsed->GetType() = JsonElement->JsonType->OBJECT & parsed->Has("error");
 							# taken now: cleaning changes the parsed value itself
 							before := parsed->ToString();
+							if(failed) {
+								# Keyless leaves a short key: this takes one out of what says why it failed
+								StrikeErrors(parsed, key, Nil);
+							};
 							clean := failed ? Keyless(parsed, key) : Clean(parsed, key);
 							# a reply's parts and steps are read joined, as one answered directly is
 							StrikeJoined(clean, key);

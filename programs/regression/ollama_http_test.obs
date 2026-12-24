@@ -223,6 +223,9 @@ class Mock {
 			if(text->Find("name=\"model\"\r\n\r\necho") > -1) {
 				Echo(text, output, auth);
 			}
+			else if(text->Find("name=\"model\"\r\n\r\ntwice") > -1) {
+				Send(output, "200 OK", "text/plain", "{\"error\":\"lost\",\"id\":\"a\",\"id\":\"b\"}"->ToByteArray(), "");
+			}
 			else if(text->Find("name=\"model\"\r\n\r\nbroken") > -1) {
 				Send(output, "200 OK", "application/json", "{\"error\":\"transcription failed\"}"->ToByteArray(), "");
 			}
@@ -1617,6 +1620,8 @@ class OllamaHttpTest {
 		text := Audio->Transcribe("broken", File->New("ollama_http_test.wav"), Nil, Nil, "text");
 		Check("an error is no text transcript", text = Nil);
 		Check("and the error is given", Same(EndPoint->GetLastError(), "transcription failed"));
+		text := Audio->Transcribe("twice", File->New("ollama_http_test.wav"), Nil, Nil, "text");
+		Check("an error with a member twice is no transcript", text = Nil);
 		File->Delete("ollama_http_test.wav");
 	}
 

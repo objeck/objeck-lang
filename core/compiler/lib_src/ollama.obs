@@ -6366,9 +6366,12 @@ audio := Audio->Speech("phonon", "Good morning.", "default", "pcm");
 			};
 			said := System.Utility.StrictJson->Parse(text);
 			if(said = Nil) {
-				return false;
-			};
-			if(<>Field->Errs(said)) {
+				# a member twice leaves no telling whether it reports an error
+				if(System.Utility.StrictJson->Repeated(text) = Nil) {
+					return false;
+				};
+			}
+			else if(<>Field->Errs(said)) {
 				return false;
 			};
 
