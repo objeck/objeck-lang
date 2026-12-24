@@ -195,22 +195,25 @@ if(reply = Nil) {
 		}
 
 		# the seconds of a 'Retry-After' value. Two fields arrive as one list, of which the longest wait is
-		# kept, so that a caller never comes back early
+		# kept, so that a caller never comes back early. A part of a date is not a wait
 		function : private : WaitOf(value : String) ~ Int {
 			parts := value->Split(",");
-			longest := 0;
+			longest := -1;
 			each(i : parts) {
 				part := parts[i]->Trim();
-				if(part->IsEmpty() | <>part->Get(0)->IsDigit()) {
-					return value->Trim()->ToInt();
+				seconds := <>part->IsEmpty();
+				each(j : part) {
+					c := part->Get(j);
+					if(c <> '.' & <>(c >= '0' & c <= '9')) {
+						seconds := false;
+					};
 				};
-				seconds := part->ToInt();
-				if(seconds > longest) {
-					longest := seconds;
+				if(seconds & part->ToInt() > longest) {
+					longest := part->ToInt();
 				};
 			};
 
-			return longest;
+			return longest < 0 ? value->Trim()->ToInt() : longest;
 		}
 
 		# The key to strike from the text of a successful reply, or Nil. A short key is a

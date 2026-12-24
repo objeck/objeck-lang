@@ -430,6 +430,9 @@ class Mock {
 		else if(text->Find("\"model\":\"limited-twice\"") > -1) {
 			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: 2\r\nRetry-After: 7\r\n");
 		}
+		else if(text->Find("\"model\":\"limited-date\"") > -1) {
+			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: Wed, 21 Oct 2037 07:28:00 GMT\r\nRetry-After: 120\r\n");
+		}
 		else if(text->Find("\"model\":\"slow\"") > -1) {
 			System.Concurrency.Thread->Sleep(1500);
 			Whole(output, "200 OK", "{\"model\":\"slow\",\"message\":{\"role\":\"assistant\",\"content\":\"late\"},\"done\":true}");
@@ -1371,6 +1374,10 @@ class OllamaHttpTest {
 		twice := Chat->New("limited-twice", false);
 		Check("429 with two waits, streamed", twice->Stream("hi") = Nil & EndPoint->GetRetryAfter() = 7);
 		Check("429 with two waits, without a stream", twice->Send("hi") = Nil & EndPoint->GetRetryAfter() = 7);
+		# a date beside a number: the number, and no part of the date
+		dated := Chat->New("limited-date", false);
+		Check("429 with a date and a wait, streamed", dated->Stream("hi") = Nil & EndPoint->GetRetryAfter() = 120);
+		Check("429 with a date and a wait, without a stream", dated->Send("hi") = Nil & EndPoint->GetRetryAfter() = 120);
 
 		chat := Chat->New("qwen3", false);
 		stream := chat->Stream("weather?");
