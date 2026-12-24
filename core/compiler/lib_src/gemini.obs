@@ -1568,7 +1568,11 @@ EndPoint->SetCertificate("gateway.pem");
 
 			code := response->GetCode();
 			if(code >= 200 & code < 300) {
-				return true;
+				# nothing is asked back, but an error sent under a success status is still one
+				if(API.Google.Gemini.OAuthEndPoint->ResponseText(response)->Trim()->IsEmpty()) {
+					return true;
+				};
+				return ReadReply(response, false, key, Nil) <> Nil;
 			};
 
 			ReadReply(response, false, key, Nil);

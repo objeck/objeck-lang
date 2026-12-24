@@ -78,6 +78,19 @@ class JsonDuplicatesTest {
 		Check("Nil text", Data.JSON.JsonDuplicates->Find(Nil) = Nil);
 		Check("empty text", Data.JSON.JsonDuplicates->Find("") = Nil);
 
+		# the scan goes as deep as the parser, 64 levels, and no further
+		opened := "";
+		closed := "";
+		each(i : 63) {
+			opened += "[";
+			closed += "]";
+		};
+		at_limit := Q(opened + "{'a':1,'a':2}" + closed);
+		Check("a duplicate at the deepest level is found", Data.JSON.JsonDuplicates->Find(at_limit) <> Nil);
+		past_limit := Q("[" + opened + "{'a':1,'a':2}" + closed + "]");
+		Check("past it the scan stops", Data.JSON.JsonDuplicates->Find(past_limit) = Nil);
+		Check("and the text is still refused", System.Utility.StrictJson->Parse(past_limit) = Nil);
+
 		Check("StrictJson refuses a duplicate", System.Utility.StrictJson->Parse(Q("{'a':1,'a':2}")) = Nil);
 		Check("StrictJson reads a body that has none", System.Utility.StrictJson->Parse(Q("{'a':1,'b':{'a':2}}")) <> Nil);
 		Check("StrictJson says why", (System.Utility.StrictJson->Repeated(Q("{'a':1,'a':2}")) ?? "")->Find("twice") > -1);

@@ -155,7 +155,9 @@ if(reply = Nil) {
 				return content;
 			};
 
-			text := content->ToString();
+			# the text the readers will read: ToString() keeps a byte order mark, which they drop, and
+			# stops at a NUL, which they refuse. Bytes that are no text are left as they came
+			text := JsonParser->BytesToReplyText(content);
 			clean := StruckReply(text, authorization);
 			if(clean = Nil | clean->Equals(text)) {
 				return content;
@@ -885,11 +887,38 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 
 			code := response->GetCode();
 			if(code = 200) {
-				return true;
+				return Accepted(response->GetContent());
 			};
 
 			Failure(code, response->GetContent());
 			return false;
+		}
+
+		# for a call that asks for nothing back: true when the reply to it, under a success status,
+		# is empty or an object that reports no error
+		function : private : Accepted(content : Byte[]) ~ Bool {
+			text : String;
+			if(content <> Nil) {
+				text := JsonParser->BytesToReplyText(content);
+				if(text = Nil) {
+					SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
+					return false;
+				};
+			};
+			if(text = Nil | text->Trim()->IsEmpty()) {
+				return true;
+			};
+
+			json := System.Utility.StrictJson->Parse(text);
+			if(json = Nil) {
+				SetLastError(System.Utility.StrictJson->Repeated(text) ?? "the reply is not JSON");
+				return false;
+			};
+			if(json->GetType() <> JsonElement->JsonType->OBJECT | json->Has("error")) {
+				ReportError(json);
+				return false;
+			};
+			return true;
 		}
 
 		# Sends a request whose reply is read as it arrives; Nil, with the last error set,
@@ -5187,7 +5216,7 @@ digest := Model->PushBlob("model.gguf");
 			};
 
 			# the server has not answered until all of its reply has come
-			stream->ReadBody();
+			body := stream->ReadBody();
 			if(stream->IsTruncated()) {
 				error := stream->GetError();
 				SetLastError(Struck("the response from {$target} was cut off: {$error}", authorization));
@@ -5196,6 +5225,9 @@ digest := Model->PushBlob("model.gguf");
 			};
 			stream->Close();
 
+			if(<>Accepted(StruckBytes(body, authorization))) {
+				return Nil;
+			};
 			return digest;
 		}
 

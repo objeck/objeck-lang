@@ -61,6 +61,8 @@ class Mock {
 	@refuse_blob : static : Bool;
 	# a blob upload is accepted, and the reply to it ends before all of its bytes
 	@cut_blob : static : Bool;
+	# a blob upload is answered with a success status and an error
+	@error_blob : static : Bool;
 
 	function : Script(lines : String[]) ~ Nil {
 		@script := Vector->New()<String>;
@@ -71,6 +73,11 @@ class Mock {
 
 	function : CutBlob(cut : Bool) ~ Nil {
 		@cut_blob := cut;
+		@blob_held := false;
+	}
+
+	function : ErrorBlob(error : Bool) ~ Nil {
+		@error_blob := error;
 		@blob_held := false;
 	}
 
@@ -299,7 +306,8 @@ class Mock {
 			Chunked(output, lines, 4096, true);
 		}
 		else if(path->Equals("/api/delete") | path->Equals("/api/copy")) {
-			Send(output, "200 OK", "text/plain", ""->ToByteArray(), "");
+			said := text->Find("error-200") > -1 ? "{\"error\":\"it was not done\"}" : "";
+			Send(output, "200 OK", "text/plain", said->ToByteArray(), "");
 		}
 		else if(path->StartsWith("/api/blobs/")) {
 			if(@refuse_blob & verb->Equals("POST")) {
@@ -312,6 +320,9 @@ class Mock {
 				else {
 					Send(output, "404 Not Found", "text/plain", ""->ToByteArray(), "");
 				};
+			}
+			else if(@error_blob) {
+				Send(output, "201 Created", "application/json", "{\"error\":\"upload failed\"}"->ToByteArray(), "");
 			}
 			else if(@cut_blob) {
 				Put(output, "HTTP/1.1 201 Created\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc");
@@ -330,6 +341,25 @@ class Mock {
 		# a gateway that rejects the bearer value and quotes it back, as an object or as text
 		if(text->Find("\"model\":\"leaky\"") > -1) {
 			Whole(output, "401 Unauthorized", "{\"error\":{\"message\":\"invalid bearer token: " + (auth ?? "none") + "\",\"type\":\"auth\"}}");
+		}
+		else if(text->Find("\"model\":\"leaky-bom\"") > -1) {
+			# the key is changed before the answer, which starts with a byte order mark
+			EndPoint->SetApiKey("sk-dummy-changed-bom-51");
+			mark := String->New();
+			mark->Append(65279->As(Char));
+			Whole(output, "401 Unauthorized", mark + "{\"error\":\"rejected " + (auth ?? "none") + "\"}");
+		}
+		else if(text->Find("\"model\":\"nul-tail\"") > -1) {
+			# the key, then NUL bytes: a reply no reader takes, whatever is struck from it
+			bearer := auth ?? "Bearer 0";
+			said := "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"done\":true,\"status\":\"" +
+				bearer->SubString(7, bearer->Size() - 7) + "\"}";
+			bytes := said->ToByteArray();
+			padded := Byte->New[bytes->Size() + 8];
+			each(i : bytes) {
+				padded[i] := bytes[i];
+			};
+			Send(output, "200 OK", "application/json", padded, "");
 		}
 		else if(text->Find("\"model\":\"leaky-text\"") > -1) {
 			Whole(output, "401 Unauthorized", "{\"error\":\"rejected " + (auth ?? "none") + "\"}");
@@ -1919,7 +1949,34 @@ class OllamaHttpTest {
 		error := EndPoint->GetLastError();
 		Check("an upload whose reply is cut off", pushed = Nil & Has(error, "cut off"));
 		Mock->CutBlob(false);
+		Mock->ErrorBlob(true);
+		EndPoint->SetLastError(Nil);
+		pushed := Model->PushBlob("ollama_http_test.gguf");
+		error := EndPoint->GetLastError();
+		Check("an upload answered with an error under a success status", pushed = Nil & Has(error, "upload failed"));
+		Mock->ErrorBlob(false);
 		File->Delete("ollama_http_test.gguf");
+
+		EndPoint->SetLastError(Nil);
+		deleted := Model->Delete("error-200");
+		Check("a delete answered with an error", <>deleted & Has(EndPoint->GetLastError(), "it was not done"));
+		EndPoint->SetLastError(Nil);
+		copied := Model->Copy("error-200", "other");
+		Check("a copy answered with an error", <>copied & Has(EndPoint->GetLastError(), "it was not done"));
+
+		EndPoint->SetApiKey("sk-dummy-before-bom-50");
+		EndPoint->SetLastError(Nil);
+		chat := Chat->New("leaky-bom", false);
+		reply := chat->Send("hi");
+		error := EndPoint->GetLastError();
+		Check("a reply behind a byte order mark loses its request's key", reply = Nil & Has(error, "rejected") & error->Find("before-bom-50") < 0);
+
+		EndPoint->SetApiKey("sk-dummy-before-nul-52");
+		EndPoint->SetLastError(Nil);
+		chat := Chat->New("nul-tail", false);
+		reply := chat->Send("hi");
+		Check("a reply with a NUL is refused though it quotes the key", reply = Nil & Has(EndPoint->GetLastError(), "NUL"));
+		EndPoint->SetApiKey(key);
 		EndPoint->SetApiKey(Nil);
 	}
 

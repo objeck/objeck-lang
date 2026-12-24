@@ -3141,6 +3141,11 @@ obj->ToString()->PrintLine();
 						i += 1;
 					};
 				}
+				else if((c = '{' | c = '[') & kinds->Size() >= 64) {
+					# deeper than the parser reads (see JsonParser): it refuses the text, and a table for
+					# every level of a text made of braces would take gigabytes
+					return Nil;
+				}
 				else if(c = '{') {
 					scopes->AddBack(Hash->New()<String, String>);
 					kinds->AddBack("o");

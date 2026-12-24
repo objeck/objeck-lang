@@ -1070,6 +1070,14 @@ class OpenAIFeaturesTest {
 			return MockReply->New(200, ChatReply());
 		};
 
+		# an upload and a delete answered with an error under a success status
+		if(body->Find("error-200-upload") > -1) {
+			return MockReply->New(200, "{\"error\":{\"message\":\"the upload was not kept\"}}");
+		};
+		if(path->Equals("/v1/responses/resp_err")) {
+			return MockReply->New(200, "{\"error\":{\"message\":\"it was not deleted\"}}");
+		};
+
 		# a gateway that sends the key back, in a header and in the body
 		if(body->Find("echo-key") > -1) {
 			auth := request->GetHeader("authorization");
@@ -1563,6 +1571,10 @@ class OpenAIFeaturesTest {
 		Check("Cancel", cancelled <> Nil & Same(cancelled->GetStatus(), "cancelled"));
 		Check("Delete", API.OpenAI.Responses.Response->Delete("resp_bg", "test-key"));
 		Sends("DELETE", "/v1/responses/resp_bg");
+		deleted := API.OpenAI.Responses.Response->Delete("resp_err", "test-key");
+		Check("a delete answered with an error", <>deleted);
+		uploaded := API.OpenAI.File->Create("error-200-upload.txt", "assistants", "x"->ToByteArray(), "test-key");
+		Check("an upload answered with an error", <>uploaded);
 
 		items := Vector->New()<JsonElement>;
 		items->AddBack(ResponseRequest->MessageItem("user", "My name is Ada"));

@@ -256,6 +256,11 @@ class GeminiDeleteTest {
 		error := EndPoint->GetLastError();
 		Check("with the reason", error <> Nil & error->Find("no such file") > -1);
 
+		Push(200, "{'error':{'code':500,'message':'not deleted','status':'INTERNAL'}}");
+		Check("an error under a success status", <>FileManager->Delete("files/f1", "test-key"));
+		error := EndPoint->GetLastError();
+		Check("with its reason", error <> Nil & error->Find("not deleted") > -1);
+
 		File->Delete(cert);
 		File->Delete(key);
 
