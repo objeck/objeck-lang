@@ -616,7 +616,9 @@ EndPoint->SetCertificate("gateway.pem");
 				names := elem->GetNames();
 				each(i : names) {
 					name := names->Get(i);
-					copy->Insert(StrikeKey(name, key), Keyless(elem->Get(name), key));
+					# 'error' keeps its name whatever the key is, or a failure would read as a success
+					kept := name->Equals("error") ? name : StrikeKey(name, key);
+					copy->Insert(kept, Keyless(elem->Get(name), key));
 				};
 				return copy;
 			};
@@ -1625,10 +1627,11 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			# the API's error reply under a success status is not a results file: a line of one has a key
-			# beside its error
+			# the API's error reply under a success status is not a results file, whatever else it says: a
+			# line of one that reports an error names its request by 'key', or holds a 'response'
 			whole := System.Utility.StrictJson->Parse(text);
-			if(whole <> Nil & whole->GetType() = JsonElement->JsonType->OBJECT & whole->Size() = 1) {
+			if(whole <> Nil & whole->GetType() = JsonElement->JsonType->OBJECT & whole->Get("key") = Nil &
+					whole->Get("response") = Nil) {
 				error_json := whole->Get("error");
 				if(error_json <> Nil & <>error_json->IsNull()) {
 					ReadReply(response, false, key, Nil);

@@ -1125,6 +1125,15 @@ class OpenAIFeaturesTest {
 		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-key") > -1) {
 			return MockReply->New(200, "text/plain", "{\"error\":{\"message\":\"Rejected qa-token-12345\"}}");
 		};
+		if(path->Equals("/v1/audio/speech") & body->Find("m-said-word") > -1) {
+			return MockReply->New(200, "audio/mpeg", "{\"error\":{\"message\":\"Rejected error\"}}");
+		};
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-word") > -1) {
+			return MockReply->New(200, "text/plain", "{\"\\u0065rror\":{\"message\":\"Rejected error\"}}");
+		};
+		if(path->Equals("/v1/audio/speech") & body->Find("m-said-quiet") > -1) {
+			return MockReply->New(200, "audio/mpeg", "{\"status\":\"queued\"}");
+		};
 		if(path->Equals("/v1/audio/speech") & body->Find("m-said-json") > -1) {
 			return MockReply->New(200, "{\"status\":\"queued\"}");
 		};
@@ -1998,6 +2007,14 @@ class OpenAIFeaturesTest {
 		plain := Transcription->Translate("a.wav", sound, "m-said-key", "", "text", -1.0, "qa-token-12345");
 		Check("nor is it a transcript", plain = Nil & Has(EndPoint->GetLastError(), "Rejected"));
 		Check("with the key struck there too", <>Has(EndPoint->GetLastError(), "qa-token-12345"));
+		# a key that is the very word 'error' is struck from the message and leaves the failure a failure
+		spoken := Speech->Speak("m-said-word", "Hello", "coral", "mp3", 1.0, "", "error");
+		Check("striking a key 'error' leaves speech refused", spoken = Nil);
+		Check("with the message", Has(EndPoint->GetLastError(), "Rejected"));
+		plain := Transcription->Translate("a.wav", sound, "m-said-word", "", "text", -1.0, "error");
+		Check("and a transcript too, spelled with an escape", plain = Nil & Has(EndPoint->GetLastError(), "Rejected"));
+		spoken := Speech->Speak("m-said-quiet", "Hello", "coral", "mp3", 1.0, "", "test-key");
+		Check("no audio is a JSON object", spoken = Nil & Has(EndPoint->GetLastError(), "not audio"));
 		Check("transcript", reply <> Nil & Same(At(reply, "text"), "hello objeck") & Same(At(reply, "languages/0/code"), "en"));
 		text := Transcription->Transcribe("a.wav", audio, "gpt-transcribe", "test-key");
 		Check("transcript text", Same(text, "hello objeck"));

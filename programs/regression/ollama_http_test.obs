@@ -204,6 +204,9 @@ class Mock {
 			else if(text->Find("\"voice\":\"said-late\"") > -1) {
 				Send(output, "200 OK", "audio/wav", " \r\n{\"error\":\"speech failed\"}"->ToByteArray(), "");
 			}
+			else if(text->Find("\"voice\":\"said-quiet\"") > -1) {
+				Send(output, "200 OK", "audio/wav", "{\"status\":\"queued\"}"->ToByteArray(), "");
+			}
 			else if(text->Find("\"voice\":\"said-json\"") > -1) {
 				Whole(output, "200 OK", "{\"status\":\"queued\"}");
 			}
@@ -1588,6 +1591,7 @@ class OllamaHttpTest {
 		Check("an error under a success status is no audio", Audio->Speech("phonon", "Hello.", "said-error", Nil) = Nil);
 		Check("and says what", Same(EndPoint->GetLastError(), "the voice broke"));
 		Check("JSON is no audio", Audio->Speech("phonon", "Hello.", "said-json", Nil) = Nil);
+		Check("no audio is a JSON object", Audio->Speech("phonon", "Hello.", "said-quiet", Nil) = Nil);
 		Check("nor is an error behind blanks, labelled as audio", Audio->Speech("phonon", "Hello.", "said-late", Nil) = Nil);
 		Check("and it says what", Same(EndPoint->GetLastError(), "speech failed"));
 

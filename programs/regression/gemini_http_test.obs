@@ -2453,6 +2453,10 @@ class GeminiHttpTest {
 			text := held->DownloadResponses("test-key");
 			Check("an error reply is no download", text = Nil);
 			Has("and says what", EndPoint->GetLastError(), "the file was not kept");
+			Push(200, "{'error':{'code':500,'message':'the file was lost','status':'INTERNAL'},'requestId':'r1'}");
+			text := held->DownloadResponses("test-key");
+			Check("nor is an error reply with more to say", text = Nil);
+			Has("and says what", EndPoint->GetLastError(), "the file was lost");
 			Push(307, "{'line':'moved'}");
 			text := held->DownloadResponses("test-key");
 			Check("a redirect's body is no download", text = Nil);

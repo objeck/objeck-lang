@@ -1016,7 +1016,15 @@ bundle Web.HTTP {
 					if(end <= i) {
 						end := i + 1;
 					};
-					out->Append(StrikeToken(text->SubString(i, end - i), secret));
+					token := text->SubString(i, end - i);
+					# the member that says a reply failed keeps its name, whatever the secret is: struck, a
+					# failure would read as a success
+					if(NamesError(token, text, end)) {
+						out->Append(token);
+					}
+					else {
+						out->Append(StrikeToken(token, secret));
+					};
 					i := end;
 				}
 				else if(c = '-' | IsDigit(c) | c = 't' | c = 'f' | c = 'n') {
@@ -1040,6 +1048,23 @@ bundle Web.HTTP {
 			};
 
 			return out->ToString();
+		}
+
+		# whether a string token is the member name 'error': it decodes to that word and a colon follows it
+		function : private : NamesError(token : String, text : String, end : Int) ~ Bool {
+			if(token->Size() < 7) {
+				return false;
+			};
+
+			i := end;
+			while(i < text->Size() & (text->Get(i) = ' ' | text->Get(i) = '\t' | text->Get(i) = '\r' | text->Get(i) = '\n')) {
+				i += 1;
+			};
+			if(i >= text->Size() | text->Get(i) <> ':') {
+				return false;
+			};
+
+			return DecodedString(token->SubString(1, token->Size() - 2))->Equals("error");
 		}
 
 		# a string of a document, with its quotes: itself, or where it holds the secret, what is left of its value
@@ -5055,7 +5080,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		A body that runs to the connection's close cannot be checked: its end looks the same
 		cut or whole. It is read on at most max_bytes more raw bytes and about max_ms
 		milliseconds, and when either runs out the stream ends with no error and
-		IsBodyComplete() is false. A cut connection met within the limits is still an error.
+		IsBodyComplete() is false. So too when the connection fails while it is read: the reply is already
+		in, so that is no error either.
 
 		The connection's read timeout is lowered while the rest is read, so close the stream
 		afterwards rather than reuse the connection.

@@ -6308,12 +6308,43 @@ audio := Audio->Speech("phonon", "Good morning.", "default", "pcm");
 			if(ErrorReply(response)) {
 				return Nil;
 			};
+			# no audio is JSON, or a JSON object under another name
 			kind := response->GetType();
-			if(kind <> Nil & kind->StartsWith("application/json")) {
+			json_reply := kind <> Nil & kind->StartsWith("application/json");
+			if(<>json_reply) {
+				json_reply := IsJsonObject(audio);
+			};
+			if(json_reply) {
 				SetLastError("the reply is JSON, not audio");
 				return Nil;
 			};
 			return audio;
+		}
+
+		# true when the first byte that is neither blank nor outside ASCII (a byte order mark) is '{'
+		function : private : OpensObject(content : Byte[]) ~ Bool {
+			i := 0;
+			while(i < content->Size() & (content[i] = ' ' | content[i] = '\t' | content[i] = '\r' | content[i] = '\n' | content[i] < 0 | content[i] > 127)) {
+				i += 1;
+			};
+			return i < content->Size() & content[i] = '{';
+		}
+
+		# true when the bytes are a JSON object, one with a member twice included
+		function : private : IsJsonObject(content : Byte[]) ~ Bool {
+			if(<>OpensObject(content)) {
+				return false;
+			};
+
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				return false;
+			};
+			json := System.Utility.StrictJson->Parse(text);
+			if(json = Nil) {
+				return System.Utility.StrictJson->Repeated(text) <> Nil;
+			};
+			return json->GetType() = JsonElement->JsonType->OBJECT;
 		}
 
 		# True, with the last error set, when a reply that should be data is the server's error: a JSON
@@ -6324,12 +6355,8 @@ audio := Audio->Speech("phonon", "Good morning.", "default", "pcm");
 				return false;
 			};
 
-			# past blanks and a byte order mark; audio is not decoded to be looked at
-			i := 0;
-			while(i < content->Size() & (content[i] = ' ' | content[i] = '\t' | content[i] = '\r' | content[i] = '\n' | content[i] < 0 | content[i] > 127)) {
-				i += 1;
-			};
-			if(i >= content->Size() | content[i] <> '{') {
+			# audio is not decoded to be looked at
+			if(<>OpensObject(content)) {
 				return false;
 			};
 
