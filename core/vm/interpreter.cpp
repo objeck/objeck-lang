@@ -2444,7 +2444,7 @@ void StackInterpreter::ProcessAsyncMethodCall(StackMethod* called, size_t* param
   // such thread that has ended since).
   ReleaseReplacedThread(PublishThreadHandle(instance, (size_t)vm_thread, fault_key));
   // a word that was no thread's handle has been overwritten, and was not used
-  HandleTable::TakeBad();
+  (void)HandleTable::TakeBad();
 #ifdef _DEBUG
   std::wcout << L"*** New Thread ID: " << vm_thread  << L": " << instance << L" ***" << std::endl;
 #endif
@@ -4330,7 +4330,7 @@ bool StackInterpreter::SharedLibraryArgument(size_t* &stack_pos)
   if(CallbackFailed()) {
     return false;
   }
-  HandleTable::TakeBad();
+  (void)HandleTable::TakeBad();
 
   if(TryErrorRecovery(stack_pos, RECOVERED_OTHER, error.message)) {
     return true;

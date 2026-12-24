@@ -105,8 +105,13 @@ class SdlHandles {
     }
     for(const size_t child : children) {
       TakeChildren(child, taken);
-      taken.push_back(*items.find(child));
-      items.erase(child);
+      // gone already if addresses that SDL reused made a loop of parents
+      const auto found = items.find(child);
+      if(found == items.end()) {
+        continue;
+      }
+      taken.push_back(*found);
+      items.erase(found);
       locked.erase(child);
     }
   }
@@ -234,8 +239,12 @@ class SdlHandles {
       }
       for(const size_t native : natives) {
         handles.TakeChildren(native, gone);
-        gone.push_back(*handles.items.find(native));
-        handles.items.erase(native);
+        const auto found = handles.items.find(native);
+        if(found == handles.items.end()) {
+          continue;
+        }
+        gone.push_back(*found);
+        handles.items.erase(found);
         handles.locked.erase(native);
       }
     }

@@ -201,12 +201,12 @@ static void FreeProgram(size_t native)
     state->lib_path.clear();
   }
 
-  void* released = (void*)program;
   delete program;
   program = nullptr;
 
   if(TimingEnabled()) {
-    fwprintf(stderr, L"[lsp-timing] release program=%p ms=%.3f\n", released, ElapsedMs(release_start));
+    // the handle's word, not the pointer that was just freed
+    fwprintf(stderr, L"[lsp-timing] release program=%p ms=%.3f\n", (void*)native, ElapsedMs(release_start));
     fflush(stderr);
   }
 }
@@ -901,7 +901,7 @@ extern "C" {
     size_t* code_action_obj = nullptr;
 
     // every bundle's symbols: the program's slot 6 holds the parser's last ones, those of the last bundle
-    const std::vector<ParsedBundle*> bundles = program ? program->GetBundles() : std::vector<ParsedBundle*>();
+    const std::vector<ParsedBundle*> bundles = program->GetBundles();
     for(size_t b = 0; code_action_obj == nullptr && b < bundles.size(); ++b) {
       SymbolTableManager* table_mgr = bundles[b]->GetSymbolTableManager();
       std::vector<std::wstring> namescopes = table_mgr->GetNamescopes();

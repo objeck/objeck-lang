@@ -423,7 +423,7 @@ extern "C" {
 
       std::lock_guard<std::mutex> lock(batch_mutex);
       const size_t id = batch_next_id++;
-      batch_jobs[id] = job;
+      batch_jobs[id] = std::move(job);
       APITools_SetIntValue(context, 0, id);
    }
 

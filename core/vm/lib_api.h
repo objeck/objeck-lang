@@ -459,8 +459,9 @@ inline bool APITools_GetObjectOf(VMContext& context, size_t index, size_t kind, 
 // Gets an array argument (a ByteArrayRef, an IntArrayRef, ..): nullptr for Nil, and for
 // an argument of another class
 inline size_t* APITools_GetArrayRef(VMContext& context, size_t index, size_t kind) {
+  // false for another class, which leaves the holder nullptr: what a caller is given then
   size_t* holder;
-  APITools_GetObjectOf(context, index, kind, nullptr, holder);
+  (void)APITools_GetObjectOf(context, index, kind, nullptr, holder);
   return holder;
 }
 

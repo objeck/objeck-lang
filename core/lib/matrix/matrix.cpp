@@ -284,7 +284,7 @@ extern "C" {
       return;
     }
 
-    if(lhs_matrix.cols() != rhs_matrix.cols() || lhs_matrix.cols() != rhs_matrix.cols()) {
+    if(lhs_matrix.rows() != rhs_matrix.rows() || lhs_matrix.cols() != rhs_matrix.cols()) {
       APITools_SetObjectValue(context, 0, 0);
       return;
     }
@@ -602,6 +602,11 @@ Eigen::MatrixXd PtrToMatrix(size_t* matrix_data_ptr)
 
 size_t* MatrixToPtr(Eigen::MatrixXd& matrix, size_t* matrix_data_ptr, VMContext& context)
 {
+  // no source matrix to take the dimensions from: the callers have rejected it already
+  if(!matrix_data_ptr) {
+    return nullptr;
+  }
+
   const size_t array_dim = matrix_data_ptr[1];
 
   size_t* output_ptr = APITools_MakeFloatMatrix(context, matrix.rows(), matrix.cols());

@@ -467,9 +467,9 @@ class Scanner {
   size_t buffer_pos;
   bool is_first_token;
   // start marker position
-  size_t start_pos;
+  size_t start_pos = 0;
   // end marker position
-  size_t end_pos;
+  size_t end_pos = 0;
   // input characters
   wchar_t cur_char, nxt_char, nxt_nxt_char;
   // map of reserved identifiers
