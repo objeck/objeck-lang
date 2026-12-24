@@ -2483,6 +2483,12 @@ class GeminiHttpTest {
 			text := held->DownloadResponses("q7z9K2");
 			Check("or results followed by a line that is none", text = Nil);
 			Has("and says so", EndPoint->GetLastError(), "not JSON Lines");
+			Push(200, "{'key':'q7z','error':{'message':'rejected'}}");
+			text := held->DownloadResponses("q7z");
+			Check("nor in a request named for it", text <> Nil & <>text->Has("q7z"));
+			Push(200, "{'key':'r1','response':{}}\n{'key':'r2','key':'r2'");
+			text := held->DownloadResponses("test-key");
+			Check("a line cut short, with a member twice, is no results", text = Nil);
 			Push(307, "{'line':'moved'}");
 			text := held->DownloadResponses("test-key");
 			Check("a redirect's body is no download", text = Nil);

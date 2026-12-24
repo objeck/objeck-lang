@@ -1700,7 +1700,8 @@ EndPoint->SetCertificate("gateway.pem");
 		function : private : StrikeLine(line : String, key : String) ~ String {
 			parsed := System.Utility.StrictJson->Parse(line);
 			if(parsed = Nil) {
-				if(System.Utility.StrictJson->Repeated(line) = Nil) {
+				# a member twice is the only excuse: a line that is also cut short, or otherwise no JSON, is none
+				if(System.Utility.StrictJson->Repeated(line) = Nil | Data.JSON.JsonParser->TextToElement(line) = Nil) {
 					return Nil;
 				};
 				# a line with a member twice can't be cleaned member by member: it is not kept
@@ -1721,7 +1722,8 @@ EndPoint->SetCertificate("gateway.pem");
 				if(<>parsed->Get("error")->IsNull()) {
 					request := parsed->Get("key");
 					parsed := Struck(parsed, key, Nil);
-					if(request <> Nil) {
+					# the request keeps its name, unless the name holds the key
+					if(request <> Nil & key <> Nil & request->ToString()->Find(key) < 0) {
 						parsed->Insert("key", request);
 					};
 				};
