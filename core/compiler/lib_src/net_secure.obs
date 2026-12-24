@@ -947,8 +947,12 @@ if(html <> Nil) {
 				};
 
 				socket := @limits->SecureConnect(address, port, pem);
-				if(<>socket->IsOpen() & @limits->Timeout(TCPSecureSocket->GetLastError(), true)) {
-					return @limits->Failed();
+				if(<>socket->IsOpen()) {
+					error := TCPSecureSocket->GetLastError();
+					if(@limits->Timeout(error, true)) {
+						return @limits->Failed();
+					};
+					return WebCommon->ConnectFailed(address, port, error);
 				};
 				if(socket->IsOpen()) {
 					@limits->Apply(socket);

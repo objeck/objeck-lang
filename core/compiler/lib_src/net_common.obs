@@ -2835,6 +2835,19 @@ bundle Web.HTTP {
 			return Response->New(0, 0, "the response body was cut short or malformed");
 		}
 
+		# The response of a request whose connection never opened: refused, no such host, or a
+		# TLS handshake that failed. Only the host and port are named, since a path or query can
+		# carry a key.
+		function : ConnectFailed(address : String, port : Int, error : String) ~ Response {
+			reason := "could not connect to {$address}:{$port}";
+			if(error <> Nil) {
+				if(error->Size() > 0) {
+					reason += ": {$error}";
+				};
+			};
+			return Response->New(0, 0, reason);
+		}
+
 		# The status line of a response, read byte by byte so that nothing is lost on the way (the
 		# socket's own ReadLine() ends a line at a NUL and drops it): Nil when there is none or
 		# it is longer than the head may be

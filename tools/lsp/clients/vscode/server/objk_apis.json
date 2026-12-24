@@ -10052,6 +10052,12 @@
 				"GetError": {
 					"descriptions": ["**Says why the document failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetErrorColumn": {
+					"descriptions": ["**Where in that line the parser was when it stopped; 1 when the line could not be read at all (a NUL, bytes that are not UTF-8, a line over the limit, a read that failed)**\n\n```method : public : GetErrorColumn() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetErrorLine": {
+					"descriptions": ["**The line that holds the fault, counted from 1**\n\n```method : public : GetErrorLine() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"GetLevel": {
 					"descriptions": ["**Get JSON parse level. Level increase as objects and arrays are parsed.**\n\n```method : public : GetLevel() ~ Int```\n\n\n\nreturn: Int\n\n```\nstream := FileReader->New(\"data.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\nwhile(parser->Next()) {\n  level := parser->GetLevel(); # depth: 0=top, 1=first object, etc.\n  \"{$level}: {$parser->GetTypeValue()}\"->PrintLine();\n};\nstream->Close();\n```"]
 				},
@@ -10106,7 +10112,7 @@
 					"descriptions": ["**Sets the attribute namespace**\n\n```method : public : SetNamespace(namespace:String) ~ Nil```\n\n\n\nnamespace: String\n\nreturn: Nil\n\n```\nattrib := XmlAttribute->New(\"lang\", \"en\");\nattrib->SetNamespace(\"xml\");\nattrib->GetNamespace()->PrintLine();\n```"]
 				},
 				"SetValue": {
-					"descriptions": ["**Sets the attribute value**\n\n```method : public : SetValue(value:String) ~ Nil```\n\n\n\nvalue: String\n\nreturn: Nil\n\n```\nattrib := XmlAttribute->New(\"color\", \"red\");\nattrib->SetValue(\"blue\");\nattrib->GetValue()->PrintLine();\n```"]
+					"descriptions": ["**Sets the attribute value. Plain text is fine: a quote, a '<' or an '&' is encoded when the element is written. A reference already in the value, such as &amp;amp;, is written as it is.**\n\n```method : public : SetValue(value:String) ~ Nil```\n\n\n\nvalue: String\n\nreturn: Nil\n\n```\nattrib := XmlAttribute->New(\"color\", \"red\");\nattrib->SetValue(\"blue\");\nattrib->GetValue()->PrintLine();\n```"]
 				}
 			}
 		},
@@ -17362,7 +17368,7 @@
 					"descriptions": ["**Causes the executing program to halt**\n\n```function : Exit(code:Int) ~ Nil```\n\n\n\ncode: Int\n\nreturn: Nil"]
 				},
 				"GetEnvironmentVariable": {
-					"descriptions": ["**Fetches a runtime environment variable.**\n\n```function : GetEnvironmentVariable(key:String) ~ String```\n\n\n\nkey: String\n\nreturn: String"]
+					"descriptions": ["**Fetches a runtime environment variable. An unset variable gives an empty string, not Nil, so test for it with IsEmpty() or HasEnvironmentVariable().**\n\n```function : GetEnvironmentVariable(key:String) ~ String```\n\n\n\nkey: String\n\nreturn: String"]
 				},
 				"GetError": {
 					"descriptions": ["**The message of the runtime error a ?-> (Try) region on this thread last recovered from, e.g. \"Divide by zero\"**\n\n```function : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -19030,7 +19036,7 @@
 			}
 		},
 		"System.Concurrency.Task": {
-			"description": "A single child task: runs a captured closure on its own Thread, storing the result (or, by convention, an error value) and a completion flag.",
+			"description": "A single child task: runs a captured closure on its own Thread, storing the result (a TaskError when the body failed) and a completion flag.",
 			"functions": {
 				"DidRun": {
 					"descriptions": ["**True only if the body actually executed (false if boundary-cancelled).**\n\n```method : public : DidRun() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -19043,6 +19049,20 @@
 				}
 			}
 		},
+		"System.Concurrency.TaskError": {
+			"description": "How a task body reports that it failed: return one of these instead of a result, and TaskScope->FirstError() finds it.",
+			"functions": {
+				"GetMessage": {
+					"descriptions": ["**Why the task failed**\n\n```method : public : GetMessage() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Creates a task error**\n\n```New(message:String)```\n\n\n\nmessage: String"]
+				},
+				"ToString": {
+					"descriptions": ["**The message**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				}
+			}
+		},
 		"System.Concurrency.TaskScope": {
 			"description": "A structured-concurrency scope (nursery). Spawn child tasks, then JoinAll() -- ideally from a `leaving { scope->JoinAll(); }` block so all children are joined on every exit path (normal, early return, or unwind).",
 			"functions": {
@@ -19050,7 +19070,7 @@
 					"descriptions": ["**Request cooperative cancellation; tasks not yet started will skip their body.**\n\n```method : public : Cancel() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"FirstError": {
-					"descriptions": ["**The first child error observed (by convention, a non-Nil result a body chose to report as an error). Nil if none.**\n\n```method : public : FirstError() ~ System.Base```\n\n\n\nreturn: System.Base"]
+					"descriptions": ["**The first failure among the children that have finished, in the order they were spawned. A body reports a failure by returning a TaskError. Call it after JoinAll() to see them all.**\n\n```method : public : FirstError() ~ System.Base```\n\n\n\nreturn: System.Base"]
 				},
 				"IsCancelled": {
 					"descriptions": ["**True if the scope has been cancelled.**\n\n```method : public : IsCancelled() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -33249,6 +33269,12 @@
 			}
 		],
 		"Task": [
+			{
+				"bundle": "System.Concurrency",
+				"file": "concurrent.obl"
+			}
+		],
+		"TaskError": [
 			{
 				"bundle": "System.Concurrency",
 				"file": "concurrent.obl"

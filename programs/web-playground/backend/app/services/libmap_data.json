@@ -53,7 +53,7 @@
   "concurrent": {
    "deps": ["gen_collect"],
    "bundles": {
-    "System.Concurrency": ["Barrier", "CountDownLatch", "Monitor", "Semaphore", "Task", "TaskScope"]
+    "System.Concurrency": ["Barrier", "CountDownLatch", "Monitor", "Semaphore", "Task", "TaskError", "TaskScope"]
    }
   },
   "csv": {

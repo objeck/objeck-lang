@@ -5,7 +5,7 @@ Copyright (c) 2024 Randy Hollines
 use Web.HTTP, Collection, Data.JSON, Data.JSON.Scheme;
 
 #~
-Google Gemini API client: text generation and streaming, multimodal inputs and uploaded files, chat sessions, function calling and built-in tools, thinking, embeddings, context caching, batches, File Search stores, webhooks and the Interactions API. Set GOOGLE_API_KEY before use. Compile with -lib gemini.
+Google Gemini API client: text generation and streaming, multimodal inputs and uploaded files, chat sessions, function calling and built-in tools, thinking, embeddings, context caching, batches, File Search stores, webhooks and the Interactions API. Set GOOGLE_API_KEY before use. Compile with -lib misc,json,net,net_server,cipher,gemini.
 ~#
 bundle API.Google.Gemini {
 	#~

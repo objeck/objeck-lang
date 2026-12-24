@@ -8504,9 +8504,10 @@ Runtime->Raise(ParseError->New("row 12: expected a number"));
 		}
 
 		#~
-		Fetches a runtime environment variable.
+		Fetches a runtime environment variable. An unset variable gives an empty string, not
+		Nil, so test for it with IsEmpty() or HasEnvironmentVariable().
 		@param key variable key
-		@return runtime environment variable
+		@return the value, an empty string when the variable is not set
 		~#
 		function : GetEnvironmentVariable(key : String) ~ String {
 			GET_SYS_ENV;
