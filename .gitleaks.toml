@@ -84,6 +84,9 @@ regexes = [
   # a counting-pattern token in programs/regression/agent_tape_safety_test.obs, one of the made-up credentials
   # the test checks are kept out of a tape (generic-api-key reads it as a token beside the word TOKEN)
   '''0a1b2c3d4e5f''',
+  # the placeholder AES key of a round trip in programs/tests/test_mbedtls_migration.obs, found again in each
+  # old commit that added or moved that file
+  '''MySecretKey12345''',
 ]
 
 # The seventeen historical commits behind the 326 findings a FULL-HISTORY scan
