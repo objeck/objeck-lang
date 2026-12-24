@@ -1618,9 +1618,13 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			# only a success carries the results: a redirect's body is not them
-			if(code < 200 | code >= 300) {
-				SetLastError("HTTP {$code}, redirects are not followed");
+			# only a 200 carries the results: a redirect's body is not them, and a 206 is a part of them
+			if(code <> 200) {
+				reason := "redirects are not followed";
+				if(code >= 200 & code < 300) {
+					reason := "only a 200 holds the whole file";
+				};
+				SetLastError("HTTP {$code}, {$reason}");
 				return Nil;
 			};
 
