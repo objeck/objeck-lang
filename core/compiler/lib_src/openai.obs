@@ -7667,6 +7667,8 @@ if(stream <> Nil) {
 		@reasoning : String;
 		@logprob_content : JsonElement;
 		@logprob_refusal : JsonElement;
+		# those of the chunk that gave the finish reason
+		@finish_logprobs : JsonElement;
 		@created_at : Int;
 		@usage_json : JsonElement;
 		@call_ids : Vector<String>;
@@ -8226,6 +8228,26 @@ if(completion <> Nil) {
 				};
 			};
 
+			# probabilities said again are counted once, so others than the finish's would be lost unsaid
+			logprobs_json := choice_json->Get("logprobs");
+			if(logprobs_json <> Nil & <>logprobs_json->IsNull()) {
+				if(logprobs_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+				says := false;
+				lists := logprobs_json->GetNames();
+				if(lists <> Nil) {
+					each(l : lists) {
+						if(System.Utility.JsonSame->Nothing(logprobs_json->Get(lists->Get(l))) = 0) {
+							says := true;
+						};
+					};
+				};
+				if(says & <>System.Utility.JsonSame->Equal(logprobs_json, @finish_logprobs)) {
+					return false;
+				};
+			};
+
 			return true;
 		}
 
@@ -8283,6 +8305,9 @@ if(completion <> Nil) {
 			# nothing is added once the reply has ended: a finish said again would count its tokens again
 			if(<>finished) {
 				KeepLogprobs(choice_json);
+				if(@finish_reason <> Nil) {
+					@finish_logprobs := choice_json->Get("logprobs");
+				};
 			};
 
 			delta_json := choice_json->Get("delta");

@@ -1433,6 +1433,12 @@ class ReaderConservationTest {
 			probs := Section(twice, "logprobs");
 			Check("6. counts them once", probs <> Nil & probs->Find("tok_once") > -1 & probs->Find(probs->Find("tok_once") + 1, "tok_once") < 0);
 		};
+		dearer := ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop','logprobs':{'content':[{'token':'tok_once','logprob':-0.75}]}}]");
+		Fails("6. a finish said again with other probabilities", 1, Evs(text + "\n" + priced + "\n" + dearer));
+		Fails("6. probabilities that first come after the end", 1, Evs(text + "\n" + ending + "\n" + priced));
+		Shows("6. a finish said again without them stands", 1, Evs(text + "\n" + priced + "\n" + ending), "Hi");
+		shell := ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop','logprobs':{'content':null,'refusal':[]}}]");
+		Shows("6. or with an empty shell of them", 1, Evs(text + "\n" + priced + "\n" + shell), "Hi");
 
 		stop := ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop'}]");
 		trailer := "data: {'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[],'usage':{'prompt_tokens':4243,'completion_tokens':5167,'total_tokens':9410}}\n\n";

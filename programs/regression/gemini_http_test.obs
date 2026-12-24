@@ -2502,6 +2502,13 @@ class GeminiHttpTest {
 			Push(200, "{'key':'r1','response':{'value':NaN}}");
 			text := held->DownloadResponses("test-key");
 			Check("a NaN, which is no JSON, is no line", text = Nil);
+			feed_line := "{'key':'r1','response':{}}\n#\n{'key':'r2','response':{}}";
+			Push(200, feed_line->ReplaceAll("#", 12->As(Char)->ToString()));
+			text := held->DownloadResponses("test-key");
+			Check("a line of only a form feed is not blank", text = Nil);
+			Push(200, "{'key':'r1','response':{}}\n \t\r\n{'key':'r2','response':{}}");
+			text := held->DownloadResponses("test-key");
+			Check("a line of JSON spaces is", text <> Nil & text->Has("r2"));
 			Push(200, "{'key':'r1','response':{'value':-Infinity}}");
 			text := held->DownloadResponses("test-key");
 			Check("nor is an Infinity", text = Nil);

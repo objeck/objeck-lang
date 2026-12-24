@@ -1680,7 +1680,7 @@ EndPoint->SetCertificate("gateway.pem");
 			for(i := 0; i <= size; i += 1;) {
 				if(i = size | (i < size & text->Get(i) = '\n')) {
 					line := text->SubString(start, i - start);
-					if(<>line->Trim()->IsEmpty()) {
+					if(<>IsBlankLine(line)) {
 						line := StrikeLine(line, key);
 						if(line = Nil) {
 							return Nil;
@@ -1694,6 +1694,19 @@ EndPoint->SetCertificate("gateway.pem");
 				};
 			};
 			return out;
+		}
+
+		# a blank line holds what JSON counts as space and no more: Trim() takes a form feed for space too
+		function : private : IsBlankLine(line : String) ~ Bool {
+			size := line->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := line->Get(i);
+				if(c <> ' ' & c <> '\t' & c <> '\r') {
+					return false;
+				};
+			};
+
+			return true;
 		}
 
 		# false for a control character JSON has no place for, or, outside a string, a '/' or the 'NaN' and
