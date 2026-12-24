@@ -1667,7 +1667,7 @@
 					"descriptions": ["**Gets the token counts of the response this candidate came in**\n\n```method : public : GetUsage() ~ UsageMetadata```\n\n\n\nreturn: UsageMetadata\n\n```\ncandidate->GetUsage()->GetTotalTokens()->PrintLine();\n```"]
 				},
 				"IsComplete": {
-					"descriptions": ["**Whether the reply was read to its end. A candidate from a body is. One from a stream that was closed after the finish reason, before the rest of the body was read, is not: what came after the finish reason (a usage, an error the server reports there) was not read, and a body cut short was not seen. The reply is what was read, and this says so**\n\n```method : public : IsComplete() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Whether the reply was read to its end. A candidate from a body is. One from a stream that was closed after the finish reason, before the rest of the body was read, is not: what came after the finish reason (a usage, an error the server reports there) was not read, and a body cut short was not seen. Nor is one from a body with no length or chunk framing that the server held open longer than the wait after the reply's end. The reply is what was read, and this says so**\n\n```method : public : IsComplete() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"ToString": {
 					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
@@ -6960,7 +6960,7 @@
 					"descriptions": ["**Gets the token counts**\n\n```method : public : GetUsage() ~ API.OpenAI.Responses.TokenUsage```\n\n\n\nreturn: API.OpenAI.Responses.TokenUsage\n\n```\nusage := result->GetUsage();\nif(usage <> Nil) { usage->ToString()->PrintLine(); };\n```"]
 				},
 				"IsComplete": {
-					"descriptions": ["**Whether the reply was read to its end. A completion from a body is. One from a stream that was closed after the finish reason, before the rest of the body was read, is not: what came after the finish reason (the usage, an error the server reports there) was not read, and a body cut short was not seen. The reply is what was read, and this says so**\n\n```method : public : IsComplete() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Whether the reply was read to its end. A completion from a body is. One from a stream that was closed after the finish reason, before the rest of the body was read, is not: what came after the finish reason (the usage, an error the server reports there) was not read, and a body cut short was not seen. Nor is one from a body with no length or chunk framing that the server held open longer than the wait after the reply's end. The reply is what was read, and this says so**\n\n```method : public : IsComplete() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
 					"descriptions": ["**Constructor; reads a chat completion result: id, object, created, model and choices**\n\n```New(chat_json:JsonElement)```\n\n\n\nchat_json: JsonElement"]
