@@ -6225,9 +6225,11 @@ bundle API.OpenAI.Chat {
 		#~
 		Whether the reply was read to its end. A completion from a body is. One from a stream that was closed after the
 		finish reason, before the rest of the body was read, is not: what came after the finish reason (the usage, an error
-		the server reports there) was not read, and a body cut short was not seen. The reply is what was read, and this says
-		so
-		@return true when the reply was read and checked to its end, false for one that a Close() ended
+		the server reports there) was not read, and a body cut short was not seen. Nor is one from a body with no length or
+		chunk framing that the server held open longer than the wait after the reply's end. The reply is what was read, and
+		this says so
+		@return true when the reply was read and checked to its end, false for one that a Close() ended or whose body's end
+		was not seen
 		~#
 		method : public : IsComplete() ~ Bool {
 			return <>@cancelled;
@@ -7903,6 +7905,10 @@ if(completion <> Nil) {
 					# what follows the end mark is checked, not read: a usage there that the reply does not hold is refused
 					@tail_events->Seal();
 					@events->FinishBody();
+					# a body with no framing, still open after the wait, was not read to its end (see IsComplete)
+					if(<>@events->IsBodyComplete()) {
+						@cancelled := true;
+					};
 				};
 				reason := @events->GetError();
 				if(@finish_reason = Nil | reason <> Nil) {
@@ -7978,7 +7984,7 @@ if(completion <> Nil) {
 			# said again with nothing in it may follow: a piece of text there would be part of a reply that had ended
 			# (an event that was given a name is judged by it, whatever its data looks like: only the policy takes it)
 			# (a finish reason here is the first choice's: the others, asked for with n, may still be talking)
-			if(ended & <>(event->GetEvent()->Equals("message") & (IsFinishAgain(chunk_json) | IsOfOtherChoices(chunk_json))) &
+			if(ended & <>(event->GetEvent()->Equals("message") & IsAfterFinish(chunk_json)) &
 					<>@events->AcceptsAfterEnd(event->GetEvent(), data)) {
 				Fail("The stream held an event after the end of the reply");
 				return false;
@@ -8126,33 +8132,9 @@ if(completion <> Nil) {
 			return true;
 		}
 
-		# a chunk with choices, none of them the first
-		method : IsOfOtherChoices(chunk_json : JsonElement) ~ Bool {
-			choices_json := chunk_json->Get("choices");
-			if(choices_json = Nil) {
-				return false;
-			};
-
-			if(choices_json->GetType() <> JsonElement->JsonType->ARRAY | choices_json->Size() = 0) {
-				return false;
-			};
-
-			each(i : choices_json) {
-				choice_json := choices_json->Get(i);
-				if(choice_json->GetType() <> JsonElement->JsonType->OBJECT | <>choice_json->Has("index")) {
-					return false;
-				};
-
-				if(System.Utility.JsonSame->WholeNumber(choice_json->Get("index")) < 1) {
-					return false;
-				};
-			};
-
-			return true;
-		}
-
-		# a chunk whose choices are all a finish reason with nothing else in them (a delta that is missing or empty)
-		method : IsFinishAgain(chunk_json : JsonElement) ~ Bool {
+		# a chunk that may follow the first choice's finish reason: each of its choices is another one, asked for with
+		# n and still talking, or says a finish reason again with nothing else in it
+		method : IsAfterFinish(chunk_json : JsonElement) ~ Bool {
 			choices_json := chunk_json->Get("choices");
 			if(choices_json = Nil) {
 				return false;
@@ -8168,65 +8150,78 @@ if(completion <> Nil) {
 					return false;
 				};
 
-				# a delta that says nothing: a role, an empty text, no calls (a gateway sends its usage so)
-				delta_json := choice_json->Get("delta");
-				if(delta_json <> Nil & <>delta_json->IsNull()) {
-					if(delta_json->GetType() <> JsonElement->JsonType->OBJECT) {
-						return false;
-					};
-					names := delta_json->GetNames();
-					if(names <> Nil) {
-						each(n : names) {
-							member := names->Get(n);
-							value_json := delta_json->Get(member);
-							if(member->Equals("role")) {
+				another := false;
+				if(choice_json->Has("index")) {
+					another := System.Utility.JsonSame->WholeNumber(choice_json->Get("index")) >= 1;
+				};
+				if(<>another & <>IsQuiet(choice_json)) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# a choice with nothing but a finish reason said again (a delta that is missing or empty)
+		method : private : IsQuiet(choice_json : JsonElement) ~ Bool {
+			# a delta that says nothing: a role, an empty text, no calls (a gateway sends its usage so)
+			delta_json := choice_json->Get("delta");
+			if(delta_json <> Nil & <>delta_json->IsNull()) {
+				if(delta_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+				names := delta_json->GetNames();
+				if(names <> Nil) {
+					each(n : names) {
+						member := names->Get(n);
+						value_json := delta_json->Get(member);
+						if(member->Equals("role")) {
+							if(value_json->GetType() <> JsonElement->JsonType->STRING) {
+								return false;
+							};
+							if(value_json->GetString()->Size() > 0 & <>value_json->GetString()->Equals("assistant")) {
+								return false;
+							};
+						}
+						else if(member->Equals("content") | member->Equals("refusal")) {
+							if(<>value_json->IsNull()) {
 								if(value_json->GetType() <> JsonElement->JsonType->STRING) {
 									return false;
 								};
-								if(value_json->GetString()->Size() > 0 & <>value_json->GetString()->Equals("assistant")) {
+								if(value_json->GetString()->Size() > 0) {
 									return false;
 								};
-							}
-							else if(member->Equals("content") | member->Equals("refusal")) {
-								if(<>value_json->IsNull()) {
-									if(value_json->GetType() <> JsonElement->JsonType->STRING) {
-										return false;
-									};
-									if(value_json->GetString()->Size() > 0) {
-										return false;
-									};
-								};
-							}
-							else if(member->Equals("tool_calls")) {
-								if(<>value_json->IsNull()) {
-									if(value_json->GetType() <> JsonElement->JsonType->ARRAY) {
-										return false;
-									};
-									if(value_json->Size() > 0) {
-										return false;
-									};
-								};
-							}
-							else {
-								return false;
 							};
+						}
+						else if(member->Equals("tool_calls")) {
+							if(<>value_json->IsNull()) {
+								if(value_json->GetType() <> JsonElement->JsonType->ARRAY) {
+									return false;
+								};
+								if(value_json->Size() > 0) {
+									return false;
+								};
+							};
+						}
+						else {
+							return false;
 						};
 					};
 				};
+			};
 
-				# a reason said again says what was said, as the reader requires of any chunk after the first
-				# (a content filter may speak late); a chunk with none says nothing and is as quiet; a
-				# reason that is not a text is neither
-				reason_json := choice_json->Get("finish_reason");
-				if(reason_json <> Nil) {
-					if(<>reason_json->IsNull()) {
-						if(reason_json->GetType() <> JsonElement->JsonType->STRING) {
-							return false;
-						};
-						again := reason_json->GetString();
-						if(again->Size() > 0 & <>again->Equals(@finish_reason) & <>again->Equals("content_filter")) {
-							return false;
-						};
+			# a reason said again says what was said, as the reader requires of any chunk after the first
+			# (a content filter may speak late); a chunk with none says nothing and is as quiet; a
+			# reason that is not a text is neither
+			reason_json := choice_json->Get("finish_reason");
+			if(reason_json <> Nil) {
+				if(<>reason_json->IsNull()) {
+					if(reason_json->GetType() <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+					again := reason_json->GetString();
+					if(again->Size() > 0 & <>again->Equals(@finish_reason) & <>again->Equals("content_filter")) {
+						return false;
 					};
 				};
 			};
@@ -8285,7 +8280,10 @@ if(completion <> Nil) {
 				};
 			};
 
-			KeepLogprobs(choice_json);
+			# nothing is added once the reply has ended: a finish said again would count its tokens again
+			if(<>finished) {
+				KeepLogprobs(choice_json);
+			};
 
 			delta_json := choice_json->Get("delta");
 			if(delta_json = Nil) {

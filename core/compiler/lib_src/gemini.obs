@@ -1696,7 +1696,8 @@ EndPoint->SetCertificate("gateway.pem");
 			return out;
 		}
 
-		# false for a control character JSON has no place for, or a '/' outside a string
+		# false for a control character JSON has no place for, or, outside a string, a '/' or the 'NaN' and
+		# 'Infinity' that the readers here take and JSON does not
 		function : private : IsPlainJson(line : String) ~ Bool {
 			quoted := false;
 			size := line->Size();
@@ -1717,7 +1718,7 @@ EndPoint->SetCertificate("gateway.pem");
 				else if(c = '"') {
 					quoted := true;
 				}
-				else if(c = '/') {
+				else if(c = '/' | c = 'N' | c = 'I') {
 					return false;
 				};
 			};
@@ -6211,8 +6212,10 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 		#~
 		Whether the reply was read to its end. A candidate from a body is. One from a stream that was closed after the finish
 		reason, before the rest of the body was read, is not: what came after the finish reason (a usage, an error the server
-		reports there) was not read, and a body cut short was not seen. The reply is what was read, and this says so
-		@return true when the reply was read and checked to its end, false for one that a Close() ended
+		reports there) was not read, and a body cut short was not seen. Nor is one from a body with no length or chunk framing
+		that the server held open longer than the wait after the reply's end. The reply is what was read, and this says so
+		@return true when the reply was read and checked to its end, false for one that a Close() ended or whose body's end
+		was not seen
 		~#
 		method : public : IsComplete() ~ Bool {
 			return <>@cancelled;
@@ -8144,6 +8147,10 @@ stream->Close();
 				# what follows is checked, not read: a usage in it that the reply does not hold is refused
 				@tail_events->Seal();
 				@events->FinishBody();
+				# a body with no framing, still open after the wait, was not read to its end (see IsComplete)
+				if(<>@events->IsBodyComplete()) {
+					@cancelled := true;
+				};
 			};
 			@events->Close();
 

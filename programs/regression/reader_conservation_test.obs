@@ -38,6 +38,8 @@ use API.Ollama;
 
 class Fixture {
 	@response : static : Byte[];
+	@open : static : Bool;
+	@hold : static : Int;
 
 	function : Set(response : Byte[]) ~ Nil {
 		@response := response;
@@ -45,6 +47,20 @@ class Fixture {
 
 	function : Get() ~ Byte[] {
 		return @response;
+	}
+
+	# a body with no framing, which runs to the close, and how long the connection is held open after it
+	function : SetOpen(open : Bool, hold_ms : Int) ~ Nil {
+		@open := open;
+		@hold := hold_ms;
+	}
+
+	function : IsOpen() ~ Bool {
+		return @open;
+	}
+
+	function : Hold() ~ Int {
+		return @hold;
 	}
 }
 
@@ -84,6 +100,9 @@ class PlainMock from System.Concurrency.Thread {
 
 			reply := Fixture->Get();
 			client->WriteBuffer(0, reply->Size(), reply);
+			if(Fixture->Hold() > 0) {
+				System.Concurrency.Thread->Sleep(Fixture->Hold());
+			};
 			client->CloseGracefully();
 		};
 	}
@@ -125,6 +144,9 @@ class TlsMock from System.Concurrency.Thread {
 			reply := Fixture->Get();
 			client->WriteBuffer(0, reply->Size(), reply);
 			client->Flush();
+			if(Fixture->Hold() > 0) {
+				System.Concurrency.Thread->Sleep(Fixture->Hold());
+			};
 			client->CloseGracefully();
 		};
 	}
@@ -516,6 +538,9 @@ class ReaderConservationTest {
 	function : Frame(provider : Int, body : String) ~ Byte[] {
 		type := provider >= 5 ? "application/x-ndjson" : "text/event-stream";
 		size := body->ToByteArray()->Size();
+		if(Fixture->IsOpen()) {
+			return "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
+		};
 		return "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
 	}
 
@@ -1398,6 +1423,16 @@ class ReaderConservationTest {
 		second := ChunkOf("[{'index':1,'delta':{'content':'B'},'finish_reason':null}]");
 		Shows("6. another choice may talk on after the first", 1, Evs(text + "\n" + ending + "\n" + second), "Hi");
 		Fails("6. but the first may not", 1, Evs(text + "\n" + ending + "\n" + text));
+		mixed := ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop'},{'index':1,'delta':{'content':'B'},'finish_reason':null}]");
+		Shows("6. the first may say its finish again beside another's text", 1, Evs(text + "\n" + ending + "\n" + mixed), "Hi");
+		talks := ChunkOf("[{'index':0,'delta':{'content':'more'},'finish_reason':null},{'index':1,'delta':{'content':'B'},'finish_reason':null}]");
+		Fails("6. but may not talk beside it", 1, Evs(text + "\n" + ending + "\n" + talks));
+		priced := ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop','logprobs':{'content':[{'token':'tok_once','logprob':-0.25}]}}]");
+		twice := Stands("6. a finish said twice with probabilities", 1, Evs(text + "\n" + priced + "\n" + priced));
+		if(twice <> Nil) {
+			probs := Section(twice, "logprobs");
+			Check("6. counts them once", probs <> Nil & probs->Find("tok_once") > -1 & probs->Find(probs->Find("tok_once") + 1, "tok_once") < 0);
+		};
 
 		stop := ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop'}]");
 		trailer := "data: {'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[],'usage':{'prompt_tokens':4243,'completion_tokens':5167,'total_tokens':9410}}\n\n";
@@ -1922,6 +1957,14 @@ class ReaderConservationTest {
 		if(read <> Nil) {
 			Check("12. its candidate is complete", read->IsComplete());
 		};
+		Fixture->SetOpen(true, 0);
+		shut := ReadGemini(Evs(GeminiChunk("A", "STOP", "")));
+		Check("12. a candidate of a body that runs to the close and closes is complete", shut <> Nil & shut->IsComplete());
+		Fixture->SetOpen(true, 1500);
+		held := ReadGemini(Evs(GeminiChunk("A", "STOP", "")));
+		Check("12. one held open gives the candidate", held <> Nil);
+		Check("12. which says its end was not read", held <> Nil & <>held->IsComplete());
+		Fixture->SetOpen(false, 0);
 	}
 
 	function : ClosedGemini(events : Vector<String>) ~ API.Google.Gemini.Candidate {
@@ -2050,6 +2093,16 @@ class ReaderConservationTest {
 			Check("12. the completion of a stream read to its end is complete", whole->IsComplete());
 		};
 		Check("12. and a stream was read to its end", whole <> Nil);
+
+		# with no framing, a server that holds the connection past the wait leaves the end unchecked
+		Fixture->SetOpen(true, 0);
+		shut := ReadChat(Evs(stop));
+		Check("12. a body that runs to the close and closes is read to its end", shut <> Nil & shut->IsComplete());
+		Fixture->SetOpen(true, 4000);
+		held := ReadChat(Evs(stop));
+		Check("12. one held open gives the reply", held <> Nil);
+		Check("12. and says its end was not read", held <> Nil & <>held->IsComplete());
+		Fixture->SetOpen(false, 0);
 	}
 
 	function : ClosedChat(events : Vector<String>) ~ API.OpenAI.Chat.Completion {
