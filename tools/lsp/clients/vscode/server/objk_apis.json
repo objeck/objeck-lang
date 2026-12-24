@@ -37498,6 +37498,7 @@
 		"EndSession": ["API.MCP.McpService"],
 		"EnterWorker": ["API.Agent.AgentScope"],
 		"ErrorText": ["API.Google.Gemini.EndPoint"],
+		"Errs": ["API.Ollama.EndPoint"],
 		"EventTable": ["API.Anthropic.StreamAssembler", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
 		"Fail": ["API.Agent.AgentTape"],
 		"Feed": ["API.OpenAI.Responses.ResponseStream"],
