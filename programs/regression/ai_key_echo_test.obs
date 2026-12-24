@@ -101,6 +101,8 @@ class AiKeyEchoTest {
 			Gemini(keys[i]);
 		};
 
+		CountKey();
+
 		server->Close();
 		File->Delete(cert);
 		File->Delete(key);
@@ -109,6 +111,28 @@ class AiKeyEchoTest {
 			Runtime->Exit(1);
 		};
 		"PASS: {$@checks} messages, none holds its key"->PrintLine();
+	}
+
+	# a key that is a short number: a count of the same digits is kept, in a header that carries counts only
+	function : CountKey() ~ Nil {
+		key := "731";
+		error := "{\"error\":{\"message\":\"no\",\"type\":\"invalid_request_error\"}}";
+
+		Mock->Set("401 Unauthorized", "application/json", error);
+		Mock->AddHeader("X-Debug-Authorization: {$key}");
+		API.OpenAI.Batch->Get("batch_1", key);
+		header := API.OpenAI.EndPoint->GetResponseHeader("x-debug-authorization");
+		Held("OpenAI, a short numeric key in a header that holds no count", key, true, header);
+
+		Mock->Set("401 Unauthorized", "application/json", error);
+		Mock->AddHeader("X-RateLimit-Remaining-Requests: {$key}");
+		API.OpenAI.Batch->Get("batch_1", key);
+		header := API.OpenAI.EndPoint->GetResponseHeader("x-ratelimit-remaining-requests");
+		@checks += 1;
+		if(header = Nil | <>header->Equals(key)) {
+			@failures += 1;
+			"  [FAIL] OpenAI, a count with the key's digits was not kept"->PrintLine();
+		};
 	}
 
 	function : OpenAi(key : String) ~ Nil {

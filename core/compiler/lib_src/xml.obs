@@ -1719,18 +1719,32 @@ elem->ToString()->PrintLine();
 			if(first >= name->Size()) {
 				return false;
 			};
+			code := 0;
 			for(i := first; i < name->Size(); i += 1;) {
 				c := name->Get(i);
-				digit := c >= '0' & c <= '9';
-				if(hex) {
-					digit := digit | (c >= 'a' & c <= 'f') | (c >= 'A' & c <= 'F');
+				digit := -1;
+				if(c >= '0' & c <= '9') {
+					digit := c->As(Int) - '0'->As(Int);
+				}
+				else if(hex & c >= 'a' & c <= 'f') {
+					digit := c->As(Int) - 'a'->As(Int) + 10;
+				}
+				else if(hex & c >= 'A' & c <= 'F') {
+					digit := c->As(Int) - 'A'->As(Int) + 10;
 				};
-				if(<>digit) {
+				if(digit < 0) {
+					return false;
+				};
+				code := code * (hex ? 16 : 10) + digit;
+				# past the last character there is, before the number could overflow
+				if(code > 0x10FFFF) {
 					return false;
 				};
 			};
 
-			return true;
+			# a reference to what XML 1.0 has no character for (&#0;) makes a document no parser reads
+			return code = 9 | code = 10 | code = 13 | (code >= 0x20 & code <= 0xD7FF) |
+				(code >= 0xE000 & code <= 0xFFFD) | code >= 0x10000;
 		}
 
 		#~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

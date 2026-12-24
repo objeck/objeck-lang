@@ -3599,14 +3599,15 @@ if(stream <> Nil) {
 				if(events <> Nil) {
 					status := events->GetStatusCode();
 				};
-				API.OpenAI.EndPoint->SetLastReply(status, API.OpenAI.EndPoint->StruckHeaders(client->GetResponseHeaders(), token));
+				headers := client->GetResponseHeaders();
+				API.OpenAI.EndPoint->SetLastReply(status, API.OpenAI.EndPoint->StruckHeaders(headers, token));
 
 				# a refusal for want of a quota is told by its body, which is read for the statuses that are retried
 				refused : String := Nil;
 				if(events <> Nil & (status = 429 | status = 503)) {
 					refused := events->ReadErrorBody(65536);
 				};
-				delay := API.OpenAI.EndPoint->RetryDelay(status, attempt, refused);
+				delay := API.OpenAI.EndPoint->RetryDelay(status, attempt, refused, headers);
 				if(delay >= 0) {
 					events->Close();
 					attempt += 1;
@@ -12761,7 +12762,11 @@ seconds := EndPoint->GetRetryAfter();
 ```
 		~#
 		function : GetRetryAfter() ~ Int {
-			value := GetResponseHeader("retry-after");
+			return WaitSeconds(GetResponseHeader("retry-after"));
+		}
+
+		# the seconds a 'Retry-After' value asks for, or -1
+		function : private : WaitSeconds(value : String) ~ Int {
 			if(value = Nil) {
 				return -1;
 			};
@@ -12840,10 +12845,10 @@ seconds := EndPoint->GetRetryAfter();
 			names := headers->GetKeys();
 			each(i : names) {
 				name := names->Get(i);
-				# a key this short may be the very digits of a count, so a value that is a count or a span of
-				# time is kept as it came. Anything else is struck, whatever the header is named
+				# a key this short may be the very digits of a count, so a count or a span of time is kept as
+				# it came, in a header that carries one. Anything else is struck, whatever the header is named
 				value := headers->Find(name);
-				if(key <> Nil & key->Size() < 4 & IsCountOrSpan(value)) {
+				if(key <> Nil & key->Size() < 4 & CarriesCount(name) & IsCountOrSpan(value)) {
 					struck->Insert(name, value);
 				}
 				else {
@@ -12859,10 +12864,11 @@ seconds := EndPoint->GetRetryAfter();
 		@param status HTTP status of the reply
 		@param attempt number of retries already made
 		@param body reply body, or Nil
+		@param headers reply headers as they came, or Nil
 		@return milliseconds to wait, or -1 to give up
 		@hidden
 		~#
-		function : RetryDelay(status : Int, attempt : Int, body : String) ~ Int {
+		function : RetryDelay(status : Int, attempt : Int, body : String, headers : Hash<String, String>) ~ Int {
 			if((status <> 429 & status <> 503) | attempt >= GetMaxRetries()) {
 				return -1;
 			};
@@ -12871,7 +12877,10 @@ seconds := EndPoint->GetRetryAfter();
 				return -1;
 			};
 
-			after := GetRetryAfter();
+			after := -1;
+			if(headers <> Nil) {
+				after := WaitSeconds(headers->Find("retry-after"));
+			};
 			if(after >= 0) {
 				delay := after * 1000;
 				if(delay > GetMaxRetryDelay()) {
@@ -12940,9 +12949,10 @@ seconds := EndPoint->GetRetryAfter();
 				if(response <> Nil) {
 					status := response->GetCode();
 				};
-				SetLastReply(status, StruckHeaders(client->GetResponseHeaders(), token));
+				headers := client->GetResponseHeaders();
+				SetLastReply(status, StruckHeaders(headers, token));
 
-				delay := RetryDelay(status, attempt, ResponseText(response));
+				delay := RetryDelay(status, attempt, ResponseText(response), headers);
 				if(delay >= 0) {
 					attempt += 1;
 					System.Concurrency.Thread->Sleep(delay);
@@ -12955,6 +12965,12 @@ seconds := EndPoint->GetRetryAfter();
 			};
 
 			return response;
+		}
+
+		function : private : CarriesCount(name : String) ~ Bool {
+			lower := name->ToLower();
+			return lower->StartsWith("x-ratelimit-") | lower->Equals("retry-after") | lower->Equals("retry-after-ms") |
+				lower->Equals("content-length") | lower->Equals("openai-processing-ms");
 		}
 
 		# digits, and after them the letters and points a span such as '6m0s' or '1.5ms' is written with

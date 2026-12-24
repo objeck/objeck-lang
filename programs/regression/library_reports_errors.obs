@@ -106,6 +106,10 @@ class Test {
     Report("an '&' that starts no reference is encoded",
       Written("&;&#;&#x;&#1a;&nope;& &amp")->Equals("<a t=\"&amp;;&amp;#;&amp;#x;&amp;#1a;&amp;nope;&amp; &amp;amp\"></a>"));
     Report("a trailing '&' is encoded", Written("R&")->Equals("<a t=\"R&amp;\"></a>"));
+    Report("a reference to no XML character is encoded",
+      Written("&#0; &#x1F; &#xD800; &#1114112;")->Equals("<a t=\"&amp;#0; &amp;#x1F; &amp;#xD800; &amp;#1114112;\"></a>"));
+    legal := "&#9; &#10; &#13; &#x20; &#xD7FF; &#xE000; &#xFFFD; &#x10000; &#1114111;";
+    Report("a reference to an XML character stays", Written(legal)->Equals("<a t=\"{$legal}\"></a>"));
 
     # the parser keeps a value as markup (a space becomes &#x20;), so what it kept is
     # written again unchanged, and reads the same a second time

@@ -175,6 +175,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **OpenAI retries and headers.** A retry waits for what its own reply's `Retry-After` says, even while other threads make requests, and when the header spells the key. A short numeric key is no longer left in a response header that carries no count. `XmlElement` writes a reference to no XML character (`&#0;`) as text.
 - **`Data.XML` wrote attribute values as they were given.** A `"`, `<` or bare `&` set with `XmlAttribute->SetValue` made a document that no parser accepts; they are now written as `&quot;`, `&lt;` and `&amp;`. A value that already holds a reference, such as `&amp;` or `&#x20;`, is written as it is. Earlier releases have it too.
 - **`TaskScope->FirstError()` always returned `Nil`.** It now returns the first finished task result, in spawn order, that is a `TaskError`, and `Nil` when there is none. Earlier releases have it too.
 - **`StreamParser` printed a `>>> (line,column) message <<<` line to stdout on input it refused.** It prints nothing; the message is from `GetError()` and the position from `GetErrorLine()` and `GetErrorColumn()`. Earlier releases have it too.
