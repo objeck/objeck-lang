@@ -978,6 +978,14 @@ class OpenAIFeaturesTest {
 				@attempts += 1;
 				return MockReply->New(429, "{\"error\":{\"message\":\"Come back later\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 3600");
 			};
+			if(body->Find("m-date") > -1) {
+				@attempts += 1;
+				return MockReply->New(503, "{\"error\":{\"message\":\"Later\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: Wed, 21 Oct 2037 07:28:00 GMT");
+			};
+			if(body->Find("m-huge") > -1) {
+				@attempts += 1;
+				return MockReply->New(503, "{\"error\":{\"message\":\"Later\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: 18446744073709552");
+			};
 			if(body->Find("m-overload") > -1) {
 				@attempts += 1;
 				return MockReply->New(503, "{\"error\":{\"message\":\"Overloaded\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: 0");
@@ -1451,6 +1459,14 @@ class OpenAIFeaturesTest {
 		@attempts := 0;
 		Check("a long Retry-After is Nil", ResponseRequest->New("m-wait", "x")->Send("test-key") = Nil);
 		Check("and not waited for", @attempts = 1 & EndPoint->GetRetryAfter() = 3600);
+
+		# a wait that cannot be measured, or is past the cap, is not cut short
+		@attempts := 0;
+		Check("a wait given as a date is Nil", ResponseRequest->New("m-date", "x")->Send("test-key") = Nil);
+		Check("and is not sent early", @attempts = 1);
+		@attempts := 0;
+		Check("a wait too large to count in milliseconds is Nil", ResponseRequest->New("m-huge", "x")->Send("test-key") = Nil);
+		Check("and is not sent again", @attempts = 1);
 
 		# a key that spells the wait: the header is struck for the caller, and still obeyed
 		@attempts := 0;

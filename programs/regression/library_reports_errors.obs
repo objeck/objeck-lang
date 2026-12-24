@@ -91,6 +91,7 @@ class Test {
     Report("markup in a value is encoded",
       Written("Tom & \"Jerry\" <3")->Equals("<a t=\"Tom &amp; &quot;Jerry&quot; &lt;3\"></a>"));
     Report("a value with markup reads back", Keeps("Tom & \"Jerry\" <3"));
+    Report("spaces around a value are kept", Written(" padded ")->Equals("<a t=\" padded \"></a>"));
     Report("a plain value is untouched", Written("logo.png")->Equals("<a t=\"logo.png\"></a>"));
     Report("'>' and an apostrophe stay", Written("a>b 'c'")->Equals("<a t=\"a>b 'c'\"></a>"));
     Report("references already there stay",

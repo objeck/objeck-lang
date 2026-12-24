@@ -12692,7 +12692,7 @@ EndPoint->SetMaxRetries(0);
 
 		#~
 		Sets the longest wait before a retry, in milliseconds (default 60000). A reply that asks for a longer
-		wait is not retried: the error is returned and GetRetryAfter() holds the wait.
+		wait is not retried: the error is returned and GetRetryAfter() holds the wait. Nor is one whose Retry-After is a date.
 		@param delay_ms longest wait
 
 ```
@@ -12776,7 +12776,8 @@ seconds := EndPoint->GetRetryAfter();
 				return -1;
 			};
 
-			return value->ToInt();
+			# more digits than any wait has: as long as can be asked for, not a number that wrapped
+			return value->Size() > 9 ? 999999999 : value->ToInt();
 		}
 
 		#~
@@ -12877,17 +12878,20 @@ seconds := EndPoint->GetRetryAfter();
 				return -1;
 			};
 
-			after := -1;
+			asked : String := Nil;
 			if(headers <> Nil) {
-				after := WaitSeconds(headers->Find("retry-after"));
+				asked := headers->Find("retry-after");
 			};
-			if(after >= 0) {
-				delay := after * 1000;
-				if(delay > GetMaxRetryDelay()) {
+			if(asked <> Nil) {
+				# a date, or anything else that is not a number of seconds, is a wait that cannot be
+				# measured here, so the request is not sent again before it. Seconds are compared before
+				# they are made milliseconds, which a huge number would wrap
+				after := WaitSeconds(asked);
+				if(after < 0 | after > GetMaxRetryDelay() / 1000) {
 					return -1;
 				};
 
-				return delay;
+				return after * 1000;
 			};
 
 			delay := 1000;

@@ -1129,6 +1129,14 @@ attrib->GetName()->PrintLine();
 			@name := name;
 		}
 
+		# the value as it was set, with the spaces around it, for the writer
+		#~
+		@hidden
+		~#
+		method : public : GetRawValue() ~ String {
+			return @value;
+		}
+
 		#~
 		Gets the attribute value as it appeared in the source: entity
 		references such as &amp;amp; are NOT decoded. Use GetDecodedValue
@@ -1780,7 +1788,7 @@ elem->ToString()->PrintLine();
 						input->Append(key);
 						input->Append('=');
 						input->Append('"');
-						EncodeAttribute(attrib->GetValue(), input);
+						EncodeAttribute(attrib->GetRawValue(), input);
 						input->Append('"');
 					};
 				};

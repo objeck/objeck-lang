@@ -6361,7 +6361,7 @@
 					"descriptions": ["**Sets how many times a request answered with HTTP 429 or 503 is sent again (default 2). A reply's 'Retry-After' header sets the wait; without one the wait starts at one second and doubles. Billing errors, such as 'insufficient_quota', are not retried.**\n\n```function : SetMaxRetries(max_retries:Int) ~ Nil```\n\n\n\nmax_retries: Int\n\nreturn: Nil\n\n```\nEndPoint->SetMaxRetries(0);\n```"]
 				},
 				"SetMaxRetryDelay": {
-					"descriptions": ["**Sets the longest wait before a retry, in milliseconds (default 60000). A reply that asks for a longer wait is not retried: the error is returned and GetRetryAfter() holds the wait.**\n\n```function : SetMaxRetryDelay(delay_ms:Int) ~ Nil```\n\n\n\ndelay_ms: Int\n\nreturn: Nil\n\n```\nEndPoint->SetMaxRetryDelay(5000);\n```"]
+					"descriptions": ["**Sets the longest wait before a retry, in milliseconds (default 60000). A reply that asks for a longer wait is not retried: the error is returned and GetRetryAfter() holds the wait. Nor is one whose Retry-After is a date.**\n\n```function : SetMaxRetryDelay(delay_ms:Int) ~ Nil```\n\n\n\ndelay_ms: Int\n\nreturn: Nil\n\n```\nEndPoint->SetMaxRetryDelay(5000);\n```"]
 				},
 				"TextMember": {
 					"descriptions": ["**Reads a member of a JSON object as text**\n\n```function : TextMember(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
@@ -37543,6 +37543,7 @@
 		"GetMaxFunctionRounds": ["API.Google.Gemini.ContentRequest"],
 		"GetOperationJson": ["API.Google.Gemini.EndPoint"],
 		"GetRawLog": ["System.AI.ProbOutcome"],
+		"GetRawValue": ["Data.XML.XmlAttribute"],
 		"GetRelativeError": ["System.AI.ProbOutcome"],
 		"GetScaled": ["System.AI.ProbOutcome"],
 		"GetShare": ["System.AI.ProbOutcome"],
