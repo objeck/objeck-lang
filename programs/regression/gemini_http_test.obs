@@ -2489,6 +2489,12 @@ class GeminiHttpTest {
 			Push(200, "{'key':'r1','response':{}}\n{'key':'r2','key':'r2'");
 			text := held->DownloadResponses("test-key");
 			Check("a line cut short, with a member twice, is no results", text = Nil);
+			Push(200, "{'key':'%71%37%7A','error':{'message':'rejected'}}");
+			text := held->DownloadResponses("q7z");
+			Check("nor in one that spells it", text <> Nil & <>text->Has("%71%37%7A"));
+			Push(200, "{'key':'r1','response':{}}\n[{'x':1,'x':2}]");
+			text := held->DownloadResponses("test-key");
+			Check("an array with a member twice is no line", text = Nil);
 			Push(307, "{'line':'moved'}");
 			text := held->DownloadResponses("test-key");
 			Check("a redirect's body is no download", text = Nil);

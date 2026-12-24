@@ -1696,12 +1696,22 @@ EndPoint->SetCertificate("gateway.pem");
 			return out;
 		}
 
+		# true when the line is an object from its first brace to its last
+		function : private : IsWholeObject(line : String) ~ Bool {
+			trimmed := line->Trim();
+			if(<>trimmed->StartsWith("{") | <>trimmed->EndsWith("}")) {
+				return false;
+			};
+			read := Data.JSON.JsonParser->TextToElement(trimmed);
+			return read <> Nil & read->GetType() = JsonElement->JsonType->OBJECT;
+		}
+
 		# one line of a download with the key struck from it, Nil when it is no JSON object
 		function : private : StrikeLine(line : String, key : String) ~ String {
 			parsed := System.Utility.StrictJson->Parse(line);
 			if(parsed = Nil) {
 				# a member twice is the only excuse: a line that is also cut short, or otherwise no JSON, is none
-				if(System.Utility.StrictJson->Repeated(line) = Nil | Data.JSON.JsonParser->TextToElement(line) = Nil) {
+				if(System.Utility.StrictJson->Repeated(line) = Nil | <>IsWholeObject(line)) {
 					return Nil;
 				};
 				# a line with a member twice can't be cleaned member by member: it is not kept
@@ -1722,9 +1732,12 @@ EndPoint->SetCertificate("gateway.pem");
 				if(<>parsed->Get("error")->IsNull()) {
 					request := parsed->Get("key");
 					parsed := Struck(parsed, key, Nil);
-					# the request keeps its name, unless the name holds the key
-					if(request <> Nil & key <> Nil & request->ToString()->Find(key) < 0) {
-						parsed->Insert("key", request);
+					# the request keeps its name, unless the name holds the key, however it is spelled
+					if(request <> Nil) {
+						name := request->ToString();
+						if(StrikeMessage(name, key)->Equals(name)) {
+							parsed->Insert("key", request);
+						};
 					};
 				};
 			};
