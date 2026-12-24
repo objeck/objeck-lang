@@ -124,7 +124,9 @@ class ToolsOpenAI {
     registry->Add(AgentTools->Calculator());
 
     # Nil for the key: use OPENAI_API_KEY
-    agent := Agent->New(OpenAIBackend->New("gpt-6-luna", Nil), registry);
+    # current models refuse function tools here unless reasoning is off
+    backend := OpenAIBackend->New("gpt-6-luna", Nil)->SetReasoningEffort("none");
+    agent := Agent->New(backend, registry);
     # the agent calls the tool, sends the result back and returns the answer
     result := agent->Run("What is 17 * 23? Use the calculator.");
     if(result->IsCompleted()) {
