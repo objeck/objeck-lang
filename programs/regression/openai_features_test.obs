@@ -1034,6 +1034,9 @@ class OpenAIFeaturesTest {
 			return MockReply->New(200, CancelledReply());
 		};
 
+		if(path->Equals("/v1/conversations/conv_kept") & verb->Equals("DELETE")) {
+			return MockReply->New(200, "{\"id\":\"conv_kept\",\"object\":\"conversation.deleted\",\"deleted\":false}");
+		};
 		if(path->StartsWith("/v1/conversations")) {
 			if(path->EndsWith("/items")) {
 				return MockReply->New(200, ItemsReply());
@@ -1076,9 +1079,6 @@ class OpenAIFeaturesTest {
 		};
 		if(path->Equals("/v1/responses/resp_kept") & verb->Equals("DELETE")) {
 			return MockReply->New(200, "{\"id\":\"resp_kept\",\"object\":\"response\",\"deleted\":false}");
-		};
-		if(path->Equals("/v1/conversations/conv_kept") & verb->Equals("DELETE")) {
-			return MockReply->New(200, "{\"id\":\"conv_kept\",\"object\":\"conversation.deleted\",\"deleted\":false}");
 		};
 		if(path->Equals("/v1/responses/resp_err")) {
 			return MockReply->New(200, "{\"error\":{\"message\":\"it was not deleted\"}}");
