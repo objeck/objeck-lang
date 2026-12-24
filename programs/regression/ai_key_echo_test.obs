@@ -125,6 +125,12 @@ class AiKeyEchoTest {
 		Held("OpenAI, a short numeric key in a header that holds no count", key, true, header);
 
 		Mock->Set("401 Unauthorized", "application/json", error);
+		Mock->AddHeader("X-RateLimit-Diagnostic: {$key}");
+		API.OpenAI.Batch->Get("batch_1", key);
+		header := API.OpenAI.EndPoint->GetResponseHeader("x-ratelimit-diagnostic");
+		Held("OpenAI, a short numeric key in a header only named like a count", key, true, header);
+
+		Mock->Set("401 Unauthorized", "application/json", error);
 		Mock->AddHeader("X-RateLimit-Remaining-Requests: {$key}");
 		API.OpenAI.Batch->Get("batch_1", key);
 		header := API.OpenAI.EndPoint->GetResponseHeader("x-ratelimit-remaining-requests");

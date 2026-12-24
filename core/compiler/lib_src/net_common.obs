@@ -2746,7 +2746,7 @@ bundle Web.HTTP {
 
 			# every upload URL a reply names is a grant its reader has to know of
 			if(name->Equals("content-encoding") | name->Equals("content-length") |
-					name->Equals("x-goog-upload-url")) {
+					name->Equals("x-goog-upload-url") | name->Equals("retry-after")) {
 				return "{$earlier}, {$value}";
 			};
 

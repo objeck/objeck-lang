@@ -12772,8 +12772,30 @@ seconds := EndPoint->GetRetryAfter();
 			};
 
 			value := value->Trim();
-			if(value->IsEmpty() | <>value->Get(0)->IsDigit()) {
+			if(value->IsEmpty()) {
 				return -1;
+			};
+
+			# digits, and perhaps a fraction, and nothing else: of '0, 120' neither number is the wait
+			point := -1;
+			each(i : value) {
+				c := value->Get(i);
+				if(c = '.' & point < 0 & i > 0) {
+					point := i;
+				}
+				else if(<>(c >= '0' & c <= '9')) {
+					return -1;
+				};
+			};
+
+			part := false;
+			if(point >= 0) {
+				for(i := point + 1; i < value->Size(); i += 1;) {
+					if(value->Get(i) <> '0') {
+						part := true;
+					};
+				};
+				value := value->SubString(0, point);
 			};
 
 			first := 0;
@@ -12783,7 +12805,12 @@ seconds := EndPoint->GetRetryAfter();
 			value := value->SubString(first, value->Size() - first);
 
 			# more digits than any wait has: as long as can be asked for, not a number that wrapped
-			return value->Size() > 9 ? 999999999 : value->ToInt();
+			if(value->Size() > 9) {
+				return 999999999;
+			};
+
+			# a part of a second is waited out, never cut off
+			return part ? value->ToInt() + 1 : value->ToInt();
 		}
 
 		#~
@@ -12979,8 +13006,25 @@ seconds := EndPoint->GetRetryAfter();
 
 		function : private : CarriesCount(name : String) ~ Bool {
 			lower := name->ToLower();
-			return lower->StartsWith("x-ratelimit-") | lower->Equals("retry-after") | lower->Equals("retry-after-ms") |
-				lower->Equals("content-length") | lower->Equals("openai-processing-ms");
+			if(lower->Equals("retry-after") | lower->Equals("retry-after-ms") | lower->Equals("content-length") |
+					lower->Equals("openai-processing-ms")) {
+				return true;
+			};
+
+			# whole names: a header only named like a count may say anything
+			kinds := ["limit", "remaining", "reset"];
+			units := ["requests", "tokens", "project-tokens"];
+			each(i : kinds) {
+				kind := kinds[i];
+				each(j : units) {
+					unit := units[j];
+					if(lower->Equals("x-ratelimit-{$kind}-{$unit}")) {
+						return true;
+					};
+				};
+			};
+
+			return false;
 		}
 
 		# digits, and after them the letters and points a span such as '6m0s' or '1.5ms' is written with
