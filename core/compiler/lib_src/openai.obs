@@ -6725,13 +6725,13 @@ choice->GetMessage()->GetSecond()->PrintLine();
 		@param messages JSON array of message objects
 		@param tools JSON array of tool definitions, or Nil
 		@param max_tokens maximum number of completion tokens, -1 to omit
-		@param reasoning_effort how much to reason
+		@param reasoning_effort how much to reason. With tools, gpt-6-luna takes only NONE here.
 		@param token API token
 		@return completion response, or Nil on an error (see GetLastError)
 
 ```
 result := Completion->CompleteWithTools("gpt-6-luna", messages, tools, -1,
-  API.OpenAI.Responses.ReasoningEffort->LOW, token);
+  API.OpenAI.Responses.ReasoningEffort->NONE, token);
 ```
 		~#
 		function : CompleteWithTools(model : String, messages : JsonElement, tools : JsonElement, max_tokens : Int,
@@ -6766,13 +6766,13 @@ while(stream <> Nil & stream->HasNext()) {
 		@param messages JSON array of message objects
 		@param tools JSON array of tool definitions, or Nil
 		@param max_tokens maximum number of completion tokens, -1 to omit
-		@param reasoning_effort how much to reason; NA omits it
+		@param reasoning_effort how much to reason; NA omits it. With tools, gpt-6-luna takes only NONE here.
 		@param token API token
 		@return stream, or Nil on an error (see GetLastError)
 
 ```
 stream := Completion->StreamWithTools("gpt-6-luna", messages, tools, -1,
-  API.OpenAI.Responses.ReasoningEffort->NA, token);
+  API.OpenAI.Responses.ReasoningEffort->NONE, token);
 calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 ```
 		~#
