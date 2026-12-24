@@ -1696,6 +1696,35 @@ EndPoint->SetCertificate("gateway.pem");
 			return out;
 		}
 
+		# false for a control character JSON has no place for, or a '/' outside a string
+		function : private : IsPlainJson(line : String) ~ Bool {
+			quoted := false;
+			size := line->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := line->Get(i);
+				if(c->As(Int) < 32 & c <> '\t' & c <> '\r') {
+					return false;
+				};
+
+				if(quoted) {
+					if(c = '\\') {
+						i += 1;
+					}
+					else if(c = '"') {
+						quoted := false;
+					};
+				}
+				else if(c = '"') {
+					quoted := true;
+				}
+				else if(c = '/') {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
 		# true when the line is an object from its first brace to its last
 		function : private : IsWholeObject(line : String) ~ Bool {
 			trimmed := line->Trim();
@@ -1708,6 +1737,11 @@ EndPoint->SetCertificate("gateway.pem");
 
 		# one line of a download with the key struck from it, Nil when it is no JSON object
 		function : private : StrikeLine(line : String, key : String) ~ String {
+			# the readers here let more stand between tokens than JSON does: a form feed, a comment
+			if(<>IsPlainJson(line)) {
+				return Nil;
+			};
+
 			parsed := System.Utility.StrictJson->Parse(line);
 			if(parsed = Nil) {
 				# a member twice is the only excuse: a line that is also cut short, or otherwise no JSON, is none

@@ -7977,7 +7977,9 @@ if(completion <> Nil) {
 			# after the finish reason only a ping, the trailer that carries the usage (TailPolicy), or the finish
 			# said again with nothing in it may follow: a piece of text there would be part of a reply that had ended
 			# (an event that was given a name is judged by it, whatever its data looks like: only the policy takes it)
-			if(ended & <>(event->GetEvent()->Equals("message") & IsFinishAgain(chunk_json)) & <>@events->AcceptsAfterEnd(event->GetEvent(), data)) {
+			# (a finish reason here is the first choice's: the others, asked for with n, may still be talking)
+			if(ended & <>(event->GetEvent()->Equals("message") & (IsFinishAgain(chunk_json) | IsOfOtherChoices(chunk_json))) &
+					<>@events->AcceptsAfterEnd(event->GetEvent(), data)) {
 				Fail("The stream held an event after the end of the reply");
 				return false;
 			};
@@ -8119,6 +8121,31 @@ if(completion <> Nil) {
 			# briefly, so a server that only sends keep-alives after the finish reason is let go
 			if(@finish_reason <> Nil) {
 				@events->SetTail(SSEStream->Limit->TAIL_BYTES->As(Int), SSEStream->Limit->TAIL_MS->As(Int));
+			};
+
+			return true;
+		}
+
+		# a chunk with choices, none of them the first
+		method : IsOfOtherChoices(chunk_json : JsonElement) ~ Bool {
+			choices_json := chunk_json->Get("choices");
+			if(choices_json = Nil) {
+				return false;
+			};
+
+			if(choices_json->GetType() <> JsonElement->JsonType->ARRAY | choices_json->Size() = 0) {
+				return false;
+			};
+
+			each(i : choices_json) {
+				choice_json := choices_json->Get(i);
+				if(choice_json->GetType() <> JsonElement->JsonType->OBJECT | <>choice_json->Has("index")) {
+					return false;
+				};
+
+				if(System.Utility.JsonSame->WholeNumber(choice_json->Get("index")) < 1) {
+					return false;
+				};
 			};
 
 			return true;

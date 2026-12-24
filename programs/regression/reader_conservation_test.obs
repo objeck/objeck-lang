@@ -1394,6 +1394,10 @@ class ReaderConservationTest {
 		Shows("5. a modern call alone stands", 1, Evs(text + "\n" + modern + "\n" + finish), "fn_new");
 		twin := ChunkOf("[{'index':0,'delta':{'content':'A'},'finish_reason':null},{'index':0,'delta':{'content':'B'},'finish_reason':null}]");
 		Fails("6. two entries for one choice", 1, Evs(twin + "\n" + ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop'}]")));
+		ending := ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop'}]");
+		second := ChunkOf("[{'index':1,'delta':{'content':'B'},'finish_reason':null}]");
+		Shows("6. another choice may talk on after the first", 1, Evs(text + "\n" + ending + "\n" + second), "Hi");
+		Fails("6. but the first may not", 1, Evs(text + "\n" + ending + "\n" + text));
 
 		stop := ChunkOf("[{'index':0,'delta':{},'finish_reason':'stop'}]");
 		trailer := "data: {'id':'chatcmpl-c81','object':'chat.completion.chunk','created':1700042,'model':'mdl-c82','choices':[],'usage':{'prompt_tokens':4243,'completion_tokens':5167,'total_tokens':9410}}\n\n";

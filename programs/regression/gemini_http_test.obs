@@ -2495,6 +2495,13 @@ class GeminiHttpTest {
 			Push(200, "{'key':'r1','response':{}}\n[{'x':1,'x':2}]");
 			text := held->DownloadResponses("test-key");
 			Check("an array with a member twice is no line", text = Nil);
+			held_line := "{'key':'r1','response':{}}\n{'key':'r2',#'key':'r2'}";
+			Push(200, held_line->ReplaceAll("#", 12->As(Char)->ToString()));
+			text := held->DownloadResponses("test-key");
+			Check("a form feed between tokens is no line", text = Nil);
+			Push(200, "{'key':'r1','response':{}} // {'key':'r2'}");
+			text := held->DownloadResponses("test-key");
+			Check("nor is a comment", text = Nil);
 			Push(307, "{'line':'moved'}");
 			text := held->DownloadResponses("test-key");
 			Check("a redirect's body is no download", text = Nil);

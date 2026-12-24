@@ -102,7 +102,14 @@ if(reply = Nil) {
 			# a status also says a pull has succeeded, and that one word is left as it is
 			if(json->Has("status")) {
 				status := json->Get("status");
-				if(status->GetType() <> JsonElement->JsonType->STRING | <>status->GetString()->Equals("success")) {
+				if(status->GetType() <> JsonElement->JsonType->STRING) {
+					# struck, it stays no string: its reader refused it, and has to go on doing so
+					if(<>StruckValue(status, key)->ToString()->Equals(status->ToString())) {
+						json->Insert("status", JsonElement->New(JsonElement->JsonType->ARRAY));
+						changed := true;
+					};
+				}
+				else if(<>status->GetString()->Equals("success")) {
 					json->Insert("status", StruckValue(status, key));
 					changed := true;
 				};
