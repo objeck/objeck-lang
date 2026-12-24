@@ -1,0 +1,39 @@
+#~
+# compile: obc -src ml.obs -lib ml,csv,gen_collect
+# run:     obr ml.obe
+# needs:   nothing
+#
+# Two of the models in System.ML: a line fitted to numbers, and a
+# nearest-neighbour vote that names a class.
+~#
+
+use System.ML;
+
+class MlExample {
+  function : Main(args : String[]) ~ Nil {
+    # training data, one row per sample: hours studied and the score reached
+    hours := [[1.0][2.0][3.0][4.0][5.0]];
+    score := [[52.0][58.0][65.0][71.0][79.0]];
+
+    # true fits an intercept too; without it the line is forced through zero
+    line := LinearRegression->New();
+    line->Fit(hours, score, true);
+
+    # predict cases that were not in the data, one per row: 6 and 7 hours
+    guess := line->Predict([[6.0][7.0]]);
+    # R squared: how much of the variation the line explains, 1.0 is all of it
+    "r squared {$(line->GetRSquared()):.3}"->PrintLine();
+    "six hours -> {$(guess[0, 0]):.1}"->PrintLine();
+    "seven hours -> {$(guess[1, 0]):.1}"->PrintLine();
+
+    # fruit by weight (grams) and width (cm), with a name for each row
+    fruit := [
+      [120.0, 6.0][130.0, 6.4][125.0, 6.2]
+      [300.0, 9.0][330.0, 9.4][310.0, 9.1]];
+    names := ["plum", "plum", "plum", "melon", "melon", "melon"];
+
+    # no training step: a new point takes the name most of its 3 closest have
+    knn := KNearestNeighbors->New(fruit, names);
+    "290 g, 8.8 cm is a {$(knn->Classify(3, [290.0, 8.8]))}"->PrintLine();
+  }
+}

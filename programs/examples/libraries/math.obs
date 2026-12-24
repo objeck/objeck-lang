@@ -1,0 +1,31 @@
+#~
+# compile: obc -src math.obs -lib math
+# run:     obr math.obe
+# needs:   nothing
+#
+# Exact arithmetic: integers of any size, fractions, and complex numbers.
+~#
+
+use System.Math;
+
+class MathExample {
+  function : Main(args : String[]) ~ Nil {
+    # 30! does not fit in an Int; BigInt grows as needed
+    factorial := BigInt->New(1);
+    for(i := 2; i <= 30; i += 1;) {
+      factorial := factorial->Multiply(BigInt->New(i));
+    };
+    "30! = {$(factorial->ToString())}"->PrintLine();
+    # operations are methods, and each returns a new value
+    "2^100 = {$(BigInt->New(2)->Pow(100)->ToString())}"->PrintLine();
+
+    # fractions stay exact and are reduced to lowest terms
+    third := Rational->Of(1, 3);
+    sum := third->Add(Rational->Of(1, 6));
+    "1/3 + 1/6 = {$(sum->ToString())}"->PrintLine();
+
+    # complex numbers: a value times its conjugate is real
+    z := Complex->New(1.0, 1.0)->Multiply(Complex->New(1.0, -1.0));
+    "(1+i)(1-i) = {$(z->ToString())}"->PrintLine();
+  }
+}

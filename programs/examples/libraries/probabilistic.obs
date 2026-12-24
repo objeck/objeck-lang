@@ -1,0 +1,46 @@
+#~
+# compile: obc -src probabilistic.obs -lib ai,gen_collect
+# run:     obr probabilistic.obe
+# needs:   nothing; sampling is seeded, so a run repeats
+~#
+
+use System.AI;
+
+# The grass is wet: it rained, or the sprinkler ran. Did it rain?
+model Rain(p_rain : Float) ~ Bool {
+  # 'sample' makes a random choice
+  rain := sample Bernoulli(p_rain);
+  # the sprinkler is rarely on when it rains
+  chance := 0.4;
+  if(rain) {
+    chance := 0.01;
+  };
+  sprinkler := sample Bernoulli(chance);
+  # 'observe' says what you saw: runs where the grass stayed dry are discarded
+  observe rain | sprinkler;
+  return rain;
+}
+
+# A coin of unknown bias lands heads 'heads' times in 'flips'. What is the bias?
+model Bias(heads : Int, flips : Int) ~ Float {
+  # before any flip, every bias from 0 to 1 is as likely as any other
+  bias := sample Beta(1.0, 1.0);
+  # each flip seen makes the biases that explain it more likely
+  each(i : flips) {
+    observe i < heads ~ Bernoulli(bias);
+  };
+  return bias;
+}
+
+class RainAndCoins {
+  function : Main(args : String[]) ~ Nil {
+    # try every combination of choices: exact, for small models with few values
+    exact := infer Rain(0.2) using enumerate();
+    "P(rain | wet grass) = {$(exact->Probability(true)):.3}"->PrintLine();
+
+    # a continuous choice cannot be enumerated: run 50,000 times with seed 7
+    bias := infer Bias(7, 10) using importance(50000, 7);
+    # the answer is a distribution, so ask it for a mean and a range
+    "bias mean {$(bias->Mean()):.2}, 90% between {$(bias->Quantile(0.05)):.2} and {$(bias->Quantile(0.95)):.2}"->PrintLine();
+  }
+}

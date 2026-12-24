@@ -1,0 +1,54 @@
+#~
+# compile: obc -src rss.obs -lib rss,xml,net,cipher
+# run:     obr rss.obe
+# needs:   nothing (writes rss_sample.xml, reads it back, then deletes it)
+#
+# RSSReader takes a feed URL (http or https) or a file path. This program reads
+# a small file so it runs offline.
+~#
+
+use Collection;
+use System.IO.Filesystem;
+use Web.RSS;
+
+class RssExample {
+  function : Main(args : String[]) ~ Nil {
+    # a small feed: one channel and two items, the second without a date
+    feed := "<rss version=\"2.0\"><channel>";
+    feed += "<title>Objeck News</title><link>https://www.objeck.org</link>";
+    feed += "<description>Sample feed</description>";
+    feed += "<item><title>First post</title><link>https://www.objeck.org/1</link>";
+    feed += "<description>Hello</description><pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate></item>";
+    feed += "<item><title>Second post</title><link>https://www.objeck.org/2</link>";
+    feed += "<description>Again</description></item>";
+    feed += "</channel></rss>";
+    # written to a file so the program needs no network
+    FileWriter->WriteFile("rss_sample.xml", feed);
+
+    # reads and parses in one step; a URL works here too
+    reader := RSSReader->New("rss_sample.xml");
+    # check before asking for anything: the read may have failed
+    if(reader->IsOk()) {
+      # the channel describes the feed as a whole
+      channel := reader->GetChannel();
+      "{$(channel->GetTitle())} - {$(channel->GetDescription())}"->PrintLine();
+
+      # the items, in the order the feed lists them
+      posts := reader->GetPosts()<RSSPost>;
+      each(post in posts) {
+        "* {$(post->GetTitle())} ({$(post->GetLink())})"->PrintLine();
+        # a date is optional in RSS, so it may be Nil
+        date := post->GetDate();
+        if(date <> Nil) {
+          "  {$date}"->PrintLine();
+        };
+      };
+    }
+    else {
+      "not a readable RSS feed"->PrintLine();
+    };
+
+    # remove the sample file
+    File->Delete("rss_sample.xml");
+  }
+}

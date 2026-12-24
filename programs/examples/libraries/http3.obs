@@ -1,0 +1,33 @@
+#~
+# compile: obc -src http3.obs -lib net_quic,net,cipher
+# run:     obr http3.obe
+# needs:   network access over UDP 443; on Windows, Windows 11 or later
+#
+# An HTTP/3 (QUIC) request, on a client object and as a one-liner.
+~#
+
+use Web.HTTP;
+
+class Http3Example {
+  function : Main(args : String[]) ~ Nil {
+    # opens a QUIC connection, which is UDP rather than TCP
+    client := Http3Client->New("quic.nginx.org");
+    if(<>client->IsConnected()) {
+      "could not connect over QUIC"->PrintLine();
+      return;
+    };
+    # a request names only the path; the host was fixed when connecting
+    response := client->Get("/");
+    if(response <> Nil) {
+      "GET /: {$(response->GetCode())}"->PrintLine();
+    };
+    # release the connection
+    client->Close();
+
+    # the one-line form, for a single request to a full URL
+    quick := Http3Client->QuickGet(Url->New("https://quic.nginx.org/"));
+    if(quick <> Nil) {
+      "QuickGet: {$(quick->GetCode())}"->PrintLine();
+    };
+  }
+}

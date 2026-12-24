@@ -1,0 +1,79 @@
+#~
+# compile: obc -src actor.obs -lib gen_collect,concurrent,actor
+# run:     obr actor.obe
+# needs:   nothing
+~#
+
+use System.Actor;
+
+# what an actor does: Handle() is called once per message, one at a time, so
+# @jobs needs no lock
+class Worker implements ActorBehavior {
+  @jobs : Int;
+
+  New() {
+  }
+
+  method : public : Handle(me : Actor, mail : Mail) ~ Bool {
+    # a CALL is a question that waits for an answer
+    if(mail->GetKind() = Mail->Kind->CALL) {
+      mail->Answer(IntRef->New(@jobs));
+    }
+    # DATA is a one-way message: here, a job to do
+    else if(mail->GetKind() = Mail->Kind->DATA) {
+      job := mail->GetPayload()->As(String);
+      if(job->StartsWith("bad")) {
+        # the actor fails; its supervisor decides what happens next
+        Runtime->Raise(Error->New("cannot do {$job}"));
+      };
+      @jobs += 1;
+    };
+    return true;
+  }
+}
+
+# the supervisor uses this to make a fresh worker after a failure
+class WorkerFactory implements BehaviorFactory {
+  New() {
+  }
+
+  method : public : Create() ~ ActorBehavior {
+    return Worker->New();
+  }
+}
+
+class Team {
+  function : Main(args : String[]) ~ Nil {
+    # restart a failed child, but give up after 3 failures in 60 seconds
+    team := Supervisor->New("team", SupervisorStrategy->Kind->ONE_FOR_ONE, 3, 60);
+    # PERMANENT: always restart it; 1000 ms to stop when asked
+    team->AddChild(ChildSpec->New("worker", WorkerFactory->New(), ChildSpec->Restart->PERMANENT, 1000));
+    team->Start();
+
+    # send two jobs, then ask how many were done
+    worker := team->GetChild("worker");
+    worker->Send("job one");
+    worker->Send("job two");
+    "jobs done: {$(Jobs(worker))}"->PrintLine();
+
+    # watch the worker, make it fail, and wait for the notice
+    watcher := Mailbox->New();
+    worker->Monitor(watcher);
+    worker->Send("bad job");
+    watcher->Receive(5000);
+    "restarts: {$(team->GetRestartCount())}"->PrintLine();
+
+    # ask the supervisor again: this is the new worker, with fresh state
+    worker := team->GetChild("worker");
+    "jobs done: {$(Jobs(worker))}"->PrintLine();
+
+    # stop every child and wait for them
+    team->Stop();
+    team->Join(5000);
+  }
+
+  # ask a question and wait up to 5 seconds for the answer
+  function : Jobs(worker : Actor) ~ Int {
+    return worker->Call(Nil, 5000)->GetValue()->As(IntRef)->Get();
+  }
+}

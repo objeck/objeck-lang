@@ -1,0 +1,56 @@
+#~
+# compile: obc -src odbc.obs -lib odbc
+# run:     obr odbc.obe "<connection string>"
+# needs:   an ODBC driver for your database (and, on Linux, unixODBC)
+#
+# Create a table, insert with a prepared statement, and read the rows back.
+# Without an argument it asks for SQLite's in-memory database, which needs the
+# SQLite ODBC driver.
+~#
+
+use Database.ODBC;
+
+class OdbcExample {
+  function : Main(args : String[]) ~ Nil {
+    # the connection string names the driver and the database
+    conn_str := args->Size() > 0 ? args[0] : "Driver={SQLite3 ODBC Driver};Database=:memory:;";
+
+    # using closes the connection however the block is left
+    using(conn := Connection->New(conn_str)) {
+      # a failed connection is not an exception: ask, then read why
+      if(<>conn->IsOpen()) {
+        "not connected: {$(conn->GetLastError())}"->PrintLine();
+        return;
+      };
+
+      # Update runs statements that return no rows
+      conn->Update("CREATE TABLE books (title VARCHAR(80), pages INTEGER)");
+
+      # values are bound to the ? placeholders, never pasted into the SQL
+      using(insert := conn->CreateParameterStatement("INSERT INTO books VALUES (?, ?)")) {
+        insert->SetVarchar(1, "Dune");
+        insert->SetInt(2, 412);
+        insert->Update();
+
+        # the same statement runs again with new values
+        insert->SetVarchar(1, "Emma");
+        insert->SetInt(2, 474);
+        insert->Update();
+      };
+
+      # Select returns the rows; Next moves through them one at a time
+      using(rows := conn->Select("SELECT title, pages FROM books ORDER BY pages")) {
+        if(rows <> Nil) {
+          while(rows->Next()) {
+            title := rows->GetVarchar("title");
+            pages := rows->GetInt("pages");
+            "{$title}: {$pages}"->PrintLine();
+          };
+        }
+        else {
+          conn->GetLastError()->PrintLine();
+        };
+      };
+    };
+  }
+}

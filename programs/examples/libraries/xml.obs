@@ -1,0 +1,35 @@
+#~
+# compile: obc -src xml.obs -lib xml
+# run:     obr xml.obe
+# needs:   nothing
+~#
+
+use Data.XML;
+
+class XmlExample {
+  function : Main(args : String[]) ~ Nil {
+    text := "<library><book year=\"1984\"><title>Neuromancer</title></book>";
+    text += "<book year=\"1992\"><title>Snow Crash</title></book></library>";
+
+    # building the parser reads nothing yet; Parse does, and reports failure
+    parser := XmlParser->New(text);
+    if(<>parser->Parse()) {
+      "parse error: {$(parser->GetError())}"->PrintLine();
+      return;
+    };
+
+    # start at the root element and ask for children by name
+    books := parser->GetRoot()->GetChildren("book");
+    each(book in books) {
+      # an attribute belongs to the element, a title is a child element
+      year := book->GetAttribute("year")->GetValue();
+      title := book->GetFirstChild("title")->GetContent();
+      "{$title} ({$year})"->PrintLine();
+    };
+
+    # or name the whole path and get every match at once
+    titles := parser->FindElements("/library/book/title");
+    count := titles->Size();
+    "titles found: {$count}"->PrintLine();
+  }
+}

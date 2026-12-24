@@ -56,9 +56,17 @@
     <h1 class="page-title">HTTP client and web server</h1>
     <p class="page-lead">Objeck's standard library has an HTTP/1.1 client and server (<code>Web.HTTP</code> and <code>Web.HTTP.Server</code>, in the <code>net</code> and <code>net_server</code> libraries), an HTTP/2 client and an HTTP/3 (QUIC) client. This page covers the HTTP/1.1 pair: how to answer requests, how to make them, and what v2026.10.3 changed about connections.</p>
 
-    <p>Compile with:</p>
-<pre class="cmd">obc -src program.obs -lib net,net_server,json,cipher</pre>
-    <p>(Leave out <code>net_server</code> if you only make requests.)</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th></th><th></th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label=""><code>use</code></td><td data-label=""><code>Web.HTTP</code>, <code>Web.HTTP.Server</code></td></tr>
+      <tr><td data-label="">Compile with</td><td data-label=""><code>-lib net,net_server,json,cipher</code></td></tr>
+      <tr><td data-label="">Needs</td><td data-label="">nothing for the server program below; network access for requests to other hosts</td></tr>
+     </tbody>
+    </table>
+    <p>Leave out <code>net_server</code> if you only make requests.</p>
     <h2 id="the-two-shipped-examples">The two shipped examples</h2>
     <ul>
      <li><a href="https://github.com/objeck/objeck-lang/blob/master/programs/deploy/http_client_22.obs" target="_blank" rel="noopener"><code>http_client_22.obs</code></a>: an HTTPS <code>GET</code>, the status code, the response headers, the body parsed as JSON, and every way the request can fail. It needs an internet connection.</li>
@@ -93,9 +101,7 @@
     <span class="t-com"># /hello?name=Ada answers {"hello":"Ada"}</span>
     <span class="t-kw">if</span>(request<span class="t-op">-&gt;</span>GetPath()<span class="t-op">-&gt;</span>Equals(<span class="t-str">"/hello"</span>)) {
       name <span class="t-op">:=</span> request<span class="t-op">-&gt;</span>GetParam(<span class="t-str">"name"</span>);
-      <span class="t-kw">if</span>(name = <span class="t-const">Nil</span>) {
-        name <span class="t-op">:=</span> <span class="t-str">"world"</span>;
-      };
+      name <span class="t-op">:=</span> name ?? <span class="t-str">"world"</span>;
       response<span class="t-op">-&gt;</span>SetCodeTypeContent(<span class="t-num">200</span>, <span class="t-str">"application/json"</span>, <span class="t-str">"{\"hello\":\"{$name}\"}"</span>);
     }
     <span class="t-kw">else</span> {
@@ -251,11 +257,12 @@ response <span class="t-op">:=</span> client<span class="t-op">-&gt;</span>Get(<
     <p>A library that calls HTTP for you, such as an LLM client, passes the deadline to the client it builds: <code>client-&gt;SetDeadline(60000)</code> before <code>Get</code>, <code>Post</code> or <code>StreamPost</code>.</p>
     <p>The tests are <code>programs/regression/http_deadlines.obs</code> and <code>programs/regression/https_deadlines.obs</code>; each starts its own servers on <code>127.0.0.1</code>: one that dribbles a byte every 100 ms, one that accepts and says nothing, and one that answers at once.</p>
     <h2 id="how-to-check">How to check</h2>
-    <p>Connection reuse is covered by <code>programs/regression/http_client_reuse.obs</code>. The program above starts its own server on <code>127.0.0.1</code>, so it needs no network: compile it with the line shown under it and compare the output (the output block was not re-run for this review). The pool limits quoted above (16 connections, 4 seconds) are <code>HttpConnections-&gt;MaxIdle()</code> and the idle limit in <code>core/compiler/lib_src/net.obs</code>.</p>
+    <p>Connection reuse is covered by <code>programs/regression/http_client_reuse.obs</code>. The program above starts its own server on <code>127.0.0.1</code>, so it needs no network: compile it with the line shown under it and compare the output. The pool limits quoted above (16 connections, 4 seconds) are <code>HttpConnections-&gt;MaxIdle()</code> and the idle limit in <code>core/compiler/lib_src/net.obs</code>.</p>
     <h2 id="where-next">Where next</h2>
     <ul>
      <li>The <a href="doc_changelog.html">CHANGELOG</a> entry for v2026.10.3 has the measurements behind connection reuse.</li>
-     <li>The HTTP/2 and HTTP/3 clients (<code>Http2Client</code>, <code>Http3Client</code>) are shown in the <a href="https://github.com/objeck/objeck-lang/blob/master/README.md#see-it-in-action" target="_blank" rel="noopener">README</a>.</li>
+     <li>The HTTP/2 and HTTP/3 clients: <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/http2.md" target="_blank" rel="noopener"><code>Http2Client</code></a> and <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/http3.md" target="_blank" rel="noopener"><code>Http3Client</code></a>.</li>
+     <li>The <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/web_server.md" target="_blank" rel="noopener"><code>Web.Server</code></a> and <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/json_rpc.md" target="_blank" rel="noopener">JSON-RPC</a> libraries, which build on the same networking.</li>
      <li><a href="guide_data.html">Data and text</a>: parsing the JSON a server returns.</li>
     </ul>
 <!-- content:end -->

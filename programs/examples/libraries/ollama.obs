@@ -1,0 +1,35 @@
+#~
+# compile: obc -src ollama.obs -lib ollama,net,json,cipher,misc
+# run:     obr ollama.obe ["your question"]
+# needs:   an Ollama server on localhost:11434 and a model (ollama pull llama3.2); no key
+~#
+
+use API.Ollama;
+
+class AskOllama {
+  function : Main(args : String[]) ~ Nil {
+    # ask the command line's question, or a default one
+    question := "In one sentence, why is the sky blue?";
+    if(args->Size() > 0) {
+      question := args[0];
+    };
+
+    # a Chat keeps the history; false means "do not contact the server yet"
+    chat := Chat->New("llama3.2", false);
+    # the system message steers every reply, the user message is the question
+    chat->AddMessage("system", "Answer briefly.");
+    chat->AddMessage("user", question);
+
+    # show what will be sent: useful when a reply is not what you expect
+    "request: {$(chat->BuildRequest(Nil, Nil, Nil)->ToString())}"->PrintLine();
+
+    # send the history as it stands (the three Nils: no new message, no options, no tools)
+    reply := chat->SendReply(Nil, Nil, Nil);
+    if(reply = Nil) {
+      # no server, no such model and so on: the library says which
+      "no reply: {$(EndPoint->GetLastError())}"->PrintLine();
+      return;
+    };
+    reply->GetText()->PrintLine();
+  }
+}

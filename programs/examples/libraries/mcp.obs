@@ -1,0 +1,46 @@
+#~
+# compile: obc -src mcp.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp
+# run:     obr mcp.obe            both ends in one process
+#          obr --mcp mcp.obe      serve the tools to an MCP client on stdin/stdout
+# needs:   nothing
+~#
+
+use API.MCP, Data.JSON;
+
+class Tools {
+  # the doc comment is the whole tool declaration: description, hints and
+  # parameters. The names and types become the tool's JSON Schema
+  #~
+  Add two integers.
+  @tool
+  @readonly
+  @param a first number
+  @param b second number
+  ~#
+  function : Add(a : Int, b : Int) ~ Int {
+    return a + b;
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    # a server has a name and a version; McpTools registers every @tool function
+    server := McpService->New("calculator", "1.0.0");
+    Tools->McpTools(server);
+
+    # for a demonstration, join a client to the server with no socket
+    client := McpClient->InProcess(server);
+    # every MCP session starts with this handshake
+    client->Initialize("demo", "1.0");
+    # what an assistant sees when it asks what it can do
+    each(tool in client->ListTools()) {
+      "{$tool->GetName()}: {$tool->GetDescription()}"->PrintLine();
+    };
+    # call a tool by name with JSON arguments
+    sum := client->CallTool("add", json {"a": 2, "b": 3});
+    "add(2, 3) = {$(sum->GetText())}"->PrintLine();
+
+    # a missing argument is answered for you: the result is marked as an error
+    bad := client->CallTool("add", json {"a": 2});
+    "error: {$(bad->IsError())}, {$(bad->GetText())}"->PrintLine();
+    client->Close();
+  }
+}

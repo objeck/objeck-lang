@@ -121,8 +121,7 @@
     pattern <span class="t-op">:=</span> <span class="t-cls">RegEx</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"(\\d{4})-(\\d{2})-(\\d{2})"</span>);
     text <span class="t-op">:=</span> <span class="t-str">"released 2026-10-31, patched 2026-11-02"</span>;
     found <span class="t-op">:=</span> pattern<span class="t-op">-&gt;</span>Find(text);
-    <span class="t-kw">each</span>(i : found) {
-      match <span class="t-op">:=</span> found<span class="t-op">-&gt;</span>Get(i);
+    <span class="t-kw">each</span>(<span class="t-kw">match</span> <span class="t-kw">in</span> found) {
       <span class="t-str">"  {$(match-&gt;GetValue())} -&gt; month {$(match-&gt;GetGroup(2))}"</span><span class="t-op">-&gt;</span>PrintLine();
     };
 
@@ -287,12 +286,15 @@ finding in Nil text gives Nil: true</pre>
      <li><strong>Threads.</strong> One <code>RegEx</code> can be shared by several threads; matching on one instance is serialized, so threads that need to match in parallel should each build their own.</li>
     </ul>
     <h2 id="how-to-check">How to check</h2>
-    <p>The behaviours in the second program are covered by <code>programs/regression/library_nil_input_test.obs</code> (Nil text and partial documents in JSON, XML and RegEx), <code>regex_repeat_bounds.obs</code> (the repeat count and <code>{2,1}</code> rules), <code>regex_lazy_dfa.obs</code>, <code>regex_replace_escapes.obs</code> and <code>regex_threads.obs</code> (the notes above), <code>json_rpc_client_id.obs</code> and <code>json_rpc_nil_handling.obs</code> (the JSON-RPC changes). Compile either program on this page with the line shown under it and compare the output; the output blocks were not re-run for this review.</p>
+    <p>The behaviours in the second program are covered by <code>programs/regression/library_nil_input_test.obs</code> (Nil text and partial documents in JSON, XML and RegEx), <code>regex_repeat_bounds.obs</code> (the repeat count and <code>{2,1}</code> rules), <code>regex_lazy_dfa.obs</code>, <code>regex_replace_escapes.obs</code> and <code>regex_threads.obs</code> (the notes above), <code>json_rpc_client_id.obs</code> and <code>json_rpc_nil_handling.obs</code> (the JSON-RPC changes). Compile either program on this page with the line shown under it and compare the output.</p>
     <h2 id="where-next">Where next</h2>
     <ul>
      <li><a href="guide_http.html">HTTP client and web server</a>: fetch the JSON you just learned to parse.</li>
      <li><a href="guide_query.html">Query.Structured</a>: <code>from 'data.json'</code> reads a JSON file as a table, and the same works for CSV and XML.</li>
      <li>The full list of fixes is in the <a href="doc_changelog.html">CHANGELOG</a>.</li>
+     <li>One library at a time: <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/json.md" target="_blank" rel="noopener">JSON</a>, <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/xml.md" target="_blank" rel="noopener">XML</a> and <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/regex.md" target="_blank" rel="noopener">regular expressions</a>.</li>
+     <li>Large JSON documents, token by token: <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/json_stream.md" target="_blank" rel="noopener">streaming JSON</a>.</li>
+     <li>Comma-separated data: <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/csv.md" target="_blank" rel="noopener">CSV</a>.</li>
     </ul>
 <!-- content:end -->
    </div>

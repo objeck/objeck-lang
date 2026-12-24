@@ -1,0 +1,47 @@
+#~
+# compile: obc -src json_stream.obs -lib json_stream
+# run:     obr json_stream.obe
+# needs:   nothing (writes readings.json, reads it back, then deletes it)
+#
+# StreamParser walks a document token by token instead of building a tree, so
+# the file does not have to fit in memory.
+~#
+
+use System.IO.Filesystem;
+use Data.JSON.Stream;
+
+class JsonStreamExample {
+  function : Main(args : String[]) ~ Nil {
+    # a small document: an object holding a list of two readings
+    text := "{\"station\": \"KDEN\", \"readings\": [";
+    text += "{\"hour\": 9, \"temp\": 41.5}, {\"hour\": 12, \"temp\": 55}";
+    text += "]}";
+    FileWriter->WriteFile("readings.json", text);
+
+    # first pass: every token with its nesting level; using closes the file
+    using(file := FileReader->New("readings.json")) {
+      parser := StreamParser->New(file);
+      # each Next() moves to one token: a bracket, a label or a value
+      while(parser->Next()) {
+        "{$(parser->GetLevel())}  {$(parser->GetTypeName())}  {$(parser->GetTypeValue())}"->PrintLine();
+      };
+      # Next() also stops on bad input, so ask which it was
+      if(parser->HasError()) {
+        parser->GetError()->PrintLine();
+      };
+    };
+
+    # second pass: skip straight to the fields you want
+    using(file := FileReader->New("readings.json")) {
+      parser := StreamParser->New(file);
+      while(parser->FindElement("temp")) {
+        # the label was found; one more step reaches its value
+        parser->Next();
+        "temp: {$(parser->GetTypeValue())}"->PrintLine();
+      };
+    };
+
+    # remove the sample file
+    File->Delete("readings.json");
+  }
+}

@@ -1,0 +1,60 @@
+#~
+# compile: obc -src face_recognition.obs -lib models,opencv,cipher,json,onnx
+# run:     obr face_recognition.obe det_10g.onnx w600k_r50.onnx first.jpg second.jpg
+# needs:   the two InsightFace buffalo_l models (see docs/MODELS.md) and two
+#          photographs of faces
+#
+# Says whether two photographs show the same person.
+~#
+
+use API.Onnx, API.OpenCV;
+
+class FaceExample {
+  function : Main(args : String[]) ~ Nil {
+    if(args->Size() <> 4) {
+      "usage: obr face_recognition.obe <detector.onnx> <recognizer.onnx> <image> <image>"->PrintLine();
+      return;
+    };
+
+    # one model finds faces, the other describes a face as numbers
+    session := FaceSession->New(args[0], args[1]);
+    if(<>session->IsOpen() | <>session->IsRecognizerOpen()) {
+      "could not load the models"->ErrorLine();
+      return;
+    };
+    leaving { session->Close(); };
+
+    # reduce each photograph to the numbers for its first face
+    first := Embedding(session, args[2]);
+    second := Embedding(session, args[3]);
+    if(first = Nil | second = Nil) {
+      return;
+    };
+
+    # cosine similarity: the closer to 1, the more alike; 0.35 is the
+    # threshold the repository's demo uses, so tune it for your pictures
+    similarity := FaceSession->Compare(first, second);
+    "similarity: {$similarity:.3}"->PrintLine();
+    "same person: {$(similarity > 0.35)}"->PrintLine();
+  }
+
+  # the embedding of the first face found in a picture
+  function : Embedding(session : FaceSession, path : String) ~ Float[] {
+    image := Image->Load(path);
+    if(image = Nil | image->IsEmpty()) {
+      "could not read {$path}"->ErrorLine();
+      return Nil;
+    };
+
+    # the session takes encoded image bytes, not the decoded picture;
+    # 0.5 is how sure the detector must be that something is a face
+    result := session->Recognize(image->Convert(Image->Format->JPEG), 0.5);
+    if(result = Nil | result->GetSize() = 0) {
+      "no face in {$path}"->ErrorLine();
+      return Nil;
+    };
+
+    faces := result->GetResults();
+    return faces[0]->GetEmbedding();
+  }
+}

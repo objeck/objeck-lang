@@ -5,13 +5,13 @@ Objeck's standard library has an HTTP/1.1 client and server (`Web.HTTP` and
 (QUIC) client. This page covers the HTTP/1.1 pair: how to answer requests, how to make them, and
 what v2026.10.3 changed about connections.
 
-Compile with:
+| | |
+|---|---|
+| `use` | `Web.HTTP`, `Web.HTTP.Server` |
+| Compile with | `-lib net,net_server,json,cipher` |
+| Needs | nothing for the server program below; network access for requests to other hosts |
 
-```text
-obc -src program.obs -lib net,net_server,json,cipher
-```
-
-(Leave out `net_server` if you only make requests.)
+Leave out `net_server` if you only make requests.
 
 ## The two shipped examples
 
@@ -64,9 +64,7 @@ class CountingHandler from HttpRequestHandler {
     # /hello?name=Ada answers {"hello":"Ada"}
     if(request->GetPath()->Equals("/hello")) {
       name := request->GetParam("name");
-      if(name = Nil) {
-        name := "world";
-      };
+      name := name ?? "world";
       response->SetCodeTypeContent(200, "application/json", "{\"hello\":\"{$name}\"}");
     }
     else {
@@ -273,7 +271,7 @@ and says nothing, and one that answers at once.
 
 Connection reuse is covered by `programs/regression/http_client_reuse.obs`. The program above
 starts its own server on `127.0.0.1`, so it needs no network: compile it with the line shown under
-it and compare the output (the output block was not re-run for this review). The pool limits
+it and compare the output. The pool limits
 quoted above (16 connections, 4 seconds) are `HttpConnections->MaxIdle()` and the idle limit in
 `core/compiler/lib_src/net.obs`.
 
@@ -281,6 +279,8 @@ quoted above (16 connections, 4 seconds) are `HttpConnections->MaxIdle()` and th
 
 - The [CHANGELOG](../../CHANGELOG.md) entry for v2026.10.3 has the measurements behind connection
   reuse.
-- The HTTP/2 and HTTP/3 clients (`Http2Client`, `Http3Client`) are shown in the
-  [README](../../README.md#see-it-in-action).
+- The HTTP/2 and HTTP/3 clients: [`Http2Client`](../libraries/http2.md) and
+  [`Http3Client`](../libraries/http3.md).
+- The [`Web.Server`](../libraries/web_server.md) and [JSON-RPC](../libraries/json_rpc.md) libraries,
+  which build on the same networking.
 - [Data and text](data_and_text.md): parsing the JSON a server returns.

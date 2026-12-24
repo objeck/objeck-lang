@@ -96,7 +96,7 @@ scripts\install.cmd "C:\Program Files\Objeck" vscode
 # Linux / macOS - system-wide install
 ./scripts/install.sh /usr/local/objeck vscode</pre>
     <p>This creates a self-contained deployment at <code>~/.objeck-lsp/</code> and configures your editor. Replace <code>vscode</code> with <code>sublime</code>, <code>neovim</code>, <code>emacs</code>, or <code>all</code>. The first argument is wherever you installed Objeck.</p>
-    <p><strong>3. Or configure manually</strong> &amp;mdash; pick your editor below, then see the <a href="https://github.com/objeck/objeck-lang/blob/master/tools/lsp/docs/install_guide.html" target="_blank" rel="noopener">Install Guide</a> for step-by-step instructions. Set environment variables (required for STDIO transport):</p>
+    <p><strong>3. Or configure manually</strong> &amp;mdash; pick your editor below, then follow the <a href="guide_editors.html">editor setup guide</a> (the release also ships it as an <a href="https://github.com/objeck/objeck-lang/blob/master/tools/lsp/docs/install_guide.html" target="_blank" rel="noopener">HTML install guide</a>, which GitHub shows as source). Set environment variables (required for STDIO transport):</p>
 <pre class="cmd">export OBJECK_LIB_PATH=&lt;objeck_install_dir&gt;/lib
 export OBJECK_STDIO=binary</pre>
     <p><strong>4. Create a workspace</strong> &amp;mdash; add a <code>build.json</code> to your project root for multi-file projects:</p>

@@ -30,7 +30,9 @@ Start with the one-page map, then follow the part you care about. Every page bel
 
 | | |
 |---|---|
+| [GETTING_STARTED.md](GETTING_STARTED.md) | New here: install, write a program, run it, use a library |
 | [guides/](guides/README.md) | Getting-started guides: Query, HTTP, JSON/XML/RegEx, collections, game AI, editor setup, and what is new in 10.3 |
+| [libraries/](libraries/README.md) | One page per standard library: what it is, its `-lib` line and a runnable example |
 | [FEATURES.md](FEATURES.md) | What the language has |
 | [EXAMPLES.md](EXAMPLES.md) | Code examples |
 | [cli_options.md](cli_options.md) | `obc` and `obr` command-line options, library groups, and the environment variables they read |

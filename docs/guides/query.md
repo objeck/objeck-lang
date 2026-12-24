@@ -10,6 +10,12 @@ Use it when you would otherwise write loops over arrays of records to filter, gr
 them. The design and the full list of what it does are in
 [`docs/QUERY_DESIGN.md`](../QUERY_DESIGN.md); this page is the short, runnable way in.
 
+| | |
+|---|---|
+| `use` | `Query.Structured` |
+| Compile with | `-lib query,misc,net,json,regex,xml,csv,cipher` |
+| Needs | nothing for in-memory tables and files; an ODBC driver to read an ODBC database |
+
 Every program below is in
 [`programs/examples/guides/`](../../programs/examples/guides/). Each one was compiled and run
 with the v2026.10.3 toolchain, and the output shown is what it printed.
@@ -466,8 +472,7 @@ The engine is covered by the `query_*.obs` tests in `programs/regression/`, list
 [`docs/QUERY_DESIGN.md`](../QUERY_DESIGN.md) (the differential tests compare every query form
 with a naive evaluator; `query_persist_*.obs` cover the `.otab` file and the durable table). To
 check this page, compile each program with the line shown under it and compare the output; the
-output blocks were not re-run for this review, and the file size and bytes-read figures in the
-last one depend on the compressor's output.
+file size and bytes-read figures in the last one depend on the compressor's output.
 
 ## Where next
 

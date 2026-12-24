@@ -1,0 +1,50 @@
+#~
+# compile: obc -src http2.obs -lib net_h2,net,cipher,json
+# run:     obr http2.obe
+# needs:   network access to httpbin.org
+#
+# Two requests over one HTTP/2 connection, then a one-line request.
+~#
+
+use Web.HTTP;
+use Data.JSON;
+
+class Http2Example {
+  function : Main(args : String[]) ~ Nil {
+    # one client is one connection, opened to port 443 here
+    client := Http2Client->New("httpbin.org");
+    if(<>client->IsConnected()) {
+      "could not connect to httpbin.org"->PrintLine();
+      return;
+    };
+    # a header added here goes with every request on this client
+    client->AddHeader("x-demo", "objeck");
+
+    # both requests travel on the same TLS connection; Nil means no response came
+    got := client->Get("/get");
+    if(got <> Nil) {
+      "GET /get: {$(got->GetCode())}"->PrintLine();
+    };
+
+    # a POST takes the body as bytes and says what kind of data it is
+    body := "{\"lang\":\"objeck\"}"->ToByteArray();
+    posted := client->Post("/post", body, "application/json");
+    if(posted <> Nil) {
+      "POST /post: {$(posted->GetCode())}"->PrintLine();
+      # httpbin echoes the JSON it received, which shows the body arrived
+      reply := JsonParser->TextToElement(posted->GetContentText());
+      if(reply <> Nil) {
+        sent := reply->Get("json")->ToString();
+        "the server read: {$sent}"->PrintLine();
+      };
+    };
+    # give the connection back once the requests are done
+    client->Close();
+
+    # for a single request, one call connects, sends and closes
+    quick := Http2Client->QuickGet(Url->New("https://httpbin.org/status/204"));
+    if(quick <> Nil) {
+      "QuickGet /status/204: {$(quick->GetCode())}"->PrintLine();
+    };
+  }
+}

@@ -39,7 +39,7 @@ scripts\install.cmd "C:\Program Files\Objeck" vscode
 ```
 This creates a self-contained deployment at `~/.objeck-lsp/` and configures your editor. Replace `vscode` with `sublime`, `neovim`, `emacs`, or `all`. The first argument is wherever you installed Objeck.
 
-**3. Or configure manually** &mdash; pick your editor below, then see the [Install Guide](docs/install_guide.html) for step-by-step instructions. Set environment variables (required for STDIO transport):
+**3. Or configure manually** &mdash; pick your editor below, then follow the [editor setup guide](../../docs/guides/language_server.md) (the release also ships it as an [HTML install guide](docs/install_guide.html), which GitHub shows as source). Set environment variables (required for STDIO transport):
 ```sh
 export OBJECK_LIB_PATH=<objeck_install_dir>/lib
 export OBJECK_STDIO=binary

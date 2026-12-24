@@ -1,0 +1,39 @@
+#~
+# compile: obc -src csv.obs -lib csv
+# run:     obr csv.obe
+# needs:   nothing
+~#
+
+use Data.CSV;
+
+class CsvExample {
+  function : Main(args : String[]) ~ Nil {
+    # a header line, then data; one city holds a comma, so it is quoted
+    text := "name,city,score\nAda,London,92\nGrace,\"New York, NY\",88\nAlan,London,79\n";
+    # parse the whole text, and check it was well formed
+    table := CsvTable->New(text);
+    if(<>table->IsParsed()) {
+      "bad CSV: {$(table->GetError())}"->PrintLine();
+      return;
+    };
+
+    # row 0 is the header, so data rows start at 1
+    for(i := 1; i < table->Size(); i += 1;) {
+      row := table->Get(i);
+      name := row->Get("name");
+      city := row->Get("city");
+      score := row->Get("score");
+      "{$name} | {$city} | {$score}"->PrintLine();
+    };
+
+    # a column can total or average itself
+    average := table->ColumnValues("score")->Average();
+    "average score: {$average:.1}"->PrintLine();
+    # count the rows whose column holds a given value
+    londoners := table->CountMatches("city", "London");
+    "rows from London: {$londoners}"->PrintLine();
+
+    # writing: only the fields that need quotes get them
+    CsvTable->FormatRow(["Linus", "says \"hi\", leaves"])->PrintLine();
+  }
+}
