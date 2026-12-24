@@ -1134,7 +1134,7 @@ attrib->GetName()->PrintLine();
 		@hidden
 		~#
 		method : public : GetRawValue() ~ String {
-			return @value;
+			return @value ?? "";
 		}
 
 		#~

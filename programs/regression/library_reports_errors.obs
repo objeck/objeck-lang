@@ -92,6 +92,7 @@ class Test {
       Written("Tom & \"Jerry\" <3")->Equals("<a t=\"Tom &amp; &quot;Jerry&quot; &lt;3\"></a>"));
     Report("a value with markup reads back", Keeps("Tom & \"Jerry\" <3"));
     Report("spaces around a value are kept", Written(" padded ")->Equals("<a t=\" padded \"></a>"));
+    Report("no value is written as an empty one", Written(Nil)->Equals("<a t=\"\"></a>"));
     Report("a plain value is untouched", Written("logo.png")->Equals("<a t=\"logo.png\"></a>"));
     Report("'>' and an apostrophe stay", Written("a>b 'c'")->Equals("<a t=\"a>b 'c'\"></a>"));
     Report("references already there stay",
@@ -187,6 +188,17 @@ class Test {
     while(parser->Next()) { };
     Report("and from a stream of one's own",
       parser->HasError() & parser->GetErrorLine() = 2 & parser->GetErrorColumn() = 1);
+
+    # the 65536th blank line in a row is the last one read
+    many := String->New[65538];
+    each(i : many) {
+      many[i] := "";
+    };
+    many[0] := "{}";
+    many[65537] := "[]";
+    parser := StreamParser->New(Lines->New(many))->Strict(true);
+    while(parser->Next()) { };
+    Report("65536 blank lines end the input", <>parser->HasError());
 
     parser := Parse("");
     Report("an empty document fails at line 1, column 1",

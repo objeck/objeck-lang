@@ -12776,6 +12776,12 @@ seconds := EndPoint->GetRetryAfter();
 				return -1;
 			};
 
+			first := 0;
+			while(first < value->Size() - 1 & value->Get(first) = '0') {
+				first += 1;
+			};
+			value := value->SubString(first, value->Size() - first);
+
 			# more digits than any wait has: as long as can be asked for, not a number that wrapped
 			return value->Size() > 9 ? 999999999 : value->ToInt();
 		}

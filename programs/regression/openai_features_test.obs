@@ -978,6 +978,13 @@ class OpenAIFeaturesTest {
 				@attempts += 1;
 				return MockReply->New(429, "{\"error\":{\"message\":\"Come back later\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 3600");
 			};
+			if(body->Find("m-zeros") > -1) {
+				@attempts += 1;
+				if(@attempts = 1) {
+					return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 0000000000");
+				};
+				return MockReply->New(200, OkReply());
+			};
 			if(body->Find("m-date") > -1) {
 				@attempts += 1;
 				return MockReply->New(503, "{\"error\":{\"message\":\"Later\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: Wed, 21 Oct 2037 07:28:00 GMT");
@@ -1459,6 +1466,10 @@ class OpenAIFeaturesTest {
 		@attempts := 0;
 		Check("a long Retry-After is Nil", ResponseRequest->New("m-wait", "x")->Send("test-key") = Nil);
 		Check("and not waited for", @attempts = 1 & EndPoint->GetRetryAfter() = 3600);
+
+		@attempts := 0;
+		response := ResponseRequest->New("m-zeros", "x")->Send("test-key");
+		Check("a wait written with leading zeros is its number", response <> Nil & @attempts = 2 & EndPoint->GetRetryAfter() = -1);
 
 		# a wait that cannot be measured, or is past the cap, is not cut short
 		@attempts := 0;

@@ -1394,7 +1394,7 @@ stream->Close();
 						@empty_lines := 0;
 					};
 
-					if(@bytes | @empty_lines <= 65536) {
+					if(@bytes | @empty_lines < 65536) {
 						@stream := line->ToCharArray();
 						@stream_offset := 0;
 						@stream_line += 1;
