@@ -198,6 +198,12 @@ class Mock {
 			if(text->Find("\"voice\":\"nobody\"") > -1) {
 				Whole(output, "400 Bad Request", "{\"error\":{\"message\":\"unknown voice; available: default\",\"type\":\"invalid_request_error\"}}");
 			}
+			else if(text->Find("\"voice\":\"said-error\"") > -1) {
+				Whole(output, "200 OK", "{\"error\":\"the voice broke\"}");
+			}
+			else if(text->Find("\"voice\":\"said-json\"") > -1) {
+				Whole(output, "200 OK", "{\"status\":\"queued\"}");
+			}
 			else {
 				audio := [82, 73, 70, 70, 0, 1, 255, 0];
 				bytes := Byte->New[audio->Size()];
@@ -1572,6 +1578,10 @@ class OllamaHttpTest {
 
 		Check("a refused voice", Audio->Speech("phonon", "Hello.", "nobody", Nil) = Nil);
 		Check("with the /v1 error message", Same(EndPoint->GetLastError(), "unknown voice; available: default"));
+
+		Check("an error under a success status is no audio", Audio->Speech("phonon", "Hello.", "said-error", Nil) = Nil);
+		Check("and says what", Same(EndPoint->GetLastError(), "the voice broke"));
+		Check("JSON is no audio", Audio->Speech("phonon", "Hello.", "said-json", Nil) = Nil);
 
 		writer := FileWriter->New("ollama_http_test.wav");
 		writer->WriteString("RIFFdata");

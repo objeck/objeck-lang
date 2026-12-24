@@ -142,6 +142,10 @@ if(reply <> Nil) { reply->Get("text")->GetString()->PrintLine(); };
 				text := JsonParser->BytesToReplyText(content);
 				if(text = Nil) {
 					SetLastError("the transcript holds a NUL byte or bytes that are not UTF-8");
+					return Nil;
+				};
+				if(ErrorBody(content)) {
+					return Nil;
 				};
 				return text;
 			};
@@ -252,9 +256,14 @@ audio := Speech->Speak("gpt-4o-mini-tts", "Hello there", "coral", "mp3", 1.0, "S
 
 			content_type := response->GetType();
 			if(content_type <> Nil & content_type->StartsWith("application/json")) {
-				if(ParseBody(ResponseText(response)) = Nil) {
-					return Nil;
+				# audio was asked for, so JSON is not it, whether or not it says why
+				if(ParseBody(ResponseText(response)) <> Nil) {
+					SetLastError("the reply is JSON, not audio");
 				};
+				return Nil;
+			};
+			if(ErrorBody(response->GetContent())) {
+				return Nil;
 			};
 
 			if(response->GetContent() = Nil) {
@@ -13055,6 +13064,42 @@ seconds := EndPoint->GetRetryAfter();
 				message := "HTTP {$code}";
 			};
 			SetLastError(message);
+			return true;
+		}
+
+		# True, with the last error set, when a body that should be data (audio, a transcript) is the API's
+		# error reply: a JSON object whose 'error' is not null
+		#~
+		@hidden
+		~#
+		function : ErrorBody(content : Byte[]) ~ Bool {
+			if(content = Nil) {
+				return false;
+			};
+
+			# nothing but blanks may come before the brace, so audio is not decoded to be looked at
+			i := 0;
+			while(i < content->Size() & i < 64 & (content[i] = ' ' | content[i] = '\t' | content[i] = '\r' | content[i] = '\n' | content[i] < 0 | content[i] > 127)) {
+				i += 1;
+			};
+			if(i >= content->Size() | content[i] <> '{') {
+				return false;
+			};
+
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				return false;
+			};
+			json := System.Utility.StrictJson->Parse(text);
+			if(json = Nil | json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			error_json := json->Get("error");
+			if(error_json = Nil | error_json->IsNull()) {
+				return false;
+			};
+
+			SetLastError(ParseErrorMessage(json));
 			return true;
 		}
 

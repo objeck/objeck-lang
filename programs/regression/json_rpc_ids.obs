@@ -215,7 +215,7 @@ class JsonRpcIds {
 		Check(got->Has("-32603") & HasId(got, "4"), "a handler that returns Nil [{$got}]");
 
 		# a notification is run, and answered with nothing, whatever becomes of it
-		quiet := ["{\"method\":\"echo\"}", "{\"method\":\"none\"}", "{\"method\":\"nil\"}", "[{\"method\":\"echo\"},{\"method\":\"none\"}]"];
+		quiet := ["{\"method\":\"echo\"}", "{\"method\":\"none\"}", "{\"method\":\"nil\"}", "[{\"jsonrpc\":\"2.0\",\"method\":\"echo\"},{\"jsonrpc\":\"2.0\",\"method\":\"none\"}]"];
 		before := @ran;
 		each(i : quiet) {
 			got := Send(port, quiet[i]);
@@ -224,7 +224,7 @@ class JsonRpcIds {
 		Check(@ran = before + 3, "the notifications ran");
 
 		# a batch
-		got := Send(port, "[{\"method\":\"echo\",\"params\":[1],\"id\":1},{\"method\":\"echo\",\"params\":[2]},{\"method\":\"none\",\"id\":\"x\"},5]");
+		got := Send(port, "[{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":[1],\"id\":1},{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":[2]},{\"jsonrpc\":\"2.0\",\"method\":\"none\",\"id\":\"x\"},5]");
 		read := JsonParser->TextToElement(got);
 		ok := read <> Nil;
 		if(ok) {
@@ -236,6 +236,13 @@ class JsonRpcIds {
 			Check(read->Get(1)->Get("error") <> Nil & read->Get(1)->Get("id")->GetValue()->Equals("x"), "its second");
 			Check(read->Get(2)->Get("error") <> Nil & JsonElement->IsNull(read->Get(2)->Get("id")), "its third");
 		};
+
+		# an entry that does not say it is JSON-RPC 2.0 is refused and runs nothing
+		before := @ran;
+		got := Send(port, "[{\"method\":\"echo\",\"id\":7},{\"jsonrpc\":\"1.0\",\"method\":\"echo\"}]");
+		read := JsonParser->TextToElement(got);
+		Check(read <> Nil & got->Has("-32600") & <>got->Has("result"), "unversioned entries are refused [{$got}]");
+		Check(@ran = before, "and nothing ran");
 	}
 
 	function : Echo(params : JsonElement) ~ JsonElement {

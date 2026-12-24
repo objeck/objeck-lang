@@ -1625,6 +1625,17 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
+			# the API's error reply under a success status is not a results file: a line of one has a key
+			# beside its error
+			whole := System.Utility.StrictJson->Parse(text);
+			if(whole <> Nil & whole->GetType() = JsonElement->JsonType->OBJECT & whole->Size() = 1) {
+				error_json := whole->Get("error");
+				if(error_json <> Nil & <>error_json->IsNull()) {
+					ReadReply(response, false, key, Nil);
+					return Nil;
+				};
+			};
+
 			return StrikeLines(text, key);
 		}
 

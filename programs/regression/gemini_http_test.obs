@@ -2449,6 +2449,10 @@ class GeminiHttpTest {
 			text := held->DownloadResponses("test-key");
 			Check("a download that is not UTF-8 is no text", text = Nil);
 			Has("and says why", EndPoint->GetLastError(), "not UTF-8");
+			Push(200, "{'error':{'code':500,'message':'the file was not kept','status':'INTERNAL'}}");
+			text := held->DownloadResponses("test-key");
+			Check("an error reply is no download", text = Nil);
+			Has("and says what", EndPoint->GetLastError(), "the file was not kept");
 			Push(307, "{'line':'moved'}");
 			text := held->DownloadResponses("test-key");
 			Check("a redirect's body is no download", text = Nil);

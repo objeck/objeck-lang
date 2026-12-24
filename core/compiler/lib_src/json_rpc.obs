@@ -298,7 +298,13 @@ bundle Data.JSON.RPC {
 
 				replies := JsonElement->New(JsonElement->JsonType->ARRAY);
 				for(i := 0; i < message->Size(); i += 1;) {
-					reply := AnswerOne(message->Get(i));
+					entry := message->Get(i);
+					# an entry that does not say it is JSON-RPC 2.0 is no request of it, and runs nothing
+					if(entry->GetType() = JsonElement->JsonType->OBJECT & <>IsVersioned(entry)) {
+						replies->Add(Failure(Nil, -32600, "Invalid Request"));
+						continue;
+					};
+					reply := AnswerOne(entry);
 					if(reply <> Nil) {
 						replies->Add(reply);
 					};
@@ -315,6 +321,14 @@ bundle Data.JSON.RPC {
 				return Nil;
 			};
 			return reply->ToString();
+		}
+
+		method : private : IsVersioned(request : JsonElement) ~ Bool {
+			version := request->Get("jsonrpc");
+			if(<>JsonElement->MatchType(version, JsonElement->JsonType->STRING)) {
+				return false;
+			};
+			return version->GetString()->Equals("2.0");
 		}
 
 		# the reply to one request, Nil for a notification (a request with no id), which gets none even

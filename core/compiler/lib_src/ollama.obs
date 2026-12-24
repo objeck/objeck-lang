@@ -6303,6 +6303,25 @@ audio := Audio->Speech("phonon", "Good morning.", "default", "pcm");
 				SetLastError("empty response (HTTP {$code})");
 				return Nil;
 			};
+
+			# a server's error reply under a success status is not the audio
+			kind := response->GetType();
+			json_reply := kind <> Nil & kind->StartsWith("application/json");
+			if(json_reply | audio[0] = '{') {
+				text := JsonParser->BytesToReplyText(audio);
+				said : JsonElement;
+				if(text <> Nil) {
+					said := System.Utility.StrictJson->Parse(text);
+				};
+				if(said <> Nil & Field->Errs(said)) {
+					Failure(code, audio);
+					return Nil;
+				};
+				if(json_reply) {
+					SetLastError("the reply is JSON, not audio");
+					return Nil;
+				};
+			};
 			return audio;
 		}
 

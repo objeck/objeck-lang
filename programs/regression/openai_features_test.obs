@@ -1113,6 +1113,15 @@ class OpenAIFeaturesTest {
 			return MockReply->New(status, echoed)->SetHeader("X-Debug-Authorization: {$auth}");
 		};
 
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-error") > -1) {
+			return MockReply->New(200, "{\"error\":{\"message\":\"transcription failed\"}}");
+		};
+		if(path->Equals("/v1/audio/speech") & body->Find("m-said-error") > -1) {
+			return MockReply->New(200, "audio/mpeg", "{\"error\":{\"message\":\"speech failed\"}}");
+		};
+		if(path->Equals("/v1/audio/speech") & body->Find("m-said-json") > -1) {
+			return MockReply->New(200, "{\"status\":\"queued\"}");
+		};
 		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-bad-text") > -1) {
 			return MockReply->New(200, "text/plain", "hello ~ there")->SetBadByte();
 		};
@@ -1966,6 +1975,16 @@ class OpenAIFeaturesTest {
 		Check("a plain text reply is the text", plain <> Nil & Same(plain, "hello there"));
 		plain := Transcription->Translate("a.wav", sound, "m-bad-text", "", "text", -1.0, "test-key");
 		Check("bytes that are not UTF-8 are no text", plain = Nil);
+		formats := ["text", "srt", "vtt"];
+		each(i : formats) {
+			format := formats[i];
+			plain := Transcription->Translate("a.wav", sound, "m-said-error", "", format, -1.0, "test-key");
+			Check("an error is no {$format} transcript", plain = Nil & Has(EndPoint->GetLastError(), "transcription failed"));
+		};
+		spoken := Speech->Speak("m-said-error", "Hello", "coral", "mp3", 1.0, "", "test-key");
+		Check("an error is no audio", spoken = Nil & Has(EndPoint->GetLastError(), "speech failed"));
+		spoken := Speech->Speak("m-said-json", "Hello", "coral", "mp3", 1.0, "", "test-key");
+		Check("JSON is no audio", spoken = Nil & Has(EndPoint->GetLastError(), "not audio"));
 		Check("transcript", reply <> Nil & Same(At(reply, "text"), "hello objeck") & Same(At(reply, "languages/0/code"), "en"));
 		text := Transcription->Transcribe("a.wav", audio, "gpt-transcribe", "test-key");
 		Check("transcript text", Same(text, "hello objeck"));
