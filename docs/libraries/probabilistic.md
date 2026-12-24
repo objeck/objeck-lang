@@ -2,6 +2,9 @@
 
 **In plain words:** You describe how a thing happens by chance, say what you saw, and the computer works out the likely causes. New to Objeck? [Start here](../GETTING_STARTED.md).
 
+**Needs Objeck v2026.12.1 or later.** `model`, `sample`, `observe` and `infer` are new in that release; an
+older `obc` does not compile these programs.
+
 Answer "what probably happened?" by writing how things happen. Describe the random choices in a `model`, state what you saw with `observe`, and `infer` tells you how likely each result is. The syntax is built into the language.
 
 | | |

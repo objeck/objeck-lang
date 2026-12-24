@@ -125,7 +125,7 @@ class Png {
 ```
 
 ```text
-$ obc -src png.obs -lib @plot,gen_collect
+$ obc -src png.obs -lib "@plot,gen_collect"
 $ obr png.obe
 saved: true
 ```

@@ -579,7 +579,7 @@ Developer guide: [docs/AI.md](docs/AI.md). Where to get models: [docs/MODELS.md]
 | Library | What you get | `-lib` |
 |---|---|---|
 | [Machine learning](docs/libraries/ml.md) | Learn from a table of examples and predict new ones | `ml,csv,gen_collect` |
-| [Probabilistic programs](docs/libraries/probabilistic.md) | Describe how something happens and ask what most likely caused what you saw | `ai,gen_collect` |
+| [Probabilistic programs](docs/libraries/probabilistic.md) | Describe how something happens and ask what most likely caused what you saw (v2026.12.1 or later) | `ai,gen_collect` |
 | [Game search](docs/guides/ai.md) | Let the computer choose moves in a game | `ai` |
 | [Statistics](docs/libraries/stats.md) | Averages, spread, and whether a difference is real | `stats,gen_collect` |
 | [Plotting](docs/libraries/plot.md) | Draw line, bar and scatter charts and save them as pictures | `plot,gen_collect` |

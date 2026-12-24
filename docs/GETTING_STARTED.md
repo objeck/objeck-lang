@@ -18,6 +18,9 @@ browser with nothing to install.
 Download the file for your computer from the
 [latest release](https://github.com/objeck/objeck-lang/releases/latest). `<VERSION>` is the release number.
 
+These pages describe v2026.12.1. If the latest release is older than that, a few things here will not work
+yet: [probabilistic programs](libraries/probabilistic.md), for one, do not compile.
+
 | Your computer | Download | Then |
 |---|---|---|
 | Windows | `objeck-windows-x64_<VERSION>.msi` (`arm64` for an ARM PC) | Double-click it |
@@ -25,14 +28,18 @@ Download the file for your computer from the
 | Ubuntu or Debian | `objeck-ubuntu24.04-x64_<VERSION>.deb` (`arm64` for ARM) | `sudo apt install ./` followed by the file name |
 | Other Linux | `objeck-linux-x64_<VERSION>.tgz` | Unpack it, then run `source ./objeck-lang/env.sh` |
 
-Now open a **new** terminal window, so it picks up the installation. A terminal is where you type commands:
+Now open a terminal, which is where you type commands. After an installer (`.msi`, `.pkg` or `.deb`) open a
+**new** one, so it picks up the installation. With the `.tgz`, stay in the terminal where you ran `source`: the
+setting lasts only in that terminal. To have it in every new one, add the `source` line, with the full path to
+`env.sh`, to the end of `~/.bashrc`.
 
 - **Windows:** open the Start menu and type `PowerShell`.
 - **Mac:** open the Terminal app.
 - **Linux:** open your terminal app.
 
 Check that it worked by typing `obc` and pressing Enter. You should see a list of the compiler's options. If you
-see a message that `obc` is not found, close the terminal, open a new one and try again.
+see a message that `obc` is not found, close the terminal, open a new one and try again (with the `.tgz`, run
+the `source` line in it first).
 
 ## 2. Your first program
 

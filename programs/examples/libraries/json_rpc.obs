@@ -1,7 +1,10 @@
 #~
 # compile: obc -src json_rpc.obs -lib json_rpc,json,net,cipher
 # run:     obr json_rpc.obe
-# needs:   nothing (serves and calls itself on 127.0.0.1)
+# needs:   nothing (it calls itself on 127.0.0.1)
+#
+# While it runs, the server listens on every network interface, not only 127.0.0.1,
+# and asks callers for no password.
 #
 # A JSON-RPC 2.0 server with one method, and a client that calls it.
 ~#
@@ -43,8 +46,15 @@ class JsonRpcExample {
     # port 0 picks a free port; GetPort reports which
     server := Server->New(funcs, 0);
     ServerThread->New(server)->Execute(Nil);
+    # stop with an error if it cannot listen, rather than wait for ever
+    waited := 0;
     while(<>server->IsListening()) {
+      if(waited >= 5000) {
+        "the server could not start listening"->ErrorLine();
+        Runtime->Exit(1);
+      };
       Thread->Sleep(10);
+      waited += 10;
     };
 
     # each Call opens a connection, sends one request and reads the reply

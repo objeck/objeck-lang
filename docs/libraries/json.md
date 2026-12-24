@@ -81,11 +81,18 @@ use System.IO.Filesystem;
 
 class ReadFile {
   function : Main(args : String[]) ~ Nil {
+    # a sample file for this example; one that is already there is left alone
+    path := "tmp_example_config.json";
+    if(File->Exists(path)) {
+      "{$path} is already here: move it, then run this again"->PrintLine();
+      return;
+    };
+
     # write a sample file to read
-    FileWriter->WriteFile("config.json", "{\"name\": \"demo\", \"port\": 8080}");
+    FileWriter->WriteFile(path, "{\"name\": \"demo\", \"port\": 8080}");
 
     # FileToText gives Nil when the file cannot be read or is not text
-    text := JsonParser->FileToText("config.json");
+    text := JsonParser->FileToText(path);
     parser := JsonParser->New(text);
     if(<>parser->Parse()) {
       "bad config: {$(parser->GetError())}"->PrintLine();
@@ -106,7 +113,7 @@ class ReadFile {
       "refused: {$(broken->GetError())}"->PrintLine();
     };
 
-    File->Delete("config.json");
+    File->Delete(path);
   }
 }
 ```

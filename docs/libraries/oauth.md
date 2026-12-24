@@ -24,7 +24,9 @@ class OAuthExample {
     "expired: {$(token->IsExpired())}"->PrintLine();
     # replace it, as a renewal does; the lifetime starts again from now
     token->Set("access-789", 0, "openid email");
-    "access token: {$(token->GetAccessToken())}"->PrintLine();
+    # a program may compare or send a token, but should not print or log one
+    replaced := <>token->GetAccessToken()->Equals("access-123");
+    "token replaced: {$replaced}"->PrintLine();
     "scope: {$(token->GetScope())}"->PrintLine();
     "expired after a 0 second lifetime: {$(token->IsExpired())}"->PrintLine();
 
@@ -55,7 +57,7 @@ class OAuthExample {
 $ obc -src oauth.obs -lib net_server,net,json,cipher
 $ obr oauth.obe
 expired: false
-access token: access-789
+token replaced: true
 scope: openid email
 expired after a 0 second lifetime: true
 ```
@@ -86,17 +88,25 @@ class SaveToken {
   function : Main(args : String[]) ~ Nil {
     # keep the access token together with the time it expires
     saved := OAuthToken->FormatNewToken("access-123", 3600);
-    FileWriter->WriteFile("token.dat", saved);
+    # a sample file for this example; one that is already there is left alone
+    path := "tmp_example_token.dat";
+    if(File->Exists(path)) {
+      "{$path} is already here: move it, then run this again"->PrintLine();
+      return;
+    };
+
+    FileWriter->WriteFile(path, saved);
 
     # on the next run: the token comes back while it has more than two
     # minutes left, otherwise Nil, and you sign in again
-    token := OAuthToken->ReadTokenFormat(FileReader->ReadFile("token.dat"));
-    "reused: {$token}"->PrintLine();
+    token := OAuthToken->ReadTokenFormat(FileReader->ReadFile(path));
+    # say that it came back, never what it is: a token in a log can be used by anyone
+    "reused: {$(token <> Nil)}"->PrintLine();
 
     stale := OAuthToken->ReadTokenFormat(OAuthToken->FormatNewToken("old", 60));
     "nearly expired token is Nil: {$(stale = Nil)}"->PrintLine();
 
-    File->Delete("token.dat");
+    File->Delete(path);
   }
 }
 ```
@@ -104,7 +114,7 @@ class SaveToken {
 ```text
 $ obc -src save_token.obs -lib net_server,net,json,cipher
 $ obr save_token.obe
-reused: access-123
+reused: true
 nearly expired token is Nil: true
 ```
 

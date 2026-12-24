@@ -73,17 +73,24 @@ use System.IO.Filesystem;
 
 class Fingerprint {
   function : Main(args : String[]) ~ Nil {
-    FileWriter->WriteFile("data.txt", "version 1");
+    # a sample file for this example; one that is already there is left alone
+    path := "tmp_example_data.txt";
+    if(File->Exists(path)) {
+      "{$path} is already here: move it, then run this again"->PrintLine();
+      return;
+    };
+
+    FileWriter->WriteFile(path, "version 1");
     # record the file's fingerprint
-    before := Hash->SHA256File("data.txt")->ToHexString();
+    before := Hash->SHA256File(path)->ToHexString();
 
     # someone edits the file
-    FileWriter->WriteFile("data.txt", "version 2");
+    FileWriter->WriteFile(path, "version 2");
     # compare it later: any change gives a different one
-    after := Hash->SHA256File("data.txt")->ToHexString();
+    after := Hash->SHA256File(path)->ToHexString();
 
     "unchanged: {$(before->Equals(after))}"->PrintLine();
-    File->Delete("data.txt");
+    File->Delete(path);
   }
 }
 ```

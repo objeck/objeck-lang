@@ -122,13 +122,20 @@ class Export {
     out += "\n";
     out += CsvTable->FormatRow(["Ada", "first, of many"]);
     out += "\n";
-    FileWriter->WriteFile("notes.csv", out);
+    # a sample file for this example; one that is already there is left alone
+    path := "tmp_example_notes.csv";
+    if(File->Exists(path)) {
+      "{$path} is already here: move it, then run this again"->PrintLine();
+      return;
+    };
+
+    FileWriter->WriteFile(path, out);
 
     # read it back and turn it into JSON
-    table := CsvTable->New(FileReader->ReadFile("notes.csv"));
+    table := CsvTable->New(FileReader->ReadFile(path));
     table->ToJson()->PrintLine();
 
-    File->Delete("notes.csv");
+    File->Delete(path);
   }
 }
 ```

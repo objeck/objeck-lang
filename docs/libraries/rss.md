@@ -30,11 +30,18 @@ class RssExample {
     feed += "<item><title>Second post</title><link>https://www.objeck.org/2</link>";
     feed += "<description>Again</description></item>";
     feed += "</channel></rss>";
+    # a sample file for this example; one that is already there is left alone
+    path := "tmp_example_feed.xml";
+    if(File->Exists(path)) {
+      "{$path} is already here: move it, then run this again"->PrintLine();
+      return;
+    };
+
     # written to a file so the program needs no network
-    FileWriter->WriteFile("rss_sample.xml", feed);
+    FileWriter->WriteFile(path, feed);
 
     # reads and parses in one step; a URL works here too
-    reader := RSSReader->New("rss_sample.xml");
+    reader := RSSReader->New(path);
     # check before asking for anything: the read may have failed
     if(reader->IsOk()) {
       # the channel describes the feed as a whole
@@ -57,7 +64,7 @@ class RssExample {
     };
 
     # remove the sample file
-    File->Delete("rss_sample.xml");
+    File->Delete(path);
   }
 }
 ```
@@ -96,10 +103,17 @@ class Search {
     feed += "<item><title>Release notes</title><link>/a</link><description>Version 2 is out</description></item>";
     feed += "<item><title>Meetup</title><link>/b</link><description>See you there</description></item>";
     feed += "</channel></rss>";
-    FileWriter->WriteFile("search.xml", feed);
+    # a sample file for this example; one that is already there is left alone
+    path := "tmp_example_search.xml";
+    if(File->Exists(path)) {
+      "{$path} is already here: move it, then run this again"->PrintLine();
+      return;
+    };
+
+    FileWriter->WriteFile(path, feed);
 
     # fetch and parse; a URL works the same way
-    reader := RSSReader->New("search.xml");
+    reader := RSSReader->New(path);
     if(reader->IsOk()) {
       # look for the word in each item's title and description
       posts := reader->GetPosts()<RSSPost>;
@@ -117,7 +131,7 @@ class Search {
     missing := RSSReader->New("no_such_file.xml");
     "missing feed is ok: {$(missing->IsOk())}"->PrintLine();
 
-    File->Delete("search.xml");
+    File->Delete(path);
   }
 }
 ```

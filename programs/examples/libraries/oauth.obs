@@ -18,7 +18,9 @@ class OAuthExample {
     "expired: {$(token->IsExpired())}"->PrintLine();
     # replace it, as a renewal does; the lifetime starts again from now
     token->Set("access-789", 0, "openid email");
-    "access token: {$(token->GetAccessToken())}"->PrintLine();
+    # a program may compare or send a token, but should not print or log one
+    replaced := <>token->GetAccessToken()->Equals("access-123");
+    "token replaced: {$replaced}"->PrintLine();
     "scope: {$(token->GetScope())}"->PrintLine();
     "expired after a 0 second lifetime: {$(token->IsExpired())}"->PrintLine();
 

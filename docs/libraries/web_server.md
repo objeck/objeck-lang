@@ -56,14 +56,21 @@ class WebServerExample {
       }
 
       method : public : Run(arg : System.Base) ~ Nil {
-        Web.Server.Handler->Serve(Api->New()->GetClass(), 0);
+        Web.HTTP.Server.WebServer->Serve(Api->New()->GetClass(), "127.0.0.1", 0);
       }
     };
     server->Execute(Nil);
 
     # wait until it is listening, then ask which port it got
+    # stop with an error if it cannot start, rather than wait for ever
+    waited := 0;
     while(Web.HTTP.Server.WebServer->GetBoundPort() = 0) {
+      if(waited >= 5000) {
+        "the server could not start"->ErrorLine();
+        Runtime->Exit(1);
+      };
       Thread->Sleep(25);
+      waited += 25;
     };
     base := "http://127.0.0.1:{$(Web.HTTP.Server.WebServer->GetBoundPort())}";
 
@@ -144,13 +151,20 @@ class Query {
       }
 
       method : public : Run(arg : System.Base) ~ Nil {
-        Web.Server.Handler->Serve(Api->New()->GetClass(), 0);
+        Web.HTTP.Server.WebServer->Serve(Api->New()->GetClass(), "127.0.0.1", 0);
       }
     };
     server->Execute(Nil);
     # wait until it is listening before calling it
+    # stop with an error if it cannot start, rather than wait for ever
+    waited := 0;
     while(Web.HTTP.Server.WebServer->GetBoundPort() = 0) {
+      if(waited >= 5000) {
+        "the server could not start"->ErrorLine();
+        Runtime->Exit(1);
+      };
       Thread->Sleep(25);
+      waited += 25;
     };
     base := "http://127.0.0.1:{$(Web.HTTP.Server.WebServer->GetBoundPort())}";
 

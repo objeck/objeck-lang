@@ -54,8 +54,15 @@ class JsonRpcExample {
     # port 0 picks a free port; GetPort reports which
     server := Server->New(funcs, 0);
     ServerThread->New(server)->Execute(Nil);
+    # stop with an error if it cannot listen, rather than wait for ever
+    waited := 0;
     while(<>server->IsListening()) {
+      if(waited >= 5000) {
+        "the server could not start listening"->ErrorLine();
+        Runtime->Exit(1);
+      };
       Thread->Sleep(10);
+      waited += 10;
     };
 
     # each Call opens a connection, sends one request and reads the reply
@@ -94,7 +101,9 @@ How it works:
 3. `Process()` blocks and serves each connection on its own thread.
 4. `Client->Call(name, params)` returns the result, or `Nil` with the reason in `GetLastError()`.
 
-The server has no authentication and no encryption.
+The server listens on **every network interface** of the computer, not only `127.0.0.1`, and it has no
+authentication and no encryption: anyone who can reach the port can call your functions. Keep the port closed
+to other machines (your firewall), or give the server only functions that anyone may run.
 
 ## Report failures and limit request size
 
@@ -142,8 +151,15 @@ class Errors {
     # refuse requests longer than 4 KiB; call this before Process()
     server->SetMaxMessageSize(4096);
     ServerThread->New(server)->Execute(Nil);
+    # stop with an error if it cannot listen, rather than wait for ever
+    waited := 0;
     while(<>server->IsListening()) {
+      if(waited >= 5000) {
+        "the server could not start listening"->ErrorLine();
+        Runtime->Exit(1);
+      };
       Thread->Sleep(10);
+      waited += 10;
     };
 
     # call it once with good input and once with a zero divisor

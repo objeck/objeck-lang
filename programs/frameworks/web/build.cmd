@@ -18,7 +18,8 @@ if [%1] == [arm64] (
 
 del *.obe
 
-set OBJECK_ROOT=C:\Users\objec\Documents\Code\objeck-lang
+rem the repository this file is in
+set OBJECK_ROOT=%~dp0..\..\..
 set OBJECK_LIB_SRC=%OBJECK_ROOT%\core\compiler\lib_src
 set OBJECK_LIB_DST=%OBJECK_ROOT%\core\release\%TARGET%\lib
 

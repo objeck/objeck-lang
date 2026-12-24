@@ -25,10 +25,17 @@ class JsonStreamExample {
     text := "{\"station\": \"KDEN\", \"readings\": [";
     text += "{\"hour\": 9, \"temp\": 41.5}, {\"hour\": 12, \"temp\": 55}";
     text += "]}";
-    FileWriter->WriteFile("readings.json", text);
+    # a sample file for this example; one that is already there is left alone
+    path := "tmp_example_readings.json";
+    if(File->Exists(path)) {
+      "{$path} is already here: move it, then run this again"->PrintLine();
+      return;
+    };
+
+    FileWriter->WriteFile(path, text);
 
     # first pass: every token with its nesting level; using closes the file
-    using(file := FileReader->New("readings.json")) {
+    using(file := FileReader->New(path)) {
       parser := StreamParser->New(file);
       # each Next() moves to one token: a bracket, a label or a value
       while(parser->Next()) {
@@ -41,7 +48,7 @@ class JsonStreamExample {
     };
 
     # second pass: skip straight to the fields you want
-    using(file := FileReader->New("readings.json")) {
+    using(file := FileReader->New(path)) {
       parser := StreamParser->New(file);
       while(parser->FindElement("temp")) {
         # the label was found; one more step reaches its value
@@ -51,7 +58,7 @@ class JsonStreamExample {
     };
 
     # remove the sample file
-    File->Delete("readings.json");
+    File->Delete(path);
   }
 }
 ```
@@ -102,10 +109,17 @@ use Data.JSON.Stream;
 
 class Total {
   function : Main(args : String[]) ~ Nil {
-    # three records, written so there is something to read
-    FileWriter->WriteFile("orders.json", "[{\"total\": 12.5}, {\"total\": 7}, {\"total\": 30.25}]");
+    # a sample file for this example; one that is already there is left alone
+    path := "tmp_example_orders.json";
+    if(File->Exists(path)) {
+      "{$path} is already here: move it, then run this again"->PrintLine();
+      return;
+    };
 
-    using(file := FileReader->New("orders.json")) {
+    # three records, written so there is something to read
+    FileWriter->WriteFile(path, "[{\"total\": 12.5}, {\"total\": 7}, {\"total\": 30.25}]");
+
+    using(file := FileReader->New(path)) {
       parser := StreamParser->New(file);
       sum := 0.0;
       count := 0;
@@ -119,7 +133,7 @@ class Total {
       "{$count} orders, {$sum:.2} in all"->PrintLine();
     };
 
-    File->Delete("orders.json");
+    File->Delete(path);
   }
 }
 ```
@@ -142,10 +156,17 @@ use Data.JSON.Stream;
 
 class Refused {
   function : Main(args : String[]) ~ Nil {
-    # the closing bracket is missing
-    FileWriter->WriteFile("cut.json", "[1, 2");
+    # a sample file for this example; one that is already there is left alone
+    path := "tmp_example_cut.json";
+    if(File->Exists(path)) {
+      "{$path} is already here: move it, then run this again"->PrintLine();
+      return;
+    };
 
-    using(file := FileReader->New("cut.json")) {
+    # the closing bracket is missing
+    FileWriter->WriteFile(path, "[1, 2");
+
+    using(file := FileReader->New(path)) {
       parser := StreamParser->New(file);
       # tokens before the fault are still reported
       while(parser->Next()) {
@@ -157,7 +178,7 @@ class Refused {
       };
     };
 
-    File->Delete("cut.json");
+    File->Delete(path);
   }
 }
 ```

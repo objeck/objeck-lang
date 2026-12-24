@@ -7,7 +7,7 @@ Open a window and make 2D games and visual programs: draw shapes, pictures and t
 | | |
 |---|---|
 | `use` | `Game.SDL2`, `Game.Framework` |
-| Compile with | `-lib sdl2,sdl_game,json,gen_collect` (or the group `-lib @game`) |
+| Compile with | `-lib sdl2,sdl_game,json,gen_collect` (or the group `-lib "@game"`, in quotes for PowerShell) |
 | Needs | a display; nothing to install on Windows and macOS; on Linux the SDL2 packages (`tools/install_deps.sh`) |
 
 For 3D, see [OpenGL](../opengl.md).
