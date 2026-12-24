@@ -6305,24 +6305,48 @@ audio := Audio->Speech("phonon", "Good morning.", "default", "pcm");
 			};
 
 			# a server's error reply under a success status is not the audio
+			if(ErrorReply(response)) {
+				return Nil;
+			};
 			kind := response->GetType();
-			json_reply := kind <> Nil & kind->StartsWith("application/json");
-			if(json_reply | audio[0] = '{') {
-				text := JsonParser->BytesToReplyText(audio);
-				said : JsonElement;
-				if(text <> Nil) {
-					said := System.Utility.StrictJson->Parse(text);
-				};
-				if(said <> Nil & Field->Errs(said)) {
-					Failure(code, audio);
-					return Nil;
-				};
-				if(json_reply) {
-					SetLastError("the reply is JSON, not audio");
-					return Nil;
-				};
+			if(kind <> Nil & kind->StartsWith("application/json")) {
+				SetLastError("the reply is JSON, not audio");
+				return Nil;
 			};
 			return audio;
+		}
+
+		# True, with the last error set, when a reply that should be data is the server's error: a JSON
+		# object whose 'error' is not null, whatever the reply calls itself
+		function : private : ErrorReply(response : Web.HTTP.Response) ~ Bool {
+			content := response->GetContent();
+			if(content = Nil) {
+				return false;
+			};
+
+			# past blanks and a byte order mark; audio is not decoded to be looked at
+			i := 0;
+			while(i < content->Size() & (content[i] = ' ' | content[i] = '\t' | content[i] = '\r' | content[i] = '\n' | content[i] < 0 | content[i] > 127)) {
+				i += 1;
+			};
+			if(i >= content->Size() | content[i] <> '{') {
+				return false;
+			};
+
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				return false;
+			};
+			said := System.Utility.StrictJson->Parse(text);
+			if(said = Nil) {
+				return false;
+			};
+			if(<>Field->Errs(said)) {
+				return false;
+			};
+
+			Failure(response->GetCode(), content);
+			return true;
 		}
 
 		#~
@@ -6403,6 +6427,10 @@ text := Audio->Transcribe("gemma4:e2b", file, "de", "Names: Objeck", Nil);
 			key := EchoedKey(sent[0]);
 			if(response_format <> Nil) {
 				if(response_format->Equals("text")) {
+					# the body is the transcript, unless it is the server's error reply
+					if(ErrorReply(response)) {
+						return Nil;
+					};
 					return key <> Nil ? Without(reply, key) : reply;
 				};
 			};

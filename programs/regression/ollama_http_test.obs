@@ -201,6 +201,9 @@ class Mock {
 			else if(text->Find("\"voice\":\"said-error\"") > -1) {
 				Whole(output, "200 OK", "{\"error\":\"the voice broke\"}");
 			}
+			else if(text->Find("\"voice\":\"said-late\"") > -1) {
+				Send(output, "200 OK", "audio/wav", " \r\n{\"error\":\"speech failed\"}"->ToByteArray(), "");
+			}
 			else if(text->Find("\"voice\":\"said-json\"") > -1) {
 				Whole(output, "200 OK", "{\"status\":\"queued\"}");
 			}
@@ -216,6 +219,9 @@ class Mock {
 		else if(path->Equals("/v1/audio/transcriptions")) {
 			if(text->Find("name=\"model\"\r\n\r\necho") > -1) {
 				Echo(text, output, auth);
+			}
+			else if(text->Find("name=\"model\"\r\n\r\nbroken") > -1) {
+				Send(output, "200 OK", "application/json", "{\"error\":\"transcription failed\"}"->ToByteArray(), "");
 			}
 			else if(text->Find("name=\"response_format\"\r\n\r\ntext") > -1) {
 				Send(output, "200 OK", "text/plain", "plain words"->ToByteArray(), "");
@@ -1582,6 +1588,8 @@ class OllamaHttpTest {
 		Check("an error under a success status is no audio", Audio->Speech("phonon", "Hello.", "said-error", Nil) = Nil);
 		Check("and says what", Same(EndPoint->GetLastError(), "the voice broke"));
 		Check("JSON is no audio", Audio->Speech("phonon", "Hello.", "said-json", Nil) = Nil);
+		Check("nor is an error behind blanks, labelled as audio", Audio->Speech("phonon", "Hello.", "said-late", Nil) = Nil);
+		Check("and it says what", Same(EndPoint->GetLastError(), "speech failed"));
 
 		writer := FileWriter->New("ollama_http_test.wav");
 		writer->WriteString("RIFFdata");
@@ -1602,6 +1610,9 @@ class OllamaHttpTest {
 
 		text := Audio->Transcribe("gemma4:e2b", File->New("ollama_http_test.wav"), Nil, Nil, "text");
 		Check("a text response is returned as is", Same(text, "plain words"));
+		text := Audio->Transcribe("broken", File->New("ollama_http_test.wav"), Nil, Nil, "text");
+		Check("an error is no text transcript", text = Nil);
+		Check("and the error is given", Same(EndPoint->GetLastError(), "transcription failed"));
 		File->Delete("ollama_http_test.wav");
 	}
 

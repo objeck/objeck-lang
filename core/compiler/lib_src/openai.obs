@@ -12938,7 +12938,9 @@ seconds := EndPoint->GetRetryAfter();
 					return response;
 				};
 				kind := response->GetType();
-				if(path->Equals("/audio/speech") & (kind = Nil | <>kind->StartsWith("application/json"))) {
+				# speech, unless it opens as a JSON object would: that may be an error quoting the key
+				if(path->Equals("/audio/speech") & (kind = Nil | <>kind->StartsWith("application/json")) &
+						<>OpensObject(response->GetContent())) {
 					return response;
 				};
 			};
@@ -13067,6 +13069,22 @@ seconds := EndPoint->GetRetryAfter();
 			return true;
 		}
 
+		# true when the first byte that is neither blank nor outside ASCII (a byte order mark) is '{'
+		#~
+		@hidden
+		~#
+		function : OpensObject(content : Byte[]) ~ Bool {
+			if(content = Nil) {
+				return false;
+			};
+
+			i := 0;
+			while(i < content->Size() & (content[i] = ' ' | content[i] = '\t' | content[i] = '\r' | content[i] = '\n' | content[i] < 0 | content[i] > 127)) {
+				i += 1;
+			};
+			return i < content->Size() & content[i] = '{';
+		}
+
 		# True, with the last error set, when a body that should be data (audio, a transcript) is the API's
 		# error reply: a JSON object whose 'error' is not null
 		#~
@@ -13077,12 +13095,8 @@ seconds := EndPoint->GetRetryAfter();
 				return false;
 			};
 
-			# nothing but blanks may come before the brace, so audio is not decoded to be looked at
-			i := 0;
-			while(i < content->Size() & i < 64 & (content[i] = ' ' | content[i] = '\t' | content[i] = '\r' | content[i] = '\n' | content[i] < 0 | content[i] > 127)) {
-				i += 1;
-			};
-			if(i >= content->Size() | content[i] <> '{') {
+			# audio is not decoded to be looked at
+			if(<>OpensObject(content)) {
 				return false;
 			};
 
