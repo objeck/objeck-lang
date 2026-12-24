@@ -37573,6 +37573,7 @@
 		"Open": ["API.OpenAI.Responses.ResponseStream"],
 		"OpenEvents": ["API.Google.Gemini.EndPoint"],
 		"OpenStream": ["API.Google.Gemini.Model"],
+		"OpensObject": ["API.OpenAI.EndPoint"],
 		"Own": ["API.Agent.AgentTape"],
 		"ParameterSchema": ["API.Google.Gemini.ContentRequest"],
 		"ParseCheckpoints": ["API.OpenAI.Tuning.Tuner"],
