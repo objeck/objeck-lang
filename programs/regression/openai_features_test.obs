@@ -1113,10 +1113,10 @@ class OpenAIFeaturesTest {
 			return MockReply->New(status, echoed)->SetHeader("X-Debug-Authorization: {$auth}");
 		};
 
-		if(path->Equals("/v1/audio/translations") & body->Find("m-bad-text") > -1) {
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-bad-text") > -1) {
 			return MockReply->New(200, "text/plain", "hello ~ there")->SetBadByte();
 		};
-		if(path->Equals("/v1/audio/translations") & body->Find("m-good-text") > -1) {
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-good-text") > -1) {
 			return MockReply->New(200, "text/plain", "hello there");
 		};
 		if(path->Equals("/v1/audio/transcriptions")) {
