@@ -2467,6 +2467,15 @@ class GeminiHttpTest {
 			text := held->DownloadResponses("q7z");
 			Check("a failed line is kept", text <> Nil & text->Has("r1"));
 			Check("without its short key", text <> Nil & <>text->Has("q7z"));
+			Push(200, "{'key':'r1','error':{'q7z':'Rejected'},'detail':'Invalid key q7z'}");
+			text := held->DownloadResponses("q7z");
+			Check("nor in a name, or beside the error", text <> Nil & <>text->Has("q7z") & text->Has("r1"));
+			Push(200, "{'error':{'message':'results file missing'},'error':null}");
+			text := held->DownloadResponses("test-key");
+			Check("an error reply with a member twice is no results", text = Nil);
+			Push(200, "{'error':{'message':'results\tfile missing'}}");
+			text := held->DownloadResponses("test-key");
+			Check("nor is one that cannot be read", text = Nil);
 			Push(307, "{'line':'moved'}");
 			text := held->DownloadResponses("test-key");
 			Check("a redirect's body is no download", text = Nil);

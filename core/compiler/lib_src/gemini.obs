@@ -675,7 +675,10 @@ EndPoint->SetCertificate("gateway.pem");
 				names := elem->GetNames();
 				each(i : names) {
 					name := names->Get(i);
-					copy->Insert(StrikeKey(name, key), Struck(elem->Get(name), key, upload_url));
+					# a name the server made of the key loses even a short one; the names an error and a
+					# results line are read by are kept whatever the key is
+					kept := IsReadByName(name) ? name : Redact(Redact(name, @api_key, Nil), key, upload_url);
+					copy->Insert(kept, Struck(elem->Get(name), key, upload_url));
 				};
 				return copy;
 			};
@@ -689,6 +692,12 @@ EndPoint->SetCertificate("gateway.pem");
 			};
 
 			return elem;
+		}
+
+		function : private : IsReadByName(name : String) ~ Bool {
+			return name->Equals("error") | name->Equals("code") | name->Equals("message") |
+				name->Equals("status") | name->Equals("details") | name->Equals("reason") |
+				name->Equals("key") | name->Equals("response");
 		}
 
 		# true when a request may be sent with key, else the last error says why: the TLS rule
@@ -1631,6 +1640,11 @@ EndPoint->SetCertificate("gateway.pem");
 			# line of one that reports an error names its request by a 'key' string, or holds a 'response'
 			# object
 			whole := System.Utility.StrictJson->Parse(text);
+			# nor is a single document that cannot be read, with a member twice say
+			if(whole = Nil & IsOneObject(text)) {
+				SetLastError("the download is not JSON that can be read");
+				return Nil;
+			};
 			if(whole <> Nil & whole->GetType() = JsonElement->JsonType->OBJECT) {
 				key_json := whole->Get("key");
 				response_json := whole->Get("response");
@@ -1646,6 +1660,17 @@ EndPoint->SetCertificate("gateway.pem");
 			return StrikeLines(text, key);
 		}
 
+		# true when the text opens an object and is one document: on one line, or printed over several
+		function : private : IsOneObject(text : String) ~ Bool {
+			trimmed := text->Trim();
+			if(<>trimmed->StartsWith("{")) {
+				return false;
+			};
+
+			end := trimmed->Find('\n');
+			return end < 0 | trimmed->SubString(0, end)->Trim()->Equals("{");
+		}
+
 		# downloaded results are JSON Lines, each a reply or an error that may echo the key. A line
 		# with a backslash may spell it with escapes, so that one is read as JSON
 		function : private : StrikeLines(text : String, key : String) ~ String {
@@ -1655,6 +1680,7 @@ EndPoint->SetCertificate("gateway.pem");
 			for(i := 0; i <= size; i += 1;) {
 				if(i = size | (i < size & text->Get(i) = '\n')) {
 					line := text->SubString(start, i - start);
+					unread := false;
 					if(line->Has("\\") | line->Has("\"error\"") | line->Has("\"finishMessage\"") |
 							line->Has("\"blockReason") | line->Has("\"candidates\"") | line->Has("\"steps\"")) {
 						parsed := System.Utility.StrictJson->Parse(line);
@@ -1662,15 +1688,21 @@ EndPoint->SetCertificate("gateway.pem");
 						if(parsed = Nil & System.Utility.StrictJson->Repeated(line) <> Nil) {
 							line := "{\"error\":\"a line with a member twice is not kept\"}";
 						};
+						unread := parsed = Nil;
 						if(parsed <> Nil) {
 							# a failed line is masked as an error is, so a short key is looked for too. The
 							# name is read from the parsed line, as it may be spelled with an escape itself
 							failed := parsed->GetType() = JsonElement->JsonType->OBJECT & parsed->Has("error");
 							# taken now: cleaning changes the parsed value itself
 							before := parsed->ToString();
-							if(failed) {
-								# Keyless leaves a short key: this takes one out of what says why it failed
-								StrikeErrors(parsed, key, Nil);
+							# Keyless leaves a short key: a line that failed loses one from all it says but
+							# the name of its request
+							if(failed & <>parsed->Get("error")->IsNull()) {
+								request := parsed->Get("key");
+								parsed := Struck(parsed, key, Nil);
+								if(request <> Nil) {
+									parsed->Insert("key", request);
+								};
 							};
 							clean := failed ? Keyless(parsed, key) : Clean(parsed, key);
 							# a reply's parts and steps are read joined, as one answered directly is
@@ -1681,7 +1713,8 @@ EndPoint->SetCertificate("gateway.pem");
 						};
 					};
 					if(line->Has("\"error\"")) {
-						line := StrikeKey(line, key);
+						# one that cannot be read may hold a short key anywhere
+						line := unread ? StrikeMessage(line, key) : StrikeKey(line, key);
 					}
 					else {
 						line := Strike(Strike(line, @api_key), key);

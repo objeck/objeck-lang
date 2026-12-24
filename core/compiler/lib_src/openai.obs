@@ -12992,6 +12992,10 @@ seconds := EndPoint->GetRetryAfter();
 					if(error_json->IsNull()) {
 						return response;
 					};
+				}
+				# nor is a short word struck from a success that is text: a transcript, or a file
+				else if(key->Size() < 12 & <>OpensObject(response->GetContent())) {
+					return response;
 				};
 			};
 

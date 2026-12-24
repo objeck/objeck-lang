@@ -1134,6 +1134,9 @@ class OpenAIFeaturesTest {
 		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-twice") > -1) {
 			return MockReply->New(200, "text/plain", "{\"error\":{\"message\":\"Rejected q7z\"},\"request_id\":\"a\",\"request_id\":\"b\"}");
 		};
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-empty") > -1) {
+			return MockReply->New(200, "text/plain", "The bottle is EMPTY.");
+		};
 		if(path->Equals("/v1/audio/speech") & body->Find("m-said-quiet") > -1) {
 			return MockReply->New(200, "audio/mpeg", "{\"status\":\"queued\"}");
 		};
@@ -2019,6 +2022,8 @@ class OpenAIFeaturesTest {
 		plain := Transcription->Translate("a.wav", sound, "m-said-twice", "", "text", -1.0, "q7z");
 		Check("an error with a member twice is no transcript", plain = Nil);
 		Check("and its short key is not kept", <>Has(EndPoint->GetLastError(), "q7z"));
+		plain := Transcription->Translate("a.wav", sound, "m-said-empty", "", "text", -1.0, "EMPTY");
+		Check("a stand-in key is not struck from a transcript", plain <> Nil & plain->Has("EMPTY"));
 		spoken := Speech->Speak("m-said-quiet", "Hello", "coral", "mp3", 1.0, "", "test-key");
 		Check("no audio is a JSON object", spoken = Nil & Has(EndPoint->GetLastError(), "not audio"));
 		Check("transcript", reply <> Nil & Same(At(reply, "text"), "hello objeck") & Same(At(reply, "languages/0/code"), "en"));
