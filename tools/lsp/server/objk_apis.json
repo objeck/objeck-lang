@@ -37497,6 +37497,7 @@
 		"Dispatch": ["API.Google.Gemini.Model"],
 		"EndSession": ["API.MCP.McpService"],
 		"EnterWorker": ["API.Agent.AgentScope"],
+		"ErrorBody": ["API.OpenAI.EndPoint"],
 		"ErrorText": ["API.Google.Gemini.EndPoint"],
 		"Errs": ["API.Ollama.EndPoint"],
 		"EventTable": ["API.Anthropic.StreamAssembler", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
