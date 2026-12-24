@@ -300,7 +300,8 @@ bundle Data.JSON.RPC {
 				for(i := 0; i < message->Size(); i += 1;) {
 					entry := message->Get(i);
 					# an entry that does not say it is JSON-RPC 2.0 is no request of it, and runs nothing
-					if(entry->GetType() = JsonElement->JsonType->OBJECT & <>IsVersioned(entry)) {
+					# nor is one whose "params" are neither an object nor an array
+					if(entry->GetType() = JsonElement->JsonType->OBJECT & (<>IsVersioned(entry) | <>IsStructured(entry))) {
 						replies->Add(Failure(Nil, -32600, "Invalid Request"));
 						continue;
 					};
@@ -329,6 +330,14 @@ bundle Data.JSON.RPC {
 				return false;
 			};
 			return version->GetString()->Equals("2.0");
+		}
+
+		method : private : IsStructured(request : JsonElement) ~ Bool {
+			call_params := request->Get("params");
+			if(call_params = Nil) {
+				return true;
+			};
+			return call_params->GetType() = JsonElement->JsonType->OBJECT | call_params->GetType() = JsonElement->JsonType->ARRAY;
 		}
 
 		# the reply to one request, Nil for a notification (a request with no id), which gets none even

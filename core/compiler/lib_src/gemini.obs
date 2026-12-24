@@ -1657,22 +1657,22 @@ EndPoint->SetCertificate("gateway.pem");
 				};
 			};
 
-			return StrikeLines(text, key);
+			lines := StrikeLines(text, key);
+			if(lines = Nil) {
+				SetLastError("the download is not JSON Lines of objects");
+			};
+			return lines;
 		}
 
-		# true when the text opens an object and is one document: on one line, or printed over several
+		# true when the text is one line that opens an object
 		function : private : IsOneObject(text : String) ~ Bool {
 			trimmed := text->Trim();
-			if(<>trimmed->StartsWith("{")) {
-				return false;
-			};
-
-			end := trimmed->Find('\n');
-			return end < 0 | trimmed->SubString(0, end)->Trim()->Equals("{");
+			return trimmed->StartsWith("{") & trimmed->Find('\n') < 0;
 		}
 
-		# downloaded results are JSON Lines, each a reply or an error that may echo the key. A line
-		# with a backslash may spell it with escapes, so that one is read as JSON
+		# downloaded results are JSON Lines, each a reply or an error that may echo the key, and each
+		# read as JSON. Nil when a line is no object: what is there is then no results file, and a key
+		# in it could not be told from the rest
 		function : private : StrikeLines(text : String, key : String) ~ String {
 			out := String->New();
 			size := text->Size();
@@ -1680,44 +1680,11 @@ EndPoint->SetCertificate("gateway.pem");
 			for(i := 0; i <= size; i += 1;) {
 				if(i = size | (i < size & text->Get(i) = '\n')) {
 					line := text->SubString(start, i - start);
-					unread := false;
-					if(line->Has("\\") | line->Has("\"error\"") | line->Has("\"finishMessage\"") |
-							line->Has("\"blockReason") | line->Has("\"candidates\"") | line->Has("\"steps\"")) {
-						parsed := System.Utility.StrictJson->Parse(line);
-						# a line with a member twice can't be cleaned member by member: it is not kept
-						if(parsed = Nil & System.Utility.StrictJson->Repeated(line) <> Nil) {
-							line := "{\"error\":\"a line with a member twice is not kept\"}";
+					if(<>line->Trim()->IsEmpty()) {
+						line := StrikeLine(line, key);
+						if(line = Nil) {
+							return Nil;
 						};
-						unread := parsed = Nil;
-						if(parsed <> Nil) {
-							# a failed line is masked as an error is, so a short key is looked for too. The
-							# name is read from the parsed line, as it may be spelled with an escape itself
-							failed := parsed->GetType() = JsonElement->JsonType->OBJECT & parsed->Has("error");
-							# taken now: cleaning changes the parsed value itself
-							before := parsed->ToString();
-							# Keyless leaves a short key: a line that failed loses one from all it says but
-							# the name of its request
-							if(failed & <>parsed->Get("error")->IsNull()) {
-								request := parsed->Get("key");
-								parsed := Struck(parsed, key, Nil);
-								if(request <> Nil) {
-									parsed->Insert("key", request);
-								};
-							};
-							clean := failed ? Keyless(parsed, key) : Clean(parsed, key);
-							# a reply's parts and steps are read joined, as one answered directly is
-							StrikeJoined(clean, key);
-							if(<>clean->ToString()->Equals(before)) {
-								line := clean->ToString();
-							};
-						};
-					};
-					if(line->Has("\"error\"")) {
-						# one that cannot be read may hold a short key anywhere
-						line := unread ? StrikeMessage(line, key) : StrikeKey(line, key);
-					}
-					else {
-						line := Strike(Strike(line, @api_key), key);
 					};
 					out->Append(line);
 					if(i < size) {
@@ -1727,6 +1694,49 @@ EndPoint->SetCertificate("gateway.pem");
 				};
 			};
 			return out;
+		}
+
+		# one line of a download with the key struck from it, Nil when it is no JSON object
+		function : private : StrikeLine(line : String, key : String) ~ String {
+			parsed := System.Utility.StrictJson->Parse(line);
+			if(parsed = Nil) {
+				if(System.Utility.StrictJson->Repeated(line) = Nil) {
+					return Nil;
+				};
+				# a line with a member twice can't be cleaned member by member: it is not kept
+				return "{\"error\":\"a line with a member twice is not kept\"}";
+			};
+			if(parsed->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+
+			# a failed line is masked as an error is, so a short key is looked for too. The
+			# name is read from the parsed line, as it may be spelled with an escape itself
+			failed := parsed->Has("error");
+			# taken now: cleaning changes the parsed value itself
+			before := parsed->ToString();
+			# Keyless leaves a short key: a line that failed loses one from all it says but
+			# the name of its request
+			if(failed) {
+				if(<>parsed->Get("error")->IsNull()) {
+					request := parsed->Get("key");
+					parsed := Struck(parsed, key, Nil);
+					if(request <> Nil) {
+						parsed->Insert("key", request);
+					};
+				};
+			};
+			clean := failed ? Keyless(parsed, key) : Clean(parsed, key);
+			# a reply's parts and steps are read joined, as one answered directly is
+			StrikeJoined(clean, key);
+			if(<>clean->ToString()->Equals(before)) {
+				line := clean->ToString();
+			};
+
+			if(line->Has("\"error\"")) {
+				return StrikeKey(line, key);
+			};
+			return Strike(Strike(line, @api_key), key);
 		}
 
 		# a server-sent event stream for a POST; Nil, with the last error set, on failure

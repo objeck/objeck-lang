@@ -2476,6 +2476,13 @@ class GeminiHttpTest {
 			Push(200, "{'error':{'message':'results\tfile missing'}}");
 			text := held->DownloadResponses("test-key");
 			Check("nor is one that cannot be read", text = Nil);
+			Push(200, "{'error': {\n 'message': 'Invalid API key q7z9K2',\n 'code': 401\n}");
+			text := held->DownloadResponses("q7z9K2");
+			Check("nor is one cut short over several lines", text = Nil);
+			Push(200, "{'key':'r1','response':{}}\nBad gateway for q7z9K2");
+			text := held->DownloadResponses("q7z9K2");
+			Check("or results followed by a line that is none", text = Nil);
+			Has("and says so", EndPoint->GetLastError(), "not JSON Lines");
 			Push(307, "{'line':'moved'}");
 			text := held->DownloadResponses("test-key");
 			Check("a redirect's body is no download", text = Nil);

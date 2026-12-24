@@ -243,6 +243,12 @@ class JsonRpcIds {
 		read := JsonParser->TextToElement(got);
 		Check(read <> Nil & got->Has("-32600") & <>got->Has("result"), "unversioned entries are refused [{$got}]");
 		Check(@ran = before, "and nothing ran");
+
+		# nor do params that are neither an object nor an array
+		before := @ran;
+		got := Send(port, "[{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":5,\"id\":1},{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"params\":null}]");
+		Check(got->Has("-32600") & <>got->Has("result"), "scalar params are refused [{$got}]");
+		Check(@ran = before, "and run nothing");
 	}
 
 	function : Echo(params : JsonElement) ~ JsonElement {
