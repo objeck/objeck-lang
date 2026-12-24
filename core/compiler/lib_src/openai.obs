@@ -12762,11 +12762,12 @@ seconds := EndPoint->GetRetryAfter();
 ```
 		~#
 		function : GetRetryAfter() ~ Int {
-			return WaitSeconds(GetResponseHeader("retry-after"));
+			wait := WaitMillis(GetResponseHeader("retry-after"));
+			return wait < 0 ? -1 : (wait + 999) / 1000;
 		}
 
-		# the seconds a 'Retry-After' value asks for, or -1
-		function : private : WaitSeconds(value : String) ~ Int {
+		# the milliseconds a 'Retry-After' value of seconds asks for, or -1
+		function : private : WaitMillis(value : String) ~ Int {
 			if(value = Nil) {
 				return -1;
 			};
@@ -12788,12 +12789,23 @@ seconds := EndPoint->GetRetryAfter();
 				};
 			};
 
-			part := false;
+			# a part of a second, in milliseconds; what is left of one is waited out, never cut off
+			part := 0;
 			if(point >= 0) {
+				scale := 100;
+				rest := false;
 				for(i := point + 1; i < value->Size(); i += 1;) {
-					if(value->Get(i) <> '0') {
-						part := true;
+					digit := value->Get(i)->As(Int) - '0'->As(Int);
+					if(scale > 0) {
+						part += digit * scale;
+						scale /= 10;
+					}
+					else if(digit > 0) {
+						rest := true;
 					};
+				};
+				if(rest) {
+					part += 1;
 				};
 				value := value->SubString(0, point);
 			};
@@ -12805,12 +12817,8 @@ seconds := EndPoint->GetRetryAfter();
 			value := value->SubString(first, value->Size() - first);
 
 			# more digits than any wait has: as long as can be asked for, not a number that wrapped
-			if(value->Size() > 9) {
-				return 999999999;
-			};
-
-			# a part of a second is waited out, never cut off
-			return part ? value->ToInt() + 1 : value->ToInt();
+			seconds := value->Size() > 9 ? 999999999 : value->ToInt();
+			return seconds * 1000 + part;
 		}
 
 		#~
@@ -12917,14 +12925,13 @@ seconds := EndPoint->GetRetryAfter();
 			};
 			if(asked <> Nil) {
 				# a date, or anything else that is not a number of seconds, is a wait that cannot be
-				# measured here, so the request is not sent again before it. Seconds are compared before
-				# they are made milliseconds, which a huge number would wrap
-				after := WaitSeconds(asked);
-				if(after < 0 | after > GetMaxRetryDelay() / 1000) {
+				# measured here, so the request is not sent again before it
+				after := WaitMillis(asked);
+				if(after < 0 | after > GetMaxRetryDelay()) {
 					return -1;
 				};
 
-				return after * 1000;
+				return after;
 			};
 
 			delay := 1000;

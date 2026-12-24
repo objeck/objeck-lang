@@ -194,6 +194,25 @@ if(reply = Nil) {
 			return Web.HTTP.WebCommon->StrikeJson(text, key);
 		}
 
+		# the seconds of a 'Retry-After' value. Two fields arrive as one list, of which the longest wait is
+		# kept, so that a caller never comes back early
+		function : private : WaitOf(value : String) ~ Int {
+			parts := value->Split(",");
+			longest := 0;
+			each(i : parts) {
+				part := parts[i]->Trim();
+				if(part->IsEmpty() | <>part->Get(0)->IsDigit()) {
+					return value->Trim()->ToInt();
+				};
+				seconds := part->ToInt();
+				if(seconds > longest) {
+					longest := seconds;
+				};
+			};
+
+			return longest;
+		}
+
 		# The key to strike from the text of a successful reply, or Nil. A short key is a
 		# placeholder for a local server ("ollama"), and a word such as speech may hold
 		function : private : EchoedKey(authorization : String) ~ String {
@@ -786,7 +805,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				@last_status := response->GetCode();
 			};
 			if(wait <> Nil) {
-				@retry_after := wait->Trim()->ToInt();
+				@retry_after := WaitOf(wait);
 			};
 
 			# said here, where the request's key is at hand: the reason may quote a header
@@ -964,7 +983,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			@last_status := stream->GetStatusCode();
 			wait := stream->GetHeader("retry-after");
 			if(wait <> Nil) {
-				@retry_after := wait->Trim()->ToInt();
+				@retry_after := WaitOf(wait);
 			};
 
 			code := stream->GetStatusCode();

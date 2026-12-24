@@ -1496,6 +1496,19 @@ class OpenAIFeaturesTest {
 		response := ResponseRequest->New("m-part", "x")->Send("test-key");
 		Check("a wait with a fraction is waited for", response <> Nil & @attempts = 2);
 
+		# a part of a second is a part of a second, under a cap shorter than one
+		EndPoint->SetMaxRetryDelay(750);
+		@attempts := 0;
+		response := ResponseRequest->New("m-part", "x")->Send("test-key");
+		Check("half a second fits a cap of 750 milliseconds", response <> Nil & @attempts = 2);
+		headers := Collection.Hash->New()<String, String>;
+		headers->Insert("retry-after", "0.5");
+		Check("and is half a second", EndPoint->RetryDelay(429, 0, Nil, headers) = 500);
+		headers := Collection.Hash->New()<String, String>;
+		headers->Insert("retry-after", "0.0005");
+		Check("less than a millisecond is one", EndPoint->RetryDelay(429, 0, Nil, headers) = 1);
+		EndPoint->SetMaxRetryDelay(60000);
+
 		# a wait that cannot be measured, or is past the cap, is not cut short
 		@attempts := 0;
 		Check("a wait given as a date is Nil", ResponseRequest->New("m-date", "x")->Send("test-key") = Nil);

@@ -427,6 +427,9 @@ class Mock {
 		else if(text->Find("\"model\":\"limited\"") > -1) {
 			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: 7\r\n");
 		}
+		else if(text->Find("\"model\":\"limited-twice\"") > -1) {
+			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: 2\r\nRetry-After: 7\r\n");
+		}
 		else if(text->Find("\"model\":\"slow\"") > -1) {
 			System.Concurrency.Thread->Sleep(1500);
 			Whole(output, "200 OK", "{\"model\":\"slow\",\"message\":{\"role\":\"assistant\",\"content\":\"late\"},\"done\":true}");
@@ -1363,6 +1366,11 @@ class OllamaHttpTest {
 		before := Mock->Count();
 		Check("429 without a stream", chat->Send("hi") = Nil & EndPoint->GetRetryAfter() = 7 & EndPoint->GetLastStatus() = 429);
 		Check("SetRetry(0, 0) sends once", Mock->Count() = before + 1);
+
+		# two Retry-After fields: the longer wait, so that a caller never comes back early
+		twice := Chat->New("limited-twice", false);
+		Check("429 with two waits, streamed", twice->Stream("hi") = Nil & EndPoint->GetRetryAfter() = 7);
+		Check("429 with two waits, without a stream", twice->Send("hi") = Nil & EndPoint->GetRetryAfter() = 7);
 
 		chat := Chat->New("qwen3", false);
 		stream := chat->Stream("weather?");
