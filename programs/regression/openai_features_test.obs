@@ -51,6 +51,7 @@ class MockReply {
 	@type : String;
 	@body : String;
 	@header : String;
+	@bad : Bool;
 
 	New(status : Int, body : String) {
 		@status := status;
@@ -64,6 +65,12 @@ class MockReply {
 		@body := body;
 	}
 
+	# send each '~' of the body as the byte 0xFF, which no UTF-8 holds
+	method : public : SetBadByte() ~ MockReply {
+		@bad := true;
+		return @self;
+	}
+
 	method : public : SetHeader(header : String) ~ MockReply {
 		@header := header;
 		return @self;
@@ -71,6 +78,13 @@ class MockReply {
 
 	method : public : Write(client : TCPSecureSocket) ~ Nil {
 		content := @body->ToByteArray();
+		if(@bad) {
+			each(i : content) {
+				if(content[i] = '~') {
+					content[i] := 255;
+				};
+			};
+		};
 		size := content->Size();
 		head := "HTTP/1.1 {$@status} X\r\nContent-Type: {$@type}\r\nContent-Length: {$size}\r\nConnection: close\r\n";
 		if(@header <> Nil) {
@@ -1080,6 +1094,12 @@ class OpenAIFeaturesTest {
 		if(path->Equals("/v1/responses/resp_kept") & verb->Equals("DELETE")) {
 			return MockReply->New(200, "{\"id\":\"resp_kept\",\"object\":\"response\",\"deleted\":false}");
 		};
+		if(path->Equals("/v1/responses/resp_zero") & verb->Equals("DELETE")) {
+			return MockReply->New(200, "{\"id\":\"resp_zero\",\"object\":\"response\",\"deleted\":0}");
+		};
+		if(path->Equals("/v1/responses/resp_blank") & verb->Equals("DELETE")) {
+			return MockReply->New(200, "");
+		};
 		if(path->Equals("/v1/responses/resp_err")) {
 			return MockReply->New(200, "{\"error\":{\"message\":\"it was not deleted\"}}");
 		};
@@ -1093,6 +1113,12 @@ class OpenAIFeaturesTest {
 			return MockReply->New(status, echoed)->SetHeader("X-Debug-Authorization: {$auth}");
 		};
 
+		if(path->Equals("/v1/audio/translations") & body->Find("m-bad-text") > -1) {
+			return MockReply->New(200, "text/plain", "hello ~ there")->SetBadByte();
+		};
+		if(path->Equals("/v1/audio/translations") & body->Find("m-good-text") > -1) {
+			return MockReply->New(200, "text/plain", "hello there");
+		};
 		if(path->Equals("/v1/audio/transcriptions")) {
 			return MockReply->New(200, TranscriptReply());
 		};
@@ -1583,6 +1609,10 @@ class OpenAIFeaturesTest {
 		Check("a delete the server says it did not do", <>deleted);
 		deleted := API.OpenAI.Responses.Conversations->Delete("conv_kept", "test-key");
 		Check("and a conversation's", <>deleted);
+		deleted := API.OpenAI.Responses.Response->Delete("resp_zero", "test-key");
+		Check("a delete answered with a number for the flag", <>deleted);
+		deleted := API.OpenAI.Responses.Response->Delete("resp_blank", "test-key");
+		Check("a delete answered with nothing", <>deleted);
 		uploaded := API.OpenAI.File->Create("error-200-upload.txt", "assistants", "x"->ToByteArray(), "test-key");
 		Check("an upload answered with an error", <>uploaded);
 
@@ -1931,6 +1961,11 @@ class OpenAIFeaturesTest {
 		Check("keywords are repeated", Has(form, "name=\"keywords[]\"\r\n\r\nObjeck") & Has(form, "name=\"keywords[]\"\r\n\r\nobc"));
 		Check("languages are repeated", Has(form, "name=\"languages[]\"\r\n\r\nen") & Has(form, "name=\"languages[]\"\r\n\r\nfr"));
 		Check("file and model", Has(form, "filename=\"a.wav\"") & Has(form, "name=\"model\"\r\n\r\ngpt-transcribe"));
+		sound := "pcm"->ToByteArray();
+		plain := Transcription->Translate("a.wav", sound, "m-good-text", "", "text", -1.0, "test-key");
+		Check("a plain text reply is the text", plain <> Nil & Same(plain, "hello there"));
+		plain := Transcription->Translate("a.wav", sound, "m-bad-text", "", "text", -1.0, "test-key");
+		Check("bytes that are not UTF-8 are no text", plain = Nil);
 		Check("transcript", reply <> Nil & Same(At(reply, "text"), "hello objeck") & Same(At(reply, "languages/0/code"), "en"));
 		text := Transcription->Transcribe("a.wav", audio, "gpt-transcribe", "test-key");
 		Check("transcript text", Same(text, "hello objeck"));

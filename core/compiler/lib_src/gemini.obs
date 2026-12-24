@@ -1099,14 +1099,18 @@ EndPoint->SetCertificate("gateway.pem");
 			code := response->GetCode();
 			success := code >= 200 & code < 300;
 			if(success) {
-				# a success status can still carry an error, and nothing else reads a start's body
-				said := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
-				if(said = Nil | said->GetType() <> JsonElement->JsonType->OBJECT) {
+				# a success status can still carry an error, and nothing else reads a start's body: it goes on
+				# with no body, or with a JSON object that reports none
+				text := API.Google.Gemini.OAuthEndPoint->ResponseText(response);
+				if(text->Trim()->IsEmpty()) {
 					return true;
 				};
-				error_json := said->Get("error");
-				if(error_json = Nil | error_json->IsNull()) {
-					return true;
+				said := System.Utility.StrictJson->Parse(text);
+				if(said <> Nil & said->GetType() = JsonElement->JsonType->OBJECT) {
+					error_json := said->Get("error");
+					if(error_json = Nil | error_json->IsNull()) {
+						return true;
+					};
 				};
 			};
 
@@ -1597,12 +1601,31 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			if(response->GetCode() >= 400) {
+			code := response->GetCode();
+			if(code >= 400) {
 				ReadReply(response, false, key, Nil);
 				return Nil;
 			};
 
-			return StrikeLines(API.Google.Gemini.OAuthEndPoint->ResponseText(response), key);
+			# only a success carries the results: a redirect's body is not them
+			if(code < 200 | code >= 300) {
+				SetLastError("HTTP {$code}, redirects are not followed");
+				return Nil;
+			};
+
+			content := response->GetContent();
+			if(content = Nil) {
+				return "";
+			};
+
+			# the results are what was asked for, so bytes that cannot be read as text are a failure and no text
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				SetLastError("the download holds a NUL byte or bytes that are not UTF-8");
+				return Nil;
+			};
+
+			return StrikeLines(text, key);
 		}
 
 		# downloaded results are JSON Lines, each a reply or an error that may echo the key. A line

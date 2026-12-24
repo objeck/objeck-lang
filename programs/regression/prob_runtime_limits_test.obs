@@ -195,6 +195,7 @@ class ProbRuntimeLimitsTest {
 			Check(Picked(mode, true, [0.0, -1.0], [nan, 0.5]) = -1, "mode {$mode}: ChooseLog with a probability that is not a number");
 			Check(Picked(mode, true, [0.0, -1.0], [-0.5, 0.5]) = -1, "mode {$mode}: ChooseLog with a negative probability");
 			Check(Picked(mode, true, [0.0, -1.0], [inf, 0.5]) = -1, "mode {$mode}: ChooseLog with an infinite probability");
+			Check(Picked(mode, true, [ninf, 0.0], [inf, 1.0]) = -1, "mode {$mode}: ChooseLog with an infinite probability of what cannot happen");
 			Check(Picked(mode, true, [0.0, nan], [0.5, 0.5]) = -1, "mode {$mode}: ChooseLog with a logarithm that is not a number");
 			Check(Picked(mode, true, [0.0, inf], [0.5, 0.5]) = -1, "mode {$mode}: ChooseLog with an infinite logarithm");
 			Check(Picked(mode, true, [0.0], [0.5, 0.5]) = -1, "mode {$mode}: ChooseLog with sizes that differ");

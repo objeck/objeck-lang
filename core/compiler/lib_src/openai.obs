@@ -134,7 +134,16 @@ if(reply <> Nil) { reply->Get("text")->GetString()->PrintLine(); };
 					return Nil;
 				};
 
-				return ResponseText(response);
+				# the body is the transcript, so bytes that cannot be read as text are a failure and no transcript
+				content := response->GetContent();
+				if(content = Nil) {
+					return "";
+				};
+				text := JsonParser->BytesToReplyText(content);
+				if(text = Nil) {
+					SetLastError("the transcript holds a NUL byte or bytes that are not UTF-8");
+				};
+				return text;
 			};
 
 			reply_json := ReadKind(response, "transcription");
@@ -1393,12 +1402,9 @@ Response->Delete("resp_123", token);
 ```
 		~#
 		function : Delete(id : String, token : String) ~ Bool {
-			response := Transmit("DELETE", "/responses/{$id}", Nil, "application/json", token, Nil);
-			if(NoReply(response)) {
-				return false;
-			};
-
-			return <>HttpFailed(response) & <>ReportsError(response);
+			gone := ReadKind(Transmit("DELETE", "/responses/{$id}", Nil, "application/json", token, Nil), "deleted");
+			deleted := TextMember(gone, "deleted");
+			return deleted <> Nil & deleted->Equals("true");
 		}
 
 		#~
@@ -13072,12 +13078,6 @@ seconds := EndPoint->GetRetryAfter();
 			error_json := json->Get("error");
 			if(error_json <> Nil & <>error_json->IsNull()) {
 				SetLastError(ParseErrorMessage(json));
-				return true;
-			};
-
-			flag := TextMember(json, "deleted");
-			if(flag <> Nil & flag->Equals("false")) {
-				SetLastError("the server answered that it did not delete it");
 				return true;
 			};
 			return false;

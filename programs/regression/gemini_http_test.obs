@@ -96,7 +96,9 @@ class GeminiHttpTest {
 	# true to end the reply to a start request before the blank line of its head
 	@cut_head : static : Bool;
 	# a start answered with a success status, an upload address and an error
-	@start_error : static : Bool;
+	@start_error : static : String;
+	# send each '~' of the next queued reply as the byte 0xFF, which no UTF-8 holds
+	@bad_byte : static : Bool;
 	# header lines put ahead of the others in every reply
 	@head : static : String;
 	@say : static : String;
@@ -186,6 +188,14 @@ class GeminiHttpTest {
 		};
 
 		content := reply->ToByteArray();
+		if(@bad_byte) {
+			@bad_byte := false;
+			each(i : content) {
+				if(content[i] = '~') {
+					content[i] := 255;
+				};
+			};
+		};
 		status := "HTTP/1.1 {$code} Reply\r\nContent-Type: {$type}\r\n";
 		size := content->Size();
 		tail_text := @tail_text;
@@ -310,7 +320,7 @@ class GeminiHttpTest {
 			return;
 		};
 		extra := location->IsEmpty() ? "" : "X-Goog-Upload-URL: {$location}\r\n";
-		reply := @start_error ? J("{'error':{'code':500,'message':'the start was not kept','status':'INTERNAL'}}") : "";
+		reply := @start_error <> Nil ? J(@start_error) : "";
 		Answer(client, 200, extra, reply);
 	}
 
@@ -352,7 +362,7 @@ class GeminiHttpTest {
 		@session_open := false;
 		@uploaded := Nil;
 		@start_code := 0;
-		@start_error := false;
+		@start_error := Nil;
 		@finalize_code := 0;
 		@upload_url := Nil;
 		@start_redirect := Nil;
@@ -1573,8 +1583,16 @@ class GeminiHttpTest {
 
 		# the file is not sent after a start that says it failed
 		ResetUpload();
-		@start_error := true;
+		@start_error := "{'error':{'code':500,'message':'the start was not kept','status':'INTERNAL'}}";
 		Fails("a start that reports an error under a success status", "the start was not kept", 1);
+
+		ResetUpload();
+		@start_error := "{'error':";
+		Fails("a start answered with half a reply", "Upload start failed", 1);
+
+		ResetUpload();
+		@start_error := "[]";
+		Fails("a start answered with no object", "Upload start failed", 1);
 
 		ResetUpload();
 		@finalize_code := 400;
@@ -2418,6 +2436,23 @@ class GeminiHttpTest {
 			Has("downloaded", text, "line");
 			Same("download path", Path(1), "/download/v1beta/files/out1:download");
 			Same("as media", Query(1), "alt=media");
+		};
+
+		# only a success that reads as text is a download
+		Reset();
+		Push(200, "{'name':'batches/b3','done':true,'response':{'responsesFile':'files/out1'}}");
+		held := GeminiBatch->Get("b3", "test-key");
+		Check("a batch to download from", held <> Nil);
+		if(held <> Nil) {
+			Push(200, "{'line':'~'}");
+			@bad_byte := true;
+			text := held->DownloadResponses("test-key");
+			Check("a download that is not UTF-8 is no text", text = Nil);
+			Has("and says why", EndPoint->GetLastError(), "not UTF-8");
+			Push(307, "{'line':'moved'}");
+			text := held->DownloadResponses("test-key");
+			Check("a redirect's body is no download", text = Nil);
+			Has("and says so", EndPoint->GetLastError(), "redirect");
 		};
 
 		Reset();

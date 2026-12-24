@@ -899,8 +899,8 @@ value->AsInt()->PrintLine();        # 3
 			each(i : size) {
 				w := probabilities[i];
 				log := log_probabilities[i];
-				if(w < 0.0 | w <> w | log <> log | log = Float->Inf()) {
-					Runtime->Raise(ProbError->New("a probability cannot be negative or not a number"));
+				if(w < 0.0 | w <> w | w = Float->Inf() | log <> log | log = Float->Inf()) {
+					Runtime->Raise(ProbError->New("a probability cannot be negative or not a number, nor infinite"));
 				};
 
 				# an outcome whose logarithm says it cannot happen is never drawn, whatever its probability says
