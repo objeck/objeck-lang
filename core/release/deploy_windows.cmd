@@ -126,7 +126,7 @@ copy ..\lib\*.obl %TARGET%\lib
 copy ..\lib\*.ini %TARGET%\lib
 
 REM update version information
-powershell.exe -executionpolicy remotesigned -file  update_version.ps1
+powershell.exe -NoProfile -executionpolicy remotesigned -file update_version.ps1
 if errorlevel 1 (
 	echo.
 	echo ============================================================
@@ -746,7 +746,7 @@ if "%NUGET_EXE%"=="" (
 )
 if "%NUGET_EXE%"=="" (
 	echo nuget.exe not found in VS or PATH - downloading from nuget.org...
-	powershell -Command "Invoke-WebRequest -Uri 'https://dist.nuget.org/win-x86-commandline/latest/nuget.exe' -OutFile '%TEMP%\nuget.exe' -UseBasicParsing" 2>nul
+	powershell -NoProfile -Command "Invoke-WebRequest -Uri 'https://dist.nuget.org/win-x86-commandline/latest/nuget.exe' -OutFile '%TEMP%\nuget.exe' -UseBasicParsing" 2>nul
 	if exist "%TEMP%\nuget.exe" set NUGET_EXE=%TEMP%\nuget.exe
 )
 if "%NUGET_EXE%"=="" (
@@ -774,7 +774,7 @@ if %NUGET_ATTEMPT% geq %NUGET_MAX_ATTEMPTS% (
 	exit /b 1
 )
 echo NuGet restore attempt %NUGET_ATTEMPT% of %NUGET_MAX_ATTEMPTS% failed ^(transient nuget.org error?^) - retrying in 15s...
-powershell -Command "Start-Sleep -Seconds 15" >nul 2>&1
+powershell -NoProfile -Command "Start-Sleep -Seconds 15" >nul 2>&1
 goto nuget_restore_retry
 :nuget_restore_ok
 
@@ -801,7 +801,7 @@ if %NUGET_ATTEMPT% geq %NUGET_MAX_ATTEMPTS% (
 	exit /b 1
 )
 echo NuGet install attempt %NUGET_ATTEMPT% of %NUGET_MAX_ATTEMPTS% failed - retrying in 15s...
-powershell -Command "Start-Sleep -Seconds 15" >nul 2>&1
+powershell -NoProfile -Command "Start-Sleep -Seconds 15" >nul 2>&1
 goto qnn_package_retry
 :qnn_package_installed
 for %%d in (onnxruntime_providers_qnn.dll QnnCpu.dll QnnDsp.dll QnnGpu.dll QnnHtp.dll) do (
@@ -1080,7 +1080,7 @@ if [%1] == [x64] (
 	if exist ..\..\docs\api.zip (
 		echo ARM64 does not run code_doc - using the pre-built API docs
 		mkdir %TARGET%\doc\api
-		powershell -Command "Expand-Archive -Path '..\..\docs\api.zip' -DestinationPath '%TARGET%\doc' -Force"
+		powershell -NoProfile -Command "Expand-Archive -Path '..\..\docs\api.zip' -DestinationPath '%TARGET%\doc' -Force"
 		if errorlevel 1 (
 			echo.
 			echo ============================================================
@@ -1103,7 +1103,7 @@ if [%1] == [x64] (
 REM Verify the native-library closure before producing an artifact. x64 can use
 REM LoadLibrary directly. ARM64 is cross-compiled on an x64 runner, so the script
 REM uses dumpbin to walk imports and require every non-system dependency locally.
-powershell.exe -executionpolicy remotesigned -file verify_native_libs.ps1 -DeployDir %TARGET% -TargetArchitecture %1
+powershell.exe -NoProfile -executionpolicy remotesigned -file verify_native_libs.ps1 -DeployDir %TARGET% -TargetArchitecture %1
 if errorlevel 1 (
 	echo.
 	echo ============================================================

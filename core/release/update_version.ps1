@@ -1,3 +1,8 @@
+# every path below is relative to this folder, wherever the script is started from; and a file
+# that cannot be read stops the run instead of leaving the version half stamped
+$ErrorActionPreference = 'Stop'
+Set-Location -LiteralPath $PSScriptRoot
+
 # strings
 $year_end = "2026"
 $month_end = "12"

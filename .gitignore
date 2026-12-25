@@ -287,3 +287,9 @@ sign-staging/
 core/compiler/Release-Sys/
 # the one assembly listing that is committed: the golden of check_select_label_order.py
 !programs/regression/select_label_order.golden.obm
+
+# left by a regression test that was stopped before it cleaned up
+programs/regression/*-cert.pem
+programs/regression/*-key.pem
+programs/regression/ai_hub_test_*/
+programs/regression/*.bin.part
