@@ -3599,14 +3599,15 @@ if(stream <> Nil) {
 				if(events <> Nil) {
 					status := events->GetStatusCode();
 				};
-				API.OpenAI.EndPoint->SetLastReply(status, API.OpenAI.EndPoint->StruckHeaders(client->GetResponseHeaders(), token));
+				headers := client->GetResponseHeaders();
+				API.OpenAI.EndPoint->SetLastReply(status, API.OpenAI.EndPoint->StruckHeaders(headers, token));
 
 				# a refusal for want of a quota is told by its body, which is read for the statuses that are retried
 				refused : String := Nil;
 				if(events <> Nil & (status = 429 | status = 503)) {
 					refused := events->ReadErrorBody(65536);
 				};
-				delay := API.OpenAI.EndPoint->RetryDelay(status, attempt, refused);
+				delay := API.OpenAI.EndPoint->RetryDelay(status, attempt, refused, headers);
 				if(delay >= 0) {
 					events->Close();
 					attempt += 1;
@@ -6725,13 +6726,13 @@ choice->GetMessage()->GetSecond()->PrintLine();
 		@param messages JSON array of message objects
 		@param tools JSON array of tool definitions, or Nil
 		@param max_tokens maximum number of completion tokens, -1 to omit
-		@param reasoning_effort how much to reason
+		@param reasoning_effort how much to reason. With tools, gpt-6-luna takes only NONE here.
 		@param token API token
 		@return completion response, or Nil on an error (see GetLastError)
 
 ```
 result := Completion->CompleteWithTools("gpt-6-luna", messages, tools, -1,
-  API.OpenAI.Responses.ReasoningEffort->LOW, token);
+  API.OpenAI.Responses.ReasoningEffort->NONE, token);
 ```
 		~#
 		function : CompleteWithTools(model : String, messages : JsonElement, tools : JsonElement, max_tokens : Int,
@@ -6766,13 +6767,13 @@ while(stream <> Nil & stream->HasNext()) {
 		@param messages JSON array of message objects
 		@param tools JSON array of tool definitions, or Nil
 		@param max_tokens maximum number of completion tokens, -1 to omit
-		@param reasoning_effort how much to reason; NA omits it
+		@param reasoning_effort how much to reason; NA omits it. With tools, gpt-6-luna takes only NONE here.
 		@param token API token
 		@return stream, or Nil on an error (see GetLastError)
 
 ```
 stream := Completion->StreamWithTools("gpt-6-luna", messages, tools, -1,
-  API.OpenAI.Responses.ReasoningEffort->NA, token);
+  API.OpenAI.Responses.ReasoningEffort->NONE, token);
 calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 ```
 		~#
@@ -12691,7 +12692,7 @@ EndPoint->SetMaxRetries(0);
 
 		#~
 		Sets the longest wait before a retry, in milliseconds (default 60000). A reply that asks for a longer
-		wait is not retried: the error is returned and GetRetryAfter() holds the wait.
+		wait is not retried: the error is returned and GetRetryAfter() holds the wait. Nor is one whose Retry-After is a date.
 		@param delay_ms longest wait
 
 ```
@@ -12761,17 +12762,63 @@ seconds := EndPoint->GetRetryAfter();
 ```
 		~#
 		function : GetRetryAfter() ~ Int {
-			value := GetResponseHeader("retry-after");
+			wait := WaitMillis(GetResponseHeader("retry-after"));
+			return wait < 0 ? -1 : (wait + 999) / 1000;
+		}
+
+		# the milliseconds a 'Retry-After' value of seconds asks for, or -1
+		function : private : WaitMillis(value : String) ~ Int {
 			if(value = Nil) {
 				return -1;
 			};
 
 			value := value->Trim();
-			if(value->IsEmpty() | <>value->Get(0)->IsDigit()) {
+			if(value->IsEmpty()) {
 				return -1;
 			};
 
-			return value->ToInt();
+			# digits, and perhaps a fraction, and nothing else: of '0, 120' neither number is the wait
+			point := -1;
+			each(i : value) {
+				c := value->Get(i);
+				if(c = '.' & point < 0 & i > 0) {
+					point := i;
+				}
+				else if(<>(c >= '0' & c <= '9')) {
+					return -1;
+				};
+			};
+
+			# a part of a second, in milliseconds; what is left of one is waited out, never cut off
+			part := 0;
+			if(point >= 0) {
+				scale := 100;
+				rest := false;
+				for(i := point + 1; i < value->Size(); i += 1;) {
+					digit := value->Get(i)->As(Int) - '0'->As(Int);
+					if(scale > 0) {
+						part += digit * scale;
+						scale /= 10;
+					}
+					else if(digit > 0) {
+						rest := true;
+					};
+				};
+				if(rest) {
+					part += 1;
+				};
+				value := value->SubString(0, point);
+			};
+
+			first := 0;
+			while(first < value->Size() - 1 & value->Get(first) = '0') {
+				first += 1;
+			};
+			value := value->SubString(first, value->Size() - first);
+
+			# more digits than any wait has: as long as can be asked for, not a number that wrapped
+			seconds := value->Size() > 9 ? 999999999 : value->ToInt();
+			return seconds * 1000 + part;
 		}
 
 		#~
@@ -12840,10 +12887,10 @@ seconds := EndPoint->GetRetryAfter();
 			names := headers->GetKeys();
 			each(i : names) {
 				name := names->Get(i);
-				# a key this short may be the very digits of a count, so a value that is a count or a span of
-				# time is kept as it came. Anything else is struck, whatever the header is named
+				# a key this short may be the very digits of a count, so a count or a span of time is kept as
+				# it came, in a header that carries one. Anything else is struck, whatever the header is named
 				value := headers->Find(name);
-				if(key <> Nil & key->Size() < 4 & IsCountOrSpan(value)) {
+				if(key <> Nil & key->Size() < 4 & CarriesCount(name) & IsCountOrSpan(value)) {
 					struck->Insert(name, value);
 				}
 				else {
@@ -12859,10 +12906,11 @@ seconds := EndPoint->GetRetryAfter();
 		@param status HTTP status of the reply
 		@param attempt number of retries already made
 		@param body reply body, or Nil
+		@param headers reply headers as they came, or Nil
 		@return milliseconds to wait, or -1 to give up
 		@hidden
 		~#
-		function : RetryDelay(status : Int, attempt : Int, body : String) ~ Int {
+		function : RetryDelay(status : Int, attempt : Int, body : String, headers : Hash<String, String>) ~ Int {
 			if((status <> 429 & status <> 503) | attempt >= GetMaxRetries()) {
 				return -1;
 			};
@@ -12871,14 +12919,19 @@ seconds := EndPoint->GetRetryAfter();
 				return -1;
 			};
 
-			after := GetRetryAfter();
-			if(after >= 0) {
-				delay := after * 1000;
-				if(delay > GetMaxRetryDelay()) {
+			asked : String := Nil;
+			if(headers <> Nil) {
+				asked := headers->Find("retry-after");
+			};
+			if(asked <> Nil) {
+				# a date, or anything else that is not a number of seconds, is a wait that cannot be
+				# measured here, so the request is not sent again before it
+				after := WaitMillis(asked);
+				if(after < 0 | after > GetMaxRetryDelay()) {
 					return -1;
 				};
 
-				return delay;
+				return after;
 			};
 
 			delay := 1000;
@@ -12940,9 +12993,10 @@ seconds := EndPoint->GetRetryAfter();
 				if(response <> Nil) {
 					status := response->GetCode();
 				};
-				SetLastReply(status, StruckHeaders(client->GetResponseHeaders(), token));
+				headers := client->GetResponseHeaders();
+				SetLastReply(status, StruckHeaders(headers, token));
 
-				delay := RetryDelay(status, attempt, ResponseText(response));
+				delay := RetryDelay(status, attempt, ResponseText(response), headers);
 				if(delay >= 0) {
 					attempt += 1;
 					System.Concurrency.Thread->Sleep(delay);
@@ -12955,6 +13009,29 @@ seconds := EndPoint->GetRetryAfter();
 			};
 
 			return response;
+		}
+
+		function : private : CarriesCount(name : String) ~ Bool {
+			lower := name->ToLower();
+			if(lower->Equals("retry-after") | lower->Equals("retry-after-ms") | lower->Equals("content-length") |
+					lower->Equals("openai-processing-ms")) {
+				return true;
+			};
+
+			# whole names: a header only named like a count may say anything
+			kinds := ["limit", "remaining", "reset"];
+			units := ["requests", "tokens", "project-tokens"];
+			each(i : kinds) {
+				kind := kinds[i];
+				each(j : units) {
+					unit := units[j];
+					if(lower->Equals("x-ratelimit-{$kind}-{$unit}")) {
+						return true;
+					};
+				};
+			};
+
+			return false;
 		}
 
 		# digits, and after them the letters and points a span such as '6m0s' or '1.5ms' is written with

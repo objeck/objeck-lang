@@ -1129,6 +1129,14 @@ attrib->GetName()->PrintLine();
 			@name := name;
 		}
 
+		# the value as it was set, with the spaces around it, for the writer
+		#~
+		@hidden
+		~#
+		method : public : GetRawValue() ~ String {
+			return @value ?? "";
+		}
+
 		#~
 		Gets the attribute value as it appeared in the source: entity
 		references such as &amp;amp; are NOT decoded. Use GetDecodedValue
@@ -1170,7 +1178,9 @@ if(parser->Parse()) {
 		}
 
 		#~
-		Sets the attribute value
+		Sets the attribute value. Plain text is fine: a quote, a '<' or an '&' is encoded when
+		the element is written. A reference already in the value, such as &amp;amp;, is written
+		as it is.
 		@param value attribute value
 
 ```
@@ -1659,6 +1669,92 @@ elem->ToString()->PrintLine();
 			return input;
 		}
 
+		# Writes an attribute value between double quotes. A value is held as it appears in a
+		# document, so a reference already in it (&amp; &lt; &gt; &quot; &apos; &#38; &#x26;) is
+		# written as it is, which keeps a parsed document the same. A quote, a '<' or an '&'
+		# that starts no reference would make the document invalid, so each of those is encoded.
+		function : private : EncodeAttribute(value : String, out : String) ~ Nil {
+			size := value->Size();
+			each(i : size) {
+				c := value->Get(i);
+				if(c = '"') {
+					out->Append("&quot;");
+				}
+				else if(c = '<') {
+					out->Append("&lt;");
+				}
+				else if(c = '&' & <>IsReference(value, i + 1)) {
+					out->Append("&amp;");
+				}
+				else {
+					out->Append(c);
+				};
+			};
+		}
+
+		# true when the text at 'start', just past an '&', finishes a predefined or numeric reference
+		function : private : IsReference(value : String, start : Int) ~ Bool {
+			size := value->Size();
+			end := start;
+			# a reference may have any number of digits (&#00000000065; is 'A'), so the scan ends at
+			# the first character that no reference holds
+			while(end < size) {
+				c := value->Get(end);
+				if(<>((c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9') | c = '#')) {
+					break;
+				};
+				end += 1;
+			};
+
+			if(end >= size) {
+				return false;
+			};
+			if(value->Get(end) <> ';' | end = start) {
+				return false;
+			};
+
+			name := value->SubString(start, end - start);
+			if(name->Equals("amp") | name->Equals("lt") | name->Equals("gt") |
+					name->Equals("quot") | name->Equals("apos")) {
+				return true;
+			};
+
+			if(name->Get(0) <> '#' | name->Size() < 2) {
+				return false;
+			};
+			hex := name->Get(1) = 'x';
+			first := hex ? 2 : 1;
+			if(first >= name->Size()) {
+				return false;
+			};
+			code := 0;
+			for(i := first; i < name->Size(); i += 1;) {
+				c := name->Get(i);
+				digit := -1;
+				if(c >= '0' & c <= '9') {
+					digit := c->As(Int) - '0'->As(Int);
+				}
+				else if(hex & c >= 'a' & c <= 'f') {
+					digit := c->As(Int) - 'a'->As(Int) + 10;
+				}
+				else if(hex & c >= 'A' & c <= 'F') {
+					digit := c->As(Int) - 'A'->As(Int) + 10;
+				};
+				if(digit < 0) {
+					return false;
+				};
+				code := code * (hex ? 16 : 10) + digit;
+				# past the last character there is, before the number could overflow
+				if(code > 0x10FFFF) {
+					return false;
+				};
+			};
+
+			# a reference to what XML 1.0 has no character for (&#0;) makes a document no parser reads
+			return code = 9 | code = 10 | code = 13 | (code >= 0x20 & code <= 0xD7FF) |
+				(code >= 0xE000 & code <= 0xFFFD) | code >= 0x10000;
+		}
+
 		#~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 		# serializes an element
 		# into a string
@@ -1692,7 +1788,7 @@ elem->ToString()->PrintLine();
 						input->Append(key);
 						input->Append('=');
 						input->Append('"');
-						input->Append(attrib->GetValue());
+						EncodeAttribute(attrib->GetRawValue(), input);
 						input->Append('"');
 					};
 				};

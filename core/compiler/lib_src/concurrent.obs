@@ -25,7 +25,7 @@ Structured concurrency and synchronization on the stock Thread model: TaskScope 
 bundle System.Concurrency {
   #~
   A single child task: runs a captured closure on its own Thread, storing the result
-  (or, by convention, an error value) and a completion flag.
+  (a TaskError when the body failed) and a completion flag.
   ~#
   class Task from Thread {
     @fn     : FuncRef<System.Base>;
@@ -52,6 +52,47 @@ bundle System.Concurrency {
     method : public : IsDone() ~ Bool { return @done; }
     #~ True only if the body actually executed (false if boundary-cancelled). ~#
     method : public : DidRun() ~ Bool { return @ran; }
+  }
+
+  #~
+  How a task body reports that it failed: return one of these instead of a result, and
+  TaskScope->FirstError() finds it.
+  ```
+fn := FuncRef->New(\() ~ System.Base : () => { return TaskError->New("no data"); })<System.Base>;
+scope->Spawn(fn);
+scope->JoinAll();
+error := scope->FirstError();
+if(error <> Nil) {
+  error->As(TaskError)->GetMessage()->PrintLine(); # no data
+};
+  ```
+  ~#
+  class TaskError {
+    @message : String;
+
+    #~
+    Creates a task error
+    @param message why the task failed
+    ~#
+    New(message : String) {
+      @message := message;
+    }
+
+    #~
+    Why the task failed
+    @return the message
+    ~#
+    method : public : GetMessage() ~ String {
+      return @message;
+    }
+
+    #~
+    The message
+    @return the message
+    ~#
+    method : public : ToString() ~ String {
+      return @message;
+    }
   }
 
   #~
@@ -103,9 +144,28 @@ bundle System.Concurrency {
       each(i : @tasks) { @tasks->Get(i)->Join(); };
     }
 
-    #~ The first child error observed (by convention, a non-Nil result a body chose to
-       report as an error). Nil if none. ~#
-    method : public : FirstError() ~ System.Base { return Nil; }
+    #~
+    The first failure among the children that have finished, in the order they were spawned.
+    A body reports a failure by returning a TaskError. Call it after JoinAll() to see them all.
+    @return the TaskError, Nil when no finished task returned one
+    ~#
+    method : public : FirstError() ~ System.Base {
+      error : System.Base;
+      critical(@mutex) {
+        each(i : @tasks) {
+          task := @tasks->Get(i);
+          if(error = Nil & task->IsDone()) {
+            result := task->GetResult();
+            if(result <> Nil) {
+              if(result->TypeOf(TaskError)) {
+                error := result;
+              };
+            };
+          };
+        };
+      };
+      return error;
+    }
   }
 
   #~

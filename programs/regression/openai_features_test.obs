@@ -978,6 +978,36 @@ class OpenAIFeaturesTest {
 				@attempts += 1;
 				return MockReply->New(429, "{\"error\":{\"message\":\"Come back later\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 3600");
 			};
+			if(body->Find("m-zeros") > -1) {
+				@attempts += 1;
+				if(@attempts = 1) {
+					return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 0000000000");
+				};
+				return MockReply->New(200, OkReply());
+			};
+			if(body->Find("m-list") > -1) {
+				@attempts += 1;
+				return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 0, 120");
+			};
+			if(body->Find("m-twice") > -1) {
+				@attempts += 1;
+				return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 120\r\nRetry-After: 0");
+			};
+			if(body->Find("m-part") > -1) {
+				@attempts += 1;
+				if(@attempts = 1) {
+					return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 0.5");
+				};
+				return MockReply->New(200, OkReply());
+			};
+			if(body->Find("m-date") > -1) {
+				@attempts += 1;
+				return MockReply->New(503, "{\"error\":{\"message\":\"Later\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: Wed, 21 Oct 2037 07:28:00 GMT");
+			};
+			if(body->Find("m-huge") > -1) {
+				@attempts += 1;
+				return MockReply->New(503, "{\"error\":{\"message\":\"Later\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: 18446744073709552");
+			};
 			if(body->Find("m-overload") > -1) {
 				@attempts += 1;
 				return MockReply->New(503, "{\"error\":{\"message\":\"Overloaded\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: 0");
@@ -1451,6 +1481,48 @@ class OpenAIFeaturesTest {
 		@attempts := 0;
 		Check("a long Retry-After is Nil", ResponseRequest->New("m-wait", "x")->Send("test-key") = Nil);
 		Check("and not waited for", @attempts = 1 & EndPoint->GetRetryAfter() = 3600);
+
+		@attempts := 0;
+		response := ResponseRequest->New("m-zeros", "x")->Send("test-key");
+		Check("a wait written with leading zeros is its number", response <> Nil & @attempts = 2 & EndPoint->GetRetryAfter() = -1);
+
+		@attempts := 0;
+		Check("two waits in one header are Nil", ResponseRequest->New("m-list", "x")->Send("test-key") = Nil);
+		Check("and neither is taken", @attempts = 1 & EndPoint->GetRetryAfter() = -1);
+		@attempts := 0;
+		Check("so are two headers", ResponseRequest->New("m-twice", "x")->Send("test-key") = Nil);
+		Check("and the later one is not taken alone", @attempts = 1);
+		@attempts := 0;
+		response := ResponseRequest->New("m-part", "x")->Send("test-key");
+		Check("a wait with a fraction is waited for", response <> Nil & @attempts = 2);
+
+		# a part of a second is a part of a second, under a cap shorter than one
+		EndPoint->SetMaxRetryDelay(750);
+		@attempts := 0;
+		response := ResponseRequest->New("m-part", "x")->Send("test-key");
+		Check("half a second fits a cap of 750 milliseconds", response <> Nil & @attempts = 2);
+		headers := Collection.Hash->New()<String, String>;
+		headers->Insert("retry-after", "0.5");
+		Check("and is half a second", EndPoint->RetryDelay(429, 0, Nil, headers) = 500);
+		headers := Collection.Hash->New()<String, String>;
+		headers->Insert("retry-after", "0.0005");
+		Check("less than a millisecond is one", EndPoint->RetryDelay(429, 0, Nil, headers) = 1);
+		EndPoint->SetMaxRetryDelay(60000);
+
+		# a wait that cannot be measured, or is past the cap, is not cut short
+		@attempts := 0;
+		Check("a wait given as a date is Nil", ResponseRequest->New("m-date", "x")->Send("test-key") = Nil);
+		Check("and is not sent early", @attempts = 1);
+		@attempts := 0;
+		Check("a wait too large to count in milliseconds is Nil", ResponseRequest->New("m-huge", "x")->Send("test-key") = Nil);
+		Check("and is not sent again", @attempts = 1);
+
+		# a key that spells the wait: the header is struck for the caller, and still obeyed
+		@attempts := 0;
+		Check("a wait that spells the key is Nil", ResponseRequest->New("m-wait", "x")->Send("3600") = Nil);
+		Check("and is not sent again either", @attempts = 1);
+		@attempts := 0;
+		Check("nor is a stream", ResponseRequest->New("m-wait", "x")->Stream("3600") = Nil & @attempts = 1);
 
 		@attempts := 0;
 		ResponseRequest->New("m-overload", "x")->Send("test-key");

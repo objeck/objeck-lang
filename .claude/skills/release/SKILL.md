@@ -41,6 +41,40 @@ If either is `Running`, ask the maintainer to stop it; stopping and restarting t
 
 **Never attempt mid-release CI fixes.** If a build failure is discovered after the tag is pushed, stop and tell the user. Two releases (v2026.5.0 and v2026.5.1) were broken by attempting on-the-fly CI patches. The correct recovery is: fix on master, delete the bad tag, re-tag.
 
+## While features are being built
+
+Most of v2026.12.1's review findings came out at release time, after several features had
+merged into one large pull request. These rules apply from the first feature of a release,
+not from the release itself.
+
+1. **Review each feature before it merges.** Every feature branch gets its own Codex review
+   before it goes into the release branch, with the same neutral brief (`qa-brief.md`) and
+   `v<PREVIOUS>` replaced by the branch's merge base:
+   ```bash
+   BASE=$(git merge-base origin/master <branch>)
+   sed -e "s/<VERSION>/$VERSION/g" -e "s/v<PREVIOUS>/$BASE/g" .claude/skills/release/qa-brief.md
+   ```
+   Replace its "Earlier rounds" section with this branch's facts, or leave it out. A HOLD
+   keeps the branch out until it is fixed and reviewed again, or the maintainer says otherwise.
+2. **Write the bad-input tests with the feature.** Anything that reads what it did not make (a
+   server's reply, a file, a tape, a command line) is tested with input that is cut short, of
+   the wrong type, repeated, over-long, an error after a success, and, where there are secrets,
+   one that echoes them back. A test with only well-behaved input does not finish a feature.
+   When a review finds a bug, look for its whole class, everywhere the same logic appears,
+   before fixing the one case.
+3. **Run macOS and ARM64 during development.** `verify_platform.sh` / `.cmd` runs on every
+   feature branch that touches `core/vm`, `core/compiler`, a native library or a test runner,
+   before it merges. The machines sleep: ask the maintainer to wake them; do not defer the run
+   to the release.
+4. **Set a feature freeze.** The maintainer names the date. After it, the release branch takes
+   only fixes for findings and failures; a new feature waits for the next release.
+5. **Agree the blocking bar before the first release gate.** Write down, with the maintainer,
+   what holds the release (for example: a crash, lost or corrupted data, a leaked secret, or a
+   wrong result in normal use or with a real provider) and what is listed as a known issue (for
+   example: a case only a constructed server reply reaches). The bar is for reading a
+   verdict. It does **not** go into the reviewer's brief, and it does not overrule a HOLD: a
+   finding under the bar is taken to the maintainer, who decides.
+
 ## The release train: gates before anything is tagged
 
 The steps below start at "resolve the version". Everything that decides whether a
@@ -154,6 +188,8 @@ or a critical problem.
      blocks: the reviewer decides. Report its verdict as given.
    - **Check each finding against the code**, then fix it with a test that fails on
      the old code, and run the review again on the new commit.
+   - **Sort the findings by the bar agreed beforehand** (rule 5 above). Fix what holds the
+     release; show the maintainer what would be listed as a known issue instead.
    - **Never overrule a Codex HOLD.** If a finding looks wrong, or the rounds keep holding
      on small things, take it to the maintainer.
    - **Check every Gemini claim, then judge it.** On v2026.12.1 its first ten blocking

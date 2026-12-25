@@ -2746,7 +2746,7 @@ bundle Web.HTTP {
 
 			# every upload URL a reply names is a grant its reader has to know of
 			if(name->Equals("content-encoding") | name->Equals("content-length") |
-					name->Equals("x-goog-upload-url")) {
+					name->Equals("x-goog-upload-url") | name->Equals("retry-after")) {
 				return "{$earlier}, {$value}";
 			};
 
@@ -2833,6 +2833,19 @@ bundle Web.HTTP {
 		# status of the head, which a 2xx would make look like a success
 		function : BodyFailed() ~ Response {
 			return Response->New(0, 0, "the response body was cut short or malformed");
+		}
+
+		# The response of a request whose connection never opened: refused, no such host, or a
+		# TLS handshake that failed. Only the host and port are named, since a path or query can
+		# carry a key.
+		function : ConnectFailed(address : String, port : Int, error : String) ~ Response {
+			reason := "could not connect to {$address}:{$port}";
+			if(error <> Nil) {
+				if(error->Size() > 0) {
+					reason += ": {$error}";
+				};
+			};
+			return Response->New(0, 0, reason);
 		}
 
 		# The status line of a response, read byte by byte so that nothing is lost on the way (the

@@ -5,7 +5,7 @@ Copyright (c) 2024 Randy Hollines
 use Web.HTTP, Collection, Data.JSON, Data.JSON.Scheme;
 
 #~
-Google Gemini API client: text generation and streaming, multimodal inputs and uploaded files, chat sessions, function calling and built-in tools, thinking, embeddings, context caching, batches, File Search stores, webhooks and the Interactions API. Set GOOGLE_API_KEY before use. Compile with -lib gemini.
+Google Gemini API client: text generation and streaming, multimodal inputs and uploaded files, chat sessions, function calling and built-in tools, thinking, embeddings, context caching, batches, File Search stores, webhooks and the Interactions API. Set GOOGLE_API_KEY before use. Compile with -lib misc,json,net,net_server,cipher,gemini.
 ~#
 bundle API.Google.Gemini {
 	#~
@@ -1618,9 +1618,13 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			# only a success carries the results: a redirect's body is not them
-			if(code < 200 | code >= 300) {
-				SetLastError("HTTP {$code}, redirects are not followed");
+			# only a 200 carries the results: a redirect's body is not them, and a 206 is a part of them
+			if(code <> 200) {
+				reason := "redirects are not followed";
+				if(code >= 200 & code < 300) {
+					reason := "only a 200 holds the whole file";
+				};
+				SetLastError("HTTP {$code}, {$reason}");
 				return Nil;
 			};
 

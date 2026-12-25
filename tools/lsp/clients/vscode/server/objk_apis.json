@@ -6361,7 +6361,7 @@
 					"descriptions": ["**Sets how many times a request answered with HTTP 429 or 503 is sent again (default 2). A reply's 'Retry-After' header sets the wait; without one the wait starts at one second and doubles. Billing errors, such as 'insufficient_quota', are not retried.**\n\n```function : SetMaxRetries(max_retries:Int) ~ Nil```\n\n\n\nmax_retries: Int\n\nreturn: Nil\n\n```\nEndPoint->SetMaxRetries(0);\n```"]
 				},
 				"SetMaxRetryDelay": {
-					"descriptions": ["**Sets the longest wait before a retry, in milliseconds (default 60000). A reply that asks for a longer wait is not retried: the error is returned and GetRetryAfter() holds the wait.**\n\n```function : SetMaxRetryDelay(delay_ms:Int) ~ Nil```\n\n\n\ndelay_ms: Int\n\nreturn: Nil\n\n```\nEndPoint->SetMaxRetryDelay(5000);\n```"]
+					"descriptions": ["**Sets the longest wait before a retry, in milliseconds (default 60000). A reply that asks for a longer wait is not retried: the error is returned and GetRetryAfter() holds the wait. Nor is one whose Retry-After is a date.**\n\n```function : SetMaxRetryDelay(delay_ms:Int) ~ Nil```\n\n\n\ndelay_ms: Int\n\nreturn: Nil\n\n```\nEndPoint->SetMaxRetryDelay(5000);\n```"]
 				},
 				"TextMember": {
 					"descriptions": ["**Reads a member of a JSON object as text**\n\n```function : TextMember(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
@@ -6930,7 +6930,7 @@
 					"descriptions": ["**The image implementation behind the Complete overloads that take images. It has its own name because a call written as Complete(model, <images>, ...) resolves to the text implementation, whose signature is the same once Pair's type arguments are set aside.**\n\n```function : CompleteImages(model:String, messages:Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;) ~ Completion```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,API.OpenAI.ImageQuery&gt;&gt;\n\nreturn: Completion"]
 				},
 				"CompleteWithTools": {
-					"descriptions": ["**Model response for a conversation with tools. If the first choice has tool calls (Choice->GetToolCalls), run them, append Choice->GetMessageJson() and one ToolResultMessage per call to the messages, and call again. Like Complete, it prints the request and the response when IsDebug() is on. It sends only the Authorization header.**\n\n```function : CompleteWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\ntoken: String\n\nreturn: Completion", "**CompleteWithTools with a reasoning effort. Chat completions do not take function tools for GPT-6 Astra or GPT-6.1 Sol: use ResponseRequest with those.**\n\n```function : CompleteWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, reasoning_effort:API.OpenAI.Responses.ReasoningEffort, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\nreasoning_effort: API.OpenAI.Responses.ReasoningEffort\n\ntoken: String\n\nreturn: Completion\n\n```\nresult := Completion->CompleteWithTools(\"gpt-6-luna\", messages, tools, -1,\n  API.OpenAI.Responses.ReasoningEffort->LOW, token);\n```"]
+					"descriptions": ["**Model response for a conversation with tools. If the first choice has tool calls (Choice->GetToolCalls), run them, append Choice->GetMessageJson() and one ToolResultMessage per call to the messages, and call again. Like Complete, it prints the request and the response when IsDebug() is on. It sends only the Authorization header.**\n\n```function : CompleteWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\ntoken: String\n\nreturn: Completion", "**CompleteWithTools with a reasoning effort. Chat completions do not take function tools for GPT-6 Astra or GPT-6.1 Sol: use ResponseRequest with those.**\n\n```function : CompleteWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, reasoning_effort:API.OpenAI.Responses.ReasoningEffort, token:String) ~ Completion```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\nreasoning_effort: API.OpenAI.Responses.ReasoningEffort\n\ntoken: String\n\nreturn: Completion\n\n```\nresult := Completion->CompleteWithTools(\"gpt-6-luna\", messages, tools, -1,\n  API.OpenAI.Responses.ReasoningEffort->NONE, token);\n```"]
 				},
 				"GetChoices": {
 					"descriptions": ["**List of chat completion choices**\n\n```method : public : GetChoices() ~ Vector&lt;API.OpenAI.Chat.Choice&gt;```\n\n\n\nreturn: Vector&lt;API.OpenAI.Chat.Choice&gt;\n\n```\nchoices := result->GetChoices();\neach(choice in choices) {\n  choice->GetMessage()->GetSecond()->PrintLine();\n};\n```"]
@@ -6975,7 +6975,7 @@
 					"descriptions": ["**Streams a chat completion**\n\n```function : Stream(model:String, messages:Vector&lt;Pair&lt;String,String&gt;&gt;) ~ ChatStream```\n\n\n\nmodel: String\n\nmessages: Vector&lt;Pair&lt;String,String&gt;&gt;\n\nreturn: ChatStream\n\n```\nstream := Completion->Stream(\"gpt-6-luna\", messages, token);\nwhile(stream <> Nil & stream->HasNext()) {\nstream->Next()->Print();\n};\n```"]
 				},
 				"StreamWithTools": {
-					"descriptions": ["**Streams a chat completion with tools**\n\n```function : StreamWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, reasoning_effort:API.OpenAI.Responses.ReasoningEffort, token:String) ~ ChatStream```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\nreasoning_effort: API.OpenAI.Responses.ReasoningEffort\n\ntoken: String\n\nreturn: ChatStream\n\n```\nstream := Completion->StreamWithTools(\"gpt-6-luna\", messages, tools, -1,\n  API.OpenAI.Responses.ReasoningEffort->NA, token);\ncalls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();\n```"]
+					"descriptions": ["**Streams a chat completion with tools**\n\n```function : StreamWithTools(model:String, messages:JsonElement, tools:JsonElement, max_tokens:Int, reasoning_effort:API.OpenAI.Responses.ReasoningEffort, token:String) ~ ChatStream```\n\n\n\nmodel: String\n\nmessages: JsonElement\n\ntools: JsonElement\n\nmax_tokens: Int\n\nreasoning_effort: API.OpenAI.Responses.ReasoningEffort\n\ntoken: String\n\nreturn: ChatStream\n\n```\nstream := Completion->StreamWithTools(\"gpt-6-luna\", messages, tools, -1,\n  API.OpenAI.Responses.ReasoningEffort->NONE, token);\ncalls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();\n```"]
 				},
 				"ToString": {
 					"descriptions": ["**String representation of the object**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
@@ -10052,6 +10052,12 @@
 				"GetError": {
 					"descriptions": ["**Says why the document failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetErrorColumn": {
+					"descriptions": ["**Where in that line the parser was when it stopped; 1 when the line could not be read at all (a NUL, bytes that are not UTF-8, a line over the limit, a read that failed)**\n\n```method : public : GetErrorColumn() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetErrorLine": {
+					"descriptions": ["**The line that holds the fault, counted from 1**\n\n```method : public : GetErrorLine() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"GetLevel": {
 					"descriptions": ["**Get JSON parse level. Level increase as objects and arrays are parsed.**\n\n```method : public : GetLevel() ~ Int```\n\n\n\nreturn: Int\n\n```\nstream := FileReader->New(\"data.json\");\nparser := Data.JSON.Stream.StreamParser->New(stream);\nwhile(parser->Next()) {\n  level := parser->GetLevel(); # depth: 0=top, 1=first object, etc.\n  \"{$level}: {$parser->GetTypeValue()}\"->PrintLine();\n};\nstream->Close();\n```"]
 				},
@@ -10106,7 +10112,7 @@
 					"descriptions": ["**Sets the attribute namespace**\n\n```method : public : SetNamespace(namespace:String) ~ Nil```\n\n\n\nnamespace: String\n\nreturn: Nil\n\n```\nattrib := XmlAttribute->New(\"lang\", \"en\");\nattrib->SetNamespace(\"xml\");\nattrib->GetNamespace()->PrintLine();\n```"]
 				},
 				"SetValue": {
-					"descriptions": ["**Sets the attribute value**\n\n```method : public : SetValue(value:String) ~ Nil```\n\n\n\nvalue: String\n\nreturn: Nil\n\n```\nattrib := XmlAttribute->New(\"color\", \"red\");\nattrib->SetValue(\"blue\");\nattrib->GetValue()->PrintLine();\n```"]
+					"descriptions": ["**Sets the attribute value. Plain text is fine: a quote, a '<' or an '&' is encoded when the element is written. A reference already in the value, such as &amp;amp;, is written as it is.**\n\n```method : public : SetValue(value:String) ~ Nil```\n\n\n\nvalue: String\n\nreturn: Nil\n\n```\nattrib := XmlAttribute->New(\"color\", \"red\");\nattrib->SetValue(\"blue\");\nattrib->GetValue()->PrintLine();\n```"]
 				}
 			}
 		},
@@ -17362,7 +17368,7 @@
 					"descriptions": ["**Causes the executing program to halt**\n\n```function : Exit(code:Int) ~ Nil```\n\n\n\ncode: Int\n\nreturn: Nil"]
 				},
 				"GetEnvironmentVariable": {
-					"descriptions": ["**Fetches a runtime environment variable.**\n\n```function : GetEnvironmentVariable(key:String) ~ String```\n\n\n\nkey: String\n\nreturn: String"]
+					"descriptions": ["**Fetches a runtime environment variable. An unset variable gives an empty string, not Nil, so test for it with IsEmpty() or HasEnvironmentVariable().**\n\n```function : GetEnvironmentVariable(key:String) ~ String```\n\n\n\nkey: String\n\nreturn: String"]
 				},
 				"GetError": {
 					"descriptions": ["**The message of the runtime error a ?-> (Try) region on this thread last recovered from, e.g. \"Divide by zero\"**\n\n```function : GetError() ~ String```\n\n\n\nreturn: String"]
@@ -19030,7 +19036,7 @@
 			}
 		},
 		"System.Concurrency.Task": {
-			"description": "A single child task: runs a captured closure on its own Thread, storing the result (or, by convention, an error value) and a completion flag.",
+			"description": "A single child task: runs a captured closure on its own Thread, storing the result (a TaskError when the body failed) and a completion flag.",
 			"functions": {
 				"DidRun": {
 					"descriptions": ["**True only if the body actually executed (false if boundary-cancelled).**\n\n```method : public : DidRun() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -19043,6 +19049,20 @@
 				}
 			}
 		},
+		"System.Concurrency.TaskError": {
+			"description": "How a task body reports that it failed: return one of these instead of a result, and TaskScope->FirstError() finds it.",
+			"functions": {
+				"GetMessage": {
+					"descriptions": ["**Why the task failed**\n\n```method : public : GetMessage() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Creates a task error**\n\n```New(message:String)```\n\n\n\nmessage: String"]
+				},
+				"ToString": {
+					"descriptions": ["**The message**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				}
+			}
+		},
 		"System.Concurrency.TaskScope": {
 			"description": "A structured-concurrency scope (nursery). Spawn child tasks, then JoinAll() -- ideally from a `leaving { scope->JoinAll(); }` block so all children are joined on every exit path (normal, early return, or unwind).",
 			"functions": {
@@ -19050,7 +19070,7 @@
 					"descriptions": ["**Request cooperative cancellation; tasks not yet started will skip their body.**\n\n```method : public : Cancel() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"FirstError": {
-					"descriptions": ["**The first child error observed (by convention, a non-Nil result a body chose to report as an error). Nil if none.**\n\n```method : public : FirstError() ~ System.Base```\n\n\n\nreturn: System.Base"]
+					"descriptions": ["**The first failure among the children that have finished, in the order they were spawned. A body reports a failure by returning a TaskError. Call it after JoinAll() to see them all.**\n\n```method : public : FirstError() ~ System.Base```\n\n\n\nreturn: System.Base"]
 				},
 				"IsCancelled": {
 					"descriptions": ["**True if the scope has been cancelled.**\n\n```method : public : IsCancelled() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -33254,6 +33274,12 @@
 				"file": "concurrent.obl"
 			}
 		],
+		"TaskError": [
+			{
+				"bundle": "System.Concurrency",
+				"file": "concurrent.obl"
+			}
+		],
 		"TaskScope": [
 			{
 				"bundle": "System.Concurrency",
@@ -37517,6 +37543,7 @@
 		"GetMaxFunctionRounds": ["API.Google.Gemini.ContentRequest"],
 		"GetOperationJson": ["API.Google.Gemini.EndPoint"],
 		"GetRawLog": ["System.AI.ProbOutcome"],
+		"GetRawValue": ["Data.XML.XmlAttribute"],
 		"GetRelativeError": ["System.AI.ProbOutcome"],
 		"GetScaled": ["System.AI.ProbOutcome"],
 		"GetShare": ["System.AI.ProbOutcome"],

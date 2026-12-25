@@ -2509,6 +2509,10 @@ class GeminiHttpTest {
 			Push(200, "{'key':'r1','response':{}}\n \t\r\n{'key':'r2','response':{}}");
 			text := held->DownloadResponses("test-key");
 			Check("a line of JSON spaces is", text <> Nil & text->Has("r2"));
+			Push(206, "{'key':'r1','response':{}}\n");
+			text := held->DownloadResponses("test-key");
+			Check("a part of the file is not the results", text = Nil);
+			Has("and says which status", EndPoint->GetLastError(), "HTTP 206");
 			Push(200, "{'key':'r1','response':{'value':-Infinity}}");
 			text := held->DownloadResponses("test-key");
 			Check("nor is an Infinity", text = Nil);

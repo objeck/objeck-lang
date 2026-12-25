@@ -71,6 +71,8 @@ stream->Close();
 		@stream : Char[];
 		@stream_offset : Int;
 		@stream_line : Int;
+		@error_line : Int;
+		@error_column : Int;
 		@cur_char : Char;
 		@eof : Bool;
 
@@ -764,6 +766,23 @@ stream->Close();
 		}
 
 		#~
+		The line that holds the fault, counted from 1
+		@return the line, 0 when HasError() is false
+		~#
+		method : public : GetErrorLine() ~ Int {
+			return @error_line;
+		}
+
+		#~
+		Where in that line the parser was when it stopped; 1 when the line could not be read at all
+		(a NUL, bytes that are not UTF-8, a line over the limit, a read that failed)
+		@return the position, counted from 1; 0 when HasError() is false
+		~#
+		method : public : GetErrorColumn() ~ Int {
+			return @error_column;
+		}
+
+		#~
 		Checks for the next JSON token
 		@return true if a token was read, false at the end of the document or at an error
 		```
@@ -794,7 +813,20 @@ stream->Close();
 		method : SetError(message : String) ~ Nil {
 			# the first error is the reason; what follows from it is not
 			if(<>@has_error) {
-				">>> ({$@stream_line},{$@stream_offset}) {$message} <<<"->PrintLine();
+				# an input with no line or no character in it fails at its start, not at 0
+				@error_line := @stream_line > 0 ? @stream_line : 1;
+				@error_column := @stream_offset > 0 ? @stream_offset : 1;
+				@has_error := true;
+				@error_msg := message;
+			};
+		}
+
+		# A fault found while a line is being read, before it is counted and before any of it is
+		# parsed: the position of the line before it says nothing about this one
+		method : LineError(message : String) ~ Nil {
+			if(<>@has_error) {
+				@error_line := @stream_line + 1;
+				@error_column := 1;
 				@has_error := true;
 				@error_msg := message;
 			};
@@ -1044,7 +1076,7 @@ stream->Close();
 						return Nil;
 					};
 					if(<>AreCharacters(line)) {
-						SetError("the input holds a NUL or an unpaired surrogate");
+						LineError("the input holds a NUL or an unpaired surrogate");
 						return Nil;
 					};
 				};
@@ -1334,15 +1366,15 @@ stream->Close();
 		}
 
 		method : BadInput() ~ Nil {
-			SetError("the input holds a NUL byte or bytes that are not UTF-8");
+			LineError("the input holds a NUL byte or bytes that are not UTF-8");
 		}
 
 		method : TooLong() ~ Nil {
-			SetError("a line is longer than the limit of {$@max_line}, see SetMaxLineSize");
+			LineError("a line is longer than the limit of {$@max_line}, see SetMaxLineSize");
 		}
 
 		method : ReadFailed() ~ Nil {
-			SetError("the input was not read to its end: a read failed or timed out");
+			LineError("the input was not read to its end: a read failed or timed out");
 		}
 
 		method : ReadNextLine() ~ Nil {
@@ -1362,7 +1394,7 @@ stream->Close();
 						@empty_lines := 0;
 					};
 
-					if(@bytes | @empty_lines <= 65536) {
+					if(@bytes | @empty_lines < 65536) {
 						@stream := line->ToCharArray();
 						@stream_offset := 0;
 						@stream_line += 1;

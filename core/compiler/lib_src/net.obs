@@ -1098,8 +1098,12 @@ response->GetStatusCode()->PrintLine();
 				# it gave up on the idle one (HttpConnections, #1443).
 				HttpConnections->Drop(address, port);
 				socket := @limits->Connect(address, port);
-				if(<>socket->IsOpen() & @limits->Timeout(TCPSocket->GetLastError(), true)) {
-					return @limits->Failed();
+				if(<>socket->IsOpen()) {
+					error := TCPSocket->GetLastError();
+					if(@limits->Timeout(error, true)) {
+						return @limits->Failed();
+					};
+					return WebCommon->ConnectFailed(address, port, error);
 				};
 				if(socket->IsOpen()) {
 					@limits->Apply(socket);

@@ -639,7 +639,13 @@ bundle API.Inference {
 			content := response->GetContent();
 			if(content = Nil) {
 				code := response->GetCode();
-				EndPoint->SetLastError("empty response body, HTTP {$code}");
+				reason := response->GetError();
+				if(reason <> Nil) {
+					EndPoint->SetLastError("no response from {$@host}: {$reason}");
+				}
+				else {
+					EndPoint->SetLastError("empty response body, HTTP {$code}");
+				};
 				return Nil;
 			};
 
