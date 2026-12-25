@@ -742,7 +742,7 @@ EndPoint->SetCertificate("gateway.pem");
 
 			if(response = Nil | response->GetCode() = 0) {
 				reason := StrikeKey(client->GetError(), key);
-				SetLastError("No response from the Gemini API: {$reason}");
+				SetLastError(reason <> Nil ? "No response from the Gemini API: {$reason}" : "No response from the Gemini API");
 				return Nil;
 			};
 
@@ -2598,7 +2598,12 @@ while(stream <> Nil & stream->HasNext()) {
 					candidate := candidates->Get(0);
 					calls := candidate->GetFunctionCalls();
 					if(HasCallback(calls, funcs) & candidate->GetContentJson() <> Nil) {
-						if(rounds >= request->GetMaxFunctionRounds()) {
+						if(<>StoppedForCalls(candidate, response_json)) {
+							# (the reason is not quoted: it is the server's text)
+							SetLastError("The reply was filtered, blocked or cut off, so its function calls were not run");
+							candidate->Withhold();
+						}
+						else if(rounds >= request->GetMaxFunctionRounds()) {
 							SetLastError("The model was still calling functions after {$rounds} rounds");
 						}
 						else {
@@ -2613,6 +2618,19 @@ while(stream <> Nil & stream->HasNext()) {
 			};
 
 			return candidates;
+		}
+
+		# whether a reply ended for its calls to be run: it stopped as a finished one does, and its prompt was not blocked. A
+		# call in a reply that was filtered or cut off can look whole, and a callback acts on what it is given
+		function : private : StoppedForCalls(candidate : Candidate, response_json : JsonElement) ~ Bool {
+			block := JsonString(response_json->Get("promptFeedback"), "blockReason");
+			if(block <> Nil) {
+				if(block->Size() > 0 & <>block->Equals("BLOCK_REASON_UNSPECIFIED")) {
+					return false;
+				};
+			};
+			reason := candidate->GetFinishReason();
+			return reason->Size() = 0 | reason->Equals("STOP") | reason->Equals("FINISH_REASON_UNSPECIFIED");
 		}
 
 		function : private : HasCallback(calls : Vector<FunctionCallPart>, funcs : Map<String, Pair<FunctionType, Func2Ref<JsonElement, JsonElement>>>) ~ Bool {
@@ -2670,7 +2688,8 @@ while(stream <> Nil & stream->HasNext()) {
 			# a prompt blocked by a safety filter comes back with no 'candidates',
 			# only 'promptFeedback'; iterating the missing array dereferenced Nil
 			candidates_json := JsonArray(response_json, "candidates");
-			if(candidates_json = Nil) {
+			# an empty list is no candidates, as an absent one is
+			if(candidates_json = Nil | (candidates_json <> Nil & candidates_json->Size() = 0)) {
 				block_reason_json := response_json->FindElements("promptFeedback/blockReason");
 				if(block_reason_json <> Nil) {
 					block_reason := block_reason_json->GetString();
@@ -5882,6 +5901,7 @@ support->GetChunkIndices()->Size()->PrintLine();
 	~#
 	class Candidate from Content implements Stringify {
 		@finish_reason : String;
+		@withheld : Bool;
 		@finish_message : String;
 		@safety_ratings : Vector<Collection.Tuple.Pair<String,String>>;
 		@content_json : JsonElement;
@@ -6042,6 +6062,21 @@ support->GetChunkIndices()->Size()->PrintLine();
 					};
 				};
 			};
+		}
+
+		#~
+		@hidden
+		~#
+		# the calls of this reply were not run
+		method : public : Withhold() ~ Nil {
+			@withheld := true;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : IsWithheld() ~ Bool {
+			return @withheld;
 		}
 
 		#~
@@ -6523,6 +6558,158 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			return true;
 		}
 
+		# whether a candidate that passed Candidate says why it ended
+		function : private : Finished(candidate_json : JsonElement) ~ Bool {
+			reason_json := candidate_json->Get("finishReason");
+			if(reason_json = Nil) {
+				return false;
+			};
+			if(reason_json->GetType() <> JsonElement->JsonType->STRING) {
+				return false;
+			};
+
+			reason := reason_json->GetString();
+			# the unspecified reason is the default value: it says no more than no reason at all
+			return reason->Size() > 0 & <>reason->Equals("FINISH_REASON_UNSPECIFIED");
+		}
+
+		# the id of the function call a part makes, or Nil
+		function : CallId(part_json : JsonElement) ~ String {
+			if(part_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			call_json := part_json->Get("functionCall");
+			call_json := call_json ?? part_json->Get("function_call");
+			if(call_json = Nil) {
+				return Nil;
+			};
+			if(call_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			id_json := call_json->Get("id");
+			if(id_json = Nil) {
+				return Nil;
+			};
+			if(id_json->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+
+			id := id_json->GetString();
+			return id->Size() > 0 ? id : Nil;
+		}
+
+		# whether a step of an interaction holds something: words or media in its content or summary, or a step of
+		# another kind, a call among them
+		function : StepsCarry(steps_json : JsonElement) ~ Bool {
+			if(steps_json = Nil) {
+				return false;
+			};
+			if(steps_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+
+			each(i : steps_json->Size()) {
+				step_json := steps_json->Get(i);
+				type := EndPoint->JsonString(step_json, "type");
+				type := type ?? "";
+				if(<>type->Equals("model_output") & <>type->Equals("thought") & <>type->Equals("user_input")) {
+					return true;
+				};
+
+				names := ["content", "summary"];
+				each(n : names) {
+					items_json := EndPoint->JsonArray(step_json, names[n]);
+					if(items_json <> Nil) {
+						each(j : items_json->Size()) {
+							item_json := items_json->Get(j);
+							kind := EndPoint->JsonString(item_json, "type");
+							words := EndPoint->JsonString(item_json, "text");
+							if(words <> Nil) {
+								if(words->Size() > 0) {
+									return true;
+								};
+							}
+							else if(kind <> Nil) {
+								if(<>kind->Equals("text")) {
+									return true;
+								};
+							};
+						};
+					};
+				};
+			};
+
+			return false;
+		}
+
+		# whether a part among those has a call under this id: its result could not be told apart from the other's
+		function : HoldsCall(parts : Vector<JsonElement>, id : String) ~ Bool {
+			each(i : parts) {
+				held := CallId(parts->Get(i));
+				if(held <> Nil) {
+					if(held->Equals(id)) {
+						return true;
+					};
+				};
+			};
+
+			return false;
+		}
+
+		# whether a member of an object is there with something in it
+		function : private : Filled(json : JsonElement, name : String) ~ Bool {
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			member := json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+			if(member->GetType() = JsonElement->JsonType->STRING) {
+				return member->GetString()->Size() > 0;
+			};
+
+			return <>member->IsNull();
+		}
+
+		# whether a part of a candidate that passed Candidate holds text, or a payload of another kind
+		function : private : Carries(candidate_json : JsonElement) ~ Bool {
+			content_json := Member(candidate_json, "content", JsonElement->JsonType->OBJECT);
+			if(content_json = Nil) {
+				return false;
+			};
+			parts_json := Member(content_json, "parts", JsonElement->JsonType->ARRAY);
+			if(parts_json = Nil) {
+				return false;
+			};
+
+			# a payload, and the member it is nothing without
+			names := ["inlineData", "inline_data", "fileData", "file_data", "functionCall", "function_call", "functionResponse",
+				"function_response", "executableCode", "executable_code", "codeExecutionResult", "code_execution_result"];
+			needed := ["data", "data", "fileUri", "file_uri", "name", "name", "name", "name", "code", "code", "outcome", "outcome"];
+			each(i : parts_json->Size()) {
+				part_json := parts_json->Get(i);
+				text_json := part_json->Get("text");
+				if(text_json <> Nil) {
+					if(text_json->GetType() = JsonElement->JsonType->STRING) {
+						if(text_json->GetString()->Size() > 0) {
+							return true;
+						};
+					};
+				};
+				each(j : names) {
+					if(Holds(part_json, names[j])) {
+						payload_json := part_json->Get(names[j]);
+						if(Filled(payload_json, needed[j]) | (names[j]->Equals("codeExecutionResult") & Filled(payload_json, "output"))) {
+							return true;
+						};
+					};
+				};
+			};
+
+			return false;
+		}
+
 		# the member is there and is not null
 		function : Holds(json : JsonElement, name : String) ~ Bool {
 			member := json->Get(name);
@@ -6661,6 +6848,18 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			return true;
 		}
 
+		#~
+		@hidden
+		~#
+		# whether content, or an interaction, is the model's or says nothing of whose it is
+		function : FromTheModel(json : JsonElement) ~ Bool {
+			role := EndPoint->JsonString(json, "role");
+			if(role = Nil) {
+				return true;
+			};
+			return role->Size() = 0 | role->Equals("model");
+		}
+
 		# whether a candidate is made as a candidate is (the ones a reply does not put together are held to it too): its members, its
 		# content and each part of it, and the details a candidate gives
 		function : Candidate(candidate_json : JsonElement) ~ Bool {
@@ -6696,6 +6895,7 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 			if(parts_json->GetType() <> JsonElement->JsonType->ARRAY) {
 				return false;
 			};
+			before := Vector->New()<JsonElement>;
 			each(i : parts_json->Size()) {
 				part_json := parts_json->Get(i);
 				if(part_json->GetType() <> JsonElement->JsonType->OBJECT) {
@@ -6704,6 +6904,13 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				if(<>ReplyCheck->Part(part_json)) {
 					return false;
 				};
+				call_id := CallId(part_json);
+				if(call_id <> Nil) {
+					if(HoldsCall(before, call_id)) {
+						return false;
+					};
+				};
+				before->AddBack(part_json);
 				text_json := part_json->Get("text");
 				if(text_json <> Nil) {
 					if(<>text_json->IsNull() & text_json->GetType() <> JsonElement->JsonType->STRING) {
@@ -6798,6 +7005,13 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 
 				if(<>Candidate(candidate_json)) {
 					return "the response holds a candidate that has a member that is not of its kind";
+				};
+				if(<>FromTheModel(candidate_json->Get("content"))) {
+					return "the response holds a candidate whose content is not the model's";
+				};
+				# a candidate that was stopped says why, with or without content; with no reason, a part has to say something
+				if(<>Finished(candidate_json) & <>Carries(candidate_json)) {
+					return "the response holds a candidate with no finish reason and no part that holds anything";
 				};
 				if(<>Grounded(candidate_json->Get("groundingMetadata"))) {
 					return "the response grounds text on a source it does not give";
@@ -7058,10 +7272,23 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 				(Named(file_json, "fileUri") | Named(file_json, "file_uri"));
 		}
 
-		# the name and the arguments of a call are checked by ContentStream
+		# the kinds of a call's name and arguments are checked by ContentStream; a name that is empty names no function
 		function : private : Call(part_json : JsonElement) ~ Bool {
 			call_json := Member(part_json, "functionCall", JsonElement->JsonType->OBJECT);
-			return call_json = Nil ? true : OptionalTexts(call_json, ["id"]);
+			if(call_json = Nil) {
+				return true;
+			};
+
+			name_json := call_json->Get("name");
+			if(name_json <> Nil) {
+				if(name_json->GetType() = JsonElement->JsonType->STRING) {
+					if(name_json->GetString()->Size() = 0) {
+						return false;
+					};
+				};
+			};
+
+			return OptionalTexts(call_json, ["id"]);
 		}
 
 		function : private : Response(part_json : JsonElement) ~ Bool {
@@ -7599,6 +7826,11 @@ stream->Close();
 					};
 				};
 			};
+			# a call under another's name is not one the model made
+			if(<>ReplyCheck->FromTheModel(content_json)) {
+				Unread();
+				return Nil;
+			};
 			role := EndPoint->JsonString(content_json, "role");
 			if(role <> Nil) {
 				# the turn goes into a chat's history under its role, so one reply has one
@@ -7648,6 +7880,15 @@ stream->Close();
 						}
 						else {
 							@said := EndPoint->PieceTail(said, @key);
+						};
+					};
+					# a call under an id that an earlier part of the stream has is that call given again
+					call_id := ReplyCheck->CallId(part_json);
+					if(call_id <> Nil) {
+						if(ReplyCheck->HoldsCall(@raw_parts, call_id)) {
+							@failed := true;
+							EndPoint->SetLastError("the stream held two function calls with one id");
+							return Nil;
 						};
 					};
 					@raw_parts->AddBack(part_json);
@@ -8446,7 +8687,10 @@ candidate := session->SendParts(parts, "user");
 
 			content_json : JsonElement := Nil;
 			if(candidate <> Nil) {
-				content_json := candidate->GetContentJson();
+				# calls that were not run have no results: a turn that holds them would be refused from then on
+				if(<>candidate->IsWithheld()) {
+					content_json := candidate->GetContentJson();
+				};
 			};
 
 			if(content_json = Nil) {
@@ -10916,6 +11160,10 @@ reply := stream->GetInteraction();
 					};
 				};
 			};
+			if(<>ReplyCheck->FromTheModel(response_json)) {
+				SetLastError("The interaction is not the model's");
+				return false;
+			};
 			if(ReplyCheck->SharesCallId(JsonArray(response_json, "steps"))) {
 				SetLastError("The interaction held two calls with one ID");
 				return false;
@@ -10928,6 +11176,14 @@ reply := stream->GetInteraction();
 						return false;
 					};
 				};
+			};
+
+			# the status says why it ended; with none, a step has to hold something
+			status := JsonString(response_json, "status");
+			status := status ?? "";
+			if(status->Size() = 0 & <>ReplyCheck->StepsCarry(steps_json)) {
+				SetLastError("The interaction holds nothing, and no status");
+				return false;
 			};
 
 			return true;
@@ -11815,7 +12071,7 @@ stream->Close();
 					return Nil;
 				};
 				if(created_json <> Nil) {
-					if(<>ReplyCheck->OptionalTexts(created_json, ["id"])) {
+					if(<>ReplyCheck->OptionalTexts(created_json, ["id", "role"]) | <>ReplyCheck->FromTheModel(created_json)) {
 						Unread();
 						return Nil;
 					};
@@ -12099,7 +12355,7 @@ stream->Close();
 		# whether the resource of an interaction.completed event can be handed out. An
 		# interaction waiting on its calls, or cut short by a limit, has completed
 		method : private : IsCompleted(completed_json : JsonElement) ~ Bool {
-			if(<>ReplyCheck->OptionalTexts(completed_json, ["id", "model", "agent", "status"]) |
+			if(<>ReplyCheck->OptionalTexts(completed_json, ["id", "model", "agent", "status", "role"]) | <>ReplyCheck->FromTheModel(completed_json) |
 					<>ReplyCheck->Usage(completed_json, "usage") | <>ReplyCheck->Objects(completed_json, "steps") |
 					<>ReplyCheck->OptionalKind(completed_json, "steps", JsonElement->JsonType->ARRAY) |
 					ReplyCheck->SharesCallId(EndPoint->JsonArray(completed_json, "steps"))) {

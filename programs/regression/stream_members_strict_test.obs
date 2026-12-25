@@ -1060,7 +1060,8 @@ class StreamEventsStrictTest {
 			Try(2, framing, "an unnamed event with no type", a[0] + a[1] + Data("{'delta':'lost'}") + a[2] + a[3] + a[4] + a[5], false);
 			Try(2, framing, "an unnamed event with a null type", a[0] + a[1] + Data("{'type':null,'delta':'lost'}") + a[2] + a[3] + a[4] + a[5], false);
 			Try(2, framing, "an unnamed event with a type of a number", a[0] + a[1] + Data("{'type':7}") + a[2] + a[3] + a[4] + a[5], false);
-			Try(2, framing, "an unnamed event with nothing in it", a[0] + a[1] + Data("{}") + a[2] + a[3] + a[4] + a[5], true);
+			# the API names every event and no recording holds a bare "{}", so one with no name or type is a piece lost
+			Try(2, framing, "an unnamed event with nothing in it", a[0] + a[1] + Data("{}") + a[2] + a[3] + a[4] + a[5], false);
 			Try(2, framing, "an unnamed ping", a[0] + a[1] + Data("{'type':'ping'}") + a[2] + a[3] + a[4] + a[5], true);
 			Try(2, framing, "a named ping with no type", a[0] + a[1] + Event("ping", "{}") + a[2] + a[3] + a[4] + a[5], true);
 			Try(2, framing, "a delta whose data has no type (its name says what it is)", a[0] + a[1] + Event("content_block_delta", "{'index':0,'delta':{'type':'text_delta','text':'x'}}") + a[2] + a[3] + a[4] + a[5], true);

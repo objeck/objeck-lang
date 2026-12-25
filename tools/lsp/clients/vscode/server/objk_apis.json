@@ -8,7 +8,7 @@
 					"descriptions": ["**Gets the arguments of a call as text**\n\n```method : private : AllArguments() ~ String```\n\n\n\nreturn: String"]
 				},
 				"AnswerCalls": {
-					"descriptions": ["**Answers every call of a reply, so the conversation stays valid. A call that is not run, past the last step or after the run was halted, gets a skipped result**\n\n```method : private : AnswerCalls(step:AgentStep, reply:AgentReply, skip:Bool) ~ Nil```\n\n\n\nstep: AgentStep\n\nreply: AgentReply\n\nskip: Bool\n\nreturn: Nil"]
+					"descriptions": ["**Answers every call of a reply, so the conversation stays valid. A call that is not run, past the last step or after the run was halted, gets a skipped result**\n\n```method : private : AnswerCalls(step:AgentStep, reply:AgentReply, skip:String) ~ Nil```\n\n\n\nstep: AgentStep\n\nreply: AgentReply\n\nskip: String\n\nreturn: Nil"]
 				},
 				"AvailableNames": {
 					"descriptions": ["**Lists the tools the model may use, for the message about an unknown tool**\n\n```method : private : AvailableNames() ~ String```\n\n\n\nreturn: String"]
@@ -24,6 +24,9 @@
 				},
 				"Checkpoint": {
 					"descriptions": ["**Tests whether the run must stop now. A deadline passing also cancels the token. Once a reason is found it is kept**\n\n```method : private : Checkpoint() ~ String```\n\n\n\nreturn: String"]
+				},
+				"CutOff": {
+					"descriptions": ["**Says why the calls of a reply that stopped for this reason must not run**\n\n```method : private : CutOff(stop:String) ~ String```\n\n\n\nstop: String\n\nreturn: String"]
 				},
 				"Emit": {
 					"descriptions": ["**Sends an event to the trace sink and to the observer when that also takes events**\n\n```method : private : Emit(kind:String, step:Int, data:JsonElement) ~ Nil```\n\n\n\nkind: String\n\nstep: Int\n\ndata: JsonElement\n\nreturn: Nil"]
@@ -415,6 +418,9 @@
 				"GetError": {
 					"descriptions": ["**Gets the error of a run that did not finish**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetHttpRetries": {
+					"descriptions": ["**Counts the requests the run's model calls made again after a 429 or a 503, as the backend says (see ChatHttpRetries). They are not model calls: a budget's model call limit does not count them. Those of a bounded model call that was abandoned (its time limit, a cancel or the deadline) are not known and are not counted**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"GetInputTokens": {
 					"descriptions": ["**Counts the tokens the run read**\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
 				},
@@ -664,7 +670,7 @@
 					"descriptions": ["**Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. Save deletes nothing: when the finished file cannot take the place of the one named, it is left beside it, holding the tape, and GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a tape is not saved there, and there is no setting that saves it anyway**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
 				},
 				"SetCheckSettings": {
-					"descriptions": ["**Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit and the temperature, as the backend's GetSettings() gives them (see ChatSettings). It does unless this is called with false, for a tape that is to be replayed with another model or a stand-in backend**\n\n```method : public : SetCheckSettings(check:Bool) ~ AgentTape```\n\n\n\ncheck: Bool\n\nreturn: AgentTape"]
+					"descriptions": ["**Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the backend's GetSettings() gives them (see ChatSettings). A tape recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a tape that is to be replayed with another model or a stand-in backend**\n\n```method : public : SetCheckSettings(check:Bool) ~ AgentTape```\n\n\n\ncheck: Bool\n\nreturn: AgentTape"]
 				},
 				"Size": {
 					"descriptions": ["**The number of recorded events: model calls, tool calls, kept values and run ends**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
@@ -901,6 +907,9 @@
 				"Chat": {
 					"descriptions": ["**Sends the conversation and reads the answer. The last error is set when there is no reply**\n\n```method : public : Chat(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentReply```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentReply"]
 				},
+				"GetHttpRetries": {
+					"descriptions": ["**Gets how often the last Chat sent its request again after a 429 or a 503**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"GetLastError": {
 					"descriptions": ["**Gets why the last call returned no reply**\n\n```method : public : GetLastError() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -950,6 +959,14 @@
 				}
 			}
 		},
+		"API.Agent.ChatHttpRetries": {
+			"description": "A backend that sends a request again when the server answers 429 or 503, and can say how often it did. The loop adds what it says to the run (AgentResult->GetHttpRetries), the trace and the tape. The backends of this library that send requests implement it.",
+			"functions": {
+				"GetHttpRetries": {
+					"descriptions": ["**Counts the retries of the last Chat made on the calling thread: the requests made after the first. A backend can be shared, and another thread's call does not change what this one reads**\n\n```method : public : virutal : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
+				}
+			}
+		},
 		"API.Agent.ChatSettings": {
 			"description": "A backend that can say which model it asks and with what settings. A tape records what it says with each model call, and a replay stops with \"replay_mismatch\" when it says something else: see AgentTape->SetCheckSettings. The backends of this library implement it; for one that does not, the tape records the provider's name alone.",
 			"functions": {
@@ -982,6 +999,9 @@
 				"Contents": {
 					"descriptions": ["**Builds the contents array; the results of one reply's calls share one user turn**\n\n```method : private : Contents(conversation:AgentConversation) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\nreturn: JsonElement"]
 				},
+				"GetHttpRetries": {
+					"descriptions": ["**Gets how often the last Chat sent its request again after a 429 or a 503**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"GetLastError": {
 					"descriptions": ["**Gets why the last call returned no reply**\n\n```method : public : GetLastError() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -1001,7 +1021,7 @@
 					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AgentReply```\n\n\n\nbody: String\n\nreturn: AgentReply"]
 				},
 				"ResponsePart": {
-					"descriptions": ["**Builds the functionResponse part for one result, as an error or a result; an id made up by this library is left out**\n\n```method : private : ResponsePart(entry:AgentEntry) ~ JsonElement```\n\n\n\nentry: AgentEntry\n\nreturn: JsonElement"]
+					"descriptions": ["**Builds the functionResponse part for one result, as an error or a result; an id made up by this library is left out**\n\n```method : private : ResponsePart(entry:AgentEntry, asked:AgentEntry) ~ JsonElement```\n\n\n\nentry: AgentEntry\n\nasked: AgentEntry\n\nreturn: JsonElement"]
 				},
 				"SetBaseUrl": {
 					"descriptions": ["**Sets the API base URL, for a gateway or proxy**\n\n```method : public : SetBaseUrl(base_url:String) ~ GeminiBackend```\n\n\n\nbase_url: String\n\nreturn: GeminiBackend"]
@@ -1034,6 +1054,9 @@
 				},
 				"Chat": {
 					"descriptions": ["**Sends the conversation and reads the answer. The last error is set when there is no reply**\n\n```method : public : Chat(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentReply```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentReply"]
+				},
+				"GetHttpRetries": {
+					"descriptions": ["**Gets how often the last Chat sent its request again after a 429 or a 503**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetLastError": {
 					"descriptions": ["**Gets why the last call returned no reply**\n\n```method : public : GetLastError() ~ String```\n\n\n\nreturn: String"]
@@ -1076,6 +1099,9 @@
 				"Chat": {
 					"descriptions": ["**Sends the conversation and reads the answer. The last error is set when there is no reply**\n\n```method : public : Chat(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentReply```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentReply"]
 				},
+				"GetHttpRetries": {
+					"descriptions": ["**Gets how often the last Chat sent its request again after a 429 or a 503**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"GetLastError": {
 					"descriptions": ["**Gets why the last call returned no reply**\n\n```method : public : GetLastError() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -1117,6 +1143,9 @@
 				"Add": {
 					"descriptions": ["**Registers a secret so it is masked wherever it appears**\n\n```function : Add(secret:String) ~ Nil```\n\n\n\nsecret: String\n\nreturn: Nil"]
 				},
+				"ArgumentObject": {
+					"descriptions": ["**Gets the arguments of a tool call that a provider sends as an object. One that always sends it, empty for a function with no parameters, has lost it when it is missing (Gemini's is optional)**\n\n```function : ArgumentObject(elem:JsonElement) ~ JsonElement```\n\n\n\nelem: JsonElement\n\nreturn: JsonElement"]
+				},
 				"Arguments": {
 					"descriptions": ["**Parses the text of tool call arguments**\n\n```function : Arguments(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement"]
 				},
@@ -1129,6 +1158,9 @@
 				"Copy": {
 					"descriptions": ["**Makes an independent copy of an element by writing and parsing it again**\n\n```function : Copy(elem:JsonElement) ~ JsonElement```\n\n\n\nelem: JsonElement\n\nreturn: JsonElement"]
 				},
+				"Hold": {
+					"descriptions": ["**Adds an id to the ids seen**\n\n```function : Hold(seen:Vector&lt;String&gt;, id:String) ~ Bool```\n\n\n\nseen: Vector&lt;String&gt;\n\nid: String\n\nreturn: Bool"]
+				},
 				"Init": {
 					"descriptions": ["**Creates the lock now; call once at start up when threads may register their first keys together**\n\n```function : Init() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
@@ -1138,8 +1170,20 @@
 				"IsArray": {
 					"descriptions": ["**Tests for a JSON array**\n\n```function : IsArray(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
 				},
+				"IsFunctionType": {
+					"descriptions": ["**Tests the type a tool call may give: the protocol has one kind a tool loop runs**\n\n```function : IsFunctionType(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsName": {
+					"descriptions": ["**Tests for a string that says something: what a tool call's id and name, and a reason for ending, must be**\n\n```function : IsName(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
 				"IsObject": {
 					"descriptions": ["**Tests for a JSON object**\n\n```function : IsObject(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsString": {
+					"descriptions": ["**Tests for a JSON string**\n\n```function : IsString(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsTextOrNone": {
+					"descriptions": ["**Tests that a member of a reply that holds text holds that or nothing**\n\n```function : IsTextOrNone(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
 				},
 				"KeyChar": {
 					"descriptions": ["**Tests whether a character can be part of a key**\n\n```function : KeyChar(c:Char) ~ Bool```\n\n\n\nc: Char\n\nreturn: Bool"]
@@ -1158,6 +1202,9 @@
 				},
 				"ScrubPrefix": {
 					"descriptions": ["**Replaces a prefix and the token characters after it with [REDACTED] when the token is long enough to be a key and the prefix starts a word**\n\n```function : ScrubPrefix(text:String, prefix:String, min_size:Int) ~ String```\n\n\n\ntext: String\n\nprefix: String\n\nmin_size: Int\n\nreturn: String"]
+				},
+				"SharesId": {
+					"descriptions": ["**Tests whether two calls of a reply have one id: their results could not be told apart, and one call would run twice**\n\n```function : SharesId(calls:Vector&lt;AgentToolCall&gt;) ~ Bool```\n\n\n\ncalls: Vector&lt;AgentToolCall&gt;\n\nreturn: Bool"]
 				},
 				"Size": {
 					"descriptions": ["**Gets how many keys are registered**\n\n```function : Size() ~ Int```\n\n\n\nreturn: Int"]
@@ -1212,6 +1259,9 @@
 				"GetOfferedTools": {
 					"descriptions": ["**Gets the names of the tools offered the last time the model was asked**\n\n```method : public : GetOfferedTools() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetRetries": {
+					"descriptions": ["**Gets how often the request was sent again**\n\n```method : public : GetRetries() ~ Int```\n\n\n\nreturn: Int"]
+				},
 				"IsOk": {
 					"descriptions": ["**Tests whether the request worked**\n\n```method : public : IsOk() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
@@ -1223,6 +1273,9 @@
 				},
 				"Refusal": {
 					"descriptions": ["**Why a key must not be sent to a server, or Nil when it may be: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Ask only once there is a key to send.**\n\n```function : Refusal() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Retried": {
+					"descriptions": ["**Says how often the request was sent again**\n\n```method : public : Retried(retries:Int) ~ AgentOutcome```\n\n\n\nretries: Int\n\nreturn: AgentOutcome"]
 				},
 				"SetDeadlineMs": {
 					"descriptions": ["**Sets the time the next call may take, which only matters together with SetDelayMs**\n\n```method : public : SetDeadlineMs(millis:Int) ~ Nil```\n\n\n\nmillis: Int\n\nreturn: Nil"]
@@ -1360,6 +1413,9 @@
 				},
 				"GetCertificate": {
 					"descriptions": ["**Gets the pinned certificate file**\n\n```function : GetCertificate() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetHttpRetries": {
+					"descriptions": ["**Gets how often the last request was sent again after a 429 or a 503. Send, SendReply and SendJson retry up to three times; Stream does not retry. Like GetLastError, it is one value for the process**\n\n```function : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetLastError": {
 					"descriptions": ["**Get the last error**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
@@ -5941,7 +5997,7 @@
 			"description": "Phi-3 tokenizer for encoding text to token IDs and decoding token IDs back to text. Loads a HuggingFace tokenizer.json file and supports BPE encoding/decoding.",
 			"functions": {
 				"Decode": {
-					"descriptions": ["**Decode token IDs to human-readable text**\n\n```method : public : Decode(token_ids:Int[]) ~ String```\n\n\n\ntoken_ids: Int[]\n\nreturn: String\n\n```\ntokenizer := Phi3Tokenizer->New(\"phi3-mini/tokenizer.json\");\nids := [1, 3148, 1001, 29901];\ntext := tokenizer->Decode(ids);\ntext->PrintLine();\n```"]
+					"descriptions": ["**Decode token IDs to human-readable text. Byte tokens (<0xHH>) that follow one another are read together as UTF-8; when a run of them is not UTF-8, each of its bytes becomes U+FFFD, as Hugging Face decodes it. A NUL byte is a character like another and is in the text returned, with what follows it.**\n\n```method : public : Decode(token_ids:Int[]) ~ String```\n\n\n\ntoken_ids: Int[]\n\nreturn: String\n\n```\ntokenizer := Phi3Tokenizer->New(\"phi3-mini/tokenizer.json\");\nids := [1, 3148, 1001, 29901];\ntext := tokenizer->Decode(ids);\ntext->PrintLine();\n```"]
 				},
 				"Encode": {
 					"descriptions": ["**Encode text to token IDs using BPE with special token handling. Added/special tokens are matched as whole strings before BPE is applied.**\n\n```method : public : Encode(text:String) ~ Int[]```\n\n\n\ntext: String\n\nreturn: Int[]\n\n```\ntokenizer := Phi3Tokenizer->New(\"phi3-mini/tokenizer.json\");\nids := tokenizer->Encode(\"What is 2+2?\");\n\"Tokens: {$ids->Size()}\"->PrintLine();\n```"]
@@ -18363,7 +18419,7 @@
 			}
 		},
 		"System.AI.Hub.HubClient": {
-			"description": "Downloads files of a Hugging Face model repository into a local cache and gives back their paths: a snapshot folder that TextClassifier and the other pipelines open as they open any model folder.\n\nEach call asks the Hub API which commit the revision (\"main\" unless named) is at, and downloads from that commit, so every file of a snapshot comes from the same commit. A file already in the cache at the right size is not downloaded again. A downloaded file is checked before it is kept: SHA-256 for a large (LFS) file, the git blob hash for a small one, and the size for both; a file that does not match is deleted and the call fails. Downloads stream to disk, so a file's size is limited only by the disk.\n\nThe cache, by environment:\n\n- OBJECK_HUB_CACHE: the cache folder; default .objeck/hub in the user's home folder. The layout is the one Python's huggingface_hub uses -- models--org--name/refs/main holds the commit, models--org--name/snapshots/commit/ the files -- with real files, not symbolic links;\n- OBJECK_HUB_OFFLINE or HF_HUB_OFFLINE set to 1: no network at all; revisions resolve through the cache's refs. Offline, and when the Hub cannot be reached, a file the cache does not hold is looked for in Python's cache (HF_HUB_CACHE, else HF_HOME/hub, else .cache/huggingface/hub in the home folder), which is read and never written;\n- OBJECK_HUB_TOKEN or HF_TOKEN: a token for gated and private repositories. It is sent to the Hub only: a redirect to another origin, such as the Hub's file CDN, drops it;\n- HF_ENDPOINT: another Hub, e.g. a mirror; default https://huggingface.co.",
+			"description": "Downloads files of a Hugging Face model repository into a local cache and gives back their paths: a snapshot folder that TextClassifier and the other pipelines open as they open any model folder.\n\nEach call asks the Hub API which commit the revision (\"main\" unless named) is at, and downloads from that commit, so every file of a snapshot comes from the same commit. A downloaded file is checked before it is kept: SHA-256 for a large (LFS) file, the git blob hash for a small one, and the size for both; a file that does not match is deleted and the call fails. When the Hub gives no hash at all, the SHA-256 of the file as it was first had is recorded and the file is held to that. A cached file that is rejected is not deleted; if the cache cannot record the rejection, offline use cannot tell. Downloads stream to disk, so a file's size is limited only by the disk. The revision's ref moves only after every file asked for is in the cache, so an update that fails leaves offline use on the commit it had.\n\nA ref is written only under a lock that holds across processes, one for a repository: the files of .locks/models--org--name/resolve in the cache. A ref that names another commit is moved only when the Hub, asked again under the lock, still names the one downloaded, so a call that finishes late does not move it back; if it does not, or cannot be asked, the ref is left and the call still succeeds. A lock is taken over at once when the process that holds it has ended (on this machine and system). A holder of this machine and system that is still running is never taken over, however old its lock; a program that could not release its own (no room for the file) releases it on its next call for that repository, and others wait until then or until it ends. A lock whose owner cannot be checked, because it is another machine's or system's or cannot be read, is taken over when it is over ten minutes old. A call waits a minute for a lock that is held (SetLockWait). When the lock cannot be taken, or cannot be made because the cache is not writable, the call fails and says so, naming the lock file of a holder; the ref is never written without it. A call that leaves the ref as it is needs no lock.\n\nWhat the lock does not cover: a holder that cannot be checked and stalls for over ten minutes while writing can still put its commit over a newer one; machines or containers with the same host name that share a cache are taken for one; a process that has ended looks to be running if its id has been given to another, until the named file is deleted; on Linux, where /proc cannot be read, a process that has ended and has not been collected by its parent looks to be running; and Python's huggingface_hub does not take this lock.\n\nA file already in the cache is not downloaded again, and is not hashed again while it looks as it did when it was checked. Each check is recorded beside the snapshots, in verified/commit/: the file's size, its modification time, the hash it matched and when it was read. The record is enough while the size and time are the same and the file was read at least two seconds after that time (file times have whole seconds, so an earlier read cannot rule out a later change within the same second). Otherwise the file is hashed again: so once more after a download, and on every call when its time cannot be read. A file whose size differs, or that no longer matches, is not served: online it is downloaded again, and replaced only when the new one is whole; offline the call fails and names it. A change that keeps both the size and the time is not noticed. A file with no record (cached by an earlier release) is hashed once on the next online call; offline there is no hash to compare it with, so it is served as it is, as are files of Python's cache.\n\nThe cache, by environment:\n\n- OBJECK_HUB_CACHE: the cache folder; default .objeck/hub in the user's home folder. The layout is the one Python's huggingface_hub uses -- models--org--name/refs/main holds the commit, models--org--name/snapshots/commit/ the files -- with real files, not symbolic links;\n- OBJECK_HUB_OFFLINE or HF_HUB_OFFLINE set to 1: no network at all; revisions resolve through the cache's refs. Offline, and when the Hub cannot be reached, a file the cache does not hold is looked for in Python's cache (HF_HUB_CACHE, else HF_HOME/hub, else .cache/huggingface/hub in the home folder), which is read and never written;\n- OBJECK_HUB_TOKEN or HF_TOKEN: a token for gated and private repositories. It is sent to the Hub only: a redirect to another origin, such as the Hub's file CDN, drops it. It follows the rule the AI libraries have for API keys (Web.HTTP.KeyGuard): it is not sent while certificates are not checked, nor over http, where it would travel unencrypted, unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, which says that is intended (testing against a local server, never a real token);\n- HF_ENDPOINT: another Hub, e.g. a mirror; default https://huggingface.co.",
 			"functions": {
 				"Download": {
 					"descriptions": ["**Downloads one file of a repository at \"main\".**\n\n```method : public : Download(repo:String, file:String) ~ String```\n\n\n\nrepo: String\n\nfile: String\n\nreturn: String", "**Downloads one file of a repository at a revision.**\n\n```method : public : Download(repo:String, file:String, revision:String) ~ String```\n\n\n\nrepo: String\n\nfile: String\n\nrevision: String\n\nreturn: String"]
@@ -18391,6 +18447,9 @@
 				},
 				"SetEndpoint": {
 					"descriptions": ["**Sets the Hub's address, e.g. a mirror.**\n\n```method : public : SetEndpoint(endpoint:String) ~ Nil```\n\n\n\nendpoint: String\n\nreturn: Nil"]
+				},
+				"SetLockWait": {
+					"descriptions": ["**Sets how long a call waits for another to finish writing a ref; a minute unless set.**\n\n```method : public : SetLockWait(milliseconds:Int) ~ Nil```\n\n\n\nmilliseconds: Int\n\nreturn: Nil"]
 				},
 				"SetOffline": {
 					"descriptions": ["**Sets whether the client works from the cache alone.**\n\n```method : public : SetOffline(offline:Bool) ~ Nil```\n\n\n\noffline: Bool\n\nreturn: Nil"]
@@ -28909,8 +28968,11 @@
 			}
 		},
 		"Web.HTTP.KeyGuard": {
-			"description": "The rule every AI client library applies before it hands out or sends an API key: the key must not go out while the VM does not check TLS certificates. The VM reads OBJECK_TLS_INSECURE_SKIP_VERIFY once and keeps the answer for the process, so the variable as it is now is not the policy: it may have been set when the VM read it and cleared since. The guard asks the VM, and refuses on either. It does not look at the server's URL, so no spelling of one gets past it. OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 is the statement that sending a key that way is intended (testing against a local server, never a real key).",
+			"description": "The rule every AI client library applies before it hands out or sends an API key: the key must not go out while the VM does not check TLS certificates. The VM reads OBJECK_TLS_INSECURE_SKIP_VERIFY once and keeps the answer for the process, so the variable as it is now is not the policy: it may have been set when the VM read it and cleared since. The guard asks the VM, and refuses on either. It does not look at the server's URL, so no spelling of one gets past it. OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 is the statement that sending a key that way is intended (testing against a local server, never a real key); no other value is.",
 			"functions": {
+				"IsAllowed": {
+					"descriptions": ["**Whether OBJECK_TLS_INSECURE_ALLOW_API_KEYS says that sending a key to a server that is not authenticated is intended: the value 1 alone, so that 10 or 100 says nothing**\n\n```function : IsAllowed() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"Refusal": {
 					"descriptions": ["**Why an API key must not be sent, or Nil when it may be. No connection is made to a server.**\n\n```function : Refusal() ~ String```\n\n\n\nreturn: String"]
 				}
@@ -30255,6 +30317,12 @@
 			}
 		],
 		"ChatBackend": [
+			{
+				"bundle": "API.Agent",
+				"file": "agent.obl"
+			}
+		],
+		"ChatHttpRetries": [
 			{
 				"bundle": "API.Agent",
 				"file": "agent.obl"
@@ -37521,6 +37589,7 @@
 		"DeletePath": ["API.Google.Gemini.EndPoint"],
 		"DeltaTable": ["API.Anthropic.StreamAssembler"],
 		"Dispatch": ["API.Google.Gemini.Model"],
+		"DropLock": ["System.AI.Hub.HubClient"],
 		"EndSession": ["API.MCP.McpService"],
 		"EnterWorker": ["API.Agent.AgentScope"],
 		"ErrorBody": ["API.OpenAI.EndPoint"],
@@ -37532,6 +37601,7 @@
 		"Finish": ["API.Agent.AgentResult"],
 		"FinishStream": ["API.Anthropic.Chat", "API.Ollama.Chat"],
 		"FromJson": ["API.Anthropic.Reply", "API.Google.Gemini.Candidate"],
+		"FromTheModel": ["API.Google.Gemini.Candidate"],
 		"GaveUp": ["API.Agent.AgentTape"],
 		"GetExplicitReason": ["API.Agent.AgentCancel"],
 		"GetFirstLookDone": ["API.Agent.Agent"],
@@ -37554,6 +37624,7 @@
 		"Halt": ["API.Agent.AgentResult"],
 		"HandleReserved": ["API.MCP.McpService"],
 		"HasSession": ["API.MCP.McpService"],
+		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.Agent.AgentTape"],
 		"IsBeyond": ["System.AI.ProbTrace"],
 		"IsBillingError": ["Web.HTTP.KeyGuard"],
@@ -37561,6 +37632,7 @@
 		"IsErrorJson": ["Web.HTTP.KeyGuard"],
 		"IsErrorLine": ["Web.HTTP.KeyGuard"],
 		"IsExpired": ["API.Agent.AgentCancel"],
+		"IsFrom": ["API.Agent.Redactor"],
 		"IsHeld": ["API.Agent.AgentTape"],
 		"IsJsonObject": ["API.OpenAI.EndPoint"],
 		"IsLogprobEntry": ["API.OpenAI.Chat.Completion"],
@@ -37575,6 +37647,7 @@
 		"IsWellFormedJson": ["Web.HTTP.KeyGuard"],
 		"IsWhole": ["API.OpenAI.Responses.TokenUsage"],
 		"IsWholeOutput": ["API.OpenAI.Responses.Response"],
+		"IsWithheld": ["API.Google.Gemini.Candidate"],
 		"JsonArray": ["API.Google.Gemini.EndPoint"],
 		"JsonInt": ["API.Google.Gemini.EndPoint"],
 		"JsonString": ["API.Google.Gemini.EndPoint"],
@@ -37583,12 +37656,18 @@
 		"Limit": ["System.AI.ProbTrace"],
 		"LimitDraws": ["System.AI.ProbTrace"],
 		"Load": ["API.MCP.McpPromptResult", "API.MCP.McpToolResult"],
+		"LockBusy": ["System.AI.Hub.HubClient"],
+		"LockHeld": ["System.AI.Hub.HubClient"],
+		"LockNumber": ["System.AI.Hub.HubClient"],
+		"LockOwner": ["System.AI.Hub.HubClient"],
+		"MakeFolder": ["System.AI.Hub.HubClient"],
 		"MarkSize": ["API.Agent.Redactor"],
 		"MaskedSwap": ["API.Agent.AgentTape"],
 		"MaskedUrl": ["Web.HTTP.KeyGuard"],
 		"MaskedUrls": ["Web.HTTP.KeyGuard"],
 		"MessageTable": ["API.Anthropic.StreamAssembler"],
 		"Meter": ["API.Agent.AgentScope"],
+		"MostRetries": ["API.Agent.AgentTape"],
 		"New": ["API.Anthropic.ReplyStream", "API.Anthropic.StreamAssembler", "API.Anthropic.ToolUse", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream"],
 		"NewArray": ["API.Google.Gemini.EndPoint"],
 		"NewObject": ["API.Google.Gemini.EndPoint"],
@@ -37644,6 +37723,7 @@
 		"ReplyTable": ["API.Ollama.EndPoint"],
 		"ReportsError": ["API.OpenAI.EndPoint"],
 		"ReserveForTest": ["API.MCP.McpService"],
+		"ResetHttpRetries": ["API.Anthropic.EndPoint"],
 		"ResourceName": ["API.Google.Gemini.EndPoint"],
 		"ResourceTable": ["API.Google.Gemini.EndPoint"],
 		"ResponseTextOf": ["API.OpenAI.EndPoint"],
@@ -37651,6 +37731,7 @@
 		"RetryDelay": ["API.OpenAI.EndPoint"],
 		"RunAgent": ["API.Agent.AgentScope"],
 		"RunScoped": ["API.Agent.Agent"],
+		"Runnable": ["API.Agent.Redactor"],
 		"Salted": ["API.Agent.AgentTape"],
 		"ScoreProduct": ["System.AI.ProbTrace"],
 		"Sent": ["API.Agent.AgentTape"],
@@ -37664,6 +37745,7 @@
 		"SetDetails": ["API.Google.Gemini.Candidate"],
 		"SetErrors": ["System.AI.Posterior"],
 		"SetFunction": ["API.OpenAI.Responses.Tool"],
+		"SetHttpRetries": ["API.Agent.AgentResult"],
 		"SetId": ["API.OpenAI.LiveSession"],
 		"SetLastReply": ["API.OpenAI.EndPoint"],
 		"SetParent": ["API.Agent.AgentScope"],
@@ -37681,6 +37763,7 @@
 		"SpentSteps": ["API.Agent.AgentScope"],
 		"SpentTokens": ["API.Agent.AgentScope"],
 		"StreamTable": ["API.Ollama.ReplyStream"],
+		"Strength": ["System.AI.Hub.HubClient"],
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
 		"StrikeKey": ["API.Google.Gemini.EndPoint"],
 		"StrikeMessage": ["API.Google.Gemini.EndPoint"],
@@ -37690,6 +37773,7 @@
 		"StruckHeaders": ["API.OpenAI.EndPoint"],
 		"StruckReply": ["API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
 		"SystemJson": ["API.Google.Gemini.ContentRequest"],
+		"TakeLock": ["System.AI.Hub.HubClient"],
 		"TakeStep": ["API.Agent.AgentScope"],
 		"TakeToolCall": ["API.Agent.AgentScope"],
 		"ToArray": ["API.OpenAI.EndPoint"],
@@ -37703,6 +37787,7 @@
 		"UsesSessions": ["API.MCP.McpService"],
 		"WholeTable": ["API.OpenAI.Chat.Completion"],
 		"WholeValue": ["System.AI.ProbValue"],
+		"Withhold": ["API.Google.Gemini.Candidate"],
 		"WorkerChild": ["API.Agent.AgentScope"]
 	}
 }

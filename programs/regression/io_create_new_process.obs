@@ -2,10 +2,12 @@
 File->CreateNew creates a file only when none of that name exists, as one step (O_EXCL on POSIX,
 CREATE_NEW on Windows): the second call fails while the file is there, and succeeds again once
 it is deleted. Runtime->GetProcessId names this process and Runtime->IsProcessAlive reports it
-running, and reports no process for ids that cannot be one. A lock file needs all three: the
-first to take the lock, the others to name its holder and to tell a stale lock from a live one.
+running, and reports no process for ids that cannot be one, nor, on POSIX, for one that has
+ended and that its parent has not collected yet. A lock file needs all three: the first to
+take the lock, the others to name its holder and to tell a stale lock from a live one.
 ~#
 use System.IO.Filesystem;
+use System.Concurrency;
 
 class IoCreateNewProcess {
 	@failures : static : Int;
@@ -46,6 +48,20 @@ class IoCreateNewProcess {
 		Check("id 0 is not a process", <>Runtime->IsProcessAlive(0));
 		Check("a negative id is not a process", <>Runtime->IsProcessAlive(-5));
 		Check("an id far past any real one is not a process", <>Runtime->IsProcessAlive(2147483000));
+
+		# a signal still reaches a child that ended and was not collected, but it runs no more.
+		# The inner shell becomes a sleep, which collects nothing, before its child ends
+		if(<>Runtime->GetPlatform()->Has("Windows")) {
+			path := "io_create_new_zombie_{$pid}.pid";
+			Runtime->Command("sh -c 'sleep 0.2 & echo $! > {$path}; exec sleep 5' > /dev/null 2>&1 &");
+			Thread->Sleep(1000);
+			text := FileReader->ReadFile(path);
+			File->Delete(path);
+			text := text ?? "0";
+			zombie := text->Trim()->ToInt();
+			Check("the uncollected child has its entry still", zombie > 0 & Runtime->Command("kill -0 {$zombie}") = 0);
+			Check("and is not alive", <>Runtime->IsProcessAlive(zombie));
+		};
 
 		if(@failures = 0) {
 			"PASS: File->CreateNew and process ids"->PrintLine();

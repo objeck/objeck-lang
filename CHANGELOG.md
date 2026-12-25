@@ -175,6 +175,64 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- `Phi3Tokenizer` reads `merges` written as pairs, which it ignored, giving wrong token ids.
+- `Phi3Tokenizer->Encode` no longer drops characters outside the vocabulary, newlines included, and
+  `Decode` reads byte tokens as UTF-8. Token ids for such text change.
+- `HubClient` checks a cached file again when its size or time changes, moves a revision's ref only
+  after its files arrive, gives each download its own temporary file, and no longer sends the Hub
+  token over `http://` unless `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`.
+- Replaying an agent tape with a different OpenAI reasoning effort is now a mismatch. Older tapes
+  still replay.
+- HTTP retries after 429 or 503 are now counted and visible (`GetHttpRetries`, traces and tapes).
+- The agent backends refuse reply text that isn't a string and `tool_calls` that isn't a list, and
+  no longer run a tool with `{}` when its arguments have the wrong type. `AnthropicBackend` refuses a
+  reply that isn't a message, and the Anthropic stream fails on data that isn't an object.
+- `GeminiBackend` refuses a reply whose `content` isn't an object or whose `parts` isn't a list, which
+  it read as an empty answer.
+- The agent backends refuse a reply with something that isn't an object among its content blocks,
+  candidates, parts or tool calls, instead of reading it as an empty or complete answer.
+- A tool no longer runs when its arguments arrive in the wrong form: an object for `OpenAIBackend`,
+  a string for `OllamaBackend`.
+- `OllamaBackend` and `API.Ollama` refuse a whole reply that says it isn't done.
+- `GetHttpRetries` on a backend reports the calling thread's last call.
+- A tool no longer runs when an OpenAI, Anthropic or Ollama reply leaves its arguments out.
+- A reply with no text, tool call or reason for ending is refused, not read as an empty answer, and a
+  negative token count no longer lowers what a budget has been charged.
+- The Anthropic stream fails on an empty event with no name or type.
+- `OBJECK_TLS_INSECURE_ALLOW_API_KEYS` allows a key only when it is `1`; `10` and the like did too.
+- `GetToFile` reports a failed final write instead of success.
+- The agent backends refuse a tool call whose id or name is missing, empty or not a string, or whose
+  type isn't `function`; `"id": 42` was run as `"42"`.
+- A reply that says it stopped to call a tool but holds no call is now an error.
+- The OpenAI, Anthropic and Gemini libraries refuse more replies that held nothing and read as empty
+  answers, and a Gemini function call with an empty name.
+- `HubClient` writes a ref only under a lock shared between processes, so a slower download can't move
+  it back. A call that has to move it and can't take the lock now fails.
+- `Phi3Tokenizer->Encode` keeps a NUL and the text after it.
+- `Phi3Tokenizer->Decode` keeps a NUL byte and the text after it instead of writing U+FFFD.
+- `HubClient` no longer takes a ref lock from a running process on the same machine after ten
+  minutes; the call fails and names the lock file. New `SetLockWait`. Downloads started at the
+  same time no longer fail when they create the same cache folder.
+- A model reply with two tool calls under one id is refused instead of running both.
+- Gemini `FINISH_REASON_UNSPECIFIED` no longer counts as a finished reply.
+- HTTP retry counts are capped at 1,000,000; a larger count on a tape is reported as damage.
+- A tool call in a reply that isn't from the assistant (Gemini: the model) is refused.
+- A stream chunk or other object sent where a chat completion belongs is now an error.
+- Gemini tool calls no longer collide with made-up ids, and a Gemini-issued id is always sent
+  back with its result. An empty `refusal` no longer counts as a filtered reply.
+- `HubClient` still checks a recorded hash when the Hub later answers for the same commit
+  without one, and releases on its next call a lock it could not release.
+- `Runtime->IsProcessAlive` no longer reports an ended, uncollected child as running on Linux
+  and macOS.
+- `Phi3Tokenizer->Encode` matches added tokens that contain a NUL.
+- Tool calls in a filtered, refused, blocked or cut-off model reply are no longer run, and one
+  in a reply that stopped for an unrecognised reason is an error. Gemini automatic function
+  calling runs no callback for such a reply. Anthropic `SendJson` returns `Nil` for one.
+- `HubClient` checks a file against the SHA-256 recorded at first download when the Hub gives no
+  hash, no longer deletes a rejected cached file, reserves temporary names exclusively, refuses
+  an answer naming another commit than the one asked for, and takes one ref lock per repository.
+- `GetToFile` replaces an existing file in one step.
+- `Phi3Tokenizer` turns a character with missing byte tokens into the unknown token.
 - **OpenAI retries and headers.** A retry waits for what its own reply's `Retry-After` says, even while other threads make requests, and when the header spells the key. A short numeric key is no longer left in a response header that carries no count. `XmlElement` writes a reference to no XML character (`&#0;`) as text, and keeps the spaces around an attribute value. A `Retry-After` given as a date, as two values, or longer than the longest retry delay ends the retries.
 - **`Data.XML` wrote attribute values as they were given.** A `"`, `<` or bare `&` set with `XmlAttribute->SetValue` made a document that no parser accepts; they are now written as `&quot;`, `&lt;` and `&amp;`. A value that already holds a reference, such as `&amp;` or `&#x20;`, is written as it is. Earlier releases have it too.
 - **`TaskScope->FirstError()` always returned `Nil`.** It now returns the first finished task result, in spawn order, that is a `TaskError`, and `Nil` when there is none. Earlier releases have it too.

@@ -54,9 +54,12 @@ No output is shown: the program downloads from huggingface.co, and it was checke
 
 How it works:
 
-- `Download` asks which commit `main` is at, then fetches the file from that commit.
+- `Download` asks which commit `main` is at, then fetches the file from that commit. The cache's record of `main` moves only when the files are all there. It is written under a lock that holds across processes, and only if the Hub still names that commit, so a call that finishes late does not move it back. A call fails if it has to move the record and cannot take the lock, for example on a cache it cannot write. A lock left by a process that has ended is taken over at once. A holder on this machine and system that is still running is never taken over, however old its lock: after a minute (`SetLockWait`) the call fails with an error naming the lock file, which you delete if no program is using the cache. A program that could not release its own lock (no room for the file) releases it on its next call for that repository. One lock serves all of a repository's revisions. Only an owner that cannot be checked (another machine or system, or an unreadable file) loses its lock to age, after ten minutes. What remains: such an owner, stalled for over ten minutes while writing, can still put an older commit over a newer one; machines or containers with the same host name that share a cache are taken for one; a dead holder whose process id was given to another program looks alive until the file is deleted; on Linux, where `/proc` cannot be read, so does one that has ended and has not been collected by its parent; and Python's `huggingface_hub` does not take this lock.
 - A file already in the cache is not fetched again. The cache is `.objeck/hub` in your home folder, or `OBJECK_HUB_CACHE`.
-- A file that does not match the Hub's size or hash is deleted, and the call returns `Nil`.
+- A downloaded file that does not match the Hub's size or hash is deleted, and the call returns `Nil`.
+- Each check is recorded in the cache, with the file's size and modification time. A cached file is checked again when either changes, once more after a download (file times have whole seconds), and on every call if its time cannot be read. A change that keeps both is not noticed. A recorded hash is still checked if the Hub later answers for the same commit without it. When the Hub gives no hash at all, the cache records the file's SHA-256 as it first had it and holds the file to that: a later download that differs is refused, and the error names the record to delete to accept it. A rejected file is not deleted; if the cache cannot record the rejection, offline use cannot tell.
+- A cached file that fails its check is not used. It is replaced when the new one has downloaded whole.
+- The token is sent over `https://` only. To send it to an `http://` endpoint, set `OBJECK_TLS_INSECURE_ALLOW_API_KEYS` to `1`; no other value does.
 
 ## Fetch a whole model folder
 
@@ -119,7 +122,7 @@ Setting `OBJECK_HUB_OFFLINE=1` or `HF_HUB_OFFLINE=1` does the same without a cod
 
 | Class | What you do with it |
 |---|---|
-| `HubClient` | `Download` one file or `Snapshot` several; `SetToken`, `SetOffline`, `SetEndpoint` (a mirror); `GetCommit`, `GetDownloadCount`, `GetError` |
+| `HubClient` | `Download` one file or `Snapshot` several; `SetToken`, `SetOffline`, `SetEndpoint` (a mirror), `SetLockWait`; `GetCommit`, `GetDownloadCount`, `GetError` |
 
 ## More
 

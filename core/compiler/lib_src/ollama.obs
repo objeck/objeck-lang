@@ -1216,6 +1216,38 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				Images(piece);
 		}
 
+		# whether a whole reply holds something (text, thinking, a call, an image) or says why it ended
+		function : Answers(json : JsonElement, piece : JsonElement) ~ Bool {
+			reason := Field->Text(json, "done_reason");
+			if(reason <> Nil) {
+				if(reason->Size() > 0) {
+					return true;
+				};
+			};
+
+			names := ["content", "response", "thinking"];
+			each(i : names) {
+				words := Field->Text(piece, names[i]);
+				if(words <> Nil) {
+					if(words->Size() > 0) {
+						return true;
+					};
+				};
+			};
+
+			lists := ["tool_calls", "images"];
+			each(i : lists) {
+				held := Field->Array(piece, lists[i]);
+				if(held <> Nil) {
+					if(held->Size() > 0) {
+						return true;
+					};
+				};
+			};
+
+			return false;
+		}
+
 		# a status event of a pull, push or create
 		function : Event(json : JsonElement) ~ Bool {
 			status := json->Get("status");
@@ -2138,8 +2170,18 @@ if(reply <> Nil) {
 			if(is_reply) {
 				piece_json := Field->Object(json, "message");
 				piece_json := piece_json ?? json;
+				# a whole reply that says it is not done is a piece of one
+				done_json := json->Get("done");
+				if(done_json <> Nil & done_json->GetType() = JsonElement->JsonType->FALSE) {
+					EndPoint->SetLastError("the reply says it is not done");
+					return Nil;
+				};
 				if(<>Shape->Usable(json, piece_json, JsonElement->New(JsonElement->JsonType->OBJECT))) {
 					EndPoint->SetLastError("the reply held a value of the wrong kind");
+					return Nil;
+				};
+				if(<>Shape->Answers(json, piece_json)) {
+					EndPoint->SetLastError("the reply holds nothing, and no reason for that");
 					return Nil;
 				};
 				return Reply->New(json);
@@ -2740,9 +2782,19 @@ if(stream <> Nil) {
 				return;
 			};
 
+			# the lines may each say nothing, but not all of them and why it ended too
+			assembled := Assemble();
+			message_json := Field->Object(assembled, "message");
+			message_json := message_json ?? assembled;
+			if(<>Shape->Answers(assembled, message_json)) {
+				EndPoint->SetLastError("the reply holds nothing, and no reason for that");
+				Fail();
+				return;
+			};
+
 			@finished := true;
 			@stream->Close();
-			@reply := Reply->New(Assemble());
+			@reply := Reply->New(assembled);
 			if(@chat <> Nil) {
 				@chat->FinishStream(@reply);
 			};

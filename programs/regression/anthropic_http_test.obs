@@ -16,7 +16,13 @@ use Data.JSON;
 use Collection, System.IO.Filesystem, Web.HTTP.Server;
 
 class AnthropicMock from HttpsRequestHandler {
+	@busy : static : Int;
+
 	New() { Parent(); }
+
+	function : CountBusy() ~ Nil { @busy += 1; }
+	function : GetBusy() ~ Int { return @busy; }
+	function : ResetBusy() ~ Nil { @busy := 0; }
 
 	method : ProcessGet(request : Request, response : Response) ~ Bool {
 		response->SetCodeContent(404, "not found");
@@ -60,8 +66,20 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		# busy for the first two requests
+		if(key->Equals("busy-key")) {
+			AnthropicMock->CountBusy();
+			if(AnthropicMock->GetBusy() < 3) {
+				response->SetCodeContent(429, "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}");
+				return false;
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_b\",\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
+			return false;
+		};
+
 		# a failing status that carries a message instead of an error object
 		if(key->Equals("status-key")) {
+			AnthropicMock->CountBusy();
 			response->SetCodeContent(503, "{\"id\":\"msg_s\",\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
 			return false;
 		};
@@ -251,6 +269,12 @@ class AnthropicMock from HttpsRequestHandler {
 			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n";
 			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+			return false;
+		};
+
+		# a forced tool cut off by the token limit: its input still parses
+		if(body->Find("cut off mid answer") > -1) {
+			response->SetCodeContent(200, "{\"id\":\"msg_c\",\"model\":\"m\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_c\",\"name\":\"answer\",\"input\":{}}],\"stop_reason\":\"max_tokens\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4096}}");
 			return false;
 		};
 
@@ -551,6 +575,7 @@ class AnthropicHttpTest {
 		TestStreamShapes();
 		TestStreamHistory();
 		TestRefusedAndEmpty();
+		TestRetries();
 		TestThinking();
 		TestCutAfterStop(cert, key);
 		TestEchoedKeys();
@@ -652,6 +677,12 @@ class AnthropicHttpTest {
 		Check("a string field", Same(answer->Get("city")->GetString(), "Rome"));
 		Check("a number field", answer->Get("temp")->GetInt() = 18);
 		Check("a one-shot question leaves the history alone", chat->GetMessages()->Size() = 0);
+
+		EndPoint->SetLastError(Nil);
+		cut := chat->SendJson("cut off mid answer", "answer", schema);
+		Check("a cut-off answer is not returned", cut = Nil);
+		why := EndPoint->GetLastError();
+		Check("and the error names the reason", why <> Nil & why->Find("max_tokens") > -1);
 	}
 
 	# message_stop is not the end of the body: a framed body is read to its declared end, however
@@ -894,13 +925,35 @@ class AnthropicHttpTest {
 
 		# a message under a failing status is not a reply to what was asked
 		chat := Chat->New("claude-sonnet-5-5", "status-key");
+		AnthropicMock->ResetBusy();
 		reply := chat->SendReply("is this a reply?", Nil);
 		Check("a message under HTTP 503 is not a reply", reply = Nil & chat->GetMessages()->Size() = 0);
+		Check("it was asked four times, and the three retries are counted", AnthropicMock->GetBusy() = 4 & EndPoint->GetHttpRetries() = 3);
 
 		chat := Chat->New("claude-sonnet-5-5", "empty-key");
 		reply := chat->SendReply("say nothing", Nil);
 		Check("an empty reply is returned", reply <> Nil);
 		Check("and not kept, since the API rejects an empty turn on replay", chat->GetMessages()->Size() = 1);
+	}
+
+	function : TestRetries() ~ Nil {
+		"-- a 429 is retried, and the retries are counted"->PrintLine();
+		AnthropicMock->ResetBusy();
+		chat := Chat->New("claude-sonnet-5-5", "busy-key");
+		reply := chat->SendReply("hello", Nil);
+		Check("two 429s, then the reply", reply <> Nil & AnthropicMock->GetBusy() = 3);
+		Check("the client says it sent the request twice more", EndPoint->GetHttpRetries() = 2);
+
+		chat->SendReply("again", Nil);
+		Check("a request that needs none counts none", EndPoint->GetHttpRetries() = 0);
+
+		AnthropicMock->ResetBusy();
+		chat->SendReply("busy once more", Nil);
+		stream := chat->Stream("hello", Nil);
+		if(stream <> Nil) {
+			stream->Close();
+		};
+		Check("a stream, which is not retried, counts none", EndPoint->GetHttpRetries() = 0);
 	}
 
 	function : TestThinking() ~ Nil {

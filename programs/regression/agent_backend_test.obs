@@ -98,6 +98,15 @@ class Oops implements AgentToolHandler {
   }
 }
 
+class Pong implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    return "pong";
+  }
+}
+
 class AgentBackendTest {
   @failures : static : Int;
 
@@ -193,6 +202,12 @@ class AgentBackendTest {
   function : Main(args : String[]) ~ Nil {
     @failures := 0;
     TestAnthropicParse();
+    TestWrongKinds();
+    TestToolCallFields();
+    TestRepeatedIds();
+    TestSpeakers();
+    TestCutOff();
+    TestGeminiOmittedArgs();
     TestAnthropicRequest();
     TestOpenAIParse();
     TestOpenAIRequest();
@@ -212,6 +227,416 @@ class AgentBackendTest {
       Runtime->Exit(1);
     };
     "PASS"->PrintLine();
+  }
+
+  # what a model's tool call came with, "none" when it has no arguments to run with
+  # one tool call's members, each given each kind of JSON value: '#' marks where the value goes
+  function : AllRefused(backend : ChatBackend, body : String, anthropic : Bool) ~ Bool {
+    values := ["42", "true", "[]", "{}", "[\"a\"]", "\"\"", "null"];
+    refused := true;
+    each(i : values) {
+      value := values[i];
+      if(<>Parsed(backend, body->ReplaceAll("#", value))->Equals("refused")) {
+        refused := false;
+        "  accepted: {$value} in {$body}"->PrintLine();
+      };
+    };
+    return refused;
+  }
+
+  function : Read(backend : ChatBackend, body : String) ~ AgentReply {
+    reply : AgentReply;
+    name := backend->GetName();
+    if(name->Equals("openai")) {
+      reply := backend->As(OpenAIBackend)->ParseBody(body);
+    }
+    else if(name->Equals("anthropic")) {
+      reply := backend->As(AnthropicBackend)->ParseBody(body);
+    }
+    else if(name->Equals("gemini")) {
+      reply := backend->As(GeminiBackend)->ParseBody(body);
+    }
+    else {
+      reply := backend->As(OllamaBackend)->ParseBody(body);
+    };
+    return reply;
+  }
+
+  function : Parsed(backend : ChatBackend, body : String) ~ String {
+    reply := Read(backend, body);
+    if(reply = Nil) {
+      return "refused";
+    };
+    calls := reply->GetToolCalls();
+    if(calls->Size() = 0) {
+      return "no call";
+    };
+    id := calls->Get(0)->GetId();
+    name := calls->Get(0)->GetName();
+    return "{$id}|{$name}";
+  }
+
+  function : TestToolCallFields() ~ Nil {
+    "-- a tool call's id, name and type are what the protocol says, or the reply is refused"->PrintLine();
+    openai := OpenAIBackend->New("m", "k");
+    body := "{\"choices\":[{\"message\":{\"tool_calls\":[{\"id\":@1,\"type\":@2,\"function\":{\"name\":@3,\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
+    good := body->ReplaceAll("@1", "\"c1\"")->ReplaceAll("@2", "\"function\"")->ReplaceAll("@3", "\"f\"");
+    Check("OpenAI: the good call", Parsed(openai, good)->Equals("c1|f"));
+    Check("OpenAI: the id is a string that says something", AllRefused(openai, good->ReplaceAll("\"c1\"", "#"), false));
+    Check("OpenAI: and the name", AllRefused(openai, good->ReplaceAll("\"f\"", "#"), false));
+    Check("OpenAI: the type, when given, is function", Parsed(openai, good->ReplaceAll("\"type\":\"function\"", "\"type\":42"))->Equals("refused")
+      & Parsed(openai, good->ReplaceAll("\"type\":\"function\"", "\"type\":\"\""))->Equals("refused")
+      & Parsed(openai, good->ReplaceAll("\"type\":\"function\"", "\"type\":\"custom\""))->Equals("refused")
+      & Parsed(openai, good->ReplaceAll("\"type\":\"function\"", "\"type\":null"))->Equals("c1|f")
+      & Parsed(openai, good->ReplaceAll("\"type\":\"function\",", ""))->Equals("c1|f"));
+
+    anthropic := AnthropicBackend->New("m", "k");
+    good := "{\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"f\",\"input\":{}}],\"stop_reason\":\"tool_use\"}";
+    Check("Anthropic: the good call", Parsed(anthropic, good)->Equals("c1|f"));
+    Check("Anthropic: the id is a string that says something", AllRefused(anthropic, good->ReplaceAll("\"c1\"", "#"), true));
+    Check("Anthropic: and the name", AllRefused(anthropic, good->ReplaceAll("\"f\"", "#"), true));
+    Check("Anthropic: and the block's type", AllRefused(anthropic, good->ReplaceAll("\"tool_use\",\"id\"", "#,\"id\""), true));
+
+    gemini := GeminiBackend->New("m", "k");
+    good := "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"f\"}}]},\"finishReason\":\"STOP\"}]}";
+    Check("Gemini: the good call", Parsed(gemini, good)->Equals("c1|f"));
+    Check("Gemini: the name is a string that says something", AllRefused(gemini, good->ReplaceAll("\"f\"", "#"), false));
+    Check("Gemini: an id is optional, and a string when given", Parsed(gemini, good->ReplaceAll("\"c1\"", "42"))->Equals("refused")
+      & Parsed(gemini, good->ReplaceAll("\"c1\"", "{}"))->Equals("refused") & Parsed(gemini, good->ReplaceAll("\"c1\"", "true"))->Equals("refused")
+      & Parsed(gemini, good->ReplaceAll("\"c1\"", "null"))->StartsWith("gemini_call_") & Parsed(gemini, good->ReplaceAll("\"c1\"", "\"\""))->StartsWith("gemini_call_")
+      & Parsed(gemini, good->ReplaceAll("\"id\":\"c1\",", ""))->StartsWith("gemini_call_"));
+
+    ollama := OllamaBackend->New("m");
+    good := "{\"message\":{\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":{}}}]},\"done\":true}";
+    Check("Ollama: the good call", Parsed(ollama, good)->EndsWith("|f"));
+    Check("Ollama: the name is a string that says something", AllRefused(ollama, good->ReplaceAll("\"f\"", "#"), false));
+    Check("Ollama: an id is a string when given, and a type is function", Parsed(ollama, good->ReplaceAll("\"c1\"", "42"))->Equals("refused")
+      & Parsed(ollama, good->ReplaceAll("\"type\":\"function\"", "\"type\":7"))->Equals("refused")
+      & Parsed(ollama, good->ReplaceAll("\"c1\"", "null"))->EndsWith("|f") & Parsed(ollama, good->ReplaceAll("\"id\":\"c1\",\"type\":\"function\",", ""))->EndsWith("|f"));
+
+    "-- a reply that says it called a tool and holds no call is no answer"->PrintLine();
+    Check("OpenAI", openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\"},\"finish_reason\":\"tool_calls\"}]}") = Nil
+      & openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\",\"tool_calls\":[]},\"finish_reason\":\"function_call\"}]}") = Nil);
+    Check("Anthropic", anthropic->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"a\"}],\"stop_reason\":\"tool_use\"}") = Nil);
+    Check("Anthropic: a block's type says something", anthropic->ParseBody("{\"content\":[{\"type\":\"\",\"text\":\"a\"}],\"stop_reason\":\"end_turn\"}") = Nil);
+    Check("a reason that is empty text is no reason", anthropic->ParseBody("{\"content\":[],\"stop_reason\":\"\"}") = Nil
+      & openai->ParseBody("{\"choices\":[{\"message\":{},\"finish_reason\":\"\"}]}") = Nil
+      & gemini->ParseBody("{\"candidates\":[{\"finishReason\":\"\"}]}") = Nil
+      & ollama->ParseBody("{\"message\":{},\"done_reason\":\"\",\"done\":true}") = Nil);
+  }
+
+  # the ids of the calls a backend hands out, or "refused"
+  function : Ids(backend : ChatBackend, body : String) ~ String {
+    reply := Read(backend, body);
+    if(reply = Nil) {
+      return "refused";
+    };
+    ids := "";
+    calls := reply->GetToolCalls();
+    each(i : calls) {
+      id := calls->Get(i)->GetId();
+      ids += "[{$id}]";
+    };
+    return ids;
+  }
+
+  function : TestRepeatedIds() ~ Nil {
+    "-- two calls with one id cannot each be answered"->PrintLine();
+    openai := OpenAIBackend->New("m", "k");
+    call := "{\"id\":\"@\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}";
+    body := "{\"choices\":[{\"message\":{\"tool_calls\":[#1,#2]},\"finish_reason\":\"tool_calls\"}]}";
+    first := call->ReplaceAll("@", "c1");
+    Check("OpenAI", Ids(openai, body->ReplaceAll("#1", first)->ReplaceAll("#2", first))->Equals("refused")
+      & Ids(openai, body->ReplaceAll("#1", first)->ReplaceAll("#2", call->ReplaceAll("@", "c2")))->Equals("[c1][c2]"));
+
+    anthropic := AnthropicBackend->New("m", "k");
+    call := "{\"type\":\"tool_use\",\"id\":\"@\",\"name\":\"f\",\"input\":{}}";
+    body := "{\"content\":[#1,#2],\"stop_reason\":\"tool_use\"}";
+    first := call->ReplaceAll("@", "c1");
+    Check("Anthropic", Ids(anthropic, body->ReplaceAll("#1", first)->ReplaceAll("#2", first))->Equals("refused")
+      & Ids(anthropic, body->ReplaceAll("#1", first)->ReplaceAll("#2", call->ReplaceAll("@", "c2")))->Equals("[c1][c2]"));
+
+    gemini := GeminiBackend->New("m", "k");
+    call := "{\"functionCall\":{\"id\":\"@\",\"name\":\"f\"}}";
+    body := "{\"candidates\":[{\"content\":{\"parts\":[#1,#2]},\"finishReason\":\"STOP\"}]}";
+    first := call->ReplaceAll("@", "c1");
+    Check("Gemini, ids given", Ids(gemini, body->ReplaceAll("#1", first)->ReplaceAll("#2", first))->Equals("refused")
+      & Ids(gemini, body->ReplaceAll("#1", first)->ReplaceAll("#2", call->ReplaceAll("@", "c2")))->Equals("[c1][c2]"));
+    bare := "{\"functionCall\":{\"name\":\"f\"}}";
+    Check("Gemini, none given: the same call twice is two calls", Ids(GeminiBackend->New("m", "k"), body->ReplaceAll("#1", bare)->ReplaceAll("#2", bare))->Equals("[gemini_call_1][gemini_call_2]"));
+
+    ollama := OllamaBackend->New("m");
+    call := "{\"id\":\"@\",\"function\":{\"name\":\"f\",\"arguments\":{}}}";
+    body := "{\"message\":{\"tool_calls\":[#1,#2]},\"done\":true}";
+    first := call->ReplaceAll("@", "c1");
+    Check("Ollama, ids given", Ids(ollama, body->ReplaceAll("#1", first)->ReplaceAll("#2", first))->Equals("refused")
+      & <>Ids(ollama, body->ReplaceAll("#1", first)->ReplaceAll("#2", call->ReplaceAll("@", "c2")))->Equals("refused"));
+    bare := "{\"function\":{\"name\":\"f\",\"arguments\":{}}}";
+    Check("Ollama, none given", Ids(OllamaBackend->New("m"), body->ReplaceAll("#1", bare)->ReplaceAll("#2", bare))->Equals("[ollama_call_1][ollama_call_2]"));
+
+    "-- Gemini's unspecified reason is no reason"->PrintLine();
+    gemini := GeminiBackend->New("m", "k");
+    Check("nothing with it is no answer", gemini->ParseBody("{\"candidates\":[{\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"}]}") = Nil
+      & gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]},\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"}]}") = Nil);
+    reply := gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]},\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"}]}");
+    Check("and text with it reads as text with none", reply <> Nil & Same(reply->GetStopReason(), "end"));
+  }
+
+  function : TestSpeakers() ~ Nil {
+    "-- a reply is the assistant's, or says nothing of whose it is"->PrintLine();
+    openai := OpenAIBackend->New("m", "k");
+    body := "{\"choices\":[{\"message\":{#\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
+    Check("OpenAI", Spoken(openai, body, "assistant"));
+    anthropic := AnthropicBackend->New("m", "k");
+    body := "{#\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"f\",\"input\":{}}],\"stop_reason\":\"tool_use\"}";
+    Check("Anthropic", Spoken(anthropic, body, "assistant"));
+    gemini := GeminiBackend->New("m", "k");
+    body := "{\"candidates\":[{\"content\":{#\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"f\"}}]},\"finishReason\":\"STOP\"}]}";
+    Check("Gemini", Spoken(gemini, body, "model") & Ids(gemini, body->ReplaceAll("#", "\"role\":\"assistant\","))->Equals("refused"));
+    ollama := OllamaBackend->New("m");
+    body := "{\"message\":{#\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}]},\"done\":true}";
+    Check("Ollama", Spoken(ollama, body, "assistant"));
+
+    "-- an empty refusal is no refusal"->PrintLine();
+    reply := openai->ParseBody("{\"choices\":[{\"message\":{\"content\":null,\"refusal\":\"\"},\"finish_reason\":\"stop\"}]}");
+    Check("one with a reason ends for that reason", reply <> Nil & Same(reply->GetStopReason(), "end"));
+    Check("one with none holds nothing", openai->ParseBody("{\"choices\":[{\"message\":{\"refusal\":\"\"}}]}") = Nil);
+    Check("another object is not a completion", openai->ParseBody("{\"object\":\"chat.completion.chunk\",\"choices\":[{\"message\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}") = Nil);
+
+    "-- Gemini: an id given is the provider's, whatever it looks like"->PrintLine();
+    body := "{\"candidates\":[{\"content\":{\"parts\":[#1,#2]},\"finishReason\":\"STOP\"}]}";
+    bare := "{\"functionCall\":{\"name\":\"f\"}}";
+    given := "{\"functionCall\":{\"id\":\"gemini_call_1\",\"name\":\"f\"}}";
+    Check("none is made that the reply uses, given second", Ids(GeminiBackend->New("m", "k"), body->ReplaceAll("#1", bare)->ReplaceAll("#2", given))->Equals("[gemini_call_2][gemini_call_1]"));
+    Check("nor given first", Ids(GeminiBackend->New("m", "k"), body->ReplaceAll("#1", given)->ReplaceAll("#2", bare))->Equals("[gemini_call_1][gemini_call_2]"));
+    backend := GeminiBackend->New("m", "k");
+    reply := backend->ParseBody(body->ReplaceAll("#1", bare)->ReplaceAll("#2", given));
+    if(reply <> Nil) {
+      conversation := AgentConversation->New();
+      conversation->AddUser("hi");
+      conversation->AddAssistant(reply, "gemini");
+      calls := reply->GetToolCalls();
+      each(i : calls) {
+        conversation->AddToolResult(calls->Get(i)->GetId(), "f", "ok", false);
+      };
+      request := backend->BuildRequest(conversation, Nil);
+      Check("the id given goes back with its result", Same(Str(request, "contents.2.parts.1.functionResponse.id"), "gemini_call_1"));
+      Check("and the one made here does not", Dig(request, "contents.2.parts.0.functionResponse.id") = Nil);
+    }
+    else {
+      Check("the reply with both is read", false);
+    };
+  }
+
+  # how many calls a reply hands out and why it says it stopped, or "refused"
+  function : Outcome(backend : ChatBackend, body : String) ~ String {
+    reply := Read(backend, body);
+    if(reply = Nil) {
+      return "refused";
+    };
+    count := reply->GetToolCalls()->Size();
+    stop := reply->GetStopReason();
+    return "{$count}|{$stop}";
+  }
+
+  # each reason in the place of '@' (the member it is given in, or none of it) comes out as said
+  function : Reasons(backend : ChatBackend, body : String, member : String, reasons : String, expected : String) ~ Nil {
+    name := backend->GetName();
+    parts := reasons->Split(" ");
+    each(i : parts) {
+      reason := parts[i];
+      written := reason->Equals("-") ? "" : ",\"{$member}\":\"{$reason}\"";
+      got := Outcome(backend, body->ReplaceAll("@", written));
+      Check("{$name}, {$reason}: {$expected}", got->Equals(expected));
+    };
+  }
+
+  function : TestCutOff() ~ Nil {
+    "-- a reply that was filtered, refused, blocked or cut off hands out no call"->PrintLine();
+    openai := OpenAIBackend->New("m", "k");
+    body := "{\"choices\":[{\"message\":{\"content\":\"a\",\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]}@}]}";
+    Reasons(openai, body, "finish_reason", "- tool_calls stop function_call", "1|tool_calls");
+    Reasons(openai, body, "finish_reason", "content_filter", "0|filtered");
+    Reasons(openai, body, "finish_reason", "length", "0|length");
+    Reasons(openai, body, "finish_reason", "model_length abort insufficient_system_resource", "refused");
+    refused := "{\"choices\":[{\"message\":{\"refusal\":\"no\",\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
+    Check("openai: a refusal beside a call", Outcome(openai, refused)->Equals("0|filtered"));
+
+    anthropic := AnthropicBackend->New("m", "k");
+    body := "{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"f\",\"input\":{}}]@}";
+    Reasons(anthropic, body, "stop_reason", "- tool_use end_turn stop_sequence pause_turn", "1|tool_calls");
+    Reasons(anthropic, body, "stop_reason", "refusal", "0|filtered");
+    Reasons(anthropic, body, "stop_reason", "max_tokens model_context_window_exceeded", "0|length");
+    Reasons(anthropic, body, "stop_reason", "something_new", "refused");
+
+    gemini := GeminiBackend->New("m", "k");
+    body := "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"},{\"functionCall\":{\"id\":\"c1\",\"name\":\"f\"}}]}@}]}";
+    Reasons(gemini, body, "finishReason", "- STOP FINISH_REASON_UNSPECIFIED", "1|tool_calls");
+    Reasons(gemini, body, "finishReason", "SAFETY RECITATION BLOCKLIST PROHIBITED_CONTENT SPII LANGUAGE IMAGE_SAFETY IMAGE_PROHIBITED_CONTENT IMAGE_RECITATION", "0|filtered");
+    Reasons(gemini, body, "finishReason", "MAX_TOKENS", "0|length");
+    Reasons(gemini, body, "finishReason", "OTHER MALFORMED_FUNCTION_CALL UNEXPECTED_TOOL_CALL TOO_MANY_TOOL_CALLS MISSING_THOUGHT_SIGNATURE NEW_REASON", "refused");
+    blocked := "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"},\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"f\"}}]},\"finishReason\":\"STOP\"}]}";
+    Check("gemini: a blocked prompt beside a call", Outcome(gemini, blocked)->Equals("0|filtered"));
+
+    # the call that was withheld does not go back either, or the provider would wait for its result
+    reply := gemini->ParseBody(body->ReplaceAll("@", ",\"finishReason\":\"SAFETY\""));
+    if(reply <> Nil) {
+      conversation := AgentConversation->New();
+      conversation->AddUser("hi");
+      conversation->AddAssistant(reply, "gemini");
+      conversation->AddUser("again");
+      request := gemini->BuildRequest(conversation, Nil);
+      Check("gemini: a withheld call is not sent back", request->ToString()->Find("functionCall") < 0);
+    }
+    else {
+      Check("gemini: the stopped reply is read", false);
+    };
+
+    ollama := OllamaBackend->New("m");
+    body := "{\"message\":{\"content\":\"a\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}]},\"done\":true@}";
+    Reasons(ollama, body, "done_reason", "- stop", "1|tool_calls");
+    Reasons(ollama, body, "done_reason", "length", "0|length");
+    Reasons(ollama, body, "done_reason", "load unload something_new", "refused");
+
+    # a reply with no call to withhold reads as it did
+    Check("an unknown reason with no call is 'other'", Outcome(openai, "{\"choices\":[{\"message\":{\"content\":\"a\"},\"finish_reason\":\"model_length\"}]}")->Equals("0|other"));
+  }
+
+  # whether a call is handed out for the speaker the provider names, or for none, and for no other
+  function : Spoken(backend : ChatBackend, body : String, name : String) ~ Bool {
+    allowed := ["", "\"role\":\"{$name}\",", "\"role\":\"\",", "\"role\":null,"];
+    each(i : allowed) {
+      if(Ids(backend, body->ReplaceAll("#", allowed[i]))->Equals("refused")) {
+        return false;
+      };
+    };
+    others := ["\"role\":\"user\",", "\"role\":\"system\",", "\"role\":7,"];
+    each(i : others) {
+      if(<>Ids(backend, body->ReplaceAll("#", others[i]))->Equals("refused")) {
+        return false;
+      };
+    };
+    return true;
+  }
+
+  function : GivenArguments(reply : AgentReply) ~ String {
+    if(reply = Nil) {
+      return "no reply";
+    };
+    given := reply->GetToolCalls()->Get(0)->GetArguments();
+    return given = Nil ? "none" : given->ToString();
+  }
+
+  # a conversation that sends the reply's call back, with the refusal a loop answers it with
+  function : SentBack(reply : AgentReply, provider : String) ~ AgentConversation {
+    conversation := AgentConversation->New();
+    conversation->AddUser("hi");
+    conversation->AddAssistant(reply, provider);
+    conversation->AddToolResult("c1", "f", "Error: the arguments were not an object", true);
+    return conversation;
+  }
+
+  #
+  # tool call arguments are an object, or nothing; anything else is no arguments at all
+  #
+  function : TestWrongKinds() ~ Nil {
+    "-- tool arguments of the wrong kind"->PrintLine();
+    anthropic := AnthropicBackend->New("m", "k");
+    body := "{\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"f\"@}],\"stop_reason\":\"tool_use\"}";
+    Check("Anthropic: absent and null input are none", GivenArguments(anthropic->ParseBody(body->ReplaceAll("@", "")))->Equals("none")
+      & GivenArguments(anthropic->ParseBody(body->ReplaceAll("@", ",\"input\":null")))->Equals("none"));
+    reply := anthropic->ParseBody(body->ReplaceAll("@", ",\"input\":[1]"));
+    Check("and another kind is none", GivenArguments(reply)->Equals("none"));
+    Check("which goes back as an empty input", Same(Str(anthropic->BuildRequest(SentBack(reply, "anthropic"), Nil), "messages.1.content.0.input"), "{}"));
+
+    gemini := GeminiBackend->New("m", "k");
+    body := "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"f\"@}}]}}]}";
+    # Gemini differs from the other three: FunctionCall's args is optional in its API, so a call with none
+    # is a call with empty ones, where the others always send their member and a missing one is a loss
+    Check("Gemini: absent and null args are empty", GivenArguments(gemini->ParseBody(body->ReplaceAll("@", "")))->Equals("{}")
+      & GivenArguments(gemini->ParseBody(body->ReplaceAll("@", ",\"args\":null")))->Equals("{}"));
+    reply := gemini->ParseBody(body->ReplaceAll("@", ",\"args\":7"));
+    Check("and another kind is none", GivenArguments(reply)->Equals("none"));
+    Check("the turn goes back as the model wrote it", Same(Str(gemini->BuildRequest(SentBack(reply, "gemini"), Nil), "contents.1.parts.0.functionCall.args"), "7"));
+    Check("and rebuilt for another provider's turn, with empty args", Same(Str(gemini->BuildRequest(SentBack(reply, "openai"), Nil), "contents.1.parts.0.functionCall.args"), "{}"));
+
+    ollama := OllamaBackend->New("m");
+    body := "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"f\"@}}]}}";
+    Check("Ollama: absent and null arguments are none", GivenArguments(ollama->ParseBody(body->ReplaceAll("@", "")))->Equals("none")
+      & GivenArguments(ollama->ParseBody(body->ReplaceAll("@", ",\"arguments\":null")))->Equals("none"));
+    reply := ollama->ParseBody(body->ReplaceAll("@", ",\"arguments\":true"));
+    Check("and another kind is none", GivenArguments(reply)->Equals("none"));
+    Check("which goes back as empty arguments", Same(Str(ollama->BuildRequest(SentBack(reply, "ollama"), Nil), "messages.1.tool_calls.0.function.arguments"), "{}"));
+
+    openai := OpenAIBackend->New("m", "k");
+    body := "{\"choices\":[{\"message\":{\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\"@}}]}}]}";
+    Check("OpenAI: absent, null and empty arguments are none", GivenArguments(openai->ParseBody(body->ReplaceAll("@", "")))->Equals("none")
+      & GivenArguments(openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":null")))->Equals("none")
+      & GivenArguments(openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":\"\"")))->Equals("none")
+      & GivenArguments(openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":\"  \"")))->Equals("none"));
+    reply := openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":\"{}\""));
+    Check("an empty object in a string is the empty arguments", GivenArguments(reply)->Equals("{}"));
+    reply := openai->ParseBody(body->ReplaceAll("@", ""));
+    Check("and none goes back as an empty object in a string", Same(Str(openai->BuildRequest(SentBack(reply, "openai"), Nil), "messages.1.tool_calls.0.function.arguments"), "{}"));
+
+    body := "{\"choices\":[{\"message\":{\"content\":\"a\",\"tool_calls\":@}}]}";
+    Check("tool_calls may be null", openai->ParseBody(body->ReplaceAll("@", "null")) <> Nil
+      & ollama->ParseBody("{\"message\":{\"content\":\"a\",\"tool_calls\":null}}") <> Nil);
+    Check("but not another kind than a list", openai->ParseBody(body->ReplaceAll("@", "{}")) = Nil
+      & ollama->ParseBody("{\"message\":{\"content\":\"a\",\"tool_calls\":{}}}") = Nil);
+    Check("a message with no type is still read, and one of another type is not", anthropic->ParseBody("{\"content\":[],\"stop_reason\":\"end_turn\"}") <> Nil
+      & anthropic->ParseBody("{\"type\":\"message\",\"content\":[],\"stop_reason\":\"end_turn\"}") <> Nil
+      & anthropic->ParseBody("{\"type\":\"ping\",\"content\":[],\"stop_reason\":\"end_turn\"}") = Nil);
+
+    "-- a reply with nothing in it that does not say why is no answer"->PrintLine();
+    Check("Anthropic: no blocks and no stop reason", anthropic->ParseBody("{\"content\":[]}") = Nil
+      & anthropic->ParseBody("{\"content\":[],\"stop_reason\":null}") = Nil & anthropic->ParseBody("{\"content\":[],\"stop_reason\":42}") = Nil);
+    body := "{\"content\":[@],\"stop_reason\":\"end_turn\"}";
+    Check("Anthropic: a block needs a type that is text", anthropic->ParseBody(body->ReplaceAll("@", "{\"type\":42}")) = Nil
+      & anthropic->ParseBody(body->ReplaceAll("@", "{}")) = Nil & anthropic->ParseBody(body->ReplaceAll("@", "{\"text\":\"a\"}")) = Nil);
+    Check("Anthropic: and a text block its text", anthropic->ParseBody(body->ReplaceAll("@", "{\"type\":\"text\"}")) = Nil);
+    Check("Gemini: a candidate with neither content nor finishReason", gemini->ParseBody("{\"candidates\":[{}]}") = Nil
+      & gemini->ParseBody("{\"candidates\":[{\"content\":{}}]}") = Nil & gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[]}}]}") = Nil
+      & gemini->ParseBody("{\"candidates\":[{\"finishReason\":42}]}") = Nil);
+    reply := gemini->ParseBody("{\"candidates\":[{\"finishReason\":\"SAFETY\"}]}");
+    Check("Gemini: a safety stop with no content is a reply", reply <> Nil & Same(reply->GetStopReason(), "filtered"));
+    Check("OpenAI: a message with nothing and no finish_reason", openai->ParseBody("{\"choices\":[{\"message\":{}}]}") = Nil
+      & openai->ParseBody("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null}}]}") = Nil);
+    reply := openai->ParseBody("{\"choices\":[{\"message\":{\"content\":null},\"finish_reason\":\"content_filter\"}]}");
+    Check("OpenAI: a filtered reply with no content is a reply", reply <> Nil & Same(reply->GetStopReason(), "filtered"));
+    Check("Ollama: a message with nothing and no done_reason", ollama->ParseBody("{\"message\":{}}") = Nil
+      & ollama->ParseBody("{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}") = Nil);
+    Check("Ollama: one that says why is a reply", ollama->ParseBody("{\"message\":{\"content\":\"\"},\"done_reason\":\"length\",\"done\":true}") <> Nil);
+
+    "-- a negative token count is unknown, and does not lower what is charged"->PrintLine();
+    reply := anthropic->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"a\"}],\"usage\":{\"input_tokens\":-500,\"output_tokens\":-7}}");
+    Check("Anthropic", Counts(reply, 0, 0));
+    reply := openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\"}}],\"usage\":{\"prompt_tokens\":-500,\"completion_tokens\":-7}}");
+    Check("OpenAI", Counts(reply, 0, 0));
+    reply := gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]}}],\"usageMetadata\":{\"promptTokenCount\":-500,\"candidatesTokenCount\":-7}}");
+    Check("Gemini", Counts(reply, 0, 0));
+    reply := ollama->ParseBody("{\"message\":{\"content\":\"a\"},\"prompt_eval_count\":-500,\"eval_count\":-7}");
+    Check("Ollama", Counts(reply, 0, 0));
+    Check("a backend of one's own", Counts(AgentReply->New("a", Nil, "end", -1, -2), 0, 0));
+    huge := AgentReply->New("a", Nil, "end", 9223372036854775807, 9223372036854775807);
+    Check("two counts too big to add do not add to less than 0", huge->GetInputTokens() + huge->GetOutputTokens() > 0);
+
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->New("", CallTo("nothing"), "tool_calls", 60, 40));
+    script->AddBack(AgentReply->New("", CallTo("nothing"), "tool_calls", -60, -40));
+    script->AddBack(AgentReply->New("done", Nil, "end", 0, 0));
+    result := Agent->New(ScriptedBackend->New(script), ToolRegistry->New())->Run("x");
+    Check("a run's total is not lowered", result->GetInputTokens() = 60 & result->GetOutputTokens() = 40);
+  }
+
+  function : CallTo(name : String) ~ Vector<AgentToolCall> {
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("c1", name, AgentReply->Ask("c1", name, "{}")->GetToolCalls()->Get(0)->GetArguments()));
+    return calls;
+  }
+
+  function : Counts(reply : AgentReply, input : Int, output : Int) ~ Bool {
+    return reply <> Nil & reply->GetInputTokens() = input & reply->GetOutputTokens() = output;
   }
 
   function : TestAnthropicParse() ~ Nil {
@@ -519,6 +944,21 @@ class AgentBackendTest {
     Check("user, model, user", Dig(second_request, "contents")->Size() = 3);
     Check("the model turn is what Gemini sent, signature included", Same(Str(second_request, "contents.1.parts.0.thoughtSignature"), "SIGX") & Same(Str(second_request, "contents.1.parts.1.functionCall.name"), "oops"));
     Check("the results are functionResponse parts in one user turn", Dig(second_request, "contents.2.parts")->Size() = 2 & Same(Str(second_request, "contents.2.parts.0.functionResponse.name"), "double") & Same(Str(second_request, "contents.2.parts.0.functionResponse.response.result"), "42") & Same(Str(second_request, "contents.2.parts.1.functionResponse.name"), "oops") & Has(Str(second_request, "contents.2.parts.1.functionResponse.response.error"), "no such thing"));
+  }
+
+  # args is optional in Gemini's FunctionCall, so a call that leaves it out runs a tool that takes nothing;
+  # the schema of a tool that needs a parameter still refuses it
+  function : TestGeminiOmittedArgs() ~ Nil {
+    "-- Gemini: a call with no args"->PrintLine();
+    first := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"ping\"}},{\"functionCall\":{\"name\":\"double\"}}]},\"finishReason\":\"STOP\"}]}";
+    second := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}]}";
+    registry := LoopRegistry();
+    registry->Add(AgentTool->New("ping", "Takes no arguments", Nil, Pong->New()));
+    backend := Replay->New("gemini", Bodies2(first, second));
+    result := Agent->New(backend, registry)->Run("ping");
+    results := result->GetSteps()->Get(0)->GetResults();
+    Check("the parameterless tool ran", result->IsCompleted() & Same(results->Get(0)->GetContent(), "pong"));
+    Check("and the one that needs a parameter did not", Same(results->Get(1)->GetStatus(), "invalid") & Has(results->Get(1)->GetContent(), "missing required property 'n'"));
   }
 
   function : TestOllamaLoop() ~ Nil {
