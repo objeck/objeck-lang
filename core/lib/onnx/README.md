@@ -2,6 +2,30 @@
 
 Cross-platform ONNX inference library for Objeck (`-lib models,opencv,cipher,json,onnx`). Wraps [ONNX Runtime](https://onnxruntime.ai/) with OpenCV for image preprocessing and exposes computer vision, language, and face recognition pipelines.
 
+## Quick example
+
+Open a model, print what it takes and returns, and close it:
+
+```objeck
+use API.Onnx;
+
+class Inspect {
+  function : Main(args : String[]) ~ Nil {
+    # args[0] is the path to any .onnx file
+    session := Session->New(args[0]);
+    if(<>session->IsOpen()) {
+      return;   # the reason is already on standard error
+    };
+
+    # the names, element types and shapes of the inputs and outputs
+    session->GetModelInfo()->ToString()->PrintLine();
+    session->Close();
+  }
+}
+```
+
+The [ONNX library page](../../../docs/libraries/onnx.md) goes on from here: running a model on your own data, choosing the CPU or GPU, and the ready-made sessions below.
+
 ## Supported Models
 
 | Class | Model | Task |

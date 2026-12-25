@@ -80,8 +80,7 @@ class DataBasics {
     pattern := RegEx->New("(\\d{4})-(\\d{2})-(\\d{2})");
     text := "released 2026-10-31, patched 2026-11-02";
     found := pattern->Find(text);
-    each(i : found) {
-      match := found->Get(i);
+    each(match in found) {
       "  {$(match->GetValue())} -> month {$(match->GetGroup(2))}"->PrintLine();
     };
 
@@ -294,7 +293,7 @@ The behaviours in the second program are covered by `programs/regression/library
 (Nil text and partial documents in JSON, XML and RegEx), `regex_repeat_bounds.obs` (the repeat
 count and `{2,1}` rules), `regex_lazy_dfa.obs`, `regex_replace_escapes.obs` and `regex_threads.obs` (the notes above), `json_rpc_client_id.obs` and `json_rpc_nil_handling.obs` (the JSON-RPC
 changes). Compile either program on this page with the line shown under it and compare the
-output; the output blocks were not re-run for this review.
+output.
 
 ## Where next
 
@@ -302,3 +301,7 @@ output; the output blocks were not re-run for this review.
 - [Query.Structured](query.md): `from 'data.json'` reads a JSON file as a table, and the same
   works for CSV and XML.
 - The full list of fixes is in the [CHANGELOG](../../CHANGELOG.md).
+- One library at a time: [JSON](../libraries/json.md), [XML](../libraries/xml.md) and
+  [regular expressions](../libraries/regex.md).
+- Large JSON documents, token by token: [streaming JSON](../libraries/json_stream.md).
+- Comma-separated data: [CSV](../libraries/csv.md).

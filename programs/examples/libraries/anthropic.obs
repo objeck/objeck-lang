@@ -1,0 +1,40 @@
+#~
+# compile: obc -src anthropic.obs -lib anthropic,net,json,cipher,misc
+# run:     obr anthropic.obe ["your question"]
+# needs:   an API key in ANTHROPIC_API_KEY to send; without one it prints the request
+~#
+
+use API.Anthropic;
+
+class AskClaude {
+  function : Main(args : String[]) ~ Nil {
+    # ask the command line's question, or a default one
+    question := "In one sentence, why is the sky blue?";
+    if(args->Size() > 0) {
+      question := args[0];
+    };
+
+    # a Chat keeps the history; Nil for the key means "use ANTHROPIC_API_KEY"
+    chat := Chat->New("claude-sonnet-5-6", Nil);
+    # the system prompt steers every reply; the token limit bounds its length
+    chat->SetSystem("Answer briefly.")->SetMaxTokens(200);
+    chat->AddMessage("user", question);
+
+    # without a key, show what would be sent instead of failing
+    key := Runtime->GetEnvironmentVariable("ANTHROPIC_API_KEY");
+    if(key = Nil | key->Trim()->IsEmpty()) {
+      "ANTHROPIC_API_KEY is not set. This is the request that would be sent:"->PrintLine();
+      chat->BuildRequest(Nil, false)->ToString()->PrintLine();
+      return;
+    };
+
+    # the question is already in the history, so send with no new message
+    reply := chat->SendReply(Nil, Nil);
+    if(reply = Nil) {
+      "request failed: {$(EndPoint->GetLastError())}"->ErrorLine();
+      return;
+    };
+    # the reply's text; it is also kept in the history for the next turn
+    reply->GetText()->PrintLine();
+  }
+}

@@ -20,22 +20,27 @@ use Game.OpenGL;
 
 class GLClear {
 	function : Main(args : String[]) ~ Nil {
+		# the window and its OpenGL context, 640 by 480
 		window := GLWindow->New("Objeck OpenGL", 640, 480);
 		if(<>window->IsOk()) {
 			window->GetError()->ErrorLine();
 			return;
 		};
 
+		# runs on every way out of Main
 		leaving {
 			window->Free();
 		};
 
+		# what the driver gave: the version and the size in real pixels, which is
+		# larger than asked for on a high-density display
 		version := window->GetVersion();
 		w := window->GetWidth();
 		h := window->GetHeight();
 		"GL {$version}"->PrintLine();
 		"Drawable: {$w}x{$h} pixels"->PrintLine();
 
+		# the background colour: red, green, blue and opacity, 0.0 to 1.0
 		GL->ClearColor(0.15, 0.35, 0.6, 1.0);
 
 		# BeginFrame clears, EndFrame presents, and PollEvents reports the close
@@ -45,6 +50,7 @@ class GLClear {
 			window->EndFrame();
 		};
 
+		# print anything OpenGL complained about along the way
 		GL->ReportErrors("the run");
 	}
 }

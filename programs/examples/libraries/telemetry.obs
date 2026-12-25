@@ -1,0 +1,44 @@
+#~
+# compile: obc -src telemetry.obs -lib telemetry,gen_collect,json
+# run:     obr telemetry.obe
+# needs:   nothing
+~#
+
+use System.Telemetry;
+
+class Measure {
+  function : Main(args : String[]) ~ Nil {
+    # summarize numbers you already have (say, milliseconds); 0 = no warm-up
+    stats := SeriesStats->New(0);
+    values := [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
+    each(value in values) {
+      stats->Add(value);
+    };
+    # p50 is the typical call, p95 the slow tail
+    "count {$(stats->GetCount())}, mean {$(stats->GetMean()):.1}, p50 {$(stats->GetP50()):.1}, p95 {$(stats->GetP95()):.1}"->PrintLine();
+
+    # or time real work: the first 10 runs are warm-up and are not counted
+    recorder := TimingRecorder->New();
+    recorder->SetWarmup(10);
+    data := Float->New[4096];
+    each(run : 100) {
+      # a series is named by (model, device, batch); the probe times one call
+      probe := recorder->Start("sumsq", "cpu", 4096, "");
+      Sum(data);
+      probe->Stop();
+    };
+
+    # the times differ on every machine, so print only how many were kept
+    entry := recorder->GetStore()->GetEntries()->Get(0);
+    "{$(entry->GetModel())} on {$(entry->GetDevice())}: {$(entry->GetStats()->GetCount())} samples kept"->PrintLine();
+  }
+
+  # the work being measured
+  function : Sum(data : Float[]) ~ Float {
+    sum := 0.0;
+    each(i : data) {
+      sum += data[i] * data[i];
+    };
+    return sum;
+  }
+}

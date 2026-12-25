@@ -1,0 +1,40 @@
+#~
+# compile: obc -src gemini.obs -lib gemini,net,net_server,json,misc,cipher
+# run:     obr gemini.obe ["your question"]
+# needs:   an API key in GEMINI_API_KEY to send; without one it prints the request
+~#
+
+use API.Google.Gemini;
+
+class AskGemini {
+  function : Main(args : String[]) ~ Nil {
+    # ask the command line's question, or a default one
+    question := "In one sentence, why is the sky blue?";
+    if(args->Size() > 0) {
+      question := args[0];
+    };
+
+    # build the request first: it needs no key, so you can look at it
+    request := ContentRequest->New(Model->GEMINI_3_8_FLASH());
+    # a turn is Content made of Parts; images and files are Parts too
+    request->SetSystemInstruction(Content->New("user")->AddPart(TextPart->New("Answer briefly.")));
+    request->AddContent(Content->New("user")->AddPart(TextPart->New(question)));
+
+    # the key comes from the environment, so it never sits in the source
+    key := Runtime->GetEnvironmentVariable("GEMINI_API_KEY");
+    if(key = Nil | key->Trim()->IsEmpty()) {
+      "GEMINI_API_KEY is not set. This is the request that would be sent:"->PrintLine();
+      request->ToJson()->ToString()->PrintLine();
+      return;
+    };
+
+    # Gemini answers with candidates; none means the request failed
+    candidates := Model->GenerateContent(request, key->Trim());
+    if(candidates = Nil | candidates->IsEmpty()) {
+      "request failed: {$(EndPoint->GetLastError())}"->ErrorLine();
+      return;
+    };
+    # the first candidate is the usual one to show
+    candidates->First()->GetAllText()->PrintLine();
+  }
+}

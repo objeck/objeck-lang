@@ -2,6 +2,26 @@
 
 Native libraries and frameworks that extend Objeck's capabilities. Most libraries are written in Objeck alone (.obs); the rest pair an Objeck interface with a C++ native module (.cpp) that interfaces with external libraries like mbedTLS, SDL2, OpenCV, and ONNX Runtime.
 
+**Looking for how to use a library?** Each one has a page with its `-lib` line and a runnable example: [library pages](../../docs/libraries/README.md). The source of every library is in [`core/compiler/lib_src/`](../compiler/lib_src/README.md).
+
+## What is in this folder
+
+The `*.obl` files here are the compiled libraries that `obc -lib` names. The subfolders hold the native C++ modules behind some of them, mostly third-party code and per-platform project files. You do not need to open them to use a library.
+
+| Folder | Native module for | To use it |
+|---|---|---|
+| [`code_doc/`](code_doc/) | the generator of the [API reference](https://www.objeck.org/api/latest/) (Objeck source and HTML templates) | run by `tools/cicd/gen_api_docs.sh` |
+| [`crypto/`](crypto/README.md) | `-lib cipher` and TLS (mbedTLS) | [Encryption](../../docs/libraries/cipher.md) |
+| [`diags/`](diags/) | `-lib diags`, the analysis behind the language server | [Editor setup](../../docs/guides/language_server.md) |
+| [`lame/`](lame/) | `-lib lame`, MP3 encoding with LAME | [`lame.obs`](../compiler/lib_src/lame.obs) |
+| [`matrix/`](matrix/) | the native kernels of `-lib ml` and `ml_cnn` (vendored Eigen) | [Machine learning](../../docs/libraries/ml.md) |
+| [`odbc/`](odbc/) | `-lib odbc` | [SQL and ODBC](../../docs/libraries/odbc.md) |
+| [`onnx/`](onnx/README.md) | `-lib onnx` (ONNX Runtime) | [ONNX](../../docs/libraries/onnx.md) |
+| [`opencv/`](opencv/) | `-lib opencv` | [OpenCV](../../docs/libraries/opencv.md) |
+| [`openssl/`](openssl/) | prebuilt mbedTLS and nghttp2 libraries and headers for the Windows build (the folder name is historical) | not a library of its own |
+| [`sdl/`](sdl/) | `-lib sdl2`, `sdl_game`, `sdl_gl` | [2D with SDL](../../docs/libraries/sdl.md), [OpenGL](../../docs/opengl.md) |
+| [`zlib/`](zlib/README.md) | prebuilt zlib for the Windows build | used by the compiler and VM |
+
 ## Library Structure
 
 Each library typically consists of:
@@ -129,26 +149,30 @@ project under `core/lib/<library>/macos`; OpenCV and ONNX build with CMake from
 
 ## Using Libraries
 
-Only `lang` and `gen_collect` are linked by default; name any other library with `-lib` when compiling, e.g. `obc -src my_app.obs -lib net,net_server,json,cipher,misc,openai`:
+Only `lang` and `gen_collect` are linked by default; name any other library with `-lib` when compiling. `obc` does not pull in a library's own dependencies, so each [library page](../../docs/libraries/README.md) states the whole list.
 
 ```ruby
 use Data.JSON;
-use API.OpenAI.Responses;
 use Collection;
 
 class MyApp {
   function : Main(args : String[]) ~ Nil {
-    # Use JSON
     json := JsonParser->TextToElement("{\"name\":\"Objeck\"}");
 
-    # Use collections
     map := Map->New()<String, IntRef>;
     map->Insert("answer", 42);
 
-    # Use OpenAI
-    response := Response->Respond("gpt-4o", Pair->New("user", "Hello!")<String, String>, token);
+    name := json->Get("name")->GetString();
+    answer := map->Find("answer")->Get();
+    "{$name}: {$answer}"->PrintLine();
   }
 }
+```
+
+```text
+$ obc -src my_app.obs -lib json
+$ obr my_app.obe
+Objeck: 42
 ```
 
 ## Adding New Libraries
@@ -177,4 +201,5 @@ Some libraries require external dependencies:
 - [Main README](../../README.md) - Project overview
 - [Compiler](../compiler/README.md) - Building and linking libraries
 - [API Documentation](https://www.objeck.org) - Complete library reference
-- [Library Source](../compiler/lib_src/) - Objeck library source code
+- [Library Source](../compiler/lib_src/README.md) - Objeck library source code
+- [Library pages](../../docs/libraries/README.md) - one page per library, each with a runnable example

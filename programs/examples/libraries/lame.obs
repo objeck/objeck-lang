@@ -1,0 +1,47 @@
+#~
+# compile: obc -src lame.obs -lib lame
+# run:     obr lame.obe
+# needs:   nothing on Windows and macOS; on Linux the LAME library, see
+#          tools/install_deps.sh. Writes tone.mp3 in the current folder.
+#
+# Makes one second of a 440 Hz tone and encodes it to MP3.
+~#
+
+# the MP3 encoder lives in this bundle, although it needs no SDL2
+use Game.SDL2.Aux;
+
+class LameExample {
+  function : Main(args : String[]) ~ Nil {
+    # the encoder reads one format only: 16-bit mono samples at 22050 Hz
+    pcm := Tone(440.0, 22050);
+
+    mp3 := Lame->PcmToMp3(pcm);
+    if(mp3 = Nil) {
+      "encoding failed"->ErrorLine();
+      return;
+    };
+
+    # the bytes are a complete MP3 stream, ready to be written as they are
+    if(System.IO.Filesystem.FileWriter->WriteFile("tone.mp3", mp3)) {
+      smaller := mp3->Size() * 4 < pcm->Size();
+      "wrote tone.mp3, under a quarter of the raw size: {$smaller}"->PrintLine();
+    };
+  }
+
+  # one second of a sine wave as raw samples
+  function : Tone(hertz : Float, rate : Int) ~ Byte[] {
+    # two bytes per sample
+    pcm := Byte->New[rate * 2];
+    each(i : rate) {
+      # 8000 of a possible 32767, so it is not painfully loud
+      value := (8000.0 * (2.0 * Float->Pi() * hertz * i->As(Float) / rate->As(Float))->Sin())->As(Int);
+      # store the signed number in two bytes, low byte first
+      if(value < 0) {
+        value += 65536;
+      };
+      pcm[i * 2] := (value and 255)->As(Byte);
+      pcm[i * 2 + 1] := ((value / 256) and 255)->As(Byte);
+    };
+    return pcm;
+  }
+}

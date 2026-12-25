@@ -1,7 +1,13 @@
 class Test {
 	function : Main(args : String[]) ~ Nil {
 		url := Web.HTTP.Url->New("https://www.example.com");
-		pem := "C:/Users/objec/Documents/Code/objeck-lang/core/release/deploy-arm64/lib/cacert.pem";
-		Web.HTTP.HttpsClient->QuickGet(url, "text/html", Nil, pem)->GetContent()->PrintLine();
+		# the certificates that come with Objeck are used
+		response := Web.HTTP.HttpsClient->QuickGet(url);
+		if(response <> Nil & response->GetContent() <> Nil) {
+			response->GetContentText()->PrintLine();
+		}
+		else {
+			"no reply"->ErrorLine();
+		};
 	}
 }

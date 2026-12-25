@@ -1,0 +1,35 @@
+#~
+# compile: obc -src nlp.obs -lib nlp
+# run:     obr nlp.obe
+# needs:   nothing
+~#
+
+use System.NLP;
+
+class Text {
+  function : Main(args : String[]) ~ Nil {
+    # score the mood of each sentence; it understands "not", "very" and "!"
+    reviews := ["The food was great and the staff were friendly.", "The food was not great."];
+    each(review in reviews) {
+      "{$(SentimentAnalyzer->Classify(review))}: {$review}"->PrintLine();
+    };
+
+    # now search: which of these documents answers a question?
+    documents := [
+      "Cats are small furry pets that purr and chase mice.",
+      "Dogs are loyal pets that love long walks in the park.",
+      "The stock market fell sharply as investors sold shares."];
+
+    # TF-IDF turns text into numbers that weigh unusual words more. The flags:
+    # smooth the weights, normalize, drop common words, stem ("walks" = "walk")
+    tfidf := TF_IDF->New(true, true, true, true);
+    # learn the vocabulary from the documents
+    tfidf->Fit(documents);
+    query := tfidf->Transform("Where can I walk my dog?");
+    # cosine similarity: 1 is the same direction, 0 is nothing in common
+    each(i : documents) {
+      score := TextSimilarity->CosineSimilarity(query, tfidf->Transform(documents[i]));
+      "{$score:.3}  {$(documents[i])}"->PrintLine();
+    };
+  }
+}

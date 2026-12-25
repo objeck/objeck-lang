@@ -1,0 +1,60 @@
+#~
+# compile: obc -src opencv.obs -lib opencv,cipher,json
+# run:     obr opencv.obe
+# needs:   nothing: the program makes its own input picture and writes
+#          edges.png in the current folder
+#
+# Draws two white shapes on black, finds their edges and outlines with OpenCV
+# and saves the edge picture.
+~#
+
+use API.OpenCV;
+
+class OpenCvExample {
+  function : Main(args : String[]) ~ Nil {
+    # start from a black picture built in memory, so no input file is needed
+    image := Image->Load(Canvas(200, 120));
+    if(image = Nil | image->IsEmpty()) {
+      "could not decode the picture"->ErrorLine();
+      return;
+    };
+
+    # every drawing call returns a new image; a thickness of -1 fills the shape
+    white := Scalar->New(255.0, 255.0, 255.0);
+    drawn := image->DrawRectangle(Rect->New(20, 30, 60, 50), white, -1);
+    drawn := drawn->DrawCircle(Point->New(140, 60), 30, white, -1);
+
+    # edge and outline detection work on brightness alone
+    gray := drawn->CvtColor(ColorConversionCodes->BGR2GRAY);
+    # blur first, so that pixel noise is not reported as an edge
+    edges := gray->GaussianBlur(5, 5, 0.0)->Canny(50.0, 150.0);
+
+    # one outline per shape; the first number of the packed result is the count
+    contours := gray->FindContours(RetrievalModes->RETR_EXTERNAL, ContourApproximationModes->CHAIN_APPROX_SIMPLE);
+    count := contours[0];
+    "{$(gray->Columns())}x{$(gray->Rows())} picture, {$count} outlines"->PrintLine();
+
+    # where each shape is, and how much of the picture it covers
+    each(i : count) {
+      box := Image->BoundingRect(contours, i);
+      area := Image->ContourArea(contours, i);
+      "  at ({$(box->GetX())}, {$(box->GetY())}), {$(box->GetWidth())}x{$(box->GetHeight())}, area {$area:.0}"->PrintLine();
+    };
+
+    # the file extension picks the format
+    if(edges->Save("edges.png")) {
+      "wrote edges.png"->PrintLine();
+    };
+  }
+
+  # A black picture as PPM bytes: a text header followed by three zero bytes
+  # per pixel, the simplest format OpenCV can decode from memory.
+  function : Canvas(width : Int, height : Int) ~ Byte[] {
+    header := "P6\n{$width} {$height}\n255\n"->ToByteArray();
+    bytes := Byte->New[header->Size() + width * height * 3];
+    each(i : header) {
+      bytes[i] := header[i];
+    };
+    return bytes;
+  }
+}

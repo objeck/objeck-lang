@@ -1,0 +1,39 @@
+#~
+# compile: obc -src json.obs -lib json
+# run:     obr json.obe
+# needs:   nothing
+~#
+
+use Data.JSON;
+
+class JsonExample {
+  function : Main(args : String[]) ~ Nil {
+    # parse text into a tree; Nil means it was not JSON
+    text := "{\"name\": \"Ada\", \"age\": 36, \"langs\": [\"en\", \"fr\"]}";
+    root := JsonParser->TextToElement(text);
+    if(root = Nil) {
+      "not JSON"->PrintLine();
+      return;
+    };
+
+    # read fields by name, with the getter that matches the type
+    name := root->Get("name")->GetString();
+    age := root->Get("age")->GetInt();
+    "{$name} is {$age}"->PrintLine();
+
+    # walk an array by position
+    langs := root->Get("langs");
+    for(i := 0; i < langs->Size(); i += 1;) {
+      lang := langs->Get(i)->GetString();
+      "speaks {$lang}"->PrintLine();
+    };
+
+    # change the tree and write it back out as text
+    root->Insert("active", true);
+    root->ToString()->PrintLine();
+
+    # a document cut short is refused, not half read
+    cut := JsonParser->TextToElement("{\"name\": ");
+    "cut-off text gives Nil: {$(cut = Nil)}"->PrintLine();
+  }
+}

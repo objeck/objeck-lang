@@ -1,0 +1,61 @@
+#~
+# compile: obc -src sdl.obs -lib sdl2,sdl_game,json,gen_collect
+# run:     obr sdl.obe
+# needs:   a display (on Linux also the SDL2 packages, see tools/install_deps.sh)
+#
+# A window with a line of text that follows the mouse. Close the window or
+# press Escape to quit.
+~#
+
+use Game.SDL2;
+use Game.Framework;
+
+class SdlExample {
+  function : Main(args : String[]) ~ Nil {
+    # opens the window and starts SDL; 640 by 480 pixels
+    framework := GameFramework->New(640, 480, "Objeck SDL2");
+    if(<>framework->IsOk()) {
+      "Unable to start SDL2"->ErrorLine();
+      return;
+    };
+
+    # text is drawn into a picture once, then moved around like any sprite
+    text := framework->AddTextSprite();
+    text->RenderedText("Move the mouse");
+
+    event := framework->GetEvent();
+    x := 240;
+    y := 220;
+    quit := false;
+    # the game loop: read input, then draw, once per frame
+    while(<>quit) {
+      framework->FrameStart();
+
+      # handle everything that happened since the last frame
+      while(event->Poll() <> 0) {
+        if(event->GetType() = EventType->SDL_QUIT) {
+          quit := true;
+        }
+        else if(event->GetType() = EventType->SDL_MOUSEMOTION) {
+          x := event->GetMouseMotion()->GetX();
+          y := event->GetMouseMotion()->GetY();
+        }
+        else if(event->GetType() = EventType->SDL_KEYDOWN) {
+          if(event->GetKey()->GetKeysym()->GetScancode() = Scancode->SDL_SCANCODE_ESCAPE) {
+            quit := true;
+          };
+        };
+      };
+
+      # draw off screen, then show the finished frame at once
+      framework->Clear();
+      text->Render(x, y);
+      framework->Show();
+
+      # wait out the rest of the frame, so the loop does not spin
+      framework->FrameEnd();
+    };
+
+    framework->Quit();
+  }
+}

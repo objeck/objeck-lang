@@ -1,0 +1,47 @@
+#~
+# compile: obc -src oauth.obs -lib net_server,net,json,cipher
+# run:     obr oauth.obe [client_secret.json]
+# needs:   nothing to run; signing in needs a client file from your OAuth provider
+#
+# Without an argument this shows what a token object does. With the path of a
+# client file (Google's "installed" JSON layout) it starts the sign-in flow: it
+# prints a URL to open, waits on the file's redirect port and exchanges the code
+# for a token.
+~#
+
+use System.IO.Net.OAuth;
+
+class OAuthExample {
+  function : Main(args : String[]) ~ Nil {
+    # a token is the access key, the key that renews it, and a lifetime in seconds
+    token := OAuthToken->New("access-123", "refresh-456", 3600, "openid");
+    "expired: {$(token->IsExpired())}"->PrintLine();
+    # replace it, as a renewal does; the lifetime starts again from now
+    token->Set("access-789", 0, "openid email");
+    # a program may compare or send a token, but should not print or log one
+    replaced := <>token->GetAccessToken()->Equals("access-123");
+    "token replaced: {$replaced}"->PrintLine();
+    "scope: {$(token->GetScope())}"->PrintLine();
+    "expired after a 0 second lifetime: {$(token->IsExpired())}"->PrintLine();
+
+    # signing in needs a real client file, so it is opt-in
+    if(args->Size() = 1) {
+      SignIn(args[0]);
+    };
+  }
+
+  function : SignIn(client_file : String) ~ Nil {
+    # scopes say what the program is asking permission to do
+    scopes := ["https://www.googleapis.com/auth/drive.readonly"];
+    # the client file identifies your program to the provider
+    client := OAuthClient->New(client_file, scopes);
+    # prints a sign-in URL and waits for the browser to come back
+    token := client->GetToken();
+    if(token <> Nil) {
+      "signed in, token expires in {$(token->GetExpiresIn())} seconds"->PrintLine();
+    }
+    else {
+      "sign-in failed"->PrintLine();
+    };
+  }
+}

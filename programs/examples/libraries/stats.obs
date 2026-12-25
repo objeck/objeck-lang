@@ -1,0 +1,42 @@
+#~
+# compile: obc -src stats.obs -lib stats,gen_collect
+# run:     obr stats.obe
+# needs:   nothing
+#
+# A Welch t-test, a Pearson correlation and a least-squares fit with
+# System.Stats.
+~#
+
+use System.Stats;
+
+class StatsExample {
+  function : Main(args : String[]) ~ Nil {
+    # seconds to finish a task on two versions of a page
+    old_page := [12.1, 11.4, 13.0, 12.6, 11.9, 12.3, 12.8, 11.7];
+    new_page := [11.2, 10.8, 11.9, 11.0, 10.4, 11.5, 11.1, 10.9];
+
+    # is the difference more than chance? Welch's test does not assume the
+    # two groups vary by the same amount
+    test := TTest->Welch(old_page, new_page);
+    "mean difference {$(test->GetMeanDiff()):.3}, t {$(test->GetT()):.2}, p {$(test->GetP()):.5}"->PrintLine();
+    "significant at 0.05: {$(test->IsSignificant(0.05))}"->PrintLine();
+
+    # money spent on ads and what was sold, week by week
+    ads := [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    sales := [3.1, 4.9, 7.2, 8.8, 11.1, 13.0, 14.8, 17.2];
+
+    # how closely the two move together: -1 to 1
+    link := Correlation->Pearson(ads, sales);
+    "correlation r {$(link->GetR()):.4}, n {$(link->GetN())}"->PrintLine();
+
+    # the line that predicts sales from ads; true adds the intercept
+    fit := OLS->Fit(Design->Column(ads), sales, true);
+    if(<>fit->IsValid()) {
+      fit->GetError()->ErrorLine();
+      return;
+    };
+    # coefficient 0 is the intercept, coefficient 1 the slope
+    b := fit->GetCoefficients();
+    "sales = {$(b[0]):.3} + {$(b[1]):.3} * ads, R squared {$(fit->GetRSquared()):.4}"->PrintLine();
+  }
+}

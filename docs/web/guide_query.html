@@ -57,6 +57,16 @@
     <p class="page-lead"><code>Query.Structured</code> is a columnar, typed, in-memory table engine in the standard library (since v2026.10.2). You build a <code>Table</code>, put rows in it, and ask questions in SQL: <code>WHERE</code>, <code>GROUP BY</code>, <code>ORDER BY</code>, joins, arithmetic, indexes. There is no server and no setup. A table can be saved to a file, kept durable on disk, or read from a CSV, JSON or XML file, an archive, an Excel workbook or an ODBC database.</p>
 
     <p>Use it when you would otherwise write loops over arrays of records to filter, group and sort them. The design and the full list of what it does are in <a href="doc_query_design.html"><code>docs/QUERY_DESIGN.md</code></a>; this page is the short, runnable way in.</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th></th><th></th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label=""><code>use</code></td><td data-label=""><code>Query.Structured</code></td></tr>
+      <tr><td data-label="">Compile with</td><td data-label=""><code>-lib query,misc,net,json,regex,xml,csv,cipher</code></td></tr>
+      <tr><td data-label="">Needs</td><td data-label="">nothing for in-memory tables and files; an ODBC driver to read an ODBC database</td></tr>
+     </tbody>
+    </table>
     <p>Every program below is in <a href="https://github.com/objeck/objeck-lang/tree/master/programs/examples/guides" target="_blank" rel="noopener"><code>programs/examples/guides/</code></a>. Each one was compiled and run with the v2026.10.3 toolchain, and the output shown is what it printed.</p>
     <h2 id="compiling">Compiling</h2>
     <p><code>obc</code> does not pull in a library's own dependencies, so a program that uses <code>Query.Structured</code> names all of these:</p>
@@ -420,7 +430,7 @@ reopened: 75000 rows, 2 log records replayed</pre>
     <p>The shipped example <a href="https://github.com/objeck/objeck-lang/blob/master/programs/deploy/sql_files_19.obs" target="_blank" rel="noopener"><code>sql_files_19.obs</code></a> queries CSV and JSON files and a folder, and joins them. <a href="https://github.com/objeck/objeck-lang/blob/master/programs/deploy/sql_tables_18.obs" target="_blank" rel="noopener"><code>sql_tables_18.obs</code></a> is another tour of tables, indexes and <code>Explain</code>.</p>
     <p>A catalog that answers queries from other people (as <code>TableServer</code> does) should call <code>SetFileAccess(false)</code>: otherwise a query could read any file the process can, or fetch any URL.</p>
     <h2 id="how-to-check">How to check</h2>
-    <p>The engine is covered by the <code>query_*.obs</code> tests in <code>programs/regression/</code>, listed in <a href="doc_query_design.html"><code>docs/QUERY_DESIGN.md</code></a> (the differential tests compare every query form with a naive evaluator; <code>query_persist_*.obs</code> cover the <code>.otab</code> file and the durable table). To check this page, compile each program with the line shown under it and compare the output; the output blocks were not re-run for this review, and the file size and bytes-read figures in the last one depend on the compressor's output.</p>
+    <p>The engine is covered by the <code>query_*.obs</code> tests in <code>programs/regression/</code>, listed in <a href="doc_query_design.html"><code>docs/QUERY_DESIGN.md</code></a> (the differential tests compare every query form with a naive evaluator; <code>query_persist_*.obs</code> cover the <code>.otab</code> file and the durable table). To check this page, compile each program with the line shown under it and compare the output; the file size and bytes-read figures in the last one depend on the compressor's output.</p>
     <h2 id="where-next">Where next</h2>
     <ul>
      <li><a href="doc_query_design.html"><code>docs/QUERY_DESIGN.md</code></a>: the storage layout, the planner, indexes, the <code>.otab</code> format, sources, and the network server.</li>

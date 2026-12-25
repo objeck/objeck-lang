@@ -1,0 +1,41 @@
+#~
+# compile: obc -src concurrency.obs -lib concurrent
+# run:     obr concurrency.obe
+# needs:   nothing
+#
+# TaskScope runs functions on their own threads, and JoinAll waits for every one
+# of them.
+~#
+
+use System.Concurrency;
+
+class ConcurrencyExample {
+  function : Main(args : String[]) ~ Nil {
+    # the scope keeps track of the threads started in it
+    scope := TaskScope->New();
+    # each Spawn starts a function on its own thread and returns at once
+    small := scope->Spawn(FuncRef->New(\() ~ System.Base : () => { return Work->SumTo(100); })<System.Base>);
+    large := scope->Spawn(FuncRef->New(\() ~ System.Base : () => { return Work->SumTo(1000); })<System.Base>);
+    # wait for both before reading what they returned
+    scope->JoinAll();
+
+    # a result comes back as an object, so cast it to what the task made
+    "1..100  = {$(small->GetResult()->As(IntRef)->Get())}"->PrintLine();
+    "1..1000 = {$(large->GetResult()->As(IntRef)->Get())}"->PrintLine();
+    "tasks spawned: {$(scope->Size())}"->PrintLine();
+
+    # only the main thread is left
+    "threads still active: {$(Monitor->ActiveThreads())}"->PrintLine();
+  }
+}
+
+class Work {
+  # a task returns an object, so the sum is wrapped in an IntRef
+  function : SumTo(n : Int) ~ System.Base {
+    sum := 0;
+    for(i := 1; i <= n; i += 1;) {
+      sum += i;
+    };
+    return IntRef->New(sum);
+  }
+}

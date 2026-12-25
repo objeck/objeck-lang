@@ -1,12 +1,71 @@
 # OpenGL (`Game.OpenGL`)
 
-Hardware-accelerated 3D for Objeck, built on an OpenGL core context created
-through SDL2: 4.1 where the driver has it, 3.3 where that is all there is. The binding lives in `sdl_gl.obl` and is used alongside `sdl2.obl`:
+Draw hardware-accelerated 3D from Objeck: open a window, load textures and models, write shaders, light and shadow a scene, and move a camera through it. It runs on an OpenGL core context created through SDL2, 4.1 where the driver has it and 3.3 where that is all there is.
 
-```objeck
+| | |
+|---|---|
+| `use` | `Game.SDL2`, `Game.OpenGL` |
+| Compile with | `-lib sdl2,sdl_gl` |
+| Needs | a display and an OpenGL 3.3 driver; nothing to install on Windows and macOS; on Linux [one command](#linux-in-one-command) |
+
+## Example
+
+The smallest program: a window filled with one colour. Close it or press Escape to quit. The program is [`gl_clear.obs`](../programs/examples/gl_clear.obs):
+
+```ruby
 use Game.SDL2;
 use Game.OpenGL;
+
+class GLClear {
+  function : Main(args : String[]) ~ Nil {
+    # the window and its OpenGL context, 640 by 480
+    window := GLWindow->New("Objeck OpenGL", 640, 480);
+    if(<>window->IsOk()) {
+      window->GetError()->ErrorLine();
+      return;
+    };
+
+    # runs on every way out of Main
+    leaving {
+      window->Free();
+    };
+
+    # what the driver gave: the version and the size in real pixels, which is
+    # larger than asked for on a high-density display
+    version := window->GetVersion();
+    w := window->GetWidth();
+    h := window->GetHeight();
+    "GL {$version}"->PrintLine();
+    "Drawable: {$w}x{$h} pixels"->PrintLine();
+
+    # the background colour: red, green, blue and opacity, 0.0 to 1.0
+    GL->ClearColor(0.15, 0.35, 0.6, 1.0);
+
+    # BeginFrame clears, EndFrame presents, and PollEvents reports the close
+    # button or Escape -- so a program that only clears has nothing in between.
+    while(<>window->PollEvents()) {
+      window->BeginFrame();
+      window->EndFrame();
+    };
+
+    # print anything OpenGL complained about along the way
+    GL->ReportErrors("the run");
+  }
+}
 ```
+
+```text
+$ obc -src gl_clear.obs -lib sdl2,sdl_gl
+$ obr gl_clear.obe
+```
+
+It compiles with this release. It opens a window, so no output is shown here; on a real machine it prints the OpenGL version and the window's size in pixels.
+
+How it works:
+
+- `GLWindow` sets up what a core context needs and is easy to get wrong: the context attributes before the window exists, the GL entry points, the viewport and the shutdown order.
+- The loop runs until the window is closed. `BeginFrame` clears to the colour and `EndFrame` shows the result; your drawing goes between them.
+- Check `IsOk`: on a machine without a suitable driver the window says why in `GetError`.
 
 ## Setup
 
@@ -130,52 +189,21 @@ obc -src gl_clear.obs -lib sdl2,sdl_gl -dest gl_clear.obe
 obr gl_clear.obe
 ```
 
-## A minimal program
+## Main classes
 
-```objeck
-use Game.SDL2;
-use Game.OpenGL;
-
-class GLClear {
-  function : Main(args : String[]) ~ Nil {
-    window := GLWindow->New("Objeck OpenGL", 640, 480);
-    if(<>window->IsOk()) {
-      window->GetError()->ErrorLine();
-      return;
-    };
-    leaving { window->Free(); };
-
-    GL->ClearColor(0.15, 0.35, 0.6, 1.0);
-    while(<>window->PollEvents()) {
-      window->BeginFrame();
-      window->EndFrame();
-    };
-    GL->ReportErrors("the run");
-  }
-}
-```
-
-`GLWindow` handles what a GL core context needs and is easy to get wrong:
-the six context attributes, set in order and before the window is created; the
-version assertion macOS requires; resolving the GL entry points; taking the
-viewport from the *drawable* size rather than the requested size (they differ on
-a HiDPI display); and shutting everything down in an order that works.
-
-## The API
-
-| Class | Purpose |
+| Class | What you do with it |
 |---|---|
-| `GLWindow` | Window, context, frame loop, timing, input |
-| `GL` | Global state and error reporting |
-| `Shader` | Compile, link, and set uniforms |
-| `Mesh` | Vertex data, drawing, instancing |
-| `Texture2D` | Uploads from file, solid colours, checkers |
-| `RenderTarget` | Offscreen framebuffers |
-| `Camera`, `Transform`, `Matrix4`, `Vector3` | Scene maths |
-| `Light`, `LightRig`, `Material` | Shading |
-| `ShadowMap`, `PointShadow`, `Frustum` | Shadows and culling |
-| `Overlay`, `Box` | 2D overlay and bounding volumes |
-| `Scene`, `PropBatch` | A scene of solids with raycasting and sliding movement (`Scene->Raycast`, `Scene->SlideMove`), and instanced props drawn in one call |
+| `GLWindow` | open the window, run the frame loop, read time, keys and the mouse |
+| `GL` | set global state and report errors |
+| `Shader` | compile and link shaders, set uniforms |
+| `Mesh` | upload vertex data and draw it, once or many times |
+| `Texture2D` | load an image file, or make a solid or checkered texture |
+| `RenderTarget` | draw off screen |
+| `Camera`, `Transform`, `Matrix4`, `Vector3` | place things and look at them |
+| `Light`, `LightRig`, `Material` | light the scene |
+| `ShadowMap`, `PointShadow`, `Frustum` | cast shadows and skip what is off screen |
+| `Overlay`, `Box` | draw 2D on top, test for overlaps |
+| `Scene`, `PropBatch` | raycast and slide against solids (`Scene->Raycast`, `Scene->SlideMove`), draw many props in one call |
 
 ## OpenGL versions and tessellation
 
@@ -308,3 +336,10 @@ notarized tree is reported as fine instead of raising a false alarm.
 **No GL context on a headless machine** — the self-test skips when there is no
 display. Set `OBJECK_GL_REQUIRED=1` to make that a failure instead, which is
 what you want in CI.
+
+## More
+
+- [2D with SDL2](libraries/sdl.md): the window, sound and input library under this one
+- Longer programs: [`cube_gl.obs`](../programs/examples/cube_gl.obs), [`gl_boing.obs`](../programs/examples/gl_boing.obs), [`gl_model.obs`](../programs/examples/gl_model.obs), [`gl_walkthrough.obs`](../programs/examples/gl_walkthrough.obs)
+- [API reference](https://www.objeck.org/api/latest/)
+- Source: [`sdl_gl.obs`](../core/compiler/lib_src/sdl_gl.obs)

@@ -1,0 +1,48 @@
+#~
+# compile: obc -src agent.obs -lib agent,json,net,cipher,misc
+# run:     obr agent.obe
+# needs:   nothing; the model is a script of fixed replies
+~#
+
+use API.Agent, Data.JSON, Collection;
+
+class WeatherAgent {
+  function : Main(args : String[]) ~ Nil {
+    # the tools the model may call: a built-in calculator ...
+    registry := ToolRegistry->New();
+    registry->Add(AgentTools->Calculator());
+    # ... and a function of ours, described by a JSON Schema for its arguments
+    schema := json {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]};
+    registry->Add(AgentTool->New("get_weather", "Get the weather for a city", schema, WeatherAgent->Weather));
+
+    # a stand-in model: first it asks for both tools ...
+    calls : Vector<AgentToolCall> := [
+      AgentToolCall->New("call_1", "calculator", json {"expression": "17 * 23"}),
+      AgentToolCall->New("call_2", "get_weather", json {"city": "Paris"})];
+    # ... then, having seen their results, it answers
+    script : Vector<AgentReply> := [
+      AgentReply->AskAll(calls),
+      AgentReply->Say("17 * 23 is 391, and Paris is 18C and sunny.")];
+
+    # the agent is a model plus tools, with limits so a run always ends
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetBudget(AgentBudget->New()->SetMaxSteps(5)->SetMaxToolCalls(10));
+    result := agent->Run("What is 17 * 23, and what is the weather in Paris?");
+
+    # the result records every step: which tools ran, with what, and what came back
+    each(step in result->GetSteps()) {
+      each(called in step->GetResults()) {
+        "{$(called->GetToolName())}({$(called->GetArguments())}) -> {$(called->GetContent())}"->PrintLine();
+      };
+    };
+    "answer: {$(result->GetText())}"->PrintLine();
+    # "completed" means the model finished; a budget or an error says otherwise
+    "stopped: {$(result->GetStopReason())} after {$(result->GetModelCalls())} model calls"->PrintLine();
+  }
+
+  # a tool is a function from the arguments to the text the model reads
+  function : Weather(arguments : JsonElement) ~ String {
+    city := arguments->Get("city")->GetString();
+    return city->Equals("Paris") ? "18C and sunny" : "no data";
+  }
+}

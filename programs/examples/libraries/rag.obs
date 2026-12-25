@@ -1,0 +1,37 @@
+#~
+# compile: obc -src rag.obs -lib rag,ml_vector,gen_collect
+# run:     obr rag.obe
+# needs:   nothing; a hashing embedder and a stub generator stand in for models
+~#
+
+use System.ML.Rag;
+
+class AskDocs {
+  function : Main(args : String[]) ~ Nil {
+    # 512 hash buckets match shared words, not meaning; swap in the adapters
+    # from the rag_adapters library to use real models
+    pipeline := RagPipeline->New(RagHashEmbedder->New(512), RagStubGenerator->New());
+    pipeline->SetTopK(2);
+    pipeline->SetMinScore(0.1);
+
+    pipeline->AddText("vm.txt", "The virtual machine has a generational garbage collector, so short-lived objects are cheap.");
+    pipeline->AddText("index.txt", "A vector index can be saved to a file and loaded again, so the documents are embedded once.");
+
+    Ask(pipeline, "What kind of garbage collector does the virtual machine have?");
+    Ask(pipeline, "What is the capital of France?");
+  }
+
+  function : Ask(pipeline : RagPipeline, question : String) ~ Nil {
+    "Q: {$question}"->PrintLine();
+    answer := pipeline->Answer(question);
+    if(answer = Nil) {
+      "no answer: {$(pipeline->GetError())}"->PrintLine();
+      return;
+    };
+    "A: {$(answer->GetText())}"->PrintLine();
+    cited := answer->GetCitedSources();
+    each(i : cited) {
+      "   cited {$(cited->Get(i)->GetChunk()->GetId())}"->PrintLine();
+    };
+  }
+}

@@ -1,0 +1,81 @@
+#~
+# compile: obc -src web_server.obs -lib web_server,net,net_server,json,cipher
+# run:     obr web_server.obe
+# needs:   nothing (serves and calls itself on 127.0.0.1)
+#
+# Web.Server: override one Process method and branch on the path and verb.
+~#
+
+use System.Concurrency;
+use Web.Server;
+
+class Api from Web.Server.Handler {
+  New() {
+    Parent();
+  }
+
+  # every request, whatever its path or verb, arrives here
+  method : public : Process(request : Request, response : Response) ~ Bool {
+    # route on the path; check the verb where it matters
+    path := request->GetRequestUrl();
+    if(path->Equals("/hello")) {
+      response->SetContentType("text/plain");
+      response->WriteBody("hello");
+    }
+    else if(path->Equals("/echo") & request->GetMethod() = Request->Method->POST) {
+      # send back exactly the bytes that were posted
+      response->SetContentType("text/plain");
+      response->WriteBody(request->ReadBody());
+    }
+    else {
+      response->SetContentType("text/plain");
+      response->WriteBody("nothing at {$path}");
+    };
+    # false means the response is complete
+    return false;
+  }
+}
+
+class WebServerExample {
+  function : Main(args : String[]) ~ Nil {
+    # Serve() blocks, so run it on a thread; port 0 picks a free port
+    server := Thread->New() {
+      New() {
+        Parent();
+      }
+
+      method : public : Run(arg : System.Base) ~ Nil {
+        Web.HTTP.Server.WebServer->Serve(Api->New()->GetClass(), "127.0.0.1", 0);
+      }
+    };
+    server->Execute(Nil);
+
+    # wait until it is listening, then ask which port it got
+    # stop with an error if it cannot start, rather than wait for ever
+    waited := 0;
+    while(Web.HTTP.Server.WebServer->GetBoundPort() = 0) {
+      if(waited >= 5000) {
+        "the server could not start"->ErrorLine();
+        Runtime->Exit(1);
+      };
+      Thread->Sleep(25);
+      waited += 25;
+    };
+    base := "http://127.0.0.1:{$(Web.HTTP.Server.WebServer->GetBoundPort())}";
+
+    # call it three ways: a GET, a POST with a body and an unknown path
+    client := Web.HTTP.HttpClient->New();
+    hello := client->Get(Web.HTTP.Url->New("{$base}/hello"));
+    "GET /hello: {$(hello->GetCode())} {$(hello->GetContentText())}"->PrintLine();
+
+    body := "ping"->ToByteArray();
+    echo := client->Post(Web.HTTP.Url->New("{$base}/echo"), body, "text/plain");
+    "POST /echo: {$(echo->GetCode())} {$(echo->GetContentText())}"->PrintLine();
+
+    missing := client->Get(Web.HTTP.Url->New("{$base}/missing"));
+    "GET /missing: {$(missing->GetCode())} {$(missing->GetContentText())}"->PrintLine();
+
+    # ends Serve, so the server thread can finish
+    Web.HTTP.Server.WebServer->Stop();
+  }
+}

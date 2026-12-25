@@ -56,6 +56,16 @@
     <h1 class="page-title">Collections</h1>
     <p class="page-lead">The <code>Collection</code> bundle (<code>gen_collect</code>, built into every compile, so no <code>-lib</code> flag) has vectors, lists, maps, hashes, sets, multi-maps, queues, stacks, heaps, pairs and unboxed <code>IntVector</code>, <code>FloatVector</code>, <code>IntMap</code>, <code>IntSet</code> and <code>BitSet</code>.</p>
 
+    <table class="ref-table">
+     <thead>
+      <tr><th></th><th></th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label=""><code>use</code></td><td data-label=""><code>Collection</code></td></tr>
+      <tr><td data-label="">Compile with</td><td data-label="">no <code>-lib</code> flag: <code>gen_collect</code> is built in</td></tr>
+      <tr><td data-label="">Needs</td><td data-label="">nothing</td></tr>
+     </tbody>
+    </table>
     <p>Which one to use, what each operation costs and what each <code>Remove</code> returns are in <strong><a href="doc_collections.html"><code>docs/COLLECTIONS_GUIDE.md</code></a></strong>; read that to choose. This page is the short tour in code: five collections doing the five jobs they are most often picked for.</p>
 <pre class="cmd">obc -src collections_tour.obs
 obr collections_tour.obe</pre>
@@ -68,8 +78,7 @@ obr collections_tour.obe</pre>
 
     <span class="t-com"># --- Hash: count words; Find gives Nil when the key is not there yet ---</span>
     counts <span class="t-op">:=</span> <span class="t-cls">Hash</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;<span class="t-type">String</span>, <span class="t-type">IntRef</span>&gt;;
-    <span class="t-kw">each</span>(i : words) {
-      word <span class="t-op">:=</span> words[i];
+    <span class="t-kw">each</span>(word <span class="t-kw">in</span> words) {
       seen <span class="t-op">:=</span> counts<span class="t-op">-&gt;</span>Find(word);
       <span class="t-kw">if</span>(seen = <span class="t-const">Nil</span>) {
         counts<span class="t-op">-&gt;</span>Insert(word, <span class="t-type">IntRef</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-num">1</span>));
@@ -153,7 +162,7 @@ five-letter words: quick brown jumps</pre>
      <li><code>MultiHash</code> stores a <code>Vector</code> per key; <code>Find(key)</code> returns that vector, not a copy.</li>
     </ul>
     <h2 id="how-to-check">How to check</h2>
-    <p>Compile and run the program above; the five output lines are what it printed when the page was written (not re-run for this review). The collections are covered by <code>programs/regression/collect_*.obs</code> (the list is at the end of <a href="doc_collections.html"><code>docs/COLLECTIONS_GUIDE.md</code></a>); the pair sort that the note above describes is <code>collect_pair_compare.obs</code> (<code>10da7f1c55</code>, 2026-11-02).</p>
+    <p>Compile and run the program above and compare the output. The collections are covered by <code>programs/regression/collect_*.obs</code> (the list is at the end of <a href="doc_collections.html"><code>docs/COLLECTIONS_GUIDE.md</code></a>); the pair sort that the note above describes is <code>collect_pair_compare.obs</code> (<code>10da7f1c55</code>, 2026-11-02).</p>
     <h2 id="where-next">Where next</h2>
     <ul>
      <li><a href="doc_collections.html"><code>docs/COLLECTIONS_GUIDE.md</code></a>: the choosing table, costs and the <code>Remove</code> return values.</li>

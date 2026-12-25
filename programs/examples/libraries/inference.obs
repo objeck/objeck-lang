@@ -1,0 +1,44 @@
+#~
+# compile: obc -src inference.obs -lib models,net,json,cipher,gen_collect,inference
+# run:     obr inference.obe [server-url] [model]
+# needs:   a model server; tools/cicd/mock_inference_server.py stands in for one
+~#
+
+use API.Inference, API.Models, Collection;
+
+class CallServer {
+  function : Main(args : String[]) ~ Nil {
+    # where the server is and which model to ask; the defaults match the mock
+    url := "http://localhost:8000";
+    name := "test_model";
+    if(args->Size() > 0) {
+      url := args[0];
+    };
+    if(args->Size() > 1) {
+      name := args[1];
+    };
+
+    # KServe v2 by default; Triton and OpenVINO Model Server speak it too
+    client := Client->New(url);
+    # a tensor is a name, a shape and the values: here one row of three numbers
+    input := Tensor->New("x", [1, 3], [1.0, 2.0, 3.0]);
+
+    # send it and get the model's output tensors back, or Nil
+    outputs := client->Predict(name, input);
+    if(outputs = Nil) {
+      "no prediction: {$(EndPoint->GetLastError())}"->PrintLine();
+      return;
+    };
+
+    # each output carries its name and its values
+    each(i : outputs) {
+      output := outputs->Get(i);
+      values := output->GetFloats();
+      line := "{$(output->GetName())}:";
+      each(j : values) {
+        line += " {$(values[j]):.1}";
+      };
+      line->PrintLine();
+    };
+  }
+}

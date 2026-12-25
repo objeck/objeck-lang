@@ -6,8 +6,8 @@ Collection of example programs, frameworks, tools, and tests demonstrating Objec
 
 | Directory | Description | Examples |
 |-----------|-------------|----------|
-| **[examples](examples)** | Rosetta Code examples and language demonstrations | Algorithms, data structures, classic problems |
-| **[frameworks](frameworks)** | Framework integration prototypes and demos | OpenAI, Gemini, OpenCV, ONNX, SDL2, GTK, ODBC |
+| **[examples](examples)** | Rosetta Code examples and language demonstrations, indexed in [examples/README.md](examples/README.md) | Algorithms, data structures, classic problems |
+| **[frameworks](frameworks)** | Framework integration prototypes and demos, indexed in [frameworks/README.md](frameworks/README.md) | OpenAI, Gemini, OpenCV, ONNX, SDL2, GTK, ODBC |
 | **[deploy](deploy)** | Example programs shipped in every release's `examples/` directory, plus release utilities | Numbered examples indexed in [deploy/README.md](deploy/README.md), release file renaming (`util/`) |
 | **[langs](langs)** | Mini languages and interpreters written in Objeck | Expression evaluators, DSLs, simple interpreters |
 | **[regression](regression)** | Regression test suite, run by CI on every platform | The tests are listed, with the current count, in [regression/TESTS.md](regression/TESTS.md) |
@@ -24,7 +24,7 @@ Collection of example programs, frameworks, tools, and tests demonstrating Objec
 - **[ONNX Examples](frameworks/opencv_onnx/)** - ML model inference
 
 ### Web & Networking
-- **[Web Framework](frameworks/web/)** - HTTP server, REST APIs, web scraping
+- **[Web Framework](frameworks/web/)** - A form upload handler, an HTTPS fetch and a weather page
 - **[HTTP Examples](examples/)** - `http.obs`, `https.obs`, `http_server.obs`
 - **[HTTPS Client](deploy/http_client_22.obs)**, **[Web Server](deploy/web_server_23.obs)** and **[RSS Reader](deploy/rss_reader_24.obs)** - the shipped networking examples
 
@@ -59,9 +59,9 @@ Each program in `deploy/` opens with a comment giving its exact compile and run 
 # OpenAI example (requires API key)
 cd frameworks/openai
 echo "your-api-key" > api_key.txt
-obc -s openai_chat.obs -lib openai,csv,net,json,misc -d openai_chat.obe
-obr openai_chat.obe create    # creates an assistant over files/*.json
-obr openai_chat.obe           # chats with it
+obc -src openai_chat.obs -lib openai,json,net,net_server,cipher,misc,csv
+obr openai_chat.obe create    # uploads files/ into a vector store
+obr openai_chat.obe chat      # chats over it
 ```
 
 The OpenCV and ONNX examples in `frameworks/opencv_onnx/` need model files that are not in the repository; see [docs/MODELS.md](../docs/MODELS.md).

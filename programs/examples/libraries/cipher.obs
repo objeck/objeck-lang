@@ -1,0 +1,32 @@
+#~
+# compile: obc -src cipher.obs -lib cipher
+# run:     obr cipher.obe
+# needs:   nothing
+~#
+
+use Cipher;
+
+class CipherExample {
+  function : Main(args : String[]) ~ Nil {
+    # every function here works on bytes
+    data := "Objeck"->ToByteArray();
+    # a hash is a fixed-size fingerprint of the data
+    "sha-256: {$(Hash->SHA256(data)->ToHexString())}"->PrintLine();
+
+    # Base64 writes bytes as plain text; it hides nothing
+    encoded := Encrypt->Base64(data);
+    "base64: {$encoded}"->PrintLine();
+    "decoded: {$(String->New(Decrypt->Base64(encoded)))}"->PrintLine();
+
+    # AES-256-GCM: the real key is derived from your passphrase, and the output
+    # changes on every run because the salt and nonce are random
+    key := "correct horse battery staple"->ToByteArray();
+    secret := Encrypt->AES256(key, "meet at noon"->ToByteArray());
+    plain := Decrypt->AES256(key, secret);
+    "decrypted: {$(String->New(plain))}"->PrintLine();
+
+    # a wrong passphrase, or altered data, gives Nil rather than garbage
+    wrong := Decrypt->AES256("not the key"->ToByteArray(), secret);
+    "wrong key gives Nil: {$(wrong = Nil)}"->PrintLine();
+  }
+}

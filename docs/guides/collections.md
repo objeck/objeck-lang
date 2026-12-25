@@ -4,6 +4,12 @@ The `Collection` bundle (`gen_collect`, built into every compile, so no `-lib` f
 vectors, lists, maps, hashes, sets, multi-maps, queues, stacks, heaps, pairs and unboxed
 `IntVector`, `FloatVector`, `IntMap`, `IntSet` and `BitSet`.
 
+| | |
+|---|---|
+| `use` | `Collection` |
+| Compile with | no `-lib` flag: `gen_collect` is built in |
+| Needs | nothing |
+
 Which one to use, what each operation costs and what each `Remove` returns are in
 **[`docs/COLLECTIONS_GUIDE.md`](../COLLECTIONS_GUIDE.md)**; read that to choose. This page is the
 short tour in code: five collections doing the five jobs they are most often picked for.
@@ -24,8 +30,7 @@ class CollectionsTour {
 
     # --- Hash: count words; Find gives Nil when the key is not there yet ---
     counts := Hash->New()<String, IntRef>;
-    each(i : words) {
-      word := words[i];
+    each(word in words) {
       seen := counts->Find(word);
       if(seen = Nil) {
         counts->Insert(word, IntRef->New(1));
@@ -120,8 +125,7 @@ Things to notice:
 
 ## How to check
 
-Compile and run the program above; the five output lines are what it printed when the page was
-written (not re-run for this review). The collections are covered by `programs/regression/collect_*.obs`
+Compile and run the program above and compare the output. The collections are covered by `programs/regression/collect_*.obs`
 (the list is at the end of [`docs/COLLECTIONS_GUIDE.md`](../COLLECTIONS_GUIDE.md)); the pair sort
 that the note above describes is `collect_pair_compare.obs` (`10da7f1c55`, 2026-11-02).
 

@@ -1,0 +1,39 @@
+#~
+# compile: obc -src plot.obs -lib plot,gen_collect
+# run:     obr plot.obe
+# needs:   nothing: no display and no native library; writes chart.svg in the
+#          current folder
+#
+# A line and a scatter on one set of axes with System.Plot. Open chart.svg in
+# any browser.
+~#
+
+use System.Plot;
+
+class PlotExample {
+  function : Main(args : String[]) ~ Nil {
+    # the numbers to draw: the same x values serve both series
+    month := [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    forecast := [10.0, 12.0, 14.0, 16.0, 18.0, 20.0];
+    actual := [9.5, 12.8, 13.1, 16.9, 17.4, 21.2];
+
+    # a figure is the canvas, in pixels; its axes hold what is drawn
+    figure := Figure->New(640, 400);
+    axes := figure->GetAxes();
+    axes->SetTitle("Sales");
+    axes->SetXLabel("month");
+    axes->SetYLabel("units");
+
+    # a line for the plan, dots for what happened; named series get a legend
+    axes->Plot("forecast", month, forecast);
+    axes->Scatter("actual", month, actual);
+
+    # SVG is text, so no display is needed and any browser can open it
+    if(figure->Save("chart.svg")) {
+      "wrote chart.svg"->PrintLine();
+    }
+    else {
+      "could not write chart.svg"->ErrorLine();
+    };
+  }
+}

@@ -1,0 +1,34 @@
+#~
+# compile: obc -src ai_hub.obs -lib gen_collect,cipher,json,net,ai_hub
+# run:     obr ai_hub.obe [repository] [file]
+# needs:   network access to huggingface.co the first time; no key for public models
+~#
+
+use System.AI.Hub;
+use System.IO.Filesystem;
+
+class Fetch {
+  function : Main(args : String[]) ~ Nil {
+    # a repository and one file in it, from the command line or a default
+    repo := "Xenova/distilbert-base-uncased-finetuned-sst-2-english";
+    file := "config.json";
+    if(args->Size() > 1) {
+      repo := args[0];
+      file := args[1];
+    };
+
+    # the client keeps a cache, so a file is downloaded once
+    hub := HubClient->New();
+    path := hub->Download(repo, file);
+    if(path = Nil) {
+      # no network, no such file, a gated model: the reason is here
+      "not fetched: {$(hub->GetError())}"->PrintLine();
+      return;
+    };
+
+    # the path of the file in the cache, ready to open like any other
+    "{$file}: {$(File->Size(path))} bytes"->PrintLine();
+    # the commit it came from, and how many files had to be downloaded
+    "commit {$(hub->GetCommit())}, downloaded: {$(hub->GetDownloadCount())}"->PrintLine();
+  }
+}

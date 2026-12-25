@@ -1,0 +1,42 @@
+#~
+# compile: obc -src openai.obs -lib openai,net,net_server,json,misc,cipher
+# run:     obr openai.obe ["your question"]
+# needs:   an API key in OPENAI_API_KEY to send; without one it prints the request
+~#
+
+use API.OpenAI.Responses;
+
+class AskOpenAI {
+  function : Main(args : String[]) ~ Nil {
+    # ask the command line's question, or a default one
+    question := "In one sentence, why is the sky blue?";
+    if(args->Size() > 0) {
+      question := args[0];
+    };
+
+    # build the request first: it needs no key, so you can look at it
+    request := ResponseRequest->New("gpt-6-luna");
+    # instructions steer every reply; the message is what the user says
+    request->SetInstructions("Answer briefly.");
+    request->AddMessage("user", question);
+    # an upper bound on the reply, which also bounds what it can cost
+    request->SetMaxOutputTokens(200);
+
+    # the key comes from the environment, so it never sits in the source
+    key := Runtime->GetEnvironmentVariable("OPENAI_API_KEY");
+    if(key = Nil | key->Trim()->IsEmpty()) {
+      "OPENAI_API_KEY is not set. This is the request that would be sent:"->PrintLine();
+      request->ToJson()->ToString()->PrintLine();
+      return;
+    };
+
+    # send and wait for the whole reply; Nil means it failed
+    response := request->Send(key->Trim());
+    if(response = Nil) {
+      "request failed: {$(API.OpenAI.EndPoint->GetLastError())}"->ErrorLine();
+      return;
+    };
+    # the reply's text, joined from its parts
+    response->GetText()->PrintLine();
+  }
+}

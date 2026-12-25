@@ -1,0 +1,60 @@
+#~
+# compile: obc -src onnx.obs -lib models,opencv,cipher,json,onnx
+# run:     obr onnx.obe            (from this folder)
+#          obr onnx.obe <model.onnx>
+# needs:   nothing: the default model is the few-kilobyte test model in
+#          programs/regression/data/bert
+#
+# Opens a model with the generic API.Onnx session, asks it for its inputs and
+# outputs, and runs it on one short "sentence" of token ids.
+~#
+
+use API.Onnx, API.Models, Collection;
+
+class OnnxExample {
+  function : Main(args : String[]) ~ Nil {
+    # a model to try without downloading anything
+    model := "../../regression/data/bert/tiny_bert.onnx";
+    if(args->Size() > 0) {
+      model := args[0];
+    };
+
+    # a session that does not open says why on standard error
+    session := Session->New(model);
+    if(<>session->IsOpen()) {
+      "could not open {$model}"->ErrorLine();
+      return;
+    };
+    # release the model on every path out of this method
+    leaving { session->Close(); };
+
+    # the model describes itself: names, element types and shapes (-1 = any size)
+    session->GetModelInfo()->ToString()->PrintLine();
+
+    # one named tensor per model input: a batch of 1 sentence of 4 tokens
+    inputs := Vector->New()<Tensor>;
+    inputs->AddBack(Tensor->New("input_ids", [1, 4], [2, 5, 6, 3]));
+    # 1 = a real token, not padding
+    inputs->AddBack(Tensor->New("attention_mask", [1, 4], [1, 1, 1, 1]));
+    # 0 = every token belongs to the first sentence
+    inputs->AddBack(Tensor->New("token_type_ids", [1, 4], [0, 0, 0, 0]));
+
+    outputs := session->Run(inputs);
+    if(outputs = Nil) {
+      "the run failed"->ErrorLine();
+      return;
+    };
+
+    # each output comes back as a named tensor; print its shape for this input
+    "run on one sentence of 4 tokens:"->PrintLine();
+    each(i : outputs->Size()) {
+      tensor := outputs->Get(i);
+      shape := tensor->GetShape();
+      text := "  {$(tensor->GetName())}:";
+      each(d : shape) {
+        text += " {$(shape[d])}";
+      };
+      text->PrintLine();
+    };
+  }
+}
