@@ -171,6 +171,7 @@ static bool h3_valid_header_name(const std::string& n)
 // FILE_CREATE_PRIVATE and FILE_WRITE_PRIVATE: no access list beside the mode bits
 #if defined(__APPLE__)
 #include <sys/acl.h>
+#include <sys/sysctl.h>
 #elif defined(__linux__)
 #include <sys/xattr.h>
 #endif
@@ -15550,6 +15551,38 @@ bool TrapProcessor::ProcessId(StackProgram* program, size_t* inst, size_t*& op_s
   return true;
 }
 
+#ifndef _WIN32
+// a process that has ended keeps its id, and takes signal 0, until its parent collects it
+static bool IsZombie(pid_t pid)
+{
+#if defined(__APPLE__)
+  int name[] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
+  struct kinfo_proc info;
+  size_t size = sizeof(info);
+  return sysctl(name, 4, &info, &size, nullptr, 0) == 0 && size == sizeof(info) && info.kp_proc.p_stat == SZOMB;
+#else
+  // "<pid> (<name>) <state> ...", where the name may hold spaces and ')'
+  std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
+  const std::string stat((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  const size_t name_end = stat.rfind(')');
+  if(name_end == std::string::npos) {
+    return false;
+  }
+
+  std::istringstream fields(stat.substr(name_end + 1));
+  std::string state;
+  fields >> state;
+  // the thread count is the 17th field after the state. A first thread that has ended
+  // while others run shows 'Z' too
+  std::string threads;
+  for(int i = 0; i < 17; ++i) {
+    fields >> threads;
+  }
+  return (state == "Z" || state == "X") && threads == "1";
+#endif
+}
+#endif
+
 // function : IsProcessAlive(pid : Int) ~ Bool: whether a process with that id is running on
 // this machine; one this process may not inspect still counts as running
 bool TrapProcessor::ProcessAlive(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
@@ -15573,7 +15606,7 @@ bool TrapProcessor::ProcessAlive(StackProgram* program, size_t* inst, size_t*& o
   }
   PushInt(alive ? 1 : 0, op_stack, stack_pos);
 #else
-  const bool alive = kill((pid_t)pid, 0) == 0 || errno == EPERM;
+  const bool alive = (kill((pid_t)pid, 0) == 0 || errno == EPERM) && !IsZombie((pid_t)pid);
   PushInt(alive ? 1 : 0, op_stack, stack_pos);
 #endif
 

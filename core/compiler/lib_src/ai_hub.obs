@@ -21,10 +21,57 @@ bundle System.AI.Hub {
 
 	Each call asks the Hub API which commit the revision ("main" unless named) is at, and
 	downloads from that commit, so every file of a snapshot comes from the same commit. A
-	file already in the cache at the right size is not downloaded again. A downloaded file
-	is checked before it is kept: SHA-256 for a large (LFS) file, the git blob hash for a
-	small one, and the size for both; a file that does not match is deleted and the call
-	fails. Downloads stream to disk, so a file's size is limited only by the disk.
+	downloaded file is checked before it is kept: SHA-256 for a large (LFS) file, the git
+	blob hash for a small one, and the size for both; a file that does not match is deleted
+	and the call fails. A file the Hub gives no hash for is not taken: the call fails and
+	names it. A large file has to come with its own SHA-256: the blob id beside it is that of
+	its pointer. A cached file that is rejected is not deleted; if the cache cannot record the
+	rejection, offline use cannot tell. Downloads stream to disk, so a file's size is limited
+	only by the disk. The revision's ref moves only after every file asked for is in the
+	cache and, looked at again right before the write as offline use does, would be taken, so
+	an update that fails leaves offline use on the commit it had. A file that changes during
+	the call fails it.
+
+	A ref is written only under a lock that holds across processes, one for a repository: the
+	files of .locks/models--org--name/resolve in the cache. A ref that names another commit
+	is moved only when the Hub, asked again under the lock, still names the one downloaded,
+	so a call that finishes late does not move it back; if it does not, or cannot be asked,
+	the ref is left and the call still succeeds. A lock is taken over at once when the process
+	that holds it has ended (on this machine and system). A holder of this machine and system
+	that is still running is never taken over, however old its lock; a program that could not
+	release its own (no room for the file) releases it on its next call for that repository, and
+	others wait until then or until it ends. A lock whose owner cannot be checked, because it
+	is another machine's or system's or cannot be read, is taken over when it is over ten
+	minutes old. A call waits a minute for a lock that is held (SetLockWait). When the lock cannot be taken, or cannot be made because the cache is not
+	writable, the call fails and says so, naming the lock file of a holder; the ref is never
+	written without it. A call that leaves the ref as it is needs no lock.
+
+	What the lock does not cover: a holder that cannot be checked and stalls for over ten
+	minutes while writing can still put its commit over a newer one; machines or containers
+	with the same host name that share a cache are taken for one; a process that has ended
+	looks to be running if its id has been given to another, until the named file is deleted;
+	on Linux, where /proc cannot be read, a process that has ended and has not been collected
+	by its parent looks to be running; and Python's huggingface_hub does not take this lock.
+
+	A file already in the cache is not downloaded again, and is not hashed again while it
+	looks as it did when it was checked. Each check is recorded beside the snapshots, in
+	verified/commit/: the file's size, its modification time, the hash it matched and when it
+	was read. The record is enough while the size and time are the same and the file was read
+	at least two seconds after that time (file times have whole seconds, so an earlier read
+	cannot rule out a later change within the same second). Otherwise the file is hashed
+	again: so once more after a download, and on every call when its time cannot be read. A
+	file whose size differs, or that no longer matches, is not served: online it is downloaded
+	again, and replaced only when the new one is whole; offline the call fails and names it. A
+	change that keeps both the size and the time is not noticed.
+
+	A file with no record is not trusted offline, unless it is a symbolic link to a blob named
+	by its hash, as Python's huggingface_hub makes them where the system allows links: the
+	content is checked against that name. Offline, a link is taken only when it is written as
+	huggingface_hub writes it, a relative path into the repository's own blobs folder, and
+	nothing on that way is itself a link or a junction. A file an earlier release cached is hashed where it
+	is on the next online call, against the Hub's hash, and not downloaded again if it
+	matches. Where huggingface_hub keeps plain files instead (Windows without developer mode),
+	an online call downloads into this cache.
 
 	The cache, by environment:
 
@@ -35,9 +82,14 @@ bundle System.AI.Hub {
 	- OBJECK_HUB_OFFLINE or HF_HUB_OFFLINE set to 1: no network at all; revisions resolve
 	  through the cache's refs. Offline, and when the Hub cannot be reached, a file the cache
 	  does not hold is looked for in Python's cache (HF_HUB_CACHE, else HF_HOME/hub, else
-	  .cache/huggingface/hub in the home folder), which is read and never written;
+	  .cache/huggingface/hub in the home folder), which is read and never written (the
+	  records of its checks are kept in this cache);
 	- OBJECK_HUB_TOKEN or HF_TOKEN: a token for gated and private repositories. It is sent
-	  to the Hub only: a redirect to another origin, such as the Hub's file CDN, drops it;
+	  to the Hub only: a redirect to another origin, such as the Hub's file CDN, drops it.
+	  It follows the rule the AI libraries have for API keys (Web.HTTP.KeyGuard): it is not
+	  sent while certificates are not checked, nor over http, where it would travel
+	  unencrypted, unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, which says that is intended
+	  (testing against a local server, never a real token);
 	- HF_ENDPOINT: another Hub, e.g. a mirror; default https://huggingface.co.
 
 ```
@@ -61,6 +113,18 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		@downloads : Int;
 		@unreachable : Bool;
 		@error : String;
+		# a cached file that is not trusted and why, and why the token was not sent
+		@altered : String;
+		@withheld : String;
+		# the last look at a call's files has been taken
+		@looked : Bool;
+		# the time allowed for a request made while a lock is held, in milliseconds; 0 for none
+		@deadline : Int;
+		# how long a call waits for a lock, in milliseconds
+		@lock_wait : Int;
+		# locks this process took and could not release
+		@stranded : static : Hash<String, String>;
+		@stranded_lock : static : System.Concurrency.ThreadMutex;
 
 		#~
 		A client with the cache, token, endpoint and offline mode from the environment.
@@ -104,6 +168,8 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			@token := @token ?? Env("HF_TOKEN");
 
 			@offline := IsSet(Env("OBJECK_HUB_OFFLINE")) | IsSet(Env("HF_HUB_OFFLINE"));
+			@lock_wait := 60000;
+			StrandedLock();
 		}
 
 		function : Env(name : String) ~ String {
@@ -189,6 +255,14 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		}
 
 		#~
+		Sets how long a call waits for another to finish writing a ref; a minute unless set.
+		@param milliseconds the wait
+		~#
+		method : public : SetLockWait(milliseconds : Int) ~ Nil {
+			@lock_wait := milliseconds;
+		}
+
+		#~
 		The commit the last Snapshot or Download used.
 		@return a 40-character commit hash, or Nil
 		~#
@@ -264,6 +338,8 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			@error := Nil;
 			@commit := Nil;
 			@downloads := 0;
+			@altered := Nil;
+			@withheld := Nil;
 
 			if(<>ValidRepo(repo)) {
 				@error := "'{$repo}' is not a repository name: owner/name, of letters, digits, '-', '_' and '.'";
@@ -289,12 +365,90 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				return CachedSnapshot(repo, files, revision, "offline");
 			};
 
-			info := FetchInfo(repo, revision);
+			return Resolve(repo, files, revision);
+		}
+
+		# what Snapshot does with a Hub to ask
+		method : Resolve(repo : String, files : String[], revision : String) ~ String {
+			info := AskHub(repo, revision);
 			if(info = Nil) {
 				# as huggingface_hub does: with no Hub, what the cache holds still serves
 				if(@unreachable) {
 					return CachedSnapshot(repo, files, revision, @error);
 				};
+				return Nil;
+			};
+
+			siblings := info->Get("siblings");
+			commit := @commit;
+			repo_dir := RepoDir(@cache_dir, repo);
+			snapshot := Join(Join(repo_dir, "snapshots"), commit);
+			hashes := String->New[files->Size()];
+			each(i : files) {
+				name := files[i];
+				entry := FindSibling(siblings, name);
+				if(entry = Nil) {
+					@error := "'{$repo}' has no file '{$name}' at {$commit}";
+					return Nil;
+				};
+				hashes[i] := Fetch(repo, commit, name, entry, Join(snapshot, name));
+				if(hashes[i] = Nil) {
+					return Nil;
+				};
+			};
+
+			# the ref moves last: until here it names a commit whose files are all in the cache.
+			# A commit has no ref
+			@looked := false;
+			if(<>IsCommit(revision)) {
+				if(<>PublishRef(repo, revision, commit, files, hashes)) {
+					return Nil;
+				};
+			};
+			# a call that wrote no ref looks at its files all the same
+			if(<>@looked) {
+				if(LookAgain(repo, commit, files, hashes) < 0) {
+					return Nil;
+				};
+			};
+
+			return snapshot;
+		}
+
+		# the files of a call once more, since one may have changed while the others were
+		# fetched: 1 when offline use would take each as it is now; 0 when each is still what
+		# was checked but one has no record offline use could go by; -1, with @error, when one
+		# is no longer what was checked
+		method : LookAgain(repo : String, commit : String, files : String[], hashes : String[]) ~ Int {
+			@looked := true;
+			repo_dir := RepoDir(@cache_dir, repo);
+			snapshot := Join(Join(repo_dir, "snapshots"), commit);
+			found := 1;
+			each(i : files) {
+				file := files[i];
+				target := Join(snapshot, file);
+				if(<>Unchanged(repo_dir, file, target, RecordPath(repo_dir, commit, file))) {
+					got := HashOf(target, hashes[i]->Size() = 64 ? "sha256" : "git");
+					same := false;
+					if(got <> Nil) {
+						same := got->Equals(hashes[i]);
+					};
+					if(<>same) {
+						@error := "'{$file}' of '{$repo}' changed after it was checked: '{$target}' no longer has the Hub's hash";
+						return -1;
+					};
+					found := 0;
+				};
+			};
+			return found;
+		}
+
+		# --- the Hub ---
+
+		# the Hub's answer for a revision, its commit in @commit; Nil with @error on failure
+		method : AskHub(repo : String, revision : String) ~ JsonElement {
+			info := FetchInfo(repo, revision);
+			if(info = Nil) {
 				return Nil;
 			};
 
@@ -309,31 +463,29 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				@error := "the Hub named '{$commit}' as the commit of '{$repo}'";
 				return Nil;
 			};
+			if(IsCommit(revision) & <>commit->Equals(revision)) {
+				@error := "the Hub named commit {$commit} when asked for {$revision} of '{$repo}'";
+				return Nil;
+			};
 			@commit := commit;
-
-			repo_dir := RepoDir(@cache_dir, repo);
-			snapshot := Join(Join(repo_dir, "snapshots"), commit);
-			if(<>revision->Equals(commit)) {
-				if(<>WriteRef(repo_dir, revision, commit)) {
-					return Nil;
-				};
-			};
-
-			each(name in files) {
-				entry := FindSibling(siblings, name);
-				if(entry = Nil) {
-					@error := "'{$repo}' has no file '{$name}' at {$commit}";
-					return Nil;
-				};
-				if(<>Fetch(repo, commit, name, entry, Join(snapshot, name))) {
-					return Nil;
-				};
-			};
-
-			return snapshot;
+			return info;
 		}
 
-		# --- the Hub ---
+		# the commit the Hub names for a revision now, or Nil when it cannot be asked
+		method : CurrentCommit(repo : String, revision : String) ~ String {
+			@deadline := 30000;
+			info := FetchInfo(repo, revision);
+			@deadline := 0;
+			if(info = Nil) {
+				return Nil;
+			};
+			sha := info->Get("sha");
+			if(sha = Nil) {
+				return Nil;
+			};
+			commit := sha->GetString();
+			return IsCommit(commit) ? commit : Nil;
+		}
 
 		# the API's description of a revision: its commit and its files, with sizes and hashes;
 		# Nil with @error on failure, falling back to the cache when the Hub cannot be reached
@@ -352,7 +504,10 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 
 			code := response->GetCode();
 			if(code = 401 | code = 403) {
-				if(@token = Nil) {
+				if(@withheld <> Nil) {
+					@error := "'{$repo}' is gated or private, and the token was not sent: {$@withheld}";
+				}
+				else if(@token = Nil) {
 					@error := "'{$repo}' is gated or private: set HF_TOKEN (or OBJECK_HUB_TOKEN) to a token that may read it";
 				}
 				else {
@@ -382,14 +537,19 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			return root;
 		}
 
-		# one file into the snapshot, unless the cache already has it at the right size
-		method : Fetch(repo : String, commit : String, name : String, entry : JsonElement, target : String) ~ Bool {
+		# one file into the snapshot, unless the cache already has it and it is still the Hub's.
+		# The hash it was held to, a SHA-256 or a git blob id; Nil with @error on failure
+		method : Fetch(repo : String, commit : String, name : String, entry : JsonElement, target : String) ~ String {
 			size := -1;
 			sha256 : String;
 			lfs := entry->Get("lfs");
-			if(lfs <> Nil & lfs->GetType() = JsonElement->JsonType->OBJECT) {
+			large := false;
+			if(lfs <> Nil) {
+				large := <>lfs->IsNull();
+			};
+			if(large & lfs->GetType() = JsonElement->JsonType->OBJECT) {
 				if(lfs->Get("sha256") <> Nil) {
-					sha256 := lfs->Get("sha256")->GetString()->ToLower();
+					sha256 := Text(lfs->Get("sha256"));
 				};
 				if(lfs->Get("size") <> Nil) {
 					size := lfs->Get("size")->GetInt();
@@ -400,36 +560,81 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			};
 			blob : String;
 			if(entry->Get("blobId") <> Nil) {
-				blob := entry->Get("blobId")->GetString()->ToLower();
+				blob := Text(entry->Get("blobId"));
+			};
+			# an empty or cut off string is not a hash, and would be matched by none computed
+			if(<>IsHash("sha256", sha256)) {
+				sha256 := Nil;
+			};
+			# the blob id of a large (LFS) file is that of its pointer
+			if(large | <>IsHash("git", blob)) {
+				blob := Nil;
 			};
 
-			if(File->Exists(target) & (size < 0 | File->Size(target) = size)) {
-				return true;
+			# what the file is held to
+			kind : String;
+			hash : String;
+			if(sha256 <> Nil) {
+				kind := "sha256";
+				hash := sha256;
+			}
+			else if(blob <> Nil) {
+				kind := "git";
+				hash := blob;
+			}
+			else {
+				@error := "the Hub gives no hash for '{$name}' in '{$repo}' at {$commit}, so it cannot be checked and is not taken";
+				return Nil;
+			};
+			mark := RecordPath(RepoDir(@cache_dir, repo), commit, name);
+			# a SHA-256 recorded for this commit outranks a blob id given alone, which for a
+			# large file is that of its pointer
+			said := ReadRecord(mark);
+			if(said <> Nil & kind->Equals("git") & said[2]->Equals("sha256")) {
+				kind := said[2];
+				hash := said[3];
+			};
+
+			if(File->Exists(target)) {
+				if(size < 0 | File->Size(target) = size) {
+					if(Checked(target, mark, kind, hash)) {
+						return hash;
+					};
+				};
+				# not the file the Hub describes. Its record is left with no time, which is never
+				# enough, so that offline does not serve it if the download fails. The file
+				# stays: another client may have put a good one there since it was looked at
+				WriteRecord(mark, size, 0, kind, hash, 0);
 			};
 
 			slash := target->FindLast('/');
 			if(slash > 0) {
 				folder := target->SubString(slash);
-				if(<>Directory->Exists(folder) & <>Directory->CreatePath(folder)) {
+				if(<>MakeFolder(folder)) {
 					@error := "cannot create the cache folder '{$folder}'";
-					return false;
+					return Nil;
 				};
 			};
 
 			url := "{$@endpoint}/{$repo}/resolve/{$commit}/";
 			url += Encode(name, true);
-			partial := "{$target}.download";
+			# a name of its own: other processes and threads may be fetching the same file
+			partial := TempName(target, "download");
+			if(partial = Nil) {
+				@error := "cannot create a file to download '{$name}' from '{$repo}' into, beside '{$target}'";
+				return Nil;
+			};
 			response := GetToFile(url, partial);
 			if(response = Nil) {
 				@error := "the download of '{$name}' from '{$repo}' failed: the connection dropped or the file could not be written";
 				File->Delete(partial);
-				return false;
+				return Nil;
 			};
 			if(response->GetCode() <> 200) {
 				code := response->GetCode();
 				@error := "the Hub answered HTTP {$code} for '{$name}' in '{$repo}'";
 				File->Delete(partial);
-				return false;
+				return Nil;
 			};
 
 			# the file must be the one the Hub described
@@ -437,40 +642,55 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			if(size >= 0 & got_size <> size) {
 				@error := "'{$name}' from '{$repo}' is {$got_size} bytes; the Hub says {$size}";
 				File->Delete(partial);
-				return false;
+				return Nil;
 			};
-			if(sha256 <> Nil) {
-				digest := Cipher.Hash->SHA256File(partial);
-				got := "";
-				if(digest <> Nil) {
-					got := digest->ToHexString()->ToLower();
-				};
-				if(<>got->Equals(sha256)) {
-					@error := "'{$name}' from '{$repo}' has SHA-256 {$got}; the Hub says {$sha256}";
-					File->Delete(partial);
-					return false;
-				};
-			}
-			else if(blob <> Nil) {
-				got := GitBlobHash(partial);
-				if(got = Nil | <>got->Equals(blob)) {
-					@error := "'{$name}' from '{$repo}' has git blob hash {$got}; the Hub says {$blob}";
-					File->Delete(partial);
-					return false;
-				};
+			# the rename below keeps the time, so it is that of the file kept
+			time := ModifiedAt(partial);
+			read_at := CacheTime(mark);
+			got := HashOf(partial, kind);
+			if(got = Nil) {
+				@error := "'{$name}' from '{$repo}' could not be read back to check it";
+				File->Delete(partial);
+				return Nil;
+			};
+			if(<>got->Equals(hash)) {
+				algorithm := kind->Equals("git") ? "git blob hash" : "SHA-256";
+				@error := "'{$name}' from '{$repo}' has {$algorithm} {$got}; the Hub says {$hash}";
+				File->Delete(partial);
+				return Nil;
 			};
 
+			# what another client put there meanwhile stays, if it passes
 			if(File->Exists(target)) {
-				File->Delete(target);
+				if(Checked(target, mark, kind, hash)) {
+					File->Delete(partial);
+					return hash;
+				};
 			};
+			# replaces a file that did not
 			if(<>File->Rename(partial, target)) {
-				@error := "cannot move '{$partial}' to '{$target}'";
 				File->Delete(partial);
-				return false;
+				# it may be in use there, and be the file wanted
+				if(File->Exists(target)) {
+					if(Checked(target, mark, kind, hash)) {
+						return hash;
+					};
+				};
+				@error := "cannot move '{$partial}' to '{$target}'";
+				return Nil;
 			};
+			WriteRecord(mark, got_size, time, kind, hash, read_at);
 
 			@downloads += 1;
-			return true;
+			return hash;
+		}
+
+		# a string's text in lowercase; Nil for a value of another kind, a number included
+		function : Text(value : JsonElement) ~ String {
+			if(value->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+			return value->GetString()->ToLower();
 		}
 
 		# GET into memory, the token sent when one is set
@@ -478,10 +698,16 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			if(@endpoint->StartsWith("https://")) {
 				secure := HttpsClient->New();
 				AuthorizeSecure(secure->GetRequestHeaders());
+				if(@deadline > 0) {
+					secure->SetDeadline(@deadline);
+				};
 				return secure->Get(Url->New(url), "application/json");
 			};
 			plain := HttpClient->New();
-			Authorize(plain->GetRequestHeaders());
+			AuthorizePlain(plain->GetRequestHeaders());
+			if(@deadline > 0) {
+				plain->SetDeadline(@deadline);
+			};
 			return plain->Get(Url->New(url), "application/json");
 		}
 
@@ -493,7 +719,7 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				return secure->GetToFile(Url->New(url), path);
 			};
 			plain := HttpClient->New();
-			Authorize(plain->GetRequestHeaders());
+			AuthorizePlain(plain->GetRequestHeaders());
 			return plain->GetToFile(Url->New(url), path);
 		}
 
@@ -506,11 +732,34 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 
 			refusal := Web.HTTP.KeyGuard->Refusal();
 			if(refusal <> Nil) {
-				">>> the hub token is not sent: {$refusal}"->ErrorLine();
+				Withhold(refusal);
 				return;
 			};
 
 			Authorize(headers);
+		}
+
+		# over http the token would travel unencrypted: only when the variable that lets an AI
+		# library's key go to an unauthenticated server says so
+		method : AuthorizePlain(headers : Hash<String, String>) ~ Nil {
+			if(@token = Nil) {
+				return;
+			};
+
+			if(Web.HTTP.KeyGuard->IsAllowed()) {
+				Authorize(headers);
+				return;
+			};
+
+			Withhold("{$@endpoint} is not https, so it would travel unencrypted (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)");
+		}
+
+		# says once a call why the token stays here
+		method : Withhold(why : String) ~ Nil {
+			if(@withheld = Nil) {
+				@withheld := why;
+				">>> the hub token is not sent: {$why}"->ErrorLine();
+			};
 		}
 
 		method : Authorize(headers : Hash<String, String>) ~ Nil {
@@ -536,6 +785,9 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			url := "{$@endpoint}/{$repo}/tree/";
 			url += Encode(revision, false);
 			@error := "{$why}: the cache has no complete snapshot of '{$repo}' at '{$revision}' for these files; download them online first ({$url})";
+			if(@altered <> Nil) {
+				@error += "; {$@altered}";
+			};
 			return Nil;
 		}
 
@@ -550,8 +802,22 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			};
 
 			snapshot := Join(Join(repo_dir, "snapshots"), commit);
+			# records are kept in this cache: nothing is written into Python's
+			records := cache->Equals(@cache_dir) ? "verified" : "verified-linked";
+			records := Join(Join(RepoDir(@cache_dir, repo), records), commit);
 			each(i : files) {
-				if(<>File->Exists(Join(snapshot, files[i]))) {
+				target := Join(snapshot, files[i]);
+				if(<>File->Exists(target)) {
+					return Nil;
+				};
+				mark := Join(records, files[i]);
+				if(<>Unchanged(repo_dir, files[i], target, mark)) {
+					file := files[i];
+					why := "no longer matches the copy that was checked";
+					if(ReadRecord(mark) = Nil) {
+						why := "has no record of a check and is not trusted: run once online to check it";
+					};
+					@altered := "'{$file}' in the cache {$why}";
 					return Nil;
 				};
 			};
@@ -573,23 +839,300 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			return Join(cache, name);
 		}
 
+		#~
+		@hidden
+		~#
+		# the folder and those above it, made if need be. Another thread or program may be
+		# making them: CreatePath fails when one appears as it goes to make it, so it is tried
+		# again, each failure of that kind leaving one folder fewer
+		function : MakeFolder(folder : String) ~ Bool {
+			for(i := 0; i < 64; i += 1;) {
+				if(Directory->Exists(folder) | Directory->CreatePath(folder)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# --- moving a ref ---
+
+		# refs/<revision> to commit, whose files are in the cache; false with @error when it has
+		# to move and cannot, or one of the files is no longer what was checked
+		method : PublishRef(repo : String, revision : String, commit : String, files : String[], hashes : String[]) ~ Bool {
+			repo_dir := RepoDir(@cache_dir, repo);
+			# one for the repository: a file system that folds case or Unicode forms gives two
+			# spellings of a revision one ref file
+			locks := Join(RepoDir(Join(@cache_dir, ".locks"), repo), "resolve");
+			# a ref that says so already, with nobody at work on it, needs no lock, so a cache
+			# that cannot be written still serves
+			if(<>LockBusy(locks)) {
+				current := ReadRef(repo_dir, revision);
+				if(current <> Nil & current->Equals(commit)) {
+					return true;
+				};
+			};
+
+			held := TakeLock(locks, @lock_wait);
+			if(held = 0) {
+				kept := "refs/{$revision} was not moved; the files are in '{$repo_dir}/snapshots/{$commit}'";
+				highest := HighestLock(locks);
+				if(highest > 0 & LockHeld(locks, highest)) {
+					file := Join(locks, "{$highest}");
+					@error := "the lock '{$file}' is held: {$kept}. If no program is using the cache, delete that file";
+				}
+				else {
+					@error := "cannot make a lock in '{$locks}': {$kept}";
+				};
+				return false;
+			};
+			written := WriteUnderLock(repo, revision, commit, files, hashes, locks, held);
+			DropLock(locks, held);
+			return written;
+		}
+
+		method : WriteUnderLock(repo : String, revision : String, commit : String, files : String[], hashes : String[], locks : String, held : Int) ~ Bool {
+			repo_dir := RepoDir(@cache_dir, repo);
+			current := ReadRef(repo_dir, revision);
+			if(current <> Nil & current->Equals(commit)) {
+				return true;
+			};
+
+			# another commit's ref is moved only to what the Hub says now, with the lock held:
+			# every such write then follows the order of the Hub's answers
+			if(File->Exists(Join(Join(repo_dir, "refs"), revision))) {
+				latest := CurrentCommit(repo, revision);
+				if(latest = Nil) {
+					">>> refs/{$revision} of '{$repo}' was not moved: {$@error}"->ErrorLine();
+					@error := Nil;
+					return true;
+				};
+				if(<>latest->Equals(commit)) {
+					return true;
+				};
+			};
+
+			# the files, as late as can be: after the request above, and right before the write. A
+			# ref that would name a file offline use refuses stays where it is
+			state := LookAgain(repo, commit, files, hashes);
+			if(state <> 1) {
+				return state = 0;
+			};
+
+			# a holder that cannot be checked, held up so long that its lock was taken over,
+			# writes nothing
+			if(HighestLock(locks) <> held) {
+				return true;
+			};
+			return WriteRef(repo_dir, revision, commit);
+		}
+
 		method : WriteRef(repo_dir : String, revision : String, commit : String) ~ Bool {
 			path := Join(Join(repo_dir, "refs"), revision);
-			slash := path->FindLast('/');
-			folder := path->SubString(slash);
-			if(<>Directory->Exists(folder) & <>Directory->CreatePath(folder)) {
-				@error := "cannot create the cache folder '{$folder}'";
+			# a rename over a file that someone has open fails on Windows: try again
+			for(i := 0; i < 5; i += 1;) {
+				if(WriteText(path, commit)) {
+					return true;
+				};
+				System.Concurrency.Thread->Sleep(20);
+			};
+
+			@error := "cannot write '{$path}'";
+			return false;
+		}
+
+		# The lock is the file "<n>" of the highest number in the folder, holding its owner's
+		# "<process> <machine> <system>", until "<n>.free" is there. The next holder makes
+		# "<n+1>", which only one caller can. No file is removed, so a number is never free
+		# again, and of those that find a lock left behind only one takes it over
+
+		#~
+		@hidden
+		~#
+		# takes the lock, waiting up to wait milliseconds; its number, or 0
+		function : TakeLock(locks : String, wait : Int) ~ Int {
+			if(<>MakeFolder(locks)) {
+				return 0;
+			};
+
+			waited := 0;
+			while(waited <= wait) {
+				highest := HighestLock(locks);
+				if(highest > 0 & LockHeld(locks, highest)) {
+					System.Concurrency.Thread->Sleep(100);
+					waited += 100;
+				}
+				else {
+					next := highest + 1;
+					path := Join(locks, "{$next}");
+					if(File->CreateNew(path)) {
+						# the number is free again only when someone deleted the file
+						Strand(path, false);
+						owner := LockOwner();
+						writer := FileWriter->New(path);
+						if(writer->IsOpen()) {
+							writer->WriteString(owner);
+							writer->Close();
+						};
+						# a lock with no owner in it would be lost to age while this holds it
+						written := FileReader->ReadFile(path);
+						if(written = Nil | <>written->Equals(owner)) {
+							DropLock(locks, next);
+							return 0;
+						};
+						return next;
+					};
+					# taken by another just now, or it cannot be made at all
+					if(<>File->Exists(path)) {
+						return 0;
+					};
+					System.Concurrency.Thread->Sleep(10);
+					waited += 10;
+				};
+			};
+			return 0;
+		}
+
+		#~
+		@hidden
+		~#
+		function : DropLock(locks : String, number : Int) ~ Nil {
+			held := Join(locks, "{$number}");
+			path := "{$held}.free";
+			released := false;
+			for(i := 0; i < 5; i += 1;) {
+				if(File->CreateNew(path) | File->Exists(path)) {
+					released := true;
+					i := 5;
+				}
+				else {
+					System.Concurrency.Thread->Sleep(20);
+				};
+			};
+			# it is released by a later call that comes across it
+			Strand(held, <>released);
+		}
+
+		function : StrandedLock() ~ System.Concurrency.ThreadMutex {
+			if(@stranded_lock = Nil) {
+				@stranded := Hash->New()<String, String>;
+				@stranded_lock := System.Concurrency.ThreadMutex->New("hub_stranded_locks");
+			};
+			return @stranded_lock;
+		}
+
+		# remembers, or forgets, a lock this process could not release
+		function : Strand(held : String, stranded : Bool) ~ Nil {
+			mutex := StrandedLock();
+			critical(mutex) {
+				if(<>stranded) {
+					@stranded->Remove(held);
+				}
+				else if(<>@stranded->Has(held)) {
+					@stranded->Insert(held, held);
+				};
+			};
+		}
+
+		function : IsStranded(held : String) ~ Bool {
+			stranded := false;
+			mutex := StrandedLock();
+			critical(mutex) {
+				stranded := @stranded->Has(held);
+			};
+			return stranded;
+		}
+
+		#~
+		@hidden
+		~#
+		function : LockBusy(locks : String) ~ Bool {
+			highest := HighestLock(locks);
+			return highest > 0 & LockHeld(locks, highest);
+		}
+
+		#~
+		@hidden
+		~#
+		# whether a lock is still its owner's. Released, it is not. An owner of this machine and
+		# system has it while its process runs, however long. Any other, which cannot be
+		# checked, has it for ten minutes
+		function : LockHeld(locks : String, number : Int) ~ Bool {
+			path := Join(locks, "{$number}");
+			if(File->Exists("{$path}.free")) {
 				return false;
 			};
 
-			writer := FileWriter->New(path);
-			if(<>writer->IsOpen()) {
-				@error := "cannot write '{$path}'";
-				return false;
+			text : String;
+			if(File->Exists(path)) {
+				text := FileReader->ReadFile(path);
 			};
-			writer->WriteString(commit);
-			writer->Close();
-			return true;
+			# this process's own, not released when it was done with, is released now. What is
+			# in it says whose it is: all of the owner, part, or nothing
+			if(IsStranded(path)) {
+				if(text = Nil | text->Size() = 0 | LockOwner()->StartsWith(text)) {
+					DropLock(locks, number);
+					return false;
+				};
+			};
+			if(text <> Nil) {
+				owner := text->Trim()->Split(" ");
+				mine := LockOwner()->Split(" ");
+				if(owner <> Nil & owner->Size() = 3) {
+					if(owner[1]->Equals(mine[1]) & owner[2]->Equals(mine[2])) {
+						return Runtime->IsProcessAlive(owner[0]->ToInt());
+					};
+				};
+			};
+
+			made := ModifiedAt(path);
+			now := CacheTime(path);
+			return <>(made > 0 & now > 0 & now - made > 600);
+		}
+
+		#~
+		@hidden
+		~#
+		# the highest number of a lock file in the folder, or 0
+		function : HighestLock(locks : String) ~ Int {
+			highest := 0;
+			if(Directory->Exists(locks)) {
+				names := Directory->List(locks);
+				each(i : names) {
+					number := LockNumber(names[i]);
+					if(number > highest) {
+						highest := number;
+					};
+				};
+			};
+			return highest;
+		}
+
+		#~
+		@hidden
+		~#
+		# n of "n" or "n.free", else 0: the folder also holds the files that date the cache
+		function : LockNumber(name : String) ~ Int {
+			digits := name;
+			if(name->EndsWith(".free")) {
+				digits := name->SubString(name->Size() - 5);
+			};
+			each(c in digits) {
+				if(c < '0' | c > '9') {
+					return 0;
+				};
+			};
+			return digits->ToInt();
+		}
+
+		#~
+		@hidden
+		~#
+		# a WSL or container process sharing the cache has process ids of its own
+		function : LockOwner() ~ String {
+			process := Runtime->GetProcessId();
+			machine := System.IO.Net.TCPSocket->HostName();
+			system := Runtime->GetPlatform()->Has("Windows") ? "windows" : "posix";
+			return "{$process} {$machine} {$system}";
 		}
 
 		function : ReadRef(repo_dir : String, revision : String) ~ String {
@@ -608,7 +1151,237 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			return commit;
 		}
 
+		# --- the records of checked files ---
+
+		# verified/<commit>/<file> in the repository's folder, outside the snapshots, so their
+		# layout stays huggingface_hub's. It holds "<size> <modified> <kind> <hash> <read>",
+		# times in seconds since 1970; the kind is "sha256" or "git"
+		function : RecordPath(repo_dir : String, commit : String, name : String) ~ String {
+			return Join(Join(Join(repo_dir, "verified"), commit), name);
+		}
+
+		# a file's modification time in seconds since 1970, or -1 when it cannot be read. The VM
+		# fails that read for a file that is gone, or dated at or before 1970, and a program that
+		# does not catch it ends
+		function : ModifiedAt(path : String) ~ Int {
+			seconds := -1;
+			try {
+				seconds := File->ModifiedTime(path, true)->GetUnixTime();
+			}
+			on(e : System.Error) {
+				seconds := -1;
+			};
+			return seconds;
+		}
+
+		# the time now by the clock that dates the cache's files, which on a network share is not
+		# this machine's: that of a file made for it. 0 when that cannot be done
+		function : CacheTime(mark : String) ~ Int {
+			slash := mark->FindLast('/');
+			folder := mark->SubString(slash);
+			if(<>MakeFolder(folder)) {
+				return 0;
+			};
+			probe := TempName(mark, "now");
+			if(probe = Nil) {
+				return 0;
+			};
+			now := ModifiedAt(probe);
+			File->Delete(probe);
+			return now < 0 ? 0 : now;
+		}
+
+		function : ReadRecord(mark : String) ~ String[] {
+			if(<>File->Exists(mark)) {
+				return Nil;
+			};
+			text := FileReader->ReadFile(mark);
+			if(text = Nil) {
+				return Nil;
+			};
+			parts := text->Trim()->Split(" ");
+			if(parts = Nil | parts->Size() <> 5) {
+				return Nil;
+			};
+			if(<>IsHash(parts[2], parts[3])) {
+				return Nil;
+			};
+			return parts;
+		}
+
+		# a record that cannot be written (a read-only cache) leaves offline use without the
+		# file. A SHA-256 is not replaced by a blob id: another client may have been told more
+		function : WriteRecord(mark : String, size : Int, time : Int, kind : String, hash : String, read_at : Int) ~ Bool {
+			parts := ReadRecord(mark);
+			if(parts <> Nil & kind->Equals("git") & parts[2]->Equals("sha256")) {
+				return true;
+			};
+			return WriteText(mark, "{$size} {$time} {$kind} {$hash} {$read_at}");
+		}
+
+		# whether a cached file has this hash: by its record while the record is enough, else by
+		# hashing it, and recording that
+		function : Checked(target : String, mark : String, kind : String, hash : String) ~ Bool {
+			# both are read before the file is, so a change made while it is hashed shows next time
+			time := ModifiedAt(target);
+			size := File->Size(target);
+			parts := ReadRecord(mark);
+			if(parts <> Nil) {
+				if(parts[2]->Equals(kind) & parts[3]->Equals(hash)) {
+					recorded := parts[0]->ToInt();
+					if(recorded >= 0 & recorded <> size) {
+						return false;
+					};
+					# the file must have been read clearly after it was last written
+					if(time > 0 & recorded = size & parts[1]->Equals("{$time}") & parts[4]->ToInt() - time >= 2) {
+						return true;
+					};
+				};
+			};
+
+			read_at := CacheTime(mark);
+			got := HashOf(target, kind);
+			if(got = Nil | <>got->Equals(hash)) {
+				return false;
+			};
+			WriteRecord(mark, size, time, kind, hash, read_at);
+			return true;
+		}
+
+		# the file against its record, as offline use has it. With no record, only a link to a
+		# blob named by its hash, as huggingface_hub makes them, gives something to check it by.
+		# What a link leads to is read by the blob's own path, not through the link
+		function : Unchanged(repo_dir : String, file : String, target : String, mark : String) ~ Bool {
+			data := target;
+			name : String;
+			link := SymbolicLink->Location(target);
+			if(link <> Nil) {
+				name := LinkedBlob(repo_dir, file, target, link);
+				if(name = Nil) {
+					return false;
+				};
+				data := Join(Join(repo_dir, "blobs"), name);
+			};
+
+			parts := ReadRecord(mark);
+			if(parts <> Nil) {
+				return Checked(data, mark, parts[2], parts[3]);
+			};
+			if(name = Nil) {
+				return false;
+			};
+			return Checked(data, mark, name->Size() = 64 ? "sha256" : "git", name);
+		}
+
+		# the hash naming the blob that the link at target, a snapshot's file, leads to; Nil
+		# unless the link is written as huggingface_hub writes it, up to the repository and into
+		# its blobs folder, and nothing on the way is itself a link (or a junction)
+		function : LinkedBlob(repo_dir : String, file : String, target : String, link : String) ~ String {
+			# a separator on Windows; elsewhere a backslash is a letter of a name
+			if(Runtime->GetPlatform()->Has("Windows")) {
+				link := link->ReplaceAll("\\", "/");
+			};
+			start := link->FindLast('/') + 1;
+			name := link->SubString(start, link->Size() - start);
+			if(<>(IsHex(name, 40) | IsHex(name, 64))) {
+				return Nil;
+			};
+
+			# from snapshots/<commit>/, and a folder more for each the file is in
+			written := "../../";
+			each(c in file) {
+				if(c = '/') {
+					written += "../";
+				};
+			};
+			written += "blobs/{$name}";
+			if(<>link->Equals(written)) {
+				return Nil;
+			};
+
+			# so ".." goes up folders that are really there, to this repository's blobs
+			folder := target->SubString(target->FindLast('/'));
+			while(folder->Size() > repo_dir->Size()) {
+				if(SymbolicLink->Location(folder) <> Nil) {
+					return Nil;
+				};
+				folder := folder->SubString(folder->FindLast('/'));
+			};
+			blobs := Join(repo_dir, "blobs");
+			if(SymbolicLink->Location(blobs) <> Nil | SymbolicLink->Location(Join(blobs, name)) <> Nil) {
+				return Nil;
+			};
+			return name;
+		}
+
+		# a name in path's folder that no other process or thread has: an empty file is made at
+		# it, as one step, for the caller to fill or delete; Nil when none can be made. It takes
+		# the file name's place and is not added to it: a model's path can be near Windows' 260
+		function : TempName(path : String, extension : String) ~ String {
+			process := Runtime->GetProcessId();
+			slash := path->FindLast('/');
+			for(i := 0; i < 16; i += 1;) {
+				number := Int->Random(1000000000);
+				name := "{$process}-{$number}.{$extension}";
+				if(slash > 0) {
+					name := Join(path->SubString(slash), name);
+				};
+				if(File->CreateNew(name)) {
+					return name;
+				};
+			};
+			return Nil;
+		}
+
+		# a whole file or none, its folder made as needed
+		function : WriteText(path : String, text : String) ~ Bool {
+			slash := path->FindLast('/');
+			if(slash > 0) {
+				folder := path->SubString(slash);
+				if(<>MakeFolder(folder)) {
+					return false;
+				};
+			};
+
+			temp := TempName(path, "tmp");
+			if(temp = Nil) {
+				return false;
+			};
+			writer := FileWriter->New(temp);
+			if(<>writer->IsOpen()) {
+				File->Delete(temp);
+				return false;
+			};
+			writer->WriteString(text);
+			stored := writer->CloseChecked();
+			# a full disk can leave nothing, or part: only what reads back whole replaces a file
+			if(stored) {
+				back := FileReader->ReadFile(temp);
+				stored := back <> Nil & back->Equals(text);
+			};
+			if(stored) {
+				stored := File->Rename(temp, path);
+			};
+			if(<>stored) {
+				File->Delete(temp);
+			};
+			return stored;
+		}
+
 		# --- checks ---
+
+		function : HashOf(path : String, kind : String) ~ String {
+			if(kind->Equals("git")) {
+				return GitBlobHash(path);
+			};
+			if(kind->Equals("sha256")) {
+				digest := Cipher.Hash->SHA256File(path);
+				if(digest <> Nil) {
+					return digest->ToHexString()->ToLower();
+				};
+			};
+			return Nil;
+		}
 
 		# git's object id for a file's content: SHA-1 of "blob <size>\0" and the bytes
 		function : GitBlobHash(path : String) ~ String {
@@ -642,7 +1415,23 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		}
 
 		function : IsCommit(text : String) ~ Bool {
-			if(text = Nil | text->Size() <> 40) {
+			return IsHex(text, 40);
+		}
+
+		# a hash of a kind a file is held to: "sha256", or "git" for a blob id
+		function : IsHash(kind : String, hash : String) ~ Bool {
+			if(kind->Equals("sha256")) {
+				return IsHex(hash, 64);
+			};
+			return kind->Equals("git") & IsHex(hash, 40);
+		}
+
+		# lowercase hexadecimal of this length
+		function : IsHex(text : String, length : Int) ~ Bool {
+			if(text = Nil) {
+				return false;
+			};
+			if(text->Size() <> length) {
 				return false;
 			};
 			each(c in text) {

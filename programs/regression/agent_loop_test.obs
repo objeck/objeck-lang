@@ -238,6 +238,7 @@ class AgentLoopTest {
     @failures := 0;
     TestNoToolCall();
     TestOneCall();
+    TestCutOffReplies();
     TestSequentialCalls();
     TestParallelCalls();
     TestJsonResult();
@@ -282,6 +283,25 @@ class AgentLoopTest {
     Check("the system prompt reached the conversation", Same(backend->GetLastConversation()->GetSystem(), "Be brief."));
     Check("every registered tool was offered", Has(backend->GetOfferedTools(), "echo") & Has(backend->GetOfferedTools(), "danger"));
     Check("no error", result->GetError() = Nil);
+  }
+
+  # a backend of one's own may hand on the calls of such a reply: the loop does not run them
+  function : TestCutOffReplies() ~ Nil {
+    "-- a reply that was filtered or cut off runs no tool"->PrintLine();
+    stops := ["filtered", "length", "other"];
+    each(i : stops) {
+      stop := stops[i];
+      calls := Vector->New()<AgentToolCall>;
+      calls->AddBack(AgentToolCall->New("call_1", "echo", Json("{\"text\":\"ping\"}")));
+      backend := Script2(AgentReply->New("", calls, stop, 1, 1), Say("went on"));
+      agent := Agent->New(backend, Registry());
+      result := agent->Run("say ping");
+      Check("{$stop}: the run ends in an error", <>result->IsCompleted() & result->GetError() <> Nil);
+      steps := result->GetSteps();
+      Check("{$stop}: the call is not run", steps->Size() = 1 & steps->Get(0)->GetResults()->Size() = 1
+        & Same(steps->Get(0)->GetResults()->Get(0)->GetStatus(), "skipped"));
+      Check("{$stop}: and is answered", agent->GetConversation()->GetEntries()->Size() = 3);
+    };
   }
 
   function : TestOneCall() ~ Nil {

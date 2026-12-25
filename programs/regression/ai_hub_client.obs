@@ -10,16 +10,47 @@
 #
 #   - a snapshot of config.json and onnx/model.onnx (3 MB, via the CDN): the files whole,
 #     in models--test-org--tiny-model/snapshots/<commit>, refs/main written;
-#   - the token goes to the Hub and NOT to the CDN (the cross-origin rule of #1453);
+#   - the token goes to the Hub and NOT to the CDN (the cross-origin rule of #1453), and
+#     over http, where it travels unencrypted, only with OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1,
+#     the rule the AI libraries' keys follow;
+#   - a cached file altered later is noticed, offline and online, whether its size changed
+#     or not. With no record of its check (a cache of an earlier release) offline does not
+#     trust it, and online checks it against the Hub's hash without fetching it again;
+#   - a failed update leaves refs/main at the commit that is complete, and a resolution that
+#     finishes late does not move it back from a newer one, wherever it was held up: at a
+#     request for the revision, during a download, or while it holds the lock on the ref;
+#   - the ref is moved only under that lock: a lock that cannot be made fails the call, and
+#     one left by a dead process is taken over. A running process of this machine keeps its
+#     lock however old; the caller fails naming the file. Only an owner that cannot be checked
+#     (another machine's, or unreadable) loses it to age;
+#   - a lock this process could not release is released by a later call, and on POSIX one
+#     whose owner has ended but has not been collected by its parent is taken over;
+#   - a file the Hub gives no hash for is refused: nothing downloaded, recorded or
+#     published. A SHA-256 recorded earlier outranks the blob id of a large file's pointer;
+#   - a check that cannot be recorded publishes no ref;
+#   - a file whose rejection cannot be recorded is left, and so is a good one that another
+#     client put there during the download;
+#   - a pinned commit is taken only from an answer that names it;
+#   - one lock serves every revision of a repository;
+#   - a temporary file's name is taken as it is chosen;
+#   - threads or processes that make the same missing folder at once all succeed;
+#   - a change within the same second as the check is noticed, and so is one to a file
+#     whose time cannot be read (dated 1970, which fails the VM's time read);
+#   - a rejected cached file stays until its replacement is there, and is never served;
+#   - a write that stores only part of a text does not replace a file;
+#   - another process's temporary download file is left alone;
 #   - a second snapshot downloads nothing; offline, no request at all;
 #   - offline, a file the cache does not hold fails with a reason; so does an
 #     unreachable Hub, which still serves what the cache holds;
 #   - a file whose SHA-256 or size is not what the Hub says is refused and not kept;
 #   - a missing file, a missing repository (404), a gated one (401);
 #   - names that would step outside the cache: refused before any request;
-#   - Python's cache (HF_HUB_CACHE) is read when this one misses.
+#   - Python's cache (HF_HUB_CACHE) is read when this one misses: a file linked to a blob
+#     named by its hash is verified; a plain copy, with nothing to verify it by, is not.
 # EXTRA_LIBS: net,ai_hub
 ~#
+
+# TIMEOUT: 240
 
 use Collection, System.Concurrency, System.IO.Filesystem, System.IO.Net, Web.HTTP, System.AI.Hub;
 
@@ -30,18 +61,99 @@ class Seen {
 	@resolve : Int;
 	@cdn : Int;
 	@cdn_auth : Bool;
+	@moved : Bool;
+	@bare : Int;
+	@corrupt : Bool;
+	@resolve_auth : Bool;
+	@fail_path : String;
+	@spoil : String;
+	@was_there : Bool;
+	@race_endpoint : String;
+	@race_cache : String;
+	@race_won : Bool;
 
 	New() {
 	}
+
+	# the next request for config.json fails, after noting whether path is still there
+	method : public : FailNext(path : String) ~ Nil {
+		@fail_path := path;
+		@was_there := false;
+	}
+
+	method : public : TakeFailure() ~ Bool {
+		if(@fail_path = Nil) {
+			return false;
+		};
+		@was_there := File->Exists(@fail_path);
+		@fail_path := Nil;
+		return true;
+	}
+
+	method : public : WasThere() ~ Bool { return @was_there; }
+
+	# while the next race-org file is being fetched, another client takes the whole of the
+	# revision as the Hub at endpoint has it, into the same cache
+	method : public : Race(endpoint : String, cache : String) ~ Nil {
+		@race_endpoint := endpoint;
+		@race_cache := cache;
+	}
+
+	method : public : RunRace() ~ Nil {
+		if(@race_endpoint = Nil) {
+			return;
+		};
+		rival := HubClient->New(@race_cache);
+		rival->SetEndpoint(@race_endpoint);
+		rival->SetToken(Nil);
+		rival->SetOffline(false);
+		@race_endpoint := Nil;
+		@race_won := rival->Snapshot("race-org/model", ["config.json"]) <> Nil;
+	}
+
+	method : public : RaceWon() ~ Bool { return @race_won; }
+
+	# the Hub goes back to the older commit
+	method : public : RevertRace() ~ Nil {
+		@race_won := false;
+	}
+
+	# from now on, move-org/model's main is at its second commit
+	method : public : Move() ~ Nil {
+		@moved := true;
+	}
+
+	method : public : IsMoved() ~ Bool { return @moved; }
+
+	# how much bare-org/model's answer says, and whether its files are served altered
+	# while bare-org's weights.bin is next fetched, path is altered at the same length
+	method : public : Spoil(path : String) ~ Nil { @spoil := path; }
+	method : public : RunSpoil() ~ Nil {
+		if(@spoil = Nil) {
+			return;
+		};
+		writer := System.IO.Filesystem.FileWriter->New(@spoil);
+		writer->WriteString(Fixture->Config()->ReplaceAll("bert", "b3rt"));
+		writer->Close();
+		@spoil := Nil;
+	}
+
+	method : public : SetBare(bare : Int) ~ Nil { @bare := bare; }
+	method : public : GetBare() ~ Int { return @bare; }
+	method : public : SetCorrupt(corrupt : Bool) ~ Nil { @corrupt := corrupt; }
+	method : public : IsCorrupt() ~ Bool { return @corrupt; }
 
 	method : public : Api(auth : Bool) ~ Nil {
 		@api += 1;
 		@api_auth := auth;
 	}
 
-	method : public : Resolve() ~ Nil {
+	method : public : Resolve(auth : Bool) ~ Nil {
 		@resolve += 1;
+		@resolve_auth := auth;
 	}
+
+	method : public : GetResolveAuth() ~ Bool { return @resolve_auth; }
 
 	method : public : Cdn(auth : Bool) ~ Nil {
 		@cdn += 1;
@@ -62,6 +174,80 @@ class Seen {
 class Fixture {
 	function : Commit() ~ String {
 		return "0123456789abcdef0123456789abcdef01234567";
+	}
+
+	# the commit move-org/model's main moves to
+	function : ThirdCommit() ~ String {
+		return "fedcba9876543210fedcba9876543210fedcba98";
+	}
+
+	function : NextCommit() ~ String {
+		return "89abcdef0123456789abcdef0123456789abcdef";
+	}
+
+	# config.json of move-org/model: whole at its first commit, not what the Hub says at its second
+	function : MoveApi(moved : Bool) ~ String {
+		commit := moved ? NextCommit() : Commit();
+		blob := moved ? "0000000000000000000000000000000000000000" : "49c497985025fbae234e01cae9d111fd27d5534d";
+		json := "{\"id\": \"move-org/model\", \"sha\": \"{$commit}\", \"siblings\": [";
+		json += "{\"rfilename\": \"config.json\", \"blobId\": \"{$blob}\", \"size\": 46}]}";
+		return json;
+	}
+
+	# race-org/model, at its first commit or its second
+	function : RaceApi(newer : Bool) ~ String {
+		commit := newer ? NextCommit() : Commit();
+		json := "{\"id\": \"race-org/model\", \"sha\": \"{$commit}\", \"siblings\": [";
+		json += "{\"rfilename\": \"config.json\", \"blobId\": \"49c497985025fbae234e01cae9d111fd27d5534d\", \"size\": 46}]}";
+		return json;
+	}
+
+	# bare-org/model, one commit, two copies of config.json, the second as a large file.
+	# 0: every hash; 1: sizes alone; 2: the large file with the blob id of its pointer and
+	# no SHA-256; 3: names alone; 4: the large file without any hash; 5: an empty blob id
+	# and a null SHA-256; 6: a blob id and a SHA-256 that are not hex of their length; 7 and
+	# 8: the large file with a good blob id, and a SHA-256 cut short or none at all; 9: a
+	# blob id and a SHA-256 that are numbers of the right number of digits
+	function : BareApi(said : Int) ~ String {
+		commit := Commit();
+		config := "{\"rfilename\": \"config.json\"";
+		weights := "{\"rfilename\": \"weights.bin\"";
+		if(said <> 3) {
+			config += ", \"size\": 46";
+			weights += ", \"size\": 46";
+		};
+		if(said = 0 | said = 2 | said = 4) {
+			config += ", \"blobId\": \"49c497985025fbae234e01cae9d111fd27d5534d\"";
+		};
+		if(said = 0 | said = 2) {
+			weights += ", \"blobId\": \"0000000000000000000000000000000000000001\"";
+		};
+		if(said = 0) {
+			weights += ", \"lfs\": {\"sha256\": \"c23f82c55b4f40c6520482f1329f9595794aeb8387c3eba8dba3d4cb83702c1e\", \"size\": 46}";
+		};
+		if(said = 5) {
+			config += ", \"blobId\": \"\"";
+			weights += ", \"lfs\": {\"sha256\": null, \"size\": 46}";
+		};
+		if(said = 6) {
+			config += ", \"blobId\": \"zzc497985025fbae234e01cae9d111fd27d5534d\"";
+			weights += ", \"lfs\": {\"sha256\": \"c23f82c5\", \"size\": 46}";
+		};
+		if(said = 7 | said = 8) {
+			config += ", \"blobId\": \"49c497985025fbae234e01cae9d111fd27d5534d\"";
+			weights += ", \"blobId\": \"49c497985025fbae234e01cae9d111fd27d5534d\"";
+		};
+		if(said = 7) {
+			weights += ", \"lfs\": {\"sha256\": \"c23f82c5\", \"size\": 46}";
+		};
+		if(said = 8) {
+			weights += ", \"lfs\": {\"size\": 46}";
+		};
+		if(said = 9) {
+			config += ", \"blobId\": 1111111111111111111111111111111111111111";
+			weights += ", \"lfs\": {\"sha256\": 1111111111111111111111111111111111111111111111111111111111111111, \"size\": 46}";
+		};
+		return "{\"id\": \"bare-org/model\", \"sha\": \"{$commit}\", \"siblings\": [{$config}}, {$weights}}]}";
 	}
 
 	function : Config() ~ String {
@@ -98,6 +284,218 @@ class Fixture {
 	}
 }
 
+# Another client taking the whole of order-org/model into a cache, on a thread of its own
+class Rival from Thread {
+	@cache : String;
+	@endpoint : String;
+	@wait : Int;
+	@ok : Bool;
+
+	New(cache : String, endpoint : String, wait : Int) {
+		Parent("rival");
+		@cache := cache;
+		@endpoint := endpoint;
+		@wait := wait;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		client := AiHubClient->OrderClient(@cache, @endpoint);
+		if(@wait > 0) {
+			client->SetLockWait(@wait);
+		};
+		@ok := client->Snapshot("order-org/model", ["config.json"]) <> Nil;
+	}
+
+	method : public : Ok() ~ Bool { return @ok; }
+}
+
+# What a fake Hub says about order-org/model, and what happens while one of its requests
+# waits for the answer: another client, asking the rival Hub, takes the revision into the
+# same cache
+class Script {
+	@says : String;
+	@then : String;
+	@pause : Int;
+	@stale : Bool;
+	@how : String;
+	@fail : Int;
+	@at_download : Bool;
+	@asked : Int;
+	@endpoint : String;
+	@cache : String;
+	@rival : Rival;
+	@during : String;
+	@spoil_at : Int;
+	@spoil_path : String;
+
+	New() {
+		@says := Fixture->Commit();
+	}
+
+	method : public : Says(commit : String) ~ Nil {
+		@says := commit;
+		@pause := 0;
+		@fail := 0;
+		@at_download := false;
+		@asked := 0;
+		@rival := Nil;
+		@during := Nil;
+	}
+
+	# request number pause for the revision is held: how is "rival", another client runs to
+	# its end meanwhile; "beside", it runs beside this one, which is answered a while later;
+	# "aged", the lock this client holds is first made an hour old; "foreign", it is also
+	# made another machine's. After it the Hub says then. The held request is answered with then, or, stale, with what the Hub said before
+	method : public : Pause(pause : Int, then : String, stale : Bool, how : String, endpoint : String, cache : String) ~ Nil {
+		@pause := pause;
+		@then := then;
+		@stale := stale;
+		@how := how;
+		@endpoint := endpoint;
+		@cache := cache;
+	}
+
+	# at request number number for the revision, path is altered at the same length
+	method : public : Spoil(number : Int, path : String) ~ Nil {
+		@spoil_at := number;
+		@spoil_path := path;
+	}
+
+	# request number number for the revision is answered with an error
+	method : public : Refuse(number : Int) ~ Nil {
+		@fail := number;
+	}
+
+	# the next download is held while the rival runs, and the Hub says then from then on
+	method : public : PauseDownload(then : String, endpoint : String, cache : String) ~ Nil {
+		@at_download := true;
+		@then := then;
+		@endpoint := endpoint;
+		@cache := cache;
+	}
+
+	# what the Hub says to a request for the revision; Nil for an error
+	method : public : Ask() ~ String {
+		@asked += 1;
+		if(@asked = @spoil_at) {
+			@spoil_at := 0;
+			AiHubClient->Write(@spoil_path, Fixture->Config()->ReplaceAll("bert", "b3rt"));
+		};
+		if(@asked = @fail) {
+			return Nil;
+		};
+		if(@asked <> @pause) {
+			return @says;
+		};
+
+		before := @says;
+		if(@how->Equals("beside")) {
+			@rival := Rival->New(@cache, @endpoint, 0);
+			@rival->Execute(Nil);
+			Thread->Sleep(1500);
+			@during := FileReader->ReadFile(AiHubClient->RefOf(@cache));
+		}
+		else {
+			wait := 0;
+			if(@how->Equals("aged") | @how->Equals("foreign")) {
+				locks := AiHubClient->LocksOf(@cache);
+				highest := AiHubClient->HighestOf(locks);
+				if(@how->Equals("foreign")) {
+					AiHubClient->Write("{$locks}/{$highest}", "999999999 some-other-machine windows");
+				}
+				else {
+					wait := 500;
+				};
+				AiHubClient->SetModified("{$locks}/{$highest}", System.Time.Date->New(true)->GetUnixTime() - 3600);
+			};
+			RunRival(wait);
+		};
+		@says := @then;
+		return @stale ? before : @then;
+	}
+
+	method : public : Download() ~ Nil {
+		if(@at_download) {
+			@at_download := false;
+			RunRival(0);
+			@says := @then;
+		};
+	}
+
+	method : RunRival(wait : Int) ~ Nil {
+		@rival := Rival->New(@cache, @endpoint, wait);
+		@rival->Execute(Nil);
+		@rival->Join();
+	}
+
+	# whether the rival took the revision, once it is done
+	method : public : RivalOk() ~ Bool {
+		if(@rival = Nil) {
+			return false;
+		};
+		@rival->Join();
+		return @rival->Ok();
+	}
+
+	# what the ref held while the request was held
+	method : public : During() ~ String { return @during; }
+}
+
+# Writes, dates and locks in folders that do not exist yet, the same ones as other such threads
+class Maker from Thread {
+	@root : String;
+	@id : Int;
+	@failed : Int;
+
+	New(root : String, id : Int) {
+		Parent("maker-{$id}");
+		@root := root;
+		@id := id;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		for(k := 0; k < 150; k += 1;) {
+			if(<>HubClient->WriteText("{$@root}/text/{$k}/a/b/c/d/{$@id}", "x")) {
+				@failed += 1;
+			};
+			if(HubClient->CacheTime("{$@root}/time/{$k}/a/b/c/d/{$@id}") = 0) {
+				@failed += 1;
+			};
+			locks := "{$@root}/lock/{$k}/a/b/c/d";
+			held := HubClient->TakeLock(locks, 10000);
+			if(held = 0) {
+				@failed += 1;
+			}
+			else {
+				HubClient->DropLock(locks, held);
+			};
+		};
+	}
+
+	method : public : GetFailed() ~ Int { return @failed; }
+}
+
+# Releases a lock after a while, noting what the ref held just before
+class Releaser from Thread {
+	@cache : String;
+	@name : String;
+	@during : String;
+
+	New(cache : String, name : String) {
+		Parent("releaser");
+		@cache := cache;
+		@name := name;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		Thread->Sleep(1500);
+		@during := FileReader->ReadFile(AiHubClient->RefOf(@cache));
+		File->CreateNew(@name);
+	}
+
+	method : public : During() ~ String { return @during; }
+}
+
 # The Hub, or with cdn set, its CDN
 class FakeHub from Thread {
 	@server : TCPSocketServer;
@@ -105,6 +503,16 @@ class FakeHub from Thread {
 	@cdn_port : Int;
 	@seen : Seen;
 	@model : Byte[];
+	@newer : Bool;
+	@script : Script;
+
+	method : public : SetScript(script : Script) ~ Nil {
+		@script := script;
+	}
+
+	method : public : SetNewer() ~ Nil {
+		@newer := true;
+	}
 
 	New(server : TCPSocketServer, cdn : Bool, cdn_port : Int, seen : Seen, model : Byte[]) {
 		Parent("fake-hub");
@@ -156,6 +564,57 @@ class FakeHub from Thread {
 			@seen->Api(auth);
 			Send(client, "200 OK", Fixture->Api()->ToByteArray());
 		}
+		else if(line->Has(" /api/models/order-org/model/")) {
+			@seen->Api(auth);
+			said := @script->Ask();
+			if(said = Nil) {
+				Send(client, "500 Internal Server Error", "no"->ToByteArray());
+			}
+			else {
+				json := "{\"id\": \"order-org/model\", \"sha\": \"{$said}\", \"siblings\": [";
+				json += "{\"rfilename\": \"config.json\", \"blobId\": \"49c497985025fbae234e01cae9d111fd27d5534d\", \"size\": 46}]}";
+				Send(client, "200 OK", json->ToByteArray());
+			};
+		}
+		else if(line->Has(" /order-org/model/resolve/")) {
+			@seen->Resolve(auth);
+			@script->Download();
+			Send(client, "200 OK", Fixture->Config()->ToByteArray());
+		}
+		else if(line->Has(" /api/models/race-org/model/")) {
+			@seen->Api(auth);
+			Send(client, "200 OK", Fixture->RaceApi(@newer | @seen->RaceWon())->ToByteArray());
+		}
+		else if(line->Has(" /race-org/model/resolve/")) {
+			@seen->Resolve(auth);
+			if(<>@newer) {
+				@seen->RunRace();
+			};
+			Send(client, "200 OK", Fixture->Config()->ToByteArray());
+		}
+		else if(line->Has(" /api/models/bare-org/model/")) {
+			@seen->Api(auth);
+			Send(client, "200 OK", Fixture->BareApi(@seen->GetBare())->ToByteArray());
+		}
+		else if(line->Has(" /bare-org/model/resolve/")) {
+			@seen->Resolve(auth);
+			if(line->Has("/weights.bin ")) {
+				@seen->RunSpoil();
+			};
+			body := Fixture->Config();
+			if(@seen->IsCorrupt()) {
+				body := body->ReplaceAll("bert", "b3rt");
+			};
+			Send(client, "200 OK", body->ToByteArray());
+		}
+		else if(line->Has(" /api/models/move-org/model/")) {
+			@seen->Api(auth);
+			Send(client, "200 OK", Fixture->MoveApi(@seen->IsMoved())->ToByteArray());
+		}
+		else if(line->Has(" /move-org/model/resolve/")) {
+			@seen->Resolve(auth);
+			Send(client, "200 OK", Fixture->Config()->ToByteArray());
+		}
 		else if(line->Has(" /api/models/commented-org/model/")) {
 			# a comment after the document of an answer is not JSON (a server's answer is read strictly)
 			@seen->Api(auth);
@@ -174,23 +633,28 @@ class FakeHub from Thread {
 			Send(client, "404 Not Found", "{\"error\": \"Repository not found\"}"->ToByteArray());
 		}
 		else if(line->Has(" /test-org/tiny-model/resolve/{$commit}/config.json ")) {
-			@seen->Resolve();
-			Send(client, "200 OK", Fixture->Config()->ToByteArray());
+			@seen->Resolve(auth);
+			if(@seen->TakeFailure()) {
+				Send(client, "500 Internal Server Error", "no"->ToByteArray());
+			}
+			else {
+				Send(client, "200 OK", Fixture->Config()->ToByteArray());
+			};
 		}
 		else if(line->Has(" /test-org/tiny-model/resolve/{$commit}/onnx/model.onnx ")) {
-			@seen->Resolve();
+			@seen->Resolve(auth);
 			client->WriteString("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{$@cdn_port}/blob/model\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 		}
 		else if(line->Has(" /test-org/tiny-model/resolve/{$commit}/bad.bin ")) {
-			@seen->Resolve();
+			@seen->Resolve(auth);
 			Send(client, "200 OK", "bad"->ToByteArray());
 		}
 		else if(line->Has(" /test-org/tiny-model/resolve/{$commit}/short.json ")) {
-			@seen->Resolve();
+			@seen->Resolve(auth);
 			Send(client, "200 OK", "{}"->ToByteArray());
 		}
 		else {
-			@seen->Resolve();
+			@seen->Resolve(auth);
 			Send(client, "404 Not Found", "no"->ToByteArray());
 		};
 	}
@@ -199,6 +663,12 @@ class FakeHub from Thread {
 		size := body->Size();
 		client->WriteString("HTTP/1.1 {$status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
 		client->WriteBuffer(0, size, body);
+		# a close while the reply is unread can reset the connection on Windows loopback, as it
+		# does where a local network filter sits in the path: let the client read it first. A
+		# client run by the interpreter (--jit=off) needs this for a small reply too
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			Thread->Sleep(size > 65536 ? 1000 : 250);
+		};
 	}
 }
 
@@ -250,6 +720,31 @@ class AiHubClient {
 		FakeHub->New(cdn_server, true, 0, seen, model)->Execute(Nil);
 		endpoint := "http://127.0.0.1:{$hub_server->GetPort()}";
 
+		# --- over http the token travels unencrypted: not sent unless that is asked for ---
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "0");
+		careful := HubClient->New("{$root}/careful");
+		careful->SetEndpoint(endpoint);
+		careful->SetToken("hf_secret");
+		careful->SetOffline(false);
+		Check("http: a public file is still downloaded", careful->Download("test-org/tiny-model", "config.json") <> Nil);
+		Check("http: the token is not sent", <>seen->GetApiAuth());
+		Check("http: nor with the file download, on the same origin", <>seen->GetResolveAuth());
+		Check("http: a gated repository says the token was not sent", careful->Download("gated-org/model", "config.json") = Nil & careful->GetError()->Has("not sent") & <>seen->GetApiAuth());
+		# only 1 allows it, here and in the rule the AI libraries use
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "10");
+		ten := HubClient->New("{$root}/ten");
+		ten->SetEndpoint(endpoint);
+		ten->SetToken("hf_secret");
+		ten->SetOffline(false);
+		ten->Download("test-org/tiny-model", "config.json");
+		Check("10: the token is not sent", <>seen->GetApiAuth() & <>seen->GetResolveAuth());
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Check("10: KeyGuard refuses a key too", Web.HTTP.KeyGuard->Refusal() <> Nil);
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		Check("1: KeyGuard allows it", Web.HTTP.KeyGuard->Refusal() = Nil);
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
+		# the local fake Hub is what the variable is for
+
 		# --- a snapshot, through the CDN ---
 		hub := HubClient->New(cache);
 		hub->SetEndpoint(endpoint);
@@ -269,6 +764,13 @@ class AiHubClient {
 		Check("snapshot: refs/main holds the commit", FileReader->ReadFile("{$cache}/models--test-org--tiny-model/refs/main")->Trim()->Equals(Fixture->Commit()));
 		Check("snapshot: no .download is left behind", <>File->Exists("{$folder}/onnx/model.onnx.download"));
 		Check("token: sent to the Hub", seen->GetApiAuth());
+		# config.json is fetched from the Hub itself, the model through the CDN
+		single := HubClient->New("{$root}/single");
+		single->SetEndpoint(endpoint);
+		single->SetToken("hf_secret");
+		single->SetOffline(false);
+		single->Download("test-org/tiny-model", "config.json");
+		Check("token: sent with a file download from the Hub", seen->GetResolveAuth());
 		Check("token: NOT sent to the CDN, another origin", seen->GetCdn() = 1 & <>seen->GetCdnAuth());
 
 		# --- the cache serves a second snapshot ---
@@ -293,6 +795,97 @@ class AiHubClient {
 		unreachable->SetOffline(false);
 		Check("unreachable: the cache still serves", unreachable->Snapshot("test-org/tiny-model", ["config.json"]) <> Nil);
 		Check("unreachable: a file the cache lacks fails with a reason", unreachable->Download("test-org/tiny-model", "tokenizer.json") = Nil & unreachable->GetError()->Has("could not be reached"));
+
+		# --- a cached file that changes after its check ---
+		hub->SetOffline(false);
+		folder := hub->Snapshot("test-org/tiny-model", ["config.json", "onnx/model.onnx"]);
+		config := "{$folder}/config.json";
+		weights := "{$folder}/onnx/model.onnx";
+		# the same size as config.json, one letter different
+		altered := Fixture->Config()->ReplaceAll("bert", "BERT");
+		offline := HubClient->New(cache);
+		offline->SetEndpoint(endpoint);
+		offline->SetOffline(true);
+
+		# file times have whole seconds
+		Thread->Sleep(1100);
+		Write(config, altered);
+		Check("altered: offline, a same-size change is refused", offline->Snapshot("test-org/tiny-model", ["config.json"]) = Nil);
+		error := offline->GetError();
+		Check("altered: offline, the reason names the file", error <> Nil & error->Has("'config.json'") & error->Has("no longer matches"));
+		Check("altered: online, it is downloaded again", hub->Snapshot("test-org/tiny-model", ["config.json"]) <> Nil & hub->GetDownloadCount() = 1);
+		Check("altered: and is the Hub's once more", FileReader->ReadFile(config)->Equals(Fixture->Config()));
+
+		Thread->Sleep(1100);
+		Write(config, "{}");
+		Check("altered: offline, a size change is refused", offline->Snapshot("test-org/tiny-model", ["config.json"]) = Nil);
+		hub->Snapshot("test-org/tiny-model", ["config.json"]);
+
+		Thread->Sleep(1100);
+		changed := Fixture->Model();
+		changed[1000] := 0;
+		WriteBytes(weights, changed);
+		Check("altered: offline, a large file is refused too", offline->Snapshot("test-org/tiny-model", ["onnx/model.onnx"]) = Nil);
+		large := hub->Snapshot("test-org/tiny-model", ["onnx/model.onnx"]);
+		if(large = Nil) {
+			why := hub->GetError();
+			"  {$why}"->PrintLine();
+		};
+		Check("altered: online, the large file is downloaded again", large <> Nil & hub->GetDownloadCount() = 1);
+		Check("altered: and is whole", Same(FileReader->ReadBinaryFile(weights), model));
+
+		# a new time on the same bytes is not a change
+		Thread->Sleep(1100);
+		Write(config, Fixture->Config());
+		Check("touched: offline still serves it", offline->Snapshot("test-org/tiny-model", ["config.json", "onnx/model.onnx"]) <> Nil);
+		Check("touched: online downloads nothing", hub->Snapshot("test-org/tiny-model", ["config.json"]) <> Nil & hub->GetDownloadCount() = 0);
+
+		# --- a cache with no record of a check, as an earlier release left it ---
+		records := "{$cache}/models--test-org--tiny-model/verified";
+		both := ["config.json", "onnx/model.onnx"];
+		Directory->Delete(records);
+		Check("no record: offline does not trust the files", offline->Snapshot("test-org/tiny-model", both) = Nil);
+		error := offline->GetError();
+		error := error ?? "";
+		Check("no record: and says how to have them checked", error->Has("no record") & error->Has("online"));
+		Check("no record: online checks them, fetching nothing", hub->Snapshot("test-org/tiny-model", both) <> Nil & hub->GetDownloadCount() = 0);
+		Check("no record: and offline then serves them", offline->Snapshot("test-org/tiny-model", both) <> Nil);
+		Directory->Delete(records);
+		Write(config, altered);
+		Check("no record: online, an altered file is downloaded again", hub->Snapshot("test-org/tiny-model", both) <> Nil & hub->GetDownloadCount() = 1);
+		Check("no record: and is the Hub's", FileReader->ReadFile(config)->Equals(Fixture->Config()));
+
+		# --- an update that fails leaves the earlier snapshot in use ---
+		Check("update: the first commit is cached", hub->Snapshot("move-org/model", ["config.json"]) <> Nil & Fixture->Commit()->Equals(hub->GetCommit()));
+		seen->Move();
+		Check("update: the second commit fails its check", hub->Snapshot("move-org/model", ["config.json"]) = Nil & hub->GetError()->Has("git blob hash"));
+		ref := FileReader->ReadFile("{$cache}/models--move-org--model/refs/main");
+		Check("update: refs/main still names the first", ref <> Nil & ref->Trim()->Equals(Fixture->Commit()));
+		Check("update: offline still serves it", offline->Snapshot("move-org/model", ["config.json"]) <> Nil & Fixture->Commit()->Equals(offline->GetCommit()));
+
+		# --- another process's download of the same file is left alone ---
+		shared := "{$root}/shared/models--test-org--tiny-model/snapshots/" + Fixture->Commit();
+		Directory->CreatePath(shared);
+		Write("{$shared}/config.json.download", "another process");
+		Write("{$shared}/config.json.download.part", "another process");
+		second := HubClient->New("{$root}/shared");
+		second->SetEndpoint(endpoint);
+		second->SetOffline(false);
+		Check("temporary: the file is downloaded", second->Download("test-org/tiny-model", "config.json") <> Nil);
+		Check("temporary: the other download's files are untouched", Holds("{$shared}/config.json.download", "another process") & Holds("{$shared}/config.json.download.part", "another process"));
+		Check("temporary: none of its own is left", Directory->List(shared)->Size() = 3);
+
+		SameSecond(root, endpoint);
+		Rejected(root, endpoint, seen);
+		LateResolution(cache, hub, offline, cdn_server->GetPort(), seen, model);
+		Ordering(root, cdn_server->GetPort(), seen, model);
+		Locks(root, cdn_server->GetPort(), seen, model);
+		LockRules(root);
+		Folders(root);
+		WholeWrites(root);
+		FewerHashes(root, endpoint, seen);
+		NoHashes(root, endpoint, seen);
+		NotJudged(root, endpoint, seen);
 
 		# --- files that are not what the Hub says ---
 		Check("verify: a wrong SHA-256 is refused", hub->Download("test-org/tiny-model", "bad.bin") = Nil & hub->GetError()->Has("SHA-256"));
@@ -331,10 +924,865 @@ class AiHubClient {
 		reader := HubClient->New(cache);
 		reader->SetOffline(true);
 		folder := reader->Snapshot("py-org/py-model", ["config.json"]);
-		Check("python cache: read when this cache misses", folder <> Nil & folder->Equals(snapshot));
+		Check("python cache: a plain copy has nothing to check it by", folder = Nil);
+		PythonLinks("{$python}/models--py-org--py-model", snapshot, reader);
 		Check("python cache: nothing written into it", <>File->Exists("{$python}/models--py-org--py-model/refs/main.download"));
 
+		UnreadableTime(hub, offline, config);
+
 		Finish(root);
+	}
+
+	# huggingface_hub links a snapshot's file to blobs/<hash>: the SHA-256 of a large file,
+	# the git blob id of another. Skipped where a link cannot be made
+	method : PythonLinks(repo : String, snapshot : String, reader : HubClient) ~ Nil {
+		blobs := "{$repo}/blobs";
+		Directory->CreatePath(blobs);
+		small := "49c497985025fbae234e01cae9d111fd27d5534d";
+		large := "c23f82c55b4f40c6520482f1329f9595794aeb8387c3eba8dba3d4cb83702c1e";
+		Write("{$blobs}/{$small}", Fixture->Config());
+		Write("{$blobs}/{$large}", Fixture->Config());
+		File->Delete("{$snapshot}/config.json");
+		if(<>SymbolicLink->Create("{$snapshot}/config.json", "../../blobs/{$small}")) {
+			"  (no symbolic links here: the linked layout is not tried)"->PrintLine();
+			return;
+		};
+		SymbolicLink->Create("{$snapshot}/weights.bin", "../../blobs/{$large}");
+		files := ["config.json", "weights.bin"];
+		folder := reader->Snapshot("py-org/py-model", files);
+		Check("python cache: linked files are verified by their blobs' names", folder <> Nil & folder->Equals(snapshot));
+
+		# a link to a blob whose name is not the content's hash
+		Write("{$blobs}/0000000000000000000000000000000000000001", Fixture->Config());
+		Check("python cache: the link to it was made", SymbolicLink->Create("{$snapshot}/other.json", "../../blobs/0000000000000000000000000000000000000001"));
+		Check("python cache: a blob named otherwise is refused", reader->Snapshot("py-org/py-model", ["other.json"]) = Nil);
+		Write("{$blobs}/{$large}", Fixture->Config()->ReplaceAll("bert", "b3rt"));
+		Directory->Delete("{$repo}/verified");
+		Check("python cache: and so is an altered blob", reader->Snapshot("py-org/py-model", ["weights.bin"]) = Nil);
+		LinksOutside(repo, snapshot, reader, small);
+	}
+
+	# a link is taken only into the repository's own blobs; what it leads to here has the
+	# right content under the right name, so only where it is can refuse it
+	method : LinksOutside(repo : String, snapshot : String, reader : HubClient, small : String) ~ Nil {
+		Directory->CreatePath("{$repo}/elsewhere");
+		Write("{$repo}/elsewhere/{$small}", Fixture->Config());
+
+		Directory->CreatePath("{$snapshot}/sub");
+		made := SymbolicLink->Create("{$snapshot}/sub/nested.json", "../../../blobs/{$small}");
+		Check("links: one in a folder of the snapshot was made", made);
+		Check("links: and is taken", reader->Snapshot("py-org/py-model", ["sub/nested.json"]) <> Nil);
+
+		made := SymbolicLink->Create("{$snapshot}/out.json", "../../elsewhere/{$small}");
+		Check("links: one out of the blobs was made", made & Holds("{$snapshot}/out.json", Fixture->Config()));
+		Check("links: it is refused", reader->Snapshot("py-org/py-model", ["out.json"]) = Nil);
+
+		# config.json has a record by now: it does not excuse where the link leads
+		File->Delete("{$snapshot}/config.json");
+		made := SymbolicLink->Create("{$snapshot}/config.json", "../../elsewhere/{$small}");
+		Check("links: a checked one was pointed out of the blobs", made);
+		Check("links: and is refused", reader->Snapshot("py-org/py-model", ["config.json"]) = Nil);
+
+		# a blob that is itself a link out
+		File->Delete("{$repo}/blobs/{$small}");
+		made := SymbolicLink->Create("{$repo}/blobs/{$small}", "../elsewhere/{$small}");
+		Check("links: a blob that is a link was made", made & Holds("{$snapshot}/sub/nested.json", Fixture->Config()));
+		Directory->Delete("{$repo}/verified");
+		Check("links: it is refused too", reader->Snapshot("py-org/py-model", ["sub/nested.json"]) = Nil);
+		File->Delete("{$repo}/blobs/{$small}");
+		Write("{$repo}/blobs/{$small}", Fixture->Config());
+
+		# the right blob, not written as huggingface_hub writes it
+		made := SymbolicLink->Create("{$snapshot}/absolute.json", File->GetFullName("{$repo}/blobs/{$small}"));
+		Check("links: an absolute one was made", made & Holds("{$snapshot}/absolute.json", Fixture->Config()));
+		Check("links: it is refused (absolute)", reader->Snapshot("py-org/py-model", ["absolute.json"]) = Nil);
+		made := SymbolicLink->Create("{$snapshot}/dotted.json", "../../blobs/./{$small}");
+		Check("links: one with a '.' in it was made", made & Holds("{$snapshot}/dotted.json", Fixture->Config()));
+		Check("links: it is refused ('.')", reader->Snapshot("py-org/py-model", ["dotted.json"]) = Nil);
+
+		# on Linux and macOS a backslash is a letter of a name, not a separator
+		written := "..\\..\\blobs\\{$small}";
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			made := SymbolicLink->Create("{$snapshot}/back.json", written);
+			Check("links: one written with Windows' separators is taken", made & reader->Snapshot("py-org/py-model", ["back.json"]) <> Nil);
+		}
+		else {
+			Write("{$snapshot}/{$written}", Fixture->Config());
+			made := SymbolicLink->Create("{$snapshot}/back.json", written);
+			Check("links: a name holding backslashes was linked", made & Holds("{$snapshot}/back.json", Fixture->Config()));
+			Check("links: it is refused", reader->Snapshot("py-org/py-model", ["back.json"]) = Nil);
+		};
+
+		# a folder of the snapshot that is a link: ".." from in it is not ".." in the snapshot
+		top := repo->SubString(repo->FindLast('/'));
+		Directory->CreatePath("{$top}/away/deep/er");
+		Directory->CreatePath("{$top}/blobs");
+		Write("{$top}/blobs/{$small}", Fixture->Config());
+		SymbolicLink->Create("{$top}/away/deep/er/in.json", "../../../blobs/{$small}");
+		FolderLink("{$snapshot}/aside", "{$top}/away/deep/er");
+		Check("links: a folder that is a link was made", Holds("{$snapshot}/aside/in.json", Fixture->Config()));
+		Check("links: what is in it is refused", reader->Snapshot("py-org/py-model", ["aside/in.json"]) = Nil);
+
+		# blobs itself a link to another repository's: what is in it is not this one's
+		theirs := "{$top}/models--other-org--model/blobs";
+		Directory->CreatePath(theirs);
+		Write("{$theirs}/{$small}", Fixture->Config());
+		Directory->Delete("{$repo}/blobs");
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			# a junction, which needs no right to make
+			link_path := "{$repo}/blobs"->ReplaceAll("/", "\\");
+			target_path := File->GetFullName(theirs)->ReplaceAll("/", "\\");
+			Runtime->Command("mklink /J \"{$link_path}\" \"{$target_path}\" > nul");
+		}
+		else {
+			SymbolicLink->Create("{$repo}/blobs", File->GetFullName(theirs));
+		};
+		Check("links: blobs itself was made a link", Holds("{$snapshot}/sub/nested.json", Fixture->Config()));
+		Check("links: and nothing in it is taken", reader->Snapshot("py-org/py-model", ["sub/nested.json"]) = Nil);
+	}
+
+	function : FolderLink(link : String, target : String) ~ Nil {
+		# a link reads a relative target from its own folder
+		target := File->GetFullName(target);
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			link_path := link->ReplaceAll("/", "\\");
+			target_path := target->ReplaceAll("/", "\\");
+			Runtime->Command("cmd /c mklink /D \"{$link_path}\" \"{$target_path}\" > nul");
+		}
+		else {
+			SymbolicLink->Create(link, target);
+		};
+	}
+
+	method : SameSecond(root : String, endpoint : String) ~ Nil {
+		altered := Fixture->Config()->ReplaceAll("bert", "BERT");
+		# --- a change within the same second as the check ---
+		quick_root := "{$root}/quick";
+		quick := "{$quick_root}/models--test-org--tiny-model/snapshots/" + Fixture->Commit() + "/config.json";
+		client := HubClient->New(quick_root);
+		client->SetEndpoint(endpoint);
+		client->SetOffline(false);
+		alone := HubClient->New(quick_root);
+		alone->SetEndpoint(endpoint);
+		alone->SetOffline(true);
+		same_second := false;
+		for(i := 0; i < 5 & <>same_second; i += 1;) {
+			Directory->Delete(quick_root);
+			AwaitNewSecond();
+			client->Download("test-org/tiny-model", "config.json");
+			checked_at := ModifiedSecond(quick);
+			Write(quick, altered);
+			same_second := checked_at = ModifiedSecond(quick);
+		};
+		Check("same second: the setup", same_second);
+		Check("same second: offline, the change is refused", alone->Snapshot("test-org/tiny-model", ["config.json"]) = Nil);
+		Check("same second: online, it is downloaded again", client->Download("test-org/tiny-model", "config.json") <> Nil & client->GetDownloadCount() = 1);
+		Check("same second: and is the Hub's", Holds(quick, Fixture->Config()));
+
+		# a check made well after the file's time is believed: size and time are enough, so an
+		# unchanged model is not read again. (The limit of that: this change is not noticed)
+		Thread->Sleep(2100);
+		alone->Snapshot("test-org/tiny-model", ["config.json"]);
+		settled := ModifiedSecond(quick);
+		Write(quick, altered);
+		SetModified(quick, settled);
+		Check("settled: the setup", ModifiedSecond(quick) = settled);
+		Check("settled: not hashed again", alone->Snapshot("test-org/tiny-model", ["config.json"]) <> Nil);
+	}
+
+	method : Rejected(root : String, endpoint : String, seen : Seen) ~ Nil {
+		altered := Fixture->Config()->ReplaceAll("bert", "BERT");
+		# --- a rejected file stays until its replacement is there, and is never served ---
+		kept_root := "{$root}/kept";
+		repo_dir := "{$kept_root}/models--test-org--tiny-model";
+		kept := "{$repo_dir}/snapshots/" + Fixture->Commit() + "/config.json";
+		client := HubClient->New(kept_root);
+		client->SetEndpoint(endpoint);
+		client->SetOffline(false);
+		alone := HubClient->New(kept_root);
+		alone->SetEndpoint(endpoint);
+		alone->SetOffline(true);
+		client->Download("test-org/tiny-model", "config.json");
+		# no record, as a cache of an earlier release has none
+		Directory->Delete("{$repo_dir}/verified");
+		Write(kept, altered);
+		seen->FailNext(kept);
+		Check("rejected: the replacement fails to download", client->Download("test-org/tiny-model", "config.json") = Nil);
+		Check("rejected: the file was there while it was fetched", seen->WasThere());
+		Check("rejected: and is after the failure", File->Exists(kept));
+		Check("rejected: offline does not serve it", alone->Snapshot("test-org/tiny-model", ["config.json"]) = Nil);
+		Check("rejected: online replaces it", client->Download("test-org/tiny-model", "config.json") <> Nil & Holds(kept, Fixture->Config()));
+		Thread->Sleep(1100);
+		Write(kept, "{}");
+		seen->FailNext(kept);
+		client->Download("test-org/tiny-model", "config.json");
+		Check("rejected: a wrong size is not served either", File->Exists(kept) & alone->Snapshot("test-org/tiny-model", ["config.json"]) = Nil);
+		Write(kept, Fixture->Config());
+		Check("rejected: the right file put there by another client is served", alone->Snapshot("test-org/tiny-model", ["config.json"]) <> Nil);
+	}
+
+	method : LateResolution(cache : String, hub : HubClient, offline : HubClient, cdn_port : Int, seen : Seen, model : Byte[]) ~ Nil {
+		# --- a resolution that finishes late does not move the ref back ---
+		later_server := TCPSocketServer->New("127.0.0.1", 0);
+		later_server->Listen(8);
+		later := FakeHub->New(later_server, false, cdn_port, seen, model);
+		later->SetNewer();
+		later->Execute(Nil);
+		race_ref := "{$cache}/models--race-org--model/refs/main";
+		seen->Race("http://127.0.0.1:{$later_server->GetPort()}", cache);
+		Check("race: the older resolution completes", hub->Snapshot("race-org/model", ["config.json"]) <> Nil & Fixture->Commit()->Equals(hub->GetCommit()));
+		Check("race: the newer one completed meanwhile", seen->RaceWon());
+		Check("race: the ref keeps the newer commit", Holds(race_ref, Fixture->NextCommit()));
+		Check("race: offline serves the newer", offline->Snapshot("race-org/model", ["config.json"]) <> Nil & Fixture->NextCommit()->Equals(offline->GetCommit()));
+		seen->RevertRace();
+		Check("race: a later resolution moves it again", hub->Snapshot("race-org/model", ["config.json"]) <> Nil & Holds(race_ref, Fixture->Commit()));
+	}
+
+	# --- an older answer does not take the ref from a newer one, wherever a call is held ---
+	method : Ordering(root : String, cdn_port : Int, seen : Seen, model : Byte[]) ~ Nil {
+		one := Fixture->Commit();
+		two := Fixture->NextCommit();
+		three := Fixture->ThirdCommit();
+		said := Script->New();
+		rivals := Script->New();
+		first_server := TCPSocketServer->New("127.0.0.1", 0);
+		first_server->Listen(8);
+		first := FakeHub->New(first_server, false, cdn_port, seen, model);
+		first->SetScript(said);
+		first->Execute(Nil);
+		rival_server := TCPSocketServer->New("127.0.0.1", 0);
+		rival_server->Listen(8);
+		rival := FakeHub->New(rival_server, false, cdn_port, seen, model);
+		rival->SetScript(rivals);
+		rival->Execute(Nil);
+		endpoint := "http://127.0.0.1:{$first_server->GetPort()}";
+		elsewhere := "http://127.0.0.1:{$rival_server->GetPort()}";
+
+		# held at the first request, then told the newest commit
+		cache := Started(root, "first-new", said, endpoint);
+		said->Says(two);
+		said->Pause(1, three, false, "rival", elsewhere, cache);
+		rivals->Says(two);
+		folder := OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+		Check("order: held at the first request, the rival ran", said->RivalOk());
+		Check("order: held at the first request, then told the newer commit, the ref has it", folder <> Nil & Holds(RefOf(cache), three));
+
+		# held at the first request, and the answer is older than what the rival got
+		cache := Started(root, "first-late", said, endpoint);
+		said->Says(two);
+		said->Pause(1, three, true, "rival", elsewhere, cache);
+		rivals->Says(three);
+		folder := OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+		Check("order: held at the first request and answered late, the ref keeps the newer commit", said->RivalOk() & folder <> Nil & Holds(RefOf(cache), three));
+
+		# held during the download
+		cache := Started(root, "download", said, endpoint);
+		said->Says(two);
+		said->PauseDownload(three, elsewhere, cache);
+		rivals->Says(three);
+		folder := OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+		Check("order: held during the download, the ref keeps the newer commit", said->RivalOk() & folder <> Nil & Holds(RefOf(cache), three));
+
+		# another client puts the file there during this one's download: what it put stays
+		cache := "{$root}/beside";
+		said->Says(one);
+		said->PauseDownload(one, elsewhere, cache);
+		rivals->Says(one);
+		client := OrderClient(cache, endpoint);
+		folder := client->Snapshot("order-org/model", ["config.json"]);
+		Check("beside: a good file put there meanwhile is not replaced", said->RivalOk() & folder <> Nil & client->GetDownloadCount() = 0);
+
+		# held while asking under the lock: the rival waits for it, then writes what is newer
+		cache := Started(root, "locked", said, endpoint);
+		said->Says(two);
+		said->Pause(2, three, true, "beside", elsewhere, cache);
+		rivals->Says(three);
+		folder := OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+		ok := said->RivalOk();
+		Check("lock: the rival does not write while the lock is held", said->During() <> Nil & said->During()->Trim()->Equals(one));
+		Check("lock: and writes the newer commit after", ok & folder <> Nil & Holds(RefOf(cache), three));
+
+		# held overlong while holding the lock: the rival takes the lock over, and the holder,
+		# finding that out, writes nothing
+		cache := Started(root, "overtaken", said, endpoint);
+		said->Says(two);
+		said->Pause(2, three, true, "foreign", elsewhere, cache);
+		rivals->Says(three);
+		folder := OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+		Check("lock: a holder that was overtaken leaves the ref", said->RivalOk() & folder <> Nil & Holds(RefOf(cache), three));
+
+		# frozen for an hour while holding the lock, but running: nothing takes it over
+		cache := Started(root, "frozen", said, endpoint);
+		said->Says(two);
+		said->Pause(2, three, true, "aged", elsewhere, cache);
+		rivals->Says(three);
+		folder := OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+		Check("lock: a running holder is not taken over, however old", <>said->RivalOk());
+		Check("lock: and writes what it was told", folder <> Nil & Holds(RefOf(cache), two));
+
+		# the revision goes back to where the ref is while a call that saw it move is still
+		# downloading
+		cache := Started(root, "back-download", said, endpoint);
+		said->Says(two);
+		said->PauseDownload(one, elsewhere, cache);
+		rivals->Says(one);
+		folder := OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+		Check("order: gone back during a download, the ref keeps the later answer", said->RivalOk() & folder <> Nil & Holds(RefOf(cache), one));
+
+		# and while such a call holds the lock: the later one does not take the ref for settled
+		cache := Started(root, "back-locked", said, endpoint);
+		said->Says(two);
+		said->Pause(2, one, true, "beside", elsewhere, cache);
+		rivals->Says(one);
+		folder := OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+		Check("order: gone back while the lock was held, the ref gets the later answer", said->RivalOk() & folder <> Nil & Holds(RefOf(cache), one));
+
+		# a file changed while the request under the lock is made: the look at it comes after
+		cache := Started(root, "under-lock", said, endpoint);
+		said->Says(two);
+		config := "{$cache}/models--order-org--model/snapshots/{$two}/config.json";
+		said->Spoil(2, config);
+		client := OrderClient(cache, endpoint);
+		folder := client->Snapshot("order-org/model", ["config.json"]);
+		error := client->GetError();
+		error := error ?? "";
+		Check("order: changed under the lock, the setup", Holds(config, Fixture->Config()->ReplaceAll("bert", "b3rt")));
+		Check("order: changed under the lock, the call fails", folder = Nil & error->Has("'config.json'"));
+		Check("order: changed under the lock, the ref is not moved", Holds(RefOf(cache), one));
+
+		# the request made under the lock fails: the ref is left, the call has its files
+		cache := Started(root, "unconfirmed", said, endpoint);
+		said->Says(two);
+		said->Refuse(2);
+		client := OrderClient(cache, endpoint);
+		folder := client->Snapshot("order-org/model", ["config.json"]);
+		Check("lock: the request under it fails, the ref is left and the call succeeds", folder <> Nil & client->GetError() = Nil & Holds(RefOf(cache), one));
+		said->Says(two);
+		Check("lock: the next call moves it", client->Snapshot("order-org/model", ["config.json"]) <> Nil & Holds(RefOf(cache), two));
+
+		# a call that leaves the ref as it is takes no lock, and no lock file is ever removed
+		locks := LocksOf(cache);
+		highest := HighestOf(locks);
+		client->Snapshot("order-org/model", ["config.json"]);
+		Check("lock: an unchanged ref takes none", highest > 0 & HighestOf(locks) = highest);
+		kept := highest > 1;
+		for(i := 1; i <= highest; i += 1;) {
+			kept := kept & File->Exists("{$locks}/{$i}");
+		};
+		Check("lock: every lock file is still there", kept);
+	}
+
+	# --- the lock on a ref: left behind, or held ---
+	method : Locks(root : String, cdn_port : Int, seen : Seen, model : Byte[]) ~ Nil {
+		one := Fixture->Commit();
+		two := Fixture->NextCommit();
+		said := Script->New();
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		server->Listen(8);
+		fake := FakeHub->New(server, false, cdn_port, seen, model);
+		fake->SetScript(said);
+		fake->Execute(Nil);
+		endpoint := "http://127.0.0.1:{$server->GetPort()}";
+
+		# left by a process that is gone; long ago by another machine's, which cannot be checked;
+		# and empty and old, by one that died before it wrote its name
+		old := System.Time.Date->New(true)->GetUnixTime() - 3600;
+		left := [Owner(999999999), "999999999 some-other-machine windows", ""];
+		names := ["dead", "other", "empty"];
+		each(k : left) {
+			name := names[k];
+			cache := Started(root, "left-{$name}", said, endpoint);
+			locks := LocksOf(cache);
+			Directory->CreatePath(locks);
+			next := HighestOf(locks) + 1;
+			Write("{$locks}/{$next}", left[k]);
+			if(k > 0) {
+				SetModified("{$locks}/{$next}", old);
+			};
+			said->Says(two);
+			start := System.Time.Date->New(true)->GetUnixTime();
+			folder := OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+			took := System.Time.Date->New(true)->GetUnixTime() - start;
+			Check("lock left ({$name}): taken over at once", folder <> Nil & Holds(RefOf(cache), two) & took < 30);
+		};
+
+		# held by a live process, and released: the call waits for it
+		cache := Started(root, "held", said, endpoint);
+		locks := LocksOf(cache);
+		Directory->CreatePath(locks);
+		next := HighestOf(locks) + 1;
+		Write("{$locks}/{$next}", Owner(Runtime->GetProcessId()));
+		releaser := Releaser->New(cache, "{$locks}/{$next}.free");
+		releaser->Execute(Nil);
+		said->Says(two);
+		folder := OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+		releaser->Join();
+		Check("lock held: nothing is written while it is", releaser->During() <> Nil & releaser->During()->Trim()->Equals(one));
+		Check("lock held: written once it is released", folder <> Nil & Holds(RefOf(cache), two));
+
+		# held by a running process of this machine for an hour: not taken over. The call fails
+		# and names the file, and deleting it is what releases the lock
+		cache := Started(root, "stuck", said, endpoint);
+		locks := LocksOf(cache);
+		next := HighestOf(locks) + 1;
+		Write("{$locks}/{$next}", Owner(Runtime->GetProcessId()));
+		SetModified("{$locks}/{$next}", old);
+		said->Says(two);
+		client := OrderClient(cache, endpoint);
+		client->SetLockWait(500);
+		folder := client->Snapshot("order-org/model", ["config.json"]);
+		Check("lock stuck: the call fails and the ref is left", folder = Nil & Holds(RefOf(cache), one));
+		error := client->GetError();
+		error := error ?? "";
+		Check("lock stuck: the error names the file to delete", error->Has("/resolve/{$next}'") & error->Has("delete"));
+		File->Delete("{$locks}/{$next}");
+		Check("lock stuck: deleting it lets the next call through", client->Snapshot("order-org/model", ["config.json"]) <> Nil & Holds(RefOf(cache), two));
+
+		# one lock for the repository: file systems that fold case or Unicode forms give two
+		# spellings of a revision one ref file, so they must not get two locks
+		cache := Started(root, "one-lock", said, endpoint);
+		locks := LocksOf(cache);
+		next := HighestOf(locks) + 1;
+		Write("{$locks}/{$next}", Owner(Runtime->GetProcessId()));
+		said->Says(two);
+		client := OrderClient(cache, endpoint);
+		client->SetLockWait(500);
+		folder := client->Snapshot("order-org/model", ["config.json"], "other-branch");
+		error := client->GetError();
+		error := error ?? "";
+		Check("one lock: a holder holds off every revision", folder = Nil & error->Has("is held"));
+		File->Delete("{$locks}/{$next}");
+
+		# a commit asked for by name is not swapped for the one an answer names
+		cache := "{$root}/pinned";
+		said->Says(one);
+		client := OrderClient(cache, endpoint);
+		folder := client->Snapshot("order-org/model", ["config.json"], two);
+		error := client->GetError();
+		error := error ?? "";
+		Check("pinned: an answer naming another commit is refused", folder = Nil & error->Has(one) & client->GetCommit() = Nil);
+		Check("pinned: and nothing is downloaded", <>Directory->Exists("{$cache}/models--order-org--model/snapshots"));
+		said->Says(two);
+		Check("pinned: the commit asked for is taken", client->Snapshot("order-org/model", ["config.json"], two) <> Nil);
+
+		# a lock that cannot be made: the call fails and says so, and the ref is not touched
+		cache := "{$root}/no-lock";
+		Directory->CreatePath(cache);
+		Write("{$cache}/.locks", "not a folder");
+		said->Says(one);
+		client := OrderClient(cache, endpoint);
+		folder := client->Snapshot("order-org/model", ["config.json"]);
+		Check("no lock: a first ref is not written without one", folder = Nil & <>File->Exists(RefOf(cache)));
+		Check("no lock: the call says why, and where the files are", folder = Nil & client->GetError()->Has("lock") & client->GetError()->Has("snapshots"));
+		Check("no lock: the files are in the cache", File->Exists("{$cache}/models--order-org--model/snapshots/{$one}/config.json"));
+
+		cache := Started(root, "lost-lock", said, endpoint);
+		Directory->Delete("{$cache}/.locks");
+		Write("{$cache}/.locks", "not a folder");
+		said->Says(two);
+		client := OrderClient(cache, endpoint);
+		Check("no lock: an existing ref is not moved without one", client->Snapshot("order-org/model", ["config.json"]) = Nil & Holds(RefOf(cache), one));
+		said->Says(one);
+		Check("no lock: none is needed to leave the ref as it is", client->Snapshot("order-org/model", ["config.json"]) <> Nil);
+	}
+
+	# who holds a lock is left alone for a while: the rules by themselves, with a short wait
+	method : LockRules(root : String) ~ Nil {
+		locks := "{$root}/rules";
+		Directory->CreatePath(locks);
+		Write("{$locks}/1", Owner(Runtime->GetProcessId()));
+		Check("rules: a running process holds it", HubClient->TakeLock(locks, 300) = 0);
+		Write("{$locks}/1", "999999999 some-other-machine windows");
+		Check("rules: a process of another machine holds it until it is old", HubClient->TakeLock(locks, 300) = 0);
+		Write("{$locks}/1", "");
+		Check("rules: one with no name yet holds it until it is old", HubClient->TakeLock(locks, 300) = 0);
+		Write("{$locks}/1", Owner(999999999));
+		taken := HubClient->TakeLock(locks, 300);
+		Check("rules: a process that is gone does not", taken = 2);
+		Check("rules: and the taker does", HubClient->TakeLock(locks, 300) = 0);
+		HubClient->DropLock(locks, taken);
+		Check("rules: until it releases", HubClient->TakeLock(locks, 300) = 3);
+
+		# an hour later
+		old := System.Time.Date->New(true)->GetUnixTime() - 3600;
+		locks := "{$root}/old-rules";
+		Directory->CreatePath(locks);
+		Write("{$locks}/1", Owner(Runtime->GetProcessId()));
+		SetModified("{$locks}/1", old);
+		Check("rules: a running process of this machine keeps it", HubClient->TakeLock(locks, 300) = 0);
+		Write("{$locks}/1", "999999999 some-other-machine windows");
+		SetModified("{$locks}/1", old);
+		Check("rules: another machine's is lost to age", HubClient->TakeLock(locks, 300) = 2);
+		Write("{$locks}/2", "");
+		SetModified("{$locks}/2", old);
+		Check("rules: so is one with no name", HubClient->TakeLock(locks, 300) = 3);
+
+		# a folder with the release's name stands for a disk that has no room for the file
+		locks := "{$root}/full-rules";
+		Directory->CreatePath(locks);
+		Check("release: taken", HubClient->TakeLock(locks, 300) = 1);
+		Directory->CreatePath("{$locks}/1.free");
+		HubClient->DropLock(locks, 1);
+		Directory->Delete("{$locks}/1.free");
+		Check("release: it could not be released", <>File->Exists("{$locks}/1.free"));
+		Check("release: a later call releases it", <>HubClient->LockBusy(locks) & File->Exists("{$locks}/1.free"));
+		Check("release: and takes the next", HubClient->TakeLock(locks, 300) = 2);
+		Directory->CreatePath("{$locks}/2.free");
+		HubClient->DropLock(locks, 2);
+		Check("release: while it still cannot, the process goes on", HubClient->TakeLock(locks, 300) = 3);
+		HubClient->DropLock(locks, 3);
+		# one whose owner could not be written either
+		Check("release: taken again", HubClient->TakeLock(locks, 300) = 4);
+		Write("{$locks}/4", "");
+		Directory->CreatePath("{$locks}/4.free");
+		HubClient->DropLock(locks, 4);
+		Directory->Delete("{$locks}/4.free");
+		Check("release: one with no owner written is released too", HubClient->TakeLock(locks, 300) = 5);
+		HubClient->DropLock(locks, 5);
+
+		# a child that ended and was not collected still answers a signal on POSIX
+		if(<>Runtime->GetPlatform()->Has("Windows")) {
+			zombie := Zombie("{$root}/zombie.pid");
+			Check("zombie: it still has its process entry", zombie > 0 & Runtime->Command("kill -0 {$zombie}") = 0);
+			locks := "{$root}/zombie-rules";
+			Directory->CreatePath(locks);
+			Write("{$locks}/1", Owner(zombie));
+			Check("zombie: it does not hold a lock", HubClient->TakeLock(locks, 300) = 2);
+		};
+	}
+
+	# --- an answer for the same commit that says less than the one before ---
+	method : FewerHashes(root : String, endpoint : String, seen : Seen) ~ Nil {
+		cache := "{$root}/bare";
+		hub := OrderClient(cache, endpoint);
+		offline := OrderClient(cache, endpoint);
+		offline->SetOffline(true);
+		files := ["config.json", "weights.bin"];
+		folder := hub->Snapshot("bare-org/model", files);
+		Check("fewer hashes: the first answer has them", folder <> Nil & hub->GetDownloadCount() = 2);
+		if(folder = Nil) {
+			return;
+		};
+		config := "{$folder}/config.json";
+		weights := "{$folder}/weights.bin";
+		good := Fixture->Config();
+		altered := good->ReplaceAll("bert", "b3rt");
+
+		seen->SetBare(1);
+		Thread->Sleep(1100);
+		Write(config, altered);
+		Write(weights, altered);
+		got := hub->Snapshot("bare-org/model", files);
+		error := hub->GetError();
+		error := error ?? "";
+		Check("sizes alone: refused, naming the file", got = Nil & error->Has("no hash") & error->Has("'config.json'"));
+		Check("sizes alone: nothing is fetched", hub->GetDownloadCount() = 0 & Holds(config, altered) & Holds(weights, altered));
+		Check("sizes alone: offline holds to the recorded hash", offline->Snapshot("bare-org/model", ["config.json"]) = Nil);
+		seen->SetBare(0);
+		Check("every hash again: both are fetched", hub->Snapshot("bare-org/model", files) <> Nil & hub->GetDownloadCount() = 2);
+
+		seen->SetBare(2);
+		Check("pointer id: the recorded SHA-256 outranks it", hub->Snapshot("bare-org/model", files) <> Nil & hub->GetDownloadCount() = 0);
+		Check("pointer id: and offline serves the files", offline->Snapshot("bare-org/model", files) <> Nil);
+		Thread->Sleep(1100);
+		Write(weights, altered);
+		seen->SetCorrupt(true);
+		got := hub->Snapshot("bare-org/model", ["weights.bin"]);
+		error := hub->GetError();
+		error := error ?? "";
+		Check("pointer id: a download is held to the recorded SHA-256", got = Nil & error->Has("SHA-256"));
+		seen->SetCorrupt(false);
+		seen->SetBare(0);
+
+		# as when a client that was told less writes after one that was told more
+		mark := "{$root}/rank/mark";
+		one := "c23f82c55b4f40c6520482f1329f9595794aeb8387c3eba8dba3d4cb83702c1e";
+		two := "d4713e490bc15c0c88fb74312706bd420d01adaf889782f6faa9c867d96c99cb";
+		HubClient->WriteRecord(mark, 46, 1, "sha256", one, 5);
+		HubClient->WriteRecord(mark, 46, 2, "git", "49c497985025fbae234e01cae9d111fd27d5534d", 9);
+		parts := HubClient->ReadRecord(mark);
+		Check("records: a blob id does not replace a SHA-256", parts <> Nil & parts[2]->Equals("sha256") & parts[3]->Equals(one));
+		HubClient->WriteRecord(mark, 46, 2, "sha256", two, 9);
+		parts := HubClient->ReadRecord(mark);
+		Check("records: a SHA-256 does", parts <> Nil & parts[3]->Equals(two));
+
+		# a record of another kind, or with no hash, matches the file's size and time and is
+		# still no record
+		folder := hub->Snapshot("bare-org/model", ["config.json"]);
+		mark := "{$cache}/models--bare-org--model/verified/" + Fixture->Commit() + "/config.json";
+		time := ModifiedSecond(config);
+		later := time + 10;
+		kinds := ["size", "local", "sha256"];
+		hashes := ["46", one, "46"];
+		each(i : kinds) {
+			kind := kinds[i];
+			hash := hashes[i];
+			HubClient->WriteText(mark, "46 {$time} {$kind} {$hash} {$later}");
+			Check("records: a '{$kind} {$hash->Size()}' one is not trusted", folder <> Nil & offline->Snapshot("bare-org/model", ["config.json"]) = Nil);
+		};
+
+		StaleRecord(root, endpoint);
+		LateChange(root, endpoint, seen);
+	}
+
+	# a record that no longer says what was verified, and cannot be rewritten: no ref
+	method : StaleRecord(root : String, endpoint : String) ~ Nil {
+		cache := "{$root}/stale";
+		repo_dir := "{$cache}/models--bare-org--model";
+		folder := "{$repo_dir}/verified/" + Fixture->Commit();
+		mark := "{$folder}/config.json";
+		stale := "46 1 git 0000000000000000000000000000000000000000 9";
+		HubClient->WriteText(mark, stale);
+		Writable(mark, folder, false);
+		hub := OrderClient(cache, endpoint);
+		got := hub->Snapshot("bare-org/model", ["config.json"]);
+		Check("stale record: the checked file is had", got <> Nil & Holds("{$got}/config.json", Fixture->Config()));
+		Check("stale record: the setup, it could not be rewritten", Holds(mark, stale));
+		Check("stale record: no ref leads there", <>File->Exists("{$repo_dir}/refs/main"));
+		Writable(mark, folder, true);
+		Check("stale record: rewritten, the ref follows", hub->Snapshot("bare-org/model", ["config.json"]) <> Nil & Holds("{$repo_dir}/refs/main", Fixture->Commit()));
+	}
+
+	# config.json is verified, then changes while weights.bin is fetched
+	method : LateChange(root : String, endpoint : String, seen : Seen) ~ Nil {
+		cache := "{$root}/late";
+		repo_dir := "{$cache}/models--bare-org--model";
+		config := "{$repo_dir}/snapshots/" + Fixture->Commit() + "/config.json";
+		hub := OrderClient(cache, endpoint);
+		seen->Spoil(config);
+		got := hub->Snapshot("bare-org/model", ["config.json", "weights.bin"]);
+		error := hub->GetError();
+		error := error ?? "";
+		Check("late change: the setup", Holds(config, Fixture->Config()->ReplaceAll("bert", "b3rt")));
+		Check("late change: the call fails, naming the file", got = Nil & error->Has("'config.json'") & error->Has("changed"));
+		Check("late change: no ref leads there", <>File->Exists("{$repo_dir}/refs/main"));
+
+		# asked for by commit, there is no ref, and the call fails all the same
+		cache := "{$root}/late-commit";
+		config := "{$cache}/models--bare-org--model/snapshots/" + Fixture->Commit() + "/config.json";
+		hub := OrderClient(cache, endpoint);
+		seen->Spoil(config);
+		got := hub->Snapshot("bare-org/model", ["config.json", "weights.bin"], Fixture->Commit());
+		Check("late change by commit: the call fails", got = Nil & Holds(config, Fixture->Config()->ReplaceAll("bert", "b3rt")));
+	}
+
+	# whether the record can be replaced: a read-only file on Windows, its folder elsewhere
+	function : Writable(file : String, folder : String, writable : Bool) ~ Nil {
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			path := file->ReplaceAll("/", "\\");
+			flag := writable ? "-R" : "+R";
+			Runtime->Command("attrib {$flag} \"{$path}\"");
+		}
+		else {
+			mode := writable ? "755" : "555";
+			Runtime->Command("chmod {$mode} '{$folder}'");
+		};
+	}
+
+	# --- a Hub that gives no hash ---
+	method : NoHashes(root : String, endpoint : String, seen : Seen) ~ Nil {
+		cache := "{$root}/never";
+		repo_dir := "{$cache}/models--bare-org--model";
+		snapshot := "{$repo_dir}/snapshots/" + Fixture->Commit();
+		hub := OrderClient(cache, endpoint);
+		files := ["config.json", "weights.bin"];
+
+		modes := [1, 3, 5, 6, 9];
+		names := ["sizes alone", "names alone", "empty hashes", "malformed hashes", "numbers for hashes"];
+		each(i : modes) {
+			seen->SetBare(modes[i]);
+			said := names[i];
+			before := seen->Total();
+			got := hub->Snapshot("bare-org/model", files);
+			error := hub->GetError();
+			error := error ?? "";
+			Check("no hash, {$said}: a snapshot is refused", got = Nil & error->Has("no hash") & error->Has("'config.json'"));
+			Check("no hash, {$said}: so is a download", hub->Download("bare-org/model", "weights.bin") = Nil);
+			Check("no hash, {$said}: only the Hub's API is asked", seen->Total() = before + 2);
+			Check("no hash, {$said}: nothing is downloaded or recorded", <>File->Exists("{$snapshot}/config.json") & <>File->Exists("{$snapshot}/weights.bin") & <>Directory->Exists("{$repo_dir}/verified"));
+			Check("no hash, {$said}: and no ref is made", <>File->Exists("{$repo_dir}/refs/main"));
+		};
+
+		# one file with a hash and one without
+		seen->SetBare(4);
+		got := hub->Snapshot("bare-org/model", files);
+		error := hub->GetError();
+		error := error ?? "";
+		Check("no hash for one of two: refused, naming it", got = Nil & error->Has("'weights.bin'"));
+		Check("no hash for one of two: and no ref is made", <>File->Exists("{$repo_dir}/refs/main") & <>File->Exists("{$snapshot}/weights.bin"));
+
+		# a large file's blob id is that of its pointer, so it does not stand in for a SHA-256
+		modes := [7, 8];
+		names := ["a short SHA-256", "no SHA-256"];
+		each(i : modes) {
+			seen->SetBare(modes[i]);
+			said := names[i];
+			large := OrderClient("{$root}/pointer{$i}", endpoint);
+			got := large->Download("bare-org/model", "weights.bin");
+			error := large->GetError();
+			error := error ?? "";
+			Check("large file, {$said}: not taken for the blob id's", got = Nil & error->Has("no hash"));
+			Check("large file, {$said}: nothing is kept", <>File->Exists("{$root}/pointer{$i}/models--bare-org--model/snapshots/" + Fixture->Commit() + "/weights.bin"));
+		};
+
+		# a file already there is not taken on trust
+		Directory->CreatePath(snapshot);
+		Write("{$snapshot}/weights.bin", "anything");
+		seen->SetBare(1);
+		Check("no hash: a file already there is refused and left", hub->Download("bare-org/model", "weights.bin") = Nil & Holds("{$snapshot}/weights.bin", "anything"));
+		seen->SetBare(0);
+	}
+
+	# --- files and names this call did not judge or make ---
+	method : NotJudged(root : String, endpoint : String, seen : Seen) ~ Nil {
+		# a rejection that cannot be recorded: the download fails and the file stays, since
+		# another client may have put a good one there since it was looked at
+		cache := "{$root}/unrecorded";
+		hub := OrderClient(cache, endpoint);
+		folder := hub->Snapshot("bare-org/model", ["config.json"]);
+		if(folder = Nil) {
+			Fail("unrecorded: no first download");
+			return;
+		};
+		records := "{$cache}/models--bare-org--model/verified";
+		Directory->Delete(records);
+		Write(records, "not a folder");
+		config := "{$folder}/config.json";
+		altered := Fixture->Config()->ReplaceAll("bert", "b3rt");
+		Write(config, altered);
+		seen->SetCorrupt(true);
+		Check("unrecorded: the download fails", hub->Snapshot("bare-org/model", ["config.json"]) = Nil);
+		Check("unrecorded: and the file is left", File->Exists(config));
+		seen->SetCorrupt(false);
+
+		name := HubClient->TempName("{$root}/names/file", "download");
+		Check("temporary: no name is given that could not be made", name = Nil);
+		Directory->CreatePath("{$root}/names");
+		name := HubClient->TempName("{$root}/names/file", "download");
+		Check("temporary: a name is taken as it is chosen", name <> Nil & File->Exists(name));
+		File->Delete(name);
+
+		# the first download of a file whose check cannot be recorded: had, but not published
+		cache := "{$root}/norecords";
+		repo_dir := "{$cache}/models--bare-org--model";
+		Directory->CreatePath(repo_dir);
+		Write("{$repo_dir}/verified", "not a folder");
+		hub := OrderClient(cache, endpoint);
+		folder := hub->Snapshot("bare-org/model", ["config.json"]);
+		Check("unrecorded first: the checked file is had", folder <> Nil & Holds("{$folder}/config.json", Fixture->Config()));
+		offline := OrderClient(cache, endpoint);
+		offline->SetOffline(true);
+		Check("unrecorded first: offline does not trust it", offline->Snapshot("bare-org/model", ["config.json"], Fixture->Commit()) = Nil);
+		Check("unrecorded first: and no ref leads there", <>File->Exists("{$repo_dir}/refs/main"));
+	}
+
+	# the id of a process that has ended and whose parent, alive for some seconds more, has
+	# not collected it
+	function : Zombie(path : String) ~ Int {
+		Runtime->Command("sh -c 'sleep 0.2 & echo $! > {$path}; exec sleep 5' > /dev/null 2>&1 &");
+		Thread->Sleep(1000);
+		text := FileReader->ReadFile(path);
+		text := text ?? "0";
+		return text->Trim()->ToInt();
+	}
+
+	# --- folders made by several at once ---
+	method : Folders(root : String) ~ Nil {
+		makers := Vector->New()<Maker>;
+		for(i := 0; i < 8; i += 1;) {
+			maker := Maker->New("{$root}/folders", i);
+			makers->AddBack(maker);
+			maker->Execute(Nil);
+		};
+		failed := 0;
+		each(i : makers) {
+			makers->Get(i)->Join();
+			failed += makers->Get(i)->GetFailed();
+		};
+		if(failed > 0) {
+			"  folders not made: {$failed}"->PrintLine();
+		};
+		Check("folders: eight threads making the same ones, none fails", failed = 0);
+	}
+
+	# a client with its ref at the first commit
+	function : Started(root : String, name : String, said : Script, endpoint : String) ~ String {
+		cache := "{$root}/{$name}";
+		said->Says(Fixture->Commit());
+		OrderClient(cache, endpoint)->Snapshot("order-org/model", ["config.json"]);
+		return cache;
+	}
+
+	# what a lock file holds: the process, its machine and the system it runs
+	function : Owner(process : Int) ~ String {
+		system := Runtime->GetPlatform()->Has("Windows") ? "windows" : "posix";
+		return "{$process} {$TCPSocket->HostName()} {$system}";
+	}
+
+	function : OrderClient(cache : String, endpoint : String) ~ HubClient {
+		client := HubClient->New(cache);
+		client->SetEndpoint(endpoint);
+		client->SetToken(Nil);
+		client->SetOffline(false);
+		return client;
+	}
+
+	function : RefOf(cache : String) ~ String {
+		return "{$cache}/models--order-org--model/refs/main";
+	}
+
+	function : LocksOf(cache : String) ~ String {
+		return "{$cache}/.locks/models--order-org--model/resolve";
+	}
+
+	# the highest number in a folder of locks
+	function : HighestOf(locks : String) ~ Int {
+		highest := 0;
+		if(Directory->Exists(locks)) {
+			names := Directory->List(locks);
+			each(i : names) {
+				name := names[i];
+				dot := name->Find('.');
+				dash := name->Find('-');
+				end := dot < 0 ? dash : dot;
+				number := end < 0 ? name->ToInt() : name->SubString(end)->ToInt();
+				if(number > highest) {
+					highest := number;
+				};
+			};
+		};
+		return highest;
+	}
+
+	method : WholeWrites(root : String) ~ Nil {
+		# --- a write that stores only part of the text does not replace a file ---
+		whole := "{$root}/whole.txt";
+		Write(whole, "good");
+		# a file write stops at a NUL, as a full disk stops one, and reports nothing
+		part := "0123";
+		part->Append('\0');
+		part->Append("456");
+		Check("whole: a write that stores part is reported", <>HubClient->WriteText(whole, part));
+		nothing := "";
+		nothing->Append('\0');
+		nothing->Append('x');
+		Check("whole: so is one that stores nothing", <>HubClient->WriteText(whole, nothing));
+		Check("whole: the file keeps what it had", Holds(whole, "good"));
+		Check("whole: a whole write replaces it", HubClient->WriteText(whole, "new") & Holds(whole, "new"));
+	}
+
+	method : UnreadableTime(hub : HubClient, offline : HubClient, config : String) ~ Nil {
+		altered := Fixture->Config()->ReplaceAll("bert", "BERT");
+		# --- a file time the VM cannot read ---
+		hub->SetOffline(false);
+		SetModified(config, 0);
+		Check("1970: the setup", TimeFails(config));
+		Check("1970: offline serves the unchanged file", offline->Snapshot("test-org/tiny-model", ["config.json"]) <> Nil);
+		Check("1970: online downloads nothing", hub->Snapshot("test-org/tiny-model", ["config.json"]) <> Nil & hub->GetDownloadCount() = 0);
+		Write(config, altered);
+		SetModified(config, 0);
+		Check("1970: offline refuses a changed one", offline->Snapshot("test-org/tiny-model", ["config.json"]) = Nil);
+		Check("1970: online downloads it again", hub->Snapshot("test-org/tiny-model", ["config.json"]) <> Nil & Holds(config, Fixture->Config()));
 	}
 
 	method : Finish(root : String) ~ Nil {
@@ -361,6 +1809,63 @@ class AiHubClient {
 		writer := FileWriter->New(path);
 		writer->WriteString(text);
 		writer->Close();
+	}
+
+	function : WriteBytes(path : String, bytes : Byte[]) ~ Nil {
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(bytes);
+		writer->Close();
+	}
+
+	function : Holds(path : String, text : String) ~ Bool {
+		if(<>File->Exists(path)) {
+			return false;
+		};
+		found := FileReader->ReadFile(path);
+		return found <> Nil & found->Equals(text);
+	}
+
+	# a file's modification time, in seconds since 1970
+	function : ModifiedSecond(path : String) ~ Int {
+		return File->ModifiedTime(path, true)->GetUnixTime();
+	}
+
+	function : TimeFails(path : String) ~ Bool {
+		failed := false;
+		try {
+			File->ModifiedTime(path, true);
+		}
+		on(e : Error) {
+			failed := true;
+		};
+		return failed;
+	}
+
+	# sets a file's modification time, with the system's own tools
+	function : SetModified(path : String, seconds : Int) ~ Nil {
+		command : String;
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			command := "powershell -NoProfile -Command \"(Get-Item -LiteralPath '{$path}').LastWriteTimeUtc = [DateTimeOffset]::FromUnixTimeSeconds({$seconds}).UtcDateTime\"";
+		}
+		else {
+			date := System.Time.Date->New(seconds, true);
+			stamp := Padded(date->GetYear()) + Padded(date->GetMonth()) + Padded(date->GetDay()) + Padded(date->GetHours()) + Padded(date->GetMinutes());
+			stamp += "." + Padded(date->GetSeconds());
+			command := "TZ=UTC touch -m -t {$stamp} '{$path}'";
+		};
+		Runtime->Command(command);
+	}
+
+	function : Padded(value : Int) ~ String {
+		return value < 10 ? "0{$value}" : "{$value}";
+	}
+
+	# returns just after the clock's second changes
+	function : AwaitNewSecond() ~ Nil {
+		start := System.Time.Date->New(true)->GetUnixTime();
+		while(System.Time.Date->New(true)->GetUnixTime() = start) {
+			Thread->Sleep(10);
+		};
 	}
 
 	function : FreePort() ~ Int {

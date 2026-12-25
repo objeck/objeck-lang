@@ -1,0 +1,1520 @@
+# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,net,net_server,json,cipher,misc
+# TIMEOUT: 900
+#~
+Every good reply of ai_bad_server_test, whole and streamed, with every JSON node of it changed in turn:
+to another type, to null, removed, to an empty string, object or list, and to a huge or a negative number;
+every item of a list, and every event of a stream, is also given twice. Then, since some faults take two
+changes: each whole text reply with its reason for ending taken away is hollowed out node by node, and each
+stream is given two calls, under one id and under two.
+Tool-call replies with the optional ids filled in, and streams that call a tool, are swept the same way.
+Each changed reply is read by the agent backends and the OpenAI, Anthropic, Gemini and Ollama libraries,
+and what comes out is held to these rules.
+
+1. A failure gives a reason.
+2. A success gives what the good reply gives: the same text, reason for ending, tool calls (id, name,
+   arguments) and token counts.
+3. Or it differs in a way the provider's protocol explains: those are listed in Allowed, each with why.
+4. Whatever Allowed says, no token count is below 0.
+5. Whatever Allowed says, no call is made the good reply does not make: no more calls, no other name, and
+   no other arguments unless the change was to the arguments themselves, which are the model's own data. A
+   call handed out with no arguments at all is one a loop answers as invalid, and does not run.
+6. Whatever Allowed says, a success with no text and no tool call keeps the reply's own reason for ending.
+7. Two calls under one id are refused; under two ids they are two calls.
+
+A whole event missing from a stream is not a change of a node, and is not tried here: no protocol here
+numbers its pieces but OpenAI's responses. Any argument to the program prints every difference allowed.
+
+The OpenAI and Ollama libraries' replies, and every stream, come from a loopback server, so they are read as a
+client gets them. The other whole replies are read by the parsers their clients use, with no server. OpenAI's
+public ParseResponse and ParseCompletion are not swept: they read a well-made body that holds nothing, which
+openai_parse_test expects of them.
+~#
+use API.Agent;
+use Data.JSON;
+use Collection, System.IO.Net, System.IO.Filesystem;
+# for the classes the generic results hold
+use API.Google.Gemini, API.OpenAI.Chat, API.Anthropic;
+
+# what a reply came to
+class Seen {
+	@ok : Bool;
+	@reason : String;
+	@text : String;
+	@stop : String;
+	@calls : Vector<String>;
+	@input : Int;
+	@output : Int;
+
+	New(reason : String) {
+		@reason := reason;
+		@text := "";
+		@stop := "";
+		@calls := Vector->New()<String>;
+	}
+
+	New(text : String, stop : String, input : Int, output : Int) {
+		@ok := true;
+		@text := text;
+		@text := @text ?? "";
+		@stop := stop;
+		@stop := @stop ?? "";
+		@input := input;
+		@output := output;
+		@calls := Vector->New()<String>;
+	}
+
+	method : public : Call(id : String, name : String, arguments : String) ~ Nil {
+		id := id ?? "(no id)";
+		name := name ?? "(no name)";
+		arguments := arguments ?? "(none)";
+		@calls->AddBack("{$id}|{$name}|{$arguments}");
+	}
+
+	method : public : IsOk() ~ Bool { return @ok; }
+	method : public : GetReason() ~ String { return @reason; }
+	method : public : GetText() ~ String { return @text; }
+	method : public : GetStop() ~ String { return @stop; }
+	method : public : GetCalls() ~ Vector<String> { return @calls; }
+	method : public : GetInput() ~ Int { return @input; }
+	method : public : GetOutput() ~ Int { return @output; }
+
+	method : public : AllCalls() ~ String {
+		all := "";
+		each(i : @calls) {
+			one := @calls->Get(i);
+			all += "[{$one}]";
+		};
+		return all;
+	}
+
+	method : public : Show() ~ String {
+		if(<>@ok) {
+			return "failed";
+		};
+		calls := AllCalls();
+		return "text='{$@text}' stop='{$@stop}' calls={$calls} counts={$@input},{$@output}";
+	}
+}
+
+# a node of a reply, and the reply written with it changed
+class Change {
+	consts Kind {
+		OTHER_TYPE := 0,
+		NULL := 1,
+		REMOVED := 2,
+		EMPTY_TEXT := 3,
+		EMPTY_OBJECT := 4,
+		EMPTY_LIST := 5,
+		HUGE := 6,
+		NEGATIVE := 7,
+		TWICE := 8,
+		COUNT := 9
+	}
+
+	function : Name(kind : Int) ~ String {
+		names := ["another type", "null", "removed", "an empty string", "an empty object", "an empty list", "a huge number", "a negative number", "given twice"];
+		return names[kind];
+	}
+
+	# the path of every node, the whole reply's being ""
+	function : Paths(json : JsonElement, path : String, paths : Vector<String>) ~ Nil {
+		paths->AddBack(path);
+		if(json->GetType() = JsonElement->JsonType->OBJECT) {
+			names := json->GetNames();
+			each(i : names) {
+				name := names->Get(i)->As(String);
+				Paths(json->Get(name), Under(path, name), paths);
+			};
+		}
+		else if(json->GetType() = JsonElement->JsonType->ARRAY) {
+			for(i := 0; i < json->Size(); i += 1;) {
+				Paths(json->Get(i), Under(path, i->ToString()), paths);
+			};
+		};
+	}
+
+	function : Under(path : String, name : String) ~ String {
+		return path->Size() = 0 ? name : "{$path}.{$name}";
+	}
+
+	# the reply with the node at 'target' changed, Nil when the change would leave it as it was
+	function : Apply(json : JsonElement, target : String, kind : Int) ~ String {
+		was := json->ToString();
+		now := Write(json, "", target, kind);
+		now := now ?? "";
+		return now->Equals(was) ? Nil : now;
+	}
+
+	# Nil for a node that is removed
+	function : private : Write(json : JsonElement, path : String, target : String, kind : Int) ~ String {
+		if(path->Equals(target)) {
+			return Instead(json, kind);
+		};
+
+		type := json->GetType();
+		if(type = JsonElement->JsonType->OBJECT) {
+			out := "{";
+			names := json->GetNames();
+			first := true;
+			each(i : names) {
+				name := names->Get(i)->As(String);
+				value := Write(json->Get(name), Under(path, name), target, kind);
+				if(value <> Nil) {
+					if(<>first) {
+						out += ",";
+					};
+					first := false;
+					out += "\"{$name}\":{$value}";
+				};
+			};
+			out += "}";
+			return out;
+		};
+
+		if(type = JsonElement->JsonType->ARRAY) {
+			out := "[";
+			first := true;
+			for(i := 0; i < json->Size(); i += 1;) {
+				# only an item of a list can be given twice
+				if(kind = Kind->TWICE & Under(path, i->ToString())->Equals(target)) {
+					if(<>first) {
+						out += ",";
+					};
+					first := false;
+					item := json->Get(i)->ToString();
+					out += "{$item},{$item}";
+					continue;
+				};
+				value := Write(json->Get(i), Under(path, i->ToString()), target, kind);
+				if(value <> Nil) {
+					if(<>first) {
+						out += ",";
+					};
+					first := false;
+					out += value;
+				};
+			};
+			out += "]";
+			return out;
+		};
+
+		return json->ToString();
+	}
+
+	function : private : Instead(json : JsonElement, kind : Int) ~ String {
+		if(kind = Kind->TWICE) {
+			return json->ToString();
+		};
+
+		type := json->GetType();
+		if(kind = Kind->OTHER_TYPE) {
+			if(type = JsonElement->JsonType->STRING) {
+				return "42";
+			};
+			if(type = JsonElement->JsonType->NUMBER) {
+				return "\"7\"";
+			};
+			return "\"x\"";
+		};
+		if(kind = Kind->NULL) {
+			return "null";
+		};
+		if(kind = Kind->REMOVED) {
+			return Nil;
+		};
+		if(kind = Kind->EMPTY_TEXT) {
+			return "\"\"";
+		};
+		if(kind = Kind->EMPTY_OBJECT) {
+			return "{}";
+		};
+		if(kind = Kind->EMPTY_LIST) {
+			return "[]";
+		};
+		if(kind = Kind->HUGE) {
+			return "9223372036854775807";
+		};
+		return "-5";
+	}
+}
+
+# the one reply the server gives next
+class Served {
+	@reply : static : Byte[];
+
+	function : Set(type : String, body : String) ~ Nil {
+		length := body->ToByteArray()->Size();
+		@reply := "HTTP/1.1 200 OK\r\nContent-Type: {$type}\r\nConnection: close\r\nContent-Length: {$length}\r\n\r\n{$body}"->ToByteArray();
+	}
+
+	function : Get() ~ Byte[] { return @reply; }
+}
+
+class Server from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("sweep-server");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			reply := Served->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+class AiMutationTest {
+	# the wire formats, numbered as ai_bad_server_test numbers them
+	consts Dialect {
+		RESPONSES := 0,
+		CHAT := 1,
+		ANTHROPIC := 2,
+		GEMINI := 3,
+		OLLAMA := 4
+	}
+
+	# who reads them
+	consts Surface {
+		OPENAI_RESPONSES := 0,
+		OPENAI_CHAT := 1,
+		ANTHROPIC := 2,
+		GEMINI := 3,
+		OLLAMA := 4,
+		AGENT_OPENAI := 5,
+		AGENT_ANTHROPIC := 6,
+		AGENT_GEMINI := 7,
+		AGENT_OLLAMA := 8,
+		STREAM_OPENAI_RESPONSES := 9,
+		STREAM_OPENAI_CHAT := 10,
+		STREAM_ANTHROPIC := 11,
+		STREAM_GEMINI := 12,
+		STREAM_OLLAMA := 13,
+		COUNT := 14
+	}
+
+	# what differs from the good reply's outcome
+	consts Differs {
+		TEXT := 1,
+		STOP := 2,
+		CALLS := 4,
+		COUNTS := 8
+	}
+
+	@failures : static : Int;
+	@checks : static : Int;
+	@verbose : static : Bool;
+	@port : static : Int;
+	@cert : static : String;
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@verbose := args->Size() > 0;
+		@cert := "ai-mutation-{$Runtime->GetProcessId()}-cert.pem";
+		key_file := "ai-mutation-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key_file)) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+
+		secure := TCPSecureSocketServer->New(@cert, key_file, "", 0);
+		if(<>secure->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@port := secure->GetPort();
+		Server->New(secure)->Execute(Nil);
+
+		port := @port;
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetCertificate(@cert);
+		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
+		API.Google.Gemini.EndPoint->SetCertificate(@cert);
+		API.Ollama.EndPoint->SetHost("https://localhost:{$port}");
+		API.Ollama.EndPoint->SetCertificate(@cert);
+
+		for(surface := 0; surface < Surface->COUNT->As(Int); surface += 1;) {
+			before := @failures;
+			tried := @checks;
+			dialect := DialectOf(surface);
+			if(surface >= Surface->STREAM_OPENAI_RESPONSES->As(Int)) {
+				SweepStream(surface, Events(dialect), "text stream");
+				SweepStream(surface, ToolEvents(dialect), "tool stream");
+				SweepTwoCalls(surface);
+			}
+			else {
+				SweepWhole(surface, GoodReply(dialect), "text reply");
+				SweepWhole(surface, ToolReply(dialect), "tool reply");
+				numbered := NumberedReply(dialect);
+				if(numbered <> Nil) {
+					SweepWhole(surface, numbered, "tool reply with ids");
+				};
+				SweepHollow(surface);
+				if(surface >= Surface->AGENT_OPENAI->As(Int)) {
+					SweepCutOff(surface);
+				};
+			};
+			name := SurfaceName(surface);
+			made := @checks - tried;
+			failed := @failures - before;
+			"{$name}: {$made} changed replies, {$failed} against the rules"->PrintLine();
+		};
+
+		SweepInteraction();
+
+		File->Delete(@cert);
+		File->Delete(key_file);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} changed replies broke a rule"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ai_mutation_test ({$@checks} changed replies)"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	function : SweepWhole(surface : Int, good : String, which : String) ~ Nil {
+		json := JsonParser->TextToElement(good);
+		expected := Whole(surface, json->ToString());
+		if(<>expected->IsOk()) {
+			name := SurfaceName(surface);
+			reason := expected->GetReason();
+			"  [FAIL] {$name}, the good {$which} is refused: {$reason}"->PrintLine();
+			@failures += 1;
+			return;
+		};
+
+		uncounted := Uncounted(DialectOf(surface), good);
+		paths := Vector->New()<String>;
+		Change->Paths(json, "", paths);
+		each(p : paths) {
+			path := paths->Get(p);
+			broke := "";
+			sample := "";
+			for(kind := 0; kind < Change->Kind->COUNT->As(Int); kind += 1;) {
+				body := Change->Apply(json, path, kind);
+				if(body <> Nil) {
+					seen := Whole(surface, body);
+					@checks += 1;
+					wrong := Judge(surface, path, kind, expected, seen, JsonParser->TextToElement(body), uncounted);
+					if(wrong <> Nil) {
+						@failures += 1;
+						name := Change->Name(kind);
+						broke += "{$name}; ";
+						sample := wrong;
+					};
+				};
+			};
+			if(broke->Size() > 0) {
+				name := SurfaceName(surface);
+				"  [FAIL] {$name}, {$which}, '{$path}': {$broke}-- {$sample}"->PrintLine();
+			};
+		};
+	}
+
+	function : SweepStream(surface : Int, events : Vector<String>, which : String) ~ Nil {
+		dialect := DialectOf(surface);
+		end := dialect = Dialect->CHAT->As(Int) ? "data: [DONE]\n\n" : "";
+		whole := "";
+		each(i : events) {
+			whole += events->Get(i);
+		};
+		expected := Streamed(surface, whole + end);
+		if(<>expected->IsOk()) {
+			name := SurfaceName(surface);
+			reason := expected->GetReason();
+			"  [FAIL] {$name}, the good {$which} is refused: {$reason}"->PrintLine();
+			@failures += 1;
+			return;
+		};
+
+		each(at : events) {
+			event := events->Get(at);
+			# the JSON of an event is all from its first brace to the end of that line
+			first := event->Find('{');
+			last := event->Find(first, "\n");
+			head := event->SubString(first);
+			tail := event->SubString(last, event->Size() - last);
+			json := JsonParser->TextToElement(event->SubString(first, last - first));
+
+			uncounted := Uncounted(dialect, whole);
+			repeated := "";
+			each(i : events) {
+				repeated += events->Get(i);
+				if(i = at) {
+					repeated += events->Get(i);
+				};
+			};
+			again := Streamed(surface, repeated + end);
+			@checks += 1;
+			wrong := Judge(surface, "", Change->Kind->TWICE, expected, again, Nil, uncounted);
+			if(wrong <> Nil) {
+				@failures += 1;
+				name := SurfaceName(surface);
+				"  [FAIL] {$name}, {$which}, event {$at} given twice -- {$wrong}"->PrintLine();
+			};
+
+			paths := Vector->New()<String>;
+			Change->Paths(json, "", paths);
+			each(p : paths) {
+				path := paths->Get(p);
+				broke := "";
+				sample := "";
+				for(kind := 0; kind < Change->Kind->COUNT->As(Int); kind += 1;) {
+					# a whole event that is not there is not a node that was changed
+					skip := path->Size() = 0 & kind = Change->Kind->REMOVED;
+					data : String := Nil;
+					if(<>skip) {
+						data := Change->Apply(json, path, kind);
+					};
+					if(data <> Nil) {
+						body := "";
+						each(i : events) {
+							body += i = at ? head + data + tail : events->Get(i);
+						};
+						seen := Streamed(surface, body + end);
+						@checks += 1;
+						wrong := Judge(surface, path, kind, expected, seen, Nil, uncounted);
+						if(wrong <> Nil) {
+							@failures += 1;
+							name := Change->Name(kind);
+							broke += "{$name}; ";
+							sample := wrong;
+						};
+					};
+				};
+				if(broke->Size() > 0) {
+					name := SurfaceName(surface);
+					"  [FAIL] {$name}, {$which}, event {$at}, '{$path}': {$broke}-- {$sample}"->PrintLine();
+				};
+			};
+		};
+	}
+
+	# whether a call given twice is two calls: it is where a call may come without an id, and did
+	function : Uncounted(dialect : Int, good : String) ~ Bool {
+		return (dialect = Dialect->GEMINI->As(Int) | dialect = Dialect->OLLAMA->As(Int)) & good->Find("\"g1\"") < 0 & good->Find("\"o1\"") < 0;
+	}
+
+	# a text reply with no reason for ending, then emptied of what it says: no such thing is an answer
+	function : SweepHollow(surface : Int) ~ Nil {
+		dialect := DialectOf(surface);
+		good := JsonParser->TextToElement(GoodReply(dialect))->ToString();
+		reasons := ["status", "choices.0.finish_reason", "stop_reason", "candidates.0.finishReason", "done_reason"];
+		bases := Vector->New()<String>;
+		bases->AddBack(Change->Apply(JsonParser->TextToElement(good), reasons[dialect], Change->Kind->REMOVED));
+		if(dialect = Dialect->GEMINI->As(Int)) {
+			bases->AddBack(good->ReplaceAll("\"STOP\"", "\"FINISH_REASON_UNSPECIFIED\""));
+		};
+
+		each(b : bases) {
+			json := JsonParser->TextToElement(bases->Get(b));
+			paths := Vector->New()<String>;
+			Change->Paths(json, "", paths);
+			each(p : paths) {
+				path := paths->Get(p);
+				broke := "";
+				for(kind := 0; kind < Change->Kind->COUNT->As(Int); kind += 1;) {
+					# the changes that leave something empty, and the other type
+					body : String := Nil;
+					if(<>OfUsage(path) & (Absent(kind) | kind = Change->Kind->OTHER_TYPE)) {
+						body := Change->Apply(json, path, kind);
+					};
+					if(body <> Nil) {
+						seen := Whole(surface, body);
+						@checks += 1;
+						if(seen->IsOk() & seen->GetText()->Size() = 0 & seen->GetCalls()->Size() = 0) {
+							@failures += 1;
+							name := Change->Name(kind);
+							broke += "{$name}; ";
+						};
+					};
+				};
+				if(broke->Size() > 0) {
+					name := SurfaceName(surface);
+					"  [FAIL] {$name}, hollowed reply, '{$path}': {$broke}-- an empty success with no reason for ending"->PrintLine();
+				};
+			};
+		};
+	}
+
+	# Gemini's other whole reply, an interaction, whose status is its reason for ending: hollowed out without one, and
+	# with a call given twice
+	# an agent backend hands out no call from a reply its provider stopped, whatever else the reply holds
+	function : SweepCutOff(surface : Int) ~ Nil {
+		dialect := DialectOf(surface);
+		# the Responses API has no backend; its place here is not reached
+		members := ["status", "finish_reason", "stop_reason", "finishReason", "done_reason"];
+		said := ["completed", "tool_calls", "tool_use", "STOP", "stop"];
+		stops := ["", "content_filter length model_length abort", "refusal max_tokens model_context_window_exceeded new_reason",
+			"SAFETY MAX_TOKENS RECITATION BLOCKLIST PROHIBITED_CONTENT SPII LANGUAGE OTHER MALFORMED_FUNCTION_CALL", "length load unload new_reason"];
+		good := ToolReply(dialect);
+		member := "\"{$members[dialect]}\":\"{$said[dialect]}\"";
+		name := SurfaceName(surface);
+		reasons := stops[dialect]->Split(" ");
+		each(i : reasons) {
+			reason := reasons[i];
+			body := good->ReplaceAll(member, "\"{$members[dialect]}\":\"{$reason}\"");
+			seen := Whole(surface, body);
+			@checks += 1;
+			if(body->Equals(good)) {
+				@failures += 1;
+				"  [FAIL] {$name}, {$reason}: the reply was not changed"->PrintLine();
+			}
+			else if(seen->IsOk()) {
+				made := seen->GetCalls()->Size();
+				if(made > 0) {
+					@failures += 1;
+					"  [FAIL] {$name}, a reply stopped for '{$reason}' hands out a call"->PrintLine();
+				};
+			};
+		};
+	}
+
+	function : SweepInteraction() ~ Nil {
+		text := "{\"id\":\"v1\",\"model\":\"m\",\"steps\":[{\"type\":\"thought\",\"signature\":\"c2ln\"},{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}]}";
+		json := JsonParser->TextToElement(text);
+		before := @failures;
+		tried := @checks;
+
+		paths := Vector->New()<String>;
+		Change->Paths(json, "", paths);
+		each(p : paths) {
+			path := paths->Get(p);
+			for(kind := 0; kind < Change->Kind->COUNT->As(Int); kind += 1;) {
+				body : String := Nil;
+				if(Absent(kind) | kind = Change->Kind->OTHER_TYPE) {
+					body := Change->Apply(json, path, kind);
+				};
+				if(body <> Nil) {
+					interaction := API.Google.Gemini.Interaction->ParseInteraction(body);
+					@checks += 1;
+					if(interaction <> Nil) {
+						words := interaction->GetText();
+						if(words = Nil | words->Size() = 0) {
+							@failures += 1;
+							name := Change->Name(kind);
+							"  [FAIL] Gemini interaction, '{$path}', {$name}: an empty success with no status"->PrintLine();
+						};
+					};
+				};
+			};
+		};
+
+		call := "{\"type\":\"function_call\",\"id\":\"c1\",\"name\":\"f\",\"arguments\":{}}";
+		@checks += 1;
+		if(API.Google.Gemini.Interaction->ParseInteraction("{\"id\":\"v1\",\"status\":\"requires_action\",\"steps\":[{$call},{$call}]}") <> Nil) {
+			@failures += 1;
+			"  [FAIL] Gemini interaction, two calls with one id are accepted"->PrintLine();
+		};
+
+		# an interaction is the model's, whole or streamed, or says nothing of whose it is
+		speakers := ["", "\"role\":\"model\",", "\"role\":\"user\",", "\"role\":\"assistant\","];
+		each(i : speakers) {
+			named := speakers[i];
+			whole := API.Google.Gemini.Interaction->ParseInteraction("{\"id\":\"v1\",{$named}\"status\":\"requires_action\",\"steps\":[{$call}]}");
+			@checks += 1;
+			if(<>(i < 2 ? whole <> Nil : whole = Nil)) {
+				@failures += 1;
+				"  [FAIL] Gemini interaction, speaker {$i}: the whole reply"->PrintLine();
+			};
+
+			events := "data: {\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"v1\",{$named}\"status\":\"in_progress\"}}\n\n";
+			events += "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{$call}}\n\n";
+			events += "data: {\"event_type\":\"step.stop\",\"index\":0}\n\n";
+			events += "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"v1\",{$named}\"status\":\"requires_action\"}}\n\n";
+			API.Google.Gemini.EndPoint->SetLastError(Nil);
+			Served->Set("text/event-stream", events);
+			stream := API.Google.Gemini.Interaction->Stream(API.Google.Gemini.InteractionRequest->New("m")->SetInput("hi"), "k");
+			streamed : API.Google.Gemini.Interaction := Nil;
+			if(stream <> Nil) {
+				while(stream->HasNext()) {
+					stream->Next();
+				};
+				if(API.Google.Gemini.EndPoint->GetLastError() = Nil) {
+					streamed := stream->GetInteraction();
+				};
+			};
+			@checks += 1;
+			if(<>(i < 2 ? streamed <> Nil : streamed = Nil)) {
+				@failures += 1;
+				"  [FAIL] Gemini interaction, speaker {$i}: the stream"->PrintLine();
+			};
+		};
+
+		made := @checks - tried;
+		failed := @failures - before;
+		"Gemini interaction: {$made} changed replies, {$failed} against the rules"->PrintLine();
+	}
+
+	# a stream with two calls: under one id it is refused, under two it holds both
+	function : SweepTwoCalls(surface : Int) ~ Nil {
+		dialect := DialectOf(surface);
+		ids := ["call_1", "call_1", "toolu_1", "g1", "o1"];
+		end := dialect = Dialect->CHAT->As(Int) ? "data: [DONE]\n\n" : "";
+		each(i : 2) {
+			second := i = 0 ? ids[dialect] : "second";
+			events := TwoCallEvents(dialect, ids[dialect], second);
+			body := "";
+			each(e : events) {
+				body += events->Get(e);
+			};
+			seen := Streamed(surface, body + end);
+			@checks += 1;
+			right := i = 0 ? <>seen->IsOk() : seen->IsOk() & seen->GetCalls()->Size() = 2;
+			if(<>right) {
+				@failures += 1;
+				name := SurfaceName(surface);
+				shown := seen->Show();
+				reason := seen->IsOk() ? "" : seen->GetReason();
+				first := ids[dialect];
+				"  [FAIL] {$name}, two calls under the ids '{$first}' and '{$second}': {$shown} {$reason}"->PrintLine();
+			};
+		};
+	}
+
+	# ---- the rules ----
+
+	# why an outcome breaks a rule, or Nil. 'reply' is the changed whole reply, Nil for a stream
+	function : Judge(surface : Int, path : String, kind : Int, good : Seen, seen : Seen, reply : JsonElement, uncounted : Bool) ~ String {
+		if(<>seen->IsOk()) {
+			reason := seen->GetReason();
+			if(reason = Nil | reason->Size() = 0 | reason->Equals("<none>")) {
+				return "failed with no reason";
+			};
+			return Nil;
+		};
+
+		shown := seen->Show();
+		if(seen->GetInput() < 0 | seen->GetOutput() < 0) {
+			return "a count below 0: {$shown}";
+		};
+
+		differs := 0;
+		text := seen->GetText();
+		if(<>text->Equals(good->GetText())) {
+			differs += Differs->TEXT;
+		};
+		stop := seen->GetStop();
+		if(<>stop->Equals(good->GetStop())) {
+			differs += Differs->STOP;
+		};
+		calls := seen->AllCalls();
+		if(<>calls->Equals(good->AllCalls())) {
+			differs += Differs->CALLS;
+		};
+		if(seen->GetInput() <> good->GetInput() | seen->GetOutput() <> good->GetOutput()) {
+			differs += Differs->COUNTS;
+		};
+		if(differs = 0) {
+			return Nil;
+		};
+
+		dialect := DialectOf(surface);
+		made := seen->GetCalls();
+		if(made->Size() > good->GetCalls()->Size() & <>(kind = Change->Kind->TWICE & uncounted)) {
+			return "more calls than the good reply has: {$shown}";
+		};
+		each(i : made) {
+			call := made->Get(i);
+			if(<>call->EndsWith("|(none)") & <>Has(good->GetCalls(), call)) {
+				if(<>SameButId(good->GetCalls(), call) & <>(AtArguments(dialect, path) & SameName(good->GetCalls(), call))) {
+					return "a call the good reply does not make: {$shown}";
+				};
+			};
+		};
+
+		if(text->Size() = 0 & made->Size() = 0) {
+			stated := reply <> Nil ? Stated(dialect, reply) : stop->Size() > 0;
+			if(<>stated) {
+				return "an empty success with no reason for ending: {$shown}";
+			};
+		};
+
+		why := Allowed(surface, path, kind, differs, good, seen);
+		if(kind = Change->Kind->TWICE) {
+			why := Repeated(differs, good, seen, uncounted);
+		};
+		if(why = Nil) {
+			return "{$shown}";
+		};
+		if(@verbose) {
+			name := SurfaceName(surface);
+			change := Change->Name(kind);
+			"    {$name}, '{$path}', {$change}: {$why}"->PrintLine();
+		};
+		return Nil;
+	}
+
+	function : Has(all : Vector<String>, one : String) ~ Bool {
+		each(i : all) {
+			if(all->Get(i)->Equals(one)) {
+				return true;
+			};
+		};
+		return false;
+	}
+
+	# the same name and arguments, under another id
+	function : SameButId(all : Vector<String>, one : String) ~ Bool {
+		rest := one->SubString(one->Find('|'), one->Size() - one->Find('|'));
+		each(i : all) {
+			call := all->Get(i);
+			if(call->EndsWith(rest)) {
+				return true;
+			};
+		};
+		return false;
+	}
+
+	function : SameName(all : Vector<String>, one : String) ~ Bool {
+		name := one->Split("|")[1];
+		each(i : all) {
+			call := all->Get(i);
+			if(call->Split("|")[1]->Equals(name)) {
+				return true;
+			};
+		};
+		return false;
+	}
+
+	# ---- where a change was made ----
+
+	# whether the node is a call's arguments, or in them
+	function : AtArguments(dialect : Int, path : String) ~ Bool {
+		if(dialect = Dialect->ANTHROPIC->As(Int)) {
+			return Within(path, "content.1.input") | path->Equals("delta.partial_json") | Within(path, "content_block.input");
+		};
+		if(dialect = Dialect->GEMINI->As(Int)) {
+			return Within(path, "candidates.0.content.parts.1.functionCall.args") | Within(path, "candidates.0.content.parts.0.functionCall.args");
+		};
+		if(dialect = Dialect->OLLAMA->As(Int)) {
+			return Within(path, "message.tool_calls.0.function.arguments");
+		};
+		return path->EndsWith(".arguments") | path->Equals("delta");
+	}
+
+	function : Within(path : String, node : String) ~ Bool {
+		return path->Equals(node) | path->StartsWith("{$node}.");
+	}
+
+	function : OfUsage(path : String) ~ Bool {
+		return path->Find("usage") > -1 | path->Equals("prompt_eval_count") | path->Equals("eval_count");
+	}
+
+	function : OfReason(path : String) ~ Bool {
+		return path->Equals("status") | path->Equals("choices.0.finish_reason") | path->Equals("stop_reason")
+			| path->Equals("candidates.0.finishReason") | path->Equals("done_reason");
+	}
+
+	# whether the node is in what a whole reply says: its text and its calls
+	function : OfContent(dialect : Int, path : String) ~ Bool {
+		roots := ["output", "choices.0.message", "content", "candidates.0.content", "message"];
+		return Within(path, roots[dialect]);
+	}
+
+	# whether the node is in what a piece of a stream says, or is the piece
+	function : OfPiece(dialect : Int, path : String) ~ Bool {
+		if(dialect = Dialect->CHAT->As(Int)) {
+			return path->Size() = 0 | Within(path, "choices");
+		};
+		if(dialect = Dialect->ANTHROPIC->As(Int)) {
+			return Within(path, "delta");
+		};
+		if(dialect = Dialect->GEMINI->As(Int)) {
+			return path->Size() = 0 | Within(path, "candidates");
+		};
+		if(dialect = Dialect->OLLAMA->As(Int)) {
+			return Within(path, "message");
+		};
+		return false;
+	}
+
+	# a change that leaves a member as if it had not been sent
+	function : Absent(kind : Int) ~ Bool {
+		return kind = Change->Kind->NULL | kind = Change->Kind->REMOVED | kind = Change->Kind->EMPTY_TEXT
+			| kind = Change->Kind->EMPTY_OBJECT | kind = Change->Kind->EMPTY_LIST;
+	}
+
+	# whether 'some' is what is left of 'all' with a part taken out
+	function : PartOf(all : String, some : String) ~ Bool {
+		return some->Size() < all->Size() & (some->Size() = 0 | all->Find(some) > -1);
+	}
+
+	# ---- the differences a protocol explains ----
+
+	# why a list item or an event given twice may differ so, or Nil
+	function : Repeated(differs : Int, good : Seen, seen : Seen, uncounted : Bool) ~ String {
+		rest := differs;
+		if(seen->GetText()->Size() > good->GetText()->Size() & seen->GetText()->Find(good->GetText()) > -1) {
+			rest -= Differs->TEXT->As(Int);
+		};
+		if(seen->GetCalls()->Size() > good->GetCalls()->Size() & uncounted) {
+			rest -= Differs->CALLS->As(Int);
+		};
+		if(rest = 0) {
+			return "a list may hold two items of a kind, and both are said; two calls that give no id are two calls";
+		};
+		return Nil;
+	}
+
+	# why this difference is right, or Nil
+	function : Allowed(surface : Int, path : String, kind : Int, differs : Int, good : Seen, seen : Seen) ~ String {
+		dialect := DialectOf(surface);
+		backend := surface >= Surface->AGENT_OPENAI->As(Int) & surface <= Surface->AGENT_OLLAMA->As(Int);
+		streamed := surface >= Surface->STREAM_OPENAI_RESPONSES->As(Int);
+		calls_made := seen->GetCalls()->Size();
+		calls_due := good->GetCalls()->Size();
+
+		if(differs = Differs->COUNTS->As(Int) & OfUsage(path)) {
+			return "usage is bookkeeping, not the answer: a count that is not there or cannot be read is 0 (unknown), and a large one is what the server said";
+		};
+
+		if(differs = Differs->STOP->As(Int) & OfReason(path)) {
+			if(backend & seen->GetStop()->Equals("other")) {
+				return "a reason the backend does not know is 'other', never 'end'";
+			};
+			# the Gemini library's name for no reason
+			if(Absent(kind) & (seen->GetStop()->Size() = 0 | seen->GetStop()->Equals("FINISH_REASON_UNSPECIFIED"))) {
+				return "the reply holds its answer and states no reason (Ollama before done_reason, compatible servers): none is made up";
+			};
+		};
+
+		# arguments
+		if((differs = Differs->CALLS->As(Int) | differs = (Differs->CALLS->As(Int) + Differs->STOP->As(Int))) & calls_made = calls_due & AtArguments(dialect, path)) {
+			if(seen->AllCalls()->Find("|(none)]") > -1) {
+				return "the call is handed out with no arguments, and a loop answers it as invalid rather than running it";
+			};
+			if(dialect = Dialect->GEMINI->As(Int) & Absent(kind) & seen->AllCalls()->Find("|{}]") > -1) {
+				return "args is optional in Gemini's FunctionCall: a call without it has empty ones";
+			};
+			if(path->Size() > 0) {
+				return "the arguments of a call are the model's own data, and an empty object is a value they can have";
+			};
+		};
+
+		# an id the protocol does not require
+		if(differs = Differs->CALLS->As(Int) & calls_made = calls_due & path->EndsWith(".id") & Absent(kind)) {
+			if(dialect = Dialect->GEMINI->As(Int) | dialect = Dialect->OLLAMA->As(Int)) {
+				return "a call's id is optional here: without one it has none, or the backend numbers it";
+			};
+		};
+
+		# a piece of a stream
+		if(streamed & OfPiece(dialect, path)) {
+			if(differs = Differs->TEXT->As(Int) & PartOf(good->GetText(), seen->GetText())) {
+				if(Absent(kind)) {
+					return "a piece of a stream may carry nothing (a role alone, a usage chunk, an empty delta), and these pieces are not numbered";
+				};
+				if(path->Equals("choices.0.index") & kind = Change->Kind->HUGE) {
+					return "a piece is filed by its index: one for another choice is not part of the first";
+				};
+			};
+			if(Absent(kind) & calls_made < calls_due & (dialect = Dialect->GEMINI->As(Int) | dialect = Dialect->OLLAMA->As(Int))) {
+				return "a piece may carry no call: nothing counts the calls of a stream here";
+			};
+		};
+
+		# a whole reply with something taken out of what it says
+		if(<>streamed & OfContent(dialect, path) & Absent(kind)) {
+			if(differs = Differs->TEXT->As(Int) & PartOf(good->GetText(), seen->GetText())) {
+				return "a reply may hold no text (an empty list, null or \"\" content), and says why it ended";
+			};
+			# a list that lost an item is still a list: only a reason that says 'a tool was called' can tell
+			if(calls_made < calls_due & (dialect = Dialect->RESPONSES->As(Int) | dialect = Dialect->GEMINI->As(Int) | dialect = Dialect->OLLAMA->As(Int))) {
+				return "nothing in this protocol says how many items or calls a reply has: fewer is a reply that made fewer";
+			};
+			# a reply of the responses API with no items at all
+			if(dialect = Dialect->RESPONSES->As(Int) & seen->GetText()->Size() = 0 & calls_made = 0) {
+				return "a response that says what became of it may list no item";
+			};
+		};
+
+		return Nil;
+	}
+
+	# whether a whole reply still says why it ended
+	function : Stated(dialect : Int, reply : JsonElement) ~ Bool {
+		paths := ["status", "choices.0.finish_reason", "stop_reason", "candidates.0.finishReason", "done_reason"];
+		steps := paths[dialect]->Split(".");
+		node := reply;
+		each(i : steps) {
+			if(node <> Nil) {
+				if(node->GetType() = JsonElement->JsonType->OBJECT) {
+					node := node->Get(steps[i]);
+				}
+				else if(node->GetType() = JsonElement->JsonType->ARRAY & node->Size() > 0) {
+					node := node->Get(0);
+				}
+				else {
+					node := Nil;
+				};
+			};
+		};
+		if(node = Nil) {
+			return false;
+		};
+		if(node->GetType() <> JsonElement->JsonType->STRING) {
+			return false;
+		};
+		return node->GetString()->Size() > 0;
+	}
+
+	# ---- the surfaces ----
+
+	function : DialectOf(surface : Int) ~ Int {
+		if(surface >= Surface->STREAM_OPENAI_RESPONSES->As(Int)) {
+			return surface - Surface->STREAM_OPENAI_RESPONSES->As(Int);
+		};
+		if(surface = Surface->AGENT_OPENAI->As(Int)) {
+			return Dialect->CHAT->As(Int);
+		};
+		if(surface = Surface->AGENT_ANTHROPIC->As(Int)) {
+			return Dialect->ANTHROPIC->As(Int);
+		};
+		if(surface = Surface->AGENT_GEMINI->As(Int)) {
+			return Dialect->GEMINI->As(Int);
+		};
+		if(surface = Surface->AGENT_OLLAMA->As(Int)) {
+			return Dialect->OLLAMA->As(Int);
+		};
+		return surface;
+	}
+
+	function : SurfaceName(surface : Int) ~ String {
+		names := ["OpenAI responses", "OpenAI chat", "Anthropic", "Gemini", "Ollama",
+			"OpenAIBackend", "AnthropicBackend", "GeminiBackend", "OllamaBackend",
+			"OpenAI responses stream", "OpenAI chat stream", "Anthropic stream", "Gemini stream", "Ollama stream"];
+		return names[surface];
+	}
+
+	# a whole reply, read
+	function : Whole(surface : Int, body : String) ~ Seen {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		API.Anthropic.EndPoint->SetLastError(Nil);
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		API.Ollama.EndPoint->SetLastError(Nil);
+
+		if(surface = Surface->OPENAI_RESPONSES->As(Int)) {
+			Served->Set("application/json", body);
+			response := API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send("k");
+			if(response = Nil) {
+				return Seen->New(API.OpenAI.EndPoint->GetLastError());
+			};
+			return OfResponse(response);
+		};
+		if(surface = Surface->OPENAI_CHAT->As(Int)) {
+			Served->Set("application/json", body);
+			message := Pair->New("user", "hi")<String, String>;
+			completion := API.OpenAI.Chat.Completion->Complete("m", message, "k");
+			if(completion = Nil) {
+				return Seen->New(API.OpenAI.EndPoint->GetLastError());
+			};
+			return OfCompletion(completion);
+		};
+		if(surface = Surface->ANTHROPIC->As(Int)) {
+			reply : API.Anthropic.Reply := API.Anthropic.Reply->Parse(body);
+			if(reply = Nil) {
+				return Seen->New(API.Anthropic.EndPoint->GetLastError());
+			};
+			return OfAnthropic(reply);
+		};
+		if(surface = Surface->GEMINI->As(Int)) {
+			candidates := API.Google.Gemini.Model->ParseCandidates(body);
+			if(candidates = Nil) {
+				return Seen->New(API.Google.Gemini.EndPoint->GetLastError());
+			};
+			if(candidates->Size() = 0) {
+				return Seen->New(API.Google.Gemini.EndPoint->GetLastError());
+			};
+			return OfCandidate(candidates->Get(0));
+		};
+		if(surface = Surface->OLLAMA->As(Int)) {
+			return Ollama(body);
+		};
+		return Backend(surface, body);
+	}
+
+	function : Backend(surface : Int, body : String) ~ Seen {
+		reply : AgentReply;
+		error : String;
+		if(surface = Surface->AGENT_OPENAI->As(Int)) {
+			backend := OpenAIBackend->New("m", "k");
+			reply := backend->ParseBody(body);
+			error := backend->GetLastError();
+		}
+		else if(surface = Surface->AGENT_ANTHROPIC->As(Int)) {
+			backend := AnthropicBackend->New("m", "k");
+			reply := backend->ParseBody(body);
+			error := backend->GetLastError();
+		}
+		else if(surface = Surface->AGENT_GEMINI->As(Int)) {
+			backend := GeminiBackend->New("m", "k");
+			reply := backend->ParseBody(body);
+			error := backend->GetLastError();
+		}
+		else {
+			backend := OllamaBackend->New("m");
+			reply := backend->ParseBody(body);
+			error := backend->GetLastError();
+		};
+
+		if(reply = Nil) {
+			return Seen->New(error);
+		};
+		seen := Seen->New(reply->GetText(), reply->GetStopReason(), reply->GetInputTokens(), reply->GetOutputTokens());
+		calls := reply->GetToolCalls();
+		each(i : calls) {
+			given := calls->Get(i)->GetArguments();
+			arguments : String := Nil;
+			if(given <> Nil) {
+				arguments := given->ToString();
+			};
+			seen->Call(calls->Get(i)->GetId(), calls->Get(i)->GetName(), arguments);
+		};
+		return seen;
+	}
+
+	function : OfResponse(response : API.OpenAI.Responses.Response) ~ Seen {
+		usage := response->GetUsage();
+		input := 0;
+		output := 0;
+		if(usage <> Nil) {
+			input := usage->GetInputTokens();
+			output := usage->GetOutputTokens();
+		};
+		seen := Seen->New(response->GetText(), response->GetStatus(), input, output);
+		# from the reply's JSON: GetFunctionCalls is of Output, a name that does not resolve beside the other libraries
+		items := response->GetJson()->Get("output");
+		if(items <> Nil) {
+			for(i := 0; i < items->Size(); i += 1;) {
+				item := items->Get(i);
+				if(Word(item, "type") <> Nil) {
+					if(Word(item, "type")->Equals("function_call")) {
+						seen->Call(Word(item, "call_id"), Word(item, "name"), Word(item, "arguments"));
+					};
+				};
+			};
+		};
+		return seen;
+	}
+
+	# a member as text: a string's own, another value's JSON, Nil when it is not there
+	function : Word(json : JsonElement, name : String) ~ String {
+		if(json = Nil) {
+			return Nil;
+		};
+		if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+			return Nil;
+		};
+		member := json->Get(name);
+		if(member = Nil) {
+			return Nil;
+		};
+		if(member->GetType() = JsonElement->JsonType->STRING) {
+			return member->GetString();
+		};
+		return member->ToString();
+	}
+
+	function : OfCompletion(completion : API.OpenAI.Chat.Completion) ~ Seen {
+		text : String;
+		stop : String;
+		choice := completion->GetFirstChoice();
+		if(choice <> Nil) {
+			said := choice->GetMessage();
+			if(said <> Nil) {
+				text := said->GetSecond();
+			};
+			stop := choice->GetFinishReason();
+		};
+		input := 0;
+		output := 0;
+		usage := completion->GetUsage();
+		if(usage <> Nil) {
+			input := usage->GetInputTokens();
+			output := usage->GetOutputTokens();
+		};
+		seen := Seen->New(text, stop, input, output);
+		if(choice <> Nil) {
+			made := choice->GetToolCalls();
+			if(made <> Nil) {
+				each(i : made) {
+					seen->Call(made->Get(i)->GetId(), made->Get(i)->GetName(), made->Get(i)->GetArguments());
+				};
+			};
+		};
+		return seen;
+	}
+
+	function : OfAnthropic(reply : API.Anthropic.Reply) ~ Seen {
+		seen := Seen->New(reply->GetText(), reply->GetStopReason(), reply->GetInputTokens(), reply->GetOutputTokens());
+		made := reply->GetToolUses();
+		each(i : made) {
+			given := made->Get(i)->GetInput();
+			arguments : String := Nil;
+			if(given <> Nil) {
+				arguments := given->ToString();
+			};
+			seen->Call(made->Get(i)->GetId(), made->Get(i)->GetName(), arguments);
+		};
+		return seen;
+	}
+
+	function : OfCandidate(candidate : API.Google.Gemini.Candidate) ~ Seen {
+		input := 0;
+		output := 0;
+		usage := candidate->GetUsage();
+		if(usage <> Nil) {
+			input := usage->GetPromptTokens();
+			output := usage->GetCandidatesTokens();
+		};
+		seen := Seen->New(candidate->GetAllText(), candidate->GetFinishReason(), input, output);
+		made := candidate->GetFunctionCalls();
+		each(i : made) {
+			given := made->Get(i)->GetArgs();
+			arguments : String := Nil;
+			if(given <> Nil) {
+				arguments := given->ToString();
+			};
+			seen->Call(made->Get(i)->GetId(), made->Get(i)->GetName(), arguments);
+		};
+		return seen;
+	}
+
+	# the Ollama library's whole reply, through the server
+	function : Ollama(body : String) ~ Seen {
+		Served->Set("application/json", body);
+		chat : API.Ollama.Chat := API.Ollama.Chat->New("m", false);
+		text := chat->Send("hi");
+		if(text = Nil) {
+			return Seen->New(API.Ollama.EndPoint->GetLastError());
+		};
+		return OfOllama(chat->GetLastReply(), text, chat);
+	}
+
+	# the calls are read from the chat's history, where they go as the reply gave them ('ToolCall' alone is
+	# another library's name beside these)
+	function : OfOllama(reply : API.Ollama.Reply, text : String, chat : API.Ollama.Chat) ~ Seen {
+		seen := Seen->New(text, reply->GetDoneReason(), reply->GetPromptEvalCount(), reply->GetEvalCount());
+		count := reply->GetToolCalls()->Size();
+		if(count > 0) {
+			messages := chat->GetMessages();
+			made := messages->Get(messages->Size() - 1)->Get("tool_calls");
+			for(i := 0; i < count; i += 1;) {
+				call : JsonElement := Nil;
+				if(made <> Nil) {
+					call := made->Get(i)->Get("function");
+				};
+				id : String := Nil;
+				if(made <> Nil) {
+					id := Word(made->Get(i), "id");
+				};
+				given : JsonElement := Nil;
+				if(call <> Nil) {
+					given := call->Get("arguments");
+				};
+				arguments : String := Nil;
+				if(given <> Nil) {
+					arguments := given->ToString();
+				};
+				seen->Call(id, Word(call, "name"), arguments);
+			};
+		};
+		return seen;
+	}
+
+	# a streamed reply, read to its end
+	function : Streamed(surface : Int, body : String) ~ Seen {
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		API.Anthropic.EndPoint->SetLastError(Nil);
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		API.Ollama.EndPoint->SetLastError(Nil);
+		type := surface = Surface->STREAM_OLLAMA->As(Int) ? "application/x-ndjson" : "text/event-stream";
+		Served->Set(type, body);
+
+		if(surface = Surface->STREAM_OPENAI_RESPONSES->As(Int)) {
+			stream := API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Stream("k");
+			if(stream = Nil) {
+				return Seen->New(API.OpenAI.EndPoint->GetLastError());
+			};
+			response := stream->GetResponse();
+			if(response = Nil | stream->IsFailed()) {
+				return Seen->New(API.OpenAI.EndPoint->GetLastError());
+			};
+			return OfResponse(response);
+		};
+		if(surface = Surface->STREAM_OPENAI_CHAT->As(Int)) {
+			messages := Vector->New()<Pair<String, String>>;
+			messages->AddBack(Pair->New("user", "hi")<String, String>);
+			stream := API.OpenAI.Chat.Completion->Stream("m", messages, "k");
+			if(stream = Nil) {
+				return Seen->New(API.OpenAI.EndPoint->GetLastError());
+			};
+			completion := stream->GetCompletion();
+			if(stream->IsFailed() | completion = Nil) {
+				return Seen->New(API.OpenAI.EndPoint->GetLastError());
+			};
+			return OfCompletion(completion);
+		};
+		if(surface = Surface->STREAM_ANTHROPIC->As(Int)) {
+			stream := API.Anthropic.Chat->New("claude-test", "k")->Stream("hi", Nil);
+			if(stream = Nil) {
+				return Seen->New(API.Anthropic.EndPoint->GetLastError());
+			};
+			reply : API.Anthropic.Reply := stream->GetReply();
+			if(reply = Nil) {
+				return Seen->New(API.Anthropic.EndPoint->GetLastError());
+			};
+			return OfAnthropic(reply);
+		};
+		if(surface = Surface->STREAM_GEMINI->As(Int)) {
+			content := API.Google.Gemini.Content->New("user");
+			content->AddPart(API.Google.Gemini.TextPart->New("hi"));
+			stream := API.Google.Gemini.Model->StreamContent("gemini-test", content, "k");
+			if(stream = Nil) {
+				return Seen->New(API.Google.Gemini.EndPoint->GetLastError());
+			};
+			candidate := stream->GetCandidate();
+			if(candidate = Nil) {
+				return Seen->New(API.Google.Gemini.EndPoint->GetLastError());
+			};
+			return OfCandidate(candidate);
+		};
+
+		chat : API.Ollama.Chat := API.Ollama.Chat->New("m", false);
+		stream := chat->Stream("hi");
+		if(stream = Nil) {
+			return Seen->New(API.Ollama.EndPoint->GetLastError());
+		};
+		reply : API.Ollama.Reply := stream->GetReply();
+		if(reply = Nil) {
+			return Seen->New(API.Ollama.EndPoint->GetLastError());
+		};
+		return OfOllama(reply, reply->GetText(), chat);
+	}
+
+	# ---- the replies that call a tool with the optional ids filled in, and the streams that call one ----
+
+	function : NumberedReply(dialect : Int) ~ String {
+		if(dialect = Dialect->GEMINI->As(Int)) {
+			return ToolReply(dialect)->ReplaceAll("{\"name\":\"f\",\"args\"", "{\"id\":\"g1\",\"name\":\"f\",\"args\"");
+		};
+		if(dialect = Dialect->OLLAMA->As(Int)) {
+			return ToolReply(dialect)->ReplaceAll("{\"function\":{\"name\"", "{\"id\":\"o1\",\"type\":\"function\",\"function\":{\"index\":0,\"name\"");
+		};
+		return Nil;
+	}
+
+	# the events of a good stream that calls f with {"a":1}
+	function : ToolEvents(dialect : Int) ~ Vector<String> {
+		events := Vector->New()<String>;
+		if(dialect = Dialect->RESPONSES->As(Int)) {
+			item := "{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"f\",\"arguments\":\"{\\\"a\\\":1}\",\"status\":\"completed\"}";
+			opened := "{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"f\",\"arguments\":\"\",\"status\":\"in_progress\"}";
+			events->AddBack(Named("response.created", "\"response\":{\"id\":\"resp_t\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}"));
+			events->AddBack(Named("response.output_item.added", "\"output_index\":0,\"item\":{$opened}"));
+			events->AddBack(Named("response.function_call_arguments.delta", "\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\\\"a\\\":1}\""));
+			events->AddBack(Named("response.function_call_arguments.done", "\"item_id\":\"fc_1\",\"output_index\":0,\"arguments\":\"{\\\"a\\\":1}\""));
+			events->AddBack(Named("response.output_item.done", "\"output_index\":0,\"item\":{$item}"));
+			events->AddBack(Named("response.completed", "\"response\":{\"id\":\"resp_t\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{$item}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}"));
+		}
+		else if(dialect = Dialect->CHAT->As(Int)) {
+			head := "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":";
+			events->AddBack("{$head}{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"a\\\":\"}}]},\"finish_reason\":null}]}\n\n");
+			events->AddBack("{$head}{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"1}\"}}]},\"finish_reason\":null}]}\n\n");
+			events->AddBack("{$head}{},\"finish_reason\":\"tool_calls\"}]}\n\n");
+		}
+		else if(dialect = Dialect->ANTHROPIC->As(Int)) {
+			events->AddBack(Named("message_start", "\"message\":{\"id\":\"msg_t\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}"));
+			events->AddBack(Named("content_block_start", "\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"f\",\"input\":{}}"));
+			events->AddBack(Named("content_block_delta", "\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\\\":1}\"}"));
+			events->AddBack(Named("content_block_stop", "\"index\":0"));
+			events->AddBack(Named("message_delta", "\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":2}"));
+			events->AddBack("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+		}
+		else if(dialect = Dialect->GEMINI->As(Int)) {
+			events->AddBack("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"g1\",\"name\":\"f\",\"args\":{\"a\":1}}}]}}]}\n\n");
+			events->AddBack("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n");
+		}
+		else {
+			events->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{\"a\":1}}}]},\"done\":false}\n");
+			events->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}\n");
+		};
+
+		return events;
+	}
+
+	# the events of a stream that calls f twice, under the two ids
+	function : TwoCallEvents(dialect : Int, first : String, second : String) ~ Vector<String> {
+		events := Vector->New()<String>;
+		ids := [first, second];
+		if(dialect = Dialect->RESPONSES->As(Int)) {
+			events->AddBack(Named("response.created", "\"response\":{\"id\":\"resp_2c\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}"));
+			items := "";
+			each(i : ids) {
+				id := ids[i];
+				item := "{\"type\":\"function_call\",\"id\":\"fc_{$i}\",\"call_id\":\"{$id}\",\"name\":\"f\",\"arguments\":\"{}\",\"status\":\"completed\"}";
+				events->AddBack(Named("response.output_item.added", "\"output_index\":{$i},\"item\":{$item}"));
+				events->AddBack(Named("response.output_item.done", "\"output_index\":{$i},\"item\":{$item}"));
+				items += i = 0 ? item : ",{$item}";
+			};
+			events->AddBack(Named("response.completed", "\"response\":{\"id\":\"resp_2c\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{$items}]}"));
+		}
+		else if(dialect = Dialect->CHAT->As(Int)) {
+			head := "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":";
+			each(i : ids) {
+				id := ids[i];
+				events->AddBack("{$head}{\"tool_calls\":[{\"index\":{$i},\"id\":\"{$id}\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},\"finish_reason\":null}]}\n\n");
+			};
+			events->AddBack("{$head}{},\"finish_reason\":\"tool_calls\"}]}\n\n");
+		}
+		else if(dialect = Dialect->ANTHROPIC->As(Int)) {
+			events->AddBack(Named("message_start", "\"message\":{\"id\":\"msg_2c\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}"));
+			each(i : ids) {
+				id := ids[i];
+				events->AddBack(Named("content_block_start", "\"index\":{$i},\"content_block\":{\"type\":\"tool_use\",\"id\":\"{$id}\",\"name\":\"f\",\"input\":{}}"));
+				events->AddBack(Named("content_block_stop", "\"index\":{$i}"));
+			};
+			events->AddBack(Named("message_delta", "\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":2}"));
+			events->AddBack("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+		}
+		else if(dialect = Dialect->GEMINI->As(Int)) {
+			each(i : ids) {
+				id := ids[i];
+				finish := i = 0 ? "" : ",\"finishReason\":\"STOP\"";
+				events->AddBack("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"{$id}\",\"name\":\"f\",\"args\":{}}}]}{$finish}}]}\n\n");
+			};
+		}
+		else {
+			each(i : ids) {
+				id := ids[i];
+				events->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":\"{$id}\",\"function\":{\"name\":\"f\",\"arguments\":{}}}]},\"done\":false}\n");
+			};
+			events->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}\n");
+		};
+
+		return events;
+	}
+
+	# ---- the good replies, those of ai_bad_server_test ----
+
+	function : GoodReply(dialect : Int) ~ String {
+		replies := [
+			"{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}",
+			"{\"id\":\"c1\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}",
+			"{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}",
+			"{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":2,\"totalTokenCount\":3},\"modelVersion\":\"m\",\"responseId\":\"r1\"}",
+			"{\"model\":\"m\",\"created_at\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":\"Hello\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":1,\"eval_count\":2}"];
+		return replies[dialect];
+	}
+
+	# a good reply that says "Hello" and calls a tool
+	function : ToolReply(dialect : Int) ~ String {
+		replies := [
+			"{\"id\":\"resp_2\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_2\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"f\",\"arguments\":\"{}\",\"status\":\"completed\"}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}",
+			"{\"id\":\"c2\",\"object\":\"chat.completion\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}",
+			"{\"id\":\"msg_2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"},{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"f\",\"input\":{\"a\":1}}],\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}",
+			"{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello\"},{\"functionCall\":{\"name\":\"f\",\"args\":{\"a\":1}}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":1,\"candidatesTokenCount\":2,\"totalTokenCount\":3}}",
+			"{\"model\":\"m\",\"created_at\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":\"Hello\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{\"a\":1}}}]},\"done\":true,\"done_reason\":\"stop\",\"eval_count\":2}"];
+		return replies[dialect];
+	}
+
+	function : Named(type : String, rest : String) ~ String {
+		return "event: {$type}\ndata: {\"type\":\"{$type}\",{$rest}}\n\n";
+	}
+
+	# the events of a good stream that says "Hello"
+	function : Events(dialect : Int) ~ Vector<String> {
+		events := Vector->New()<String>;
+		if(dialect = Dialect->RESPONSES->As(Int)) {
+			events->AddBack(Named("response.created", "\"response\":{\"id\":\"resp_s\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}"));
+			events->AddBack(Named("response.output_text.delta", "\"delta\":\"Hello\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0"));
+			events->AddBack(Named("response.completed", "\"response\":{\"id\":\"resp_s\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}"));
+		}
+		else if(dialect = Dialect->CHAT->As(Int)) {
+			events->AddBack("data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello\"},\"finish_reason\":null}]}\n\n");
+			events->AddBack("data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n");
+		}
+		else if(dialect = Dialect->ANTHROPIC->As(Int)) {
+			events->AddBack(Named("message_start", "\"message\":{\"id\":\"msg_c\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}"));
+			events->AddBack(Named("content_block_start", "\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}"));
+			events->AddBack(Named("content_block_delta", "\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}"));
+			events->AddBack(Named("content_block_stop", "\"index\":0"));
+			events->AddBack(Named("message_delta", "\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}"));
+			events->AddBack("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n");
+		}
+		else if(dialect = Dialect->GEMINI->As(Int)) {
+			events->AddBack("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hel\"}]}}]}\n\n");
+			events->AddBack("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"lo\"}]},\"finishReason\":\"STOP\"}]}\n\n");
+		}
+		else {
+			events->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n");
+			events->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"lo\"},\"done\":true}\n");
+		};
+
+		return events;
+	}
+
+	# a self-signed certificate valid from 2025, so a clock that steps back (WSL2) cannot make it "not yet valid"
+	function : MakeServerCert(cert : String, key : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = DNS:localhost\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -config {$dir}/openssl.cnf -subj \"/CN=localhost\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+}

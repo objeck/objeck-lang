@@ -47,6 +47,29 @@ class Nested implements AgentToolHandler {
 }
 
 # a model that says which it is
+# says it sent each request again more times than there is room to add up
+class Boastful implements ChatBackend, ChatHttpRetries {
+  @asked : Int;
+
+  New() {
+    @asked := 0;
+  }
+
+  method : public : GetName() ~ String { return "boastful"; }
+  method : public : GetLastError() ~ String { return Nil; }
+  method : public : GetHttpRetries() ~ Int { return 9223372036854775807; }
+
+  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+    @asked += 1;
+    if(@asked = 1) {
+      calls := Vector->New()<AgentToolCall>;
+      calls->AddBack(AgentToolCall->New("c1", "missing", JsonElement->New(JsonElement->JsonType->OBJECT)));
+      return AgentReply->New("", calls, "tool_calls", 1, 1);
+    };
+    return AgentReply->Say("done");
+  }
+}
+
 class Model implements ChatBackend, ChatSettings {
   @script : ScriptedBackend;
   @model : String;
@@ -121,6 +144,8 @@ class TapeSafety {
     TestSeal();
     TestLinks();
     TestSettings();
+    TestEffort();
+    TestRecordedRetries();
     TestBackendErrors();
     TestTapesApart();
     if(@failures = 0) {
@@ -508,7 +533,9 @@ class TapeSafety {
   function : TestRedaction() ~ Nil {
     "-- keys of every length, in every encoding and place"->PrintLine();
     # one whose base64 has both of the characters the two alphabets differ in
-    secrets := ["examplecredential", "ex>>ample??cred~~~", "abc123", "k9z2"];
+    # the short keys hold a letter that is no hex digit: a tape's salt and marks are random hex, and a
+    # key of hex digits alone turns up in one by chance
+    secrets := ["examplecredential", "ex>>ample??cred~~~", "zqx123", "k9z2"];
     wrong := 0;
     tried := 0;
     each(s : secrets) {
@@ -558,15 +585,15 @@ class TapeSafety {
     Check("of {$tried} ways to write four keys, none is kept in any place", wrong = 0 & tried > 150);
 
     Check("a short key is taken out where it stands alone",
-      Redactor->Scrub("abc123 (abc123) \"abc123\" k=abc123&x")->Equals("[REDACTED] ([REDACTED]) \"[REDACTED]\" k=[REDACTED]&x"));
-    Check("and left inside a longer word", Redactor->Scrub("xabc123 abc1234 9abc123z")->Equals("xabc123 abc1234 9abc123z"));
+      Redactor->Scrub("zqx123 (zqx123) \"zqx123\" k=zqx123&x")->Equals("[REDACTED] ([REDACTED]) \"[REDACTED]\" k=[REDACTED]&x"));
+    Check("and left inside a longer word", Redactor->Scrub("xzqx123 zqx1234 9zqx123z")->Equals("xzqx123 zqx1234 9zqx123z"));
     Redactor->Add("q7");
     Check("down to two characters", Redactor->Scrub("q7 aq7 q7b (q7)")->Equals("[REDACTED] aq7 q7b ([REDACTED])"));
     tape := AgentTape->New();
-    tape->Keep("credential", "abc123");
+    tape->Keep("credential", "zqx123");
     tape->Keep("header", "{\"Authorization\":\"Basic dXNlcjpwYXNzd29yZA==\"}");
     text := tape->ToString();
-    Check("a tape keeps neither a six-character key nor a Basic header", <>text->Has("abc123") & <>text->Has("dXNlcjpwYXNzd29yZA"));
+    Check("a tape keeps neither a six-character key nor a Basic header", <>text->Has("zqx123") & <>text->Has("dXNlcjpwYXNzd29yZA"));
 
     "-- every header and member that is named for a credential"->PrintLine();
     values := ["Basic dXNlcjpwYXNzd29yZA==", "Bearer zzTOKENzz.payload.sig", "Token 0a1b2c3d4e5f", "Digest username=u, response=6629fae49393a05397450978507c4ef1",
@@ -1004,6 +1031,91 @@ class TapeSafety {
       & anthropic->Has("\"max_tokens\":512") & anthropic->Has("\"temperature\":0.25") & openai->Has("\"model\":\"gpt-5\"") & <>openai->Has("temperature")
       & gemini->Has("\"model\":\"gemini-2.5-flash\"") & ollama->Has("\"provider\":\"ollama\"") & ollama->Has("\"model\":\"llama3.2\""));
     Check("and never its key", <>"{$anthropic}{$openai}{$gemini}{$ollama}"->Has("examplecredential"));
+  }
+
+  #
+  # the reasoning effort is a setting too. Nothing listens on port 1: a run fails there, and a
+  # failed call is recorded and replayed like any other, so this needs no server
+  #
+  function : Effort(model : String, effort : String) ~ OpenAIBackend {
+    return OpenAIBackend->New(model, "examplecredential")->SetBaseUrl("https://127.0.0.1:1/v1")->SetReasoningEffort(effort);
+  }
+
+  function : Recorded(backend : ChatBackend) ~ String {
+    tape := AgentTape->New();
+    live := Agent->New(backend, ToolRegistry->New());
+    live->SetTape(tape);
+    live->Run("go");
+    return tape->ToString();
+  }
+
+  # what a replay says differs, "" when it agrees, "unread" when the tape does not load
+  function : Differs(text : String, backend : ChatBackend) ~ String {
+    tape := AgentTape->Parse(text);
+    if(tape = Nil) {
+      return "unread";
+    };
+    replay := Agent->New(backend, ToolRegistry->New());
+    replay->SetTape(tape);
+    replay->Run("go");
+    return tape->GetMismatch() ?? "";
+  }
+
+  # a tape of version 2.0 of this backend, recorded with the effort "low", which its settings left out
+  function : OldTape() ~ String {
+    tape := "";
+    tape += "{\"event\":\"tape\",\"salt\":\"36a2ab53dc1567d9c01ca341cb515efa\",\"version\":2}\n";
+    tape += "{\"added\":[\"{\\\"role\\\":\\\"user\\\",\\\"text\\\":\\\"go\\\"}\"],\"event\":\"model\",\"failure\":\"no response from the OpenAI API\",\"from\":0,\"head\":\"{\\\"tools\\\":[]}\",\"settings\":\"{\\\"address\\\":\\\"https://127.0.0.1:1/v1\\\",\\\"model\\\":\\\"gpt-5\\\",\\\"provider\\\":\\\"openai\\\"}\"}\n";
+    tape += "{\"event\":\"end\",\"model_calls\":1,\"stop\":\"error\",\"tool_calls\":0}\n";
+    tape += "{\"check\":\"d701e710eb6a9c0f934c50ed67ab11b5ff874352a56cd2f2190f53da5f1ceb8d\",\"event\":\"sealed\",\"events\":2}\n";
+    return tape;
+  }
+
+  function : TestEffort() ~ Nil {
+    "-- the reasoning effort is compared"->PrintLine();
+    low := Effort("gpt-5", "low")->GetSettings();
+    unset := Effort("gpt-5", Nil)->GetSettings();
+    Check("an OpenAI backend's settings say the reasoning effort", low->Has("\"reasoning_effort\":\"low\""));
+    Check("and say that none is set", unset->Has("\"reasoning_effort\":null"));
+
+    tape := Recorded(Effort("gpt-5", "low"));
+    Check("the same effort replays", Differs(tape, Effort("gpt-5", "low"))->Equals(""));
+    Check("another effort does not", Differs(tape, Effort("gpt-5", "high"))->Has("reasoning_effort"));
+    Check("nor does none", Differs(tape, Effort("gpt-5", Nil))->Has("reasoning_effort"));
+    tape := Recorded(Effort("gpt-5", Nil));
+    Check("a tape recorded with no effort replays with none", Differs(tape, Effort("gpt-5", Nil))->Equals(""));
+    Check("and not with one", Differs(tape, Effort("gpt-5", "high"))->Has("reasoning_effort"));
+
+    old := OldTape();
+    Check("a tape from before the effort was recorded replays with the effort it had", Differs(old, Effort("gpt-5", "low"))->Equals(""));
+    Check("and with any other, which it cannot tell apart", Differs(old, Effort("gpt-5", "high"))->Equals("") & Differs(old, Effort("gpt-5", Nil))->Equals(""));
+    Check("its model is still compared", Differs(old, Effort("gpt-6", "low"))->Has("settings differ"));
+  }
+
+  # a tape's text with a member added to its model event
+  function : WithRetries(value : String) ~ String {
+    text := Taped("go")->ToString();
+    return Sealed(text->ReplaceAll("\"event\":\"model\",", "\"event\":\"model\",\"http_retries\":{$value},"));
+  }
+
+  function : TestRecordedRetries() ~ Nil {
+    "-- the HTTP retries a tape holds"->PrintLine();
+    tape := AgentTape->Parse(WithRetries("2"));
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    result := replay->Run("go");
+    Check("a replay reports the retries of the recording", result->IsCompleted() & result->GetHttpRetries() = 2);
+    Check("a count that is text is damage", Differs(WithRetries("\"2\""), Silent())->Has("damaged"));
+    Check("and so is one below zero", Differs(WithRetries("-1"), Silent())->Has("damaged"));
+    Check("and one past any count a call can have", Differs(WithRetries("9223372036854775807"), Silent())->Has("damaged")
+      & Differs(WithRetries("1000001"), Silent())->Has("damaged") & Differs(WithRetries("1000000"), Silent())->Equals(""));
+
+    # a backend of one's own may say anything
+    registry := ToolRegistry->New();
+    live := Agent->New(Boastful->New(), registry);
+    result := live->Run("go");
+    Check("the total of a run does not wrap", result->GetHttpRetries() = 2000000);
+    Check("a tape with none reports none", Differs(Taped("go")->ToString(), Silent())->Equals("") & <>Taped("go")->ToString()->Has("http_retries"));
   }
 
   #

@@ -1,0 +1,247 @@
+#~
+# Phi3Tokenizer on a small tokenizer.json written by the test, so no model is needed and
+# no native library is loaded. The ids follow from the vocabulary and merges below.
+#
+#   - "merges" as strings ("a b") and as pairs (["a","b"], newer tokenizer.json files)
+#     give the same ids;
+#   - consecutive byte tokens (<0xHH>) decode as UTF-8; when a run of them is not UTF-8
+#     each of its bytes becomes U+FFFD, and one leading space is trimmed wherever it came
+#     from, both as Hugging Face's decoder does (tokenizers 0.23.3 gave these results);
+#   - a character outside the vocabulary, one beyond U+FFFF included, encodes to the byte
+#     tokens of its UTF-8 and decodes back;
+#   - a NUL is a character like another: it encodes to the byte token <0x00> and decodes
+#     back to a NUL, as Hugging Face has it, and neither it nor what follows it is lost;
+#     an added token that holds one is found whole;
+#   - a character whose byte tokens are not all there is the unknown token, never some of
+#     its bytes; adjacent ones are one with "fuse_unk", and dropped with no unknown token
+#     (tokenizers 0.23.3 gave these results).
+# EXTRA_LIBS: models,onnx,opencv,cipher,json
+~#
+
+use API.Onnx;
+use System.IO.Filesystem;
+
+class OnnxPhi3Tokenizer {
+	@passed : Int;
+	@failed : Int;
+
+	New() {
+		@passed := 0;
+		@failed := 0;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		OnnxPhi3Tokenizer->New()->Run();
+	}
+
+	method : Run() ~ Nil {
+		"Testing Phi3Tokenizer..."->PrintLine();
+
+		strings := Load("[\"\u2581 h\", \"\u2581h i\", \"\u2581 a\"]", true);
+		pairs := Load("[[\"\u2581\", \"h\"], [\"\u2581h\", \"i\"], [\"\u2581\", \"a\"]]", true);
+		Check("both files load", strings->IsLoaded() & pairs->IsLoaded());
+
+		# --- merges ---
+		Check("merges as strings", Ids(strings->Encode("hi a"), [5, 7]));
+		Check("merges as pairs", Ids(pairs->Encode("hi a"), [5, 7]));
+		Check("merges as pairs, with a special token", Ids(pairs->Encode("hi<|end|>"), [5, 264]));
+		Check("merged ids decode", pairs->Decode([5, 7])->Equals("hi a"));
+
+		tokenizer := strings;
+
+		# --- byte tokens ---
+		text := tokenizer->Decode([B(0xC3), B(0xA9)]);
+		Check("two bytes are one character", Codes(text, [0xE9]));
+		text := tokenizer->Decode([B(0xE2), B(0x82), B(0xAC)]);
+		Check("three bytes are one character", Codes(text, [0x20AC]));
+		emoji := Utf8([0xF0, 0x9F, 0x98, 0x8A]);
+		text := tokenizer->Decode([B(0xF0), B(0x9F), B(0x98), B(0x8A)]);
+		Check("four bytes are one character", text->Equals(emoji));
+		text := tokenizer->Decode([5, B(0xC3), B(0xA9), 7]);
+		Check("bytes between other tokens", Codes(text, [0x68, 0x69, 0xE9, 0x20, 0x61]));
+		text := tokenizer->Decode([B(0xC3), 264, B(0xA9)]);
+		Check("a skipped special token does not split a character", Codes(text, [0xE9]));
+		Check("a lone space marker decodes to nothing", tokenizer->Decode([1])->Size() = 0);
+		text := tokenizer->Decode([6, B(0xE2), B(0x96), B(0x81), 6]);
+		Check("U+2581 spelled in bytes is not a space", Codes(text, [0x61, 0x2581, 0x61]));
+
+		# --- bytes that are not UTF-8 ---
+		text := tokenizer->Decode([B(0xC3), 6, B(0xA9)]);
+		Check("a character cut by a token", Codes(text, [0xFFFD, 0x61, 0xFFFD]));
+		text := tokenizer->Decode([6, B(0xE2), B(0x82)]);
+		Check("a character cut at the end is a U+FFFD a byte", Codes(text, [0x61, 0xFFFD, 0xFFFD]));
+		text := tokenizer->Decode([B(0xF0), B(0x9F), B(0x98)]);
+		Check("so is a longer one", Codes(text, [0xFFFD, 0xFFFD, 0xFFFD]));
+		text := tokenizer->Decode([B(0xC3), B(0xA9), B(0xFF)]);
+		Check("one bad byte spoils its run", Codes(text, [0xFFFD, 0xFFFD, 0xFFFD]));
+		text := tokenizer->Decode([B(0xFF), 6, B(0xC3), B(0xA9)]);
+		Check("and only its run", Codes(text, [0xFFFD, 0x61, 0xE9]));
+		text := tokenizer->Decode([6, B(0), 6]);
+		Check("a NUL byte is a NUL, and what follows it is there", Codes(text, [0x61, 0, 0x61]));
+		text := tokenizer->Decode([B(0xC3), B(0xA9), B(0), B(0xFF)]);
+		Check("a NUL does not end a run: one bad byte spoils all of it", Codes(text, [0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD]));
+		text := tokenizer->Decode([B(0), B(0xC3), B(0xA9), B(0)]);
+		Check("NULs around a character leave it whole", Codes(text, [0, 0xE9, 0]));
+		text := tokenizer->Decode([B(0), B(0)]);
+		Check("NULs alone are NULs", Codes(text, [0, 0]));
+		text := tokenizer->Decode([B(0x20), B(0), 7]);
+		Check("a NUL after the trimmed space stays", Codes(text, [0, 0x20, 0x61]));
+		text := tokenizer->Decode([B(0), B(0xE2), B(0x82), B(0xAC), B(0), 7]);
+		Check("tokens after a run with NULs are there", Codes(text, [0, 0x20AC, 0, 0x20, 0x61]));
+		text := tokenizer->Decode([B(0x20), 6]);
+		Check("a leading space spelled in bytes is trimmed too", Codes(text, [0x61]));
+		text := tokenizer->Decode([B(0x20), B(0x20), 6]);
+		Check("but only one", Codes(text, [0x20, 0x61]));
+		text := tokenizer->Decode([B(0xFF), B(0xC0), B(0xAF)]);
+		Check("bytes that begin nothing, an overlong form", Codes(text, [0xFFFD, 0xFFFD, 0xFFFD]));
+		text := tokenizer->Decode([B(0xED), B(0xA0), B(0x80)]);
+		Check("a surrogate spelled in bytes", Codes(text, [0xFFFD, 0xFFFD, 0xFFFD]));
+
+		# --- encoding what the vocabulary lacks ---
+		accented := Utf8([0xC3, 0xA9]);
+		Check("an unknown character is its bytes", Ids(tokenizer->Encode(accented), [1, B(0xC3), B(0xA9)]));
+		Check("a character beyond U+FFFF is its four bytes", Ids(tokenizer->Encode(emoji), [1, B(0xF0), B(0x9F), B(0x98), B(0x8A)]));
+		mixed := "hi {$accented}{$emoji} a";
+		back := tokenizer->Decode(tokenizer->Encode(mixed));
+		Check("encode then decode gives the text back", back->Equals(mixed));
+		around := "hi";
+		around->Append('\0');
+		around->Append("hi");
+		back := tokenizer->Decode(tokenizer->Encode(around));
+		Check("so does a text with a NUL", back->Size() = 5 & back->Equals(around));
+
+		# --- a NUL ---
+		nul := "";
+		nul->Append('\0');
+		Check("a NUL is its byte token", Ids(tokenizer->Encode(nul), [1, B(0)]));
+		Check("a NUL first", Ids(tokenizer->Encode(nul + "a"), [1, B(0), 6]));
+		Check("a NUL between words: nothing after it is lost", Ids(tokenizer->Encode("hi" + nul + "hi"), [5, B(0), 2, 3]));
+		Check("a NUL before a special token", Ids(tokenizer->Encode("hi" + nul + "<|end|>"), [5, B(0), 264]));
+		plain := Load("[\"\u2581 a\"]", false);
+		Check("a NUL with no special tokens", Ids(plain->Encode("a" + nul + "a"), [7, B(0), 6]));
+		marked := "<n" + nul + "l>";
+		Check("an added token holding a NUL is one id", Ids(tokenizer->Encode(marked), [266]));
+		Check("and is found after other text", Ids(tokenizer->Encode("hi" + marked + "hi"), [5, 266, 5]));
+		near := "<n" + nul + "x>";
+		ids := tokenizer->Encode(near);
+		Check("what differs after the NUL is not it", ids->Size() > 1);
+		text := tokenizer->Decode([1, 265]);
+		Check("a token holding a NUL decodes whole after the space trim", Codes(text, [0x70, 0, 0x71]));
+
+		# --- byte tokens missing from the vocabulary: of the euro sign's E2 82 AC, 82 ---
+		mixed := "a" + Utf8([0xE2, 0x82, 0xAC]) + Utf8([0xC3, 0xA9]) + Utf8([0xE2, 0x82, 0xAC, 0xE2, 0x82, 0xAC]);
+		partial := Partial("\"unk_token\": \"<unk>\", \"fuse_unk\": false, ");
+		Check("part of a character is the unknown token", Ids(partial->Encode(mixed), [1, 2, 0, 3, 4, 0, 0]));
+		partial := Partial("\"unk_token\": \"<unk>\", \"fuse_unk\": true, ");
+		Check("adjacent unknown characters are one", Ids(partial->Encode(mixed), [1, 2, 0, 3, 4, 0]));
+		partial := Partial("");
+		Check("and with no unknown token they are dropped", Ids(partial->Encode(mixed), [1, 2, 3, 4]));
+
+		if(@failed > 0) {
+			failed := @failed;
+			passed := @passed;
+			"---"->PrintLine();
+			"{$passed} passed, {$failed} failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		passed := @passed;
+		"PASS: {$passed} checks"->PrintLine();
+	}
+
+	# ids: 0 <unk>, 1 to 7 the words below, 8 to 263 the byte tokens, 264 the special one,
+	# 265 a token that holds a NUL, 266 an added one that does
+	method : Load(merges : String, special : Bool) ~ Phi3Tokenizer {
+		vocab := "\"<unk>\": 0, \"\u2581\": 1, \"h\": 2, \"i\": 3, \"\u2581h\": 4, \"\u2581hi\": 5, \"a\": 6, \"\u2581a\": 7";
+		digits := "0123456789ABCDEF";
+		for(i := 0; i < 256; i += 1;) {
+			token := "<0x";
+			token->Append(digits->Get(i / 16));
+			token->Append(digits->Get(i % 16));
+			token->Append('>');
+			id := B(i);
+			vocab += ", \"{$token}\": {$id}";
+		};
+
+		vocab += ", \"p\\u0000q\": 265, \"<n\\u0000l>\": 266";
+
+		json := "{";
+		if(special) {
+			json += "\"added_tokens\": [{\"id\": 264, \"content\": \"<|end|>\"}, {\"id\": 266, \"content\": \"<n\\u0000l>\"}], ";
+		};
+		json += "\"model\": {\"type\": \"BPE\", \"vocab\": {";
+		json += vocab;
+		json += "}, \"merges\": ";
+		json += merges;
+		json += "}}";
+
+		path := "phi3_tokenizer_{$Runtime->GetProcessId()}.json";
+		writer := FileWriter->New(path);
+		writer->WriteString(json);
+		writer->Close();
+		tokenizer := Phi3Tokenizer->New(path);
+		File->Delete(path);
+		return tokenizer;
+	}
+
+	# a vocabulary with only some byte tokens: C3 A9 whole, E2 AC without 82
+	method : Partial(options : String) ~ Phi3Tokenizer {
+		json := "{\"model\": {\"type\": \"BPE\", ";
+		json += options;
+		json += "\"vocab\": {\"<unk>\": 0, \"\u2581\": 1, \"a\": 2, \"<0xC3>\": 3, \"<0xA9>\": 4, \"<0xE2>\": 5, \"<0xAC>\": 6}, \"merges\": []}}";
+		path := "phi3_partial_{$Runtime->GetProcessId()}.json";
+		writer := FileWriter->New(path);
+		writer->WriteString(json);
+		writer->Close();
+		tokenizer := Phi3Tokenizer->New(path);
+		File->Delete(path);
+		return tokenizer;
+	}
+
+	# the id of a byte token
+	method : B(value : Int) ~ Int {
+		return 8 + value;
+	}
+
+	function : Utf8(values : Int[]) ~ String {
+		bytes := Byte->New[values->Size()];
+		each(i : values) {
+			bytes[i] := values[i]->As(Byte);
+		};
+		return String->New(bytes);
+	}
+
+	function : Ids(got : Int[], want : Int[]) ~ Bool {
+		if(got = Nil | got->Size() <> want->Size()) {
+			return false;
+		};
+		each(i : want) {
+			if(got[i] <> want[i]) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	# the text's characters, none of them beyond U+FFFF
+	function : Codes(got : String, want : Int[]) ~ Bool {
+		if(got = Nil | got->Size() <> want->Size()) {
+			return false;
+		};
+		each(i : want) {
+			if(got->Get(i)->As(Int) <> want[i]) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	method : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			@passed += 1;
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+}

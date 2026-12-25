@@ -16,6 +16,23 @@ bundle API.Anthropic {
 		@api_key : static : String;
 		@base_url : static : String;
 		@pem : static : String;
+		@http_retries : static : Int;
+
+		#~
+		@hidden
+		~#
+		function : ResetHttpRetries() ~ Nil {
+			@http_retries := 0;
+		}
+
+		#~
+		Gets how often the last request was sent again after a 429 or a 503. Send, SendReply and SendJson
+		retry up to three times; Stream does not retry. Like GetLastError, it is one value for the process
+		@return 0 to 3
+		~#
+		function : GetHttpRetries() ~ Int {
+			return @http_retries;
+		}
 
 		function : SetLastError(last_error : String) ~ Nil {
 			@last_error := Redacted(last_error);
@@ -229,9 +246,20 @@ bundle API.Anthropic {
 			return json;
 		}
 
+		# whether an answer asks for the request to be sent again
+		function : private : Busy(response : Response) ~ Bool {
+			if(response = Nil) {
+				return false;
+			};
+
+			code := response->GetCode();
+			return (code = 429 | code = 503) & <>Web.HTTP.WebCommon->IsBillingResponse(response);
+		}
+
 		# POST a JSON body to /messages; the response text, or Nil with the last error set
 		function : Post(request : JsonElement, key : String) ~ String {
 			SetLastError(Nil);
+			@http_retries := 0;
 			if(<>MaySend()) {
 				return Nil;
 			};
@@ -240,7 +268,22 @@ bundle API.Anthropic {
 			client := HttpsClient->New();
 			client->AddHeader("x-api-key", key);
 			client->AddHeader("anthropic-version", "2023-06-01");
-			response := client->Post(url, request->ToString()->ToByteArray(), "application/json", GetCertificate());
+
+			# a 429 or a 503 that is not about billing is retried up to three times, after 1, 2 and 4 seconds,
+			# as the HTTP client does on its own. It is done here, with its retries off, to be counted
+			client->SetRetry(0, 0);
+			data := request->ToString()->ToByteArray();
+			response := client->Post(url, data, "application/json", GetCertificate());
+			retries := 0;
+			delay := 1000;
+			while(retries < 3 & Busy(response)) {
+				System.Concurrency.Thread->Sleep(delay);
+				response := client->Post(url, data, "application/json", GetCertificate());
+				delay *= 2;
+				retries += 1;
+			};
+			@http_retries := retries;
+
 			if(response = Nil) {
 				SetLastError("no response from the Anthropic API");
 				return Nil;
@@ -722,6 +765,68 @@ bundle API.Anthropic {
 				};
 				index += 1;
 			};
+			# why it ended has to agree with what it holds: an answer with nothing in it says why, and one that stopped to
+			# call a tool holds the call
+			if(fault = Nil) {
+				reason := Field->Text(json, "stop_reason");
+				reason := reason ?? "";
+				seen := Vector->New()<String>;
+				each(block in content) {
+					called := Field->Text(block, "type");
+					if(called <> Nil) {
+						if(called->Equals("tool_use") | called->Equals("server_tool_use") | called->Equals("mcp_tool_use")) {
+							id := Field->Text(block, "id");
+							each(i : seen) {
+								held := seen->Get(i);
+								if(held->Equals(id)) {
+									fault := "a reply holds two tool calls with one id";
+								};
+							};
+							seen->AddBack(id);
+						};
+					};
+				};
+
+				if(reason->Equals("tool_use")) {
+					calls := 0;
+					each(block in content) {
+						called := Field->Text(block, "type");
+						if(called <> Nil) {
+							if(called->Equals("tool_use")) {
+								calls += 1;
+							};
+						};
+					};
+					if(calls = 0) {
+						fault := "a reply stopped to call a tool and holds no call";
+					};
+				}
+				else if(reason->Size() = 0) {
+					# a block of text or of thinking with nothing written in it is no answer; any other block is
+					carried := false;
+					each(block in content) {
+						kind := Field->Text(block, "type");
+						kind := kind ?? "";
+						if(kind->Equals("text")) {
+							words := Field->Text(block, "text");
+							carried := carried | (words <> Nil & words->Size() > 0);
+						}
+						else if(kind->Equals("thinking")) {
+							words := Field->Text(block, "thinking");
+							words := words ?? "";
+							proof := Field->Text(block, "signature");
+							proof := proof ?? "";
+							carried := carried | words->Size() > 0 | proof->Size() > 0;
+						}
+						else {
+							carried := true;
+						};
+					};
+					if(<>carried) {
+						fault := "a reply holds nothing, and no reason for that";
+					};
+				};
+			};
 			if(fault <> Nil) {
 				EndPoint->SetLastError(fault);
 				return Nil;
@@ -1132,22 +1237,35 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
+			# a piece of the message is an object, and data that is something else is not one to skip
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				Refuse("a stream event is not an object");
+				return Nil;
+			};
 			if(<>IsRead(event)) {
+				# a type that is given names a kind of event: one the API adds later is let by, one that names nothing is not
+				if(typed <> Nil) {
+					nameless := named = Nil;
+					if(<>nameless) {
+						nameless := named->Size() = 0;
+					};
+					if(nameless) {
+						Refuse("a stream event's type is empty or not text");
+						return Nil;
+					};
+				};
+
 				# pings and kinds of event added later are let by, named; one with no name is read by its type, and
 				# one that has no type is not one to skip, since it may be a piece of the message
 				if(named <> Nil & IsRead(named)) {
 					Refuse("a stream event's name and type disagree");
 				}
-				else if(named = Nil & json->GetType() = JsonElement->JsonType->OBJECT & json->Size() > 0 & (event->Size() = 0 | event->Equals("message"))) {
+				else if(named = Nil & (event->Size() = 0 | event->Equals("message"))) {
 					Refuse("a stream event has no type");
 				};
 				return Nil;
 			};
 
-			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
-				Refuse("a stream event is not an object");
-				return Nil;
-			};
 			# the name of the event is the one that decides, so data with no type is let by (a type that is there is
 			# the name, or the event is refused)
 			if(typed <> Nil & (named = Nil | <>event->Equals(named))) {
@@ -2286,6 +2404,8 @@ chat->Send("And at sunset?")->PrintLine();
 		}
 
 		method : Key() ~ String {
+			# a request that is not sent, or a stream, has no retries
+			ResetHttpRetries();
 			@key := @key ?? GetApiKey();
 			return @key;
 		}
@@ -2403,6 +2523,13 @@ reply->GetText()->PrintLine();
 
 			reply := Reply->Parse(body);
 			if(reply = Nil) {
+				return Nil;
+			};
+
+			# a cut or refused reply can still carry input that parses, such as {}
+			why := reply->GetStopReason();
+			if(why <> Nil & (why->Equals("max_tokens") | why->Equals("model_context_window_exceeded") | why->Equals("refusal") | why->Equals("pause_turn"))) {
+				SetLastError("the model did not finish its answer: {$why}");
 				return Nil;
 			};
 

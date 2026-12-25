@@ -1459,6 +1459,9 @@ session->Close();
 		@vocab_size : Int;
 		@byte_token_prefix : String;
 		@added_tokens : String[];
+		# the unknown token's id, or Nil, and whether adjacent unknown characters are one
+		@unk_id : IntRef;
+		@fuse_unk : Bool;
 
 		#~
 		Constructor.
@@ -1508,6 +1511,15 @@ session->Close();
 				};
 			};
 
+			unk := model->Get("unk_token");
+			if(unk <> Nil & unk->GetType() = JsonElement->JsonType->STRING) {
+				@unk_id := @token_to_id->Find(unk->GetString());
+			};
+			fuse := model->Get("fuse_unk");
+			if(fuse <> Nil) {
+				@fuse_unk := fuse->GetType() = JsonElement->JsonType->TRUE;
+			};
+
 			# Parse added tokens
 			added := root->Get("added_tokens");
 			if(added <> Nil) {
@@ -1531,16 +1543,34 @@ session->Close();
 				};
 			};
 
-			# Parse merges
+			# Parse merges: "a b" strings, or ["a","b"] pairs in newer files
 			merges := model->Get("merges");
 			if(merges <> Nil) {
 				each(i : merges) {
-					merge_str := merges->Get(i)->GetString();
+					merge_str := MergeKey(merges->Get(i));
 					if(merge_str <> Nil) {
 						@merge_rank->Insert(merge_str, IntRef->New(i));
 					};
 				};
 			};
+		}
+
+		# a merge as "first second", from either form of the file
+		method : MergeKey(entry : JsonElement) ~ String {
+			if(entry->GetType() <> JsonElement->JsonType->ARRAY) {
+				return entry->GetString();
+			};
+			if(entry->Size() <> 2) {
+				return Nil;
+			};
+			first := entry->Get(0)->GetString();
+			second := entry->Get(1)->GetString();
+			if(first = Nil | second = Nil) {
+				return Nil;
+			};
+			key := first + " ";
+			key += second;
+			return key;
 		}
 
 		#~
@@ -1559,7 +1589,10 @@ if(tokenizer->IsLoaded()) {
 		}
 
 		#~
-		Decode token IDs to human-readable text
+		Decode token IDs to human-readable text. Byte tokens (<0xHH>) that follow one another
+		are read together as UTF-8; when a run of them is not UTF-8, each of its bytes becomes
+		U+FFFD, as Hugging Face decodes it. A NUL byte is a character like another and is in the text
+		returned, with what follows it.
 		@param token_ids array of token IDs
 		@return decoded text string
 
@@ -1576,6 +1609,9 @@ text->PrintLine();
 			};
 
 			buffer := String->New();
+			# the byte tokens since the last text token: the bytes of one or more characters
+			pending := Byte->New[token_ids->Size()];
+			count := 0;
 			each(id in token_ids) {
 				if(id >= 0 & id < @id_to_token->Size()) {
 					token := @id_to_token[id];
@@ -1588,24 +1624,89 @@ text->PrintLine();
 						else if(token->StartsWith(@byte_token_prefix) & token->EndsWith(">") & token->Size() = 6) {
 							hex := token->SubString(3, 2);
 							byte_val := hex->ToInt(16);
-							buffer->Append(byte_val->As(Char));
+							pending[count] := byte_val->As(Byte);
+							count += 1;
 						}
 						else {
-							buffer->Append(token);
+							AppendUtf8(buffer, pending, count);
+							count := 0;
+							# the SentencePiece space marker is a space
+							each(c in token) {
+								buffer->Append(c = '\u2581' ? ' ' : c);
+							};
 						};
 					};
 				};
 			};
-
-			# Replace SentencePiece space marker with actual space
-			result := buffer->ToString()->ReplaceAll("\u2581", " ");
+			AppendUtf8(buffer, pending, count);
+			result := buffer->ToString();
 
 			# Trim leading space
 			if(result->Size() > 0 & result->Get(0) = ' ') {
-				result := result->SubString(1, result->Size() - 1);
+				result := Slice(result, 1, result->Size() - 1);
 			};
 
 			return result;
+		}
+
+		# whether token is at pos in text, where it fits. SubString would stop at a NUL in either
+		function : private : MatchesAt(text : String, pos : Int, token : String) ~ Bool {
+			length := token->Size();
+			for(i := 0; i < length; i += 1;) {
+				if(text->Get(pos + i) <> token->Get(i)) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# length characters from start. String->SubString stops at a NUL, which is a character
+		# of the text like another
+		function : private : Slice(text : String, start : Int, length : Int) ~ String {
+			slice := String->New();
+			for(i := 0; i < length; i += 1;) {
+				slice->Append(text->Get(start + i));
+			};
+			return slice;
+		}
+
+		# the first count bytes as UTF-8; when they are not UTF-8, a U+FFFD for each of them
+		method : AppendUtf8(buffer : String, bytes : Byte[], count : Int) ~ Nil {
+			if(count = 0) {
+				return;
+			};
+
+			# IsValidText takes no NUL, so another one-byte character stands for it in the check
+			text := Byte->New[count];
+			for(i := 0; i < count; i += 1;) {
+				text[i] := bytes[i];
+				if(text[i] = 0) {
+					text[i] := 0x61->As(Byte);
+				};
+			};
+
+			if(<>JsonParser->IsValidText(text, count)) {
+				for(i := 0; i < count; i += 1;) {
+					buffer->Append(0xFFFD->As(Char));
+				};
+				return;
+			};
+
+			# the conversion stops at a NUL: convert what lies between them and put them back
+			start := 0;
+			for(i := 0; i <= count; i += 1;) {
+				if(i = count | bytes[i] = 0) {
+					if(i > start) {
+						part := Byte->New[i - start];
+						Runtime->Copy(part, 0, bytes, start, i - start);
+						buffer->Append(String->New(part));
+					};
+					if(i < count) {
+						buffer->Append('\0');
+					};
+					start := i + 1;
+				};
+			};
 		}
 
 		#~
@@ -1641,7 +1742,7 @@ ids := tokenizer->Encode("What is 2+2?");
 				each(st in @added_tokens) {
 					st_len := st->Size();
 					if(st_len > best_len & pos + st_len <= text->Size()) {
-						if(text->SubString(pos, st_len)->Equals(st)) {
+						if(MatchesAt(text, pos, st)) {
 							best_match := st;
 							best_len := st_len;
 						};
@@ -1664,7 +1765,7 @@ ids := tokenizer->Encode("What is 2+2?");
 						each(st in @added_tokens) {
 							st_len := st->Size();
 							if(found = false & pos + st_len <= text->Size()) {
-								if(text->SubString(pos, st_len)->Equals(st)) {
+								if(MatchesAt(text, pos, st)) {
 									found := true;
 								};
 							};
@@ -1676,7 +1777,7 @@ ids := tokenizer->Encode("What is 2+2?");
 
 					# BPE-encode the regular text segment
 					if(pos > seg_start) {
-						segment := text->SubString(seg_start, pos - seg_start);
+						segment := Slice(text, seg_start, pos - seg_start);
 						seg_ids := EncodeBPE(segment);
 						each(k : seg_ids) {
 							ids->AddBack(IntRef->New(seg_ids[k]));
@@ -1716,10 +1817,18 @@ ids := tokenizer->Encode("What is 2+2?");
 			};
 			processed := buffer->ToString();
 
-			# Split into individual characters
+			# Split into individual characters. Where a Char is 16 bits (Windows), a character
+			# beyond U+FFFF is two of them and stays one piece
 			tokens := Vector->New()<String>;
-			each(i : processed) {
-				tokens->AddBack(processed->Get(i)->ToString());
+			position := 0;
+			while(position < processed->Size()) {
+				length := 1;
+				unit := processed->Get(position)->As(Int);
+				if(unit >= 0xD800 & unit <= 0xDBFF & position + 1 < processed->Size()) {
+					length := 2;
+				};
+				tokens->AddBack(Slice(processed, position, length));
+				position += length;
 			};
 
 			# Build reusable pair buffer for merge lookups
@@ -1774,23 +1883,39 @@ ids := tokenizer->Encode("What is 2+2?");
 
 			# Look up token IDs
 			ids := Vector->New()<IntRef>;
+			unknown := false; # whether the last one added is the unknown token
 			each(token in tokens) {
 				id_ref := @token_to_id->Find(token);
 				if(id_ref <> Nil) {
 					ids->AddBack(id_ref);
+					unknown := false;
 				}
 				else {
-					# Byte-level fallback for unknown characters
-					bytes := token->ToByteArray();
-					each(b : bytes) {
-						hex := Byte->ToHexString(bytes[b])->ToUpper();
-						if(hex->Size() = 1) {
-							hex := "0" + hex;
+					# Byte-level fallback, a character at a time: its bytes' tokens when they are
+					# all there, else the unknown token, as Hugging Face does
+					position := 0;
+					while(position < token->Size()) {
+						length := 1;
+						unit := token->Get(position)->As(Int);
+						if(unit >= 0xD800 & unit <= 0xDBFF & position + 1 < token->Size()) {
+							length := 2;
 						};
-						byte_token := "<0x" + hex + ">";
-						byte_id_ref := @token_to_id->Find(byte_token);
-						if(byte_id_ref <> Nil) {
-							ids->AddBack(byte_id_ref);
+						character := Slice(token, position, length);
+						position += length;
+
+						# ToByteArray stops at a NUL, which is one zero byte
+						bytes := Byte->New[1];
+						if(character->Get(0) <> '\0') {
+							bytes := character->ToByteArray();
+						};
+						if(AddByteTokens(ids, bytes)) {
+							unknown := false;
+						}
+						else if(@unk_id <> Nil) {
+							if(<>(@fuse_unk & unknown)) {
+								ids->AddBack(@unk_id);
+							};
+							unknown := true;
 						};
 					};
 				};
@@ -1802,6 +1927,28 @@ ids := tokenizer->Encode("What is 2+2?");
 			};
 
 			return result;
+		}
+
+		# the <0xHH> token of each byte of a character: all of them, or none and false
+		method : private : AddByteTokens(ids : Vector<IntRef>, bytes : Byte[]) ~ Bool {
+			found := Vector->New()<IntRef>;
+			digits := "0123456789ABCDEF";
+			each(b : bytes) {
+				value := bytes[b]->As(Int) and 255;
+				byte_token := "<0x";
+				byte_token->Append(digits->Get(value / 16));
+				byte_token->Append(digits->Get(value % 16));
+				byte_token->Append('>');
+				byte_id_ref := @token_to_id->Find(byte_token);
+				if(byte_id_ref = Nil) {
+					return false;
+				};
+				found->AddBack(byte_id_ref);
+			};
+			each(i : found) {
+				ids->AddBack(found->Get(i));
+			};
+			return true;
 		}
 
 		#~

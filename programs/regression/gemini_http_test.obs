@@ -48,6 +48,8 @@ class GeminiMock from System.Concurrency.Thread {
 
 class GeminiHttpTest {
 	@failures : static : Int;
+	# how many times the get_weather callback has run
+	@ran : static : Int;
 
 	# what arrived, in order
 	@verbs : static : Vector<String>;
@@ -403,6 +405,7 @@ class GeminiHttpTest {
 	}
 
 	function : Reset() ~ Nil {
+		@ran := 0;
 		@verbs := Vector->New()<String>;
 		@paths := Vector->New()<String>;
 		@queries := Vector->New()<String>;
@@ -636,6 +639,7 @@ class GeminiHttpTest {
 		TestModels();
 		TestEmbeddings();
 		TestFunctionCalls();
+		TestStoppedCalls();
 		TestRequestOptions();
 		TestResponseFields();
 		TestErrors();
@@ -739,6 +743,7 @@ class GeminiHttpTest {
 	}
 
 	function : Weather(args : JsonElement) ~ JsonElement {
+		@ran += 1;
 		city := args->Get("city");
 		result := JsonElement->New(JsonElement->JsonType->OBJECT);
 		name := city = Nil ? "?" : city->GetString();
@@ -815,6 +820,136 @@ class GeminiHttpTest {
 		Has("and says so", EndPoint->GetLastError(), "rounds");
 		Has("the unknown call gets an error answer", At(1, "contents/[2]/parts/[1]/functionResponse/response/error"), "nope");
 		Same("with its id", At(1, "contents/[2]/parts/[1]/functionResponse/id"), "k2");
+	}
+
+	# the loop that runs the callbacks does not run them for a reply that was stopped
+	function : TestStoppedCalls() ~ Nil {
+		"-- a reply that was stopped runs no callback"->PrintLine();
+		reasons := ["SAFETY", "MAX_TOKENS", "RECITATION", "MALFORMED_FUNCTION_CALL", "OTHER"];
+		each(i : reasons) {
+			reason := reasons[i];
+			Reset();
+			Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'s1','args':{'city':'Oslo'}}}]},'finishReason':'" + reason + "'}]}");
+			Push(200, TextReply("ran"));
+			candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), Functions(), "test-key");
+			Check("{$reason}: one request, nothing run", Count() = 1 & candidates <> Nil);
+			Has("{$reason}: and says why", EndPoint->GetLastError(), "not run");
+
+			Reset();
+			Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'s1','args':{'city':'Oslo'}}}]},'finishReason':'" + reason + "'}]}");
+			Push(200, TextReply("ran"));
+			chat := Chat->New("gemini-3.8-flash", "test-key");
+			chat->SetFunctions(Functions());
+			chat->SendPart(TextPart->New("q"), "user");
+			Check("{$reason}: nor in a chat, and the turn is not kept", Count() = 1 & chat->GetAllParts()->Size() = 0);
+		};
+
+		Reset();
+		Push(200, "{'promptFeedback':{'blockReason':'SAFETY'},'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'s1'}}]},'finishReason':'STOP'}]}");
+		Push(200, TextReply("ran"));
+		Model->GenerateContent("gemini-3.8-flash", User("q"), Functions(), "test-key");
+		Check("a blocked prompt: nothing run", Count() = 1);
+
+		Reset();
+		Push(200, Called("get_weather", "'finishReason':'STOP'," + Rating("true")));
+		Push(200, TextReply("ran"));
+		Model->GenerateContent("gemini-3.8-flash", User("q"), Functions(), "test-key");
+		Check("a rating that blocks: nothing run", Count() = 1);
+
+		Reset();
+		Push(200, Called("get_weather", "'finishReason':'STOP'," + Rating("false")));
+		Push(200, TextReply("ran"));
+		Model->GenerateContent("gemini-3.8-flash", User("q"), Functions(), "test-key");
+		Check("a rating that does not block: run", Count() = 2 & @ran = 1);
+
+		# the prompt's ratings block as its reason does, with no reason given
+		Reset();
+		asked := "{'promptFeedback':{" + Rating("true") + "},";
+		call := Called("get_weather", "'finishReason':'STOP'");
+		Push(200, asked + call->SubString(1, call->Size() - 1));
+		Push(200, TextReply("ran"));
+		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), Functions(), "test-key");
+		found := 0;
+		if(candidates <> Nil & candidates->Size() = 1) {
+			found := candidates->Get(0)->GetFunctionCalls()->Size();
+		};
+		Check("a prompt rating that blocks: the call is read and nothing runs", found = 1 & @ran = 0 & Count() = 1);
+		Streamed(asked + call->SubString(1, call->Size() - 1), 0);
+
+		# said by an event that has no candidate
+		Reset();
+		PushEvents(Data("{'promptFeedback':{" + Rating("true") + "}}") + Data(call));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		chat->SetFunctions(Functions());
+		stream := chat->Stream(TextPart->New("hi"), "user");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		found := 0;
+		if(stream <> Nil & stream->GetCandidate() <> Nil) {
+			found := stream->GetCandidate()->GetFunctionCalls()->Size();
+		};
+		Check("streamed, a prompt rating alone in an earlier event", found = 1 & @ran = 0 & chat->GetAllParts()->Size() = 0);
+
+		"-- a stopped reply's call is not kept, matched by a callback or not"->PrintLine();
+		Reset();
+		Push(200, Called("other", "'finishReason':'SAFETY'"));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		chat->SetFunctions(Functions());
+		candidate := chat->SendPart(TextPart->New("q"), "user");
+		Check("no callback of the name", candidate <> Nil & chat->GetAllParts()->Size() = 0);
+
+		Reset();
+		Push(200, Called("get_weather", "'finishReason':'MAX_TOKENS'"));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		candidate := chat->SendPart(TextPart->New("q"), "user");
+		Check("no callbacks at all", candidate <> Nil & chat->GetAllParts()->Size() = 0);
+
+		Reset();
+		Push(200, Called("get_weather", "'finishReason':'STOP'"));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		chat->SendPart(TextPart->New("q"), "user");
+		Check("a finished call the caller is to run is kept", chat->GetAllParts()->Size() = 2);
+
+		endings := ["'finishReason':'SAFETY'", "'finishReason':'STOP'," + Rating("true")];
+		each(i : endings) {
+			Streamed(Called("get_weather", endings[i]), 0);
+		};
+		Streamed("{'promptFeedback':{'blockReason':'SAFETY'}," + Called("get_weather", "'finishReason':'STOP'")->SubString(1, Called("get_weather", "'finishReason':'STOP'")->Size() - 1), 0);
+		Streamed(Called("get_weather", "'finishReason':'STOP'"), 2);
+
+		# a mark one chunk makes is not undone by a later chunk's rating of the same category
+		Reset();
+		marked := "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'get_weather','id':'s1'}}]},'safetyRatings':[{'category':'C','probability':'LOW','blocked':true}]}]}";
+		later := "{'candidates':[{'finishReason':'STOP','safetyRatings':[{'category':'C','probability':'HIGH','blocked':false}]}]}";
+		PushEvents(Data(marked) + Data(later));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		stream := chat->Stream(TextPart->New("hi"), "user");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		Check("streamed, a mark in an earlier chunk", stream <> Nil & stream->GetCandidate() <> Nil & chat->GetAllParts()->Size() = 0);
+	}
+
+	function : Called(name : String, rest : String) ~ String {
+		return "{'candidates':[{'content':{'role':'model','parts':[{'functionCall':{'name':'" + name + "','id':'s1','args':{'city':'Oslo'}}}]}," + rest + "}]}";
+	}
+
+	function : Rating(blocked : String) ~ String {
+		return "'safetyRatings':[{'category':'HARM_CATEGORY_DANGEROUS_CONTENT','probability':'HIGH','blocked':" + blocked + "}]";
+	}
+
+	# the parts a chat holds after a reply is streamed to it
+	function : Streamed(event : String, held : Int) ~ Nil {
+		Reset();
+		PushEvents(Data(event));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		stream := chat->Stream(TextPart->New("hi"), "user");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		got := chat->GetAllParts()->Size();
+		Check("streamed, {$got} of {$held} parts held", stream <> Nil & stream->GetCandidate() <> Nil & got = held);
 	}
 
 	function : TestRequestOptions() ~ Nil {

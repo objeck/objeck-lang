@@ -982,6 +982,11 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 				return Nil;
 			};
 
+			if(IsHollow(body_json)) {
+				SetLastError("Unable to parse response: it holds nothing, and no reason for that");
+				return Nil;
+			};
+
 			# a reply that says what it is is a response
 			object := TextMember(body_json, "object");
 			if(object <> Nil & <>object->Equals("response")) {
@@ -991,6 +996,96 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 			};
 
 			return Response->New(body_json);
+		}
+
+		# whether a response has items, nothing in any of them, and nothing that says what became of it
+		function : private : IsHollow(response_json : JsonElement) ~ Bool {
+			status := TextMember(response_json, "status");
+			if(status <> Nil) {
+				if(status->Size() > 0) {
+					return false;
+				};
+			};
+			outputs := response_json->Get("output");
+			if(outputs = Nil) {
+				return false;
+			};
+			if(outputs->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+			if(outputs->Size() = 0) {
+				return false;
+			};
+
+			each(item in outputs) {
+				type := TextMember(item, "type");
+				type := type ?? "";
+				if(type->Equals("message")) {
+					if(HoldsWords(item->Get("content"))) {
+						return false;
+					};
+				}
+				else if(type->Equals("reasoning")) {
+					proof := TextMember(item, "encrypted_content");
+					proof := proof ?? "";
+					if(proof->Size() > 0 | HoldsWords(item->Get("summary")) | HoldsWords(item->Get("content"))) {
+						return false;
+					};
+				}
+				else {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# whether a list of parts has one with words in it, or one of a kind that is not words
+		function : private : HoldsWords(parts_json : JsonElement) ~ Bool {
+			if(parts_json = Nil) {
+				return false;
+			};
+			if(parts_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+			each(part_json in parts_json) {
+				type := TextMember(part_json, "type");
+				type := type ?? "";
+				name := type->Equals("refusal") ? "refusal" : "text";
+				words := TextMember(part_json, name);
+				if(words <> Nil) {
+					if(words->Size() > 0) {
+						return true;
+					};
+				}
+				else if(<>type->Equals("output_text") & <>type->Equals("refusal") & <>type->Equals("summary_text") & <>type->Equals("reasoning_text")) {
+					return true;
+				};
+			};
+
+			return false;
+		}
+
+		# a response with no output item says what became of it, and one that completed still lists its output: without
+		# these it would read as an empty answer
+		function : private : Answers(response_json : JsonElement) ~ Bool {
+			outputs := response_json->Get("output");
+			listed := false;
+			if(outputs <> Nil) {
+				if(outputs->GetType() = JsonElement->JsonType->ARRAY) {
+					if(outputs->Size() > 0) {
+						return true;
+					};
+					listed := true;
+				};
+			};
+
+			status := TextMember(response_json, "status");
+			if(status = Nil) {
+				return false;
+			};
+
+			return status->Size() > 0 & (listed | <>status->Equals("completed"));
 		}
 
 		# whether a response can be read: its own members and each item of its output. A piece that
@@ -1150,6 +1245,14 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 				return false;
 			};
 			type := TextMember(item, "type");
+
+			# the output is the assistant's: a message or a call under another's name is not the model's
+			spoken := TextMember(item, "role");
+			if(spoken <> Nil) {
+				if(spoken->Size() > 0 & <>spoken->Equals("assistant")) {
+					return false;
+				};
+			};
 
 			if(<>(IsOptionalKind(item, "id", JsonElement->JsonType->STRING) &
 					IsOptionalKind(item, "status", JsonElement->JsonType->STRING) &
@@ -1373,7 +1476,20 @@ search->SetOption("external_web_access", Data.JSON.JsonElement->New(Data.JSON.Js
 				return Nil;
 			};
 
-			return ParseResponse(ResponseText(response));
+			return Received(ResponseText(response));
+		}
+
+		# a reply from the server. ParseResponse reads any body that is well made; this is also held to saying something
+		function : private : Received(body : String) ~ Response {
+			response := ParseResponse(body);
+			if(response <> Nil) {
+				if(<>Answers(response->GetJson())) {
+					SetLastError("Unable to parse response: it holds no output, and nothing that says why");
+					return Nil;
+				};
+			};
+
+			return response;
 		}
 
 		#~
@@ -1465,12 +1581,12 @@ done := Response->Wait(queued->GetId(), 2000, 600000, token);
 			body_json := System.Utility.StrictJson->Parse(body);
 			if(body_json <> Nil & body_json->GetType() = JsonElement->JsonType->OBJECT) {
 				object := TextMember(body_json, "object");
-				if(object <> Nil & object->Equals("response") & IsWholeOutput(body_json)) {
+				if(object <> Nil & object->Equals("response") & IsWholeOutput(body_json) & Answers(body_json) & <>IsHollow(body_json)) {
 					return Response->New(body_json);
 				};
 			};
 
-			return ParseResponse(body);
+			return Received(body);
 		}
 
 		#~
@@ -6204,17 +6320,11 @@ bundle API.OpenAI.Chat {
 				if(choices_json <> Nil) {
 					if(choices_json->GetType() = JsonElement->JsonType->ARRAY) {
 						fault := CallsFault(choices_json);
+						fault := fault ?? HollowFault(choices_json);
 					};
 				};
 			};
-			if(fault = Nil) {
-				# a reply that says what it is is a chat completion
-				object := TextMember(body_json, "object");
-				if(object <> Nil & <>object->Equals("chat.completion")) {
-					# (its value is not quoted: it is the server's, and may be the key the request went out with)
-					fault := "Unexpected response: the reply says it is another kind of object, not a chat completion";
-				};
-			};
+			fault := fault ?? ObjectFault(body_json);
 			if(fault <> Nil) {
 				SetLastError(fault);
 				return Nil;
@@ -6828,12 +6938,101 @@ calls := stream->GetCompletion()->GetFirstChoice()->GetToolCalls();
 			fault := BodyFault(body_json);
 			# a call that cannot be run and answered is an error, not one left out
 			fault := fault ?? CallsFault(choices_json);
+			# a reply from the server has an answer in it: ParseCompletion reads a body without one, this does not
+			fault := fault ?? AnswerFault(choices_json);
+			fault := fault ?? HollowFault(choices_json);
+			fault := fault ?? ObjectFault(body_json);
 			if(fault <> Nil) {
 				SetLastError(fault);
 				return Nil;
 			};
 
 			return Completion->New(body_json);
+		}
+
+		# a reply that says what it is is a chat completion, or a piece of a stream would read as a whole one
+		function : private : ObjectFault(body_json : JsonElement) ~ String {
+			object := TextMember(body_json, "object");
+			if(object <> Nil & <>object->Equals("chat.completion")) {
+				# (its value is not quoted: it is the server's, and may be the key the request went out with)
+				return "Unexpected response: the reply says it is another kind of object, not a chat completion";
+			};
+
+			return Nil;
+		}
+
+		# why a choice holds neither an answer nor a reason for ending, or Nil
+		function : private : HollowFault(choices_json : JsonElement) ~ String {
+			each(choice_json in choices_json) {
+				if(choice_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					continue;
+				};
+				finish := TextMember(choice_json, "finish_reason");
+				if(finish <> Nil) {
+					if(finish->Size() > 0) {
+						continue;
+					};
+				};
+
+				message_json := choice_json->Get("message");
+				carried := false;
+				if(message_json <> Nil) {
+					if(message_json->GetType() = JsonElement->JsonType->OBJECT) {
+						carried := Written(message_json, "content") | Written(message_json, "refusal");
+						calls_json := message_json->Get("tool_calls");
+						if(calls_json <> Nil) {
+							if(calls_json->GetType() = JsonElement->JsonType->ARRAY) {
+								carried := carried | calls_json->Size() > 0;
+							};
+						};
+						call_json := message_json->Get("function_call");
+						if(call_json <> Nil) {
+							if(call_json->GetType() = JsonElement->JsonType->OBJECT) {
+								carried := carried | Written(call_json, "name");
+							};
+						};
+						audio_json := message_json->Get("audio");
+						if(audio_json <> Nil) {
+							if(audio_json->GetType() = JsonElement->JsonType->OBJECT) {
+								carried := carried | Written(audio_json, "data") | Written(audio_json, "transcript") | Written(audio_json, "id");
+							};
+						};
+					};
+				};
+				if(<>carried) {
+					return "the reply holds nothing, and no reason for that";
+				};
+			};
+
+			return Nil;
+		}
+
+		# whether a member is text that says something
+		function : private : Written(json : JsonElement, name : String) ~ Bool {
+			words := TextMember(json, name);
+			if(words = Nil) {
+				return false;
+			};
+
+			return words->Size() > 0;
+		}
+
+		# why the choices of a reply from the server hold no answer, or Nil: there is one, and each has its message
+		function : private : AnswerFault(choices_json : JsonElement) ~ String {
+			if(choices_json->Size() = 0) {
+				return "the reply holds no choice";
+			};
+			each(choice_json in choices_json) {
+				message_json := choice_json->Get("message");
+				if(message_json = Nil) {
+					return "the reply held a choice with no message";
+				};
+				if(message_json->IsNull()) {
+					return "the reply held a choice with no message";
+				};
+			};
+
+			return Nil;
 		}
 
 		# why the tool calls of a whole reply cannot be run and answered, or Nil; the checks a
