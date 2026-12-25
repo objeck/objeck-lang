@@ -92,6 +92,8 @@ Directory READMEs: [compiler](../core/compiler/README.md), [VM](../core/vm/READM
 
 Written before the work, and kept afterwards as the record of why it looks the way it does.
 
+AI work for 2026.12.1 (**proposed**): the [staged plan](PLAN_AI_2026_12_1.md), [generic models and model management](DESIGN_GENERIC_MODELS.md) and [the AI API](DESIGN_AI_API.md).
+
 ### Language and compiler
 
 | | Status |
