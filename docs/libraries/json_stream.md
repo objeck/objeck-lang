@@ -206,5 +206,6 @@ The parser prints nothing of its own: `GetError()` gives the reason, and `GetErr
 - [JSON](json.md): the tree parser
 - [JSON, XML and regular expressions guide](../guides/data_and_text.md)
 - [`json_14.obs`](../../programs/deploy/json_14.obs): both parsers in one program
+- [`stream_example.obs`](../../programs/frameworks/json/stream_example.obs): print every token of a file with its depth and value
 - [API reference: `StreamParser`](https://www.objeck.org/api/latest/data.json.stream-streamparser.html)
 - Source: [`json_stream.obs`](../../core/compiler/lib_src/json_stream.obs)

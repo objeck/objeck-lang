@@ -10,8 +10,8 @@ This document designs a foundation that closes that gap: tensors on CPU and GPU,
 task pipelines, and ONNX as both a runtime and an export target. BERT, "like with Python's
 `transformers`", is the first thing built on it.
 
-This is a design only. No library code changes with it. Target: the release **after**
-v2026.10.2.
+This was written as a design, with no library code changes. The Status section below says what
+has been built since.
 
 Every number below marked *measured* was measured for this document on 2026-10-29 (method in
 the appendix). Everything else is labelled as an estimate or as something a phase must check.

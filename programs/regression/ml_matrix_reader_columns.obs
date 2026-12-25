@@ -5,7 +5,7 @@ end of each row. Its documentation called it the index of the first target
 column, which gives a different split: with rows of four values and
 target_offset 1, the code reads three inputs and one target, where an index of
 1 would mean one input and three targets. The code is what callers rely on
-(programs/frameworks/ml/nn6.obs passes 1 for its single label column), so the
+(a neural-network demo, since removed, passed 1 for its single label column), so the
 documentation changed, and this pins the split it now describes for both
 loaders. Issue #903.
 ~#

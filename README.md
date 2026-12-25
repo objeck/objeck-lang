@@ -544,7 +544,7 @@ Monte Carlo takes 2 of 10 stones
 
 </details>
 
-More: [all the guides](docs/guides/README.md), the 53 numbered programs in [`programs/deploy`](programs/deploy/README.md) that ship with every release, and [what is new in v2026.12.1](#whats-new).
+More: [all the guides](docs/guides/README.md), the numbered programs in [`programs/deploy`](programs/deploy/README.md) that ship with every release, and [what is new in v2026.12.1](#whats-new).
 
 ## Libraries
 
@@ -553,6 +553,8 @@ A library is ready-made code you can use in your program. All of these come with
 `lang` and `gen_collect` are linked by default; name any other with `-lib`, as in `obc -src app.obs -lib json`. `obc` does not pull in a library's own dependencies, so copy the whole list from the table.
 
 Each name opens a page with a short program and how to run it. See also the [library index](docs/libraries/README.md), the [library source](core/compiler/lib_src/README.md) and the [API reference](https://www.objeck.org/api/latest/).
+
+To call C or C++ code of your own, see [Writing native libraries for Objeck](docs/native_interface.md), which starts from a [small worked example](programs/examples/native/README.md).
 
 ### AI and language models
 
@@ -812,6 +814,8 @@ Each folder has a `README.md` that says what is in it and how to use it.
 
 ## Development
 
+**Changing Objeck itself?** Start with [Developing Objeck](docs/DEVELOPING.md): get the source, build, run the tests and send a change.
+
 **Modern tooling and practices:**
 - 🤖 **Claude Code** for pair programming, debugging, and refactoring
 - 🔄 **CI/CD**: Fully automated build, test, sign, and release pipeline (GitHub Actions)
@@ -825,7 +829,7 @@ Each folder has a `README.md` that says what is in it and how to use it.
   - **Regression suite**: `programs/regression/`, the gate for every pull request ([TESTS.md](programs/regression/TESTS.md) lists each test)
   - **How a release is tested and reviewed**: [How Objeck is tested](docs/TESTING.md) covers the five platforms, independent model and fuzzer review and a public review ledger; the plan itself is the [Release test plan](docs/testing/TEST_PLAN.md)
   - **Fuzzers, verifiers and nightly stress runs**: see [Testing and assurance](docs/TESTING_AND_ASSURANCE.md)
-  - **Examples**: 53 programs in `programs/deploy`, compiled by CI and, where they need no key, display or network, run and compared with their stated output
+  - **Examples**: the programs in `programs/deploy`, compiled by CI and, where they need no key, display or network, run and compared with their stated output
 
 **Editor Support:**
 - LSP plugins for [VSCode, Sublime, Kate, Neovim, Emacs, Helix, and more](tools/lsp/)

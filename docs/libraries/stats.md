@@ -132,6 +132,5 @@ Read it as: with page size held equal, the old site takes about 2.3 seconds long
 ## More
 
 - [AI guide: statistics](../AI.md#statistics-systemstats)
-- A longer program: [`fake_review_ttest.obs`](../../programs/examples/ml/fake_review_ttest.obs)
 - [API reference: `TTest`](https://www.objeck.org/api/latest/system.stats-ttest.html)
 - Source: [`stats.obs`](../../core/compiler/lib_src/stats.obs)

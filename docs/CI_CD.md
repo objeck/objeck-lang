@@ -1,7 +1,7 @@
 # Objeck Language CI/CD Architecture
 
-**Version:** 1.4
-**Last Updated:** 2026-11-18
+**Version:** 1.5
+**Last Updated:** 2026-12-24
 
 This document describes the technical architecture of the Objeck Language continuous integration and continuous deployment (CI/CD) system. For what each *test, fuzzer and verifier* in that pipeline checks, with its input, where it runs, how to run it locally and what it cannot find, see [TESTING_AND_ASSURANCE.md](TESTING_AND_ASSURANCE.md); this page covers the workflows, secrets, runners and caching.
 
@@ -24,7 +24,7 @@ This document describes the technical architecture of the Objeck Language contin
 The Objeck Language CI/CD system is built entirely on **GitHub Actions**, providing:
 
 - ✅ **Zero cost** (public repository = unlimited build minutes)
-- ✅ **Parallel builds** across 6 platforms
+- ✅ **Parallel builds** across five platforms
 - ✅ **macOS code signing and notarization** in CI. Windows installers are signed locally afterwards with a hardware token, which CI cannot hold (see [SIGNING.md](../SIGNING.md))
 - ✅ **Multi-destination distribution** (GitHub Releases, which Sourceforge mirrors; the playground deploy and the objeck.org API docs upload are currently manual, both scripted)
 - ✅ **Release automation** from a tag (about 25-80 minutes to a published GitHub Release)
@@ -48,7 +48,7 @@ The Objeck Language CI/CD system is built entirely on **GitHub Actions**, provid
 │                    CI Build (ci-build.yml)                      │
 │  Trigger: Every push/PR to master                               │
 │  Purpose: Fast feedback, catch issues early                     │
-│  Duration: ~30 minutes                                          │
+│  Duration: the longest platform leg (see Fast Feedback)         │
 │  Platforms: Windows x64/ARM64, Linux x64/ARM64, macOS ARM64     │
 └─────────────────────────────────────────────────────────────────┘
                               │
@@ -89,12 +89,17 @@ After publishing, the Windows installers are signed, the playground is deployed 
 - Pull requests targeting `master`
 
 **Jobs:**
+
+A **Libraries job** (`libs.yml`) runs first: it builds every `.obl` from `lib_src`, and the other jobs download them.
+
 1. **Build Matrix** (parallel, each on a native runner):
    - Windows x64
    - Windows ARM64
    - Linux x64
    - Linux ARM64
    - macOS ARM64
+
+   The two Windows legs are the reusable workflow `ci-windows.yml`, split into build, `lang.obl` comparison, sharded regression, VM flag, check and result jobs.
 
 2. **For Each Platform:**
    - Install dependencies (cached)
@@ -106,7 +111,7 @@ After publishing, the Windows installers are signed, the playground is deployed 
    - Run the debugger, DAP, VM flag and compiler robustness (mutation and stress) tests
    - Run the `obi`/`obr` parity check, the library link and generics round trips, the updater tests, and the unit tests for the old-generation set and the free-block size classes
    - Run the network tests and the ONNX face-detection test as non-gating steps (`continue-on-error`; Linux x64 and Windows x64 for the network tests)
-   - Upload artifacts (7-day retention)
+   - Upload artifacts (kept for days, set per step by `retention-days`)
 
 3. **Linux x64 Only:**
    - Generate API documentation
@@ -130,8 +135,8 @@ After publishing, the Windows installers are signed, the playground is deployed 
 - Dependency caching, ccache for C++ compilation and parallel jobs (5 platform legs plus the tools job). The hit rates and speedups quoted in [Cache Performance](#cache-performance) are estimates with no measurement behind them in this repository.
 
 **Fast Feedback:**
-- Typical time of the POSIX platform jobs: 45 to 58 minutes (successful runs, December 2026)
-- Job caps: macOS 90 minutes and the Linux legs 60 (`timeout-minutes` of the `build` job in `ci-build.yml`); the Windows jobs set their own in `ci-windows.yml`
+- The Linux and macOS legs run the whole regression suite twice in one job, so they take the longest; the caps are `timeout-minutes` of the `build` job in `ci-build.yml`
+- The Windows jobs run in parallel pieces and set their own caps in `ci-windows.yml`
 
 ---
 
@@ -241,15 +246,6 @@ After publishing, the Windows installers are signed, the playground is deployed 
    - Cleanup SSH keys
    - Declared manual in `RELEASE_MANUAL_STEPS` while the `OBJECK_ORG_*` secrets are unset
 
-   **This job had never worked.** It rsynced to
-   `/var/www/objeck.org/api/latest/`, a VPS layout, while objeck.org is GoDaddy
-   shared hosting serving `~/public_html` — `/var/www/objeck.org` does not exist
-   there. Because the secrets are unset the step was skipped, so the wrong path
-   was never exercised: v2026.8.4 published while the site served v2026.8.3 docs
-   and the pipeline reported the deploy green. The transport now lives in one
-   script shared with the manual path, so a destination fix cannot land in one
-   caller and not the other.
-
 6. **Summary Job:**
    - Aggregate deployment status
    - Generate release summary
@@ -320,7 +316,9 @@ declare `System.ML` and produce `system.ml-*.html`.
 | `nightly-hardening.yml` | Daily at 07:23 UTC, and manual | Differential regression, program fuzzer, regression suite under the heap verifier (minor and major stress) and GC stress loops on all five platforms against CI's binaries, and a 30-minute libFuzzer run on the `.obe` loader (linux-x64); failures are triaged into infra, known and new and only new ones open issues |
 | `soak.yml` | Manual | The release soak: the site server under client load beside regression, GC stress and fuzzer loops, up to 330 minutes per leg, on binaries CI already built |
 | `stress-probe.yml` | Push to `probe/**` branches; manual | Loops the GC/JIT regression fixtures in four modes on all five platforms, against a CI build's binaries |
-| `probe-gc-stress-arm64.yml` | Push to `probe/**` branches | The windows-arm64 `core_thread_gc_stress` probe behind the closed issue #1077 (builds the toolchain itself; 180-minute cap) |
+| `ci-windows.yml` | Called by `ci-build.yml` | Builds and tests the two Windows legs |
+| `libs.yml` | Called by the workflows that need libraries | Builds every `.obl` from `lib_src` and uploads them as the `libs` artifact |
+| `portable-linux.yml` | PRs touching what a Linux release links | Builds the portable Linux release and runs it on each distribution it supports ([PORTABLE_LINUX.md](design/PORTABLE_LINUX.md)) |
 | `verify-platforms.yml` | Manual | The release gate run in the cloud: `tools/cicd/verify_platform.sh`/`.cmd` per platform, a verdict file per leg, passing only if every leg passes at the same commit |
 | `tests-manifest.yml` | Push to `master` touching `programs/regression/*.obs` or `gen_manifest.py`; manual | Regenerates and commits `programs/regression/TESTS.md` |
 | `playground-tests.yml` | PRs and pushes touching the playground, `build_libs.sh` or `lib_src` | The web playground's backend tests |
@@ -358,6 +356,7 @@ Set in: **Repository Settings → Secrets and variables → Actions**
 | `OBJECK_ORG_SSH_KEY` | Web server access | SSH private key | Rotate every 2 years |
 | `OBJECK_ORG_USER` | Web server username | Username | N/A |
 | `NTFY_TOPIC` | Push notification on a failed build (optional) | ntfy topic | N/A |
+| `MINISIGN_SECRET_KEY` | Signs `SHA256SUMS` ([release_integrity.md](release_integrity.md)) | minisign secret key | N/A |
 
 The Sourceforge, playground and objeck.org secrets are not set: those steps are declared manual in the `RELEASE_MANUAL_STEPS` repository **variable** (`sourceforge,playground,docs`), which `release-publish.yml` reads. `tools/cicd/check_release_config.sh` compares the secrets the release workflows reference with the ones that are set.
 
@@ -440,7 +439,7 @@ cat objeck_sf_key
 uses: actions/cache@<sha> # v6.1.0 (every action in the workflows is pinned to a full commit SHA)
 with:
   path: ~/apt-cache
-  key: ${{ runner.os }}-${{ matrix.arch }}-apt-${{ hashFiles('.github/workflows/**') }}
+  key: ${{ runner.os }}-${{ matrix.arch }}-apt-${{ hashFiles('.github/workflows/ci-build.yml') }}
   restore-keys: |
     ${{ runner.os }}-${{ matrix.arch }}-apt-
 ```
@@ -450,7 +449,7 @@ with:
 uses: actions/cache@<sha> # v6.1.0
 with:
   path: ~/Library/Caches/Homebrew
-  key: ${{ runner.os }}-brew-downloads-${{ hashFiles('.github/workflows/**') }}
+  key: ${{ runner.os }}-brew-downloads-${{ hashFiles('.github/workflows/ci-build.yml') }}
   restore-keys: |
     ${{ runner.os }}-brew-downloads-
 ```
@@ -480,7 +479,7 @@ with:
 ### Cache Invalidation
 
 Caches are invalidated when:
-- Workflow files change (`.github/workflows/**` hash changes)
+- `ci-build.yml` changes (the APT and Homebrew keys hash it)
 - Manual cache clear (repository settings)
 - 7 days of inactivity (GitHub auto-expires)
 
@@ -580,7 +579,7 @@ GitHub Actions **automatically masks** secret values in logs:
 ### Regular Tasks
 
 **Weekly:**
-- Monitor build times (should stay under 30 minutes cached)
+- Monitor build times against the `timeout-minutes` caps
 - Check cache hit rates (aim for >75%)
 - Review failed builds
 
@@ -720,6 +719,7 @@ Already done: automatic publishing after a successful tag build, CodeQL scanning
 
 | Version | Date | Changes |
 |---------|------|---------|
+| 1.5 | 2026-12-24 | Libraries job, Windows reusable workflow and portable-Linux workflow described; secrets and cache keys brought up to date; fixed durations dropped |
 | 1.4 | 2026-11-18 | Every workflow in `.github/workflows` is listed with its trigger; the `tools` job, loader-fuzz job, nightly, soak and verification workflows described from the workflow files; cache and timing figures marked as estimates; the signed-manifest item moved to done; link to the assurance map |
 | 1.3 | 2026-10-24 | The ODBC regression tests run on every leg: the SQLite ODBC data source is set up on Windows and macOS too, and `OBJECK_REQUIRE_ODBC` turns a missing one into a failure |
 | 1.2 | 2026-09-19 | Windows signing moved out of CI (hardware token); publish is automatic; current runners, artifacts and timings; manual publish steps; other workflows |

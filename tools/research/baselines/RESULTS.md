@@ -3,7 +3,7 @@
 Date 2026-11-24. Harness, workload definition, exact commands and versions: [README.md](README.md). Every number
 below is a median across repetitions (min-max in brackets) of the **quiet** runs (other tenants used at most 3 of 32
 hardware threads during the run, and for CUDA the 1-minute load average at the start was below 4). All runs, the
-noisy ones included, are in `results/summary.md`; they tell the same story with wider ranges. The full per-run
+noisy ones included, are in [`results/summary.md`](results/summary.md); they tell the same story with wider ranges. The full per-run
 data is `results/results.csv` and `results/raw.jsonl`.
 
 Status of the claims: **measured** here, one machine, one model, one batch size, one allocation pattern, one
@@ -152,7 +152,7 @@ test.
 
 * **Shared machine.** Other agents ran builds and test suites throughout; the quiet subset removes runs with
   more than 3 cores of foreign load but cannot remove effects of WSL2 scheduling and the Windows host. The
-  C++ control's max ranges from 0.4 to 9 ms. All-runs tables are in `results/summary.md` (`noisy` reps 0-3 of 10).
+  C++ control's max ranges from 0.4 to 9 ms. All-runs tables are in [`results/summary.md`](results/summary.md) (`noisy` reps 0-3 of 10).
 * **Workload is not the PR's.** The paced allocator (1 block per 100 us, 268 MB live, every 16th survives)
   differs from `bench_gc_stall.obs` (as-fast-as-possible rounds of 300 strings). Objeck's number for the PR's
   own benchmark was not re-measured; the PR's 176.7 ms is not reproduced here (our unparked CUDA worst case

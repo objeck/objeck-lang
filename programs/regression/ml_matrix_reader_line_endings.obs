@@ -5,7 +5,7 @@ was handed another ending. Every CSV in this repository has been LF-terminated
 since the line endings were normalized, so LoadMatrices -- which takes no
 line_ending parameter at all -- could not read any of them, and LoadSplitMatrices
 read them only when "\n" was passed explicitly. That is what left
-programs/frameworks/ml/nn6.obs and programs/deploy/neural_21.obs loading Nil.
+programs/deploy/neural_21.obs, and a demo since removed, loading Nil.
 
 CsvTable now takes the ending from the data: CRLF when the data contains one,
 otherwise LF, otherwise CR. So both entry points read either file with nothing

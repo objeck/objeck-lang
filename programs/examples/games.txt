@@ -13,7 +13,6 @@ checkers/checkers_fx.obs
 checkers/checkers_game.obs
 checkers/checkers_logic.obs
 checkers/checkers_music.obs
-checkers/checkers_tests.obs
 checkers/checkers_tournament.obs
 checkers/checkers_train.obs
 checkers/checkers_wav.obs
@@ -38,7 +37,6 @@ draughts/settings.obs
 draughts/shapes.obs
 draughts/sound.obs
 draughts/stage.obs
-draughts/tests.obs
 lifter_one/README.md
 lifter_one/actors.obs
 lifter_one/boss.obs

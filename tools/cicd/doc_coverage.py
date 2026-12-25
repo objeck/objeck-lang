@@ -8,7 +8,7 @@ interfaces, enums, consts, methods, functions and constructors that carry a
 measurement, not a gate.
 
     python tools/cicd/doc_coverage.py                 print the report (Markdown)
-    python tools/cicd/doc_coverage.py --write docs/DOC_COVERAGE.md
+    python tools/cicd/doc_coverage.py --write DOC_COVERAGE.md
     python tools/cicd/doc_coverage.py --json          the same numbers as JSON
     python tools/cicd/doc_coverage.py --self-test     check the counter on a small sample
 
@@ -319,7 +319,7 @@ def render(result, classes, unmapped, rev):
     w("")
     w("```")
     w("python tools/cicd/doc_coverage.py                       # print this report")
-    w("python tools/cicd/doc_coverage.py --write docs/DOC_COVERAGE.md")
+    w("python tools/cicd/doc_coverage.py --write DOC_COVERAGE.md")
     w("python tools/cicd/doc_coverage.py --json                # raw numbers, per library and per class")
     w("```")
     w("")

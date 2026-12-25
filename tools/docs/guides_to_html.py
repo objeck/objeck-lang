@@ -71,8 +71,6 @@ DOCS = {
         'One page that shows how the compiler, file formats, VM, JIT, collector, libraries and tools fit together.'),
     'docs/architecture.md': ('doc_architecture.html', 'How it works', 'AR',
         'The compiler, file formats, VM, JIT, garbage collector, libraries and CI, with diagrams.'),
-    'docs/ARCHITECTURE_ASSESSMENT_2026_11.md': ('doc_assessment.html', 'How it works', 'AS',
-        'An honest assessment of the architecture: what is sound, what is risky, what to do next.'),
     'docs/SECURITY_MODEL.md': ('doc_security.html', 'How it works', 'SM',
         'The VM trust model: an .obe is native code, what the loader checks and what it cannot.'),
     'docs/performance.md': ('doc_performance.html', 'How it works', 'PF',

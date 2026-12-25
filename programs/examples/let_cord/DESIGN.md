@@ -230,7 +230,7 @@ been tried on real hardware.**
 
 ## Tests
 
-`tests.obs` covers scoring, line calls, ball flight and bounce, the shot solver, serving, the
+`programs/tests/let_cord/tests.obs` covers scoring, line calls, ball flight and bounce, the shot solver, serving, the
 speeds and pace ratings above, drop shots and jamming, the timing bonus, the stroke motions (no
 joint jumps between frames, racket up at the serve), what each shot does, the tournament draw and computer-against-
 computer matches on each surface. A long mode (any argument) plays more games.

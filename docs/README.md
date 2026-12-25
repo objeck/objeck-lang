@@ -1,6 +1,6 @@
 # Objeck documentation
 
-Every page in this directory, grouped by who reads it. **New here? Read [ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md)** for how the parts fit, then the page for the part you are touching. Pages with a code-level audience point back to the map.
+Every page in this directory, grouped by who reads it. **Changing Objeck itself? Start with [DEVELOPING.md](DEVELOPING.md)** (build, test, send a change), then [ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md) for how the parts fit, then the page for the part you are touching. Pages with a code-level audience point back to the map.
 
 Design records carry a **status**, checked against the code when this index was written:
 
@@ -23,7 +23,7 @@ Start with the one-page map, then follow the part you care about. Every page bel
 2. **Language and compiler:** [compiler README](../core/compiler/README.md), [optimization_pipeline.md](optimization_pipeline.md), [FEATURES.md](FEATURES.md), and the language design records below.
 3. **Virtual machine and collector:** [VM README](../core/vm/README.md), [collector README](../core/vm/arch/README.md), [GC_ROOTS_DESIGN.md](GC_ROOTS_DESIGN.md) (the root model and its invariants), [native_interface.md](native_interface.md).
 4. **JIT:** [JIT overview](../core/vm/arch/jit/README.md), [AMD64](../core/vm/arch/jit/amd64/README.md) and [ARM64](../core/vm/arch/jit/arm64/README.md) back-ends, [JIT_CALLING_CONVENTION_DESIGN.md](JIT_CALLING_CONVENTION_DESIGN.md), and the dated [JIT_CODEGEN_ASSESSMENT_2026_09.md](JIT_CODEGEN_ASSESSMENT_2026_09.md).
-5. **Trust, testing and assurance:** [SECURITY_MODEL.md](SECURITY_MODEL.md), [TESTING.md](TESTING.md) (how a release is tested and verified: method, who and what tests, platforms, the independent review ledger, case studies, results and limits; detail pages in [testing/](testing/README.md)), [TESTING_AND_ASSURANCE.md](TESTING_AND_ASSURANCE.md) (every test, fuzzer and gate, and what each cannot find), and [NEGATIVE_AND_FUZZ_TESTING_2026_11.md](NEGATIVE_AND_FUZZ_TESTING_2026_11.md) (a measured run of the negative, crash and fuzz tests with triage).
+5. **Trust, testing and assurance:** [SECURITY_MODEL.md](SECURITY_MODEL.md), [TESTING.md](TESTING.md) (how a release is tested and verified: method, who and what tests, platforms, the independent review ledger, case studies, results and limits; detail pages in [testing/](testing/README.md)), and [TESTING_AND_ASSURANCE.md](TESTING_AND_ASSURANCE.md) (every test, fuzzer and gate, and what each cannot find).
 6. **Measurements:** [performance.md](performance.md) (with its measurement conditions and limits), [PERF_GATE.md](../perf-results/PERF_GATE.md) and the [2026.10.0 baseline](../perf-results/baseline-2026.10.0/README.md).
 
 ## Users
@@ -31,7 +31,7 @@ Start with the one-page map, then follow the part you care about. Every page bel
 | | |
 |---|---|
 | [GETTING_STARTED.md](GETTING_STARTED.md) | New here: install, write a program, run it, use a library |
-| [guides/](guides/README.md) | Getting-started guides: Query, HTTP, JSON/XML/RegEx, collections, game AI, editor setup, and what is new in 10.3 |
+| [guides/](guides/README.md) | Getting-started guides: Query, HTTP, JSON/XML/RegEx, collections, game AI, editor setup, and what is new in [10.3](guides/whats_new_10_3.md) and [11.4](guides/whats_new_11_4.md) |
 | [libraries/](libraries/README.md) | One page per standard library: what it is, its `-lib` line and a runnable example |
 | [FEATURES.md](FEATURES.md) | What the language has |
 | [EXAMPLES.md](EXAMPLES.md) | Code examples |
@@ -39,6 +39,8 @@ Start with the one-page map, then follow the part you care about. Every page bel
 | [editors.md](editors.md) | Editor and IDE support |
 | [COLLECTIONS_GUIDE.md](COLLECTIONS_GUIDE.md) | Which collection to use when, what each operation costs, and what each `Remove` returns |
 | [AI.md](AI.md) | AI and ML developer guide |
+| [MCP_WALKTHROUGH.md](MCP_WALKTHROUGH.md) | Declare, serve and consume MCP tools, end to end |
+| [ai_sections/](ai_sections/) | Longer reference pages behind the AI guide: [agents](ai_sections/agent.md), [agent run control](ai_sections/agent_control.md), [actors](ai_sections/actor.md), [MCP](ai_sections/mcp.md), [LLM utilities](ai_sections/llm_util.md), [evaluating LLM output](ai_sections/llm_eval.md), [retrieval](ai_sections/rag.md), [gradient boosting](ai_sections/ml_boost.md), [sparse matrices](ai_sections/ml_sparse.md), [time series](ai_sections/ml_timeseries.md), [ONNX on the GPU](ai_sections/onnx_gpu.md), [telemetry](ai_sections/telemetry.md) |
 | [MODELS.md](MODELS.md) | Models the AI bindings expect |
 | [opengl.md](opengl.md) | `Game.OpenGL` |
 | [performance.md](performance.md) | Benchmarks and where the time goes |
@@ -53,19 +55,21 @@ How the code is organised and what must not be done to it.
 
 | | |
 |---|---|
+| [DEVELOPING.md](DEVELOPING.md) | **Getting started as a developer**: get the source, build, run the tests, send a change |
 | [ARCHITECTURE_MAP.md](ARCHITECTURE_MAP.md) | **The one-page map**: components, directories, inputs and outputs, invariants, and the page that goes deeper |
 | [architecture.md](architecture.md) | The long illustrated tour of the same ground, with a diagram per subsystem |
 | [native_interface.md](native_interface.md) | Calling C/C++ from Objeck: the whole contract, the collector rules, what a call costs |
+| [programs/examples/native/](../programs/examples/native/README.md) | A complete small native library to copy: C++, the Objeck side, build commands for Windows, Linux and macOS; CI builds and runs it |
 | [ADDING_AN_INTRINSIC.md](ADDING_AN_INTRINSIC.md) | Every file to touch for a new intrinsic or VM trap, and what breaks when one is missed |
 | [optimization_pipeline.md](optimization_pipeline.md) | What the optimizer and the JIT do, and in what order |
 | [SECURITY_MODEL.md](SECURITY_MODEL.md) | What the VM trusts: an `.obe` is native code; what the loader and verifier check |
 | [ERROR_CONVENTIONS.md](ERROR_CONVENTIONS.md) | How the libraries report failure today, and a proposed single rule (**proposed**) |
 | [OTAB_FORMAT.md](OTAB_FORMAT.md) | The `.otab` table file format, byte by byte |
+| [INSTRUCTION_SET.md](INSTRUCTION_SET.md) | The bytecode instruction table |
+| [syntax/](syntax/README.md) | Editor syntax definitions and how to install them |
 | [TESTING.md](TESTING.md) | How Objeck is tested and a release verified (v2026.11.4): method, who and what tests, platforms, the independent review ledger, case studies, results and limits |
 | [testing/](testing/README.md) | Detail pages for TESTING.md: the [release test plan](testing/TEST_PLAN.md), [mechanisms](testing/MECHANISMS.md), [platforms](testing/PLATFORMS.md), [review ledger](testing/REVIEW_LEDGER.md) with [review_ledger.csv](testing/review_ledger.csv), [case studies](testing/CASE_STUDIES.md) |
 | [TESTING_AND_ASSURANCE.md](TESTING_AND_ASSURANCE.md) | Every assurance mechanism in the repository: what it checks, its input, where it runs, how to run it locally, and what it cannot find |
-| [NEGATIVE_AND_FUZZ_TESTING_2026_11.md](NEGATIVE_AND_FUZZ_TESTING_2026_11.md) | A measured run of the negative, crash and fuzz tests (**snapshot**, 2026-11-17 and 18): results, triage of the six `.obe` findings, and what is not covered |
-| [DOC_COVERAGE.md](DOC_COVERAGE.md) | Which public library members have a doc comment (generated by `tools/cicd/doc_coverage.py`) |
 
 Directory READMEs: [compiler](../core/compiler/README.md), [VM](../core/vm/README.md), [collector](../core/vm/arch/README.md), [JIT](../core/vm/arch/jit/README.md), [shared code](../core/shared/README.md), [libraries](../core/lib/README.md), [debugger](../core/debugger/README.md), [REPL](../core/repl/README.md), [CI scripts](../tools/cicd/README.md), [language server](../tools/lsp/README.md), [fuzzers](../tools/fuzz/README.md), [regression suite](../programs/regression/README.md), [other tests](../programs/tests/README.md), [testing overview](../programs/TESTING.md).
 
@@ -79,9 +83,8 @@ Directory READMEs: [compiler](../core/compiler/README.md), [VM](../core/vm/READM
 | [UPDATER_DESIGN.md](UPDATER_DESIGN.md) | `obu check`, `update`, `rollback` (**built**; the page's status block records the Windows swap) |
 | [DEB_PACKAGE_DESIGN.md](DEB_PACKAGE_DESIGN.md) | The `.deb` packages (**built**, v2026.10.1) |
 | [design/PORTABLE_LINUX.md](design/PORTABLE_LINUX.md) | Linux releases that run on every glibc 2.28+ distribution: the build container, what is linked in, the rules and their gates (**built**, v2026.11.4) |
-| [DESIGN_OBL_FROM_SOURCE.md](DESIGN_OBL_FROM_SOURCE.md) | Build the standard libraries in CI instead of committing `core/lib/*.obl`: consumers, the Windows `lang.obl` gap, a prototype (**proposed**) |
-| [ARCHITECTURE_ASSESSMENT_2026_11.md](ARCHITECTURE_ASSESSMENT_2026_11.md) | A static review of every component with ranked findings (**snapshot**, master `5faaca629f`). Since then fixed: the dead parser copy (1.1), the missing ABI version (2.3), the `exit(1)` calls in the loader and the compiler back end (2.2; one remains, in `Library::LoadFile` in `linker.cpp`, for a library built before typed `Int[]` arrays: its siblings throw `CompilerFatal`), the commented-out nightly cron (5.1), and part of 2.1 (`Loader::Verify`). The roadmap table at the end lists the rest |
-| [LIBRARY_BACKLOG_2026_11.md](LIBRARY_BACKLOG_2026_11.md) | Library defects found by the Nil-safety sweep and not yet fixed (**working**) |
+| [DESIGN_OBL_FROM_SOURCE.md](DESIGN_OBL_FROM_SOURCE.md) | Build the standard libraries in CI instead of committing `core/lib/*.obl`: consumers, the Windows `lang.obl` gap, a prototype (**partly built**: stages 1 to 3 of 4 have landed) |
+| [design/SIGN_WINDOWS_BINARIES.md](design/SIGN_WINDOWS_BINARIES.md) | Signing the Windows executables, not only the installers (**built**, opt-in) |
 | [ROSETTA_HARDENING.md](ROSETTA_HARDENING.md) | Working the Rosetta Code backlog as a hardening vehicle: how to claim a task, what to skip, defects it found (**working**) |
 | [PLAN_2026_10_0_HARDENING.md](PLAN_2026_10_0_HARDENING.md) | The compiler, GC and language hardening plan; shipped as v2026.9.5, and what it deferred (**built**, with a deferred list) |
 
@@ -97,10 +100,13 @@ Written before the work, and kept afterwards as the record of why it looks the w
 | [NAMED_ARGUMENTS_DESIGN.md](NAMED_ARGUMENTS_DESIGN.md): `Name := value` at call sites, across the `.obl` boundary | **built** (`named_arguments*.obs`) |
 | [REFERENCE_PARAMETERS_DESIGN.md](REFERENCE_PARAMETERS_DESIGN.md): `ref` parameters | **built** (`ref_parameters.obs`, `bad_ref_*`) |
 | [ARRAY_LITERALS_DESIGN.md](ARRAY_LITERALS_DESIGN.md): array literals with expressions | **built** (`array_literal_expressions.obs`) |
+| [design/ASSERT_STATEMENT.md](design/ASSERT_STATEMENT.md): the `assert` statement | **built** (v2026.11.4) |
+| [design/USING_BLOCK.md](design/USING_BLOCK.md): the `using` block, which closes a resource on every way out | **built** (v2026.11.4) |
+| [design/AGENT_SYNTAX.md](design/AGENT_SYNTAX.md): typed results, prompt literals, agent declarations, scoped limits | **built** (v2026.11.4) |
+| [design/PROBABILISTIC_SYNTAX.md](design/PROBABILISTIC_SYNTAX.md): `model`, `sample`, `observe`, `infer` | **built** (`ai_prob.obs`) |
 | [JAGGED_ARRAYS_DESIGN.md](JAGGED_ARRAYS_DESIGN.md): rows of different lengths | **built** (`bad_jagged_*`) |
 | [RECOVERED_ERRORS_DESIGN.md](RECOVERED_ERRORS_DESIGN.md): reading the error after a `?->` recovers | **built** (`Runtime->GetErrorKind`) |
 | [ERROR_HANDLING_DESIGN.md](ERROR_HANDLING_DESIGN.md): error types, typed recovery, `finally`, re-raise | **built** (the page's "Phases 2 to 4, as built"; `error_raise.obs`, `bad_try_*`) |
-| [SYSTEM_TERMINAL_DESIGN.md](SYSTEM_TERMINAL_DESIGN.md): `System.Terminal` styled output, progress bars, interactive controls | **proposed**: no `Terminal` class exists in `lib_src` |
 
 ### Virtual machine, JIT and collector
 
@@ -111,6 +117,9 @@ Written before the work, and kept afterwards as the record of why it looks the w
 | [JIT_ENTRY_COMPILE_DESIGN.md](JIT_ENTRY_COMPILE_DESIGN.md): compile a method with a loop on its first call | **built** on both backends |
 | [JIT_SELECT_TABLES_DESIGN.md](JIT_SELECT_TABLES_DESIGN.md): dense `select` as a jump table (F8) | **built** on both backends |
 | [JIT_LOOP_LOCALS_DESIGN.md](JIT_LOOP_LOCALS_DESIGN.md): loop-carried locals in registers (F3) and short-circuit conditions (F6) | **partly built**: AMD64 only |
+| [design/JIT_CALL_SITE_PATCHING.md](design/JIT_CALL_SITE_PATCHING.md): patching call sites while other threads run them | **built** (v2026.11.4) |
+| [design/OBE_TYPE_VERIFIER.md](design/OBE_TYPE_VERIFIER.md): what the `.obe` verifier checks and what it still trusts | **partly built**: declared classes are in the image (v2026.12.1) |
+| [research/thread_fault_isolation.md](research/thread_fault_isolation.md): an uncaught error on one thread does not end the process | **built** |
 | [TRY_IN_JIT_DESIGN.md](TRY_IN_JIT_DESIGN.md): `Try()` inside compiled code | **built** |
 | [JIT_OPERAND_STACK_DESIGN.md](JIT_OPERAND_STACK_DESIGN.md): how compiled code holds operand-stack values in registers, the rules that keep them safe, and the inline allocator's result | **built**: the working stack on both backends; the allocator change on AMD64 only (ARM64 has no inline allocator) |
 | [JIT_ARM64_HANDOFF_2026_09.md](JIT_ARM64_HANDOFF_2026_09.md): the open ARM64 JIT track and the macOS build-and-test loop | **working**: 4a loop locals, 4b float pins, 4c `HasAndOr` narrowing are open |
@@ -120,6 +129,9 @@ Written before the work, and kept afterwards as the record of why it looks the w
 
 | | Status |
 |---|---|
+| [design/MCP_FIRST_CLASS.md](design/MCP_FIRST_CLASS.md): MCP servers and clients as part of the language and runtime | **built** (stages 1 to 4, v2026.11.4) |
+| [PLOT_DESIGN.md](PLOT_DESIGN.md): `System.Plot` | **built** (`plot.obs`, `plot_sdl.obs`) |
+| [Let Cord](../programs/examples/let_cord/DESIGN.md): the design of the tennis game in `programs/examples` | **built** |
 | [QUERY_DESIGN.md](QUERY_DESIGN.md): `Query.Structured`, a columnar in-memory engine over pluggable sources | **built** (its "As built" section onward is the record) |
 | [INCREMENTAL_ANALYSIS_DESIGN.md](INCREMENTAL_ANALYSIS_DESIGN.md): incremental analysis for the language server | **partly built**: phases 0 to 2 are built (2026-11-02); 3 and 4 are open |
 | [web_server_design.md](web_server_design.md): `Web.Server` over `Web.HTTP.Server` | **built** (#682); a `getsockname` trap for `GetLocalAddress` is open |
@@ -129,10 +141,18 @@ Written before the work, and kept afterwards as the record of why it looks the w
 | [ML_LAB_SUPPORT_DESIGN.md](ML_LAB_SUPPORT_DESIGN.md): `System.ML.Lab` splits, resampling, sweep runner | **built** (`ml_lab.obs`) |
 | [ML_BERT_DESIGN.md](ML_BERT_DESIGN.md): BERT embeddings and a trainable head | **built** (`nlp_onnx.obs`) |
 | [ML_API_CONVENTIONS.md](ML_API_CONVENTIONS.md): a review of `System.ML`, `System.Stats`, `System.NLP`, `System.NLP.Topics` and `System.ML.Cnn` for consistency, with conventions, small interfaces, a results-aggregation and report builder, and a plan | **proposed** (review of 2026-11-19; the four newer libraries were read from open pull requests #1627, #1628, #1630, #1631) |
-| [ML_TABULAR_GAPS.md](ML_TABULAR_GAPS.md): what `System.ML` lacked for a tabular classification study | **snapshot** (2026-09-12); several gaps since closed by the pages above |
-| [AI_FOUNDATION_DESIGN.md](AI_FOUNDATION_DESIGN.md): tensors, autograd, `nn`, a Hugging Face hub cache, task pipelines | **proposed**; only the hub client (`ai_hub.obs`, its section 7.3) exists |
+| [AI_FOUNDATION_DESIGN.md](AI_FOUNDATION_DESIGN.md): tensors, autograd, `nn`, a Hugging Face hub cache, task pipelines | **partly built**: `TextClassifier`, the hub client and byte-level BPE; the training foundation is not started |
 | [INFERENCE_ENGINES_PLAN.md](INFERENCE_ENGINES_PLAN.md): one `Engine` over ONNX and inference servers | **partly built**: P1 built, P3 (TF Lite) dropped, the rest proposed |
 | [ONNX_CUDA_PLAN.md](ONNX_CUDA_PLAN.md): a CUDA execution provider for ONNX | **partly built**; no release ships CUDA |
+
+## Website sources and research notes
+
+| | |
+|---|---|
+| `site/` | Markdown sources of the [objeck.org](https://www.objeck.org) pages: [start](site/start.md), [learn](site/learn.md), [agents](site/agents.md), [probabilistic programs](site/probabilistic.md), [community](site/community.md). `tools/docs/guides_to_html.py` renders them |
+| [web/README.md](web/README.md) | How the published site is laid out |
+| [site_design_notes.md](../tools/docs/site_design_notes.md) | What three language sites do well, read while designing the site |
+| [thesis_design_note.md](../tools/research/notes/thesis_design_note.md), [literature_review.md](../tools/research/notes/literature_review.md) | Research drafts on an AI-native managed runtime, with the measurements in [`tools/research`](../tools/research) |
 
 ## What is not documentation
 

@@ -1,26 +1,26 @@
 # Design: build the standard libraries in CI instead of committing them
 
-**Status: approved, being landed in four stages, each its own PR proven green before the next.**
+**Status: stages 1 to 3 have landed; stage 4 (stop tracking `core/lib/*.obl`) is open.**
 Decisions: stop committing `core/lib/*.obl` entirely; Windows builds its own `lang.obl` through a new
 `_SYSTEM` MSBuild configuration (no Linux artifact dependency, nothing kept committed).
 
 | Stage | What | State |
 |---|---|---|
-| 1 | `.github/workflows/libs.yml` (reusable) builds every library from source, fails on any byte that differs from the committed set, uploads the `libs` artifact; every consumer below `needs: libs` and downloads it over `core/lib/`. The `.obl` stay committed. | this change |
-| 2 | Windows `_SYSTEM` MSBuild configuration producing a `lang.obl` byte-identical to the committed one | |
-| 3 | deploy scripts fail clearly on a missing `.obl`; `check_obl_versions.py`, `local_linux.sh`, bump-version steps 5-6 and the release skill retargeted | |
-| 4 | `git rm --cached core/lib/*.obl` and ignore them | after the release is cut |
+| 1 | `.github/workflows/libs.yml` (reusable) builds every library from source, fails on any byte that differs from the committed set, uploads the `libs` artifact; every consumer below `needs: libs` and downloads it over `core/lib/`. The `.obl` stay committed. | done |
+| 2 | Windows `_SYSTEM` MSBuild configuration producing a `lang.obl` byte-identical to the committed one | done |
+| 3 | deploy scripts fail clearly on a missing `.obl`; `check_obl_versions.py`, `local_linux.sh`, bump-version steps 5-6 and the release skill retargeted | done |
+| 4 | `git rm --cached core/lib/*.obl` and ignore them | open |
 
 The library list is read from `core/compiler/build_libs.sh` only (never hard-coded in CI), so a library PR that
 adds a source and its `.obl` needs no edit to the job.
 
-Today the 52 compiled libraries in `core/lib/*.obl` are tracked in git. Each is derived from
+The compiled libraries in `core/lib/*.obl` are tracked in git. Each is derived from
 `core/compiler/lib_src/*.obs`, and each embeds the toolchain version (`VER_NUM` in
 `core/shared/version.h`), so the whole set is rebuilt and re-committed at every version bump
 (`bump-version` step 5, `check_obl_versions.py` exists to catch the bump that forgets).
 
-This page records what depends on the committed copies, what replacing them would take, and the
-decision the maintainer has to make.
+This page records what depends on the committed copies and how they are being replaced. The sections
+below were written before stage 1.
 
 ## Why
 
@@ -55,7 +55,7 @@ Measured on this tree:
 ### Stage 1: what consumes the artifact now (every workflow that read `core/lib/*.obl` or ran a deploy script from the checkout)
 
 `ci-build.yml` (`build` x5 legs, `tools`; `status` also needs `libs`), `perf-gate.yml`, `codeql.yml` (the C++ manual build),
-`benchmark.yml` (current toolchain; the baseline checkout brings its own tag's files), `probe-gc-stress-arm64.yml`,
+`benchmark.yml` (current toolchain; the baseline checkout brings its own tag's files),
 `release-build.yml` (`build` x5, `build-lsp`, `build-docs`; its `libs` call stamps `version-metadata` first),
 `release-publish.yml` (`prepare`, the Windows build), `verify-platforms.yml`. `nightly-hardening.yml`, `soak.yml` and
 `stress-probe.yml` download ci-build's deploy trees, which already carry them. Not workflows, left for stage 3:
@@ -74,7 +74,6 @@ Every place that reads `core/lib/*.obl` out of the checkout rather than from a f
 | `ci-build.yml` Windows x64/ARM64 | deploy copies the committed set, then `build_libs.sh` rebuilds 51 of them | `lang.obl` from the artifact; the other 51 as today |
 | `ci-build.yml` `tools` job (line ~1995) | builds only `obc` and `obr`, then `cp core/lib/*.obl` | must build or download the libs (it is the cheap job; the download is cheaper than building) |
 | `perf-gate.yml:97` | builds `obc`/`obr`, `cp core/lib/*.obl` into its bin dir | same as the `tools` job |
-| `probe-gc-stress-arm64.yml:89` | `cp ../lib/*.obl deploy-arm64/lib/`, then `build_libs.sh` | `lang.obl` from the artifact |
 | `codeql.yml:106`, `benchmark.yml`, `cov_scan.sh` | `deploy_posix.sh` with no prior rebuild, so they ship the committed set | run the libs step first (or download the artifact) |
 | `release-build.yml` Windows legs | `deploy_windows.cmd` copies the committed set and nothing rebuilds it: **Windows releases ship the committed `.obl`** | download the artifact before the deploy |
 | `release-build.yml` `build-docs`, `build-lsp` | `build-docs` already runs `update_version.sh`; `build-lsp` copies the deploy tree's libs | already independent / same as the POSIX legs |

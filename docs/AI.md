@@ -145,7 +145,7 @@ response->GetText()->PrintLine();
 
 **Errors.** Every chat completions call (`Complete` with text or with an image, and `CompleteWithTools`) reads its reply the same way: no answer, an HTTP status that is not 2xx (whatever the body holds: a rate limiter or a gateway often sends JSON with no `error` member), an error body, and a 2xx body with no `choices` array all return `Nil`, with the reason in `Completion->GetLastError()` (the provider's message when the body carries one, otherwise `HTTP <status>`).
 
-**Tool calls.** `Completion->CompleteWithTools(model, messages, tools, max_tokens, token)` is the Chat Completions call with a `tools` array: `messages` is a `JsonElement` array of message objects and `tools` the array of `{"type":"function","function":{name, description, parameters}}` definitions, such as `McpToolBridge->ToOpenAiJson()` (see [MCP](ai_sections/mcp.md)). If the reply asks for tools, `Choice->GetToolCalls()` lists them (`GetId()`, `GetName()`, `GetArguments()` as the JSON text the model wrote, `GetArgumentsJson()` parsed, `Nil` if it is not exactly one JSON object by the strict grammar of RFC 8259: a missing or trailing comma, a bare word or anything after the closing brace is `Nil`, although `JsonParser` on its own reads some of those). Append `Choice->GetMessageJson()` (the assistant message as received) and one `Completion->ToolResultMessage(call->GetId(), text)` per call, then call again until `GetToolCalls()` is empty. `Completion->BuildToolRequest(...)` returns the request body without a network call. The Responses API (`Response->Respond`) does not take a tools array yet.
+**Tool calls.** `Completion->CompleteWithTools(model, messages, tools, max_tokens, token)` is the Chat Completions call with a `tools` array: `messages` is a `JsonElement` array of message objects and `tools` the array of `{"type":"function","function":{name, description, parameters}}` definitions, such as `McpToolBridge->ToOpenAiJson()` (see [MCP](ai_sections/mcp.md)). If the reply asks for tools, `Choice->GetToolCalls()` lists them (`GetId()`, `GetName()`, `GetArguments()` as the JSON text the model wrote, `GetArgumentsJson()` parsed, `Nil` if it is not exactly one JSON object by the strict grammar of RFC 8259: a missing or trailing comma, a bare word or anything after the closing brace is `Nil`, although `JsonParser` on its own reads some of those). Append `Choice->GetMessageJson()` (the assistant message as received) and one `Completion->ToolResultMessage(call->GetId(), text)` per call, then call again until `GetToolCalls()` is empty. `Completion->BuildToolRequest(...)` returns the request body without a network call. The Responses API takes `Tool` objects instead: `Response->Respond` has overloads with a `Vector<Tool>`, `response->GetFunctionCalls()` lists the function calls, and `ResponseRequest->AddFunctionOutput(call_id, text)` answers one.
 
 ```ruby
 use API.OpenAI, API.OpenAI.Chat, Data.JSON;
@@ -988,7 +988,7 @@ than in the tensor.
 
 Preprocessing and decoding are yours, in Objeck. That is the trade: more work
 than `YoloSession`, and it works for models no per-family class exists for.
-`programs/frameworks/opencv_onnx/ab_phi3.obs` drives Phi-3 through it with 67
+`programs/tests/onnx_vision/ab_phi3.obs` drives Phi-3 through it with 67
 inputs, which is what the shape is for.
 
 ### GPU inference: IO binding, half precision, shared sessions
@@ -1850,6 +1850,8 @@ Tests: `mcp_core_test` in the regression suite (every method, version negotiatio
 ---
 
 ## Retrieval-augmented generation (System.ML.Rag)
+
+Full reference: [ai_sections/rag.md](ai_sections/rag.md).
 
 RAG answers from your documents instead of from what a model was trained on: split the documents into chunks, embed them, keep the vectors in an index, and for each question retrieve the closest chunks, put them in the prompt as numbered sources, and ask the model to cite them. The kit is glue over parts that already exist: `VectorIndex` (see [Local vector search](#local-vector-search-systemmlvectorsearch)), the embedders and the chat clients.
 
@@ -2774,15 +2776,13 @@ TopicPlots->SaveReport(lda, corpus, 0, 0.6, 15, "topics.svg");        # step 5: 
 - **Dictionary.** `TokenDictionary` is Gensim's `Dictionary`: token to id, document and collection frequencies, `FilterExtremes(no_below, no_above, keep_n)` with Gensim's semantics (`no_above` times the number of documents, truncated; `keep_n` keeps the most frequent, ties to the smaller id; ids are compacted in their old order) and `ToCorpus` for the bag-of-words `TopicCorpus`. `FilterExtremes` returns a `FilterReport`: the dictionary size before and after and the percentage of token occurrences removed (and of distinct tokens).
 - **LDA.** `Lda` is online variational Bayes, the algorithm of Hoffman, Blei and Bach and the one Gensim's `LdaModel` uses, with Gensim's parameters: `num_topics`, `alpha` (a number, or `SetAlphaMode("asymmetric")` or `"auto"`), `eta`, `passes`, `iterations`, a seed, plus `SetChunkSize`, `SetLearningRate` (offset and decay) and `SetGammaThreshold`. Passing 0 for `alpha` or `eta` means Gensim's default of `1/num_topics`. `GetTopic`/`GetTopics` give the top words with their probabilities, `GetDocumentTopics` the mixture of one document (a probability vector), `GetDocumentTopicMatrix` all of them, `GetLambda` the topic-word pseudo-counts in Gensim's layout, `Save` (or `Store`, the `System.ML` spelling) and `Load` the model in a file with a checksum, and `GetDocumentTopicMatrix2D`/`GetLambda2D` the same numbers as `Float[,]` matrices. **It is comparable in kind to Gensim, not numerically identical**: the random generator differs (so a seed gives another, equally valid, model), the E step starts each document from gamma = 1 instead of a random draw, and summation order differs. The same seed gives the same model on every run and platform here.
 - **Local optima.** Variational Bayes starts from a random point and can end with two real topics merged and another split. On the planted-topic data of the tests roughly half of the seeds did, and the per-word bound of such a run is clearly lower. So train from several seeds and keep the best: `Lda->FitBest` does that, and `TopicMetrics->Stability` measures how alike two runs are. **Reading a stability number.** `Stability` is the mean over the topics of one model of the best cosine with any topic of the other (not one-to-one), averaged over both directions, so one pair of seeds is a coin toss, not a measure: when both runs reach the same optimum it is about 1.0, and when one has merged two topics it drops to 0.67 to 0.8. On the 600-tweet planted corpus (K = 5, 10 passes, 50 iterations, 15 seed pairs from six seeds) Objeck gave a mean of 0.84 (min 0.67, max 1.00, 3 pairs above 0.99) and Gensim 0.88 (min 0.67, max 1.00, 3 pairs above 0.99), the same distribution; the single pair of seeds 11 and 12 happens to be 0.996 in Objeck and 0.673 in Gensim, which says nothing about either. Report the mean over several seed pairs, or the best-of-seeds model from `FitBest`, rather than one pair. The cosines themselves were checked: Objeck's two topic-word matrices fed to a numpy implementation of the same definition give the same stability to 1e-15.
-- **Bound and perplexity.** `LogPerplexityBound(corpus)` is Gensim's `log_perplexity`: a variational lower bound on the log likelihood **per word**. It is negative and higher is better. It is **not** perplexity; `Perplexity(corpus)` returns `exp(-bound)`, lower is better. The lab table in `topic_lab.obs` prints both and says which is which.
+- **Bound and perplexity.** `LogPerplexityBound(corpus)` is Gensim's `log_perplexity`: a variational lower bound on the log likelihood **per word**. It is negative and higher is better. It is **not** perplexity; `Perplexity(corpus)` returns `exp(-bound)`, lower is better.
 - **Coherence.** `TopicMetrics` implements three measures after Roeder, Both and Hinneburg (2015), each the mean over a topic's word pairs, on the top-N words you pass in: `UMass` (document co-occurrence over the bag-of-words corpus, `log((D(wi,wj)/D + 1e-12) / (D(wj)/D))` over pairs with `j < i`; Gensim's `u_mass`), `CNpmi` (normalized PMI over sliding windows, Gensim's `c_npmi`, whose default window is 10) and `CV` (the NPMI context-vector cosine, Gensim's default `c_v`, window 110). The windows are cut from the token lists you pass in; a text no longer than the window is one window, an empty text one empty window, as in Gensim. Gensim's sliding window has a quirk that is reproduced on purpose so the numbers match: when it slides it removes the token that left even if the same word is still inside the window, so a word repeated within a window is under-counted (a plain per-window set count differed from Gensim by up to 0.18 on a test corpus). `Diversity` (unique words among all topics' top-k, divided by topics times k), `Overlap` (mean pairwise Jaccard of the top-k sets) and `Stability` (mean best-match cosine between two models' topic-word vectors, taken both ways) complete the lab's metrics.
 - **Picture.** `TopicPlots` writes one SVG with an intertopic distance map (topics placed by classical MDS of the square roots of their Jensen-Shannon divergences, circle area proportional to prevalence) and the bar chart of a topic's most relevant terms (relevance with a lambda you choose, grey bar for the corpus frequency, colored bar for the part the topic explains). It is a simple static counterpart of pyLDAvis: no slider and no interactivity; the term ranking uses pyLDAvis's relevance formula. `Relevance` and `SalientTerms` return the numbers behind it.
 
 Measured on a Ryzen 9 7950X3D (Windows, JIT on) with a synthetic corpus of 20,000 documents of 12 tokens, a vocabulary of 10,000 and 15 topics: tokenizing 0.5 s, dictionary, filter and corpus 0.3 s, `Fit` 0.28 s per pass (2.8 s for 10 passes, 8.2 s for 30, since the E step stops early once documents converge), `LogPerplexityBound` 0.3 s, c_v coherence 0.06 s. A corpus of 50,000 such documents trained 5 passes in 3.5 s. Memory is a few arrays of vocabulary times topics doubles.
 
-Limits: one thread; text is English (ASCII tokens); `num_topics` times the vocabulary may not exceed 50 million; no live data was used, so the lab numbers in the example come from a planted synthetic corpus. What was checked against independent values is listed in the test headers: the model against a numpy/scipy port of the same algorithm, the BSON decoder against hand-encoded `struct.pack` fixtures and against bytes written by pymongo's `bson`, and the coherence measures against Gensim 4.4.0's `CoherenceModel` (`u_mass`, `c_npmi`, `c_v`; they agree to 1e-16, `programs/regression/nlp_topics_gensim_check.py`). Against Gensim's `LdaModel` on two planted-topic corpora (`tools/ml/lda_gensim_compare`) the per-word bounds agree to about 0.01 to 0.1 for fits of the same quality, a fit with merged topics scores clearly lower in both, and when both end in the same optimum the topics and document mixtures agree (cosine 1.000); the two systems do not land in the same local optimum from the same seed number.
-
-The whole lab, with the five experiments of the assignment (topics, minimum frequency, stopword strategy, passes, alpha) printed as `System.ML.Lab` tables on a synthetic corpus with planted topics, is [`programs/examples/ml/topic_lab.obs`](../programs/examples/ml/topic_lab.obs).
+Limits: one thread; text is English (ASCII tokens); `num_topics` times the vocabulary may not exceed 50 million; no live data was used. What was checked against independent values is listed in the test headers: the model against a numpy/scipy port of the same algorithm, the BSON decoder against hand-encoded `struct.pack` fixtures and against bytes written by pymongo's `bson`, and the coherence measures against Gensim 4.4.0's `CoherenceModel` (`u_mass`, `c_npmi`, `c_v`; they agree to 1e-16, `programs/regression/nlp_topics_gensim_check.py`). Against Gensim's `LdaModel` on two planted-topic corpora (`tools/ml/lda_gensim_compare`) the per-word bounds agree to about 0.01 to 0.1 for fits of the same quality, a fit with merged topics scores clearly lower in both, and when both end in the same optimum the topics and document mixtures agree (cosine 1.000); the two systems do not land in the same local optimum from the same seed number.
 
 ---
 
@@ -2900,9 +2900,6 @@ importances := forest->GetFeatureImportances();   # mean decrease in Gini, sums 
 seconds := forest->GetFitSeconds();
 ```
 
-Runnable lab sweeps (SVM kernel / C / gamma, forest trees / depth / leaf size, on
-NSL-KDD or synthetic data of its shape) are in `programs/examples/ml/`.
-
 ```ruby
 # k-nearest neighbors with an exact KDTree index
 tree := KDTree->New(matrix);
@@ -3017,7 +3014,7 @@ if(preds = Nil) {
 
 ### Lab support (System.ML.Lab)
 
-The plumbing around a parameter sweep, in `ml_lab.obl` (`-lib ml,ml_lab,csv,json` or `-lib @ai`): a deterministic stratified hold-out split, class-ratio resampling of the training set against a fixed test set, a wall-clock stopwatch, a sweep runner that collects accuracy, precision, recall, F1, FPR, false negatives and fit time per value (mean and standard deviation over seeds), a result table that renders as text, Markdown, CSV and JSON, and standalone SVG charts. Bad input raises `LabError` with a message naming the problem. Design: [ML_LAB_SUPPORT_DESIGN.md](ML_LAB_SUPPORT_DESIGN.md); a complete run is [`programs/examples/ml/lab_sweeps.obs`](../programs/examples/ml/lab_sweeps.obs).
+The plumbing around a parameter sweep, in `ml_lab.obl` (`-lib ml,ml_lab,csv,json` or `-lib @ai`): a deterministic stratified hold-out split, class-ratio resampling of the training set against a fixed test set, a wall-clock stopwatch, a sweep runner that collects accuracy, precision, recall, F1, FPR, false negatives and fit time per value (mean and standard deviation over seeds), a result table that renders as text, Markdown, CSV and JSON, and standalone SVG charts. Bad input raises `LabError` with a message naming the problem. Design: [ML_LAB_SUPPORT_DESIGN.md](ML_LAB_SUPPORT_DESIGN.md).
 
 ```ruby
 use System.ML, System.ML.Lab;
@@ -3102,7 +3099,7 @@ loaded := VectorIndex->Load("docs.vix");       # Nil if the file is not a good i
 - **Exact.** A search scans every vector, so it always returns the true top k; there is no approximate mode. Ties on the score are broken by id, smallest first, so the answer does not depend on the order vectors were added or removed in. That holds for bit-identical scores: vectors that tie only mathematically (parallel vectors of different length under `COSINE`, say) can differ in the last bit and then rank by that bit, not by id. `COSINE` scores are clamped to [-1, 1]. `Add` of an id that is already there replaces its vector, and `Get` and `Add` copy, so the caller's arrays never alias the index.
 - **Bad input returns a value.** A wrong-length, `Nil`, NaN or infinite vector, a `Nil` or empty id, `k` below 1 and an index created with a dimension below 1 never end the program: `Add`, `Remove` and `Store` return `false`, `Search` returns an empty `Vector` (never `Nil`) and `Get` returns `Nil`, and the index's `GetError()` says why. `Load` is a function with no index to ask, so it returns `Nil` and gives no reason. Cosine scores a zero-length vector as 0.
 - **Value range.** A nonzero value must have a magnitude between 1e-100 and 1e100 (zero is fine); `Add` and `Search` refuse anything else, and say so. Past that range a squared length overflows or underflows, so a cosine would silently read 0 and a dot product could turn NaN and break the ranking. Rescale such data first. Inside the range every score is finite.
-- **Files.** `Store` writes a small header (a format tag and a CRC32 of the body) and then the body through `System.IO.Serializer`, the path the `System.ML` models use. `Load` checks the tag, the three reserved header bytes (zero) and the CRC32 *before* it decompresses anything, so a missing, truncated, damaged or foreign file gives `Nil`. (The `System.ML` model loaders cannot do that yet: see [LIBRARY_BACKLOG_2026_11.md](LIBRARY_BACKLOG_2026_11.md) item 1.)
+- **Files.** `Store` writes a small header (a format tag and a CRC32 of the body) and then the body through `System.IO.Serializer`, the path the `System.ML` models use. `Load` checks the tag, the three reserved header bytes (zero) and the CRC32 *before* it decompresses anything, so a missing, truncated, damaged or foreign file gives `Nil`. (The `System.ML` model loaders also give `Nil` for a damaged or truncated file, through `Deserializer->IsOk()`.)
 - **Memory.** Objeck's `Float` is 64 bits, so a vector of 384 values takes 3 KB: 100,000 of them take about 307 MB, plus the ids. The first `Add` at the largest dimension (1,048,576) allocates a 128 MB block, and `Load` holds the file, its body and the decoded vectors at once, about three times the file size at its peak.
 - **Threads.** An index is not thread-safe: `Search` records a refusal in the index, so concurrent calls, or a search beside `Add` or `Remove`, need the caller's lock.
 - **Parallel search.** `index->SetThreads(8)` splits a search over a large index (about 8 MB of vectors or more) into that many parts, scans each on its own thread and merges the parts' best results. The answer, ties included, is the same as with one thread (the test compares ids, scores and order for all three metrics). Smaller indexes are always searched on the calling thread, and the default is 1. Each search starts its threads, so this helps one slow search; it does not raise the throughput of many small ones.
@@ -3234,7 +3231,7 @@ r := Verification->Evaluate(scores, pairs->GetLabels());
 
 These were checked twice from outside Objeck. The metrics: scikit-learn's `roc_curve` and the interpolation rule above, applied in Python to the scores Objeck wrote, give the same numbers to the digits shown (the regression test compares the library with the same independent code to 1e-12). The encoder: a pure-Python run (`CLIPImageProcessor` and the PyTorch `CLIPModel`, `tools/ml/clip_lfw_reference.py`) over the same pairs gives the same EER, EER threshold, best accuracy and FRR at FAR as Objeck's, to the digits shown, for all three models on the 1,000-pair list and for ViT-B/32 on the 6,000-pair list. Per pair, Objeck's cosine and PyTorch's differ by at most 2.1e-6 (B/32), 1.9e-6 (B/16) and 5.1e-6 (L/14) on the 1,000-pair list and 2.6e-6 (B/32) on the 6,000-pair list. The FRR at a very low FAR rests on a handful of impostor pairs (3 impostor pairs at FAR 0.1% of 3,000), so it moves a lot from one list or model to another; the EER is the steadier number.
 
-Example: [`programs/examples/ml/clip_face_verification.obs`](../programs/examples/ml/clip_face_verification.obs) (`obr clip_face_verification.obe MODELS PAIRS IMAGES_DIR [STEP [SCORES_CSV [ROC_SVG]]]`) prints the table above for one or several models, and writes the scores and a ROC figure; [`clip_embed_check.obs`](../programs/examples/ml/clip_embed_check.obs) is the preprocessing and embedding comparison against Python (`tools/ml/clip_reference.py`). Tests: `ml_verify_metrics` (14 score sets against scikit-learn and numpy, `ml_verify_golden/gen_expected.py`: ties, one score for every pair, perfect and inverted separation, tiny inputs, invalid input), `ml_clip_pairs` (the pair readers), `ml_clip_preprocess` (seven synthetic images against CLIPImageProcessor at 32 x 32) and `ml_clip_encoder` (a tiny ONNX tower, generated by `data/clip/gen_tiny_clip.py`, against onnxruntime; the last two skip when the ONNX or OpenCV native library is not deployed). What was not run: Linux, macOS and ARM64.
+Example: [`programs/examples/ml/clip_face_verification.obs`](../programs/examples/ml/clip_face_verification.obs) (`obr clip_face_verification.obe MODELS PAIRS IMAGES_DIR [STEP [SCORES_CSV [ROC_SVG]]]`) prints the table above for one or several models, and writes the scores and a ROC figure; [`clip_embed_check.obs`](../tools/ml/clip_embed_check.obs) is the preprocessing and embedding comparison against Python (`tools/ml/clip_reference.py`). Tests: `ml_verify_metrics` (14 score sets against scikit-learn and numpy, `ml_verify_golden/gen_expected.py`: ties, one score for every pair, perfect and inverted separation, tiny inputs, invalid input), `ml_clip_pairs` (the pair readers), `ml_clip_preprocess` (seven synthetic images against CLIPImageProcessor at 32 x 32) and `ml_clip_encoder` (a tiny ONNX tower, generated by `data/clip/gen_tiny_clip.py`, against onnxruntime; the last two skip when the ONNX or OpenCV native library is not deployed). What was not run: Linux, macOS and ARM64.
 
 ### Convolutional networks (System.ML.Cnn)
 
@@ -3364,7 +3361,7 @@ else {
 trainer := CnnTrainer->New(model, train, validation, 64, 42);  # unchanged: the same trainer, history and metrics
 ```
 
-`CnnRuntime->HasCuda()`, `CudaDeviceCount()`, `CudaStatus()` (why not), `CudaFreeMemory(index)` and `GetDevices()` describe what is there; `CnnModel->SetDevice(name)`, `GetDevice()` and `GetDeviceMemory()` (the GPU bytes the model holds) place it. A refused `SetDevice` answers `false`, says why in `GetError()` and leaves the model where it was; nothing crashes. A model can move at any time and keeps its weights (the Adam moments restart from zero). `Save` and `Load` write the same bytes on both devices, so a model trained on the GPU loads on the CPU and the other way round. `programs/examples/ml/cnn_images.obs` takes `--device cuda`, and `programs/examples/ml/cnn_speed.obs` measures images per second.
+`CnnRuntime->HasCuda()`, `CudaDeviceCount()`, `CudaStatus()` (why not), `CudaFreeMemory(index)` and `GetDevices()` describe what is there; `CnnModel->SetDevice(name)`, `GetDevice()` and `GetDeviceMemory()` (the GPU bytes the model holds) place it. A refused `SetDevice` answers `false`, says why in `GetError()` and leaves the model where it was; nothing crashes. A model can move at any time and keeps its weights (the Adam moments restart from zero). `Save` and `Load` write the same bytes on both devices, so a model trained on the GPU loads on the CPU and the other way round. `programs/examples/ml/cnn_images.obs` takes `--device cuda`, and `tools/ml/cnn_speed.obs` measures images per second.
 
 **What it needs.** An NVIDIA GPU of compute capability 7.5 or newer (Turing and later) with a current driver, and the CUDA Toolkit 12.x or 13.x to build it (nvcc and cuBLAS; **cuDNN is not used**). At run time `libobjk_ml_cuda` needs `cublas64_*.dll` (Windows, found through `CUDA_PATH`) or `libcublas.so` (Linux, on the loader path).
 
@@ -3408,7 +3405,13 @@ The GPU is as close to PyTorch as the CPU engine is. The test allows 2e-5 per la
 
 *Not verified.* The whole path through Objeck (tests, speed, parity) was run on Windows x64 with an RTX 4090 (compute capability 8.9, driver 621.24, CUDA 13.1) only. On Linux (Ubuntu 24.04 under WSL2, g++ 13, CUDA 13.1, the same GPU) `build_cuda.sh` builds the library and a standalone C++ program that loads it with `dlopen` trains the baseline through it next to the CPU engine, agreeing to 1.2e-4 over 20 Adam steps on random labels; `libobjk_ml`'s own loader compiles there but was not run, and macOS has no CUDA. No other GPU generation, no multi-GPU machine and no older toolkit were tried; TF32 was measured on one batch only.
 
+### Sparse matrices (System.ML.SparseMatrix)
+
+`System.ML.SparseMatrix` is a compressed-sparse-row matrix held in native memory, for data such as bag-of-words and TF-IDF where almost every entry is zero. It is part of `ml.obl` (`-lib ml,gen_collect,csv`). Full reference: [ai_sections/ml_sparse.md](ai_sections/ml_sparse.md).
+
 ### Gradient boosting (System.ML.Boost)
+
+Design and measurements: [ai_sections/ml_boost.md](ai_sections/ml_boost.md).
 
 **Experimental: API may change.** `System.ML.Boost` adds gradient boosted trees: `GradientBoostingRegressor` (squared, absolute and Huber loss) and `GradientBoostingClassifier` (binary logistic and multiclass softmax). It is pure Objeck in its own library; compile with `-lib ml_boost,ml,gen_collect,csv` (`@ai` includes it). The trees are XGBoost's second-order trees, grown level by level; the classifier implements `ScoreModel`, so a binary model drops into `CrossValidation`.
 
@@ -3465,6 +3468,8 @@ feature 1: importance 0.529288
 Limits: trees grow level by level to `max_depth` (1 to 30), there are no categorical features or monotone constraints, training is single threaded, and a loaded model predicts but cannot be refitted. The tests compare against numbers from scikit-learn and XGBoost generated by `programs/regression/ml_boost_ref/boost_ref.py` (`ml_boost_accuracy`); the classifier at `lambda` 0 agrees only loosely, because tiny arithmetic differences move a tree choice. A longer program is [`programs/examples/ml/gradient_boosting.obs`](../programs/examples/ml/gradient_boosting.obs).
 
 ### Time series forecasting (System.ML.TimeSeries)
+
+Full reference: [ai_sections/ml_timeseries.md](ai_sections/ml_timeseries.md).
 
 **Experimental: API may change.** `System.ML.TimeSeries` forecasts one numeric series with a prediction interval around every forecast: benchmark forecasters, exponential smoothing (simple, Holt, damped Holt, Holt-Winters), ARIMA with optional seasonal differencing, automatic selection, and rolling-origin evaluation. It also has what a forecasting workflow needs around the models: a container with a missing-value policy, transforms and a classical decomposition, autocorrelation, and an augmented Dickey-Fuller test. It is pure Objeck in one library, `ml_timeseries`, which needs only `gen_collect` (`-lib ml_timeseries,gen_collect`, or `@ai`).
 
@@ -3601,7 +3606,7 @@ Conventions worth knowing. The mean difference is the first group minus the seco
 
 The p-values come from the regularized incomplete beta function (continued fraction, Lentz), so they stay accurate in the far tail (`p = 7e-18` is `7e-18`, not 0) and for large degrees of freedom. Every distribution function is tested against `scipy` at small and large df.
 
-A complete run -- the review-length t-test at n = 100, 500 and 2000 per group on synthetic data, then the same comparison as a regression -- is [`programs/examples/ml/fake_review_ttest.obs`](../programs/examples/ml/fake_review_ttest.obs).
+A short program with a test, a correlation and a fitted line is [`programs/examples/libraries/stats.obs`](../programs/examples/libraries/stats.obs).
 
 ### Plotting (System.Plot)
 
@@ -3915,14 +3920,6 @@ ollama/   test_0.obs (generate)   test_1.obs (vision)
 opencv_onnx/  demo_face.obs    demo_yolo.obs    demo_resnet.obs
               demo_phi3_*.obs  demo_phi3v_*.obs
 ```
-
-[`programs/examples/ml/bert_malware_lab.obs`](../programs/examples/ml/bert_malware_lab.obs) runs a
-BERT malware-classification lab's three experiments — class imbalance with a fixed test set,
-MAX_SEQ_LENGTH, and learning rate with per-epoch loss curves — on a frozen BERT encoder and a
-trained `EmbeddingClassifier` head, from a CSV of API-call traces or a synthetic corpus
-(`--synthetic`). Its header says how this differs from the lab's end-to-end fine-tuning.
-
-A complete `System.ML.Lab` run -- two parameter sweeps with tables, CSVs and SVG charts -- is [`programs/examples/ml/lab_sweeps.obs`](../programs/examples/ml/lab_sweeps.obs).
 
 ### How to check
 

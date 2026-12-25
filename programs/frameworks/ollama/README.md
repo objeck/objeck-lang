@@ -21,5 +21,3 @@ All six compile with that line. They name their models in the source; edit the n
 | [`test_3.obs`](test_3.obs) | manage models: `list`, `show`, `pull`, `create`, `copy`, `delete`, `embed` | `llama3`, `nomic-embed-text` | the operation and, for some, a model name |
 | [`test_4.obs`](test_4.obs) | a streamed chat in which the model may call a tool | `qwen3` | none |
 | [`test_5.obs`](test_5.obs) | Ollama Cloud: web search and account balance | none (cloud) | none; set `OLLAMA_API_KEY` |
-
-`build.cmd` and `build.sh` are the maintainer's scripts; they rebuild libraries first.

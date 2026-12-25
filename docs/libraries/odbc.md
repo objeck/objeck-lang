@@ -188,6 +188,7 @@ Each entry is the column name and type. `GetTables` lists the tables.
 ## More
 
 - [`odbc_21.obs`](../../programs/deploy/odbc_21.obs): uses a named data source and explains how to set one up
+- [`programs/frameworks/odbc`](../../programs/frameworks/odbc/): short programs that select, insert with a prepared statement and update
 - [Query.Structured](../guides/query.md): join ODBC tables with CSV and JSON (`query_odbc`)
 - [API reference: `Connection`](https://www.objeck.org/api/latest/database.odbc-connection.html)
 - Source: [`odbc.obs`](../../core/compiler/lib_src/odbc.obs)

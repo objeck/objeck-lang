@@ -1,5 +1,5 @@
 # Live check of the Anthropic library. It calls the real service and costs money.
-# The number is that of docs/AI_LIVE_TESTS_2026_12.md. The key comes from
+# The number is that of docs/testing/AI_LIVE_TESTS.md. The key comes from
 # ANTHROPIC_API_KEY.
 use API.Anthropic;
 use Data.JSON;

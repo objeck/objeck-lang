@@ -7,9 +7,9 @@ Collection of example programs, frameworks, tools, and tests demonstrating Objec
 | Directory | Description | Examples |
 |-----------|-------------|----------|
 | **[examples](examples)** | Rosetta Code examples and language demonstrations, indexed in [examples/README.md](examples/README.md) | Algorithms, data structures, classic problems |
-| **[frameworks](frameworks)** | Framework integration prototypes and demos, indexed in [frameworks/README.md](frameworks/README.md) | OpenAI, Gemini, OpenCV, ONNX, SDL2, GTK, ODBC |
+| **[frameworks](frameworks)** | Framework integration prototypes and demos, indexed in [frameworks/README.md](frameworks/README.md) | OpenAI, Gemini, OpenCV, ONNX, SDL2, ODBC |
 | **[deploy](deploy)** | Example programs shipped in every release's `examples/` directory, plus release utilities | Numbered examples indexed in [deploy/README.md](deploy/README.md), release file renaming (`util/`) |
-| **[langs](langs)** | Mini languages and interpreters written in Objeck | Expression evaluators, DSLs, simple interpreters |
+| **[langs](langs)** | Mini languages and interpreters written in Objeck | Brainfuck (`bf/`), a small Lisp (`lisp/`), the Tiny compiler and VM (`tiny/`), the WDR paper computer (`wdr/`) |
 | **[regression](regression)** | Regression test suite, run by CI on every platform | The tests are listed, with the current count, in [regression/TESTS.md](regression/TESTS.md) |
 | **[tests](tests)** | Unit tests, integration tests, and benchmarks | Language feature tests, performance benchmarks |
 | **[web-playground](web-playground)** | The browser playground at [playground.objeck.org](https://playground.objeck.org) | FastAPI backend, sandboxed runner image, frontend, demo programs |
@@ -24,16 +24,16 @@ Collection of example programs, frameworks, tools, and tests demonstrating Objec
 - **[ONNX Examples](frameworks/opencv_onnx/)** - ML model inference
 
 ### Web & Networking
-- **[Web Framework](frameworks/web/)** - A form upload handler, an HTTPS fetch and a weather page
+- **[Web Framework](frameworks/web/)** - A weather forecast turned into an HTML page
 - **[HTTP Examples](examples/)** - `http.obs`, `https.obs`, `http_server.obs`
 - **[HTTPS Client](deploy/http_client_22.obs)**, **[Web Server](deploy/web_server_23.obs)** and **[RSS Reader](deploy/rss_reader_24.obs)** - the shipped networking examples
 
 ### Games & Graphics
-- **[SDL2 Games](frameworks/sdl/)** - 2D games using SDL2
+- **[SDL2 Flashcards](frameworks/sdl/)** - Two flashcard programs with pictures and sound
 - **[Gem Collector](deploy/game_31.obs)** - The shipped SDL2 game: a game loop, a state machine, sprites and a saved best score; the [OpenGL examples](examples/) include `gl_fps.obs`
 
 ### Data Processing
-- **[JSON Examples](frameworks/json/)** - JSON parsing, generation, streaming
+- **[Streaming JSON](frameworks/json/)** - Read a JSON file token by token
 - **[XML Examples](examples/)** - XML processing (`xml_*.obs`)
 - **[Database Examples](frameworks/odbc/)** - SQL queries, ODBC connectivity
 
@@ -125,7 +125,7 @@ Recommended order for learning Objeck:
 2. **Object-Oriented** - `deploy/classes_4.obs` and `deploy/records_enums_5.obs`, then error handling in `deploy/errors_6.obs` and generics in `deploy/generics_7.obs`
 3. **Collections** - Explore `examples/queue.obs`, `examples/hash.obs` and `examples/double_list.obs`
 4. **File I/O** - Check `deploy/files_13.obs`, `deploy/serialize_20.obs` and `examples/file.obs`
-5. **Networking** - Try `deploy/http_client_22.obs` and `deploy/web_server_23.obs`, then the `frameworks/web` examples
+5. **Networking** - Try `deploy/http_client_22.obs` and `deploy/web_server_23.obs`, then the weather page in `frameworks/web`
 6. **AI/ML** - Experiment with `frameworks/openai` or `frameworks/gemini`
 7. **Advanced** - Dive into `frameworks/opencv_onnx` or games
 

@@ -1,5 +1,5 @@
 # Live checks of the Ollama library against a running server. The numbers are
-# those of docs/AI_LIVE_TESTS_2026_12.md. OLLAMA_HOST names the server; the
+# those of docs/testing/AI_LIVE_TESTS.md. OLLAMA_HOST names the server; the
 # model is the first one that can use tools, or OLLAMA_MODEL. With OLLAMA_PULL
 # set, that model is pulled first and the progress stream is checked.
 use API.Ollama;

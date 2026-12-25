@@ -31,7 +31,6 @@ Run from this folder so that programs find their data files. Every program liste
 | [`let_cord/`](let_cord/) | a tennis game |
 | [`lifter_one/`](lifter_one/) | a helicopter rescue game |
 | [`tamagotchi/`](tamagotchi/) | a virtual pet (SDL2) |
-| [`job-search/`](job-search/) | a small tool that cleans up a saved HTML page |
 | [`misc/`](misc/) | JSON and XML sample data |
 
 ## Index
@@ -277,8 +276,8 @@ Sample data is in [`misc/json/`](misc/json/) and [`misc/xml/`](misc/xml/).
 | [`fasta`](fasta.obs) | Read FASTA-format sequences (file argument). | `misc,net,cipher,json` |
 | [`json_create`](json_create.obs) | Build a JSON document. | `json` |
 | [`json_parser`](json_parser.obs) | Parse a JSON string. | `json` |
-| [`json_file`](json_file.obs) | Pull fields out of a JSON file (file argument). | `json` |
-| [`xml_file`](xml_file.obs) | Total the calories in a food XML file (file argument). | `xml` |
+| [`json_file`](json_file.obs) | Pull fields out of a JSON file (file argument; try `misc/json/in_3.json`). | `json` |
+| [`xml_file`](xml_file.obs) | Total the calories in a food XML file (file argument; try `misc/xml/food.xml`). | `xml` |
 | [`xml_in`](xml_in.obs) | Read attributes from XML text. | `xml` |
 | [`xml_list`](xml_list.obs) | Collect names from an XML list. | `xml` |
 | [`xml_out`](xml_out.obs) | Build an XML document. | `xml` |
@@ -346,6 +345,7 @@ These open a window. See the [SDL2 page](../../docs/libraries/sdl.md); [`boing_b
 | [`boing_ball`](boing_ball.obs) | The Amiga Boing Ball, with sound and live GC statistics. | `sdl2,sdl_game,json,gen_collect` |
 | [`boing_ball_mt`](boing_ball_mt.obs) | Boing Ball with worker threads you add from the keyboard. | `sdl2,sdl_game,json,concurrent,gen_collect` |
 | [`space_shooter`](space_shooter.obs) | Starfield Defender, an arcade shooter. | `sdl2,sdl_game,json,gen_collect` |
+| [`tamagotchi`](tamagotchi/tamagotchi.obs) | A virtual pet with animated faces and sound (run from `tamagotchi/`). | `sdl2,sdl_game,json` |
 
 ## 3D graphics (OpenGL)
 

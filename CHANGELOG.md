@@ -464,6 +464,18 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **`(v?->Name())->PrintLine();` runs**: a statement that calls the parenthesized result of a `?->` call left that result on the operand stack, and `obr` refused the program as `Invalid bytecode`. Test: `argument_read_through_holder`.
 - **An undefined call in an argument is reported once**: `Show("x", 255->ToHexString(4))` reported `ToHexString` twice, and gave the reason for `Show` as that of `ToHexString`.
 
+### Repository and packages
+
+- Unused vendored binaries, duplicate headers, orphaned examples and dated design notes were removed
+  from the repository; Git history keeps them. Tests that lived beside the example apps moved to
+  `programs/tests/`.
+- Release packages no longer carry the checkers and draughts tests under `examples/games`, and
+  Windows packages no longer carry `examples\util` or `examples\ml`, which matches Linux and macOS.
+- New: a developer guide (`docs/DEVELOPING.md`) and a small C++ native library you can copy
+  (`programs/examples/native/`).
+- Fixed: `APITools_GetIntArrayElement` and `APITools_SetIntArrayElement` cut `Int` values to 32 bits
+  on Windows.
+
 ### Performance
 
 - **Strings cut from text are allocated once.** `String->New(chars, offset, length)`, which `Split`, `Trim` and the JSON readers use, began with room for 8 characters and allocated again at about twice the length.

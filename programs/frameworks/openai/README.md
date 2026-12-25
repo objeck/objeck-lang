@@ -29,8 +29,6 @@ All programs below compile with `-lib openai,json,net,net_server,cipher,misc`, p
 | [`chat_ui/chatbot.obs`](chat_ui/chatbot.obs) | a chat page in the browser; `.html`, `.css` and `.js` beside it | `<port> "<instructions>"` | `openai_api_key.dat` | `-lib` add `sdl2` |
 | [`readme/readme_ai.obs`](readme/readme_ai.obs) | write a release page from a template and a feature list | `readme_config.json` | named in the config | `-lib` add `sdl2` |
 
-`realtime-text.obs` **does not compile**: despite its name it is C++ (raw audio to MP3 with LAME), not Objeck. For that job in Objeck see [docs/libraries/lame.md](../../../docs/libraries/lame.md).
-
 ## Other files
 
 | File | What it is for |
@@ -38,5 +36,3 @@ All programs below compile with `-lib openai,json,net,net_server,cipher,misc`, p
 | `files/` | the basketball schedules and rosters `openai_chat` uploads |
 | `test.jsonl` | sample chat records for the batch and tuning programs |
 | `openai_callback.py` | a small Flask server that answers a model's function call |
-| `test_read_pcm16.cpp`, `test_write_pcm16.cpp` | C++ checks of raw audio files |
-| `build*.cmd`, `build*.sh` | the maintainer's build scripts; they rebuild libraries first |

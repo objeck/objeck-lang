@@ -9,9 +9,8 @@ obc -src select.obs -lib odbc
 obr select.obe
 ```
 
-| File | What it is for | Data source | Status |
-|---|---|---|---|
-| [`select.obs`](select.obs) | read the rows of a `Person` table | `foo` | compiles |
-| [`prepare.obs`](prepare.obs) | insert with a prepared statement | `udc` | compiles |
-| [`update.obs`](update.obs) | run an update and report how many rows changed | `test` | compiles |
-| [`sql_auth.obs`](sql_auth.obs) | store and check hashed passwords | `test` | **does not compile**: it uses an `Encryption` bundle that no longer exists (see [cipher](../../../docs/libraries/cipher.md)) |
+| File | What it is for | Data source |
+|---|---|---|
+| [`select.obs`](select.obs) | read the rows of a `Person` table | `foo` |
+| [`prepare.obs`](prepare.obs) | insert with a prepared statement | `udc` |
+| [`update.obs`](update.obs) | run an update and report how many rows changed | `test` |

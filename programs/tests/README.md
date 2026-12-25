@@ -11,6 +11,9 @@ Older test programs, benchmarks and a few standalone reproductions. The suite CI
 | `clbg/` | six Computer Language Benchmarks Game programs: `binarytrees`, `fannkuchredux`, `fasta`, `mandelbrot`, `nbody`, `spectralnorm` |
 | `perf/` | twelve `bench_*.obs` micro-benchmarks (array loops, GC churn, method dispatch, tail calls, CSE and the like) |
 | `aoc_2022/`, `aow/` | Advent of Code solutions |
+| `agent_ui/`, `checkers/`, `draughts/` | headless tests of those programs in [../examples](../examples/README.md), each with `make_regression_test.py`, which joins the program and its tests into one file of `../regression` |
+| `let_cord/` | the headless tests of Let Cord; `test.sh` runs them and then compiles the game |
+| `onnx_vision/` | checks of the ONNX and OpenCV libraries that need model files ([notes](onnx_vision/AB_GENERIC_RUN.md)) |
 | `data/`, `*.json`, `lorem*.txt` | inputs some programs read; run them from this directory |
 | `win32_socket_close_race.cpp` | a plain-sockets C++ reproduction of the Windows loopback data-loss behaviour ([docs/windows_loopback_sockets.md](../../docs/windows_loopback_sockets.md)); no Objeck involved |
 | `test_gen_collect_fixes.sh`, `build.sh` | a shell check of `gen_collect` fixes; `build.sh` recompiles `net` and `net_server` into the deploy tree's `lib/` and optionally builds the program you name |
@@ -31,7 +34,7 @@ To measure rather than just run, use the harness in `perf-results/` (`run_benchm
 
 ## What this directory proves, and what it does not
 
-Nothing here has an expected-output file or a pass/fail contract, and no runner judges it: running a `prgmN.obs` and seeing no crash is the only check, and many print results a person has to read. A defect found with one of these programs is only guarded once its reproduction is a self-asserting test in `../regression`. `jit_probe.obs`, `jit_repro.obs` and `jit_call_probe.obs` are measurement and reproduction aids (the last is the call-cost probe behind the figures in [docs/JIT_CALLING_CONVENTION_DESIGN.md](../../docs/JIT_CALLING_CONVENTION_DESIGN.md)), not tests. The benchmarks in `clbg/` and `perf/` are valid only as timing inputs, and their results are not compared with anything unless a harness does it ([docs/performance.md](../../docs/performance.md) states the conditions of the published numbers).
+Apart from the game, agent and ONNX tests in their own folders above, which check their own results, nothing here has an expected-output file or a pass/fail contract, and no runner judges it: running a `prgmN.obs` and seeing no crash is the only check, and many print results a person has to read. A defect found with one of these programs is only guarded once its reproduction is a self-asserting test in `../regression`. `jit_probe.obs`, `jit_repro.obs` and `jit_call_probe.obs` are measurement and reproduction aids (the last is the call-cost probe behind the figures in [docs/JIT_CALLING_CONVENTION_DESIGN.md](../../docs/JIT_CALLING_CONVENTION_DESIGN.md)), not tests. The benchmarks in `clbg/` and `perf/` are valid only as timing inputs, and their results are not compared with anything unless a harness does it ([docs/performance.md](../../docs/performance.md) states the conditions of the published numbers).
 
 ## Which libraries a program needs
 

@@ -5,6 +5,9 @@ One folder per editor; see [../editors.md](../editors.md) for how to install eac
 reference grammars: the copies in `vscode/` and `sublime/` here are the same files, and `tools/docs/test_editor_grammars.py`
 checks them. The other formats are brought as close to them as each format can go.
 
+Folders with notes of their own: [geany](geany/README.md), [jedit](jedit/README.md), [lite-xl](lite-xl/README.md),
+[textadept](textadept/README.md) and [vscode](vscode/README.md).
+
 ## Contextual words
 
 `prompt`, `agent`, `model`, `infer`, `sample`, `observe`, `json`, `match`, `is`, `using` and `assert` are keywords only

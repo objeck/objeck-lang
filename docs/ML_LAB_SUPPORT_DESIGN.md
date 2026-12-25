@@ -19,10 +19,8 @@ obc -src ml_lab_split.obs -lib ml,ml_lab,gen_collect,csv,json -dest ml_lab_split
 obr ml_lab_split.obe
 ```
 
-The end-to-end example is run by hand: `programs/examples/ml/lab_sweeps.obs`.
-
 **Known limits:** the SVG charts are checked for structure and determinism, not pixels (no
-rasterizer exists in the tree), and `lab_sweeps.obs` is not compiled by CI.
+rasterizer exists in the tree).
 
 ## Why
 
@@ -370,11 +368,10 @@ guard structure and determinism, not pixels.
 
 ## Stage 4: the end-to-end example
 
-`programs/examples/ml/lab_sweeps.obs` builds a documented **synthetic**
+The stage 4 program, which is no longer in the repository, built a documented **synthetic**
 two-feature dataset from a fixed seed (two overlapping classes, 500 rows, 20 %
-positive -- the generator and its parameters are in the file header so the
-hand-in can cite them), splits it 70/30 stratified, fits a `FeatureScaler` on
-the training half, and runs two sweeps:
+positive), split it 70/30 stratified, fitted a `FeatureScaler` on the training
+half, and ran two sweeps:
 
 1. `RandomForestClassifier` over `n_estimators` 10, 50, 100, 200, 500 with the
    existing constructor (`max_depth`, `min_samples`, `seed` fixed and footnoted),
@@ -387,11 +384,10 @@ the training half, and runs two sweeps:
 2. the linear `SVM` over `lambda` (L2 strength, the inverse role of `C`) on a
    log axis, 1e-3 .. 10.
 
-It writes `rf_trees.md`, `rf_trees.csv`, `rf_trees.svg`, `rf_train_vs_test.svg`,
+It wrote `rf_trees.md`, `rf_trees.csv`, `rf_trees.svg`, `rf_train_vs_test.svg`,
 `svm_lambda.md`, `svm_lambda.csv`, `svm_lambda.svg` to the directory named on
-the command line (default `lab_output`), and prints each path. It uses only
-classes on `master` today; the kernel-SVM and outlier-detector classes plug in
-through the same `Trial` interface when they land, and the docs show that.
+the command line (default `lab_output`), and printed each path. The kernel-SVM
+and outlier-detector classes plug in through the same `Trial` interface.
 
 ## Testing
 
@@ -408,7 +404,6 @@ Windows and on a Linux native clone before cloud CI:
 - `ml_lab_result_table` -- text/Markdown/CSV/JSON against goldens; CSV and JSON round trips with a name holding a comma, a quote and non-ASCII (`naïve "rbf", γ=0.5`); `GetColumn`
 - `ml_lab_experiment` -- a trial whose predictions are chosen so every metric has a known value (tp=3, fp=1, fn=2, tn=4 gives accuracy 0.7, precision 0.75, recall 0.6, F1 2/3, fpr 0.2, fn 2); repeated seeds give the right mean and sample std; fit time is non-negative; a categorical sweep keeps its names; refusals
 - `ml_lab_chart_svg` -- structural checks via `Data.XML`, coordinate bounds, goldens for a line chart with error bars, a log-x chart, a grouped bar chart and a loss curve; `ResultTable->ToChart`
-- the example is not compiled by CI (`ci-build.yml` compiles the shipped `programs/deploy` set, not `programs/examples`), so it is run by hand on Windows and Linux before its stage merges and its outputs are opened in a browser; every library call it makes is covered by the tests above
 
 ## Out of scope
 
@@ -437,6 +432,6 @@ hand-ins listed); per-epoch loss from models that do not expose it
 | 1 | #1405 | `ml_lab.obl`: `Partition`, `Resample`, `Stopwatch`, `Labels`, `LabError`; the `Timer` clock fix; lists, alias group, LSP index, playground policy |
 | 2 | `960d324c51` | `Experiment`, `Trial`, `TrialResult`, `ResultTable`; the chained-subscript compiler fix; merges after #1403 |
 | 3 | `e164785300` | `Chart`, `ChartSeries`, `ResultTable->ToChart` |
-| 4 | `ceccde6384` | `programs/examples/ml/lab_sweeps.obs`; `docs/AI.md` and `docs/cli_options.md` |
+| 4 | `ceccde6384` | the end-to-end example (since removed); `docs/AI.md` and `docs/cli_options.md` |
 
 Stage 1 is `b26ad6095c`. All four are dated 2026-10-26 and are in v2026.10.2.

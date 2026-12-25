@@ -155,6 +155,7 @@ It compiles with this release; it needs your two files and a display to run.
 ## More
 
 - Programs to read and run: [`vib_recs.obs`](../../programs/examples/vib_recs.obs) (small), [`boing_ball.obs`](../../programs/examples/boing_ball.obs), [`space_shooter.obs`](../../programs/examples/space_shooter.obs), the [tamagotchi](../../programs/examples/tamagotchi/) pet game, and [`game_31.obs`](../../programs/deploy/game_31.obs), which ships with a release
+- [Flashcards](../../programs/frameworks/sdl/flashcards/): `flashcards.obs`, subtraction flashcards, and `subtraction.obs`, long subtraction on a chalkboard
 - [OpenGL (3D)](../opengl.md)
 - [API reference: `GameFramework`](https://www.objeck.org/api/latest/game.framework-gameframework.html)
 - Source: [`sdl2.obs`](../../core/compiler/lib_src/sdl2.obs), [`sdl_game.obs`](../../core/compiler/lib_src/sdl_game.obs)

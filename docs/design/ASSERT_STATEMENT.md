@@ -1,6 +1,6 @@
 # The `assert` statement
 
-Status: implemented on `feat/assert-statement` (draft PR). Syntax sugar only: the parser rewrites
+Status: released in v2026.11.4. Syntax sugar only: the parser rewrites
 the statement into an `if`, so the context analyzer, the emitter, the optimizer, the VM and the JIT
 are unchanged.
 

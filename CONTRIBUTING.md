@@ -5,7 +5,8 @@ is laid out, how to build and test, and what we look for in a pull request.
 
 ## Getting oriented
 
-Start with the [system architecture](docs/architecture.md) and the
+Start with [Developing Objeck](docs/DEVELOPING.md): get the source, build, run the tests
+and send a change. Then read the [system architecture](docs/architecture.md) and browse the
 [`core/`](core/) tree to get familiar with the subsystems:
 
 - `core/compiler/` — front end (parser, type/context analysis, code generation).
@@ -15,6 +16,9 @@ Start with the [system architecture](docs/architecture.md) and the
   `jit_common.*`).
 - `core/shared/` — utilities shared across the compiler and VM.
 - `core/lib/` — bundled native libraries and their compiled `.obl` outputs.
+  Before writing or changing one, read
+  [Writing native libraries for Objeck](docs/native_interface.md); its
+  [worked example](programs/examples/native/README.md) builds on all platforms.
 - `programs/` — examples, tests, and framework demos.
 
 ## Building

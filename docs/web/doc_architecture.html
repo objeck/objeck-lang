@@ -54,7 +54,7 @@
   <div class="layout has-side has-toc">
    <nav class="sidebar" aria-label="Documentation sections">
     <p class="nav-title">Documentation</p><ul><li><a href="docs.html">All documentation</a></li></ul>
-    <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html">Architecture map</a></li><li><a href="doc_architecture.html" aria-current="page">Objeck Language Architecture</a></li><li><a href="doc_assessment.html">Architecture assessment, November 2026</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
+    <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html">Architecture map</a></li><li><a href="doc_architecture.html" aria-current="page">Objeck Language Architecture</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
     <p class="nav-title">Language and libraries</p><ul><li><a href="doc_features.html">Objeck Language Features</a></li><li><a href="doc_mcp.html">MCP walkthrough: declare, serve, consume, hand to an agent</a></li><li><a href="doc_ai.html">Objeck AI &amp; ML Developer Guide</a></li><li><a href="doc_collections.html">Choosing a collection</a></li><li><a href="doc_errors.html">Error reporting in the libraries: what exists, and one rule to adopt</a></li><li><a href="doc_examples.html">Objeck Code Examples</a></li><li><a href="doc_models.html">AI Models for Objeck</a></li></ul>
     <p class="nav-title">Design notes</p><ul><li><a href="doc_gc_roots.html">GC roots: a precise root model for the interpreter and both JITs</a></li><li><a href="doc_incremental.html">Incremental Analysis for the Language Server — Design</a></li><li><a href="doc_query_design.html">Query.Structured: a columnar, indexed in-memory query engine — Design</a></li><li><a href="doc_ai_foundation.html">AI Foundation — Design (BERT is the first consumer)</a></li><li><a href="doc_ml_bert.html">BERT embeddings and a trainable head — Design</a></li><li><a href="doc_ml_lab.html">System.ML.Lab: experiment support for a cybersecurity-ML lab</a></li><li><a href="doc_named_arguments.html">Named Arguments — Design</a></li><li><a href="doc_method_generics.html">Method-Level Generics — Design</a></li><li><a href="doc_reference_parameters.html">Reference Parameters — Design</a></li><li><a href="doc_recovered_errors.html">Reading a Recovered Error — Design</a></li><li><a href="doc_jagged_arrays.html">Jagged Arrays — Design</a></li></ul>
     <p class="nav-title">Reference</p><ul><li><a href="doc_otab_format.html">The .otab table file format, versions 1 and 2</a></li><li><a href="doc_cli_options.html">Objeck CLI Options</a></li><li><a href="doc_native_interface.html">Writing native libraries for Objeck</a></li><li><a href="doc_dependencies.html">Third-party dependencies: where each platform gets them, and how to check versions</a></li></ul>
@@ -146,7 +146,7 @@
 
     subgraph SHIP["Build, test and release"]
         direction TB
-        CI["GitHub Actions&lt;br/&gt;CI on 5 platform legs&lt;br/&gt;regression suite ×3 JIT modes&lt;br/&gt;LSP, DAP, debugger tests"]
+        CI["GitHub Actions&lt;br/&gt;CI on 5 platform legs&lt;br/&gt;regression suite, two JIT thresholds&lt;br/&gt;LSP, DAP, debugger tests"]
         REL["Release build and publish&lt;br/&gt;MSI · ZIP · TGZ · signed .pkg&lt;br/&gt;.vsix · SHA256SUMS (minisign)"]
         SITE["objeck.org API docs&lt;br/&gt;playground (sandboxed)"]
         CI --&gt; REL --&gt; SITE
@@ -236,7 +236,7 @@
      <li><strong>Agents and MCP:</strong> <code>API.Agent</code> runs a provider-neutral tool-use loop (<code>ToolRegistry</code> with allow and deny lists; run control with budgets, cancellation, approval hints and a trace; <code>AgentScope</code> limits every run in a block) over a <code>ChatBackend</code> for Claude, OpenAI, Gemini or a local Ollama model. <code>API.MCP</code> is a Model Context Protocol server (<code>McpService</code>, stdio or streamable HTTP) and client (<code>McpClient</code>, <code>McpToolBridge</code>); <code>mcp_stubs --manifest</code> and <code>--check</code> generate typed client stubs and fail the build when they drift. The scanner keeps <code>@tool</code>, <code>@resource</code> and <code>@prompt</code> doc-comment tags, the context analyzer derives the JSON Schema and writes the registration, and <code>obr --mcp prog.obe</code> (or <code>--mcp-http=&lt;port&gt;</code>) serves the functions with no server code.</li>
      <li><strong>VM safety:</strong> a load-time stack verifier refuses a malformed <code>.obe</code>; <code>--thread-faults=isolate</code> ends only the thread that raised an uncaught error; native libraries are unloaded at exit.</li>
      <li><strong>Libraries:</strong> 64 compiled libraries (<code>.obl</code>); native modules wrap mbedTLS, nghttp2/ngtcp2, ODBC, ONNX Runtime, OpenCV, SDL2 and LAME.</li>
-     <li><strong>CI and release:</strong> five platform legs on every pull request, the regression suite in three JIT modes, LSP, DAP and debugger tests, and a release gate that verifies all five platforms at one commit before tagging.</li>
+     <li><strong>CI and release:</strong> five platform legs on every pull request, the regression suite at the default JIT threshold and with every method compiled, LSP, DAP and debugger tests, and a release gate that verifies all five platforms at one commit before tagging.</li>
     </ul>
     <hr class="section-end">
     <h2 id="2-compiler-pipeline">2. Compiler Pipeline</h2>
@@ -509,8 +509,7 @@
     <h2 id="5-library-ecosystem">5. Library Ecosystem</h2>
     <p>64 compiled libraries (<code>.obl</code>) providing comprehensive functionality.</p>
 <pre class="mermaid">mindmap
-    root((Objeck Libraries
-    56))
+    root((Objeck Libraries))
         Core Runtime
             lang: runtime, errors, strings
             gen_collect: Vector, Map, Hash, List
@@ -518,21 +517,21 @@
             math: Rational, Complex
             regex · misc · diags
         Machine Learning
-            ml_core · ml_data
-            ml_linear · ml_tree · ml_bayes
-            ml_neighbors · ml_cluster · ml_svm · ml_outlier
-            nlp: WordPiece and BPE tokenizers, TF-IDF, sentiment
+            ml: linear, trees, Bayes, SVM, clustering, outliers
+            ml_boost · ml_cnn · ml_lab · ml_vector
+            ml_report · ml_timeseries · ml_verify
+            nlp · nlp_topics: tokenizers, TF-IDF, sentiment, topics
         AI
             onnx: in-process inference, face detection and recognition
             nlp_onnx: BERT embeddings, Hugging Face text classifiers
             ai_hub: Hugging Face Hub downloads into a verified cache
             inference: model server over HTTP
             models: shared Tensor and Engine
-            openai · gemini · ollama
-            ai_search · ai_game · ai_optimize · ai_rl
+            openai · gemini · ollama · anthropic
+            ai: search, games, optimization, reinforcement learning
             opencv: computer vision
         Web and Networking
-            net · net_common · net_secure
+            net: HTTP/1.1, HTTPS, WebSocket
             net_h2 · net_quic
             net_server · web_server
             json_rpc · rss
@@ -563,7 +562,7 @@
     subgraph "Web Stack"
         M[web_server.obl] --&gt; N[net_server.obl]
         O[json_rpc.obl] --&gt; P[json.obl]
-        N --&gt; Q[net_secure.obl]
+        N --&gt; Q[net.obl]
         Q --&gt; R[mbedTLS 3.6]
     end
 
@@ -625,7 +624,7 @@
     <p>Uses SCRFD 10G-KPS detector + ArcFace R50 recognizer from InsightFace buffalo_l. Runs on DirectML (Windows), CPU/CUDA (Linux), CoreML (macOS).</p>
     <p><strong>Source Files:</strong></p>
     <ul>
-     <li><code>core/compiler/lib_src/*.obs</code> - Library source code (56 files)</li>
+     <li><code>core/compiler/lib_src/*.obs</code> - Library source code</li>
      <li><code>core/lib/*.obl</code> - Compiled libraries, shipped in a release's <code>lib/</code></li>
     </ul>
     <hr class="section-end">
@@ -848,12 +847,11 @@
     style E fill:#e1ffe1
     style H fill:#e1ffe1</pre>
     <p><strong>The 10 GB ceiling is the constraint that matters.</strong> Actions caches are capped per repository, and past the cap GitHub evicts the oldest entries -- which is how a release build lost its dependency caches and gained about forty minutes. The families that grow without bound are the ones whose key embeds something that changes: CodeQL writes a ~460 MB TRAP cache per analysed <em>commit</em>, and the dependency caches re-key whenever their input hash moves. A superseded entry can never be hit again, because the key names it.</p>
-    <p>A <code>prune-caches</code> job in <code>codeql.yml</code> therefore keeps only the newest few of each family, taking <code>&lt;prefix&gt;:&lt;keep&gt;</code> pairs -- currently <code>codeql-trap:3 macOS-brew-downloads:2 Linux-x64-apt:2 Linux-arm64-apt:2</code>. It keeps several rather than one because these actions restore by key <em>prefix</em>, so a recent entry still warm-starts a new run; pruning to exactly one would trade the ceiling problem for a slower build.</p>
+    <p>A <code>prune-caches</code> job in <code>codeql.yml</code> therefore keeps only the newest few of each family, listed as <code>&lt;prefix&gt;:&lt;keep&gt;</code> pairs in the job's <code>FAMILIES</code> variable. It keeps several rather than one because these actions restore by key <em>prefix</em>, so a recent entry still warm-starts a new run; pruning to exactly one would trade the ceiling problem for a slower build.</p>
     <h3 id="regression-test-suite">Regression Test Suite</h3>
-    <p>1,290 tests under <code>programs/regression/</code> when this was last edited (the generated <code>TESTS.md</code> is the count that stays current), grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: <code>programs/regression/TESTS.md</code> (generated) has the current number per category.</p>
+    <p>The tests under <code>programs/regression/</code> are grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: <code>programs/regression/TESTS.md</code> (generated) has the current number per category.</p>
 <pre class="mermaid">mindmap
-    root((Regression Tests
-    1290 total))
+    root((Regression Tests))
         Language core
             core_*
                 Arithmetic, arrays, classes, generics, strings
@@ -1060,7 +1058,7 @@
     subgraph "Networking"
         A4[Socket] --&gt;|POSIX| D1[socket/bind/listen]
         A4 --&gt;|Win32| D2[WSASocket/bind/listen]
-        A6[HTTP/2] --&gt; D3[nghttp2 + mbedTLS/OpenSSL]
+        A6[HTTP/2] --&gt; D3[nghttp2 + mbedTLS]
         A7[HTTP/3] --&gt;|POSIX| D4[ngtcp2 + nghttp3 + AWS-LC, static]
         A7 --&gt;|Win32| D5[WinHTTP over MsQuic]
     end
@@ -1083,7 +1081,7 @@
       <tr><th>Protocol</th><th>Where the request is built</th><th>Engine</th></tr>
      </thead>
      <tbody>
-      <tr><td data-label="Protocol">HTTP/1.1, HTTPS</td><td data-label="Where the request is built"><strong>Objeck</strong> (<code>net.obs</code>, <code>net_secure.obs</code>) — assembled as text</td><td data-label="Engine">sockets + mbedTLS/OpenSSL</td></tr>
+      <tr><td data-label="Protocol">HTTP/1.1, HTTPS</td><td data-label="Where the request is built"><strong>Objeck</strong> (<code>net.obs</code>, <code>net_secure.obs</code>) — assembled as text</td><td data-label="Engine">sockets + mbedTLS</td></tr>
       <tr><td data-label="Protocol">HTTP/2</td><td data-label="Where the request is built"><strong>Native</strong> (<code>common.cpp</code>)</td><td data-label="Engine">nghttp2, all platforms</td></tr>
       <tr><td data-label="Protocol">HTTP/3</td><td data-label="Where the request is built"><strong>Native</strong> (<code>common.cpp</code>)</td><td data-label="Engine">ngtcp2 + nghttp3 + AWS-LC on POSIX, linked statically (<code>tools/deps/build_quic_deps.sh</code>); <strong>WinHTTP over MsQuic</strong> on Windows 11 / Server 2022+</td></tr>
      </tbody>
@@ -1202,8 +1200,6 @@ finally {                           <span class="t-com"># runs on every way out,
      <li><a href="doc_regression.html">Regression Tests</a></li>
     </ul>
     <p><strong>Contributing:</strong> See <a href="https://github.com/objeck/objeck-lang/blob/master/CONTRIBUTING.md" target="_blank" rel="noopener">CONTRIBUTING.md</a> for guidelines on improving this architecture.</p>
-    <hr class="section-end">
-    <p><em>Last reviewed against the source: November 2026 (master <code>3042a96eee</code>)</em></p>
 <!-- content:end -->
    </div>
    <nav class="toc" aria-label="On this page">

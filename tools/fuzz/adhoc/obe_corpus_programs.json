@@ -10,9 +10,9 @@
    "reason": "the runner puts each test and the library in one command"
   },
   {
-   "with": ["programs/examples/agent_ui/agent_ui_kit.obs", "programs/examples/agent_ui/agent_ui_feed.obs", "programs/examples/agent_ui/agent_ui_run.obs", "programs/examples/agent_ui/agent_ui_pane.obs", "programs/examples/agent_ui/agent_ui.obs", "programs/examples/agent_ui/agent_ui_tests.obs"],
+   "with": ["programs/examples/agent_ui/agent_ui_kit.obs", "programs/examples/agent_ui/agent_ui_feed.obs", "programs/examples/agent_ui/agent_ui_run.obs", "programs/examples/agent_ui/agent_ui_pane.obs", "programs/examples/agent_ui/agent_ui.obs", "programs/tests/agent_ui/agent_ui_tests.obs"],
    "libs": "sdl2,sdl_gl,agent,net,json,cipher,misc",
-   "from": "programs/examples/agent_ui/make_regression_test.py",
+   "from": "programs/tests/agent_ui/make_regression_test.py",
    "reason": "the script joins these files into programs/regression/agent_ui_test.obs"
   },
   {

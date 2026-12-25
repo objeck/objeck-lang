@@ -54,9 +54,8 @@
 > - **Debian packages:** under apt the `/usr/bin/obu` wrapper refuses `update` and
 >   `rollback` ([DEB_PACKAGE_DESIGN.md](DEB_PACKAGE_DESIGN.md)).
 > **How to check:** `python core/utils/updater/test_update.py` runs the offline suite
-> against a fake release (it builds its own `obu` with test hooks, see
-> [ARCHITECTURE_ASSESSMENT_2026_11.md](ARCHITECTURE_ASSESSMENT_2026_11.md) finding 2.1's note on that
-> pattern); `obu verify` checks a download against the signed manifest.
+> against a fake release (it builds its own `obu` with test hooks);
+> `obu verify` checks a download against the signed manifest.
 
 
 Upgrading Objeck today means downloading an installer and re-running it.

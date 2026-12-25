@@ -333,12 +333,9 @@ yhat := head->PredictClass(X_test, 0.5);                      # Bool[]
   weights: 2,000 × 768 logistic 0.36 s; 2,000 × 768 → 64 → 1 1.8 s; 500 × 768 → 64 → 1 0.47 s
   (0.31 s with SGD).
 
-### The lab example: `programs/examples/ml/bert_malware_lab.obs`
+### The lab example
 
-```
-obr bert_malware_lab.obe --model model.onnx --vocab vocab.txt --data traces.csv
-obr bert_malware_lab.obe --synthetic            # no external data
-```
+The program built to this description is no longer in the repository.
 
 - **CSV format**: a header row, then `api_sequence,label`; `api_sequence` is the API calls of
   one sample separated by spaces or semicolons (quoted if it contains commas), and `label` is

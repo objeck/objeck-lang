@@ -1,5 +1,5 @@
 #~
-Native-candidate microbenchmarks (see docs/NATIVE_CANDIDATES.md): nc_bench <test> <n> <repetitions>
+Native-candidate microbenchmarks: nc_bench <test> <n> <repetitions>
 Complements ../suite/coll_bench.obs (same convention: work proportional to n, <repetitions> times,
 0 repetitions runs only the fixed part so the driver can subtract it). Every body is a 'native'
 function so the default mode measures compiled code and --jit=off the interpreter.

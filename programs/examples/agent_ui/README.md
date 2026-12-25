@@ -135,8 +135,11 @@ at once, the failure the model reads, the question it asks you. That is what thi
 | `agent_ui_feed.obs` | what the window remembers about a run: the cards and the numbers |
 | `agent_ui_run.obs` | the agent side: observer, approver, event queue, the scripted model, the tools, the thread |
 | `agent_ui_main.obs` | the entry point |
-| `agent_ui_tests.obs` | headless checks of the agent side, run by the regression suite |
-| `make_regression_test.py` | joins the files into `programs/regression/agent_ui_test.obs` (`--check` fails when that is stale) |
+
+The tests are in the repository's `programs/tests/agent_ui/`: `agent_ui_tests.obs` holds headless
+checks of the agent side, run by the regression suite, and `make_regression_test.py` joins them
+and the files above into `programs/regression/agent_ui_test.obs` (`--check` fails when that is
+stale).
 
 ### Why OpenGL and not SDL2
 

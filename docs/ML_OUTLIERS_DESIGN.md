@@ -6,8 +6,8 @@
 **Status (checked 2026-11-18): implemented in full, released in v2026.10.2.** Stage 1
 (`OutlierDetector`, `ZScoreDetector`, `IsolationForest`, `LocalOutlierFactor`, `EllipticEnvelope`,
 `DbscanDetector`) is `3a79962867`; stage 2 (`DenseNetwork`, `AutoencoderDetector`) is
-`e1dfa19555`; stage 3 (`ConfusionMatrix`, `Metrics->FalsePositiveRate`, `SensitivitySweep`,
-`programs/examples/ml/anomaly_sweep.obs`) is `7e4ef4ca70`, all 2026-10-26. Section 2.7 is also
+`e1dfa19555`; stage 3 (`ConfusionMatrix`, `Metrics->FalsePositiveRate`, `SensitivitySweep`)
+is `7e4ef4ca70`, all 2026-10-26. Section 2.7 is also
 done, but not as written: One-Class SVM reaches the interface through an adapter class,
 `OneClassSvmDetector` (`43ed51286a`, `ml_outlier.obs`), not by `OneClassSVM` implementing
 `OutlierDetector` itself.
@@ -334,7 +334,8 @@ result->ToTable()->PrintLine();
 
 ## 5. Lab example
 
-`programs/examples/ml/anomaly_sweep.obs`: a documented synthetic dataset — 2,000 inliers from a
+The shipped example of these detectors is [`ml_outliers_27.obs`](../programs/deploy/ml_outliers_27.obs). The
+stage 3 program, which is no longer in the repository, used a documented synthetic dataset — 2,000 inliers from a
 correlated 6-feature Gaussian mixture (two clusters) plus 100 labelled anomalies (scattered uniform,
 shifted-mean and correlation-breaking points), generated from a fixed seed — run through all
 detectors at the lab's Low/Medium/High settings, printing one table each, and AUC from the scores.
@@ -366,9 +367,9 @@ each run at `-opt s3` and `s0`, under `obr`, `obr --jit=off`, and with `OBJECK_J
 | Stage | Files |
 |---|---|
 | 0 | `docs/ML_OUTLIERS_DESIGN.md` |
-| 1 | `core/compiler/lib_src/ml_outlier.obs` (new: interface, Z-score, IF, LOF, EE, DBSCAN adapter); library lists (`build_libs.sh`, `ci-build.yml`, `release-build.yml`, `code_doc64.*`, `gen_json.*`, `test.cmd`, `frameworks/ml/build.cmd`, `core/lib/README.md`); `core/lib/ml.obl`; LSP index; tests |
+| 1 | `core/compiler/lib_src/ml_outlier.obs` (new: interface, Z-score, IF, LOF, EE, DBSCAN adapter); library lists (`build_libs.sh`, `ci-build.yml`, `release-build.yml`, `code_doc64.*`, `gen_json.*`, `test.cmd`, `core/lib/README.md`); `core/lib/ml.obl`; LSP index; tests |
 | 2 | `ml_core.obs` (`DenseNetwork`), `ml_outlier.obs` (`AutoencoderDetector`); tests |
-| 3 | `ml_data.obs` (`ConfusionMatrix`, `Metrics->FalsePositiveRate`), `ml_outlier.obs` (`SensitivitySweep`, `SweepResult`); `programs/examples/ml/`; tests; docs |
+| 3 | `ml_data.obs` (`ConfusionMatrix`, `Metrics->FalsePositiveRate`), `ml_outlier.obs` (`SensitivitySweep`, `SweepResult`); an example; tests; docs |
 
 Every stage rebuilds all libraries; `ml.obl` changes for real, and libraries compiled against
 `ml` (`query_ml.obl`) are checked by decompressed comparison to differ only by shifted class ids.

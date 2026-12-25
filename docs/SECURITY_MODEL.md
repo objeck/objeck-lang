@@ -24,7 +24,7 @@ neither.
 1. **By asking.** A correct program compiled from ordinary source can read and
    write any file the process can, open sockets, run shell commands
    (`TrapProcessor::SysCmd` passes its argument to `_wsystem`/`system`,
-   `core/vm/common.cpp:4195-4213`), and load native code: `DllProxy->New(name)`
+   `core/vm/common.cpp`), and load native code: `DllProxy->New(name)`
    loads the file of that name in the native library directory
    (`StackInterpreter::SharedLibraryLoad`, `core/vm/interpreter.cpp`). A name with
    `/`, `\` or `..` in it is a runtime error, so the file cannot be one of another
@@ -50,17 +50,17 @@ the file's *structure*:
 
 | check | where |
 |---|---|
-| the toolchain version matches the VM's (`VER_NUM`), else refuse | `loader.cpp:71` |
+| the toolchain version matches the VM's (`VER_NUM`), else refuse | `Loader::LoadImage` |
 | the magic number names an executable in the layout this runtime reads, not a library, another layout or an unknown file | `Loader::LoadImage` |
-| every read stays inside the decompressed buffer (`EnsureBytes`) | `loader.h:65` |
-| counts and lengths that size an allocation are non-negative and no larger than the bytes left (`ReadCount`) | `loader.h:84` |
-| class count no larger than the bytes left; each class id in `[0, class count)` and stored once; an interface count no larger than the ids left | `Loader::LoadClasses`, `loader.cpp:413`, `:436`, `:452` |
-| method count no larger than the bytes left; each method id in `[0, method count)` and stored once | `Loader::LoadMethods`, `loader.cpp:558`, `:570` |
-| instruction count no larger than the bytes left | `loader.cpp:598` |
-| every opcode is known; library-only opcodes are refused in an executable | `loader.cpp:945`, `:948` |
+| every read stays inside the decompressed buffer (`EnsureBytes`) | `loader.h` |
+| counts and lengths that size an allocation are non-negative and no larger than the bytes left (`ReadCount`) | `loader.h` |
+| class count no larger than the bytes left; each class id in `[0, class count)` and stored once; an interface count no larger than the ids left | `Loader::LoadClasses` |
+| method count no larger than the bytes left; each method id in `[0, method count)` and stored once | `Loader::LoadMethods` |
+| instruction count no larger than the bytes left | `Loader::LoadStatements` |
+| every opcode is known; library-only opcodes are refused in an executable | `Loader::LoadStatements` |
 
 The bounds check is off for the bundled-executable path, which loads from
-memory with no length (`buffer_end = nullptr`, `loader.h:194`).
+memory with no length (`buffer_end = nullptr`, `loader.h`).
 
 These checks are fuzzed: [tools/fuzz/loader](../tools/fuzz/loader/README.md)
 holds libFuzzer targets on `Loader::Load`, seeded with the compiled regression

@@ -4,7 +4,7 @@ Question: does a runtime that owns agents, sessions and tensors contain faults b
 Short answer from this data: **partly, and not where the thesis wording expects.** Session and tensor lifetime
 under `Close` is a real, measurable strength. Process-level containment and hang bounding are weaker than the
 Python baseline, and the agent loop is library code that owns nothing the runtime can interrupt. Details,
-numbers and caveats follow; the raw rows are in `results.csv` (2119 runs), the generated tables in `summary.md`.
+numbers and caveats follow; the raw rows are in `results.csv` (2119 runs), the generated tables in [`summary.md`](summary.md).
 
 > **Status after this was measured (2026-11-25).** The numbers below were taken on the branch commit named under
 > Environment, before the following reached master; none of them has been re-measured here, so every table still

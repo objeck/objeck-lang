@@ -13,7 +13,7 @@ PyTorch CLIPModel, and the exported ONNX tower under onnxruntime, and save every
   CLIP_DIR holds clip-vit-base-patch32 / -base-patch16 / -large-patch14 (the Hugging Face
   checkpoints) and onnx/<name>-image.onnx (the exported image towers).
 
-Step 2: run programs/examples/ml/clip_embed_check.obs for each model (it writes
+Step 2: run tools/ml/clip_embed_check.obs for each model (it writes
 WORKDIR/obj_<model>_<mode>.txt and prints the pixel difference), then
 
     python tools/ml/clip_reference.py compare WORKDIR

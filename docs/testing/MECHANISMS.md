@@ -1,6 +1,6 @@
 # Test mechanisms in detail (release v2026.11.4)
 
-The catalogue behind [How Objeck is tested](../TESTING.md): every kind of check that exists in the repository, what it decides, how to run it, and what it cannot find. Counts were read from the tree at the first frozen candidate, `dc6a63375f99b6a6c11b80bc3ba9169f757f5708`, unless a section says otherwise; the inventory in [TESTS.md](../../programs/regression/TESTS.md) is current and has grown since. Companion pages: [TESTING_AND_ASSURANCE.md](../TESTING_AND_ASSURANCE.md) (an older catalogue whose counts drift), [SECURITY_MODEL.md](../SECURITY_MODEL.md), [NEGATIVE_AND_FUZZ_TESTING_2026_11.md](../NEGATIVE_AND_FUZZ_TESTING_2026_11.md), [CI_CD.md](../CI_CD.md).
+The catalogue behind [How Objeck is tested](../TESTING.md): every kind of check that exists in the repository, what it decides, how to run it, and what it cannot find. Counts were read from the tree at the first frozen candidate, `dc6a63375f99b6a6c11b80bc3ba9169f757f5708`, unless a section says otherwise; the inventory in [TESTS.md](../../programs/regression/TESTS.md) is current and has grown since. Companion pages: [TESTING_AND_ASSURANCE.md](../TESTING_AND_ASSURANCE.md) (an older catalogue whose counts drift), [SECURITY_MODEL.md](../SECURITY_MODEL.md), [CI_CD.md](../CI_CD.md).
 
 ## Contents
 

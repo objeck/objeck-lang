@@ -205,6 +205,7 @@ The URL holds the path and the query together, so match the start of it. A handl
 
 - [HTTP client and web server guide](../guides/http.md): routes, query parameters and time limits
 - [`web_server_23.obs`](../../programs/deploy/web_server_23.obs): the same idea on `Web.HTTP.Server`
+- [`weather_data.obs`](../../programs/frameworks/web/weather/weather_data.obs): turn a weather forecast into an HTML page
 - [Design notes](../web_server_design.md)
 - [API reference: `Handler`](https://www.objeck.org/api/latest/web.server-handler.html)
 - Source: [`web_server.obs`](../../core/compiler/lib_src/web_server.obs)

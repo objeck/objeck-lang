@@ -105,7 +105,7 @@ flowchart LR
 
     subgraph SHIP["Build, test and release"]
         direction TB
-        CI["GitHub Actions<br/>CI on 5 platform legs<br/>regression suite ×3 JIT modes<br/>LSP, DAP, debugger tests"]
+        CI["GitHub Actions<br/>CI on 5 platform legs<br/>regression suite, two JIT thresholds<br/>LSP, DAP, debugger tests"]
         REL["Release build and publish<br/>MSI · ZIP · TGZ · signed .pkg<br/>.vsix · SHA256SUMS (minisign)"]
         SITE["objeck.org API docs<br/>playground (sandboxed)"]
         CI --> REL --> SITE
@@ -203,7 +203,7 @@ flowchart TB
 - **Agents and MCP:** `API.Agent` runs a provider-neutral tool-use loop (`ToolRegistry` with allow and deny lists; run control with budgets, cancellation, approval hints and a trace; `AgentScope` limits every run in a block) over a `ChatBackend` for Claude, OpenAI, Gemini or a local Ollama model. `API.MCP` is a Model Context Protocol server (`McpService`, stdio or streamable HTTP) and client (`McpClient`, `McpToolBridge`); `mcp_stubs --manifest` and `--check` generate typed client stubs and fail the build when they drift. The scanner keeps `@tool`, `@resource` and `@prompt` doc-comment tags, the context analyzer derives the JSON Schema and writes the registration, and `obr --mcp prog.obe` (or `--mcp-http=<port>`) serves the functions with no server code.
 - **VM safety:** a load-time stack verifier refuses a malformed `.obe`; `--thread-faults=isolate` ends only the thread that raised an uncaught error; native libraries are unloaded at exit.
 - **Libraries:** 64 compiled libraries (`.obl`); native modules wrap mbedTLS, nghttp2/ngtcp2, ODBC, ONNX Runtime, OpenCV, SDL2 and LAME.
-- **CI and release:** five platform legs on every pull request, the regression suite in three JIT modes, LSP, DAP and debugger tests, and a release gate that verifies all five platforms at one commit before tagging.
+- **CI and release:** five platform legs on every pull request, the regression suite at the default JIT threshold and with every method compiled, LSP, DAP and debugger tests, and a release gate that verifies all five platforms at one commit before tagging.
 
 ---
 
@@ -546,8 +546,7 @@ more falls back to the interpreter whole.
 
 ```mermaid
 mindmap
-    root((Objeck Libraries
-    56))
+    root((Objeck Libraries))
         Core Runtime
             lang: runtime, errors, strings
             gen_collect: Vector, Map, Hash, List
@@ -555,21 +554,21 @@ mindmap
             math: Rational, Complex
             regex · misc · diags
         Machine Learning
-            ml_core · ml_data
-            ml_linear · ml_tree · ml_bayes
-            ml_neighbors · ml_cluster · ml_svm · ml_outlier
-            nlp: WordPiece and BPE tokenizers, TF-IDF, sentiment
+            ml: linear, trees, Bayes, SVM, clustering, outliers
+            ml_boost · ml_cnn · ml_lab · ml_vector
+            ml_report · ml_timeseries · ml_verify
+            nlp · nlp_topics: tokenizers, TF-IDF, sentiment, topics
         AI
             onnx: in-process inference, face detection and recognition
             nlp_onnx: BERT embeddings, Hugging Face text classifiers
             ai_hub: Hugging Face Hub downloads into a verified cache
             inference: model server over HTTP
             models: shared Tensor and Engine
-            openai · gemini · ollama
-            ai_search · ai_game · ai_optimize · ai_rl
+            openai · gemini · ollama · anthropic
+            ai: search, games, optimization, reinforcement learning
             opencv: computer vision
         Web and Networking
-            net · net_common · net_secure
+            net: HTTP/1.1, HTTPS, WebSocket
             net_h2 · net_quic
             net_server · web_server
             json_rpc · rss
@@ -604,7 +603,7 @@ graph TB
     subgraph "Web Stack"
         M[web_server.obl] --> N[net_server.obl]
         O[json_rpc.obl] --> P[json.obl]
-        N --> Q[net_secure.obl]
+        N --> Q[net.obl]
         Q --> R[mbedTLS 3.6]
     end
 
@@ -671,7 +670,7 @@ class FaceDemo {
 Uses SCRFD 10G-KPS detector + ArcFace R50 recognizer from InsightFace buffalo_l. Runs on DirectML (Windows), CPU/CUDA (Linux), CoreML (macOS).
 
 **Source Files:**
-- `core/compiler/lib_src/*.obs` - Library source code (56 files)
+- `core/compiler/lib_src/*.obs` - Library source code
 - `core/lib/*.obl` - Compiled libraries, shipped in a release's `lib/`
 
 ---
@@ -939,20 +938,18 @@ dependency caches re-key whenever their input hash moves. A superseded entry can
 never be hit again, because the key names it.
 
 A `prune-caches` job in `codeql.yml` therefore keeps only the newest few of each
-family, taking `<prefix>:<keep>` pairs -- currently
-`codeql-trap:3 macOS-brew-downloads:2 Linux-x64-apt:2 Linux-arm64-apt:2`. It
+family, listed as `<prefix>:<keep>` pairs in the job's `FAMILIES` variable. It
 keeps several rather than one because these actions restore by key *prefix*, so
 a recent entry still warm-starts a new run; pruning to exactly one would trade
 the ceiling problem for a slower build.
 
 ### Regression Test Suite
 
-1,290 tests under `programs/regression/` when this was last edited (the generated `TESTS.md` is the count that stays current), grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: `programs/regression/TESTS.md` (generated) has the current number per category.
+The tests under `programs/regression/` are grouped by the prefix on each filename. The counts change with almost every pull request, so they are not repeated here: `programs/regression/TESTS.md` (generated) has the current number per category.
 
 ```mermaid
 mindmap
-    root((Regression Tests
-    1290 total))
+    root((Regression Tests))
         Language core
             core_*
                 Arithmetic, arrays, classes, generics, strings
@@ -1252,7 +1249,7 @@ graph LR
     subgraph "Networking"
         A4[Socket] -->|POSIX| D1[socket/bind/listen]
         A4 -->|Win32| D2[WSASocket/bind/listen]
-        A6[HTTP/2] --> D3[nghttp2 + mbedTLS/OpenSSL]
+        A6[HTTP/2] --> D3[nghttp2 + mbedTLS]
         A7[HTTP/3] -->|POSIX| D4[ngtcp2 + nghttp3 + AWS-LC, static]
         A7 -->|Win32| D5[WinHTTP over MsQuic]
     end
@@ -1277,7 +1274,7 @@ single most important thing to know before touching this code.
 
 | Protocol | Where the request is built | Engine |
 | --- | --- | --- |
-| HTTP/1.1, HTTPS | **Objeck** (`net.obs`, `net_secure.obs`) — assembled as text | sockets + mbedTLS/OpenSSL |
+| HTTP/1.1, HTTPS | **Objeck** (`net.obs`, `net_secure.obs`) — assembled as text | sockets + mbedTLS |
 | HTTP/2 | **Native** (`common.cpp`) | nghttp2, all platforms |
 | HTTP/3 | **Native** (`common.cpp`) | ngtcp2 + nghttp3 + AWS-LC on POSIX, linked statically (`tools/deps/build_quic_deps.sh`); **WinHTTP over MsQuic** on Windows 11 / Server 2022+ |
 
@@ -1472,7 +1469,3 @@ This architecture demonstrates a modern, multi-platform language implementation 
 
 **Contributing:**
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for guidelines on improving this architecture.
-
----
-
-*Last reviewed against the source: November 2026 (master `3042a96eee`)*

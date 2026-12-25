@@ -282,9 +282,9 @@ on your machine).
 ### The tests
 
 `programs/regression/checkers_engine.obs` runs about 440 checks in a couple of seconds
-with no window and no sound. It is generated from the files in this folder by
-`make_regression_test.py` (the regression runners compile one file per test); CI fails when
-it is stale. It covers:
+with no window and no sound. `programs/tests/checkers/make_regression_test.py` generates it
+from the files in this folder and `checkers_tests.obs` next to that script (the regression
+runners compile one file per test); CI fails when it is stale. It covers:
 
 * **perft**: the number of positions reachable in N moves from the start. The published
   English-draughts counts are 7, 49, 302, 1469, 7361, 36768, 179740 and 845931 (depths 1
@@ -320,7 +320,6 @@ it is stale. It covers:
 | `checkers_audio.obs` | playing it: the sound-card queue, MIDI fallback, song export |
 | `checkers.obs` | the window and the main loop |
 | `checkers_train.obs`, `checkers_tournament.obs` | the learner and the level tournament |
-| `checkers_tests.obs`, `make_regression_test.py` | the tests, and the generator of the regression file |
 | `checkers_weights.json` | the trained weights |
 
 ## How the board is stored

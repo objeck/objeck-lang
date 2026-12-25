@@ -71,15 +71,16 @@ The `.obe` is what runs, so recompile after every edit.
 
 | Editor | Transport | Setup |
 |--------|-----------|-------|
-| **VS Code** | STDIO (one server per window) | Install the [`.vsix` extension](https://github.com/objeck/objeck-lang/releases/latest), set install path in settings |
+| **VS Code** | STDIO (one server per window) | Install the [`.vsix` extension](https://github.com/objeck/objeck-lang/releases/latest), set install path in settings ([readme](clients/vscode/README.md)) |
 | **Sublime Text** | STDIO | Add config from [`clients/sublime/`](clients/sublime/) to LSP settings |
 | **Kate** | STDIO | Add server entry in LSP Client settings ([instructions](README.txt)) |
 | **ecode** | STDIO | Add server to [`lspclient.json`](README.txt) |
 | **Neovim** (0.11+) | STDIO | Copy [`objeck.lua`](clients/neovim/) + [`objeck.vim`](clients/neovim/) to nvim config |
 | **Emacs** (29+) | STDIO | Copy [`objeck-mode.el`](clients/emacs/) to your load-path (includes syntax highlighting) |
+| **Vim / GVim** (9.0+) | STDIO | See [`clients/vim/`](clients/vim/README.md) |
 | **Helix** | STDIO | Merge [`clients/helix/languages.toml`](clients/helix/) into your config |
 
-Install scripts (`scripts/install.cmd` and `scripts/install.sh`) automate setup for VS Code, Sublime, Neovim, and Emacs. Use `scripts/update_lsp` to refresh the runtime after rebuilding Objeck.
+Install scripts (`scripts/install.cmd` and `scripts/install.sh`) automate setup for VS Code, Sublime, Neovim, and Emacs. Use `scripts/update_lsp` to refresh the runtime after rebuilding Objeck. The server itself is described in [server/README.md](server/README.md).
 
 ## Features
 

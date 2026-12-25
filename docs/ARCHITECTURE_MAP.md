@@ -1,6 +1,6 @@
 # Architecture map
 
-The one-page entry point to how Objeck is put together: what each part is for, where it lives, what goes in and out, what must not be done to it, and which document goes deeper. Every statement was checked against the source on master `4cfcf08f04` (v2026.10.3 in development); where an older document disagrees with the code, the code wins and the disagreement is named in [the last section](#where-older-documents-disagree-with-the-code).
+The one-page entry point to how Objeck is put together: what each part is for, where it lives, what goes in and out, what must not be done to it, and which document goes deeper. Where this page and the code disagree, the code wins.
 
 This page is the map. [architecture.md](architecture.md) is the long illustrated tour of the same ground, and every other page in `docs/` is listed in [README.md](README.md).
 
@@ -33,7 +33,7 @@ The statement "the `.obe` embeds what it links" is checked in [File formats](#fi
 |---|---|
 | `core/compiler/` | `obc`: scanner, parser, analyzer, intermediate emitter, optimizer, linker, file emitter. `lib_src/` holds the standard-library sources (`.obs`). `build_libs.sh` compiles them |
 | `core/vm/` | `obr`: loader and verifier, interpreter, trap handlers (`common.cpp`), native-library API (`lib_api.h`). `arch/` is the collector, `arch/jit/` the two JITs |
-| `core/shared/` | headers and code every executable includes: opcodes (`instrs.h`), trap ids (`traps.h`), the version header, byte streams and zlib (`sys.h`) |
+| `core/shared/` | headers and code every executable includes: opcodes (`instrs.h`), the trap table (`trap_table.h`), the version header, byte streams and zlib (`sys.h`) |
 | `core/lib/` | the shipped libraries: the committed `.obl` files, and one directory per native module (`sdl`, `onnx`, `opencv`, `odbc`, `diags` and others) |
 | `core/debugger/`, `core/repl/` | `obd` (command line and DAP) and `obi` |
 | `core/module/` | the compiler and VM packaged as one static library (`module.a`) that `obi` links |
@@ -80,9 +80,9 @@ flowchart LR
 | `libobjk_diags` (`core/lib/diags`) | `_DIAG_LIB` | scanner, parser, analyzer and tree only | the language server |
 
 **Invariants and rules.**
-- A new intrinsic or trap touches six code sites plus the library and a test, and a missing one fails late and quietly. Follow [ADDING_AN_INTRINSIC.md](ADDING_AN_INTRINSIC.md); `tools/cicd/check_trap_handlers.py` checks the sites it marks.
-- Append to `enum Traps` in `core/shared/traps.h`, never insert or delete: an enumerator's position (counting up from `LOAD_CLS_INST_ID = -4000`) is the wire id written into every `.obl` and `.obe`.
-- The back end reports a fatal error by throwing `CompilerFatal`, caught in `Compile()`, so a host that embeds the compiler survives it (the language server and `obi` embed it). One site still calls `exit(1)`: the rejection of a library with the pre-`NEW_INT_ARY` magic, in `Library::LoadFile` (`linker.cpp`); its sibling checks throw. Do not add another.
+- A new intrinsic or trap is one line in `core/shared/trap_table.h`, a handler in `common.cpp`, a library method, a regenerated `trap_signatures.h` and a test. Follow [ADDING_AN_INTRINSIC.md](ADDING_AN_INTRINSIC.md); `tools/cicd/check_trap_handlers.py` checks the sites it marks.
+- Append to the trap table, `core/shared/trap_table.h` (`traps.h` generates `enum Traps` from it), never insert or delete: an entry's position (counting up from `LOAD_CLS_INST_ID = -4000`) is the wire id written into every `.obl` and `.obe`.
+- The back end reports a fatal error by throwing `CompilerFatal`, caught in `Compile()`, so a host that embeds the compiler survives it (the language server and `obi` embed it). Do not add an `exit()` call.
 - The linker checks that a library's toolchain version equals `VER_NUM`; do not hand-edit a library's header.
 
 **Deeper.** [architecture.md](architecture.md) section 2; [optimization_pipeline.md](optimization_pipeline.md); [METHOD_GENERICS_DESIGN.md](METHOD_GENERICS_DESIGN.md), [NAMED_ARGUMENTS_DESIGN.md](NAMED_ARGUMENTS_DESIGN.md), [REFERENCE_PARAMETERS_DESIGN.md](REFERENCE_PARAMETERS_DESIGN.md), [ARRAY_LITERALS_DESIGN.md](ARRAY_LITERALS_DESIGN.md), [JAGGED_ARRAYS_DESIGN.md](JAGGED_ARRAYS_DESIGN.md) for individual features; [core/compiler/README.md](../core/compiler/README.md).
@@ -145,7 +145,7 @@ flowchart TD
 
 ### Interpreter and traps
 
-A stack machine over the opcodes in `core/shared/instrs.h`. System services (files, sockets, time, threads, process, serialization) are **traps**: a `TRAP` instruction whose operand-stack id is a value of `enum Traps` (`core/shared/traps.h`), handled by one big `switch` in `TrapProcessor::ProcessTrap`. A trap handler allocates without collecting and pops exactly the arguments its declaration says; leaving one on the stack shifted every frame above it (#1457).
+A stack machine over the opcodes in `core/shared/instrs.h`. System services (files, sockets, time, threads, process, serialization) are **traps**: a `TRAP` instruction whose operand-stack id is a value of `enum Traps` (declared in `core/shared/trap_table.h`), handled by one big `switch` in `TrapProcessor::ProcessTrap`. A trap handler allocates without collecting and pops exactly the arguments its declaration says; leaving one on the stack shifted every frame above it (#1457).
 
 **Rules.** The trap table is append-only (see Compiler). A trap that reads `frame->mem` cannot be compiled: it is on the JIT's rejection list (`HasFrameDependentTrap` in `jit_common.h`).
 
@@ -187,13 +187,13 @@ A method is compiled on its call count reaching the threshold (default 10, `--ji
 
 **Purpose.** The class library: collections, I/O, networking, JSON and XML, machine learning, graphics, and bindings to native code.
 
-**Where.** Sources are `core/compiler/lib_src/*.obs`, 56 files. `core/compiler/build_libs.sh` is the one list of how they group into libraries (several source files can make one `.obl`, for example `ml_*.obs` into `ml.obl`) and in what dependency order. `lang.obl` is the exception: it is built by `sys_obc` because only that compiler accepts the intrinsic keywords. The results are committed in `core/lib/*.obl` and copied, not rebuilt, by the deploy scripts. Native modules live in `core/lib/<name>/`, and ship as `lib/native/libobjk_*`.
+**Where.** Sources are `core/compiler/lib_src/*.obs`. `core/compiler/build_libs.sh` is the one list of how they group into libraries (several source files can make one `.obl`, for example `ml_*.obs` into `ml.obl`) and in what dependency order. `lang.obl` is the exception: it is built by `sys_obc` because only that compiler accepts the intrinsic keywords. The results are committed in `core/lib/*.obl` and copied, not rebuilt, by the deploy scripts. Native modules live in `core/lib/<name>/`, and ship as `lib/native/libobjk_*`.
 
 **Inputs and outputs.** A program names what it uses with `-lib` (`lang` and `gen_collect` are implicit); `@std`, `@web`, `@data`, `@ml`, `@ai`, `@vision` and `@game` expand from `lib/configobjk.ini`.
 
 **Rules.**
 - A new library is added in `build_libs.sh` and in the doc-build lists that `tools/cicd/check_doc_lists.py` verifies against `lib_src`.
-- Doc comments are `#~ ... ~#` immediately before a class, method, function, enum or constructor; `code_doc` builds the API reference from them, and `tools/cicd/check_doc_fences.py` guards the code-fence rule. [DOC_COVERAGE.md](DOC_COVERAGE.md) measures which public members have one.
+- Doc comments are `#~ ... ~#` immediately before a class, method, function, enum or constructor; `code_doc` builds the API reference from them, and `tools/cicd/check_doc_fences.py` guards the code-fence rule. `tools/cicd/doc_coverage.py` measures which public members have one.
 - `.obl` files are tied to the toolchain version (see File formats); a source change that must reach users means rebuilding and committing the `.obl`.
 - Report failure the way the library you are editing does, until [ERROR_CONVENTIONS.md](ERROR_CONVENTIONS.md) (a proposal) is adopted.
 
@@ -223,10 +223,13 @@ A method is compiled on its call count reaching the threshold (default 10, `--ji
 | Workflow | Runs | Purpose |
 |---|---|---|
 | `ci-build.yml` | every push and pull request to master | builds and tests the five platforms (windows-x64, windows-arm64, linux-x64, linux-arm64, macos-arm64), then the `Tools` job: the build-free checks, the language server and the editor extension |
+| `libs.yml`, `ci-windows.yml` | called by other workflows | build every `.obl` once for all jobs; build and test the two Windows legs |
+| `portable-linux.yml` | pull requests that touch what a Linux release links | builds the portable release and runs it on each distribution it supports ([design/PORTABLE_LINUX.md](design/PORTABLE_LINUX.md)) |
+| `soak.yml` | on dispatch | the long mixed-load release soak |
 | `nightly-hardening.yml` | daily 07:23 UTC, and on dispatch | the long checks CI cannot afford per push, run on the binaries CI built |
 | `release-build.yml`, `release-publish.yml` | a `v*.*.*` tag | build, sign (macOS) and publish; Windows installers are signed afterwards by hand. [release_process.md](release_process.md) |
 | `release-deb.yml`, `resign-manifest.yml`, `verify-platforms.yml`, `verify-signing-credentials.yml` | after publish, or on dispatch | `.deb` packages, re-signing `SHA256SUMS`, the cloud form of the release gate, a signing-secret check |
-| `perf-gate.yml`, `benchmark.yml`, `stress-probe.yml`, `probe-gc-stress-arm64.yml` | dispatch or `probe/**` branches | performance and flake measurement; the perf gate is report-only |
+| `perf-gate.yml`, `benchmark.yml`, `stress-probe.yml` | dispatch or `probe/**` branches | performance and flake measurement; the perf gate is report-only |
 | `codeql.yml`, `secret-scan.yml`, `playground-tests.yml`, `tests-manifest.yml`, `jekyll-gh-pages.yml`, `release-drafter.yml`, `release-stats.yml` | various | static analysis, secret scan, playground backend tests, the generated `TESTS.md`, the published site, release notes draft, download counts |
 
 **Rules.** Do not commit `programs/regression/TESTS.md`: `tests-manifest.yml` regenerates it on master. A release dispatch of `release-build.yml` from master publishes. A check that can only return one answer proves nothing: give a gate a negative control (see the `--test` options in `tools/cicd/`).
@@ -258,24 +261,10 @@ The recurring defects in this project come from facts kept in several places. Ea
 
 | Fact | Kept in | Guard |
 |---|---|---|
-| A trap or intrinsic | `traps.h`, `scanner.h`, `scanner.cpp`, `parser.cpp`, `intermediate.cpp`, `common.cpp`, `lang.obs` | `check_trap_handlers.py` |
+| A trap or intrinsic | `trap_table.h`, `common.cpp`, the `lib_src` method, `trap_signatures.h` (generated) | `check_trap_handlers.py`, `gen_trap_signatures.py --check` |
 | The release version | `update_version.ps1` and every file it renders; every `.obl` | `check_version_templates.py`, `check_obl_versions.py` |
 | The library list | `build_libs.sh`; five doc-build lists | `check_doc_lists.py` |
 | JIT frame layout | `jit_frame_layout.h`, both code generators, the collector's frame walkers | `static_assert`s in the header; the root audit (`OBJECK_GC_ROOTS=audit`) |
 | Object layout | mark, fixup, dirty scan, heap verifier; `obd`'s `obj_layout.h` | the verifier; no single guard for `obd` |
 | Native API layout | `lib_api.h` (compiled into every library) | `abi_version` and `struct_size`, checked by a VM flag test |
-| Documentation counts and names | prose in many pages | none; this is why `check_doc_links.py` and the notes below exist |
-
-## Where older documents disagree with the code
-
-Checked while writing this page. The code is right in each case; the fix is noted where it was made in the same change.
-
-| Document | Said | Code | Resolution |
-|---|---|---|---|
-| `core/compiler/README.md` | the linker is a back-end stage that "produces final bytecode" | `Linker::Load` runs inside `ContextAnalyzer::Analyze`, before analysis; `FileEmitter` writes the output | stage list corrected there |
-| `core/vm/arch/jit/README.md`, `.../amd64/README.md`, `core/vm/README.md` | AMD64 method inlining is complete but never called; the VM inlines methods | `ProcessInlineMethod` and its helpers are deleted (GC roots phase 5, #1511); the compiler's `s3` inliner is the only one | corrected in those three |
-| `docs/ARCHITECTURE_ASSESSMENT_2026_11.md` | 1.1 a dead parser copy; 2.1 no verifier; 2.2 `exit(1)` in the loader; 2.3 no ABI version; 5.1 nightly cron commented out | `ParseSystemStatement` is gone; `Loader::Verify` exists; the loader returns an error; `VMContext` has `abi_version`; the cron is live | the page is a dated snapshot; marked in `README.md`. One `exit(1)` is left in the linker (see Compiler) |
-| `docs/GC_ROOTS_DESIGN.md` | "nothing below has landed" (opening paragraph) | phases 0 to 6 are merged; the status block below it says so | marked in `README.md` |
-| test counts (`programs/README.md`, `programs/TESTING.md`, `programs/regression/README.md`, `core/readme.md`, `docs/architecture.md`) | "about 300", "299", "529" | 782 programs in `programs/regression/`, per its generated `TESTS.md` | corrected to point at `TESTS.md` |
-| `docs/cli_options.md` | VM options are parsed in `win_main.cpp` and `posix_main.cpp` | both call the one parser in `core/vm/vm_options.h` | corrected |
-| `docs/CI_CD.md` | "6 platforms" in the overview | five build platforms plus the language-server job | noted here; the page is the maintainers' |
+| Documentation counts and names | prose in many pages | none; `check_doc_links.py` covers links only |

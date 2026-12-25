@@ -5,7 +5,7 @@
 
 **Status (checked 2026-11-18): implemented, released in v2026.10.2.** Stage 1 `KernelSVM` is
 `35fe0c2bdc`, stage 2 `OneClassSVM` is `49bf9acf95`, stage 3 (forest parameters, the sorted
-split sweep, the lab examples in `programs/examples/ml/`) is `2a0f7086cd`, all 2026-10-26.
+split sweep) is `2a0f7086cd`, all 2026-10-26.
 Differences from the text below: the exact-enumeration reference in
 `tools/ml/svm_reference/svm_reference.py` covers n <= 7, not 8; and neither SVM has
 `Store`/`Load`, so a fitted model cannot be saved (the `ml_linear.obs` `SVM` can).
@@ -397,7 +397,7 @@ no code with the Objeck solver:
 | 0 | this document | docs only |
 | 1 | `SvmKernel`, `KernelSVM`, the solver, references, tests, benchmark, LSP index | `ml.obl` + every library linking `ml` |
 | 2 | `OneClassSVM` on the same solver, nu tests | `ml.obl` |
-| 3 | RF `min_samples_leaf`, unlimited depth, importances, sweep rewrite; lab examples under `programs/examples/ml/` for the RF and SVM sweeps | `ml.obl` |
+| 3 | RF `min_samples_leaf`, unlimited depth, importances, sweep rewrite | `ml.obl` |
 
 Each stage rebuilds every library and explains each changed `.obl`: `ml.obl` for
 real; `query_ml.obl` (and anything else linking `ml`) shifts by the classes added,

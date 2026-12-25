@@ -1,6 +1,6 @@
 # The `using` block
 
-Status: implemented on `feat/using-block`. A new statement node (`Using`), handled by
+Status: released in v2026.11.4. A new statement node (`Using`), handled by
 the parser, the context analyzer and the emitter; no VM, JIT or library change.
 
 ## What it is for

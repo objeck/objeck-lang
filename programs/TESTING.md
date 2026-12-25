@@ -8,9 +8,9 @@ The Objeck project has **3 primary test suites** with different purposes, plus t
 
 | Suite | Location | Tests | Purpose | CI Coverage |
 |-------|----------|-------|---------|-------------|
-| **Regression Suite** | `programs/regression/` | 1,290 `.obs` files (count from the generated [TESTS.md](regression/TESTS.md)) | Fast, focused regression detection | ✅ All, on 5 platforms, twice per platform |
-| **Comprehensive Suite** | `programs/tests/` | 327 numbered `prgm*.obs` plus about 27 single-purpose programs | Older feature programs and benchmarks; **no expected output, no runner** | ⏳ 4 network programs (non-gating: `prgm_http2`, `prgm_http3`, `http3_downgrade_test`, `http_header_echo_test`) |
-| **Demo Suite** | `programs/deploy/` | 53 indexed programs (plus `welcome.obs`, the index) | Real-world usage examples | ✅ 13 programs compiled and run, 4 more compiled only |
+| **Regression Suite** | `programs/regression/` | `.obs` files (count in the generated [TESTS.md](regression/TESTS.md)) | Fast, focused regression detection | ✅ All, on 5 platforms, twice per platform |
+| **Comprehensive Suite** | `programs/tests/` | numbered `prgm*.obs` plus single-purpose programs | Older feature programs and benchmarks; **no expected output, no runner** | ⏳ 4 network programs (non-gating: `prgm_http2`, `prgm_http3`, `http3_downgrade_test`, `http_header_echo_test`) |
+| **Demo Suite** | `programs/deploy/` | indexed programs (plus `welcome.obs`, the index) | Real-world usage examples | ✅ 13 programs compiled and run, 4 more compiled only |
 
 What a green CI run on these suites does and does not establish is summarised under [Limits](#limits-of-this-test-evidence) below.
 
@@ -20,7 +20,7 @@ What a green CI run on these suites does and does not establish is summarised un
 
 **Location:** `programs/regression/`
 **Purpose:** Fast, automated regression detection for critical functionality
-**Size:** 1,290 `.obs` files in the checkout this page was checked against (the generated [TESTS.md](regression/TESTS.md) says 1,290 runtime tests plus 14 debugger tests and lists every one; 266 files are named `bad_*`, and 279 carry an `EXPECT_COMPILE_ERROR` or `EXPECT_RUNTIME_ERROR` marker, so they pass only when an error is produced)
+**Size:** the generated [TESTS.md](regression/TESTS.md) counts and lists every test. Files named `bad_*`, or carrying an `EXPECT_COMPILE_ERROR` or `EXPECT_RUNTIME_ERROR` marker, pass only when an error is produced
 **Execution Time:** the workflow comment in `ci-build.yml` puts a pass at about three minutes per leg; not otherwise recorded
 
 ### Quick Start
@@ -85,7 +85,7 @@ See `.github/workflows/ci-build.yml` for configuration.
 
 **Location:** `programs/tests/`
 **Purpose:** Exhaustive validation of compiler and VM correctness
-**Size:** 327 `prgm*.obs` files (`prgm0` to `prgm351`, numbered with gaps), plus about 27 other programs in the directory
+**Size:** the `prgm*.obs` files (numbered with gaps), plus other programs in the directory
 **Execution Time:** not recorded (the figure this page used to give, 30-60 minutes, has no measurement behind it in the repository)
 
 ### Structure
@@ -95,14 +95,17 @@ programs/tests/
 ├── prgm1.obs through prgm351.obs    # Main test programs
 ├── aoc_2022/                        # Advent of Code 2022 solutions
 ├── aow/                             # Advent of Code solutions
+├── agent_ui/, checkers/,            # tests of the example apps of the same name
+│   draughts/, let_cord/
 ├── clbg/                            # Computer Language Benchmarks Game
-├── data/                            # Test data files
-│   ├── JSON test files
-│   └── Images for ML tests
+├── onnx_vision/                     # ONNX programs that need downloaded models
+├── data/                            # JSON test data
 └── test_mbedtls_migration.obs       # Crypto library tests
 ```
 
 ### Running Tests
+
+The AI library checks against the real providers, in `programs/tests/ai_live/`, are run by hand: see [AI_LIVE_TESTS.md](../docs/testing/AI_LIVE_TESTS.md).
 
 There is no runner for this suite. The old `core/compiler/regress.sh` expected `core/compiler/test_src/` and an `update_libs` script, neither of which exists any more, and was removed.
 
@@ -127,7 +130,7 @@ obr prgm10.obe
 | **Regex** | prgm4 | Pattern matching |
 | **Database** | ODBC tests | Database operations |
 | **Graphics** | SDL2 tests | Rendering |
-| **Machine Learning** | ml_simple_test, ml_enhancements_test | System.ML (ONNX tests are under `frameworks/opencv_onnx/tests/`) |
+| **Machine Learning** | ml_simple_test, ml_enhancements_test | System.ML (ONNX tests are in `programs/regression/` and `programs/tests/onnx_vision/`) |
 | **Benchmarks** | clbg/* | Performance tests |
 
 ### Special Tests
@@ -143,15 +146,9 @@ Prints a PASS/FAIL line per case (the "40+ cases" figure this page used to give 
 
 ### Framework-Specific Tests
 
-```
-programs/frameworks/
-├── json/tests/           # two JSON data files (test0.json, test4.json), no program
-├── sdl/engine/tests/     # SDL graphics demos (10 programs; need a display)
-└── opencv_onnx/tests/    # models and image data only; the programs are one level up
-                          # (test_all.obs, test_face_detect.obs, demo_*.obs)
-```
-
-The ONNX tests that run in CI live in `programs/regression/` (`onnx_*`, `nlp_onnx_*`), and the face-detection test in `programs/frameworks/opencv_onnx/` runs non-gating on linux-x64.
+The programs in [`programs/frameworks/`](frameworks/README.md) are demos, not tests. The ONNX tests that run in CI
+live in `programs/regression/` (`onnx_*`, `nlp_onnx_*`), and the face-detection test,
+`programs/tests/onnx_vision/test_face_detect.obs`, runs non-gating on linux-x64.
 
 ---
 
@@ -159,7 +156,7 @@ The ONNX tests that run in CI live in `programs/regression/` (`onnx_*`, `nlp_onn
 
 **Location:** `programs/deploy/`
 **Purpose:** Demonstrate real-world language usage
-**Size:** 53 programs, shipped in every release's `examples/` directory and indexed in [deploy/README.md](deploy/README.md); `build_examples.py` compiles every one from that index and, with `--run`, runs the ones that need no display, database, key or network and checks each against the `output:` block in its own header
+**Size:** the numbered programs, shipped in every release's `examples/` directory and indexed in [deploy/README.md](deploy/README.md); `build_examples.py` compiles every one from that index and, with `--run`, runs the ones that need no display, database, key or network and checks each against the `output:` block in its own header
 **CI Coverage:** 13 programs compile and run in GitHub Actions, each with the `-lib` line from its own header
 
 ### Tests in CI
@@ -340,7 +337,7 @@ run_regression.cmd x64      REM or arm64
 | **Graphics** | ✅ | ✅ | ⏳ |
 | **ML/ONNX** | ✅ | ✅ | ⏳ |
 
-In the regression suite, crypto is covered only through hashing and Base64 (for example the SHA-256 and MD5 known-answer checks in `byte_array_header_test.obs`); nothing exercises encryption. The ODBC tests skip unless the `objeck_sqlite_test` data source exists, which CI sets up on Linux.
+In the regression suite, crypto is covered by hashing and Base64 known-answer checks (for example `byte_array_header_test.obs`) and by AES-256 round trips and tamper rejection (`cipher_aes_versioned.obs`). The ODBC tests skip unless the `objeck_sqlite_test` data source exists, which CI sets up on every leg.
 
 ### ARM64 JIT Coverage
 
@@ -472,10 +469,10 @@ cd programs/regression && ./run_regression.sh x64
 ```
 
 **Test Count:**
-- Regression: 1,290 test files ✅
-- Comprehensive: 327 numbered programs, not run by CI ⏳
-- Deploy: 32 programs ✅
-- **Total: about 1,650 programs; only the regression and deploy suites are run and judged automatically**
+- Regression: every file listed in `programs/regression/TESTS.md` ✅
+- Comprehensive: not run by CI ⏳
+- Deploy: the programs in `programs/deploy/` ✅
+- **Only the regression and deploy suites are run and judged automatically**
 
 **Coverage:**
 - Core language: Complete

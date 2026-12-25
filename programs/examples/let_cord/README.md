@@ -84,4 +84,5 @@ the draw is played out so you can see who won. A tournament is not saved when yo
 
 ## Tests
 
-The simulation runs without a window. The compile line is at the top of `tests.obs`.
+The simulation runs without a window. The tests are in the repository's `programs/tests/let_cord/`:
+`test.sh` runs them and then compiles the game, and the compile line is at the top of `tests.obs`.

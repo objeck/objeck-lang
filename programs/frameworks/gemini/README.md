@@ -11,7 +11,7 @@ obc -src gemini_actions.obs -lib gemini,json,net,net_server,cipher,misc
 obr gemini_actions.obe list_models
 ```
 
-All of them compile with that `-lib` line except `gemini_corpus_actions.obs`.
+All of them compile with that `-lib` line.
 
 | File | What it is for | Arguments |
 |---|---|---|
@@ -24,6 +24,4 @@ All of them compile with that `-lib` line except `gemini_corpus_actions.obs`.
 | [`gemini_image.obs`](gemini_image.obs) | a reply shaped by a JSON schema (despite the name, no image) | any one argument |
 | [`gemini_query.obs`](gemini_query.obs) | ask one question and read a JSON reply | `"<question>"` |
 
-`gemini_corpus_actions.obs` **no longer compiles** with this release (it calls a method the library does not have).
-
-`thirteen.png` is a sample picture used by some OpenAI and Ollama demos, `sample_callback.json` is a sample function-call record, and `build.cmd` / `build.sh` are the maintainer's scripts, which rebuild libraries first.
+`thirteen.png` is a sample picture used by some OpenAI and Ollama demos and `sample_callback.json` is a sample function-call record.

@@ -9,8 +9,8 @@ Status: **P1 is built** (2026-10-07) -- `API.Onnx.Session`, `Tensor`,
 `onnx_run` and `onnx_model_info`. P2 and P5 are still proposed; **P3 (TF Lite) is dropped** -- see open
 question 1 -- and replaced by P3', vendoring ONNX Runtime assets that already
 exist. The HTTP client
-(`core/compiler/lib_src/inference.obs`, written 2026-10-03, 38 assertions) is
-written but **not registered as a library**, so nothing can `use` it yet.
+(`core/compiler/lib_src/inference.obs`, written 2026-10-03, 38 assertions) has since
+been registered as `inference.obl`.
 
 > **Update 2026-11-18, checked against `master`.** Everything this plan proposed
 > that was not dropped is delivered except P5:
@@ -18,7 +18,7 @@ written but **not registered as a library**, so nothing can `use` it yet.
 > | Item | State | Commit |
 > |---|---|---|
 > | P1 generic ONNX run (`Session`, `onnx_run`, `onnx_model_info`) | done, v2026.10.0 | `c17a43dec3`, 2026-10-07 (#1047) |
-> | `API.Inference` registered as `inference.obl` (the sentence above is out of date) | done | `756da91b9d`, 2026-10-08 (#1051); `core/compiler/build_libs.sh` |
+> | `API.Inference` registered as `inference.obl` | done | `756da91b9d`, 2026-10-08 (#1051); `core/compiler/build_libs.sh` |
 > | P4 registration in the five lists | done; `tools/cicd/check_doc_lists.py` keeps them in step | #1051 |
 > | P3' vendor the aarch64 ONNX Runtime 1.19.0 | linux-arm64 half done, v2026.10.0 | `fc454eced8`, 2026-10-09 (#1060) |
 > | P3' vendor the x64 GPU package | **not done**: `eq/cuda/lib/x64/lib` is still the CPU-only build | |
@@ -166,7 +166,7 @@ reach it via `tf2onnx`, `torch.onnx` and `skl2onnx`, on the four platforms ONNX
 works.
 
 Verified against real models rather than argued for, in
-`programs/frameworks/opencv_onnx` (neither program can live in
+`programs/tests/onnx_vision` ([how](../programs/tests/onnx_vision/AB_GENERIC_RUN.md); neither program can live in
 `programs/regression`, which ships no model):
 
 | model | what it establishes |

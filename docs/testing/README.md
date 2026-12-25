@@ -10,6 +10,7 @@ Detail pages behind [How Objeck is tested](../TESTING.md), the release view of O
 | [REVIEW_LEDGER.md](REVIEW_LEDGER.md) | the independent cross-review rounds, with counts and sources |
 | [CASE_STUDIES.md](CASE_STUDIES.md) | eight defects followed from report to regression test |
 | [review_ledger.csv](review_ledger.csv) | one row per itemised reviewer finding; the data behind the ledger tables |
+| [AI_LIVE_TESTS.md](AI_LIVE_TESTS.md) | the numbered checks of the AI libraries against the real providers, run by hand (they need keys and cost money) |
 
 ## review_ledger.csv
 

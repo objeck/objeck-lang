@@ -21,7 +21,7 @@
 # where the bugs above lived.
 #
 # The other half is verified against real models in
-# programs/frameworks/opencv_onnx: ab_resnet.obs runs resnet34 through both the
+# programs/tests/onnx_vision: ab_resnet.obs runs resnet34 through both the
 # generic path and ResNetSession and requires the answers to match, and
 # ab_phi3.obs prefills Phi-3 through the generic path with 67 inputs -- three
 # INT64, sixty-four empty FP16 cache tensors -- and requires "The capital of
@@ -273,7 +273,7 @@ class OnnxGenericRun {
 	session that never opened has a zero handle and Close returns early. The
 	other half -- that a LIVE session zeroes its handle, which is where the
 	crash was -- needs a model and is asserted in
-	programs/frameworks/opencv_onnx/ab_resnet.obs.
+	programs/tests/onnx_vision/ab_resnet.obs.
 	~#
 	method : PerFamilyClose() ~ Nil {
 		missing := "this_model_does_not_exist_generic_run.onnx";

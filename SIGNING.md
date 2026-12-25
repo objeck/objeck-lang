@@ -88,7 +88,7 @@ The `.tgz` still published beside it, so that older copies of `obu` can self-upd
 
 ### Windows Code Signing
 
-Not done in CI, and it cannot be: the private key is on a SafeNet eToken and a GitHub-hosted runner has no USB token. `release-build.yml` has no signing step, and `release-publish.yml` only runs `signtool verify /pa` on each MSI and reports what it finds.
+Not done in CI, and it cannot be: the private key is on a SafeNet eToken and a GitHub-hosted runner has no USB token. `release-build.yml` has no signing step, and `release-publish.yml` only runs `signtool verify /pa` on each MSI and reports what it finds. Signing the executables inside the installers as well (`sign_release.cmd <version> --binaries`, opt-in) is described in [docs/design/SIGN_WINDOWS_BINARIES.md](docs/design/SIGN_WINDOWS_BINARIES.md).
 
 #### After Publishing (`tools/cicd/post_release.sh <version> --sign`)
 

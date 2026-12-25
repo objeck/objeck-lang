@@ -48,7 +48,7 @@
   <div class="layout has-side has-toc">
    <nav class="sidebar" aria-label="Documentation sections">
     <p class="nav-title">Documentation</p><ul><li><a href="docs.html">All documentation</a></li></ul>
-    <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html">Architecture map</a></li><li><a href="doc_architecture.html">Objeck Language Architecture</a></li><li><a href="doc_assessment.html">Architecture assessment, November 2026</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
+    <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html">Architecture map</a></li><li><a href="doc_architecture.html">Objeck Language Architecture</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
     <p class="nav-title">Language and libraries</p><ul><li><a href="doc_features.html">Objeck Language Features</a></li><li><a href="doc_mcp.html">MCP walkthrough: declare, serve, consume, hand to an agent</a></li><li><a href="doc_ai.html">Objeck AI &amp; ML Developer Guide</a></li><li><a href="doc_collections.html">Choosing a collection</a></li><li><a href="doc_errors.html">Error reporting in the libraries: what exists, and one rule to adopt</a></li><li><a href="doc_examples.html">Objeck Code Examples</a></li><li><a href="doc_models.html">AI Models for Objeck</a></li></ul>
     <p class="nav-title">Design notes</p><ul><li><a href="doc_gc_roots.html">GC roots: a precise root model for the interpreter and both JITs</a></li><li><a href="doc_incremental.html">Incremental Analysis for the Language Server — Design</a></li><li><a href="doc_query_design.html">Query.Structured: a columnar, indexed in-memory query engine — Design</a></li><li><a href="doc_ai_foundation.html">AI Foundation — Design (BERT is the first consumer)</a></li><li><a href="doc_ml_bert.html">BERT embeddings and a trainable head — Design</a></li><li><a href="doc_ml_lab.html">System.ML.Lab: experiment support for a cybersecurity-ML lab</a></li><li><a href="doc_named_arguments.html">Named Arguments — Design</a></li><li><a href="doc_method_generics.html">Method-Level Generics — Design</a></li><li><a href="doc_reference_parameters.html">Reference Parameters — Design</a></li><li><a href="doc_recovered_errors.html">Reading a Recovered Error — Design</a></li><li><a href="doc_jagged_arrays.html">Jagged Arrays — Design</a></li></ul>
     <p class="nav-title">Reference</p><ul><li><a href="doc_otab_format.html">The .otab table file format, versions 1 and 2</a></li><li><a href="doc_cli_options.html">Objeck CLI Options</a></li><li><a href="doc_native_interface.html" aria-current="page">Writing native libraries for Objeck</a></li><li><a href="doc_dependencies.html">Third-party dependencies: where each platform gets them, and how to check versions</a></li></ul>
@@ -63,7 +63,38 @@
     <p class="page-lead">Objeck reaches C and C++ through shared libraries it loads at runtime. Every binding in the standard library works this way — SDL2 and OpenGL, ODBC, OpenCV, ONNX, mbedTLS, LAME, the diagnostics engine behind the language server. If you want Objeck to call something the VM does not already know about, this is the mechanism, and it is the only one.</p>
 
     <p>This document is the whole contract: what the VM guarantees, what your library must guarantee back, what the collector does with the memory you allocate, and what a call costs.</p>
-    <p><strong>Status:</strong> implemented and in use by every binding under <code>core/lib/</code>. The interface is <strong>unverified by design</strong>: nothing checks a call's name, argument count or argument layout, and a library runs with the VM's full privileges (see <a href="doc_security.html">SECURITY_MODEL.md</a>). Where the collector treats native code specially (old-generation allocation, the write-barrier hook, parking) the rules are stated below with the function that enforces them, so they can be checked against the source. <code>VMContext</code> is append-only and carries an ABI version (currently <code>APITOOLS_ABI_VERSION</code> 3 in <code>core/vm/lib_api.h</code>).</p>
+    <p><strong>Start from the worked example:</strong> <a href="https://github.com/objeck/objeck-lang/blob/master/programs/examples/native/README.md" target="_blank" rel="noopener"><code>programs/examples/native/</code></a> is a small library with its Objeck program and the build commands for Windows, Linux and macOS. CI builds and runs it, so it can be copied as it is.</p>
+    <p><strong>Status:</strong> implemented and in use by every binding under <code>core/lib/</code>. The interface is <strong>mostly unchecked</strong>: nothing checks that a call passes the number of arguments, or the meaning, your function expects. The <code>lib_api.h</code> helpers do check the class of each argument they read, and a library runs with the VM's full privileges (see <a href="doc_security.html">SECURITY_MODEL.md</a>). Where the collector treats native code specially (old-generation allocation, the write-barrier hook, parking) the rules are stated below with the function that enforces them, so they can be checked against the source. <code>VMContext</code> is append-only and carries an ABI version (currently <code>APITOOLS_ABI_VERSION</code> 3 in <code>core/vm/lib_api.h</code>).</p>
+    <hr class="section-end">
+    <h2 id="rules-you-must-not-break">Rules you must not break</h2>
+    <p><strong>Loading and the boundary</strong></p>
+    <ul>
+     <li><strong>Export <code>load_lib</code> and <code>unload_lib</code></strong>, inside <code>extern "C"</code>. Without the first, <code>DllProxy-&gt;New</code> ends the program; without the second, <code>Unload()</code> does. (<a href="#the-three-exports">The three exports</a>)</li>
+     <li><strong>Let no C++ exception leave an exported function.</strong> It has nowhere to go and takes the VM down. Use <code>NATIVE_GUARD</code>. (<a href="#errors">Errors</a>)</li>
+     <li><strong>Do not call <code>exit()</code>.</strong> It ends the program under the VM's other threads, past anything the program could do about it. Return a status. (<a href="#errors">Errors</a>)</li>
+     <li><strong>Lock your own global state.</strong> Objeck threads call in at the same time and nothing serialises them. (<a href="#threading">Threading</a>)</li>
+     <li><strong>Join the threads you started in <code>unload_lib</code>.</strong> One left running uses statics that <code>exit()</code> is destroying. (<a href="#what-happens-between-them">The shape of a call</a>)</li>
+    </ul>
+    <p><strong>Arguments and results</strong></p>
+    <ul>
+     <li><strong>Put <code>APITOOLS_ARGS_OK;</code> after reading arguments, before acting on them.</strong> A refused argument reads as 0 or <code>""</code>, so you would open or write with that. (<a href="#reading-arguments">Reading arguments</a>)</li>
+     <li><strong>Expect <code>nullptr</code> for a <code>Nil</code> <code>String</code></strong>, or read it with <code>APITools_GetText</code>. A <code>std::wstring</code> made from <code>nullptr</code> crashes the VM. (<a href="#reading-arguments">Reading arguments</a>)</li>
+     <li><strong>Read fields only of an object whose class you asked for</strong> (<code>APITOOLS_OBJECT</code>). <code>APITools_GetObjectValue</code> gives any object, and its field may be any number. (<a href="#reading-arguments">Reading arguments</a>)</li>
+     <li><strong>Take lengths from <code>APITools_GetArraySize</code></strong>, and write no further. A <code>Byte[]</code> may hold zeros, and the spare element after the last is the VM's. (<a href="#returning-values">Returning values</a>)</li>
+    </ul>
+    <p><strong>Memory and the collector</strong></p>
+    <ul>
+     <li><strong>Call <code>APITools_WriteBarrier</code> after storing an object you did not allocate</strong> into an object or array. Otherwise a minor collection leaves a dangling reference. (<a href="#arrays-are-born-old-objects-are-born-young">Arrays are born old</a>)</li>
+     <li><strong>Keep no <code>size_t*</code> across <code>APITools_CallMethod</code>, or past the call.</strong> A collection can move the object. (<a href="#what-you-still-own">What you still own</a>)</li>
+     <li><strong>Park a call that blocks</strong> (<code>APITools_Parked</code>), or every collection in the process waits for it; while parked, touch nothing the VM manages. (<a href="#parking-long-calls-must-not-hold-up-the-collector">Parking</a>)</li>
+     <li><strong>Give the program a handle, never an address.</strong> It can pass back any number, and your function would follow it. (<a href="#handles-what-to-give-the-program-for-a-thing-of-your-own">Handles</a>)</li>
+     <li><strong>Store no addresses in an <code>Int[]</code> you allocate.</strong> The collector scans it and may treat one as a reference. (<a href="#an-int-you-allocate-is-scanned-for-references">Scanned arrays</a>)</li>
+     <li><strong>Free what you <code>malloc</code>/<code>new</code>.</strong> The collector knows nothing about it. (<a href="#what-you-still-own">What you still own</a>)</li>
+    </ul>
+    <p><strong>Versions</strong></p>
+    <ul>
+     <li><strong>Read newer <code>VMContext</code> fields only through the helpers.</strong> On an older VM the field is not there, and you would call whatever lies on its stack. (<a href="#which-vm-you-are-running-on">Which VM</a>)</li>
+    </ul>
     <hr class="section-end">
     <h2 id="the-shape-of-a-call">The shape of a call</h2>
     <p>A native library is two halves that meet at a name.</p>
@@ -117,7 +148,7 @@ extern "C" {
   }
 }
 </code></pre>
-    <p>There is no header generation, no IDL, no signature checking. The name is the only thing that ties the halves together, and the argument array is the only thing that crosses. If the two sides disagree about what index 2 holds, nothing tells you — you get a wrong number or a crash.</p>
+    <p>There is no header generation, no IDL, no signature checking. The name is the only thing that ties the halves together, and the argument array is the only thing that crosses. If the two sides disagree about the <em>class</em> at index 2, the helper that reads it says so (<a href="#reading-arguments">Reading arguments</a>). If they disagree about what that <code>Int</code> means, nothing tells you.</p>
     <p>That bluntness is the trade. It also means the whole interface fits in one header, <code>core/vm/lib_api.h</code>, which is worth reading in full at least once.</p>
     <h3 id="what-happens-between-them">What happens between them</h3>
     <ol>
@@ -127,11 +158,11 @@ extern "C" {
      <li><code>Unload()</code> runs <code>EXT_LIB_UNLOAD</code>, which calls <code>unload_lib</code> and unloads.</li>
      <li>A library still loaded when the program ends (the usual case: most wrappers never call <code>Unload()</code>) has its <code>unload_lib</code> called by the VM before the process exits, when the program returns from <code>Main</code> or calls <code>Runtime-&gt;Exit</code> and no other VM thread is running. The library is not unmapped then. A library that starts threads of its own must stop and join them in <code>unload_lib</code>: a thread left running would use the library's static state, and that of everything it links, while <code>exit()</code> destroys it.</li>
     </ol>
-    <p>The library directory is <code>$OBJECK_LIB_PATH/native/</code>, falling back to <code>../lib/native/</code> relative to the working directory (<code>core/vm/interpreter.cpp</code>, <code>EXT_LIB_LOAD</code>; the <code>$OBJECK_LIB_PATH</code> branch is compiled in by the <code>_OBJECK_NATIVE_LIB_PATH</code> define that every standard VM build passes). The name you pass has no extension — the VM appends <code>.dll</code>, <code>.dylib</code> or <code>.so</code> — and by convention starts with <code>libobjk_</code>, which is what the deploy scripts name the built artifacts. The VM does not require the prefix. It is a name and not a path: one with <code>/</code>, <code>\</code> or <code>..</code> in it is the runtime error <code>Invalid native library name</code>, which <code>?-&gt;</code> and <code>try</code> recover.</p>
+    <p>The library directory is <code>$OBJECK_LIB_PATH/native/</code> (<code>obr --lib-path=&lt;dir&gt;</code> sets the variable). Without it, it is <code>native/</code> in the lib directory of the install <code>obr</code> runs from, and <code>../lib/native/</code> only when that cannot be found (<code>GetLibraryPath</code> in <code>core/shared/sys.h</code>; <code>EXT_LIB_LOAD</code> in <code>core/vm/interpreter.cpp</code> uses it under the <code>_OBJECK_NATIVE_LIB_PATH</code> define that every standard VM build passes). The name you pass has no extension — the VM appends <code>.dll</code>, <code>.dylib</code> or <code>.so</code> — and by convention starts with <code>libobjk_</code>, which is what the deploy scripts name the built artifacts. The VM does not require the prefix. It is a name and not a path: one with <code>/</code>, <code>\</code> or <code>..</code> in it is the runtime error <code>Invalid native library name</code>, which <code>?-&gt;</code> and <code>try</code> recover.</p>
     <hr class="section-end">
     <h2 id="the-c-side">The C++ side</h2>
     <h3 id="the-three-exports">The three exports</h3>
-    <p>Every library must export <code>load_lib(VMContext&amp;)</code> and <code>unload_lib()</code>. The VM looks them up by name immediately after loading and <strong>exits the process</strong> if either is missing. Most libraries leave both empty; use them for one-time global setup and teardown that cannot be done lazily.</p>
+    <p>Every library must export <code>load_lib(VMContext&amp;)</code> and <code>unload_lib()</code>. The VM looks up <code>load_lib</code> immediately after loading and <code>unload_lib</code> when the program calls <code>Unload()</code>, and <strong>exits the process</strong> if the one it wants is missing. (The unload at the end of the program skips a library with no <code>unload_lib</code>.) Most libraries leave both empty; use them for one-time global setup and teardown that cannot be done lazily.</p>
     <p>Then export one function per entry point, each <code>void f(VMContext&amp;)</code>.</p>
     <p>All of it goes inside <code>extern "C"</code>, and on Windows each export needs <code>__declspec(dllexport)</code>. POSIX builds export by default.</p>
     <h3 id="reading-arguments">Reading arguments</h3>
@@ -155,7 +186,7 @@ APITOOLS_OBJECT(rect_obj, 1, L"MyBundle.Rect");   // size_t* rect_obj, or nullpt
 size_t  count  = APITools_GetArraySize(array);
 double* values = (double*)APITools_GetArray(array);  // past the 3-word header
 </code></pre>
-    <p>An Objeck array is three header words (<code>size</code>, <code>dimension count</code>, then one length per dimension) followed by the elements, which is what <code>ARRAY_HEADER_OFFSET</code> is for. <code>APITools_GetArray(array)</code> returns the element pointer; cast it to the element type. The typed element accessors (<code>APITools_GetFloatArrayElement</code> and friends) do the same work one element at a time with bounds checks.</p>
+    <p>An Objeck array is three header words (<code>size</code>, <code>dimension count</code>, then one length per dimension) followed by the elements, which is what <code>ARRAY_HEADER_OFFSET</code> is for. <code>APITools_GetArray(array)</code> returns the element pointer; cast it to the element type. The typed element accessors (<code>APITools_GetFloatArrayElement</code> and friends) do the same work one element at a time with bounds checks. An <code>Int</code> is 64 bits on every platform, so <code>APITools_GetIntArrayElement</code> and <code>APITools_SetIntArrayElement</code> take and return <code>int64_t</code>. Use that type, not <code>long</code>, which is 32 bits on Windows.</p>
     <p><code>String[]</code> is the exception with a shortcut: <code>APITools_GetStringsValues(context, i)</code> returns a <code>std::vector&lt;std::wstring&gt;</code> directly.</p>
     <h3 id="returning-values">Returning values</h3>
     <p>You return by writing into the argument array. By convention index 0 is the result slot, and the Objeck side has already put a holder there for you.</p>
@@ -164,7 +195,7 @@ APITools_SetFloatValue(context, 0, 3.5);
 APITools_SetStringValue(context, 0, L"done");
 APITools_SetObjectValue(context, 0, some_object);
 </code></pre>
-    <p>The primitive setters write <em>through</em> the holder the caller supplied — they mutate the <code>IntRef</code> that is already in the slot. <code>SetStringValue</code> and <code>SetObjectValue</code> allocate something new and replace the slot's contents.</p>
+    <p>The primitive setters write <em>through</em> the holder the caller supplied — they mutate the <code>IntRef</code> that is already in the slot. <code>SetStringValue</code> and <code>SetObjectValue</code> replace the slot's contents, with a new <code>String</code> and with the object you give.</p>
     <p>To hand back a new array, allocate one and store it in the holder:</p>
 <pre class="line-numbers"><code class="language-cpp">APITOOLS_ARRAY_HOLDER(holder, 0, APITOOLS_BYTE_ARRAY);    // size_t* holder, never Nil
 size_t* result = APITools_MakeByteArray(context, bytes.size());
@@ -265,7 +296,7 @@ void mylib_window_free(VMContext&amp; context) {
     </ul>
     <hr class="section-end">
     <h2 id="errors">Errors</h2>
-    <p>There is no error channel. A native function returns <code>void</code>, and the VM has no notion of a failed call.</p>
+    <p>There is no error channel for your own errors. A native function returns <code>void</code>, and the VM raises only two errors for a call, both recoverable with <code>?-&gt;</code> or <code>try</code>: an argument of the wrong class, and a word that is no <a href="#handles-what-to-give-the-program-for-a-thing-of-your-own">handle</a>.</p>
     <p><strong>Do not let an exception escape.</strong> The VM calls you through a raw function pointer, across a module boundary, from a frame that knows nothing about unwinding. Catch everything at the boundary.</p>
     <p><strong>Do not call <code>exit()</code>,</strong> however tempting. Report the failure through the argument array and let Objeck decide.</p>
     <p>The convention that has held up is a status in the result slot plus a last-error string the caller can ask for:</p>
@@ -280,6 +311,7 @@ void mylib_window_free(VMContext&amp; context) {
   }
 }
 </code></pre>
+    <p><code>lib_api.h</code> writes that for you: <code>NATIVE_GUARD(context, { ... })</code> runs the body, returns <code>false</code> when it threw, and keeps the message for the calling thread, which <code>APITools_GetLastError</code> reads. The <a href="https://github.com/objeck/objeck-lang/blob/master/programs/examples/native/README.md" target="_blank" rel="noopener">worked example</a> uses it.</p>
     <p>The VM itself is less forgiving than this advice: a missing <code>load_lib</code>, a missing symbol, or a library that fails to load all print a message and <strong>exit the process</strong>. A typo in a function name is a hard stop at the first call, not an exception you can catch.</p>
     <h3 id="threading">Threading</h3>
     <p>Objeck threads call native functions concurrently, and nothing serialises them. A library with mutable global state needs its own locking. Several of the bindings here are single-threaded in practice only because their callers happen to be.</p>
@@ -304,6 +336,7 @@ void mylib_window_free(VMContext&amp; context) {
 }
 </code></pre>
     <p><code>APITools_GetAbiVersion</code> returns 0 for any VM that predates the field, which says nothing about the fields before it: check those by their own markers. Whoever appends a field bumps <code>APITOOLS_ABI_VERSION</code> in the same change and adds a line for it to the comment beside the define. <code>run_vm_flag_tests.py</code> section 18 builds a library that reads both fields back and expects the version of the header and a <code>struct_size</code> that covers the whole header.</p>
+    <p>A library can also say what it was built against, so that a VM that is too old, or of another version, refuses it with a message instead of running it. Include <code>core/shared/version.h</code> and put <code>OBJK_DECLARE_LIB_ABI(VER_NUM)</code> once at file scope. It exports <code>objk_lib_abi</code>, which the VM calls before <code>load_lib</code>: the library is refused when it was built for a newer <code>VMContext</code> than the VM provides, or for another toolchain version, so rebuild it with each release. A library without the export loads as before (<code>run_vm_flag_tests.py</code> section 33).</p>
     <p>The helpers in <code>lib_api.h</code> are all <code>inline</code>, so a library may include the header from more than one source file without duplicate-symbol errors.</p>
     <hr class="section-end">
     <h2 id="what-a-call-costs">What a call costs</h2>
@@ -384,10 +417,9 @@ array_args[<span class="t-num">2</span>] <span class="t-op">:=</span> <span clas
     <h2 id="traps">Traps</h2>
     <p>Collected from things that have actually gone wrong here.</p>
     <ul>
-     <li><strong><code>.obs</code> files are marked binary in <code>.gitattributes</code>.</strong> <code>git diff</code> shows you nothing. Review by reading the file, and expect that two branches touching the same <code>.obs</code> cannot be merged in parallel — stack them.</li>
      <li><strong>A changed <code>.obs</code> requires committing the rebuilt <code>.obl</code>.</strong> The <code>.obl</code> files under <code>core/lib/</code> are tracked, and a stale one fails on the platforms that do not rebuild it — usually as a pile of "undefined method" errors on macOS.</li>
      <li><strong>Never widen an existing trap's arity.</strong> Append a new trap after <code>EXIT</code> instead. The bytecode is positional and the loader has its own parser.</li>
-     <li><strong><code>String[]</code> is indexed directly</strong>, without the <code>[0]</code> holder indirection the other array types need.</li>
+     <li><strong>A <code>String[]</code> is passed in a <code>StringArrayRef</code></strong>, like any other array. A bare <code>String[]</code> in the <code>Base[]</code> is refused by the helpers that check the class.</li>
      <li><strong>An address in an <code>Int</code> is a crash waiting for its number.</strong> Give the program a handle (<a href="#handles-what-to-give-the-program-for-a-thing-of-your-own">above</a>).</li>
      <li><strong>A native handle in an <code>Int</code> is invisible to the collector.</strong> If it needs releasing, the Objeck side needs a <code>Free</code>.</li>
      <li><strong>HTTP/1.1 serialises headers in Objeck; HTTP/2 and /3 do it natively.</strong> Any validation that must apply to all three belongs on the Objeck side.</li>
@@ -396,11 +428,12 @@ array_args[<span class="t-num">2</span>] <span class="t-op">:=</span> <span clas
     <hr class="section-end">
     <h2 id="is-this-a-good-design">Is this a good design?</h2>
     <p>It is a good design for what it is: a thin, uniform, dependency-free bridge that any C or C++ code can be reached through, with one header and no tooling. The VM stays out of the way, and there is nothing to regenerate when a signature changes.</p>
-    <p>The costs are real and worth naming. The name-based dispatch has no type checking whatsoever, so a mismatch between the two halves is a runtime corruption rather than a compile error. Errors have no channel and every library invents its own. Everything crosses as <code>size_t*</code>, and correctness rests on the caller and callee agreeing about a layout that nothing verifies. And per-call overhead is high enough that the interface rewards batching much more than it rewards micro-optimisation.</p>
+    <p>The costs are real and worth naming. The name-based dispatch has no type checking when the program is compiled: a mismatch between the two halves shows up at run time, as an error where the helpers check an argument's class and as corruption where nothing does. A library's own errors have no channel and every library invents its own. Everything crosses as <code>size_t*</code>, and correctness rests on the caller and callee agreeing about a layout that nothing verifies. And per-call overhead is high enough that the interface rewards batching much more than it rewards micro-optimisation.</p>
     <p>None of that argues for replacing it. It argues for the two habits this document keeps coming back to: <strong>batch at the boundary</strong>, and <strong>write the fixture that can tell the difference</strong> — because a native call that returns the previous call's answer, or a stale buffer that draws the right picture for the wrong reason, will pass any test that only asks whether something happened.</p>
     <hr class="section-end">
     <h2 id="how-to-check">How to check</h2>
     <ul>
+     <li>The worked example: <code>python programs/regression/run_vm_flag_tests.py &lt;bin_dir&gt; --only native_example</code> (section 48; builds and runs <code>programs/examples/native/</code>).</li>
      <li>The collector's side of the rules: <code>OBJECK_GC_VERIFY=checkmark obr --nursery=64k prog.obe</code> with a program that calls your library in a loop. The verifier (<a href="https://github.com/objeck/objeck-lang/blob/master/core/vm/arch/README.md" target="_blank" rel="noopener">arch/README.md</a>) reports an old object that holds a nursery reference with no write barrier (invariant A2), which is what a missing <code>APITools_WriteBarrier</code> produces. <code>OBJECK_GC_VERIFY_INJECT=barrier</code> shows it can fail.</li>
      <li>The two regression tests named above, <code>programs/regression/native_gc_barrier_test.obs</code> and <code>programs/regression/trap_array_barrier_test.obs</code>.</li>
      <li><code>python tools/cicd/check_native_write_barrier.py</code> (the CI check on store shapes in <code>core/lib</code>) and <code>python tools/cicd/hoist_native_names.py --check &lt;file.obs&gt;</code>.</li>
@@ -409,7 +442,7 @@ array_args[<span class="t-num">2</span>] <span class="t-op">:=</span> <span clas
     </ul>
     <h2 id="known-limits">Known limits</h2>
     <ul>
-     <li>Nothing validates a native call: a wrong name, index or type is corruption or a hard stop, never an exception.</li>
+     <li>Little validates a native call. A wrong name ends the program; a wrong class is an error only where a <code>lib_api.h</code> helper reads it; a wrong index or meaning gives a zero or a wrong value.</li>
      <li>A native function runs with no sandbox; a hostile library can do anything the process can.</li>
      <li>Native frames are not scanned by the collector. A <code>size_t*</code> held across <code>APITools_CallMethod</code> (the only native-side operation that can collect) or inside an <code>APITools_Parked</code> scope can be stale.</li>
      <li>Native-allocated objects are reclaimed only by major collections (section "Memory and the collector").</li>
@@ -418,7 +451,7 @@ array_args[<span class="t-num">2</span>] <span class="t-op">:=</span> <span clas
    </div>
    <nav class="toc" aria-label="On this page">
     <p class="nav-title">On this page</p>
-    <ul><li><a href="#the-shape-of-a-call">The shape of a call</a></li><li><a href="#the-c-side">The C++ side</a></li><li><a href="#memory-and-the-collector">Memory and the collector</a></li><li><a href="#errors">Errors</a></li><li><a href="#what-a-call-costs">What a call costs</a></li><li><a href="#building-and-shipping-a-library">Building and shipping a library</a></li><li><a href="#traps">Traps</a></li><li><a href="#is-this-a-good-design">Is this a good design?</a></li><li><a href="#how-to-check">How to check</a></li><li><a href="#known-limits">Known limits</a></li></ul>
+    <ul><li><a href="#rules-you-must-not-break">Rules you must not break</a></li><li><a href="#the-shape-of-a-call">The shape of a call</a></li><li><a href="#the-c-side">The C++ side</a></li><li><a href="#memory-and-the-collector">Memory and the collector</a></li><li><a href="#errors">Errors</a></li><li><a href="#what-a-call-costs">What a call costs</a></li><li><a href="#building-and-shipping-a-library">Building and shipping a library</a></li><li><a href="#traps">Traps</a></li><li><a href="#is-this-a-good-design">Is this a good design?</a></li><li><a href="#how-to-check">How to check</a></li><li><a href="#known-limits">Known limits</a></li></ul>
    </nav>
   </div>
   </main>

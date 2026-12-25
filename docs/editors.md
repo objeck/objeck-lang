@@ -1,6 +1,6 @@
 # Editor & IDE Support
 
-Objeck has syntax highlighting, build integration, LSP support, and DAP debugging across multiple editors.
+Objeck has syntax highlighting, build integration, LSP support, and DAP debugging across multiple editors. The highlighting files for other editors are in [syntax/](syntax/README.md).
 
 ---
 

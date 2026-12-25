@@ -56,7 +56,7 @@
     <h1 class="page-title">What is new in v2026.10.3</h1>
     <p class="page-lead">v2026.10.3 is a hardening release. It adds almost no new syntax; it makes existing things safer, and one of them, the HTTP client, behaves differently enough to read about.</p>
 
-    <div class="note">v2026.10.3 is in development. This page describes what is on <code>master</code>; the <a href="doc_changelog.html">CHANGELOG</a> is the complete list and says when the release is published. The examples on this page were compiled and run with a toolchain built from <code>master</code>.</div>
+    <div class="note">Released 2026-11-03. The <a href="doc_changelog.html">CHANGELOG</a> is the complete list.</div>
     <h2 id="upgrading-recompile-your-programs-and-libraries">Upgrading: recompile your programs and libraries</h2>
     <p>The <code>.obe</code> (program) and <code>.obl</code> (library) file formats changed, because an <code>Int[]</code> and an object array are now different kinds of heap object. A program or library built by an earlier version is refused with a message that says so. Recompile every <code>.obe</code> from source with the new <code>obc</code> and rebuild every <code>.obl</code> of your own.</p>
     <p>This is what the new <code>obr</code> printed for a program compiled by the previous toolchain:</p>
@@ -99,7 +99,7 @@
      <li>Getting-started guides (this set): <a href="guide_query.html">Query.Structured</a>, <a href="guide_http.html">HTTP</a>, <a href="guide_data.html">JSON, XML and RegEx</a>, <a href="guide_collections.html">Collections</a>, <a href="guide_ai.html">Game AI</a>, <a href="guide_editors.html">Editor setup</a>.</li>
      <li><a href="doc_collections.html"><code>docs/COLLECTIONS_GUIDE.md</code></a>: which collection to use and what each operation costs.</li>
      <li><a href="doc_errors.html"><code>docs/ERROR_CONVENTIONS.md</code></a> and <a href="doc_intrinsic.html"><code>docs/ADDING_AN_INTRINSIC.md</code></a>.</li>
-     <li><a href="doc_assessment.html"><code>docs/ARCHITECTURE_ASSESSMENT_2026_11.md</code></a> and <a href="doc_security.html"><code>docs/SECURITY_MODEL.md</code></a> (an <code>.obe</code> is native code).</li>
+     <li><a href="doc_security.html"><code>docs/SECURITY_MODEL.md</code></a> (an <code>.obe</code> is native code).</li>
     </ul>
 <!-- content:end -->
    </div>

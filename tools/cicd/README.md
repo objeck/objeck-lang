@@ -34,7 +34,7 @@ Each fails (exit 1) when two things that must agree by hand have drifted. Severa
 | `check_macos_tree_links.sh` | every Mach-O file in a macOS tree loads its libraries from the tree or the OS (no rpath outside the tree, no absolute dependency outside `/usr/lib` and `/System`); called by `core/release/deploy_macos_arm64.sh`, not by a workflow step |
 | `test_*.py`, `test_apt_harden.sh` | unit tests for the scripts above, for `nightly_triage.py` (and its contract with the workflow), `stress_probe.py`, `obu verify`, the apt retry wrapper, and `API.Inference` over a mock server (`mock_inference_server.py`, `serve_onnx_model.py`). The `tools` job runs those that need no build; `test_inference_round_trip.py` and `test_obu_verify.py` run in the build job |
 
-`doc_coverage.py` is a measurement, not a gate: it writes [docs/DOC_COVERAGE.md](../../docs/DOC_COVERAGE.md) (`python tools/cicd/doc_coverage.py --write docs/DOC_COVERAGE.md`).
+`doc_coverage.py` is a measurement, not a gate: it reports which public library members have a doc comment (`python tools/cicd/doc_coverage.py --write <file>` writes the report).
 
 ## Gate manifests: a gate may not go green without showing its cases ran
 

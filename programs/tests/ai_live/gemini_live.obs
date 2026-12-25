@@ -1,5 +1,5 @@
 # Live checks of the Gemini library. These call the real service and cost money.
-# The numbers are those of docs/AI_LIVE_TESTS_2026_12.md. The key comes from
+# The numbers are those of docs/testing/AI_LIVE_TESTS.md. The key comes from
 # GOOGLE_API_KEY. What a check creates, it deletes.
 use API.Google.Gemini;
 use Data.JSON, Data.JSON.Scheme;

@@ -1,8 +1,8 @@
 # MCP as a first-class part of Objeck: design
 
-Status: DRAFT, not part of any release. Stage 0 (this document) and Stage 1 (library and tools, no
-compiler or VM change) are in review; Stages 2 and 3 are proposals. Every statement about the current
-source cites the file; every claim about the future is marked **untested**.
+Status: stages 1 to 4 shipped in v2026.11.4; section 11 says what of stage 5 exists. The sections
+were written stage by stage, so a "Stage N will" in an earlier one is the plan of that time. Every
+statement about the source cites the file; a claim not checked is marked **untested**.
 
 ## 1. Goal
 

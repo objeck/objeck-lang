@@ -1,8 +1,6 @@
 # What is new in v2026.10.3
 
-> v2026.10.3 is in development. This page describes what is on `master`; the
-> [CHANGELOG](../../CHANGELOG.md) is the complete list and says when the release is published.
-> The examples on this page were compiled and run with a toolchain built from `master`.
+> Released 2026-11-03. The [CHANGELOG](../../CHANGELOG.md) is the complete list.
 
 v2026.10.3 is a hardening release. It adds almost no new syntax; it makes existing things
 safer, and one of them, the HTTP client, behaves differently enough to read about.
@@ -108,5 +106,4 @@ read in one sitting.
   operation costs.
 - [`docs/ERROR_CONVENTIONS.md`](../ERROR_CONVENTIONS.md) and
   [`docs/ADDING_AN_INTRINSIC.md`](../ADDING_AN_INTRINSIC.md).
-- [`docs/ARCHITECTURE_ASSESSMENT_2026_11.md`](../ARCHITECTURE_ASSESSMENT_2026_11.md) and
-  [`docs/SECURITY_MODEL.md`](../SECURITY_MODEL.md) (an `.obe` is native code).
+- [`docs/SECURITY_MODEL.md`](../SECURITY_MODEL.md) (an `.obe` is native code).
