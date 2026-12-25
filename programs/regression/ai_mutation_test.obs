@@ -1,5 +1,5 @@
 # EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,net,net_server,json,cipher,misc
-# TIMEOUT: 900
+# TIMEOUT: 300
 #~
 Every good reply of ai_bad_server_test, whole and streamed, with every JSON node of it changed in turn:
 to another type, to null, removed, to an empty string, object or list, and to a huge or a negative number;
