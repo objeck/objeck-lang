@@ -408,7 +408,7 @@ std::wstring Method::EncodeType(Type* type, Class* klass, ParsedProgram* program
 
     // generics
     if(type->HasGenerics()) {
-      name += EncodeGenerics(type);
+      name += EncodeGenerics(type, klass, program, linker);
     }
 
     // dimension
@@ -420,7 +420,7 @@ std::wstring Method::EncodeType(Type* type, Class* klass, ParsedProgram* program
   return name;
 }
 
-std::wstring Method::EncodeGenerics(Type* type)
+std::wstring Method::EncodeGenerics(Type* type, Class* klass, ParsedProgram* program, Linker* linker)
 {
   std::wstring name = L"<";
 
@@ -428,10 +428,26 @@ std::wstring Method::EncodeGenerics(Type* type)
   for(size_t i = 0; i < generic_types.size(); ++i) {
     Type* generic_type = generic_types[i];
 
+    // A type argument is written by its full name, as the class it is an
+    // argument of is. It was written as the source spelled it, 'Vector<ToolCall>',
+    // and nothing in a library says which bundles its source used, so a caller
+    // resolved the short name through its OWN uses: with another library's
+    // 'ToolCall' in reach it typed the elements as that class, and the program
+    // failed the loader's check or called the wrong class's method. A class
+    // type parameter encodes as itself, and a name nothing resolves is kept.
+    std::wstring generic_name = generic_type->GetName();
+    if(klass && program && generic_type->GetType() == CLASS_TYPE && !generic_name.empty()) {
+      Type* bare_type = TypeFactory::Instance()->MakeType(CLASS_TYPE, generic_name);
+      const std::wstring encoded = EncodeType(bare_type, klass, program, linker);
+      if(encoded.size() > 2) {
+        generic_name = encoded.substr(2);
+      }
+    }
+
     // add type and sub-types
-    name += generic_type->GetName();
+    name += generic_name;
     if(generic_type->HasGenerics()) {
-      name += EncodeGenerics(generic_type);
+      name += EncodeGenerics(generic_type, klass, program, linker);
     }
 
     // add more types
@@ -513,7 +529,7 @@ std::wstring Method::EncodeType(Type* type) {
 
     // generics
     if(type->HasGenerics()) {
-      name += EncodeGenerics(type);
+      name += EncodeGenerics(type, nullptr, nullptr, nullptr);
     }
 
     // dimension
@@ -1122,12 +1138,29 @@ std::wstring Alias::EncodeType(Type* type, ParsedProgram* program, Linker* linke
       break;
     }
 
-    // generics
+    // generics: '<A|B<C>>', as a method's signature writes them and as the
+    // library reader parses them. They were written 'Vector|A', which no reader
+    // takes apart, so an alias with a type argument could not be used from its
+    // library: "Undefined class or enum: 'Collection.Vector|A'".
     if(type->HasGenerics()) {
       const std::vector<Type*> generic_types = type->GetGenerics();
+      name += L'<';
       for(size_t i = 0; i < generic_types.size(); ++i) {
-        name += L"|" + generic_types[i]->GetName();
+        Type* generic_type = generic_types[i];
+        // by its full name, with its own arguments; a name nothing resolves is kept
+        std::wstring generic_name = generic_type->GetName();
+        if(generic_type->GetType() == CLASS_TYPE && !generic_name.empty()) {
+          const std::wstring encoded = EncodeType(generic_type, program, linker);
+          if(encoded.size() > 2 && encoded[2] != L'<') {
+            generic_name = encoded.substr(2);
+          }
+        }
+        name += generic_name;
+        if(i + 1 < generic_types.size()) {
+          name += L'|';
+        }
       }
+      name += L'>';
     }
 
     // dimension

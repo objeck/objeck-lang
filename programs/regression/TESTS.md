@@ -98,7 +98,7 @@ python gen_manifest.py
 | 35 | `ai_key_echo_test.obs` | System.AI | TIMEOUT: 180 No error message of an AI client holds the key the request went out with, however sh... | ✅ |
 | 36 | `ai_key_tls_policy_off_test.obs` | System.AI | Every AI client library (Anthropic, OpenAI, Gemini and the agent backends) refuses to hand its AP... | ✅ |
 | 37 | `ai_key_tls_policy_on_test.obs` | System.AI | Control for ai_key_tls_policy_off_test.obs: certificate checking is on at the first TLS connectio... | ✅ |
-| 38 | `ai_mutation_test.obs` | System.AI | TIMEOUT: 900 Every good reply of ai_bad_server_test, whole and streamed, with every JSON node of... | ✅ |
+| 38 | `ai_mutation_test.obs` | System.AI | TIMEOUT: 300 Every good reply of ai_bad_server_test, whole and streamed, with every JSON node of... | ✅ |
 | 39 | `ai_optimize_test.obs` | System.AI | Regression tests for System.AI optimization: GeneticAlgorithm solves OneMax (all-ones chromosome)... | ✅ |
 | 40 | `ai_records_gemini_test.obs` | System.AI | The records that the Gemini library reads from a whole (not streamed) reply: models, embeddings,... | ✅ |
 | 41 | `ai_records_ollama_test.obs` | System.AI | The records that the Ollama library reads from a whole (not streamed) reply: model lists, show re... | ✅ |
