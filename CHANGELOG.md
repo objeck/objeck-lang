@@ -546,6 +546,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Performance
 
+- **Linux and macOS:** TLS connections turn off Nagle's algorithm, removing a delay of about 90 ms
+  from each handshake over loopback.
 - **Strings cut from text are allocated once.** `String->New(chars, offset, length)`, which `Split`, `Trim` and the JSON readers use, began with room for 8 characters and allocated again at about twice the length.
 - **`JsonParser` no longer makes an extra, trimmed copy of a document that needs none.**
 - **`JsonElement` writes strings that need escaping much faster**: one quote, backslash, control or non-ASCII character sent the whole string through a character-at-a-time encoder that built a second string and copied it. `ToString()`, `Format()` and `Encode()` now escape in one pass, copying the plain runs between escapes; a document of long strings, half of them with escapes, is written about 7x faster. The text written is the same, with one correction: with the `int:string:format` property set to `dec` or `oct`, a `\u` escape had been written with those digits, and is now always hex.

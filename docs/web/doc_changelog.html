@@ -362,6 +362,7 @@
     </ul>
     <h3 id="performance">Performance</h3>
     <ul>
+     <li><strong>Linux and macOS:</strong> TLS connections turn off Nagle's algorithm, removing a delay of about 90 ms from each handshake over loopback.</li>
      <li><strong>Strings cut from text are allocated once.</strong> <code>String-&gt;New(chars, offset, length)</code>, which <code>Split</code>, <code>Trim</code> and the JSON readers use, began with room for 8 characters and allocated again at about twice the length.</li>
      <li><strong><code>JsonParser</code> no longer makes an extra, trimmed copy of a document that needs none.</strong></li>
      <li><strong><code>JsonElement</code> writes strings that need escaping much faster</strong>: one quote, backslash, control or non-ASCII character sent the whole string through a character-at-a-time encoder that built a second string and copied it. <code>ToString()</code>, <code>Format()</code> and <code>Encode()</code> now escape in one pass, copying the plain runs between escapes; a document of long strings, half of them with escapes, is written about 7x faster. The text written is the same, with one correction: with the <code>int:string:format</code> property set to <code>dec</code> or <code>oct</code>, a <code>\u</code> escape had been written with those digits, and is now always hex.</li>

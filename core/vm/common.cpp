@@ -8041,6 +8041,13 @@ bool TrapProcessor::SockTcpSslAccept(StackProgram* program, size_t* inst, size_t
           ret = MBEDTLS_ERR_NET_ACCEPT_FAILED;
         }
       }
+#ifndef _WIN32
+      // the server's half of IPSecureSocket::ConnectNet's: the handshake it writes later, and
+      // each reply, must not wait on the client's delayed ACK (best effort)
+      if(ret == 0 && !IPSecureSocket::SetNoDelay(client, true)) {
+        errno = 0;
+      }
+#endif
       if(ret == 0) {
         // Setup SSL session for this client (uses server's config). mbedTLS reads that configuration
         // for as long as the session lives, so the session keeps the reference this accept held: the

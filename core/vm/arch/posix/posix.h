@@ -1297,6 +1297,14 @@ class IPSecureSocket {
 
     net.fd = (int)sock;
 
+    // TLS writes its handshake, and a client often its request, as several small records.
+    // With Nagle's algorithm each waits for the ACK of the one before, which the peer holds
+    // back some 40 ms: a handshake over loopback took 100 ms. Off for a TLS stream from the
+    // start (best effort); TCPSecureSocket->SetNoDelay(false) turns it back on
+    if(type == SOCK_STREAM && !IPSocket::SetNoDelay(sock, true)) {
+      errno = 0;
+    }
+
     // a stream socket starts with the TLS default receive timeout (best effort,
     // as IPSocket::Open's is): without it a quiet peer blocks a read forever
     const int recv_ms = DefaultRecvTimeoutMs();
