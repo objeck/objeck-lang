@@ -129,40 +129,40 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <IncludePath>..\..\..\openssl\win\include;..\..\..\zlib\win;..\..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\lib\x86;..\..\..\openssl\win\x86\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\..\lib\x86;$(LibraryPath)</LibraryPath>
     <TargetName>libobjk_ml</TargetName>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <IncludePath>..\lib\eigen-3.4.0;..\lib;..\..\openssl\win\include;..\..\zlib\win;$(IncludePath)</IncludePath>
-    <LibraryPath>..\lib\eigen-3.4.0;..\lib;..\zlib\lib\x64;..\..\openssl\win\x64\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\lib\eigen-3.4.0;..\lib;..\zlib\lib\x64;$(LibraryPath)</LibraryPath>
     <TargetName>libobjk_ml</TargetName>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
     <IntDir>$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
     <IncludePath>..\lib\eigen-3.4.0;..\lib;..\..\openssl\win\include;..\..\zlib\win;$(IncludePath)</IncludePath>
-    <LibraryPath>..\lib\eigen-3.4.0;..\lib;..\zlib\lib\x64;..\..\openssl\win\x64\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\lib\eigen-3.4.0;..\lib;..\zlib\lib\x64;$(LibraryPath)</LibraryPath>
     <TargetName>libobjk_ml</TargetName>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <TargetName>libobjk_ml</TargetName>
     <IncludePath>..\..\..\openssl\win\include;..\..\..\zlib\win;..\..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\lib\x86;..\..\..\openssl\win\x86\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\..\lib\x86;$(LibraryPath)</LibraryPath>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <TargetName>libobjk_ml</TargetName>
     <IncludePath>..\lib\eigen-3.4.0;..\lib;..\..\openssl\win\include;..\..\zlib\win;..\..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>..\lib\eigen-3.4.0;..\lib;..\zlib\lib\arm64;..\..\openssl\win\arm64\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\lib\eigen-3.4.0;..\lib;..\zlib\lib\arm64;$(LibraryPath)</LibraryPath>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
     <IntDir>$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">
     <TargetName>libobjk_ml</TargetName>
     <IncludePath>..\lib\eigen-3.4.0;..\lib;..\..\openssl\win\include;..\..\zlib\win;..\..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>..\lib\eigen-3.4.0;..\lib;..\zlib\lib\x64;..\..\openssl\win\x64\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\lib\eigen-3.4.0;..\lib;..\zlib\lib\x64;$(LibraryPath)</LibraryPath>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
   </PropertyGroup>
   <PropertyGroup Label="Vcpkg">

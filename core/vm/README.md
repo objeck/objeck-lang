@@ -199,7 +199,6 @@ open core/vm/xcode/VM.xcodeproj
 
 - **Language**: C++ with STL
 - **Code Generation**: Custom assembler for x64 and ARM64
-- **Line Count**: about 55,000 lines of C++ in `core/vm` (`wc -l` over the `.cpp` and `.h` files, JIT and collector included)
 - **External Dependencies**: mbedTLS (TLS/crypto); on Linux and macOS, static nghttp2 (HTTP/2) and ngtcp2+nghttp3+AWS-LC (HTTP/3) from `tools/deps/build_quic_deps.sh`
 
 ## Trust and verification

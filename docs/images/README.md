@@ -1,77 +1,24 @@
-# Images & Diagrams
+# Images and diagrams
 
-Various images including architecture diagrams, benchmarks, icons, and screenshots.
+Diagrams and icons used by the documentation and the builds. The architecture documentation itself is [../architecture.md](../architecture.md), with Mermaid diagrams that render on GitHub.
 
-## Architecture Diagrams
+## Diagrams
 
-### Modern Documentation (Recommended)
-**📖 [../architecture.md](../architecture.md)** - Comprehensive Mermaid-based architecture documentation
-- Interactive diagrams that render on GitHub
-- Version-controlled and easy to update
-- Detailed technical views of all subsystems
-- 10+ detailed diagrams covering complete architecture
+| File | Shows | Used by |
+|---|---|---|
+| `objeck-architecture.svg` | the whole toolchain on one page (v2026.11.4, with agents and MCP) | the main README, `docs/architecture.md`, the website |
+| `design3.svg` | runtime components | `core/vm/README.md` |
+| `jit_design.svg` | JIT frame layout | `core/vm/arch/jit/README.md`, `core/vm/arch/jit/amd64/README.md` |
+| `compiling2.svg` | compilation flow | `core/compiler/README.md` |
 
-### Legacy Diagrams (SVG/PNG)
+## Icons and branding
 
-Historical architecture diagrams (still useful for visual reference):
+- `Gear.ico`: Windows icon
+- `Gear.icns`: macOS icon, used by `deploy_macos_arm64.sh`
+- `setup_icons/`: icons `deploy_windows.cmd` puts into the installer tree
+- `gear_wheel_256.png`: logo, 256x256
+- `social-preview.png`: the repository's social preview image
 
-| File | Description | Format | Status |
-|------|-------------|--------|--------|
-| **objeck-architecture.svg** | Whole toolchain on one page (v2026.11.4, with Agents and MCP) | SVG | Current |
-| **design3.svg** | Runtime components focus | Visio SVG | Legacy |
-| **design2.svg** | Compiler pipeline focus | Visio SVG | Legacy |
-| **design.png** | Original architecture (v1) | PNG | Historical |
-| **jit_design.svg** | JIT frame structure detail | Visio SVG | Still relevant |
-| **toolchain.svg** | Build & distribution | SVG | Still relevant |
-| **compiling2.svg** | Compilation flow | Visio SVG | Legacy |
+## Adding diagrams
 
-**Note:** The `.svg` files are editable sources created in Microsoft Visio. They can be edited with Inkscape or any SVG editor.
-
-## Other Images
-
-### Development Tools
-- **debugger.png** - Debugger UI screenshot (1MB)
-- **guide.png** - Development guide
-- **the_lab.png** - IDE screenshot (1MB)
-- **vcr.png** - Visual Component Recorder (1MB)
-
-### Performance & Benchmarks
-- **fannkuch-redux-web.png** - Benchmark comparison
-- **primes.png** - Prime number benchmark
-- **tiny_m.png** - TinyM language comparison
-
-### System Internals
-- **exe_stack.png** - Execution stack structure
-- **x86_frame.png** - x86 stack frame layout
-- **mem_mgr_usage.png** - Memory manager usage
-- **reg_alloc.png** - Register allocation diagram
-
-### Build & Setup
-- **woa_installer.png** - Windows on ARM installer screenshot
-- **vs-nuget-pckgs.png** - Visual Studio NuGet packages
-- **inline_doc_mockup.png** - Documentation UI mockup
-
-### Branding
-- **gear_types.png** - Logo variations
-- **gear_wheel_256.png** - Logo 256x256
-- **Gear.ico** - Windows icon
-- **Gear.icns** - macOS icon
-- **modern_objeck.jpg** - Modern branding
-- **xml_code.png** - Code example
-
-### Web Assets
-- **web/** - Website assets directory
-
-## Diagram Maintenance
-
-**For new diagrams:**
-- Use Mermaid format in Markdown files (preferred)
-- Commit to version control (text-based, reviewable)
-- Automatically renders on GitHub
-
-**For updating legacy diagrams:**
-- Edit .svg files with Inkscape (free) or Visio
-- Export to both .svg and .png
-- Commit both formats
-
-**Recommendation:** Create new diagrams in [architecture.md](../architecture.md) using Mermaid rather than adding more SVG/PNG files. This keeps documentation maintainable and version-controllable.
+Prefer Mermaid inside a Markdown file: it is text, so it can be reviewed and updated with the code.

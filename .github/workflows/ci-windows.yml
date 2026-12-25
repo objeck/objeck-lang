@@ -446,8 +446,10 @@ jobs:
     # the other checks), each of which starts from this archive instead of building. bin and lib
     # are everything the tests run; the vcpkg runtime directory is what this job put on PATH for
     # them (nghttp2 is copied into bin by the deploy script, but the ARM64 OpenCV codec DLLs are
-    # not). One uncompressed zip: the files inside are already as compressed as they will get
-    # and a single large file moves faster than hundreds of small ones.
+    # not). vcpkg-include holds the mbedTLS headers, which the VM flag tests need to build their
+    # native test libraries (core/vm/lib_api.h includes them). One uncompressed zip: the files
+    # inside are already as compressed as they will get and a single large file moves faster than
+    # hundreds of small ones.
     - name: Stage the deploy tree for the test jobs
       shell: pwsh
       run: |
@@ -455,7 +457,11 @@ jobs:
         $stage = Join-Path $env:RUNNER_TEMP 'stage'
         New-Item -ItemType Directory -Force $stage | Out-Null
         Copy-Item "C:\vcpkg\installed\${{ env.ARCH }}-windows\bin" (Join-Path $stage 'vcpkg-bin') -Recurse
-        tar -a -cf (Join-Path $env:RUNNER_TEMP 'deploy-tree.zip') -C $deploy bin lib -C $stage vcpkg-bin
+        New-Item -ItemType Directory -Force (Join-Path $stage 'vcpkg-include') | Out-Null
+        foreach ($headers in 'mbedtls', 'psa') {
+          Copy-Item "C:\vcpkg\installed\${{ env.ARCH }}-windows\include\$headers" (Join-Path $stage "vcpkg-include\$headers") -Recurse
+        }
+        tar -a -cf (Join-Path $env:RUNNER_TEMP 'deploy-tree.zip') -C $deploy bin lib -C $stage vcpkg-bin vcpkg-include
         if ($LASTEXITCODE -ne 0) { throw "tar could not archive the deploy tree" }
         $size = (Get-Item (Join-Path $env:RUNNER_TEMP 'deploy-tree.zip')).Length / 1MB
         Write-Output ("deploy tree archive: {0:N1} MB" -f $size)
@@ -747,6 +753,8 @@ jobs:
         Move-Item "$tmp/lib" "$deploy/lib"
         # what the build job had on PATH for the tests: the vcpkg runtime DLLs
         "$tmp/vcpkg-bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+        # the mbedTLS headers for the native libraries the tests build (vcvarsall keeps INCLUDE)
+        "INCLUDE=$tmp\vcpkg-include" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
         Get-ChildItem "$deploy/bin/obr.exe", "$deploy/bin/obc.exe" | ForEach-Object { Write-Output "$($_.Name) $($_.Length)" }
 
     - name: Run VM flag tests (Windows)

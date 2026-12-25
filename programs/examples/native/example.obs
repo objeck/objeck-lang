@@ -1,0 +1,155 @@
+#~
+The Objeck side of example_lib.cpp; README.md in this folder builds both.
+Prints "PASS: native example", or FAIL lines and exits 1.
+~#
+use System.API;
+
+# loads libobjk_example once, and calls one of its exports by name
+class Native {
+	@proxy : static : DllProxy;
+
+	# (a string literal is a new String on every call: on a hot path hold the
+	#  name in a field, see Rule 1 in docs/native_interface.md)
+	function : Call(name : String, args : Base[]) ~ Nil {
+		if(@proxy = Nil) { @proxy := DllProxy->New("libobjk_example"); };
+		@proxy->CallFunction(name, args);
+	}
+}
+
+# one wrapper per export: fill a Base[], call, read the result out of args[0]
+class Example {
+	function : Scale(values : Float[], factor : Float) ~ Float[] {
+		result := FloatArrayRef->New();
+		args := Base->New[3];
+		args[0] := result;
+		args[1] := FloatArrayRef->New(values);
+		args[2] := FloatRef->New(factor);
+		Native->Call("example_scale", args);
+		return result->Get();
+	}
+
+	function : Increment(values : Int[]) ~ Int[] {
+		result := IntArrayRef->New();
+		args := Base->New[2];
+		args[0] := result;
+		args[1] := IntArrayRef->New(values);
+		Native->Call("example_increment", args);
+		return result->Get();
+	}
+
+	# Nil when it fails; LastError() says why
+	function : Repeat(text : String, count : Int) ~ String {
+		args := Base->New[3];
+		args[1] := text;
+		args[2] := IntRef->New(count);
+		Native->Call("example_repeat", args);
+		return args[0]->As(String);
+	}
+
+	function : LastError() ~ String {
+		args := Base->New[1];
+		Native->Call("example_last_error", args);
+		return args[0]->As(String);
+	}
+}
+
+# a native resource: the object keeps its handle in an Int, and has a Close
+class Tally {
+	@handle : Int;
+
+	New() {
+		result := IntRef->New();
+		args := Base->New[1];
+		args[0] := result;
+		Native->Call("example_tally_open", args);
+		@handle := result->Get();
+	}
+
+	method : public : GetHandle() ~ Int {
+		return @handle;
+	}
+
+	method : public : Add(value : Float) ~ Float {
+		total := FloatRef->New();
+		args := Base->New[3];
+		args[0] := total;
+		args[1] := IntRef->New(@handle);
+		args[2] := FloatRef->New(value);
+		Native->Call("example_tally_add", args);
+		return total->Get();
+	}
+
+	method : public : Close() ~ Nil {
+		args := Base->New[1];
+		args[0] := IntRef->New(@handle);
+		@handle := 0;   # before the free, so that a second Close() is no error
+		Native->Call("example_tally_close", args);
+	}
+}
+
+class NativeExample {
+	@failures : static : Int;
+
+	New() {}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# calls the library with a handle it must not accept
+	method : public : AddTo(handle : Int) ~ Nil {
+		args := Base->New[3];
+		args[0] := FloatRef->New();
+		args[1] := IntRef->New(handle);
+		args[2] := FloatRef->New(1.0);
+		Native->Call("example_tally_add", args);
+	}
+
+	# '?->' recovers from the runtime error a native call raises
+	function : Refused(handle : Int) ~ Bool {
+		Runtime->ClearError();
+		probe := NativeExample->New();
+		probe?->AddTo(handle);
+		error := Runtime->GetError();
+		return error <> Nil & error->StartsWith("Invalid native handle");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		scaled := Example->Scale([1.0, 2.0, 3.0], 2.5);
+		Check(scaled <> Nil & scaled->Size() = 3, "Scale returns a new array");
+		if(scaled <> Nil & scaled->Size() = 3) {
+			Check(scaled[0] = 2.5 & scaled[1] = 5.0 & scaled[2] = 7.5, "Scale multiplies each element");
+		};
+
+		# past 32 bits, both ways
+		next := Example->Increment([5000000000, -5000000000]);
+		Check(next <> Nil & next->Size() = 2, "Increment returns a new array");
+		if(next <> Nil & next->Size() = 2) {
+			Check(next[0] = 5000000001 & next[1] = -4999999999, "Int array elements keep 64 bits");
+		};
+
+		text := Example->Repeat("ab", 3);
+		Check(text <> Nil & text->Equals("ababab"), "Repeat returns a String");
+
+		failed := Example->Repeat("ab", -1);
+		why := Example->LastError();
+		Check(failed = Nil & why <> Nil & why->Equals("count is not 0 to 1000"), "Repeat reports an error");
+
+		tally := Tally->New();
+		tally->Add(1.5);
+		Check(tally->Add(2.0) = 3.5, "a Tally keeps its total between calls");
+		handle := tally->GetHandle();
+		tally->Close();
+		tally->Close();
+		Check(Refused(handle), "a closed handle is refused");
+		Check(Refused(12345), "a made-up handle is refused");
+
+		if(@failures > 0) {
+			Runtime->Exit(1);
+		};
+		"PASS: native example"->PrintLine();
+	}
+}

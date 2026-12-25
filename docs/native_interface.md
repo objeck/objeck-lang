@@ -10,14 +10,77 @@ This document is the whole contract: what the VM guarantees, what your library
 must guarantee back, what the collector does with the memory you allocate, and
 what a call costs.
 
+**Start from the worked example:**
+[`programs/examples/native/`](../programs/examples/native/README.md) is a small
+library with its Objeck program and the build commands for Windows, Linux and
+macOS. CI builds and runs it, so it can be copied as it is.
+
 **Status:** implemented and in use by every binding under `core/lib/`. The
-interface is **unverified by design**: nothing checks a call's name, argument
-count or argument layout, and a library runs with the VM's full privileges
-(see [SECURITY_MODEL.md](SECURITY_MODEL.md)). Where the collector treats native
-code specially (old-generation allocation, the write-barrier hook, parking) the
-rules are stated below with the function that enforces them, so they can be
-checked against the source. `VMContext` is append-only and carries an ABI
+interface is **mostly unchecked**: nothing checks that a call passes the number
+of arguments, or the meaning, your function expects. The `lib_api.h` helpers do
+check the class of each argument they read, and a library runs with the VM's full
+privileges (see [SECURITY_MODEL.md](SECURITY_MODEL.md)). Where the collector
+treats native code specially (old-generation allocation, the write-barrier hook,
+parking) the rules are stated below with the function that enforces them, so they
+can be checked against the source. `VMContext` is append-only and carries an ABI
 version (currently `APITOOLS_ABI_VERSION` 3 in `core/vm/lib_api.h`).
+
+---
+
+## Rules you must not break
+
+**Loading and the boundary**
+
+- **Export `load_lib` and `unload_lib`**, inside `extern "C"`. Without the first,
+  `DllProxy->New` ends the program; without the second, `Unload()` does.
+  ([The three exports](#the-three-exports))
+- **Let no C++ exception leave an exported function.** It has nowhere to go and
+  takes the VM down. Use `NATIVE_GUARD`. ([Errors](#errors))
+- **Do not call `exit()`.** It ends the program under the VM's other threads, past
+  anything the program could do about it. Return a status. ([Errors](#errors))
+- **Lock your own global state.** Objeck threads call in at the same time and
+  nothing serialises them. ([Threading](#threading))
+- **Join the threads you started in `unload_lib`.** One left running uses statics
+  that `exit()` is destroying. ([The shape of a call](#what-happens-between-them))
+
+**Arguments and results**
+
+- **Put `APITOOLS_ARGS_OK;` after reading arguments, before acting on them.** A
+  refused argument reads as 0 or `""`, so you would open or write with that.
+  ([Reading arguments](#reading-arguments))
+- **Expect `nullptr` for a `Nil` `String`**, or read it with `APITools_GetText`.
+  A `std::wstring` made from `nullptr` crashes the VM.
+  ([Reading arguments](#reading-arguments))
+- **Read fields only of an object whose class you asked for** (`APITOOLS_OBJECT`).
+  `APITools_GetObjectValue` gives any object, and its field may be any number.
+  ([Reading arguments](#reading-arguments))
+- **Take lengths from `APITools_GetArraySize`**, and write no further. A `Byte[]`
+  may hold zeros, and the spare element after the last is the VM's.
+  ([Returning values](#returning-values))
+
+**Memory and the collector**
+
+- **Call `APITools_WriteBarrier` after storing an object you did not allocate**
+  into an object or array. Otherwise a minor collection leaves a dangling
+  reference. ([Arrays are born old](#arrays-are-born-old-objects-are-born-young))
+- **Keep no `size_t*` across `APITools_CallMethod`, or past the call.** A
+  collection can move the object. ([What you still own](#what-you-still-own))
+- **Park a call that blocks** (`APITools_Parked`), or every collection in the
+  process waits for it; while parked, touch nothing the VM manages.
+  ([Parking](#parking-long-calls-must-not-hold-up-the-collector))
+- **Give the program a handle, never an address.** It can pass back any number,
+  and your function would follow it.
+  ([Handles](#handles-what-to-give-the-program-for-a-thing-of-your-own))
+- **Store no addresses in an `Int[]` you allocate.** The collector scans it and may
+  treat one as a reference. ([Scanned arrays](#an-int-you-allocate-is-scanned-for-references))
+- **Free what you `malloc`/`new`.** The collector knows nothing about it.
+  ([What you still own](#what-you-still-own))
+
+**Versions**
+
+- **Read newer `VMContext` fields only through the helpers.** On an older VM the
+  field is not there, and you would call whatever lies on its stack.
+  ([Which VM](#which-vm-you-are-running-on))
 
 ---
 
@@ -84,8 +147,9 @@ extern "C" {
 
 There is no header generation, no IDL, no signature checking. The name is the
 only thing that ties the halves together, and the argument array is the only
-thing that crosses. If the two sides disagree about what index 2 holds, nothing
-tells you — you get a wrong number or a crash.
+thing that crosses. If the two sides disagree about the *class* at index 2, the
+helper that reads it says so ([Reading arguments](#reading-arguments)). If they
+disagree about what that `Int` means, nothing tells you.
 
 That bluntness is the trade. It also means the whole interface fits in one
 header, `core/vm/lib_api.h`, which is worth reading in full at least once.
@@ -108,10 +172,12 @@ header, `core/vm/lib_api.h`, which is worth reading in full at least once.
    left running would use the library's static state, and that of everything it
    links, while `exit()` destroys it.
 
-The library directory is `$OBJECK_LIB_PATH/native/`, falling back to
-`../lib/native/` relative to the working directory (`core/vm/interpreter.cpp`,
-`EXT_LIB_LOAD`; the `$OBJECK_LIB_PATH` branch is compiled in by the
-`_OBJECK_NATIVE_LIB_PATH` define that every standard VM build passes). The name you pass has no
+The library directory is `$OBJECK_LIB_PATH/native/` (`obr --lib-path=<dir>` sets
+the variable). Without it, it is `native/` in the lib directory of the install
+`obr` runs from, and `../lib/native/` only when that cannot be found
+(`GetLibraryPath` in `core/shared/sys.h`; `EXT_LIB_LOAD` in
+`core/vm/interpreter.cpp` uses it under the `_OBJECK_NATIVE_LIB_PATH` define that
+every standard VM build passes). The name you pass has no
 extension — the VM appends `.dll`, `.dylib` or `.so` — and by convention starts
 with `libobjk_`, which is what the deploy scripts name the built artifacts. The VM does
 not require the prefix. It is a name and not a path: one with `/`, `\` or `..` in it
@@ -124,9 +190,11 @@ is the runtime error `Invalid native library name`, which `?->` and `try` recove
 ### The three exports
 
 Every library must export `load_lib(VMContext&)` and `unload_lib()`. The VM
-looks them up by name immediately after loading and **exits the process** if
-either is missing. Most libraries leave both empty; use them for one-time
-global setup and teardown that cannot be done lazily.
+looks up `load_lib` immediately after loading and `unload_lib` when the program
+calls `Unload()`, and **exits the process** if the one it wants is missing. (The
+unload at the end of the program skips a library with no `unload_lib`.) Most
+libraries leave both empty; use them for one-time global setup and teardown that
+cannot be done lazily.
 
 Then export one function per entry point, each `void f(VMContext&)`.
 
@@ -192,7 +260,9 @@ length per dimension) followed by the elements, which is what
 `ARRAY_HEADER_OFFSET` is for. `APITools_GetArray(array)` returns the element
 pointer; cast it to the element type. The typed element accessors
 (`APITools_GetFloatArrayElement` and friends) do the same work one element at a
-time with bounds checks.
+time with bounds checks. An `Int` is 64 bits on every platform, so `APITools_GetIntArrayElement` and
+`APITools_SetIntArrayElement` take and return `int64_t`. Use that type, not `long`, which is 32 bits
+on Windows.
 
 `String[]` is the exception with a shortcut: `APITools_GetStringsValues(context, i)`
 returns a `std::vector<std::wstring>` directly.
@@ -211,7 +281,8 @@ APITools_SetObjectValue(context, 0, some_object);
 
 The primitive setters write *through* the holder the caller supplied — they
 mutate the `IntRef` that is already in the slot. `SetStringValue` and
-`SetObjectValue` allocate something new and replace the slot's contents.
+`SetObjectValue` replace the slot's contents, with a new `String` and with the
+object you give.
 
 To hand back a new array, allocate one and store it in the holder:
 
@@ -508,8 +579,10 @@ The collector manages what it allocated. It knows nothing about anything else.
 
 ## Errors
 
-There is no error channel. A native function returns `void`, and the VM has no
-notion of a failed call.
+There is no error channel for your own errors. A native function returns `void`,
+and the VM raises only two errors for a call, both recoverable with `?->` or
+`try`: an argument of the wrong class, and a word that is no
+[handle](#handles-what-to-give-the-program-for-a-thing-of-your-own).
 
 **Do not let an exception escape.** The VM calls you through a raw function
 pointer, across a module boundary, from a frame that knows nothing about
@@ -533,6 +606,11 @@ void thing_do(VMContext& context) {
   }
 }
 ```
+
+`lib_api.h` writes that for you: `NATIVE_GUARD(context, { ... })` runs the body,
+returns `false` when it threw, and keeps the message for the calling thread,
+which `APITools_GetLastError` reads. The
+[worked example](../programs/examples/native/README.md) uses it.
 
 The VM itself is less forgiving than this advice: a missing `load_lib`, a
 missing symbol, or a library that fails to load all print a message and **exit
@@ -583,6 +661,14 @@ bumps `APITOOLS_ABI_VERSION` in the same change and adds a line for it to the
 comment beside the define. `run_vm_flag_tests.py` section 18 builds a library
 that reads both fields back and expects the version of the header and a `struct_size` that
 covers the whole header.
+
+A library can also say what it was built against, so that a VM that is too old, or
+of another version, refuses it with a message instead of running it. Include
+`core/shared/version.h` and put `OBJK_DECLARE_LIB_ABI(VER_NUM)` once at file
+scope. It exports `objk_lib_abi`, which the VM calls before `load_lib`: the
+library is refused when it was built for a newer `VMContext` than the VM
+provides, or for another toolchain version, so rebuild it with each release. A
+library without the export loads as before (`run_vm_flag_tests.py` section 33).
 
 The helpers in `lib_api.h` are all `inline`, so a library may include the header
 from more than one source file without duplicate-symbol errors.
@@ -749,16 +835,13 @@ at all. Check the archive, not the build log.
 
 Collected from things that have actually gone wrong here.
 
-- **`.obs` files are marked binary in `.gitattributes`.** `git diff` shows you
-  nothing. Review by reading the file, and expect that two branches touching the
-  same `.obs` cannot be merged in parallel — stack them.
 - **A changed `.obs` requires committing the rebuilt `.obl`.** The `.obl` files
   under `core/lib/` are tracked, and a stale one fails on the platforms that do
   not rebuild it — usually as a pile of "undefined method" errors on macOS.
 - **Never widen an existing trap's arity.** Append a new trap after `EXIT`
   instead. The bytecode is positional and the loader has its own parser.
-- **`String[]` is indexed directly**, without the `[0]` holder indirection the
-  other array types need.
+- **A `String[]` is passed in a `StringArrayRef`**, like any other array. A bare
+  `String[]` in the `Base[]` is refused by the helpers that check the class.
 - **An address in an `Int` is a crash waiting for its number.** Give the program a
   handle ([above](#handles-what-to-give-the-program-for-a-thing-of-your-own)).
 - **A native handle in an `Int` is invisible to the collector.** If it needs
@@ -779,9 +862,10 @@ stays out of the way, and there is nothing to regenerate when a signature
 changes.
 
 The costs are real and worth naming. The name-based dispatch has no type
-checking whatsoever, so a mismatch between the two halves is a runtime
-corruption rather than a compile error. Errors have no channel and every library
-invents its own. Everything crosses as `size_t*`, and correctness rests on the
+checking when the program is compiled: a mismatch between the two halves shows up
+at run time, as an error where the helpers check an argument's class and as
+corruption where nothing does. A library's own errors have no channel and every
+library invents its own. Everything crosses as `size_t*`, and correctness rests on the
 caller and callee agreeing about a layout that nothing verifies. And per-call
 overhead is high enough that the interface rewards batching much more than it
 rewards micro-optimisation.
@@ -796,6 +880,8 @@ reason, will pass any test that only asks whether something happened.
 
 ## How to check
 
+- The worked example: `python programs/regression/run_vm_flag_tests.py <bin_dir> --only native_example`
+  (section 48; builds and runs `programs/examples/native/`).
 - The collector's side of the rules: `OBJECK_GC_VERIFY=checkmark obr --nursery=64k prog.obe`
   with a program that calls your library in a loop. The verifier
   ([arch/README.md](../core/vm/arch/README.md)) reports an old object that holds a
@@ -812,8 +898,9 @@ reason, will pass any test that only asks whether something happened.
 
 ## Known limits
 
-- Nothing validates a native call: a wrong name, index or type is corruption or a
-  hard stop, never an exception.
+- Little validates a native call. A wrong name ends the program; a wrong class is
+  an error only where a `lib_api.h` helper reads it; a wrong index or meaning gives
+  a zero or a wrong value.
 - A native function runs with no sandbox; a hostile library can do anything the
   process can.
 - Native frames are not scanned by the collector. A `size_t*` held across

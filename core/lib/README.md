@@ -75,6 +75,7 @@ Each library typically consists of:
 - **ai_game.obs** - Adversarial game search: Minimax, Monte Carlo Tree Search
 - **ai_optimize.obs** - Optimization: GeneticAlgorithm, SimulatedAnnealing, HillClimbing
 - **ai_rl.obs** - Reinforcement learning: QLearning, Sarsa, MDP value iteration
+- **ai_prob.obs** - Probabilistic programs (`System.AI`): distributions, `ProbModel`, inference by importance sampling, rejection sampling or exact enumeration
 - **nlp.obs** - Natural language processing: tokenizers (WordPiece, byte-level BPE), TF-IDF, sentiment, similarity
 - **ml_clip.obs** - CLIP image embeddings (`System.ML.Clip`): `ClipPreprocessor` (CLIPImageProcessor's resize, crop and normalisation, bit-exact with Pillow's bicubic), `ClipEncoder` (an exported CLIP image tower on ONNX Runtime: single, batch and L2-normalised embeddings, cosine scoring of pairs), `FacePairs` (LFW pair lists); links `onnx`, `opencv` and `ml_verify`
 - **nlp_onnx.obs** - Text embeddings and classification from BERT-family ONNX models (`BertEmbedder`, `TextClassifier`); links `nlp` and `onnx`
@@ -123,7 +124,7 @@ Each library typically consists of:
 ### Diagnostics
 - **diags.obs** - Static analysis and language-server support (diagnostics, symbols, completions)
 
-Several `.obs` files are compiled together into one library: `ml.obl` holds `ml_core`, `ml_sparse`, `ml_linear`, `ml_tree`, `ml_bayes`, `ml_neighbors`, `ml_cluster`, `ml_data`, `ml_svm`, `ml_outlier` and `ml_embed`; `ai.obl` holds `ai_search`, `ai_game`, `ai_optimize` and `ai_rl`; `net.obl` holds `net_common`, `net` and `net_secure`. The exact recipe, with each library's dependencies, is `core/compiler/build_libs.sh`.
+Several `.obs` files are compiled together into one library: `ml.obl` holds `ml_core`, `ml_sparse`, `ml_linear`, `ml_tree`, `ml_bayes`, `ml_neighbors`, `ml_cluster`, `ml_data`, `ml_svm`, `ml_outlier` and `ml_embed`; `ai.obl` holds `ai_search`, `ai_game`, `ai_optimize`, `ai_rl` and `ai_prob`; `net.obl` holds `net_common`, `net` and `net_secure`. The exact recipe, with each library's dependencies, is `core/compiler/build_libs.sh`.
 
 ## Building Libraries
 

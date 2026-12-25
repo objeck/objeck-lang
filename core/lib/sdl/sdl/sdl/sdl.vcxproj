@@ -104,40 +104,40 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <IncludePath>..\..\..\openssl\win\include;..\..\..\zlib\win;..\..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\lib\x86;..\..\..\openssl\win\x86\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\..\lib\x86;$(LibraryPath)</LibraryPath>
     <TargetName>libobjk_sdl</TargetName>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <IncludePath>..\..\..\openssl\win\include;..\..\..\zlib\win;..\..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\lib\x64;..\..\..\openssl\win\x64\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\..\lib\x64;$(LibraryPath)</LibraryPath>
     <TargetName>libobjk_sdl</TargetName>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
     <IntDir>$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
     <IncludePath>..\..\..\openssl\win\include;..\..\..\zlib\win;..\..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\lib\arm64;..\..\..\openssl\win\arm64\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\..\lib\arm64;$(LibraryPath)</LibraryPath>
     <TargetName>libobjk_sdl</TargetName>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <TargetName>libobjk_sdl</TargetName>
     <IncludePath>..\..\..\openssl\win\include;..\..\..\zlib\win;..\..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\lib\x86;..\..\..\openssl\win\x86\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\..\lib\x86;$(LibraryPath)</LibraryPath>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <TargetName>libobjk_sdl</TargetName>
     <IncludePath>..\..\..\openssl\win\include;..\..\..\zlib\win;..\..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\lib\x64;..\..\..\openssl\win\x64\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\..\lib\x64;$(LibraryPath)</LibraryPath>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
     <IntDir>$(Configuration)\</IntDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">
     <TargetName>libobjk_sdl</TargetName>
     <IncludePath>..\..\..\openssl\win\include;..\..\..\zlib\win;..\..\include;$(IncludePath)</IncludePath>
-    <LibraryPath>..\..\lib\arm64;..\..\..\openssl\win\arm64\lib;$(LibraryPath)</LibraryPath>
+    <LibraryPath>..\..\lib\arm64;$(LibraryPath)</LibraryPath>
     <OutDir>$(SolutionDir)$(Configuration)\$(Platform)\</OutDir>
   </PropertyGroup>
   <PropertyGroup Label="Vcpkg">

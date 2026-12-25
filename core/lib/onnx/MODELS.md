@@ -138,14 +138,14 @@ data/models/
 
 ## Runtime Dependencies
 
-Runtime DLLs are provided in `core/lib/onnx/eq/lib/`:
-
-### Windows (DirectML)
+### Windows x64 (DirectML)
+The DLLs ship in the package's `bin`; nothing to install. `deploy_windows.cmd` takes them from the NuGet packages listed in `vs/packages.config`:
 - `onnxruntime.dll` (ONNX Runtime 1.22.1 with DirectML)
 - `onnxruntime_providers_shared.dll`
-- `DirectML.dll` (DirectML 1.15.4)
+- `DirectML.dll`: Windows 10 1903 and later include it; the 1.15.4 redistributable is copied only when the build machine has none.
 
-Large DLLs are compressed as `.7z` archives. Extract to the application directory or system PATH.
+### Windows ARM64 (QNN)
+`deploy_windows.cmd` builds against the runtime vendored in `eq/qnn/win/onnx/arm64` and copies its DLLs into `bin`.
 
 ### Linux (CPU)
 - `libonnxruntime.so.1.19.0` (ONNX Runtime, a CPU-only build) ships inside the Linux x64 and Linux ARM64 packages, beside `libobjk_onnx.so` in `lib/native`; nothing to install. `eq/build.sh cpu` links the same copy, vendored in `eq/cuda/lib/x64/lib` or `eq/cuda/lib/arm64/lib` (the aarch64 runtime was vendored in v2026.10.0, `fc454eced8`).

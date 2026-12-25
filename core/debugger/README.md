@@ -181,7 +181,7 @@ Goodbye...
 
 - Launch only; no attach.
 - No JIT: the debugger interprets every method.
-- Expression evaluation uses its own scanner and parser (`scanner.cpp`, `parser.cpp` here), a fork of the compiler's ([ARCHITECTURE_ASSESSMENT_2026_11.md](../../docs/ARCHITECTURE_ASSESSMENT_2026_11.md) finding 8.3), which is a risk for expressions the two grammars treat differently.
+- Expression evaluation uses its own scanner and parser (`scanner.cpp`, `parser.cpp` here), a fork of the compiler's, which is a risk for expressions the two grammars treat differently.
 
 ## See Also
 

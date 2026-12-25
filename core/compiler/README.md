@@ -2,8 +2,6 @@
 
 The Objeck compiler converts source code into Objeck executables (.obe) or Objeck libraries (.obl). It produces compressed bytecode for the Objeck VM, a stack-based runtime system, and performs extensive optimizations including method inlining. Optional debug symbols can be generated for use with the runtime debugger.
 
-![alt text](../../docs/images/compiling2.svg "Objeck Compiler")
-
 ## Features
 
 - **Modern CLI**: GNU-style flags (`--source`/`-s`, `--destination`/`-d`, `--debug`/`-D`) with backward compatibility

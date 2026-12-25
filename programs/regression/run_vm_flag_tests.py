@@ -1106,6 +1106,10 @@ Usage: python run_vm_flag_tests.py <bin_dir>
     byte must still be its LF, over TCP and over a pipe, in each JIT mode.
     Remembered by the number alone, the mark landed on the closed number and
     the second stream read X first (Linux, where the number is reused).
+ 48. The worked example of a native library, programs/examples/native, builds
+    with the platform's C++ compiler (skipped where there is none) and its
+    Objeck program passes against it in each JIT mode, so the files that
+    docs/native_interface.md tells a reader to copy cannot go stale.
 
 Usage: python run_vm_flag_tests.py <bin_dir> [--unicode-only] [--only name[,name]]
 
@@ -1477,6 +1481,7 @@ def main():
     check_native_callback_depth(obc, obr, env, bin_dir)
     check_native_abi_declaration(obc, obr, env, bin_dir)
     check_native_library_name(obc, obr, env, bin_dir)
+    check_native_example(obc, obr, env, bin_dir)
 
     check_thread_stack_pages(obc, obr, env, bin_dir)
 
@@ -2121,14 +2126,15 @@ def check_gc_threshold_scales(obc, obr, env, bin_dir):
                           m is not None and int(m.group(1)) <= 200, f"stderr={text[-240:]!r}")
 
 
-def build_callback_library(out_dir, name="libobjk_callback_test", defines=()):
-    """Builds native_callback/callback_lib.cpp as <out_dir>/<name>, with -D<define> for each of defines.
+def build_callback_library(out_dir, name="libobjk_callback_test", defines=(), source=None):
+    """Builds native_callback/callback_lib.cpp, or the file 'source', as <out_dir>/<name>,
+    with -D<define> for each of defines.
 
     Returns (path, None) on success, (None, reason) when no C++ compiler is
     available (a skip), and raises RuntimeError when one is and the build fails.
     """
     repo = os.path.dirname(os.path.dirname(SCRIPT_DIR))
-    src = os.path.join(SCRIPT_DIR, "native_callback", "callback_lib.cpp")
+    src = source or os.path.join(SCRIPT_DIR, "native_callback", "callback_lib.cpp")
     if os.name == "nt":
         import platform
         vswhere = os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
@@ -2144,13 +2150,23 @@ def build_callback_library(out_dir, name="libobjk_callback_test", defines=()):
         target = "arm64" if platform.machine().upper() in ("ARM64", "AARCH64") else "x64"
         out = os.path.join(out_dir, name + ".dll")
         script = os.path.join(out_dir, "build_" + name + ".cmd")
+        # lib_api.h includes the VM's headers, which include zlib's (in the tree) and
+        # mbedTLS's (vcpkg's, as for the VM). The tree's zlib has to come first
+        # (core/build/vcpkg.props). CI's test jobs name the headers in INCLUDE instead.
+        include_dirs = [os.path.join(repo, "core", "lib", "zlib", "win")]
+        for root in (os.environ.get("VCPKG_ROOT"), r"C:\vcpkg",
+                     os.path.join(os.environ.get("USERPROFILE", ""), "vcpkg")):
+            include = os.path.join(root or "", "installed", target + "-windows", "include")
+            # Visual Studio's own vcpkg sets VCPKG_ROOT and usually holds nothing
+            if root and os.path.exists(os.path.join(include, "mbedtls", "build_info.h")):
+                include_dirs.append(include)
+                break
         with open(script, "w") as f:
             f.write("@echo off\r\n")
             f.write(f'call "{vcvarsall}" {target} >nul\r\n')
             f.write(f'cd /d "{out_dir}"\r\n')
             f.write(f'cl /nologo /LD /EHsc /O2 /std:c++17 /DWIN32 /DNDEBUG /D_CONSOLE {" ".join("/D" + d for d in defines)} '
-                    f'/I "{os.path.join(repo, "core", "lib", "zlib", "win")}" '
-                    f'/I "{os.path.join(repo, "core", "lib", "crypto", "win", "include")}" '
+                    + "".join(f'/I "{d}" ' for d in include_dirs) +
                     f'"{src}" /Fe:{name}.dll\r\n')
         p = subprocess.run(["cmd", "/c", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     else:
@@ -2352,6 +2368,40 @@ def check_native_callback_depth(obc, obr, env, bin_dir):
             check(f"an unguarded runaway through a native callback ends with the call-stack line ({label})",
                   lines == [CALL_DEPTH_LINE] and b"reached" not in out, detail)
             check(f"it exits 1, not by a signal ({label})", rc == 1, detail)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def check_native_example(obc, obr, env, bin_dir):
+    # ---- 48. the worked example of a native library builds and runs -------------------
+    # programs/examples/native is what docs/native_interface.md tells a reader to copy
+    folder = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "examples", "native"))
+    scratch = tempfile.mkdtemp(prefix="objeck-example-")
+    try:
+        native_dir = os.path.join(scratch, "lib", "native")
+        os.makedirs(native_dir)
+        try:
+            lib, reason = build_callback_library(native_dir, "libobjk_example",
+                                                 source=os.path.join(folder, "example_lib.cpp"))
+        except RuntimeError as e:
+            check("the example native library builds", False, str(e))
+            return
+        if not lib:
+            print(f"  [SKIP] native library example: {reason}")
+            return
+        check("the example native library builds", True)
+
+        dest = os.path.join(scratch, "example.obe")
+        rc, out, err = run([obc, "-src", os.path.join(folder, "example.obs"), "-dest", dest], env=env, cwd=bin_dir)
+        check("the example program compiles", rc == 0 and os.path.exists(dest), (out + err).decode(errors="replace")[-300:])
+        if rc != 0:
+            return
+        lib_flag = "--lib-path=" + os.path.join(scratch, "lib")
+        for label, flags in (("jit=off", ["--jit=off"]), ("default", []), ("jit=1", ["--jit=1"])):
+            rc, out, err = run([obr, lib_flag] + flags + [dest], env=env, cwd=bin_dir)
+            check(f"the example program passes with its library ({label})",
+                  rc == 0 and b"FAIL" not in out and out.strip().endswith(b"PASS: native example"),
+                  f"rc={rc} out={out[-400:]!r} stderr={err[-300:]!r}")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 

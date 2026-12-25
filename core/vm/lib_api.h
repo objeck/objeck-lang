@@ -633,7 +633,7 @@ inline size_t* APITools_MakeByteArray(VMContext& context, const size_t char_arra
 //
 // Gets an array of integer elements
 //
-inline long APITools_GetIntArrayElement(size_t* data_array, size_t index) {
+inline int64_t APITools_GetIntArrayElement(size_t* data_array, size_t index) {
   if(!data_array) {
     return 0;
   }
@@ -641,7 +641,7 @@ inline long APITools_GetIntArrayElement(size_t* data_array, size_t index) {
   const size_t src_array_len = data_array[0];
   if(index < src_array_len) {
     data_array += ARRAY_HEADER_OFFSET;
-    return (long)data_array[index];
+    return (int64_t)data_array[index];
   }
 
   return 0;
@@ -650,7 +650,7 @@ inline long APITools_GetIntArrayElement(size_t* data_array, size_t index) {
 //
 // Sets an integer array element
 //
-inline void APITools_SetIntArrayElement(size_t* data_array, size_t index, long value) {
+inline void APITools_SetIntArrayElement(size_t* data_array, size_t index, int64_t value) {
   if(!data_array) {
     return;
   }

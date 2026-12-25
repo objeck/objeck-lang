@@ -107,10 +107,6 @@ logs_*/
 # OpenCV build binaries
 core/lib/opencv/win/x64/bin/
 
-# OpenSSL static libraries
-core/lib/openssl/win/x64/libcrypto-static.lib
-core/lib/openssl/win/x64/libssl-static.lib
-
 # Xcode build directories
 **/xcode/build/
 **/macos/build/
@@ -269,11 +265,6 @@ core/lib/*/*.dll
 programs/deploy/util/readme/readme.html
 programs/deploy/util/readme/readme.md
 
-# The GC-stress probe's output: two compiled .obe and the per-run stdout/stderr
-# of every failing run. CI uploads it as an artifact; locally it is scratch, and
-# a run that catches a crash leaves hundreds of files here.
-programs/regression/probe/results/
-
 # tools/cicd/sign_release.cmd's staging dir. It removes this on the way out, but
 # not when it exits early -- and the step after signing can fail, which is what
 # happened on v2026.10.0: the run left 78 MB of signed installers sitting
@@ -293,3 +284,8 @@ programs/regression/*-cert.pem
 programs/regression/*-key.pem
 programs/regression/ai_hub_test_*/
 programs/regression/*.bin.part
+
+# review notes, code-analysis results and resource-compiler leftovers
+/CODEX_REVIEW_*
+*.nativecodeanalysis.xml
+RCa*
