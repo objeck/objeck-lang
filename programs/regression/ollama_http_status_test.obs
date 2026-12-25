@@ -220,7 +220,8 @@ class OllamaHttpStatusTest {
 		Check("a 'response' that is not text is not a reply", Reply->Parse("{\"response\":{\"detail\":\"x\"}}") = Nil);
 		Check("a chat reply parses", Reply->Parse(ScriptedOllama->Good("/api/chat")) <> Nil);
 		Check("a generate reply parses", Reply->Parse(ScriptedOllama->Good("/api/generate")) <> Nil);
-		Check("an empty generate response parses", Reply->Parse("{\"model\":\"m\",\"response\":\"\",\"done\":true}") <> Nil);
+		Check("an empty generate response with a reason parses", Reply->Parse("{\"model\":\"m\",\"response\":\"\",\"done\":true,\"done_reason\":\"stop\"}") <> Nil);
+		Check("an empty generate response with no reason is not a reply", Reply->Parse("{\"model\":\"m\",\"response\":\"\",\"done\":true}") = Nil);
 
 		if(@failures > 0) {
 			"FAIL: {$@failures} check(s) failed"->PrintLine();

@@ -2091,7 +2091,7 @@ classifier <span class="t-op">:=</span> <span class="t-cls">TextClassifier</span
      <li><strong>Pinned to one commit:</strong> every file of a snapshot comes from the same commit.</li>
      <li><strong>Verified:</strong> each file is checked against the Hub's SHA-256 (large files) or git blob hash (small files), and its size. A mismatch is not kept.</li>
      <li><strong>Streamed:</strong> downloads go to disk, so file size is limited only by disk space.</li>
-     <li><strong>Cached:</strong> a second run downloads nothing, and <code>OBJECK_HUB_OFFLINE=1</code> works from the cache alone. Python's cache is read as a fallback, never written.</li>
+     <li><strong>Cached:</strong> a second run downloads nothing, and <code>OBJECK_HUB_OFFLINE=1</code> works from the cache alone. Python's cache is read as a fallback, never written; a file there is used when it can be checked (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/ai_hub.md#work-without-a-network" target="_blank" rel="noopener">which can</a>).</li>
      <li><strong>Tokens stay with the Hub:</strong> a token (<code>HF_TOKEN</code>) is sent to the Hub only, never to its file CDN.</li>
     </ul>
     <p>The default cache is <code>.objeck/hub</code> in your home folder; set <code>OBJECK_HUB_CACHE</code> to move it. Design: <a href="doc_ai_foundation.html">docs/AI_FOUNDATION_DESIGN.md</a> §7.3.</p>

@@ -7,15 +7,57 @@ that reports what the request carried, and a 401 whose message echoes the key ba
 agent_backend_test covers the translation of recorded bodies; this covers the request path no recorded
 body can. No key is real and nothing leaves loopback.
 
+It also covers the HTTP retries of a 429 or a 503: each provider's backend, and the plain HTTP path of a
+local Ollama, sends the request again up to three times, and says how often in the backend, the result,
+the trace and the tape.
+
 The server presents a self-signed certificate for DNS:localhost, pinned with SetCertificate, the same
 fixture anthropic_http_test uses (openssl on PATH).
 ~#
 use API.Agent;
 use Data.JSON;
-use Collection, System.IO.Filesystem, Web.HTTP.Server;
+use Collection, System.IO.Net, System.IO.Filesystem, Web.HTTP.Server;
 
 class AgentMock from HttpsRequestHandler {
+  @hits : static : Int;       # requests since the last Refuse
+  @code : static : Int;
+  @times : static : Int;
+  @every : static : Int;      # 2: every other request, from the first
+  @billing : static : Bool;
+
   New() { Parent(); }
+
+  # the next 'times' requests answer 'code'
+  function : Refuse(code : Int, times : Int) ~ Nil {
+    Refuse(code, times, 1, false);
+  }
+
+  function : Refuse(code : Int, times : Int, every : Int, billing : Bool) ~ Nil {
+    @hits := 0;
+    @code := code;
+    @times := times;
+    @every := every;
+    @billing := billing;
+  }
+
+  function : GetHits() ~ Int { return @hits; }
+
+  # the status to refuse this request with, or 0 to answer it
+  function : Next() ~ Int {
+    @hits += 1;
+    if(@times > 0 & (@every < 2 | @hits % @every = 1)) {
+      @times -= 1;
+      return @code;
+    };
+    return 0;
+  }
+
+  function : Body() ~ String {
+    if(@billing) {
+      return "{\"error\":{\"message\":\"quota\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}";
+    };
+    return "{\"error\":{\"message\":\"try later\",\"type\":\"rate_limit_error\"}}";
+  }
 
   method : ProcessGet(request : Request, response : Response) ~ Bool {
     response->SetCodeContent(404, "not found");
@@ -27,6 +69,12 @@ class AgentMock from HttpsRequestHandler {
     body := request->GetContent();
     if(body = Nil) {
       response->SetCodeContent(400, "{\"error\":{\"message\":\"no body\",\"type\":\"invalid_request_error\"}}");
+      return false;
+    };
+
+    refused := Next();
+    if(refused > 0) {
+      response->SetCodeContent(refused, Body());
       return false;
     };
 
@@ -103,6 +151,104 @@ class AgentMock from HttpsRequestHandler {
 
     response->SetCodeContent(404, "not found");
     return false;
+  }
+}
+
+# the same over plain HTTP, in the shape of a local Ollama
+class PlainMock from System.Concurrency.Thread {
+  @server : TCPSocketServer;
+
+  New(server : TCPSocketServer) {
+    Parent();
+    @server := server;
+  }
+
+  method : public : Run(arg : System.Base) ~ Nil {
+    while(true) {
+      client := @server->Accept();
+      if(client = Nil) {
+        return;
+      };
+
+      length := 0;
+      line := client->ReadLine();
+      while(line <> Nil & line->Size() > 0) {
+        if(line->ToLower()->StartsWith("content-length:")) {
+          length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+        };
+        line := client->ReadLine();
+      };
+      if(length > 0) {
+        request := Byte->New[length];
+        read := 0;
+        count := 1;
+        while(read < length & count > 0) {
+          count := client->ReadBuffer(read, length - read, request);
+          read += count > 0 ? count : 0;
+        };
+      };
+
+      status := "200 OK";
+      body := "{\"message\":{\"role\":\"assistant\",\"content\":\"ollama plain\"},\"done_reason\":\"stop\",\"prompt_eval_count\":1,\"eval_count\":1}";
+      refused := AgentMock->Next();
+      if(refused > 0) {
+        status := "{$refused} Busy";
+        body := AgentMock->Body();
+      };
+      size := body->Size();
+      client->WriteString("HTTP/1.1 {$status}\r\nContent-Type: application/json\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}");
+      client->Flush();
+      client->CloseGracefully();
+    };
+  }
+}
+
+# another thread's call on a backend that is in use
+class OtherCall from System.Concurrency.Thread {
+  @backend : ChatBackend;
+
+  New(backend : ChatBackend) {
+    Parent();
+    @backend := backend;
+  }
+
+  method : public : Run(arg : System.Base) ~ Nil {
+    conversation := AgentConversation->New();
+    conversation->AddUser("hello");
+    @backend->Chat(conversation, Nil);
+  }
+
+  function : Make(backend : ChatBackend) ~ Nil {
+    second := OtherCall->New(backend);
+    second->Execute(Nil);
+    second->Join();
+  }
+}
+
+# a backend whose count is read only after another thread has used the backend inside it, as happens
+# when agents share one
+class Interleaved implements ChatBackend, ChatHttpRetries {
+  @backend : AnthropicBackend;
+
+  New(backend : AnthropicBackend) {
+    @backend := backend;
+  }
+
+  method : public : GetName() ~ String {
+    return @backend->GetName();
+  }
+
+  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+    return @backend->Chat(conversation, tools);
+  }
+
+  method : public : GetLastError() ~ String {
+    return @backend->GetLastError();
+  }
+
+  method : public : GetHttpRetries() ~ Int {
+    OtherCall->Make(@backend);
+    return @backend->GetHttpRetries();
   }
 }
 
@@ -202,6 +348,7 @@ class AgentHttpTest {
     TestOpenAI(cert);
     TestGemini(cert);
     TestUnreachable();
+    TestRetries(cert);
 
     File->Delete(cert);
     File->Delete(key);
@@ -283,6 +430,121 @@ class AgentHttpTest {
     commented := GeminiBackend->New("gemini-x", "comment-key-5678")->SetBaseUrl("https://localhost:{$@port}/v1beta")->SetCertificate(cert);
     result := Agent->New(commented, Registry())->Run("hello");
     Check("a comment after the reply ends the run: it is not JSON", Same(result->GetStatus(), "error") & Has(result->GetError(), "not JSON"));
+  }
+
+  function : Anthropic(cert : String) ~ AnthropicBackend {
+    return AnthropicBackend->New("claude-sonnet-5-5", "plain-key-1234")->SetBaseUrl("https://localhost:{$@port}/v1")->SetCertificate(cert);
+  }
+
+  # the http_retries of a run's first model_end event, -1 when it has none
+  function : Traced(trace : AgentTraceBuffer) ~ Int {
+    event := trace->First("model_end");
+    if(event = Nil) {
+      return -1;
+    };
+    retries := event->GetData()->Get("http_retries");
+    if(retries = Nil) {
+      return -1;
+    };
+    return retries->GetInt();
+  }
+
+  function : TestRetries(cert : String) ~ Nil {
+    "-- a 429 or a 503 is retried, and the retries are counted"->PrintLine();
+    AgentMock->Refuse(429, 2);
+    backend := Anthropic(cert);
+    trace := AgentTraceBuffer->New();
+    tape := AgentTape->New();
+    agent := Agent->New(backend, Registry())->SetTrace(trace);
+    agent->SetTape(tape);
+    result := agent->Run("hello");
+    Check("two 429s, then the reply", result->IsCompleted() & AgentMock->GetHits() = 3);
+    Check("one model call, as before", result->GetModelCalls() = 1);
+    Check("the backend says it sent the request twice more", backend->GetHttpRetries() = 2);
+    Check("and so does the result", result->GetHttpRetries() = 2);
+    Check("and the trace", Traced(trace) = 2);
+    Check("and the tape", tape->ToString()->Has("\"http_retries\":2"));
+
+    AgentMock->Refuse(0, 0);
+    tape->Rewind();
+    trace := AgentTraceBuffer->New();
+    agent := Agent->New(Anthropic(cert), Registry())->SetTrace(trace);
+    agent->SetTape(tape);
+    replayed := agent->Run("hello");
+    Check("a replay asks the server nothing", replayed->IsCompleted() & AgentMock->GetHits() = 0);
+    Check("and reports the same retries", replayed->GetHttpRetries() = 2 & Traced(trace) = 2);
+
+    trace := AgentTraceBuffer->New();
+    result := Agent->New(backend, Registry())->SetTrace(trace)->Run("hello");
+    Check("a call that needs none counts none", result->IsCompleted() & backend->GetHttpRetries() = 0 & result->GetHttpRetries() = 0 & Traced(trace) = -1);
+
+    # every other request: each of the run's two model calls is retried once
+    AgentMock->Refuse(503, 2, 2, false);
+    openai := OpenAIBackend->New("gpt-5", "test-key-cccc3333")->SetBaseUrl("https://localhost:{$@port}/v1")->SetCertificate(cert);
+    result := Agent->New(openai, Registry())->Run("What is 6 * 7?");
+    Check("the retries of a run's calls add up (OpenAI)", result->IsCompleted() & result->GetModelCalls() = 2 & result->GetHttpRetries() = 2 & openai->GetHttpRetries() = 1);
+
+    AgentMock->Refuse(429, 1);
+    gemini := GeminiBackend->New("gemini-x", "plain-key-1234")->SetBaseUrl("https://localhost:{$@port}/v1beta")->SetCertificate(cert);
+    result := Agent->New(gemini, Registry())->Run("hello");
+    Check("Gemini's are counted", result->IsCompleted() & result->GetHttpRetries() = 1 & AgentMock->GetHits() = 2);
+
+    AgentMock->Refuse(429, 1);
+    bounded := Agent->New(Anthropic(cert), Registry())->SetBoundedModelCalls(true);
+    result := bounded->Run("hello");
+    Check("a bounded model call's are counted", result->IsCompleted() & result->GetHttpRetries() = 1);
+
+    AgentMock->Refuse(503, 100);
+    backend := Anthropic(cert);
+    tape := AgentTape->New();
+    agent := Agent->New(backend, Registry());
+    agent->SetTape(tape);
+    timer := System.Time.Timer->New(true);
+    result := agent->Run("hello");
+    elapsed := timer->GetElapsedTime();
+    Check("a server that stays busy is asked four times", Same(result->GetStatus(), "error") & Has(result->GetError(), "HTTP 503") & AgentMock->GetHits() = 4);
+    Check("after waits of 1, 2 and 4 seconds", elapsed >= 6.5);
+    Check("and the three retries of the failed call are counted", backend->GetHttpRetries() = 3 & result->GetHttpRetries() = 3 & tape->ToString()->Has("\"http_retries\":3"));
+    tape->Rewind();
+    agent := Agent->New(Anthropic(cert), Registry());
+    agent->SetTape(tape);
+    Check("a replayed failure reports them too", agent->Run("hello")->GetHttpRetries() = 3 & tape->GetMismatch() = Nil);
+
+    AgentMock->Refuse(429, 100, 1, true);
+    result := Agent->New(Anthropic(cert), Registry())->Run("hello");
+    Check("a 429 for billing is not retried", Same(result->GetStatus(), "error") & AgentMock->GetHits() = 1 & result->GetHttpRetries() = 0);
+
+    AgentMock->Refuse(429, 2);
+    backend := Anthropic(cert);
+    conversation := AgentConversation->New();
+    conversation->AddUser("hello");
+    reply := backend->Chat(conversation, Nil);
+    OtherCall->Make(backend);
+    Check("another thread's call leaves this thread's count alone", reply <> Nil & AgentMock->GetHits() = 4 & backend->GetHttpRetries() = 2);
+
+    AgentMock->Refuse(429, 2);
+    tape := AgentTape->New();
+    agent := Agent->New(Interleaved->New(Anthropic(cert)), Registry());
+    agent->SetTape(tape);
+    result := agent->Run("hello");
+    Check("a shared backend: the run counts its own call", result->IsCompleted() & result->GetHttpRetries() = 2 & tape->ToString()->Has("\"http_retries\":2"));
+
+    AgentMock->Refuse(429, 2);
+    bounded := Agent->New(Interleaved->New(Anthropic(cert)), Registry())->SetBoundedModelCalls(true);
+    result := bounded->Run("hello");
+    Check("and so does a bounded call", result->IsCompleted() & result->GetHttpRetries() = 2);
+
+    server := TCPSocketServer->New("127.0.0.1", 0);
+    if(<>server->Listen(8)) {
+      Check("the plain server listens", false);
+      return;
+    };
+    PlainMock->New(server)->Execute(Nil);
+    AgentMock->Refuse(429, 1);
+    ollama := OllamaBackend->New("llama3.2")->SetHost("http://127.0.0.1:{$server->GetPort()}");
+    result := Agent->New(ollama, Registry())->Run("hello");
+    Check("plain HTTP is retried and counted the same (Ollama)", result->IsCompleted() & AgentMock->GetHits() = 2 & ollama->GetHttpRetries() = 1 & result->GetHttpRetries() = 1);
+    AgentMock->Refuse(0, 0);
   }
 
   function : TestUnreachable() ~ Nil {

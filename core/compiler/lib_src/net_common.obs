@@ -614,7 +614,7 @@ bundle Web.HTTP {
 	it is now is not the policy: it may have been set when the VM read it and cleared since. The
 	guard asks the VM, and refuses on either. It does not look at the server's URL, so no spelling
 	of one gets past it. OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 is the statement that sending a key
-	that way is intended (testing against a local server, never a real key).
+	that way is intended (testing against a local server, never a real key); no other value is.
 	~#
 	class KeyGuard {
 		# 0 until the VM has been asked, then 1 when it checks certificates and 2 when it does not.
@@ -626,8 +626,7 @@ bundle Web.HTTP {
 		@return the reason to refuse the key, or Nil
 		~#
 		function : Refusal() ~ String {
-			allow := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
-			if(allow <> Nil & allow->Size() > 0 & allow->Get(0) = '1') {
+			if(IsAllowed()) {
 				return Nil;
 			};
 
@@ -640,6 +639,16 @@ bundle Web.HTTP {
 			};
 
 			return Nil;
+		}
+
+		#~
+		Whether OBJECK_TLS_INSECURE_ALLOW_API_KEYS says that sending a key to a server that is not
+		authenticated is intended: the value 1 alone, so that 10 or 100 says nothing
+		@return true when the variable is 1
+		~#
+		function : IsAllowed() ~ Bool {
+			allow := System.Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
+			return allow <> Nil & allow->Trim()->Equals("1");
 		}
 
 		# true when OBJECK_TLS_INSECURE_SKIP_VERIFY is set, now, to a value that turns checking off
@@ -3136,17 +3145,20 @@ bundle Web.HTTP {
 			else {
 				written := CopyUntilClose(socket, writer);
 			};
-			writer->Close();
+			# a full disk may show only when the buffer is written out, at the close
+			stored := writer->CloseChecked();
 
-			if(written < 0) {
+			if(written < 0 | <>stored) {
+				System.IO.Filesystem.File->Delete(part);
+				return -1;
+			};
+			if(System.IO.Filesystem.File->Size(part) <> written) {
 				System.IO.Filesystem.File->Delete(part);
 				return -1;
 			};
 
-			# rename does not replace an existing file on Windows
-			if(System.IO.Filesystem.File->Exists(path)) {
-				System.IO.Filesystem.File->Delete(path);
-			};
+			# Rename replaces a file that is there, so path is never without one: a caller that
+			# made it to hold the name keeps it
 			if(<>System.IO.Filesystem.File->Rename(part, path)) {
 				System.IO.Filesystem.File->Delete(part);
 				return -1;

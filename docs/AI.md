@@ -2727,7 +2727,7 @@ open.
   (small files), and its size. A mismatch is not kept.
 - **Streamed:** downloads go to disk, so file size is limited only by disk space.
 - **Cached:** a second run downloads nothing, and `OBJECK_HUB_OFFLINE=1` works from the cache
-  alone. Python's cache is read as a fallback, never written.
+  alone. Python's cache is read as a fallback, never written; a file there is used when it can be checked ([which can](libraries/ai_hub.md#work-without-a-network)).
 - **Tokens stay with the Hub:** a token (`HF_TOKEN`) is sent to the Hub only, never to its file
   CDN.
 

@@ -74,6 +74,7 @@
      <li><strong>Ollama:</strong> <code>Create(name, modelfile)</code> parses the Modelfile itself and refuses <code>ADAPTER</code> and local <code>FROM</code> files; the default timeout is 10 minutes.</li>
      <li><strong>The AI libraries check what a server sends, and fail instead of guessing.</strong> A reply, streamed or whole, is now an error when a field has the wrong JSON type, a tool call lacks its id, name or object of arguments (an empty <code>arguments</code> string is one lacking it; a reply cut at its limit keeps what arrived), a stream is out of order, reports an error (an event named <code>error</code>, or one with an <code>error</code> member) or carries one after its end, or a status says the reply is not complete. A missing or <code>null</code> optional field is still accepted. A compatible server or gateway that was loose about these now gets an error.</li>
      <li><strong><code>TCPSecureSocket-&gt;SetVerifyPeer(true)</code> answers for the process, not the connection.</strong> It returns false only in insecure test mode (<code>OBJECK_TLS_INSECURE_SKIP_VERIFY</code>), and true for a socket that failed to open, which used to return false. Use <code>IsOpen()</code> to tell whether a connection was made.</li>
+     <li><strong>The model cache checks what it serves.</strong> A file the Hub gives no hash for is refused, so a mirror that omits hashes no longer works. Offline, <code>HubClient</code> uses only a cached file it can check: one it has a record for, or a relative <code>huggingface_hub</code> symlink into the repository's own <code>blobs</code> folder, with no link or junction on the way. Run once online for files cached by an earlier release.</li>
      <li><strong>Compiler:</strong> <code>Parent(...)</code> inside a <code>function</code> is now a compile error. Before, the program compiled and was refused when it loaded.</li>
      <li><strong>Every <code>.obe</code> and <code>.obl</code> has to be compiled again: the file format changed.</strong> The declaration of an object, an array of objects and a function value now records its class or function type, and so does what a method returns; a generic class is recorded with its type arguments. A file of an earlier build is refused with <code>File layout mismatch</code>, as a file of an earlier release always was. Files grow by about 2%. The loader holds each value to its declaration (see Security).</li>
      <li><strong>Compiler: a call through an instance variable in a <code>function</code> is a compile error</strong> (<code>function : F() ~ Int { return @step(1); }</code>, "Cannot reference an instance variable from this context"), as any other use of one there was. It compiled, and read whatever instance the caller had.</li>
@@ -163,6 +164,45 @@
     </ul>
     <h3 id="fixed">Fixed</h3>
     <ul>
+     <li><code>Phi3Tokenizer</code> reads <code>merges</code> written as pairs, which it ignored, giving wrong token ids.</li>
+     <li><code>Phi3Tokenizer-&gt;Encode</code> no longer drops characters outside the vocabulary, newlines included, and <code>Decode</code> reads byte tokens as UTF-8. Token ids for such text change.</li>
+     <li><code>HubClient</code> checks a cached file again when its size or time changes, moves a revision's ref only after its files arrive, gives each download its own temporary file, and no longer sends the Hub token over <code>http://</code> unless <code>OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1</code>.</li>
+     <li>Replaying an agent tape with a different OpenAI reasoning effort is now a mismatch. Older tapes still replay.</li>
+     <li>HTTP retries after 429 or 503 are now counted and visible (<code>GetHttpRetries</code>, traces and tapes).</li>
+     <li>The agent backends refuse reply text that isn't a string and <code>tool_calls</code> that isn't a list, and no longer run a tool with <code>{}</code> when its arguments have the wrong type. <code>AnthropicBackend</code> refuses a reply that isn't a message, and the Anthropic stream fails on data that isn't an object.</li>
+     <li><code>GeminiBackend</code> refuses a reply whose <code>content</code> isn't an object or whose <code>parts</code> isn't a list, which it read as an empty answer.</li>
+     <li>The agent backends refuse a reply with something that isn't an object among its content blocks, candidates, parts or tool calls, instead of reading it as an empty or complete answer.</li>
+     <li>A tool no longer runs when its arguments arrive in the wrong form: an object for <code>OpenAIBackend</code>, a string for <code>OllamaBackend</code>.</li>
+     <li><code>OllamaBackend</code> and <code>API.Ollama</code> refuse a whole reply that says it isn't done.</li>
+     <li><code>GetHttpRetries</code> on a backend reports the calling thread's last call.</li>
+     <li>A tool no longer runs when an OpenAI, Anthropic or Ollama reply leaves its arguments out.</li>
+     <li>A reply with no text, tool call or reason for ending is refused, not read as an empty answer, and a negative token count no longer lowers what a budget has been charged.</li>
+     <li>The Anthropic stream fails on an empty event with no name or type.</li>
+     <li><code>OBJECK_TLS_INSECURE_ALLOW_API_KEYS</code> allows a key only when it is <code>1</code>; <code>10</code> and the like did too.</li>
+     <li><code>GetToFile</code> reports a failed final write instead of success.</li>
+     <li>The agent backends refuse a tool call whose id or name is missing, empty or not a string, or whose type isn't <code>function</code>; <code>"id": 42</code> was run as <code>"42"</code>.</li>
+     <li>A reply that says it stopped to call a tool but holds no call is now an error.</li>
+     <li>The OpenAI, Anthropic and Gemini libraries refuse more replies that held nothing and read as empty answers, and a Gemini function call with an empty name.</li>
+     <li><code>HubClient</code> writes a ref only under a lock shared between processes, so a slower download can't move it back. A call that has to move it and can't take the lock now fails.</li>
+     <li><code>Phi3Tokenizer-&gt;Encode</code> keeps a NUL and the text after it.</li>
+     <li><code>Phi3Tokenizer-&gt;Decode</code> keeps a NUL byte and the text after it instead of writing U+FFFD.</li>
+     <li><code>HubClient</code> no longer takes a ref lock from a running process on the same machine after ten minutes; the call fails and names the lock file. New <code>SetLockWait</code>. Downloads started at the same time no longer fail when they create the same cache folder.</li>
+     <li>A model reply with two tool calls under one id is refused instead of running both.</li>
+     <li>Gemini <code>FINISH_REASON_UNSPECIFIED</code> no longer counts as a finished reply.</li>
+     <li>HTTP retry counts are capped at 1,000,000; a larger count on a tape is reported as damage.</li>
+     <li>A tool call in a reply that isn't from the assistant (Gemini: the model) is refused.</li>
+     <li>A stream chunk or other object sent where a chat completion belongs is now an error.</li>
+     <li>Gemini tool calls no longer collide with made-up ids, and a Gemini-issued id is always sent back with its result. An empty <code>refusal</code> no longer counts as a filtered reply.</li>
+     <li><code>HubClient</code> releases on its next call a lock it could not release.</li>
+     <li>A paused Anthropic turn is no longer run or returned as an answer by the agent backend or <code>SendJson</code>, a Gemini reply with a rating marked blocked runs no tool, and Gemini <code>Chat</code> no longer keeps a stopped reply's unanswered function call in its history.</li>
+     <li>A Gemini reply whose prompt feedback holds a safety rating marked blocked runs no tool.</li>
+     <li>A <code>HubClient</code> call now fails, naming the file, if a file changes between its check and the end of the call.</li>
+     <li><code>Runtime-&gt;IsProcessAlive</code> no longer reports an ended, uncollected child as running on Linux and macOS.</li>
+     <li><code>Phi3Tokenizer-&gt;Encode</code> matches added tokens that contain a NUL.</li>
+     <li>Tool calls in a filtered, refused, blocked or cut-off model reply are no longer run, and one in a reply that stopped for an unrecognised reason is an error. Gemini automatic function calling runs no callback for such a reply. Anthropic <code>SendJson</code> returns <code>Nil</code> for one.</li>
+     <li><code>HubClient</code> refuses a file the Hub gives no hash for. It no longer deletes a rejected cached file, reserves temporary names exclusively, refuses an answer naming another commit than the one asked for, and takes one ref lock per repository.</li>
+     <li><code>GetToFile</code> replaces an existing file in one step.</li>
+     <li><code>Phi3Tokenizer</code> turns a character with missing byte tokens into the unknown token.</li>
      <li><strong>OpenAI retries and headers.</strong> A retry waits for what its own reply's <code>Retry-After</code> says, even while other threads make requests, and when the header spells the key. A short numeric key is no longer left in a response header that carries no count. <code>XmlElement</code> writes a reference to no XML character (<code>&amp;#0;</code>) as text, and keeps the spaces around an attribute value. A <code>Retry-After</code> given as a date, as two values, or longer than the longest retry delay ends the retries.</li>
      <li><strong><code>Data.XML</code> wrote attribute values as they were given.</strong> A <code>"</code>, <code>&lt;</code> or bare <code>&amp;</code> set with <code>XmlAttribute-&gt;SetValue</code> made a document that no parser accepts; they are now written as <code>&amp;quot;</code>, <code>&amp;lt;</code> and <code>&amp;amp;</code>. A value that already holds a reference, such as <code>&amp;amp;</code> or <code>&amp;#x20;</code>, is written as it is. Earlier releases have it too.</li>
      <li><strong><code>TaskScope-&gt;FirstError()</code> always returned <code>Nil</code>.</strong> It now returns the first finished task result, in spawn order, that is a <code>TaskError</code>, and <code>Nil</code> when there is none. Earlier releases have it too.</li>
