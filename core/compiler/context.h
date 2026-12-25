@@ -561,6 +561,7 @@ std::vector<std::wstring> alt_error_method_names;
 
   // string encodes type
   const std::wstring EncodeType(Type* type);
+  std::wstring EncodeResolvedGenerics(Type* type);
 
   // resolves type reference for class or enum
   inline bool ResolveClassEnumType(Type* type) {

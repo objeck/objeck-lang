@@ -164,6 +164,8 @@
     </ul>
     <h3 id="fixed">Fixed</h3>
     <ul>
+     <li><strong>A library method's generic types keep their full names.</strong> A program using two libraries with a class of the same short name, such as <code>ToolCall</code>, could compile and then fail to load.</li>
+     <li><strong>Across libraries:</strong> an alias with a type argument can be used from another library, a function reference whose return type has one now matches, a <code>Result&lt;T&gt;</code> can be assigned to its base type, and a downcast to a class from another library is accepted.</li>
      <li><code>Phi3Tokenizer</code> reads <code>merges</code> written as pairs, which it ignored, giving wrong token ids.</li>
      <li><code>Phi3Tokenizer-&gt;Encode</code> no longer drops characters outside the vocabulary, newlines included, and <code>Decode</code> reads byte tokens as UTF-8. Token ids for such text change.</li>
      <li><code>HubClient</code> checks a cached file again when its size or time changes, moves a revision's ref only after its files arrive, gives each download its own temporary file, and no longer sends the Hub token over <code>http://</code> unless <code>OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1</code>.</li>
@@ -369,6 +371,7 @@
     </ul>
     <h3 id="known-limitations-of-the-compiler">Known limitations of the compiler</h3>
     <ul>
+     <li>No lambda or function reference satisfies a function type whose parameter has a type argument, such as <code>(Vector&lt;Thing&gt;) ~ Thing</code>.</li>
      <li><code>??</code> on a plain <code>Int</code>, <code>Float</code>, <code>Bool</code> or enum value, with no <code>?-&gt;</code> before it, takes the default when the value is 0 or false.</li>
      <li>A cast of a <code>Bool</code> to <code>Int</code>, <code>Char</code> or <code>Byte</code> is accepted on the result of a chained call and of a <code>??</code>, and refused elsewhere; one of an enum value to <code>Bool</code> is accepted on a variable and refused on a call's result.</li>
      <li>The condition of a <code>?:</code> may be an <code>Int</code> or an object as well as a <code>Bool</code>.</li>

@@ -2800,7 +2800,9 @@ namespace frontend {
 
     std::wstring EncodeUserType(Type* type);
 
-    std::wstring EncodeGenerics(Type* type);
+    // the type arguments of 'type'; by their full names when given the class the
+    // method is declared in, as written otherwise
+    std::wstring EncodeGenerics(Type* type, Class* klass, ParsedProgram* program, Linker* linker);
 
     std::wstring ReplaceSubstring(std::wstring s, const std::wstring f, const std::wstring &r) {
       const size_t index = s.find(f);

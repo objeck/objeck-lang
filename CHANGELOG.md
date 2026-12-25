@@ -180,6 +180,11 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **A library method's generic types keep their full names.** A program using two libraries with a class
+  of the same short name, such as `ToolCall`, could compile and then fail to load.
+- **Across libraries:** an alias with a type argument can be used from another library, a function
+  reference whose return type has one now matches, a `Result<T>` can be assigned to its base type, and
+  a downcast to a class from another library is accepted.
 - `Phi3Tokenizer` reads `merges` written as pairs, which it ignored, giving wrong token ids.
 - `Phi3Tokenizer->Encode` no longer drops characters outside the vocabulary, newlines included, and
   `Decode` reads byte tokens as UTF-8. Token ids for such text change.
@@ -554,6 +559,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Known limitations of the compiler
 
+- No lambda or function reference satisfies a function type whose parameter has a type argument, such as
+  `(Vector<Thing>) ~ Thing`.
 - `??` on a plain `Int`, `Float`, `Bool` or enum value, with no `?->` before it, takes the default when the value is 0 or false.
 - A cast of a `Bool` to `Int`, `Char` or `Byte` is accepted on the result of a chained call and of a `??`, and refused elsewhere; one of an enum value to `Bool` is accepted on a variable and refused on a call's result.
 - The condition of a `?:` may be an `Int` or an object as well as a `Bool`.

@@ -9588,7 +9588,10 @@ void ContextAnalyzer::AnalyzeFunctionReference(Class* klass, MethodCall* method_
     }
     else if(rtrn_type->GetType() == CLASS_TYPE) {
       if(ResolveClassEnumType(rtrn_type)) {
-        const std::wstring rtrn_encoded_name = L"o." + rtrn_type->GetName() + std::wstring(rtrn_type->GetDimension(), L'*');
+        // with its type arguments, as the method's signature has them: without,
+        // a reference to a function returning 'Vector<Thing>' never matched
+        const std::wstring rtrn_encoded_name = L"o." + rtrn_type->GetName() + EncodeResolvedGenerics(rtrn_type) +
+          std::wstring(rtrn_type->GetDimension(), L'*');
         if(rtrn_encoded_name != method->GetEncodedReturn()) {
           ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
         }
@@ -9649,7 +9652,10 @@ void ContextAnalyzer::AnalyzeFunctionReference(LibraryClass* klass, MethodCall* 
     }
     else if(rtrn_type->GetType() == CLASS_TYPE) {
       if(ResolveClassEnumType(rtrn_type)) {
-        const std::wstring rtrn_encoded_name = L"o." + rtrn_type->GetName() + std::wstring(rtrn_type->GetDimension(), L'*');
+        // with its type arguments, as the method's signature has them: without,
+        // a reference to a function returning 'Vector<Thing>' never matched
+        const std::wstring rtrn_encoded_name = L"o." + rtrn_type->GetName() + EncodeResolvedGenerics(rtrn_type) +
+          std::wstring(rtrn_type->GetDimension(), L'*');
         if(rtrn_encoded_name != method->GetEncodedReturn()) {
           ProcessError(static_cast<Expression*>(method_call), L"Mismatch function return types");
         }
@@ -11411,8 +11417,23 @@ void ContextAnalyzer::AnalyzeAssignmentBody(Assignment* assignment, StatementTyp
       }
     }
 
+    // A variable of another class that takes no type arguments -- the plain
+    // parent or an interface of a generic class, 's : Status := result' for a
+    // 'Result<T> from Status' -- has nothing to compare the value's arguments
+    // with; whether the classes fit is the cast check's, below. It was held to
+    // the value's argument count: "Generic size mismatch".
+    bool plain_other_class = false;
+    if(expression->GetEvalType() && expression->GetEvalType()->GetType() == CLASS_TYPE && variable->GetEntry() &&
+       variable->GetEntry()->GetType() && variable->GetEntry()->GetType()->GetType() == CLASS_TYPE &&
+       !variable->GetEntry()->GetType()->HasGenerics()) {
+      Type* declared_type = variable->GetEntry()->GetType();
+      Type* value_type = expression->GetEvalType();
+      plain_other_class = ResolveClassEnumType(declared_type) && ResolveClassEnumType(value_type) &&
+        declared_type->GetName() != value_type->GetName();
+    }
+
     // handle generics, update entry
-    if(expression->GetEvalType() && expression->GetEvalType()->HasGenerics() && variable->GetEntry() && variable->GetEntry()->GetType()) {
+    if(!plain_other_class && expression->GetEvalType() && expression->GetEvalType()->HasGenerics() && variable->GetEntry() && variable->GetEntry()->GetType()) {
       const std::vector<Type*> var_types = variable->GetEntry()->GetType()->GetGenerics();
       const std::vector <Type*> expr_types = expression->GetEvalType()->GetGenerics();
 
@@ -11438,7 +11459,7 @@ void ContextAnalyzer::AnalyzeAssignmentBody(Assignment* assignment, StatementTyp
         ProcessError(variable, L"Generic size mismatch, ensure calling parameters and generic types match");
       }
     }
-    else if(expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->HasConcreteTypes()) {
+    else if(!plain_other_class && expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->HasConcreteTypes()) {
       MethodCall* mthd_call = static_cast<MethodCall*>(expression);
       if(variable->GetEntry()->GetType()) {
         const std::vector<Type*> var_types = variable->GetEntry()->GetType()->GetGenerics();
@@ -14963,6 +14984,30 @@ bool ContextAnalyzer::ValidUpCast(const std::wstring& to, LibraryClass* from_kla
     }
   }
 
+  // The target's own ancestors. The lists below hold this class's children in
+  // its OWN library and its direct children in the program, so a class derived
+  // from it in another library was not found, and 'model->As(Other.EchoModel)'
+  // was "Invalid cast between classes" though EchoModel is a Model.
+  {
+    Class* to_klass = program->GetClass(to);
+    LibraryClass* to_lib_klass = to_klass ? nullptr : linker->SearchClassLibraries(to, program->GetLibUses());
+    while(to_klass || to_lib_klass) {
+      if((to_klass ? to_klass->GetName() : to_lib_klass->GetName()) == from_klass->GetName()) {
+        return true;
+      }
+
+      if(to_klass) {
+        to_lib_klass = to_klass->GetParent() ? nullptr : to_klass->GetLibraryParent();
+        to_klass = to_klass->GetParent();
+      }
+      else {
+        const std::wstring parent_name = to_lib_klass->GetParentName();
+        to_lib_klass = parent_name.empty() || parent_name == to_lib_klass->GetName() ? nullptr :
+          linker->SearchClassLibraries(parent_name, program->GetLibUses());
+      }
+    }
+  }
+
   // program updates
   std::vector<LibraryClass*> children = from_klass->GetLibraryChildren();
   for(size_t i = 0; i < children.size(); ++i) {
@@ -15072,6 +15117,30 @@ std::wstring ContextAnalyzer::GetProgramOrLibraryClassName(const std::wstring& n
   }
 
   return n;
+}
+
+// the type arguments of a resolved type, '<A|B<C>>', as Method::EncodeGenerics
+// writes them in a signature; empty when the type has none
+std::wstring ContextAnalyzer::EncodeResolvedGenerics(Type* type)
+{
+  if(!type || !type->HasGenerics()) {
+    return L"";
+  }
+
+  std::wstring name = L"<";
+  const std::vector<Type*> generic_types = type->GetGenerics();
+  for(size_t i = 0; i < generic_types.size(); ++i) {
+    Type* generic_type = generic_types[i];
+    ResolveClassEnumType(generic_type);
+    name += generic_type->GetName();
+    name += EncodeResolvedGenerics(generic_type);
+    if(i + 1 < generic_types.size()) {
+      name += L'|';
+    }
+  }
+  name += L'>';
+
+  return name;
 }
 
 const std::wstring ContextAnalyzer::EncodeType(Type* type)

@@ -1309,6 +1309,33 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_lib_generic_chain.py "$BIN"
 
+    # A library's signatures carry their type arguments by full name. Written as
+    # the source spelled them ('Vector<ToolCall>'), a program resolved them
+    # through its own uses, and another library's ToolCall took their place:
+    # the program failed to compile, or compiled and failed the loader's check.
+    # Two libraries with one class name are needed to show it, so this builds them.
+    - name: a library's type arguments name its own classes (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_lib_generic_arg_bundle.py "$BIN"
+
+    # A non-public virtual method overridden from a second library, a generic
+    # class over a plain base with a nested generic as its argument, an
+    # interface implemented in another library and held in collections, and a
+    # base-typed return whose class is in a third library, downcast included.
+    - name: virtual, generic and interface types across three libraries (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_lib_cross_library.py "$BIN"
+
     # A primitive is boxed and a holder unboxed to fit a parameter, and the method
     # that fits best is called. A library's methods are matched and ranked by the
     # analyzer's library path, from the signatures in the .obl; this builds a library

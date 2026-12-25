@@ -1196,6 +1196,22 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python check_lib_generic_chain.py "%BIN%"
 
+    - name: a library's type arguments name its own classes (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_lib_generic_arg_bundle.py "%BIN%"
+
+    - name: virtual, generic and interface types across three libraries (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_lib_cross_library.py "%BIN%"
+
     # A primitive is boxed and a holder unboxed to fit a parameter, and the method
     # that fits best is called. A library's methods are matched and ranked by the
     # analyzer's library path, from the signatures in the .obl; this builds a library
