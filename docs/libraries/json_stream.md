@@ -189,12 +189,11 @@ $ obr cut_off.obe
 [
 1
 2
->>> (1,6) unexpected end of input, expected ',' or ']' <<<
 refused: unexpected end of input, expected ',' or ']'
 ```
 
-The `>>> ... <<<` line, with the line and column, is printed by the parser itself; `GetError()` gives the
-reason without it. `SetMaxLineSize` changes the longest line the parser accepts, 16 MiB by default.
+The parser prints nothing of its own: `GetError()` gives the reason, and `GetErrorLine()` and
+`GetErrorColumn()` give where it was found. `SetMaxLineSize` changes the longest line the parser accepts, 16 MiB by default.
 
 ## Main classes
 

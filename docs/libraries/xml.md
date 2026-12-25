@@ -118,9 +118,8 @@ class Write {
     item->AddAttribute(XmlAttribute->New("qty", "2"));
     # SetEncodedContent escapes <, > and & for you
     item->SetEncodedContent("nuts & bolts");
-    # an attribute value is written as given, so encode it yourself
-    note := XmlElement->EncodeText("say \"when\"");
-    item->AddAttribute(XmlAttribute->New("note", note));
+    # an attribute value is escaped as the element is written
+    item->AddAttribute(XmlAttribute->New("note", "say \"when\""));
     order->AddChild(item);
 
     builder->ToString()->PrintLine();
@@ -134,8 +133,9 @@ $ obr write.obe
 <order><item qty="2" note="say &quot;when&quot;">nuts &amp; bolts</item></order>
 ```
 
-`SetEncodedContent` escapes text for you. `SetContent` and attribute values are written exactly as given,
-so pass untrusted text through `XmlElement->EncodeText`. `GetDecodedContent` and `GetDecodedValue` reverse
+`SetEncodedContent` escapes text for you, and attribute values are escaped as the element is written; a
+reference XML already knows, such as `&amp;`, is left as it is. `SetContent` writes content exactly as
+given, so pass untrusted text to `SetEncodedContent`. `GetDecodedContent` and `GetDecodedValue` reverse
 the escaping when reading.
 
 ## Main classes

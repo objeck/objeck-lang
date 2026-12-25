@@ -82,7 +82,13 @@ class Tasks {
     };
 
     # keep the index between runs
-    pipeline->GetIndex()->Store("docs.idx");
+    built := pipeline->GetIndex();
+    if(built = Nil) {
+      # there is no index until something has been added
+      "nothing to keep: put some text in {$path}"->PrintLine();
+      return;
+    };
+    built->Store("docs.idx");
     index := RagIndex->Load("docs.idx");
     again := RagPipeline->New(RagHashEmbedder->New(512), RagStubGenerator->New());
     again->SetIndex(index);
@@ -139,7 +145,7 @@ To run it, start [Ollama](https://ollama.com) and fetch the two models with `oll
 
 ```text
 $ obr real.obe
-embedder: no response from http://localhost:11434/api/embed: the reply held no valid HTTP status line
+embedder: no response from http://localhost:11434/api/embed: could not connect to localhost:11434: No connection could be made because the target machine actively refused it.
 ```
 
 | Adapter | Turns text into vectors | Writes the answer | Needs |

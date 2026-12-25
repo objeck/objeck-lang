@@ -171,7 +171,7 @@ class AskLocal {
 ```text
 $ obc -src model.obs -lib llm_util,json,regex,gen_collect,ollama,net,cipher,misc
 $ obr model.obe
-no answer: the chat backend failed: no response from http://localhost:11434/api/generate: the reply held no valid HTTP status line
+no answer: the chat backend failed: no response from http://localhost:11434/api/generate: could not connect to localhost:11434: No connection could be made because the target machine actively refused it.
 ```
 
 That is without an Ollama server running. With one, the program prints the JSON object.

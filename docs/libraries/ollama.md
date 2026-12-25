@@ -50,7 +50,7 @@ class AskOllama {
 $ obc -src ollama.obs -lib ollama,net,json,cipher,misc
 $ obr ollama.obe
 request: {"messages":[{"content":"Answer briefly.","role":"system"},{"content":"In one sentence, why is the sky blue?","role":"user"}],"model":"llama3.2","stream":false}
-no reply: no response from http://localhost:11434/api/chat: the reply held no valid HTTP status line
+no reply: no response from http://localhost:11434/api/chat: could not connect to localhost:11434: No connection could be made because the target machine actively refused it.
 ```
 
 That is the output with no Ollama server running: the request, then the reason there was no reply. With a server, the second line is the model's answer, worded differently each run.
