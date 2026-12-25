@@ -31,7 +31,59 @@
 
 #include "types.h"
 
+#if defined(_WIN64)
+// declared here: the names <windows.h> defines clash with the compiler's
+extern "C" __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(unsigned long long* low, unsigned long long* high);
+#elif defined(__APPLE__) || defined(__GLIBC__)
+#include <pthread.h>
+#endif
+
 using namespace frontend;
+
+const wchar_t* const STACK_IS_LOW_MESSAGE =
+  L"Nesting is too deep: this expression has more operators, calls or parentheses inside each other than the compiler can hold"
+  L"\n\tSplit it into several statements or temporary variables";
+
+/****************************
+ * The lowest address of this
+ * thread's stack, or 0 where
+ * it cannot be asked for
+ ****************************/
+static size_t StackLowAddress()
+{
+#if defined(_WIN64)
+  unsigned long long low = 0;
+  unsigned long long high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  return static_cast<size_t>(low);
+#elif defined(__APPLE__)
+  const size_t high = reinterpret_cast<size_t>(pthread_get_stackaddr_np(pthread_self()));
+  const size_t size = pthread_get_stacksize_np(pthread_self());
+  return high > size ? high - size : 0;
+#elif defined(__GLIBC__)
+  pthread_attr_t attrs;
+  if(pthread_getattr_np(pthread_self(), &attrs)) {
+    return 0;
+  }
+  void* low = nullptr;
+  size_t size = 0;
+  const bool is_known = !pthread_attr_getstack(&attrs, &low, &size);
+  pthread_attr_destroy(&attrs);
+  return is_known ? reinterpret_cast<size_t>(low) : 0;
+#else
+  return 0;
+#endif
+}
+
+bool StackIsLow()
+{
+  // the largest leaf (a cast's messages) takes 10 KB, and the guard pages are part of what is counted
+  static const size_t STACK_RESERVED = 128 * 1024;
+  static thread_local const size_t low = StackLowAddress();
+
+  const char marker = 0;
+  return low && reinterpret_cast<size_t>(&marker) < low + STACK_RESERVED;
+}
 
 /****************************
  * TypeFactory class

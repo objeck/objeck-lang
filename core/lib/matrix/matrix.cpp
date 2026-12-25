@@ -121,7 +121,8 @@ extern "C" {
 #endif
   void ml_matrix_add_scalar_matrix(VMContext& context) {
     const double value = APITools_GetFloatValue(context, 1);
-    size_t* matrix_obj = APITools_GetObjectValue(context, 2); // pointer to 'FloatMatrixRef'
+    APITOOLS_ARGS_OK;
+    APITOOLS_ARRAY_REF(matrix_obj, 2, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatMatrixRef'
 
     // create matrix from 2d double array
     if(!matrix_obj || !(*matrix_obj)) {
@@ -147,8 +148,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void ml_matrix_add_matrix_scalar(VMContext& context) {
-    size_t* matrix_obj = APITools_GetObjectValue(context, 1); // pointer to 'FloatMatrixRef'
+    APITOOLS_ARRAY_REF(matrix_obj, 1, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatMatrixRef'
     const double value = APITools_GetFloatValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     // create matrix from 2d double array
     if(!matrix_obj || !(*matrix_obj)) {
@@ -174,16 +176,16 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void ml_matrix_add_matrix_matrix(VMContext& context) {
-    size_t* lhs_matrix_obj = APITools_GetObjectValue(context, 1); // pointer to 'FloatArrayRef'
-    size_t* lhs_data_ptr = (size_t*)*lhs_matrix_obj; // pointer to double array
+    APITOOLS_ARRAY_REF(lhs_matrix_obj, 1, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatArrayRef'
+    size_t* lhs_data_ptr = lhs_matrix_obj ? (size_t*)*lhs_matrix_obj : nullptr; // pointer to double array
     Eigen::MatrixXd lhs_matrix = PtrToMatrix(lhs_data_ptr);
     if(!lhs_matrix.size()) {
       APITools_SetObjectValue(context, 0, 0);
       return;
     }
 
-    size_t* rhs_matrix_obj = APITools_GetObjectValue(context, 2); // pointer to 'FloatArrayRef'
-    size_t* rhs_data_ptr = (size_t*)*rhs_matrix_obj; // pointer to double array
+    APITOOLS_ARRAY_REF(rhs_matrix_obj, 2, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatArrayRef'
+    size_t* rhs_data_ptr = rhs_matrix_obj ? (size_t*)*rhs_matrix_obj : nullptr; // pointer to double array
     Eigen::MatrixXd rhs_matrix = PtrToMatrix(rhs_data_ptr);
     if(!rhs_matrix.size()) {
       APITools_SetObjectValue(context, 0, 0);
@@ -211,7 +213,8 @@ extern "C" {
 #endif
   void ml_matrix_sub_scalar_matrix(VMContext& context) {
     const double value = APITools_GetFloatValue(context, 1);
-    size_t* matrix_obj = APITools_GetObjectValue(context, 2); // pointer to 'FloatMatrixRef'
+    APITOOLS_ARGS_OK;
+    APITOOLS_ARRAY_REF(matrix_obj, 2, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatMatrixRef'
 
     // create matrix from 2d double array
     if(!matrix_obj || !(*matrix_obj)) {
@@ -237,8 +240,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void ml_matrix_sub_matrix_scalar(VMContext& context) {
-    size_t* matrix_obj = APITools_GetObjectValue(context, 1); // pointer to 'FloatMatrixRef'
+    APITOOLS_ARRAY_REF(matrix_obj, 1, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatMatrixRef'
     const double value = APITools_GetFloatValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     // create matrix from 2d double array
     if(!matrix_obj || !(*matrix_obj)) {
@@ -264,23 +268,23 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void ml_matrix_sub_matrix_matrix(VMContext& context) {
-    size_t* lhs_matrix_obj = APITools_GetObjectValue(context, 1); // pointer to 'FloatArrayRef'
-    size_t* lhs_data_ptr = (size_t*)*lhs_matrix_obj; // pointer to double array
+    APITOOLS_ARRAY_REF(lhs_matrix_obj, 1, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatArrayRef'
+    size_t* lhs_data_ptr = lhs_matrix_obj ? (size_t*)*lhs_matrix_obj : nullptr; // pointer to double array
     Eigen::MatrixXd lhs_matrix = PtrToMatrix(lhs_data_ptr);
     if(!lhs_matrix.size()) {
       APITools_SetObjectValue(context, 0, 0);
       return;
     }
 
-    size_t* rhs_matrix_obj = APITools_GetObjectValue(context, 2); // pointer to 'FloatArrayRef'
-    size_t* rhs_data_ptr = (size_t*)*rhs_matrix_obj; // pointer to double array
+    APITOOLS_ARRAY_REF(rhs_matrix_obj, 2, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatArrayRef'
+    size_t* rhs_data_ptr = rhs_matrix_obj ? (size_t*)*rhs_matrix_obj : nullptr; // pointer to double array
     Eigen::MatrixXd rhs_matrix = PtrToMatrix(rhs_data_ptr);
     if(!rhs_matrix.size()) {
       APITools_SetObjectValue(context, 0, 0);
       return;
     }
 
-    if(lhs_matrix.cols() != rhs_matrix.cols() || lhs_matrix.cols() != rhs_matrix.cols()) {
+    if(lhs_matrix.rows() != rhs_matrix.rows() || lhs_matrix.cols() != rhs_matrix.cols()) {
       APITools_SetObjectValue(context, 0, 0);
       return;
     }
@@ -301,7 +305,8 @@ extern "C" {
 #endif
   void ml_matrix_mul_scalar_matrix(VMContext& context) {
     const double value = APITools_GetFloatValue(context, 1);
-    size_t* matrix_obj = APITools_GetObjectValue(context, 2); // pointer to 'FloatMatrixRef'
+    APITOOLS_ARGS_OK;
+    APITOOLS_ARRAY_REF(matrix_obj, 2, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatMatrixRef'
 
     // create matrix from 2d double array
     if(!matrix_obj || !(*matrix_obj)) {
@@ -327,8 +332,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void ml_matrix_mul_matrix_scalar(VMContext& context) {
-    size_t* matrix_obj = APITools_GetObjectValue(context, 1); // pointer to 'FloatMatrixRef'
+    APITOOLS_ARRAY_REF(matrix_obj, 1, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatMatrixRef'
     const double value = APITools_GetFloatValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     // create matrix from 2d double array
     if(!matrix_obj || !(*matrix_obj)) {
@@ -354,16 +360,16 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void ml_matrix_dot_matrix_matrix(VMContext& context) {
-    size_t* lhs_matrix_obj = APITools_GetObjectValue(context, 1); // pointer to 'FloatArrayRef'
-    size_t* lhs_data_ptr = (size_t*)*lhs_matrix_obj; // pointer to double array
+    APITOOLS_ARRAY_REF(lhs_matrix_obj, 1, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatArrayRef'
+    size_t* lhs_data_ptr = lhs_matrix_obj ? (size_t*)*lhs_matrix_obj : nullptr; // pointer to double array
     Eigen::MatrixXd lhs_matrix = PtrToMatrix(lhs_data_ptr);
     if(!lhs_matrix.size()) {
       APITools_SetObjectValue(context, 0, 0);
       return;
     }
 
-    size_t* rhs_matrix_obj = APITools_GetObjectValue(context, 2); // pointer to 'FloatArrayRef'
-    size_t* rhs_data_ptr = (size_t*)*rhs_matrix_obj; // pointer to double array
+    APITOOLS_ARRAY_REF(rhs_matrix_obj, 2, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatArrayRef'
+    size_t* rhs_data_ptr = rhs_matrix_obj ? (size_t*)*rhs_matrix_obj : nullptr; // pointer to double array
     Eigen::MatrixXd rhs_matrix = PtrToMatrix(rhs_data_ptr);
     if(!rhs_matrix.size()) {
       APITools_SetObjectValue(context, 0, 0);
@@ -391,7 +397,8 @@ extern "C" {
 #endif
   void ml_matrix_div_scalar_matrix(VMContext& context) {
     const double value = APITools_GetFloatValue(context, 1);
-    size_t* matrix_obj = APITools_GetObjectValue(context, 2); // pointer to 'FloatMatrixRef'
+    APITOOLS_ARGS_OK;
+    APITOOLS_ARRAY_REF(matrix_obj, 2, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatMatrixRef'
 
     // create matrix from 2d double array
     if(!matrix_obj || !(*matrix_obj)) {
@@ -417,8 +424,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void ml_matrix_div_matrix_scalar(VMContext& context) {
-    size_t* matrix_obj = APITools_GetObjectValue(context, 1); // pointer to 'FloatMatrixRef'
+    APITOOLS_ARRAY_REF(matrix_obj, 1, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatMatrixRef'
     const double value = APITools_GetFloatValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     // create matrix from 2d double array
     if(!matrix_obj || !(*matrix_obj)) {
@@ -448,8 +456,8 @@ extern "C" {
 #endif
   void ml_matrix_transpose(VMContext& context) {
     try {
-      size_t* lhs_matrix_obj = APITools_GetObjectValue(context, 1); // pointer to 'FloatArrayRef'
-      size_t* lhs_data_ptr = (size_t*)*lhs_matrix_obj; // pointer to double array
+      APITOOLS_ARRAY_REF(lhs_matrix_obj, 1, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatArrayRef'
+      size_t* lhs_data_ptr = lhs_matrix_obj ? (size_t*)*lhs_matrix_obj : nullptr; // pointer to double array
       Eigen::MatrixXd lhs_matrix = PtrToMatrix(lhs_data_ptr);
       if(!lhs_matrix.size()) {
         APITools_SetObjectValue(context, 0, 0);
@@ -483,7 +491,7 @@ extern "C" {
       __declspec(dllexport)
 #endif
   void ml_matrix_inverse(VMContext& context) {
-    size_t* lhs_matrix_obj = APITools_GetObjectValue(context, 1); // pointer to 'FloatArrayRef'
+    APITOOLS_ARRAY_REF(lhs_matrix_obj, 1, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatArrayRef'
     if(!lhs_matrix_obj || !(*lhs_matrix_obj)) {
       APITools_SetObjectValue(context, 0, 0);
       return;
@@ -518,7 +526,7 @@ extern "C" {
 #endif
   void ml_matrix_solve_matrix_matrix(VMContext& context)
   {
-    size_t* lhs_matrix_obj = APITools_GetObjectValue(context, 1); // pointer to 'FloatArrayRef'
+    APITOOLS_ARRAY_REF(lhs_matrix_obj, 1, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatArrayRef'
     if(!lhs_matrix_obj || !(*lhs_matrix_obj)) {
       APITools_SetObjectValue(context, 0, 0);
       return;
@@ -530,7 +538,7 @@ extern "C" {
       return;
     }
 
-    size_t* rhs_matrix_obj = APITools_GetObjectValue(context, 2); // pointer to 'FloatArrayRef'
+    APITOOLS_ARRAY_REF(rhs_matrix_obj, 2, APITOOLS_FLOAT_MATRIX); // pointer to 'FloatArrayRef'
     if(!rhs_matrix_obj || !(*rhs_matrix_obj)) {
       std::wcerr << L">>> Attempting to dereference a 'Nil' memory element <<<" << std::endl;
       return;
@@ -558,8 +566,10 @@ extern "C" {
       rtrn_ptr[i] = coeffs(i);
     }
 
-    size_t* rtrn_obj = APITools_GetObjectValue(context, 0); // pointer to 'FloatArrayRef'
-    rtrn_obj[0] = (size_t)rtrn_array;
+    APITOOLS_ARRAY_REF(rtrn_obj, 0, APITOOLS_FLOAT_ARRAY); // pointer to 'FloatArrayRef'
+    if(rtrn_obj) {
+      rtrn_obj[0] = (size_t)rtrn_array;
+    }
     APITools_SetObjectValue(context, 0, rtrn_obj);
   }
 }
@@ -592,6 +602,11 @@ Eigen::MatrixXd PtrToMatrix(size_t* matrix_data_ptr)
 
 size_t* MatrixToPtr(Eigen::MatrixXd& matrix, size_t* matrix_data_ptr, VMContext& context)
 {
+  // no source matrix to take the dimensions from: the callers have rejected it already
+  if(!matrix_data_ptr) {
+    return nullptr;
+  }
+
   const size_t array_dim = matrix_data_ptr[1];
 
   size_t* output_ptr = APITools_MakeFloatMatrix(context, matrix.rows(), matrix.cols());
@@ -599,8 +614,10 @@ size_t* MatrixToPtr(Eigen::MatrixXd& matrix, size_t* matrix_data_ptr, VMContext&
 
   // copy results to output matrix
   Eigen::Map<ObjkMatrix>(output_values, matrix.rows(), matrix.cols()) = matrix;
-  size_t* result_obj = APITools_GetObjectValue(context, 0);
-  result_obj[0] = (size_t)output_ptr;
+  size_t* result_obj = APITools_GetArrayRef(context, 0, APITOOLS_FLOAT_MATRIX);
+  if(result_obj) {
+    result_obj[0] = (size_t)output_ptr;
+  }
 
   return result_obj;
 }

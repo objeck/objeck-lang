@@ -1,0 +1,18 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (11,10): 'sample' is only meaningful in the body of a 'model'
+# EXPECT_ERROR_COUNT: 1
+#~
+'sample' is a keyword only in a model's body; in an ordinary function it is refused with the way to write it.
+~#
+use System.AI;
+
+class Helper {
+	function : Flip() ~ Bool {
+		return sample Bernoulli(0.5);
+	}
+}
+
+class BadModelSampleOutside {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

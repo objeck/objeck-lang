@@ -17,7 +17,7 @@ What it covers, against a real process:
   cancelled, with its progress notifications and no reply; a message of a
   megabyte in each direction and one over the limit; blank lines, CRLF line
   endings and non-ASCII text; that standard output carries nothing but JSON-RPC;
-  that the server ends when standard input does; and the Objeck client library
+  that the server ends when standard input does, and says so when it cannot be read; and the Objeck client library
   against the same server (the round trip in one run).
 
 What an independent review of the library found, each against a real process:
@@ -382,6 +382,38 @@ def utf16_cut(w, init, check):
     check("and the server still ends cleanly", status == 0, status)
 
 
+def unreadable_input(obr, obe, env, work, check):
+    """A read of standard input that fails is an error, not the end of it."""
+    path = os.path.join(work, "write_only.txt")
+    with open(path, "wb") as stdin:
+        p = subprocess.run([obr, obe, "--stdio"], stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=env, cwd=work, timeout=60)
+    said = p.stderr.decode("utf-8", "replace")
+    check("a standard input that cannot be read is reported on standard error",
+          "standard input could not be read" in said and p.stdout == b"", (p.returncode, p.stdout, said))
+
+    p = subprocess.run([obr, obe, "--stdio"], input=b"", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       env=env, cwd=work, timeout=60)
+    check("one that has ended is not", b"could not be read" not in p.stderr, p.stderr)
+
+    # A terminal whose other side goes away is a read error on Linux. The request before it has no
+    # line end: complete as it looks, it is what came of a line that was cut.
+    if sys.platform.startswith("linux"):
+        import pty, tty
+        parent, child = pty.openpty()
+        tty.setraw(child)
+        proc = subprocess.Popen([obr, obe, "--stdio"], stdin=child, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=env, cwd=work)
+        os.close(child)
+        os.write(parent, b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n{"jsonrpc":"2.0","id":2,"method":"ping"}')
+        first = proc.stdout.readline()
+        time.sleep(1)
+        os.close(parent)
+        out, err = proc.communicate(timeout=60)
+        check("a request before a failed read is answered", b'"id":1' in first.replace(b" ", b""), first)
+        check("a request that a failed read cut is not", out == b"" and b"could not be read" in err, (out, err))
+
+
 def main():
     if len(sys.argv) != 2:
         print(__doc__)
@@ -456,6 +488,14 @@ def main():
         s.send_raw(b'{"jsonrpc":"2.0","id":30,"method":"ping"\n')
         r = s.recv()
         check("truncated JSON is a parse error", r and r["error"]["code"] == -32700, r)
+        s.send_raw(b'{"jsonrpc":"2.0","id":41,"method":"ping"}\0 and more\n')
+        r = s.recv()
+        check("a NUL does not end a line early: a parse error", r and r.get("error", {}).get("code") == -32700 and r["id"] is None, r)
+        if os.name != "nt":
+            # (a Windows VM is handed text, in which such a byte is U+FFFD)
+            s.send_raw(b'{"jsonrpc":"2.0","id":42,"method":"ping","params":{"a":"\xff"}}\n')
+            r = s.recv()
+            check("bytes that are not UTF-8 are a parse error", r and r.get("error", {}).get("code") == -32700 and r["id"] is None, r)
         s.send_raw(b"42\n")
         r = s.recv()
         check("a number is an invalid request", r and r["error"]["code"] == -32600, r)
@@ -562,6 +602,8 @@ def main():
         # ---- what an independent review found ----
         review_stdio(obr, obe, env, work, init, check)
         review_http(obr, obe, env, work, init, check)
+
+        unreadable_input(obr, obe, env, work, check)
 
         # ---- the Objeck client against the same server, run once per request ----
         command = '"%s" "%s" --stdio' % (obr, obe)

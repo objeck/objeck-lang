@@ -25,11 +25,11 @@ neither.
    write any file the process can, open sockets, run shell commands
    (`TrapProcessor::SysCmd` passes its argument to `_wsystem`/`system`,
    `core/vm/common.cpp:4195-4213`), and load native code: `DllProxy->New(name)`
-   appends `name` to the native library directory with no check for path
-   separators and loads the result (`StackInterpreter::SharedLibraryLoad`,
-   `core/vm/interpreter.cpp:3080-3132` for `LoadLibraryW`, `:3198` for
-   `dlopen`), so a name with `../` in it loads any file the process can read
-   that carries the platform's library suffix, which the VM appends. A native library runs in-process with no restriction at
+   loads the file of that name in the native library directory
+   (`StackInterpreter::SharedLibraryLoad`, `core/vm/interpreter.cpp`). A name with
+   `/`, `\` or `..` in it is a runtime error, so the file cannot be one of another
+   directory; that any file placed there loads, whatever its name starts with, is by
+   design. A native library runs in-process with no restriction at
    all (see [native_interface.md](native_interface.md)).
 2. **By lying.** An `.obe` that was not produced by `obc` -- or was edited after
    -- can contain instructions the compiler never emits. The interpreter trusts
@@ -109,17 +109,18 @@ standard libraries; a quarter are compiled again with `-debug`) all pass.
 | a method begins with one store for each parameter word, and its parameter count is the words its name spells; the start method takes one | the JIT compiles that prologue without looking at the instructions; callers push by the count |
 | `JMP`'s condition is -1, 0 or 1; `DYN_MTHD_CALL`'s parameter count is not negative and its return type is a `MemoryType` | |
 | a class's instance size covers its instance declarations | the collector walks an object by its class's declarations |
-| a Float is not read from or stored to a local declared a reference or a function value, nor an integer from a Float local; `LOAD_FUNC_VAR` and `STOR_FUNC_VAR` name a local declared a function value; a word of the frame that no declaration covers is not read through as a reference | the collector reads a reference's word as an address and a function value's two words as an id and a closure, and neither marks nor moves an undeclared word (a local's id changed from 30 to 256 read whatever the frame held) |
+| a Float is not read from or stored to a local declared a reference or a function value, nor an integer from a Float local; `LOAD_FUNC_VAR` and `STOR_FUNC_VAR` name a local declared a function value; a word of the frame that no declaration covers is neither read nor written; a call names a method that has a body, unless it is virtual; the start method takes a `String[]` | the collector reads a reference's word as an address and a function value's two words as an id and a closure, and neither marks nor moves an undeclared word (a local's id changed from 30 to 256 read whatever the frame held), and compiled code has no place for one: a store to it wrote over the frame; a method whose one instruction was taken out ran what followed it in memory |
 | a function value is one: a literal used as its id is the tag and a class and method of the program that has a body, and a number or a reference is not used as one. Where the use says what is called (`DYN_MTHD_CALL`'s count and return, an argument or a return whose function type is spelled) every method the id can name, followed from its literal on the stack and through the method's function-typed locals, has those parameter words and that return. A lambda that declares captures is paired with a closure made large enough for them, and a new closure takes no store past its size or its lambda's captures, each as the kind declared | a literal changed to another lambda's id called a method with other parameters on the caller's stack, or read another lambda's captures; the collector finds a closure's layout through the id beside it |
+| a value is of the type declared where it goes: the class recorded beside each local, variable, capture, parameter and return (or below it), the kind of an array, the parameters and return of a function value; a reference is not kept as a number; a variable read through a reference is one its class declares; an override takes and returns what the method it overrides does, and a class's variables begin with its parent's (a class the image does not say is let through: below) | nothing at run time asks: a field read through an object of a smaller class reads past its end, and an address kept as a number is one the program can print |
 | the String class id names `System.String` | the VM builds its own strings (an error's text, an argument) as instances of that class |
 
 `run_vm_flag_tests.py` sections 30 and 34 change one operand of a freshly compiled
 program for each rule and require the refusal (section 34 with the default JIT,
 `--jit=off` and `--jit=1`). The stack rules were also run
 over 684 regression programs and 613 example, deploy and test programs, each
-compiled with every library: none is refused. The builder is run in a lenient
-mode here (a method it cannot model, or an instruction it has no rule for, is
-not a verdict); only a failure that makes the method unsafe refuses the program.
+compiled with every library: none is refused. A method the walk cannot finish,
+whatever stopped it (an instruction it has no rule for included), refuses the
+program: what it did not reach was not checked.
 
 **What it costs.** One builder and one map serve every method of a program, the
 entry stacks live in one arena and a step works in a buffer it reuses, so the
@@ -190,45 +191,55 @@ with no value after a `try`), or a rule that was wrong and was dropped: the
 class rules in particular are weaker than first written because of what the
 compiler does in valid programs (the design page says what).
 
+## Native handles
+
+`File`, `Pipe`, the sockets, `Thread`, `ThreadMutex`, `ThreadCondition`, `DllProxy`
+and the SDL, ODBC, OpenCV, ONNX and diagnostics classes keep what they opened in an
+`Int` of their own. That number is a handle, not an address: an index into a table with
+a random 35-bit generation (`core/shared/handle_table.h`), which every use looks up.
+
+- A number that was made up, a handle that was closed, or a handle of something else (a
+  socket's in a `File`) is not found, and the program gets the runtime error
+  `Invalid native handle`, which `?->` recovers from as it does from any other.
+- A handle that is closed while another thread uses it is found by nobody from then
+  on, and what it stands for is freed when that thread is done.
+- A program that guesses has 1 chance in 2^35 per try for one entry. The handle of an
+  object the program can read is no secret from that program.
+
 ## What is still not checked
 
-- **A reference's class.** A local, a field, a capture and an array element are
-  declared "object", not which class. A field read through an object of another
-  class, a method called on one, or two object arguments exchanged is not caught
-  unless the object is the method's own instance or one `NEW_OBJ_INST` just
-  made. An instance variable is otherwise bounded by the largest object of any
-  class, and an object-typed *field* may be given a number (an enum is one) and
-  read through by another method. The classes an image does spell (the method's
-  own instance, a parameter's or a result's qualified name, a cast, a new
-  object) are checked, and only against an *unrelated* class; what is open is
-  the class of a capture, a field, a local that is not a parameter, a generic's
-  result and a parameter typed as an interface.
-- **The kind of an array.** A `Byte[]` read with an `Int[]`'s instruction reads
-  past its end. The rule that tells Byte, Char, Float and word arrays apart is
-  written and switched off (`ARRAY_KIND_RULES`): it refuses no valid program
-  and, measured, none of the changed programs that crash.
-- **Function values out of a field, a capture or an array element.** Those carry
-  no function type in an image, so a call through one is not related to the
-  method it names.
+- **A value whose class the image does not say.** The image records the class of every
+  declaration and, for a generic, its type arguments, so `names->Get(0)` is a String
+  where `names` is a `Vector<String>`. Not said are a value declared an interface or
+  `System.Base` that is used as a class below it, the error a handler is given, a row
+  of a jagged array, and a type argument recorded as `?`. The loader accepts such a
+  value wherever a class is wanted, and a hostile file can declare its variables so.
 - **What a trap does with a well-typed argument.** The table types the words; a
   handler that trusts a length or an index it is given is the handler's bug, not
   a loader rule. The four traps no library method holds as written
   (`FILE_TEMP_NAME`'s unused word, `SOCK_UDP_BIND`, and the two `*_SRV_CERT`
   traps nothing calls) are typed by count only.
-- **Values nothing types.** An array element, a field of another object and an
-  untyped trap's result may be read through unchecked.
-- **Instructions no path reaches.** The verifier walks the paths of a method;
-  the JIT compiles its instructions in order, the unreachable ones too, and one
-  that pops an empty stack stops the compile with a null dereference.
+- **What a native library makes of its arguments.** `DllProxy->CallFunction` takes a
+  `Base[]`, so neither the compiler nor the loader knows the class a function expects.
+  The helpers of `lib_api.h` ask the VM when the function reads an argument, and one of
+  another class is a runtime error. All of the bundled libraries read their arguments
+  that way (`run_vm_flag_tests.py`, section 34e, calls every function with objects of the
+  wrong class). What is left: a library of your own that reads a field after
+  `APITools_GetObjectValue` or `APITools_GetArray(context, i)`, or was built with an
+  older header; and a changed file that declares a class of the right name with other
+  fields, which the check does not look at but for the value and array classes.
+- **Values nothing types.** A variable read through a value whose class is not
+  said, and an untyped trap's result, may be read through unchecked.
 - **The dimensions of an array in compiled code.** The interpreter checks that
   an array indexed with several indices has that many dimensions; the compiled
   array access does not, and an `Int[]` can be returned where a `String[,]` is
-  spelled (Int and object arrays are one kind to the verifier).
+  spelled where the image does not say which it is.
 - **The bundled-executable path** (`buffer_end = nullptr`) is verified but not
   bounds-checked while it is read.
 
 So the rule at the top of this page still stands: a crafted `.obe` can still
-corrupt memory through the stack or through a trap's arguments.
+corrupt memory, through a trap's arguments, a native library's or a value whose class the image does not say
+([design/OBE_TYPE_VERIFIER.md](design/OBE_TYPE_VERIFIER.md), section 0).
 
 ---
 
@@ -265,14 +276,8 @@ process as hostile and contain it from outside.
 
 ## Planned
 
-- **Declared classes**, completing the verifier: the static class of each object
-  local, field, capture and array element, and the type of each function-typed
-  one, written by the compiler and read by the loader. It is a format change, and
-  three things the compiler does today have to change with it (a cast it checks
-  and does not write, an enum declared as an object, a temporary declared as
-  another type than it holds); the design is
-  [design/OBE_TYPE_VERIFIER.md](design/OBE_TYPE_VERIFIER.md). With it, "a crafted
-  `.obe` is native code" becomes "a crafted `.obe` is refused".
+- **A check at run time where the loader cannot prove a class**, which would complete the
+  verifier ([design/OBE_TYPE_VERIFIER.md](design/OBE_TYPE_VERIFIER.md), section 0a).
 - **Deny flags** on `obr`, for capabilities a program should not have even when
   it asks: native libraries (`DllProxy`), running commands, the file system,
   the network. Each would make the matching traps fail as a runtime error.

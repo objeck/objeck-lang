@@ -203,10 +203,6 @@ class GeminiDeleteTest {
 		@types := Vector->New()<String>;
 		@replies := Vector->New()<String>;
 
-		# read once, at the first secure connection, so set before any
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
-
 		cert := "gemini-delete-{$Runtime->GetProcessId()}-cert.pem";
 		key := "gemini-delete-{$Runtime->GetProcessId()}-key.pem";
 		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost")) {
@@ -222,6 +218,8 @@ class GeminiDeleteTest {
 		port := server->GetPort();
 		GeminiDeleteMock->New(server)->Execute(Nil);
 		EndPoint->SetBaseUrl("https://localhost:{$port}");
+		# every verb, DELETE included, has to trust the gateway by this certificate
+		EndPoint->SetCertificate(cert);
 
 		"-- deletes"->PrintLine();
 		Push(200, "{}");
@@ -257,6 +255,11 @@ class GeminiDeleteTest {
 		Check("returns false", <>FileManager->Delete("files/none", "test-key"));
 		error := EndPoint->GetLastError();
 		Check("with the reason", error <> Nil & error->Find("no such file") > -1);
+
+		Push(200, "{'error':{'code':500,'message':'not deleted','status':'INTERNAL'}}");
+		Check("an error under a success status", <>FileManager->Delete("files/f1", "test-key"));
+		error := EndPoint->GetLastError();
+		Check("with its reason", error <> Nil & error->Find("not deleted") > -1);
 
 		File->Delete(cert);
 		File->Delete(key);

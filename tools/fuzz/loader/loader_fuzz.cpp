@@ -27,6 +27,9 @@
 #include <stdexcept>
 #include <vector>
 
+// what the last image came to, for LOADER_CHECK
+static std::wstring outcome;
+
 extern "C" int LLVMFuzzerInitialize(int*, char***)
 {
   // Nothing the loader does should print; silenced in case a debug path does.
@@ -41,12 +44,17 @@ static void LoadImage(const char* image, size_t size)
   // two program arguments, so the argument strings are exercised as well
   std::vector<std::wstring> args = { L"first", L"second" };
   Loader* loader = new Loader(image, size, args);
+  outcome.clear();
   try {
-    if(!loader->Load() && loader->GetError().empty()) {
-      __builtin_trap();  // a refusal must say why
+    if(!loader->Load()) {
+      outcome = loader->GetError();
+      if(outcome.empty()) {
+        __builtin_trap();  // a refusal must say why
+      }
     }
   }
   catch(const std::runtime_error&) {
+    outcome = L"a method signature that cannot be parsed";
   }
   delete loader;
 }
@@ -65,3 +73,26 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 #endif
   return 0;
 }
+
+#ifdef LOADER_CHECK
+// loader_check <file.obe>: 'accepted', or 'refused' and why. No fuzzer: any compiler with the
+// sanitizers builds it (build.sh --check). obe_campaign.py --checker runs it on each mutant.
+int main(int argc, char** argv)
+{
+  if(argc != 2) {
+    fprintf(stderr, "usage: loader_check <file.obe>\n");
+    return 2;
+  }
+  LLVMFuzzerInitialize(nullptr, nullptr);
+  std::vector<uint8_t> data;
+  if(ReadWholeFile(BytesToUnicode(argv[1]), data)) {
+    fprintf(stderr, "cannot read %s\n", argv[1]);
+    return 2;
+  }
+  outcome = L"not a compressed image";
+  LLVMFuzzerTestOneInput(data.data(), data.size());
+  const std::string text = UnicodeToBytes(outcome);
+  printf("%s %s\n", outcome.empty() ? "accepted" : "refused", text.c_str());
+  return 0;
+}
+#endif

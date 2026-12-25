@@ -377,7 +377,7 @@ class OllamaApiTest {
       };
     };
     models := Model->ParseModelList("{\"models\":[{\"size\":1},{\"name\":\"a\"},{\"template\":\"x\"}]}");
-    Check("a listing row naming no model is skipped", models <> Nil & models->Size() = 1 & models->Get(0)->GetPulled()->GetName()->Equals("a"));
+    Check("a listing row naming no model fails the listing", models = Nil & API.Ollama.EndPoint->GetLastError()->Find("names no model") > -1);
     Check("the one-argument constructor keeps its guess", Model->New(JsonParser->TextToElement("{\"modelfile\":\"x\"}"))->GetInfo() <> Nil & Model->New(JsonParser->TextToElement("{\"name\":\"x\"}"))->GetPulled() <> Nil);
 
     Check("version", Model->ParseVersionResponse("{\"version\":\"0.12.6\"}")->Equals("0.12.6"));
@@ -416,6 +416,12 @@ class OllamaApiTest {
     Check("non-JSON body gives Nil", Reply->Parse("<html>502 Bad Gateway</html>") = Nil & EndPoint->GetLastError() <> Nil);
     Check("Nil body gives Nil", Reply->Parse(Nil) = Nil & Model->ParseModelList(Nil) = Nil & Model->ParseEmbedResponse(Nil) = Nil);
     Check("unexpected JSON gives Nil", Reply->Parse("{\"status\":\"ok\"}") = Nil & Has(EndPoint->GetLastError(), "expected field"));
-    Check("non-object listing entries are skipped", Model->ParseModelList("{\"models\":[1,\"x\"]}")->Size() = 0);
+    EndPoint->SetLastError(Nil);
+    Check("non-object listing entries fail the listing, naming the entry", Model->ParseModelList("{\"models\":[1,\"x\"]}") = Nil & Has(EndPoint->GetLastError(), "entry 0"));
+    Check("an entry with neither name nor model fails the listing, and so does one of two", Model->ParseModelList("{\"models\":[{\"size\":1}]}") = Nil &
+      Model->ParseModelList("{\"models\":[{\"name\":\"valid\"},{\"size\":123}]}") = Nil);
+    Check("an error member fails a listing that has models", Model->ParseModelList("{\"models\":[{\"name\":\"valid\"}],\"error\":\"listing failed\"}") = Nil & Has(EndPoint->GetLastError(), "listing failed"));
+    Check("an error member fails every parser", Model->ParseVersionResponse("{\"version\":\"1\",\"error\":{\"message\":\"bad\"}}") = Nil & Model->ParseStatusResponse("{\"status\":\"success\",\"error\":\"bad\"}") = false);
+    Check("a family that is not text fails the show record", Model->ParseShowResponse("{\"details\":{\"families\":[\"llama\",{}]}}") = Nil);
   }
 }

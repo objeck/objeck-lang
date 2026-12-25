@@ -1,0 +1,297 @@
+#~
+run_vm_flag_tests.py section 34c (check_native_handle_words): what the VM does when the
+word an object holds for a file, a socket, a lock or a thread is not the one it was given.
+
+A program cannot reach that word, which is a private Int. The test makes Peek and Poke
+of each class do it, by adding instructions to them: the loader has no reason to refuse
+a load or a store of an Int. As written they do nothing, and every case prints "clean".
+
+Arguments: the kind, what to put in the word, and whether a '?->' takes the error.
+  forged  a number that was never a handle
+  other   the handle of an open lock (for a lock, of an open file)
+  stale   the object's own handle after Close(), with another object of the kind opened since
+~#
+use System.IO;
+use System.IO.Filesystem;
+use System.IO.Net;
+use System.Concurrency;
+use System.API;
+
+class Worker from Thread {
+	@runs : static : Int;
+
+	New() {
+		Parent("worker");
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		Worker->Ran();
+	}
+
+	function : Ran() ~ Nil {
+		@runs += 1;
+	}
+}
+
+class Words {
+	function : PeekFile(o : File) ~ Int { return 0; }
+	function : PokeFile(o : File, v : Int) ~ Int { return 0; }
+	function : PeekPipe(o : Pipe) ~ Int { return 0; }
+	function : PokePipe(o : Pipe, v : Int) ~ Int { return 0; }
+	function : PeekTcp(o : TCPSocket) ~ Int { return 0; }
+	function : PokeTcp(o : TCPSocket, v : Int) ~ Int { return 0; }
+	function : PeekTcpServer(o : TCPSocketServer) ~ Int { return 0; }
+	function : PokeTcpServer(o : TCPSocketServer, v : Int) ~ Int { return 0; }
+	function : PokeTls(o : TCPSecureSocket, v : Int) ~ Int { return 0; }
+	function : PokeTlsServer(o : TCPSecureSocketServer, v : Int) ~ Int { return 0; }
+	function : PokeDtlsServer(o : DTLSSocketServer, v : Int) ~ Int { return 0; }
+	function : PeekUdp(o : UDPSocketServer) ~ Int { return 0; }
+	function : PokeUdp(o : UDPSocketServer, v : Int) ~ Int { return 0; }
+	function : PokeHttp2(o : Http2Session, v : Int) ~ Int { return 0; }
+	function : PokeHttp3(o : Http3Session, v : Int) ~ Int { return 0; }
+	function : PeekMutex(o : ThreadMutex) ~ Int { return 0; }
+	function : PokeMutex(o : ThreadMutex, v : Int) ~ Int { return 0; }
+	function : PokeCondition(o : Condition, v : Int) ~ Int { return 0; }
+	function : PeekThread(o : Thread) ~ Int { return 0; }
+	function : PokeThread(o : Thread, v : Int) ~ Int { return 0; }
+	function : PeekLibrary(o : DllProxy) ~ Int { return 0; }
+	function : PokeLibrary(o : DllProxy, v : Int) ~ Int { return 0; }
+}
+
+class NativeHandleWords {
+	@kind : String;
+	@what : String;
+	@op : Int;
+	@path : String;
+	@lock : ThreadMutex;
+	@file : FileWriter;
+
+	New(kind : String, what : String, op : Int, path : String) {
+		@kind := kind;
+		@what := what;
+		@op := op;
+		@path := path;
+		@lock := ThreadMutex->New("lock");
+		@file := FileWriter->New(path + ".lock");
+	}
+
+	# the word to put in, given the object's own
+	method : Word(own : Int) ~ Int {
+		if(@what->Equals("forged")) {
+			return 0x414141414140;
+		}
+		else if(@what->Equals("small")) {
+			return 3;
+		}
+		else if(@what->Equals("negative")) {
+			return -2;
+		}
+		else if(@what->Equals("other")) {
+			return @kind->Equals("mutex") ? Words->PeekFile(@file) : Words->PeekMutex(@lock);
+		};
+		return own;
+	}
+
+	method : public : Run() ~ Int {
+		if(@kind->Equals("file")) {
+			o := FileWriter->New(@path);
+			own := Words->PeekFile(o);
+			o->WriteByte('a');
+			o->Close();
+			later := FileWriter->New(@path + ".later");
+			Words->PokeFile(o, Word(own));
+			select(@op) {
+				label 0: { o->WriteByte('b'); }
+				label 1: { o->Close(); }
+				label 2: { o->Flush(); }
+				other: { o->WriteString("text"); }
+			};
+			later->WriteByte('c');
+			later->Close();
+		}
+		else if(@kind->Equals("reader")) {
+			o := FileReader->New(@path + ".in");
+			own := Words->PeekFile(o);
+			o->Close();
+			later := FileReader->New(@path + ".in");
+			Words->PokeFile(o, Word(own));
+			select(@op) {
+				label 0: { o->ReadByte(); }
+				label 1: { o->ReadLine(); }
+				label 2: { b := Byte->New[4]; o->ReadBuffer(0, 4, b); }
+				label 3: { b := Char->New[4]; o->ReadBuffer(0, 4, b); }
+				label 4: { o->IsEoF(); }
+				label 5: { o->IsOpen(); }
+				other: { o->Rewind(); }
+			};
+			later->Close();
+		}
+		else if(@kind->Equals("pipe")) {
+			o := Pipe->New("objeck_no_such_pipe", Pipe->Mode->OPEN);
+			Words->PokePipe(o, Word(Words->PeekPipe(o)));
+			select(@op) {
+				label 0: { o->ReadByte(); }
+				label 1: { o->WriteByte('a'); }
+				label 2: { o->ReadLine(); }
+				label 3: { o->WriteString("text"); }
+				label 4: { b := Byte->New[4]; o->ReadBuffer(0, 4, b); }
+				other: { o->Close(); }
+			};
+		}
+		else if(@kind->Equals("tcp")) {
+			server := TCPSocketServer->New("127.0.0.1", 0);
+			server->Listen(5);
+			o := TCPSocket->New("127.0.0.1", server->GetPort());
+			own := Words->PeekTcp(o);
+			o->Close();
+			later := TCPSocket->New("127.0.0.1", server->GetPort());
+			Words->PokeTcp(o, Word(own));
+			select(@op) {
+				label 0: { o->WriteByte('a'); }
+				label 1: { o->Close(); }
+				label 2: { o->WriteString("text"); }
+				label 3: { o->SetNoDelay(true); }
+				label 4: { o->ReadByte(); }
+				label 5: { o->ReadLine(); }
+				other: { o->IsOpen(); }
+			};
+			later->Close();
+			server->Close();
+		}
+		else if(@kind->Equals("tcp_server")) {
+			o := TCPSocketServer->New("127.0.0.1", 0);
+			own := Words->PeekTcpServer(o);
+			o->Close();
+			later := TCPSocketServer->New("127.0.0.1", 0);
+			Words->PokeTcpServer(o, Word(own));
+			select(@op) {
+				label 0: { o->Listen(5); }
+				label 1: { o->Accept(); }
+				other: { o->Close(); }
+			};
+			later->Close();
+		}
+		else if(@kind->Equals("tls")) {
+			o := TCPSecureSocket->New("127.0.0.1", 1, Nil, 200, 200, 400);
+			Words->PokeTls(o, Word(0));
+			select(@op) {
+				label 0: { o->WriteByte('a'); }
+				label 1: { o->Close(); }
+				label 2: { o->GetSubject(); }
+				other: { o->GetIssuer(); }
+			};
+		}
+		else if(@kind->Equals("tls_server")) {
+			o := TCPSecureSocketServer->New("cert", "key", "", 0);
+			Words->PokeTlsServer(o, Word(0));
+			select(@op) {
+				label 0: { o->Accept(); }
+				other: { o->Close(); }
+			};
+		}
+		else if(@kind->Equals("dtls_server")) {
+			o := DTLSSocketServer->New("cert", "key", "", 0);
+			Words->PokeDtlsServer(o, Word(0));
+			select(@op) {
+				label 0: { o->Accept(); }
+				other: { o->Close(); }
+			};
+		}
+		else if(@kind->Equals("udp")) {
+			o := UDPSocketServer->New("127.0.0.1", 0);
+			own := Words->PeekUdp(o);
+			o->Close();
+			later := UDPSocketServer->New("127.0.0.1", 0);
+			Words->PokeUdp(o, Word(own));
+			select(@op) {
+				label 0: { o->WriteByte('a'); }
+				label 1: { o->ReadByte(); }
+				label 2: { o->WriteString("text"); }
+				other: { o->Close(); }
+			};
+			later->Close();
+		}
+		else if(@kind->Equals("http2")) {
+			o := Http2Session->New("127.0.0.1", 1);
+			Words->PokeHttp2(o, Word(0));
+			select(@op) {
+				label 0: { o->Request("GET", "/", Nil, Nil); }
+				other: { o->Close(); }
+			};
+		}
+		else if(@kind->Equals("http3")) {
+			o := Http3Session->New("127.0.0.1", 1);
+			Words->PokeHttp3(o, Word(0));
+			select(@op) {
+				label 0: { o->Request("GET", "/", Nil, Nil); }
+				other: { o->Close(); }
+			};
+		}
+		else if(@kind->Equals("mutex")) {
+			o := ThreadMutex->New("changed");
+			Words->PokeMutex(o, Word(0));
+			select(@op) {
+				label 0: { critical(o) { @op += 0; }; }
+				other: { c := Condition->New(); c->Wait(o, 1); }
+			};
+		}
+		else if(@kind->Equals("condition")) {
+			o := Condition->New();
+			Words->PokeCondition(o, Word(0));
+			select(@op) {
+				label 0: { o->Signal(); }
+				label 1: { o->Broadcast(); }
+				other: { critical(@lock) { o->Wait(@lock, 1); }; }
+			};
+		}
+		else if(@kind->Equals("thread")) {
+			o := Worker->New();
+			o->Execute(Nil);
+			own := Words->PeekThread(o);
+			o->Join();
+			later := Worker->New();
+			later->Execute(Nil);
+			Words->PokeThread(o, Word(own));
+			o->Join();
+			later->Join();
+		}
+		else if(@kind->Equals("library")) {
+			o := DllProxy->New("libobjk_crypto");
+			own := Words->PeekLibrary(o);
+			o->Unload();
+			Words->PokeLibrary(o, Word(own));
+			select(@op) {
+				label 0: { o->CallFunction("no_such_function", Nil); }
+				other: { o->Unload(); }
+			};
+		};
+		return 1;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		t := NativeHandleWords->New(args[0], args[1], args[2]->ToInt(), args[4]);
+		if(args[3]->Equals("handled")) {
+			t?->Run();
+			error := Runtime->GetError();
+			if(error <> Nil) {
+				"recovered: {$error}"->PrintLine();
+			}
+			else {
+				"clean"->PrintLine();
+			};
+			# the thread goes on: its own locks and files work
+			lock := t->GetLock();
+			critical(lock) {
+				"still running"->PrintLine();
+			};
+		}
+		else {
+			t->Run();
+			"clean"->PrintLine();
+		};
+	}
+
+	method : public : GetLock() ~ ThreadMutex {
+		return @lock;
+	}
+}

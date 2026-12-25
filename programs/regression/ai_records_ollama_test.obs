@@ -1,0 +1,114 @@
+# EXTRA_LIBS: ollama,net,net_server,json,cipher,misc
+#~
+The records that the Ollama library reads from a whole (not streamed) reply: model lists, show records, versions, statuses and
+progress lines, embeddings and chat replies. For each parser the test gives a reply that is whole and must be read, and replies that
+each differ in one member and must be refused: a count or duration that is true, a fraction, a negative number or text, a name, time or
+flag of another kind, an entry that is not an object, and an object that has a member twice.
+~#
+use Collection;
+use Data.JSON;
+use API.Ollama;
+
+class AiRecordsOllamaTest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	# the same reply with one part of it changed, for each change given as "from=>to"
+	function : Variants(good : String, changes : String[]) ~ Vector<String> {
+		result := Vector->New()<String>;
+		each(i : changes) {
+			pair := changes[i];
+			bar := pair->Find("=>");
+			was := Q(pair->SubString(0, bar));
+			to := Q(pair->SubString(bar + 2, pair->Size() - bar - 2));
+			result->AddBack(Q(good)->ReplaceAll(was, to));
+		};
+
+		return result;
+	}
+
+	function : ChangesOf(changes : String[]) ~ String[] {
+		return changes;
+	}
+
+	# ------------------------------------------------------------------ Ollama
+	function : TestOllama() ~ Nil {
+		"-- Ollama records"->PrintLine();
+		tags := Q("{'models':[{'name':'llama','model':'llama','modified_at':'2026-01-01T00:00:00Z','size':100,'digest':'d','details':{'family':'llama'}}]}");
+		API.Ollama.EndPoint->SetLastError(Nil);
+		Check("a model list that is whole is read", API.Ollama.Model->ParseModelList(tags)->Size() = 1);
+		changes := ["'size':100=>'size':true", "'size':100=>'size':1.5", "'size':100=>'size':-1", "'size':100=>'size':'100'", "'name':'llama'=>'name':7", "'digest':'d'=>'digest':7", "'details':{'family':'llama'}=>'details':'x'",
+			"'models':[{=>'models':[7,{", "'modified_at':'2026-01-01T00:00:00Z'=>'modified_at':7", "'size':100=>'size':100,'size':101"];
+		variants := Variants(tags, ChangesOf(changes));
+		each(i : variants) {
+			API.Ollama.EndPoint->SetLastError(Nil);
+			Check("Ollama model list: {$changes[i]}", API.Ollama.Model->ParseModelList(variants->Get(i)) = Nil);
+		};
+
+		show := Q("{'modelfile':'FROM x','parameters':'a','template':'t','details':{'family':'l'},'model_info':{'general.parameter_count':8030261312,'tokenizer.ggml.tokens':['a','b']},'capabilities':['completion']}");
+		Check("a show record is read (the names inside model_info are not counts)", API.Ollama.Model->ParseShowResponse(show) <> Nil);
+		changes := ["'modelfile':'FROM x'=>'modelfile':7", "'details':{'family':'l'}=>'details':'x'", "'capabilities':['completion']=>'capabilities':'x'", "'template':'t'=>'template':[]", "'parameters':'a'=>'parameters':{}",
+			"'modelfile':'FROM x'=>'modelfile':'FROM x','modelfile':'y'"];
+		variants := Variants(show, ChangesOf(changes));
+		each(i : variants) {
+			API.Ollama.EndPoint->SetLastError(Nil);
+			Check("Ollama show record: {$changes[i]}", API.Ollama.Model->ParseShowResponse(variants->Get(i)) = Nil);
+		};
+
+		Check("a version is read", (API.Ollama.Model->ParseVersionResponse(Q("{'version':'0.9.0'}")) ?? "")->Equals("0.9.0"));
+		Check("a version that is a number is refused", API.Ollama.Model->ParseVersionResponse(Q("{'version':7}")) = Nil);
+		Check("a status of success is read", API.Ollama.Model->ParseStatusResponse(Q("{'status':'success'}")));
+		Check("a status that is a number is refused", <>API.Ollama.Model->ParseStatusResponse(Q("{'status':7}")));
+		Check("a status with a total that is true is refused", <>API.Ollama.Model->ParseStatusResponse(Q("{'status':'success','total':true}")));
+
+		embeds := Q("{'model':'m','embeddings':[[0.5,0.25],[0.125,1]],'total_duration':5,'load_duration':3,'prompt_eval_count':4}");
+		matrix := API.Ollama.Model->ParseEmbedResponse(embeds);
+		Check("an embed reply is read", matrix <> Nil);
+		changes := ["[0.125,1]=>[0.125,'x']", "[0.125,1]=>[0.125,true]", "'total_duration':5=>'total_duration':true", "'total_duration':5=>'total_duration':-1", "'load_duration':3=>'load_duration':1.5", "'prompt_eval_count':4=>'prompt_eval_count':'4'",
+			"'model':'m'=>'model':7", "'embeddings':[[0.5,0.25],[0.125,1]]=>'embeddings':7", "'total_duration':5=>'total_duration':5,'total_duration':6"];
+		variants := Variants(embeds, ChangesOf(changes));
+		each(i : variants) {
+			API.Ollama.EndPoint->SetLastError(Nil);
+			Check("Ollama embeddings: {$changes[i]}", API.Ollama.Model->ParseEmbedResponse(variants->Get(i)) = Nil);
+		};
+
+		chat := Q("{'model':'m','created_at':'2026-01-01T00:00:00Z','message':{'role':'assistant','content':'hi'},'done':true,'done_reason':'stop','eval_count':5,'eval_duration':100}");
+		API.Ollama.EndPoint->SetLastError(Nil);
+		Check("a chat reply is read", API.Ollama.Reply->Parse(chat) <> Nil);
+		changes := ["'eval_count':5=>'eval_count':true", "'eval_count':5=>'eval_count':-5", "'eval_duration':100=>'eval_duration':1.5", "'model':'m'=>'model':7", "'done':true=>'done':'yes'", "'created_at':'2026-01-01T00:00:00Z'=>'created_at':7",
+			"'done_reason':'stop'=>'done_reason':7", "'role':'assistant'=>'role':7", "'content':'hi'=>'content':7", "'eval_count':5=>'eval_count':5,'eval_count':6"];
+		variants := Variants(chat, ChangesOf(changes));
+		each(i : variants) {
+			API.Ollama.EndPoint->SetLastError(Nil);
+			Check("Ollama chat reply: {$changes[i]}", API.Ollama.Reply->Parse(variants->Get(i)) = Nil);
+		};
+		API.Ollama.EndPoint->SetLastError(Nil);
+		Check("a progress line is read", API.Ollama.EndPoint->ParseResponse(Q("{'status':'pulling','digest':'sha','total':100,'completed':50}")) <> Nil);
+		Check("a progress line whose total is true is refused", API.Ollama.EndPoint->ParseResponse(Q("{'status':'pulling','total':true}")) = Nil);
+		Check("a progress line whose completed is -1 is refused", API.Ollama.EndPoint->ParseResponse(Q("{'status':'pulling','completed':-1}")) = Nil);
+	}
+
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		TestOllama();
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: AiRecordsOllamaTest ({$@checks} checks)"->PrintLine();
+	}
+}

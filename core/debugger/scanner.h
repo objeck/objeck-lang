@@ -38,6 +38,16 @@
 #include <cstdint>
 #include "../shared/sys.h"
 
+// The character of a \u or \x escape: false unless 'digits' is exactly 'width' hex digits
+inline bool HexValue(const std::wstring &digits, size_t width, wchar_t &value) {
+  if(digits.size() != width || digits.find_first_not_of(L"0123456789abcdefABCDEF") != std::wstring::npos) {
+    return false;
+  }
+
+  value = (wchar_t)std::wcstol(digits.c_str(), nullptr, 16);
+  return true;
+}
+
 // comment
 #define COMMENT '#'
 #define EXTENDED_COMMENT '~'
@@ -241,7 +251,7 @@ class Scanner {
   inline void CheckString(int index) {
     // copy std::wstring
     const int length = end_pos - start_pos;
-    std::wstring char_string(buffer, start_pos, length);
+    std::wstring char_string(buffer + start_pos, length);
     // set std::wstring
     tokens[index]->SetType(TOKEN_CHAR_STRING_LIT);
     tokens[index]->SetIdentifier(char_string);
@@ -251,7 +261,7 @@ class Scanner {
   inline void ParseInteger(int index, int base = 10) {
     // copy std::wstring
     int length = end_pos - start_pos;
-    std::wstring ident(buffer, start_pos, length);
+    std::wstring ident(buffer + start_pos, length);
 
     // A decimal literal with a leading zero ('010', '09') is an error, as in
     // the compiler. It was read as octal: 'p 010' printed 8, and 'p 09'
@@ -312,7 +322,7 @@ class Scanner {
   inline void ParseDouble(int index) {
     // copy std::wstring
     const int length = end_pos - start_pos;
-    std::wstring wident(buffer, start_pos, length);
+    std::wstring wident(buffer + start_pos, length);
     // set token
     wchar_t* end = nullptr;
     const double value = wcstod(wident.c_str(), &end);
@@ -346,11 +356,16 @@ class Scanner {
   inline void ParseUnicodeChar(int index) {
     // copy std::wstring
     const int length = end_pos - start_pos;
-    std::wstring ident(buffer, start_pos, length);
-    // set token
-    wchar_t* end;
-    tokens[index]->SetType(TOKEN_CHAR_LIT);
-    tokens[index]->SetCharLit((wchar_t)wcstol(ident.c_str(), &end, 16));
+    std::wstring ident(buffer + start_pos, length);
+    // exactly four digits after \u and two after \x, as in the compiler
+    wchar_t value;
+    if(HexValue(ident, buffer[start_pos - 1] == L'u' ? 4 : 2, value)) {
+      tokens[index]->SetType(TOKEN_CHAR_LIT);
+      tokens[index]->SetCharLit(value);
+    }
+    else {
+      tokens[index]->SetType(TOKEN_UNKNOWN);
+    }
   }
 
   // reads a line as input

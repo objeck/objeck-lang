@@ -1,0 +1,21 @@
+# EXPECT_COMPILE_ERROR: 'Named' is the variable (String) here, not the class 'Named'
+# EXPECT_ERROR_COUNT: 1
+#~
+A String with the name of a class has no method of the class: 'Named->Kind()' was compiled, and ran the class's
+instance method on the String.
+~#
+class Named {
+  @n : Int;
+  New() { @n := 3; }
+  method : public : Kind() ~ Int { return @n; }
+}
+
+class Test {
+  function : Use(Named : String) ~ Nil {
+    Named->Kind()->PrintLine();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    Use("text");
+  }
+}

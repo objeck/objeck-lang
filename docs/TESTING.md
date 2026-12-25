@@ -279,7 +279,7 @@ python3 tools/fuzz/emi.py --bin core/release/deploy-x64/bin --variants 10 --seed
 
 # Loader: mutation campaign, corpus gate, libFuzzer (clang and libclang-rt needed for the last)
 python3 tools/fuzz/adhoc/obe_campaign.py --obr core/release/deploy-x64/bin/obr --seeds <dir of .obe> --out <dir> --count 30000 --seed 2 --modes default,off,jit1 --gdb
-python3 tools/fuzz/adhoc/obe_corpus_gate.py . core/release/deploy-x64 <out dir>
+python3 tools/fuzz/adhoc/obe_corpus_gate.py . core/release/deploy-x64 <out dir>    # ~5 min; must print 'verdict: PASS'. On Linux tools/cicd/local_linux.sh <ref> runs it (--skip-corpus leaves it out)
 python3 tools/fuzz/loader/run_nightly.py --bin core/release/deploy-x64/bin --work <dir> --minutes 5 --seed 1 --out <dir>
 
 # Stress loops (a test compiled once, run N times per mode) and the stress probe

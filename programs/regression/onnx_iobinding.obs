@@ -157,6 +157,7 @@ class OnnxIoBinding {
 		};
 
 		Misuse();
+		BadImage();
 		Suite("cpu");
 
 		if(<>@ok) {
@@ -213,6 +214,22 @@ class OnnxIoBinding {
 		Report("an IO binding on a closed session is refused", <>closed->IsOpen());
 		late := DeviceTensor->New(session, "FP32", [2, 6]);
 		Report("a device tensor on a closed session is refused", <>late->IsOpen());
+	}
+
+	# An image that is none, given to a model that takes none: refused, and the session, which
+	# the library used to free over it, still opens tensors and runs.
+	method : BadImage() ~ Nil {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		images := ResNetSession->New(Model(), config);
+		Report("a session for images opens", images->IsOpen());
+		each(i : 3) {
+			result := images->Inference(Byte->New[16], 32, 32, ["a", "b"]);
+			Report("bytes that are no image have no result", result = Nil);
+		};
+		images->Close();
+		images->Close();
+		Report("and the session closes, once", <>images->IsOpen());
 	}
 
 	# The behaviour every bindable provider shares.
@@ -288,6 +305,26 @@ class OnnxIoBinding {
 			Report("{$tag}: and the same numbers as the preallocated one", Same(dyn->Download(), expected2));
 			dyn->Close();
 		};
+
+		# tensors closed while they are bound: the binding still points at their memory
+		held_ids := DeviceTensor->ForInput(session, "input_ids", [2, 6]);
+		held_out := DeviceTensor->ForOutput(session, "logits", [2, 1]);
+		held_ids->Upload(ids2);
+		bound->Clear();
+		bound->BindInput("input_ids", held_ids);
+		bound->BindInput("attention_mask", in_mask);
+		bound->BindInput("token_type_ids", in_types);
+		bound->BindOutput("logits", held_out);
+		held_ids->Close();
+		Report("{$tag}: a run whose input tensor was closed completes", bound->Run());
+		Report("{$tag}: with the same numbers", Same(held_out->Download(), expected2));
+		held_out->Close();
+		Report("{$tag}: and one whose output tensor was closed", bound->Run());
+		spare := DeviceTensor->ForInput(session, "input_ids", [2, 6]);
+		spare->Upload(ids);
+		bound->BindInput("input_ids", spare);
+		spare->Close();
+		Report("{$tag}: a bound input takes the place of another", bound->Run());
 
 		# a GPU result agrees with the CPU's to float tolerance
 		if(ep->Equals("cpu")) {

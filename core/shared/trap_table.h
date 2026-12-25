@@ -33,6 +33,7 @@
 //            S  the method's instance (LOAD_INST_MEM)
 //            i  the next Int or object parameter (LOAD_INT_VAR n, LOCL; n counts i and f from 0)
 //            f  the next Float parameter (LOAD_FLOAT_VAR n, LOCL)
+//            0  a word the handler takes and does not read, where the method has no parameter for it
 //          The instruction's operand is the number of words plus one for the id.
 //          Leave it "" for CUSTOM and NONE.
 //
@@ -143,7 +144,7 @@ OBJK_TRAP(FILE_CAN_READ_ONLY, PARSED, TRAP, "i")
 OBJK_TRAP(FILE_CAN_READ_WRITE, PARSED, TRAP, "i")
 OBJK_TRAP(FILE_SIZE, PARSED, TRAP, "i")
 OBJK_TRAP(FILE_FULL_PATH, PARSED, TRAP, "i")
-OBJK_TRAP(FILE_TEMP_NAME, PARSED, TRAP, "i")
+OBJK_TRAP(FILE_TEMP_NAME, PARSED, TRAP, "0")
 OBJK_TRAP(FILE_REWIND, PARSED, TRAP, "S")
 OBJK_TRAP(FILE_SEEK, PARSED, TRAP, "Si")
 OBJK_TRAP(FILE_EOF, PARSED, TRAP, "S")
@@ -207,7 +208,7 @@ OBJK_TRAP(SOCK_TCP_SET_RCVBUF, PARSED, TRAP, "Si")
 OBJK_TRAP(SOCK_TCP_SET_SNDBUF, PARSED, TRAP, "Si")
 // UDP socket i/o
 OBJK_TRAP(SOCK_UDP_CREATE, PARSED, TRAP, "Sii")
-OBJK_TRAP(SOCK_UDP_BIND, PARSED, TRAP, "Si")
+OBJK_TRAP(SOCK_UDP_BIND, PARSED, TRAP, "S0")
 OBJK_TRAP(SOCK_UDP_CLOSE, PARSED, TRAP, "S")
 OBJK_TRAP(SOCK_UDP_IN_BYTE, PARSED, TRAP, "S")
 OBJK_TRAP(SOCK_UDP_IN_BYTE_ARY, PARSED, TRAP, "Siii")
@@ -423,6 +424,27 @@ OBJK_TRAP(SOCK_TCP_SHUTDOWN_SEND, PARSED, TRAP, "S")
 // ~570 ns for 71), with exactly the answers, edge cases and errors of the loops
 OBJK_TRAP(STRING_EQUALS, PARSED, RTRN, "Si")
 OBJK_TRAP(STRING_COMPARE, PARSED, RTRN, "Si")
+// File->CreatePrivate(name): CreateNew for a file only its owner may read or
+// write (0600, an owner-only DACL), and never through a symbolic link; what a
+// file that will hold confidential text is made with before anything is written
+// emits: function : CreatePrivateStatus(n : String) ~ Int (1 made, 0 not made and nothing
+// left, -1 made and not removed again); CreatePrivate is that = 1
+OBJK_TRAP(FILE_CREATE_PRIVATE, PARSED, RTRN, "i")
+// Console->GetLastError() and Console->ClearError(): the first error a read of
+// standard input has met, 0 for none; and forgets it when the parameter is true
+// emits: function : InputError(clear : Bool) ~ Int
+OBJK_TRAP(STD_IN_ERROR, PARSED, RTRN, "i")
+// File->WritePrivate(name, data): CreatePrivate and the bytes, written through the
+// handle that was created and checked and never by opening the name again; all
+// of the bytes are on the disk, or the file is removed again
+// emits: function : WritePrivateStatus(n : String, data : Byte[]) ~ Int (1, 0, -1 as
+// for FILE_CREATE_PRIVATE); WritePrivate is that = 1
+OBJK_TRAP(FILE_WRITE_PRIVATE, PARSED, RTRN, "ii")
+// File->ReadWithin(directory, path, max_bytes): the bytes of a regular file under
+// 'directory', judged by the file that was opened and not by its name, so nothing
+// swapped in at the name can lead the read outside
+// emits: function : ReadWithin(d : String, p : String, max : Int) ~ Byte[], Nil if refused
+OBJK_TRAP(FILE_READ_WITHIN, PARSED, RTRN, "iii")
 
 #undef OBJK_TRAP_FIRST
 #undef OBJK_TRAP

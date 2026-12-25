@@ -354,6 +354,7 @@ class McpDeclareTest {
 		Check(<>text->Has("early"), "a skipped tool's description is not written");
 		Check(McpStubGenerator->MethodName("weather_forecast")->Equals("WeatherForecast") & McpStubGenerator->MethodName("getForecast")->Equals("GetForecast") & McpStubGenerator->MethodName("9lives")->Equals("Tool9lives"), "method names");
 		Check(McpStubGenerator->VarName("maxResults", Vector->New()<String>)->Equals("max_results") & McpStubGenerator->VarName("API-Key", Vector->New()<String>)->Equals("api_key"), "parameter names");
+		Check(McpStubGenerator->VarName("sha256Sum", Vector->New()<String>)->Equals("sha256_sum") & McpStubGenerator->VarName("userID", Vector->New()<String>)->Equals("user_id"), "a capital after a digit starts a word, one after a capital does not");
 		client->Close();
 	}
 

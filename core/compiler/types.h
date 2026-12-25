@@ -33,6 +33,9 @@
 
 #include <string>
 #include <vector>
+#include <unordered_map>
+#include <functional>
+#include <algorithm>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -93,6 +96,14 @@ class CompilerFatal : public std::runtime_error {
   }
 };
 
+// The compiler's passes recurse over the parse tree, so an expression as deep as the stack ends the
+// process. True when this thread has less stack left than a pass needs to finish what it is at; the
+// pass then reports the nesting as an error. The parser's own limits (Parser::STACK_BUDGET,
+// MAX_CHAIN_OPERATORS) come first, and are chosen for an 8 MB stack: this holds for any other.
+bool StackIsLow();
+// what is said then, by every pass
+extern const wchar_t* const STACK_IS_LOW_MESSAGE;
+
 // A function value packs the callee as FUNC_VALUE_TAG | class id << 16 | method id; the VM
 // reads each id back as an unsigned 16-bit field. Ids are plain ints in the compiler, and
 // the old int16_t casts sign-extended any id >= 32768 into the class and tag bits.
@@ -141,6 +152,13 @@ namespace frontend {
 
     void SetLinePosition(int p) {
       line_pos = p;
+    }
+
+    // for a node made in place of another
+    void SetPlace(ParseNode* node) {
+      file_name = node->file_name;
+      line_num = node->line_num;
+      line_pos = node->line_pos;
     }
   };
 
@@ -217,6 +235,10 @@ namespace frontend {
     // argument, so `Get() ~ T` in Holder<T : Compare> is a String to a
     // Holder<String>, not a Compare.
     std::wstring class_generic;
+    // The type arguments are the word of the call's writer, 'map->GetValues()<Foo>',
+    // and not what the method called is declared to return: a declaration that
+    // records them would say more than is known (IntermediateEmitter::DeclaredObject).
+    bool is_asserted = false;
 
     Type(Type* t) {
 #ifdef _DEBUG
@@ -237,6 +259,7 @@ namespace frontend {
         lib_klass_cache_ptr = t->lib_klass_cache_ptr;
         method_generic = t->method_generic;
         class_generic = t->class_generic;
+        is_asserted = t->is_asserted;
       }
     }
 
@@ -301,6 +324,14 @@ namespace frontend {
 
     void SetClassGeneric(const std::wstring &g) {
       class_generic = g;
+    }
+
+    bool IsAsserted() const {
+      return is_asserted;
+    }
+
+    void SetAsserted(bool a) {
+      is_asserted = a;
     }
 
     // whether the type, one of its generic arguments, or a function type's
@@ -515,6 +546,7 @@ namespace frontend {
         is_resolved = t->is_resolved;
         klass_cache_ptr = t->klass_cache_ptr;
         lib_klass_cache_ptr = t->lib_klass_cache_ptr;
+        is_asserted = t->is_asserted;
       }
     }
 
@@ -740,11 +772,34 @@ namespace backend {
   class IntermediateDeclaration {
     instructions::ParamType type;
     std::wstring name;
+    bool is_bool;
+    std::wstring type_name;
 
   public:
-    IntermediateDeclaration(const std::wstring &n, instructions::ParamType t) {
+    IntermediateDeclaration(const std::wstring &n, instructions::ParamType t, bool b = false, const std::wstring &tn = L"") {
       type = t;
       name = n;
+      is_bool = b;
+      type_name = tn;
+    }
+
+    // Which class an object, or an element of an object array, is of: its full name,
+    // or nothing when the declaration does not say (a type parameter; an array taken
+    // as an element; a temporary that holds objects of several classes). For a
+    // function value, its type: "m.(o.System.String,i,)~o.?", where 'o.?' is an object
+    // of a class not said and an enum is the Int it is held as.
+    const std::wstring& GetTypeName() const {
+      return type_name;
+    }
+
+    // whether the declaration of a type is followed by which class or function type
+    static bool HasTypeName(instructions::ParamType t) {
+      return t == instructions::OBJ_PARM || t == instructions::OBJ_ARY_PARM || t == instructions::FUNC_PARM;
+    }
+
+    // a Bool, which the program holds as an Int; the debug information keeps the difference
+    bool IsBool() {
+      return is_bool;
     }
 
     instructions::ParamType GetType() {
@@ -756,7 +811,95 @@ namespace backend {
     }
 
     IntermediateDeclaration* Copy() {
-      return new IntermediateDeclaration(name, type);
+      return new IntermediateDeclaration(name, type, is_bool, type_name);
+    }
+
+    // The type parameters of the declaring class ('$0') say nothing in a class below
+    // it: a parent is named without type arguments.
+    void ForgetClassParameters() {
+      type_name = MapTypeParameters(type_name, [](const std::wstring &parameter) {
+        return parameter[0] == L'$' ? std::wstring() : parameter;
+      });
+    }
+
+    IntermediateDeclaration* CopyForChild() {
+      IntermediateDeclaration* copy = Copy();
+      copy->ForgetClassParameters();
+      return copy;
+    }
+
+    // A method inlined into another: its type parameters, and its class's, are not
+    // those of the method it is now in. Each inlined call has its own, '&3$0' and
+    // '&3%T' for the fourth, for the verifier to find what they stand for there.
+    // Returns the next number that is free.
+    int InlineTypeParameters(int first) {
+      int next = first + 1;
+      type_name = MapTypeParameters(type_name, [&](const std::wstring &parameter) {
+        if(parameter[0] != L'&') {
+          return L'&' + std::to_wstring(first) + parameter;
+        }
+        const size_t end = parameter.find_first_of(L"$%");
+        const int number = first + 1 + std::stoi(parameter.substr(1, end - 1));
+        next = (std::max)(next, number + 1);
+        return L'&' + std::to_wstring(number) + parameter.substr(end);
+      });
+      return next;
+    }
+
+    // a declaration's type name with each type parameter in it ('$0', '%T', '&2$0')
+    // replaced, by '?' when nothing is given for it
+    static std::wstring MapTypeParameters(const std::wstring &type_name, const std::function<std::wstring(const std::wstring&)> &map) {
+      std::wstring mapped;
+      for(size_t i = 0; i < type_name.size();) {
+        // (at its start or after an 'o.', and in no name otherwise)
+        if(type_name[i] == L'$' || type_name[i] == L'%' || type_name[i] == L'&') {
+          const size_t end = (std::min)(type_name.find_first_of(L",>)*", i), type_name.size());
+          const std::wstring parameter = map(type_name.substr(i, end - i));
+          mapped += parameter.empty() && i > 0 ? std::wstring(L"?") : parameter;
+          i = end;
+        }
+        else {
+          mapped += type_name[i++];
+        }
+      }
+      return mapped;
+    }
+  };
+
+  // a method's return type name when it is an enum, which no class is called
+  static const wchar_t* const RETURNS_ENUM = L"#";
+
+  /****************************
+   * The ids of the classes a program holds, by name
+   ****************************/
+  class ClassIds {
+    std::unordered_map<std::wstring, int> ids;
+    std::unordered_map<std::wstring, int> type_ids;
+    std::vector<std::wstring> types;
+
+  public:
+    void Add(const std::wstring &name, int id) {
+      ids[name] = id;
+    }
+
+    // the types a declaration names by more than a class, once each
+    const std::vector<std::wstring>& GetTypes() const {
+      return types;
+    }
+
+    int IdOf(const std::wstring &name) {
+      if(name.empty()) {
+        return instructions::DCLR_CLASS_UNSAID;
+      }
+      if(name[0] == L'$' || name[0] == L'%' || name[0] == L'&' || name.back() == L'>') {
+        const std::pair<std::unordered_map<std::wstring, int>::iterator, bool> added = type_ids.insert(std::make_pair(name, (int)types.size()));
+        if(added.second) {
+          types.push_back(L"o." + name);
+        }
+        return instructions::DCLR_TYPE_FIRST - added.first->second;
+      }
+      std::unordered_map<std::wstring, int>::const_iterator found = ids.find(name);
+      return found == ids.end() ? instructions::DCLR_CLASS_ABSENT : found->second;
     }
   };
 
@@ -789,6 +932,32 @@ namespace backend {
       }
     }
 
+    static const wchar_t* KindName(instructions::ParamType kind) {
+      switch(kind) {
+      case instructions::CHAR_PARM:
+        return L"CHAR_PARM";
+      case instructions::INT_PARM:
+        return L"INT_PARM";
+      case instructions::FLOAT_PARM:
+        return L"FLOAT_PARM";
+      case instructions::BYTE_ARY_PARM:
+        return L"BYTE_ARY_PARM";
+      case instructions::CHAR_ARY_PARM:
+        return L"CHAR_ARY_PARM";
+      case instructions::INT_ARY_PARM:
+        return L"INT_ARY_PARM";
+      case instructions::FLOAT_ARY_PARM:
+        return L"FLOAT_ARY_PARM";
+      case instructions::OBJ_PARM:
+        return L"OBJ_PARM";
+      case instructions::OBJ_ARY_PARM:
+        return L"OBJ_ARY_PARM";
+      case instructions::FUNC_PARM:
+        return L"FUNC_PARM";
+      }
+      return L"?";
+    }
+
     void AddParameter(IntermediateDeclaration* parameter) {
       declarations.push_back(parameter);
     }
@@ -818,49 +987,13 @@ namespace backend {
         for(size_t i = 0; i < declarations.size(); ++i, ++index) {
           IntermediateDeclaration* entry = declarations[i];
 
-          switch(entry->GetType()) {
-          case instructions::CHAR_PARM:
-            GetLogger() << L"  " << index << L": CHAR_PARM" << std::endl;
-            break;
-
-          case instructions::INT_PARM:
-            GetLogger() << L"  " << index << L": INT_PARM" << std::endl;
-            break;
-
-          case instructions::FLOAT_PARM:
-            GetLogger() << L"  " << index << L": FLOAT_PARM" << std::endl;
-            break;
-
-          case instructions::BYTE_ARY_PARM:
-            GetLogger() << L"  " << index << L": BYTE_ARY_PARM" << std::endl;
-            break;
-
-          case instructions::CHAR_ARY_PARM:
-            GetLogger() << L"  " << index << L": CHAR_ARY_PARM" << std::endl;
-            break;
-
-          case instructions::INT_ARY_PARM:
-            GetLogger() << L"  " << index << L": INT_ARY_PARM" << std::endl;
-            break;
-
-          case instructions::FLOAT_ARY_PARM:
-            GetLogger() << L"  " << index << L": FLOAT_ARY_PARM" << std::endl;
-            break;
-
-          case instructions::OBJ_PARM:
-            GetLogger() << L"  " << index << L": OBJ_PARM" << std::endl;
-            break;
-
-          case instructions::OBJ_ARY_PARM:
-            GetLogger() << L"  " << index << L": OBJ_ARY_PARM" << std::endl;
-            break;
-
-          case instructions::FUNC_PARM:
-            GetLogger() << L"  " << index << L": FUNC_PARM" << std::endl;
-            break;
-
-          default:
-            break;
+          GetLogger() << L"  " << index << L": " << KindName(entry->GetType());
+          if(!entry->GetTypeName().empty()) {
+            GetLogger() << L" '" << entry->GetTypeName() << L"'";
+          }
+          GetLogger() << std::endl;
+          if(entry->GetType() == instructions::FUNC_PARM) {
+            ++index;
           }
         }
       }
@@ -869,13 +1002,23 @@ namespace backend {
       }
     }
 
-    void Write(bool is_debug, OutputStream &out_stream) {
+    // A library names the classes of its declarations, a program gives their ids
+    // ('class_ids', which is nullptr for a library): see docs/ARCHITECTURE_MAP.md.
+    void Write(bool is_debug, ClassIds* class_ids, OutputStream &out_stream) {
       WriteInt((int)declarations.size(), out_stream);
       for(size_t i = 0; i < declarations.size(); ++i) {
         IntermediateDeclaration* entry = declarations[i];
-        WriteInt(entry->GetType(), out_stream);
+        WriteInt(is_debug && entry->IsBool() ? entry->GetType() + instructions::BOOL_PARM_MARK : entry->GetType(), out_stream);
         if(is_debug) {
           WriteString(entry->GetName(), out_stream);
+        }
+        if(IntermediateDeclaration::HasTypeName(entry->GetType())) {
+          if(class_ids && entry->GetType() != instructions::FUNC_PARM) {
+            WriteInt(class_ids->IdOf(entry->GetTypeName()), out_stream);
+          }
+          else {
+            WriteString(entry->GetTypeName(), out_stream);
+          }
         }
       }
     }

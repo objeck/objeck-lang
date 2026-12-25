@@ -1146,7 +1146,7 @@ bundle Database.ODBC {
 				lib_proxy->CallFunction(@fn_odbc_result_metadata, array_args);
 
 				value := array_args[0]->As(ColumnInfoRef);
-				return value->Get();
+				return value = Nil ? Nil : value->Get();
       		};
 
       		return Nil;

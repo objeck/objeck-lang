@@ -88,6 +88,7 @@ CONTROL = [
     "API.Onnx.RunResult",       # ditto
     "System.ML.FoldSplit",      # the 2026-10 System.ML phases
     "Collection.Vector",        # present since long before any of this
+    "System.AI.ProbTrace",      # one with members that are @hidden, among many that are not
 ]
 
 
@@ -147,6 +148,126 @@ def library_of(libraries, fqn):
     if "." not in fqn:
         return "unknown library"
     return libraries.get(fqn.rsplit(".", 1)[0], "unknown library")
+
+
+TOKEN = re.compile(
+    r"(?P<doc>#~.*?~#)|(?P<comment>#[^\n]*)|(?P<text>\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*')|(?P<brace>[{}])"
+    r"|(?P<end>;)|(?P<word>[A-Za-z_@$][A-Za-z0-9_.]*)", re.S)
+DECLARES = {"class", "interface", "record", "enum", "consts", "function", "method", "New"}
+MODIFIERS = {"public", "private", "native", "virtual", "static", "abstract"}
+
+
+def is_hidden(doc):
+    """A line of the comment that is the tag '@hidden' and nothing else. (An instance variable in the prose of
+    another comment is written '@hidden' too.)"""
+    return any(line.strip() == "@hidden" for line in doc[2:-2].splitlines())
+
+
+def hidden_in(text):
+    """What the '@hidden' tags of a library source take out of the documentation:
+    {class names}, {enum names}, {(class, function): documented overloads that are not hidden}.
+
+    Read here with a scanner of this file's own, from the sources. Asking the generator what it hid would find
+    whatever it forgot to hide in order.
+    """
+    classes, enums, hidden_functions, shown = set(), set(), set(), {}
+    depth, owner, owner_depth, pending = 0, None, 0, None
+    tagged = documented = False
+    tokens = [m for m in TOKEN.finditer(text)]
+    i = 0
+    while i < len(tokens):
+        m = tokens[i]
+        i += 1
+        if m.group("doc"):
+            tagged, documented = is_hidden(m.group("doc")), True
+        elif m.group("brace") == "{":
+            depth += 1
+            if pending and owner is None:
+                owner, owner_depth = pending, depth
+            pending = None
+        elif m.group("brace") == "}":
+            if owner and depth == owner_depth:
+                owner = None
+            depth -= 1
+        elif m.group("end"):
+            pending = None
+            tagged = documented = False
+        elif m.group("word"):
+            word = m.group("word")
+            in_body = owner is not None and depth > owner_depth
+            if word in DECLARES and not in_body and not (word == "New" and owner is None):
+                name = word
+                while word != "New" and i < len(tokens) and tokens[i].group("word"):
+                    name = tokens[i].group("word")
+                    i += 1
+                    if name not in MODIFIERS:
+                        break
+                if word in ("class", "interface", "record"):
+                    pending = name
+                    if tagged:
+                        classes.add(name)
+                elif word in ("enum", "consts"):
+                    if tagged:
+                        enums.add(name)
+                elif tagged:
+                    hidden_functions.add((owner, name))
+                elif documented:
+                    shown[(owner, name)] = shown.get((owner, name), 0) + 1
+                tagged = documented = False
+            elif depth == 0 or not in_body:
+                # any other declaration takes the comment before it
+                tagged = documented = False
+    return classes, enums, {key: shown.get(key, 0) for key in hidden_functions}
+
+
+def check_hidden(index, path, root):
+    """No name whose author marked it '@hidden' is in the index: not as a class (which the fix for a missing 'use'
+    offers), an enum, or a function. Nine classes were, because the tag was read for functions only."""
+    lib_src = os.path.join(root, "core", "compiler", "lib_src")
+    if not os.path.isdir(lib_src):
+        return None
+
+    details = index["class-details"]
+    count = 0
+    listed = []
+    # what completion is told to leave out of a compiled library's methods, which does not say what is hidden
+    left_out = index.get("hidden-functions", {})
+    offered = []
+    for file_name in sorted(os.listdir(lib_src)):
+        if not file_name.endswith(".obs"):
+            continue
+        text = io.open(os.path.join(lib_src, file_name), encoding="utf-8-sig", errors="replace").read()
+        if "@hidden" not in text:
+            continue
+        bundles = set(re.findall(r"^bundle\s+([A-Za-z0-9_.]+)", text, re.M))
+        classes, enums, functions = hidden_in(text)
+        count += len(classes) + len(enums) + len(functions)
+        for name in sorted(classes):
+            listed += ["class %s.%s" % (bundle, name) for bundle in bundles if "%s.%s" % (bundle, name) in details]
+            listed += ["short name %s of %s" % (name, entry["bundle"]) for entry in index["class-bundle-names"].get(name, [])
+                       if entry.get("bundle") in bundles]
+            listed += ["enum %s" % key for key in index.get("enum-details", {}) if key.split("#")[0] in
+                       ["%s.%s" % (bundle, name) for bundle in bundles] and "#" in key]
+        for name in sorted(enums):
+            listed += ["enum %s" % key for key, entry in index.get("enum-details", {}).items()
+                       if entry.get("name") == name and entry.get("bundle") in bundles]
+        for (owner, name), shown in sorted(functions.items(), key=str):
+            for bundle in bundles:
+                entry = details.get("%s.%s" % (bundle, owner), {}).get("functions", {}).get(name)
+                if entry and len(entry.get("descriptions", [])) > shown:
+                    listed.append("%s.%s->%s (%d listed, %d not hidden)" % (bundle, owner, name, len(entry["descriptions"]), shown))
+                if not shown and "%s.%s" % (bundle, owner) in details and "%s.%s" % (bundle, owner) not in left_out.get(name, []):
+                    offered.append("%s.%s->%s" % (bundle, owner, name))
+    if listed:
+        fail("%d name(s) marked '@hidden' in core/compiler/lib_src are in %s: %s%s\n"
+             "The tag keeps a name out of completion, hover and the fixes the editor offers. See IsHiddenComment in\n"
+             "tools/lsp/server/doc_json/doc_parser.obs, and regenerate with tools/lsp/server/doc_json/gen_json.sh."
+             % (len(listed), path, ", ".join(listed[:12]), " ..." if len(listed) > 12 else ""))
+    if offered:
+        fail("'hidden-functions' of %s lacks %d function(s) marked '@hidden', so completion offers them: %s%s\n"
+             "Regenerate with tools/lsp/server/doc_json/gen_json.sh."
+             % (path, len(offered), ", ".join(offered[:12]), " ..." if len(offered) > 12 else ""))
+    return count
 
 
 def main():
@@ -238,6 +359,28 @@ def main():
              "paths it was given. Regenerate with tools/lsp/server/doc_json/gen_json.sh <version>."
              % (len(nameless), ", ".join(nameless[:8]), " ..." if len(nameless) > 8 else ""))
 
+    # 1c2. the library a class names is one that is built.
+    #
+    # The generator took the library from the NAME of the source file, and several libraries are built of
+    # sources that are not named for them: the System.AI classes are in ai.obl, and the index said
+    # ai_search.obl (likewise ml_core, net_common, nlp_topics_text). The language server writes that name into
+    # the build file it makes, so the fix it offered for a missing 'use System.AI;' wrote a library that
+    # does not exist. Checked against the libraries core/compiler/build_libs.sh builds, where that file exists.
+    build_libs = os.path.join(args.root, "core", "compiler", "build_libs.sh")
+    if os.path.isfile(build_libs):
+        # lang.obl is built from lang.obs by the compiler's own build, not by build_libs.sh
+        built = {"lang"} | set(re.findall(r"-dest\s+\.\./lib/([A-Za-z0-9_]+)\.obl", io.open(build_libs, encoding="utf-8", errors="replace").read()))
+        built = built if len(built) > 1 else set()
+        unbuilt = sorted("%s.%s -> %s" % (entry.get("bundle", "?"), short, entry.get("file"))
+                         for short, entries in bundle_names.items() for entry in entries
+                         if isinstance(entry, dict) and str(entry.get("file", "")).endswith(".obl")
+                         and entry["file"][:-4] not in built)
+        if built and unbuilt:
+            fail("%d class(es) in 'class-bundle-names' name a library that build_libs.sh does not build: %s%s\n"
+                 "A source that is one of several of a library is not the library's name: see GetLibName and "
+                 "LibOfSource in tools/lsp/server/doc_json/doc_parser.obs."
+                 % (len(unbuilt), ", ".join(unbuilt[:6]), " ..." if len(unbuilt) > 6 else ""))
+
     # 1d. the version stamp is the toolchain's. gen_json.sh stamps what it is
     #     given and defaults to 0.0.0, which the language server reports to the
     #     user as an index for another release.
@@ -257,8 +400,12 @@ def main():
              "Both are reasons to stop rather than report a clean index."
              % ", ".join(missing_control))
 
-    print("both index copies agree: %d classes, control %d/%d"
-          % (len(have), len(CONTROL) - len(missing_control), len(CONTROL)))
+    # 3. what the author hid is not there
+    hidden = check_hidden(committed, server_path, args.root)
+
+    print("both index copies agree: %d classes, control %d/%d%s"
+          % (len(have), len(CONTROL) - len(missing_control), len(CONTROL),
+             "" if hidden is None else ", none of the %d names marked @hidden" % hidden))
 
     if not args.regenerated:
         print("PASS: no --regenerated given, so staleness was not checked")

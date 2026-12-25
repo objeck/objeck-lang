@@ -1779,7 +1779,7 @@ suggestions := checker->Suggest("teh", 2, 3);
 		#~
 		Adds the words of a file to the list, case folded.
 		@param path newline-delimited word list
-		@return the number of words read, or -1 when the file did not open (see GetError)
+		@return the number of words read, or -1 when the file did not open or could not be read whole (see GetError)
 		~#
 		method : public : Load(path : String) ~ Int {
 			if(path = Nil) {
@@ -1795,17 +1795,27 @@ suggestions := checker->Suggest("teh", 2, 3);
 				return -1;
 			};
 
-			added := 0;
+			# kept aside: a list that could not be read whole adds nothing
+			words := Vector->New()<String>;
 			line := reader->ReadLine();
 			while(line <> Nil) {
 				line := line->Trim();
 				if(<>line->IsEmpty() & line->Get(0) <> '#') {
-					@words->Insert(line->ToLower(), BoolRef->New(true));
-					added += 1;
+					words->AddBack(line->ToLower());
 				};
 				line := reader->ReadLine();
 			};
+			read_all := reader->IsOK();
 			reader->Close();
+			if(<>read_all) {
+				@error := "the word list '{$path}' could not be read whole";
+				@loaded := false;
+				return -1;
+			};
+			added := words->Size();
+			each(i : words) {
+				@words->Insert(words->Get(i), BoolRef->New(true));
+			};
 
 			@error := Nil;
 			@loaded := added > 0;
@@ -2901,7 +2911,9 @@ SentimentAnalyzer->LoadLexicon("vader_lexicon.txt");
 				return -1;
 			};
 
-			added := 0;
+			# kept aside: a lexicon that could not be read whole adds nothing
+			words := Vector->New()<String>;
+			scores := Vector->New()<FloatRef>;
 			line := reader->ReadLine();
 			while(line <> Nil) {
 				line := line->Trim();
@@ -2910,16 +2922,24 @@ SentimentAnalyzer->LoadLexicon("vader_lexicon.txt");
 					if(fields->Size() >= 2) {
 						word := fields[0]->Trim()->ToLower();
 						if(<>word->IsEmpty()) {
-							@lexicon->Insert(word, FloatRef->New(fields[1]->Trim()->ToFloat()));
-							added += 1;
+							words->AddBack(word);
+							scores->AddBack(FloatRef->New(fields[1]->Trim()->ToFloat()));
 						};
 					};
 				};
 				line := reader->ReadLine();
 			};
+			read_all := reader->IsOK();
 			reader->Close();
+			if(<>read_all) {
+				return -1;
+			};
 
-			return added;
+			each(i : words) {
+				@lexicon->Insert(words->Get(i), scores->Get(i));
+			};
+
+			return words->Size();
 		}
 
 		#~
@@ -3628,7 +3648,11 @@ tokenizer->Decode(ids)->PrintLine();                  # he ' s unaffable !
 				lines->AddBack(line);
 				line := reader->ReadLine();
 			};
+			read_all := reader->IsOK();
 			reader->Close();
+			if(<>read_all) {
+				return Nil;
+			};
 
 			return lines->ToArray();
 		}
@@ -6598,7 +6622,11 @@ text := apis->ToText("CreateFileW,ReadFile", 0);        # "CreateFileW ReadFile"
 				lines->AddBack(line);
 				line := reader->ReadLine();
 			};
+			read_all := reader->IsOK();
 			reader->Close();
+			if(<>read_all) {
+				return Nil;
+			};
 
 			if(lines->Size() < 4 | <>lines->Get(0)->Equals("[PAD]") | <>lines->Get(1)->Equals("[UNK]") |
 					<>lines->Get(2)->Equals("[CLS]") | <>lines->Get(3)->Equals("[SEP]")) {

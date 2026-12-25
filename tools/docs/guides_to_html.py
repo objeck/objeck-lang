@@ -6,7 +6,7 @@ Source files that become pages in docs/web:
   * docs/guides/*.md     ->  guides.html and guide_*.html (the getting-started guides)
   * the files in DOCS    ->  docs.html (an index) and doc_*.html (architecture, design notes,
                              the language reference, performance, editors and so on)
-  * the files in SITE    ->  start.html, agents.html, learn.html and community.html (docs/site/*.md)
+  * the files in SITE    ->  start.html, agents.html, probabilistic.html, learn.html and community.html (docs/site/*.md)
   * core/compiler/build_libs.sh + lib_src/*.obs + the LIBS table below  ->  libraries.html
 
 The head, the top navigation, the section list, the breadcrumbs and the footer are written by this script
@@ -474,6 +474,8 @@ SITE = {
                            "Install Objeck on Windows, macOS or Linux, write and run a first program, or skip the install and use the browser playground."),
     "docs/site/agents.md": ("agents.html", "Agents",
                             "Build agents in Objeck: declare tools with a doc comment, serve a program over MCP, call servers through typed clients, run agents with budgets and approval, scope limits, and use local models."),
+    "docs/site/probabilistic.md": ("probabilistic.html", "Probabilistic programs",
+                                   "Probabilistic programs in Objeck: model, sample, observe and infer, what a model is rewritten to, the three inference methods, and the distributions, each with a program that was compiled and run."),
     "docs/site/learn.md": ("learn.html", "Learn",
                            "Where to learn Objeck: the quick start, the task-oriented guides, the AI and ML guide, the language reference and worked examples."),
     "docs/site/community.md": ("community.html", "Community",
@@ -534,7 +536,7 @@ LIBS = {
     "anthropic": (3, "Anthropic Messages API client."),
     "ollama": (3, "Ollama client, for models that run on your own machine."),
     "llm_util": (3, "Prompt templates, token estimates, context windows and JSON Schema validation for model calls."),
-    "agent": (3, "A provider-neutral tool-use loop: an agent that calls the functions you give it."),
+    "agent": (3, "A provider-neutral tool-use loop: an agent that calls the functions you give it, with a tape to record a run and replay it."),
     "actor_agents": (3, "Run an agent as a supervised actor."),
     "mcp": (3, "Model Context Protocol server and client."),
     "agent_json": (3, "Typed answers from an agent's model: the run-time half of `class Name : json`."),
@@ -558,7 +560,7 @@ LIBS = {
     "nlp": (4, "Tokenization, stemming, TF-IDF, similarity and sentiment."),
     "nlp_onnx": (4, "Sentence embeddings from BERT-family models exported to ONNX."),
     "nlp_topics": (4, "Topic modeling (LDA), quality metrics and an SVG topic report."),
-    "ai": (4, "Classic AI: graph search, minimax and Monte Carlo tree search, optimization, reinforcement learning."),
+    "ai": (4, "Classic AI: graph search, minimax and Monte Carlo tree search, optimization, reinforcement learning, and probabilistic programs (model, sample, observe, infer)."),
     "stats": (4, "Descriptive statistics, distributions, t-tests and an OLS summary."),
     "plot": (4, "Scatter, histogram, line and bar charts as standalone SVG."),
     "plot_sdl": (4, "An SDL2 window for <code>System.Plot</code>, and PNG export."),
@@ -861,7 +863,7 @@ def sidebar(area, current):
                 gl.append(link(esc(guide_short(title)), page))
         parts.append("<p class=\"nav-title\">Guides</p><ul>%s</ul>" % "".join(gl))
         parts.append("<p class=\"nav-title\">AI and ML</p><ul>%s</ul>" % "".join(link(l, p) for l, p in [
-            ("Agents", "agents.html"), ("AI &amp; ML developer guide", "ai_guide.html"), ("Which models run", "doc_models.html"), ("AI examples", "doc_ai.html")]))
+            ("Agents", "agents.html"), ("Probabilistic programs", "probabilistic.html"), ("AI &amp; ML developer guide", "ai_guide.html"), ("Which models run", "doc_models.html"), ("AI examples", "doc_ai.html")]))
         label = "Learn"
     elif area == "docs":
         groups = []
@@ -897,7 +899,7 @@ def classify(name, group=None):
         return "learn", "learn", [("Learn", "learn.html")]
     if name.startswith("guide_"):
         return "learn", "learn", [("Learn", "learn.html"), ("Guides", "guides.html")]
-    if name == "ai_guide.html":
+    if name in ("ai_guide.html", "probabilistic.html"):
         return "ai", "learn", [("Learn", "learn.html")]
     if name == "libraries.html":
         return "libraries", None, []

@@ -1,0 +1,181 @@
+# EXTRA_LIBS: openai,anthropic,ollama,gemini,json,net,net_server,cipher,misc
+# TIMEOUT: 120
+#~
+A member that an object gives twice (gate 79). The shared JSON parser keeps the last of two members of one name, so a
+reader that parsed an AI reply with it lost the first without a word: an error object followed by a null one, a
+second text, a second usage. The readers now scan every reply, event and error body for such an object before they
+parse it, and refuse the text. This test holds the scanner (Data.JSON.JsonDuplicates) to what it must find at
+every depth and in every spelling, and that it does not cry wolf, and it gives every reader of a whole reply a body
+with a duplicate. It also times the scan on a large body: the scan is linear.
+~#
+use Collection;
+use System.IO.Filesystem;
+use Data.JSON;
+use API.Google.Gemini;
+
+class JsonDuplicatesTest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Found(name : String, text : String, member : String) ~ Nil {
+		got := Data.JSON.JsonDuplicates->Find(Q(text));
+		Check("{$name}: found", got <> Nil);
+		if(got <> Nil) {
+			Check("{$name}: the member is named {$member}", got->Equals(member));
+		};
+	}
+
+	function : Clean(name : String, text : String) ~ Nil {
+		got := Data.JSON.JsonDuplicates->Find(Q(text));
+		Check("{$name}: no duplicate", got = Nil);
+	}
+
+	function : TestScanner() ~ Nil {
+		"-- the scanner"->PrintLine();
+		Found("two members at the top", "{'a':1,'a':2}", "a");
+		Found("the first and last of three", "{'a':1,'b':2,'a':3}", "a");
+		Found("the same value twice", "{'a':1,'a':1}", "a");
+		Found("one in an object that is a value", "{'o':{'a':1,'a':2}}", "a");
+		Found("one three levels down", "{'x':{'y':{'z':1,'z':2}}}", "z");
+		Found("one in an array of objects", "{'list':[{'a':1},{'b':1,'b':2}]}", "b");
+		Found("one in an array in an array", "[[{'k':1,'k':2}]]", "k");
+		Found("one after a long run of members", "{'a':1,'b':2,'c':3,'d':4,'e':5,'f':6,'c':7}", "c");
+		Found("one spelled with an escape", "{'a':1,'\\u0061':2}", "a");
+		Found("both spelled with escapes", "{'\\u0061b':1,'a\\u0062':2}", "ab");
+		Found("one with an escaped quote", "{'a\\\"b':1,'a\\\"b':2}", "a\"b");
+		Found("one with an escaped backslash", "{'a\\\\b':1,'a\\\\b':2}", "a\\b");
+		Found("one whose value is an object, twice", "{'u':{'n':1},'u':{'n':2}}", "u");
+		Found("one whose value is null, after one that is an error", "{'error':{'message':'x'},'error':null}", "error");
+		Found("one whose first is empty", "{'':1,'':2}", "");
+		Found("one with blanks between", "{ 'a' : 1 ,\n\t'a' :\r\n 2 }", "a");
+
+		Clean("different names", "{'a':1,'b':2}");
+		Clean("one name in two objects of an array", "[{'a':1},{'a':2}]");
+		Clean("one name in two siblings", "{'x':{'a':1},'y':{'a':2}}");
+		Clean("one name in a parent and a child", "{'a':{'a':{'a':1}}}");
+		Clean("a name that is a value", "{'a':'a','b':'a'}");
+		Clean("text in a value that looks like a duplicate", "{'a':'{\\'k\\':1,\\'k\\':2}'}");
+		Clean("a value that holds braces and quotes", "{'a':'}{\",\"','b':1}");
+		Clean("an empty object and an empty array", "{'a':{},'b':[],'c':[[],{}]}");
+		Clean("an escaped name that differs", "{'a':1,'\\u0062':2}");
+		Clean("an escaped backslash is not an escape", "{'a\\\\u0062':1,'ab':2}");
+		Clean("numbers, true, false, null", "{'a':1,'b':-2.5e3,'c':true,'d':false,'e':null}");
+		Clean("an array of numbers", "[1,2,2,3]");
+		Clean("text that is not JSON", "nothing to scan");
+		Clean("an unclosed string", "{'a':1,'b");
+		Check("Nil text", Data.JSON.JsonDuplicates->Find(Nil) = Nil);
+		Check("empty text", Data.JSON.JsonDuplicates->Find("") = Nil);
+
+		# the scan goes as deep as the parser, 64 levels, and no further
+		opened := "";
+		closed := "";
+		each(i : 63) {
+			opened += "[";
+			closed += "]";
+		};
+		at_limit := Q(opened + "{'a':1,'a':2}" + closed);
+		Check("a duplicate at the deepest level is found", Data.JSON.JsonDuplicates->Find(at_limit) <> Nil);
+		past_limit := Q("[" + opened + "{'a':1,'a':2}" + closed + "]");
+		Check("past it the scan stops", Data.JSON.JsonDuplicates->Find(past_limit) = Nil);
+		Check("and the text is still refused", System.Utility.StrictJson->Parse(past_limit) = Nil);
+
+		Check("StrictJson refuses a duplicate", System.Utility.StrictJson->Parse(Q("{'a':1,'a':2}")) = Nil);
+		Check("StrictJson reads a body that has none", System.Utility.StrictJson->Parse(Q("{'a':1,'b':{'a':2}}")) <> Nil);
+		Check("StrictJson says why", (System.Utility.StrictJson->Repeated(Q("{'a':1,'a':2}")) ?? "")->Find("twice") > -1);
+		# a `//` comment, which the lenient reader skips, hides no member from the scan
+		brace := Q("{'amount':1, // }\n 'amount':999}");
+		Check("a brace in a comment ends no object", System.Utility.StrictJson->ParseLenient(brace) = Nil);
+		quote := Q("{'amount':1, // ' \r\n 'amount':999}");
+		Check("a quote in a comment opens no string", System.Utility.StrictJson->ParseLenient(quote) = Nil);
+		plain := Q("{'u':'http://x', // 'u':2\n 'a':1}");
+		Check("and a name in a comment is no member", System.Utility.StrictJson->ParseLenient(plain) <> Nil);
+		# an escaped name with a raw tab, which the lenient reader takes, must not end the scan
+		tabbed := Q("{'x\\n\t':0, 'amount':1, 'amount':999}");
+		Check("a raw control character in a name hides no member", System.Utility.StrictJson->ParseLenient(tabbed) = Nil);
+		Check("and nothing when it holds none", System.Utility.StrictJson->Repeated(Q("{'a':1}")) = Nil);
+		Check("the lenient reader refuses a duplicate too", System.Utility.StrictJson->ParseLenient(Q("{'a':1,'a':2}")) = Nil);
+		Check("and reads a body that has none", System.Utility.StrictJson->ParseLenient(Q("{'a':1}")) <> Nil);
+	}
+
+	function : TestReaders() ~ Nil {
+		"-- the readers of whole replies and of error bodies"->PrintLine();
+		Check("Anthropic: a member twice", API.Anthropic.Reply->Parse(Q("{'id':'a','id':'b','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}")) = Nil);
+		Check("Anthropic: a member twice, in the usage", API.Anthropic.Reply->Parse(Q("{'id':'a','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'input_tokens':3,'output_tokens':2}}")) = Nil);
+		Check("Anthropic: a member twice, in a block", API.Anthropic.Reply->Parse(Q("{'id':'a','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi','text':'Yo'}],'usage':{'input_tokens':1,'output_tokens':2}}")) = Nil);
+		Check("Anthropic: the same body with no duplicate stands", API.Anthropic.Reply->Parse(Q("{'id':'a','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}")) <> Nil);
+		Check("Anthropic: an error body that repeats a member", API.Anthropic.Reply->Parse(Q("{'type':'error','error':{'type':'x','message':'a','message':'b'}}")) = Nil);
+
+		Check("Ollama: a member twice", API.Ollama.Reply->Parse(Q("{'model':'m','response':'A','response':'B','done':true}")) = Nil);
+		Check("Ollama: a member twice, in a message", API.Ollama.Reply->Parse(Q("{'model':'m','message':{'role':'assistant','content':'A','content':'B'},'done':true}")) = Nil);
+		Check("Ollama: the same body with no duplicate stands", API.Ollama.Reply->Parse(Q("{'model':'m','response':'A','done':true}")) <> Nil);
+
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		Check("OpenAI: a completion with a member twice", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','id':'b','object':'chat.completion','choices':[]}")) = Nil);
+		Check("OpenAI: and the error says what is wrong", (API.OpenAI.EndPoint->GetLastError() ?? "")->Find("twice") > -1);
+		API.OpenAI.EndPoint->SetLastError(Nil);
+		Check("OpenAI: an error body with a member twice", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'error':{'message':'x','message':'y'}}")) = Nil);
+		Check("OpenAI: a nested one", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','object':'chat.completion','choices':[{'index':0,'message':{'role':'assistant','content':'x','content':'y'},'finish_reason':'stop'}]}")) = Nil);
+		Check("OpenAI: a completion with none stands", API.OpenAI.Chat.Completion->ParseCompletion(Q("{'id':'a','object':'chat.completion','model':'m','created':1,'choices':[{'index':0,'message':{'role':'assistant','content':'x'},'finish_reason':'stop'}]}")) <> Nil);
+
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		Check("Gemini: a response with a member twice, as text", System.Utility.StrictJson->Parse(Q("{'candidates':[{'content':{'role':'model','parts':[{'text':'A','text':'B'}]}}]}")) = Nil);
+	}
+
+	# a body of many objects, scanned in a time that grows with its size
+	function : Body(objects : Int) ~ String {
+		body := "[";
+		each(i : objects) {
+			if(i > 0) {
+				body += ",";
+			};
+			body += "{\"id\":{$i},\"name\":\"item {$i}\",\"nested\":{\"id\":{$i},\"tags\":[\"a\",\"b\",{\"id\":1}]},\"ok\":true}";
+		};
+
+		return body + "]";
+	}
+
+	function : TestSize() ~ Nil {
+		"-- a large body"->PrintLine();
+		small := Body(2000);
+		large := Body(20000);
+		timer := System.Time.Timer->New(true);
+		Check("the small body has no duplicate", Data.JSON.JsonDuplicates->Find(small) = Nil);
+		small_ms := (timer->GetElapsedTime() * 1000.0)->As(Int);
+		timer := System.Time.Timer->New(true);
+		Check("the large body has no duplicate", Data.JSON.JsonDuplicates->Find(large) = Nil);
+		large_ms := (timer->GetElapsedTime() * 1000.0)->As(Int);
+		bytes := large->Size();
+		small_bytes := small->Size();
+		"   {$small_bytes} bytes in {$small_ms} ms, {$bytes} bytes in {$large_ms} ms"->PrintLine();
+		Check("the large body (10 times the small one) is not scanned in more than 40 times its time", large_ms <= 40 * (small_ms + 50));
+		Check("and not in more than 30 s", large_ms < 30000);
+		last := large->SubString(0, large->Size() - 1) + ",{\"a\":1,\"a\":2}]";
+		Check("a duplicate at the very end of the large body is found", (Data.JSON.JsonDuplicates->Find(last) ?? "")->Equals("a"));
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		TestScanner();
+		TestReaders();
+		TestSize();
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: json_duplicates_test ({$@checks} checks)"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

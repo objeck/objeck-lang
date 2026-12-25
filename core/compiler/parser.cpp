@@ -272,7 +272,7 @@ void Parser::CheckDepth([[maybe_unused]] int depth)
   if(stack_base) {
     const char* here = &marker;
     const size_t used = stack_base > here ? (size_t)(stack_base - here) : (size_t)(here - stack_base);
-    if(used > STACK_BUDGET) {
+    if(used > STACK_BUDGET || StackIsLow()) {
       diagnostics.Error(GetFileName(), GetLineNumber(), GetLinePosition(),
                         L"Nesting is too deep: parentheses, blocks, calls or types are nested more deeply here than the compiler can read"
                         L"\n\tReal code rarely nests past a few dozen levels. Split this into methods or temporary variables");
@@ -921,6 +921,14 @@ void Parser::ParseBundle(int depth)
               }
               break;
             }
+            // 'model Name(...) ~ Type {': a contextual keyword as well
+            if(IsModelDeclaration()) {
+              Class* model_class = ParseModel(bundle_name, depth + 1);
+              if(model_class) {
+                bundle->AddClass(model_class);
+              }
+              break;
+            }
             ProcessTopLevelError(L"Expected 'class', 'record', 'interface', 'enum' or 'alias'", TOKEN_SEMI_COLON);
             NextToken();
             break;
@@ -946,7 +954,7 @@ void Parser::ParseBundle(int depth)
     }
     // parse class
     else if(Match(TOKEN_CLASS_ID) || Match(TOKEN_RECORD_ID) || Match(TOKEN_ENUM_ID) || Match(TOKEN_CONSTS_ID) || Match(TOKEN_INTERFACE_ID) || Match(TOKEN_ALIAS_ID) ||
-            IsAgentDeclaration()) {
+            IsAgentDeclaration() || IsModelDeclaration()) {
       if(scanner->GetToken()->GetDocId() >= 0) {
         RejectToolDoc(L"a class, enum or other declaration");
       }
@@ -997,6 +1005,14 @@ void Parser::ParseBundle(int depth)
             Class* agent_class = ParseAgent(bundle_name, depth + 1);
             if(agent_class) {
               bundle->AddClass(agent_class);
+            }
+            break;
+          }
+          // 'model Name(...) ~ Type {': a contextual keyword as well
+          if(IsModelDeclaration()) {
+            Class* model_class = ParseModel(bundle_name, depth + 1);
+            if(model_class) {
+              bundle->AddClass(model_class);
             }
             break;
           }
@@ -2081,6 +2097,7 @@ Lambda* Parser::ParseLambda(int depth, Type* block_type) {
   const std::wstring lambda_name = L"#{L" + ToString(current_class->NextLambda()) + L"}#";
   const std::wstring method_name = current_class->GetName() + L':' + lambda_name;
   Method* method = TreeFactory::Instance()->MakeMethod(file_name, line_num, line_pos, -1, -1, method_name);
+  method->SetCompilerWritten(scanner->IsCompilerText());
 
   // declarations
   Method* outter_method = current_method;
@@ -2592,10 +2609,18 @@ StatementList* Parser::ParseStatementList(int depth)
 
   StatementList* statements = TreeFactory::Instance()->MakeStatementList();
   while(!Match(TOKEN_CLOSED_BRACE) && !Match(TOKEN_END_OF_STREAM)) {
+    // the statements of a 'model', read in place from the user's own text
+    if(IsAgentSplice() && CurrentSpliceKind() == SPLICE_MODEL_BODY) {
+      ParseModelBody(statements, depth + 1);
+      continue;
+    }
     const size_t consumed = tokens_consumed;
     Statement* statement = ParseStatement(depth + 1);
     if(nil_guard_bail) {
-      ProcessError(L"'?? return' guards a variable the statement assigns: 'x := E ?? return V;'");
+      // no statement: it did not parse, which has been reported, and the guard is not a second mistake
+      if(statement || !diagnostics.HasErrors()) {
+        ProcessError(L"'?? return' guards a variable the statement assigns: 'x := E ?? return V;'");
+      }
       nil_guard_bail = nullptr;
     }
     TakePendingStatements(statements);
@@ -2740,9 +2765,32 @@ Statement* Parser::ParseStatement(int depth, bool semi_colon)
   else if(IsSpawn()) {
     statement = ParseSpawn(depth + 1);
   }
+  // 'observe holds;' and 'observe value ~ Distribution(...);' of a model's body, where 'observe' is a keyword
+  else if(InModel() && IsModelWord(L"observe")) {
+    statement = ParseObserve(depth + 1);
+  }
+  // 'sample Distribution(...);' on its own: a draw whose value is not kept
+  else if(InModel() && IsModelWord(L"sample")) {
+    statement = TreeFactory::Instance()->MakeSimpleStatement(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), ParseSample(depth + 1));
+  }
+  // 'observe' where no model is being written: a name cannot be followed by a name, so this is the keyword out of place
+  else if(!InModel() && IsModelWord(L"observe") &&
+          (IsNameOnSameLine() || Match(TOKEN_TRUE_ID, 1) || Match(TOKEN_FALSE_ID, 1) || Match(TOKEN_INT_LIT, 1) || Match(TOKEN_FLOAT_LIT, 1))) {
+    ProcessError(L"'observe' is only meaningful in the body of a 'model'\n\tA model states what a program believes: "
+                 L"'model Name(...) ~ Bool { ...; observe holds; ...; return value; }' (docs/design/PROBABILISTIC_SYNTAX.md)",
+                 TOKEN_SEMI_COLON);
+    NextToken();
+  }
   // a class named in an 'agent' declaration's tools, at the start of the statement written for it
   else if(IsAgentSplice()) {
     statement = ParseAgentName(depth);
+  }
+  // 'infer M(a) using enumerate()->Probability(true)->PrintLine();', a call on a posterior
+  else if(IsInferStart()) {
+    Expression* inferred = ParseInfer(depth + 1);
+    if(inferred && inferred->GetExpressionType() == METHOD_CALL_EXPR) {
+      statement = static_cast<MethodCall*>(inferred);
+    }
   }
   // identifier
   else if(Match(TOKEN_IDENT) && !IsPromptLiteral()) {
@@ -3566,8 +3614,8 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
       }
       // type cast
       else {
-        ParseCastTypeOf(variable, depth + 1);
-        statement = TreeFactory::Instance()->MakeSimpleStatement(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), variable);
+        Expression* expression = ParseCastTypeOf(variable, depth + 1);
+        statement = TreeFactory::Instance()->MakeSimpleStatement(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(), expression);
       }
       break;
 
@@ -3591,10 +3639,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_ADD_ASSIGN: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_expr = ParseExpression(depth + 1);
     if(!asgn_expr) {
@@ -3609,10 +3657,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_SUB_ASSIGN: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_expr = ParseExpression(depth + 1);
     if(!asgn_expr) {
@@ -3627,10 +3675,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_MUL_ASSIGN: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_expr = ParseExpression(depth + 1);
     if(!asgn_expr) {
@@ -3645,10 +3693,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_DIV_ASSIGN: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_expr = ParseExpression(depth + 1);
     if(!asgn_expr) {
@@ -3663,10 +3711,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_ADD_ADD: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_lit = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, 1);
     asgn_lit->SetLinePosition(asgn_lit->GetLinePosition() + 1);
@@ -3678,10 +3726,10 @@ Statement* Parser::ParseIdentifierStatement(const std::wstring& ident, int line_
 
   case TOKEN_SUB_SUB: {
     IdentifierContext ident_context(ident, line_num, line_pos - 1);
-    NextToken();
-
+    // before the operator is passed: a '[' after it, 'v += [1, 2][0]', is the value's
     Variable* asgn_var = ParseVariable(ident_context, depth + 1);
     asgn_var->SetLinePosition(line_pos);
+    NextToken();
 
     Expression* asgn_lit = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, 1);
     asgn_lit->SetLinePosition(asgn_lit->GetLinePosition() + 1);
@@ -4276,6 +4324,9 @@ Variable* Parser::ParseVariable(IdentifierContext& context, int depth)
 #endif
 
   Variable* variable = TreeFactory::Instance()->MakeVariable(file_name, line_num, line_pos, ident);
+  if(scanner->IsCompilerText()) {
+    variable->SetCompilerWritten();
+  }
   if(Match(TOKEN_LES) && Match(TOKEN_IDENT, SECOND_INDEX) && (Match(TOKEN_LES, THIRD_INDEX) || Match(TOKEN_GTR, THIRD_INDEX) ||
                                                               Match(TOKEN_COMMA, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX))) {
     std::vector<Type*> generic_dclrs = ParseGenericTypes(depth);
@@ -4684,6 +4735,9 @@ DeclarationList* Parser::ParseDecelerationList(int depth)
   // a placeholder in the class written for an 'agent' declaration: the user's own parameter list is read in its place
   if(IsAgentSplice()) {
     DeclarationList* spliced = nullptr;
+    if(CurrentSpliceKind() == SPLICE_MODEL_PARAMS) {
+      return ParseModelParameters(depth);
+    }
     ParseAgentSplice(&spliced, depth);
     return spliced;
   }
@@ -4722,11 +4776,12 @@ DeclarationList* Parser::ParseDecelerationList(int depth)
       ident = ident.substr(1);
     }
 
+    RejectModelWord(ident, line_num, line_pos);
     IdentifierContext ident_context(ident, line_num, line_pos);
     NextToken();
 
     Declaration* declaration = ParseDeclaration(ident_context, false, depth + 1);
-    if(is_reference && declaration && declaration->GetEntry()) {
+    if(is_reference && declaration && declaration->GetEntry() && declaration->GetEntry()->GetType()) {
       Type* type = declaration->GetEntry()->GetType();
       if(type->GetDimension() > 0 || type->GetType() == FUNC_TYPE) {
         ProcessError(L"A 'ref' parameter takes a single value, not an array or a function");
@@ -4980,6 +5035,7 @@ Expression* Parser::ParseExpression(int depth)
     // no new opcode is needed. Handled before the ternary below, so
     // 'a ?? b ? c : d' groups as '(a ?? b) ? c : d'.
     //
+    Expression* tail = nullptr;
     while(Match(TOKEN_QUESTION_QUESTION)) {
 #ifdef _DEBUG
       Debug(L"Nil coalesce", depth);
@@ -5010,6 +5066,11 @@ Expression* Parser::ParseExpression(int depth)
       ExpressionList* otherwise_args = TreeFactory::Instance()->MakeExpressionList();
       otherwise_args->AddExpression(default_expression);
 
+      // what comes before '??' did not parse, and its error has been reported
+      if(!expression) {
+        continue;
+      }
+
       // A bare variable receiver takes the Variable* form, the same node
       // 'a->Otherwise(b)' produces; anything else is appended to the end of the
       // existing call chain.
@@ -5021,7 +5082,10 @@ Expression* Parser::ParseExpression(int depth)
                                                              L"Otherwise", otherwise_args);
       }
       else {
-        Expression* tail = expression;
+        // (from the last '??': walked from the start for each, a long run of them took quadratic time)
+        if(!tail) {
+          tail = expression;
+        }
         while(tail->GetMethodCall()) {
           tail = tail->GetMethodCall();
         }
@@ -5413,6 +5477,24 @@ Expression* Parser::ParseSimpleExpression(int depth)
     return ParseAgentSplice(nullptr, depth + 1);
   }
 
+  // 'sample Distribution(...)' in a model's body, and 'infer Model(...) using method(...)' anywhere
+  if(InModel() && IsModelWord(L"sample")) {
+    return ParseSample(depth + 1);
+  }
+  if(IsInferStart()) {
+    return ParseInfer(depth + 1);
+  }
+  if(InModel() && IsModelWord(L"observe")) {
+    ReportModelWord(L"observe", line_num, line_pos);
+    NextToken();
+    return nullptr;
+  }
+  if(!InModel() && IsModelWord(L"sample") && IsNameOnSameLine() && Match(TOKEN_OPEN_PAREN, 2)) {
+    ProcessError(L"'sample' is only meaningful in the body of a 'model'\n\tA model draws its random values with 'sample', as in "
+                 L"'rain := sample Bernoulli(0.2);' (docs/design/PROBABILISTIC_SYNTAX.md)", TOKEN_SEMI_COLON);
+    return nullptr;
+  }
+
   Expression* expression = nullptr;
 
   // 'json{ ... }'
@@ -5542,7 +5624,7 @@ Expression* Parser::ParseSimpleExpression(int depth)
       else {
         IdentifierContext ident_context(ident, line_num, line_pos);
         expression = ParseVariable(ident_context, depth + 1);
-        ParseCastTypeOf(expression, depth + 1);
+        expression = ParseCastTypeOf(expression, depth + 1);
       }
       break;
 
@@ -5598,7 +5680,8 @@ Expression* Parser::ParseSimpleExpression(int depth)
     }
     NextToken();
 
-    if(Match(TOKEN_TILDE)) {
+    if(Match(TOKEN_TILDE) && !(model_state && model_state->observing && Match(TOKEN_IDENT, SECOND_INDEX) &&
+                               (Match(TOKEN_OPEN_PAREN, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX)))) {
       NextToken();
       std::vector<Type*> func_params;
       for(Expression* item : group) {
@@ -5686,9 +5769,9 @@ Expression* Parser::ParseSimpleExpression(int depth)
           }
         }
         else {
-          ParseCastTypeOf(variable, depth + 1);
+          Expression* operand = ParseCastTypeOf(variable, depth + 1);
           Expression* right = TreeFactory::Instance()->MakeIntegerLiteral(file_name, line_num, line_pos, -1);
-          CalculatedExpression* calc = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, variable, right);
+          CalculatedExpression* calc = TreeFactory::Instance()->MakeCalculatedExpression(file_name, line_num, line_pos, MUL_EXPR, operand, right);
           expression = calc;
         }
       }
@@ -5817,6 +5900,8 @@ Expression* Parser::ParseSimpleExpression(int depth)
   // subsequent method calls
   if(Match(TOKEN_ASSESSOR) && !Match(TOKEN_AS_ID, SECOND_INDEX) &&
      !Match(TOKEN_TYPE_OF_ID, SECOND_INDEX)) {
+    // '(v->TypeOf(C))->ToString()': the call is on the answer, not on 'v'
+    expression = TypeOfReceiver(expression);
     if(expression && expression->GetExpressionType() == VAR_EXPR) {
       expression = ParseMethodCall(static_cast<Variable*>(expression), depth + 1);
     }
@@ -5835,17 +5920,58 @@ Expression* Parser::ParseSimpleExpression(int depth)
     while(cast_target && cast_target->GetMethodCall()) {
       cast_target = cast_target->GetMethodCall();
     }
-    ParseCastTypeOf(cast_target, depth + 1);
+    // '(f->As(Int))->As(Float)', '(v->TypeOf(C))->As(Int)': the value in the parenthesis has a
+    // conversion or a check of its own. A node holds one, and the second replaced the first.
+    // An element of an array literal, '[1, 2][0]->As(Float)', is a value too: the literal's own
+    // conversion is of the whole array.
+    const bool is_literal_element = cast_target && cast_target->GetExpressionType() == STAT_ARY_EXPR && static_cast<StaticArray*>(cast_target)->GetIndices();
+    if(cast_target && (cast_target->GetCastType() || cast_target->GetTypeOf() || is_literal_element) && Match(TOKEN_ASSESSOR)) {
+      expression = cast_target = ParenthesisedValue(expression);
+    }
+    Expression* converted = ParseCastTypeOf(cast_target, depth + 1);
+    if(cast_target == expression) {
+      expression = converted;
+    }
   }
 
   return expression;
 }
 
 /****************************
- * Parses an explicit type
- * cast or typeof
+ * 'v->TypeOf(C)' as the receiver of a call. The answer is a Bool, and the calls
+ * after it are made on that. A variable holds its calls beside its check, and
+ * took them for calls on the variable itself, so the check gets the node that a
+ * statement 'v->TypeOf(C)->ToString()->PrintLine();' has always had.
  ****************************/
-void Parser::ParseCastTypeOf(Expression* expression, int depth)
+Expression* Parser::TypeOfReceiver(Expression* expression)
+{
+  if(!expression || expression->GetExpressionType() != VAR_EXPR || !expression->GetTypeOf()) {
+    return expression;
+  }
+
+  MethodCall* check = TreeFactory::Instance()->MakeMethodCall(expression->GetFileName(), expression->GetLineNumber(), expression->GetLinePosition(),
+                                                              GetLineNumber(), GetLinePosition(), static_cast<Variable*>(expression));
+  check->SetTypeOf(expression->GetTypeOf());
+  expression->ClearTypeOf();
+  return check;
+}
+
+/****************************
+ * The value a parenthesis yields, as an expression of its own
+ ****************************/
+Expression* Parser::ParenthesisedValue(Expression* expression)
+{
+  return TreeFactory::Instance()->MakeSequenceExpression(expression->GetFileName(), expression->GetLineNumber(), expression->GetLinePosition(), expression);
+}
+
+/****************************
+ * Parses an explicit type
+ * cast or typeof, and the calls
+ * after it. Returns the expression
+ * to use: 'expression', or the
+ * check made of it (TypeOfReceiver)
+ ****************************/
+Expression* Parser::ParseCastTypeOf(Expression* expression, int depth)
 {
   CheckDepth(depth);
   if(Match(TOKEN_ASSESSOR)) {
@@ -5891,9 +6017,12 @@ void Parser::ParseCastTypeOf(Expression* expression, int depth)
 
     // subsequent method calls
     if(Match(TOKEN_ASSESSOR)) {
+      expression = TypeOfReceiver(expression);
       ParseMethodCall(expression, depth + 1);
     }
   }
+
+  return expression;
 }
 
 /****************************
@@ -5959,8 +6088,10 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
 
         method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, mid_line_num, mid_line_pos,
                                                               GetLineNumber(), end_pos, ident, method_ident, exprs);
-        // function
-        if(Match(TOKEN_TILDE)) {
+        // function. In 'observe x->Abs() ~ Normal(...)' it names a distribution: a return type is
+        // never followed by '(' or '.' there
+        if(Match(TOKEN_TILDE) && !(model_state && model_state->observing && Match(TOKEN_IDENT, SECOND_INDEX) &&
+                                   (Match(TOKEN_OPEN_PAREN, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX)))) {
           NextToken();
           Type* func_rtrn = ParseType(depth + 1);
           method_call->SetFunctionalReturn(func_rtrn);
@@ -6078,6 +6209,12 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
     else {
       ProcessError(L"Expected identifier", TOKEN_SEMI_COLON);
     }
+
+    // In the class written for an 'agent' or a 'model' a name before '->' is a class, except one the
+    // compiler made up, which has a '$'. A parameter of the user's with the class's name is not it.
+    if(method_call && scanner->IsCompilerText() && ident.find(L'$') == std::wstring::npos) {
+      method_call->SetClassReceiver();
+    }
   }
   // method call
   else if(Match(TOKEN_OPEN_PAREN)) {
@@ -6090,7 +6227,10 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
 
     method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, -1, -1,
                                                           GetLineNumber(), end_pos, klass_name, ident, exprs);
-    if(Match(TOKEN_TILDE)) {
+    method_call->SetUnqualified();
+    // in 'observe f(x) ~ Normal(...)' it names a distribution, as for a call on a name above
+    if(Match(TOKEN_TILDE) && !(model_state && model_state->observing && Match(TOKEN_IDENT, SECOND_INDEX) &&
+                               (Match(TOKEN_OPEN_PAREN, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX)))) {
       NextToken();
       method_call->SetFunctionalReturn(ParseType(depth + 1));
     }
@@ -6205,6 +6345,9 @@ void Parser::ParseMethodCall(Expression* expression, int depth)
     next_call_try_guarded = guarded || nil_safe;
     MethodCall* call = ParseMethodCall(ident_context, depth + 1);
     next_call_try_guarded = false;
+    if(call) {
+      call->SetUnqualified(false);   // it has a receiver, the expression
+    }
     if(nil_safe && !guarded && call) {
       MethodCall* try_call = TreeFactory::Instance()->MakeMethodCall(GetFileName(), line_num, line_pos,
                                                                      line_num, line_pos,
@@ -6857,6 +7000,7 @@ PARSER_NO_INLINE Expression* Parser::ParseTypeTest(Expression* subject, SymbolEn
   const std::wstring bind_ident = scanner->GetToken()->GetIdentifier();
   const int bind_line_num = GetLineNumber();
   const int bind_line_pos = GetLinePosition();
+  RejectModelWord(bind_ident, bind_line_num, bind_line_pos);
   NextToken();
 
   if(!Match(TOKEN_CLOSED_PAREN)) {
@@ -7041,6 +7185,7 @@ Try* Parser::ParseTry(int depth)
       ProcessError(TOKEN_IDENT);
     }
     const std::wstring name = scanner->GetToken()->GetIdentifier();
+    RejectModelWord(name, GetLineNumber(), GetLinePosition());
     NextToken();
 
     if(!Match(TOKEN_COLON)) {
@@ -7388,6 +7533,7 @@ PARSER_NO_INLINE Using* Parser::ParseUsing(int depth)
     ProcessError(TOKEN_IDENT);
   }
   const std::wstring name = scanner->GetToken()->GetIdentifier();
+  RejectModelWord(name, GetLineNumber(), GetLinePosition());
   NextToken();
 
   if(!Match(TOKEN_ASSIGN)) {
@@ -7516,6 +7662,7 @@ For* Parser::ParseEach(bool reverse, int depth)
   }
   std::wstring count_ident = scanner->GetToken()->GetIdentifier();
   int line_pos = GetLinePosition() + (int)count_ident.size();
+  RejectModelWord(count_ident, GetLineNumber(), GetLinePosition());
   NextToken();
 
   // colon with integer binding, assignment for variable binding
@@ -7621,9 +7768,16 @@ For* Parser::ParseEach(bool reverse, int depth)
 
     case TOKEN_IDENT: {
       left_pre_count = ParseExpression(depth + 1);
-      if(left_pre_count->GetExpressionType() == VAR_EXPR) {
+      if(!left_pre_count) {
+        // it did not parse, and its error has been reported
+      }
+      else if(left_pre_count->GetExpressionType() == VAR_EXPR) {
         Variable* variable = static_cast<Variable*>(left_pre_count);
-        if(!variable->GetIndices()) {
+        // an element is a collection of its own, as below
+        if(is_bound && (variable->GetIndices() || variable->GetCastType() || variable->GetTypeOf())) {
+          left_pre_count = HoistEachCollection(left_pre_count, bound_ident, pre_statements, line_num, line_pos, depth);
+        }
+        else if(!variable->GetIndices()) {
           // set indices
           const std::wstring list_ident = variable->GetName();
           const int line_pos = GetLinePosition();
@@ -7724,7 +7878,12 @@ For* Parser::ParseEach(bool reverse, int depth)
       left_pre_count = ParseExpression(depth + 1);
       if(left_pre_count && left_pre_count->GetExpressionType() == VAR_EXPR) {
         Variable* variable = static_cast<Variable*>(left_pre_count);
-        if(!variable->GetIndices()) {
+        // 'each(cell in rows[i])': an element is a collection of its own, as a call's result is. It was taken
+        // for the collection's size, and obc crashed on what it is not
+        if(is_bound && (variable->GetIndices() || variable->GetCastType() || variable->GetTypeOf())) {
+          left_pre_count = HoistEachCollection(left_pre_count, bound_ident, pre_statements, line_num, line_pos, depth);
+        }
+        else if(!variable->GetIndices()) {
           // set method call to 'x->Size()'
           const int line_pos = GetLinePosition();
           left_pre_count = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, GetLineNumber(), line_pos, -1, -1,
@@ -8432,9 +8591,11 @@ Assignment* Parser::ParseAssignment(Variable* variable, int depth)
     Expression* right = expressions.top();
     expressions.pop();
 
+    // only a variable can be assigned to: 'a := b + c := d' has nothing to store 'd' in
     Expression* left = expressions.top();
     if(left->GetExpressionType() != VAR_EXPR) {
       ProcessError(L"Expected variable in statement", TOKEN_SEMI_COLON);
+      return nullptr;
     }
 
     Variable* variable = static_cast<Variable*>(left);
@@ -10327,6 +10488,7 @@ PARSER_NO_INLINE Expression* Parser::ParsePromptLiteral(int depth)
   const std::wstring klass_name = current_class ? current_class->GetName() : L"";
   MethodCall* head = TreeFactory::Instance()->MakeMethodCall(file_name, word_line, word_pos, word_line, word_pos, NEW_INST_CALL,
                                                              L"API.LlmUtil.Prompt", TreeFactory::Instance()->MakeExpressionList());
+  head->SetClassReceiver();
   if(is_raw) {
     diagnostics.Error(file_name, word_line, word_pos, L"A prompt literal takes an ordinary string, not a '$\"...\"' string: its holes and escapes are read from the text");
     return head;
@@ -10474,7 +10636,7 @@ PARSER_NO_INLINE Expression* Parser::ParsePromptLiteral(int depth)
  * 'agent' is a word only as the first token of a declaration at class level, before a name and '(' or '{'.
  * The declaration becomes the class a person would write, parsed by this same parser as the '@tool' code is:
  *
- *   class Helper { function : Build(script : Vector<AgentReply>) ~ API.Agent.Agent { ... return agent__a; } }
+ *   class Helper { function : Build(script : Vector<AgentReply>) ~ API.Agent.Agent { ... return agent$a; } }
  *
  * The user's own text (the parameter list, each expression) is not copied into that source. The written class
  * has a placeholder name where a piece belongs, and when the parser meets one it reads the piece with a second
@@ -10495,8 +10657,11 @@ namespace {
     int name_splice = -1;       // index of the name declared for the value, placed where the value starts
   };
 
-  // the name a placeholder starts with, followed by the index of its piece
-  const std::wstring AGENT_SPLICE_PREFIX = L"agent__x";
+  // the name a placeholder starts with, followed by the index of its piece. The names the compiler writes (these,
+  // and 'agent$b', 'prob$trace', ...) have a '$' inside, which the scanner reads only in text the compiler wrote
+  // (Scanner's 'compiler_written'), so no name a program declares can be the same, and the debugger and the
+  // editor tools can hide on the '$' without hiding a name that someone wrote
+  const std::wstring AGENT_SPLICE_PREFIX = L"agent$x";
 
   // the budget limits and the AgentBudget method each one sets; 'cost' is a Float, the others an Int
   const wchar_t* const AGENT_LIMITS[][2] = {
@@ -10546,7 +10711,23 @@ namespace {
 
 bool Parser::IsAgentSpliceName()
 {
-  return Match(TOKEN_IDENT) && scanner->GetToken()->GetIdentifier().compare(0, AGENT_SPLICE_PREFIX.size(), AGENT_SPLICE_PREFIX) == 0;
+  if(!Match(TOKEN_IDENT)) {
+    return false;
+  }
+
+  // the prefix and then the number of a piece (a '$' in a name is the compiler's: no program can write one)
+  const std::wstring ident = scanner->GetToken()->GetIdentifier();
+  const size_t start = AGENT_SPLICE_PREFIX.size();
+  if(ident.size() <= start || ident.size() > start + 6 || ident.compare(0, start, AGENT_SPLICE_PREFIX) != 0) {
+    return false;
+  }
+  for(size_t i = start; i < ident.size(); ++i) {
+    if(ident[i] < L'0' || ident[i] > L'9') {
+      return false;
+    }
+  }
+
+  return agent_splices && (size_t)std::stoi(ident.substr(start)) < agent_splices->size();
 }
 
 /****************************
@@ -10909,9 +11090,6 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
         // 'ref name : Type'
         if(!(parameter == L"ref" && Match(TOKEN_IDENT, SECOND_INDEX))) {
           parameters.push_back(parameter);
-          if(parameter.compare(0, 7, L"agent__") == 0) {
-            fail(GetLineNumber(), GetLinePosition(), L"A parameter of an agent may not start with 'agent__': the names the compiler writes for the agent do");
-          }
           at_start = false;
         }
       }
@@ -11015,7 +11193,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
         item.pos = limit_pos;
         item.splice = piece(colon_line, colon_pos + 1, false, L"the limit '" + limit + L"' of the agent '" + name + L"'", shape, shape_name, first_line, first_pos);
         if(item.splice >= 0 && AgentLimitSetter(limit)) {
-          item.name_splice = declared(L"agent__l" + std::to_wstring(items.size()), first_line, first_pos);
+          item.name_splice = declared(L"agent$l" + std::to_wstring(items.size()), first_line, first_pos);
           items.push_back(std::move(item));
         }
         ++limits;
@@ -11073,14 +11251,11 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
           splices[item.splice].pos = first_pos;
           AgentToolClass tool_class;
           tool_class.file_name = file_name;
-          tool_class.class_name = shape_name;
+          tool_class.class_name = std::move(shape_name);
           tool_class.agent_name = name;
           tool_class.line = first_line;
           tool_class.pos = first_pos;
           agent_tool_classes.push_back(std::move(tool_class));
-          if(shape_name.compare(0, 7, L"agent__") == 0) {
-            fail(first_line, first_pos, L"A class named in 'tools' may not start with 'agent__': the names the compiler writes for the agent do");
-          }
         }
         else if(key == L"tools" && shape == SHAPE_FUNCTION) {
           fail(first_line, first_pos, L"A tool of an agent is a class, not one function: name the class and the agent gets each of its '@tool' functions"
@@ -11088,8 +11263,8 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
         }
         if(is_list || is_single) {
           if(!item.is_class) {
-            const std::wstring declared_name = key == L"backend" ? L"agent__b" : key == L"instructions" ? L"agent__i" : key == L"trace" ? L"agent__t" :
-              (key == L"tools" ? L"agent__t" : key == L"mcp" ? L"agent__m" : L"agent__n") + std::to_wstring(items.size());
+            const std::wstring declared_name = key == L"backend" ? L"agent$b" : key == L"instructions" ? L"agent$i" : key == L"trace" ? L"agent$t" :
+              (key == L"tools" ? L"agent$t" : key == L"mcp" ? L"agent$m" : L"agent$n") + std::to_wstring(items.size());
             item.name_splice = declared(declared_name, first_line, first_pos);
           }
           items.push_back(std::move(item));
@@ -11129,6 +11304,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
   }
 
   // the class, written so that each statement starts where the setting it comes from does
+  // (every class in it is named in full: a class of the program called 'Error', 'Runtime' or 'String' is not it)
   const std::wstring quoted = L"\"" + name + L"\"";
   bool has_budget = false;
   bool has_instructions = false;
@@ -11145,9 +11321,9 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
   code.At(name_line, name_pos);
   code.Add(name + L" { function : Build" +
            (parameters_splice >= 0 ? L" " + AGENT_SPLICE_PREFIX + std::to_wstring(parameters_splice) + L" " : std::wstring(L"()")) +
-           L" ~ API.Agent.Agent { agent__r := API.Agent.ToolRegistry->New();");
+           L" ~ API.Agent.Agent { agent$r := API.Agent.ToolRegistry->New();");
   if(has_budget) {
-    code.Add(L" agent__g := API.Agent.AgentBudget->New();");
+    code.Add(L" agent$g := API.Agent.AgentBudget->New();");
   }
 
   for(size_t i = 0; i < items.size(); ++i) {
@@ -11156,58 +11332,58 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
     const std::wstring value = AGENT_SPLICE_PREFIX + std::to_wstring(item.splice);
     if(item.is_class) {
       code.At(item.line, item.pos);
-      code.Add(L"agent__s" + n + L" := API.MCP.McpService->New(\"" + item.class_name + L"\", \"1.0\"); " + value + L"->McpTools(agent__s" + n + L"); agent__c" + n + L" := API.MCP.McpClient->InProcess(agent__s" + n + L"); agent__c" + n +
-               L"->Initialize(" + quoted + L", \"1.0\"); if(API.MCP.McpAgentTools->AddAll(agent__r, agent__c" + n +
-               L") < 0) { Runtime->Raise(Error->New(\"agent '" + name + L"': the tools of the class '" + item.class_name + L"' could not be listed\")); };");
+      code.Add(L"agent$s" + n + L" := API.MCP.McpService->New(\"" + item.class_name + L"\", \"1.0\"); " + value + L"->McpTools(agent$s" + n + L"); agent$c" + n + L" := API.MCP.McpClient->InProcess(agent$s" + n + L"); agent$c" + n +
+               L"->Initialize(" + quoted + L", \"1.0\"); if(API.MCP.McpAgentTools->AddAll(agent$r, agent$c" + n +
+               L") < 0) { System.Runtime->Raise(System.Error->New(\"agent '" + name + L"': the tools of the class '" + item.class_name + L"' could not be listed\")); };");
       continue;
     }
 
     code.At(item.line, item.pos);
     const std::wstring placed = AGENT_SPLICE_PREFIX + std::to_wstring(item.name_splice);
     if(item.is_limit) {
-      code.Add(placed + (item.key == L"cost" ? L" : Float := " : L" : Int := ") + value + L"; agent__g->" + AgentLimitSetter(item.key) + L"(agent__l" + n + L");");
+      code.Add(placed + (item.key == L"cost" ? L" : Float := " : L" : Int := ") + value + L"; agent$g->" + AgentLimitSetter(item.key) + L"(agent$l" + n + L");");
     }
     else if(item.key == L"backend") {
       code.Add(placed + L" : API.Agent.ChatBackend := " + value + L";");
     }
     else if(item.key == L"instructions") {
-      code.Add(placed + L" : String := " + value + L";");
+      code.Add(placed + L" : System.String := " + value + L";");
     }
     else if(item.key == L"trace") {
       code.Add(placed + L" : API.Agent.AgentTraceSink := " + value + L";");
     }
     else if(item.key == L"tools") {
-      code.Add(placed + L" : API.Agent.AgentTool := " + value + L"; if(agent__t" + n + L" = Nil) { Runtime->Raise(Error->New(\"agent '" + name +
-               L"': a tool is Nil\")); }; agent__r->Add(agent__t" + n + L");");
+      code.Add(placed + L" : API.Agent.AgentTool := " + value + L"; if(agent$t" + n + L" = Nil) { System.Runtime->Raise(System.Error->New(\"agent '" + name +
+               L"': a tool is Nil\")); }; agent$r->Add(agent$t" + n + L");");
     }
     else if(item.key == L"mcp") {
-      code.Add(placed + L" : API.MCP.McpClient := " + value + L"; if(agent__m" + n + L" = Nil) { Runtime->Raise(Error->New(\"agent '" + name +
-               L"': an 'mcp' server is Nil\")); }; if(API.MCP.McpAgentTools->AddAll(agent__r, agent__m" + n +
-               L") < 0) { Runtime->Raise(Error->New(\"agent '" + name + L"': the tools of an 'mcp' server could not be listed\")); };");
+      code.Add(placed + L" : API.MCP.McpClient := " + value + L"; if(agent$m" + n + L" = Nil) { System.Runtime->Raise(System.Error->New(\"agent '" + name +
+               L"': an 'mcp' server is Nil\")); }; if(API.MCP.McpAgentTools->AddAll(agent$r, agent$m" + n +
+               L") < 0) { System.Runtime->Raise(System.Error->New(\"agent '" + name + L"': the tools of an 'mcp' server could not be listed\")); };");
     }
     else {
-      code.Add(placed + L" : String := " + value + L"; agent__r->" + (item.key == L"allow" ? L"Allow" : L"Deny") + L"(agent__n" + n + L");");
+      code.Add(placed + L" : System.String := " + value + L"; agent$r->" + (item.key == L"allow" ? L"Allow" : L"Deny") + L"(agent$n" + n + L");");
     }
   }
 
   code.At(end_line, end_pos);
-  code.Add(L"agent__a := API.Agent.Agent->New(agent__b, agent__r);");
+  code.Add(L"agent$a := API.Agent.Agent->New(agent$b, agent$r);");
   if(has_instructions) {
-    code.Add(L" agent__a->SetSystem(agent__i);");
+    code.Add(L" agent$a->SetSystem(agent$i);");
   }
   if(has_budget) {
-    code.Add(L" agent__a->SetBudget(agent__g);");
+    code.Add(L" agent$a->SetBudget(agent$g);");
   }
   if(has_trace) {
-    code.Add(L" agent__a->SetTrace(agent__t);");
+    code.Add(L" agent$a->SetTrace(agent$t);");
   }
-  code.Add(L" return agent__a; } }");
+  code.Add(L" return agent$a; } }");
 
   // 'splices' is a local of this function: the parser is not left pointing at it
   ScannerScope class_scanner(scanner);
   StateScope<std::vector<AgentSplice>*> class_splices(agent_splices);
   StateScope<Method*> class_method(current_method);
-  scanner = new Scanner(file_name, alt_syntax, code.text);
+  scanner = new Scanner(file_name, alt_syntax, code.text, true);
   agent_splices = &splices;
   NextToken();
 
@@ -11217,6 +11393,726 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
   }
   if(!Match(TOKEN_END_OF_STREAM) && !diagnostics.HasErrors()) {
     ProcessError(L"The code written for the agent '" + name + L"' has an extra " + scanner->DescribeToken(scanner->GetToken()));
+  }
+
+  return klass;
+}
+
+
+/****************************************************************************
+ * Probabilistic programs (docs/design/PROBABILISTIC_SYNTAX.md)
+ *
+ *   model Rain(p : Float) ~ Bool {
+ *     rain := sample Bernoulli(p);
+ *     observe rain | (sample Bernoulli(0.4));
+ *     return rain;
+ *   }
+ *   posterior := infer Rain(0.2) using importance(10000, 42);
+ *
+ * A model is a function that is run many times, each run making random choices, and what 'infer' reports is the
+ * distribution of what the runs returned. It is written as the class a person would write against System.AI:
+ *
+ *   class Rain {
+ *     function : public : Run(prob$trace : System.AI.ProbTrace, p : Float) ~ Bool { ...the body... }
+ *     function : public : Model(p : Float) ~ System.AI.ProbModel { return System.AI.ProbModel->New("Rain", ...); }
+ *   }
+ *
+ * Like an 'agent', the parameter list and the body are not copied into that source: the written class has a
+ * placeholder where each belongs, and the piece is read in place from the user's own characters, at its own line
+ * and column. In the body, and only there, 'sample' and 'observe' are keywords. Each is given the number of the
+ * place it is written (its 'site'), which is how the trace tells one random choice from another:
+ *
+ *   sample Dist(a)         ->  Dist->New(a)->Draw(prob$trace, site)
+ *   observe holds          ->  prob$trace->Condition(holds)
+ *   observe v ~ Dist(a)    ->  Dist->New(a)->Observe(prob$trace, site, v)
+ *   infer M(a) using f(b)  ->  System.AI.Infer->F(M->Model(a), b)
+ ****************************************************************************/
+namespace {
+  const wchar_t* const MODEL_TRACE = L"prob$trace";
+
+  // 'Dist->New(args)->Method(prob$trace, site[, value])', the way the expression parser builds a call chain
+  MethodCall* MakeTraceCall(const std::wstring& file_name, const std::wstring& class_name, const std::wstring& dist, ExpressionList* args,
+                            const std::wstring& method, Expression* value, int site, int line, int pos, int dist_line, int dist_pos, int end_line, int end_pos)
+  {
+    // the construction of the distribution is where its name is written, so that what an editor finds there is the distribution
+    MethodCall* head = TreeFactory::Instance()->MakeMethodCall(file_name, dist_line, dist_pos, end_line, end_pos, NEW_INST_CALL, dist, args);
+    head->SetMidLinePosition(dist_line, dist_pos);
+    head->SetClassReceiver();
+
+    ExpressionList* trace_args = TreeFactory::Instance()->MakeExpressionList();
+    trace_args->AddExpression(TreeFactory::Instance()->MakeVariable(file_name, line, pos, MODEL_TRACE));
+    trace_args->AddExpression(TreeFactory::Instance()->MakeIntegerLiteral(file_name, line, pos, site));
+    if(value) {
+      trace_args->AddExpression(value);
+    }
+
+    head->SetMethodCall(TreeFactory::Instance()->MakeMethodCall(file_name, line, pos, -1, -1, end_line, end_pos, class_name, method, trace_args));
+    return head;
+  }
+}
+
+// which kind of piece the placeholder at the current token stands for
+int Parser::CurrentSpliceKind()
+{
+  const std::wstring ident = scanner->GetToken()->GetIdentifier();
+  return (*agent_splices)[(size_t)std::stoi(ident.substr(AGENT_SPLICE_PREFIX.size()))].kind;
+}
+
+/****************************
+ * A model's parameter list. The trace is the first parameter of the function that runs the model, which the
+ * user never writes: it is declared first, so that its place in the method's scope comes first, and the
+ * user's own parameters are read after it.
+ ****************************/
+PARSER_NO_INLINE DeclarationList* Parser::ParseModelParameters(int depth)
+{
+  CheckDepth(depth);
+  const std::wstring ident = scanner->GetToken()->GetIdentifier();
+  const AgentSplice& splice = (*agent_splices)[(size_t)std::stoi(ident.substr(AGENT_SPLICE_PREFIX.size()))];
+
+  Declaration* trace = nullptr;
+  {
+    ScannerScope trace_scanner(scanner);
+    scanner = new Scanner(splice.file_name, alt_syntax, L": System.AI.ProbTrace)");
+    NextToken();
+    IdentifierContext trace_context(MODEL_TRACE, splice.line, splice.pos);
+    trace = ParseDeclaration(trace_context, false, depth + 1);
+  }
+
+  DeclarationList* written = nullptr;
+  ParseAgentSplice(&written, depth);
+
+  DeclarationList* all = TreeFactory::Instance()->MakeDeclarationList();
+  all->AddDeclaration(trace);
+  if(written) {
+    const std::vector<Declaration*> declarations = written->GetDeclarations();
+    for(size_t i = 0; i < declarations.size(); ++i) {
+      all->AddDeclaration(declarations[i]);
+    }
+  }
+
+  return all;
+}
+
+/****************************
+ * A model's statements, read in place from the user's text up to its end. This is the loop of
+ * ParseStatementList, with the model named so that 'sample' and 'observe' are keywords in it.
+ ****************************/
+PARSER_NO_INLINE void Parser::ParseModelBody(StatementList* statements, int depth)
+{
+  CheckDepth(depth);
+  const std::wstring ident = scanner->GetToken()->GetIdentifier();
+  const AgentSplice& splice = (*agent_splices)[(size_t)std::stoi(ident.substr(AGENT_SPLICE_PREFIX.size()))];
+  NextToken();
+
+  ScannerScope piece_scanner(scanner);
+  StateScope<std::vector<AgentSplice>*> piece_splices(agent_splices);
+  agent_splices = nullptr;
+  ModelState state;
+  state.name = splice.what;
+  StateScope<ModelState*> piece_model(model_state);
+  model_state = &state;
+  scanner = new Scanner(splice.file_name, alt_syntax, splice.text);
+  scanner->StartAt(splice.line, splice.pos);
+  NextToken();
+
+  std::vector<Statement*> outer_pending = pending_statements;
+  std::vector<Statement*> outer_trailing = trailing_statements;
+  pending_statements.clear();
+  trailing_statements.clear();
+
+  while(!Match(TOKEN_END_OF_STREAM)) {
+    const size_t consumed = tokens_consumed;
+    Statement* statement = ParseStatement(depth + 1);
+    if(nil_guard_bail) {
+      // no statement: it did not parse, which has been reported, and the guard is not a second mistake
+      if(statement || !diagnostics.HasErrors()) {
+        ProcessError(L"'?? return' guards a variable the statement assigns: 'x := E ?? return V;'");
+      }
+      nil_guard_bail = nullptr;
+    }
+    TakePendingStatements(statements);
+    statements->AddStatement(statement);
+    TakeTrailingStatements(statements, statement);
+    CheckStatementSeparator(statement);
+
+    if(tokens_consumed == consumed) {
+      if(!diagnostics.HasErrors()) {
+        ProcessError(L"Unexpected token in statement");
+      }
+      NextToken();
+    }
+  }
+
+  pending_statements = std::move(outer_pending);
+  trailing_statements = std::move(outer_trailing);
+}
+
+/****************************
+ * 'sample' and 'observe' are keywords in a model, so no parameter or variable of one can have the name: it could
+ * be declared and then never read. ('infer' is a keyword only in front of a name, and so may be one.)
+ ****************************/
+static std::wstring ModelWordError(const std::wstring& word)
+{
+  return L"'" + word + L"' is reserved inside a model, where it " +
+         (word == L"sample" ? L"draws a random value, as in 'sample Bernoulli(0.5)'" : L"states what was seen, as in 'observe rain;'") +
+         L"\n\tGive the parameter or variable another name (docs/design/PROBABILISTIC_SYNTAX.md)";
+}
+
+// whether the token after 'sample' or 'observe' is one that follows a name: no distribution or condition starts with it
+// ('<>' does: 'observe <>rain;' is 'not rain')
+bool Parser::IsNameUse()
+{
+  switch(GetToken()) {
+  case TOKEN_ASSIGN:
+  case TOKEN_ADD_ASSIGN:
+  case TOKEN_SUB_ASSIGN:
+  case TOKEN_MUL_ASSIGN:
+  case TOKEN_DIV_ASSIGN:
+  case TOKEN_COLON:
+  case TOKEN_COMMA:
+  case TOKEN_ASSESSOR:
+  case TOKEN_CLOSED_PAREN:
+  case TOKEN_CLOSED_BRACKET:
+  case TOKEN_CLOSED_BRACE:
+  case TOKEN_QUESTION:
+  case TOKEN_QUESTION_QUESTION:
+  case TOKEN_AND:
+  case TOKEN_OR:
+  case TOKEN_ADD:
+  case TOKEN_MUL:
+  case TOKEN_DIV:
+  case TOKEN_MOD:
+  case TOKEN_EQL:
+  case TOKEN_LES:
+  case TOKEN_GTR:
+  case TOKEN_LEQL:
+  case TOKEN_GEQL:
+    return true;
+
+  default:
+    return false;
+  }
+}
+
+void Parser::SkipToSemiColon()
+{
+  while(!Match(TOKEN_SEMI_COLON) && !Match(TOKEN_END_OF_STREAM)) {
+    NextToken();
+  }
+}
+
+PARSER_NO_INLINE void Parser::ReportModelWord(const std::wstring& word, int line_num, int line_pos)
+{
+  // one mistake is one message: what follows from it is held back as after any syntax error
+  if(!syntax_quiet) {
+    syntax_error_seen = true;
+    diagnostics.Error(GetFileName(), line_num, line_pos, ModelWordError(word));
+    EnterSyntaxQuiet();
+  }
+}
+
+PARSER_NO_INLINE bool Parser::RejectModelWord(const std::wstring& name, int line_num, int line_pos)
+{
+  if(!InModel() || (name != L"sample" && name != L"observe")) {
+    return false;
+  }
+  ReportModelWord(name, line_num, line_pos);
+
+  return true;
+}
+
+/****************************
+ * 'sample Distribution(arguments)': a random value, drawn through the trace
+ ****************************/
+PARSER_NO_INLINE Expression* Parser::ParseSample(int depth)
+{
+  CheckDepth(depth);
+  const std::wstring file_name = GetFileName();
+  const int line = GetLineNumber();
+  const int pos = GetLinePosition();
+  const int site = model_state->sites++;
+  NextToken();
+
+  if(!Match(TOKEN_IDENT)) {
+    if(IsNameUse()) {
+      ReportModelWord(L"sample", line, pos);
+      SkipToSemiColon();
+    }
+    else {
+      ProcessError(L"Expected a distribution after 'sample', as in 'sample Bernoulli(0.5)'", TOKEN_SEMI_COLON);
+    }
+    return nullptr;
+  }
+  const int dist_line = GetLineNumber();
+  const int dist_pos = GetLinePosition();
+  const std::wstring dist = ParseBundleName();
+  if(!Match(TOKEN_OPEN_PAREN)) {
+    ProcessError(L"Expected '(' after the distribution '" + dist + L"', as in 'sample " + dist + L"(...)'", TOKEN_OPEN_PAREN);
+    return nullptr;
+  }
+
+  int end_pos = 0;
+  ExpressionList* args = ParseCallArguments(end_pos, depth + 1, L"New");
+  MethodCall* drawn = MakeTraceCall(file_name, current_class ? current_class->GetName() : L"", dist, args, L"Draw", nullptr, site, line, pos, dist_line, dist_pos, GetLineNumber(), end_pos);
+
+  // calls and a cast on the value drawn, as on any other call
+  if(Match(TOKEN_ASSESSOR) && !Match(TOKEN_AS_ID, SECOND_INDEX) && !Match(TOKEN_TYPE_OF_ID, SECOND_INDEX)) {
+    ParseMethodCall(static_cast<Expression*>(drawn), depth + 1);
+  }
+  else {
+    Expression* last = drawn;
+    while(last->GetMethodCall()) {
+      last = last->GetMethodCall();
+    }
+    ParseCastTypeOf(last, depth + 1);
+  }
+
+  return drawn;
+}
+
+/****************************
+ * 'observe holds' and 'observe value ~ Distribution(arguments)'
+ ****************************/
+PARSER_NO_INLINE Statement* Parser::ParseObserve(int depth)
+{
+  CheckDepth(depth);
+  const std::wstring file_name = GetFileName();
+  const int line = GetLineNumber();
+  const int pos = GetLinePosition();
+  NextToken();
+
+  // 'observe := 3', 'observe : Int', 'observe, x : Int', 'observe += 1', 'observe->F()': the word is being used as a name
+  if(IsNameUse()) {
+    ReportModelWord(L"observe", line, pos);
+    SkipToSemiColon();
+    return nullptr;
+  }
+
+  // 'observe (a + b) ~ Dist(...)': a parenthesis followed by '~' is how a function type reads, so the value is read
+  // here, up to its ')', and not by the expression parser
+  Expression* value = nullptr;
+  model_state->observing = true;
+  if(Match(TOKEN_OPEN_PAREN) && scanner->PeekAfterParens(1) == TOKEN_TILDE) {
+    NextToken();
+    value = ParseExpression(depth + 1);
+    model_state->observing = false;
+    if(!Match(TOKEN_CLOSED_PAREN)) {
+      ProcessError(L"Expected ')'", TOKEN_CLOSED_PAREN);
+      return nullptr;
+    }
+    NextToken();
+  }
+  else {
+    value = ParseExpression(depth + 1);
+  }
+  model_state->observing = false;
+  if(!value) {
+    return nullptr;
+  }
+
+  // 'observe holds': the run is kept if it holds and thrown away if it does not
+  if(!Match(TOKEN_TILDE)) {
+    switch(value->GetExpressionType()) {
+    case INT_LIT_EXPR:
+    case FLOAT_LIT_EXPR:
+    case CHAR_LIT_EXPR:
+    case CHAR_STR_EXPR:
+      ProcessError(L"'observe' needs a condition that is true or false, as in 'observe rain | sprinkler;', or a value and its distribution, as in 'observe 3.5 ~ Normal(mean, 1.0);'");
+      return nullptr;
+
+    default:
+      break;
+    }
+    ExpressionList* args = TreeFactory::Instance()->MakeExpressionList();
+    args->AddExpression(value);
+    return TreeFactory::Instance()->MakeMethodCall(file_name, line, pos, line, pos, GetLineNumber(), GetLinePosition(), MODEL_TRACE, L"Condition", args);
+  }
+
+  // 'observe value ~ Distribution(...)': how likely the distribution makes the value
+  NextToken();
+  if(!Match(TOKEN_IDENT)) {
+    ProcessError(L"Expected a distribution after '~', as in 'observe reading ~ Normal(truth, 0.5)'", TOKEN_SEMI_COLON);
+    return nullptr;
+  }
+  const int site = model_state->sites++;
+  const int dist_line = GetLineNumber();
+  const int dist_pos = GetLinePosition();
+  const std::wstring dist = ParseBundleName();
+  if(!Match(TOKEN_OPEN_PAREN)) {
+    ProcessError(L"Expected '(' after the distribution '" + dist + L"', as in 'observe value ~ " + dist + L"(...)'", TOKEN_OPEN_PAREN);
+    return nullptr;
+  }
+
+  int end_pos = 0;
+  ExpressionList* args = ParseCallArguments(end_pos, depth + 1, L"New");
+  return MakeTraceCall(file_name, current_class ? current_class->GetName() : L"", dist, args, L"Observe", value, site, line, pos, dist_line, dist_pos, GetLineNumber(), end_pos);
+}
+
+/****************************
+ * 'infer Model(arguments) using method(settings)': the posterior of a model, as a System.AI.Posterior
+ ****************************/
+PARSER_NO_INLINE Expression* Parser::ParseInfer(int depth)
+{
+  CheckDepth(depth);
+  const std::wstring file_name = GetFileName();
+  const int line = GetLineNumber();
+  const int pos = GetLinePosition();
+  NextToken();
+
+  const int name_line = GetLineNumber();
+  const int name_pos = GetLinePosition();
+  const std::wstring model = ParseBundleName();
+  if(!Match(TOKEN_OPEN_PAREN)) {
+    ProcessError(L"Expected '(' after the model '" + model + L"', as in 'infer " + model + L"(...) using importance(10000, 42)'", TOKEN_OPEN_PAREN);
+    return nullptr;
+  }
+  int model_end = 0;
+  ExpressionList* model_args = ParseCallArguments(model_end, depth + 1, L"Model");
+  MethodCall* model_call = TreeFactory::Instance()->MakeMethodCall(file_name, name_line, name_pos, name_line, name_pos,
+                                                                    GetLineNumber(), model_end, model, L"Model", model_args);
+  model_call->SetClassReceiver();   // the model of that name, whatever variable has the name too
+
+  if(!(Match(TOKEN_IDENT) && scanner->GetToken()->GetIdentifier() == L"using")) {
+    ProcessError(L"Expected 'using' after 'infer " + model + L"(...)': say how to infer, as in 'infer " + model +
+                 L"(...) using importance(10000, 42)'\n\tThe methods are importance(samples, seed), rejection(samples, seed) and enumerate()",
+                 TOKEN_SEMI_COLON);
+    return nullptr;
+  }
+  NextToken();
+
+  if(!Match(TOKEN_IDENT)) {
+    ProcessError(L"Expected a method after 'using': importance(samples, seed), rejection(samples, seed) or enumerate()", TOKEN_SEMI_COLON);
+    return nullptr;
+  }
+  const int method_line = GetLineNumber();
+  const int method_pos = GetLinePosition();
+  const std::wstring word = scanner->GetToken()->GetIdentifier();
+  std::wstring method;
+  size_t least = 0;
+  size_t most = 0;
+  if(word == L"importance") {
+    method = L"Importance";
+    least = most = 2;
+  }
+  else if(word == L"rejection") {
+    method = L"Rejection";
+    least = most = 2;
+  }
+  else if(word == L"enumerate") {
+    method = L"Enumerate";
+    least = 0;
+    most = 1;
+  }
+  else {
+    ProcessError(L"Unknown method '" + word + L"' after 'using'\n\tThe methods are importance(samples, seed), rejection(samples, seed) and enumerate()",
+                 TOKEN_SEMI_COLON);
+    return nullptr;
+  }
+  NextToken();
+
+  if(!Match(TOKEN_OPEN_PAREN)) {
+    ProcessError(L"Expected '(' after '" + word + L"'", TOKEN_OPEN_PAREN);
+    return nullptr;
+  }
+  int end_pos = 0;
+  ExpressionList* settings = ParseCallArguments(end_pos, depth + 1, method);
+  const size_t given = settings ? settings->GetExpressions().size() : 0;
+  if(given < least || given > most) {
+    diagnostics.Error(file_name, method_line, method_pos,
+                      L"'using " + word + L"' takes " + (word == L"enumerate" ? L"no settings or the most runs allowed: enumerate() or enumerate(1000000)"
+                                                                               : L"two settings, the number of samples and the seed: " + word + L"(10000, 42)") +
+                      L", not " + std::to_wstring(given));
+    // reported: the rest of the expression ('->Mean()', '?? other') is still read as part of it
+  }
+
+  ExpressionList* args = TreeFactory::Instance()->MakeExpressionList();
+  args->AddExpression(model_call);
+  if(settings) {
+    // a setting given by name keeps its name, and is bound by it as in any other call
+    const std::vector<Expression*> written = settings->GetExpressions();
+    const std::vector<std::wstring> names = settings->GetNames();
+    for(size_t i = 0; i < written.size(); ++i) {
+      if(i < names.size() && !names[i].empty()) {
+        args->AddNamedExpression(written[i], names[i]);
+      }
+      else {
+        args->AddExpression(written[i]);
+      }
+    }
+  }
+
+  MethodCall* inferred = TreeFactory::Instance()->MakeMethodCall(file_name, line, pos, line, pos, GetLineNumber(), end_pos, L"System.AI.Infer", method, args);
+  inferred->SetClassReceiver();
+  // 'infer M(a) using enumerate()->Probability(true)': a call on the posterior, as on any other value
+  if(Match(TOKEN_ASSESSOR) && !Match(TOKEN_AS_ID, 1) && !Match(TOKEN_TYPE_OF_ID, 1)) {
+    ParseMethodCall(static_cast<Expression*>(inferred), depth + 1);
+  }
+  else {
+    ParseCastTypeOf(inferred, depth + 1);
+  }
+
+  return inferred;
+}
+
+/****************************
+ * 'model Name(parameters) ~ Type { statements }'
+ ****************************/
+Class* Parser::ParseModel(const std::wstring& bundle_name, int depth)
+{
+  CheckDepth(depth);
+  const std::wstring file_name = GetFileName();
+  const int model_line = GetLineNumber();
+  const int model_pos = GetLinePosition();
+  NextToken();
+
+  const std::wstring name = scanner->GetToken()->GetIdentifier();
+  const int name_line = GetLineNumber();
+  const int name_pos = GetLinePosition();
+  NextToken();
+
+  bool ok = true;
+  auto fail = [&](int line, int pos, const std::wstring& message) {
+    diagnostics.Error(file_name, line, pos, message);
+    ok = false;
+  };
+
+  // the start of the next declaration: a model that was not closed ends in front of it, so that it is parsed as itself
+  auto at_declaration = [&]() -> bool {
+    switch(GetToken()) {
+    case TOKEN_CLASS_ID:
+    case TOKEN_RECORD_ID:
+    case TOKEN_INTERFACE_ID:
+    case TOKEN_ENUM_ID:
+    case TOKEN_CONSTS_ID:
+    case TOKEN_ALIAS_ID:
+    case TOKEN_BUNDLE_ID:
+      return Match(TOKEN_IDENT, SECOND_INDEX);
+
+    default:
+      return false;
+    }
+  };
+
+  // after an error in the header: on past the body, so that the one mistake is one message and what follows is read as itself
+  auto skip_body = [&]() {
+    while(!Match(TOKEN_END_OF_STREAM) && !at_declaration() && !Match(TOKEN_OPEN_BRACE)) {
+      NextToken();
+    }
+    int depth_of_braces = 0;
+    while(!Match(TOKEN_END_OF_STREAM) && !at_declaration()) {
+      if(Match(TOKEN_OPEN_BRACE)) {
+        ++depth_of_braces;
+      }
+      else if(Match(TOKEN_CLOSED_BRACE) && --depth_of_braces <= 0) {
+        NextToken();
+        break;
+      }
+      NextToken();
+    }
+  };
+
+  if(Match(TOKEN_PERIOD)) {
+    fail(name_line, name_pos, L"A model's name is one word; put the declaration in a 'bundle' to give it a bundle's name");
+    skip_body();
+    return nullptr;
+  }
+
+  std::vector<AgentSplice> splices;
+  std::vector<std::wstring> parameters;
+
+  // the parameter list, kept as written, its names noted for the function that makes the model
+  AgentSplice written;
+  written.file_name = file_name;
+  written.kind = SPLICE_MODEL_PARAMS;
+  written.what = L"the parameters of the model '" + name + L"'";
+  if(Match(TOKEN_OPEN_PAREN)) {
+    written.line = GetLineNumber();
+    written.pos = GetLinePosition();
+    int nesting = 0;
+    ScannerTokenType previous = TOKEN_END_OF_STREAM;
+    int close_line = written.line;
+    int close_pos = written.pos;
+    do {
+      const ScannerTokenType type = GetToken();
+      if(type == TOKEN_OPEN_PAREN) {
+        ++nesting;
+      }
+      else if(type == TOKEN_CLOSED_PAREN) {
+        --nesting;
+        close_line = GetLineNumber();
+        close_pos = GetLinePosition();
+      }
+      // a parameter's name: a word and ':' straight after the '(' or ',' that starts it; 'ref name : Type' names the second word
+      if(nesting == 1 && type == TOKEN_IDENT && (previous == TOKEN_OPEN_PAREN || previous == TOKEN_COMMA)) {
+        const int at = Match(TOKEN_COLON, 1) ? 0 : (Match(TOKEN_IDENT, 1) && Match(TOKEN_COLON, 2) ? 1 : -1);
+        if(at >= 0) {
+          parameters.push_back(scanner->GetToken(at)->GetIdentifier());
+          if(parameters.back() == L"sample" || parameters.back() == L"observe") {
+            fail(scanner->GetToken(at)->GetLineNumber(), scanner->GetToken(at)->GetLinePosition(), ModelWordError(parameters.back()));
+          }
+        }
+      }
+      previous = type;
+      NextToken();
+    } while(nesting > 0 && !Match(TOKEN_END_OF_STREAM) && !at_declaration());
+
+    if(nesting > 0) {
+      fail(written.line, written.pos, L"The parameters of the model '" + name + L"' are not closed: expected ')'");
+      return nullptr;
+    }
+    if(!ok) {
+      skip_body();
+      return nullptr;
+    }
+    written.text = scanner->GetSourceBefore(close_line, close_pos + 1);
+  }
+  else {
+    // no parameter list was written: the text is no piece of the user's file, and starts at its own first character
+    written.text = L"()";
+    written.line = 1;
+    written.pos = 1;
+  }
+
+  // '~ Type': what each run returns, which is a Bool, an Int, a Float or a String
+  std::wstring result;
+  int result_line = name_line;
+  int result_pos = name_pos;
+  if(!Match(TOKEN_TILDE)) {
+    fail(GetLineNumber(), GetLinePosition(), L"The model '" + name + L"' does not say what it returns: write '~ Bool', '~ Int', '~ Float' or '~ String' before its '{'");
+    skip_body();
+    return nullptr;
+  }
+  result_line = GetLineNumber();
+  result_pos = GetLinePosition();
+  NextToken();
+  switch(GetToken()) {
+  case TOKEN_BOOLEAN_ID:
+    result = L"Bool";
+    break;
+
+  case TOKEN_INT_ID:
+    result = L"Int";
+    break;
+
+  case TOKEN_FLOAT_ID:
+    result = L"Float";
+    break;
+
+  case TOKEN_IDENT:
+    if(scanner->GetToken()->GetIdentifier() == L"String") {
+      result = L"String";
+    }
+    break;
+
+  default:
+    break;
+  }
+  if(result.empty()) {
+    fail(GetLineNumber(), GetLinePosition(), L"The model '" + name + L"' returns " + scanner->DescribeToken(scanner->GetToken()) +
+                                             L", and a model returns a Bool, an Int, a Float or a String, which is what 'infer' counts");
+    skip_body();
+    return nullptr;
+  }
+  if(!Match(TOKEN_OPEN_BRACE, 1)) {
+    fail(GetLineNumber(), GetLinePosition(), L"The model '" + name + L"' returns '" + result + L"' and then " + scanner->DescribeToken(scanner->GetToken(1)) +
+                                             L"; a model returns one Bool, Int, Float or String, and its '{' follows");
+    skip_body();
+    return nullptr;
+  }
+  NextToken();
+
+  // the body: everything between the braces, kept as written
+  if(!Match(TOKEN_OPEN_BRACE)) {
+    fail(GetLineNumber(), GetLinePosition(), L"Expected '{' to begin the model '" + name + L"'");
+    skip_body();
+    return nullptr;
+  }
+  AgentSplice body;
+  body.file_name = file_name;
+  body.kind = SPLICE_MODEL_BODY;
+  body.what = name;
+  body.line = GetLineNumber();
+  body.pos = GetLinePosition() + 1;
+  const int open_line = GetLineNumber();
+  const int open_pos = GetLinePosition();
+  NextToken();
+  int braces = 1;
+  while(!Match(TOKEN_END_OF_STREAM) && !at_declaration()) {
+    if(Match(TOKEN_OPEN_BRACE)) {
+      ++braces;
+    }
+    else if(Match(TOKEN_CLOSED_BRACE) && --braces == 0) {
+      break;
+    }
+    NextToken();
+  }
+  if(!Match(TOKEN_CLOSED_BRACE)) {
+    fail(open_line, open_pos, L"The model '" + name + L"' is not closed: expected '}'");
+    return nullptr;
+  }
+  body.text = scanner->GetSourceBefore(GetLineNumber(), GetLinePosition());
+  const int close_line = GetLineNumber();
+  const int close_pos = GetLinePosition();
+  NextToken();
+
+  if(!ok) {
+    return nullptr;
+  }
+
+  // the class: the trace-taking function that runs the model once, and the function that makes the model of it
+  AgentSplice again = written;                   // the parameters of Model, as written
+  again.kind = SPLICE_PLAIN;
+  splices.push_back(std::move(written));         // the parameters of Run, with the trace in front
+  splices.push_back(std::move(body));            // the statements
+  splices.push_back(std::move(again));
+
+  std::wstring forwarded;
+  for(size_t i = 0; i < parameters.size(); ++i) {
+    forwarded += L", " + parameters[i];
+  }
+
+  // the class in full, since a class outside the bundle may have its short name
+  const std::wstring full_name = bundle_name.empty() ? name : bundle_name + L"." + name;
+
+  AgentText code;
+  code.At(model_line, model_pos);
+  code.Add(L"class");
+  code.At(name_line, name_pos);
+  code.Add(name + L" { function : public : Run " + AGENT_SPLICE_PREFIX + L"0 ");
+  code.At(result_line, result_pos);
+  code.Add(L"~ " + result + L" { " + AGENT_SPLICE_PREFIX + L"1 } function : public : Model " + AGENT_SPLICE_PREFIX + L"2 ~ System.AI.ProbModel { return System.AI.ProbModel->New(\"" +
+           name + L"\", \\(System.AI.ProbTrace) ~ System.AI.ProbValue : (prob$t) => { return System.AI.ProbValue->Of(" + full_name + L"->Run(prob$t" + forwarded + L")); }); } }");
+
+  ScannerScope class_scanner(scanner);
+  StateScope<std::vector<AgentSplice>*> class_splices(agent_splices);
+  StateScope<Method*> class_method(current_method);
+  scanner = new Scanner(file_name, alt_syntax, code.text, true);
+  agent_splices = &splices;
+  NextToken();
+
+  Class* klass = nullptr;
+  if(Match(TOKEN_CLASS_ID)) {
+    klass = ParseClass(bundle_name, depth + 1);
+  }
+  if(!Match(TOKEN_END_OF_STREAM) && !diagnostics.HasErrors()) {
+    ProcessError(L"The code written for the model '" + name + L"' has an extra " + scanner->DescribeToken(scanner->GetToken()));
+  }
+
+  // The generated text is one line, so the class and its Run function ended where it did: on the line of '~ Result',
+  // and a position inside the written body was in neither. They end where the user's model does. A function ends
+  // on the line after its closing brace, as one that was written does (see ParsedProgram::FindMethodOrClass).
+  if(klass) {
+    klass->SetModel(true);
+    klass->SetEndLineNumber(close_line);
+    klass->SetEndLinePosition(close_pos);
+    const std::wstring run_name = klass->GetName() + L":Run";   // the class's name in full: with its bundle
+    const std::vector<Method*> methods = klass->GetMethods();
+    for(size_t i = 0; i < methods.size(); ++i) {
+      if(methods[i]->GetName() == run_name) {
+        methods[i]->SetEndLineNumber(close_line + 1);
+        methods[i]->SetEndLinePosition(close_pos + 1);
+      }
+    }
   }
 
   return klass;

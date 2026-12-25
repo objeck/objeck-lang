@@ -1,0 +1,216 @@
+# EXTRA_LIBS: json_rpc,net
+# TIMEOUT: 120
+#~
+SetMaxMessageSize of the JSON-RPC server and client: a message of the limit exactly, one byte over it, with each
+line ending, and a peer that never ends its line. A message that is too long fails at once with -32600, and the
+bytes a peer can make this side take are bounded.
+~#
+
+use System.IO.Net;
+use System.Concurrency;
+use Collection;
+use Data.JSON;
+use Data.JSON.RPC;
+
+class ServerThread from Thread {
+	@server : Data.JSON.RPC.Server;
+
+	New(server : Data.JSON.RPC.Server) {
+		Parent("rpc");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		@server->Process();
+	}
+}
+
+# writes until the other side is gone; 'text' first
+class Flood from Thread {
+	@socket : TCPSocket;
+	@sent : Int;
+
+	New(socket : TCPSocket) {
+		Parent("flood");
+		@socket := socket;
+	}
+
+	method : public : GetSent() ~ Int {
+		return @sent;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		block := Byte->New[4096];
+		each(i : block) {
+			block[i] := 32;
+		};
+		@socket->SetSendTimeout(3000);
+		going := true;
+		while(going & @sent < 268435456) {
+			wrote := @socket->WriteBuffer(0, block->Size(), block);
+			if(wrote > 0) {
+				@sent += wrote;
+			}
+			else {
+				going := false;
+			};
+		};
+	}
+}
+
+class ReplyPeer from Thread {
+	@server : TCPSocketServer;
+	@text : String;
+	@flood : Bool;
+	@sent : Int;
+
+	New(server : TCPSocketServer, text : String, flood : Bool) {
+		Parent("reply");
+		@server := server;
+		@text := text;
+		@flood := flood;
+	}
+
+	method : public : GetSent() ~ Int {
+		return @sent;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		client := @server->Accept();
+		if(client = Nil) {
+			return;
+		};
+		client->ReadLine();
+		client->WriteString(@text);
+		if(@flood) {
+			flood := Flood->New(client);
+			flood->Run(Nil);
+			@sent := flood->GetSent();
+		}
+		else {
+			client->SetRecvTimeout(3000);
+			client->ReadBuffer(0, 1, Byte->New[1]);
+		};
+		client->Close();
+	}
+}
+
+class JsonRpcLimits {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(ok : Bool, name : String) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# the text with spaces before its last brace, 'size' bytes in all
+	function : Pad(text : String, size : Int) ~ String {
+		out := text->SubString(0, text->Size() - 1);
+		while(out->Size() < size - 1) {
+			out->Append(' ');
+		};
+		out->Append('}');
+		return out;
+	}
+
+	function : Reply(socket : TCPSocket) ~ String {
+		socket->SetRecvTimeout(10000);
+		line := ByteBuffer->New();
+		one := Byte->New[1];
+		while(socket->ReadBuffer(0, 1, one) = 1 & one[0] <> 10) {
+			line->Append(one[0]);
+		};
+		return String->New(line->ToByteArray()->ToUnicode())->Trim();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		limit := 1000;
+		endings := ["\n", "\r\n", "\r"];
+
+		funcs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;
+		funcs->Insert("echo", Func2Ref->New(\(JsonElement) ~ JsonElement : (p) => p)<JsonElement, JsonElement>);
+		server := Data.JSON.RPC.Server->New(funcs, 0);
+		server->SetMaxMessageSize(limit);
+		# not a limit: ignored
+		server->SetMaxMessageSize(0);
+		server->SetMaxMessageSize(-5);
+		ServerThread->New(server)->Execute(Nil);
+		waited := 0;
+		while(<>server->IsListening() & waited < 10000) {
+			Thread->Sleep(10);
+			waited += 10;
+		};
+		port := server->GetPort();
+
+		request := "{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"id\":1}";
+		each(i : endings) {
+			socket := TCPSocket->New("127.0.0.1", port);
+			socket->WriteString("{$Pad(request, limit)}{$endings[i]}");
+			got := Reply(socket);
+			Check(got->Has("\"result\""), "a request of the limit, ending {$i} [{$got}]");
+			socket->Close();
+
+			socket := TCPSocket->New("127.0.0.1", port);
+			socket->WriteString("{$Pad(request, limit + 1)}{$endings[i]}");
+			got := Reply(socket);
+			Check(got->Has("-32600") & got->Has("longer than the limit"), "a request one over, ending {$i} [{$got}]");
+			socket->Close();
+		};
+
+		# a client that never ends its request: the server hangs up. How much the two systems' buffers
+		# take is theirs; the sender offers 256 MiB
+		socket := TCPSocket->New("127.0.0.1", port);
+		flood := Flood->New(socket);
+		start := System.Time.Timer->New(true);
+		flood->Run(Nil);
+		took := start->GetElapsedTime()->As(Int);
+		sent := flood->GetSent();
+		Check(sent < 67108864 & took < 20, "a request that never ends, {$sent} bytes in {$took} s");
+		socket->Close();
+
+		peers := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>peers->Listen(4)) {
+			"FAIL: the peer cannot listen"->PrintLine();
+			Runtime->Exit(1);
+		};
+		reply := "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":42}";
+		each(i : endings) {
+			Check(Ask(peers, "{$Pad(reply, limit)}{$endings[i]}", limit, false) = 0, "a reply of the limit, ending {$i}");
+			code := Ask(peers, "{$Pad(reply, limit + 1)}{$endings[i]}", limit, false);
+			Check(code = -32600, "a reply one over, ending {$i}, code {$code}");
+		};
+		start := System.Time.Timer->New(true);
+		code := Ask(peers, "{\"jsonrpc\":\"2.0\",", 65536, true);
+		took := start->GetElapsedTime()->As(Int);
+		Check(code = -32600 & took < 20, "a reply that never ends, code {$code} in {$took} s");
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} JSON-RPC limit checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: JSON-RPC limits ({$@checks} checks)"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	# the code a call fails with, 0 when it has its result
+	function : Ask(peers : TCPSocketServer, text : String, limit : Int, flood : Bool) ~ Int {
+		peer := ReplyPeer->New(peers, text, flood);
+		peer->Execute(Nil);
+		client := Client->New("127.0.0.1", peers->GetPort());
+		client->SetMaxMessageSize(limit);
+		result := client->Call("any", JsonElement->New(JsonElement->JsonType->OBJECT));
+		peer->Join();
+		if(flood) {
+			sent := peer->GetSent();
+			Check(sent < 67108864, "the peer was cut off, {$sent} bytes sent");
+		};
+		if(result <> Nil) {
+			return 0;
+		};
+		return client->GetLastError()->GetFirst()->Get();
+	}
+}

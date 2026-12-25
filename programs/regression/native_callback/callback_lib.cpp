@@ -63,4 +63,36 @@ extern "C" {
     APITools_SetIntValue(context, 0, APITools_GetAbiVersion(context));
     APITools_SetIntValue(context, 1, APITools_HasField(context, sizeof(VMContext)) ? 1 : 0);
   }
+
+  // args[0]: an IntRef that receives what was read; args[1]: an IntRef, which helper to use;
+  // args[2]: the argument under test. A helper that writes stores 7 (true for a Bool).
+#ifdef _WIN32
+  __declspec(dllexport)
+#endif
+  void callback_argument(VMContext& context) {
+    size_t value = 0;
+    switch(APITools_GetIntValue(context, 1)) {
+    case 0: value = APITools_GetIntValue(context, 2); break;
+    case 1: value = (size_t)APITools_GetFloatValue(context, 2); break;
+    case 2: value = APITools_GetBoolValue(context, 2) ? 1 : 0; break;
+    case 3: value = (size_t)APITools_GetCharValue(context, 2); break;
+    case 4: value = APITools_GetByteValue(context, 2); break;
+    case 5: value = wcslen(APITools_GetStringValue(context, 2)); break;
+    case 6: value = APITools_GetArraySize(APITools_GetArrayOf(context, 2, APITOOLS_INT_ARRAY)); break;
+    case 7: value = APITools_GetArraySize(APITools_GetArrayOf(context, 2, APITOOLS_FLOAT_ARRAY)); break;
+    case 8: value = APITools_GetArraySize(APITools_GetArrayOf(context, 2, APITOOLS_BOOL_ARRAY)); break;
+    case 9: value = APITools_GetArraySize(APITools_GetArrayOf(context, 2, APITOOLS_CHAR_ARRAY)); break;
+    case 10: value = APITools_GetArraySize(APITools_GetArrayOf(context, 2, APITOOLS_BYTE_ARRAY)); break;
+    case 11: value = APITools_GetStringsValues(context, 2).size(); break;
+    case 12: value = APITools_GetArraySize(APITools_GetArrayOf(context, 2, APITOOLS_ANY_ARRAY)); break;
+    case 13: { APITOOLS_OBJECT(object, 2, L"Thing"); value = object ? object[0] : 100; break; }
+    case 14: { APITOOLS_OBJECT_REQUIRED(object, 2, L"Thing"); value = object[0]; break; }
+    case 15: APITools_SetIntValue(context, 2, 7); value = 1; break;
+    case 16: APITools_SetFloatValue(context, 2, 7.0); value = 1; break;
+    case 17: APITools_SetBoolValue(context, 2, true); value = 1; break;
+    case 18: APITools_SetCharValue(context, 2, L'7'); value = 1; break;
+    case 19: APITools_SetByteValue(context, 2, 7); value = 1; break;
+    }
+    APITools_SetIntValue(context, 0, value);
+  }
 }

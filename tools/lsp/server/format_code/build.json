@@ -7,7 +7,10 @@
 	"libs": [
 		"gen_collect.obl",
 		"regex.obl",
-		"misc.obl"
+		"misc.obl",
+		"net.obl",
+		"json.obl",
+		"cipher.obl"
 	],
 	"flags": ""
 }

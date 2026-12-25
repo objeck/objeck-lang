@@ -1,0 +1,273 @@
+# EXTRA_LIBS: openai,anthropic,gemini,json,net,net_server,cipher,misc
+# TIMEOUT: 180
+#~
+No error message of an AI client holds the key the request went out with, however short the key is
+and whatever the server quotes it in: an error, a reply that says it is something else, a reply that
+is no object, or an event of a stream.
+
+The server is a local HTTPS listener with a certificate made by openssl.
+~#
+use Collection, System.IO.Net, System.IO.Filesystem, Data.JSON;
+
+class Mock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+	@status : static : String;
+	@type : static : String;
+	@body : static : String;
+	@extra : static : String;
+
+	New(server : TCPSecureSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	function : Set(status : String, type : String, body : String) ~ Nil {
+		@status := status;
+		@type := type;
+		@body := body;
+		@extra := "";
+	}
+
+	# one more header line for the replies, until the next Set
+	function : AddHeader(line : String) ~ Nil {
+		@extra := "{$line}\r\n";
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			size := @body->ToByteArray()->Size();
+			client->WriteString("HTTP/1.1 {$@status}\r\nContent-Type: {$@type}\r\nContent-Length: {$size}\r\nConnection: close\r\n{$@extra}\r\n{$@body}");
+			client->Flush();
+			client->Close();
+		};
+	}
+}
+
+class AiKeyEchoTest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		cert := "ai-key-echo-{$Runtime->GetProcessId()}-cert.pem";
+		key := "ai-key-echo-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(cert, key)) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+		# the mock is self-signed and the keys are dummies
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		server := TCPSecureSocketServer->New(cert, key, "", 0);
+		if(<>server->Listen()) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		Mock->New(server)->Execute(Nil);
+		port := server->GetPort();
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
+
+		# a long key and one of three characters, which is struck as a word
+		keys := ["qa-secret-123456789", "q7z"];
+		each(i : keys) {
+			OpenAi(keys[i]);
+			Anthropic(keys[i]);
+			Gemini(keys[i]);
+		};
+
+		CountKey();
+
+		server->Close();
+		File->Delete(cert);
+		File->Delete(key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} messages"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: {$@checks} messages, none holds its key"->PrintLine();
+	}
+
+	# a key that is a short number: a count of the same digits is kept, in a header that carries counts only
+	function : CountKey() ~ Nil {
+		key := "731";
+		error := "{\"error\":{\"message\":\"no\",\"type\":\"invalid_request_error\"}}";
+
+		Mock->Set("401 Unauthorized", "application/json", error);
+		Mock->AddHeader("X-Debug-Authorization: {$key}");
+		API.OpenAI.Batch->Get("batch_1", key);
+		header := API.OpenAI.EndPoint->GetResponseHeader("x-debug-authorization");
+		Held("OpenAI, a short numeric key in a header that holds no count", key, true, header);
+
+		Mock->Set("401 Unauthorized", "application/json", error);
+		Mock->AddHeader("X-RateLimit-Diagnostic: {$key}");
+		API.OpenAI.Batch->Get("batch_1", key);
+		header := API.OpenAI.EndPoint->GetResponseHeader("x-ratelimit-diagnostic");
+		Held("OpenAI, a short numeric key in a header only named like a count", key, true, header);
+
+		Mock->Set("401 Unauthorized", "application/json", error);
+		Mock->AddHeader("X-RateLimit-Remaining-Requests: {$key}");
+		API.OpenAI.Batch->Get("batch_1", key);
+		header := API.OpenAI.EndPoint->GetResponseHeader("x-ratelimit-remaining-requests");
+		@checks += 1;
+		if(header = Nil | <>header->Equals(key)) {
+			@failures += 1;
+			"  [FAIL] OpenAI, a count with the key's digits was not kept"->PrintLine();
+		};
+	}
+
+	function : OpenAi(key : String) ~ Nil {
+		error := "{\"error\":{\"message\":\"Rejected credential {$key}\",\"type\":\"invalid_request_error\"}}";
+		quoted := "{\"object\":\"{$key}\"}";
+		bare := "\"{$key}\"";
+
+		Mock->Set("401 Unauthorized", "application/json", error);
+		Held("OpenAI responses, an error", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
+
+		# the key spelled with a JSON escape
+		rest := key->SubString(1, key->Size() - 1);
+		hex := Hex(key->Get(0));
+		Mock->Set("401 Unauthorized", "application/json", "{\"error\":{\"message\":\"Rejected credential \\u00{$hex}{$rest}\",\"type\":\"invalid_request_error\"}}");
+		Held("OpenAI responses, an error with the key escaped", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
+		# a record endpoint has only the reply as it came to strike from
+		Held("OpenAI batches, an error with the key escaped", key, API.OpenAI.Batch->Get("batch_1", key) = Nil, API.OpenAI.EndPoint->GetLastError());
+
+		# a header of the reply that quotes the key
+		Mock->Set("401 Unauthorized", "application/json", error);
+		Mock->AddHeader("X-Gateway-Diagnostic: {$key}");
+		API.OpenAI.Batch->Get("batch_1", key);
+		header := API.OpenAI.EndPoint->GetResponseHeader("x-gateway-diagnostic");
+		Held("OpenAI, a response header that quotes the key", key, true, header);
+
+		# a header named for a rate limit is no different when its value is not a count
+		Mock->Set("401 Unauthorized", "application/json", error);
+		Mock->AddHeader("X-RateLimit-Diagnostic: {$key}");
+		API.OpenAI.Batch->Get("batch_1", key);
+		header := API.OpenAI.EndPoint->GetResponseHeader("x-ratelimit-diagnostic");
+		Held("OpenAI, a rate limit header that quotes the key", key, true, header);
+
+		Mock->Set("200 OK", "application/json", quoted);
+		Held("OpenAI responses, a reply that says it is the key", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
+
+		Mock->Set("200 OK", "application/json", bare);
+		Held("OpenAI responses, a reply that is the key", key, API.OpenAI.Responses.ResponseRequest->New("m", "hi")->Send(key) = Nil, API.OpenAI.EndPoint->GetLastError());
+		Held("OpenAI batches, a reply that is the key", key, API.OpenAI.Batch->Get("batch_1", key) = Nil, API.OpenAI.EndPoint->GetLastError());
+
+		Mock->Set("200 OK", "application/json", quoted);
+		message := Pair->New("user", "hi")<String, String>;
+		Held("OpenAI chat, a reply that says it is the key", key, API.OpenAI.Chat.Completion->Complete("m", message, key) = Nil, API.OpenAI.EndPoint->GetLastError());
+
+		Mock->Set("200 OK", "text/event-stream", "data: {$error}\n\n");
+		messages := Vector->New()<Pair<String, String>>;
+		messages->AddBack(message);
+		stream := API.OpenAI.Chat.Completion->Stream("m", messages, key);
+		if(stream <> Nil) {
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+		};
+		Held("OpenAI chat stream, an error event", key, true, API.OpenAI.EndPoint->GetLastError());
+	}
+
+	function : Anthropic(key : String) ~ Nil {
+		error := "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Rejected credential {$key}\"}}";
+
+		Mock->Set("401 Unauthorized", "application/json", error);
+		Held("Anthropic, an error", key, API.Anthropic.Chat->New("m", key)->Send("hi") = Nil, API.Anthropic.EndPoint->GetLastError());
+
+		rest := key->SubString(1, key->Size() - 1);
+		hex := Hex(key->Get(0));
+		Mock->Set("401 Unauthorized", "application/json", "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"Rejected credential \\u00{$hex}{$rest}\"}}");
+		Held("Anthropic, an error with the key escaped", key, API.Anthropic.Chat->New("m", key)->Send("hi") = Nil, API.Anthropic.EndPoint->GetLastError());
+
+		Mock->Set("200 OK", "text/event-stream", "event: error\ndata: {$error}\n\n");
+		stream := API.Anthropic.Chat->New("m", key)->Stream("hi", Nil);
+		if(stream <> Nil) {
+			stream->GetReply();
+		};
+		Held("Anthropic stream, an error event", key, true, API.Anthropic.EndPoint->GetLastError());
+	}
+
+	function : Gemini(key : String) ~ Nil {
+		Mock->Set("401 Unauthorized", "application/json", "{\"error\":{\"code\":401,\"message\":\"Rejected credential {$key}\",\"status\":\"UNAUTHENTICATED\"}}");
+		content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+		Held("Gemini, an error", key, API.Google.Gemini.Model->CountTokens("models/m", content, key) < 1, API.Google.Gemini.EndPoint->GetLastError());
+	}
+
+	# the two hex digits of an ASCII letter
+	function : Hex(c : Char) ~ String {
+		digits := "0123456789abcdef";
+		code := c->As(Int);
+		out := String->New();
+		out->Append(digits->Get(code / 16));
+		out->Append(digits->Get(code % 16));
+		return out->ToString();
+	}
+
+	# the call failed, said why, and the reason does not hold the key
+	function : Held(name : String, key : String, failed : Bool, error : String) ~ Nil {
+		@checks += 1;
+		if(<>failed | error = Nil) {
+			@failures += 1;
+			"  [FAIL] {$name}: the call did not fail with a reason"->PrintLine();
+		}
+		else if(error->Find(key) > -1) {
+			@failures += 1;
+			"  [FAIL] {$name}: {$error}"->PrintLine();
+		};
+	}
+
+	function : MakeServerCert(cert : String, key : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = DNS:localhost\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"/CN=localhost\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+}

@@ -1469,7 +1469,7 @@ session->Close();
 			@token_to_id := Hash->New()<String, IntRef>;
 			@merge_rank := Hash->New()<String, IntRef>;
 
-			json_text := FileReader->ReadFile(tokenizer_path);
+			json_text := JsonParser->FileToText(tokenizer_path);
 			if(json_text = Nil) {
 				return;
 			};

@@ -726,7 +726,7 @@ bundle Web.HTTP.Server {
 		@return true if successful, false otherwise
 		~#
 		method : public : Load() ~ Bool {
-			parser := JsonParser->New(System.IO.Filesystem.FileReader->ReadFile(@filename));
+			parser := JsonParser->New(JsonParser->FileToText(@filename));
 			if(parser->Parse()) {
 				# process network config
 				network_json := parser->GetRoot()->Get("network");
@@ -1393,7 +1393,8 @@ bundle Web.HTTP.Server {
 		~#
 		method : ParseParams() ~ Nil {
 			if(@content <> Nil & @request_params = Nil) {
-				@request_params := ParseQuery(@content->ToString());
+				# a body that holds a NUL or is not UTF-8 is no text: its text would end at the NUL and hide the rest
+				@request_params := ParseQuery(WebCommon->BytesToText(@content));
 			};
 		}
 
@@ -1508,7 +1509,9 @@ bundle Web.HTTP.Server {
 		}
 
 		#~
-		Gets the request body content
+		Gets the request body content as text. The text ends at a NUL byte and a byte sequence that is not
+		UTF-8 is dropped, so a body that is read as text should come from GetContentText(), and one that is read as
+		JSON from GetContentBytes() through Data.JSON.JsonParser->BytesToText, which refuse both
 		@return request content
 
 		```
@@ -1537,6 +1540,28 @@ bundle Web.HTTP.Server {
 		~#
 		method : public : GetContentBytes() ~ Byte[] {
 			return @content;
+		}
+
+		#~
+		Gets the request body content as text, when it is text: it holds no NUL byte and is UTF-8. GetContent() ends its
+		text at a NUL and drops what is not UTF-8, so a form or a message that carries one would be read short and the rest of
+		it never seen. Use this for a body that a handler reads as text; a binary body (an upload) is read with GetContentBytes()
+		@return the text, an empty string for an empty body, Nil when there is no body or it is not text
+
+		```
+		# inside ProcessPost:
+		text := request->GetContentText();
+		if(text = Nil) {
+		  "the body is not text"->PrintLine();
+		};
+		```
+		~#
+		method : public : GetContentText() ~ String {
+			if(@content = Nil) {
+				return Nil;
+			};
+
+			return WebCommon->BytesToText(@content);
 		}
 
 		#~
@@ -2907,19 +2932,26 @@ bundle Web.HTTP.Server {
 		# Reads one line, ended by LF with an optional CR before it, a byte at a time so
 		# that the clock is looked at between bytes. The deadline is clock[0]: zero until
 		# the request's first byte arrives, then the tick it must be finished by. Nil
-		# when the stream ends, a read times out, a NUL arrives or the deadline passes;
-		# a line past MaxLine() comes back cut at MaxLine() + 1 for the caller to refuse.
+		# when the stream ends, a read times out or the deadline passes; a NUL is kept as
+		# U+0001, a control character like any other, so that the line is refused (400) and not
+		# cut short at it; a line past MaxLine() comes back cut at MaxLine() + 1 for the caller to refuse.
 		# Room is left for the CR and LF of a line of exactly MaxLine() characters, so
 		# that one is read whole and a longer one is cut before its end is reached.
 		function : ReadLine(socket : System.IO.InputStream, clock : Int[]) ~ String {
 			line := Byte->New[MaxLine() + 3];
+			one := Byte->New[1];
 			size := 0;
 			done := false;
 			while(<>done) {
-				value := socket->ReadByte();
+				# ReadBuffer, not ReadByte: ReadByte answers zero for the end of the stream and for a NUL
+				if(socket->ReadBuffer(0, 1, one) <> 1) {
+					return Nil;
+				};
+				value := one[0];
 				n : Int := value;
 				if(n = 0) {
-					return Nil;
+					value := 1->As(Byte);
+					n := 1;
 				};
 
 				if(clock[0] = 0) {
@@ -3113,6 +3145,13 @@ bundle Web.HTTP.Server {
 			};
 			if(request_path->IsEmpty()) {
 				return ParsedRequest->New("400 Bad Request");
+			};
+			# a control character in the request line (a NUL arrives as U+0001) is no request
+			each(i : request) {
+				n : Int := request->Get(i);
+				if(n < 32 | n = 127) {
+					return ParsedRequest->New("400 Bad Request");
+				};
 			};
 
 			if(<>IsSupportedVersion(request_version)) {
@@ -4878,11 +4917,17 @@ bundle Web.HTTP.Server.MCP {
 
 			# the parser bounds nesting itself (64 levels), so a deeply nested
 			# body is a parse error rather than a stack overflow
-			parser := JsonParser->New(content);
+			parser := JsonParser->New(content)->Strict(true);
 			if(<>parser->Parse()) {
 				reason := parser->GetError();
 				reason := reason ?? "invalid JSON";
 				WriteError(McpRequestHandler->ErrorCode->PARSE_ERROR->As(Int), "Parse error: {$reason}", Nil, response, 400);
+				return false;
+			};
+
+			# the parser keeps the last of two members of one name, so a request could say two things
+			if(Data.JSON.JsonDuplicates->Find(content->ToString()) <> Nil) {
+				WriteError(McpRequestHandler->ErrorCode->PARSE_ERROR->As(Int), "Parse error: an object has a member twice", Nil, response, 400);
 				return false;
 			};
 
@@ -4899,6 +4944,14 @@ bundle Web.HTTP.Server.MCP {
 			if(id_json <> Nil & id_json->GetType() <> JsonElement->JsonType->STRING & id_json->GetType() <> JsonElement->JsonType->NUMBER) {
 				WriteError(McpRequestHandler->ErrorCode->INVALID_REQUEST->As(Int), "Invalid Request: \"id\" must be a string or a number", Nil, response, 400);
 				return false;
+			};
+			# the parser reads NaN and the infinities as numbers, and written back they are not JSON
+			if(id_json <> Nil & id_json->GetType() = JsonElement->JsonType->NUMBER) {
+				word := id_json->ToString();
+				if(word->Equals("NaN") | word->Equals("Infinity") | word->Equals("-Infinity")) {
+					WriteError(McpRequestHandler->ErrorCode->INVALID_REQUEST->As(Int), "Invalid Request: \"id\" must be a string or a finite number", Nil, response, 400);
+					return false;
+				};
 			};
 			# a string id is echoed as the element itself: the parser decodes it and
 			# the serializer escapes it again on the way out, so it comes back as sent
@@ -6298,7 +6351,7 @@ each(i : 3) {
 				if(post_response <> Nil) {
 					response_json : JsonElement;
 					if(post_response->GetContent() <> Nil) {
-						response_json := JsonParser->TextToElement(post_response->GetContent()->ToString());
+						response_json := JsonParser->BytesToElementStrict(post_response->GetContent());
 					};
 
 					if(response_json <> Nil & response_json->Has("access_token")) {
@@ -6415,7 +6468,7 @@ each(i : 3) {
 					# post_response->GetContent()->ToString()->PrintLine();
 					response_json : JsonElement;
 					if(post_response->GetContent() <> Nil) {
-						response_json := JsonParser->TextToElement(post_response->GetContent()->ToString());
+						response_json := JsonParser->BytesToElementStrict(post_response->GetContent());
 					};
 
 					if(response_json <> Nil & response_json->Has("access_token")) {
@@ -6501,7 +6554,7 @@ each(i : 3) {
 		@return OAuth configuration if successful, Nil otherwise
 		~#
 		function : Load(filename : String, scopes : String[]) ~ OAuthConfig {
-			buffer := System.IO.Filesystem.FileReader->ReadFile(filename);
+			buffer := JsonParser->FileToText(filename);
 			if(buffer <> Nil) {
 				config_json := JsonParser->TextToElement(buffer);
 				if(config_json <> Nil) {

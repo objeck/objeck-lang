@@ -1,0 +1,287 @@
+# EXTRA_LIBS: net,net_server,web_server
+#~
+A body that is read as text holds no NUL byte and is UTF-8 (the same rule that JsonParser->BytesToText applies to a JSON
+document). The VM turns bytes into a String up to the first NUL and drops what is not UTF-8, so a body of `ok`, a NUL and
+`error` read as `ok`. A JSON reader has refused such bytes since gate 72; this covers a body that is not JSON:
+
+ * Web.HTTP.Response->GetContentText() (a client reading a reply): the text, an empty string for an empty body, Nil and
+   GetTextError() for a NUL (first, in the middle, after valid text, last) or for bytes that are not UTF-8
+ * Web.HTTP.Server.Request->GetContentText() (a handler reading a request): the same, and a form body that holds a NUL is
+   no form (GetParam finds nothing in it) and not a form cut at the NUL
+ * binary reads are as they were: Response->GetContent() and Request->GetContentBytes() hold the bytes whole
+
+The server and the client both run on loopback.
+~#
+use Collection, System.IO.Net, Web.HTTP.Server;
+
+class Fixture {
+	@response : static : Byte[];
+
+	function : Set(response : Byte[]) ~ Nil {
+		@response := response;
+	}
+
+	function : Get() ~ Byte[] {
+		return @response;
+	}
+}
+
+# a request is read (head and any body) and the fixture's bytes are the reply
+class PlainMock from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("plain-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				line := client->ReadLine();
+			};
+
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class BodyHandler from HttpRequestHandler {
+	New() { Parent(); }
+
+	method : ProcessGet(request : Request, response : Response) ~ Bool {
+		response->SetCodeContent(405, "no");
+		return false;
+	}
+
+	method : ProcessPost(request : Request, response : Response) ~ Bool {
+		TextBodyTest->Received(request);
+		response->SetCodeContent(200, "ok");
+		return false;
+	}
+}
+
+class TextBodyTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@plain_port : static : Int;
+	@port : static : Int;
+	@serve_returned : static : Bool;
+	@text : static : String;
+	@bytes : static : Int;
+	@param : static : String;
+	@seen : static : Int;
+
+	function : Received(request : Request) ~ Nil {
+		@text := request->GetContentText();
+		@param := request->GetParam("a");
+		if(request->GetContentBytes() <> Nil) {
+			@bytes := request->GetContentBytes()->Size();
+		}
+		else {
+			@bytes := -1;
+		};
+		@seen += 1;
+	}
+
+	function : ServeReturned() ~ Nil { @serve_returned := true; }
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Bytes(raw : Int[]) ~ Byte[] {
+		bytes := Byte->New[raw->Size()];
+		each(i : raw) {
+			bytes[i] := raw[i]->As(Byte);
+		};
+		return bytes;
+	}
+
+	function : Join(first : Byte[], second : Byte[]) ~ Byte[] {
+		joined := Byte->New[first->Size() + second->Size()];
+		Runtime->Copy(joined, 0, first, 0, first->Size());
+		Runtime->Copy(joined, first->Size(), second, 0, second->Size());
+		return joined;
+	}
+
+	function : Reply(body : Byte[]) ~ Byte[] {
+		head := "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {$body->Size()}\r\nConnection: close\r\n\r\n"->ToByteArray();
+		return Join(head, body);
+	}
+
+	# each layout of bytes that a body may hold, and whether it is text
+	function : Names() ~ String[] {
+		return ["empty", "ASCII", "multi-byte UTF-8", "a DEL", "a NUL first", "a NUL in the middle", "a NUL after valid text and an error document", "a NUL last",
+			"a lone continuation byte", "a byte that is no lead", "an overlong form", "a surrogate", "past U+10FFFF", "a sequence cut short last"];
+	}
+
+	function : Layout(which : Int) ~ Byte[] {
+		if(which = 0) { return Byte->New[0]; };
+		if(which = 1) { return Bytes([111, 107]); };
+		if(which = 2) { return Bytes([111, 195, 169, 226, 130, 172, 240, 159, 152, 128]); };
+		if(which = 3) { return Bytes([111, 127, 107]); };
+		if(which = 4) { return Bytes([0, 111, 107]); };
+		if(which = 5) { return Bytes([111, 0, 107]); };
+		if(which = 6) { return Bytes([111, 107, 0, 101, 114, 114, 111, 114]); };
+		if(which = 7) { return Bytes([111, 107, 0]); };
+		if(which = 8) { return Bytes([111, 128, 107]); };
+		if(which = 9) { return Bytes([111, 255, 107]); };
+		if(which = 10) { return Bytes([111, 192, 128, 107]); };
+		if(which = 11) { return Bytes([111, 237, 160, 128, 107]); };
+		if(which = 12) { return Bytes([111, 244, 144, 128, 128, 107]); };
+		return Bytes([111, 107, 195]);
+	}
+
+	# the first three layouts and the DEL are text
+	function : IsText(which : Int) ~ Bool {
+		return which <= 3;
+	}
+
+	function : Client() ~ Nil {
+		"-- Response->GetContentText()"->PrintLine();
+		names := Names();
+		each(i : names) {
+			body := Layout(i);
+			Fixture->Set(Reply(body));
+			response := Web.HTTP.HttpClient->QuickGet(Web.HTTP.Url->New("http://127.0.0.1:{$@plain_port}/"));
+			if(response = Nil) {
+				"  [FAIL] no response for {$names[i]}"->PrintLine();
+				@failures += 1;
+				continue;
+			};
+
+			text := response->GetContentText();
+			if(i = 0) {
+				# no bytes: no text, and no error
+				Check("{$names[i]}: no text and no error", (text = Nil | text->Size() = 0) & response->GetTextError() = Nil);
+				continue;
+			};
+			Check("{$names[i]}: text is given exactly when the bytes are text", (text <> Nil) = IsText(i));
+			if(IsText(i)) {
+				Check("{$names[i]}: no error", response->GetTextError() = Nil);
+				if(text <> Nil) {
+					Check("{$names[i]}: as many bytes as the body had", text->ToByteArray()->Size() = body->Size());
+				};
+			}
+			else {
+				Check("{$names[i]}: it says why", response->GetTextError() <> Nil);
+			};
+			# a binary read is as it was
+			whole := response->GetContent();
+			Check("{$names[i]}: GetContent() holds the bytes whole", (whole = Nil & body->Size() = 0) | (whole <> Nil & whole->Size() = body->Size()));
+		};
+	}
+
+	function : StartServer() ~ Bool {
+		@port := 0;
+		@serve_returned := false;
+		server_thread := System.Concurrency.Thread->New() {
+			New() { Parent(); }
+			method : public : Run(arg : System.Base) ~ Nil {
+				WebServer->Serve(BodyHandler->New()->GetClass(), 0, false);
+				TextBodyTest->ServeReturned();
+			}
+		};
+		server_thread->Execute(Nil);
+
+		waited := 0;
+		while(<>@serve_returned & WebServer->GetBoundPort() = 0 & waited < 10000) {
+			System.Concurrency.Thread->Sleep(25);
+			waited += 25;
+		};
+		@port := WebServer->GetBoundPort();
+		return @port > 0;
+	}
+
+	function : Post(type : String, body : Byte[]) ~ Bool {
+		before := @seen;
+		socket := TCPSocket->New("127.0.0.1", @port);
+		if(<>socket->IsOpen()) {
+			return false;
+		};
+		head := "POST /body HTTP/1.1\r\nHost: localhost\r\nContent-Type: {$type}\r\nContent-Length: {$body->Size()}\r\nConnection: keep-alive\r\n\r\n"->ToByteArray();
+		socket->WriteBuffer(Join(head, body));
+		status := socket->ReadLine();
+		line := socket->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			line := socket->ReadLine();
+		};
+		answer := Byte->New[2];
+		socket->ReadBuffer(0, 2, answer);
+		socket->Close();
+		return status <> Nil & status->Has("200") & @seen = before + 1;
+	}
+
+	function : Server() ~ Nil {
+		"-- Request->GetContentText()"->PrintLine();
+		if(<>StartServer()) {
+			"  [FAIL] the test server never listened"->PrintLine();
+			@failures += 1;
+			return;
+		};
+
+		names := Names();
+		each(i : names) {
+			body := Layout(i);
+			if(<>Post("text/plain", body)) {
+				"  [FAIL] {$names[i]}: the request was not answered"->PrintLine();
+				@failures += 1;
+				continue;
+			};
+
+			if(i = 0) {
+				Check("{$names[i]}: no text", @text = Nil | @text->Size() = 0);
+				continue;
+			};
+			Check("{$names[i]}: text is given exactly when the bytes are text", (@text <> Nil) = IsText(i));
+			Check("{$names[i]}: GetContentBytes() holds the bytes whole", @bytes = body->Size());
+		};
+
+		# a form: the parameters are read from text only. A NUL used to cut the form at it, and what followed was never seen
+		form := "a=1&b=2"->ToByteArray();
+		Check("a form body is answered", Post("application/x-www-form-urlencoded", form));
+		Check("a form body gives its parameters", @param <> Nil & @param->Equals("1"));
+		cut := Join(Join("a=1&b=2"->ToByteArray(), Bytes([0])), "&c=3"->ToByteArray());
+		Check("a form body with a NUL is answered", Post("application/x-www-form-urlencoded", cut));
+		Check("a form body with a NUL is no form", @param = Nil & @text = Nil);
+		bad := Join("a=1&b="->ToByteArray(), Bytes([128]));
+		Check("a form body that is not UTF-8 is answered", Post("application/x-www-form-urlencoded", bad));
+		Check("a form body that is not UTF-8 is no form", @param = Nil & @text = Nil);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		plain := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>plain->Listen(8)) {
+			"  [FAIL] the plain server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@plain_port := plain->GetPort();
+		PlainMock->New(plain)->Execute(Nil);
+
+		Client();
+		Server();
+
+		if(@failures = 0) {
+			"PASS: {$@checks} checks"->PrintLine();
+		}
+		else {
+			"FAIL: {$@failures} of {$@checks} checks"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

@@ -1,0 +1,7 @@
+0|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:29.943141389Z","message":{"role":"assistant","content":"How"},"done":false}
+1|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:29.954459943Z","message":{"role":"assistant","content":"'s"},"done":false}
+2|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:29.965057911Z","message":{"role":"assistant","content":" it"},"done":false}
+3|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:29.975209032Z","message":{"role":"assistant","content":" going"},"done":false}
+4|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:29.985397238Z","message":{"role":"assistant","content":"?"},"done":false}
+5|{"model":"llama3.1:8b","created_at":"2026-12-22T14:51:29.985673462Z","message":{"role":"assistant","content":""},"done":true,"done_reason":"length","total_duration":58962480,"load_duration":726581,"prompt_eval_count":11,"prompt_eval_cached_count":5,"prompt_eval_duration":12904000,"eval_count":5,"eval_duration":42249000}
+HTTP 200

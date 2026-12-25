@@ -1,0 +1,67 @@
+#~
+# An escape of a string takes its own digits and leaves the rest as text
+#
+# \u took every hex digit that followed, so "\u000c1" was the one character U+00C1 and
+# "\u00e9cole" had lost its first letters. \x did the same past two digits. \0 to \7 take up
+# to three octal digits.
+~#
+
+class StringEscapeDigits {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		Check("four digits", "\u00e9", [0xe9]);
+		Check("a digit after four", "\u000c1", [0x0c, 0x31]);
+		Check("letters after four", "\u00e9cafe", [0xe9, 0x63, 0x61, 0x66, 0x65]);
+		Check("upper case digits", "\u00C9A", [0xc9, 0x41]);
+		Check("two in a row", "\u00410042\u0042", [0x41, 0x30, 0x30, 0x34, 0x32, 0x42]);
+		Check("text that is no digit", "\u0041g", [0x41, 0x67]);
+		Check("the largest", "\uffff0", [0xffff, 0x30]);
+
+		Check("two hex digits", "\x41", [0x41]);
+		Check("a digit after two", "\x411", [0x41, 0x31]);
+		Check("an upper case X", "\X41f", [0x41, 0x66]);
+
+		Check("one octal digit", "a\7b", [0x61, 7, 0x62]);
+		Check("octal and then 8", "\18", [1, 0x38]);
+		Check("three octal digits", "\101", [0x41]);
+		Check("the escape character in octal", "\033[0m", [27, 0x5b, 0x30, 0x6d]);
+		Check("a digit after three octal digits", "\1012", [0x41, 0x32]);
+
+		# beside an interpolated value, and in a whole string of its own
+		n := 5;
+		Check("before a value", "\u000c1{$n}", [0x0c, 0x31, 0x35]);
+		Check("after a value", "{$n}\u000c1", [0x35, 0x0c, 0x31]);
+		Check("between two values", "{$n}\x411{$n}", [0x35, 0x41, 0x31, 0x35]);
+
+		Check("an escaped backslash is not an escape", "\\u12", [0x5c, 0x75, 0x31, 0x32]);
+
+		if('\u00e9'->As(Int) <> 0xe9 | '\x41' <> 'A') {
+			@fails += 1;
+			"FAIL: character literals"->PrintLine();
+		};
+
+		if(@fails > 0) {
+			"FAIL: {$@fails}"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+
+	function : Check(what : String, text : String, codes : Int[]) ~ Nil {
+		ok := text->Size() = codes->Size();
+		if(ok) {
+			each(i : codes) {
+				if(text->Get(i)->As(Int) <> codes[i]) {
+					ok := false;
+				};
+			};
+		};
+
+		if(<>ok) {
+			@fails += 1;
+			size := text->Size();
+			"FAIL: {$what}: {$size} characters"->PrintLine();
+		};
+	}
+}

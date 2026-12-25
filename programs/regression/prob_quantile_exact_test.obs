@@ -1,0 +1,255 @@
+# EXTRA_LIBS: ai
+#~
+Posterior->Quantile is exact where the posterior is: a level above a cumulative probability by more than
+the rounding in the probabilities themselves (a few units in the last place) gives the next result, and a
+level at or below it gives the same one. It used to allow a relative 1e-12, which is more than the gap
+between a level and the cumulative probability that a model with two results half and half can have:
+Quantile(0.5000000000001) of 0 or 1000000 was 0. The expected values are integer arithmetic: a
+distribution is whole-number weights, so that the cumulative probability of a result is a quotient of two
+integers below 2^53, which a Float division rounds correctly.
+~#
+use System.AI;
+use Collection;
+
+class ProbQuantileExactTest {
+	@fails : static : Int;
+	@seed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+		@seed := 20261221;
+		Repro();
+		Random();
+		Extremes();
+		Equal();
+		Weighted();
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: prob quantile exact ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	# the case found: half and half, asked for a level a hair above a half
+	function : Repro() ~ Nil {
+		p := infer Halves() using enumerate();
+		Same(p->Quantile(0.5000000000001), 1000000.0, "a level above a half by 1e-13");
+		Same(p->Quantile(0.5000000000001), p->Quantile(0.6), "and so is 0.6");
+		Same(p->Quantile(0.5), 0.0, "a half");
+		Same(p->Quantile(0.4999999999999), 0.0, "a half less 1e-13");
+		Same(p->Quantile(0.9999999999999999), 1000000.0, "the last level below 1");
+		Same(p->Quantile(0.5000000000000001), 0.0, "a level one unit above a half is inside the rounding");
+		Same(p->Quantile(0.50000000000001), 1000000.0, "a hundred units above is outside it");
+		Same(p->Quantile(1.0), 1000000.0, "1");
+		Same(p->Quantile(0.0), 0.0, "0");
+	}
+
+	# random distributions of whole-number weights, some with results that are equal
+	function : Random() ~ Nil {
+		queries := 0;
+		each(d : 240) {
+			k := 2 + Next(29);
+			scale := 1;
+			spread := Next(3);
+			if(spread = 1) {
+				scale := 1000;
+			}
+			else if(spread = 2) {
+				scale := 1000000;
+			};
+			weights := Float->New[k];
+			whole := Int->New[k];
+			values := Int->New[k];
+			total := 0;
+			value := -50000 + Next(100000);
+			each(i : k) {
+				whole[i] := 1 + Next(scale);
+				weights[i] := whole[i]->As(Float);
+				total += whole[i];
+				# some results are equal to the one before, the rest are further up, by a lot or by 1
+				if(i > 0) {
+					step := Next(4);
+					if(step > 0) {
+						value += step = 1 ? 1 : 1 + Next(1000000);
+					};
+				};
+				values[i] := value;
+			};
+
+			dist := Categories(weights, values);
+			cumulative := 0;
+			each(i : k) {
+				cumulative += whole[i];
+				if(i = k - 1 | values[i + 1] <> values[i]) {
+					level := cumulative->As(Float) / total->As(Float);
+					at := values[i]->As(Float);
+					Same(dist->Quantile(level), at, "d{$d}: the level of {$values[i]}");
+					queries += 1;
+					if(i < k - 1) {
+						Same(dist->Quantile(level + 1.0e-13), values[i + 1]->As(Float), "d{$d}: a hair above the level of {$values[i]}");
+						queries += 1;
+					};
+					if(whole[i] * 1000000 > total) {
+						Same(dist->Quantile(level - 1.0e-13), at, "d{$d}: a hair below the level of {$values[i]}");
+						queries += 1;
+					};
+				};
+			};
+		};
+		Check(queries > 3000, "queries made: {$queries}");
+	}
+
+	function : Categories(weights : Float[], values : Int[]) ~ Posterior {
+		model := ProbModel->New("categories", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(values[Categorical->New(weights)->Draw(t, 0)]);
+		});
+
+		return Infer->Enumerate(model);
+	}
+
+	# probabilities far from 1: below and above what a level a unit apart from 1 can tell
+	function : Extremes() ~ Nil {
+		w := Float->New[2];
+		w[0] := 1.0e-300;
+		w[1] := 1.0;
+		p := Categories(w, [10, 20]);
+		Same(p->Quantile(5.0e-301), 10.0, "a level half the smallest probability");
+		Same(p->Quantile(1.0e-300), 10.0, "the smallest probability");
+		Same(p->Quantile(3.0e-300), 20.0, "three times the smallest probability");
+		Same(p->Quantile(0.5), 20.0, "the median");
+
+		w[0] := 1.0e300;
+		p := Categories(w, [10, 20]);
+		Same(p->Quantile(0.9999999999999999), 10.0, "a tail of 1e-300, below the last level before 1");
+		Same(p->Quantile(0.5), 10.0, "the median");
+
+		w[0] := 1.0;
+		w[1] := 2.0e-16;
+		p := Categories(w, [10, 20]);
+		Same(p->Quantile(0.9999999999999999), 20.0, "a tail of 2e-16 is above 1.1e-16");
+		w[1] := 1.0e-16;
+		p := Categories(w, [10, 20]);
+		Same(p->Quantile(0.9999999999999999), 10.0, "a tail of 1e-16 is below it");
+
+		w := Float->New[5];
+		w[0] := 1.0; w[1] := 1.0e-20; w[2] := 1.0e-200; w[3] := 1.0e-300; w[4] := 1.0;
+		p := Categories(w, [1, 2, 3, 4, 5]);
+		Same(p->Quantile(0.5), 1.0, "half: the first result reaches it, the slivers after it add nothing");
+		Same(p->Quantile(0.4), 1.0, "and below it");
+		Same(p->Quantile(0.51), 5.0, "past the first half, the slivers are skipped to the last");
+		Same(p->Quantile(0.5000000000001), 5.0, "a hair past it");
+	}
+
+	# results that are equal from different paths are one result
+	function : Equal() ~ Nil {
+		p := infer Pairs() using enumerate();
+		# 0 and 1 are 2 / 6 each of ... three coins' worth: 4 paths of 8 give 0, the rest 7
+		Same(p->Quantile(0.5), 0.0, "paths that agree add up: half");
+		Same(p->Quantile(0.5000000000001), 7.0, "and a hair above");
+	}
+
+	# sampled posteriors, which are weights too
+	function : Weighted() ~ Nil {
+		# a thousand draws, each 1/1000: the k-th level is the k-th smallest
+		draws := Infer->Rejection(ProbModel->New("draws", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Normal->New(0.0, 1.0)->Draw(t, 0));
+		}), 1000, 7);
+		outcomes := draws->Outcomes();
+		sorted := Float->New[outcomes->Size()];
+		each(i : outcomes) {
+			sorted[i] := outcomes->Get(i)->GetValue()->ToNumber();
+		};
+		SortAll(sorted);
+		Check(sorted->Size() = 1000, "a thousand distinct draws");
+		each(k : 999) {
+			level := (k + 1)->As(Float) / 1000.0;
+			Same(draws->Quantile(level), sorted[k], "the {$k}th of a thousand");
+			Same(draws->Quantile(level + 1.0e-13), sorted[k + 1], "a hair above the {$k}th of a thousand");
+		};
+
+		# importance weights: the levels are the sums of the outcomes' probabilities
+		p := infer Weighted() using importance(3000, 11);
+		outcomes := p->Outcomes();
+		n := outcomes->Size();
+		values := Int->New[n];
+		chances := Float->New[n];
+		each(i : n) {
+			values[i] := outcomes->Get(i)->GetValue()->AsInt();
+			chances[i] := outcomes->Get(i)->GetProbability();
+		};
+		# by value
+		each(i : n) {
+			j := i;
+			while(j > 0 & values[j - 1] > values[j]) {
+				v := values[j]; values[j] := values[j - 1]; values[j - 1] := v;
+				c := chances[j]; chances[j] := chances[j - 1]; chances[j - 1] := c;
+				j -= 1;
+			};
+		};
+		cumulative := ProbSum->New();
+		last := n - 1;
+		each(i : last) {
+			cumulative->Add(chances[i]);
+			level := cumulative->Total();
+			Same(p->Quantile(level), values[i]->As(Float), "importance: the level of {$values[i]}");
+			Same(p->Quantile(level + 1.0e-13), values[i + 1]->As(Float), "importance: a hair above the level of {$values[i]}");
+		};
+	}
+
+	function : SortAll(a : Float[]) ~ Nil {
+		each(i : a) {
+			j := i;
+			while(j > 0 & a[j - 1] > a[j]) {
+				t := a[j]; a[j] := a[j - 1]; a[j - 1] := t;
+				j -= 1;
+			};
+		};
+	}
+
+	function : Next(n : Int) ~ Int {
+		@seed := (@seed * 1103515245 + 12345) % 2147483648;
+		return (@seed / 65536) % n;
+	}
+
+	function : Same(got : Float, want : Float, what : String) ~ Nil {
+		if(got <> want) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL {$what}"->PrintLine();
+			@fails += 1;
+		};
+	}
+}
+
+model Halves() ~ Int {
+	if(sample Bernoulli(0.5)) {
+		return 1000000;
+	};
+	return 0;
+}
+
+# three fair coins: 0 for tails on the first two, 7 otherwise, and a third that does not matter, so that
+# the paths that agree are 4 of 8
+model Pairs() ~ Int {
+	a := sample Bernoulli(0.5);
+	b := sample Bernoulli(0.5);
+	c := sample Bernoulli(0.5);
+	if(a) {
+		return 7;
+	};
+	return 0;
+}
+
+model Weighted() ~ Int {
+	x := sample UniformInt(0, 5);
+	observe x ~ Poisson(2.0);
+	return x;
+}

@@ -25,6 +25,12 @@
  * 
  * 2020/9/14 (v0.0.4)
  *  -  Added keywords: 'reverse'. 
+ *
+ * 2026/12/20 (v0.0.5)
+ *  -  Added keywords: 'record' and 'readonly'. The contextual words 'prompt', 'agent', 'model', 'infer', 'sample',
+ *     'observe', 'json', 'match', 'is', 'using' and 'assert' are ordinary names except in a few places
+ *     (docs/design/AGENT_SYNTAX.md, docs/design/PROBABILISTIC_SYNTAX.md), and a GeSHi keyword list has no context,
+ *     so they are left out on purpose: do not add them to a list.
  *************************************************************************************
  *
  *     This file is part of GeSHi.
@@ -52,7 +58,7 @@ $language_data = array(
     'CASE_KEYWORDS' => GESHI_CAPS_NO_CHANGE,
     'QUOTEMARKS' => array('"'),
     'ESCAPE_CHAR' => '\\',
-    'KEYWORDS' => array(1 => array('virtual', 'in', 'leaving', 'if', 'else', 'do', 'while', 'use', 'bundle', 'native', 'break', 'continue', 'static', 'public', 'private', 'class', 'interface', 'alias', 'function', 'method', 'select', 'other', 'consts', 'enum', 'for', 'each', 'reverse', 'label', 'return', 'from', 'implements', 'critical', 'and', 'or', 'xor', 'not'), 2 => array('Byte', 'Int', 'Nil', 'Float', 'Char', 'Bool', 'String', 'Parent', 'As', 'TypeOf', 'New', 'Try', 'Otherwise'), 3 => array('true', 'false')
+    'KEYWORDS' => array(1 => array('virtual', 'in', 'leaving', 'if', 'else', 'do', 'while', 'use', 'bundle', 'native', 'break', 'continue', 'static', 'public', 'private', 'class', 'interface', 'alias', 'function', 'method', 'select', 'other', 'consts', 'enum', 'for', 'each', 'reverse', 'label', 'return', 'from', 'implements', 'critical', 'record', 'readonly', 'and', 'or', 'xor', 'not'), 2 => array('Byte', 'Int', 'Nil', 'Float', 'Char', 'Bool', 'String', 'Parent', 'As', 'TypeOf', 'New', 'Try', 'Otherwise'), 3 => array('true', 'false')
         ),
     'SYMBOLS' => array(
         1 => array(

@@ -1,0 +1,30 @@
+use System.AI;
+
+# two dice are rolled and their total is at least 'least'; what did the first one show?
+model Dice(least : Int) ~ Int {
+  first := sample UniformInt(1, 6);
+  second := sample UniformInt(1, 6);
+  observe first + second >= least;
+  return first;
+}
+
+class Demo {
+  function : Main(args : String[]) ~ Nil {
+    exact := infer Dice(10) using enumerate();
+    "enumerate:  {$exact->Size()} runs, a 6 with probability {$Pct(exact->Probability(6))}"->PrintLine();
+
+    weighed := infer Dice(10) using importance(20000, 1);
+    "importance: {$weighed->Size()} runs, a 6 with probability {$Pct(weighed->Probability(6))}"->PrintLine();
+
+    kept := infer Dice(10) using rejection(2000, 1);
+    "rejection:  {$kept->Size()} runs, a 6 with probability {$Pct(kept->Probability(6))}"->PrintLine();
+
+    "most likely first die: {$exact->Mode()->ToString()}"->PrintLine();
+  }
+
+  # a share as a percentage to one place, worked out in whole numbers so that it prints the same everywhere
+  function : Pct(x : Float) ~ String {
+    tenths := (x * 1000.0 + 0.5)->As(Int);
+    return "{$(tenths / 10)}.{$(tenths % 10)}%";
+  }
+}

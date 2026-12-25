@@ -5,7 +5,7 @@ Copyright (c) 2024 Randy Hollines
 use Web.HTTP, Collection, Data.JSON, Data.JSON.Scheme;
 
 #~
-Google Gemini API client: text generation and streaming, multimodal inputs and uploaded files, chat sessions, function calling and built-in tools, thinking, embeddings, context caching, batches, File Search stores, webhooks and the Interactions API. Set GOOGLE_API_KEY before use. Compile with -lib gemini.
+Google Gemini API client: text generation and streaming, multimodal inputs and uploaded files, chat sessions, function calling and built-in tools, thinking, embeddings, context caching, batches, File Search stores, webhooks and the Interactions API. Set GOOGLE_API_KEY before use. Compile with -lib misc,json,net,net_server,cipher,gemini.
 ~#
 bundle API.Google.Gemini {
 	#~
@@ -61,7 +61,13 @@ bundle API.Google.Gemini {
 				return "";
 			};
 
-			return content->ToString();
+			# a NUL or a byte sequence that is not UTF-8 would be cut or dropped by the conversion, and what
+			# it dropped could be an error: such a reply is not read, and the text says why (it is no JSON)
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				return "[the reply holds a NUL byte or bytes that are not UTF-8]";
+			};
+			return text;
 		}
 
 		#~
@@ -136,8 +142,7 @@ EndPoint->SetBaseUrl("https://gateway.example.com");
 
 		#~
 		Pins the certificate a gateway or test server presents, a PEM file used as
-		the trust anchor in place of the system store. DELETE requests still use the
-		system store, as HttpsClient has no DELETE with a pinned certificate.
+		the trust anchor in place of the system store, on every request.
 		@param pem PEM file, or Nil to use the system store
 
 ```
@@ -164,33 +169,58 @@ EndPoint->SetCertificate("gateway.pem");
 		@return parsed JSON, or Nil on failure
 		~#
 		function : ParseBody(body : String) ~ JsonElement {
-			response_json := ParseObject(body);
+			return CheckBody(body, Nil, Nil, Nil);
+		}
+
+		# a server, or a gateway in front of it, may echo what it was sent, so the key and the
+		# upload URL are struck from its words before they are stored or printed. It is done
+		# after decoding, as JSON may spell either with escapes
+		function : private : CheckBody(body : String, key : String, upload_url : Url, renamed : String) ~ JsonElement {
+			response_json := ParseObject(body, key, upload_url, renamed);
 			if(response_json = Nil) {
 				return Nil;
 			};
 
 			error_json := response_json->Get("error");
 			if(error_json <> Nil & <>error_json->IsNull()) {
-				error_message := ErrorText(error_json);
+				error_message := Redact(Redact(ErrorText(error_json), @api_key, Nil), key, upload_url);
+				# a grant the reply renamed goes before the words are stored or printed
+				error_message := StrikeRenamed(error_message, key, renamed);
 				SetLastError(error_message);
-				">>> Error: {$error_message} <<<"->ErrorLine();
+				shown := GetLastError();
+				">>> Error: {$shown} <<<"->ErrorLine();
 				return Nil;
 			};
 
 			return response_json;
 		}
 
+		# text with the grant of each upload URL a reply named struck; Nil names none
+		function : private : StrikeRenamed(text : String, key : String, renamed : String) ~ String {
+			if(renamed = Nil) {
+				return text;
+			};
+
+			shown := text;
+			addresses := renamed->Split(", ");
+			each(address in addresses) {
+				shown := Redact(shown, key, Url->New(address));
+			};
+
+			return shown;
+		}
+
 		# a body that is a JSON object, whatever it holds: a long-running operation
 		# that failed carries an 'error' and is still the answer that was asked for
-		function : private : ParseObject(body : String) ~ JsonElement {
+		function : private : ParseObject(body : String, key : String, upload_url : Url, renamed : String) ~ JsonElement {
 			if(body = Nil | body->IsEmpty()) {
 				SetLastError("Empty response");
 				return Nil;
 			};
 
-			response_json := JsonParser->TextToElement(body);
+			response_json := System.Utility.StrictJson->Parse(body);
 			if(response_json = Nil) {
-				SetLastError("Unable to parse response");
+				SetLastError(System.Utility.StrictJson->Repeated(body) ?? "Unable to parse response");
 				"### Error: Unable to parse response ###"->ErrorLine();
 				return Nil;
 			};
@@ -198,11 +228,241 @@ EndPoint->SetCertificate("gateway.pem");
 			# every one of these endpoints answers with an object; the JSON reader
 			# accepts some bare words (a proxy's plain-text error page) as a value
 			if(response_json->GetType() <> JsonElement->JsonType->OBJECT) {
-				SetLastError("Unexpected response: " + body->SubString(body->Size() < 64 ? body->Size() : 64));
+				# struck before it is cut, or half of a secret would be left
+				text := Redact(Redact(body, @api_key, Nil), key, upload_url);
+				text := StrikeRenamed(text, key, renamed);
+				SetLastError("Unexpected response: " + text->SubString(text->Size() < 64 ? text->Size() : 64));
+				return Nil;
+			};
+
+			response_json := Clean(response_json, key);
+			StrikeJoined(response_json, key);
+
+			# a resource of the API (a model, a file, a cached content, an operation, a listing of them) is held to its members' kinds
+			fault := ResourceFault(response_json);
+			if(fault <> Nil) {
+				SetLastError("Unexpected response: " + fault);
 				return Nil;
 			};
 
 			return response_json;
+		}
+
+		#~
+		The members that the resources of the API share, as one row of "member:kinds,member?:kinds" (see System.Utility.RowShape): names, times and
+		tokens are text, a size or a limit is a whole number from 0 up (a 64-bit count may be written as digits, d). The tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : ResourceTable() ~ String[] {
+			return ["resource|name?:s,displayName?:s,description?:s,done?:b,nextPageToken?:s,createTime?:s,updateTime?:s,expireTime?:s,expirationTime?:s,ttl?:s,uri?:s,downloadUri?:s,mimeType?:s,sha256Hash?:s,sizeBytes?:d,model?:s,baseModelId?:s,version?:s,inputTokenLimit?:d,outputTokenLimit?:d,totalTokens?:d,cachedContentTokenCount?:d,usageMetadata?:o,error?:o,metadata?:o,response?:o,id?:s,supportedGenerationMethods?:a,subscribed_events?:a,new_signing_secret?:s,temperature?:n,maxTemperature?:n,topP?:n,topK?:c,thinking?:b,state?:s,embeddingModel?:s,activeDocumentsCount?:d,pendingDocumentsCount?:d,failedDocumentsCount?:d,source?:s,customMetadata?:a,promptTokensDetails?:a,cacheTokensDetails?:a",
+				"values|values:a"];
+		}
+
+		# why a body is not a resource of the API, or Nil: a member that is of another kind, a usage whose counts are not
+		# whole numbers, and for a listing each entry (an object, held to the same row)
+		function : private : ResourceFault(response_json : JsonElement) ~ String {
+			rows := ResourceTable();
+			members := System.Utility.RowShape->Members(rows, "resource");
+			member := System.Utility.RowShape->Misfit(response_json, members);
+			if(member <> Nil) {
+				return "the reply has no '{$member}' or has one that is not of its kind";
+			};
+			if(<>ReplyCheck->Usage(response_json, "usageMetadata") | <>ReplyCheck->Usage(response_json, "usage")) {
+				return "the reply's usage holds a count that is not a whole number";
+			};
+
+			# a list of names that a getter reads is a list of text
+			if(<>IsTexts(response_json, "supportedGenerationMethods")) {
+				return "the reply's 'supportedGenerationMethods' holds a value that is not text";
+			};
+			if(<>IsTexts(response_json, "subscribed_events")) {
+				return "the reply's 'subscribed_events' holds a value that is not text";
+			};
+
+			lists := ["models", "files", "cachedContents", "operations", "batches", "fileSearchStores", "documents", "corpora", "webhooks", "interactions", "tunedModels", "embeddings"];
+			each(i : lists) {
+				list_json := response_json->Get(lists[i]);
+				if(list_json <> Nil & <>list_json->IsNull()) {
+					if(list_json->GetType() <> JsonElement->JsonType->ARRAY) {
+						return "the reply's '{$lists[i]}' is not a list";
+					};
+					each(j : list_json->Size()) {
+						entry_json := list_json->Get(j);
+						if(entry_json->GetType() <> JsonElement->JsonType->OBJECT) {
+							return "entry {$j} of the reply's '{$lists[i]}' is not an object";
+						};
+						member := System.Utility.RowShape->Misfit(entry_json, members);
+						if(member <> Nil) {
+							return "entry {$j} of the reply's '{$lists[i]}' has no '{$member}' or has one that is not of its kind";
+						};
+						# an entry of a listing is a resource, and names itself as the resource of its endpoint does: by its 'name' (a webhook
+						# or an interaction by its id); the 'id' of any other is no name
+						if(lists[i]->Equals("webhooks") | lists[i]->Equals("interactions")) {
+							if(<>(HasName(entry_json) | HasId(entry_json))) {
+								return "entry {$j} of the reply's '{$lists[i]}' has no id";
+							};
+						}
+						else if(<>lists[i]->Equals("embeddings") & <>HasName(entry_json)) {
+							return "entry {$j} of the reply's '{$lists[i]}' has no name";
+						};
+						if(<>IsTexts(entry_json, "subscribed_events")) {
+							return "entry {$j} of the reply's '{$lists[i]}' has a 'subscribed_events' with a value that is not text";
+						};
+						if(<>IsTexts(entry_json, "supportedGenerationMethods")) {
+							return "entry {$j} of the reply's '{$lists[i]}' has a 'supportedGenerationMethods' with a value that is not text";
+						};
+						if(<>ReplyCheck->Usage(entry_json, "usageMetadata")) {
+							return "entry {$j} of the reply's '{$lists[i]}' has a 'usageMetadata' with a count that is not a whole number";
+						};
+					};
+				};
+			};
+
+			return Nil;
+		}
+
+		# whether a reply names the resource it is (a model, a file or a cached content with no name is none of them)
+		function : HasName(json : JsonElement) ~ Bool {
+			if(json = Nil) {
+				return false;
+			};
+			name_json := json->Get("name");
+			if(name_json = Nil) {
+				return false;
+			};
+
+			return name_json->GetType() = JsonElement->JsonType->STRING & name_json->GetString()->Size() > 0;
+		}
+
+		function : private : HasId(json : JsonElement) ~ Bool {
+			id_json := json->Get("id");
+			if(id_json = Nil) {
+				return false;
+			};
+
+			return id_json->GetType() = JsonElement->JsonType->STRING & id_json->GetString()->Size() > 0;
+		}
+
+		# whether a member that may be left out holds nothing but text
+		function : private : IsTexts(json : JsonElement, name : String) ~ Bool {
+			list_json := json->Get(name);
+			if(list_json = Nil) {
+				return true;
+			};
+			if(list_json->IsNull()) {
+				return true;
+			};
+			each(i : list_json->Size()) {
+				if(list_json->Get(i)->GetType() <> JsonElement->JsonType->STRING) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# a reply's text is read joined across its parts and steps, where two halves of a key meet:
+		# the pieces that add up to it are struck
+		function : private : StrikeJoined(elem : JsonElement, key : String) ~ Nil {
+			if(elem = Nil) {
+				return;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < elem->Size(); i += 1;) {
+					StrikeJoined(elem->Get(i), key);
+				};
+				return;
+			};
+
+			if(elem->GetType() <> JsonElement->JsonType->OBJECT) {
+				return;
+			};
+
+			candidates_json := JsonArray(elem, "candidates");
+			if(candidates_json <> Nil) {
+				each(candidate_json in candidates_json) {
+					said := Vector->New()<JsonElement>;
+					thought := Vector->New()<JsonElement>;
+					if(candidate_json->GetType() = JsonElement->JsonType->OBJECT) {
+						content_json := candidate_json->Get("content");
+						if(content_json <> Nil) {
+							parts_json := JsonArray(content_json, "parts");
+							if(parts_json <> Nil) {
+								each(part_json in parts_json) {
+									if(part_json->GetType() = JsonElement->JsonType->OBJECT) {
+										if(IsThought(part_json)) {
+											thought->AddBack(part_json);
+										}
+										else {
+											said->AddBack(part_json);
+										};
+									};
+								};
+							};
+						};
+					};
+					StrikeGroup(said, key);
+					StrikeGroup(thought, key);
+				};
+			};
+
+			steps_json := JsonArray(elem, "steps");
+			if(steps_json <> Nil) {
+				said := Vector->New()<JsonElement>;
+				thought := Vector->New()<JsonElement>;
+				each(step_json in steps_json) {
+					if(step_json->GetType() = JsonElement->JsonType->OBJECT) {
+						type := JsonString(step_json, "type");
+						if(type <> Nil) {
+							if(type->Equals("model_output")) {
+								Items(step_json, "content", said);
+							}
+							else if(type->Equals("thought")) {
+								Items(step_json, "summary", thought);
+							};
+						};
+					};
+				};
+				StrikeGroup(said, key);
+				StrikeGroup(thought, key);
+			};
+
+			names := elem->GetNames();
+			each(i : names) {
+				StrikeJoined(elem->Get(names->Get(i)), key);
+			};
+		}
+
+		# adds the objects of one array member of a step
+		function : private : Items(step_json : JsonElement, member : String, items : Vector<JsonElement>) ~ Nil {
+			items_json := JsonArray(step_json, member);
+			if(items_json <> Nil) {
+				each(item_json in items_json) {
+					if(item_json->GetType() = JsonElement->JsonType->OBJECT) {
+						items->AddBack(item_json);
+					};
+				};
+			};
+		}
+
+		function : private : StrikeGroup(items : Vector<JsonElement>, key : String) ~ Nil {
+			joined := String->New();
+			holders := Vector->New()<JsonElement>;
+			each(i : items) {
+				text := JsonString(items->Get(i), "text");
+				if(text <> Nil) {
+					joined->Append(text);
+					holders->AddBack(items->Get(i));
+				};
+			};
+
+			if(holders->Size() > 1 & Spells(joined, key)) {
+				each(i : holders) {
+					holders->Get(i)->Insert("text", "[redacted]");
+				};
+			};
 		}
 
 		#~
@@ -219,7 +479,225 @@ EndPoint->SetCertificate("gateway.pem");
 				error_message := "{$status}: {$error_message}";
 			};
 
-			return error_message;
+			# the callers hand this on as it is, a batch's or an operation's error among them
+			return Redact(error_message, @api_key, Nil);
+		}
+
+		# text with the default key and the key of this request struck from it: a server may echo
+		# what it was given
+		#~
+		@hidden
+		~#
+		function : StrikeKey(text : String, key : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			return StrikeCredential(StrikeCredential(text, @api_key), key);
+		}
+
+		# the text of an error message, from which even a short key is struck
+		#~
+		@hidden
+		~#
+		function : StrikeMessage(text : String, key : String) ~ String {
+			clean := Web.HTTP.WebCommon->StrikeShortKey(StrikeKey(text, key), @api_key);
+			return Web.HTTP.WebCommon->StrikeShortKey(clean, key);
+		}
+
+		# every reply and stream event is passed through this as it arrives, so that nothing built
+		# from one holds the key: an error, a block reason, a name or a value
+		#~
+		@hidden
+		~#
+		function : Clean(elem : JsonElement, key : String) ~ JsonElement {
+			# what says why something failed loses even a short key
+			StrikeErrors(elem, key, Nil);
+
+			text := elem->ToString();
+			if(<>Holds(text, key) & <>Holds(text, @api_key)) {
+				return elem;
+			};
+
+			return Keyless(elem, key);
+		}
+
+		# true when text, put together from a stream's pieces, holds the key: each piece is
+		# clean on its own, but a server may hand the key out in halves
+		#~
+		@hidden
+		~#
+		function : Spells(text : String, key : String) ~ Bool {
+			return Holds(text, key) | Holds(text, @api_key);
+		}
+
+		# whether a part is thought text: the flag has to be true, not merely there
+		#~
+		@hidden
+		~#
+		function : IsThought(part_json : JsonElement) ~ Bool {
+			thought := part_json->Get("thought");
+			if(thought = Nil) {
+				return false;
+			};
+
+			return thought->GetType() = JsonElement->JsonType->TRUE;
+		}
+
+		# the end of the pieces so far, as long as a key: what the next piece could complete
+		#~
+		@hidden
+		~#
+		function : PieceTail(text : String, key : String) ~ String {
+			size := key <> Nil ? key->Size() : 0;
+			if(@api_key <> Nil) {
+				size := size > @api_key->Size() ? size : @api_key->Size();
+			};
+			# what the pieces spell is kept, not how they spell it: escapes nest to any length.
+			# A key that itself looks escaped cannot be told apart from what spells it, so all
+			# that was said is kept and checked
+			if(<>(Unescaped(key) & Unescaped(@api_key))) {
+				return text;
+			};
+
+			text := Web.HTTP.WebCommon->Unspelled(text);
+			# room for an escape that a piece cut short
+			size += 16;
+
+			if(text->Size() <= size) {
+				return text;
+			};
+
+			return text->SubString(text->Size() - size, size);
+		}
+
+		function : private : Unescaped(secret : String) ~ Bool {
+			if(secret = Nil) {
+				return true;
+			};
+
+			return secret->Find('%') < 0 & secret->Find('\\') < 0;
+		}
+
+		function : private : Holds(text : String, secret : String) ~ Bool {
+			if(secret = Nil | secret->Size() < 8) {
+				return false;
+			};
+
+			# the text is JSON, where a key with a backslash or a quote is written with escapes
+			quoted := JsonElement->New(secret)->ToString();
+			if(text->Has(secret) | text->Has(quoted->SubString(1, quoted->Size() - 2))) {
+				return true;
+			};
+
+			# or with percent escapes, or escapes of its own
+			if(text->Find('%') < 0 & text->Find('\\') < 0) {
+				return false;
+			};
+
+			return <>Web.HTTP.WebCommon->StrikeSpelled(text, secret)->Equals(text);
+		}
+
+		# a copy of a value with the key struck from its names, strings and numbers: a key made
+		# of digits can come back as a number
+		function : private : Keyless(elem : JsonElement, key : String) ~ JsonElement {
+			if(elem->GetType() = JsonElement->JsonType->STRING) {
+				return JsonElement->New(StrikeKey(elem->GetString(), key));
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
+				written := elem->ToString();
+				clean := StrikeKey(written, key);
+				return clean->Equals(written) ? elem : JsonElement->New(clean);
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				copy := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					# 'error' keeps its name whatever the key is, or a failure would read as a success
+					kept := name->Equals("error") ? name : StrikeKey(name, key);
+					copy->Insert(kept, Keyless(elem->Get(name), key));
+				};
+				return copy;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				copy := JsonElement->New(JsonElement->JsonType->ARRAY);
+				for(i := 0; i < elem->Size(); i += 1;) {
+					copy->Add(Keyless(elem->Get(i), key));
+				};
+				return copy;
+			};
+
+			return elem;
+		}
+
+		# strikes the key from every member of a reply that says why something failed, so that a
+		# batch or an operation that hands one on later needs no key to do it
+		function : private : StrikeErrors(elem : JsonElement, key : String, upload_url : Url) ~ Nil {
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					# a block reason is put into an error message later, where no key is at hand
+					if(name->Equals("error") | name->Equals("blockReason") |
+							name->Equals("blockReasonMessage") | name->Equals("finishMessage")) {
+						elem->Insert(name, Struck(elem->Get(name), key, upload_url));
+					}
+					else {
+						StrikeErrors(elem->Get(name), key, upload_url);
+					};
+				};
+			}
+			else if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < elem->Size(); i += 1;) {
+					StrikeErrors(elem->Get(i), key, upload_url);
+				};
+			};
+		}
+
+		# a copy of a value with the key struck from every string in it
+		function : private : Struck(elem : JsonElement, key : String, upload_url : Url) ~ JsonElement {
+			if(elem->GetType() = JsonElement->JsonType->STRING) {
+				return JsonElement->New(Redact(Redact(elem->GetString(), @api_key, Nil), key, upload_url));
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
+				written := elem->ToString();
+				clean := Redact(Redact(written, @api_key, Nil), key, upload_url);
+				return clean->Equals(written) ? elem : JsonElement->New(clean);
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				copy := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					# a name the server made of the key loses even a short one; the names an error and a
+					# results line are read by are kept whatever the key is
+					kept := IsReadByName(name) ? name : Redact(Redact(name, @api_key, Nil), key, upload_url);
+					copy->Insert(kept, Struck(elem->Get(name), key, upload_url));
+				};
+				return copy;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				copy := JsonElement->New(JsonElement->JsonType->ARRAY);
+				for(i := 0; i < elem->Size(); i += 1;) {
+					copy->Add(Struck(elem->Get(i), key, upload_url));
+				};
+				return copy;
+			};
+
+			return elem;
+		}
+
+		function : private : IsReadByName(name : String) ~ Bool {
+			return name->Equals("error") | name->Equals("code") | name->Equals("message") |
+				name->Equals("status") | name->Equals("details") | name->Equals("reason") |
+				name->Equals("key") | name->Equals("response");
 		}
 
 		# true when a request may be sent with key, else the last error says why: the TLS rule
@@ -259,11 +737,11 @@ EndPoint->SetCertificate("gateway.pem");
 				response := client->Patch(url, data, content_type, GetCertificate());
 			}
 			else {
-				response := client->Delete(url, "application/json");
+				response := client->Delete(url, "application/json", GetCertificate());
 			};
 
 			if(response = Nil | response->GetCode() = 0) {
-				reason := client->GetError();
+				reason := StrikeKey(client->GetError(), key);
 				SetLastError("No response from the Gemini API: {$reason}");
 				return Nil;
 			};
@@ -271,7 +749,11 @@ EndPoint->SetCertificate("gateway.pem");
 			return response;
 		}
 
-		function : private : ReadReply(response : Web.HTTP.Response, is_operation : Bool) ~ JsonElement {
+		function : private : ReadReply(response : Web.HTTP.Response, is_operation : Bool, key : String, upload_url : Url) ~ JsonElement {
+			return ReadReply(response, is_operation, key, upload_url, Nil);
+		}
+
+		function : private : ReadReply(response : Web.HTTP.Response, is_operation : Bool, key : String, upload_url : Url, renamed : String) ~ JsonElement {
 			if(response = Nil) {
 				return Nil;
 			};
@@ -281,10 +763,14 @@ EndPoint->SetCertificate("gateway.pem");
 
 			response_json : JsonElement := Nil;
 			if(is_operation & code < 400) {
-				response_json := ParseObject(body);
+				response_json := ParseObject(body, key, upload_url, renamed);
 			}
 			else {
-				response_json := ParseBody(body);
+				response_json := CheckBody(body, key, upload_url, renamed);
+			};
+
+			if(response_json <> Nil) {
+				StrikeErrors(response_json, key, upload_url);
 			};
 
 			if(code >= 400) {
@@ -305,28 +791,28 @@ EndPoint->SetCertificate("gateway.pem");
 		@hidden
 		~#
 		function : GetJson(path : String, key : String) ~ JsonElement {
-			return ReadReply(Exchange("GET", path, Nil, Nil, key), false);
+			return ReadReply(Exchange("GET", path, Nil, Nil, key), false, key, Nil);
 		}
 
 		#~
 		@hidden
 		~#
 		function : GetOperationJson(path : String, key : String) ~ JsonElement {
-			return ReadReply(Exchange("GET", path, Nil, Nil, key), true);
+			return ReadReply(Exchange("GET", path, Nil, Nil, key), true, key, Nil);
 		}
 
 		#~
 		@hidden
 		~#
 		function : PostJson(path : String, request : JsonElement, key : String) ~ JsonElement {
-			return ReadReply(Exchange("POST", path, request->ToString()->ToByteArray(), "application/json", key), false);
+			return ReadReply(Exchange("POST", path, request->ToString()->ToByteArray(), "application/json", key), false, key, Nil);
 		}
 
 		#~
 		@hidden
 		~#
 		function : PostOperationJson(path : String, request : JsonElement, key : String) ~ JsonElement {
-			return ReadReply(Exchange("POST", path, request->ToString()->ToByteArray(), "application/json", key), true);
+			return ReadReply(Exchange("POST", path, request->ToString()->ToByteArray(), "application/json", key), true, key, Nil);
 		}
 
 		# The Files API's resumable upload: a start request that gives the file's size
@@ -360,11 +846,138 @@ EndPoint->SetCertificate("gateway.pem");
 			client->AddHeader("X-Goog-Upload-Command", "upload, finalize");
 
 			response := client->Post(upload_url, data, mime_type, GetCertificate());
-			if(<>UploadAccepted(client, response, "Upload failed", key, upload_url)) {
+			# the reply may name a session of its own, another grant than the one used
+			replaced : String := Nil;
+			if(response <> Nil) {
+				named := client->GetResponseHeaders()->Find("x-goog-upload-url");
+				if(named <> Nil & <>named->IsEmpty()) {
+					replaced := named;
+				};
+			};
+
+			if(<>UploadAccepted(client, response, "Upload failed", key, upload_url, replaced)) {
+				SetLastError(StrikeRenamed(GetLastError(), key, replaced));
 				return Nil;
 			};
 
-			return ReadReply(response, false);
+			reply := ReadReply(response, false, key, upload_url, replaced);
+			if(reply <> Nil) {
+				reply := Unaddressed(reply, key, upload_url);
+				if(replaced <> Nil) {
+					others := replaced->Split(", ");
+					each(other_url in others) {
+						reply := Unaddressed(reply, key, Url->New(other_url));
+					};
+				};
+			}
+			else {
+				SetLastError(StrikeRenamed(GetLastError(), key, replaced));
+			};
+			return reply;
+		}
+
+		# a copy of a reply with the key and the upload address, a grant in itself, struck from
+		# its names, strings and numbers
+		function : private : Unaddressed(elem : JsonElement, key : String, upload_url : Url) ~ JsonElement {
+			if(elem->GetType() = JsonElement->JsonType->STRING) {
+				return JsonElement->New(Unechoed(elem->GetString(), key, upload_url));
+			};
+
+			# a grant or a key made of digits can come back as a number
+			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
+				written := elem->ToString();
+				clean := Unechoed(written, key, upload_url);
+				return clean->Equals(written) ? elem : JsonElement->New(clean);
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				copy := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := elem->GetNames();
+				each(name in names) {
+					shown := IsReplyName(name) ? name : Unechoed(name, key, upload_url);
+					copy->Insert(shown, Unaddressed(elem->Get(name), key, upload_url));
+				};
+				StrikeHalves(copy, key);
+				return copy;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				copy := JsonElement->New(JsonElement->JsonType->ARRAY);
+				for(i := 0; i < elem->Size(); i += 1;) {
+					copy->Add(Unaddressed(elem->Get(i), key, upload_url));
+				};
+				return copy;
+			};
+
+			return elem;
+		}
+
+		# text of an accepted reply as a caller may have it
+		function : private : Unechoed(text : String, key : String, upload_url : Url) ~ String {
+			# a grant too short to strike from among other words, alone in its field
+			if(IsShortGrant(text, upload_url)) {
+				return "[redacted]";
+			};
+
+			return Redact(Redact(text, @api_key, upload_url, true), key, upload_url, true);
+		}
+
+		# the member names the library reads, which are no grant whatever an address holds
+		function : private : IsReplyName(name : String) ~ Bool {
+			return name->Equals("file") | name->Equals("name") | name->Equals("displayName") |
+				name->Equals("mimeType") | name->Equals("sizeBytes") | name->Equals("createTime") |
+				name->Equals("uri") | name->Equals("state") | name->Equals("error");
+		}
+
+		# a key handed out in halves, one in each of two fields
+		function : private : StrikeHalves(elem : JsonElement, key : String) ~ Nil {
+			names := elem->GetNames();
+			held := Vector->New()<String>;
+			each(name in names) {
+				if(elem->Get(name)->GetType() = JsonElement->JsonType->STRING) {
+					held->AddBack(name);
+				};
+			};
+
+			each(i : held) {
+				each(j : held) {
+					if(i <> j) {
+						left := elem->Get(held->Get(i))->GetString();
+						right := elem->Get(held->Get(j))->GetString();
+						if(Spells(left + right, key) & <>Spells(left, key) & <>Spells(right, key)) {
+							elem->Insert(held->Get(i), "[redacted]");
+							elem->Insert(held->Get(j), "[redacted]");
+						};
+					};
+				};
+			};
+		}
+
+		# true when text is nothing but a short (one to three characters) value of the address's query
+		# or piece of its path
+		function : private : IsShortGrant(text : String, upload_url : Url) ~ Bool {
+			if(text->Size() < 1 | text->Size() > 3) {
+				return false;
+			};
+
+			grants := ShortGrants(upload_url);
+			each(grant in grants) {
+				if(text->Equals(grant)) {
+					return true;
+				};
+			};
+
+			return false;
+		}
+
+		# what a query part holds: the text after its '=', or all of one without
+		function : private : Value(part : String) ~ String {
+			equals := part->Find('=');
+			if(equals < 0) {
+				return part;
+			};
+
+			return part->SubString(equals + 1, part->Size() - equals - 1);
 		}
 
 		# the start request: the URL the file's bytes are to be sent to, or Nil
@@ -382,11 +995,32 @@ EndPoint->SetCertificate("gateway.pem");
 			client->AddHeader("X-Goog-Upload-Header-Content-Type", mime_type);
 
 			response := client->Post(Url->New(GetBaseUrl() + path), metadata->ToString()->ToByteArray(), "application/json", GetCertificate());
-			if(<>UploadAccepted(client, response, "Upload start failed", key, Nil)) {
+			# a refusal may name an upload URL, or more than one: each is masked in its words
+			named : Url := Nil;
+			refused : String := Nil;
+			if(response <> Nil) {
+				refused := client->GetResponseHeaders()->Find("x-goog-upload-url");
+				if(refused <> Nil) {
+					if(refused->IsEmpty()) {
+						refused := Nil;
+					}
+					else {
+						addresses := refused->Split(", ");
+						named := Url->New(addresses[0]);
+					};
+				};
+			};
+			if(<>UploadAccepted(client, response, "Upload start failed", key, named, refused)) {
 				return Nil;
 			};
 
 			location := client->GetResponseHeaders()->Find("x-goog-upload-url");
+			if(location <> Nil) {
+				if(location->Has(", ")) {
+					SetLastError("Upload start failed: the response names more than one upload URL");
+					return Nil;
+				};
+			};
 			if(location = Nil | location->IsEmpty()) {
 				SetLastError("Upload start failed: the response has no x-goog-upload-url header");
 				return Nil;
@@ -397,30 +1031,106 @@ EndPoint->SetCertificate("gateway.pem");
 				# the scheme and host only: the rest of the URL grants the upload
 				scheme := upload_url->GetScheme();
 				host := upload_url->GetHost();
-				SetLastError("Upload start failed: refusing the upload URL, which is not https on the API's host ({$scheme}://{$host})");
+				shown_host := ShownHost(host, key, upload_url);
+				named_host := StrikeKey("{$scheme}://{$shown_host}", key);
+				SetLastError("Upload start failed: refusing the upload URL, which is not https on the API's host ({$named_host})");
 				return Nil;
 			};
 
 			return upload_url;
 		}
 
+		# the host of a refused upload URL as an error may show it: without the key however it
+		# is percent encoded, a piece of the address, or a label that reads as a session's token
+		function : private : ShownHost(host : String, key : String, upload_url : Url) ~ String {
+			if(host = Nil) {
+				return host;
+			};
+
+			plain := host;
+			for(depth := 0; depth < 8 & plain->Find('%') > -1; depth += 1;) {
+				decoded := Web.HTTP.Url->DecodePath(plain);
+				if(decoded <> Nil) {
+					if(decoded->Size() < plain->Size()) {
+						plain := decoded;
+					};
+				};
+			};
+
+			clean := StrikePieces(StrikeKey(plain, key), upload_url, false);
+			labels := clean->Split(".");
+			out := String->New();
+			each(i : labels) {
+				if(i > 0) {
+					out->Append('.');
+				};
+				piece : String := labels[i];
+				if(piece->Size() >= 10 & IsMixed(piece)) {
+					out->Append("[redacted]");
+				}
+				else {
+					out->Append(piece);
+				};
+			};
+
+			return out->Equals(plain) ? host : out;
+		}
+
+		# true when text holds both letters and digits, as a generated token does
+		function : private : IsMixed(text : String) ~ Bool {
+			letter := false;
+			digit := false;
+			each(c in text) {
+				if(c >= '0' & c <= '9') {
+					digit := true;
+				}
+				else if((c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z')) {
+					letter := true;
+				};
+			};
+
+			return letter & digit;
+		}
+
 		# true for a 2xx reply, else the last error names the step and says why, with the key and
 		# the upload URL struck from it
 		function : private : UploadAccepted(client : HttpsClient, response : Web.HTTP.Response, step : String, key : String, upload_url : Url) ~ Bool {
+			return UploadAccepted(client, response, step, key, upload_url, Nil);
+		}
+
+		function : private : UploadAccepted(client : HttpsClient, response : Web.HTTP.Response, step : String, key : String, upload_url : Url, renamed : String) ~ Bool {
 			if(response = Nil | response->GetCode() = 0) {
-				reason := Redact(client->GetError(), key, upload_url);
+				# a start has no upload URL yet, and the error may name one: every address goes
+				grant := upload_url <> Nil ? upload_url : Url->New("https://upload.invalid/");
+				reason := Redact(client->GetError(), key, grant);
 				SetLastError("{$step}: no response from the Gemini API: {$reason}");
 				return false;
 			};
 
 			code := response->GetCode();
-			if(code >= 200 & code < 300) {
-				return true;
+			success := code >= 200 & code < 300;
+			if(success) {
+				# a success status can still carry an error, and nothing else reads a start's body: it goes on
+				# with no body, or with a JSON object that reports none
+				text := API.Google.Gemini.OAuthEndPoint->ResponseText(response);
+				if(text->Trim()->IsEmpty()) {
+					return true;
+				};
+				said := System.Utility.StrictJson->Parse(text);
+				if(said <> Nil & said->GetType() = JsonElement->JsonType->OBJECT) {
+					error_json := said->Get("error");
+					if(error_json = Nil | error_json->IsNull()) {
+						return true;
+					};
+				};
 			};
 
-			if(code >= 400) {
-				ReadReply(response, false);
-				reason := Redact(GetLastError(), key, upload_url);
+			if(success | code >= 400) {
+				# a start that is refused has named no upload URL: this one stands for it, so that
+				# the server's words lose every address as they would with one
+				grant := upload_url <> Nil ? upload_url : Url->New("https://upload.invalid/");
+				ReadReply(response, false, key, grant, renamed);
+				reason := Redact(GetLastError(), key, grant);
 				SetLastError("{$step}: {$reason}");
 			}
 			else {
@@ -434,26 +1144,354 @@ EndPoint->SetCertificate("gateway.pem");
 		# text with the key and the upload URL, which is itself a grant, replaced wherever they
 		# appear: whole, or the URL's query on its own
 		function : private : Redact(text : String, key : String, upload_url : Url) ~ String {
+			return Redact(text, key, upload_url, false);
+		}
+
+		# 'accepted' keeps the addresses a reply is made of, and strikes the upload's own
+		function : private : Redact(text : String, key : String, upload_url : Url, accepted : Bool) ~ String {
 			if(text = Nil) {
 				return Nil;
 			};
 
-			if(upload_url <> Nil) {
-				text := Strike(text, upload_url->GetUrl());
-				query := upload_url->GetQuery();
-				if(query <> Nil) {
-					text := Strike(text, query);
-					parts := query->Split("&");
-					each(part in parts) {
-						equals := part->Find('=');
-						if(equals > -1) {
-							text := Strike(text, part->SubString(equals + 1, part->Size() - equals - 1));
+			# struck as written, then with each level of JSON's escapes or of percent encoding undone: a
+			# key may itself hold a backslash, and an address may be spelled with escapes. Text that holds
+			# nothing to strike at any level is left as it was
+			shown := text;
+			level := text;
+			for(depth := 0; depth <= 8; depth += 1;) {
+				clean := Struck(level, key, upload_url, accepted);
+				if(<>clean->Equals(level)) {
+					shown := clean;
+					level := clean;
+				};
+				# and percent escapes, which an error may quote from an address
+				if(level->Find('%') > -1) {
+					plain := Web.HTTP.Url->DecodePath(level);
+					if(plain <> Nil) {
+						clean := Struck(plain, key, upload_url, accepted);
+						if(<>clean->Equals(plain)) {
+							shown := clean;
+							level := clean;
 						};
+					};
+				};
+
+				# the next level down: escapes first, then percent encoding
+				lower : String := Nil;
+				if(level->Find("\\") > -1) {
+					decoded := Web.HTTP.WebCommon->UndoEscapes(level);
+					if(decoded->Size() < level->Size()) {
+						lower := decoded;
+					};
+				};
+				if(lower = Nil & level->Find('%') > -1) {
+					decoded := Web.HTTP.Url->DecodePath(level);
+					if(decoded <> Nil) {
+						if(decoded->Size() < level->Size()) {
+							lower := decoded;
+						};
+					};
+				};
+				if(lower = Nil) {
+					return shown;
+				};
+				level := lower;
+			};
+
+			# nothing real is escaped this many times over, so none of it is shown
+			return "[redacted]";
+		}
+
+		# one level of Redact
+		function : private : Struck(text : String, key : String, upload_url : Url, accepted : Bool) ~ String {
+			if(accepted) {
+				text := StrikePieces(StripSessions(text), upload_url, true);
+				if(upload_url <> Nil) {
+					text := StrikeShortGrants(text, upload_url);
+				};
+				return StrikeCredential(text, key);
+			};
+
+			return RedactPlain(text, key, upload_url);
+		}
+
+		# an accepted reply's words that name an upload session, one this code was never told
+		# among them
+		function : private : StripSessions(text : String) ~ String {
+			if(<>text->Has("upload_id=")) {
+				return text;
+			};
+
+			out := String->New();
+			size := text->Size();
+			pos := 0;
+			while(pos < size) {
+				c := text->Get(pos);
+				if(Ends(c)) {
+					out->Append(c);
+					pos += 1;
+				}
+				else {
+					end := pos;
+					while(end < size & <>Ends(text->Get(end))) {
+						end += 1;
+					};
+
+					word := text->SubString(pos, end - pos);
+					if(word->Has("upload_id=")) {
+						out->Append("[redacted]");
+					}
+					else {
+						out->Append(word);
+					};
+					pos := end;
+				};
+			};
+			return out;
+		}
+
+		function : private : RedactPlain(text : String, key : String, upload_url : Url) ~ String {
+			# an upload's grant may be any address, one this code was never told among them
+			text := upload_url <> Nil ? StripWords(text, true) : StripUploads(text);
+			if(upload_url <> Nil) {
+				text := StrikePieces(text, upload_url, false);
+				text := StrikeShortGrants(text, upload_url);
+			};
+
+			# what says why something failed loses even a short key
+			return Web.HTTP.WebCommon->StrikeShortKey(StrikeCredential(text, key), key);
+		}
+
+		# a short (one to three characters) query value or path piece, struck from an error where it stands
+		# as a word of its own
+		function : private : StrikeShortGrants(text : String, upload_url : Url) ~ String {
+			grants := ShortGrants(upload_url);
+			each(grant in grants) {
+				text := StrikeWord(text, grant);
+			};
+
+			return text;
+		}
+
+		# the one to three character values of an address's query and pieces of its path, as written and
+		# with their percent escapes undone. Under four characters a value is too short for StrikeCredential
+		# to strike from among other words, so each is struck as a word of its own
+		function : private : ShortGrants(upload_url : Url) ~ Vector<String> {
+			grants := Vector->New()<String>;
+			query := upload_url->GetQuery();
+			if(query <> Nil) {
+				parts := query->Split("&");
+				each(part in parts) {
+					AddShortGrants(grants, Value(part));
+				};
+			};
+
+			path := upload_url->GetPath();
+			if(path <> Nil) {
+				segments := path->Split("/");
+				each(segment in segments) {
+					AddShortGrants(grants, segment);
+				};
+			};
+
+			return grants;
+		}
+
+		function : private : AddShortGrants(grants : Vector<String>, value : String) ~ Nil {
+			for(depth := 0; depth < 8 & value <> Nil; depth += 1;) {
+				if(value->Size() >= 1 & value->Size() <= 3 & <>IsProtocolWord(value)) {
+					grants->AddBack(value);
+				};
+
+				plain : String := Nil;
+				if(value->Find('%') > -1) {
+					decoded := Web.HTTP.Url->DecodePath(value);
+					if(decoded <> Nil) {
+						if(decoded->Size() < value->Size()) {
+							plain := decoded;
+						};
+					};
+				};
+				value := plain;
+			};
+		}
+
+		function : private : StrikeWord(text : String, word : String) ~ String {
+			if(text->Find(word) < 0) {
+				return text;
+			};
+
+			out := String->New();
+			size := text->Size();
+			length := word->Size();
+			pos := 0;
+			while(pos < size) {
+				found := pos + length <= size;
+				if(found) {
+					found := word->Equals(text->SubString(pos, length));
+				};
+				if(found & pos > 0) {
+					found := <>IsWordChar(text->Get(pos - 1));
+				};
+				if(found & pos + length < size) {
+					found := <>IsWordChar(text->Get(pos + length));
+				};
+
+				if(found) {
+					out->Append("[redacted]");
+					pos += length;
+				}
+				else {
+					out->Append(text->Get(pos));
+					pos += 1;
+				};
+			};
+
+			return out;
+		}
+
+		function : private : IsWordChar(c : Char) ~ Bool {
+			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9');
+		}
+
+		# strikes an upload address, its query, each of its values and each piece of its path, down
+		# to the few characters nothing is struck under. In an accepted reply the protocol's own word
+		# is left alone
+		function : private : StrikePieces(text : String, upload_url : Url, accepted : Bool) ~ String {
+			text := StrikeGrant(text, upload_url->GetUrl(), false);
+			query := upload_url->GetQuery();
+			if(query <> Nil) {
+				text := StrikeGrant(text, query, false);
+				parts := query->Split("&");
+				each(part in parts) {
+					equals := part->Find('=');
+					if(equals > -1) {
+						value := part->SubString(equals + 1, part->Size() - equals - 1);
+						# a gateway's grant may be short; the protocol's own word is not one
+						protocol := part->StartsWith("upload_protocol=") & IsProtocolWord(value);
+						# a value of any length, down to the few characters nothing is struck under
+						if(<>(protocol & accepted)) {
+							text := StrikeGrant(text, value, <>protocol);
+						};
+
+						# a name that reads as a token may be the grant itself
+						name := part->SubString(equals);
+						if(name->Size() >= 8 & IsMixed(name)) {
+							text := StrikeGrant(text, name, false);
+						};
+					}
+					# a token on its own, with no name
+					else if(<>IsProtocolWord(part)) {
+						text := StrikeGrant(text, part, true);
 					};
 				};
 			};
 
-			return Strike(text, key);
+			# some gateways put the grant in the path, and an error may hold that piece alone
+			path := upload_url->GetPath();
+			text := StrikeGrant(text, path, false);
+			if(path <> Nil) {
+				segments := path->Split("/");
+				each(segment in segments) {
+					if(<>(segment->Equals("upload") | segment->Equals("v1beta") | segment->Equals("files"))) {
+						text := StrikeGrant(text, segment, true);
+					};
+				};
+			};
+
+			return text;
+		}
+
+		# the words the upload protocol's query is made of
+		function : private : IsProtocolWord(value : String) ~ Bool {
+			return value->Equals("resumable") | value->Equals("multipart") | value->Equals("media") |
+				value->Equals("raw") | value->Equals("json");
+		}
+
+		# strikes a piece of an upload address, as written there and percent-decoded
+		function : private : StrikeGrant(text : String, value : String, short : Bool) ~ String {
+			if(value = Nil) {
+				return text;
+			};
+
+			forms := [value, Web.HTTP.Url->Decode(value), Web.HTTP.Url->DecodePath(value)];
+			each(i : forms) {
+				form : String := forms[i];
+				if(form <> Nil) {
+					text := short ? StrikeCredential(text, form) : Strike(text, form);
+				};
+			};
+			return text;
+		}
+
+		# strikes anything that reads as an upload address: an error on the start request can
+		# hold one that was never read from a reply header
+		function : private : StripUploads(text : String) ~ String {
+			if(<>text->Has("upload")) {
+				return text;
+			};
+
+			return StripWords(text, false);
+		}
+
+		# text with each word that reads as an upload address replaced, or, when every is set,
+		# each word that reads as any address or path
+		function : private : StripWords(text : String, every : Bool) ~ String {
+			out := String->New();
+			size := text->Size();
+			pos := 0;
+			while(pos < size) {
+				c := text->Get(pos);
+				if(Ends(c)) {
+					out->Append(c);
+					pos += 1;
+				}
+				else {
+					end := pos;
+					while(end < size & <>Ends(text->Get(end))) {
+						end += 1;
+					};
+
+					word := text->SubString(pos, end - pos);
+					address := word->Has("://") | word->Has(":\\/");
+					if(word->Has("upload_id=") | (address & (every | word->Has("upload"))) |
+							(every & (IsPath(word) | IsTokenExpression(word)))) {
+						out->Append("[redacted]");
+					}
+					else {
+						out->Append(word);
+					};
+					pos := end;
+				};
+			};
+			return out;
+		}
+
+		# whether a word gives a value the name a grant goes by, as token=... does
+		function : private : IsTokenExpression(word : String) ~ Bool {
+			return word->Has("token=") | word->Has("grant=") | word->Has("session=") | word->Has("session_id=") |
+				word->Has("signature=") | word->Has("sig=") | word->Has("key=") | word->Has("secret=");
+		}
+
+		# whether a word may be a path, however it is dressed (path=/x, (x/y)): any with a slash
+		# but a content type such as image/png
+		function : private : IsPath(word : String) ~ Bool {
+			slash := word->Find('/');
+			if(slash < 0 | word->Size() < 2) {
+				return false;
+			};
+
+			if(word->Find(slash + 1, '/') > -1) {
+				return true;
+			};
+
+			kind := word->SubString(slash);
+			return <>(kind->Equals("application") | kind->Equals("image") | kind->Equals("audio") |
+				kind->Equals("video") | kind->Equals("text"));
+		}
+
+		function : private : Ends(c : Char) ~ Bool {
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = '"' | c = '\'' | c = '<' | c = '>';
 		}
 
 		# a short value is left alone: it is no secret, and striking it would cut up ordinary words
@@ -462,7 +1500,20 @@ EndPoint->SetCertificate("gateway.pem");
 				return text;
 			};
 
-			return text->ReplaceAll(secret, "[redacted]");
+			return Replaced(text, secret);
+		}
+
+		# a key is a secret whatever its length; under four characters it is no key
+		function : private : StrikeCredential(text : String, key : String) ~ String {
+			if(key = Nil | key->Size() < 4) {
+				return text;
+			};
+
+			return Replaced(text, key);
+		}
+
+		function : private : Replaced(text : String, secret : String) ~ String {
+			return Web.HTTP.WebCommon->StrikeJson(text, secret);
 		}
 
 		# Whether file bytes may be sent to the URL a start reply names: https, on the
@@ -527,7 +1578,7 @@ EndPoint->SetCertificate("gateway.pem");
 		@hidden
 		~#
 		function : PatchJson(path : String, request : JsonElement, key : String) ~ JsonElement {
-			return ReadReply(Exchange("PATCH", path, request->ToString()->ToByteArray(), "application/json", key), false);
+			return ReadReply(Exchange("PATCH", path, request->ToString()->ToByteArray(), "application/json", key), false, key, Nil);
 		}
 
 		#~
@@ -541,10 +1592,14 @@ EndPoint->SetCertificate("gateway.pem");
 
 			code := response->GetCode();
 			if(code >= 200 & code < 300) {
-				return true;
+				# nothing is asked back, but an error sent under a success status is still one
+				if(API.Google.Gemini.OAuthEndPoint->ResponseText(response)->Trim()->IsEmpty()) {
+					return true;
+				};
+				return ReadReply(response, false, key, Nil) <> Nil;
 			};
 
-			ReadReply(response, false);
+			ReadReply(response, false, key, Nil);
 			return false;
 		}
 
@@ -557,12 +1612,198 @@ EndPoint->SetCertificate("gateway.pem");
 				return Nil;
 			};
 
-			if(response->GetCode() >= 400) {
-				ReadReply(response, false);
+			code := response->GetCode();
+			if(code >= 400) {
+				ReadReply(response, false, key, Nil);
 				return Nil;
 			};
 
-			return API.Google.Gemini.OAuthEndPoint->ResponseText(response);
+			# only a 200 carries the results: a redirect's body is not them, and a 206 is a part of them
+			if(code <> 200) {
+				reason := "redirects are not followed";
+				if(code >= 200 & code < 300) {
+					reason := "only a 200 holds the whole file";
+				};
+				SetLastError("HTTP {$code}, {$reason}");
+				return Nil;
+			};
+
+			content := response->GetContent();
+			if(content = Nil) {
+				return "";
+			};
+
+			# the results are what was asked for, so bytes that cannot be read as text are a failure and no text
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				SetLastError("the download holds a NUL byte or bytes that are not UTF-8");
+				return Nil;
+			};
+
+			# the API's error reply under a success status is not a results file, whatever else it says: a
+			# line of one that reports an error names its request by a 'key' string, or holds a 'response'
+			# object
+			whole := System.Utility.StrictJson->Parse(text);
+			# nor is a single document that cannot be read, with a member twice say
+			if(whole = Nil & IsOneObject(text)) {
+				SetLastError("the download is not JSON that can be read");
+				return Nil;
+			};
+			if(whole <> Nil & whole->GetType() = JsonElement->JsonType->OBJECT) {
+				key_json := whole->Get("key");
+				response_json := whole->Get("response");
+				names_request := key_json <> Nil & key_json->GetType() = JsonElement->JsonType->STRING;
+				answers := response_json <> Nil & response_json->GetType() = JsonElement->JsonType->OBJECT;
+				error_json := whole->Get("error");
+				if(<>names_request & <>answers & error_json <> Nil & <>error_json->IsNull()) {
+					ReadReply(response, false, key, Nil);
+					return Nil;
+				};
+			};
+
+			lines := StrikeLines(text, key);
+			if(lines = Nil) {
+				SetLastError("the download is not JSON Lines of objects");
+			};
+			return lines;
+		}
+
+		# true when the text is one line that opens an object
+		function : private : IsOneObject(text : String) ~ Bool {
+			trimmed := text->Trim();
+			return trimmed->StartsWith("{") & trimmed->Find('\n') < 0;
+		}
+
+		# downloaded results are JSON Lines, each a reply or an error that may echo the key, and each
+		# read as JSON. Nil when a line is no object: what is there is then no results file, and a key
+		# in it could not be told from the rest
+		function : private : StrikeLines(text : String, key : String) ~ String {
+			out := String->New();
+			size := text->Size();
+			start := 0;
+			for(i := 0; i <= size; i += 1;) {
+				if(i = size | (i < size & text->Get(i) = '\n')) {
+					line := text->SubString(start, i - start);
+					if(<>IsBlankLine(line)) {
+						line := StrikeLine(line, key);
+						if(line = Nil) {
+							return Nil;
+						};
+					};
+					out->Append(line);
+					if(i < size) {
+						out->Append('\n');
+					};
+					start := i + 1;
+				};
+			};
+			return out;
+		}
+
+		# a blank line holds what JSON counts as space and no more: Trim() takes a form feed for space too
+		function : private : IsBlankLine(line : String) ~ Bool {
+			size := line->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := line->Get(i);
+				if(c <> ' ' & c <> '\t' & c <> '\r') {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# false for a control character JSON has no place for, or, outside a string, a '/' or the 'NaN' and
+		# 'Infinity' that the readers here take and JSON does not
+		function : private : IsPlainJson(line : String) ~ Bool {
+			quoted := false;
+			size := line->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := line->Get(i);
+				if(c->As(Int) < 32 & c <> '\t' & c <> '\r') {
+					return false;
+				};
+
+				if(quoted) {
+					if(c = '\\') {
+						i += 1;
+					}
+					else if(c = '"') {
+						quoted := false;
+					};
+				}
+				else if(c = '"') {
+					quoted := true;
+				}
+				else if(c = '/' | c = 'N' | c = 'I') {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# true when the line is an object from its first brace to its last
+		function : private : IsWholeObject(line : String) ~ Bool {
+			trimmed := line->Trim();
+			if(<>trimmed->StartsWith("{") | <>trimmed->EndsWith("}")) {
+				return false;
+			};
+			read := Data.JSON.JsonParser->TextToElement(trimmed);
+			return read <> Nil & read->GetType() = JsonElement->JsonType->OBJECT;
+		}
+
+		# one line of a download with the key struck from it, Nil when it is no JSON object
+		function : private : StrikeLine(line : String, key : String) ~ String {
+			# the readers here let more stand between tokens than JSON does: a form feed, a comment
+			if(<>IsPlainJson(line)) {
+				return Nil;
+			};
+
+			parsed := System.Utility.StrictJson->Parse(line);
+			if(parsed = Nil) {
+				# a member twice is the only excuse: a line that is also cut short, or otherwise no JSON, is none
+				if(System.Utility.StrictJson->Repeated(line) = Nil | <>IsWholeObject(line)) {
+					return Nil;
+				};
+				# a line with a member twice can't be cleaned member by member: it is not kept
+				return "{\"error\":\"a line with a member twice is not kept\"}";
+			};
+			if(parsed->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+
+			# a failed line is masked as an error is, so a short key is looked for too. The
+			# name is read from the parsed line, as it may be spelled with an escape itself
+			failed := parsed->Has("error");
+			# taken now: cleaning changes the parsed value itself
+			before := parsed->ToString();
+			# Keyless leaves a short key: a line that failed loses one from all it says but
+			# the name of its request
+			if(failed) {
+				if(<>parsed->Get("error")->IsNull()) {
+					request := parsed->Get("key");
+					parsed := Struck(parsed, key, Nil);
+					# the request keeps its name, unless the name holds the key, however it is spelled
+					if(request <> Nil) {
+						name := request->ToString();
+						if(StrikeMessage(name, key)->Equals(name)) {
+							parsed->Insert("key", request);
+						};
+					};
+				};
+			};
+			clean := failed ? Keyless(parsed, key) : Clean(parsed, key);
+			# a reply's parts and steps are read joined, as one answered directly is
+			StrikeJoined(clean, key);
+			if(<>clean->ToString()->Equals(before)) {
+				line := clean->ToString();
+			};
+
+			if(line->Has("\"error\"")) {
+				return StrikeKey(line, key);
+			};
+			return Strike(Strike(line, @api_key), key);
 		}
 
 		# a server-sent event stream for a POST; Nil, with the last error set, on failure
@@ -654,11 +1895,15 @@ EndPoint->SetCertificate("gateway.pem");
 			if(value = Nil) {
 				return 0;
 			};
+			# a member that is null is a member that is not there
+			if(value->IsNull()) {
+				return 0;
+			};
 
-			# 64-bit counts arrive as JSON strings
+			# 64-bit counts arrive as JSON strings, which the checks hold to the range of a 64-bit count
 			if(value->GetType() = JsonElement->JsonType->STRING) {
-				text := value->GetString();
-				return text->ToInt();
+				count := System.Utility.JsonSame->WholeText(value->GetString());
+				return count < 0 ? 0 : count;
 			};
 
 			return value->GetInt();
@@ -759,8 +2004,9 @@ EndPoint->SetCertificate("gateway.pem");
 		}
 
 		#~
-		Gets the key set with SetApiKey, or else reads it from 'gemini_api_key.dat'
-		in the working directory
+		Gets the API key: the one set with SetApiKey, else the GOOGLE_API_KEY environment variable, else
+		GEMINI_API_KEY (a blank one is ignored), else the first line of gemini_api_key.dat in the working
+		directory: the order the Anthropic and agent libraries use
 		@return API key, or Nil
 		~#
 		function : GetApiKey() ~ String {
@@ -782,26 +2028,46 @@ EndPoint->SetCertificate("gateway.pem");
 
 		# the key as configured, whatever the TLS policy: SetApiKey, else the environment, else the key file
 		function : private : LookUpKey() ~ String {
-			if(@api_key = Nil) {
-				filename := "gemini_api_key.dat";
-				token := System.IO.Filesystem.FileReader->ReadFile(filename);
-				if(token = Nil) {
-					dir_str := System.IO.Filesystem.Directory->GetWorking();
-					dir_str += System.IO.Filesystem.Directory->GetSlash();
-					dir_str += filename;
+			if(@api_key <> Nil) {
+				return @api_key;
+			};
 
-					">>> Unable to read API key from: '{$dir_str}', also consider calling SetApiKey(..)"->ErrorLine();
-				}
-				else {
-					@api_key := token->Trim();
+			value := System.Runtime->GetEnvironmentVariable("GOOGLE_API_KEY");
+			if(value <> Nil) {
+				value := value->Trim();
+				if(value->Size() > 0) {
+					@api_key := value;
+					return @api_key;
 				};
+			};
+
+			value := System.Runtime->GetEnvironmentVariable("GEMINI_API_KEY");
+			if(value <> Nil) {
+				value := value->Trim();
+				if(value->Size() > 0) {
+					@api_key := value;
+					return @api_key;
+				};
+			};
+
+			filename := "gemini_api_key.dat";
+			token := System.IO.Filesystem.FileReader->ReadFile(filename);
+			if(token = Nil) {
+				dir_str := System.IO.Filesystem.Directory->GetWorking();
+				dir_str += System.IO.Filesystem.Directory->GetSlash();
+				dir_str += filename;
+
+				">>> Unable to read API key from: '{$dir_str}', also consider calling SetApiKey(..) or setting GOOGLE_API_KEY or GEMINI_API_KEY"->ErrorLine();
+			}
+			else {
+				@api_key := token->Trim();
 			};
 
 			return @api_key;
 		}
 
 		function : SetLastError(last_message : String) ~ Nil {
-			@last_message := last_message;
+			@last_message := Web.HTTP.WebCommon->MaskedUrls(Redact(last_message, @api_key, Nil), @api_key);
 		}
 
 		#~
@@ -1041,19 +2307,19 @@ each(candidate in candidates) {
 			# the key is "temperature"; "@temperature" never matched, so the
 			# model's own default was ignored
 			temperature_json := model_json->Get("temperature");
-			if(temperature_json <> Nil) {
+			if(temperature_json <> Nil & <>temperature_json->IsNull()) {
 				@temperature := temperature_json->GetFloat();
 			};
 
 			max_temperature_json := model_json->Get("maxTemperature");
-			if(max_temperature_json <> Nil) {
+			if(max_temperature_json <> Nil & <>max_temperature_json->IsNull()) {
 				@max_temperature := max_temperature_json->GetFloat();
 			};
 
 			@top_k := JsonInt(model_json, "topK");
 
 			top_p_json := model_json->Get("topP");
-			if(top_p_json <> Nil) {
+			if(top_p_json <> Nil & <>top_p_json->IsNull()) {
 				@top_p := top_p_json->GetFloat();
 			};
 
@@ -1096,6 +2362,10 @@ each(candidate in candidates) {
 		function : ParseModel(body : String) ~ Model {
 			model_json := ParseBody(body);
 			if(model_json = Nil) {
+				return Nil;
+			};
+			if(<>HasName(model_json)) {
+				SetLastError("Unexpected response: the reply names no model");
 				return Nil;
 			};
 
@@ -1298,7 +2568,9 @@ while(stream <> Nil & stream->HasNext()) {
 				return Nil;
 			};
 
-			return ContentStream->New(events, chat, start);
+			stream := ContentStream->New(events, chat, start);
+			stream->Guard(key);
+			return stream;
 		}
 
 		# sends the request and answers the model's function calls until it stops
@@ -1409,6 +2681,31 @@ while(stream <> Nil & stream->HasNext()) {
 				};
 
 				return candidates;
+			};
+
+			fault := ReplyCheck->WholeResponse(response_json);
+			if(fault <> Nil) {
+				SetLastError(fault);
+				return Vector->New()<Candidate>;
+			};
+
+			# a part with a member spelled two ways, with two values, would lose one of them
+			each(candidate_json in candidates_json) {
+				parts_json : JsonElement := Nil;
+				content_json := candidate_json->Get("content");
+				if(content_json <> Nil) {
+					parts_json := JsonArray(content_json, "parts");
+				};
+				if(parts_json <> Nil) {
+					each(i : parts_json->Size()) {
+						if(parts_json->Get(i)->GetType() = JsonElement->JsonType->OBJECT) {
+							if(<>ReplyCheck->Aliases(parts_json->Get(i))) {
+								SetLastError("a part of the reply spells one member two ways, with two values");
+								return Vector->New()<Candidate>;
+							};
+						};
+					};
+				};
 			};
 
 			each(candidate_json in candidates_json) {
@@ -1791,6 +3088,13 @@ count := Model->CountTokens(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApi
 				return Nil;
 			};
 
+			# a value that is not a number is not an embedding
+			each(i : values_json->Size()) {
+				if(values_json->Get(i)->GetType() <> JsonElement->JsonType->NUMBER) {
+					return Nil;
+				};
+			};
+
 			values := Float->New[values_json->Size()];
 			each(i : values) {
 				values[i] := values_json->Get(i)->GetFloat();
@@ -1816,13 +3120,20 @@ count := Model->CountTokens(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApi
 		function : private : BatchEmbeddingsFromJson(response_json : JsonElement) ~ Vector<EmbeddingValues> {
 			results := Vector->New()<EmbeddingValues>;
 			embeddings_json := JsonArray(response_json, "embeddings");
-			if(embeddings_json <> Nil) {
-				values : Float[] := Nil;
-				each(embedding_json in embeddings_json) {
-					values := ValuesFromJson(embedding_json->Get("values"));
-					values := values ?? Float->New[0];
-					results->AddBack(EmbeddingValues->New(values));
+			if(embeddings_json = Nil) {
+				SetLastError("Response holds no embeddings");
+				return Nil;
+			};
+
+			values : Float[] := Nil;
+			each(embedding_json in embeddings_json) {
+				# an embedding with no list of numbers is no embedding: an empty one would be read as one
+				values := ValuesFromJson(embedding_json->Get("values"));
+				if(values = Nil) {
+					SetLastError("Unexpected response: an embedding whose values are not a list of numbers");
+					return Nil;
 				};
+				results->AddBack(EmbeddingValues->New(values));
 			};
 
 			return results;
@@ -1844,12 +3155,12 @@ count := Model->CountTokens(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApi
 
 		function : private : TokenCountFromJson(response_json : JsonElement) ~ Int {
 			total_json := response_json->Get("totalTokens");
-			if(total_json = Nil) {
+			if(total_json = Nil | total_json->IsNull()) {
 				SetLastError("Response holds no token count");
 				return -1;
 			};
 
-			return total_json->GetInt();
+			return JsonInt(response_json, "totalTokens");
 		}
 
 		#~
@@ -2736,6 +4047,13 @@ part->SetThoughtSignature(signature);
 				member := json->Get(snake);
 			};
 
+			# a payload that is null is no payload
+			if(member <> Nil) {
+				if(member->IsNull()) {
+					return Nil;
+				};
+			};
+
 			return member;
 		}
 
@@ -2763,20 +4081,14 @@ part := Part->FromJson(JsonParser->TextToElement("{\"text\":\"hi\"}"));
 
 			inline_json := Member(part_json, "inlineData", "inline_data");
 			file_json := Member(part_json, "fileData", "file_data");
-			call_json := part_json->Get("functionCall");
-			response_json := part_json->Get("functionResponse");
+			call_json := Member(part_json, "functionCall", "functionCall");
+			response_json := Member(part_json, "functionResponse", "functionResponse");
 			code_json := Member(part_json, "executableCode", "executable_code");
 			result_json := Member(part_json, "codeExecutionResult", "code_execution_result");
 
 			text := EndPoint->JsonString(part_json, "text");
 			if(text <> Nil) {
-				thought_json := part_json->Get("thought");
-				is_thought := false;
-				if(thought_json <> Nil) {
-					is_thought := thought_json->GetType() = JsonElement->JsonType->TRUE;
-				};
-
-				if(is_thought) {
+				if(EndPoint->IsThought(part_json)) {
 					part := ThoughtPart->New(text);
 				}
 				else {
@@ -4132,6 +5444,7 @@ content->ToJson()->ToString()->PrintLine();
 		@thoughts : Int;
 		@total : Int;
 		@service_tier : String;
+		@json : JsonElement;
 
 		#~
 		Reads 'usageMetadata' of a generateContent reply, or 'usage' of an interaction
@@ -4142,6 +5455,7 @@ usage := UsageMetadata->New(response_json->Get("usageMetadata"));
 ```
 		~#
 		New(usage_json : JsonElement) {
+			@json := usage_json;
 			@prompt := Count(usage_json, "promptTokenCount", "total_input_tokens");
 			@cached := Count(usage_json, "cachedContentTokenCount", "total_cached_tokens");
 			@candidates := Count(usage_json, "candidatesTokenCount", "total_output_tokens");
@@ -4149,6 +5463,14 @@ usage := UsageMetadata->New(response_json->Get("usageMetadata"));
 			@thoughts := Count(usage_json, "thoughtsTokenCount", "total_thought_tokens");
 			@total := Count(usage_json, "totalTokenCount", "total_tokens");
 			@service_tier := EndPoint->JsonString(usage_json, "serviceTier");
+		}
+
+		#~
+		Gets the whole usage object as received, with every member the getters do not give (the counts by modality, for one)
+		@return usage JSON object, or Nil
+		~#
+		method : public : GetJson() ~ JsonElement {
+			return @json;
 		}
 
 		function : private : Count(usage_json : JsonElement, name : String, interaction_name : String) ~ Int {
@@ -4275,14 +5597,9 @@ citation := Citation->New(JsonParser->TextToElement("{\"uri\":\"https://www.obje
 ```
 		~#
 		New(citation_json : JsonElement) {
-			if(citation_json->Has("startIndex")) {
-				@start_index := EndPoint->JsonInt(citation_json, "startIndex");
-				@end_index := EndPoint->JsonInt(citation_json, "endIndex");
-			}
-			else {
-				@start_index := EndPoint->JsonInt(citation_json, "start_index");
-				@end_index := EndPoint->JsonInt(citation_json, "end_index");
-			};
+			# each position is spelled either way, on its own
+			@start_index := System.Utility.JsonSame->IsAbsent(citation_json->Get("startIndex")) ? EndPoint->JsonInt(citation_json, "start_index") : EndPoint->JsonInt(citation_json, "startIndex");
+			@end_index := System.Utility.JsonSame->IsAbsent(citation_json->Get("endIndex")) ? EndPoint->JsonInt(citation_json, "end_index") : EndPoint->JsonInt(citation_json, "endIndex");
 
 			@uri := EndPoint->JsonString(citation_json, "uri");
 			if(@uri = Nil) {
@@ -4402,6 +5719,9 @@ chunk := GroundingChunk->New(JsonParser->TextToElement("{\"web\":{\"uri\":\"http
 		method : Source(chunk_json : JsonElement, kind : String) ~ JsonElement {
 			source_json := chunk_json->Get(kind);
 			if(source_json <> Nil) {
+				if(source_json->IsNull()) {
+					return Nil;
+				};
 				@kind := kind;
 			};
 
@@ -4576,6 +5896,9 @@ support->GetChunkIndices()->Size()->PrintLine();
 		@url_retrievals : Vector<Collection.Tuple.Pair<String,String>>;
 		@avg_logprobs : Float;
 		@logprobs_json : JsonElement;
+		@json : JsonElement;
+		@create_time : String;
+		@cancelled : Bool;
 
 		New(role : String, finish_reason : String, parts : Vector<Part>, safety_ratings : Vector<Collection.Tuple.Pair<String,String>>) {
 			Parent(parts, role);
@@ -4641,6 +5964,8 @@ support->GetChunkIndices()->Size()->PrintLine();
 		@hidden
 		~#
 		method : public : SetDetails(candidate_json : JsonElement, response_json : JsonElement) ~ Nil {
+			@json := candidate_json;
+			@create_time := JsonString(response_json, "createTime");
 			@content_json := candidate_json->Get("content");
 			@finish_message := JsonString(candidate_json, "finishMessage");
 
@@ -4652,7 +5977,9 @@ support->GetChunkIndices()->Size()->PrintLine();
 
 			usage_json := response_json->Get("usageMetadata");
 			if(usage_json <> Nil) {
-				@usage := UsageMetadata->New(usage_json);
+				if(<>usage_json->IsNull()) {
+					@usage := UsageMetadata->New(usage_json);
+				};
 			};
 			@response_id := JsonString(response_json, "responseId");
 			@model_version := JsonString(response_json, "modelVersion");
@@ -4890,6 +6217,44 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 		}
 
 		#~
+		Gets the whole candidate as received: every member it has, such as the scores of its safety ratings, the license of a
+		citation, the grounding and the URL context metadata. A streamed candidate holds what its chunks said of each member,
+		put together
+		@return candidate JSON object
+		~#
+		method : public : GetJson() ~ JsonElement {
+			return @json;
+		}
+
+		#~
+		Whether the reply was read to its end. A candidate from a body is. One from a stream that was closed after the finish
+		reason, before the rest of the body was read, is not: what came after the finish reason (a usage, an error the server
+		reports there) was not read, and a body cut short was not seen. Nor is one from a body with no length or chunk framing
+		that the server held open longer than the wait after the reply's end. The reply is what was read, and this says so
+		@return true when the reply was read and checked to its end, false for one that a Close() ended or whose body's end
+		was not seen
+		~#
+		method : public : IsComplete() ~ Bool {
+			return <>@cancelled;
+		}
+
+		#~
+		Marks the candidate as one that was not read to its end (see IsComplete)
+		@hidden
+		~#
+		method : public : Cancel() ~ Nil {
+			@cancelled := true;
+		}
+
+		#~
+		Gets the time the response was created, as the service names it
+		@return 'createTime' text, or Nil
+		~#
+		method : public : GetCreateTime() ~ String {
+			return @create_time;
+		}
+
+		#~
 		String representation of the object
 		@return string representation
 		~#
@@ -4918,19 +6283,917 @@ candidate->GetLogprobs()->ToString()->PrintLine();
 		}
 	}
 
+	# whether what a streamed reply carries is of its kind. A member that is left out or
+	# null passes unless the reply is nothing without it; members this library does not
+	# read are not looked at
+	class : private : ReplyCheck {
+		# whether an event that was given a name lost what it carried: no data, or, for a stream
+		# whose data names its own kind in a member, not that member
+		function : Lost(event : SSEEvent, member : String) ~ Bool {
+			named := event->GetEvent();
+			if(named = Nil) {
+				return false;
+			};
+			if(named->Size() = 0 | named->Equals("message") | named->Equals("error") | named->EndsWith(".failed")) {
+				return false;
+			};
+
+			data := event->GetData();
+			if(data = Nil) {
+				return true;
+			};
+			if(data->Trim()->Size() = 0) {
+				return true;
+			};
+			if(member = Nil) {
+				return false;
+			};
+
+			# data that is not JSON is for the reader of it to refuse
+			json := JsonParser->TextToElementStrict(data);
+			if(json = Nil) {
+				return false;
+			};
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			# and the data's kind is the event's name
+			kind := EndPoint->JsonString(json, member);
+			if(kind = Nil) {
+				return true;
+			};
+
+			return <>kind->Equals(named);
+		}
+
+		# whether a streamed step and the one the completed interaction lists for it are the same step: everything the
+		# listing says of it, however deep, is what streamed, a number by its exact value, and runs of text the same
+		# text wherever the pieces were cut. A member that the listing leaves out is not held against it (the interaction
+		# is made of the steps that streamed): this is the one thing the listing may differ in
+		function : SameStep(streamed : JsonElement, listed : JsonElement) ~ Bool {
+			type := EndPoint->JsonString(streamed, "type");
+			if(type = Nil) {
+				return true;
+			};
+
+			return System.Utility.JsonSame->Contains(Merged(listed), Merged(streamed));
+		}
+
+		# whether the media of two steps, one by one, say the same of what they are
+		function : SameMedia(streamed : JsonElement, listed : JsonElement) ~ Bool {
+			ones := MediaOf(streamed);
+			others := MediaOf(listed);
+			for(i := 0; i < ones->Size() & i < others->Size(); i += 1;) {
+				members := ["type", "mime_type", "data", "uri"];
+				each(j : members) {
+					held := EndPoint->JsonString(ones->Get(i), members[j]);
+					said := EndPoint->JsonString(others->Get(i), members[j]);
+					if(held <> Nil & said <> Nil) {
+						if(<>held->Equals(said)) {
+							return false;
+						};
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# the items of the content of a step that are not text
+		function : MediaOf(step_json : JsonElement) ~ Vector<JsonElement> {
+			media := Vector->New()<JsonElement>;
+			items_json := EndPoint->JsonArray(step_json, "content");
+			if(items_json <> Nil) {
+				for(i := 0; i < items_json->Size(); i += 1;) {
+					if(EndPoint->JsonString(items_json->Get(i), "text") = Nil) {
+						media->AddBack(items_json->Get(i));
+					};
+				};
+			};
+
+			return media;
+		}
+
+		# how many items of the content of a step are not text
+		function : MediaIn(step_json : JsonElement) ~ Int {
+			count := 0;
+			items_json := EndPoint->JsonArray(step_json, "content");
+			if(items_json <> Nil) {
+				for(i := 0; i < items_json->Size(); i += 1;) {
+					if(EndPoint->JsonString(items_json->Get(i), "text") = Nil) {
+						count += 1;
+					};
+				};
+			};
+
+			return count;
+		}
+
+		# the text of the content of a step, joined
+		function : TextOf(step_json : JsonElement) ~ String {
+			text := "";
+			items_json := EndPoint->JsonArray(step_json, "content");
+			if(items_json <> Nil) {
+				for(i := 0; i < items_json->Size(); i += 1;) {
+					piece := EndPoint->JsonString(items_json->Get(i), "text");
+					if(piece <> Nil) {
+						text += piece;
+					};
+				};
+			};
+
+			return text;
+		}
+
+		# whether two values are the same JSON: members in any order, a number by its exact value (see JsonSame)
+		function : SameJson(one : JsonElement, second : JsonElement) ~ Bool {
+			return System.Utility.JsonSame->Equal(one, second);
+		}
+
+		# the step with each run of text in its content and its summary one item, as a step put together from pieces
+		# has it: the pieces of text and the boundaries between them are the same text
+		function : Merged(step_json : JsonElement) ~ JsonElement {
+			if(step_json = Nil) {
+				return Nil;
+			};
+			if(step_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return step_json;
+			};
+
+			copy_json := EndPoint->NewObject();
+			names := step_json->GetNames();
+			each(name in names) {
+				member := step_json->Get(name);
+				if((name->Equals("content") | name->Equals("summary")) & member <> Nil) {
+					if(member->GetType() = JsonElement->JsonType->ARRAY) {
+						copy_json->Insert(name, Runs(member));
+						continue;
+					};
+				};
+				copy_json->Insert(name, member);
+			};
+
+			return copy_json;
+		}
+
+		function : Runs(items_json : JsonElement) ~ JsonElement {
+			runs_json := EndPoint->NewArray();
+			last_json : JsonElement := Nil;
+			for(i := 0; i < items_json->Size(); i += 1;) {
+				item_json := items_json->Get(i);
+				plain := false;
+				if(item_json->GetType() = JsonElement->JsonType->OBJECT) {
+					plain := "text"->Equals(EndPoint->JsonString(item_json, "type") ?? "text") & EndPoint->JsonString(item_json, "text") <> Nil;
+				};
+				if(plain & last_json <> Nil) {
+					joined := EndPoint->JsonString(last_json, "text") + EndPoint->JsonString(item_json, "text");
+					last_json->Insert("text", JsonElement->New(joined));
+					given := EndPoint->JsonArray(item_json, "annotations");
+					if(given <> Nil) {
+						held := EndPoint->JsonArray(last_json, "annotations");
+						if(held = Nil) {
+							held := EndPoint->NewArray();
+							last_json->Insert("annotations", held);
+						};
+						for(j := 0; j < given->Size(); j += 1;) {
+							held->Add(given->Get(j));
+						};
+					};
+				}
+				else if(plain) {
+					# a copy, so that the runs do not change what was listed
+					last_json := EndPoint->NewObject();
+					names := item_json->GetNames();
+					each(name in names) {
+						member := item_json->Get(name);
+						if(name->Equals("annotations") & member <> Nil) {
+							if(member->GetType() = JsonElement->JsonType->ARRAY) {
+								copy_json := EndPoint->NewArray();
+								for(j := 0; j < member->Size(); j += 1;) {
+									copy_json->Add(member->Get(j));
+								};
+								member := copy_json;
+							};
+						};
+						last_json->Insert(name, member);
+					};
+					runs_json->Add(last_json);
+				}
+				else {
+					last_json := Nil;
+					runs_json->Add(item_json);
+				};
+			};
+
+			return runs_json;
+		}
+
+		# what a step listed whole holds: as a streamed one must, and a call has its arguments
+		function : Listed(step_json : JsonElement) ~ Bool {
+			if(<>Step(step_json)) {
+				return false;
+			};
+
+			type := step_json->Get("type")->GetString();
+			if(type->Equals("function_call")) {
+				return Holds(step_json, "arguments") & OptionalKind(step_json, "arguments", JsonElement->JsonType->OBJECT);
+			};
+
+			return true;
+		}
+
+		# the member may be left out or be null, and is otherwise of the kind (one that has to be there is Holds or Named)
+		function : OptionalKind(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+
+			return member->IsNull() | member->GetType() = kind;
+		}
+
+		function : OptionalTexts(json : JsonElement, names : String[]) ~ Bool {
+			each(i : names) {
+				if(<>OptionalKind(json, names[i], JsonElement->JsonType->STRING)) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# the member is there and is not null
+		function : Holds(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+
+			return <>member->IsNull();
+		}
+
+		# a member that has to be there and say something
+		function : Named(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+			if(member->GetType() <> JsonElement->JsonType->STRING) {
+				return false;
+			};
+
+			return member->GetString()->Size() > 0;
+		}
+
+		# the member as an object or an array, or Nil when it is not one
+		function : Member(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ JsonElement {
+			member := json->Get(name);
+			if(member = Nil) {
+				return Nil;
+			};
+			if(member->GetType() <> kind) {
+				return Nil;
+			};
+
+			return member;
+		}
+
+		# an array whose elements are all objects
+		function : Objects(json : JsonElement, name : String) ~ Bool {
+			if(<>OptionalKind(json, name, JsonElement->JsonType->ARRAY)) {
+				return false;
+			};
+
+			items_json := Member(json, name, JsonElement->JsonType->ARRAY);
+			if(items_json <> Nil) {
+				for(i := 0; i < items_json->Size(); i += 1;) {
+					if(items_json->Get(i)->GetType() <> JsonElement->JsonType->OBJECT) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# a number with no fraction that is zero or more: an index
+		function : IsIndex(value : JsonElement) ~ Bool {
+			if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+				return false;
+			};
+
+			return System.Utility.JsonSame->WholeNumber(value) >= 0;
+		}
+
+		# counts are numbers, or strings of digits, as 64-bit ones are written
+		function : Counts(json : JsonElement, names : String[]) ~ Bool {
+			each(i : names) {
+				member := json->Get(names[i]);
+				if(member <> Nil) {
+					if(member->GetType() = JsonElement->JsonType->STRING) {
+						# digits, within the range of a 64-bit count (the getters read an Int)
+						if(System.Utility.JsonSame->WholeText(member->GetString()) < 0) {
+							return false;
+						};
+					}
+					else if(<>member->IsNull() & member->GetType() <> JsonElement->JsonType->NUMBER) {
+						return false;
+					}
+					else if(member->GetType() = JsonElement->JsonType->NUMBER) {
+						# a count is a whole number, read from its digits
+						if(System.Utility.JsonSame->WholeNumber(member) < 0) {
+							return false;
+						};
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# token counts, of a generateContent reply or of an interaction
+		function : Usage(json : JsonElement, name : String) ~ Bool {
+			if(<>OptionalKind(json, name, JsonElement->JsonType->OBJECT)) {
+				return false;
+			};
+
+			usage_json := Member(json, name, JsonElement->JsonType->OBJECT);
+			if(usage_json = Nil) {
+				return true;
+			};
+
+			# every count, at any depth (the details of each modality too), is a whole number from 0 up
+			return Counts(usage_json, ["promptTokenCount", "cachedContentTokenCount", "candidatesTokenCount",
+					"toolUsePromptTokenCount", "thoughtsTokenCount", "totalTokenCount", "total_input_tokens",
+					"total_cached_tokens", "total_output_tokens", "total_tool_use_tokens", "total_thought_tokens",
+					"total_tokens"]) &
+				OptionalTexts(usage_json, ["serviceTier"]) &
+				System.Utility.JsonUnion->Fault(usage_json, true) = Nil;
+		}
+
+		# whether a member is said in both of its spellings
+		function : private : Spelled(json : JsonElement, first : String, second : String) ~ Bool {
+			return <>System.Utility.JsonSame->IsAbsent(json->Get(first)) & <>System.Utility.JsonSame->IsAbsent(json->Get(second));
+		}
+
+		# citation sources, or the annotations of an interaction's text
+		function : Citations(json : JsonElement, name : String) ~ Bool {
+			if(<>Objects(json, name)) {
+				return false;
+			};
+
+			citations_json := Member(json, name, JsonElement->JsonType->ARRAY);
+			if(citations_json <> Nil) {
+				for(i := 0; i < citations_json->Size(); i += 1;) {
+					citation_json := citations_json->Get(i);
+					if(<>Counts(citation_json, ["startIndex", "endIndex", "start_index", "end_index"]) |
+							<>OptionalTexts(citation_json, ["uri", "url", "title", "license"])) {
+						return false;
+					};
+					# a member said in both spellings is two sayings of one (the getters read one of them)
+					if(Spelled(citation_json, "startIndex", "start_index") | Spelled(citation_json, "endIndex", "end_index") | Spelled(citation_json, "uri", "url")) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# whether a candidate is made as a candidate is (the ones a reply does not put together are held to it too): its members, its
+		# content and each part of it, and the details a candidate gives
+		function : Candidate(candidate_json : JsonElement) ~ Bool {
+			if(<>System.Utility.RowShape->Fits(candidate_json, System.Utility.RowShape->Members(ContentStream->PartTable(), "candidate"))) {
+				return false;
+			};
+			if(<>ReplyCheck->Details(candidate_json)) {
+				return false;
+			};
+
+			content_json := candidate_json->Get("content");
+			if(content_json = Nil) {
+				return true;
+			};
+			if(content_json->IsNull()) {
+				return true;
+			};
+			if(content_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			if(<>System.Utility.RowShape->Fits(content_json, System.Utility.RowShape->Members(ContentStream->PartTable(), "content"))) {
+				return false;
+			};
+
+			parts_json := content_json->Get("parts");
+			if(parts_json = Nil) {
+				return true;
+			};
+			# a null is no parts, as it is for every member that may be left out
+			if(parts_json->IsNull()) {
+				return true;
+			};
+			if(parts_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+			each(i : parts_json->Size()) {
+				part_json := parts_json->Get(i);
+				if(part_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+				if(<>ReplyCheck->Part(part_json)) {
+					return false;
+				};
+				text_json := part_json->Get("text");
+				if(text_json <> Nil) {
+					if(<>text_json->IsNull() & text_json->GetType() <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# whether each support of the grounding names sources that the reply has (an index below the number of sources)
+		function : Grounded(grounding_json : JsonElement) ~ Bool {
+			if(grounding_json = Nil) {
+				return true;
+			};
+			supports_json := grounding_json->Get("groundingSupports");
+			if(supports_json = Nil) {
+				return true;
+			};
+			if(supports_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				return true;
+			};
+
+			sources := 0;
+			sources_json := grounding_json->Get("groundingChunks");
+			if(sources_json <> Nil) {
+				if(sources_json->GetType() = JsonElement->JsonType->ARRAY) {
+					sources := sources_json->Size();
+				};
+			};
+
+			each(i : supports_json->Size()) {
+				support_json := supports_json->Get(i);
+				if(support_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					continue;
+				};
+				indices_json := support_json->Get("groundingChunkIndices");
+				if(indices_json = Nil) {
+					continue;
+				};
+				if(indices_json->GetType() <> JsonElement->JsonType->ARRAY) {
+					continue;
+				};
+				each(j : indices_json->Size()) {
+					if(System.Utility.JsonSame->WholeNumber(indices_json->Get(j)) < 0 | System.Utility.JsonSame->WholeNumber(indices_json->Get(j)) >= sources) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# why a whole generateContent response cannot be read as it is, or Nil: the counts of its usage whole numbers, its
+		# identifiers text, each candidate made as one is (see Candidate) with one candidate to an index, and the sources
+		# that the supports of its grounding name there. A prompt that was blocked has no candidates, and is the reply
+		function : WholeResponse(response_json : JsonElement) ~ String {
+			if(response_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "the response is not an object";
+			};
+			if(<>Usage(response_json, "usageMetadata") | <>OptionalTexts(response_json, ["responseId", "modelVersion", "createTime"]) |
+					<>OptionalKind(response_json, "candidates", JsonElement->JsonType->ARRAY)) {
+				return "the response holds a member that is not of its kind, or a count that is not a whole number";
+			};
+
+			candidates_json := Member(response_json, "candidates", JsonElement->JsonType->ARRAY);
+			if(candidates_json = Nil) {
+				return Nil;
+			};
+
+			seen := "|";
+			each(i : candidates_json->Size()) {
+				candidate_json := candidates_json->Get(i);
+				if(candidate_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return "the response holds a candidate that is not an object";
+				};
+				own := 0;
+				index_json := candidate_json->Get("index");
+				if(index_json <> Nil) {
+					if(<>index_json->IsNull()) {
+						if(<>IsIndex(index_json)) {
+							return "the response holds a candidate whose index is not a whole number";
+						};
+						own := System.Utility.JsonSame->WholeNumber(index_json);
+					};
+				};
+				if(seen->Find("|{$own}|") > -1) {
+					return "the response holds two candidates with one index";
+				};
+				seen += "{$own}|";
+
+				if(<>Candidate(candidate_json)) {
+					return "the response holds a candidate that has a member that is not of its kind";
+				};
+				if(<>Grounded(candidate_json->Get("groundingMetadata"))) {
+					return "the response grounds text on a source it does not give";
+				};
+			};
+
+			return Nil;
+		}
+
+		# the fields of a streamed candidate beside its content
+		function : Details(candidate_json : JsonElement) ~ Bool {
+			if(<>OptionalTexts(candidate_json, ["finishReason", "finishMessage"]) |
+					<>OptionalKind(candidate_json, "citationMetadata", JsonElement->JsonType->OBJECT) |
+					<>OptionalKind(candidate_json, "logprobsResult", JsonElement->JsonType->OBJECT)) {
+				return false;
+			};
+
+			cited_json := Member(candidate_json, "citationMetadata", JsonElement->JsonType->OBJECT);
+			if(cited_json <> Nil) {
+				if(<>Citations(cited_json, "citationSources")) {
+					return false;
+				};
+			};
+
+			return Ratings(candidate_json) & Grounding(candidate_json) &
+				UrlContext(candidate_json, "urlContextMetadata") & UrlContext(candidate_json, "url_context_metadata");
+		}
+
+		function : private : Ratings(candidate_json : JsonElement) ~ Bool {
+			if(<>Objects(candidate_json, "safetyRatings")) {
+				return false;
+			};
+
+			ratings_json := Member(candidate_json, "safetyRatings", JsonElement->JsonType->ARRAY);
+			if(ratings_json <> Nil) {
+				for(i := 0; i < ratings_json->Size(); i += 1;) {
+					if(<>OptionalTexts(ratings_json->Get(i), ["category", "probability"])) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		function : private : Grounding(candidate_json : JsonElement) ~ Bool {
+			if(<>OptionalKind(candidate_json, "groundingMetadata", JsonElement->JsonType->OBJECT)) {
+				return false;
+			};
+
+			grounding_json := Member(candidate_json, "groundingMetadata", JsonElement->JsonType->OBJECT);
+			if(grounding_json = Nil) {
+				return true;
+			};
+
+			if(<>Objects(grounding_json, "groundingChunks") | <>Objects(grounding_json, "groundingSupports") |
+					<>OptionalKind(grounding_json, "webSearchQueries", JsonElement->JsonType->ARRAY) |
+					<>OptionalKind(grounding_json, "searchEntryPoint", JsonElement->JsonType->OBJECT)) {
+				return false;
+			};
+
+			chunks_json := Member(grounding_json, "groundingChunks", JsonElement->JsonType->ARRAY);
+			if(chunks_json <> Nil) {
+				for(i := 0; i < chunks_json->Size(); i += 1;) {
+					chunk_json := chunks_json->Get(i);
+					if(<>Source(chunk_json, "web") | <>Source(chunk_json, "retrievedContext") |
+							<>Source(chunk_json, "maps") | <>Source(chunk_json, "image")) {
+						return false;
+					};
+				};
+			};
+
+			supports_json := Member(grounding_json, "groundingSupports", JsonElement->JsonType->ARRAY);
+			if(supports_json <> Nil) {
+				for(i := 0; i < supports_json->Size(); i += 1;) {
+					if(<>Support(supports_json->Get(i))) {
+						return false;
+					};
+				};
+			};
+
+			queries_json := Member(grounding_json, "webSearchQueries", JsonElement->JsonType->ARRAY);
+			if(queries_json <> Nil) {
+				for(i := 0; i < queries_json->Size(); i += 1;) {
+					if(queries_json->Get(i)->GetType() <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+				};
+			};
+
+			entry_json := Member(grounding_json, "searchEntryPoint", JsonElement->JsonType->OBJECT);
+			if(entry_json <> Nil) {
+				return OptionalTexts(entry_json, ["renderedContent"]);
+			};
+
+			return true;
+		}
+
+		# one kind of source of a grounding chunk
+		function : private : Source(chunk_json : JsonElement, name : String) ~ Bool {
+			if(<>OptionalKind(chunk_json, name, JsonElement->JsonType->OBJECT)) {
+				return false;
+			};
+
+			source_json := Member(chunk_json, name, JsonElement->JsonType->OBJECT);
+			return source_json = Nil ? true : OptionalTexts(source_json, ["uri", "sourceUri", "title", "text"]);
+		}
+
+		function : private : Support(support_json : JsonElement) ~ Bool {
+			if(<>OptionalKind(support_json, "segment", JsonElement->JsonType->OBJECT) |
+					<>OptionalKind(support_json, "groundingChunkIndices", JsonElement->JsonType->ARRAY)) {
+				return false;
+			};
+
+			segment_json := Member(support_json, "segment", JsonElement->JsonType->OBJECT);
+			if(segment_json <> Nil) {
+				if(<>Counts(segment_json, ["startIndex", "endIndex"]) | <>OptionalTexts(segment_json, ["text"])) {
+					return false;
+				};
+			};
+
+			indices_json := Member(support_json, "groundingChunkIndices", JsonElement->JsonType->ARRAY);
+			if(indices_json <> Nil) {
+				for(i := 0; i < indices_json->Size(); i += 1;) {
+					if(<>IsIndex(indices_json->Get(i))) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		function : private : UrlContext(candidate_json : JsonElement, name : String) ~ Bool {
+			if(<>OptionalKind(candidate_json, name, JsonElement->JsonType->OBJECT)) {
+				return false;
+			};
+
+			context_json := Member(candidate_json, name, JsonElement->JsonType->OBJECT);
+			if(context_json = Nil) {
+				return true;
+			};
+
+			return Retrievals(context_json, "urlMetadata") & Retrievals(context_json, "url_metadata");
+		}
+
+		function : private : Retrievals(context_json : JsonElement, name : String) ~ Bool {
+			if(<>Objects(context_json, name)) {
+				return false;
+			};
+
+			urls_json := Member(context_json, name, JsonElement->JsonType->ARRAY);
+			if(urls_json <> Nil) {
+				for(i := 0; i < urls_json->Size(); i += 1;) {
+					if(<>OptionalTexts(urls_json->Get(i), ["retrievedUrl", "retrieved_url", "urlRetrievalStatus",
+							"url_retrieval_status"])) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# whether a part that has a member spelled two ways (camelCase and snake_case) says the same by both: only one is read,
+		# so two that differ would lose one
+		function : Aliases(part_json : JsonElement) ~ Bool {
+			aliases := ["thoughtSignature", "thought_signature", "inlineData", "inline_data", "fileData", "file_data", "executableCode", "executable_code",
+				"codeExecutionResult", "code_execution_result", "functionCall", "function_call", "functionResponse", "function_response"];
+			for(i := 0; i < aliases->Size(); i += 2) {
+				if(Holds(part_json, aliases[i]) & Holds(part_json, aliases[i + 1])) {
+					if(<>System.Utility.JsonSame->Equal(part_json->Get(aliases[i]), part_json->Get(aliases[i + 1]))) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# a part of a streamed candidate: one payload, each of its fields of its kind
+		function : Part(part_json : JsonElement) ~ Bool {
+			# the part, and the payload it holds, have the members the table gives
+			rows := ContentStream->PartTable();
+			if(<>System.Utility.RowShape->Fits(part_json, System.Utility.RowShape->Members(rows, "part"))) {
+				return false;
+			};
+			payload_names := ["inlineData", "inline_data", "fileData", "file_data", "functionCall", "functionResponse", "executableCode", "executable_code",
+				"codeExecutionResult", "code_execution_result"];
+			each(i : payload_names) {
+				if(Holds(part_json, payload_names[i])) {
+					if(<>System.Utility.RowShape->Fits(part_json->Get(payload_names[i]), System.Utility.RowShape->Members(rows, payload_names[i]))) {
+						return false;
+					};
+				};
+			};
+
+			thought_json := part_json->Get("thought");
+			if(thought_json <> Nil) {
+				kind := thought_json->GetType();
+				if(<>thought_json->IsNull() & kind <> JsonElement->JsonType->TRUE & kind <> JsonElement->JsonType->FALSE) {
+					return false;
+				};
+			};
+
+			if(<>OptionalTexts(part_json, ["thoughtSignature", "thought_signature"])) {
+				return false;
+			};
+
+			if(<>Aliases(part_json)) {
+				return false;
+			};
+
+			# a part is one thing: of two, only one would be read
+			payloads := 0;
+			payloads += Payload(part_json, "text", "text");
+			payloads += Payload(part_json, "inlineData", "inline_data");
+			payloads += Payload(part_json, "fileData", "file_data");
+			payloads += Payload(part_json, "functionCall", "functionCall");
+			payloads += Payload(part_json, "functionResponse", "functionResponse");
+			payloads += Payload(part_json, "executableCode", "executable_code");
+			payloads += Payload(part_json, "codeExecutionResult", "code_execution_result");
+			if(payloads > 1) {
+				return false;
+			};
+
+			return Media(part_json, "inlineData") & Media(part_json, "inline_data") &
+				File(part_json, "fileData") & File(part_json, "file_data") &
+				Call(part_json) & Response(part_json) &
+				Code(part_json, "executableCode", "code") & Code(part_json, "executable_code", "code") &
+				Code(part_json, "codeExecutionResult", "outcome") & Code(part_json, "code_execution_result", "outcome");
+		}
+
+		function : private : Payload(part_json : JsonElement, camel : String, snake : String) ~ Int {
+			return Holds(part_json, camel) | Holds(part_json, snake) ? 1 : 0;
+		}
+
+		function : private : Media(part_json : JsonElement, name : String) ~ Bool {
+			if(<>OptionalKind(part_json, name, JsonElement->JsonType->OBJECT)) {
+				return false;
+			};
+
+			media_json := Member(part_json, name, JsonElement->JsonType->OBJECT);
+			return media_json = Nil ? true : OptionalTexts(media_json, ["mimeType", "mime_type", "data"]);
+		}
+
+		function : private : File(part_json : JsonElement, name : String) ~ Bool {
+			if(<>OptionalKind(part_json, name, JsonElement->JsonType->OBJECT)) {
+				return false;
+			};
+
+			file_json := Member(part_json, name, JsonElement->JsonType->OBJECT);
+			if(file_json = Nil) {
+				return true;
+			};
+
+			return OptionalTexts(file_json, ["mimeType", "mime_type", "fileUri", "file_uri"]) &
+				(Named(file_json, "fileUri") | Named(file_json, "file_uri"));
+		}
+
+		# the name and the arguments of a call are checked by ContentStream
+		function : private : Call(part_json : JsonElement) ~ Bool {
+			call_json := Member(part_json, "functionCall", JsonElement->JsonType->OBJECT);
+			return call_json = Nil ? true : OptionalTexts(call_json, ["id"]);
+		}
+
+		function : private : Response(part_json : JsonElement) ~ Bool {
+			if(<>OptionalKind(part_json, "functionResponse", JsonElement->JsonType->OBJECT)) {
+				return false;
+			};
+
+			response_json := Member(part_json, "functionResponse", JsonElement->JsonType->OBJECT);
+			if(response_json = Nil) {
+				return true;
+			};
+
+			return Named(response_json, "name") & OptionalTexts(response_json, ["id"]) &
+				OptionalKind(response_json, "response", JsonElement->JsonType->OBJECT) & Objects(response_json, "parts");
+		}
+
+		# code, or what came of running it: 'needed' is what it is nothing without
+		function : private : Code(part_json : JsonElement, name : String, needed : String) ~ Bool {
+			if(<>OptionalKind(part_json, name, JsonElement->JsonType->OBJECT)) {
+				return false;
+			};
+
+			code_json := Member(part_json, name, JsonElement->JsonType->OBJECT);
+			if(code_json = Nil) {
+				return true;
+			};
+
+			return OptionalTexts(code_json, ["code", "language", "id", "outcome", "output"]) &
+				Holds(code_json, needed);
+		}
+
+		# the content of a model_output step, or the summary of a thought
+		function : Items(step_json : JsonElement, name : String) ~ Bool {
+			if(<>Objects(step_json, name) | <>OptionalKind(step_json, name, JsonElement->JsonType->ARRAY)) {
+				return false;
+			};
+
+			items_json := Member(step_json, name, JsonElement->JsonType->ARRAY);
+			if(items_json <> Nil) {
+				for(i := 0; i < items_json->Size(); i += 1;) {
+					item_json := items_json->Get(i);
+					if(<>OptionalTexts(item_json, ["type", "text"]) | <>Citations(item_json, "annotations") |
+							(<>Holds(item_json, "type") & <>Holds(item_json, "text"))) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# whether media, in an interaction's content, says where its bytes are: a piece of a
+		# stream may hold none of them yet
+		function : HasMedia(media_json : JsonElement) ~ Bool {
+			return OptionalTexts(media_json, ["data", "uri", "mime_type"]) &
+				(Holds(media_json, "data") | Holds(media_json, "uri"));
+		}
+
+		function : IsMediaKind(kind : String) ~ Bool {
+			return kind->Equals("image") | kind->Equals("audio") | kind->Equals("video") | kind->Equals("document");
+		}
+
+		# whether two calls in a list of steps share an ID: their results could not be told apart
+		function : SharesCallId(steps_json : JsonElement) ~ Bool {
+			if(steps_json = Nil) {
+				return false;
+			};
+
+			seen := Vector->New()<String>;
+			for(i := 0; i < steps_json->Size(); i += 1;) {
+				step_json := steps_json->Get(i);
+				step_type := EndPoint->JsonString(step_json, "type");
+				if(step_type <> Nil & step_type->Equals("function_call")) {
+					id := EndPoint->JsonString(step_json, "id");
+					if(id <> Nil) {
+						each(held in seen) {
+							if(held->Equals(id)) {
+								return true;
+							};
+						};
+						seen->AddBack(id);
+					};
+				};
+			};
+
+			return false;
+		}
+
+		# what a step of an interaction must hold, streamed or listed when it completes
+		function : Step(step_json : JsonElement) ~ Bool {
+			if(<>Named(step_json, "type") | <>OptionalTexts(step_json, ["signature"])) {
+				return false;
+			};
+
+			type := step_json->Get("type")->GetString();
+			if(<>System.Utility.RowShape->Fits(step_json, System.Utility.RowShape->Members(InteractionStream->EventTable(), "step:{$type}"))) {
+				return false;
+			};
+			if(type->Equals("function_call")) {
+				# the id answers the call, the name runs it, and arguments are an object
+				return Named(step_json, "name") & Named(step_json, "id") &
+					OptionalKind(step_json, "arguments", JsonElement->JsonType->OBJECT);
+			};
+
+			if(type->Equals("model_output")) {
+				return Items(step_json, "content");
+			};
+
+			if(type->Equals("thought")) {
+				return Items(step_json, "summary");
+			};
+
+			return true;
+		}
+	}
+
 	#~
 	A streamed reply. Read it text first, then ask for the whole candidate:
 
 	Only the first candidate (no "index", or "index" 0) is put together; with
 	GenerationConfig->SetCandidateCount above 1 the others are skipped.
 
-	When the reply is complete: once the model has given its finish reason, a body
-	that runs to the close is not read any further, as its end cannot show a cut
-	anyway. A chunked body, or one of a declared length, is read on for at most
-	TAIL_BYTES more bytes and TAIL_MS milliseconds: a body that ends within them is
-	checked, so one cut short fails the reply, and a trailing usageMetadata event is
-	kept; a server that keeps the body open longer (keep-alive comments, or silence)
-	ends the read there and the reply counts as complete.
+	When the reply is complete: once the model has given its finish reason, a chunked
+	body, or one of a declared length, is read on to its declared end: a body cut
+	short fails the reply, a trailing usageMetadata event is kept, and an error event
+	in what is left fails it. That read may take as long as the HTTPS client's read
+	timeout (SSEStream->SetTailTimeout) and pass SSEStream->Limit->FRAMED_TAIL_BYTES
+	bytes; a body whose end has not come by then fails the reply. A body that has all
+	its bytes returns at once, whether or not the server keeps the connection open. A
+	body that runs to the close is read on for only a moment (300 ms): its end cannot
+	show a cut, so a server that keeps it open (keep-alive comments, or silence) is let
+	go and the reply counts as complete.
 
 ```
 stream := Model->StreamContent(Model->GEMINI_3_8_FLASH(), content, EndPoint->GetApiKey());
@@ -4942,13 +7205,47 @@ candidate := stream->GetCandidate();
 	~#
 	class ContentStream {
 		#~
-		Limits on what is read after the finish reason, see the class notes
+		Limits on what is read after the finish reason of a body that runs to the close:
+		TAIL_BYTES bytes and CLOSE_MS milliseconds (a moment, not the 2 seconds of
+		TAIL_MS that the other AI libraries wait: a caller sits in this wait, and a body
+		that runs to the close cannot show a cut, so a longer one buys nothing). A chunked
+		body or one of a declared length is read to its end, see the class notes
 		~#
 		consts Tail {
 			TAIL_BYTES := 65536,
-			TAIL_MS := 2000
+			TAIL_MS := 2000,
+			CLOSE_MS := 300
 		}
 
+		#~
+		What a streamed reply is made of, as rows of "kind|member:kinds,member?:kinds" (see System.Utility.RowShape:
+		s text, n number, o object, a array, b boolean; '?' may be left out or null; names joined by '/' are
+		alternatives, one of which must be there). An event, a candidate, a content or a part that lacks a member
+		that is not marked, or has one of another kind, fails the stream, and so does a payload of a part (inline
+		data, a file, a call, a response, code, a result of code) that lacks the members its row gives. A kind
+		that is not in the table is not read. The tests go through this table, so a row cannot be added to it
+		without a test
+		@return the rows
+		@hidden
+		~#
+		function : PartTable() ~ String[] {
+			return ["chunk|candidates?:a,usageMetadata?:o,modelVersion?:s,responseId?:s,promptFeedback?:o,createTime?:s",
+				"candidate|content?:o,finishReason?:s,finishMessage?:s,index?:n,safetyRatings?:a,citationMetadata?:o,groundingMetadata?:o,urlContextMetadata?:o,url_context_metadata?:o,logprobsResult?:o,tokenCount?:n,avgLogprobs?:n",
+				"content|role?:s,parts?:a",
+				"part|text?:s,thought?:b,thoughtSignature?:s,thought_signature?:s,videoMetadata?:o,inlineData?:o,inline_data?:o,fileData?:o,file_data?:o,functionCall?:o,functionResponse?:o,executableCode?:o,executable_code?:o,codeExecutionResult?:o,code_execution_result?:o",
+				"inlineData|mimeType:s,data:s",
+				"inline_data|mime_type:s,data:s",
+				"fileData|fileUri:s,mimeType?:s",
+				"file_data|file_uri:s,mime_type?:s",
+				"functionCall|name:s,args?:o,id?:s",
+				"functionResponse|name:s,response?:o,id?:s,parts?:a",
+				"executableCode|code:s,language?:s,id?:s",
+				"executable_code|code:s,language?:s,id?:s",
+				"codeExecutionResult|outcome:s,output?:s,id?:s",
+				"code_execution_result|outcome:s,output?:s,id?:s"];
+		}
+
+		@key : String;
 		@events : SSEStream;
 		@chat : Chat;
 		@start : Int;
@@ -4957,8 +7254,11 @@ candidate := stream->GetCandidate();
 		@failed : Bool;
 		@settled : Bool;
 		@in_tail : Bool;      # the finish reason has arrived and the read is bounded
+		@tail_events : System.Utility.TailEvents; # what may follow the reply, told the finish reason
 		@reading_done : Bool; # nothing more is read; the reply is put together next
 		@raw_parts : Vector<JsonElement>;
+		@said : String;    # the end of the text so far, see EndPoint->PieceTail
+		@thought : String; # and of the thoughts
 		@role : String;
 		@finish_reason : String;
 		@finish_message : String;
@@ -4966,19 +7266,44 @@ candidate := stream->GetCandidate();
 		@citation_json : JsonElement;
 		@grounding_json : JsonElement;
 		@url_json : JsonElement;
+		@mean_json : JsonElement;
+		@odds_json : JsonElement;
+		@token_json : JsonElement;
 		@usage_json : JsonElement;
 		@response_id : String;
 		@model_version : String;
+		@create_time : String;
 		@candidate : Candidate;
+		@cancelled : Bool;
+
+		# the key of the request this stream answers, struck from an error part way through
+		#~
+		@hidden
+		~#
+		method : public : Guard(key : String) ~ Nil {
+			@key := key;
+		}
 
 		#~
 		@hidden
 		~#
 		New(events : SSEStream, chat : Chat, start : Int) {
 			@events := events;
+			# what may follow the reply: a ping, or a trailer that carries only the usage (see TailPolicy)
+			@tail_events := System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->GEMINI);
+			@events->SetTailPolicy(@tail_events);
 			@chat := chat;
 			@start := start;
 			@raw_parts := Vector->New()<JsonElement>;
+		}
+
+		# tells what may follow the reply what the reply has said so far: its id, its model, its usage
+		method : TellTail() ~ Nil {
+			@tail_events->SetIdentity(@response_id, @model_version);
+			@tail_events->SetCandidate(Held());
+			if(@usage_json <> Nil) {
+				@tail_events->SetUsage(@usage_json->ToString());
+			};
 		}
 
 		#~
@@ -4997,21 +7322,43 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 			text : String := Nil;
 			while(<>@reading_done & @events->HasNext()) {
 				event := @events->Next();
+				# an event after the one that said why the model stopped is judged by what a reply's end allows
+				ended := @finish_reason <> Nil;
+				# what the trailer is judged against is what the reply said before it
+				TellTail();
 				text := Apply(event->GetData());
+				# an event named for an error is one, whatever its data says
+				# and so is data that says it is one, by what it holds or by the kind it names, in
+				# any of the shapes the shared check knows (an array of events, a "type" that names a failure)
+				if(<>@failed & (event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed") | Web.HTTP.WebCommon->IsErrorJson(event->GetData()))) {
+					@failed := true;
+					EndPoint->SetLastError("The stream reported an error");
+				};
+				# one that was given a name has to carry what that name promises
+				# (after the reply's end a name is judged by the policy, below: a ping with no data may be there)
+				if(<>@failed & <>ended & ReplyCheck->Lost(event, Nil)) {
+					@failed := true;
+					EndPoint->SetLastError("The stream held an event with no data");
+				};
+				# after the finish reason only a ping or a trailer that carries the usage may follow (TailPolicy):
+				# a piece of text there would be part of a reply that had ended
+				if(ended & <>@failed & <>@events->AcceptsAfterEnd(event->GetEvent(), event->GetData())) {
+					@failed := true;
+					EndPoint->SetLastError("The stream held an event after the end of the reply");
+				};
 				if(@failed) {
 					break;
 				};
+				TellTail();
 
-				# the finish reason does not end a framed body: reading on to its end shows
-				# a cut one and keeps a trailing event, within the tail limits
+				# the finish reason does not end a framed body: reading on to its declared end
+				# shows a cut one and keeps a trailing event
 				if(@finish_reason <> Nil & <>@in_tail) {
 					@in_tail := true;
-					if(@events->IsFramed()) {
-						@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), ContentStream->Tail->TAIL_MS->As(Int));
-					}
-					else {
-						@reading_done := true;
-					};
+					# a body that runs to the close is read on only briefly, for what was sent with
+					# the finish reason: its end shows no cut, and a server may hold it open
+					tail_ms := @events->IsFramed() ? ContentStream->Tail->TAIL_MS->As(Int) : ContentStream->Tail->CLOSE_MS->As(Int);
+					@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), tail_ms);
 				};
 
 				if(text <> Nil & <>text->IsEmpty()) {
@@ -5053,11 +7400,13 @@ candidate := stream->GetCandidate();
 
 		#~
 		Closes the connection; nothing more is read. A reply whose finish reason has
-		already arrived is complete: it is put together (see GetCandidate) and, in a
-		chat, joins the history. Because the rest of the body is not read, a cut after
-		the finish reason is not seen; read to the end with HasNext() or GetCandidate()
-		to have it checked. Closed before the finish reason, the reply is dropped and
-		the exchange leaves a chat's history, as a failed one does.
+		already arrived is put together (see GetCandidate) and, in a chat, joins the
+		history, but it is not presented as one that was read to its end: its
+		IsComplete() is false, because what comes after the finish reason (a usage, an
+		error the server reports there, a cut body) is not read. Read to the end with
+		HasNext() or GetCandidate() to have it checked. Closed before the finish reason,
+		the reply is dropped and the exchange leaves a chat's history, as a failed one
+		does.
 
 ```
 stream->Close();
@@ -5067,6 +7416,9 @@ stream->Close();
 			if(<>@finished) {
 				if(@finish_reason = Nil) {
 					@failed := true;
+				}
+				else {
+					@cancelled := true;
 				};
 				Finish(false);
 			};
@@ -5078,42 +7430,100 @@ stream->Close();
 				return Nil;
 			};
 
-			chunk_json := JsonParser->TextToElement(data);
-			if(chunk_json = Nil) {
+			chunk_json := System.Utility.StrictJson->Parse(data);
+			if(chunk_json = Nil | chunk_json->GetType() <> JsonElement->JsonType->OBJECT) {
 				@failed := true;
-				EndPoint->SetLastError("Unable to parse a stream event");
+				EndPoint->SetLastError(System.Utility.StrictJson->Repeated(data) ?? "Unable to parse a stream event");
 				return Nil;
 			};
+
+			chunk_json := EndPoint->Clean(chunk_json, @key);
 
 			error_json := chunk_json->Get("error");
 			if(error_json <> Nil) {
 				@failed := true;
-				EndPoint->SetLastError(EndPoint->ErrorText(error_json));
+				EndPoint->SetLastError(EndPoint->StrikeMessage(EndPoint->ErrorText(error_json), @key));
+				return Nil;
+			};
+
+			if(<>System.Utility.RowShape->Fits(chunk_json, System.Utility.RowShape->Members(ContentStream->PartTable(), "chunk"))) {
+				Unread();
+				return Nil;
+			};
+			if(<>ReplyCheck->Usage(chunk_json, "usageMetadata") |
+					<>ReplyCheck->OptionalTexts(chunk_json, ["responseId", "modelVersion"])) {
+				Unread();
 				return Nil;
 			};
 
 			usage_json := chunk_json->Get("usageMetadata");
 			if(usage_json <> Nil) {
-				@usage_json := usage_json;
+				if(<>usage_json->IsNull()) {
+					# the counts are cumulative: a later one says the same or more, and one that is not said keeps the earlier
+					# (a list of counts by modality joins entry by entry, so a modality a later chunk adds is added to the earlier
+					# ones and does not take their place; a count written as a string goes up as a number does)
+					merged := System.Utility.JsonUnion->Join(@usage_json, usage_json, true);
+					if(merged = Nil) {
+						Unread();
+						return Nil;
+					};
+					@usage_json := merged;
+				};
 			};
 
 			response_id := EndPoint->JsonString(chunk_json, "responseId");
 			if(response_id <> Nil) {
-				@response_id := response_id;
+				# pieces of two responses are not one reply
+				if(@response_id <> Nil & response_id->Size() > 0 & @response_id->Size() > 0) {
+					if(<>@response_id->Equals(response_id)) {
+						Unread();
+						return Nil;
+					};
+				};
+				# an empty one says nothing, and does not take the place of the one that was given
+				if(response_id->Size() > 0) {
+					@response_id := response_id;
+				};
 			};
 
 			model_version := EndPoint->JsonString(chunk_json, "modelVersion");
 			if(model_version <> Nil) {
-				@model_version := model_version;
+				# a chunk of another model's is of another reply, and what it said would be lost
+				if(@model_version <> Nil & model_version->Size() > 0 & @model_version->Size() > 0) {
+					if(<>@model_version->Equals(model_version)) {
+						Unread();
+						return Nil;
+					};
+				};
+				if(model_version->Size() > 0) {
+					@model_version := model_version;
+				};
 			};
 
+			created_time := EndPoint->JsonString(chunk_json, "createTime");
+			if(created_time <> Nil) {
+				if(@create_time <> Nil & created_time->Size() > 0) {
+					if(<>@create_time->Equals(created_time)) {
+						Unread();
+						return Nil;
+					};
+				};
+				if(created_time->Size() > 0) {
+					@create_time := created_time;
+				};
+			};
+
+			# a piece of another kind would be dropped from a reply that then reads as whole
+			if(<>Fits(chunk_json, "candidates", JsonElement->JsonType->ARRAY)) {
+				return Nil;
+			};
 			candidates_json := EndPoint->JsonArray(chunk_json, "candidates");
 			if(candidates_json = Nil) {
 				block_reason_json := chunk_json->FindElements("promptFeedback/blockReason");
 				if(block_reason_json <> Nil) {
 					@failed := true;
 					block_reason := block_reason_json->GetString();
-					EndPoint->SetLastError("Prompt blocked: {$block_reason}");
+					EndPoint->SetLastError(EndPoint->StrikeMessage("Prompt blocked: {$block_reason}", @key));
 				};
 				return Nil;
 			};
@@ -5122,21 +7532,82 @@ stream->Close();
 			# put together
 			candidate_json : JsonElement := Nil;
 			each(i : candidates_json->Size()) {
-				# JsonInt answers 0 for a candidate with no index
-				if(candidate_json = Nil & EndPoint->JsonInt(candidates_json->Get(i), "index") = 0) {
+				if(candidates_json->Get(i)->GetType() <> JsonElement->JsonType->OBJECT) {
+					Unread();
+					return Nil;
+				};
+				# a candidate with no index is the first
+				first := true;
+				index_json := candidates_json->Get(i)->Get("index");
+				if(index_json <> Nil) {
+					if(<>index_json->IsNull()) {
+						if(<>ReplyCheck->IsIndex(index_json)) {
+							Unread();
+							return Nil;
+						};
+						first := System.Utility.JsonSame->WholeNumber(index_json) = 0;
+					};
+				};
+
+				if(first) {
+					# of two first candidates in one event, one would be lost
+					if(candidate_json <> Nil) {
+						Unread();
+						return Nil;
+					};
 					candidate_json := candidates_json->Get(i);
+				}
+				else if(<>Aside(candidates_json->Get(i))) {
+					# a candidate that is not put together is held to the shape of one that is
+					Unread();
+					return Nil;
 				};
 			};
 
 			if(candidate_json = Nil) {
 				return Nil;
 			};
-			Keep(candidate_json);
+			if(<>System.Utility.RowShape->Fits(candidate_json, System.Utility.RowShape->Members(ContentStream->PartTable(), "candidate"))) {
+				Unread();
+				return Nil;
+			};
+			if(<>Keep(candidate_json)) {
+				return Nil;
+			};
 
 			text := "";
 			content_json := candidate_json->Get("content");
+			if(content_json <> Nil) {
+				if(<>System.Utility.RowShape->Fits(content_json, System.Utility.RowShape->Members(ContentStream->PartTable(), "content"))) {
+					Unread();
+					return Nil;
+				};
+			};
+			if(<>Fits(candidate_json, "content", JsonElement->JsonType->OBJECT)) {
+				return Nil;
+			};
+			if(content_json <> Nil) {
+				if(content_json->GetType() = JsonElement->JsonType->OBJECT &
+						<>Fits(content_json, "parts", JsonElement->JsonType->ARRAY)) {
+					return Nil;
+				};
+			};
+			if(content_json <> Nil) {
+				if(content_json->GetType() = JsonElement->JsonType->OBJECT) {
+					if(<>Fits(content_json, "role", JsonElement->JsonType->STRING)) {
+						return Nil;
+					};
+				};
+			};
 			role := EndPoint->JsonString(content_json, "role");
 			if(role <> Nil) {
+				# the turn goes into a chat's history under its role, so one reply has one
+				if(@role <> Nil) {
+					if(<>@role->Equals(role)) {
+						Unread();
+						return Nil;
+					};
+				};
 				@role := role;
 			};
 
@@ -5144,8 +7615,55 @@ stream->Close();
 			if(parts_json <> Nil) {
 				part : Part := Nil;
 				each(part_json in parts_json) {
+					if(part_json->GetType() <> JsonElement->JsonType->OBJECT) {
+						Unread();
+						return Nil;
+					};
+					if(<>Fits(part_json, "text", JsonElement->JsonType->STRING)) {
+						return Nil;
+					};
+					if(<>ReplyCheck->Part(part_json)) {
+						Unread();
+						return Nil;
+					};
+					words := EndPoint->JsonString(part_json, "text");
+					if(words <> Nil) {
+						is_thought := EndPoint->IsThought(part_json);
+						before : String := @said;
+						if(is_thought) {
+							before := @thought;
+						};
+						said : String := words;
+						if(before <> Nil) {
+							said := before + words;
+						};
+						if(EndPoint->Spells(said, @key)) {
+							@failed := true;
+							EndPoint->SetLastError("The stream spelled out the API key across its pieces and was stopped");
+							return Nil;
+						};
+
+						if(is_thought) {
+							@thought := EndPoint->PieceTail(said, @key);
+						}
+						else {
+							@said := EndPoint->PieceTail(said, @key);
+						};
+					};
 					@raw_parts->AddBack(part_json);
+					if(<>IsRunnableCall(part_json)) {
+						Unread();
+						return Nil;
+					};
 					part := Part->FromJson(part_json);
+					# a tool call or a file's bytes that cannot be read must not just vanish
+					if(part = Nil & (Holds(part_json, "text") | Holds(part_json, "functionCall") |
+							Holds(part_json, "functionResponse") | Holds(part_json, "inlineData") |
+							Holds(part_json, "inline_data") | Holds(part_json, "fileData") |
+							Holds(part_json, "file_data"))) {
+						Unread();
+						return Nil;
+					};
 					if(part <> Nil) {
 						if(part->TypeOf(TextPart)) {
 							text_part := part->As(TextPart);
@@ -5158,37 +7676,480 @@ stream->Close();
 			return text;
 		}
 
-		# candidate fields arrive on whichever chunk has them; the latest one stands
-		method : Keep(candidate_json : JsonElement) ~ Nil {
+		# what the reply holds of its first candidate beside its content, as an object: what a candidate that follows its end
+		# may say again
+		method : private : Held() ~ JsonElement {
+			held_json := EndPoint->NewObject();
+			if(@finish_reason <> Nil) {
+				held_json->Insert("finishReason", @finish_reason);
+			};
+			if(@finish_message <> Nil) {
+				held_json->Insert("finishMessage", @finish_message);
+			};
+			if(@safety_json <> Nil) {
+				held_json->Insert("safetyRatings", @safety_json);
+			};
+			if(@citation_json <> Nil) {
+				held_json->Insert("citationMetadata", @citation_json);
+			};
+			if(@grounding_json <> Nil) {
+				held_json->Insert("groundingMetadata", @grounding_json);
+			};
+			if(@url_json <> Nil) {
+				held_json->Insert("urlContextMetadata", @url_json);
+			};
+			if(@mean_json <> Nil) {
+				held_json->Insert("avgLogprobs", @mean_json);
+			};
+			if(@odds_json <> Nil) {
+				held_json->Insert("logprobsResult", @odds_json);
+			};
+			if(@token_json <> Nil) {
+				held_json->Insert("tokenCount", @token_json);
+			};
+
+			return held_json;
+		}
+
+		# how severe a rating of harm is, by the word it uses; -1 for a word not known
+		function : private : Severity(rating_json : JsonElement) ~ Int {
+			word := EndPoint->JsonString(rating_json, "probability");
+			if(word = Nil) {
+				return -1;
+			};
+			if(word->Equals("NEGLIGIBLE")) {
+				return 0;
+			};
+			if(word->Equals("LOW")) {
+				return 1;
+			};
+			if(word->Equals("MEDIUM")) {
+				return 2;
+			};
+			if(word->Equals("HIGH")) {
+				return 3;
+			};
+
+			return -1;
+		}
+
+		# the safety ratings of a chunk with those of the chunks before: each category of either is kept, and a category
+		# that both rate keeps the more severe rating (what is said of it by only one of them is added to it). Nil where two
+		# ratings of one category differ in something that is not a degree
+		method : private : Rated(held : JsonElement, added : JsonElement) ~ JsonElement {
+			if(held = Nil) {
+				return added;
+			};
+			if(held->GetType() <> JsonElement->JsonType->ARRAY | added->GetType() <> JsonElement->JsonType->ARRAY) {
+				return System.Utility.JsonSame->Equal(held, added) ? held : Nil;
+			};
+
+			ratings := Vector->New()<JsonElement>;
+			each(i : held->Size()) {
+				ratings->AddBack(held->Get(i));
+			};
+			each(i : added->Size()) {
+				incoming := added->Get(i);
+				if(incoming->GetType() <> JsonElement->JsonType->OBJECT) {
+					return Nil;
+				};
+				category := EndPoint->JsonString(incoming, "category");
+				at := -1;
+				each(j : ratings->Size()) {
+					if(category <> Nil) {
+						if(category->Equals(EndPoint->JsonString(ratings->Get(j), "category") ?? "")) {
+							at := j;
+						};
+					}
+					else if(System.Utility.JsonSame->Equal(ratings->Get(j), incoming)) {
+						at := j;
+					};
+				};
+				if(at < 0) {
+					ratings->AddBack(incoming);
+				}
+				else {
+					chosen := Severer(ratings->Get(at), incoming);
+					if(chosen = Nil) {
+						return Nil;
+					};
+					ratings->Set(chosen, at);
+				};
+			};
+
+			merged := EndPoint->NewArray();
+			each(i : ratings->Size()) {
+				merged->Add(ratings->Get(i));
+			};
+
+			return merged;
+		}
+
+		# of two ratings of one category the more severe, with what only the other says added; Nil where they differ in
+		# another way than in how severe they say it is
+		method : private : Severer(one : JsonElement, second_one : JsonElement) ~ JsonElement {
+			if(System.Utility.JsonSame->Equal(one, second_one)) {
+				return one;
+			};
+
+			first := Severity(one);
+			second := Severity(second_one);
+			# a word for the degree that is not known cannot be put in order with another
+			if((first < 0 & one->Get("probability") <> Nil) | (second < 0 & second_one->Get("probability") <> Nil)) {
+				return Nil;
+			};
+			lead := one;
+			rest := second_one;
+			if(second > first) {
+				lead := second_one;
+				rest := one;
+			}
+			else if(second = first) {
+				blocked := lead->Get("blocked");
+				if(blocked = Nil | blocked->GetType() <> JsonElement->JsonType->TRUE) {
+					if(rest->Get("blocked") <> Nil) {
+						if(rest->Get("blocked")->GetType() = JsonElement->JsonType->TRUE) {
+							lead := second_one;
+							rest := one;
+						};
+					};
+				};
+			};
+
+			merged := EndPoint->NewObject();
+			names := lead->GetNames();
+			each(i : names) {
+				merged->Insert(names->Get(i), lead->Get(names->Get(i)));
+			};
+			names := rest->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(merged->Has(name)) {
+					# the degrees may differ; nothing else
+					degree := name->Equals("probability") | name->Equals("blocked") | name->Equals("probabilityScore") |
+						name->Equals("severity") | name->Equals("severityScore");
+					if(<>degree & <>System.Utility.JsonSame->Equal(merged->Get(name), rest->Get(name))) {
+						return Nil;
+					};
+				}
+				else {
+					merged->Insert(name, rest->Get(name));
+				};
+			};
+
+			return merged;
+		}
+
+		# a call with no name, or with arguments that are not an object, cannot be run
+		method : private : IsRunnableCall(part_json : JsonElement) ~ Bool {
+			if(part_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return true;
+			};
+			call_json := part_json->Get("functionCall");
+			if(call_json = Nil) {
+				return true;
+			};
+			if(call_json->IsNull()) {
+				return true;
+			};
+			if(call_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			name_json := call_json->Get("name");
+			if(name_json = Nil) {
+				return false;
+			};
+			if(name_json->GetType() <> JsonElement->JsonType->STRING) {
+				return false;
+			};
+			if(name_json->GetString()->Size() = 0) {
+				return false;
+			};
+			return Fits(call_json, "args", JsonElement->JsonType->OBJECT);
+		}
+
+		method : private : Unread() ~ Nil {
+			@failed := true;
+			EndPoint->SetLastError("Unable to parse a stream event");
+		}
+
+		# whether a member that may be left out or null is otherwise of its kind; if not, the stream fails
+		method : private : Fits(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return true;
+			};
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			if(member->IsNull() | member->GetType() = kind) {
+				return true;
+			};
+
+			Unread();
+			return false;
+		}
+
+		method : private : Holds(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return false;
+			};
+			return <>member->IsNull();
+		}
+
+		# candidate fields arrive on whichever chunk has them; the latest one stands. False
+		# when one cannot be read, and the stream has failed
+		method : Keep(candidate_json : JsonElement) ~ Bool {
+			# what is not text must not read as the mark of a whole reply
+			if(<>ReplyCheck->Details(candidate_json)) {
+				Unread();
+				return false;
+			};
+
+			# the unspecified reason says the reply has not ended
 			finish_reason := EndPoint->JsonString(candidate_json, "finishReason");
 			if(finish_reason <> Nil) {
-				@finish_reason := finish_reason;
+				if(finish_reason->Size() > 0 & <>finish_reason->Equals("FINISH_REASON_UNSPECIFIED")) {
+					# a reply ends for one reason
+					if(@finish_reason <> Nil) {
+						if(<>@finish_reason->Equals(finish_reason)) {
+							Unread();
+							return false;
+						};
+					};
+					@finish_reason := finish_reason;
+					# a candidate in what follows may say this again, and not another
+					@tail_events->SetFinish(finish_reason);
+				};
 			};
 
+			# why the model stopped, in words: said again it is the same, and one that is said another way is two replies'
 			finish_message := EndPoint->JsonString(candidate_json, "finishMessage");
 			if(finish_message <> Nil) {
-				@finish_message := finish_message;
+				if(finish_message->Size() > 0) {
+					if(@finish_message <> Nil) {
+						if(<>@finish_message->Equals(finish_message)) {
+							Unread();
+							return false;
+						};
+					};
+					@finish_message := finish_message;
+				};
 			};
 
-			member := candidate_json->Get("safetyRatings");
+			# the ratings of each category: a category that is rated in two chunks keeps the more severe rating
+			member := Given(candidate_json, "safetyRatings");
 			if(member <> Nil) {
-				@safety_json := member;
+				@safety_json := Rated(@safety_json, member);
+				if(@safety_json = Nil) {
+					Unread();
+					return false;
+				};
 			};
 
-			member := candidate_json->Get("citationMetadata");
+			# the count of tokens of the candidate so far is cumulative
+			member := Given(candidate_json, "tokenCount");
 			if(member <> Nil) {
-				@citation_json := member;
+				@token_json := System.Utility.JsonUnion->Join(@token_json, member, true);
+				if(@token_json = Nil) {
+					Unread();
+					return false;
+				};
 			};
 
-			member := candidate_json->Get("groundingMetadata");
+			# what each chunk says of the sources of its text adds to what the chunks before said: the union, in order
+			member := Given(candidate_json, "citationMetadata");
 			if(member <> Nil) {
-				@grounding_json := member;
+				@citation_json := Combine(@citation_json, member, true);
+				if(@citation_json = Nil) {
+					Unread();
+					return false;
+				};
 			};
 
-			member := candidate_json->Get("urlContextMetadata");
+			member := Given(candidate_json, "groundingMetadata");
 			if(member <> Nil) {
-				@url_json := member;
+				@grounding_json := Ground(@grounding_json, member);
+				if(@grounding_json = Nil) {
+					Unread();
+					return false;
+				};
 			};
+
+			member := Given(candidate_json, "urlContextMetadata");
+			spelled := Given(candidate_json, "url_context_metadata");
+			if(member <> Nil & spelled <> Nil) {
+				if(<>System.Utility.JsonSame->Equal(member, spelled)) {
+					Unread();
+					return false;
+				};
+			};
+			if(member = Nil) {
+				member := spelled;
+			};
+			if(member <> Nil) {
+				@url_json := Combine(@url_json, member, true);
+				if(@url_json = Nil) {
+					Unread();
+					return false;
+				};
+			};
+
+			# the mean of the log probabilities of the candidate so far: a running mean changes from chunk to chunk, so the
+			# last one stands, and it is the one the candidate ends with
+			member := Given(candidate_json, "avgLogprobs");
+			if(member <> Nil) {
+				if(member->GetType() <> JsonElement->JsonType->NUMBER) {
+					Unread();
+					return false;
+				};
+				@mean_json := member;
+			};
+
+			# the log probabilities of the tokens of each chunk follow those of the chunks before
+			member := Given(candidate_json, "logprobsResult");
+			if(member <> Nil) {
+				@odds_json := Combine(@odds_json, member, false);
+				if(@odds_json = Nil) {
+					Unread();
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		method : private : Aside(candidate_json : JsonElement) ~ Bool {
+			return ReplyCheck->Candidate(candidate_json);
+		}
+
+		# the grounding of a chunk with the grounding of the chunks before. The sources (groundingChunks) of a streamed reply
+		# are sent only once, in the chunk that has them, and the indices of the supports (groundingChunkIndices) count
+		# across all the chunks (as the API reference says), so the sources follow each other as they came, none left out
+		# (two that are the same still have an index each), and a support is kept as it was said: its indices are those of
+		# the list that results
+		method : private : Ground(held : JsonElement, added : JsonElement) ~ JsonElement {
+			if(held = Nil) {
+				return added;
+			};
+			if(held->GetType() <> JsonElement->JsonType->OBJECT | added->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Combine(held, added, true);
+			};
+
+			merged := JsonElement->New(JsonElement->JsonType->OBJECT);
+			names := held->GetNames();
+			each(i : names) {
+				merged->Insert(names->Get(i), held->Get(names->Get(i)));
+			};
+			names := added->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(merged->Has(name)) {
+					if(name->Equals("groundingChunks")) {
+						if(held->Get(name)->GetType() <> JsonElement->JsonType->ARRAY | added->Get(name)->GetType() <> JsonElement->JsonType->ARRAY) {
+							return Nil;
+						};
+						sources := JsonElement->New(JsonElement->JsonType->ARRAY);
+						each(j : held->Get(name)->Size()) {
+							sources->Add(held->Get(name)->Get(j));
+						};
+						each(j : added->Get(name)->Size()) {
+							sources->Add(added->Get(name)->Get(j));
+						};
+						merged->Insert(name, sources);
+						continue;
+					};
+
+					combined := Combine(merged->Get(name), added->Get(name), true);
+					if(combined = Nil) {
+						return Nil;
+					};
+					merged->Insert(name, combined);
+				}
+				else {
+					merged->Insert(name, added->Get(name));
+				};
+			};
+
+			return merged;
+		}
+
+		# what a chunk's metadata adds to what the chunks before gave, or Nil where they contradict. Lists follow each
+		# other (with a member that is already there left out, where 'dedupe'), objects are combined member by member, and
+		# a value that is said again says the same
+		method : private : Combine(held : JsonElement, added : JsonElement, dedupe : Bool) ~ JsonElement {
+			if(held = Nil) {
+				return added;
+			};
+			if(added = Nil) {
+				return held;
+			};
+
+			if(held->GetType() = JsonElement->JsonType->ARRAY & added->GetType() = JsonElement->JsonType->ARRAY) {
+				merged := JsonElement->New(JsonElement->JsonType->ARRAY);
+				for(i := 0; i < held->Size(); i += 1;) {
+					merged->Add(held->Get(i));
+				};
+				for(i := 0; i < added->Size(); i += 1;) {
+					present := false;
+					if(dedupe) {
+						for(j := 0; j < held->Size(); j += 1;) {
+							if(System.Utility.JsonSame->Equal(held->Get(j), added->Get(i))) {
+								present := true;
+							};
+						};
+					};
+					if(<>present) {
+						merged->Add(added->Get(i));
+					};
+				};
+
+				return merged;
+			};
+
+			if(held->GetType() = JsonElement->JsonType->OBJECT & added->GetType() = JsonElement->JsonType->OBJECT) {
+				merged := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := held->GetNames();
+				each(i : names) {
+					merged->Insert(names->Get(i), held->Get(names->Get(i)));
+				};
+				names := added->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					if(merged->Has(name)) {
+						combined := Combine(merged->Get(name), added->Get(name), dedupe);
+						if(combined = Nil) {
+							return Nil;
+						};
+						merged->Insert(name, combined);
+					}
+					else {
+						merged->Insert(name, added->Get(name));
+					};
+				};
+
+				return merged;
+			};
+
+			if(System.Utility.JsonSame->Equal(held, added)) {
+				return held;
+			};
+
+			return Nil;
+		}
+
+		# a member that is there and is not null
+		method : private : Given(json : JsonElement, name : String) ~ JsonElement {
+			member := json->Get(name);
+			if(member = Nil) {
+				return Nil;
+			};
+			if(member->IsNull()) {
+				return Nil;
+			};
+
+			return member;
 		}
 
 		method : Finish(read_rest : Bool) ~ Nil {
@@ -5198,9 +8159,15 @@ stream->Close();
 			@finished := true;
 
 			# a "[DONE]" event ends the events, not the body: read what is left of a framed
-			# one, within the tail limits, to see that it ends whole
-			if(read_rest & <>@failed & @in_tail & @events->IsFramed()) {
-				@events->Drain();
+			# one, to its declared end, to see that it ends whole
+			if(read_rest & <>@failed & @in_tail) {
+				# what follows is checked, not read: a usage in it that the reply does not hold is refused
+				@tail_events->Seal();
+				@events->FinishBody();
+				# a body with no framing, still open after the wait, was not read to its end (see IsComplete)
+				if(<>@events->IsBodyComplete()) {
+					@cancelled := true;
+				};
 			};
 			@events->Close();
 
@@ -5211,9 +8178,15 @@ stream->Close();
 				@failed := true;
 				message := "The stream ended before the reply was complete";
 				if(reason <> Nil) {
-					message += ": " + reason;
+					message += ": " + EndPoint->StrikeMessage(reason, @key);
 				};
 				EndPoint->SetLastError(message);
+			};
+
+			# a support that names a source the reply does not have would point at the wrong one, or at none
+			if(<>@failed & <>ReplyCheck->Grounded(@grounding_json)) {
+				@failed := true;
+				EndPoint->SetLastError("The reply grounded text on a source it did not give");
 			};
 
 			if(@failed) {
@@ -5249,6 +8222,15 @@ stream->Close();
 			if(@url_json <> Nil) {
 				candidate_json->Insert("urlContextMetadata", @url_json);
 			};
+			if(@mean_json <> Nil) {
+				candidate_json->Insert("avgLogprobs", @mean_json);
+			};
+			if(@odds_json <> Nil) {
+				candidate_json->Insert("logprobsResult", @odds_json);
+			};
+			if(@token_json <> Nil) {
+				candidate_json->Insert("tokenCount", @token_json);
+			};
 
 			response_json := EndPoint->NewObject();
 			if(@usage_json <> Nil) {
@@ -5260,8 +8242,14 @@ stream->Close();
 			if(@model_version <> Nil) {
 				response_json->Insert("modelVersion", @model_version);
 			};
+			if(@create_time <> Nil) {
+				response_json->Insert("createTime", @create_time);
+			};
 
 			@candidate := Candidate->FromJson(candidate_json, response_json);
+			if(@cancelled & @candidate <> Nil) {
+				@candidate->Cancel();
+			};
 			Merge(@candidate->GetParts());
 
 			if(@raw_parts->IsEmpty()) {
@@ -5732,7 +8720,10 @@ content->AddPart(file->ToPart());
 			if(response_json <> Nil) {
 				file_json := response_json->Get("file");
 				if(file_json <> Nil) {
+					if(HasName(file_json)) {
 					return GeminiFile->New(file_json);
+				};
+				SetLastError("Unexpected response: the reply names no resource");
 				};
 				SetLastError("Response holds no file");
 			};
@@ -5798,7 +8789,10 @@ content->AddPart(file->ToPart());
 			name := ResourceName("files", file_name);
 			response_json := GetJson("/v1beta/{$name}", key);
 			if(response_json <> Nil) {
-				return GeminiFile->New(response_json);
+				if(HasName(response_json)) {
+					return GeminiFile->New(response_json);
+				};
+				SetLastError("Unexpected response: the reply names no resource");
 			};
 
 			return Nil;
@@ -5976,7 +8970,10 @@ item := CachedContent->Create(request, 3600, "manual", key);
 
 			response_json := PostJson("/v1beta/cachedContents", body_json, key);
 			if(response_json <> Nil) {
-				return CachedContentItem->New(response_json);
+				if(HasName(response_json)) {
+					return CachedContentItem->New(response_json);
+				};
+				SetLastError("Unexpected response: the reply names no resource");
 			};
 
 			return Nil;
@@ -6020,7 +9017,10 @@ item := CachedContent->UpdateExpireTime(item->GetName(), "2027-01-01T12:00:00Z",
 			name := ResourceName("cachedContents", cache_name);
 			response_json := PatchJson("/v1beta/{$name}", body_json, key);
 			if(response_json <> Nil) {
-				return CachedContentItem->New(response_json);
+				if(HasName(response_json)) {
+					return CachedContentItem->New(response_json);
+				};
+				SetLastError("Unexpected response: the reply names no resource");
 			};
 
 			return Nil;
@@ -6075,6 +9075,10 @@ item := CachedContent->UpdateExpireTime(item->GetName(), "2027-01-01T12:00:00Z",
 			if(response_json = Nil) {
 				return Nil;
 			};
+			if(<>HasName(response_json)) {
+				SetLastError("Unexpected response: the reply names no cached content");
+				return Nil;
+			};
 
 			return CachedContentItem->New(response_json);
 		}
@@ -6098,7 +9102,10 @@ item := CachedContent->UpdateExpireTime(item->GetName(), "2027-01-01T12:00:00Z",
 			name := ResourceName("cachedContents", cache_name);
 			response_json := GetJson("/v1beta/{$name}", key);
 			if(response_json <> Nil) {
-				return CachedContentItem->New(response_json);
+				if(HasName(response_json)) {
+					return CachedContentItem->New(response_json);
+				};
+				SetLastError("Unexpected response: the reply names no resource");
 			};
 
 			return Nil;
@@ -7828,6 +10835,24 @@ interaction := Interaction->New(JsonParser->TextToElement("{\"id\":\"v1_1\",\"st
 		}
 
 		#~
+		Reads an interaction from the body of a reply: the body is held to the kinds of a Gemini resource (counts whole, a usage whole,
+		ids and words text), and its steps to the rules of an interaction
+		@param body response body
+		@return the interaction, or Nil on a body that is not one (see EndPoint->GetLastError)
+		~#
+		function : ParseInteraction(body : String) ~ Interaction {
+			response_json := ParseBody(body);
+			if(response_json = Nil) {
+				return Nil;
+			};
+			if(<>Usable(response_json)) {
+				return Nil;
+			};
+
+			return Interaction->New(response_json);
+		}
+
+		#~
 		Creates an interaction
 		@param request request
 		@param key API key
@@ -7836,6 +10861,10 @@ interaction := Interaction->New(JsonParser->TextToElement("{\"id\":\"v1_1\",\"st
 		function : Create(request : InteractionRequest, key : String) ~ Interaction {
 			response_json := PostJson("/v1beta/interactions", request->ToJson(false), key);
 			if(response_json <> Nil) {
+				if(<>Usable(response_json)) {
+					return Nil;
+				};
+
 				return Interaction->New(response_json);
 			};
 
@@ -7860,7 +10889,48 @@ reply := stream->GetInteraction();
 				return Nil;
 			};
 
-			return InteractionStream->New(events);
+			stream := InteractionStream->New(events);
+			stream->Guard(key);
+			return stream;
+		}
+
+		# a step that cannot be used is an error, not a step the caller trips over
+		function : Usable(response_json : JsonElement) ~ Bool {
+			# the words of an interaction are text
+			member := System.Utility.RowShape->Misfit(response_json, "id?:s,status?:s,role?:s,model?:s,previous_interaction_id?:s");
+			if(member <> Nil) {
+				SetLastError("The interaction's '{$member}' is not of its kind");
+				return false;
+			};
+			# steps of another kind are not steps left out
+			if(<>ReplyCheck->OptionalKind(response_json, "steps", JsonElement->JsonType->ARRAY)) {
+				SetLastError("The interaction's steps are not a list");
+				return false;
+			};
+			steps_json := JsonArray(response_json, "steps");
+			if(steps_json <> Nil) {
+				each(s : steps_json->Size()) {
+					if(steps_json->Get(s)->GetType() <> JsonElement->JsonType->OBJECT) {
+						SetLastError("The interaction held a step that is not an object");
+						return false;
+					};
+				};
+			};
+			if(ReplyCheck->SharesCallId(JsonArray(response_json, "steps"))) {
+				SetLastError("The interaction held two calls with one ID");
+				return false;
+			};
+
+			if(steps_json <> Nil) {
+				for(i := 0; i < steps_json->Size(); i += 1;) {
+					if(<>ReplyCheck->Listed(steps_json->Get(i))) {
+						SetLastError("The interaction held a step that cannot be used");
+						return false;
+					};
+				};
+			};
+
+			return true;
 		}
 
 		#~
@@ -7876,6 +10946,10 @@ reply := Interaction->Get(id, key);
 		function : Get(id : String, key : String) ~ Interaction {
 			response_json := GetJson("/v1beta/interactions/{$id}", key);
 			if(response_json <> Nil) {
+				if(<>Usable(response_json)) {
+					return Nil;
+				};
+
 				return Interaction->New(response_json);
 			};
 
@@ -8083,6 +11157,9 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 			if(usage_json = Nil) {
 				return Nil;
 			};
+			if(usage_json->IsNull()) {
+				return Nil;
+			};
 
 			return UsageMetadata->New(usage_json);
 		}
@@ -8100,28 +11177,212 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 	class : private : InteractionStep {
 		@index : Int;
 		@start : JsonElement;
+		# the items of the output or the summary so far, and the run of text after them
+		@items : Vector<JsonElement>;
+		@annotations : Vector<JsonElement>;
 		@text : String;
 		@arguments : String;
-		@summary : String;
 		@signature : String;
+		@stopped : Bool;
 
 		New(index : Int, start : JsonElement) {
 			@index := index;
 			@start := start;
 			@text := "";
 			@arguments := "";
-			@summary := "";
+			@items := Vector->New()<JsonElement>;
+			@annotations := Vector->New()<JsonElement>;
+
+			# what the start already carries is part of the reply
+			type := EndPoint->JsonString(start, "type");
+			@signature := EndPoint->JsonString(start, "signature");
+			if(type <> Nil) {
+				items_json : JsonElement := Nil;
+				if(type->Equals("model_output")) {
+					items_json := EndPoint->JsonArray(start, "content");
+				}
+				else if(type->Equals("thought")) {
+					items_json := EndPoint->JsonArray(start, "summary");
+				};
+				if(items_json <> Nil) {
+					for(i := 0; i < items_json->Size(); i += 1;) {
+						@items->AddBack(items_json->Get(i));
+					};
+				};
+			};
+		}
+
+		# whether a delta of this kind belongs to this step
+		method : public : Takes(delta_json : JsonElement) ~ Bool {
+			kind := EndPoint->JsonString(delta_json, "type");
+			type := EndPoint->JsonString(@start, "type");
+			if(kind = Nil | type = Nil) {
+				return false;
+			};
+			if(kind->Equals("text")) {
+				return type->Equals("model_output");
+			};
+			if(kind->Equals("thought_summary")) {
+				return type->Equals("thought");
+			};
+			if(kind->Equals("arguments_delta")) {
+				if(type->Equals("model_output") | type->Equals("thought")) {
+					return false;
+				};
+				# arguments that came whole with the start are not replaced by pieces that follow
+				if(@arguments->IsEmpty()) {
+					started_json := @start->Get("arguments");
+					if(started_json <> Nil) {
+						if(started_json->GetType() = JsonElement->JsonType->OBJECT & started_json->Size() > 0) {
+							return false;
+						};
+						if(started_json->GetType() = JsonElement->JsonType->ARRAY) {
+							return false;
+						};
+					};
+				};
+				return true;
+			};
+			# media is part of an output or a summary, and a call has neither
+			if(ReplyCheck->IsMediaKind(kind)) {
+				return <>type->Equals("function_call");
+			};
+			return true;
+		}
+
+		# puts the run of text with the items before it
+		method : private : FlushText() ~ Nil {
+			if(@text->IsEmpty()) {
+				return;
+			};
+
+			if(@items->Size() > 0) {
+				last_json : JsonElement := @items->Get(@items->Size() - 1);
+				held := EndPoint->JsonString(last_json, "text");
+				if(held <> Nil) {
+					joined := held + @text;
+					last_json->Insert("text", JsonElement->New(joined));
+					@text := "";
+					return;
+				};
+			};
+
+			item_json := EndPoint->NewObject();
+			item_json->Insert("type", "text");
+			item_json->Insert("text", @text);
+			@items->AddBack(item_json);
+			@text := "";
 		}
 
 		method : public : GetIndex() ~ Int {
 			return @index;
 		}
 
+		# the text a step began with, or Nil: the part of the reply that arrives with the start
+		method : public : InitialText() ~ String {
+			type := EndPoint->JsonString(@start, "type");
+			if(type = Nil) {
+				return Nil;
+			};
+			if(<>type->Equals("model_output")) {
+				return Nil;
+			};
+
+			items_json := EndPoint->JsonArray(@start, "content");
+			if(items_json = Nil) {
+				return Nil;
+			};
+			said := "";
+			for(i := 0; i < items_json->Size(); i += 1;) {
+				piece := EndPoint->JsonString(items_json->Get(i), "text");
+				if(piece <> Nil) {
+					said->Append(piece);
+				};
+			};
+
+			return said->IsEmpty() ? Nil : said;
+		}
+
 		# returns the output text a delta adds, or Nil
+		# whether a delta of a kind read here carries its piece
+		method : public : HasPiece(delta_json : JsonElement) ~ Bool {
+			# the kind is a name, and annotations are objects a citation can be read from
+			if(<>ReplyCheck->Named(delta_json, "type") | <>ReplyCheck->Citations(delta_json, "annotations")) {
+				return false;
+			};
+
+			type := EndPoint->JsonString(delta_json, "type");
+			if(type = Nil) {
+				return false;
+			};
+			if(<>System.Utility.RowShape->Fits(delta_json, System.Utility.RowShape->Members(InteractionStream->EventTable(), "delta:{$type}"))) {
+				return false;
+			};
+
+			member : String;
+			if(type->Equals("text")) {
+				member := "text";
+			}
+			else if(type->Equals("arguments_delta")) {
+				member := "arguments";
+			}
+			else if(type->Equals("thought_signature")) {
+				member := "signature";
+			}
+			else if(type->Equals("thought_summary")) {
+				# a summary may be an image; a text one carries its text
+				content := delta_json->Get("content");
+				if(content = Nil) {
+					return false;
+				};
+				if(content->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+				if(<>ReplyCheck->OptionalTexts(content, ["type", "text"])) {
+					return false;
+				};
+				kind := EndPoint->JsonString(content, "type");
+				if(kind <> Nil) {
+					if(ReplyCheck->IsMediaKind(kind)) {
+						return ReplyCheck->HasMedia(content);
+					};
+					if(<>kind->Equals("text")) {
+						return true;
+					};
+				};
+				text := content->Get("text");
+				if(text = Nil) {
+					return false;
+				};
+				return text->GetType() = JsonElement->JsonType->STRING;
+			}
+			else if(ReplyCheck->IsMediaKind(type)) {
+				return ReplyCheck->HasMedia(delta_json);
+			}
+			else {
+				return true;
+			};
+
+			piece := delta_json->Get(member);
+			if(piece = Nil) {
+				return false;
+			};
+
+			return piece->GetType() = JsonElement->JsonType->STRING;
+		}
+
 		method : public : Apply(delta_json : JsonElement) ~ String {
 			type := EndPoint->JsonString(delta_json, "type");
 			if(type = Nil) {
 				return Nil;
+			};
+
+			# annotations may come with any piece; a media piece keeps its own
+			sent_json := EndPoint->JsonArray(delta_json, "annotations");
+			if(sent_json <> Nil & <>ReplyCheck->IsMediaKind(type)) {
+				for(i := 0; i < sent_json->Size(); i += 1;) {
+					@annotations->AddBack(sent_json->Get(i));
+				};
 			};
 
 			if(type->Equals("text")) {
@@ -8138,25 +11399,93 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 				};
 			}
 			else if(type->Equals("thought_summary")) {
-				summary := EndPoint->JsonString(delta_json->Get("content"), "text");
+				content_json := delta_json->Get("content");
+				summary := EndPoint->JsonString(content_json, "text");
 				if(summary <> Nil) {
-					@summary->Append(summary);
+					@text->Append(summary);
+				}
+				else {
+					FlushText();
+					@items->AddBack(content_json);
 				};
 			}
 			else if(type->Equals("thought_signature")) {
 				@signature := EndPoint->JsonString(delta_json, "signature");
+			}
+			else if(type->Equals("image") | type->Equals("audio") | type->Equals("video") | type->Equals("document")) {
+				FlushText();
+				@items->AddBack(delta_json);
 			};
 
 			return Nil;
 		}
 
-		method : TextItems(text : String) ~ JsonElement {
-			item_json := EndPoint->NewObject();
-			item_json->Insert("type", "text");
-			item_json->Insert("text", text);
+		# false when arguments came in pieces and do not add up to an object
+		method : public : IsWhole() ~ Bool {
+			if(@arguments->IsEmpty()) {
+				# a call that took no pieces has its arguments from where it started
+				type := EndPoint->JsonString(@start, "type");
+				if(type <> Nil) {
+					if(type->Equals("function_call")) {
+						started_json := @start->Get("arguments");
+						return started_json <> Nil & started_json->GetType() = JsonElement->JsonType->OBJECT;
+					};
+				};
+				return true;
+			};
+
+			# model-generated text: a raw control character in a string is read, as the reply's
+			# framing stays strict
+			arguments_json := System.Utility.StrictJson->ParseLenient(@arguments);
+			return arguments_json <> Nil & arguments_json->GetType() = JsonElement->JsonType->OBJECT;
+		}
+
+		# the items put together, at least one of text, with the annotations on the last of them
+		method : private : Items() ~ JsonElement {
+			FlushText();
+			if(@items->Size() = 0) {
+				item_json := EndPoint->NewObject();
+				item_json->Insert("type", "text");
+				item_json->Insert("text", "");
+				@items->AddBack(item_json);
+			};
+
+			if(@annotations->Size() > 0) {
+				at := -1;
+				for(i := 0; i < @items->Size(); i += 1;) {
+					if(EndPoint->JsonString(@items->Get(i), "text") <> Nil) {
+						at := i;
+					};
+				};
+				# media alone has no text to carry them
+				if(at < 0) {
+					text_json := EndPoint->NewObject();
+					text_json->Insert("type", "text");
+					text_json->Insert("text", "");
+					@items->AddBack(text_json);
+					at := @items->Size() - 1;
+				};
+				if(at > -1) {
+					item_json : JsonElement := @items->Get(at);
+					all_json := EndPoint->NewArray();
+					held_json := EndPoint->JsonArray(item_json, "annotations");
+					if(held_json <> Nil) {
+						for(i := 0; i < held_json->Size(); i += 1;) {
+							all_json->Add(held_json->Get(i));
+						};
+					};
+					each(annotation_json in @annotations) {
+						all_json->Add(annotation_json);
+					};
+					item_json->Insert("annotations", all_json);
+					@annotations->Empty();
+				};
+			};
 
 			items_json := EndPoint->NewArray();
-			items_json->Add(item_json);
+			each(item_json in @items) {
+				items_json->Add(item_json);
+			};
 			return items_json;
 		}
 
@@ -8169,7 +11498,9 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 			step_json := EndPoint->NewObject();
 			step_json->Insert("type", type);
 			if(type->Equals("model_output")) {
-				step_json->Insert("content", TextItems(@text));
+				step_json->Insert("content", Items());
+				# annotations have gone to the content; a signature has nowhere else
+				AddSent(step_json);
 			}
 			else if(type->Equals("function_call")) {
 				name := EndPoint->JsonString(@start, "name");
@@ -8183,26 +11514,65 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 
 				arguments_json : JsonElement := Nil;
 				if(<>@arguments->IsEmpty()) {
-					arguments_json := JsonParser->TextToElement(@arguments);
+					arguments_json := System.Utility.StrictJson->ParseLenient(@arguments);
 				};
 				if(arguments_json = Nil) {
 					arguments_json := @start->Get("arguments");
 				};
 				if(arguments_json <> Nil) {
-					step_json->Insert("arguments", arguments_json);
+					if(<>arguments_json->IsNull()) {
+						step_json->Insert("arguments", arguments_json);
+					};
 				};
+				AddSent(step_json);
 			}
 			else if(type->Equals("thought")) {
 				if(@signature <> Nil) {
 					step_json->Insert("signature", @signature);
 				};
-				step_json->Insert("summary", TextItems(@summary));
+				step_json->Insert("summary", Items());
 			}
 			else {
-				return @start;
+				# a kind not put together here is kept as it started, with what was sent for it
+				if(@arguments->IsEmpty() & @annotations->IsEmpty() & @signature = Nil) {
+					return @start;
+				};
+
+				names := @start->GetNames();
+				each(i : names) {
+					member := names->Get(i);
+					step_json->Insert(member, @start->Get(member));
+				};
+				if(<>@arguments->IsEmpty()) {
+					step_json->Insert("arguments", System.Utility.StrictJson->ParseLenient(@arguments));
+				};
+				AddSent(step_json);
 			};
 
 			return step_json;
+		}
+
+		# the signature and the annotations of a step that holds no content of its own
+		method : private : AddSent(step_json : JsonElement) ~ Nil {
+			if(@signature <> Nil) {
+				step_json->Insert("signature", @signature);
+			};
+
+			if(<>@annotations->IsEmpty()) {
+				all_json := EndPoint->NewArray();
+				each(annotation_json in @annotations) {
+					all_json->Add(annotation_json);
+				};
+				step_json->Insert("annotations", all_json);
+			};
+		}
+
+		method : public : IsStopped() ~ Bool {
+			return @stopped;
+		}
+
+		method : public : Stop() ~ Nil {
+			@stopped := true;
 		}
 	}
 
@@ -8211,10 +11581,12 @@ reply->GetUsage()->GetTotalTokens()->PrintLine();
 
 	When the interaction is complete: after the interaction.completed event the rest
 	of a chunked body, or of one of a declared length, is read (and its events
-	skipped) for at most ContentStream->Tail->TAIL_BYTES bytes and TAIL_MS
-	milliseconds, so a body cut short within them fails the interaction. A server
-	that keeps the body open longer ends the read there, and a body that runs to
-	the close is not read on at all, as its end cannot show a cut.
+	skipped) to its declared end, so a body cut short, or one carrying an error event,
+	fails the interaction. That read may take as long as the HTTPS client's read
+	timeout (SSEStream->SetTailTimeout) and pass SSEStream->Limit->FRAMED_TAIL_BYTES
+	bytes; a body whose end has not come by then fails the interaction. A body that
+	runs to the close is read on only for ContentStream->Tail->TAIL_BYTES bytes and
+	ContentStream->Tail->CLOSE_MS milliseconds (300), as its end cannot show a cut.
 
 ```
 stream := Interaction->Stream(request, key);
@@ -8225,19 +11597,66 @@ reply := stream->GetInteraction();
 ```
 	~#
 	class InteractionStream {
+		#~
+		What a streamed interaction is made of, as rows of "kind|member:kinds,member?:kinds" (see
+		System.Utility.RowShape): the events (by event_type), the steps (by type) and the deltas of a step (by type).
+		An event, a step or a delta of a kind in the table that lacks a member that is not marked, or has one of
+		another kind, fails the stream. An event of a kind that is not in the table, which names its kind, is
+		let by, as kinds are added; one that names none and has members is not. The tests go through this table
+		@return the rows, each beginning "event:", "step:" or "delta:"
+		@hidden
+		~#
+		function : EventTable() ~ String[] {
+			return ["event:interaction.created|interaction:o",
+				"event:interaction.status_update|interaction_id?:s,status:s",
+				"event:interaction.completed|interaction:o",
+				"event:step.start|index:n,step:o",
+				"event:step.delta|index:n,delta:o",
+				"event:step.stop|index:n",
+				"event:error|",
+				"step:function_call|id:s,name:s,arguments?:o,signature?:s",
+				"step:model_output|content?:a,signature?:s",
+				"step:thought|summary?:a,signature?:s",
+				"delta:text|text:s,annotations?:a",
+				"delta:thought_summary|content:o",
+				"delta:arguments_delta|arguments:s",
+				"delta:thought_signature|signature:s",
+				"delta:image|data/uri:s,mime_type?:s",
+				"delta:audio|data/uri:s,mime_type?:s",
+				"delta:video|data/uri:s,mime_type?:s",
+				"delta:document|data/uri:s,mime_type?:s"];
+		}
+
+		@key : String;
 		@events : SSEStream;
 		@steps : Vector<InteractionStep>;
+		@said : String;    # the end of the text so far, see EndPoint->PieceTail
 		@pending : String;
 		@finished : Bool;
 		@failed : Bool;
 		@completed : JsonElement;
 		@interaction : Interaction;
+		@id : String;      # of the interaction, when it was announced
+		@named : String;   # the interaction that a status of its own named before any event announced the interaction: the announcement says the same
+		@began_json : JsonElement;   # the other members it was announced with (its model, say), which its end carries on
+		@told : String;  # the status an event of its own gave the interaction when it was a final one, which the end must say too
+		@began_usage : JsonElement;  # the usage it was announced with, which what the end says joins (the counts only go up)
+
+		# the key of the request this stream answers, struck from an error part way through
+		#~
+		@hidden
+		~#
+		method : public : Guard(key : String) ~ Nil {
+			@key := key;
+		}
 
 		#~
 		@hidden
 		~#
 		New(events : SSEStream) {
 			@events := events;
+			# what may follow the completed interaction: a ping, nothing that carries content (see TailPolicy)
+			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->INTERACTIONS));
 			@steps := Vector->New()<InteractionStep>;
 		}
 
@@ -8258,6 +11677,18 @@ while(stream->HasNext()) { stream->Next()->Print(); };
 			while(@events->HasNext()) {
 				event := @events->Next();
 				text := Apply(event->GetData());
+				# an event named for an error is one, whatever its data says
+				# and so is data that says it is one, by what it holds or by the kind it names, in
+				# any of the shapes the shared check knows (an array of events, a "type" that names a failure)
+				if(<>@failed & (event->GetEvent()->Equals("error") | event->GetEvent()->EndsWith(".failed") | Web.HTTP.WebCommon->IsErrorJson(event->GetData()))) {
+					@failed := true;
+					EndPoint->SetLastError("The stream reported an error");
+				};
+				# one that was given a name has to carry what that name promises
+				if(<>@failed & ReplyCheck->Lost(event, "event_type")) {
+					@failed := true;
+					EndPoint->SetLastError("The stream held an event with no data");
+				};
 				if(@failed | @completed <> Nil) {
 					break;
 				};
@@ -8327,38 +11758,275 @@ stream->Close();
 				return Nil;
 			};
 
-			event_json := JsonParser->TextToElement(data);
-			if(event_json = Nil) {
+			event_json := System.Utility.StrictJson->Parse(data);
+			if(event_json = Nil | event_json->GetType() <> JsonElement->JsonType->OBJECT) {
 				if(data->Trim()->Size() > 0) {
 					@failed := true;
-					EndPoint->SetLastError("Unable to parse a stream event");
+					EndPoint->SetLastError(System.Utility.StrictJson->Repeated(data) ?? "Unable to parse a stream event");
 				};
 				return Nil;
 			};
 
+			event_json := EndPoint->Clean(event_json, @key);
+
+			# an event of an unknown kind is skipped, but one with no kind must carry nothing
+			if(<>ReplyCheck->OptionalTexts(event_json, ["event_type"])) {
+				Unread();
+				return Nil;
+			};
 			type := EndPoint->JsonString(event_json, "event_type");
+			# an event that does not say what it is may have been a step, a piece of one or the interaction: it is no
+			# event to skip (an event of a kind added later says its kind)
 			if(type = Nil) {
+				# one with nothing in it at all (a keep-alive) carried nothing
+				if(event_json->Size() > 0) {
+					Unread();
+				};
 				return Nil;
 			};
 
-			if(type->Equals("step.start")) {
-				@steps->AddBack(InteractionStep->New(EndPoint->JsonInt(event_json, "index"), event_json->Get("step")));
+			# an event of another kind that carries an error is reporting one
+			if(<>type->Equals("error")) {
+				own_json := event_json->Get("error");
+				if(own_json <> Nil) {
+					if(<>own_json->IsNull()) {
+						@failed := true;
+						EndPoint->SetLastError(EndPoint->StrikeMessage(EndPoint->ErrorText(own_json), @key));
+						return Nil;
+					};
+				};
+			};
+
+			# an event of a kind in the table carries what its row says
+			if(<>System.Utility.RowShape->Fits(event_json, System.Utility.RowShape->Members(InteractionStream->EventTable(), "event:{$type}"))) {
+				Unread();
+				return Nil;
+			};
+
+			if(type->Equals("interaction.created")) {
+				if(<>ReplyCheck->OptionalKind(event_json, "interaction", JsonElement->JsonType->OBJECT)) {
+					Unread();
+					return Nil;
+				};
+				created_json := ReplyCheck->Member(event_json, "interaction", JsonElement->JsonType->OBJECT);
+				if(created_json = Nil) {
+					# the event is of an interaction, and says which
+					Unread();
+					return Nil;
+				};
+				if(created_json <> Nil) {
+					if(<>ReplyCheck->OptionalTexts(created_json, ["id"])) {
+						Unread();
+						return Nil;
+					};
+					created := EndPoint->JsonString(created_json, "id");
+					# a stream is of one interaction: another one created in it, or an empty ID in
+					# the place of the one given, is not the same stream
+					if(created <> Nil) {
+						if(@id <> Nil & @id->Size() > 0) {
+							if(<>@id->Equals(created)) {
+								Unread();
+								return Nil;
+							};
+						};
+						if(@named <> Nil & created->Size() > 0) {
+							if(<>@named->Equals(created)) {
+								Unread();
+								return Nil;
+							};
+						};
+						if(created->Size() > 0) {
+							@id := created;
+						};
+					};
+					# what else it was announced with is the end's too, said again the same or left out
+					if(@began_json = Nil) {
+						@began_json := EndPoint->NewObject();
+					};
+					# the counts it was announced with are the reply's too: kept, and joined with what the end says
+					if(<>ReplyCheck->Usage(created_json, "usage")) {
+						Unread();
+						return Nil;
+					};
+					announced_usage := created_json->Get("usage");
+					if(announced_usage <> Nil) {
+						if(<>announced_usage->IsNull()) {
+							@began_usage := System.Utility.JsonUnion->Join(@began_usage, announced_usage, true);
+							if(@began_usage = Nil) {
+								Unread();
+								return Nil;
+							};
+						};
+					};
+					announced_names := created_json->GetNames();
+					each(a : announced_names) {
+						announced_name := announced_names->Get(a);
+						announced_value := created_json->Get(announced_name);
+						if(IsProgress(announced_name) | announced_value->IsNull()) {
+							continue;
+						};
+						held_value := @began_json->Get(announced_name);
+						if(held_value <> Nil) {
+							if(<>System.Utility.JsonSame->Equal(held_value, announced_value)) {
+								Unread();
+								return Nil;
+							};
+						};
+						@began_json->Insert(announced_name, announced_value);
+					};
+				};
+			}
+			else if(type->Equals("interaction.status_update")) {
+				# a status that is told on its own names the interaction it is of: the one this stream is of
+				named := EndPoint->JsonString(event_json, "interaction_id");
+				if(@id <> Nil & @id->Size() > 0 & named <> Nil) {
+					if(<>@id->Equals(named)) {
+						Unread();
+						return Nil;
+					};
+				}
+				else if(named <> Nil & named->Size() > 0) {
+					# no event has announced the interaction yet: what is said of it now is held to what announces it
+					if(@named <> Nil) {
+						if(<>@named->Equals(named)) {
+							Unread();
+							return Nil;
+						};
+					};
+					@named := named;
+				};
+				# in_progress and requires_action are the statuses of an interaction under way; completed and incomplete are
+				# ones it may end with (the end must say the same); any other (failed, cancelled, a word nobody defined) is a
+				# failure that the stream must not outlive
+				told := EndPoint->JsonString(event_json, "status");
+				if(told <> Nil) {
+					if(told->Equals("completed") | told->Equals("incomplete")) {
+						if(@told <> Nil & <>@told->Equals(told)) {
+							Unread();
+							return Nil;
+						};
+						@told := told;
+					}
+					else if(<>(told->Equals("in_progress") | told->Equals("requires_action"))) {
+						@failed := true;
+						EndPoint->SetLastError(EndPoint->StrikeMessage("The interaction was reported as '{$told}'", @key));
+						return Nil;
+					}
+					else if(@told <> Nil) {
+						# it was said to be over, and is said to be under way again
+						Unread();
+						return Nil;
+					};
+				};
+			}
+			else if(type->Equals("step.stop")) {
+				# it must say where it is, and end a step that is open there
+				if(<>HasIndex(event_json)) {
+					return Nil;
+				};
+				stopped := Step(EndPoint->JsonInt(event_json, "index"));
+				if(stopped = Nil) {
+					Unread();
+				}
+				else if(stopped->IsStopped()) {
+					Unread();
+				}
+				else {
+					stopped->Stop();
+				};
+			}
+			else if(type->Equals("step.start")) {
+				start_json := event_json->Get("step");
+				if(<>IsObjectMember(start_json)) {
+					return Nil;
+				};
+				# a step with no kind, place or name would lose what is added to it
+				if(<>IsStart(event_json, start_json)) {
+					return Nil;
+				};
+				step_at := EndPoint->JsonInt(event_json, "index");
+				began := InteractionStep->New(step_at, start_json);
+				# the steps are kept in the order of their indices, which is the order of the interaction, whatever order
+				# they began in
+				placed := Vector->New()<InteractionStep>;
+				inserted := false;
+				each(earlier in @steps) {
+					if(<>inserted & earlier->GetIndex() > step_at) {
+						placed->AddBack(began);
+						inserted := true;
+					};
+					placed->AddBack(earlier);
+				};
+				if(<>inserted) {
+					placed->AddBack(began);
+				};
+				@steps := placed;
+				# the text a step begins with is read before the pieces that follow it
+				opening := began->InitialText();
+				if(opening <> Nil) {
+					told : String := opening;
+					if(@said <> Nil) {
+						told := @said + opening;
+					};
+					if(EndPoint->Spells(told, @key)) {
+						@failed := true;
+						EndPoint->SetLastError("The stream spelled out the API key across its pieces and was stopped");
+						return Nil;
+					};
+					@said := EndPoint->PieceTail(told, @key);
+					return opening;
+				};
 			}
 			else if(type->Equals("step.delta")) {
+				if(<>HasIndex(event_json)) {
+					return Nil;
+				};
 				step := Step(EndPoint->JsonInt(event_json, "index"));
 				delta_json := event_json->Get("delta");
-				if(step <> Nil & delta_json <> Nil) {
-					return step->Apply(delta_json);
+				if(<>IsObjectMember(delta_json)) {
+					return Nil;
+				};
+				# a piece that is lost leaves a reply that reads as whole
+				if(step = Nil) {
+					@failed := true;
+					EndPoint->SetLastError("Unable to parse a stream event");
+				}
+				else if(step->IsStopped() | <>step->HasPiece(delta_json) | <>step->Takes(delta_json)) {
+					@failed := true;
+					EndPoint->SetLastError("Unable to parse a stream event");
+				}
+				else {
+					words := step->Apply(delta_json);
+					if(words <> Nil) {
+						said : String := words;
+						if(@said <> Nil) {
+							said := @said + words;
+						};
+						if(EndPoint->Spells(said, @key)) {
+							@failed := true;
+							EndPoint->SetLastError("The stream spelled out the API key across its pieces and was stopped");
+							return Nil;
+						};
+						@said := EndPoint->PieceTail(said, @key);
+					};
+					return words;
 				};
 			}
 			else if(type->Equals("interaction.completed")) {
-				@completed := event_json->Get("interaction");
+				completed_json := event_json->Get("interaction");
+				if(<>IsObjectMember(completed_json)) {
+					return Nil;
+				};
+				if(<>IsCompleted(completed_json)) {
+					return Nil;
+				};
+				@completed := completed_json;
 			}
 			else if(type->Equals("error")) {
 				@failed := true;
 				error_json := event_json->Get("error");
 				if(error_json <> Nil) {
-					EndPoint->SetLastError(EndPoint->ErrorText(error_json));
+					EndPoint->SetLastError(EndPoint->StrikeMessage(EndPoint->ErrorText(error_json), @key));
 				}
 				else {
 					EndPoint->SetLastError("The stream reported an error");
@@ -8368,17 +12036,183 @@ stream->Close();
 			return Nil;
 		}
 
+		# the members of an interaction that are its progress and not what it is: the end says them in its own way
+		function : private : IsProgress(name : String) ~ Bool {
+			return name->Equals("id") | name->Equals("status") | name->Equals("steps") | name->Equals("updated") | name->Equals("usage") |
+				name->Equals("error");
+		}
+
+		# whether a member an event must carry is an object; a stream that sends otherwise fails
+		method : private : IsObjectMember(member : JsonElement) ~ Bool {
+			if(member <> Nil) {
+				if(member->GetType() = JsonElement->JsonType->OBJECT) {
+					return true;
+				};
+			};
+
+			@failed := true;
+			EndPoint->SetLastError("Unable to parse a stream event");
+			return false;
+		}
+
+		method : private : HasIndex(event_json : JsonElement) ~ Bool {
+			index_json := event_json->Get("index");
+			if(index_json <> Nil) {
+				if(ReplyCheck->IsIndex(index_json)) {
+					return true;
+				};
+			};
+
+			@failed := true;
+			EndPoint->SetLastError("Unable to parse a stream event");
+			return false;
+		}
+
+		method : private : IsStart(event_json : JsonElement, start_json : JsonElement) ~ Bool {
+			if(<>HasIndex(event_json)) {
+				return false;
+			};
+
+			# two steps in one place: what follows would all go to the first
+			if(Step(EndPoint->JsonInt(event_json, "index")) <> Nil | <>ReplyCheck->Step(start_json)) {
+				Unread();
+				return false;
+			};
+
+			# two calls with one ID cannot each be answered
+			if("function_call"->Equals(EndPoint->JsonString(start_json, "type"))) {
+				id := EndPoint->JsonString(start_json, "id");
+				if(id <> Nil) {
+					each(step in @steps) {
+						held_json := step->ToJson();
+						if("function_call"->Equals(EndPoint->JsonString(held_json, "type")) & id->Equals(EndPoint->JsonString(held_json, "id"))) {
+							Unread();
+							return false;
+						};
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# whether the resource of an interaction.completed event can be handed out. An
+		# interaction waiting on its calls, or cut short by a limit, has completed
+		method : private : IsCompleted(completed_json : JsonElement) ~ Bool {
+			if(<>ReplyCheck->OptionalTexts(completed_json, ["id", "model", "agent", "status"]) |
+					<>ReplyCheck->Usage(completed_json, "usage") | <>ReplyCheck->Objects(completed_json, "steps") |
+					<>ReplyCheck->OptionalKind(completed_json, "steps", JsonElement->JsonType->ARRAY) |
+					ReplyCheck->SharesCallId(EndPoint->JsonArray(completed_json, "steps"))) {
+				Unread();
+				return false;
+			};
+
+			id := EndPoint->JsonString(completed_json, "id");
+			if(id <> Nil & @id <> Nil) {
+				if(id->Size() > 0 & @id->Size() > 0 & <>id->Equals(@id)) {
+					Unread();
+					return false;
+				};
+			};
+			if(id <> Nil & @named <> Nil) {
+				if(id->Size() > 0 & <>id->Equals(@named)) {
+					Unread();
+					return false;
+				};
+			};
+
+			# the event says the interaction is complete, and its status says the same, exactly: "completed", or
+			# "requires_action" and "incomplete" for one waiting on its calls or cut short by a limit. Failed,
+			# cancelled, in progress, a word nobody defined, or no status at all, is not that
+			status := EndPoint->JsonString(completed_json, "status");
+			if(status = Nil) {
+				Unread();
+				return false;
+			};
+			if(@told <> Nil) {
+				if(<>@told->Equals(status)) {
+					Unread();
+					return false;
+				};
+			};
+			if(<>(status->Equals("completed") | status->Equals("requires_action") | status->Equals("incomplete"))) {
+				@failed := true;
+				message := "The interaction ended with status '{$status}'";
+				if(ReplyCheck->Holds(completed_json, "error")) {
+					error_text := EndPoint->ErrorText(completed_json->Get("error"));
+					message += ": {$error_text}";
+				};
+				EndPoint->SetLastError(EndPoint->StrikeMessage(message, @key));
+				return false;
+			};
+
+			# an error of its own is one, a status of 'completed' notwithstanding
+			own_json := completed_json->Get("error");
+			if(own_json <> Nil) {
+				if(<>own_json->IsNull()) {
+					@failed := true;
+					error_text := EndPoint->ErrorText(own_json);
+					EndPoint->SetLastError(EndPoint->StrikeMessage("The interaction carried an error: {$error_text}", @key));
+					return false;
+				};
+			};
+
+			# steps listed beside streamed ones are the same steps: a call that only the list holds
+			# would be lost, and a list that is empty beside steps that streamed says there were none
+			listed_json := EndPoint->JsonArray(completed_json, "steps");
+			if(listed_json <> Nil & <>@steps->IsEmpty()) {
+				agrees := listed_json->Size() = @steps->Size();
+				# the listed steps are held to what a step is, as when nothing streamed
+				for(i := 0; agrees & i < listed_json->Size(); i += 1;) {
+					agrees := ReplyCheck->Listed(listed_json->Get(i));
+				};
+				for(i := 0; agrees & i < @steps->Size(); i += 1;) {
+					kind := EndPoint->JsonString(@steps->Get(i)->ToJson(), "type");
+					listed_kind := EndPoint->JsonString(listed_json->Get(i), "type");
+					if(kind <> Nil & listed_kind <> Nil) {
+						agrees := kind->Equals(listed_kind);
+					};
+					if(agrees) {
+						agrees := ReplyCheck->SameStep(@steps->Get(i)->ToJson(), listed_json->Get(i));
+					};
+				};
+				if(<>agrees) {
+					@failed := true;
+					EndPoint->SetLastError("The completed interaction's steps are not the ones that were streamed");
+					return false;
+				};
+			};
+
+			# steps listed only here are the reply, and are held to what streamed ones are
+			steps_json := EndPoint->JsonArray(completed_json, "steps");
+			if(steps_json <> Nil & @steps->IsEmpty()) {
+				for(i := 0; i < steps_json->Size(); i += 1;) {
+					if(<>ReplyCheck->Listed(steps_json->Get(i))) {
+						Unread();
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		method : private : Unread() ~ Nil {
+			@failed := true;
+			EndPoint->SetLastError("Unable to parse a stream event");
+		}
+
 		method : Finish(read_rest : Bool) ~ Nil {
 			if(@finished) {
 				return;
 			};
 			@finished := true;
 
-			# the completed event is not the end of a framed body: read the rest, within the
-			# tail limits, to see that it ends whole
-			if(read_rest & <>@failed & @completed <> Nil & @events->IsFramed()) {
-				@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), ContentStream->Tail->TAIL_MS->As(Int));
-				@events->Drain();
+			# the completed event is not the end of a framed body: read the rest, to its
+			# declared end, to see that it ends whole
+			if(read_rest & <>@failed & @completed <> Nil) {
+				@events->SetTail(ContentStream->Tail->TAIL_BYTES->As(Int), ContentStream->Tail->CLOSE_MS->As(Int));
+				@events->FinishBody();
 			};
 			@events->Close();
 
@@ -8391,15 +12225,41 @@ stream->Close();
 				@failed := true;
 				message := "The stream ended before the interaction was complete";
 				if(reason <> Nil) {
-					message += ": " + reason;
+					message += ": " + EndPoint->StrikeMessage(reason, @key);
 				};
 				EndPoint->SetLastError(message);
 				return;
 			};
 
+			# the steps streamed are the steps 0 up with none left out: a gap in the indices is a step that did not arrive
+			each(i : @steps) {
+				if(@steps->Get(i)->GetIndex() <> i) {
+					@failed := true;
+					EndPoint->SetLastError("The stream's steps are not numbered from 0 with none missing");
+					return;
+				};
+			};
+
 			steps_json := EndPoint->NewArray();
 			each(step in @steps) {
+				if(<>step->IsWhole()) {
+					@failed := true;
+					EndPoint->SetLastError("The stream ended with a function call's arguments incomplete");
+					return;
+				};
+				# a step that was started and never stopped may have lost its end
+				if(<>step->IsStopped()) {
+					@failed := true;
+					EndPoint->SetLastError("The stream completed with a step that was never stopped");
+					return;
+				};
 				steps_json->Add(step->ToJson());
+			};
+
+			# a server may stream no steps and list them when it completes
+			listed_json := EndPoint->JsonArray(@completed, "steps");
+			if(listed_json <> Nil & @steps->IsEmpty()) {
+				steps_json := listed_json;
 			};
 
 			interaction_json := EndPoint->NewObject();
@@ -8410,7 +12270,64 @@ stream->Close();
 				};
 			};
 			interaction_json->Insert("steps", steps_json);
-			@interaction := Interaction->New(interaction_json);
+			# the usage it was announced with and the usage its end gives are one usage: the counts of the end are the same or
+			# more, and a count the end does not give is the one it was announced with
+			if(@began_usage <> Nil) {
+				ended_usage := interaction_json->Get("usage");
+				if(ended_usage = Nil) {
+					interaction_json->Insert("usage", @began_usage);
+				}
+				else if(ended_usage->IsNull()) {
+					interaction_json->Insert("usage", @began_usage);
+				}
+				else {
+					joined_usage := System.Utility.JsonUnion->Join(@began_usage, ended_usage, true);
+					if(joined_usage = Nil) {
+						@failed := true;
+						EndPoint->SetLastError("The completed interaction's usage says less than the usage it was created with");
+						return;
+					};
+					interaction_json->Insert("usage", joined_usage);
+				};
+			};
+			# the interaction that was announced is the one that completed, whether or not its end says which
+			if(@id <> Nil) {
+				if(@id->Size() > 0) {
+					named := EndPoint->JsonString(interaction_json, "id");
+					if(named = Nil | named->Size() = 0) {
+						interaction_json->Insert("id", @id);
+					};
+				};
+			};
+			# what it was announced with that its end leaves out is carried to it; one that it says another way is not the
+			# interaction that began
+			if(@began_json <> Nil) {
+				began_names := @began_json->GetNames();
+				each(b : began_names) {
+					began_name := began_names->Get(b);
+					ended_value := interaction_json->Get(began_name);
+					if(ended_value = Nil) {
+						interaction_json->Insert(began_name, @began_json->Get(began_name));
+					}
+					else if(ended_value->IsNull()) {
+						interaction_json->Insert(began_name, @began_json->Get(began_name));
+					}
+					else if(<>System.Utility.JsonSame->Equal(@began_json->Get(began_name), ended_value)) {
+						@failed := true;
+						EndPoint->SetLastError("The interaction that completed says '{$began_name}' another way than the one that was created");
+						return;
+					};
+				};
+			};
+			# again, over the whole: a function call's arguments and a thought come in pieces
+			interaction := Interaction->New(EndPoint->Clean(interaction_json, @key));
+			# the text and the thoughts are read joined across the steps, where halves of the key meet
+			if(EndPoint->Spells(interaction->GetText(), @key) | EndPoint->Spells(interaction->GetThoughts(), @key)) {
+				@failed := true;
+				EndPoint->SetLastError("The stream spelled out the API key across its pieces and was stopped");
+				return;
+			};
+			@interaction := interaction;
 		}
 	}
 }
@@ -8550,7 +12467,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -8583,7 +12500,7 @@ each(result in results) {
 			if(response <> Nil) {
 				#response->GetContent()->ToString()->PrintLine();
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -8613,7 +12530,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return false;
@@ -8650,7 +12567,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -8663,6 +12580,65 @@ each(result in results) {
 				};
 
 				return Corpus->ParseQueryResults(response_json);
+			};
+
+			return Nil;
+		}
+
+		# why a relevant chunk of a query is not one, or Nil
+		function : private : ChunkFault(chunk_json : JsonElement) ~ String {
+			if(chunk_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "is not an object";
+			};
+			score_json := chunk_json->Get("chunkRelevanceScore");
+			if(score_json <> Nil) {
+				if(<>score_json->IsNull() & score_json->GetType() <> JsonElement->JsonType->NUMBER) {
+					return "has a 'chunkRelevanceScore' that is not a number";
+				};
+			};
+			inner_json := chunk_json->Get("chunk");
+			if(inner_json <> Nil) {
+				if(<>inner_json->IsNull()) {
+					if(inner_json->GetType() <> JsonElement->JsonType->OBJECT) {
+						return "has a 'chunk' that is not an object";
+					};
+					data_json := inner_json->Get("data");
+					if(data_json <> Nil) {
+						if(<>data_json->IsNull()) {
+							if(data_json->GetType() <> JsonElement->JsonType->OBJECT) {
+								return "has 'data' that is not an object";
+							};
+							text_json := data_json->Get("stringValue");
+							if(text_json <> Nil) {
+								if(<>text_json->IsNull() & text_json->GetType() <> JsonElement->JsonType->STRING) {
+									return "has a 'stringValue' that is not text";
+								};
+							};
+						};
+					};
+					metadata_json := inner_json->Get("customMetadata");
+					if(metadata_json <> Nil) {
+						if(<>metadata_json->IsNull()) {
+							if(metadata_json->GetType() <> JsonElement->JsonType->ARRAY) {
+								return "has a 'customMetadata' that is not a list";
+							};
+							each(m : metadata_json->Size()) {
+								entry_json := metadata_json->Get(m);
+								if(entry_json->GetType() <> JsonElement->JsonType->OBJECT) {
+									return "has a 'customMetadata' entry that is not an object";
+								};
+								key_json := entry_json->Get("key");
+								value_json := entry_json->Get("stringValue");
+								if(key_json = Nil | value_json = Nil) {
+									return "has a 'customMetadata' entry that has no 'key' or no 'stringValue' (a number or a list of text cannot be held)";
+								};
+								if(key_json->GetType() <> JsonElement->JsonType->STRING | value_json->GetType() <> JsonElement->JsonType->STRING) {
+									return "has a 'customMetadata' entry whose 'key' or 'stringValue' is not text";
+								};
+							};
+						};
+					};
+				};
 			};
 
 			return Nil;
@@ -8685,12 +12661,31 @@ each(result in results) {
 			if(chunks_array_json = Nil) {
 				return relevance_results;
 			};
+			if(chunks_array_json->IsNull()) {
+				return relevance_results;
+			};
+
+			# a result is read as it is made: a list of chunks, each an object with a score that is a number (one left out is
+			# a score of 0, as the API leaves out a zero), a text that is text, and metadata of text
+			if(chunks_array_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				SetLastError("Unexpected response: the 'relevantChunks' of the query are not a list");
+				return Nil;
+			};
+			each(i : chunks_array_json->Size()) {
+				fault := ChunkFault(chunks_array_json->Get(i));
+				if(fault <> Nil) {
+					SetLastError("Unexpected response: relevant chunk {$i} " + fault);
+					return Nil;
+				};
+			};
 
 			each(chunk_json in chunks_array_json) {
 				relevance_score := 0.0;
 				score_json := chunk_json->Get("chunkRelevanceScore");
 				if(score_json <> Nil) {
-					relevance_score := score_json->GetFloat();
+					if(<>score_json->IsNull()) {
+						relevance_score := score_json->GetFloat();
+					};
 				};
 
 				# The parser decodes a string's JSON escapes, so GetString() is the
@@ -8813,7 +12808,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -8865,7 +12860,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -8898,7 +12893,7 @@ each(result in results) {
 			if(response <> Nil) {
 				#response->GetContent()->ToString()->PrintLine();
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -8933,7 +12928,7 @@ each(result in results) {
 			if(response <> Nil) {
 
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -8960,7 +12955,7 @@ each(result in results) {
 							return Nil;
 						}
 						else {
-							response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+							response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 							if(response_json = Nil) {
 								"### Error: Unable to parse response ###"->ErrorLine();
 								return Nil;
@@ -9004,7 +12999,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return false;
@@ -9149,7 +13144,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -9182,7 +13177,7 @@ each(result in results) {
 			if(response <> Nil) {
 				#response->GetContent()->ToString()->PrintLine();
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -9213,7 +13208,7 @@ each(result in results) {
 
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return false;
@@ -9245,7 +13240,7 @@ each(result in results) {
 			response := HttpsClient->QuickGet(Url->New("https://generativelanguage.googleapis.com/v1beta/{$doc_id}/chunks"), "application/json", headers);
 			if(response <> Nil) {
 
-				response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+				response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 				if(response_json = Nil) {
 					"### Error: Unable to parse response ###"->ErrorLine();
 					return Nil;
@@ -9272,7 +13267,7 @@ each(result in results) {
 							return Nil;
 						}
 						else {
-							response_json := JsonParser->TextToElement(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
+							response_json := System.Utility.StrictJson->Parse(API.Google.Gemini.OAuthEndPoint->ResponseText(response));
 							if(response_json = Nil) {
 								"### Error: Unable to parse response ###"->ErrorLine();
 								return Nil;

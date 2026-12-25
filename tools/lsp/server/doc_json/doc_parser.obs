@@ -15,6 +15,8 @@ class SnippetParser {
 	@uses : Vector<String>;
 	@bundles : Map<String, BundleSnippet>;
 	@class_inf_block : ClassSnippet;
+	# the library of the file being read. Bundles of one name are merged, and a bundle may span libraries
+	@lib_file : String;
 	@level : Int;
 	@class_level : Int;
 	@bundle_block : BundleSnippet;
@@ -92,6 +94,20 @@ class SnippetParser {
 	method : ParseWhiteSpace() ~ Nil {
 		while(@buffer_index < @buffer->Size() & (@cur_char = ' ' | @cur_char = '\t' | @cur_char = '\r' | @cur_char = '\n')) {
 			NextChar();
+		};
+	}
+
+	#~
+	Skips the line comments between a doc comment and what it documents. ParseIdent stops at a '#', so a note to the
+	maintainers there cost the declaration its documentation, and its '@hidden'.
+	~#
+	method : SkipLineComments() ~ Nil {
+		ParseWhiteSpace();
+		while(@cur_char = '#' & @nxt_char <> '~') {
+			while(@cur_char <> '\0' & @cur_char <> '\n') {
+				NextChar();
+			};
+			ParseWhiteSpace();
 		};
 	}
 
@@ -223,7 +239,12 @@ class SnippetParser {
 			};
 			enum_block->SetBundleName(@bundle_block->GetName());
 			owner := FindOwnerScope(@buffer_index);
-			if(owner <> Nil & owner->IsPrivate()) {
+			if(enum_block->IsHidden() | (owner <> Nil & @class_inf_block <> Nil & @class_inf_block->IsHidden() &
+					@class_inf_block->GetShortName()->Equals(owner->GetName()))) {
+				# its author's '@hidden', or the one of the class it is in
+				"\tSkipped hidden enum: name='{$block_name}'"->PrintLine();
+			}
+			else if(owner <> Nil & owner->IsPrivate()) {
 				# not API: neither the reference nor the editor index lists a private
 				# class, so its enum would be an entry with no class to belong to
 				"\tSkipped enum in private class: name='{$block_name}'"->PrintLine();
@@ -257,8 +278,15 @@ class SnippetParser {
 			if(@class_inf_block->IsParsed()) {
 				class_inf_name := @class_inf_block->GetShortName();
 				@class_inf_block->SetBundleName(@bundle_block->GetName());
-				"\tProcessed class: name='{$class_inf_name}'"->PrintLine();
-				@bundle_block->AddClass(@class_inf_block);
+				@class_inf_block->SetLibFile(@lib_file);
+				if(@class_inf_block->IsHidden()) {
+					# kept as the class its functions are read into, and not listed
+					"\tSkipped hidden class: name='{$class_inf_name}'"->PrintLine();
+				}
+				else {
+					"\tProcessed class: name='{$class_inf_name}'"->PrintLine();
+					@bundle_block->AddClass(@class_inf_block);
+				};
 			}
 			else if(<>block->Has("private")) {
 				"*** Unable to parse class block. Text='{$block}' ***"->ErrorLine();
@@ -271,8 +299,15 @@ class SnippetParser {
 				# bundle's, so every interface in a bundle read as the bundle
 				class_inf_name := @class_inf_block->GetShortName();
 				@class_inf_block->SetBundleName(@bundle_block->GetName());
-				"\tProcessed interface: name='{$class_inf_name}'"->PrintLine();
-				@bundle_block->AddInterface(@class_inf_block);
+				@class_inf_block->SetLibFile(@lib_file);
+				if(@class_inf_block->IsHidden()) {
+					# kept as the class its functions are read into, and not listed
+					"\tSkipped hidden interface: name='{$class_inf_name}'"->PrintLine();
+				}
+				else {
+					"\tProcessed interface: name='{$class_inf_name}'"->PrintLine();
+					@bundle_block->AddInterface(@class_inf_block);
+				};
 			}
 			else {
 				"*** Unable to parse interface block. Text='{$block}' ***"->ErrorLine();
@@ -478,6 +513,8 @@ class SnippetParser {
 			start := 0;
 			bundle_block := BundleSnippet->New(@uses, file);
 			bundle_block->SetName("Default");
+			# every class of this file is in the library of this file, whichever bundle it is declared in
+			@lib_file := bundle_block->GetFile();
 			SetBundle(bundle_block);
 
 			block := "";
@@ -486,6 +523,7 @@ class SnippetParser {
 			while(@cur_char <> '\0') {
 				# states 1-3 for outer classes and enums
 				if(state = 2) {
+					SkipLineComments();
 					ident := ParseIdent();
 					if(ident->Equals("bundle")) {
 						ParseBundle(block, file);				
@@ -813,6 +851,32 @@ class Snippet {
 		return ident->Trim();
 	}
 
+	#~
+	Whether a doc comment has a line that is the tag '@hidden' and nothing else. The author takes the class, the
+	enum or the item out of the documentation with it; a function's is read with its other tags. A word of the
+	prose is no tag: an instance variable is written '@hidden' too, and one library class has one of that name.
+	~#
+	function : IsHiddenComment(text : String) ~ Bool {
+		start := text->Find("#~");
+		if(start < 0) {
+			return false;
+		};
+		start += 2;
+		end := text->Find(start, "~#");
+		if(end < 0) {
+			end := text->Size();
+		};
+
+		lines := text->SubString(start, end - start)->Split("\n");
+		each(line in lines) {
+			if(line->Trim()->Equals("@hidden")) {
+				return true;
+			};
+		};
+
+		return false;
+	}
+
 	function : GetShortName(name : String) ~ String {
 		if(name <> Nil) {
 			index := name->FindLast('.');
@@ -879,7 +943,43 @@ class BundleSnippet from Snippet {
 			result->Set('l', result->Size() - 1);
 		};
 
+		# Several sources are compiled into one library (core/compiler/build_libs.sh): the System.AI classes of
+		# ai_search.obs and ai_prob.obs are in ai.obl, and there is no ai_search.obl. The fix the language server
+		# offers writes this name into a build file, so a name that is no library made a build that could not link.
+		if(result->EndsWith(".obl")) {
+			library := LibOfSource(result->SubString(0, result->Size() - 4));
+			if(<>library->IsEmpty()) {
+				result := library;
+				result += ".obl";
+			};
+		};
+
 		return result;
+	}
+
+	# The library a source (named without its extension) is one of the sources of, when it is not named for it;
+	# empty when the source is the library
+	method : LibOfSource(source : String) ~ String {
+		if(source->StartsWith("ml_timeseries_")) {
+			return "ml_timeseries";
+		};
+		if(source->StartsWith("nlp_topics_")) {
+			return "nlp_topics";
+		};
+		if(source->Equals("ml_core") | source->Equals("ml_sparse") | source->Equals("ml_linear") | source->Equals("ml_tree") |
+				source->Equals("ml_bayes") | source->Equals("ml_neighbors") | source->Equals("ml_cluster") | source->Equals("ml_data") |
+				source->Equals("ml_svm") | source->Equals("ml_outlier") | source->Equals("ml_embed")) {
+			return "ml";
+		};
+		if(source->Equals("ai_search") | source->Equals("ai_game") | source->Equals("ai_optimize") | source->Equals("ai_rl") |
+				source->Equals("ai_prob")) {
+			return "ai";
+		};
+		if(source->Equals("net_common") | source->Equals("net_secure")) {
+			return "net";
+		};
+
+		return "";
 	}
 
 	method : public : IsParsed() ~ Bool {
@@ -969,6 +1069,7 @@ class EnumConstSnippet from Snippet {
 	@item_names : Vector<String>;
 	@item_values : Vector<String>;
 	@item_descs : Vector<String>;
+	@is_hidden : Bool;
 	
 	New(buffer : String, is_consts : Bool) {
 		Parent(buffer);
@@ -977,7 +1078,12 @@ class EnumConstSnippet from Snippet {
 		@item_names := Vector->New()<String>;
 		@item_values := Vector->New()<String>;
 		@item_descs := Vector->New()<String>;
+		@is_hidden := IsHiddenComment(buffer);
 		@parsed := Parse();
+	}
+
+	method : public : IsHidden() ~ Bool {
+		return @is_hidden;
 	}
 
 	method : public : IsParsed() ~ Bool {
@@ -1152,13 +1258,17 @@ class EnumConstSnippet from Snippet {
 			return false;
 		};
 
-		# items
+		# items; one that is hidden still has its number
+		number := GetStartValue();
 		ParseCodeSpace();
 		while(@cur_char <> '}') {
 			# an item's own '#~ ... ~#' comment; ParseIdent stopped dead at its '#',
 			# which failed the whole block (Inference's Client->Protocol)
 			item_desc := "";
+			is_hidden := false;
 			if(@cur_char = '#' & @nxt_char = '~') {
+				item_start := @buffer_index - 1;
+				is_hidden := IsHiddenComment(@buffer->SubString(item_start, @buffer->Size() - item_start));
 				NextChar(); NextChar();
 				item_desc := ParseDesc();
 				while(@cur_char <> '\0' & <>(@cur_char = '~' & @nxt_char = '#')) {
@@ -1176,6 +1286,7 @@ class EnumConstSnippet from Snippet {
 				return false;
 			};
 
+			item_value : String;
 			if(@is_consts) {
 				item_name += " = ";
 				if(<>MatchChar(':')) {
@@ -1191,14 +1302,18 @@ class EnumConstSnippet from Snippet {
 					return false;
 				};
 				item_name += value->ToInt();
-				@item_values->AddBack(value);
+				item_value := value;
+			}
+			else {
+				item_value := number->ToString();
 			};
+			number += 1;
 
-			@items->AddBack(item_name);
-			@item_names->AddBack(plain_name);
-			@item_descs->AddBack(item_desc);
-			if(<>@is_consts) {
-				@item_values->AddBack((GetStartValue() + @item_names->Size() - 1)->ToString());
+			if(<>is_hidden) {
+				@items->AddBack(item_name);
+				@item_names->AddBack(plain_name);
+				@item_descs->AddBack(item_desc);
+				@item_values->AddBack(item_value);
 			};
 
 			MatchChar(',');
@@ -1222,10 +1337,22 @@ class ClassSnippet from Snippet {
 	@implemented : Vector<String>;
 	@is_inf : Bool;
 	@is_generic : Bool;
+	@is_hidden : Bool;
 	
+	@lib_file : String;
+
+	method : public : SetLibFile(lib_file : String) ~ Nil {
+		@lib_file := lib_file;
+	}
+
+	method : public : GetLibFile() ~ String {
+		return @lib_file;
+	}
+
 	New(buffer : String, is_inf : Bool) {
 		Parent(buffer);
 		@is_inf := is_inf;
+		@is_hidden := IsHiddenComment(buffer);
 		@funcs := Map->New()<String, Vector<FuncSnippet> >;
 		@implemented := Vector->New()<String>;
 		@parsed := Parse();
@@ -1233,6 +1360,10 @@ class ClassSnippet from Snippet {
 
 	method : public : IsParsed() ~ Bool {
 		return @parsed;
+	}
+
+	method : public : IsHidden() ~ Bool {
+		return @is_hidden;
 	}
 
 	method : public : IsInterface() ~ Bool {

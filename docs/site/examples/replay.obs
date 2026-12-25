@@ -1,0 +1,46 @@
+use API.Agent, Data.JSON, Collection;
+
+class Demo {
+  @runs : static : Int;
+
+  function : Main(args : String[]) ~ Nil {
+    registry := ToolRegistry->New();
+    schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{}}");
+    registry->Add(AgentTool->New("clock", "The time", schema,
+      Func2Ref->New(Demo->Clock(JsonElement) ~ String)<JsonElement, String>));
+
+    # record: a real model would answer here; a scripted one needs no key
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("t1", "clock", "{}"));
+    script->AddBack(AgentReply->Say("It is noon."));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    result := agent->Run("What time is it?");
+    "recorded: {$result->GetStopReason()}, the tool ran {$@runs} time"->PrintLine();
+
+    # replay: no model is asked and the tool does not run
+    replay := AgentTape->Parse(tape->ToString());
+    if(replay = Nil) {
+      "the recording cannot be read"->PrintLine();
+      return;
+    };
+    agent := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    agent->SetTape(replay);
+    result := agent->Run("What time is it?");
+    "replayed: {$result->GetStopReason()}, the tool ran {$@runs} time"->PrintLine();
+
+    # a run that differs from the recording is stopped, and says where
+    replay->Rewind();
+    agent->Reset();
+    agent->SetTape(replay);
+    result := agent->Run("What day is it?");
+    "changed: {$result->GetStopReason()}"->PrintLine();
+    replay->GetMismatch()->PrintLine();
+  }
+
+  function : Clock(args : JsonElement) ~ String {
+    @runs += 1;
+    return "12:00";
+  }
+}

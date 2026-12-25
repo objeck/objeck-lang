@@ -311,7 +311,7 @@ int Runtime::Debugger::NoteThreadSite(int line_num, const std::wstring& file_nam
   // Only a real source position replaces the last one. Instructions with no
   // line (the ones around a native call such as Join) would otherwise report a
   // parked thread as being 'at :-1'.
-  if(line_num > -1) {
+  if(line_num > 0) {
     site.line_num = line_num;
     site.file_name = file_name;
   }
@@ -390,6 +390,82 @@ static std::wstring MethodKey(const std::wstring& name)
   return sep == std::wstring::npos ? name : name.substr(sep + 1);
 }
 
+// Whether a method was written by the compiler and not the user: its class was built with debug symbols and still
+// none of its instructions has a line (the function that makes a model, and the lambda in it that runs the model;
+// see IntermediateEmitter::IsModelGlue). A debugger neither stops in one nor shows its frame. A method of a library
+// built without debug symbols has no lines either, but its class says so, and its frame is shown.
+bool Runtime::Debugger::IsHiddenMethod(StackMethod* method)
+{
+  if(!method || !method->GetClass() || !method->GetClass()->IsDebug() || method->GetInstructionCount() < 1) {
+    return false;
+  }
+
+  std::lock_guard<std::recursive_mutex> guard(state_lock);
+  std::unordered_map<StackMethod*, bool>::const_iterator known = hidden_methods.find(method);
+  if(known != hidden_methods.end()) {
+    return known->second;
+  }
+
+  bool hidden = true;
+  const long count = method->GetInstructionCount();
+  for(long i = 0; i < count && hidden; ++i) {
+    hidden = method->GetInstruction(i)->GetLineNumber() < 1;
+  }
+  hidden_methods[method] = hidden;
+  return hidden;
+}
+
+// The source line a frame of the stopped program is at, or 0 when it has none. The innermost frame is at the line of
+// the stop. A caller's 'ip' is the instruction after its call, which can belong to the next statement, so the call
+// itself is asked, and the nearest instruction before it that has a line when it has none.
+int Runtime::Debugger::FrameLine(StackFrame* frame, long pos)
+{
+  if(!frame || !frame->method) {
+    return 0;
+  }
+  if(pos >= cur_call_stack_pos) {
+    return cur_line_num > 0 ? cur_line_num : 0;
+  }
+
+  long ip = frame->ip - 1;
+  if(ip >= frame->method->GetInstructionCount()) {
+    ip = frame->method->GetInstructionCount() - 1;
+  }
+  for(; ip >= 0; --ip) {
+    const int line_num = frame->method->GetInstruction(ip)->GetLineNumber();
+    if(line_num > 0) {
+      return line_num;
+    }
+  }
+  return 0;
+}
+
+// The lines the frames of this thread are on, by depth. A breakpoint is only looked at when a frame ARRIVES on its
+// line: a line maps to many instructions, a call made from it returns to it, and a frame that ended and was entered
+// again starts over, also when all of its body is one line. 'run' tells the runs of a session apart.
+struct LineTrail {
+  unsigned run = 0;
+  std::vector<int> lines;
+};
+static thread_local LineTrail tl_line_trail;
+
+bool Runtime::Debugger::ArrivedOnLine(int line_num, long pos)
+{
+  LineTrail& trail = tl_line_trail;
+  if(trail.run != run_id) {
+    trail.run = run_id;
+    trail.lines.clear();
+  }
+  // the frames above this one have ended; one of no line (a library's) holds its place with a 0
+  const size_t depth = pos < 0 ? 0 : (size_t)pos;
+  trail.lines.resize(depth + 1, 0);
+  if(line_num < 1 || trail.lines[depth] == line_num) {
+    return false;
+  }
+  trail.lines[depth] = line_num;
+  return true;
+}
+
 bool Runtime::Debugger::MethodMatches(const StepTargetSpec& spec, StackMethod* method)
 {
   if(!method) {
@@ -425,6 +501,10 @@ void Runtime::Debugger::GetStepInTargets(std::vector<StepInTargetInfo>& targets)
     StackMethod* callee = cls ? cls->GetMethod(instr->GetOperand2()) : nullptr;
     // a method with no bytecode and no override to find has nothing to step into
     if(!callee || (callee->GetInstructionCount() < 1 && !callee->IsVirtual())) {
+      continue;
+    }
+    // nor has the glue of a model, which the step runs through
+    if(IsHiddenMethod(callee)) {
       continue;
     }
 
@@ -595,6 +675,61 @@ bool Runtime::Debugger::GotoTarget(int id, bool frame_is_top, int& new_line, std
   return true;
 }
 
+// Whether a breakpoint the program has arrived at stops it: it is enabled, its condition holds, its ignore count has
+// run out, and it is not a logpoint, which logs its message here instead.
+bool Runtime::Debugger::BreakApplies(UserBreak* user_break, StackFrame** call_stack, long call_stack_pos, StackFrame* frame)
+{
+  if(!user_break->enabled) {
+    return false;
+  }
+
+  if(user_break->condition) {
+    // set frame context for expression evaluation
+    cur_frame = eval_frame = frame;
+    cur_call_stack = call_stack;
+    cur_call_stack_pos = call_stack_pos;
+    ref_mem = nullptr;
+    ref_klass = nullptr;
+    is_error = false;
+
+    EvaluateExpression(user_break->condition);
+
+    bool holds = false;
+    if(!is_error) {
+      if(user_break->condition->GetFloatEval()) {
+        holds = (user_break->condition->GetFloatValue() != 0.0);
+      }
+      else {
+        holds = (user_break->condition->GetIntValue() != 0);
+      }
+    }
+    is_error = false;
+    if(!holds) {
+      return false;
+    }
+  }
+
+  // honor ignore counts (skip the next N hits); a breakpoint is asked once per
+  // logical hit, not once per opcode on the line
+  if(user_break->ignore_count > 0) {
+    user_break->ignore_count--;
+    return false;
+  }
+
+  // DAP logpoints: log the message (with {expr} interpolation) and resume
+  // instead of stopping
+  if(!user_break->log_message.empty() && mode == DebugMode::DAP && dap_adapter) {
+    cur_frame = eval_frame = frame;
+    cur_call_stack = call_stack;
+    cur_call_stack_pos = call_stack_pos;
+    eval_frame_pos = call_stack_pos;
+    dap_adapter->EmitLogPoint(user_break->log_message);
+    return false;
+  }
+
+  return true;
+}
+
 void Runtime::Debugger::ProcessInstruction(StackInstr* instr, long ip, StackFrame** call_stack, long call_stack_pos, StackFrame* frame)
 {
   // The interpreter only reaches this hook with the frame it is about to
@@ -655,88 +790,60 @@ void Runtime::Debugger::ProcessInstruction(StackInstr* instr, long ip, StackFram
     const int line_num = instr->GetLineNumber();
     const std::wstring file_name = frame->method->GetClass()->GetFileName();
 
-    if(line_num > -1) {
+    // What the last stop is measured from: the thread it was on and the frame it was in. Whether that frame has
+    // ended is followed on every instruction, also those of a library and of compiler-written code, which have no
+    // line to stop on: a method can be entered again from one without another line in between.
+    const bool own_thread = stop_thread == std::this_thread::get_id();
+    if(own_thread && call_stack_pos < stop_depth) {
+      stop_depth = call_stack_pos;
+      stop_frame_left = true;
+    }
+    const bool frame_left = !own_thread || stop_frame_left;
+
+    // only consider a breakpoint on the first opcode of each line-entry, so a
+    // multi-opcode source line counts as a single hit (matters for ignore/temp)
+    const bool new_line_instr = ArrivedOnLine(line_num, call_stack_pos);
+
+    // an instruction without a line is never a place to stop
+    if(line_num > 0) {
       // continue to next line
-      if(continue_state == 1 && line_num != cur_line_num && cur_method && frame->method == cur_method) {
+      if(continue_state == 1 && own_thread && line_num != cur_line_num && cur_method && frame->method == cur_method) {
         continue_state++;
       }
 
-      const bool step_out = is_step_out && call_stack_pos < jump_stack_pos;
+      const bool step_out = is_step_out && own_thread && call_stack_pos < jump_stack_pos;
 
-      const bool step_into = is_step_into && cur_method && (frame->method != cur_method || line_num != cur_line_num);
+      // Step-in: the next line, whichever frame it is in. The same line counts when it is another call of the method.
+      const bool step_into = is_step_into && cur_method &&
+        (frame->method != cur_method || line_num != cur_line_num || frame_left || call_stack_pos > stop_pos);
 
-      // Step-over: stop at next line in same method, or at caller if method returned
-      const bool found_next_line = is_next_line && cur_method &&
-        ((line_num != cur_line_num && frame->method == cur_method) ||
-         (frame->method != cur_method && call_stack_pos < cur_call_stack_pos));
+      // Step-over: the next line of this call of the method, or the line of the
+      // caller when the call returned. A deeper call, of this method too, is run
+      // through; so is one made by a caller that has no line of its own.
+      const bool found_next_line = is_next_line && own_thread && cur_method && call_stack_pos <= stop_depth &&
+        (stop_frame_left || line_num != cur_line_num);
 
-      // only consider a breakpoint on the first opcode of each line-entry, so a
-      // multi-opcode source line counts as a single hit (matters for ignore/temp)
       // stepIn with a targetId: the named callee was entered, one frame deeper
       // than the stop. (Anything else the step meets on the way is a call it was
       // asked to step over.)
-      const bool target_hit = step_target_active && cur_method && call_stack_pos > cur_call_stack_pos &&
+      const bool target_hit = step_target_active && own_thread && cur_method && call_stack_pos > stop_pos &&
                               MethodMatches(step_target, frame->method);
-
-      const bool new_line_instr = (line_num != prev_instr_line || call_stack_pos != prev_instr_pos);
-      prev_instr_line = line_num;
-      prev_instr_pos = call_stack_pos;
 
       // The break list and the watch list are edited by the DAP request thread
       // while this runs; hold their lock from the lookup to the last use of
       // what it found, and drop it before any stop.
       std::unique_lock<std::recursive_mutex> state_guard(state_lock);
-      UserBreak* hit_break = ((new_line_instr && (continue_state == 2 || line_num != cur_line_num || call_stack_pos != cur_call_stack_pos)) ? FindBreak(line_num, file_name, frame->method->GetClass()->GetName()) : nullptr);
-      bool found_break = (hit_break != nullptr);
-
-      // honor disabled breakpoints
-      if(found_break && !hit_break->enabled) {
-        found_break = false;
-      }
-
-      // evaluate conditional breakpoint
-      if(found_break && hit_break->condition) {
-        // set frame context for expression evaluation
-        cur_frame = eval_frame = frame;
-        cur_call_stack = call_stack;
-        cur_call_stack_pos = call_stack_pos;
-        ref_mem = nullptr;
-        ref_klass = nullptr;
-        is_error = false;
-
-        EvaluateExpression(hit_break->condition);
-
-        if(!is_error) {
-          if(hit_break->condition->GetFloatEval()) {
-            found_break = (hit_break->condition->GetFloatValue() != 0.0);
-          }
-          else {
-            found_break = (hit_break->condition->GetIntValue() != 0);
+      UserBreak* hit_break = nullptr;
+      if(new_line_instr && (continue_state == 2 || line_num != cur_line_num || call_stack_pos != stop_pos || frame_left)) {
+        // more than one can be set on a line (a function's entry has its own): the first that applies stops
+        for(std::list<UserBreak*>::iterator iter = breaks.begin(); !hit_break && iter != breaks.end(); ++iter) {
+          if((*iter)->line_num == line_num && BreakMatches(*iter, file_name, frame->method->GetClass()->GetName()) &&
+             BreakApplies(*iter, call_stack, call_stack_pos, frame)) {
+            hit_break = *iter;
           }
         }
-        else {
-          found_break = false;
-        }
-        is_error = false;
       }
-
-      // honor ignore counts (skip the next N hits); new_line_instr guarantees this
-      // runs once per logical hit, not once per opcode on the line
-      if(found_break && hit_break->ignore_count > 0) {
-        hit_break->ignore_count--;
-        found_break = false;
-      }
-
-      // DAP logpoints: log the message (with {expr} interpolation) and resume
-      // instead of stopping
-      if(found_break && !hit_break->log_message.empty() && mode == DebugMode::DAP && dap_adapter) {
-        cur_frame = eval_frame = frame;
-        cur_call_stack = call_stack;
-        cur_call_stack_pos = call_stack_pos;
-        eval_frame_pos = call_stack_pos;
-        dap_adapter->EmitLogPoint(hit_break->log_message);
-        found_break = false;
-      }
+      const bool found_break = hit_break != nullptr;
 
       // one-shot (temporary) breakpoints fire once then vanish
       const bool temp_hit = (found_break && hit_break->temporary);
@@ -745,7 +852,7 @@ void Runtime::Debugger::ProcessInstruction(StackInstr* instr, long ip, StackFram
       bool until_hit = false;
       if(until_line > 0 && line_num == until_line &&
          (until_file.empty() || file_name == until_file || FindBreak(line_num, file_name))) {
-        until_hit = (line_num != cur_line_num || call_stack_pos != cur_call_stack_pos);
+        until_hit = (line_num != cur_line_num || call_stack_pos != stop_pos || frame_left);
       }
       if(until_hit) {
         until_line = -1;
@@ -789,6 +896,9 @@ void Runtime::Debugger::ProcessInstruction(StackInstr* instr, long ip, StackFram
         cur_method = frame->method;
         cur_call_stack = call_stack;
         cur_call_stack_pos = call_stack_pos;
+        stop_thread = std::this_thread::get_id();
+        stop_pos = stop_depth = call_stack_pos;
+        stop_frame_left = false;
         // reset the inspection frame to the top of the stack on every stop
         eval_frame = frame;
         eval_frame_pos = call_stack_pos;
@@ -851,7 +961,7 @@ void Runtime::Debugger::ProcessInstruction(StackInstr* instr, long ip, StackFram
         else {
           // CLI mode: interactive prompt
           // prompt for input
-          const std::wstring& long_name = cur_frame->method->GetName();
+          const std::wstring long_name = ShownMethodName(cur_frame->method->GetName());
           const size_t end_index = long_name.find_last_of(':');
           const std::wstring& cls_mthd_name = long_name.substr(0, end_index);
 
@@ -929,7 +1039,10 @@ void Runtime::Debugger::OnRuntimeError(StackFrame** call_stack, long call_stack_
           if(caller->method->GetClass()) {
             file_name = caller->method->GetClass()->GetFileName();
           }
+          // the stack is shown from the caller down: its depth goes with it, or the
+          // caller is listed twice, once as the innermost frame
           frame = caller;
+          call_stack_pos = pos;
           break;
         }
       }
@@ -1093,7 +1206,7 @@ void Runtime::Debugger::ProcessRun() {
   }
 }
 
-void Runtime::Debugger::DoLoad()
+bool Runtime::Debugger::DoLoad()
 {
   bool do_mem_init = false;
   if(loader) {
@@ -1118,8 +1231,18 @@ void Runtime::Debugger::DoLoad()
   // invoke loader
   loader = new Loader(argc, argv);
   if(!loader->Load()) {
-    // as before Load reported failures: the loader's message, then exit 1
+    // as before Load reported failures: the loader's message, then exit 1. An
+    // editor's session ends with 'terminated' instead, the message in its console.
     std::wcerr << loader->GetError() << std::flush;
+    if(mode == DebugMode::DAP) {
+      for(long i = 0; i < argc; ++i) {
+        free(argv[i]);
+      }
+      delete[] argv;
+      delete loader;
+      loader = nullptr;
+      return false;
+    }
     exit(1);
   }
 
@@ -1139,6 +1262,7 @@ void Runtime::Debugger::DoLoad()
   }
   delete[] argv;
   argv = nullptr;
+  return true;
 }
 
 void Runtime::Debugger::ProcessBreak(FilePostion* break_command) {
@@ -1476,7 +1600,7 @@ void Runtime::Debugger::ProcessPrint(Print* print) {
           else if(ref_klass && ref_klass->GetName() == L"System.BoolRef") {
             size_t* instance = (size_t*)reference->GetIntValue();
             if(instance) {
-              std::wcout << L"print: type=System.BoolHolder, value=" << (instance[0] ? L"false" : L"true") << std::endl;
+              std::wcout << L"print: type=System.BoolHolder, value=" << (instance[0] ? L"true" : L"false") << std::endl;
             }
             else {
               std::wcout << L"print: type=" << (ref_klass ? ref_klass->GetName() : L"System.Base") << L", value=" << (void*)reference->GetIntValue() << std::endl;
@@ -1535,7 +1659,7 @@ void Runtime::Debugger::ProcessPrint(Print* print) {
                   std::wcout << L"print: type=System.IntHolder, value=" << (long)instance[0] << std::endl;
                 }
                 else if(klass->GetName() == L"System.BoolRef") {
-                  std::wcout << L"print: type=System.BoolHolder, value=" << (instance[0] ? L"false" : L"true") << std::endl;
+                  std::wcout << L"print: type=System.BoolHolder, value=" << (instance[0] ? L"true" : L"false") << std::endl;
                 }
                 else if(klass->GetName() == L"System.ByteRef") {
                   std::wcout << L"print: type=System.ByteHolder, value=" << (unsigned char)instance[0] << std::endl;
@@ -1675,8 +1799,10 @@ void Runtime::Debugger::PrintObjectFields(size_t* instance, StackClass* klass)
     const size_t sep = full_name.find_last_of(L':');
     const std::wstring name = (sep == std::wstring::npos) ? full_name : full_name.substr(sep + 1);
 
-    std::wcout << L"  " << C(CLR_GREEN) << name << C(CLR_RESET) << L" = "
-               << BytesToUnicode(FormatVariableValue(*dclr, instance, mem_index)) << std::endl;
+    if(!IsCompilerName(full_name)) {
+      std::wcout << L"  " << C(CLR_GREEN) << name << C(CLR_RESET) << L" = "
+                 << BytesToUnicode(FormatVariableValue(*dclr, instance, mem_index)) << std::endl;
+    }
 
     mem_index++;
     // A function reference occupies two slots; miscounting here would shift
@@ -1692,7 +1818,22 @@ void Runtime::Debugger::EvaluateExpression(Expression* expression) {
   case REF_EXPR:
     if(interpreter) {
       Reference* reference = static_cast<Reference*>(expression);
+      // what an earlier operand left behind must not say what this one is
+      ref_mem = nullptr;
+      ref_klass = nullptr;
       EvaluateReference(reference, LOCL);
+      // 'a->b' is worth what its last part is. The first part kept the address of 'a', so 'a->b > 5' in a
+      // condition and 'a->b + 1' in a print worked on that.
+      Reference* head = static_cast<Reference*>(expression);
+      Reference* last = LastReference(head);
+      if(!is_error && last != head) {
+        if(last->GetFloatEval()) {
+          head->SetFloatValue(last->GetFloatValue());
+        }
+        else {
+          head->SetIntValue(last->GetIntValue());
+        }
+      }
     }
     break;
 
@@ -1742,11 +1883,52 @@ void Runtime::Debugger::EvaluateExpression(Expression* expression) {
   }
 }
 
+// The last name of 'a->b->c', which is the one a value belongs to.
+Reference* Runtime::Debugger::LastReference(Reference* reference)
+{
+  while(reference->GetReference()) {
+    reference = reference->GetReference();
+  }
+  return reference;
+}
+
+// The type of the value a reference evaluated to: that of the last name in it, or of an element when that name is
+// indexed. False when it names no value.
+bool Runtime::Debugger::ReferenceType(Reference* reference, ParamType& type)
+{
+  reference = LastReference(reference);
+  type = reference->GetDeclaration().type;
+  if(reference->GetIndices()) {
+    switch(type) {
+    case BYTE_ARY_PARM:
+    case INT_ARY_PARM:
+      type = INT_PARM;
+      break;
+
+    case CHAR_ARY_PARM:
+      type = CHAR_PARM;
+      break;
+
+    case FLOAT_ARY_PARM:
+      type = FLOAT_PARM;
+      break;
+
+    case OBJ_ARY_PARM:
+      type = OBJ_PARM;
+      break;
+
+    default:
+      return false;
+    }
+  }
+  return true;
+}
+
 // Returns the text an expression stands for, if it stands for one: a literal
 // directly, or a System.String instance read out of the heap. This is what lets
 // a breakpoint condition compare against a string, which was impossible while
 // CHAR_STR_EXPR evaluated to nothing.
-bool Runtime::Debugger::StringTextOf(Expression* expression, StackClass* klass, std::wstring &out)
+bool Runtime::Debugger::StringTextOf(Expression* expression, std::wstring &out)
 {
   if(!expression) {
     return false;
@@ -1757,9 +1939,16 @@ bool Runtime::Debugger::StringTextOf(Expression* expression, StackClass* klass, 
     return true;
   }
 
-  if(expression->GetExpressionType() == REF_EXPR && klass && klass->GetName() == L"System.String") {
+  // Only an object has a class to ask for: the class the evaluator met last can be that of an earlier operand,
+  // and an Int read as a String is a wild pointer.
+  ParamType type;
+  if(expression->GetExpressionType() == REF_EXPR && ReferenceType(static_cast<Reference*>(expression), type) && type == OBJ_PARM) {
     size_t* instance = (size_t*)expression->GetIntValue();
     if(!instance) {
+      return false;
+    }
+    StackClass* klass = MemoryManager::GetClass(instance);
+    if(!klass || klass->GetName() != L"System.String") {
       return false;
     }
 
@@ -1794,22 +1983,19 @@ void Runtime::Debugger::EvalError(const std::wstring& msg)
 }
 
 void Runtime::Debugger::EvaluateCalculation(CalculatedExpression* expression) {
-  // ref_klass is overwritten by each evaluation, so the operand's class has to
-  // be captured as we go -- otherwise the left side's type is lost by the time
-  // the right side has been evaluated.
   EvaluateExpression(expression->GetLeft());
-  StackClass* left_klass = ref_klass;
   EvaluateExpression(expression->GetRight());
-  StackClass* right_klass = ref_klass;
 
   Expression* left = expression->GetLeft();
   Expression* right = expression->GetRight();
 
   const ExpressionType op = expression->GetExpressionType();
-  if(op == EQL_EXPR || op == NEQL_EXPR) {
+  // against Nil the reference is compared, whatever it refers to
+  const bool with_nil = left->GetExpressionType() == NIL_LIT_EXPR || right->GetExpressionType() == NIL_LIT_EXPR;
+  if((op == EQL_EXPR || op == NEQL_EXPR) && !with_nil) {
     std::wstring left_text, right_text;
-    const bool left_is_str = StringTextOf(left, left_klass, left_text);
-    const bool right_is_str = StringTextOf(right, right_klass, right_text);
+    const bool left_is_str = StringTextOf(left, left_text);
+    const bool right_is_str = StringTextOf(right, right_text);
     if(left_is_str || right_is_str) {
       if(!left_is_str || !right_is_str) {
         EvalError(L"cannot compare a string with a non-string.");
@@ -1821,206 +2007,120 @@ void Runtime::Debugger::EvaluateCalculation(CalculatedExpression* expression) {
     }
   }
 
+  // 'and', 'or' and the comparisons answer true or false, and that is an Int whatever was compared. They wrote
+  // the answer to the float slot when an operand was a Float, where the Int that print, a condition and an
+  // evaluate read was 0: 'x > 1.0' was false at every value of x.
   switch(expression->GetExpressionType()) {
   case AND_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() && right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() && right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() && right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() && right->GetIntValue());
-    }
-    break;
-
   case OR_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() || right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() || right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() || right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() || right->GetIntValue());
-    }
-    break;
-
   case EQL_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() == right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() == right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() == right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() == right->GetIntValue());
-    }
-    break;
-
   case NEQL_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() != right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() != right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() != right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() != right->GetIntValue());
-    }
-    break;
-
   case LES_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() < right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() < right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() < right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() < right->GetIntValue());
-    }
-    break;
-
   case GTR_EQL_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() >= right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() >= right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() >= right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() >= right->GetIntValue());
-    }
-    break;
-
   case LES_EQL_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() <= right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() <= right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() <= right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() <= right->GetIntValue());
-    }
-    break;
+  case GTR_EXPR: {
+    const bool as_float = left->GetFloatEval() || right->GetFloatEval();
+    const double left_float = left->GetFloatEval() ? left->GetFloatValue() : (double)(INT64_VALUE)left->GetIntValue();
+    const double right_float = right->GetFloatEval() ? right->GetFloatValue() : (double)(INT64_VALUE)right->GetIntValue();
+    const INT64_VALUE left_int = (INT64_VALUE)left->GetIntValue();
+    const INT64_VALUE right_int = (INT64_VALUE)right->GetIntValue();
 
-  case GTR_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() > right->GetFloatValue());
+    bool answer = false;
+    switch(expression->GetExpressionType()) {
+    case AND_EXPR:
+      answer = as_float ? (left_float != 0.0 && right_float != 0.0) : (left_int != 0 && right_int != 0);
+      break;
+    case OR_EXPR:
+      answer = as_float ? (left_float != 0.0 || right_float != 0.0) : (left_int != 0 || right_int != 0);
+      break;
+    case EQL_EXPR:
+      answer = as_float ? left_float == right_float : left_int == right_int;
+      break;
+    case NEQL_EXPR:
+      answer = as_float ? left_float != right_float : left_int != right_int;
+      break;
+    case LES_EXPR:
+      answer = as_float ? left_float < right_float : left_int < right_int;
+      break;
+    case GTR_EQL_EXPR:
+      answer = as_float ? left_float >= right_float : left_int >= right_int;
+      break;
+    case LES_EQL_EXPR:
+      answer = as_float ? left_float <= right_float : left_int <= right_int;
+      break;
+    default:
+      answer = as_float ? left_float > right_float : left_int > right_int;
+      break;
     }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() > right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() > right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() > right->GetIntValue());
-    }
+    expression->SetIntValue(answer ? 1 : 0);
     break;
+  }
 
   case ADD_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() + right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() + right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() + right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() + right->GetIntValue());
-    }
-    break;
-
   case SUB_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() - right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() - right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() - right->GetFloatValue());
-    }
-    else {
-      expression->SetIntValue(left->GetIntValue() - right->GetIntValue());
-    }
-    break;
-
   case MUL_EXPR:
-    if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() * right->GetFloatValue());
+  case DIV_EXPR: {
+    // An Int is signed: read as the unsigned slot it is kept in, '-6 / 2' was 9223372036854775805 and '-1 + 0.5'
+    // was 1.84e+19. The integer sums wrap, as the program's own do.
+    const bool as_float = left->GetFloatEval() || right->GetFloatEval();
+    const double left_float = left->GetFloatEval() ? left->GetFloatValue() : (double)(INT64_VALUE)left->GetIntValue();
+    const double right_float = right->GetFloatEval() ? right->GetFloatValue() : (double)(INT64_VALUE)right->GetIntValue();
+    if(op == ADD_EXPR) {
+      if(as_float) {
+        expression->SetFloatValue(left_float + right_float);
+      }
+      else {
+        expression->SetIntValue(left->GetIntValue() + right->GetIntValue());
+      }
     }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() * right->GetIntValue());
+    else if(op == SUB_EXPR) {
+      if(as_float) {
+        expression->SetFloatValue(left_float - right_float);
+      }
+      else {
+        expression->SetIntValue(left->GetIntValue() - right->GetIntValue());
+      }
     }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() * right->GetFloatValue());
+    else if(op == MUL_EXPR) {
+      if(as_float) {
+        expression->SetFloatValue(left_float * right_float);
+      }
+      else {
+        expression->SetIntValue(left->GetIntValue() * right->GetIntValue());
+      }
     }
-    else {
-      expression->SetIntValue(left->GetIntValue() * right->GetIntValue());
+    // Float division by zero is IEEE infinity, which is an answer rather than a crash
+    else if(as_float) {
+      expression->SetFloatValue(left_float / right_float);
     }
-    break;
-
-  case DIV_EXPR:
     // Integer division by zero used to fault the debugger process itself, which
-    // takes the debuggee down with it. Float division is left alone: IEEE gives
-    // it infinity, which is an answer rather than a crash.
-    if(!left->GetFloatEval() && !right->GetFloatEval() && !right->GetIntValue()) {
+    // takes the debuggee down with it.
+    else if(!right->GetIntValue()) {
       EvalError(L"division by zero.");
     }
-    else if(left->GetFloatEval() && right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() / right->GetFloatValue());
-    }
-    else if(left->GetFloatEval()) {
-      expression->SetFloatValue(left->GetFloatValue() / right->GetIntValue());
-    }
-    else if(right->GetFloatEval()) {
-      expression->SetFloatValue(left->GetIntValue() / right->GetFloatValue());
+    // so does the smallest Int divided by -1; the negation wraps to itself
+    else if((INT64_VALUE)right->GetIntValue() == -1) {
+      expression->SetIntValue((size_t)0 - left->GetIntValue());
     }
     else {
-      expression->SetIntValue(left->GetIntValue() / right->GetIntValue());
+      expression->SetIntValue((size_t)((INT64_VALUE)left->GetIntValue() / (INT64_VALUE)right->GetIntValue()));
     }
     break;
+  }
 
   case MOD_EXPR:
-    // The old guard tested the operands' VALUES for truthiness, so '0 % n' was
-    // rejected as "requires integer values" -- a zero numerator is perfectly
-    // valid. What actually has to be excluded is a float operand and a zero
-    // divisor, and the latter used to reach the '%' below unguarded.
+    // What has to be excluded is a float operand and a zero divisor
     if(left->GetFloatEval() || right->GetFloatEval()) {
       EvalError(L"modulus operation requires integer values.");
     }
     else if(!right->GetIntValue()) {
       EvalError(L"modulus by zero.");
     }
+    else if((INT64_VALUE)right->GetIntValue() == -1) {
+      expression->SetIntValue(0);
+    }
     else {
-      expression->SetIntValue(left->GetIntValue() % right->GetIntValue());
+      expression->SetIntValue((size_t)((INT64_VALUE)left->GetIntValue() % (INT64_VALUE)right->GetIntValue()));
     }
     break;
 
@@ -2030,6 +2130,12 @@ void Runtime::Debugger::EvaluateCalculation(CalculatedExpression* expression) {
 }
 
 void Runtime::Debugger::EvaluateReference(Reference* &reference, MemoryContext context) {
+  // a name the compiler wrote is not one the program has
+  if(!reference->IsSelf() && IsCompilerName(reference->GetVariableName())) {
+    EvalError(L"unknown variable (or no debug information available).");
+    return;
+  }
+
   // evaluate against the frame currently selected for inspection (frame/up/down)
   StackFrame* eframe = eval_frame ? eval_frame : cur_frame;
   StackMethod* method = eframe->method;
@@ -2051,6 +2157,9 @@ void Runtime::Debugger::EvaluateReference(Reference* &reference, MemoryContext c
       // set reference
       if(found) {
         reference->SetDeclaration(dclr_value);
+        if(!CheckReferenceShape(reference)) {
+          return;
+        }
         switch(dclr_value.type) {
         case CHAR_PARM:
         case INT_PARM:
@@ -2078,23 +2187,23 @@ void Runtime::Debugger::EvaluateReference(Reference* &reference, MemoryContext c
           break;
 
         case BYTE_ARY_PARM:
-          EvaluateByteReference(reference, dclr_value.id);
+          EvaluateArrayReference(reference, dclr_value.id);
           break;
 
         case CHAR_ARY_PARM:
-          EvaluateCharReference(reference, dclr_value.id);
+          EvaluateArrayReference(reference, dclr_value.id);
           break;
 
         case INT_ARY_PARM:
-          EvaluateIntFloatReference(reference, dclr_value.id, false);
+          EvaluateArrayReference(reference, dclr_value.id);
           break;
 
         case OBJ_ARY_PARM:
-          EvaluateIntFloatReference(reference, dclr_value.id, false);
+          EvaluateArrayReference(reference, dclr_value.id);
           break;
 
         case FLOAT_ARY_PARM:
-          EvaluateIntFloatReference(reference, dclr_value.id, true);
+          EvaluateArrayReference(reference, dclr_value.id);
           break;
         }
       }
@@ -2144,6 +2253,14 @@ void Runtime::Debugger::EvaluateReference(Reference* &reference, MemoryContext c
           else if(context == CLS) {
             ref_mem = eframe->method->GetClass()->GetClassMemory();
           }
+          // a function has no object of its own to read an instance variable from
+          if(!ref_mem || (context == INST && !MemoryManager::GetClass(ref_mem))) {
+            EvalError(L"unknown variable: an instance variable needs an instance method.");
+            return;
+          }
+          if(!CheckReferenceShape(reference)) {
+            return;
+          }
 
           switch(dclr_value.type) {
           case CHAR_PARM:
@@ -2174,23 +2291,23 @@ void Runtime::Debugger::EvaluateReference(Reference* &reference, MemoryContext c
             break;
 
           case BYTE_ARY_PARM:
-            EvaluateByteReference(reference, dclr_value.id + offset);
+            EvaluateArrayReference(reference, dclr_value.id + offset);
             break;
 
           case CHAR_ARY_PARM:
-            EvaluateCharReference(reference, dclr_value.id + offset);
+            EvaluateArrayReference(reference, dclr_value.id + offset);
             break;
 
           case INT_ARY_PARM:
-            EvaluateIntFloatReference(reference, dclr_value.id + offset, false);
+            EvaluateArrayReference(reference, dclr_value.id + offset);
             break;
 
           case OBJ_ARY_PARM:
-            EvaluateIntFloatReference(reference, dclr_value.id + offset, false);
+            EvaluateArrayReference(reference, dclr_value.id + offset);
             break;
 
           case FLOAT_ARY_PARM:
-            EvaluateIntFloatReference(reference, dclr_value.id + offset, true);
+            EvaluateArrayReference(reference, dclr_value.id + offset);
             break;
           }
         }
@@ -2226,6 +2343,8 @@ void Runtime::Debugger::EvaluateReference(Reference* &reference, MemoryContext c
 void Runtime::Debugger::EvaluateInstanceReference(Reference* reference, int index) {
   if(ref_mem) {
     reference->SetIntValue(ref_mem[index]);
+    // an object is not a slot a number can be stored in
+    ref_slot = nullptr;
     ref_mem =(size_t*)ref_mem[index];
     ref_klass = MemoryManager::GetClass(ref_mem);
     if(reference->GetReference()) {
@@ -2249,192 +2368,142 @@ void Runtime::Debugger::EvaluateClassReference(Reference* reference, StackClass*
   }
 }
 
-void Runtime::Debugger::EvaluateByteReference(Reference* reference, int index) {
-  size_t* array = (size_t*)ref_mem[index];
-  if(array) {
-    const long max = (long)array[0];
-    const long dim = (long)array[1];
-
-    // de-reference array value
-    ExpressionList* indices = reference->GetIndices();
-    if(indices) {
-      // calculate indices values
-      std::vector<Expression*> expressions = indices->GetExpressions();
-      std::vector<INT64_VALUE> values;
-      for(size_t i = 0; i < expressions.size(); i++) {
-        EvaluateExpression(expressions[i]);
-        if(expressions[i]->GetExpressionType() == INT_LIT_EXPR) {
-          values.push_back(static_cast<IntegerLiteral*>(expressions[i])->GetValue());
-        }
-        else {
-          values.push_back((long)expressions[i]->GetIntValue());
-        }
-      }
-      // match the dimensions
-      if((long)expressions.size() == dim) {
-        // calculate indices
-        array += 2;
-        long j = dim - 1;
-        INT64_VALUE array_index = values[j--];
-        for(long i = 1; i < dim; ++i) {
-          array_index *= (INT64_VALUE)array[i];
-          array_index += values[j--];
-        }
-        array += dim;
-
-        if(array_index > -1 && array_index < max) {
-          reference->SetIntValue(((char*)array)[array_index]);
-        }
-        else {
-          EvalError(L"array index out of bounds.");
-        }
-      }
-      else {
-        EvalError(L"array dimension mismatch.");
-      }
-    }
-    // set array address
-    else {
-      reference->SetArrayDimension((long)dim);
-      reference->SetArraySize((long)max);
-      reference->SetIntValue(ref_mem[index]);
-    }
+// Whether what follows a name fits what the name is: only an array is indexed, and only an object, or an element of
+// an object array, has members. Both used to be passed over, and the value shown was that of another expression.
+bool Runtime::Debugger::CheckReferenceShape(Reference* reference)
+{
+  const ParamType type = reference->GetDeclaration().type;
+  const bool is_array = type == BYTE_ARY_PARM || type == CHAR_ARY_PARM || type == INT_ARY_PARM ||
+                        type == FLOAT_ARY_PARM || type == OBJ_ARY_PARM;
+  if(reference->GetIndices() && !is_array) {
+    EvalError(type == OBJ_PARM ? L"only an array can be indexed." : L"cannot reference scalar variable");
+    return false;
   }
-  else {
+  if(reference->GetReference() && type != OBJ_PARM && !(type == OBJ_ARY_PARM && reference->GetIndices())) {
+    EvalError(L"'" + reference->GetVariableName() + L"' is not an object and has no members.");
+    return false;
+  }
+  return true;
+}
+
+// An array, or one element of it. Every element type takes this path: the header (the element count, the number of
+// dimensions, the size of each) is the same, and only the width of an element differs. A Float is one slot, as an
+// Int is; it was read as two, so 'f[1]' was f[2] and the second half of an array was read past its end.
+void Runtime::Debugger::EvaluateArrayReference(Reference* reference, int index) {
+  size_t* array = (size_t*)ref_mem[index];
+  if(!array) {
     EvalError(L"current array value is Nil");
+    return;
+  }
+
+  const INT64_VALUE max = (INT64_VALUE)array[0];
+  const INT64_VALUE dim = (INT64_VALUE)array[1];
+  ExpressionList* indices = reference->GetIndices();
+  if(!indices) {
+    // the address of the array
+    reference->SetArrayDimension((int)dim);
+    reference->SetArraySize((int)max);
+    reference->SetIntValue((size_t)array);
+    ref_slot = nullptr;
+    return;
+  }
+
+  // An index is an expression of its own, and evaluating it moves what the evaluator is looking at
+  std::vector<Expression*> expressions = indices->GetExpressions();
+  std::vector<INT64_VALUE> values;
+  for(size_t i = 0; i < expressions.size(); i++) {
+    EvaluateExpression(expressions[i]);
+    if(is_error) {
+      return;
+    }
+    if(expressions[i]->GetFloatEval()) {
+      EvalError(L"an array index must be an Int.");
+      return;
+    }
+    values.push_back((INT64_VALUE)expressions[i]->GetIntValue());
+  }
+  ref_slot = nullptr;
+  if(dim < 1 || (INT64_VALUE)values.size() != dim) {
+    EvalError(L"array dimension mismatch.");
+    return;
+  }
+
+  // unsigned, so that an absurd index wraps instead of overflowing; the bounds are checked on the result
+  size_t* sizes = array + 2;
+  INT64_VALUE j = dim - 1;
+  uint64_t element = (uint64_t)values[j--];
+  for(INT64_VALUE i = 1; i < dim; ++i) {
+    element *= (uint64_t)sizes[i];
+    element += (uint64_t)values[j--];
+  }
+  if(max < 0 || element >= (uint64_t)max) {
+    EvalError(L"array index out of bounds.");
+    return;
+  }
+
+  size_t* data = sizes + dim;
+  switch(reference->GetDeclaration().type) {
+  case BYTE_ARY_PARM:
+    reference->SetIntValue(((char*)data)[element]);
+    break;
+
+  case CHAR_ARY_PARM:
+    reference->SetIntValue(((wchar_t*)data)[element]);
+    break;
+
+  case FLOAT_ARY_PARM: {
+    FLOAT_VALUE value;
+    memcpy(&value, &data[element], sizeof(FLOAT_VALUE));
+    reference->SetFloatValue(value);
+    ref_slot = &data[element];
+    ref_slot_type = FLOAT_PARM;
+  }
+    break;
+
+  case OBJ_ARY_PARM:
+    reference->SetIntValue(data[element]);
+    // on into the object: 'points[1]->@x'
+    if(reference->GetReference()) {
+      ref_mem = (size_t*)data[element];
+      ref_klass = MemoryManager::GetClass(ref_mem);
+      Reference* next_reference = reference->GetReference();
+      EvaluateReference(next_reference, INST);
+    }
+    break;
+
+  default:
+    reference->SetIntValue(data[element]);
+    ref_slot = &data[element];
+    ref_slot_type = INT_PARM;
+    break;
   }
 }
 
-void Runtime::Debugger::EvaluateCharReference(Reference* reference, int index) {
-  size_t* array = (size_t*)ref_mem[index];
-  if(array) {
-    const long max = (long)array[0];
-    const long dim = (long)array[1];
-
-    // de-reference array value
-    ExpressionList* indices = reference->GetIndices();
-    if(indices) {
-      // calculate indices values
-      std::vector<Expression*> expressions = indices->GetExpressions();
-      std::vector<INT64_VALUE> values;
-      for(size_t i = 0; i < expressions.size(); i++) {
-        EvaluateExpression(expressions[i]);
-        if(expressions[i]->GetExpressionType() == INT_LIT_EXPR) {
-          values.push_back(static_cast<IntegerLiteral*>(expressions[i])->GetValue());
-        }
-        else {
-          values.push_back((long)expressions[i]->GetIntValue());
-        }
-      }
-      // match the dimensions
-      if(expressions.size() == (size_t)dim) {
-        // calculate indices
-        array += 2;
-        int j = dim - 1;
-        INT64_VALUE array_index = values[j--];
-        for(long i = 1; i < dim; i++) {
-          array_index *= (INT64_VALUE)array[i];
-          array_index += values[j--];
-        }
-        array += dim;
-
-        if(array_index > -1 && array_index < max) {
-          reference->SetIntValue(((wchar_t*)array)[array_index]);
-        }
-        else {
-          EvalError(L"array index out of bounds.");
-        }
-      }
-      else {
-        EvalError(L"array dimension mismatch.");
-      }
-    }
-    // set array address
-    else {
-      reference->SetArrayDimension(dim);
-      reference->SetArraySize(max);
-      reference->SetIntValue(ref_mem[index]);
-    }
+std::wstring Runtime::Debugger::ShownMethodName(const std::wstring& long_name)
+{
+  std::wstring name = long_name;
+  // The function of a lambda is the user's code under a name of the compiler's ('#{L0}#'): say what it is
+  const size_t lambda = name.find(L"#{L");
+  const size_t lambda_end = lambda == std::wstring::npos ? lambda : name.find(L"}#", lambda);
+  if(lambda_end != std::wstring::npos) {
+    name = name.substr(0, lambda) + L"{lambda " + name.substr(lambda + 3, lambda_end - lambda - 3) + L"}" + name.substr(lambda_end + 2);
   }
-  else {
-    EvalError(L"current array value is Nil");
-  }
-}
-
-void Runtime::Debugger::EvaluateIntFloatReference(Reference* reference, int index, bool is_float) {
-  size_t* array = (size_t*)ref_mem[index];
-  if(array) {
-    const long max = (long)array[0];
-    const int dim = (long)array[1];
-
-    // de-reference array value
-    ExpressionList* indices = reference->GetIndices();
-    if(indices) {
-      // calculate indices values
-      std::vector<Expression*> expressions = indices->GetExpressions();
-      std::vector<INT64_VALUE> values;
-      for(size_t i = 0; i < expressions.size(); i++) {
-        EvaluateExpression(expressions[i]);
-        if(expressions[i]->GetExpressionType() == INT_LIT_EXPR) {
-          values.push_back(static_cast<IntegerLiteral*>(expressions[i])->GetValue());
-        }
-        else {
-          values.push_back((long)expressions[i]->GetIntValue());
-        }
-      }
-      // match the dimensions
-      if(expressions.size() == (size_t)dim) {
-        // calculate indices
-        array += 2;
-        int j = dim - 1;
-        INT64_VALUE array_index = values[j--];
-        for(long i = 1; i < dim; i++) {
-          array_index *= (INT64_VALUE)array[i];
-          array_index += values[j--];
-        }
-        array += dim;
-
-        // check float array bounds
-        if(is_float) {
-          array_index *= 2;
-          if(array_index > -1 && array_index < max * 2) {
-            FLOAT_VALUE value;
-            memcpy(&value, &array[array_index], sizeof(FLOAT_VALUE));
-            reference->SetFloatValue(value);
-          }
-          else {
-            EvalError(L"array index out of bounds.");
-          }
-        }
-        // check int array bounds
-        else {
-          if(array_index > -1 && array_index < max) {
-            reference->SetIntValue(array[array_index]);
-          }
-          else {
-            EvalError(L"array index out of bounds.");
-          }
-        }
-      }
-      else {
-        EvalError(L"array dimension mismatch.");
-      }
-    }
-    // set array address
-    else {
-      reference->SetArrayDimension(dim);
-      reference->SetArraySize(max);
-      reference->SetIntValue(ref_mem[index]);
-    }
-  }
-  else {
-    EvalError(L"current array value is Nil");
-  }
+  return name;
 }
 
 std::wstring Runtime::Debugger::PrintMethod(StackMethod* method)
 {
-  return MethodFormatter::Format(method->GetName());
+  std::wstring name = ShownMethodName(method->GetName());
+  // A model's function takes the trace of its run first, a parameter the compiler added: the user's are shown
+  StackDclr** dclrs = method->GetDeclarations();
+  if(dclrs && method->GetNumberDeclarations() > 0 && dclrs[0] && IsCompilerName(dclrs[0]->name)) {
+    const std::wstring trace = L":o.System.AI.ProbTrace,";
+    const size_t found = name.find(trace);
+    if(found != std::wstring::npos) {
+      return MethodFormatter::Format(name.substr(0, found + 1) + name.substr(found + trace.size()));
+    }
+  }
+  return MethodFormatter::Format(std::move(name));
 }
 
 bool Runtime::Debugger::FileExists(const std::wstring&file_name, [[maybe_unused]] bool is_exe /*= false*/)
@@ -2545,7 +2614,8 @@ bool Runtime::Debugger::AddBreak(int line_num, const std::wstring& file_name, Ex
 }
 
 Runtime::UserBreak* Runtime::Debugger::AddBreakEntry(int line_num, const std::wstring& file_name, const std::wstring& path_key,
-                                                      Expression* condition, bool temporary, const std::wstring& log_message, int preferred_id)
+                                                      Expression* condition, bool temporary, const std::wstring& log_message, int preferred_id,
+                                                      bool is_function)
 {
   std::lock_guard<std::recursive_mutex> guard(state_lock);
   if(line_num <= 0) {
@@ -2553,8 +2623,17 @@ Runtime::UserBreak* Runtime::Debugger::AddBreakEntry(int line_num, const std::ws
   }
 
   // one breakpoint per place: the same file's key for a DAP one, the same file
-  // by name (or resolved to the same path) for any other
-  if(!path_key.empty()) {
+  // by name (or resolved to the same path) for any other. A function breakpoint
+  // is of a set of its own, which setBreakpoints does not replace, so it stands
+  // beside a line's.
+  if(is_function) {
+    for(std::list<UserBreak*>::iterator iter = breaks.begin(); iter != breaks.end(); ++iter) {
+      if((*iter)->is_function && (*iter)->line_num == line_num && (*iter)->file_name == file_name) {
+        return nullptr;
+      }
+    }
+  }
+  else if(!path_key.empty()) {
     for(std::list<UserBreak*>::iterator iter = breaks.begin(); iter != breaks.end(); ++iter) {
       if((*iter)->line_num == line_num && (*iter)->full_path == path_key) {
         return nullptr;
@@ -2581,6 +2660,7 @@ Runtime::UserBreak* Runtime::Debugger::AddBreakEntry(int line_num, const std::ws
   user_break->line_num = line_num;
   user_break->file_name = file_name;
   user_break->full_path = path_key;
+  user_break->is_function = is_function;
   user_break->condition = condition;
   user_break->enabled = true;
   user_break->temporary = temporary;
@@ -2617,7 +2697,7 @@ std::map<int, int> Runtime::Debugger::ClearSourceBreaks(const std::wstring& path
   while(iter != breaks.end()) {
     const UserBreak* user_break = *iter;
     const bool ours = !path_key.empty() ? user_break->full_path == path_key
-                                         : (user_break->full_path.empty() && user_break->file_name == file_name);
+                                         : (user_break->full_path.empty() && !user_break->is_function && user_break->file_name == file_name);
     if(ours) {
       removed[user_break->line_num] = user_break->id;
       delete *iter;
@@ -2637,8 +2717,27 @@ void Runtime::Debugger::RequestPause()
   SetWork(WORK_PAUSE, true);
 }
 
+// The program is ending the process it shares with the debugger (an error, or
+// Runtime->Exit). For an editor that is the end of the program, not of the session.
+static Runtime::DapAdapter* exit_hook_adapter = nullptr;
+
+static void ProgramExitHook(int status)
+{
+  if(exit_hook_adapter) {
+    exit_hook_adapter->OnProgramExit(status);
+  }
+}
+
+void Runtime::Debugger::SetExitHook(DapAdapter* adapter)
+{
+  exit_hook_adapter = adapter;
+  program_exit_hook = adapter ? ProgramExitHook : nullptr;
+}
+
 void Runtime::Debugger::RequestHaltAll()
 {
+  // a session can end before its program has run
+  Runtime::StackInterpreter::InitializeThreadsLock();
   Runtime::StackInterpreter::HaltAllExcept(nullptr);
 }
 
@@ -2724,11 +2823,10 @@ std::wstring Runtime::Debugger::PathKey(const std::wstring& normalized_path)
 static std::set<std::wstring> DbgScanDeclaredClasses(const std::wstring& path)
 {
   std::set<std::wstring> classes;
-  std::ifstream in(ToFsPath(path).c_str(), std::ios::binary);
-  if(!in.is_open()) {
+  std::string text;
+  if(ReadWholeFile(path, text)) {
     return classes;
   }
-  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 
   const size_t size = text.size();
   bool declares = false;      // the previous word was a declaring keyword
@@ -3179,11 +3277,32 @@ bool Runtime::Debugger::AddMethodBreak(const std::wstring& spec, const std::wstr
     return false;
   }
 
+  // a condition that does not parse is no condition: refused, not left out
   Expression* condition = nullptr;
   if(!condition_str.empty()) {
     condition = ParseCondition(condition_str);
+    if(!condition) {
+      return false;
+    }
   }
-  return AddBreak(line, file, condition);
+  return AddBreakEntry(line, file, L"", condition, false, L"", 0, true) != nullptr;
+}
+
+void Runtime::Debugger::ClearMethodBreaks()
+{
+  pending_method_breaks.clear();
+  std::lock_guard<std::recursive_mutex> guard(state_lock);
+  std::list<UserBreak*>::iterator iter = breaks.begin();
+  while(iter != breaks.end()) {
+    if((*iter)->is_function) {
+      delete *iter;
+      iter = breaks.erase(iter);
+    }
+    else {
+      ++iter;
+    }
+  }
+  SyncBreakWork();
 }
 
 void Runtime::Debugger::ResolvePendingMethodBreaks()
@@ -3508,10 +3627,9 @@ void Runtime::Debugger::ShowFrame() {
   }
   std::wcout << L"frame #" << eval_frame_pos << L": class='" << C(CLR_GREEN) << method->GetClass()->GetName()
              << C(CLR_RESET) << L"', method='" << C(CLR_GREEN) << PrintMethod(method) << C(CLR_RESET) << L"'";
-  const long ip = frame->ip;
-  if(ip > -1) {
-    StackInstr* instr = method->GetInstruction(ip);
-    std::wcout << L", file=" << C(CLR_CYAN) << method->GetClass()->GetFileName() << L":" << instr->GetLineNumber() << C(CLR_RESET);
+  const int line_num = FrameLine(frame, eval_frame_pos);
+  if(line_num > 0) {
+    std::wcout << L", file=" << C(CLR_CYAN) << method->GetClass()->GetFileName() << L":" << line_num << C(CLR_RESET);
   }
   std::wcout << std::endl;
 }
@@ -3528,6 +3646,10 @@ void Runtime::Debugger::ProcessFrame(Frame* frame) {
       std::wcout << L"no such frame (valid range 0.." << cur_call_stack_pos << L")." << std::endl;
       return;
     }
+    if(IsHiddenMethod(DbgFrameAt(num, cur_frame, cur_call_stack, cur_call_stack_pos)->method)) {
+      std::wcout << L"no such frame: the compiler wrote the code at #" << num << L", which has no source." << std::endl;
+      return;
+    }
     eval_frame_pos = num;
     eval_frame = DbgFrameAt(eval_frame_pos, cur_frame, cur_call_stack, cur_call_stack_pos);
   }
@@ -3540,7 +3662,11 @@ void Runtime::Debugger::ProcessFrameShift(int delta) {
     return;
   }
 
+  // the frames of compiler-written code are passed over, as 'stack' leaves them out
   long new_pos = eval_frame_pos + delta;
+  while(new_pos > 0 && new_pos < cur_call_stack_pos && IsHiddenMethod(cur_call_stack[new_pos]->method)) {
+    new_pos += delta;
+  }
   if(new_pos < 0) {
     new_pos = 0;
     std::wcout << L"already at outermost frame." << std::endl;
@@ -3573,7 +3699,8 @@ void Runtime::Debugger::ProcessLocals() {
   for(long i = 0; i < dclr_num; ++i) {
     const std::wstring& full = dclrs[i]->name;
     const std::wstring bare = full.substr(full.find_last_of(L':') + 1);
-    if(bare.empty()) {
+    // a name the compiler wrote is not the user's variable
+    if(bare.empty() || IsCompilerName(full)) {
       continue;
     }
     std::wcout << L"  " << C(CLR_BOLD) << bare << C(CLR_RESET) << L" -> ";
@@ -3759,6 +3886,11 @@ bool Runtime::Debugger::CheckWatches(StackFrame* frame, [[maybe_unused]] StackFr
   StackFrame* saved_eval = eval_frame;
   eval_frame = frame;
 
+  // A watch that is not in scope in this frame is skipped, and that is no error to report: it was printed for every
+  // line the program ran elsewhere.
+  const bool saved_quiet = quiet_errors;
+  quiet_errors = true;
+
   bool triggered = false;
   for(std::list<WatchPoint*>::iterator iter = watches.begin(); iter != watches.end(); ++iter) {
     WatchPoint* wp = *iter;
@@ -3830,6 +3962,7 @@ bool Runtime::Debugger::CheckWatches(StackFrame* frame, [[maybe_unused]] StackFr
   }
 
   is_error = false;
+  quiet_errors = saved_quiet;
   eval_frame = saved_eval;
   return triggered;
 }
@@ -3838,6 +3971,9 @@ void Runtime::Debugger::PrintDeclarations(StackDclr** dclrs, int dclrs_num)
 {
   for(int i = 0; i < dclrs_num; i++) {
     StackDclr* dclr = dclrs[i];
+    if(IsCompilerName(dclr->name)) {
+      continue;
+    }
 
     // parse name
     size_t param_name_index = dclrs[i]->name.find_last_of(':');
@@ -3847,7 +3983,7 @@ void Runtime::Debugger::PrintDeclarations(StackDclr** dclrs, int dclrs_num)
     // parse type
     switch(dclr->type) {
     case INT_PARM:
-      std::wcout << L"type=Int" << std::endl;
+      std::wcout << (dclr->is_bool ? L"type=Bool" : L"type=Int") << std::endl;
       break;
 
     case CHAR_PARM:
@@ -3966,7 +4102,11 @@ Command* Runtime::Debugger::ProcessCommand(const std::wstring &line) {
 
       if(line_num > 0 && FileExists(path)) {
         SourceFile src_file(path, cur_line_num, this);
-        if(!src_file.Print(line_num)) {
+        if(!src_file.IsLoaded()) {
+          std::wcout << L"unable to read source file='" << path << L"'." << std::endl;
+          is_error = true;
+        }
+        else if(!src_file.Print(line_num)) {
           std::wcout << L"invalid line number." << std::endl;
           is_error = true;
         }
@@ -4077,34 +4217,19 @@ Command* Runtime::Debugger::ProcessCommand(const std::wstring &line) {
     case STACK_COMMAND:
       if(interpreter) {
         std::wcout << L"stack:" << std::endl;
-        StackMethod* method = cur_frame->method;
-        std::wcout << L"  frame: pos=" << cur_call_stack_pos << L", class='" << method->GetClass()->GetName() << L"', method='" << PrintMethod(method) << L"'";
-        const long ip = cur_frame->ip;
-        if(ip > -1) {
-          StackInstr* instr = cur_frame->method->GetInstruction(ip);
-          std::wcout << L", file=" << method->GetClass()->GetFileName() << L":" << instr->GetLineNumber() << std::endl;
-        }
-        else {
+        for(long pos = cur_call_stack_pos; pos >= 0; --pos) {
+          StackFrame* frame = DbgFrameAt(pos, cur_frame, cur_call_stack, cur_call_stack_pos);
+          StackMethod* method = frame ? frame->method : nullptr;
+          if(!method || !method->GetClass() || IsHiddenMethod(method)) {
+            continue;
+          }
+          std::wcout << L"  frame: pos=" << pos << L", class='" << method->GetClass()->GetName() << L"', method='" << PrintMethod(method) << L"'";
+          const int line_num = FrameLine(frame, pos);
+          if(line_num > 0) {
+            std::wcout << L", file=" << method->GetClass()->GetFileName() << L":" << line_num;
+          }
           std::wcout << std::endl;
         }
-
-        long pos = cur_call_stack_pos;
-        while(pos--) {
-          StackMethod* method = cur_call_stack[pos]->method;
-          if(method->GetClass()) {
-            std::wcout << L"  frame: pos=" << pos << L", class='" << method->GetClass()->GetName() << L"', method='" << PrintMethod(method) << "'";
-            const long ip = cur_call_stack[pos]->ip;
-            if(ip > -1) {
-              StackInstr* instr = cur_call_stack[pos]->method->GetInstruction(ip);
-              std::wcout << L", file=" << method->GetClass()->GetFileName() << L":" << instr->GetLineNumber() << std::endl;
-            }
-            else {
-              std::wcout << std::endl;
-            }
-          }
-        }
-
-
       }
       else {
         std::wcout << L"program is not running." << std::endl;
@@ -4280,7 +4405,7 @@ void Runtime::Debugger::ProcessInfo(Info* info) {
       std::wcout << L"  program executable: file='" << program_file_param << L"'" << std::endl;
 
       // parse method and class names
-      const std::wstring &long_name = cur_frame->method->GetName();
+      const std::wstring long_name = ShownMethodName(cur_frame->method->GetName());
       size_t end_index = long_name.find_last_of(':');
       const std::wstring &cls_mthd_name = long_name.substr(0, end_index);
 
@@ -4377,10 +4502,20 @@ void Runtime::Debugger::ClearProgram(bool clear_loader) {
   is_step_out = false;
   eval_frame = nullptr;
   eval_frame_pos = 0;
-  until_line = -1;
-  until_file.clear();
-  prev_instr_line = -1;
-  prev_instr_pos = -1;
+  run_id = NextRunId();
+  {
+    // Tried, not waited for: a thread that did not drain may hold the lock in a stop
+    std::unique_lock<std::recursive_mutex> step_guard(hook_lock, std::try_to_lock);
+    until_line = -1;
+    until_file.clear();
+    stop_thread = std::thread::id();
+    stop_pos = stop_depth = -1;
+    stop_frame_left = false;
+  }
+  {
+    std::lock_guard<std::recursive_mutex> guard(state_lock);
+    hidden_methods.clear();
+  }
 
   // a pause asked for in the run that just ended is not one for the next
   CancelPause();
@@ -4417,38 +4552,55 @@ void Runtime::Debugger::DapRun() {
       ProcessArgs(args_param);
     }
 
+    {
+      // the program image is replaced under this lock, which a request that reads it holds
+      std::lock_guard<std::recursive_mutex> image_guard(image_lock);
+      if(!ClearReload()) {
+        return;
+      }
+      StackMethod* start = loader->GetStartMethod();
+      if(start) {
+        cur_file_name = start->GetClass()->GetFileName();
+      }
+
+      // Run the program
+      if(!DoLoad()) {
+        return;
+      }
+      cur_program = loader->GetProgram();
+      if(dap_adapter) {
+        dap_adapter->OnProgramLoaded();
+      }
+      // resolve any function breakpoints queued before load
+      ResolvePendingMethodBreaks();
+
+      // Breakpoints set before the program existed were reported verified on
+      // trust. Now that its lines are known, move or drop the ones that cannot
+      // fire, and say so when the program carries no line information at all.
+      program_ready = true;
+      if(dap_adapter) {
+        dap_adapter->OnProgramLoaded(HasDebugInfo(), ResolveLoadedBreaks());
+      }
+
+      stack_pos = new size_t;
+      (*stack_pos) = 0;
+
+      interpreter = new Runtime::StackInterpreter(cur_program, this);
+      op_stack = interpreter->GetOpStack();   // see the first run above
+      Runtime::StackInterpreter::AddThread(interpreter);
+    }
+
+    // A restart or a disconnect that arrived while the program was loading found
+    // no thread to halt
+    if(!dap_adapter || (!dap_adapter->IsRestarting() && !dap_adapter->IsDisconnected())) {
+      interpreter->Execute(op_stack, stack_pos, 0, cur_program->GetInitializationMethod(), nullptr, false);
+    }
+
+    std::lock_guard<std::recursive_mutex> image_guard(image_lock);
     ClearReload();
-    StackMethod* start = loader->GetStartMethod();
-    if(start) {
-      cur_file_name = start->GetClass()->GetFileName();
-    }
-
-    // Run the program
-    DoLoad();
-    cur_program = loader->GetProgram();
-    if(dap_adapter) {
-      dap_adapter->OnProgramLoaded();
-    }
-    // resolve any function breakpoints queued before load
-    ResolvePendingMethodBreaks();
-
-    // Breakpoints set before the program existed were reported verified on
-    // trust. Now that its lines are known, move or drop the ones that cannot
-    // fire, and say so when the program carries no line information at all.
-    program_ready = true;
-    if(dap_adapter) {
-      dap_adapter->OnProgramLoaded(HasDebugInfo(), ResolveLoadedBreaks());
-    }
-
-    stack_pos = new size_t;
-    (*stack_pos) = 0;
-
-    interpreter = new Runtime::StackInterpreter(cur_program, this);
-    op_stack = interpreter->GetOpStack();   // see the first run above
-    Runtime::StackInterpreter::AddThread(interpreter);
-    interpreter->Execute(op_stack, stack_pos, 0, cur_program->GetInitializationMethod(), nullptr, false);
-
-    ClearReload();
+  }
+  else {
+    std::wcerr << L"unable to load executable='" << program_file_param << L"' at locate base path='" << base_path_param << L"'" << std::endl;
   }
 }
 
@@ -4456,7 +4608,8 @@ Expression* Runtime::Debugger::ParseCondition(const std::wstring& expr_str)
 {
   // Use the parser to parse the expression
   std::wstring cmd = L"?p " + expr_str;
-  Parser parser;
+  // under DAP the request that carries the expression is answered with the failure
+  Parser parser(mode == DebugMode::DAP);
   Command* command = parser.Parse(cmd);
   if(command && command->GetCommandType() == PRINT_COMMAND) {
     Print* print = static_cast<Print*>(command);
@@ -4467,6 +4620,69 @@ Expression* Runtime::Debugger::ParseCondition(const std::wstring& expr_str)
 
 // Format an object instance as "ClassName { field=val, ... }" for DAP hover/evaluate.
 // Nested object fields show just the class name (one-level deep) to avoid recursion on cycles.
+static std::wstring FormatObjectForDap(StackClass* klass, size_t* instance);
+
+// Formats one raw slot for DAP hover/evaluate. 'nested' is a field of an object being shown.
+static std::wstring FormatSlotForDap(ParamType type, bool is_bool, size_t value, bool nested)
+{
+  std::wstringstream wss;
+  switch(type) {
+  case CHAR_PARM:
+    wss << (wchar_t)value;
+    break;
+
+  case INT_PARM:
+    if(is_bool) {
+      return value ? L"true" : L"false";
+    }
+    wss << (INT64_VALUE)value;
+    break;
+
+  case FLOAT_PARM: {
+    double dval;
+    memcpy(&dval, &value, sizeof(double));
+    wss << dval;
+    break;
+  }
+
+  case OBJ_PARM: {
+    if(!value) {
+      return L"Nil";
+    }
+    StackClass* klass = MemoryManager::GetClass((size_t*)value);
+    if(!klass) {
+      wss << L"object@0x" << std::hex << value;
+    }
+    else if(nested) {
+      wss << klass->GetName();
+    }
+    else {
+      return FormatObjectForDap(klass, (size_t*)value);
+    }
+    break;
+  }
+
+  case BYTE_ARY_PARM:
+  case CHAR_ARY_PARM:
+  case INT_ARY_PARM:
+  case FLOAT_ARY_PARM:
+  case OBJ_ARY_PARM:
+    if(!value) {
+      return L"Nil";
+    }
+    wss << L"[size=" << ((size_t*)value)[0] << L"]";
+    break;
+
+  case FUNC_PARM:
+    return L"<function>";
+
+  default:
+    return L"<?>";
+  }
+
+  return wss.str();
+}
+
 static std::wstring FormatObjectForDap(StackClass* klass, size_t* instance)
 {
   if(!klass || !instance) {
@@ -4478,68 +4694,17 @@ static std::wstring FormatObjectForDap(StackClass* klass, size_t* instance)
   StackDclr** inst_dclrs = klass->GetInstanceDeclarations();
   const int inst_num = klass->GetNumberInstanceDeclarations();
   int inst_idx = 0;
+  bool first = true;
   for(int j = 0; j < inst_num; j++) {
     StackDclr* idclr = inst_dclrs[j];
-    std::wstring iname = idclr->name;
-    const size_t ipos = iname.find_last_of(':');
-    if(ipos != std::wstring::npos) {
-      iname = iname.substr(ipos + 1);
-    }
-
-    if(j > 0) {
-      wss << L", ";
-    }
-    wss << iname << L"=";
-
-    const size_t fval = instance[inst_idx];
-    switch(idclr->type) {
-      case CHAR_PARM:
-        wss << (wchar_t)fval;
-        break;
-      case INT_PARM:
-        wss << (long)fval;
-        break;
-      case FLOAT_PARM: {
-        double dval;
-        memcpy(&dval, &instance[inst_idx], sizeof(double));
-        wss << dval;
-        break;
+    if(!Runtime::IsCompilerName(idclr->name)) {
+      if(!first) {
+        wss << L", ";
       }
-      case OBJ_PARM: {
-        if(fval == 0) {
-          wss << L"Nil";
-        }
-        else {
-          StackClass* sub_klass = MemoryManager::GetClass((size_t*)fval);
-          if(sub_klass) {
-            wss << sub_klass->GetName();
-          }
-          else {
-            wss << L"object@0x" << std::hex << fval << std::dec;
-          }
-        }
-        break;
-      }
-      case BYTE_ARY_PARM:
-      case CHAR_ARY_PARM:
-      case INT_ARY_PARM:
-      case FLOAT_ARY_PARM:
-      case OBJ_ARY_PARM: {
-        if(fval == 0) {
-          wss << L"Nil";
-        }
-        else {
-          size_t* arr = (size_t*)fval;
-          wss << L"[size=" << arr[0] << L"]";
-        }
-        break;
-      }
-      case FUNC_PARM:
-        wss << L"<function>";
-        break;
-      default:
-        wss << L"<?>";
-        break;
+      first = false;
+      const size_t ipos = idclr->name.find_last_of(L':');
+      wss << (ipos == std::wstring::npos ? idclr->name : idclr->name.substr(ipos + 1)) << L"="
+          << FormatSlotForDap(idclr->type, idclr->is_bool, instance[inst_idx], true);
     }
 
     inst_idx++;
@@ -4652,8 +4817,10 @@ bool Runtime::Debugger::EvaluateForDapRaw(const std::wstring& expr_str, ParamTyp
   if(expression->GetExpressionType() != REF_EXPR) {
     return false;
   }
-  const StackDclr& dclr = static_cast<Reference*>(expression)->GetDeclaration();
-  out_type = dclr.type;
+  // of an indexed array this is the element's type: an element taken for the array was read as an address
+  if(!ReferenceType(static_cast<Reference*>(expression), out_type)) {
+    return false;
+  }
   out_value = (size_t)expression->GetIntValue();
 
   return true;
@@ -4775,51 +4942,19 @@ std::wstring Runtime::Debugger::EvaluateForDap(const std::wstring& expr_str)
         return FormatNonReferenceForDap(expression);
       }
 
-      const StackDclr& dclr = static_cast<Reference*>(expression)->GetDeclaration();
-      switch(dclr.type) {
-        case CHAR_PARM: {
-          std::wstringstream wss;
-          wss << (wchar_t)expression->GetIntValue();
-          return wss.str();
-        }
-        case INT_PARM: {
-          std::wstringstream wss;
-          wss << (INT64_VALUE)expression->GetIntValue();
-          return wss.str();
-        }
-        case FLOAT_PARM: {
-          std::wstringstream wss;
-          wss << expression->GetFloatValue();
-          return wss.str();
-        }
-        case OBJ_PARM: {
-          size_t* instance = (size_t*)expression->GetIntValue();
-          if(instance) {
-            StackClass* klass = MemoryManager::GetClass(instance);
-            if(klass) {
-              return FormatObjectForDap(klass, instance);
-            }
-          }
-          return L"Nil";
-        }
-        case BYTE_ARY_PARM:
-        case CHAR_ARY_PARM:
-        case INT_ARY_PARM:
-        case FLOAT_ARY_PARM:
-        case OBJ_ARY_PARM: {
-          size_t* array = (size_t*)expression->GetIntValue();
-          if(array) {
-            std::wstringstream wss;
-            wss << L"[size=" << array[0] << L"]";
-            return wss.str();
-          }
-          return L"Nil";
-        }
-        case FUNC_PARM:
-          return L"<function>";
-        default:
-          return L"<object>";
+      Reference* reference = static_cast<Reference*>(expression);
+      ParamType type;
+      if(!ReferenceType(reference, type)) {
+        return L"<error>";
       }
+      size_t value = expression->GetIntValue();
+      if(type == FLOAT_PARM) {
+        const double float_value = expression->GetFloatValue();
+        memcpy(&value, &float_value, sizeof(double));
+      }
+      // a Bool is an Int with a mark in the debug information; an element of a Bool[] is a Byte
+      const bool is_bool = LastReference(reference)->GetDeclaration().is_bool;
+      return FormatSlotForDap(type, is_bool, value, false);
     }
   }
 
@@ -4827,8 +4962,10 @@ std::wstring Runtime::Debugger::EvaluateForDap(const std::wstring& expr_str)
   // This must use the SELECTED frame, not cur_frame: reaching it after a caller
   // frame was chosen would otherwise answer from the top of the stack again,
   // undoing the frame selection for exactly the inferred locals that need it.
+  // It matches the text as it was typed, so it asks for itself whether the name
+  // is one the user can have.
   StackFrame* search_frame = eval_frame ? eval_frame : cur_frame;
-  if(search_frame && search_frame->method) {
+  if(search_frame && search_frame->method && search_frame->mem && !IsCompilerName(expr_str)) {
     StackDclr** dclrs = search_frame->method->GetDeclarations();
     int dclrs_num = search_frame->method->GetNumberDeclarations();
     int offset = 1;
@@ -4841,56 +4978,9 @@ std::wstring Runtime::Debugger::EvaluateForDap(const std::wstring& expr_str)
       StackDclr* dclr = dclrs[i];
 
       // Match variable name (strip class prefix)
-      std::wstring full_name = dclr->name;
-      size_t name_pos = full_name.find_last_of(':');
-      std::wstring name = (name_pos != std::wstring::npos) ? full_name.substr(name_pos + 1) : full_name;
-
-      if(name == expr_str) {
-        size_t value = search_frame->mem[mem_index + offset];
-
-        switch(dclr->type) {
-          case CHAR_PARM: {
-            std::wstringstream wss;
-            wss << (wchar_t)value;
-            return wss.str();
-          }
-          case INT_PARM: {
-            std::wstringstream wss;
-            wss << (long)value;
-            return wss.str();
-          }
-          case FLOAT_PARM: {
-            double dval;
-            memcpy(&dval, &search_frame->mem[mem_index + offset], sizeof(double));
-            std::wstringstream wss;
-            wss << dval;
-            return wss.str();
-          }
-          case OBJ_PARM: {
-            if(value == 0) return L"Nil";
-            size_t* instance = (size_t*)value;
-            StackClass* klass = MemoryManager::GetClass(instance);
-            if(klass) {
-              return FormatObjectForDap(klass, instance);
-            }
-            std::wstringstream wss;
-            wss << L"object@0x" << std::hex << value;
-            return wss.str();
-          }
-          case BYTE_ARY_PARM:
-          case CHAR_ARY_PARM:
-          case INT_ARY_PARM:
-          case FLOAT_ARY_PARM:
-          case OBJ_ARY_PARM: {
-            if(value == 0) return L"Nil";
-            size_t* array = (size_t*)value;
-            std::wstringstream wss;
-            wss << L"[size=" << array[0] << L"]";
-            return wss.str();
-          }
-          default:
-            break;
-        }
+      const size_t name_pos = dclr->name.find_last_of(L':');
+      if(!expr_str.empty() && dclr->name.compare(name_pos == std::wstring::npos ? 0 : name_pos + 1, std::wstring::npos, expr_str) == 0) {
+        return FormatSlotForDap(dclr->type, dclr->is_bool, search_frame->mem[mem_index + offset], false);
       }
 
       mem_index++;

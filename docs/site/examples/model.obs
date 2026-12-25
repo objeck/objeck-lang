@@ -1,0 +1,29 @@
+use System.AI;
+
+# the grass is wet: did it rain, or was it the sprinkler?
+model Rain(p_rain : Float) ~ Bool {
+  rain := sample Bernoulli(p_rain);
+  chance := 0.4;
+  if(rain) {
+    chance := 0.01;
+  };
+  sprinkler := sample Bernoulli(chance);
+  observe rain | sprinkler;
+  return rain;
+}
+
+class Demo {
+  function : Main(args : String[]) ~ Nil {
+    exact := infer Rain(0.2) using enumerate();
+    "exact:   it rained with probability {$Pct(exact->Probability(true))}"->PrintLine();
+
+    sampled := infer Rain(0.2) using importance(20000, 7);
+    "sampled: it rained with probability {$Pct(sampled->Probability(true))}"->PrintLine();
+  }
+
+  # a share as a percentage to one place, worked out in whole numbers so that it prints the same everywhere
+  function : Pct(x : Float) ~ String {
+    tenths := (x * 1000.0 + 0.5)->As(Int);
+    return "{$(tenths / 10)}.{$(tenths % 10)}%";
+  }
+}

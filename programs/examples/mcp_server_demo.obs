@@ -184,9 +184,9 @@ class Calculator {
 			return value;
 		};
 
-		if(c >= '0' & c <= '9' | c = '.') {
+		if((c >= '0' & c <= '9') | c = '.') {
 			start := @pos;
-			while(@pos < @text->Size() & (@text->Get(@pos) >= '0' & @text->Get(@pos) <= '9' | @text->Get(@pos) = '.')) {
+			while(@pos < @text->Size() & ((@text->Get(@pos) >= '0' & @text->Get(@pos) <= '9') | @text->Get(@pos) = '.')) {
 				@pos += 1;
 			};
 			return @text->SubString(start, @pos - start)->ToFloat();

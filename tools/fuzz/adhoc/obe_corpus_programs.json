@@ -1,0 +1,43 @@
+{
+ "format": 1,
+ "comment": "Programs of several files whose build command obe_corpus_gate.py cannot read from a script, a source's header or a build.json. 'with' lists the files, from the root of the tree; 'each' adds one file per match of a glob, each match a program of its own; 'from' is what builds it.",
+ "entries": [
+  {
+   "each": "tools/llm_eval/tests/*.obs",
+   "with": ["tools/llm_eval/llm_eval.obs"],
+   "libs": "cipher,collect,xml,json,gen_collect,csv,ml",
+   "from": "tools/llm_eval/run_tests.py",
+   "reason": "the runner puts each test and the library in one command"
+  },
+  {
+   "with": ["programs/examples/agent_ui/agent_ui_kit.obs", "programs/examples/agent_ui/agent_ui_feed.obs", "programs/examples/agent_ui/agent_ui_run.obs", "programs/examples/agent_ui/agent_ui_pane.obs", "programs/examples/agent_ui/agent_ui.obs", "programs/examples/agent_ui/agent_ui_tests.obs"],
+   "libs": "sdl2,sdl_gl,agent,net,json,cipher,misc",
+   "from": "programs/examples/agent_ui/make_regression_test.py",
+   "reason": "the script joins these files into programs/regression/agent_ui_test.obs"
+  },
+  {
+   "with": ["tools/lsp/tests/format_corpus_lsp.obs", "tools/lsp/server/format_code/formatter.obs", "tools/lsp/server/format_code/scanner.obs"],
+   "libs": "gen_collect",
+   "from": "tools/lsp/tests/format_corpus.py",
+   "reason": "the script puts the files in its command"
+  },
+  {
+   "with": ["programs/tests/prgm133.obs", "programs/tests/prgm134.obs"],
+   "libs": "",
+   "from": "programs/tests",
+   "reason": "prgm133 inherits from the class of prgm134, which has no Main"
+  },
+  {
+   "with": ["programs/tests/prgm317b.obs", "programs/tests/prgm317a.obs"],
+   "libs": "gen_collect",
+   "from": "programs/tests",
+   "reason": "prgm317b uses the class of prgm317a, which has no Main"
+  },
+  {
+   "with": ["programs/tests/prgm329.obs", "programs/tests/prgm330.obs"],
+   "libs": "gen_collect",
+   "from": "programs/tests",
+   "reason": "prgm329 uses the class of prgm330, which has no Main"
+  }
+ ]
+}

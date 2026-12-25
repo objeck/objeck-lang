@@ -1,0 +1,10 @@
+{
+	"files": [
+		"model_probe.obs"
+	],
+	"libs": [
+		"gen_collect.obl",
+		"ai.obl"
+	],
+	"flags": ""
+}

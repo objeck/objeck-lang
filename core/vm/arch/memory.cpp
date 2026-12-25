@@ -159,8 +159,15 @@ void UnloadNativeLibrariesAtExit()
   }
 }
 
+// set by the debugger; memory.o is one object, linked into it and into the VM alike
+void (*program_exit_hook)(int) = nullptr;
+
 [[noreturn]] void MemoryManager::EndProcess(int status, bool run_teardown)
 {
+  if(program_exit_hook) {
+    (*program_exit_hook)(status);
+  }
+
   if(run_teardown) {
     UnloadNativeLibrariesAtExit();
     exit(status);

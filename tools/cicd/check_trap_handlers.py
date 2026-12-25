@@ -201,8 +201,8 @@ def analyze(sources):
             problems.append("%s: %s has kw %s, which is none of %s" % (TABLE_H, name, kw, "/".join(KEYWORDS)))
         if emit not in EMITS:
             problems.append("%s: %s has emit %s, which is none of %s" % (TABLE_H, name, emit, "/".join(EMITS)))
-        if not re.fullmatch(r"[Sif]*", shape):
-            problems.append("%s: %s has shape %r; the words are S, i and f" % (TABLE_H, name, shape))
+        if not re.fullmatch(r"[Sif0]*", shape):
+            problems.append("%s: %s has shape %r; the words are S, i, f and 0" % (TABLE_H, name, shape))
         if shape and emit not in ("TRAP", "RTRN"):
             problems.append("%s: %s has a shape and emit %s; only TRAP and RTRN take one" % (TABLE_H, name, emit))
         if emit in ("TRAP", "RTRN", "CUSTOM") and kw == "HIDDEN":

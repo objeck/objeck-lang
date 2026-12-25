@@ -60,7 +60,17 @@
 #include <string>
 #include <vector>
 
+#include "sdl_handles.h"
+
 #define POLY_MAX 1024
+
+static void free_event(size_t native) {
+  delete (SDL_Event*)native;
+}
+
+static void free_chunk(size_t native) {
+  Mix_FreeChunk((Mix_Chunk*)native);
+}
 
 extern "C" {
   void sdl_color_raw_read(SDL_Color* color, size_t* color_obj);
@@ -116,7 +126,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_core_get_error(VMContext& context) {
-    const  std::string return_value = SDL_GetError();
+    const  std::string return_value = SdlText(SDL_GetError());
     const std::wstring w_return_value = BytesToUnicode(return_value);
     APITools_SetStringValue(context, 0, w_return_value);
   }
@@ -133,6 +143,7 @@ extern "C" {
 #endif
   void sdl_core_gl_set_swap_interval(VMContext& context) {
     const int interval = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_GL_SetSwapInterval(interval));
   }
 
@@ -141,7 +152,7 @@ extern "C" {
 #endif
   void sdl_core_gl_get_current(VMContext& context) {
     SDL_Window* window = SDL_GL_GetCurrentWindow();
-    APITools_SetIntValue(context, 0, (size_t)window);
+    APITools_SetIntValue(context, 0, SdlHandles::FoundWindow(window));
   }
 
 #ifdef _WIN32
@@ -149,6 +160,7 @@ extern "C" {
 #endif
   void sdl_core_gl_get_attribute(VMContext& context) {
     const int attr = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     
     int value;
     const int return_value = SDL_GL_GetAttribute((SDL_GLattr)attr, &value);
@@ -163,6 +175,7 @@ extern "C" {
   void sdl_core_gl_set_attribute(VMContext& context) {
     const int attr = (int)APITools_GetIntValue(context, 1);
     const int value = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_GL_SetAttribute((SDL_GLattr)attr, value));
   }
 
@@ -177,8 +190,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_core_gl_extension_supported(VMContext& context) {
-    const std::wstring w_extension = APITools_GetStringValue(context, 1);
+    const std::wstring w_extension = APITools_GetText(context, 1);
     const  std::string extension = UnicodeToBytes(w_extension);
+    APITOOLS_ARGS_OK;
     const int return_value = SDL_GL_ExtensionSupported(extension.c_str());
     APITools_SetIntValue(context, 0, return_value);
   }
@@ -188,6 +202,7 @@ extern "C" {
 #endif
   void sdl_core_gl_load_library(VMContext& context) {
     const wchar_t* w_path = APITools_GetStringValue(context, 1);
+    APITOOLS_ARGS_OK;
     if(w_path) {
       const  std::string path = UnicodeToBytes(w_path);
       APITools_SetIntValue(context, 0, SDL_GL_LoadLibrary(path.c_str()));
@@ -209,6 +224,7 @@ extern "C" {
 #endif
   void sdl_core_init(VMContext& context) {
     const int flags = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_Init(flags));
   }
 
@@ -217,6 +233,7 @@ extern "C" {
 #endif
   void sdl_core_init_sub_system(VMContext& context) {
     const int flags = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     const int return_value = (int)SDL_InitSubSystem(flags);
     APITools_SetIntValue(context, 0, return_value);
   }
@@ -226,7 +243,9 @@ extern "C" {
 #endif
   void sdl_core_quit_sub_system(VMContext& context) {
     const int flags = (int)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
     SDL_QuitSubSystem(flags);
+    SdlHandles::AfterQuit();
   }
 
 #ifdef _WIN32
@@ -234,6 +253,7 @@ extern "C" {
 #endif
   void sdl_core_was_init(VMContext& context) {
     const int flags = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     const int return_value = SDL_WasInit(flags);
     APITools_SetIntValue(context, 0, return_value);
   }
@@ -243,6 +263,7 @@ extern "C" {
 #endif
   void sdl_core_quit(VMContext& context) {
     SDL_Quit();
+    SdlHandles::AfterQuit();
   }
 
   //
@@ -252,13 +273,14 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_hints_set_hint_with_priority(VMContext& context) {
-    const std::wstring w_name = APITools_GetStringValue(context, 1);
+    const std::wstring w_name = APITools_GetText(context, 1);
     const  std::string name = UnicodeToBytes(w_name);
 
-    const std::wstring w_value = APITools_GetStringValue(context, 2);
+    const std::wstring w_value = APITools_GetText(context, 2);
     const  std::string value = UnicodeToBytes(w_value);
 
     const int priority = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
     const int return_value = SDL_SetHintWithPriority(name.c_str(), value.c_str(), (SDL_HintPriority)priority);
     APITools_SetIntValue(context, 0, return_value);
@@ -268,11 +290,12 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_hints_set_hint(VMContext& context) {
-    const std::wstring w_name = APITools_GetStringValue(context, 1);
+    const std::wstring w_name = APITools_GetText(context, 1);
     const  std::string name = UnicodeToBytes(w_name);
 
-    const std::wstring w_value = APITools_GetStringValue(context, 2);
+    const std::wstring w_value = APITools_GetText(context, 2);
     const  std::string value = UnicodeToBytes(w_value);
+    APITOOLS_ARGS_OK;
 
     const int return_value = SDL_SetHint(name.c_str(), value.c_str());
     APITools_SetIntValue(context, 0, return_value);
@@ -282,9 +305,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_hints_get_hint(VMContext& context) {
-    const std::wstring w_name = APITools_GetStringValue(context, 1);
+    const std::wstring w_name = APITools_GetText(context, 1);
     const  std::string name = UnicodeToBytes(w_name);
-    const  std::string return_value = SDL_GetHint(name.c_str());
+    APITOOLS_ARGS_OK;
+    const  std::string return_value = SdlText(SDL_GetHint(name.c_str()));
 
     const std::wstring w_return_value(return_value.begin(), return_value.end());
     APITools_SetStringValue(context, 0, w_return_value);
@@ -294,10 +318,11 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_hints_get_hint_boolean(VMContext& context) {
-    const std::wstring w_name = APITools_GetStringValue(context, 1);
+    const std::wstring w_name = APITools_GetText(context, 1);
     const  std::string name = UnicodeToBytes(w_name);
 
     const SDL_bool value = (SDL_bool)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, SDL_GetHintBoolean(name.c_str(), value));
   }
@@ -321,25 +346,25 @@ extern "C" {
     const Uint32 Gmask = (int)APITools_GetIntValue(context, 6);
     const Uint32 Bmask = (int)APITools_GetIntValue(context, 7);
     const Uint32 Amask = (int)APITools_GetIntValue(context, 8);
+    APITOOLS_ARGS_OK;
 
     SDL_Surface* surface = SDL_CreateRGBSurface(flags, width, height, depth, Rmask, Gmask, Bmask, Amask);
-    APITools_SetIntValue(context, 0, (size_t)surface);
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(surface));
   }
   
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_surface_free(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 0);
-    SDL_FreeSurface(surface);
+    SdlHandles::Close(context, SURFACE_KIND, APITools_GetIntValue(context, 0));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_surface_get_pixel_format(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
-	  size_t* pixel_format_obj = APITools_GetObjectValue(context, 0);
+    APITOOLS_ARG_REQUIRED(SDL_Surface, surface, SURFACE_KIND, 1);
+	  APITOOLS_OBJECT(pixel_format_obj, 0, L"Game.SDL2.PixelFormat");
 	  sdl_pixel_format_raw_read(surface->format, pixel_format_obj);
   }
 
@@ -347,15 +372,15 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_duplicate(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
-    APITools_SetIntValue(context, 0, (size_t)SDL_ConvertSurface(surface, surface->format, 0));
+    APITOOLS_ARG_REQUIRED(SDL_Surface, surface, SURFACE_KIND, 1);
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(SDL_ConvertSurface(surface, surface->format, 0)));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_surface_get_w(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Surface, surface, SURFACE_KIND, 1);
     APITools_SetIntValue(context, 0, (size_t)surface->w);
   }
 
@@ -363,7 +388,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_get_h(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Surface, surface, SURFACE_KIND, 1);
     APITools_SetIntValue(context, 0, (size_t)surface->h);
   }
 
@@ -371,7 +396,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_get_pitch(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Surface, surface, SURFACE_KIND, 1);
     APITools_SetIntValue(context, 0, (size_t)surface->pitch);
   }
 
@@ -379,20 +404,20 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_create_texture(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
-    size_t* renderer_obj = APITools_GetObjectValue(context, 2);
-    SDL_Renderer* renderer = (SDL_Renderer*)renderer_obj[0];
-    APITools_SetIntValue(context, 0, (size_t)SDL_CreateTextureFromSurface(renderer, surface));
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
+    APITOOLS_OBJECT(renderer_obj, 2, L"Game.SDL2.Renderer");
+    APITOOLS_FIELD(SDL_Renderer, renderer, RENDERER_KIND, renderer_obj);
+    APITools_SetIntValue(context, 0, SdlHandles::Texture(SDL_CreateTextureFromSurface(renderer, surface), renderer));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_surface_set_palette(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
 
-    const size_t* palette_obj = APITools_GetObjectValue(context, 2);
-    SDL_Palette* palette = palette_obj ? (SDL_Palette*)palette_obj[0] : nullptr ;
+    APITOOLS_OBJECT(palette_obj, 2, L"Game.SDL2.Palette");
+    APITOOLS_FIELD(SDL_Palette, palette, PALETTE_KIND, palette_obj);
 
     APITools_SetIntValue(context, 0, SDL_SetSurfacePalette(surface, palette));
   }
@@ -401,7 +426,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_lock(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Surface, surface, SURFACE_KIND, 1);
     const int return_value = SDL_LockSurface(surface);
     APITools_SetIntValue(context, 0, return_value);
   }
@@ -410,7 +435,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_unlock(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG_REQUIRED(SDL_Surface, surface, SURFACE_KIND, 0);
     SDL_UnlockSurface(surface);
   }
 
@@ -418,10 +443,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_pixels(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Surface, surface, SURFACE_KIND, 1);
     
     size_t* pixel_obj= APITools_CreateObject(context, L"Game.SDL2.PixelData");
-    pixel_obj[0] = (size_t)surface->pixels;
+    pixel_obj[0] = surface->pixels ? APITools_GetIntValue(context, 1) : 0;
     pixel_obj[1] = (size_t)surface->pitch;
     pixel_obj[2] = (size_t)surface->h;
     APITools_SetObjectValue(context, 0, pixel_obj);
@@ -431,21 +456,23 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_loadbmp(VMContext& context) {
-    const std::wstring w_file = APITools_GetStringValue(context, 1);
+    const std::wstring w_file = APITools_GetText(context, 1);
     const  std::string file = UnicodeToBytes(w_file);
+    APITOOLS_ARGS_OK;
 
     SDL_Surface* surface = SDL_LoadBMP(file.c_str());
-    APITools_SetIntValue(context, 0, (size_t)surface);
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(surface));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_surface_savebmp(VMContext& context) {
-    const size_t* surface_obj = APITools_GetObjectValue(context, 1);
-    SDL_Surface* surface = surface_obj ? (SDL_Surface*)surface_obj[0] : nullptr ;
-    const std::wstring w_file = APITools_GetStringValue(context, 2);
+    APITOOLS_OBJECT(surface_obj, 1, L"Game.SDL2.Surface");
+    APITOOLS_FIELD(SDL_Surface, surface, SURFACE_KIND, surface_obj);
+    const std::wstring w_file = APITools_GetText(context, 2);
     const  std::string file = UnicodeToBytes(w_file);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, SDL_SaveBMP(surface, file.c_str()));
   }
@@ -454,8 +481,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_setrle(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const int flag = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetSurfaceRLE(surface, flag));
   }
 
@@ -463,9 +491,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_set_color_key(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const int flag = (int)APITools_GetIntValue(context, 2);
     const int key = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetColorKey(surface, flag, key));
   }
 
@@ -473,7 +502,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_get_color_key(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     
     Uint32 key;
     const int return_value = SDL_GetColorKey(surface, &key);
@@ -486,10 +515,11 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_set_color_mod(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const int r = (int)APITools_GetIntValue(context, 2);
     const int g = (int)APITools_GetIntValue(context, 3);
     const int b = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetSurfaceColorMod(surface, r, g, b));
   }
 
@@ -498,7 +528,7 @@ extern "C" {
 #endif
   void sdl_surface_get_color_mod(VMContext& context) {
     Uint8 r, g, b;
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GetSurfaceColorMod(surface, &r, &g, &b));
     APITools_SetIntValue(context, 2, r);
     APITools_SetIntValue(context, 3, g);
@@ -509,8 +539,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_set_alpha_mod(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const int alpha = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetSurfaceAlphaMod(surface, alpha));
   }
 
@@ -518,7 +549,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_get_alpha_mod(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     
     Uint8 alpha;
     const int return_value = SDL_GetSurfaceAlphaMod(surface, &alpha);
@@ -531,8 +562,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_set_blend_mode(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const SDL_BlendMode blendMode = (SDL_BlendMode)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetSurfaceBlendMode(surface, blendMode));
   }
 
@@ -541,7 +573,7 @@ extern "C" {
 #endif
   void sdl_surface_get_blend_mode(VMContext& context) {
     
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
 
     SDL_BlendMode blendMode;
     const int return_value = SDL_GetSurfaceBlendMode(surface, &blendMode);
@@ -554,8 +586,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_get_clip_rect(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 0);
-    size_t* rect_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 0);
+    APITOOLS_OBJECT(rect_obj, 1, L"Game.SDL2.Rect");
     
     SDL_Rect rect;
     SDL_GetClipRect(surface, &rect);
@@ -566,8 +598,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_set_clip_rect(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
-    size_t* rect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
+    APITOOLS_OBJECT(rect_obj, 2, L"Game.SDL2.Rect");
     
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
@@ -579,37 +611,40 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_convert(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
-    size_t* fmt_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
+    APITOOLS_OBJECT(fmt_obj, 2, L"Game.SDL2.PixelFormat");
     const int flags = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
-    SDL_PixelFormat fmt;
+    SDL_PixelFormat fmt = {};
     sdl_pixel_format_raw_write(&fmt, fmt_obj);
 
-    APITools_SetIntValue(context, 0, (size_t)SDL_ConvertSurface(surface, fmt_obj ? &fmt : nullptr , flags));
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(SDL_ConvertSurface(surface, fmt_obj ? &fmt : nullptr , flags)));
   }
   
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_surface_convert_format(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const int pixel_format = (int)APITools_GetIntValue(context, 2);
     const int flags = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
-    APITools_SetIntValue(context, 0, (size_t)SDL_ConvertSurfaceFormat(surface, pixel_format, flags));
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(SDL_ConvertSurfaceFormat(surface, pixel_format, flags)));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_surface_rotozoom(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const double angle = APITools_GetFloatValue(context, 2);
     const double zoom = APITools_GetFloatValue(context, 3);
     const int flags = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
-    const size_t return_value = (size_t)rotozoomSurface(surface, angle, zoom, flags);
+    const size_t return_value = SdlHandles::Surface(rotozoomSurface(surface, angle, zoom, flags));
     APITools_SetIntValue(context, 0, return_value);
   }
 
@@ -621,6 +656,7 @@ extern "C" {
     const int height = (int)APITools_GetIntValue(context, 1);
     const double angle = APITools_GetFloatValue(context, 2);
     const double zoom = APITools_GetFloatValue(context, 3);
+    APITOOLS_ARGS_OK;
 
     int dstwidth; int dstheight;
     rotozoomSurfaceSize(width, height, angle, zoom, &dstwidth, &dstheight);
@@ -638,6 +674,7 @@ extern "C" {
     const double angle = APITools_GetFloatValue(context, 2);
     const double zoomx = APITools_GetFloatValue(context, 3);
     const double zoomy = APITools_GetFloatValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     int dstwidth; int dstheight;
     rotozoomSurfaceSizeXY(width, height, angle, zoomx, zoomy, &dstwidth, &dstheight);
@@ -654,6 +691,7 @@ extern "C" {
     const int height = (int)APITools_GetIntValue(context, 1);
     const double zoomx = APITools_GetFloatValue(context, 2);
     const double zoomy = APITools_GetFloatValue(context, 3);
+    APITOOLS_ARGS_OK;
 
     int dstwidth; int dstheight;
     zoomSurfaceSize(width, height, zoomx, zoomy, &dstwidth, &dstheight);
@@ -666,12 +704,13 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_zoom(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const double zoomx = APITools_GetFloatValue(context, 2);
     const double zoomy = APITools_GetFloatValue(context, 3);
     const int flags = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
-    const size_t return_value = (size_t)zoomSurface(surface, zoomx, zoomy, flags);
+    const size_t return_value = SdlHandles::Surface(zoomSurface(surface, zoomx, zoomy, flags));
     APITools_SetIntValue(context, 0, return_value);
   }
 
@@ -679,11 +718,12 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_shrink(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const int factorx = (int)APITools_GetIntValue(context, 2);
     const int factory = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
-    const size_t return_value = (size_t)shrinkSurface(surface, factorx, factory);
+    const size_t return_value = SdlHandles::Surface(shrinkSurface(surface, factorx, factory));
     APITools_SetIntValue(context, 0, return_value);
   }
 
@@ -691,10 +731,11 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_rotate_90degrees(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const int numClockwiseTurns = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
-    const size_t return_value = (size_t)rotateSurface90Degrees(surface, numClockwiseTurns);
+    const size_t return_value = SdlHandles::Surface(rotateSurface90Degrees(surface, numClockwiseTurns));
     APITools_SetIntValue(context, 0, return_value);
   }
   
@@ -702,13 +743,14 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_rotozoom_xy(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const double angle = APITools_GetFloatValue(context, 2);
     const double zoomx = APITools_GetFloatValue(context, 3);
     const double zoomy = APITools_GetFloatValue(context, 4);
     const int flags = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
-    const size_t return_value = (size_t)rotozoomSurfaceXY(surface, angle, zoomx, zoomy, flags);
+    const size_t return_value = SdlHandles::Surface(rotozoomSurfaceXY(surface, angle, zoomx, zoomy, flags));
     APITools_SetIntValue(context, 0, return_value);
   }
 
@@ -720,41 +762,46 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_pixelformat_maprgb(VMContext& context) {
-    size_t* pixel_format_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT(pixel_format_obj, 1, L"Game.SDL2.PixelFormat");
 
-    SDL_PixelFormat pixel_format;
+    SDL_PixelFormat pixel_format = {};
     sdl_pixel_format_raw_write(&pixel_format, pixel_format_obj);
 
     const int r = (int)APITools_GetIntValue(context, 2);
     const int g = (int)APITools_GetIntValue(context, 3);
     const int b = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
-    APITools_SetIntValue(context, 0, SDL_MapRGB(pixel_format_obj ? &pixel_format : nullptr , r, g, b));
+    // SDL reads the format without looking: none is no color
+    APITools_SetIntValue(context, 0, pixel_format_obj ? SDL_MapRGB(&pixel_format, r, g, b) : 0);
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_pixelformat_maprgba(VMContext& context) {
-    size_t* pixel_format_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT(pixel_format_obj, 1, L"Game.SDL2.PixelFormat");
 
-    SDL_PixelFormat pixel_format;
+    SDL_PixelFormat pixel_format = {};
     sdl_pixel_format_raw_write(&pixel_format, pixel_format_obj);
 
     const int r = (int)APITools_GetIntValue(context, 2);
     const int g = (int)APITools_GetIntValue(context, 3);
     const int b = (int)APITools_GetIntValue(context, 4);
     const int a = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
-    APITools_SetIntValue(context, 0, SDL_MapRGBA(pixel_format_obj ? &pixel_format : nullptr , r, g, b, a));
+    // SDL reads the format without looking: none is no color
+    APITools_SetIntValue(context, 0, pixel_format_obj ? SDL_MapRGBA(&pixel_format, r, g, b, a) : 0);
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_pixelformat_alloc(VMContext& context) {
-    size_t* pixel_format_obj = APITools_GetObjectValue(context, 0);
+    APITOOLS_OBJECT(pixel_format_obj, 0, L"Game.SDL2.PixelFormat");
     const int format = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
 
     SDL_PixelFormat* pixel_format = SDL_AllocFormat(format);
     sdl_pixel_format_raw_read(pixel_format, pixel_format_obj);
@@ -765,9 +812,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_fill_rect(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
-    size_t* rect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
+    APITOOLS_OBJECT(rect_obj, 2, L"Game.SDL2.Rect");
     const int color = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
@@ -779,16 +827,16 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_upper_blit(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
 
-    size_t* srcrect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(srcrect_obj, 2, L"Game.SDL2.Rect");
     SDL_Rect srcrect;
     sdl_rect_raw_write(&srcrect, srcrect_obj);
 
-    const size_t* dst_obj = APITools_GetObjectValue(context, 3);
-    SDL_Surface* dst = dst_obj ? (SDL_Surface*)dst_obj[0] : nullptr ;
+    APITOOLS_OBJECT(dst_obj, 3, L"Game.SDL2.Surface");
+    APITOOLS_FIELD(SDL_Surface, dst, SURFACE_KIND, dst_obj);
 
-    size_t* dstrect_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(dstrect_obj, 4, L"Game.SDL2.Rect");
     SDL_Rect dstrect;
     sdl_rect_raw_write(&dstrect, dstrect_obj);
 
@@ -800,16 +848,16 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_lower_blit(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Surface, surface, SURFACE_KIND, 1);
 
-    size_t* srcrect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(srcrect_obj, 2, L"Game.SDL2.Rect");
     SDL_Rect srcrect;
     sdl_rect_raw_write(&srcrect, srcrect_obj);
 
-    const size_t* dst_obj = APITools_GetObjectValue(context, 3);
-    SDL_Surface* dst = dst_obj ? (SDL_Surface*)dst_obj[0] : nullptr ;
+    APITOOLS_OBJECT(dst_obj, 3, L"Game.SDL2.Surface");
+    APITOOLS_FIELD(SDL_Surface, dst, SURFACE_KIND, dst_obj);
 
-    size_t* dstrect_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(dstrect_obj, 4, L"Game.SDL2.Rect");
     SDL_Rect dstrect;
     sdl_rect_raw_write(&dstrect, dstrect_obj);
 
@@ -821,16 +869,16 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_blit_scaled(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
 
-    size_t* srcrect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(srcrect_obj, 2, L"Game.SDL2.Rect");
     SDL_Rect srcrect;
     sdl_rect_raw_write(&srcrect, srcrect_obj);
 
-    const size_t* dst_obj = APITools_GetObjectValue(context, 3);
-    SDL_Surface* dst = dst_obj ? (SDL_Surface*)dst_obj[0] : nullptr ;
+    APITOOLS_OBJECT(dst_obj, 3, L"Game.SDL2.Surface");
+    APITOOLS_FIELD(SDL_Surface, dst, SURFACE_KIND, dst_obj);
 
-    size_t* dstrect_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(dstrect_obj, 4, L"Game.SDL2.Rect");
     SDL_Rect dstrect;
     sdl_rect_raw_write(&dstrect, dstrect_obj);
 
@@ -842,16 +890,16 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_surface_lower_blit_scaled(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Surface, surface, SURFACE_KIND, 1);
 
-    size_t* srcrect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(srcrect_obj, 2, L"Game.SDL2.Rect");
     SDL_Rect srcrect;
     sdl_rect_raw_write(&srcrect, srcrect_obj);
 
-    const size_t* dst_obj = APITools_GetObjectValue(context, 3);
-    SDL_Surface* dst = dst_obj ? (SDL_Surface*)dst_obj[0] : nullptr ;
+    APITOOLS_OBJECT(dst_obj, 3, L"Game.SDL2.Surface");
+    APITOOLS_FIELD(SDL_Surface, dst, SURFACE_KIND, dst_obj);
 
-    size_t* dstrect_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(dstrect_obj, 4, L"Game.SDL2.Rect");
     SDL_Rect dstrect;
     sdl_rect_raw_write(&dstrect, dstrect_obj);
 
@@ -891,13 +939,8 @@ extern "C" {
   void sdl_pixel_format_raw_write(SDL_PixelFormat* pixel_format, size_t* pixel_format_obj) {
     if(pixel_format_obj) {
       pixel_format->format = (Uint32)pixel_format_obj[0];
-      if(pixel_format_obj[1]) {
-          size_t* palette_obj = (size_t*)pixel_format_obj[1];
-          sdl_palette_raw_write(pixel_format->palette, palette_obj);
-      }
-      else {
-        pixel_format->palette = nullptr ;
-      }
+      // there is no palette of its own to write to
+      pixel_format->palette = nullptr;
       pixel_format->BitsPerPixel = (Uint8)pixel_format_obj[2];
       pixel_format->BytesPerPixel = (Uint8)pixel_format_obj[3];
       pixel_format->Rmask = (Uint32)pixel_format_obj[4];
@@ -919,7 +962,7 @@ extern "C" {
   // Color
   //
   void sdl_color_raw_read(SDL_Color* color, size_t* color_obj) {
-    if(color) {
+    if(color && color_obj) {
       color_obj[0] = color->r;
       color_obj[1] = color->g;
       color_obj[2] = color->b;
@@ -940,7 +983,7 @@ extern "C" {
   // SDL_Point
   //
   void sdl_point_raw_read(SDL_Point* point, size_t* point_obj) {
-    if(point) {
+    if(point && point_obj) {
       point_obj[0] = point->x;
       point_obj[1] = point->y;
     }
@@ -978,11 +1021,11 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_rect_has_intersection(VMContext& context) {
-    size_t* rect_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT(rect_obj, 1, L"Game.SDL2.Rect");
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
 
-    size_t* B_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(B_obj, 2, L"Game.SDL2.Rect");
     SDL_Rect B;
     sdl_rect_raw_write(&B, B_obj);
 
@@ -993,15 +1036,15 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_rect_intersect(VMContext& context) {
-    size_t* rect_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT(rect_obj, 1, L"Game.SDL2.Rect");
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
 
-    size_t* B_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(B_obj, 2, L"Game.SDL2.Rect");
     SDL_Rect B;
     sdl_rect_raw_write(&B, B_obj);
 
-    size_t* C_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(C_obj, 3, L"Game.SDL2.Rect");
     SDL_Rect C;
     const int return_value = SDL_IntersectRect(rect_obj ? &rect : nullptr , B_obj ? &B : nullptr , C_obj ? &C : nullptr );
     sdl_rect_raw_read(&C, C_obj);
@@ -1013,15 +1056,15 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_rect_union(VMContext& context) {
-    size_t* rect_obj = APITools_GetObjectValue(context, 0);
+    APITOOLS_OBJECT(rect_obj, 0, L"Game.SDL2.Rect");
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
 
-    size_t* B_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT(B_obj, 1, L"Game.SDL2.Rect");
     SDL_Rect B;
     sdl_rect_raw_write(&B, B_obj);
 
-    size_t* C_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(C_obj, 2, L"Game.SDL2.Rect");
     
     SDL_Rect C;
     SDL_UnionRect(rect_obj ? &rect : nullptr , B_obj ? &B : nullptr , &C);
@@ -1032,7 +1075,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_rect_intersect_and_line(VMContext& context) {
-    size_t* rect_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT(rect_obj, 1, L"Game.SDL2.Rect");
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
 
@@ -1040,6 +1083,7 @@ extern "C" {
     int Y1 = (int)APITools_GetIntValue(context, 3);
     int X2 = (int)APITools_GetIntValue(context, 4);
     int Y2 = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, SDL_IntersectRectAndLine(rect_obj ? &rect : nullptr , &X1, &Y1, &X2, &Y2));
   }
@@ -1049,14 +1093,14 @@ extern "C" {
 #endif
   void sdl_rect_point_in_rect(VMContext& context) {
     SDL_Rect rect;
-    size_t* rect_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT(rect_obj, 1, L"Game.SDL2.Rect");
     sdl_rect_raw_write(&rect, rect_obj);
 
     SDL_Point point;
-    size_t* point_obj = (size_t*)APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(point_obj, 2, L"Game.SDL2.Point");
     sdl_point_raw_write(&point, point_obj);
 
-    APITools_SetIntValue(context, 0, SDL_PointInRect(point_obj ? &point : nullptr , rect_obj ? &rect : nullptr ));
+    APITools_SetIntValue(context, 0, point_obj && rect_obj && SDL_PointInRect(&point, &rect) ? 1 : 0);
   }
 
   //
@@ -1074,7 +1118,8 @@ extern "C" {
 #endif
   void sdl_display_get_video_driver(VMContext& context) {
     const int index = (int)APITools_GetIntValue(context, 1);
-    const  std::string value = SDL_GetVideoDriver(index);
+    APITOOLS_ARGS_OK;
+    const  std::string value = SdlText(SDL_GetVideoDriver(index));
     const std::wstring w_value(value.begin(), value.end());
     APITools_SetStringValue(context, 0, w_value);
   }
@@ -1083,8 +1128,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_display_video_init(VMContext& context) {
-    const std::wstring w_driver_name = APITools_GetStringValue(context, 1);
+    const std::wstring w_driver_name = APITools_GetText(context, 1);
     const  std::string driver_name = UnicodeToBytes(w_driver_name);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_VideoInit(driver_name.c_str()));
   }
 
@@ -1093,13 +1139,14 @@ extern "C" {
 #endif
   void sdl_display_video_quit(VMContext& context) {
     SDL_VideoQuit();
+    SdlHandles::AfterQuit();
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_display_get_current_video_driver(VMContext& context) {
-    const  std::string value = SDL_GetCurrentVideoDriver();
+    const  std::string value = SdlText(SDL_GetCurrentVideoDriver());
     const std::wstring w_value(value.begin(), value.end());
     APITools_SetStringValue(context, 0, w_value);
   }
@@ -1116,7 +1163,8 @@ extern "C" {
 #endif
   void sdl_display_get_display_name(VMContext& context) {
     const int displayIndex = (int)APITools_GetIntValue(context, 1);
-    const  std::string value = SDL_GetDisplayName(displayIndex);
+    APITOOLS_ARGS_OK;
+    const  std::string value = SdlText(SDL_GetDisplayName(displayIndex));
     const std::wstring w_value = BytesToUnicode(value);
     APITools_SetStringValue(context, 0, w_value);
   }
@@ -1126,7 +1174,8 @@ extern "C" {
 #endif
   void sdl_display_get_display_bounds(VMContext& context) {
     const int displayIndex = (int)APITools_GetIntValue(context, 1);
-    size_t* rect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARGS_OK;
+    APITOOLS_OBJECT(rect_obj, 2, L"Game.SDL2.Rect");
 
     SDL_Rect rect;
     const int return_value = SDL_GetDisplayBounds(displayIndex, &rect);
@@ -1140,6 +1189,7 @@ extern "C" {
 #endif
   void sdl_display_get_num_display_modes(VMContext& context) {
     const int displayIndex = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_GetNumDisplayModes(displayIndex));
   }
 
@@ -1149,7 +1199,8 @@ extern "C" {
   void sdl_display_get_display_mode(VMContext& context) {
     const int displayIndex = (int)APITools_GetIntValue(context, 1);
     const int modeIndex = (int)APITools_GetIntValue(context, 2);
-    size_t* mode_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_ARGS_OK;
+    APITOOLS_OBJECT(mode_obj, 3, L"Game.SDL2.DisplayMode");
     
     SDL_DisplayMode mode;
     const int return_value = SDL_GetDisplayMode(displayIndex, modeIndex, &mode);
@@ -1163,7 +1214,8 @@ extern "C" {
 #endif
   void sdl_display_get_current_display_mode(VMContext& context) {
     const int displayIndex = (int)APITools_GetIntValue(context, 1);
-    size_t* mode_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARGS_OK;
+    APITOOLS_OBJECT(mode_obj, 2, L"Game.SDL2.DisplayMode");
 
     SDL_DisplayMode mode;
     const int return_value = SDL_GetCurrentDisplayMode(displayIndex, &mode);
@@ -1177,8 +1229,9 @@ extern "C" {
 #endif
   void sdl_display_get_closest_display_mode(VMContext& context) {
     const int displayIndex = (int)APITools_GetIntValue(context, 1);
-    size_t* mode_obj = APITools_GetObjectValue(context, 2);
-    size_t* closest_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_ARGS_OK;
+    APITOOLS_OBJECT(mode_obj, 2, L"Game.SDL2.DisplayMode");
+    APITOOLS_OBJECT(closest_obj, 3, L"Game.SDL2.DisplayMode");
 
     SDL_DisplayMode mode;
     sdl_display_mode_raw_write(&mode, mode_obj);
@@ -1225,29 +1278,31 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_create(VMContext& context) {
-    const std::wstring w_title = APITools_GetStringValue(context, 1);
+    const std::wstring w_title = APITools_GetText(context, 1);
     const  std::string title = UnicodeToBytes(w_title);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const int w = (int)APITools_GetIntValue(context, 4);
     const int h = (int)APITools_GetIntValue(context, 5);
     const Uint32 flags = (int)APITools_GetIntValue(context, 6);
+    APITOOLS_ARGS_OK;
     SDL_Window* window = SDL_CreateWindow(title.c_str(), x, y, w, h, flags);
-    APITools_SetIntValue(context, 0, (size_t)window);
+    APITools_SetIntValue(context, 0, SdlHandles::Window(window));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_window_get_grabbed_window(VMContext& context) {
-    APITools_SetIntValue(context, 0, (size_t)SDL_GetGrabbedWindow());
+    // (SDL reads its video device here without looking whether there is one)
+    APITools_SetIntValue(context, 0, SDL_WasInit(SDL_INIT_VIDEO) ? SdlHandles::FoundWindow(SDL_GetGrabbedWindow()) : 0);
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_window_gl_swap(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     SDL_GL_SwapWindow(window);
   }
 
@@ -1255,7 +1310,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_gl_get_drawable_size(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
 
     int w, h;
     SDL_GL_GetDrawableSize(window, &w, &h);
@@ -1267,7 +1322,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_display_index(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GetWindowDisplayIndex(window));
   }
 
@@ -1275,8 +1330,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_display_mode(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
-    size_t* mode_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
+    APITOOLS_OBJECT(mode_obj, 2, L"Game.SDL2.DisplayMode");
 
     SDL_DisplayMode mode;
     sdl_display_mode_raw_write(&mode, mode_obj);
@@ -1288,7 +1343,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_pixel_format(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GetWindowPixelFormat(window));
   }
 
@@ -1296,7 +1351,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_getid(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GetWindowID(window));
   }
 
@@ -1305,15 +1360,16 @@ extern "C" {
 #endif
   void sdl_window_get_fromid(VMContext& context) {
     const Uint32 id = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     SDL_Window* window = SDL_GetWindowFromID(id);
-    APITools_SetIntValue(context, 0, (size_t)window);
+    APITools_SetIntValue(context, 0, SdlHandles::FoundWindow(window));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_window_get_flags(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GetWindowFlags(window));
   }
 
@@ -1321,9 +1377,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_title(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
-    const std::wstring w_title = APITools_GetStringValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
+    const std::wstring w_title = APITools_GetText(context, 1);
     const  std::string title = UnicodeToBytes(w_title);
+    APITOOLS_ARGS_OK;
     SDL_SetWindowTitle(window, title.c_str());
   }
 
@@ -1331,10 +1388,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_icon(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
 
-    const size_t* icon_obj = APITools_GetObjectValue(context, 1);
-    SDL_Surface* icon = icon_obj ? (SDL_Surface*)icon_obj[0] : nullptr ;
+    APITOOLS_OBJECT(icon_obj, 1, L"Game.SDL2.Surface");
+    APITOOLS_FIELD(SDL_Surface, icon, SURFACE_KIND, icon_obj);
     
     SDL_SetWindowIcon(window, icon);
   }
@@ -1343,10 +1400,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_modal_for(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
 
-    const size_t* parent_window_obj = APITools_GetObjectValue(context, 2);
-    SDL_Window* parent_window = parent_window_obj ? (SDL_Window*)parent_window_obj[0] : nullptr ;
+    APITOOLS_OBJECT(parent_window_obj, 2, L"Game.SDL2.Window");
+    APITOOLS_FIELD(SDL_Window, parent_window, WINDOW_KIND, parent_window_obj);
 
     APITools_SetIntValue(context, 0, SDL_SetWindowModalFor(window, parent_window));
   }
@@ -1355,8 +1412,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_opacity(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     const float opacity = (float)APITools_GetFloatValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetWindowOpacity(window, opacity));
   }
 
@@ -1364,8 +1422,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_resizable(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     const SDL_bool resizable = (SDL_bool)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     SDL_SetWindowResizable(window, resizable);
   }
 
@@ -1374,7 +1433,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
     void sdl_window_get_borders_size(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
 
     int top; int left; int bottom; int right;
     const int result = SDL_GetWindowBordersSize(window, &top, &left, &bottom, &right);
@@ -1392,7 +1451,8 @@ extern "C" {
 #endif
   void sdl_display_get_display_usable_bounds(VMContext& context) {
     const int displayIndex = (int)APITools_GetIntValue(context, 1);
-    size_t* rect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARGS_OK;
+    APITOOLS_OBJECT(rect_obj, 2, L"Game.SDL2.Rect");
 
     SDL_Rect rect;
     const int return_value = SDL_GetDisplayUsableBounds(displayIndex, &rect);
@@ -1410,18 +1470,20 @@ extern "C" {
     const int height = (int)APITools_GetIntValue(context, 3);
     const int depth = (int)APITools_GetIntValue(context, 4);
     const  SDL_PixelFormatEnum format = (SDL_PixelFormatEnum)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(flags, width, height, depth, format);
-    APITools_SetIntValue(context, 0, (size_t)surface);
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(surface));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_window_set_position(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     const int x = (int)APITools_GetIntValue(context, 1);
     const int y = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     SDL_SetWindowPosition(window, x, y);
   }
 
@@ -1429,7 +1491,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_position(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
 
     int x, y;
     SDL_GetWindowPosition(window, &x, &y);
@@ -1441,9 +1503,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_size(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     const int w = (int)APITools_GetIntValue(context, 1);
     const int h = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     SDL_SetWindowSize(window, w, h);
   }
 
@@ -1452,7 +1515,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_size(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
 
     int w, h;
     SDL_GetWindowSize(window, &w, &h);
@@ -1471,7 +1534,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_size_in_pixels(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
 
     int w = 0, h = 0;
     if(window) {
@@ -1489,9 +1552,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_minimum_size(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     const int min_w = (int)APITools_GetIntValue(context, 1);
     const int min_h = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     SDL_SetWindowMinimumSize(window, min_w, min_h);
   }
 
@@ -1499,7 +1563,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_minimum_size(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
 
     int w, h;
     SDL_GetWindowMinimumSize(window, &w, &h);
@@ -1511,9 +1575,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_maximum_size(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     const int max_w = (int)APITools_GetIntValue(context, 1);
     const int max_h = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     SDL_SetWindowMaximumSize(window, max_w, max_h);
   }
 
@@ -1521,7 +1586,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_maximum_size(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
 
     int w, h;
     SDL_GetWindowMaximumSize(window, &w, &h);
@@ -1533,8 +1598,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_bordered(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     const SDL_bool bordered = (SDL_bool)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     SDL_SetWindowBordered(window, bordered);
   }
 
@@ -1542,7 +1608,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_show(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     SDL_ShowWindow(window);
   }
 
@@ -1550,7 +1616,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_hide(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     SDL_HideWindow(window);
   }
 
@@ -1558,7 +1624,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_raise(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     SDL_RaiseWindow(window);
   }
 
@@ -1566,7 +1632,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_maximize(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     SDL_MaximizeWindow(window);
   }
 
@@ -1574,7 +1640,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_minimize(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     SDL_MinimizeWindow(window);
   }
 
@@ -1582,7 +1648,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_restore(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     SDL_RestoreWindow(window);
   }
 
@@ -1590,8 +1656,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_fullscreen(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     const int flags = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetWindowFullscreen(window, flags));
   }
 
@@ -1599,16 +1666,16 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_surface(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     SDL_Surface* surface = SDL_GetWindowSurface(window);
-    APITools_SetIntValue(context, 0, (size_t)surface);
+    APITools_SetIntValue(context, 0, SdlHandles::WindowSurface(surface, window));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_window_update_surface(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_UpdateWindowSurface(window));
   }
   
@@ -1616,8 +1683,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_grab(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 0);
     const SDL_bool grabbed = (SDL_bool)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     SDL_SetWindowGrab(window, grabbed);
   }
 
@@ -1625,7 +1693,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_grab(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GetWindowGrab(window));
   }
 
@@ -1633,8 +1701,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_brightness(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     const float brightness = (float)APITools_GetFloatValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetWindowBrightness(window, brightness));
   }
 
@@ -1642,7 +1711,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_brightness(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     APITools_SetFloatValue(context, 0, SDL_GetWindowBrightness(window));
   }
 
@@ -1650,10 +1719,11 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_set_gamma_ramp(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     Uint16 red = (Uint16)APITools_GetIntValue(context, 2);
     Uint16 green = (Uint16)APITools_GetIntValue(context, 3);
     Uint16 blue = (Uint16)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, SDL_SetWindowGammaRamp(window, &red, &green, &blue));
     APITools_SetIntValue(context, 2, red);
@@ -1665,7 +1735,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_get_gamma_ramp(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
 
     Uint16 red, green, blue;
     APITools_SetIntValue(context, 0, SDL_GetWindowGammaRamp(window, &red, &green, &blue));
@@ -1678,8 +1748,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_window_destroy(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 0);
-    SDL_DestroyWindow(window);
+    SdlHandles::Close(context, WINDOW_KIND, APITools_GetIntValue(context, 0));
   }
 
 #ifdef _WIN32
@@ -1706,18 +1775,20 @@ extern "C" {
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
-  void sdl_window_show_simple_messagebox(VMContext& context) {    
+  void sdl_window_show_simple_messagebox(VMContext& context) {
+    APITOOLS_OBJECT(window_obj, 3, L"Game.SDL2.Window");
+    APITOOLS_FIELD(SDL_Window, window, WINDOW_KIND, window_obj);
+
     const Uint32 flags = (Uint32)APITools_GetIntValue(context, 0);
 
-    const std::wstring w_title = APITools_GetStringValue(context, 1);
+    const std::wstring w_title = APITools_GetText(context, 1);
     const  std::string title = UnicodeToBytes(w_title);
 
-    const std::wstring w_message = APITools_GetStringValue(context, 2);
+    const std::wstring w_message = APITools_GetText(context, 2);
     const  std::string message = UnicodeToBytes(w_message);
+    APITOOLS_ARGS_OK;
     
-    size_t* window_obj = APITools_GetObjectValue(context, 3);
-
-    APITools_SetIntValue(context, 0, SDL_ShowSimpleMessageBox(flags, title.c_str(), message.c_str(), window_obj ? (SDL_Window*)window_obj[0] : nullptr));
+    APITools_SetIntValue(context, 0, SDL_ShowSimpleMessageBox(flags, title.c_str(), message.c_str(), window));
   }
 
   //
@@ -1727,23 +1798,21 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_new(VMContext& context) {
-    SDL_Event* event = new SDL_Event;
-    APITools_SetIntValue(context, 0, (size_t)event);
+    APITools_SetIntValue(context, 0, APITools_OpenHandle(EVENT_KIND, new SDL_Event(), free_event));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_event_free(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
-    delete event;
+    APITools_CloseHandle(context, EVENT_KIND, APITools_GetIntValue(context, 0));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_event_type(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     APITools_SetIntValue(context, 0, event->type);
   }
 
@@ -1751,9 +1820,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_key(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     if(event->type == SDL_KEYDOWN || event->type == SDL_KEYUP) {
-      size_t* key_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT_REQUIRED(key_obj, 2, L"Game.SDL2.KeyboardEvent");
       key_obj[0] = event->key.type;
       key_obj[1] = event->key.timestamp;
       key_obj[2] = event->key.windowID;
@@ -1776,9 +1845,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_axis_key(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     if(event->type == SDL_JOYAXISMOTION) {
-      size_t* axis_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT_REQUIRED(axis_obj, 2, L"Game.SDL2.JoyAxisEvent");
       axis_obj[0] = event->jaxis.type;
       axis_obj[1] = event->jaxis.timestamp;
       axis_obj[2] = event->jaxis.which;
@@ -1796,9 +1865,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_text_key(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     if(event->type == SDL_TEXTINPUT) {
-      size_t* text_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT_REQUIRED(text_obj, 2, L"Game.SDL2.TextInputEvent");
       text_obj[0] = event->text.type;
       text_obj[1] = event->text.timestamp;
       text_obj[2] = event->text.windowID;
@@ -1817,9 +1886,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_mouse_motion(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     if(event->type == SDL_MOUSEMOTION) {
-      size_t* motion_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT_REQUIRED(motion_obj, 2, L"Game.SDL2.MouseMotionEvent");
       motion_obj[0] = event->motion.type;
       motion_obj[1] = event->motion.timestamp;
       motion_obj[2] = event->motion.windowID;
@@ -1841,9 +1910,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_mouse_button(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     if(event->type == SDL_MOUSEBUTTONDOWN || event->type == SDL_MOUSEBUTTONUP) {
-      size_t* button_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT_REQUIRED(button_obj, 2, L"Game.SDL2.MouseButtonEvent");
       button_obj[0] = event->button.type;
       button_obj[1] = event->button.timestamp;
       button_obj[2] = event->button.windowID;
@@ -1865,9 +1934,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_mouse_wheel(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     if(event->type == SDL_MOUSEWHEEL) {
-      size_t* wheel_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT_REQUIRED(wheel_obj, 2, L"Game.SDL2.MouseWheelEvent");
       wheel_obj[0] = event->wheel.type;
       wheel_obj[1] = event->wheel.timestamp;
       wheel_obj[2] = event->wheel.windowID;
@@ -1887,9 +1956,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_jbutton_key(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     if(event->type == SDL_JOYBUTTONDOWN || event->type == SDL_JOYBUTTONUP) {
-      size_t* button_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT_REQUIRED(button_obj, 2, L"Game.SDL2.JoyButtonEvent");
       button_obj[0] = event->cbutton.type;
       button_obj[1] = event->cbutton.timestamp;
       button_obj[2] = event->cbutton.which;
@@ -1907,9 +1976,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_mbutton_key(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     if(event->type == SDL_MOUSEBUTTONDOWN || event->type == SDL_MOUSEBUTTONUP) {
-      size_t* button_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT_REQUIRED(button_obj, 2, L"Game.SDL2.MouseButtonEvent");
       button_obj[0] = event->button.type;
       button_obj[1] = event->button.timestamp;
       button_obj[2] = event->button.windowID;
@@ -1931,9 +2000,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
     void sdl_hat_key(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     if(event->type == SDL_JOYHATMOTION) {
-      size_t* button_obj = APITools_GetObjectValue(context, 2);
+      APITOOLS_OBJECT_REQUIRED(button_obj, 2, L"Game.SDL2.JoyHatEvent");
       button_obj[0] = event->jhat.type;
       button_obj[1] = event->jhat.timestamp;
       button_obj[2] = event->jhat.which;
@@ -1961,8 +2030,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_window(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
-    size_t* window_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
+    APITOOLS_OBJECT_REQUIRED(window_obj, 2, L"Game.SDL2.WindowEvent");
     if(event && window_obj && event->type == SDL_WINDOWEVENT) {
       window_obj[0] = event->window.type;
       window_obj[1] = event->window.timestamp;
@@ -1982,8 +2051,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_caxis(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
-    size_t* axis_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
+    APITOOLS_OBJECT_REQUIRED(axis_obj, 2, L"Game.SDL2.ControllerAxisEvent");
     if(event && axis_obj && event->type == SDL_CONTROLLERAXISMOTION) {
       axis_obj[0] = event->caxis.type;
       axis_obj[1] = event->caxis.timestamp;
@@ -2002,8 +2071,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_cbutton(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
-    size_t* button_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
+    APITOOLS_OBJECT_REQUIRED(button_obj, 2, L"Game.SDL2.ControllerButtonEvent");
     if(event && button_obj && (event->type == SDL_CONTROLLERBUTTONDOWN || event->type == SDL_CONTROLLERBUTTONUP)) {
       button_obj[0] = event->cbutton.type;
       button_obj[1] = event->cbutton.timestamp;
@@ -2022,8 +2091,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_cdevice(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
-    size_t* device_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
+    APITOOLS_OBJECT_REQUIRED(device_obj, 2, L"Game.SDL2.ControllerDeviceEvent");
     if(event && device_obj && (event->type == SDL_CONTROLLERDEVICEADDED || event->type == SDL_CONTROLLERDEVICEREMOVED ||
                                event->type == SDL_CONTROLLERDEVICEREMAPPED)) {
       device_obj[0] = event->cdevice.type;
@@ -2048,8 +2117,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_drop(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
-    size_t* drop_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
+    APITOOLS_OBJECT_REQUIRED(drop_obj, 2, L"Game.SDL2.DropEvent");
     if(event && drop_obj && (event->type == SDL_DROPFILE || event->type == SDL_DROPTEXT ||
                              event->type == SDL_DROPBEGIN || event->type == SDL_DROPCOMPLETE)) {
       drop_obj[0] = event->drop.type;
@@ -2077,8 +2146,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_tfinger(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
-    size_t* finger_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
+    APITOOLS_OBJECT_REQUIRED(finger_obj, 2, L"Game.SDL2.TouchFingerEvent");
     if(event && finger_obj && (event->type == SDL_FINGERDOWN || event->type == SDL_FINGERUP || event->type == SDL_FINGERMOTION)) {
       finger_obj[0] = event->tfinger.type;
       finger_obj[1] = event->tfinger.timestamp;
@@ -2102,8 +2171,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_edit(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
-    size_t* edit_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
+    APITOOLS_OBJECT_REQUIRED(edit_obj, 2, L"Game.SDL2.TextEditingEvent");
     if(event && edit_obj && event->type == SDL_TEXTEDITING) {
       edit_obj[0] = event->edit.type;
       edit_obj[1] = event->edit.timestamp;
@@ -2127,8 +2196,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_user(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
-    size_t* user_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
+    APITOOLS_OBJECT_REQUIRED(user_obj, 2, L"Game.SDL2.UserEvent");
     if(event && user_obj && event->type >= SDL_USEREVENT && event->type < SDL_LASTEVENT) {
       user_obj[0] = event->user.type;
       user_obj[1] = event->user.timestamp;
@@ -2147,10 +2216,11 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_set_user(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
     const Uint32 type = (Uint32)APITools_GetIntValue(context, 2);
     const Sint32 code = (Sint32)APITools_GetIntValue(context, 3);
     const Uint32 window_id = (Uint32)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     if(event && type >= SDL_USEREVENT && type < SDL_LASTEVENT) {
       SDL_zerop(event);
@@ -2170,11 +2240,12 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_peeps(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
     const int numevents = (int)APITools_GetIntValue(context, 2);
     const SDL_eventaction action = (SDL_eventaction)APITools_GetIntValue(context, 3);
     const int minType = (int)APITools_GetIntValue(context, 4);
     const int maxType = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_PeepEvents(event, numevents, action, minType, maxType));
   }
 
@@ -2183,6 +2254,7 @@ extern "C" {
 #endif
   void sdl_event_has(VMContext& context) {
     const int type = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_HasEvent(type));
   }
 
@@ -2204,7 +2276,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_poll(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_PollEvent(event));
   }
 
@@ -2212,7 +2284,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_wait(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
     // waits, possibly forever, for the next event; park meanwhile (event is
     // C memory)
     int result;
@@ -2227,8 +2299,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_wait_timeout(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Event, event, EVENT_KIND, 1);
     const int timeout = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     int result;
     {
       APITools_Parked parked(context);
@@ -2241,7 +2314,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_event_push(VMContext& context) {
-    SDL_Event* event = (SDL_Event*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Event, event, EVENT_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_PushEvent(event));
   }
 
@@ -2251,6 +2324,7 @@ extern "C" {
   void sdl_event_state(VMContext& context) {
     const int type = (int)APITools_GetIntValue(context, 1);
     const int state = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_EventState(type, state));
   }
 
@@ -2259,6 +2333,7 @@ extern "C" {
 #endif
   void sdl_event_registers(VMContext& context) {
     const int numevents = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_RegisterEvents(numevents));
   }
 
@@ -2277,8 +2352,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_palette_read(VMContext& context) {
-    SDL_Palette* palette = (SDL_Palette*)APITools_GetIntValue(context, 0);
-    size_t* palette_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Palette, palette, PALETTE_KIND, 0);
+    APITOOLS_OBJECT(palette_obj, 1, L"Game.SDL2.Palette");
     sdl_palette_raw_read(palette, palette_obj);
   }
   
@@ -2294,8 +2369,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_palette_write(VMContext& context) {
-    SDL_Palette* palette = (SDL_Palette*)APITools_GetIntValue(context, 0);
-    size_t* palette_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_ARG_REQUIRED(SDL_Palette, palette, PALETTE_KIND, 0);
+    APITOOLS_OBJECT(palette_obj, 1, L"Game.SDL2.Palette");
     sdl_palette_raw_write(palette, palette_obj);
   }
 
@@ -2308,6 +2383,7 @@ extern "C" {
   #endif
   void sdl_image_init(VMContext& context) {
     const int flags = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, IMG_Init(flags));
   }
 
@@ -2322,17 +2398,19 @@ extern "C" {
   __declspec(dllexport)
   #endif
   void sdl_image_load(VMContext& context) {
-    const std::wstring wfile = APITools_GetStringValue(context, 1);
+    const std::wstring wfile = APITools_GetText(context, 1);
     const  std::string file = UnicodeToBytes(wfile);
-    APITools_SetIntValue(context, 0, (size_t)IMG_Load(file.c_str()));
+    APITOOLS_ARGS_OK;
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(IMG_Load(file.c_str())));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_image_save_png(VMContext& context) {
-    SDL_Surface* surface = (SDL_Surface*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Surface, surface, SURFACE_KIND, 1);
     const wchar_t* w_file = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
     if(surface && w_file) {
       const std::string file = UnicodeToBytes(w_file);
       APITools_SetIntValue(context, 0, IMG_SavePNG(surface, file.c_str()));
@@ -2351,8 +2429,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_read_pixels(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
-    size_t* rect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
+    APITOOLS_OBJECT(rect_obj, 2, L"Game.SDL2.Rect");
 
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
@@ -2385,7 +2463,7 @@ extern "C" {
       return;
     }
 
-    APITools_SetIntValue(context, 0, (size_t)surface);
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(surface));
   }
 
   //
@@ -2395,34 +2473,35 @@ extern "C" {
   __declspec(dllexport)
   #endif
   void sdl_renderer_create(VMContext& context) {
-    size_t* window_obj = APITools_GetObjectValue(context, 1);
-    SDL_Window* window = (SDL_Window*)window_obj[0];
+    APITOOLS_OBJECT(window_obj, 1, L"Game.SDL2.Window");
+    APITOOLS_FIELD(SDL_Window, window, WINDOW_KIND, window_obj);
 
     const int index = (int)APITools_GetIntValue(context, 2);
     const Uint32 flags = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
-    APITools_SetIntValue(context, 0, (size_t)SDL_CreateRenderer(window, index, flags));
+    APITools_SetIntValue(context, 0, SdlHandles::Renderer(SDL_CreateRenderer(window, index, flags), window));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_renderer_destroy(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 0);
-    SDL_DestroyRenderer(renderer);
+    SdlHandles::Close(context, RENDERER_KIND, APITools_GetIntValue(context, 0));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_renderer_create_texture(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int format = (int)APITools_GetIntValue(context, 2);
     const int access = (int)APITools_GetIntValue(context, 3);
     const int w = (int)APITools_GetIntValue(context, 4);
     const int h = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
-    APITools_SetIntValue(context, 0, (size_t)SDL_CreateTexture(renderer, format, access, w, h));
+    APITools_SetIntValue(context, 0, SdlHandles::Texture(SDL_CreateTexture(renderer, format, access, w, h), renderer));
   }
 
 #ifdef _WIN32
@@ -2436,10 +2515,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_set_target(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
 
-    const size_t* texture_obj = APITools_GetObjectValue(context, 2);
-    SDL_Texture* texture = texture_obj ? (SDL_Texture*)texture_obj[0] : nullptr ;
+    APITOOLS_OBJECT(texture_obj, 2, L"Game.SDL2.Texture");
+    APITOOLS_FIELD(SDL_Texture, texture, TEXTURE_KIND, texture_obj);
 
     APITools_SetIntValue(context, 0, SDL_SetRenderTarget(renderer, texture));
   }
@@ -2448,8 +2527,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_set_integer_scale(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const SDL_bool  enable = (SDL_bool)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_RenderSetIntegerScale(renderer, enable));
   }
 
@@ -2457,17 +2537,18 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_get_target(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
-    APITools_SetIntValue(context, 0, (size_t)SDL_GetRenderTarget(renderer));
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
+    // SDL_GetRenderTarget reads the renderer without looking
+    APITools_SetIntValue(context, 0, renderer ? SdlHandles::FoundTexture(SDL_GetRenderTarget(renderer), renderer) : 0);
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_fill_rect(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
 
-    size_t* rect_obj = (size_t*)APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(rect_obj, 2, L"Game.SDL2.Rect");
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
 
@@ -2478,12 +2559,13 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_draw_line(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
 
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, SDL_RenderDrawLine(renderer, x1, y1, x2, y2));
   }
@@ -2492,9 +2574,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_draw_rect(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
 
-    size_t* rect_obj = (size_t*)APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(rect_obj, 2, L"Game.SDL2.Rect");
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
 
@@ -2505,8 +2587,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_set_viewport(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
-    size_t* rect_obj = (size_t*)APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
+    APITOOLS_OBJECT(rect_obj, 2, L"Game.SDL2.Rect");
     
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
@@ -2518,8 +2600,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_get_viewport(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 0);
-    size_t* rect_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 0);
+    APITOOLS_OBJECT(rect_obj, 1, L"Game.SDL2.Rect");
 
     SDL_Rect rect;
     SDL_RenderGetViewport(renderer, &rect);
@@ -2530,10 +2612,11 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_draw_point(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, SDL_RenderDrawPoint(renderer, x, y));
   }
@@ -2543,13 +2626,14 @@ extern "C" {
 #endif
   void sdl_renderer_get_render_driver_info(VMContext& context) {
     const int index = (int)APITools_GetIntValue(context, 1);
-    size_t* info_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARGS_OK;
+    APITOOLS_OBJECT(info_obj, 2, L"Game.SDL2.RendererInfo");
 
     if(info_obj) {
-      SDL_RendererInfo info;
+      SDL_RendererInfo info = {};
       const int return_value = SDL_GetRenderDriverInfo(index, &info);
 
-       std::string name(info.name);
+       const std::string name = SdlText(info.name);
       std::wstring wname(name.begin(), name.end());
 
       info_obj[0] = (size_t)APITools_CreateStringObject(context, wname);
@@ -2576,32 +2660,32 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_create_software(VMContext& context) {
-    size_t* surface_obj = APITools_GetObjectValue(context, 1);
-    SDL_Surface* surface = (SDL_Surface*)surface_obj[0];
-    APITools_SetIntValue(context, 0, (size_t)SDL_CreateSoftwareRenderer(surface));
+    APITOOLS_OBJECT(surface_obj, 1, L"Game.SDL2.Surface");
+    APITOOLS_FIELD(SDL_Surface, surface, SURFACE_KIND, surface_obj);
+    APITools_SetIntValue(context, 0, SdlHandles::SoftwareRenderer(SDL_CreateSoftwareRenderer(surface), surface));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_renderer_get(VMContext& context) {
-    size_t* window_obj = APITools_GetObjectValue(context, 1);
-    SDL_Window* window = (SDL_Window*)window_obj[0];
-    APITools_SetIntValue(context, 0, (size_t)SDL_GetRenderer(window));
+    APITOOLS_OBJECT(window_obj, 1, L"Game.SDL2.Window");
+    APITOOLS_FIELD(SDL_Window, window, WINDOW_KIND, window_obj);
+    APITools_SetIntValue(context, 0, SdlHandles::FoundRenderer(SDL_GetRenderer(window), window));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
     void sdl_renderer_get_info(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
-    size_t* info_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
+    APITOOLS_OBJECT(info_obj, 2, L"Game.SDL2.RendererInfo");
 
     if(info_obj) {
-      SDL_RendererInfo info;
+      SDL_RendererInfo info = {};
       const int return_value = SDL_GetRendererInfo(renderer, &info);
 
-      std::string name(info.name);
+      const std::string name = SdlText(info.name);
       std::wstring wname(name.begin(), name.end());
 
       info_obj[0] = (size_t)APITools_CreateStringObject(context, wname);
@@ -2628,7 +2712,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_clear(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_RenderClear(renderer));
   }
 
@@ -2636,16 +2720,16 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_copy(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     
-    const size_t* texture_obj = APITools_GetObjectValue(context, 2);
-    SDL_Texture* texture = texture_obj ? (SDL_Texture*)texture_obj[0] : nullptr ;
+    APITOOLS_OBJECT(texture_obj, 2, L"Game.SDL2.Texture");
+    APITOOLS_FIELD(SDL_Texture, texture, TEXTURE_KIND, texture_obj);
 
-    size_t* srcrect_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(srcrect_obj, 3, L"Game.SDL2.Rect");
     SDL_Rect srcrect;
     sdl_rect_raw_write(&srcrect, srcrect_obj);
 
-    size_t* dstrect_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(dstrect_obj, 4, L"Game.SDL2.Rect");
     SDL_Rect dstrect;
     sdl_rect_raw_write(&dstrect, dstrect_obj);
 
@@ -2657,26 +2741,27 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_copy_ex(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
 
-    const size_t* texture_obj = APITools_GetObjectValue(context, 2);
-    SDL_Texture* texture = texture_obj ? (SDL_Texture*)texture_obj[0] : nullptr ;
+    APITOOLS_OBJECT(texture_obj, 2, L"Game.SDL2.Texture");
+    APITOOLS_FIELD(SDL_Texture, texture, TEXTURE_KIND, texture_obj);
 
-    size_t* srcrect_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(srcrect_obj, 3, L"Game.SDL2.Rect");
     SDL_Rect srcrect;
     sdl_rect_raw_write(&srcrect, srcrect_obj);
 
-    size_t* dstrect_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(dstrect_obj, 4, L"Game.SDL2.Rect");
     SDL_Rect dstrect;
     sdl_rect_raw_write(&dstrect, dstrect_obj);
 
     const double angle = APITools_GetFloatValue(context, 5);
 
     SDL_Point center;
-    size_t* center_obj = (size_t*)APITools_GetObjectValue(context, 6);
+    APITOOLS_OBJECT(center_obj, 6, L"Game.SDL2.Point");
     sdl_point_raw_write(&center, center_obj);
 
     const SDL_RendererFlip flip = (SDL_RendererFlip)APITools_GetIntValue(context, 7);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, SDL_RenderCopyEx(renderer, texture, 
       srcrect_obj ? &srcrect : nullptr , dstrect_obj ? &dstrect : nullptr , angle, center_obj ? &center : nullptr , flip));
@@ -2686,7 +2771,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_present(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 0);
     SDL_RenderPresent(renderer);
   }
 
@@ -2694,11 +2779,12 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_set_render_draw_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int r = (int)APITools_GetIntValue(context, 2);
     const int g = (int)APITools_GetIntValue(context, 3);
     const int b = (int)APITools_GetIntValue(context, 4);
     const int a = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetRenderDrawColor(renderer, r, g, b, a));
   }
 
@@ -2706,7 +2792,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_get_render_draw_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
 
     Uint8 r, g, b, a;
     const int return_value = SDL_GetRenderDrawColor(renderer, &r, &g, &b, &a);
@@ -2727,9 +2813,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_set_logical_size(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int w = (int)APITools_GetIntValue(context, 2);
     const int h = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, renderer ? SDL_RenderSetLogicalSize(renderer, w, h) : -1);
   }
 
@@ -2737,7 +2824,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_get_logical_size(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 0);
     int w = 0, h = 0;
     if(renderer) {
       SDL_RenderGetLogicalSize(renderer, &w, &h);
@@ -2750,9 +2837,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_set_scale(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const float scale_x = (float)APITools_GetFloatValue(context, 2);
     const float scale_y = (float)APITools_GetFloatValue(context, 3);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, renderer ? SDL_RenderSetScale(renderer, scale_x, scale_y) : -1);
   }
 
@@ -2760,7 +2848,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_get_scale(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 0);
     float scale_x = 1.0f, scale_y = 1.0f;
     if(renderer) {
       SDL_RenderGetScale(renderer, &scale_x, &scale_y);
@@ -2773,7 +2861,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_get_output_size(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     int w = 0, h = 0;
     APITools_SetIntValue(context, 0, renderer ? SDL_GetRendererOutputSize(renderer, &w, &h) : -1);
     APITools_SetIntValue(context, 2, w);
@@ -2784,8 +2872,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_set_draw_blend_mode(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const SDL_BlendMode blend_mode = (SDL_BlendMode)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetRenderDrawBlendMode(renderer, blend_mode));
   }
 
@@ -2793,7 +2882,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_get_draw_blend_mode(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
 
     SDL_BlendMode blend_mode = SDL_BLENDMODE_NONE;
     const int return_value = SDL_GetRenderDrawBlendMode(renderer, &blend_mode);
@@ -2856,9 +2945,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_draw_points(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     std::vector<SDL_Point> points;
-    if(sdl_points_from_holder(APITools_GetObjectValue(context, 2), points)) {
+    if(sdl_points_from_holder(APITools_GetArrayRef(context, 2, APITOOLS_INT_ARRAY), points)) {
       APITools_SetIntValue(context, 0, SDL_RenderDrawPoints(renderer, points.data(), (int)points.size()));
     }
     else {
@@ -2870,9 +2959,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_draw_lines(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     std::vector<SDL_Point> points;
-    if(sdl_points_from_holder(APITools_GetObjectValue(context, 2), points)) {
+    if(sdl_points_from_holder(APITools_GetArrayRef(context, 2, APITOOLS_INT_ARRAY), points)) {
       APITools_SetIntValue(context, 0, SDL_RenderDrawLines(renderer, points.data(), (int)points.size()));
     }
     else {
@@ -2884,9 +2973,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_draw_rects(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     std::vector<SDL_Rect> rects;
-    if(sdl_rects_from_holder(APITools_GetObjectValue(context, 2), rects)) {
+    if(sdl_rects_from_holder(APITools_GetArrayRef(context, 2, APITOOLS_INT_ARRAY), rects)) {
       APITools_SetIntValue(context, 0, SDL_RenderDrawRects(renderer, rects.data(), (int)rects.size()));
     }
     else {
@@ -2898,9 +2987,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_fill_rects(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     std::vector<SDL_Rect> rects;
-    if(sdl_rects_from_holder(APITools_GetObjectValue(context, 2), rects)) {
+    if(sdl_rects_from_holder(APITools_GetArrayRef(context, 2, APITOOLS_INT_ARRAY), rects)) {
       APITools_SetIntValue(context, 0, SDL_RenderFillRects(renderer, rects.data(), (int)rects.size()));
     }
     else {
@@ -2915,9 +3004,10 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_draw_point_f(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const float x = (float)APITools_GetFloatValue(context, 2);
     const float y = (float)APITools_GetFloatValue(context, 3);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_RenderDrawPointF(renderer, x, y));
   }
 
@@ -2925,11 +3015,12 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_draw_line_f(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const float x1 = (float)APITools_GetFloatValue(context, 2);
     const float y1 = (float)APITools_GetFloatValue(context, 3);
     const float x2 = (float)APITools_GetFloatValue(context, 4);
     const float y2 = (float)APITools_GetFloatValue(context, 5);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_RenderDrawLineF(renderer, x1, y1, x2, y2));
   }
 
@@ -2937,12 +3028,13 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_draw_rect_f(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     SDL_FRect rect;
     rect.x = (float)APITools_GetFloatValue(context, 2);
     rect.y = (float)APITools_GetFloatValue(context, 3);
     rect.w = (float)APITools_GetFloatValue(context, 4);
     rect.h = (float)APITools_GetFloatValue(context, 5);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_RenderDrawRectF(renderer, &rect));
   }
 
@@ -2950,12 +3042,13 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_renderer_render_fill_rect_f(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     SDL_FRect rect;
     rect.x = (float)APITools_GetFloatValue(context, 2);
     rect.y = (float)APITools_GetFloatValue(context, 3);
     rect.w = (float)APITools_GetFloatValue(context, 4);
     rect.h = (float)APITools_GetFloatValue(context, 5);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_RenderFillRectF(renderer, &rect));
   }
 
@@ -2966,30 +3059,21 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_pixeldata_get(VMContext& context) {
-    size_t* pixels_obj = APITools_GetObjectValue(context, 1);
-    const Uint32 index = (Uint32)APITools_GetIntValue(context, 2);
-    const Uint32 max_pixels = ((Uint32)pixels_obj[1] / sizeof(Uint32)) * (Uint32)pixels_obj[2];
-
-    if(index < max_pixels) {
-      Uint32* pixels = (Uint32*)pixels_obj[0];
-      APITools_SetIntValue(context, 0, pixels[index]);
-    }
-    else {
-      APITools_SetIntValue(context, 0, -1);
-    }
+    APITOOLS_OBJECT(pixels_obj, 1, L"Game.SDL2.PixelData");
+    const SdlPixels pixels(context, pixels_obj);
+    const Uint32* pixel = pixels.At(APITools_GetIntValue(context, 2));
+    APITools_SetIntValue(context, 0, pixel ? *pixel : -1);
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_pixeldata_set(VMContext& context) {
-    size_t* pixels_obj = APITools_GetObjectValue(context, 1);
-    const Uint32 index = (Uint32)APITools_GetIntValue(context, 2);
-    const Uint32 max_pixels = ((Uint32)pixels_obj[1] / sizeof(Uint32)) * (Uint32)pixels_obj[2];
-
-    if (index < max_pixels) {
-      Uint32* pixels = (Uint32*)pixels_obj[0];
-      pixels[index] = (Uint32)APITools_GetIntValue(context, 3);;
+    APITOOLS_OBJECT(pixels_obj, 1, L"Game.SDL2.PixelData");
+    const SdlPixels pixels(context, pixels_obj);
+    Uint32* pixel = pixels.At(APITools_GetIntValue(context, 2));
+    if(pixel) {
+      *pixel = (Uint32)APITools_GetIntValue(context, 3);
       APITools_SetIntValue(context, 0, 1);
     }
     else {
@@ -3001,17 +3085,14 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_pixeldata_copy(VMContext& context) {
-    size_t* to_obj = APITools_GetObjectValue(context, 1);
-    size_t* from_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(to_obj, 1, L"Game.SDL2.PixelData");
+    APITOOLS_OBJECT(from_obj, 2, L"Game.SDL2.PixelData");
+    const SdlPixels to(context, to_obj);
+    const SdlPixels from(context, from_obj);
 
-    const Uint32 to_size = (Uint32)to_obj[1] * (Uint32)to_obj[2];
-    void* to = (void*)(to_obj[0]);
-
-    const Uint32 from_size = (Uint32)from_obj[1] * (Uint32)from_obj[2];
-    void* from = (void*)(from_obj[0]);
     
-    if(to && from && to_size >= from_size) {
-      memcpy(to, from, from_size);
+    if(to.Bytes() && from.Bytes() && to.Size() >= from.Size()) {
+      memmove(to.Bytes(), from.Bytes(), from.Size());
       APITools_SetIntValue(context, 0, 1);
     }
     else {
@@ -3026,31 +3107,31 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_texture_create(VMContext& context) {
-    size_t* renderer_obj = APITools_GetObjectValue(context, 1);
-    SDL_Renderer* renderer = (SDL_Renderer*)renderer_obj[0];
+    APITOOLS_OBJECT(renderer_obj, 1, L"Game.SDL2.Renderer");
+    APITOOLS_FIELD(SDL_Renderer, renderer, RENDERER_KIND, renderer_obj);
     const int format = (int)APITools_GetIntValue(context, 2);
     const int access = (int)APITools_GetIntValue(context, 3);
     const int w = (int)APITools_GetIntValue(context, 4);
     const int h = (int)APITools_GetIntValue(context, 5);
-    APITools_SetIntValue(context, 0, (size_t)SDL_CreateTexture(renderer, format, access, w, h));
+    APITOOLS_ARGS_OK;
+    APITools_SetIntValue(context, 0, SdlHandles::Texture(SDL_CreateTexture(renderer, format, access, w, h), renderer));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_texture_destroy(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 0);
-    SDL_DestroyTexture(texture);
+    SdlHandles::Close(context, TEXTURE_KIND, APITools_GetIntValue(context, 0));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_texture_query(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Texture, texture, TEXTURE_KIND, 1);
 
-    size_t* format_obj = APITools_GetObjectValue(context, 2);
-    size_t* access_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(format_obj, 2, L"System.IntRef");
+    APITOOLS_OBJECT(access_obj, 3, L"System.IntRef");
 
     Uint32 format; int access, w, h;
     APITools_SetIntValue(context, 0, SDL_QueryTexture(texture, format_obj ? &format : nullptr , access_obj ? &access : nullptr , &w, &h));
@@ -3071,9 +3152,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_texture_lock(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Texture, texture, TEXTURE_KIND, 1);
 
-    size_t* rect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(rect_obj, 2, L"Game.SDL2.Rect");
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
     
@@ -3087,9 +3168,11 @@ extern "C" {
 #endif
 
       size_t* pixel_obj= APITools_CreateObject(context, L"Game.SDL2.PixelData");
-      pixel_obj[0] = (size_t)pixels;
+      const SdlHandles::Pixels locked = { pixels, pitch, rect_obj ? rect.h : height };
+      SdlHandles::Lock(texture, locked);
+      pixel_obj[0] = APITools_GetIntValue(context, 1);
       pixel_obj[1] = (size_t)pitch;
-      pixel_obj[2] = (size_t)height;
+      pixel_obj[2] = (size_t)locked.height;
       APITools_SetObjectValue(context, 0, pixel_obj);
     }
   }
@@ -3103,15 +3186,16 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_texture_update(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Texture, texture, TEXTURE_KIND, 1);
 
-    size_t* rect_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_OBJECT(rect_obj, 2, L"Game.SDL2.Rect");
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
 
-    const size_t* bytes_holder = APITools_GetObjectValue(context, 3);
+    APITOOLS_ARRAY_REF(bytes_holder, 3, APITOOLS_BYTE_ARRAY);
     size_t* byte_array = bytes_holder ? (size_t*)bytes_holder[0] : nullptr;
     const int pitch = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     int width = 0, height = 0;
     if(!texture || !byte_array || pitch <= 0 || SDL_QueryTexture(texture, nullptr, nullptr, &width, &height) != 0) {
@@ -3134,18 +3218,20 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_texture_unlock(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(SDL_Texture, texture, TEXTURE_KIND, 0);
     SDL_UnlockTexture(texture);
+    SdlHandles::Unlock(texture);
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_texture_set_color_mod(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Texture, texture, TEXTURE_KIND, 1);
     const int r = (int)APITools_GetIntValue(context, 2);
     const int g = (int)APITools_GetIntValue(context, 3);
     const int b = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetTextureColorMod(texture, r, g, b));
   }
 
@@ -3153,7 +3239,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_texture_get_color_mod(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Texture, texture, TEXTURE_KIND, 1);
 
     Uint8 r, g, b;
     const int return_value = SDL_GetTextureColorMod(texture, &r, &g, &b);
@@ -3169,8 +3255,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_texture_set_alpha_mod(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Texture, texture, TEXTURE_KIND, 1);
     const int alpha = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetTextureAlphaMod(texture, alpha));
   }
 
@@ -3178,7 +3265,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_texture_get_alpha_mod(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Texture, texture, TEXTURE_KIND, 1);
     
     Uint8 alpha;
     const int return_value = SDL_GetTextureAlphaMod(texture, &alpha);
@@ -3191,8 +3278,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_texture_set_blend_mode(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Texture, texture, TEXTURE_KIND, 1);
     const SDL_BlendMode blendMode = (SDL_BlendMode)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetTextureBlendMode(texture, blendMode));
   }
 
@@ -3200,7 +3288,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_texture_get_blend_mode(VMContext& context) {
-    SDL_Texture* texture = (SDL_Texture*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Texture, texture, TEXTURE_KIND, 1);
     
     SDL_BlendMode blendMode;
     const int return_value = SDL_GetTextureBlendMode(texture, &blendMode);
@@ -3225,6 +3313,7 @@ extern "C" {
 #endif
   void sdl_timer_delay(VMContext& context) {
     const Uint32 delay = (Uint32)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
     // a sleep, like Thread->Sleep, which parks too
     APITools_Parked parked(context);
     SDL_Delay(delay);
@@ -3258,6 +3347,7 @@ extern "C" {
   void sdl_ticks_passed(VMContext& context) {
     const Uint32 a = (Uint32)APITools_GetIntValue(context, 1);
     const Uint32 b = (Uint32)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_TICKS_PASSED(a, b));
   }
 
@@ -3275,146 +3365,151 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_quit(VMContext& context) {
-    TTF_Quit();
+    SdlHandles::QuitFonts();
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_font_close(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 0);
-    if(font) {
-      TTF_CloseFont(font);
-    }
+    SdlHandles::Close(context, FONT_KIND, APITools_GetIntValue(context, 0));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_font_open(VMContext& context) {
-    const std::wstring wfile = APITools_GetStringValue(context, 1);
+    const std::wstring wfile = APITools_GetText(context, 1);
     const  std::string file = UnicodeToBytes(wfile);
     const int ptsize = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     TTF_Font* return_value = TTF_OpenFont(file.c_str(), ptsize);
-    APITools_SetIntValue(context, 0, (size_t)return_value);
+    APITools_SetIntValue(context, 0, SdlHandles::Font(return_value));
   }
 
   #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_font_open_index(VMContext& context) {
-    const std::wstring wfile = APITools_GetStringValue(context, 1);
+    const std::wstring wfile = APITools_GetText(context, 1);
     const  std::string file = UnicodeToBytes(wfile);
     const int ptsize = (int)APITools_GetIntValue(context, 2);
     const int index = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
     TTF_Font* return_value = TTF_OpenFontIndex(file.c_str(), ptsize, index);
-    APITools_SetIntValue(context, 0, (size_t)return_value);
+    APITools_SetIntValue(context, 0, SdlHandles::Font(return_value));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_font_render_text_solid(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(TTF_Font, font, FONT_KIND, 1);
     
-    const std::wstring wtext = APITools_GetStringValue(context, 2);
+    const std::wstring wtext = APITools_GetText(context, 2);
     const  std::string text = UnicodeToBytes(wtext);
+    APITOOLS_ARGS_OK;
 
     SDL_Color fg;
-    size_t* fg_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(fg_obj, 3, L"Game.SDL2.Color");
     sdl_color_raw_write(&fg, fg_obj);
 
-    APITools_SetIntValue(context, 0, (size_t)TTF_RenderText_Solid(font, text.c_str(), fg));
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(TTF_RenderText_Solid(font, text.c_str(), fg)));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_font_render_utf8_solid(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(TTF_Font, font, FONT_KIND, 1);
 
-    const std::wstring wtext = APITools_GetStringValue(context, 2);
+    const std::wstring wtext = APITools_GetText(context, 2);
     const  std::string text = UnicodeToBytes(wtext);
+    APITOOLS_ARGS_OK;
 
     SDL_Color fg;
-    size_t* fg_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(fg_obj, 3, L"Game.SDL2.Color");
     sdl_color_raw_write(&fg, fg_obj);
 
-    APITools_SetIntValue(context, 0, (size_t)TTF_RenderUTF8_Solid(font, text.c_str(), fg));
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(TTF_RenderUTF8_Solid(font, text.c_str(), fg)));
   }
    
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_font_render_text_blended(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(TTF_Font, font, FONT_KIND, 1);
 
-    const std::wstring wtext = APITools_GetStringValue(context, 2);
+    const std::wstring wtext = APITools_GetText(context, 2);
     const  std::string text = UnicodeToBytes(wtext);
+    APITOOLS_ARGS_OK;
 
     SDL_Color fg;
-    size_t* fg_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(fg_obj, 3, L"Game.SDL2.Color");
     sdl_color_raw_write(&fg, fg_obj);
 
-    APITools_SetIntValue(context, 0, (size_t)TTF_RenderText_Blended(font, text.c_str(), fg));
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(TTF_RenderText_Blended(font, text.c_str(), fg)));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_font_render_utf8_blended(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(TTF_Font, font, FONT_KIND, 1);
 
-    const std::wstring wtext = APITools_GetStringValue(context, 2);
+    const std::wstring wtext = APITools_GetText(context, 2);
     const  std::string text = UnicodeToBytes(wtext);
+    APITOOLS_ARGS_OK;
 
     SDL_Color fg;
-    size_t* fg_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(fg_obj, 3, L"Game.SDL2.Color");
     sdl_color_raw_write(&fg, fg_obj);
 
-    APITools_SetIntValue(context, 0, (size_t)TTF_RenderUTF8_Blended(font, text.c_str(), fg));
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(TTF_RenderUTF8_Blended(font, text.c_str(), fg)));
   }
   
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
     void sdl_font_render_text_shaded(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(TTF_Font, font, FONT_KIND, 1);
 
-    const std::wstring wtext = APITools_GetStringValue(context, 2);
+    const std::wstring wtext = APITools_GetText(context, 2);
     const  std::string text = UnicodeToBytes(wtext);
+    APITOOLS_ARGS_OK;
 
     SDL_Color fg;
-    size_t* fg_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(fg_obj, 3, L"Game.SDL2.Color");
     sdl_color_raw_write(&fg, fg_obj);
 
     SDL_Color bg;
-    size_t* bg_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(bg_obj, 4, L"Game.SDL2.Color");
     sdl_color_raw_write(&bg, bg_obj);
 
-    APITools_SetIntValue(context, 0, (size_t)TTF_RenderText_Shaded(font, text.c_str(), fg, bg));
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(TTF_RenderText_Shaded(font, text.c_str(), fg, bg)));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
     void sdl_font_render_utf8_shaded(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG_REQUIRED(TTF_Font, font, FONT_KIND, 1);
 
-    const std::wstring wtext = APITools_GetStringValue(context, 2);
+    const std::wstring wtext = APITools_GetText(context, 2);
     const  std::string text = UnicodeToBytes(wtext);
+    APITOOLS_ARGS_OK;
 
     SDL_Color fg;
-    size_t* fg_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(fg_obj, 3, L"Game.SDL2.Color");
     sdl_color_raw_write(&fg, fg_obj);
 
     SDL_Color bg;
-    size_t* bg_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(bg_obj, 4, L"Game.SDL2.Color");
     sdl_color_raw_write(&bg, bg_obj);
 
-    APITools_SetIntValue(context, 0, (size_t)TTF_RenderUTF8_Shaded(font, text.c_str(), fg, bg));
+    APITools_SetIntValue(context, 0, SdlHandles::Surface(TTF_RenderUTF8_Shaded(font, text.c_str(), fg, bg)));
   }
 
   //
@@ -3425,8 +3520,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_size_utf8(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(TTF_Font, font, FONT_KIND, 1);
     const wchar_t* w_text = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     int w = 0, h = 0;
     if(font && w_text) {
@@ -3445,7 +3541,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_height(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(TTF_Font, font, FONT_KIND, 1);
     APITools_SetIntValue(context, 0, font ? TTF_FontHeight(font) : -1);
   }
 
@@ -3453,7 +3549,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_ascent(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(TTF_Font, font, FONT_KIND, 1);
     APITools_SetIntValue(context, 0, font ? TTF_FontAscent(font) : -1);
   }
 
@@ -3462,7 +3558,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_descent(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(TTF_Font, font, FONT_KIND, 1);
     APITools_SetIntValue(context, 0, font ? TTF_FontDescent(font) : 0);
   }
 
@@ -3470,7 +3566,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_line_skip(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(TTF_Font, font, FONT_KIND, 1);
     APITools_SetIntValue(context, 0, font ? TTF_FontLineSkip(font) : -1);
   }
 
@@ -3478,8 +3574,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_set_style(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(TTF_Font, font, FONT_KIND, 0);
     const int style = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     if(font) {
       TTF_SetFontStyle(font, style);
     }
@@ -3489,7 +3586,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_get_style(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(TTF_Font, font, FONT_KIND, 1);
     APITools_SetIntValue(context, 0, font ? TTF_GetFontStyle(font) : -1);
   }
 
@@ -3497,8 +3594,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_set_outline(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 0);
+    APITOOLS_ARG(TTF_Font, font, FONT_KIND, 0);
     const int outline = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     if(font) {
       TTF_SetFontOutline(font, outline);
     }
@@ -3508,7 +3606,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_get_outline(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(TTF_Font, font, FONT_KIND, 1);
     APITools_SetIntValue(context, 0, font ? TTF_GetFontOutline(font) : -1);
   }
 
@@ -3516,18 +3614,20 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_font_render_utf8_blended_wrapped(VMContext& context) {
-    TTF_Font* font = (TTF_Font*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(TTF_Font, font, FONT_KIND, 1);
     const wchar_t* w_text = APITools_GetStringValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     SDL_Color fg = { 0, 0, 0, 255 };
-    size_t* fg_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_OBJECT(fg_obj, 3, L"Game.SDL2.Color");
     sdl_color_raw_write(&fg, fg_obj);
 
     const Uint32 wrap_length = (Uint32)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     if(font && w_text) {
       const std::string text = UnicodeToBytes(w_text);
-      APITools_SetIntValue(context, 0, (size_t)TTF_RenderUTF8_Blended_Wrapped(font, text.c_str(), fg, wrap_length));
+      APITools_SetIntValue(context, 0, SdlHandles::Surface(TTF_RenderUTF8_Blended_Wrapped(font, text.c_str(), fg, wrap_length)));
     }
     else {
       APITools_SetIntValue(context, 0, 0);
@@ -3551,7 +3651,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_cursor_get_global_mouse_state_pt(VMContext& context) {
-    size_t* pt_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT(pt_obj, 1, L"Game.SDL2.Point");
 
     int x, y;
     APITools_SetIntValue(context, 0, SDL_GetGlobalMouseState(&x, &y));
@@ -3576,7 +3676,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_cursor_get_mouse_state_pt(VMContext& context) {
-    size_t* pt_obj = APITools_GetObjectValue(context, 1);
+    APITOOLS_OBJECT_REQUIRED(pt_obj, 1, L"Game.SDL2.Point");
 
     int x, y;
     APITools_SetIntValue(context, 0, SDL_GetMouseState(&x, &y));
@@ -3591,6 +3691,7 @@ extern "C" {
   void sdl_cursor_warp_mouse_global(VMContext& context) {
     const int x = (int)APITools_GetIntValue(context, 1);
     const int y = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, SDL_WarpMouseGlobal(x, y));
   }
@@ -3600,6 +3701,7 @@ extern "C" {
 #endif
   void sdl_cursor_capture_mouse(VMContext& context) {
     const SDL_bool enabled = (SDL_bool)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_CaptureMouse(enabled));
   }
 
@@ -3613,6 +3715,7 @@ extern "C" {
 #endif
   void sdl_cursor_set_relative_mouse_mode(VMContext& context) {
     const SDL_bool enabled = (SDL_bool)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetRelativeMouseMode(enabled));
   }
 
@@ -3630,8 +3733,9 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_power_set_clipboard_text(VMContext& context) {
-    const std::wstring w_text = APITools_GetStringValue(context, 1);
+    const std::wstring w_text = APITools_GetText(context, 1);
     const  std::string text = UnicodeToBytes(w_text);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_SetClipboardText(text.c_str()));
   }
 
@@ -3674,7 +3778,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_keyboard_set_text_input_rect(VMContext& context) {
-    size_t* rect_obj = APITools_GetObjectValue(context, 0);
+    APITOOLS_OBJECT(rect_obj, 0, L"Game.SDL2.Rect");
 
     SDL_Rect rect;
     sdl_rect_raw_write(&rect, rect_obj);
@@ -3727,15 +3831,17 @@ __declspec(dllexport)
 #endif
   void sdl_gamecontroller_open(VMContext& context) {
     const int joystick_index = (int)APITools_GetIntValue(context, 1);
-    APITools_SetIntValue(context, 0, (size_t)SDL_GameControllerOpen(joystick_index));
+    APITOOLS_ARGS_OK;
+    APITools_SetIntValue(context, 0, SdlHandles::Controller(SDL_GameControllerOpen(joystick_index)));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_add_mapping(VMContext& context) {
-    const std::wstring w_mappingString = APITools_GetStringValue(context, 1);
+    const std::wstring w_mappingString = APITools_GetText(context, 1);
     const  std::string mappingString = UnicodeToBytes(w_mappingString);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, SDL_GameControllerAddMapping(mappingString.c_str()));
   }
@@ -3752,7 +3858,8 @@ __declspec(dllexport)
 #endif
   void sdl_gamecontroller_mapping_for_index(VMContext& context) {
     const int mapping_index = (int)APITools_GetIntValue(context, 1);
-    const  std::string return_value = SDL_GameControllerMappingForIndex(mapping_index);
+    APITOOLS_ARGS_OK;
+    const  std::string return_value = SdlText(SDL_GameControllerMappingForIndex(mapping_index));
 
     const std::wstring w_return_value = BytesToUnicode(return_value);
     APITools_SetStringValue(context, 0, w_return_value);
@@ -3762,8 +3869,8 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_mapping(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
-    const  std::string return_value = SDL_GameControllerMapping(gamecontroller);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
+    const  std::string return_value = SdlText(SDL_GameControllerMapping(gamecontroller));
 
     const std::wstring w_return_value = BytesToUnicode(return_value);
     APITools_SetStringValue(context, 0, w_return_value);
@@ -3774,6 +3881,7 @@ __declspec(dllexport)
 #endif
   void sdl_gamecontroller_sdl_is_game_controller(VMContext& context) {
     const int joystick_index = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_IsGameController(joystick_index));
   }
 
@@ -3782,7 +3890,8 @@ __declspec(dllexport)
 #endif
     void sdl_gamecontroller_name_for_index(VMContext& context) {
     const int joystick_index = (int)APITools_GetIntValue(context, 1);
-    const  std::string return_value = SDL_GameControllerNameForIndex(joystick_index);
+    APITOOLS_ARGS_OK;
+    const  std::string return_value = SdlText(SDL_GameControllerNameForIndex(joystick_index));
 
     const std::wstring w_return_value = BytesToUnicode(return_value);
     APITools_SetStringValue(context, 0, w_return_value);
@@ -3793,7 +3902,8 @@ __declspec(dllexport)
 #endif
   void sdl_gamecontroller_mapping_for_device_index(VMContext& context) {
     const int joystick_index = (int)APITools_GetIntValue(context, 1);
-    const  std::string return_value = SDL_GameControllerMappingForDeviceIndex(joystick_index);
+    APITOOLS_ARGS_OK;
+    const  std::string return_value = SdlText(SDL_GameControllerMappingForDeviceIndex(joystick_index));
 
     const std::wstring w_return_value = BytesToUnicode(return_value);
     APITools_SetStringValue(context, 0, w_return_value);
@@ -3804,15 +3914,16 @@ __declspec(dllexport)
 #endif
     void sdl_gamecontroller_from_instanceid(VMContext& context) {
     const SDL_JoystickID joyid = (SDL_JoystickID)APITools_GetIntValue(context, 1);
-    APITools_SetIntValue(context, 0, (size_t)SDL_GameControllerFromInstanceID(joyid));
+    APITOOLS_ARGS_OK;
+    APITools_SetIntValue(context, 0, SdlHandles::FoundController(SDL_GameControllerFromInstanceID(joyid)));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_name(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
-    const  std::string return_value = SDL_GameControllerName(gamecontroller);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
+    const  std::string return_value = SdlText(SDL_GameControllerName(gamecontroller));
 
     const std::wstring w_return_value = BytesToUnicode(return_value);
     APITools_SetStringValue(context, 0, w_return_value);
@@ -3822,7 +3933,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_player_index(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GameControllerGetPlayerIndex(gamecontroller));
   }
 
@@ -3830,7 +3941,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_vendor(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GameControllerGetVendor(gamecontroller));
   }
 
@@ -3838,7 +3949,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_product(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GameControllerGetProduct(gamecontroller));
   }
 
@@ -3846,7 +3957,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_product_version(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GameControllerGetProductVersion(gamecontroller));
   }
 
@@ -3854,7 +3965,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_attached(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GameControllerGetAttached(gamecontroller));
   }
 
@@ -3862,8 +3973,8 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
     void sdl_gamecontroller_get_joystick(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
-    APITools_SetIntValue(context, 0, (size_t)SDL_GameControllerGetJoystick(gamecontroller));
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
+    APITools_SetIntValue(context, 0, SdlHandles::FoundJoystick(SDL_GameControllerGetJoystick(gamecontroller), gamecontroller));
   }
 
 #ifdef _WIN32
@@ -3871,6 +3982,7 @@ __declspec(dllexport)
 #endif
   void sdl_gamecontroller_event_state(VMContext& context) {
     const int state = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_GameControllerEventState(state));
   }
 
@@ -3885,8 +3997,9 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontorller_get_axis_from_string(VMContext& context) {
-    const std::wstring w_str = APITools_GetStringValue(context, 1);
+    const std::wstring w_str = APITools_GetText(context, 1);
     const  std::string str = UnicodeToBytes(w_str);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, SDL_GameControllerGetAxisFromString(str.c_str()));
   }
@@ -3896,7 +4009,8 @@ __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_string_for_axis(VMContext& context) {
     const SDL_GameControllerAxis axis = (SDL_GameControllerAxis)APITools_GetIntValue(context, 1);
-    const  std::string return_value = SDL_GameControllerGetStringForAxis(axis);
+    APITOOLS_ARGS_OK;
+    const  std::string return_value = SdlText(SDL_GameControllerGetStringForAxis(axis));
 
     const std::wstring w_return_value = BytesToUnicode(return_value);
     APITools_SetStringValue(context, 0, w_return_value);
@@ -3906,9 +4020,10 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_bind_for_axis(VMContext& context) {
-    size_t* button_bind_obj = APITools_GetObjectValue(context, 0);
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
+    APITOOLS_OBJECT_REQUIRED(button_bind_obj, 0, L"Game.SDL2.GameControllerButtonBind");
     const SDL_GameControllerAxis axis = (SDL_GameControllerAxis)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     
     SDL_GameControllerButtonBind return_value = SDL_GameControllerGetBindForAxis(gamecontroller, axis);
     sdl_gamecontroller_button_bind_read(&return_value, button_bind_obj);
@@ -3918,8 +4033,9 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_axis(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
     const SDL_GameControllerAxis axis = (SDL_GameControllerAxis)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_GameControllerGetAxis(gamecontroller, axis));
   }
 
@@ -3927,8 +4043,9 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_button_from_string(VMContext& context) {
-    const std::wstring w_str = APITools_GetStringValue(context, 1);
+    const std::wstring w_str = APITools_GetText(context, 1);
     const  std::string str = UnicodeToBytes(w_str);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_GameControllerGetButtonFromString(str.c_str()));
   }
 
@@ -3937,6 +4054,7 @@ __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_string_for_button(VMContext& context) {
     const SDL_GameControllerButton button = (SDL_GameControllerButton)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetStringValue(context, 0, BytesToUnicode(SDL_GameControllerGetStringForButton(button)));
   }
 
@@ -3944,9 +4062,10 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_bind_for_button(VMContext& context) {
-    size_t* button_bind_obj = APITools_GetObjectValue(context, 0);
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
+    APITOOLS_OBJECT_REQUIRED(button_bind_obj, 0, L"Game.SDL2.GameControllerButtonBind");
     const SDL_GameControllerButton button = (SDL_GameControllerButton)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     SDL_GameControllerButtonBind return_value = SDL_GameControllerGetBindForButton(gamecontroller, button);
     sdl_gamecontroller_button_bind_read(&return_value, button_bind_obj);
   }
@@ -3955,8 +4074,9 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_button(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
     const SDL_GameControllerButton button = (SDL_GameControllerButton)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_GameControllerGetButton(gamecontroller, button));
   }
 
@@ -3964,7 +4084,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_get_num_touchpads(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_GameControllerGetNumTouchpads(gamecontroller));
   }
 
@@ -3972,10 +4092,11 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_rumble(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_GameController, gamecontroller, CONTROLLER_KIND, 1);
     const int low_frequency_rumble = (int)APITools_GetIntValue(context, 2);
     const int high_frequency_rumble = (int)APITools_GetIntValue(context, 3);
     const int duration_ms = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_GameControllerRumble(gamecontroller, low_frequency_rumble, high_frequency_rumble, duration_ms));
   }
 
@@ -3983,8 +4104,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gamecontroller_close(VMContext& context) {
-    SDL_GameController* gamecontroller = (SDL_GameController*)APITools_GetIntValue(context, 0);
-    SDL_GameControllerClose(gamecontroller);
+    SdlHandles::Close(context, CONTROLLER_KIND, APITools_GetIntValue(context, 0));
   }
 
   //
@@ -3995,7 +4115,8 @@ __declspec(dllexport)
 #endif
   void sdl_joystick_open(VMContext& context) {
     const int device_index = (int)APITools_GetIntValue(context, 1);
-    APITools_SetIntValue(context, 0, (size_t)SDL_JoystickOpen(device_index));
+    APITOOLS_ARGS_OK;
+    APITools_SetIntValue(context, 0, SdlHandles::Joystick(SDL_JoystickOpen(device_index)));
 
   }
 
@@ -4003,7 +4124,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_type(VMContext& context) {
-    SDL_Joystick* joystick = (SDL_Joystick*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Joystick, joystick, JOYSTICK_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_JoystickGetType(joystick));
   }
 
@@ -4012,6 +4133,7 @@ __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_device_type(VMContext& context) {
     const int device_index = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_JoystickGetDeviceType(device_index));
   }
 
@@ -4020,6 +4142,7 @@ __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_device_product_version(VMContext& context) {
     const int device_index = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_JoystickGetDeviceProductVersion(device_index));
   }
 
@@ -4028,6 +4151,7 @@ __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_device_product(VMContext& context) {
     const int device_index = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_JoystickGetDeviceProduct(device_index));
   }
 
@@ -4035,8 +4159,8 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_product_version(VMContext& context) {
-    SDL_Joystick* joystick = (SDL_Joystick*)APITools_GetIntValue(context, 1);
-    APITools_SetIntValue(context, 0, SDL_JoystickGetProductVersion(joystick));
+    APITOOLS_ARG(SDL_Joystick, joystick, JOYSTICK_KIND, 1);
+    APITools_SetIntValue(context, 0, joystick ? SDL_JoystickGetProductVersion(joystick) : 0);
   }
 
 #ifdef _WIN32
@@ -4044,6 +4168,7 @@ __declspec(dllexport)
 #endif
     void sdl_joystick_sdl_joystick_get_device_instanceid(VMContext& context) {
     const int device_index = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_JoystickGetDeviceInstanceID(device_index));
   }
 
@@ -4052,6 +4177,7 @@ __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_device_vendor(VMContext& context) {
     const int device_index = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, SDL_JoystickGetDeviceVendor(device_index));
   }
 
@@ -4059,24 +4185,25 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_product(VMContext& context) {
-    SDL_Joystick* joystick = (SDL_Joystick*)APITools_GetIntValue(context, 1);
-    APITools_SetIntValue(context, 0, SDL_JoystickGetProduct(joystick));
+    APITOOLS_ARG(SDL_Joystick, joystick, JOYSTICK_KIND, 1);
+    APITools_SetIntValue(context, 0, joystick ? SDL_JoystickGetProduct(joystick) : 0);
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_vendor(VMContext& context) {
-    SDL_Joystick* joystick = (SDL_Joystick*)APITools_GetIntValue(context, 1);
-    APITools_SetIntValue(context, 0, SDL_JoystickGetVendor(joystick));
+    APITOOLS_ARG(SDL_Joystick, joystick, JOYSTICK_KIND, 1);
+    APITools_SetIntValue(context, 0, joystick ? SDL_JoystickGetVendor(joystick) : 0);
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_joystick_sdl_joystick_get_axis_initial_state(VMContext& context) {
-    SDL_Joystick* joystick = (SDL_Joystick*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Joystick, joystick, JOYSTICK_KIND, 1);
     const int axis = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     Sint16 state;
     APITools_SetIntValue(context, 0, SDL_JoystickGetAxisInitialState(joystick, axis, &state));
@@ -4087,7 +4214,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_joystick_current_power_level(VMContext& context) {
-    SDL_Joystick* joystick = (SDL_Joystick*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Joystick, joystick, JOYSTICK_KIND, 1);
     APITools_SetIntValue(context, 0, (size_t)SDL_JoystickCurrentPowerLevel(joystick));
   }
 
@@ -4096,7 +4223,8 @@ __declspec(dllexport)
 #endif
   void sdl_joystick_from_instance_id(VMContext& context) {
     const int instance_id = (int)APITools_GetIntValue(context, 1);
-    APITools_SetIntValue(context, 0, (size_t)SDL_JoystickFromInstanceID(instance_id));
+    APITOOLS_ARGS_OK;
+    APITools_SetIntValue(context, 0, SdlHandles::FoundJoystick(SDL_JoystickFromInstanceID(instance_id), nullptr));
   }
 
 #ifdef _WIN32
@@ -4104,6 +4232,7 @@ __declspec(dllexport)
 #endif
   void sdl_display_get_display_dpi(VMContext& context) {
     const int displayIndex = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
 
     float ddpi; float hdpi; float vdpi;
     APITools_SetIntValue(context, 0, (size_t)SDL_GetDisplayDPI(displayIndex, &ddpi, &hdpi, &vdpi));
@@ -4117,8 +4246,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_joystick_close(VMContext& context) {
-    SDL_Joystick* joystick = (SDL_Joystick*)APITools_GetIntValue(context, 0);
-    SDL_JoystickClose(joystick);
+    SdlHandles::Close(context, JOYSTICK_KIND, APITools_GetIntValue(context, 0));
   }
 
 #ifdef _WIN32
@@ -4132,8 +4260,8 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_joystick_name(VMContext& context) {
-    SDL_Joystick* joystick = (SDL_Joystick*)APITools_GetIntValue(context, 1);
-    const  std::string return_value = SDL_JoystickName(joystick);
+    APITOOLS_ARG(SDL_Joystick, joystick, JOYSTICK_KIND, 1);
+    const  std::string return_value = SdlText(SDL_JoystickName(joystick));
     
     const std::wstring w_return_value(return_value.begin(), return_value.end());
     APITools_SetStringValue(context, 0, w_return_value);
@@ -4165,7 +4293,8 @@ __declspec(dllexport)
     const int audio_format = (int)APITools_GetIntValue(context, 3);
     const int channels = (int)APITools_GetIntValue(context, 4);
     const int time_secs = (int)APITools_GetIntValue(context, 5);
-    size_t* output_holder = APITools_GetArray(context, 0);
+    APITOOLS_ARGS_OK;
+    APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_BYTE_ARRAY);
 
     if(SDL_Init(SDL_INIT_AUDIO) < 0) {
       output_holder[0] = 0;
@@ -4239,7 +4368,8 @@ __declspec(dllexport)
     const int audio_format = (int)APITools_GetIntValue(context, 2);
     const int channels = (int)APITools_GetIntValue(context, 3);
     const int time_secs = (int)APITools_GetIntValue(context, 4);
-    size_t* output_holder = APITools_GetArray(context, 0);
+    APITOOLS_ARGS_OK;
+    APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_BYTE_ARRAY);
 
     if(SDL_Init(SDL_INIT_AUDIO) < 0) {
       output_holder[0] = 0;
@@ -4309,20 +4439,21 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_mixer_play_pcm(VMContext& context) {
-    if(SDL_Init(SDL_INIT_AUDIO) < 0) {
-      APITools_SetIntValue(context, 0, 0);
-      SDL_CloseAudio();
-      return;
-    }
-
-    size_t* byte_array = (size_t*)APITools_GetArray(context, 1)[0];
+    APITOOLS_ARRAY(byte_array, 1, APITOOLS_BYTE_ARRAY);
     audio_buffer_len = ((long)APITools_GetArraySize(byte_array));
     audio_buffer_pos = (Uint8*)APITools_GetArray(byte_array);
 
     const int sample_rate = (int)APITools_GetIntValue(context, 2);
     const int audio_format = (int)APITools_GetIntValue(context, 3);
     const int channels = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
         
+    if(SDL_Init(SDL_INIT_AUDIO) < 0) {
+      APITools_SetIntValue(context, 0, 0);
+      SDL_CloseAudio();
+      return;
+    }
+
     SDL_AudioSpec spec;
     SDL_zero(spec);
     spec.freq = sample_rate;
@@ -4358,12 +4489,14 @@ __declspec(dllexport)
 #endif
   void sdl_mixer_record_devs(VMContext& context) {
     if(SDL_Init(SDL_INIT_AUDIO) < 0) {
-      APITools_SetIntValue(context, 0, 0);
+      if(size_t* const none = APITools_GetArrayRef(context, 0, APITOOLS_STRING_ARRAY)) {
+        none[0] = 0;
+      }
       SDL_CloseAudio();
       return;
     }
 
-    size_t* output_holder = APITools_GetArray(context, 0);
+    APITOOLS_ARRAY_HOLDER(output_holder, 0, APITOOLS_STRING_ARRAY);
 
     const int dev_count = SDL_GetNumAudioDevices(SDL_TRUE);
     if(dev_count < 1) {
@@ -4394,6 +4527,7 @@ __declspec(dllexport)
     const int format = (int)APITools_GetIntValue(context, 2);
     const int channels = (int)APITools_GetIntValue(context, 3);
     const int chunksize = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
     
     APITools_SetIntValue(context, 0, Mix_OpenAudio(frequency, format, channels, chunksize));
   }
@@ -4403,6 +4537,7 @@ __declspec(dllexport)
 #endif
   void sdl_mixer_init(VMContext& context) {
     const int flags = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, Mix_Init(flags));
   }
 
@@ -4410,7 +4545,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_mixer_quit(VMContext& context) {
-    Mix_Quit();
+    SdlHandles::QuitMixer();
   }
 
 #ifdef _WIN32
@@ -4431,10 +4566,11 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_mixer_load_wav(VMContext& context) {
-    const std::wstring w_file = APITools_GetStringValue(context, 1);
+    const std::wstring w_file = APITools_GetText(context, 1);
     const  std::string extension = UnicodeToBytes(w_file);
+    APITOOLS_ARGS_OK;
 
-    APITools_SetIntValue(context, 0, (size_t)Mix_LoadWAV(extension.c_str()));
+    APITools_SetIntValue(context, 0, APITools_OpenHandle(CHUNK_KIND, Mix_LoadWAV(extension.c_str()), free_chunk));
   }
 
 #ifdef _WIN32
@@ -4442,9 +4578,10 @@ __declspec(dllexport)
 #endif
   void sdl_mixer_play_channel_timed(VMContext& context) {
     const int channel = (int)APITools_GetIntValue(context, 1);
-    Mix_Chunk* chunk = (Mix_Chunk*)APITools_GetIntValue(context, 2);
+    APITOOLS_ARG(Mix_Chunk, chunk, CHUNK_KIND, 2);
     const int loops = (int)APITools_GetIntValue(context, 3);
     const int ticks = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, Mix_PlayChannelTimed(channel, chunk, loops, ticks));
   }
@@ -4454,10 +4591,11 @@ __declspec(dllexport)
 #endif
   void sdl_mixer_fade_in_channel_timed(VMContext& context) {
     const int channel = (int)APITools_GetIntValue(context, 1);
-    Mix_Chunk* chunk = (Mix_Chunk*)APITools_GetIntValue(context, 2);
+    APITOOLS_ARG(Mix_Chunk, chunk, CHUNK_KIND, 2);
     const int loops = (int)APITools_GetIntValue(context, 3);
     const int ms = (int)APITools_GetIntValue(context, 4);
     const int ticks = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, Mix_FadeInChannelTimed(channel, chunk, loops, ms, ticks));
   }
@@ -4468,6 +4606,7 @@ __declspec(dllexport)
   void sdl_mixer_fade_out_channel(VMContext& context) {
     const int which = (int)APITools_GetIntValue(context, 1);
     const int ms = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, Mix_FadeOutChannel(which, ms));
   }
@@ -4477,6 +4616,7 @@ __declspec(dllexport)
 #endif
   void sdl_mixer_playing(VMContext& context) {
     const int channel = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, Mix_Playing(channel));
   }
 
@@ -4484,27 +4624,28 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_mixer_free_wav(VMContext& context) {
-    Mix_Chunk* chunk = (Mix_Chunk*)APITools_GetIntValue(context, 0);
-    Mix_FreeChunk(chunk);
+    APITools_CloseHandle(context, CHUNK_KIND, APITools_GetIntValue(context, 0));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_mixer_load_mus(VMContext& context) {
-    const std::wstring w_file = APITools_GetStringValue(context, 1);
+    const std::wstring w_file = APITools_GetText(context, 1);
     const  std::string file = UnicodeToBytes(w_file);
+    APITOOLS_ARGS_OK;
 
     Mix_Music* music = Mix_LoadMUS(file.c_str());
-    APITools_SetIntValue(context, 0, (size_t)music);
+    APITools_SetIntValue(context, 0, SdlHandles::Music(music));
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_mixer_play_music(VMContext& context) {
-    Mix_Music* music = (Mix_Music*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(Mix_Music, music, MUSIC_KIND, 1);
     const int loops = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, Mix_PlayMusic(music, loops));
   }
@@ -4515,6 +4656,7 @@ __declspec(dllexport)
   void sdl_mixer_volume(VMContext& context) {
     const int channel = (int)APITools_GetIntValue(context, 1);
     const int volume = (int)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, Mix_Volume(channel, volume));
   }
@@ -4526,6 +4668,7 @@ __declspec(dllexport)
     const int channel = (int)APITools_GetIntValue(context, 1);
     const int left = (int)APITools_GetIntValue(context, 2);
     const int right = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
     if(left < 0 || left > 255 || right < 0 || right > 255) {
       APITools_SetIntValue(context, 0, 0);
@@ -4550,6 +4693,7 @@ __declspec(dllexport)
     desired.format = (SDL_AudioFormat)APITools_GetIntValue(context, 2);
     desired.channels = (Uint8)APITools_GetIntValue(context, 3);
     desired.samples = (Uint16)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
     desired.callback = nullptr;
 
     // no allowed changes: SDL converts, so the queued bytes are always in the
@@ -4564,6 +4708,7 @@ __declspec(dllexport)
 #endif
   void sdl_audio_device_close(VMContext& context) {
     const SDL_AudioDeviceID device = (SDL_AudioDeviceID)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
     if(device) {
       SDL_CloseAudioDevice(device);
     }
@@ -4575,6 +4720,7 @@ __declspec(dllexport)
   void sdl_audio_device_pause(VMContext& context) {
     const SDL_AudioDeviceID device = (SDL_AudioDeviceID)APITools_GetIntValue(context, 0);
     const int pause_on = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     if(device) {
       SDL_PauseAudioDevice(device, pause_on);
     }
@@ -4585,7 +4731,8 @@ __declspec(dllexport)
 #endif
   void sdl_audio_device_queue(VMContext& context) {
     const SDL_AudioDeviceID device = (SDL_AudioDeviceID)APITools_GetIntValue(context, 1);
-    const size_t* bytes_holder = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARGS_OK;
+    APITOOLS_ARRAY_REF(bytes_holder, 2, APITOOLS_BYTE_ARRAY);
     size_t* byte_array = bytes_holder ? (size_t*)bytes_holder[0] : nullptr;
 
     if(!device || !byte_array) {
@@ -4605,7 +4752,8 @@ __declspec(dllexport)
 #endif
   void sdl_audio_device_queue_floats(VMContext& context) {
     const SDL_AudioDeviceID device = (SDL_AudioDeviceID)APITools_GetIntValue(context, 1);
-    const size_t* floats_holder = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARGS_OK;
+    APITOOLS_ARRAY_REF(floats_holder, 2, APITOOLS_FLOAT_ARRAY);
     size_t* float_array = floats_holder ? (size_t*)floats_holder[0] : nullptr;
 
     if(!device || !float_array) {
@@ -4629,6 +4777,7 @@ __declspec(dllexport)
 #endif
   void sdl_audio_device_get_queued_size(VMContext& context) {
     const SDL_AudioDeviceID device = (SDL_AudioDeviceID)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, device ? SDL_GetQueuedAudioSize(device) : 0);
   }
 
@@ -4637,6 +4786,7 @@ __declspec(dllexport)
 #endif
   void sdl_audio_device_clear(VMContext& context) {
     const SDL_AudioDeviceID device = (SDL_AudioDeviceID)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
     if(device) {
       SDL_ClearQueuedAudio(device);
     }
@@ -4647,6 +4797,7 @@ __declspec(dllexport)
 #endif
   void sdl_mixer_volume_music(VMContext& context) {
     const int volume = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, Mix_VolumeMusic(volume));
   }
 
@@ -4655,6 +4806,7 @@ __declspec(dllexport)
 #endif
   void sdl_mixer_halt_channel(VMContext& context) {
     const int channel = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, Mix_HaltChannel(channel));
   }
 
@@ -4662,9 +4814,10 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_mixer_fade_in_music(VMContext& context) {
-    Mix_Music* music = (Mix_Music*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(Mix_Music, music, MUSIC_KIND, 1);
     const int loops = (int)APITools_GetIntValue(context, 2);
     const int ms = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, Mix_FadeInMusic(music, loops, ms));
   }
@@ -4674,6 +4827,7 @@ __declspec(dllexport)
 #endif
   void sdl_mixer_fade_out_music(VMContext& context) {
     const int ms = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     APITools_SetIntValue(context, 0, Mix_FadeOutMusic(ms));
   }
 
@@ -4716,8 +4870,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_mixer_free_mus(VMContext& context) {
-    Mix_Music* music = (Mix_Music*)APITools_GetIntValue(context, 0);
-    Mix_FreeMusic(music);
+    SdlHandles::Close(context, MUSIC_KIND, APITools_GetIntValue(context, 0));
   }
 
   // platform
@@ -4725,7 +4878,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_platform_get(VMContext& context) {
-    const  std::string value = SDL_GetPlatform();
+    const  std::string value = SdlText(SDL_GetPlatform());
     const std::wstring return_value(value.begin(), value.end());
     APITools_SetStringValue(context, 0, return_value);
   }
@@ -4845,7 +4998,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_filesystem_get_base_path(VMContext& context) {
-    const  std::string value = SDL_GetBasePath();
+    const  std::string value = SdlText(SDL_GetBasePath());
     const std::wstring return_value = BytesToUnicode(value);
     APITools_SetStringValue(context, 0, return_value);
   }
@@ -4854,13 +5007,14 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_filesystem_get_pref_path(VMContext& context) {
-    const std::wstring w_org = APITools_GetStringValue(context, 1);
+    const std::wstring w_org = APITools_GetText(context, 1);
     const  std::string org = UnicodeToBytes(w_org);
 
-    const std::wstring w_app = APITools_GetStringValue(context, 2);
+    const std::wstring w_app = APITools_GetText(context, 2);
     const  std::string app = UnicodeToBytes(w_app);
+    APITOOLS_ARGS_OK;
 
-    const  std::string value = SDL_GetPrefPath(org.c_str(), app.c_str());
+    const  std::string value = SdlText(SDL_GetPrefPath(org.c_str(), app.c_str()));
 
     const std::wstring return_value = BytesToUnicode(value);
     APITools_SetStringValue(context, 0, return_value);
@@ -4885,12 +5039,13 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_pixel_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(color_obj, 4, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = pixelRGBA(renderer, x, y, color.r, color.g, color.b, color.a);
@@ -4901,7 +5056,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
     void sdl_renderer_is_clip_enabled(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     APITools_SetIntValue(context, 0, SDL_RenderIsClipEnabled(renderer));
   }
 
@@ -4909,13 +5064,14 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_hline_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int x2 = (int)APITools_GetIntValue(context, 3);
     const int y = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 5);
+    APITOOLS_OBJECT(color_obj, 5, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = hlineRGBA(renderer, x1, x2, y, color.r, color.g, color.b, color.a);
@@ -4926,13 +5082,14 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_vline_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int y2 = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 5);
+    APITOOLS_OBJECT(color_obj, 5, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = vlineRGBA(renderer, x, y1, y2, color.r, color.g, color.b, color.a);
@@ -4943,14 +5100,15 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_rectangle_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 6);
+    APITOOLS_OBJECT(color_obj, 6, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = rectangleRGBA(renderer, x1, y1, x2, y2, color.r, color.g, color.b, color.a);
@@ -4961,15 +5119,16 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_rounded_rectangle_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
     const int rad = (int)APITools_GetIntValue(context, 6);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 7);
+    APITOOLS_OBJECT(color_obj, 7, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = roundedRectangleRGBA(renderer, x1, y1, x2, y2, rad, color.r, color.g, color.b, color.a);
@@ -4980,14 +5139,15 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
     void sdl_renderer_box_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 6);
+    APITOOLS_OBJECT(color_obj, 6, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = boxRGBA(renderer, x1, y1, x2, y2, color.r, color.g, color.b, color.a);
@@ -4998,15 +5158,16 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_rounded_box_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
     const int rad = (int)APITools_GetIntValue(context, 6);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 7);
+    APITOOLS_OBJECT(color_obj, 7, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = roundedBoxRGBA(renderer, x1, y1, x2, y2, rad, color.r, color.g, color.b, color.a);
@@ -5017,14 +5178,15 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_line_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 6);
+    APITOOLS_OBJECT(color_obj, 6, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = lineRGBA(renderer, x1, y1, x2, y2, color.r, color.g, color.b, color.a);
@@ -5035,14 +5197,15 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_aaline_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 6);
+    APITOOLS_OBJECT(color_obj, 6, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = aalineRGBA(renderer, x1, y1, x2, y2, color.r, color.g, color.b, color.a);
@@ -5053,15 +5216,16 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_thick_line_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
     const int width = (int)APITools_GetIntValue(context, 6);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 7);
+    APITOOLS_OBJECT(color_obj, 7, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = thickLineRGBA(renderer, x1, y1, x2, y2, width, color.r, color.g, color.b, color.a);
@@ -5072,13 +5236,14 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_circle_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const int rad = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 5);
+    APITOOLS_OBJECT(color_obj, 5, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = circleRGBA(renderer, x, y, rad, color.r, color.g, color.b, color.a);
@@ -5089,15 +5254,16 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_arc_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const int rad = (int)APITools_GetIntValue(context, 4);
     const int start = (int)APITools_GetIntValue(context, 5);
     const int end = (int)APITools_GetIntValue(context, 6);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 7);
+    APITOOLS_OBJECT(color_obj, 7, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = arcRGBA(renderer, x, y, rad, start, end, color.r, color.g, color.b, color.a);
@@ -5108,13 +5274,14 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_aacircle_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const int rad = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 5);
+    APITOOLS_OBJECT(color_obj, 5, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = aacircleRGBA(renderer, x, y, rad, color.r, color.g, color.b, color.a);
@@ -5125,13 +5292,14 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_filled_circle_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const int r = (int)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 5);
+    APITOOLS_OBJECT(color_obj, 5, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = filledCircleRGBA(renderer, x, y, r, color.r, color.g, color.b, color.a);
@@ -5142,14 +5310,15 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_ellipse_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const int rx = (int)APITools_GetIntValue(context, 4);
     const int ry = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 6);
+    APITOOLS_OBJECT(color_obj, 6, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = ellipseRGBA(renderer, x, y, rx, ry, color.r, color.g, color.b, color.a);
@@ -5160,14 +5329,15 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_aaellipse_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const int rx = (int)APITools_GetIntValue(context, 4);
     const int ry = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 6);
+    APITOOLS_OBJECT(color_obj, 6, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = aaellipseRGBA(renderer, x, y, rx, ry, color.r, color.g, color.b, color.a);
@@ -5178,14 +5348,15 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_filled_ellipse_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const int rx = (int)APITools_GetIntValue(context, 4);
     const int ry = (int)APITools_GetIntValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 6);
+    APITOOLS_OBJECT(color_obj, 6, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = filledEllipseRGBA(renderer, x, y, rx, ry, color.r, color.g, color.b, color.a);
@@ -5196,15 +5367,16 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_pie_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const int rad = (int)APITools_GetIntValue(context, 4);
     const int start = (int)APITools_GetIntValue(context, 5);
     const int end = (int)APITools_GetIntValue(context, 6);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 7);
+    APITOOLS_OBJECT(color_obj, 7, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = pieRGBA(renderer, x, y, rad, start, end, color.r, color.g, color.b, color.a);
@@ -5215,15 +5387,16 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_filled_pie_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const int rad = (int)APITools_GetIntValue(context, 4);
     const int start = (int)APITools_GetIntValue(context, 5);
     const int end = (int)APITools_GetIntValue(context, 6);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 7);
+    APITOOLS_OBJECT(color_obj, 7, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = filledPieRGBA(renderer, x, y, rad, start, end, color.r, color.g, color.b, color.a);
@@ -5234,16 +5407,17 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_trigon_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
     const int x3 = (int)APITools_GetIntValue(context, 6);
     const int y3 = (int)APITools_GetIntValue(context, 7);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 8);
+    APITOOLS_OBJECT(color_obj, 8, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = trigonRGBA(renderer, x1, y1, x2, y2, x3, y3, color.r, color.g, color.b, color.a);
@@ -5254,16 +5428,17 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_aatrigon_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
     const int x3 = (int)APITools_GetIntValue(context, 6);
     const int y3 = (int)APITools_GetIntValue(context, 7);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 8);
+    APITOOLS_OBJECT(color_obj, 8, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = aatrigonRGBA(renderer, x1, y1, x2, y2, x3, y3, color.r, color.g, color.b, color.a);
@@ -5274,16 +5449,17 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_filled_trigon_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x1 = (int)APITools_GetIntValue(context, 2);
     const int y1 = (int)APITools_GetIntValue(context, 3);
     const int x2 = (int)APITools_GetIntValue(context, 4);
     const int y2 = (int)APITools_GetIntValue(context, 5);
     const int x3 = (int)APITools_GetIntValue(context, 6);
     const int y3 = (int)APITools_GetIntValue(context, 7);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 8);
+    APITOOLS_OBJECT(color_obj, 8, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = filledTrigonRGBA(renderer, x1, y1, x2, y2, x3, y3, color.r, color.g, color.b, color.a);
@@ -5294,22 +5470,22 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_polygon_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
 
     size_t* vx_ary = nullptr;
-    const size_t* vx_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARRAY_REF(vx_obj, 2, APITOOLS_INT_ARRAY);
     if(vx_obj && vx_obj[0]) {
       vx_ary = (size_t*)vx_obj[0];
     }
     
     size_t* vy_ary = nullptr;
-    const size_t* vy_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_ARRAY_REF(vy_obj, 3, APITOOLS_INT_ARRAY);
     if(vy_obj && vy_obj[0]) {
       vy_ary = (size_t*)vy_obj[0];
     }
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(color_obj, 4, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     if(vx_ary && vy_ary && vx_ary[0] == vy_ary[0] && vx_ary[0] < POLY_MAX) {
@@ -5339,22 +5515,22 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_filled_polygon_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
 
     size_t* vx_ary = nullptr;
-    const size_t* vx_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARRAY_REF(vx_obj, 2, APITOOLS_INT_ARRAY);
     if(vx_obj && vx_obj[0]) {
       vx_ary = (size_t*)vx_obj[0];
     }
 
     size_t* vy_ary = nullptr;
-    const size_t* vy_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_ARRAY_REF(vy_obj, 3, APITOOLS_INT_ARRAY);
     if(vy_obj && vy_obj[0]) {
       vy_ary = (size_t*)vy_obj[0];
     }
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(color_obj, 4, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     if(vx_ary && vy_ary && vx_ary[0] == vy_ary[0] && vx_ary[0] < POLY_MAX) {
@@ -5384,22 +5560,22 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_aapolygon_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
 
     size_t* vx_ary = nullptr;
-    const size_t* vx_obj = APITools_GetObjectValue(context, 2);
+    APITOOLS_ARRAY_REF(vx_obj, 2, APITOOLS_INT_ARRAY);
     if(vx_obj && vx_obj[0]) {
       vx_ary = (size_t*)vx_obj[0];
     }
 
     size_t* vy_ary = nullptr;
-    const size_t* vy_obj = APITools_GetObjectValue(context, 3);
+    APITOOLS_ARRAY_REF(vy_obj, 3, APITOOLS_INT_ARRAY);
     if(vy_obj && vy_obj[0]) {
       vy_ary = (size_t*)vy_obj[0];
     }
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 4);
+    APITOOLS_OBJECT(color_obj, 4, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     if(vx_ary && vy_ary && vx_ary[0] == vy_ary[0] && vx_ary[0] < POLY_MAX) {
@@ -5429,13 +5605,14 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_character_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
     const char c = (char)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 5);
+    APITOOLS_OBJECT(color_obj, 5, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = characterRGBA(renderer, x, y, c, color.r, color.g, color.b, color.a);
@@ -5446,18 +5623,26 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_renderer_string_color(VMContext& context) {
-    SDL_Renderer* renderer = (SDL_Renderer*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Renderer, renderer, RENDERER_KIND, 1);
     const int x = (int)APITools_GetIntValue(context, 2);
     const int y = (int)APITools_GetIntValue(context, 3);
-    const std::wstring ws = APITools_GetStringValue(context, 4);
+    const std::wstring ws = APITools_GetText(context, 4);
     const  std::string s = UnicodeToBytes(ws);
+    APITOOLS_ARGS_OK;
 
     SDL_Color color;
-    size_t* color_obj = APITools_GetObjectValue(context, 5);
+    APITOOLS_OBJECT(color_obj, 5, L"Game.SDL2.Color");
     sdl_color_raw_write(&color, color_obj);
 
     const int return_value = stringRGBA(renderer, x, y, s.c_str(), color.r, color.g, color.b, color.a);
     APITools_SetIntValue(context, 0, return_value);
+  }
+
+  // A GL call needs a context current on the calling thread. Without one most drivers do
+  // nothing and macOS's ends the process, so every path that reaches GL asks first. Being
+  // loaded is not enough: the pointers stay after the context is gone.
+  static bool objk_gl_current() {
+    return SDL_GL_GetCurrentContext() != nullptr;
   }
 
   // ==========================================================================
@@ -5533,7 +5718,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_version_string(VMContext& context) {
-    const GLubyte* version = glGetString(GL_VERSION);
+    const GLubyte* version = objk_gl_current() ? glGetString(GL_VERSION) : nullptr;
     const std::string return_value = version ? reinterpret_cast<const char*>(version) : "";
     const std::wstring w_return_value = BytesToUnicode(return_value);
     APITools_SetStringValue(context, 0, w_return_value);
@@ -5550,9 +5735,9 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_window_gl_create_context(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
     SDL_GLContext gl_context = window ? SDL_GL_CreateContext(window) : nullptr;
-    APITools_SetIntValue(context, 0, (size_t)gl_context);
+    APITools_SetIntValue(context, 0, SdlHandles::Context(gl_context));
   }
 
   //
@@ -5563,8 +5748,8 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_window_gl_make_current(VMContext& context) {
-    SDL_Window* window = (SDL_Window*)APITools_GetIntValue(context, 1);
-    SDL_GLContext gl_context = (SDL_GLContext)APITools_GetIntValue(context, 2);
+    APITOOLS_ARG(SDL_Window, window, WINDOW_KIND, 1);
+    APITOOLS_ARG(void, gl_context, GL_CONTEXT_KIND, 2);
     APITools_SetIntValue(context, 0, SDL_GL_MakeCurrent(window, gl_context));
   }
 
@@ -5575,10 +5760,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_delete_context(VMContext& context) {
-    SDL_GLContext gl_context = (SDL_GLContext)APITools_GetIntValue(context, 0);
-    if(gl_context) {
-      SDL_GL_DeleteContext(gl_context);
-    }
+    SdlHandles::Close(context, GL_CONTEXT_KIND, APITools_GetIntValue(context, 0));
   }
 
   //
@@ -5595,6 +5777,10 @@ __declspec(dllexport)
     const GLclampf g = (GLclampf)APITools_GetFloatValue(context, 1);
     const GLclampf b = (GLclampf)APITools_GetFloatValue(context, 2);
     const GLclampf a = (GLclampf)APITools_GetFloatValue(context, 3);
+    APITOOLS_ARGS_OK;
+    if(!objk_gl_current()) {
+      return;
+    }
     glClearColor(r, g, b, a);
   }
 
@@ -5602,7 +5788,11 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_clear(VMContext& context) {
-    glClear((GLbitfield)APITools_GetIntValue(context, 0));
+    const GLbitfield mask = (GLbitfield)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glClear(mask);
+    }
   }
 
 #ifdef _WIN32
@@ -5613,6 +5803,10 @@ __declspec(dllexport)
     const GLint y = (GLint)APITools_GetIntValue(context, 1);
     const GLsizei w = (GLsizei)APITools_GetIntValue(context, 2);
     const GLsizei h = (GLsizei)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
+    if(!objk_gl_current()) {
+      return;
+    }
     glViewport(x, y, w, h);
   }
 
@@ -5629,7 +5823,12 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_blend_func(VMContext& context) {
-    glBlendFunc((GLenum)APITools_GetIntValue(context, 0), (GLenum)APITools_GetIntValue(context, 1));
+    const GLenum source = (GLenum)APITools_GetIntValue(context, 0);
+    const GLenum destination = (GLenum)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glBlendFunc(source, destination);
+    }
   }
 
   //
@@ -5639,7 +5838,11 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_cull_face(VMContext& context) {
-    glCullFace((GLenum)APITools_GetIntValue(context, 0));
+    const GLenum mode = (GLenum)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glCullFace(mode);
+    }
   }
 
   //
@@ -5651,7 +5854,11 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_depth_mask(VMContext& context) {
-    glDepthMask(APITools_GetIntValue(context, 0) != 0 ? GL_TRUE : GL_FALSE);
+    const GLboolean write = APITools_GetIntValue(context, 0) != 0 ? GL_TRUE : GL_FALSE;
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glDepthMask(write);
+    }
   }
 
   //
@@ -5662,7 +5869,7 @@ __declspec(dllexport)
   __declspec(dllexport)
 #endif
   void sdl_gl_get_error(VMContext& context) {
-    APITools_SetIntValue(context, 0, glGetError());
+    APITools_SetIntValue(context, 0, objk_gl_current() ? glGetError() : 0);
   }
 }
 
@@ -5744,7 +5951,7 @@ static void objk_gl_fail(const std::string& reason) {
 // The reason every function below gives when nothing is loaded. Named once so
 // the six call sites cannot drift apart.
 static const char OBJK_GL_NOT_LOADED[] =
-  "GL functions are not loaded -- call GL->LoadFunctions() after the context is current";
+  "GL functions are not loaded or no context is current -- call GL->LoadFunctions() after the context is current";
 
 // Every entry point is resolved and checked up front, so a driver missing one
 // is reported once by name instead of crashing on first use.
@@ -6082,7 +6289,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_program_create(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->New: ") + OBJK_GL_NOT_LOADED);
       APITools_SetIntValue(context, 0, 0);
       APITools_SetStringValue(context, 3, BytesToUnicode(OBJK_GL_NOT_LOADED));
@@ -6090,9 +6297,10 @@ extern "C" {
     }
 
     const ObjkStage stages[] = {
-      { GL_VERTEX_SHADER, "vertex shader", UnicodeToBytes(APITools_GetStringValue(context, 1)) },
-      { GL_FRAGMENT_SHADER, "fragment shader", UnicodeToBytes(APITools_GetStringValue(context, 2)) }
+      { GL_VERTEX_SHADER, "vertex shader", UnicodeToBytes(APITools_GetText(context, 1)) },
+      { GL_FRAGMENT_SHADER, "fragment shader", UnicodeToBytes(APITools_GetText(context, 2)) }
     };
+    APITOOLS_ARGS_OK;
 
     std::string log;
     const GLuint program = objk_gl_build_program(stages, 2, log);
@@ -6111,7 +6319,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_program_create_tess(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->New (tessellation): ") + OBJK_GL_NOT_LOADED);
       APITools_SetIntValue(context, 0, 0);
       APITools_SetStringValue(context, 5, BytesToUnicode(OBJK_GL_NOT_LOADED));
@@ -6129,11 +6337,12 @@ extern "C" {
     }
 
     const ObjkStage stages[] = {
-      { GL_VERTEX_SHADER, "vertex shader", UnicodeToBytes(APITools_GetStringValue(context, 1)) },
-      { GL_TESS_CONTROL_SHADER, "tessellation control shader", UnicodeToBytes(APITools_GetStringValue(context, 2)) },
-      { GL_TESS_EVALUATION_SHADER, "tessellation evaluation shader", UnicodeToBytes(APITools_GetStringValue(context, 3)) },
-      { GL_FRAGMENT_SHADER, "fragment shader", UnicodeToBytes(APITools_GetStringValue(context, 4)) }
+      { GL_VERTEX_SHADER, "vertex shader", UnicodeToBytes(APITools_GetText(context, 1)) },
+      { GL_TESS_CONTROL_SHADER, "tessellation control shader", UnicodeToBytes(APITools_GetText(context, 2)) },
+      { GL_TESS_EVALUATION_SHADER, "tessellation evaluation shader", UnicodeToBytes(APITools_GetText(context, 3)) },
+      { GL_FRAGMENT_SHADER, "fragment shader", UnicodeToBytes(APITools_GetText(context, 4)) }
     };
+    APITOOLS_ARGS_OK;
 
     std::string log;
     const GLuint program = objk_gl_build_program(stages, 4, log);
@@ -6152,8 +6361,9 @@ extern "C" {
   void sdl_gl_patch_vertices(VMContext& context) {
     // the count as the program passed it: narrowed first, 2^32 + 3 would read as 3
     const int64_t count = (int64_t)APITools_GetIntValue(context, 0);
-    if(!objk_gl_loaded || count < 1 || !objk_gl_has_tessellation()) {
-      objk_gl_fail(!objk_gl_loaded ? std::string("GL->SetPatchVertices: ") + OBJK_GL_NOT_LOADED :
+    APITOOLS_ARGS_OK;
+    if(!objk_gl_loaded || !objk_gl_current() || count < 1 || !objk_gl_has_tessellation()) {
+      objk_gl_fail(!objk_gl_loaded || !objk_gl_current() ? std::string("GL->SetPatchVertices: ") + OBJK_GL_NOT_LOADED :
         count < 1 ? std::string("GL->SetPatchVertices: a patch needs at least one vertex") :
         "GL->SetPatchVertices: tessellation needs OpenGL 4.0 or better; this context is " + objk_gl_version_string());
       APITools_SetIntValue(context, 1, 0);
@@ -6177,7 +6387,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_program_use(VMContext& context) {
-    if(objk_gl_loaded) {
+    if(objk_gl_loaded && objk_gl_current()) {
       objk_glUSEPROGRAM((GLuint)APITools_GetIntValue(context, 0));
     }
   }
@@ -6186,7 +6396,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_program_delete(VMContext& context) {
-    if(objk_gl_loaded) {
+    if(objk_gl_loaded && objk_gl_current()) {
       const GLuint program = (GLuint)APITools_GetIntValue(context, 0);
       if(program) {
         objk_glDELETEPROGRAM(program);
@@ -6208,16 +6418,17 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_uniform_matrix4(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->SetMatrix4: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
     const GLuint program = (GLuint)APITools_GetIntValue(context, 0);
-    const std::string name = UnicodeToBytes(APITools_GetStringValue(context, 1));
+    const std::string name = UnicodeToBytes(APITools_GetText(context, 1));
 
     size_t count = 0;
-    size_t* values = objk_array_from_holder(APITools_GetObjectValue(context, 2), count);
+    size_t* values = objk_array_from_holder(APITools_GetArrayRef(context, 2, APITOOLS_FLOAT_ARRAY), count);
+    APITOOLS_ARGS_OK;
     if(!values || count < 16) {
       objk_gl_fail("Shader->SetMatrix4(\"" + name + "\"): a mat4 needs 16 floats, got " +
                    std::to_string(count));
@@ -6255,14 +6466,15 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_uniform_int(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->SetInt: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
     const GLuint program = (GLuint)APITools_GetIntValue(context, 0);
-    const std::string name = UnicodeToBytes(APITools_GetStringValue(context, 1));
+    const std::string name = UnicodeToBytes(APITools_GetText(context, 1));
     const GLint value = (GLint)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     objk_glUSEPROGRAM(program);
 
@@ -6293,12 +6505,13 @@ extern "C" {
 #endif
   void sdl_gl_uniform_exists(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       return;
     }
 
     const GLuint program = (GLuint)APITools_GetIntValue(context, 1);
-    const std::string name = UnicodeToBytes(APITools_GetStringValue(context, 2));
+    const std::string name = UnicodeToBytes(APITools_GetText(context, 2));
+    APITOOLS_ARGS_OK;
 
     APITools_SetIntValue(context, 0, objk_gl_uniform_location(program, name) >= 0 ? 1 : 0);
   }
@@ -6310,14 +6523,15 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_uniform_float(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->SetFloat: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
     const GLuint program = (GLuint)APITools_GetIntValue(context, 0);
-    const std::string name = UnicodeToBytes(APITools_GetStringValue(context, 1));
+    const std::string name = UnicodeToBytes(APITools_GetText(context, 1));
     const GLfloat value = (GLfloat)APITools_GetFloatValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     objk_glUSEPROGRAM(program);
 
@@ -6341,19 +6555,20 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_uniform_vec4(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->SetVec4: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
     const GLuint program = (GLuint)APITools_GetIntValue(context, 0);
-    const std::string name = UnicodeToBytes(APITools_GetStringValue(context, 1));
+    const std::string name = UnicodeToBytes(APITools_GetText(context, 1));
 
     GLfloat value[4];
     value[0] = (GLfloat)APITools_GetFloatValue(context, 2);
     value[1] = (GLfloat)APITools_GetFloatValue(context, 3);
     value[2] = (GLfloat)APITools_GetFloatValue(context, 4);
     value[3] = (GLfloat)APITools_GetFloatValue(context, 5);
+    APITOOLS_ARGS_OK;
 
     objk_glUSEPROGRAM(program);
 
@@ -6378,18 +6593,19 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_uniform_vec3(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Shader->SetVec3: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
     const GLuint program = (GLuint)APITools_GetIntValue(context, 0);
-    const std::string name = UnicodeToBytes(APITools_GetStringValue(context, 1));
+    const std::string name = UnicodeToBytes(APITools_GetText(context, 1));
 
     GLfloat value[3];
     value[0] = (GLfloat)APITools_GetFloatValue(context, 2);
     value[1] = (GLfloat)APITools_GetFloatValue(context, 3);
     value[2] = (GLfloat)APITools_GetFloatValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     objk_glUSEPROGRAM(program);
 
@@ -6400,6 +6616,26 @@ extern "C" {
     else {
       objk_gl_fail("Shader->SetVec3: no uniform named \"" + name +
                    "\" in this program (misspelled, or optimised out as unused)");
+    }
+  }
+
+  // the last user of a closed handle is done with it
+  static void objk_gl_free_mesh(size_t native) {
+    ObjkMesh* mesh = (ObjkMesh*)native;
+    if(mesh) {
+      if(objk_gl_loaded && objk_gl_current()) {
+        if(mesh->ebo) { objk_glDELETEBUFFERS(1, &mesh->ebo); }
+        // Its own guard: nesting this inside the ebo one leaked the instance
+        // buffer of any mesh that had no index buffer. Harmless today because
+        // every mesh here has an EBO, which is exactly why the misplaced brace
+        // survived.
+        if(mesh->instance_vbo) {
+          objk_glDELETEBUFFERS(1, &mesh->instance_vbo);
+        }
+        if(mesh->vbo) { objk_glDELETEBUFFERS(1, &mesh->vbo); }
+        if(mesh->vao) { objk_glDELETEVERTEXARRAYS(1, &mesh->vao); }
+      }
+      delete mesh;
     }
   }
 
@@ -6417,15 +6653,16 @@ extern "C" {
 #endif
   void sdl_gl_mesh_create(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Mesh->New: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
     size_t vertex_count = 0, index_count = 0, layout_count = 0;
-    size_t* vertices = objk_array_from_holder(APITools_GetObjectValue(context, 1), vertex_count);
-    size_t* indices = objk_array_from_holder(APITools_GetObjectValue(context, 2), index_count);
-    size_t* layout = objk_array_from_holder(APITools_GetObjectValue(context, 3), layout_count);
+    size_t* vertices = objk_array_from_holder(APITools_GetArrayRef(context, 1, APITOOLS_FLOAT_ARRAY), vertex_count);
+    size_t* indices = objk_array_from_holder(APITools_GetArrayRef(context, 2, APITOOLS_INT_ARRAY), index_count);
+    size_t* layout = objk_array_from_holder(APITools_GetArrayRef(context, 3, APITOOLS_INT_ARRAY), layout_count);
+    APITOOLS_ARGS_OK;
 
     // Indices are OPTIONAL now. An empty index array means "draw the vertices in
     // the order they are given", which is what a point cloud, a particle buffer,
@@ -6551,7 +6788,7 @@ extern "C" {
       return;
     }
 
-    APITools_SetIntValue(context, 0, (size_t)mesh);
+    APITools_SetIntValue(context, 0, APITools_OpenHandle(MESH_KIND, mesh, objk_gl_free_mesh));
   }
 
   //
@@ -6577,21 +6814,22 @@ extern "C" {
 #endif
   void sdl_gl_mesh_instances(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
-    if(!objk_gl_loaded) {
+    APITOOLS_ARG(ObjkMesh, mesh, MESH_KIND, 1);
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Mesh->SetInstances: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
-    ObjkMesh* mesh = (ObjkMesh*)APITools_GetIntValue(context, 1);
     if(!mesh || !mesh->vao) {
       objk_gl_fail("Mesh->SetInstances: the mesh is not usable");
       return;
     }
 
     size_t data_count = 0, layout_count = 0;
-    size_t* data = objk_array_from_holder(APITools_GetObjectValue(context, 2), data_count);
-    size_t* layout = objk_array_from_holder(APITools_GetObjectValue(context, 3), layout_count);
+    size_t* data = objk_array_from_holder(APITools_GetArrayRef(context, 2, APITOOLS_FLOAT_ARRAY), data_count);
+    size_t* layout = objk_array_from_holder(APITools_GetArrayRef(context, 3, APITOOLS_INT_ARRAY), layout_count);
     const GLuint base = (GLuint)APITools_GetIntValue(context, 4);
+    APITOOLS_ARGS_OK;
 
     if(!data || !layout || !data_count || !layout_count) {
       objk_gl_fail("Mesh->SetInstances: the data and layout must both be non-empty");
@@ -6674,7 +6912,8 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_mesh_draw(VMContext& context) {
-    if(!objk_gl_loaded) {
+    APITOOLS_ARG(ObjkMesh, mesh, MESH_KIND, 0);
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Mesh->Draw: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -6692,8 +6931,8 @@ extern "C" {
 
     // Slot 2 is the instance count: 0 or 1 means an ordinary draw.
     const GLsizei instances = (GLsizei)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
-    ObjkMesh* mesh = (ObjkMesh*)APITools_GetIntValue(context, 0);
     if(mesh && mesh->vao) {
       objk_glBINDVERTEXARRAY(mesh->vao);
 
@@ -6724,22 +6963,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_mesh_delete(VMContext& context) {
-    ObjkMesh* mesh = (ObjkMesh*)APITools_GetIntValue(context, 0);
-    if(mesh) {
-      if(objk_gl_loaded) {
-        if(mesh->ebo) { objk_glDELETEBUFFERS(1, &mesh->ebo); }
-        // Its own guard: nesting this inside the ebo one leaked the instance
-        // buffer of any mesh that had no index buffer. Harmless today because
-        // every mesh here has an EBO, which is exactly why the misplaced brace
-        // survived.
-        if(mesh->instance_vbo) {
-          objk_glDELETEBUFFERS(1, &mesh->instance_vbo);
-        }
-        if(mesh->vbo) { objk_glDELETEBUFFERS(1, &mesh->vbo); }
-        if(mesh->vao) { objk_glDELETEVERTEXARRAYS(1, &mesh->vao); }
-      }
-      delete mesh;
-    }
+    APITools_CloseHandle(context, MESH_KIND, APITools_GetIntValue(context, 0));
   }
 
   //
@@ -6756,12 +6980,12 @@ extern "C" {
 #endif
   void sdl_gl_texture_from_surface(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
-    if(!objk_gl_loaded) {
+    APITOOLS_ARG(SDL_Surface, source, SURFACE_KIND, 1);
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Texture2D->New: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
-    SDL_Surface* source = (SDL_Surface*)APITools_GetIntValue(context, 1);
     if(!source) {
       objk_gl_fail("Texture2D->New: the surface is null");
       return;
@@ -6826,6 +7050,7 @@ extern "C" {
     // nothing for it to do -- which is why a floor is the case that shows it and
     // a HUD quad is not.
     const double anisotropy = APITools_GetFloatValue(context, 5);
+    APITOOLS_ARGS_OK;
     if(mipmap && anisotropy > 1.0 &&
        SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")) {
       GLfloat largest = 0.0f;
@@ -6853,7 +7078,7 @@ extern "C" {
     // 0 means the driver does not offer it. Queried rather than assumed: the
     // cap is 16 on most desktop hardware but the spec does not promise it.
     GLfloat largest = 0.0f;
-    if(SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")) {
+    if(objk_gl_current() && SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic")) {
       glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &largest);
     }
 
@@ -6864,13 +7089,14 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_texture_bind(VMContext& context) {
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("Texture2D->Bind: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
     const GLuint texture = (GLuint)APITools_GetIntValue(context, 0);
     const GLint unit = (GLint)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     objk_glACTIVETEXTURE(GL_TEXTURE0 + unit);
     glBindTexture(GL_TEXTURE_2D, texture);
   }
@@ -6880,7 +7106,8 @@ extern "C" {
 #endif
   void sdl_gl_texture_delete(VMContext& context) {
     const GLuint texture = (GLuint)APITools_GetIntValue(context, 0);
-    if(texture) {
+    APITOOLS_ARGS_OK;
+    if(texture && objk_gl_current()) {
       glDeleteTextures(1, &texture);
     }
   }
@@ -6900,7 +7127,7 @@ extern "C" {
 #endif
   void sdl_gl_extensions(VMContext& context) {
     APITools_SetStringValue(context, 0, L"");
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("GL->GetExtensions: ") + OBJK_GL_NOT_LOADED);
       return;
     }
@@ -6932,6 +7159,21 @@ extern "C" {
     APITools_SetStringValue(context, 0, BytesToUnicode(objk_gl_optional_missing));
   }
 
+  // the last user of a closed handle is done with it
+  static void objk_gl_free_target(size_t native) {
+    ObjkRenderTarget* target = (ObjkRenderTarget*)native;
+    if(target) {
+      if(objk_gl_loaded && objk_gl_current()) {
+        objk_glDELETEFRAMEBUFFERS(1, &target->framebuffer);
+        if(target->depth) {
+          objk_glDELETERENDERBUFFERS(1, &target->depth);
+        }
+        glDeleteTextures(1, &target->texture);
+      }
+      delete target;
+    }
+  }
+
   //
   // Creates a framebuffer with a colour texture and a depth buffer, and reports
   // whether GL considers it complete.
@@ -6950,7 +7192,7 @@ extern "C" {
   void sdl_gl_target_create(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
     APITools_SetStringValue(context, 4, L"");
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("RenderTarget->New: ") + OBJK_GL_NOT_LOADED);
       APITools_SetStringValue(context, 4, BytesToUnicode(OBJK_GL_NOT_LOADED));
       return;
@@ -6960,6 +7202,7 @@ extern "C" {
     const GLsizei height = (GLsizei)APITools_GetIntValue(context, 2);
     const GLint filter = (GLint)APITools_GetIntValue(context, 3);
     const bool depth_only = APITools_GetIntValue(context, 5) != 0;
+    APITOOLS_ARGS_OK;
 
     if(width <= 0 || height <= 0) {
       APITools_SetStringValue(context, 4, BytesToUnicode("a render target needs a positive width and height"));
@@ -7052,7 +7295,7 @@ extern "C" {
       return;
     }
 
-    APITools_SetIntValue(context, 0, (size_t)target);
+    APITools_SetIntValue(context, 0, APITools_OpenHandle(TARGET_KIND, target, objk_gl_free_target));
   }
 
   //
@@ -7072,13 +7315,14 @@ extern "C" {
   void sdl_gl_target_create_cube(VMContext& context) {
     APITools_SetIntValue(context, 0, 0);
     APITools_SetStringValue(context, 2, L"");
-    if(!objk_gl_loaded) {
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("PointShadow: ") + OBJK_GL_NOT_LOADED);
       APITools_SetStringValue(context, 2, BytesToUnicode(OBJK_GL_NOT_LOADED));
       return;
     }
 
     const GLsizei size = (GLsizei)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     if(size <= 0) {
       APITools_SetStringValue(context, 2, BytesToUnicode("a cube shadow map needs a positive size"));
       return;
@@ -7154,7 +7398,7 @@ extern "C" {
       return;
     }
 
-    APITools_SetIntValue(context, 0, (size_t)target);
+    APITools_SetIntValue(context, 0, APITools_OpenHandle(TARGET_KIND, target, objk_gl_free_target));
   }
 
   //
@@ -7165,13 +7409,14 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_target_bind_face(VMContext& context) {
-    if(!objk_gl_loaded) {
+    APITOOLS_ARG(ObjkRenderTarget, target, TARGET_KIND, 0);
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("PointShadow->BeginFace: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
-    ObjkRenderTarget* target = (ObjkRenderTarget*)APITools_GetIntValue(context, 0);
     const int face = (int)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     if(!target || !target->cube || face < 0 || face > 5) {
       objk_gl_fail("PointShadow->BeginFace: not a cube target, or the face is out of range");
       return;
@@ -7194,12 +7439,13 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_target_bind_cube(VMContext& context) {
-    if(!objk_gl_loaded) {
+    APITOOLS_ARG(ObjkRenderTarget, target, TARGET_KIND, 0);
+    if(!objk_gl_loaded || !objk_gl_current()) {
       return;
     }
 
-    ObjkRenderTarget* target = (ObjkRenderTarget*)APITools_GetIntValue(context, 0);
     const GLint unit = (GLint)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
     if(!target || !target->cube) {
       objk_gl_fail("PointShadow: not a cube target");
       return;
@@ -7223,12 +7469,12 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_target_bind(VMContext& context) {
-    if(!objk_gl_loaded) {
+    APITOOLS_ARG(ObjkRenderTarget, target, TARGET_KIND, 0);
+    if(!objk_gl_loaded || !objk_gl_current()) {
       objk_gl_fail(std::string("RenderTarget->Bind: ") + OBJK_GL_NOT_LOADED);
       return;
     }
 
-    ObjkRenderTarget* target = (ObjkRenderTarget*)APITools_GetIntValue(context, 0);
     if(target) {
       objk_glBINDFRAMEBUFFER(GL_FRAMEBUFFER, target->framebuffer);
       glViewport(0, 0, target->width, target->height);
@@ -7246,7 +7492,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_target_texture(VMContext& context) {
-    ObjkRenderTarget* target = (ObjkRenderTarget*)APITools_GetIntValue(context, 1);
+    APITOOLS_ARG(ObjkRenderTarget, target, TARGET_KIND, 1);
     APITools_SetIntValue(context, 0, target ? target->texture : 0);
   }
 
@@ -7254,17 +7500,7 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_target_delete(VMContext& context) {
-    ObjkRenderTarget* target = (ObjkRenderTarget*)APITools_GetIntValue(context, 0);
-    if(target) {
-      if(objk_gl_loaded) {
-        objk_glDELETEFRAMEBUFFERS(1, &target->framebuffer);
-        if(target->depth) {
-          objk_glDELETERENDERBUFFERS(1, &target->depth);
-        }
-        glDeleteTextures(1, &target->texture);
-      }
-      delete target;
-    }
+    APITools_CloseHandle(context, TARGET_KIND, APITools_GetIntValue(context, 0));
   }
 
   //
@@ -7274,22 +7510,34 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_enable(VMContext& context) {
-    glEnable((GLenum)APITools_GetIntValue(context, 0));
+    const GLenum capability = (GLenum)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glEnable(capability);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_polygon_offset(VMContext& context) {
-    glPolygonOffset((GLfloat)APITools_GetFloatValue(context, 0),
-                    (GLfloat)APITools_GetFloatValue(context, 1));
+    const GLfloat factor = (GLfloat)APITools_GetFloatValue(context, 0);
+    const GLfloat units = (GLfloat)APITools_GetFloatValue(context, 1);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glPolygonOffset(factor, units);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_point_size(VMContext& context) {
-    glPointSize((GLfloat)APITools_GetFloatValue(context, 0));
+    const GLfloat size = (GLfloat)APITools_GetFloatValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glPointSize(size);
+    }
   }
 
 #ifdef _WIN32
@@ -7297,6 +7545,10 @@ extern "C" {
 #endif
   void sdl_gl_line_width(VMContext& context) {
     const GLfloat width = (GLfloat)APITools_GetFloatValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(!objk_gl_current()) {
+      return;
+    }
     glLineWidth(width);
 
     // A CORE profile is allowed to reject anything but 1.0 outright with
@@ -7321,40 +7573,62 @@ extern "C" {
   __declspec(dllexport)
 #endif
   void sdl_gl_stencil_func(VMContext& context) {
-    glStencilFunc((GLenum)APITools_GetIntValue(context, 0),
-                  (GLint)APITools_GetIntValue(context, 1),
-                  (GLuint)APITools_GetIntValue(context, 2));
+    const GLenum function = (GLenum)APITools_GetIntValue(context, 0);
+    const GLint reference = (GLint)APITools_GetIntValue(context, 1);
+    const GLuint mask = (GLuint)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glStencilFunc(function, reference, mask);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_stencil_op(VMContext& context) {
-    glStencilOp((GLenum)APITools_GetIntValue(context, 0),
-                (GLenum)APITools_GetIntValue(context, 1),
-                (GLenum)APITools_GetIntValue(context, 2));
+    const GLenum stencil_fail = (GLenum)APITools_GetIntValue(context, 0);
+    const GLenum depth_fail = (GLenum)APITools_GetIntValue(context, 1);
+    const GLenum pass = (GLenum)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glStencilOp(stencil_fail, depth_fail, pass);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_stencil_mask(VMContext& context) {
-    glStencilMask((GLuint)APITools_GetIntValue(context, 0));
+    const GLuint mask = (GLuint)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glStencilMask(mask);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_depth_func(VMContext& context) {
-    glDepthFunc((GLenum)APITools_GetIntValue(context, 0));
+    const GLenum function = (GLenum)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glDepthFunc(function);
+    }
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_scissor(VMContext& context) {
-    glScissor((GLint)APITools_GetIntValue(context, 0), (GLint)APITools_GetIntValue(context, 1),
-              (GLsizei)APITools_GetIntValue(context, 2), (GLsizei)APITools_GetIntValue(context, 3));
+    const GLint x = (GLint)APITools_GetIntValue(context, 0);
+    const GLint y = (GLint)APITools_GetIntValue(context, 1);
+    const GLsizei width = (GLsizei)APITools_GetIntValue(context, 2);
+    const GLsizei height = (GLsizei)APITools_GetIntValue(context, 3);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glScissor(x, y, width, height);
+    }
   }
 
 #ifdef _WIN32
@@ -7362,14 +7636,20 @@ extern "C" {
 #endif
   void sdl_gl_is_enabled(VMContext& context) {
     // glIsEnabled is GL 1.1 as well, so no loaded pointer.
-    APITools_SetIntValue(context, 0, glIsEnabled((GLenum)APITools_GetIntValue(context, 1)) ? 1 : 0);
+    const GLenum capability = (GLenum)APITools_GetIntValue(context, 1);
+    APITOOLS_ARGS_OK;
+    APITools_SetIntValue(context, 0, objk_gl_current() && glIsEnabled(capability) ? 1 : 0);
   }
 
 #ifdef _WIN32
   __declspec(dllexport)
 #endif
   void sdl_gl_disable(VMContext& context) {
-    glDisable((GLenum)APITools_GetIntValue(context, 0));
+    const GLenum capability = (GLenum)APITools_GetIntValue(context, 0);
+    APITOOLS_ARGS_OK;
+    if(objk_gl_current()) {
+      glDisable(capability);
+    }
   }
 
   //
@@ -7387,9 +7667,12 @@ extern "C" {
   void sdl_gl_read_pixel(VMContext& context) {
     const GLint x = (GLint)APITools_GetIntValue(context, 1);
     const GLint y = (GLint)APITools_GetIntValue(context, 2);
+    APITOOLS_ARGS_OK;
 
     GLubyte rgba[4] = {0, 0, 0, 0};
-    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if(objk_gl_current()) {
+      glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    }
 
     const size_t packed = ((size_t)rgba[3] << 24) | ((size_t)rgba[0] << 16) |
                           ((size_t)rgba[1] << 8) | (size_t)rgba[2];

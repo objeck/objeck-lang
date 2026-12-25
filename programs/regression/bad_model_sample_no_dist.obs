@@ -1,0 +1,17 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (10,14): Expected a distribution after 'sample'
+# EXPECT_ERROR_COUNT: 1
+#~
+'sample' is followed by a distribution.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	x := sample ;
+	return x;
+}
+
+class BadModelSampleNoDist {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

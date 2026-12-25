@@ -1,0 +1,54 @@
+#~
+A call on a 'ref' parameter is made on its value. It was made on the cell that holds the value, an array of one:
+'n->ToString()' of 11 was "[11]", and 's->Size()' of any String was 1.
+~#
+class Test {
+  @failed : static : Int;
+
+  function : Check(name : String, got : String, want : String) ~ Nil {
+    if(<>got->Equals(want)) {
+      @failed += 1;
+      "FAIL {$name}: '{$got}', expected '{$want}'"->PrintLine();
+    };
+  }
+
+  function : OfInt(ref n : Int) ~ Nil {
+    Check("Int", n->ToString(), "11");
+    Check("Int chain", n->Max(20)->ToString(), "20");
+    Check("Int, interpolated", "{$n->Abs()}", "11");
+    n += 1;
+  }
+
+  function : OfFloat(ref x : Float) ~ Nil {
+    Check("Float", x->Sqrt()->ToString(), 2.0->ToString());
+  }
+
+  function : OfString(ref s : String) ~ Nil {
+    Check("String", s->Size()->ToString(), "4");
+    Check("String chain", s->ToUpper()->SubString(2), "FO");
+    f := \() ~ Int : () => s->Size();
+    Check("String in a lambda", f()->ToString(), "4");
+    nested := \() ~ Int : () => { inner := \() ~ Int : () => s->Size(); return inner(); };
+    Check("String in a nested lambda", nested()->ToString(), "4");
+    s := "seven";
+    Check("String, assigned", s->Size()->ToString(), "5");
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    n := 11;
+    OfInt(ref n);
+    Check("Int after", n->ToString(), "12");
+    x := 4.0;
+    OfFloat(ref x);
+    s := "four";
+    OfString(ref s);
+    Check("String after", s, "seven");
+
+    if(@failed = 0) {
+      "PASS: ref_parameter_receiver"->PrintLine();
+    }
+    else {
+      Runtime->Exit(1);
+    };
+  }
+}

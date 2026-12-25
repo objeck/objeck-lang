@@ -17,7 +17,7 @@
   "agent": {
    "deps": ["net", "json", "cipher", "misc"],
    "bundles": {
-    "API.Agent": ["Agent", "AgentApprover", "AgentBudget", "AgentCancel", "AgentCancelableHandler", "AgentConversation", "AgentDeadlineAware", "AgentEntry", "AgentEvent", "AgentObserver", "AgentPrices", "AgentReply", "AgentResult", "AgentSchema", "AgentScope", "AgentStep", "AgentTool", "AgentToolCall", "AgentToolHandler", "AgentToolResult", "AgentTools", "AgentTraceBuffer", "AgentTraceSink", "AnthropicBackend", "ChatBackend", "GeminiBackend", "OllamaBackend", "OpenAIBackend", "Redactor", "ScriptedBackend", "ToolRegistry"]
+    "API.Agent": ["Agent", "AgentApprover", "AgentBudget", "AgentCancel", "AgentCancelableHandler", "AgentConversation", "AgentDeadlineAware", "AgentEntry", "AgentEvent", "AgentObserver", "AgentPrices", "AgentReply", "AgentResult", "AgentSchema", "AgentScope", "AgentStep", "AgentTape", "AgentTool", "AgentToolCall", "AgentToolHandler", "AgentToolResult", "AgentTools", "AgentTraceBuffer", "AgentTraceSink", "AnthropicBackend", "ChatBackend", "ChatSettings", "GeminiBackend", "OllamaBackend", "OpenAIBackend", "Redactor", "ScriptedBackend", "ToolRegistry"]
    }
   },
   "agent_json": {
@@ -29,7 +29,7 @@
   "ai": {
    "deps": ["gen_collect"],
    "bundles": {
-    "System.AI": ["AStar", "BreadthFirst", "DepthFirst", "Dijkstra", "EnergyFunction", "Environment", "FitnessFunction", "GameState", "GeneticAlgorithm", "Graph", "HillClimbing", "MarkovDecisionProcess", "Minimax", "MonteCarloTreeSearch", "QLearning", "Sarsa", "SearchResult", "SimulatedAnnealing", "StepResult"]
+    "System.AI": ["AStar", "Bernoulli", "Beta", "Binomial", "BreadthFirst", "Categorical", "DepthFirst", "Dijkstra", "EnergyFunction", "Environment", "Exponential", "FitnessFunction", "GameState", "GeneticAlgorithm", "Graph", "HillClimbing", "Infer", "MarkovDecisionProcess", "Minimax", "MonteCarloTreeSearch", "Normal", "Poisson", "Posterior", "ProbBands", "ProbError", "ProbModel", "ProbOutcome", "ProbRandom", "ProbShare", "ProbSum", "ProbTable", "ProbTrace", "ProbValue", "QLearning", "Sarsa", "SearchResult", "SimulatedAnnealing", "StepResult", "Uniform", "UniformInt"]
    }
   },
   "ai_hub": {
@@ -53,7 +53,7 @@
   "concurrent": {
    "deps": ["gen_collect"],
    "bundles": {
-    "System.Concurrency": ["Barrier", "CountDownLatch", "Monitor", "Semaphore", "Task", "TaskScope"]
+    "System.Concurrency": ["Barrier", "CountDownLatch", "Monitor", "Semaphore", "Task", "TaskError", "TaskScope"]
    }
   },
   "csv": {
@@ -91,14 +91,14 @@
   "json": {
    "deps": ["gen_collect"],
    "bundles": {
-    "Data.JSON": ["JsonBuilder", "JsonElement", "JsonParser", "Token"],
+    "Data.JSON": ["JsonBuilder", "JsonDuplicates", "JsonElement", "JsonParser", "Token"],
     "Data.JSON.Scheme": ["FunctionType", "ParameterType"]
    }
   },
   "json_rpc": {
    "deps": ["json", "net"],
    "bundles": {
-    "Data.JSON.RPC": ["Client", "Server"]
+    "Data.JSON.RPC": ["Client", "RpcConnection", "RpcId", "RpcLine", "Server"]
    }
   },
   "json_stream": {
@@ -154,7 +154,7 @@
    "deps": ["gen_collect", "net", "json"],
    "bundles": {
     "System.Time": ["DateUtility"],
-    "System.Utility": ["CodeFormatter", "Parser", "Spinner"]
+    "System.Utility": ["CodeFormatter", "JsonSame", "JsonUnion", "Parser", "RowShape", "Spinner", "StrictJson", "TailEvents"]
    }
   },
   "ml": {
@@ -220,7 +220,7 @@
   "net": {
    "deps": ["gen_collect", "cipher"],
    "bundles": {
-    "Web.HTTP": ["Cookie", "Downloader", "HeaderCheck", "HttpClient", "HttpStream", "HttpsClient", "KeyGuard", "RequestLimits", "Response", "ResponseHead", "SSEEvent", "SSEStream", "SecureWebSocket", "Url", "WebCommon", "WebDownloader", "WebSocket", "WebSocketHandshake"]
+    "Web.HTTP": ["BodyScan", "Cookie", "Downloader", "HeaderCheck", "HttpClient", "HttpStream", "HttpsClient", "KeyGuard", "RequestLimits", "Response", "ResponseHead", "SSEEvent", "SSEStream", "SecureWebSocket", "TailCheck", "TailPolicy", "Url", "WebCommon", "WebDownloader", "WebSocket", "WebSocketHandshake"]
    }
   },
   "net_h2": {

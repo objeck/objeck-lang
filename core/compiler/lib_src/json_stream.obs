@@ -13,12 +13,35 @@ bundle Data.JSON.Stream {
 
 	The input is one JSON document (RFC 8259). Next() reports its tokens in order
 	and returns false at the end of the document, or at the first thing that is not
-	JSON, after which HasError() is true. Level 0 is outside the document's object
-	or array, level 1 is inside it. A FileReader or FileReaderWriter gives whole
-	lines. Sockets and pipes return a very long line in pieces and cannot say where
-	a line ends, so from any other stream a line of 2000 characters or more is
-	joined to the next one, and 65536 empty lines in a row end the input. Pass a
-	file as a FileReader, not as an InputStream, to keep its line breaks.
+	JSON, after which HasError() is true and GetError() says why. Level 0 is outside the
+	document's object or array, level 1 is inside it. The documents are the ones
+	Data.JSON.JsonParser reads: a `//` comment, to the end of its line, is skipped wherever white
+	space may stand, form feed and vertical tab are white space, and white space of any other kind
+	that String->Trim() takes off is ignored before and after the document. JsonParser stops at 64
+	levels of nesting; this parser goes on to 1048576. Strict(true) reads the document as a program sent it, as
+	Python's json.loads has it: a comment is an error, white space is space, tab, line feed and carriage return
+	only, nothing is skipped before or after the document, and NaN, Infinity and -Infinity are numbers (the three
+	spellings Python has; the default refuses them).
+
+	The input is read a line at a time, the first one by the first Next(). A file (FileReader or
+	FileReaderWriter, as itself or as an InputStream), a socket (TCPSocket, TCPSecureSocket) and a
+	Pipe are read as bytes: a file in blocks, the others a byte at a time. A NUL byte, or bytes
+	that are not UTF-8, anywhere in that input fail the document; the stream's own ReadLine() would
+	end a line at a NUL and drop the rest of it. A read that fails or times out fails the document
+	too, even after a value that looks whole: only the end of a file, or a peer that closed the
+	connection, ends the input. So on a connection that stays open, stop at the token that brings the
+	level back to 0; another Next() waits for what follows the document.
+
+	A line from a socket or a pipe may hold 16777216 bytes (16 MiB) and a longer one fails the
+	document as soon as it is one byte too long, so a peer that never ends its line cannot use up the
+	memory. SetMaxLineSize() sets another limit. A file's lines are bounded by the file, and have
+	no limit until one is set.
+
+	A stream of any other kind (a datagram socket, one of your own) is read by its ReadLine(), and each
+	string it returns is one line: a line break stands after it, whatever its length, so a number, a
+	word or a string never continues in the next one. A ReadLine() that hands back a long
+	line in pieces fails the document when a piece ends inside a token. Nil ends the input, and so do 65536
+	empty lines in a row, since a closed datagram socket's ReadLine() returns "" for ever.
 
 	```
 stream := FileReader->New(filename);
@@ -48,14 +71,25 @@ stream->Close();
 		@stream : Char[];
 		@stream_offset : Int;
 		@stream_line : Int;
+		@error_line : Int;
+		@error_column : Int;
 		@cur_char : Char;
 		@eof : Bool;
 
-		# a socket's ReadLine() returns "" for ever once the connection is closed
+		# a closed socket's ReadLine() returns "" for ever; counted for the streams read by it
 		@empty_lines : Int;
 
-		# a file's ReadLine() returns whole lines, then Nil
-		@whole_lines : Bool;
+		# read as bytes (see ReadSourceLine): a file in blocks, a socket or a pipe a byte at a time
+		@bytes : Bool;
+		@file : Bool;
+		@one : Byte[];
+		@block : Byte[];
+		@block_pos : Int;
+		@block_len : Int;
+
+		# the most a line may hold, 0 for no limit
+		@max_line : Int;
+		@started : Bool;
 
 		# the containers open around the cursor, true for an object
 		@level : Int;
@@ -71,6 +105,10 @@ stream->Close();
 		@value : String;
 
 		@has_error : Bool;
+		@error_msg : String;
+
+		# a document a program sent: no comment, four kinds of white space, nothing skipped at the ends
+		@strict : Bool;
 
 		#~
 		Stream JSON type
@@ -102,6 +140,14 @@ stream->Close();
 		~#
 		New(input : InputStream) {
 			@input := input;
+			# a file passed as the generic type is still a file (a FIFO or device has no size and may
+			# never end, so it is read as a stream)
+			if(input->TypeOf(System.IO.Filesystem.FileReader)) {
+				@file := input->As(System.IO.Filesystem.FileReader)->Size() > 0;
+			}
+			else if(input->TypeOf(System.IO.Filesystem.FileReaderWriter)) {
+				@file := input->As(System.IO.Filesystem.FileReaderWriter)->Size() > 0;
+			};
 			Start();
 		}
 
@@ -113,7 +159,7 @@ stream->Close();
 		New(input : System.IO.Filesystem.FileReader) {
 			@input := input;
 			# a FIFO or device has no size and may never end, so it is read as a stream
-			@whole_lines := input->Size() > 0;
+			@file := input->Size() > 0;
 			Start();
 		}
 
@@ -123,14 +169,60 @@ stream->Close();
 		~#
 		New(input : System.IO.Filesystem.FileReaderWriter) {
 			@input := input;
-			@whole_lines := input->Size() > 0;
+			@file := input->Size() > 0;
 			Start();
 		}
 
 		method : Start() ~ Nil {
+			# a file, a socket and a pipe are read as bytes (see ReadSourceLine); a stream of any other
+			# kind (a datagram socket, one of your own) is read by its ReadLine()
+			if(@file) {
+				@bytes := true;
+			}
+			else if(@input->TypeOf(System.IO.Filesystem.FileReader) | @input->TypeOf(System.IO.Filesystem.FileReaderWriter) |
+					@input->TypeOf(System.IO.Net.TCPSocket) | @input->TypeOf(System.IO.Net.TCPSecureSocket) | @input->TypeOf(System.IO.Pipe)) {
+				@bytes := true;
+			};
+			# a file's line is no longer than the file
+			@max_line := @file ? 0 : 16777216;
 			@objects := Bool->New[64];
 			@stream := Char->New[0];
-			NextChar();
+		}
+
+		#~
+		Sets the most a line of the input may hold, without its line ending: bytes from a file, a socket or a
+		pipe, characters from a stream read by its ReadLine(). A longer line fails the document; one that
+		is read as bytes fails as soon as it is too long. The limit is 16777216 (16 MiB) unless set, and none for a
+		file. Call it before the first Next().
+		@param size the limit, at least 1 (a smaller one is ignored)
+		@return this parser
+		```
+		parser := Data.JSON.Stream.StreamParser->New(socket)->SetMaxLineSize(65536);
+		```
+		~#
+		method : public : SetMaxLineSize(size : Int) ~ StreamParser {
+			if(size > 0) {
+				@max_line := size;
+			};
+			return @self;
+		}
+
+		#~
+		Reads the document as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment
+		is an error, white space is space, tab, line feed and carriage return only (form feed, vertical tab and the white space
+		that String->Trim() takes off are errors, also before and after the document), and NaN, Infinity and -Infinity are numbers,
+		as in Python (GetValue() gives the spelling). One UTF-8 byte order mark (EF BB BF) at the very start of what a file, a socket or a pipe
+		delivers is skipped, as Python's json.loads(bytes) does; a second one, or one anywhere else, is an error, and so is one that
+		a stream of characters (a plain InputStream) delivers as text, as json.loads(str) has it. The default is unchanged. Call it before the first Next().
+		@param strict true for the strict reading
+		@return this parser
+		```
+		parser := Data.JSON.Stream.StreamParser->New(socket)->Strict(true);
+		```
+		~#
+		method : public : Strict(strict : Bool) ~ StreamParser {
+			@strict := strict;
+			return @self;
 		}
 
 		#~
@@ -238,6 +330,7 @@ stream->Close();
 
 			if(@after_value) {
 				if(@level = 0) {
+					SkipBlanks();
 					if(<>@eof) {
 						SetError("unexpected content after the document");
 					};
@@ -319,6 +412,15 @@ stream->Close();
 				return ReadNumber();
 			};
 
+			# Python's json.loads reads NaN and Infinity as numbers; the strict reading takes them as it does
+			if(@strict & @cur_char = 'N') {
+				return ReadConstant("NaN");
+			};
+
+			if(@strict & @cur_char = 'I') {
+				return ReadConstant("Infinity");
+			};
+
 			if(@cur_char = 'n') {
 				@type := StreamParser->Type->NULL;
 				return Match("null");
@@ -340,6 +442,12 @@ stream->Close();
 
 		# @cur_char is the '{' or '['
 		method : Push(is_object : Bool) ~ Bool {
+			# the levels are kept, so a source that only ever opens arrays must end somewhere
+			if(@level = 1048576) {
+				SetError("nested deeper than 1048576 levels");
+				return false;
+			};
+
 			if(@level = @objects->Size()) {
 				objects := Bool->New[@level * 2];
 				each(i : @level) {
@@ -385,6 +493,11 @@ stream->Close();
 					NextChar();
 					ReadEscape(buffer);
 				}
+				else if(@cur_char < ' ') {
+					# RFC 8259 section 7: U+0000 to U+001F must be escaped in a string
+					escape := ControlEscape(@cur_char->As(Int));
+					SetError("raw control character in a string, write it as the escape {$escape}");
+				}
 				else {
 					buffer->Append(@cur_char);
 					NextChar();
@@ -396,12 +509,34 @@ stream->Close();
 			};
 
 			if(@eof | @cur_char <> '"') {
-				SetError("unterminated string");
+				SetError(@eof ? "unterminated string" : "unterminated string (a raw line break is not allowed in a string, write it as the escape \\n)");
 				return false;
 			};
 			NextChar();
 			@value := buffer;
 
+			return true;
+		}
+
+		# the backslash-u escape of a control character
+		function : ControlEscape(code : Int) ~ String {
+			digits := "0123456789abcdef";
+			escape := String->New();
+			escape->Append('\\');
+			escape->Append('u');
+			escape->Append("00");
+			escape->Append(digits->Get(code / 16));
+			escape->Append(digits->Get(code % 16));
+			return escape;
+		}
+
+		# NaN or Infinity, as a number that keeps its spelling
+		method : native : ReadConstant(word : String) ~ Bool {
+			if(<>Match(word)) {
+				return false;
+			};
+			@type := StreamParser->Type->NUMBER;
+			@value := word;
 			return true;
 		}
 
@@ -414,8 +549,24 @@ stream->Close();
 				NextChar();
 			};
 
+			# -Infinity, in the strict reading
+			if(@strict & buffer->Equals("-") & <>@eof & @cur_char = 'I') {
+				if(<>Match("Infinity")) {
+					return false;
+				};
+				@type := StreamParser->Type->NUMBER;
+				@value := "-Infinity";
+				return true;
+			};
+
 			if(<>IsNumber(buffer)) {
-				SetError("invalid number '{$buffer}'");
+				# it may be as long as a line
+				shown := buffer;
+				if(buffer->Size() > 64) {
+					shown := buffer->SubString(0, 64);
+					shown += "...";
+				};
+				SetError("invalid number '{$shown}'");
 				return false;
 			};
 
@@ -607,6 +758,31 @@ stream->Close();
 		}
 
 		#~
+		Says why the document failed
+		@return the reason, Nil when HasError() is false
+		~#
+		method : public : GetError() ~ String {
+			return @error_msg;
+		}
+
+		#~
+		The line that holds the fault, counted from 1
+		@return the line, 0 when HasError() is false
+		~#
+		method : public : GetErrorLine() ~ Int {
+			return @error_line;
+		}
+
+		#~
+		Where in that line the parser was when it stopped; 1 when the line could not be read at all
+		(a NUL, bytes that are not UTF-8, a line over the limit, a read that failed)
+		@return the position, counted from 1; 0 when HasError() is false
+		~#
+		method : public : GetErrorColumn() ~ Int {
+			return @error_column;
+		}
+
+		#~
 		Checks for the next JSON token
 		@return true if a token was read, false at the end of the document or at an error
 		```
@@ -621,6 +797,12 @@ stream->Close();
 		```
 		~#
 		method : public : Next() ~ Bool {
+			if(<>@started) {
+				@started := true;
+				NextChar();
+				SkipBlanks();
+			};
+
 			if(@has_error) {
 				return false;
 			};
@@ -629,8 +811,25 @@ stream->Close();
 		}
 
 		method : SetError(message : String) ~ Nil {
-			">>> ({$@stream_line},{$@stream_offset}) {$message} <<<"->PrintLine();
-			@has_error := true;
+			# the first error is the reason; what follows from it is not
+			if(<>@has_error) {
+				# an input with no line or no character in it fails at its start, not at 0
+				@error_line := @stream_line > 0 ? @stream_line : 1;
+				@error_column := @stream_offset > 0 ? @stream_offset : 1;
+				@has_error := true;
+				@error_msg := message;
+			};
+		}
+
+		# A fault found while a line is being read, before it is counted and before any of it is
+		# parsed: the position of the line before it says nothing about this one
+		method : LineError(message : String) ~ Nil {
+			if(<>@has_error) {
+				@error_line := @stream_line + 1;
+				@error_column := 1;
+				@has_error := true;
+				@error_msg := message;
+			};
 		}
 
 		method : Expected(what : String) ~ Nil {
@@ -800,10 +999,45 @@ stream->Close();
 			return i = size;
 		}
 
+		# White space between tokens and `//` comments, as JsonParser skips them
 		method : native : Whitespace() ~ Nil {
-			while(@cur_char = ' ' | @cur_char = '\t' | @cur_char = '\r' | @cur_char = '\n') {
+			more := true;
+			while(more) {
+				while(@cur_char = ' ' | @cur_char = '\t' | @cur_char = '\r' | @cur_char = '\n' | (<>@strict & (@cur_char = '\f' | @cur_char = '\v'))) {
+					NextChar();
+				};
+				more := <>@strict & @cur_char = '/' & SkipComment();
+			};
+		}
+
+		# Moves past a comment, which goes to the end of its line; false, and nothing skipped, when the
+		# '/' at the cursor does not start one
+		method : native : SkipComment() ~ Bool {
+			size := @stream->Size();
+			if(@stream_offset >= size) {
+				return false;
+			};
+			if(@stream[@stream_offset] <> '/') {
+				return false;
+			};
+
+			while(@stream_offset < size & @stream[@stream_offset] <> '\r' & @stream[@stream_offset] <> '\n') {
+				@stream_offset += 1;
+			};
+			NextChar();
+			return true;
+		}
+
+		# Skips what String->Trim() takes off, as JsonParser does at the two ends of its input
+		method : SkipBlanks() ~ Nil {
+			while(<>@strict & <>@eof & IsBlank(@cur_char)) {
 				NextChar();
 			};
+		}
+
+		function : IsBlank(c : Char) ~ Bool {
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = '\v' | c = '\f' | c = 0x0085 | c = 0xa0 | c = 0x1680 |
+				(c >= 0x2000 & c <= 0x200a) | c = 0x2028 | c = 0x2029 | c = 0x202f | c = 0x205f | c = 0x3000;
 		}
 
 		# true on the '\n' NextChar() puts where ReadLine() removed a line break
@@ -818,10 +1052,8 @@ stream->Close();
 			if(@stream_offset < size) {
 				@cur_char := @stream[@stream_offset++];
 			}
-			# A line of 2000 or more characters may be a piece of one that a socket or
-			# pipe cut (at 8191 bytes), so no break goes after it: that never changes
-			# the tokens of valid JSON, and a break inside a token would
-			else if(@stream_offset = size & @stream_line > 0 & (@whole_lines | size < 2000)) {
+			# every line ends here, however long it is: nothing goes on in the next one
+			else if(@stream_offset = size & @stream_line > 0) {
 				@cur_char := '\n';
 				@stream_offset += 1;
 			}
@@ -830,9 +1062,330 @@ stream->Close();
 			};
 		}
 
+		# One line of the input, read as bytes so that none is lost on the way: a stream's own ReadLine()
+		# ends a line at a NUL and drops it (the rest of the document read as if it were not there), so
+		# a NUL is found here, and with it any byte sequence that is not UTF-8, and the document fails.
+		# A file is read in blocks, another stream a byte at a time (a read of a block would wait for all
+		# of it); the line is returned with its CR LF taken off. Nil at the end, and at an error.
+		method : ReadSourceLine() ~ String {
+			if(<>@bytes) {
+				line := @input->ReadLine();
+				if(line <> Nil) {
+					if(@max_line > 0 & line->Size() > @max_line) {
+						TooLong();
+						return Nil;
+					};
+					if(<>AreCharacters(line)) {
+						LineError("the input holds a NUL or an unpaired surrogate");
+						return Nil;
+					};
+				};
+				return line;
+			};
+
+			if(@one = Nil) {
+				@one := Byte->New[1];
+				if(@file) {
+					@block := Byte->New[65536];
+				};
+			};
+
+			if(@file) {
+				return ReadFileLine();
+			};
+
+			# each byte is looked at as it comes, so that a line that is not text, or never ends, fails at
+			# the byte that shows it and not when all of it has been kept
+			line := ByteBuffer->New();
+			size := 0;
+			state := 0;
+			done := false;
+			while(<>done) {
+				read := @input->ReadBuffer(0, 1, @one);
+				if(read <> 1) {
+					if(<>IsEnd(read)) {
+						ReadFailed();
+						return Nil;
+					};
+					if(size = 0) {
+						return Nil;
+					};
+					# the last line need not end with a line break
+					done := true;
+				}
+				else {
+					value := @one[0]->As(Int);
+					if(value = 10) {
+						done := true;
+					}
+					else {
+						if(state <> 0 | value = 0 | value > 127) {
+							state := NextState(state, value);
+							if(state < 0) {
+								BadInput();
+								return Nil;
+							};
+						};
+
+						size += 1;
+						# one byte over may be the CR of a CR LF
+						if(@max_line > 0 & size > @max_line & (size > @max_line + 1 | value <> 13)) {
+							TooLong();
+							return Nil;
+						};
+						line->Append(@one[0]);
+					};
+				};
+			};
+
+			return LineText(line->ToByteArray());
+		}
+
+		# Whether a read that returned no byte found the end of the input, and not a failure. A socket and a
+		# pipe answer 0 when the peer has closed, a file at its end, and all of them a negative number when the
+		# read failed or timed out. A TLS peer says that it closes (close_notify), which the socket reports as an
+		# error of that name.
+		method : IsEnd(read : Int) ~ Bool {
+			if(@input->TypeOf(System.IO.Net.TCPSecureSocket)) {
+				if(read = 0) {
+					return true;
+				};
+				reason := System.IO.Net.TCPSecureSocket->GetLastError();
+				if(reason = Nil) {
+					return false;
+				};
+				return reason->Has("peer notified us that the connection is going to be closed");
+			};
+
+			return read = 0;
+		}
+
+		# a line of a file, from blocks of it. A line inside the block is cut from it whole and looked at once
+		# as it is found (a NUL, a byte over 127); one that goes past the block is gathered
+		method : ReadFileLine() ~ String {
+			gathered : ByteBuffer := Nil;
+			seen := false;
+			done := false;
+			while(<>done) {
+				if(@block_pos >= @block_len) {
+					@block_len := @input->ReadBuffer(0, @block->Size(), @block);
+					@block_pos := 0;
+					if(@block_len <= 0) {
+						ended := IsEnd(@block_len);
+						@block_len := 0;
+						if(<>ended) {
+							ReadFailed();
+							return Nil;
+						};
+						done := true;
+					};
+				};
+
+				if(<>done) {
+					seen := true;
+					start := @block_pos;
+					while(@block_pos < @block_len & @block[@block_pos] <> 10) {
+						@block_pos += 1;
+					};
+
+					piece := Byte->New[@block_pos - start];
+					Runtime->Copy(piece, 0, @block, start, piece->Size());
+					if(@block_pos < @block_len) {
+						# the line ends in this block
+						@block_pos += 1;
+						done := true;
+						if(gathered = Nil) {
+							return LineText(piece);
+						};
+					};
+
+					if(gathered = Nil) {
+						gathered := ByteBuffer->New();
+					};
+					gathered->Append(piece);
+					# one byte over may be the CR of a CR LF, which LineText looks at
+					if(@max_line > 0 & gathered->Size() > @max_line + 1) {
+						TooLong();
+						return Nil;
+					};
+				};
+			};
+
+			if(<>seen) {
+				return Nil;
+			};
+
+			return LineText(gathered->ToByteArray());
+		}
+
+		# the text of a line's bytes, with its CR LF taken off; Nil, with the document failed, when they
+		# hold a NUL or are not UTF-8
+		method : LineText(bytes : Byte[]) ~ String {
+			size := bytes->Size();
+			if(size > 0 & bytes[size - 1] = 13) {
+				size -= 1;
+			};
+
+			if(@max_line > 0 & size > @max_line) {
+				TooLong();
+				return Nil;
+			};
+
+			if(<>IsValidText(bytes, size)) {
+				BadInput();
+				return Nil;
+			};
+
+			if(size = 0) {
+				return "";
+			};
+
+			if(size < bytes->Size()) {
+				whole := Byte->New[size];
+				Runtime->Copy(whole, 0, bytes, 0, size);
+				bytes := whole;
+			};
+			return bytes->ToString();
+		}
+
+		# The same check as Data.JSON.JsonParser->IsValidText, which every other library uses (this library
+		# does not link json, so it keeps its own copy; a test holds the two to the same answers).
+		function : IsValidText(bytes : Byte[], size : Int) ~ Bool {
+			if(bytes = Nil) {
+				return size = 0;
+			};
+
+			if(size < 0 | size > bytes->Size()) {
+				return false;
+			};
+
+			i := 0;
+			while(i < size) {
+				# a Byte is 0 to 255
+				lead := bytes[i]->As(Int);
+				if(lead > 0 & lead < 128) {
+					i += 1;
+				}
+				else if(lead = 0) {
+					return false;
+				}
+				else {
+					count := 0;
+					least := 0;
+					if(lead >= 194 & lead <= 223) {
+						count := 1;
+						least := 128;
+					}
+					else if(lead >= 224 & lead <= 239) {
+						count := 2;
+						least := 2048;
+					}
+					else if(lead >= 240 & lead <= 244) {
+						count := 3;
+						least := 65536;
+					}
+					else {
+						return false;
+					};
+
+					if(i + count >= size) {
+						return false;
+					};
+
+					code := lead - (count = 1 ? 192 : (count = 2 ? 224 : 240));
+					for(n := 1; n <= count; n += 1;) {
+						next := bytes[i + n]->As(Int);
+						if(next < 128 | next > 191) {
+							return false;
+						};
+						code := code * 64 + (next - 128);
+					};
+
+					if(code < least | (code >= 55296 & code <= 57343) | code > 1114111) {
+						return false;
+					};
+					i += count + 1;
+				};
+			};
+
+			return true;
+		}
+
+		# UTF-8 with no NUL, a byte at a time: the state after 'value', -1 when the byte cannot stand there.
+		# State 0 is between characters; 1, 2 and 3 want that many bytes from 80 to BF. The others are a
+		# lead byte whose next byte has a narrower range: 4 is E0 (no overlong form), 5 is ED (no
+		# surrogate), 6 is F0 (no overlong form) and 7 is F4 (nothing past U+10FFFF).
+		function : NextState(state : Int, value : Int) ~ Int {
+			if(state = 0) {
+				if(value > 0 & value < 128) {
+					return 0;
+				};
+				if(value >= 194 & value <= 223) {
+					return 1;
+				};
+				if(value >= 224 & value <= 239) {
+					return value = 224 ? 4 : (value = 237 ? 5 : 2);
+				};
+				if(value >= 240 & value <= 244) {
+					return value = 240 ? 6 : (value = 244 ? 7 : 3);
+				};
+				return -1;
+			};
+
+			least := state = 4 ? 160 : (state = 6 ? 144 : 128);
+			most := state = 5 ? 159 : (state = 7 ? 143 : 191);
+			if(value < least | value > most) {
+				return -1;
+			};
+			return state < 4 ? state - 1 : (state < 6 ? 1 : 2);
+		}
+
+		# The same check as Data.JSON.JsonParser makes of its characters: no NUL, no unpaired surrogate
+		function : native : AreCharacters(line : String) ~ Bool {
+			chars := line->ToCharArray();
+			size := chars->Size();
+			for(i := 0; i < size; i += 1;) {
+				code := chars[i]->As(Int);
+				if(code < 1 | code > 0x10FFFF) {
+					return false;
+				};
+
+				if(code > 0xD7FF & code < 0xE000) {
+					if(code > 0xDBFF | i + 1 >= size | <>String->IsUtf16Storage()) {
+						return false;
+					};
+					low := chars[i + 1]->As(Int);
+					if(low < 0xDC00 | low > 0xDFFF) {
+						return false;
+					};
+					i += 1;
+				};
+			};
+
+			return true;
+		}
+
+		method : BadInput() ~ Nil {
+			LineError("the input holds a NUL byte or bytes that are not UTF-8");
+		}
+
+		method : TooLong() ~ Nil {
+			LineError("a line is longer than the limit of {$@max_line}, see SetMaxLineSize");
+		}
+
+		method : ReadFailed() ~ Nil {
+			LineError("the input was not read to its end: a read failed or timed out");
+		}
+
 		method : ReadNextLine() ~ Nil {
 			if(<>@eof) {
-				line := @input->ReadLine();
+				line := ReadSourceLine();
+				# Strict(true) reads bytes (a file, a socket, a pipe) as Python's json.loads(bytes) does: one UTF-8 byte order mark
+				# (EF BB BF, U+FEFF once decoded) at the start of the input is skipped; a second one, or one anywhere else, is read as
+				# the stray character it is
+				if(line <> Nil & @strict & @bytes & @stream_line = 0 & line->Size() > 0 & line->Get(0)->As(Int) = 65279) {
+					line := line->SubString(1, line->Size() - 1);
+				};
 				if(line <> Nil) {
 					if(line->IsEmpty()) {
 						@empty_lines += 1;
@@ -841,7 +1394,7 @@ stream->Close();
 						@empty_lines := 0;
 					};
 
-					if(@whole_lines | @empty_lines <= 65536) {
+					if(@bytes | @empty_lines < 65536) {
 						@stream := line->ToCharArray();
 						@stream_offset := 0;
 						@stream_line += 1;

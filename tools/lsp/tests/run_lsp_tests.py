@@ -2524,6 +2524,11 @@ def check_jsonrpc_conformance(obr, server_obe, apis_json, bin_dir):
         log_result(f"exit {label} ends the process with {expected}", rc == expected,
                    f"exit code {rc}")
 
+    # --- a standard input that cannot be read is logged; one that ends is not --
+    for label, refused in (("cannot be read is logged", True), ("has ended is not", False)):
+        logged = stdio_input_logged(obr, server_obe, apis_json, bin_dir, refused)
+        log_result(f"a standard input that {label}", logged == refused, f"logged: {logged}")
+
     if os.name == "nt":
         check_pipe_transport(obr, server_obe, apis_json, bin_dir)
 
@@ -2555,6 +2560,30 @@ def stdio_exit_code(obr, server_obe, apis_json, bin_dir, shutdown_first):
     except (subprocess.TimeoutExpired, OSError) as e:
         proc.kill()
         return f"no exit ({type(e).__name__})"
+
+
+def stdio_input_logged(obr, server_obe, apis_json, bin_dir, refused):
+    """Whether a server whose standard input is empty, or refuses every read, logs that it failed."""
+    env = make_env(bin_dir)
+    env["OBJECK_STDIO"] = "binary"
+    with tempfile.TemporaryDirectory() as tmp:
+        # where the logger writes: TEMP on Windows, the system's directory elsewhere
+        env["TEMP"] = env["TMP"] = tmp
+        pattern = os.path.join(tmp if os.name == "nt" else "/tmp", "objk-err-*.log")
+        before = set(glob.glob(pattern))
+        path = os.path.join(tmp, "stdin")
+        open(path, "wb").close()
+        with open(path, "ab" if refused else "rb") as stdin:
+            try:
+                subprocess.run([obr, server_obe, apis_json, "stdio"], stdin=stdin, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, cwd=bin_dir, env=env, timeout=90)
+            except subprocess.TimeoutExpired:
+                return "no exit"
+        for name in set(glob.glob(pattern)) - before:
+            with open(name, encoding="utf-8", errors="replace") as f:
+                if "The input could not be read" in f.read():
+                    return True
+        return False
 
 
 class StdioClient(LspClient):
@@ -3498,6 +3527,408 @@ def check_hardening(obr, server_obe, apis_json, bin_dir):
     check_tcp_limits(obr, server_obe, apis_json, bin_dir)
 
 
+PROB_DIR = os.path.join(TESTS_DIR, "ws_prob")
+PROB_BUNDLE_DIR = os.path.join(TESTS_DIR, "ws_prob_bundle")
+
+
+MIXED_BUNDLE = """use Collection;
+
+bundle Shapes {
+	class Square {
+		@side : Int;
+
+		New(side : Int) {
+			@side := side;
+		}
+
+		method : public : Area() ~ Int {
+			total := @side * @side;
+			sizes := Vector->New()<IntRef>;
+			return total + sizes->Size();
+		}
+	}
+}
+"""
+
+MIXED_PLAIN = """class Helper {
+	function : Twice(n : Int) ~ Int {
+		twice := n * 2;
+		return twice;
+	}
+}
+
+class Plain {
+	function : Main(args : String[]) ~ Nil {
+		value := Helper->Twice(21);
+		value->PrintLine();
+		Shapes.Square->New(3)->Area()->PrintLine();
+	}
+}
+"""
+
+
+def check_mixed_bundles(obr, server_obe, apis_json, bin_dir):
+    """A program of a file with a bundle and one without, or with another: every question about a method was asked
+    of the symbols of the last bundle only, so one of the two files had no hover, highlight, references or rename."""
+    second = MIXED_BUNDLE.replace("Shapes", "Forms").replace("Square", "Block")
+    for title, files in (("a bundle, then a file without one", (("a.obs", MIXED_BUNDLE), ("b.obs", MIXED_PLAIN))),
+                         ("a file without a bundle, then one with", (("b.obs", MIXED_PLAIN), ("a.obs", MIXED_BUNDLE))),
+                         ("two bundles", (("a.obs", MIXED_BUNDLE), ("c.obs", second), ("b.obs", MIXED_PLAIN)))):
+        work = tempfile.mkdtemp(prefix="objk-lsp-mixed-")
+        for name, text in files:
+            with open(os.path.join(work, name), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+        with open(os.path.join(work, "build.json"), "w", encoding="utf-8") as fh:
+            json.dump({"files": [name for name, _ in files], "libs": ["gen_collect.obl"], "flags": ""}, fh)
+        folder = path_to_uri(work)
+        c = LspClient(obr, server_obe, apis_json, bin_dir)
+        try:
+            c.request("initialize", {"processId": os.getpid(), "rootUri": folder, "capabilities": {},
+                                     "workspaceFolders": [{"uri": folder, "name": "mixed"}]}, timeout=90)
+            c.notify("initialized", {})
+            for name, text in files:
+                uri = path_to_uri(os.path.join(work, name))
+                c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "objeck", "version": 1, "text": text}})
+                diags = c.diagnostics_for(uri, timeout=90)
+                log_result(f"{title}: {name} has no diagnostics", diags == [], f"{[d.get('message') for d in diags or []]}")
+                # (the text the place is found by, the variable there, how often it is written)
+                for needle, word, count in ((("return twice", "twice", 2), ("value->Print", "value", 2)) if name == "b.obs" else (("return total", "total", 2),)):
+                    at = position_in(text, uri, needle, 1, needle.index(word) + 1)
+                    hover = result_of(c.request("textDocument/hover", at, timeout=30)) or {}
+                    log_result(f"{title}: hover answers for {word} in {name}", "Int" in (markup_value(hover.get("contents")) or ""), f"got {hover}")
+                    lights = result_of(c.request("textDocument/documentHighlight", at, timeout=30)) or []
+                    log_result(f"{title}: highlight finds {word}", len(lights) == count, f"got {len(lights)}")
+                    refs = result_of(c.request("textDocument/references", {**at, "context": {"includeDeclaration": True}}, timeout=30)) or []
+                    log_result(f"{title}: references finds {word}", len(refs) == count, f"got {len(refs)}")
+                    where = result_of(c.request("textDocument/declaration", at, timeout=30))
+                    log_result(f"{title}: its declaration is found", bool(where), f"got {where}")
+                    edits = result_of(c.request("textDocument/rename", {**at, "newName": "renamed"}, timeout=30)) or {}
+                    changed = sum(len(e) for e in (edits.get("changes") or {}).values()) + sum(len(d.get("edits", [])) for d in edits.get("documentChanges") or [])
+                    log_result(f"{title}: rename changes {word}", changed == count, f"got {changed}")
+        finally:
+            c.close()
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def check_probabilistic(obr, server_obe, apis_json, bin_dir):
+    """The probabilistic syntax: model, sample, observe and infer (2026.12.1).
+
+    The parser writes a model out as a class, and reads its body in place from the user's lines.
+    The analyzer sees that class, so what it reports has to be brought back to the file: a model's
+    lines are inside its function, a name the compiler writes is not offered, and nothing is
+    reported at a column past the end of its line (the generated code is one line long).
+    """
+    probe = os.path.join(PROB_DIR, "model_probe.obs")
+    with open(probe, encoding="utf-8") as fh:
+        text = fh.read()
+    uri = path_to_uri(probe)
+    lines = text.split("\n")
+    ws_uri = path_to_uri(PROB_DIR)
+
+    def slice_of(rng):
+        line = lines[rng["start"]["line"]] if rng["start"]["line"] < len(lines) else ""
+        return line[rng["start"]["character"]:rng["end"]["character"]]
+
+    def on_text(rng, word=None):
+        """The range lies inside its line, and (given a word) holds that word."""
+        if rng["start"]["line"] != rng["end"]["line"] or rng["start"]["line"] >= len(lines):
+            return False
+        line = lines[rng["start"]["line"]]
+        if rng["end"]["character"] > len(line):
+            return False
+        return word is None or slice_of(rng) == word
+
+    c = LspClient(obr, server_obe, apis_json, bin_dir)
+    try:
+        init = c.request("initialize", {
+            "processId": os.getpid(), "rootUri": ws_uri,
+            "capabilities": {"textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": True}}},
+            "workspaceFolders": [{"uri": ws_uri, "name": "ws_prob"}],
+        }, timeout=90)
+        caps = (result_of(init) or {}).get("capabilities") or {}
+        c.notify("initialized", {})
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": uri, "languageId": "objeck", "version": 1, "text": text}})
+        diags = c.diagnostics_for(uri, timeout=90)
+        log_result("a program with models and infer has no diagnostics", diags == [],
+                   f"{[d.get('message') for d in diags or []]}")
+
+        def at(needle, occurrence=1, offset=0):
+            return position_in(text, uri, needle, occurrence, offset)
+
+        # the outline: each model is a class that holds the lines of its body
+        symbols = result_of(c.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})) or []
+        by_name = {sym.get("name"): sym for sym in symbols}
+        log_result("documentSymbol lists each model beside the class",
+                   {"Rain", "Reading", "ModelProbe"} <= set(by_name), f"got {sorted(by_name)}")
+        for name, last in (("Rain", "\treturn rain;"), ("Reading", "\treturn level;")):
+            sym = by_name.get(name) or {}
+            close_line = find_pos(text, last)[0] + 1
+            sel = sym.get("selectionRange") or {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
+            log_result(f"the symbol of model {name} ends on its closing brace",
+                       (sym.get("range") or {}).get("end", {}).get("line") == close_line
+                       and lines[close_line].rstrip("\r") == "}", f"got {sym.get('range')}")
+            log_result(f"and selects the name of model {name}", slice_of(sel) == name, f"got {slice_of(sel)!r}")
+            log_result(f"and holds no Run or Model function the compiler wrote",
+                       not (sym.get("children") or []), f"got {[ch.get('name') for ch in sym.get('children') or []]}")
+
+        # hover and references inside a body find what the user wrote
+        hover = result_of(c.request("textDocument/hover", at("Bernoulli(p_rain", 1, 10))) or {}
+        value = markup_value(hover.get("contents")) or ""
+        log_result("hover on a parameter inside a model body answers its type",
+                   "Float" in value and "ProbTrace" not in value, f"got {value[:80]!r}")
+        hover = result_of(c.request("textDocument/hover", at("observe rain | sprinkler", 1, 9))) or {}
+        value = markup_value(hover.get("contents")) or ""
+        log_result("hover on a variable in an observe is the variable, not the trace the compiler passes",
+                   bool(value) and "ProbTrace" not in value, f"got {value[:80]!r}")
+        hover = result_of(c.request("textDocument/hover", at("sample Bernoulli(p_rain", 1, 10))) or {}
+        value = markup_value(hover.get("contents")) or ""
+        log_result("hover on the distribution of a sample is not the trace the compiler passes to it",
+                   "ProbTrace" not in value, f"got {value[:80]!r}")
+
+        refs = result_of(c.request("textDocument/references", dict(at("Bernoulli(p_rain", 1, 10), context={"includeDeclaration": True}))) or []
+        log_result("references of a model's parameter are the user's text",
+                   bool(refs) and all(on_text(r["range"], "p_rain") for r in refs),
+                   f"got {[(r['range']['start'], slice_of(r['range'])) for r in refs]}")
+        lights = result_of(c.request("textDocument/documentHighlight", at("observe rain | sprinkler", 1, 9))) or []
+        log_result("document highlight in a model body marks only the variable's own words",
+                   len(lights) >= 3 and all(on_text(h["range"], "rain") for h in lights),
+                   f"got {[(h['range']['start'], slice_of(h['range'])) for h in lights]}")
+        rename = result_of(c.request("textDocument/rename", dict(at("Bernoulli(p_rain", 1, 10), newName="chance_of_rain"))) or {}
+        edits = [e for ch in rename.get("documentChanges") or [] for e in ch.get("edits") or []]
+        log_result("a rename edits the user's words and nothing the compiler wrote",
+                   bool(edits) and all(on_text(e["range"], "p_rain") for e in edits),
+                   f"got {[(e['range']['start'], slice_of(e['range'])) for e in edits]}")
+
+        # semantic tokens: each is a whole word of the file, and a model's name is a class
+        legend = (caps.get("semanticTokensProvider") or {}).get("legend", {}).get("tokenTypes", [])
+        full = result_of(c.request("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})) or {}
+        tokens = decode_tokens(full.get("data"))
+        stray = []
+        for line, char, length, kind, mods in tokens:
+            word = lines[line][char:char + length] if line < len(lines) else ""
+            before = lines[line][char - 1:char] if line < len(lines) and char > 0 else ""
+            after = lines[line][char + length:char + length + 1] if line < len(lines) else ""
+            whole = (len(word) == length and re.fullmatch(r"@?[A-Za-z_][A-Za-z_0-9]*", word) is not None
+                     and not (before.isalnum() or before == "_") and not (after.isalnum() or after == "_"))
+            if not whole:
+                stray.append((line, char, length, legend[kind] if kind < len(legend) else kind, word))
+        log_result("every semantic token covers a whole word of the file", bool(tokens) and not stray,
+                   f"{len(stray)} of {len(tokens)}: {stray[:4]}")
+        rain_line, rain_char = find_pos(text, "model Rain(", 1, len("model "))
+        want_class = (rain_line, rain_char, 4, legend.index("class") if "class" in legend else -1)
+        log_result("the name of a model is a class token on the name",
+                   any(t[:4] == want_class for t in tokens), f"wanted {want_class}")
+        param_line, param_char = find_pos(text, "model Rain(p_rain", 1, len("model Rain("))
+        want_param = (param_line, param_char, 6, legend.index("parameter") if "parameter" in legend else -1)
+        log_result("a model's parameter is a parameter token", any(t[:4] == want_param for t in tokens),
+                   f"wanted {want_param}")
+        log_result("the model's own variables have tokens in its body",
+                   any(t[0] == find_pos(text, "\tprobability := 0.4;")[0] for t in tokens))
+
+        # inlay hints: none past the end of a line, and the parameter's name before the model's argument
+        hints = result_of(c.request("textDocument/inlayHint", {
+            "textDocument": {"uri": uri},
+            "range": {"start": {"line": 0, "character": 0}, "end": {"line": len(lines), "character": 0}}})) or []
+        past = [h for h in hints if h["position"]["line"] >= len(lines)
+                or h["position"]["character"] > len(lines[h["position"]["line"]])]
+        log_result("no inlay hint is beyond the end of its line", bool(hints) and not past,
+                   f"{[(h['label'], h['position']) for h in past[:4]]}")
+        infer_line = find_pos(text, "exact := infer Rain(0.2)")[0]
+        log_result("infer's model arguments get their parameter's name",
+                   any(h["label"] == "p_rain:" and h["position"]["line"] == infer_line for h in hints),
+                   f"got {[(h['label'], h['position']['line']) for h in hints]}")
+
+        # completion: the words of the syntax where they are words, and not the compiler's names
+        def completion(needle, offset):
+            items = completion_items(c.request("textDocument/completion", at(needle, 1, offset), timeout=30))
+            return ({i["label"] for i in items if i.get("kind") == 14}, {i["label"] for i in items if i.get("kind") != 14})
+        words, names = completion("probability * 2.0", 4)
+        log_result("a model body is offered sample, observe, infer and prompt",
+                   {"sample", "observe", "infer", "prompt"} <= words, f"got {sorted(words)}")
+        log_result("and its own variables, not the trace the compiler passes",
+                   "probability" in names and not any(n.startswith("prob$") or "$" in n for n in names), f"got {sorted(names)}")
+        # a name of the program that starts like the compiler's old names is the program's: offered in a model and in a method
+        words, names = completion("return prob__heads", 8)
+        log_result("a model's parameter and local named prob__... are offered, beside sample and observe",
+                   {"prob__total", "prob__heads"} <= names and {"sample", "observe"} <= words, f"got {sorted(names)}")
+        log_result("and nothing the compiler wrote (no '$' in a name)", not any("$" in n for n in names), f"got {sorted(names)}")
+        words, names = completion("prob__total->PrintLine", 4)
+        log_result("a local of an ordinary function named prob__total is offered", "prob__total" in names, f"got {sorted(names)}")
+        words, names = completion("sampled->Probability", 3)
+        log_result("an ordinary function is offered infer and prompt, but not sample or observe",
+                   {"infer", "prompt"} <= words and not ({"sample", "observe"} & words), f"got {sorted(words)}")
+        log_result("and its variables", "sampled" in names, f"got {sorted(names)}")
+
+        # the words that begin a declaration, offered where one begins -- while the word is being typed,
+        # which is a syntax error, so the text decides and not the analyzer
+        def words_at(doc_text, line, character):
+            doc_uri = path_to_uri(os.path.join(PROB_DIR, "model_words.obs"))
+            c.notify("textDocument/didOpen", {"textDocument": {
+                "uri": doc_uri, "languageId": "objeck", "version": 1, "text": doc_text}})
+            items = completion_items(c.request("textDocument/completion", {
+                "textDocument": {"uri": doc_uri}, "position": {"line": line, "character": character}}, timeout=30))
+            c.notify("textDocument/didClose", {"textDocument": {"uri": doc_uri}})
+            return {i["label"] for i in items if i.get("kind") == 14}
+
+        body = "class Holder {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\t\"{\"->PrintLine();\n\t}\n}\n"
+        top = words_at("use System.AI;\n\nmo\n\n" + body, 2, 2)
+        log_result("the top of a file is offered model, for the word being typed", top == {"model"}, f"got {sorted(top)}")
+        top = words_at("use System.AI;\n\n" + body + "\n", 1, 0)
+        log_result("a blank line there is offered the declarations, model and agent among them",
+                   {"model", "agent", "class", "record", "use"} <= top, f"got {sorted(top)}")
+        inside = words_at("class Holder {\n\t# a { in a comment\n\t@s : String;\n\tfu\n\n" + body[body.index("\tfunction"):], 3, 3)
+        log_result("a class body is offered function, and not model", inside == {"function"}, f"got {sorted(inside)}")
+        inside = words_at("class Holder {\n\t\n" + body[body.index("\tfunction"):], 1, 1)
+        log_result("a blank line in a class body is offered its declarations",
+                   {"function", "method", "New"} <= inside and "model" not in inside and "class" not in inside, f"got {sorted(inside)}")
+        statement = words_at("class Holder {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tmo\n\t}\n}\n", 2, 4)
+        log_result("a method body is offered none of them", not statement, f"got {sorted(statement)}")
+        model_body = words_at("model Coin ~ Bool {\n\tmo\n\treturn true;\n}\n", 1, 3)
+        log_result("and neither is a model body", not model_body, f"got {sorted(model_body)}")
+
+        # in a bundle, what the top of a file is offered but for 'use' and another bundle; its classes are classes
+        bundled = "bundle Games.Dice {\n%s\n\tclass Inner {\n%s\n\t}\n}\n"
+        inside = words_at(bundled % ("\tmod", "\t\t@s : String;"), 1, 4)
+        log_result("the body of a bundle is offered model, for the word being typed", inside == {"model"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("\tage", "\t\t@s : String;"), 1, 4)
+        log_result("and agent", inside == {"agent"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("\t", "\t\t@s : String;"), 1, 1)
+        log_result("a blank line there is offered the declarations of a bundle",
+                   {"model", "agent", "class", "interface", "record", "enum", "consts", "alias"} <= inside
+                   and not ({"use", "bundle", "function", "method", "New"} & inside), f"got {sorted(inside)}")
+        inside = words_at("use System.AI;\n\n# the first { of two\nbundle One {\n\tclass A {\n\t}\n}\n\nbundle Two {\n\tmo\n}\n", 9, 3)
+        log_result("and so is the second bundle of a file", inside == {"model"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("", "\t\tme"), 3, 4)
+        log_result("a class in a bundle is offered method", inside == {"method"}, f"got {sorted(inside)}")
+        inside = words_at(bundled % ("", "\t\tmethod : A() ~ Nil {\n\t\t\tmo\n\t\t}"), 4, 5)
+        log_result("a method of a class in a bundle is offered none", not inside, f"got {sorted(inside)}")
+
+        # the API index knows the classes of the syntax, and not those whose author marked them '@hidden'
+        with open(apis_json, encoding="utf-8") as fh:
+            index = json.load(fh)
+        log_result("the API index has System.AI.ProbTrace", "System.AI.ProbTrace" in index.get("class-details", {}))
+        log_result("and names ai.obl as its library, which is a library that is built",
+                   index.get("class-bundle-names", {}).get("ProbTrace") == [{"bundle": "System.AI", "file": "ai.obl"}],
+                   f"got {index.get('class-bundle-names', {}).get('ProbTrace')}")
+        hidden = {"ProbSum", "ProbBands", "ProbShare", "ProbTable"}
+        log_result("a class marked @hidden is not in it", not hidden & {name.split(".")[-1] for name in index["class-details"]}
+                   and not hidden & set(index["class-bundle-names"]), f"got {sorted(hidden & set(index['class-bundle-names']))}")
+
+        # a hidden method of a class that is not: the compiled library does not say it is, the index does
+        method_text = ("use System.AI;\n\nclass Mine {\n\tNew() { }\n\tmethod : public : IsMissing() ~ Bool { return false; }\n}\n\n"
+                       "class Hold {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tvalue := ProbValue->Of(1);\n\t\tmine := Mine->New();\n"
+                       "\t\ta := value->IsMissing();\n\t\tb := mine->IsMissing();\n\t}\n}\n")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": method_text}]})
+        c.diagnostics_for(uri, timeout=30)
+        for line, who, wanted in ((11, "a library's class", False), (12, "the user's own class", True)):
+            items = completion_items(c.request("textDocument/completion", {
+                "textDocument": {"uri": uri}, "position": {"line": line, "character": 16 if line == 11 else 15}}, timeout=30))
+            found = {i["label"] for i in items if i.get("kind") != 14}
+            log_result(f"IsMissing of {who} is {'offered' if wanted else 'not offered: it is @hidden'}",
+                       ("IsMissing" in found) == wanted and (wanted or "IsNumeric" in found), f"got {sorted(found)}")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": text}]})
+
+        # nor offered: by the fix for an unknown class, or by completion
+        for word, wanted in (("ProbTrace", True), ("ProbSum", False), ("ProbBands", False), ("ProbShare", False)):
+            fix_uri = path_to_uri(os.path.join(PROB_DIR, f"model_fix_{word}.obs"))
+            fix_text = "class Fix {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tvalue := %s->New();\n\t}\n}\n" % word
+            c.notify("textDocument/didOpen", {"textDocument": {
+                "uri": fix_uri, "languageId": "objeck", "version": 1, "text": fix_text}})
+            found = c.diagnostics_for(fix_uri, timeout=30) or []
+            span = {"start": {"line": 2, "character": 11}, "end": {"line": 2, "character": 11 + len(word)}}
+            actions = result_of(c.request("textDocument/codeAction", {
+                "textDocument": {"uri": fix_uri}, "range": span, "context": {"diagnostics": found}}, timeout=30)) or []
+            offers = [a.get("title") for a in actions if "System.AI" in json.dumps(a)]
+            log_result(f"the fix for an unknown {word} is {'offered' if wanted else 'not offered: it is @hidden'}",
+                       bool(offers) == wanted, f"got {[a.get('title') for a in actions]}")
+            c.notify("textDocument/didClose", {"textDocument": {"uri": fix_uri}})
+    finally:
+        c.close()
+
+    # a model in a bundle: its function ended on the header's line, so a place in the body was in no function
+    games_path = os.path.join(PROB_BUNDLE_DIR, "model_bundle.obs")
+    with open(games_path, encoding="utf-8") as fh:
+        games = fh.read()
+    games_uri = path_to_uri(games_path)
+    folder = path_to_uri(PROB_BUNDLE_DIR)
+    c = LspClient(obr, server_obe, apis_json, bin_dir)
+    try:
+        c.request("initialize", {"processId": os.getpid(), "rootUri": folder, "capabilities": {},
+                                 "workspaceFolders": [{"uri": folder, "name": "ws_prob_bundle"}]}, timeout=90)
+        c.notify("initialized", {})
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": games_uri, "languageId": "objeck", "version": 1, "text": games}})
+        diags = c.diagnostics_for(games_uri, timeout=90)
+        log_result("a model in a bundle has no diagnostics", diags == [], f"{[d.get('message') for d in diags or []]}")
+        items = completion_items(c.request("textDocument/completion", position_in(games, games_uri, "return thrown", 1, 9), timeout=30))
+        names = {i["label"] for i in items}
+        log_result("the body of a model in a bundle is offered its variable, sample and observe",
+                   {"thrown", "sample", "observe"} <= names, f"got {sorted(names)[:12]}")
+        hover = result_of(c.request("textDocument/hover", position_in(games, games_uri, "UniformInt(1, sides", 1, 15))) or {}
+        value = markup_value(hover.get("contents")) or ""
+        log_result("and hover there answers its parameter's type", "Int" in value, f"got {value[:80]!r}")
+        lights = result_of(c.request("textDocument/documentHighlight", position_in(games, games_uri, "observe thrown", 1, 9))) or []
+        log_result("and highlight finds each use of its variable", len(lights) == 3, f"got {[h['range']['start'] for h in lights]}")
+    finally:
+        c.close()
+
+    check_mixed_bundles(obr, server_obe, apis_json, bin_dir)
+
+    # formatting writes the syntax as it is written everywhere else
+    messy = ("use System.AI;\n\nmodel   Coin( p : Float )~Bool{\nloaded:=sample Bernoulli( p );\n"
+             "  chance := 0.5;\nif(loaded){\nchance:=0.9;\n};\nobserve true~Bernoulli(chance);\n return loaded;\n}\n\n"
+             "model Weather ~ String {\n\treturn \"sun\";\n}\n\n"
+             "class Main {\nfunction:Main(args:String[])~Nil{\npost:=infer Coin(0.2)using importance(100,1);\n"
+             "post2 := infer   Coin( 0.3 )  using   enumerate( );\npost->Probability(true)->PrintLine();\npost2->Probability(true)->PrintLine();\n}\n}\n")
+    tidy = ("use System.AI;\n\nmodel Coin(p : Float) ~ Bool {\n\tloaded := sample Bernoulli(p);\n"
+            "\tchance := 0.5;\n\tif(loaded) {\n\t\tchance := 0.9;\n\t};\n\tobserve true ~ Bernoulli(chance);\n\treturn loaded;\n}\n\n"
+            "model Weather ~ String {\n\treturn \"sun\";\n}\n\n"
+            "class Main {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tpost := infer Coin(0.2) using importance(100, 1);\n"
+            "\t\tpost2 := infer Coin(0.3) using enumerate();\n\t\tpost->Probability(true)->PrintLine();\n\t\tpost2->Probability(true)->PrintLine();\n\t}\n}\n")
+    fmt_uri = path_to_uri(os.path.join(PROB_DIR, "model_format.obs"))
+    c = LspClient(obr, server_obe, apis_json, bin_dir)
+    try:
+        c.request("initialize", {"processId": os.getpid(), "rootUri": None, "capabilities": {}}, timeout=90)
+        c.notify("initialized", {})
+        c.notify("textDocument/didOpen", {"textDocument": {
+            "uri": fmt_uri, "languageId": "objeck", "version": 1, "text": messy}})
+        edits = result_of(c.request("textDocument/formatting", {
+            "textDocument": {"uri": fmt_uri}, "options": {"tabSize": 2, "insertSpaces": False}}, timeout=30)) or []
+        # the formatter does not write the file's last newline
+        formatted = apply_edits(messy, edits) if edits else None
+        log_result("formatting lays out model, sample, observe and infer",
+                   formatted is not None and formatted.rstrip("\n") == tidy.rstrip("\n"), f"got {formatted!r}")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": fmt_uri, "version": 2},
+                                            "contentChanges": [{"text": tidy}]})
+        edits = result_of(c.request("textDocument/formatting", {
+            "textDocument": {"uri": fmt_uri}, "options": {"tabSize": 2, "insertSpaces": False}}, timeout=30)) or []
+        again = apply_edits(tidy, edits) if edits else tidy
+        log_result("and the result is what formatting leaves alone", again.rstrip("\n") == tidy.rstrip("\n"), f"got {again!r}")
+
+        # an observe reads as a statement, which a parenthesized value after it spaced like a call does not:
+        # the space the author wrote after the word stays (the parser takes both spellings the same way)
+        messy2 = ("model Gauge(x : Float) ~ Float {\nobserve (x+1.0)~Normal(0.0,1.0);\nobserve(x+2.0)~Normal(0.0,1.0);\n"
+                  "observe   (x*2.0)  ~  Normal(0.0,1.0);\nobserve x~Normal(0.0,1.0);\nreturn x;\n}\n")
+        tidy2 = ("model Gauge(x : Float) ~ Float {\n\tobserve (x + 1.0) ~ Normal(0.0, 1.0);\n\tobserve(x + 2.0) ~ Normal(0.0, 1.0);\n"
+                 "\tobserve (x * 2.0) ~ Normal(0.0, 1.0);\n\tobserve x ~ Normal(0.0, 1.0);\n\treturn x;\n}\n")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": fmt_uri, "version": 3},
+                                            "contentChanges": [{"text": messy2}]})
+        edits = result_of(c.request("textDocument/formatting", {
+            "textDocument": {"uri": fmt_uri}, "options": {"tabSize": 2, "insertSpaces": False}}, timeout=30)) or []
+        formatted2 = apply_edits(messy2, edits) if edits else None
+        log_result("formatting keeps 'observe (value) ~' a statement, and 'observe(value)' as written",
+                   formatted2 is not None and formatted2.rstrip("\n") == tidy2.rstrip("\n"), f"got {formatted2!r}")
+        c.notify("textDocument/didChange", {"textDocument": {"uri": fmt_uri, "version": 4},
+                                            "contentChanges": [{"text": tidy2}]})
+        edits = result_of(c.request("textDocument/formatting", {
+            "textDocument": {"uri": fmt_uri}, "options": {"tabSize": 2, "insertSpaces": False}}, timeout=30)) or []
+        again2 = apply_edits(tidy2, edits) if edits else tidy2
+        log_result("and that is left alone", again2.rstrip("\n") == tidy2.rstrip("\n"), f"got {again2!r}")
+    finally:
+        c.close()
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -3522,6 +3953,12 @@ def main():
     if os.environ.get("LSP_TEST_ONLY") == "hardening":
         print("Objeck LSP hardening tests only")
         check_hardening(obr, server_obe, apis_json, bin_dir)
+        print(f"\n  Results: {PASS} passed, {FAIL} failed")
+        return 1 if FAIL else 0
+
+    if os.environ.get("LSP_TEST_ONLY") == "probabilistic":
+        print("Objeck LSP probabilistic-syntax tests only")
+        check_probabilistic(obr, server_obe, apis_json, bin_dir)
         print(f"\n  Results: {PASS} passed, {FAIL} failed")
         return 1 if FAIL else 0
 
@@ -4167,6 +4604,7 @@ def main():
     check_hardening(obr, server_obe, apis_json, bin_dir)
     check_multi_root(obr, server_obe, apis_json, bin_dir)
     check_will_rename(obr, server_obe, apis_json, bin_dir)
+    check_probabilistic(obr, server_obe, apis_json, bin_dir)
     check_program_reuse(obr, server_obe, apis_json, bin_dir)
     check_other_folder_kept(obr, server_obe, apis_json, bin_dir)
     check_library_cache_invalidation(obr, server_obe, apis_json, bin_dir)

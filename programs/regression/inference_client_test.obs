@@ -143,6 +143,14 @@ class InferenceClientTest {
 
 		good := Wire->ParseResponse("{\"outputs\": []}");
 		Report("a well-formed body parses", good <> Nil);
+
+		# what a server sends is read strictly: no comment, and no white space that JSON does not have
+		Report("a comment after the body is refused", Wire->ParseResponse("{\"outputs\": []} // {\"error\": \"x\"}") = Nil);
+		Report("and the error says the response was not JSON", EndPoint->GetLastError()->Has("not JSON"));
+		Report("a comment line before the body is refused", Wire->ParseResponse("// note\n{\"outputs\": []}") = Nil);
+		Report("a comment inside the body is refused", Wire->ParseResponse("{\"outputs\": // note\n[]}") = Nil);
+		Report("a form feed after the body is refused", Wire->ParseResponse("{\"outputs\": []}\f") = Nil);
+		Report("the white space that JSON has is read", Wire->ParseResponse(" \t\r\n{\"outputs\": []} \r\n") <> Nil);
 	}
 
 	#~

@@ -1,0 +1,276 @@
+# EXTRA_LIBS: concurrent,json_stream,net,misc,models,inference
+#~
+Library errors that were lost or misreported.
+
+- XmlElement wrote attribute values as they were set, so a quote, a '<' or a bare '&'
+  gave a document no parser would read.
+- TaskScope->FirstError() returned Nil whatever the tasks did.
+- StreamParser printed its own line to stdout for bad input.
+- A POST to a server that was not there said "the reply held no valid HTTP status line"
+  (and the inference client "empty response body, HTTP 0") instead of that it could not
+  connect.
+- An unset environment variable is empty text, not Nil, on every platform.
+~#
+use API.Inference, API.Models, Collection, System.IO, Data.JSON.Stream, Data.XML, System.Concurrency, System.IO.Filesystem, Web.HTTP;
+
+# an input of the caller's own, which the parser reads a line at a time
+class Lines implements InputStream {
+  @lines : String[];
+  @next : Int;
+
+  New(lines : String[]) {
+    @lines := lines;
+  }
+
+  method : public : ReadLine() ~ String {
+    if(@next >= @lines->Size()) {
+      return Nil;
+    };
+    line := @lines[@next];
+    @next += 1;
+    return line;
+  }
+
+  method : public : ReadByte() ~ Byte { return 0; }
+  method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int { return 0; }
+  method : public : ReadBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int { return 0; }
+  method : public : Close() ~ Nil {}
+}
+
+class Test {
+  @passed : static : Int;
+  @failed : static : Int;
+
+  function : Main(args : String[]) ~ Nil {
+    Attributes();
+    Tasks();
+    Stream();
+    UnreadableLines();
+    Connect();
+    Environment();
+
+    "{$@passed} passed, {$@failed} failed"->PrintLine();
+    if(@failed > 0) {
+      Runtime->Exit(1);
+    };
+  }
+
+  function : Report(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      @passed += 1;
+    }
+    else {
+      @failed += 1;
+      "FAIL: {$name}"->PrintLine();
+    };
+  }
+
+  # -- XML -----------------------------------------------------------------
+
+  function : Written(value : String) ~ String {
+    elem := XmlElement->New(XmlElement->Type->ELEMENT, "a");
+    elem->AddAttribute(XmlAttribute->New("t", value));
+    return elem->ToString();
+  }
+
+  # what a reader of the written document gets back
+  function : ReadBack(value : String) ~ String {
+    parser := XmlParser->New(Written(value));
+    if(<>parser->Parse()) {
+      return Nil;
+    };
+    return parser->GetRoot()->GetAttribute("t")->GetDecodedValue();
+  }
+
+  function : Keeps(value : String) ~ Bool {
+    back := ReadBack(value);
+    return back <> Nil & back->Equals(value);
+  }
+
+  function : Attributes() ~ Nil {
+    Report("markup in a value is encoded",
+      Written("Tom & \"Jerry\" <3")->Equals("<a t=\"Tom &amp; &quot;Jerry&quot; &lt;3\"></a>"));
+    Report("a value with markup reads back", Keeps("Tom & \"Jerry\" <3"));
+    Report("spaces around a value are kept", Written(" padded ")->Equals("<a t=\" padded \"></a>"));
+    Report("no value is written as an empty one", Written(Nil)->Equals("<a t=\"\"></a>"));
+    Report("a plain value is untouched", Written("logo.png")->Equals("<a t=\"logo.png\"></a>"));
+    Report("'>' and an apostrophe stay", Written("a>b 'c'")->Equals("<a t=\"a>b 'c'\"></a>"));
+    Report("references already there stay",
+      Written("&amp; &lt; &gt; &quot; &apos; &#38; &#x26;")->Equals("<a t=\"&amp; &lt; &gt; &quot; &apos; &#38; &#x26;\"></a>"));
+    long := "&#00000000065; &#x000000000041;";
+    Report("a reference with leading zeros stays", Written(long)->Equals("<a t=\"{$long}\"></a>"));
+    parser := XmlParser->New("<a t=\"&#00000000065;\"></a>");
+    once := "";
+    if(parser->Parse()) {
+      once := parser->GetRoot()->ToString();
+    };
+    Report("and survives a parse and a write", once->Equals("<a t=\"&#00000000065;\"></a>"));
+    Report("an '&' that starts no reference is encoded",
+      Written("&;&#;&#x;&#1a;&nope;& &amp")->Equals("<a t=\"&amp;;&amp;#;&amp;#x;&amp;#1a;&amp;nope;&amp; &amp;amp\"></a>"));
+    Report("a trailing '&' is encoded", Written("R&")->Equals("<a t=\"R&amp;\"></a>"));
+    Report("a reference to no XML character is encoded",
+      Written("&#0; &#x1F; &#xD800; &#1114112;")->Equals("<a t=\"&amp;#0; &amp;#x1F; &amp;#xD800; &amp;#1114112;\"></a>"));
+    legal := "&#9; &#10; &#13; &#x20; &#xD7FF; &#xE000; &#xFFFD; &#x10000; &#1114111;";
+    Report("a reference to an XML character stays", Written(legal)->Equals("<a t=\"{$legal}\"></a>"));
+
+    # the parser keeps a value as markup (a space becomes &#x20;), so what it kept is
+    # written again unchanged, and reads the same a second time
+    parser := XmlParser->New("<a t=\"x &amp; &#65; y\"></a>");
+    once := "";
+    if(parser->Parse()) {
+      once := parser->GetRoot()->ToString();
+    };
+    Report("a parsed value is not encoded twice", once->Equals("<a t=\"x&#x20;&amp;&#x20;&#65;&#x20;y\"></a>"));
+
+    # a value the source quoted with apostrophes may hold a quote
+    parser := XmlParser->New("<a t='say \"hi\"'></a>");
+    once := "";
+    if(parser->Parse()) {
+      once := parser->GetRoot()->ToString();
+    };
+    Report("a quote from a single-quoted value is encoded", once->Equals("<a t=\"say&#x20;&quot;hi&quot;\"></a>"));
+    parser := XmlParser->New(once);
+    back := "";
+    if(parser->Parse()) {
+      back := parser->GetRoot()->GetAttribute("t")->GetDecodedValue();
+    };
+    Report("and reads back", back->Equals("say \"hi\""));
+  }
+
+  # -- TaskScope -----------------------------------------------------------
+
+  function : Tasks() ~ Nil {
+    scope := TaskScope->New();
+    Report("an empty scope has no error", scope->FirstError() = Nil);
+
+    ok := FuncRef->New(\() ~ System.Base : () => { return "fine"; })<System.Base>;
+    nothing := FuncRef->New(\() ~ System.Base : () => { return Nil; })<System.Base>;
+    scope->Spawn(ok);
+    scope->Spawn(nothing);
+    scope->JoinAll();
+    Report("results that are not TaskError are not errors", scope->FirstError() = Nil);
+
+    first := FuncRef->New(\() ~ System.Base : () => { return TaskError->New("first"); })<System.Base>;
+    second := FuncRef->New(\() ~ System.Base : () => { return TaskError->New("second"); })<System.Base>;
+    scope->Spawn(first);
+    scope->Spawn(second);
+    scope->JoinAll();
+    error := scope->FirstError();
+    message := "";
+    if(error <> Nil) {
+      message := error->As(TaskError)->GetMessage();
+    };
+    Report("the first error in spawn order", message->Equals("first"));
+  }
+
+  # -- StreamParser ----------------------------------------------------------
+
+  # nothing may be printed here: the runner and a reader of the log see only the counts
+  function : Stream() ~ Nil {
+    parser := Parse("{\"a\": 1,\n \"b\": tru}");
+    Report("bad input is an error", parser->HasError() & parser->GetError()->Equals("expected 'true'"));
+    Report("the error names its line", parser->GetErrorLine() = 2);
+    Report("and a position in it", parser->GetErrorColumn() > 0);
+
+    parser := Parse("[1, 2]");
+    Report("good input has no position", <>parser->HasError() & parser->GetErrorLine() = 0 & parser->GetErrorColumn() = 0);
+  }
+
+  # a line that cannot be read is named, not the line before it
+  function : UnreadableLines() ~ Nil {
+    Report("a NUL on line 1", Faults(Spoiled("[1, 2]", 2, 0), 0, 1));
+    Report("a NUL on line 2", Faults(Spoiled("[1,\n 2,\n 3]", 5, 0), 0, 2));
+    Report("bytes that are not UTF-8 on line 3", Faults(Spoiled("[1,\n 2,\n 3]", 9, 255), 0, 3));
+    Report("a line over the limit on line 2", Faults("[1,\n 200000000000]"->ToByteArray(), 8, 2));
+
+    # a stream of the caller's own is read by its ReadLine()
+    parser := StreamParser->New(Lines->New(["[1,", " 200000000000]"]))->SetMaxLineSize(8);
+    while(parser->Next()) { };
+    Report("and from a stream of one's own",
+      parser->HasError() & parser->GetErrorLine() = 2 & parser->GetErrorColumn() = 1);
+
+    # the 65536th blank line in a row is the last one read
+    many := String->New[65538];
+    each(i : many) {
+      many[i] := "";
+    };
+    many[0] := "{}";
+    many[65537] := "[]";
+    parser := StreamParser->New(Lines->New(many))->Strict(true);
+    while(parser->Next()) { };
+    Report("65536 blank lines end the input", <>parser->HasError());
+
+    parser := Parse("");
+    Report("an empty document fails at line 1, column 1",
+      parser->HasError() & parser->GetErrorLine() = 1 & parser->GetErrorColumn() = 1);
+  }
+
+  function : Spoiled(document : String, at : Int, value : Int) ~ Byte[] {
+    bytes := document->ToByteArray();
+    bytes[at] := value;
+    return bytes;
+  }
+
+  function : Faults(document : Byte[], max_line : Int, line : Int) ~ Bool {
+    path := "library_reports_errors.json";
+    writer := FileWriter->New(path);
+    writer->WriteBuffer(document);
+    writer->Close();
+    reader := FileReader->New(path);
+    leaving {
+      reader->Close();
+      File->Delete(path);
+    };
+
+    parser := StreamParser->New(reader)->SetMaxLineSize(max_line);
+    while(parser->Next()) { };
+    return parser->HasError() & parser->GetErrorLine() = line & parser->GetErrorColumn() = 1;
+  }
+
+  # runs a document through the stream parser, by way of a file
+  function : Parse(document : String) ~ StreamParser {
+    path := "library_reports_errors.json";
+    FileWriter->WriteFile(path, document);
+    reader := FileReader->New(path);
+    leaving {
+      reader->Close();
+      File->Delete(path);
+    };
+
+    parser := StreamParser->New(reader);
+    while(parser->Next()) { };
+    return parser;
+  }
+
+  # -- a server that is not there ---------------------------------------------
+
+  function : SaysNoConnection(reason : String) ~ Bool {
+    return reason <> Nil & reason->Has("could not connect to 127.0.0.1:1");
+  }
+
+  function : Connect() ~ Nil {
+    url := Url->New("http://127.0.0.1:1/api?key=secret");
+    response := HttpClient->QuickPost(url, "{}"->ToByteArray(), "application/json");
+    Report("a refused POST is answered with code 0", response <> Nil & response->GetCode() = 0);
+    if(response <> Nil) {
+      reason := response->GetError();
+      Report("and says it could not connect", SaysNoConnection(reason));
+      Report("without the path or query", reason <> Nil & <>reason->Has("secret"));
+    };
+    Report("a refused GET is still Nil", HttpClient->QuickGet(url) = Nil);
+
+    client := Client->New("http://127.0.0.1:1");
+    input := Vector->New()<Tensor>;
+    input->AddBack(Tensor->New("x", [1], [1.0]));
+    Report("a prediction without a server fails", client->Predict("model", input) = Nil);
+    Report("the inference client says why", SaysNoConnection(EndPoint->GetLastError()));
+  }
+
+  # -- environment -------------------------------------------------------------
+
+  function : Environment() ~ Nil {
+    value := System.Runtime->GetEnvironmentVariable("OBJECK_TEST_NO_SUCH_VARIABLE");
+    Report("an unset variable is empty text", value <> Nil & value->IsEmpty());
+    Report("and is reported as absent", <>System.Runtime->HasEnvironmentVariable("OBJECK_TEST_NO_SUCH_VARIABLE"));
+  }
+}

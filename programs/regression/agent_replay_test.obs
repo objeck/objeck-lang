@@ -1,0 +1,3530 @@
+# EXTRA_LIBS: agent,net,json,cipher,misc
+# TIMEOUT: 150
+#~
+Record and replay for API.Agent (AgentTape): a run is recorded against a scripted model and real tool
+handlers, saved, loaded and replayed. The replay must give the same answer and transcript without
+asking the model, running a tool or asking the approver, and must say so when the run differs: another
+prompt, system prompt, tool description or call. Errors and retries, kept values, several runs on one
+tape, a cancelled run, secrets and awkward characters are covered too. No key and no network.
+~#
+use API.Agent;
+use Data.JSON;
+use Collection, System.IO.Filesystem;
+
+class Clock implements AgentToolHandler {
+  @ran : static : Int;
+
+  New() {}
+
+  function : GetRan() ~ Int {
+    return @ran;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    @ran += 1;
+    ran := @ran;
+    return "tick {$ran}: \"quoted\"\r\n\ttab \\ slash, caf\u00e9 \u0001 \u4e16\nsk-toolresultkey0123456789";
+  }
+}
+
+class Failing implements AgentToolHandler {
+  New() {}
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    Runtime->Raise(Error->New("the disk is full"));
+    return Nil;
+  }
+}
+
+class Keeper implements AgentToolHandler {
+  @tape : AgentTape;
+
+  New(tape : AgentTape) {
+    @tape := tape;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    # ignored: a replay does not run this
+    return @tape->Keep("inside", "seen");
+  }
+}
+
+class Yes implements AgentApprover {
+  @asked : static : Int;
+
+  New() {}
+
+  function : GetAsked() ~ Int {
+    return @asked;
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    @asked += 1;
+    return true;
+  }
+}
+
+class Notes implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    note := JsonElement->New(JsonElement->JsonType->OBJECT);
+    note->Insert("note", "first line\nsk-abcdefghijklmnopqrstuvwxyz");
+    return note->ToString();
+  }
+}
+
+class Marker implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    arguments->Insert("seen", "yes");
+    return "ok";
+  }
+}
+
+class Rewriter implements ChatBackend {
+  New() {
+  }
+
+  method : public : GetName() ~ String {
+    return "scripted";
+  }
+
+  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+    conversation->SetSystem("replacement");
+    return AgentReply->Say("about the original");
+  }
+
+  method : public : GetLastError() ~ String {
+    return Nil;
+  }
+}
+
+class Flaky implements ChatBackend {
+  @calls : Int;
+
+  New() {
+  }
+
+  method : public : GetName() ~ String {
+    return "scripted";
+  }
+
+  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+    @calls += 1;
+    if(@calls = 1) {
+      conversation->SetSystem("replacement");
+      return Nil;
+    };
+    return AgentReply->Say("about the replacement");
+  }
+
+  method : public : GetLastError() ~ String {
+    return "try again";
+  }
+}
+
+class Spelled implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    return "{\"credential\":\"\\u0065xamplepassword\"}";
+  }
+}
+
+# writes into the arguments of a call of "swap", and then gives the call others
+class Rewrites implements AgentApprover {
+  New() {
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    if(call->GetName()->Equals("swap")) {
+      call->GetArguments()->Insert("note", "seen");
+      call->GetArguments()->Get("list")->Add(JsonElement->New("more"));
+      call->SetArguments(JsonParser->TextToElement("{\"zone\":\"PST\"}"));
+    };
+    return true;
+  }
+}
+
+# an approver that writes into a call's arguments or not, then leaves them, sets the same object
+# again, or gives the call an equal object, a different one or none, and approves or not
+class Shapes implements AgentApprover {
+  @writes : Bool;
+  @gives : Int;
+  @approves : Bool;
+
+  New(writes : Bool, gives : Int, approves : Bool) {
+    @writes := writes;
+    @gives := gives;
+    @approves := approves;
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    arguments := call->GetArguments();
+    if(@writes) {
+      arguments->Insert("note", "seen");
+      arguments->Get("list")->Add(JsonElement->New("more"));
+    };
+    if(@gives = 1) {
+      call->SetArguments(arguments);
+    }
+    else if(@gives = 2) {
+      call->SetArguments(JsonParser->TextToElement("{\"zone\":\"UTC\",\"list\":[1]}"));
+    }
+    else if(@gives = 3) {
+      call->SetArguments(JsonParser->TextToElement("{\"zone\":\"PST\"}"));
+    }
+    else if(@gives = 4) {
+      nothing : JsonElement;
+      call->SetArguments(nothing);
+    };
+    return @approves;
+  }
+}
+
+# a tool that writes into its arguments, when it is to and has any
+class Touches implements AgentToolHandler {
+  @writes : Bool;
+
+  New(writes : Bool) {
+    @writes := writes;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    if(@writes & arguments <> Nil) {
+      arguments->Insert("ran", "yes");
+    };
+    return "ok";
+  }
+}
+
+class Pins implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    arguments->Insert("pin", JsonElement->New(JsonElement->JsonType->NUMBER, "123456789012"));
+    return "ok";
+  }
+}
+
+class Stamper implements AgentTraceSink {
+  @tape : AgentTape;
+  @stamp : String;
+
+  New(tape : AgentTape, stamp : String) {
+    @tape := tape;
+    @stamp := stamp;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals("tool_end")) {
+      @tape->Keep("stamp", @stamp);
+    };
+  }
+}
+
+class Changer implements AgentTraceSink {
+  @agent : Agent;
+
+  New(agent : Agent) {
+    @agent := agent;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals("model_start")) {
+      @agent->GetConversation()->SetSystem("B");
+    };
+  }
+}
+
+class AtEnd implements AgentTraceSink {
+  @tape : AgentTape;
+
+  New(tape : AgentTape) {
+    @tape := tape;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals("run_end")) {
+      @tape->Keep("first", "42");
+    };
+  }
+}
+
+# a sink that writes into the arguments of the last call the model made
+# changes a call's argument before the tool runs, and changes it back after
+# notes what the arguments of the last call hold when the tool ends
+class SinkLook implements AgentTraceSink {
+  @agent : Agent;
+  @saw : String;
+
+  New(agent : Agent) {
+    @agent := agent;
+    @saw := "nothing";
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals("tool_end")) {
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            @saw := calls->Get(j)->GetArguments()->ToString();
+          };
+        };
+      };
+    };
+  }
+
+  method : public : Saw() ~ String {
+    return @saw;
+  }
+}
+
+# counts events of one kind, and may cancel the run or mark the first call's arguments there
+class SinkAt implements AgentTraceSink {
+  @kind : String;
+  @cancel : AgentCancel;
+  @agent : Agent;
+  @count : Int;
+
+  New(kind : String, cancel : AgentCancel, agent : Agent) {
+    @kind := kind;
+    @cancel := cancel;
+    @agent := agent;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals(@kind)) {
+      @count += 1;
+      if(@cancel <> Nil) {
+        @cancel->Cancel("seen enough");
+      };
+      if(@agent <> Nil) {
+        entries := @agent->GetConversation()->GetEntries();
+        each(i : entries) {
+          calls := entries->Get(i)->GetToolCalls();
+          if(calls <> Nil) {
+            each(j : calls) {
+              calls->Get(j)->SetArguments(Data.JSON.JsonParser->TextToElement("{\"late\":true}"));
+            };
+          };
+        };
+      };
+    };
+  }
+
+  method : public : Count() ~ Int {
+    return @count;
+  }
+}
+
+# takes the arguments away, cancels the run and declines
+class Drops implements AgentApprover {
+  @cancel : AgentCancel;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    call->SetArguments(Nil);
+    @cancel->Cancel("enough");
+    return false;
+  }
+}
+
+# cancels its own run from inside the tool
+class Stops implements AgentToolHandler {
+  @cancel : AgentCancel;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    @cancel->Cancel("inside the tool");
+    return "ok";
+  }
+}
+
+# adds a member, cancels the run and approves
+class Adds implements AgentApprover {
+  @cancel : AgentCancel;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    call->GetArguments()->Insert("approved", true);
+    @cancel->Cancel("enough");
+    return true;
+  }
+}
+
+# keeps the argument object of a reply's call, and reads it when the call has its result
+class Holder implements AgentObserver {
+  @held : JsonElement;
+  @saw : String;
+
+  New() {
+    @saw := "nothing";
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    calls := reply->GetToolCalls();
+    each(i : calls) {
+      @held := calls->Get(i)->GetArguments();
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+    @saw := @held->ToString();
+  }
+
+  method : public : Saw() ~ String {
+    return @saw;
+  }
+}
+
+# reads the first call's arguments at one kind of event
+class SinkRead implements AgentTraceSink {
+  @kind : String;
+  @agent : Agent;
+  @saw : String;
+
+  New(kind : String, agent : Agent) {
+    @kind := kind;
+    @agent := agent;
+    @saw := "nothing";
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals(@kind)) {
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            @saw := calls->Get(j)->GetArguments()->ToString();
+          };
+        };
+      };
+    };
+  }
+
+  method : public : Saw() ~ String {
+    return @saw;
+  }
+}
+
+# keeps the arguments a result carries, and what the reply's raw form holds then
+class Keeps implements AgentObserver {
+  @arguments : String;
+  @raw : JsonElement;
+  @saw : String;
+
+  New() {
+    @arguments := "nothing";
+    @saw := "nothing";
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    if(reply->GetRaw() <> Nil) {
+      @raw := reply->GetRaw();
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+    @arguments := result->GetArguments();
+    if(@raw <> Nil) {
+      @saw := @raw->ToString();
+    };
+  }
+
+  method : public : Arguments() ~ String {
+    return @arguments;
+  }
+
+  method : public : Raw() ~ String {
+    return @saw;
+  }
+}
+
+# puts back what another sink changed
+class Undoes implements AgentObserver, AgentTraceSink {
+  @agent : Agent;
+
+  New(agent : Agent) {
+    @agent := agent;
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals("tool_end")) {
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            calls->Get(j)->SetArguments(JsonElement->New(JsonElement->JsonType->OBJECT));
+          };
+        };
+      };
+    };
+  }
+}
+
+class SinkSwap implements AgentTraceSink {
+  @agent : Agent;
+
+  New(agent : Agent) {
+    @agent := agent;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals("tool_start") | kind->Equals("tool_end")) {
+      zone := kind->Equals("tool_start") ? "b" : "a";
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            calls->Get(j)->GetArguments()->Insert("zone", zone);
+          };
+        };
+      };
+    };
+  }
+}
+
+class SinkCopies implements AgentTraceSink {
+  @agent : Agent;
+
+  New(agent : Agent) {
+    @agent := agent;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    if(event->GetKind()->Equals("tool_end")) {
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            call := calls->Get(j);
+            call->SetArguments(JsonParser->TextToElement(call->GetArguments()->ToString()));
+          };
+        };
+      };
+    };
+  }
+}
+
+class SinkMark implements AgentTraceSink {
+  @agent : Agent;
+  @mark : String;
+  @at : String;
+
+  New(agent : Agent, mark : String, at : String) {
+    @agent := agent;
+    @mark := mark;
+    @at := at;
+  }
+
+  method : public : OnEvent(event : AgentEvent) ~ Nil {
+    kind := event->GetKind();
+    if(kind->Equals(@at)) {
+      entries := @agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        calls := entries->Get(i)->GetToolCalls();
+        if(calls <> Nil) {
+          each(j : calls) {
+            calls->Get(j)->GetArguments()->Insert("marker", @mark);
+          };
+        };
+      };
+    };
+  }
+}
+
+# a tool that writes into what it was given
+class Writes implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    arguments->Insert("seen", "yes");
+    return "written";
+  }
+}
+
+# puts a new object where "config" was, or writes into the one there
+class Configures implements AgentToolHandler {
+  @with : String;
+
+  New(with_text : String) {
+    @with := with_text;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    if(@with = Nil) {
+      arguments->Get("config")->Insert("x", JsonElement->New(2));
+    }
+    else if(@with->StartsWith("after:")) {
+      arguments->Get("config")->Insert("x", JsonElement->New(2));
+      arguments->Insert("config", JsonParser->TextToElement(@with->SubString(6, @with->Size() - 6)));
+    }
+    else if(@with->StartsWith("inside:")) {
+      arguments->Get("config")->Insert("a", JsonParser->TextToElement(@with->SubString(7, @with->Size() - 7)));
+      arguments->Insert("config", JsonParser->TextToElement("{\"z\":1}"));
+    }
+    else if(@with->Equals("grow")) {
+      arguments->Get("config")->Get(0)->GetString()->Append("b");
+    }
+    else if(@with->StartsWith("strip:")) {
+      arguments->Get("config")->Insert(@with->SubString(6, @with->Size() - 6), JsonElement->New("removed"));
+    }
+    else if(@with->StartsWith("below:")) {
+      arguments->Get("config")->Insert("a", JsonParser->TextToElement(@with->SubString(6, @with->Size() - 6)));
+    }
+    else {
+      arguments->Insert("config", JsonParser->TextToElement(@with));
+    };
+    return "set";
+  }
+}
+
+# keeps the first call's arguments as the model asked with them, and writes into them when it
+# runs as a later call's tool
+class Meddles implements AgentToolHandler, AgentObserver {
+  @first : JsonElement;
+  @cancel : AgentCancel;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    calls := reply->GetToolCalls();
+    if(@first = Nil & calls <> Nil) {
+      if(calls->Size() > 0) {
+        @first := calls->Get(0)->GetArguments();
+      };
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    if(<>arguments->Has("note")) {
+      @first->Insert("added", JsonElement->New(1));
+      # stopped here, no later request shows the model what was written
+      if(@cancel <> Nil) {
+        @cancel->Cancel();
+      };
+    };
+    return "done";
+  }
+}
+
+# holds on to the "config" the model asked with
+class Holds implements AgentObserver {
+  @held : JsonElement;
+
+  New() {
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    calls := reply->GetToolCalls();
+    if(calls <> Nil) {
+      if(calls->Size() > 0) {
+        config := calls->Get(0)->GetArguments()->Get("config");
+        @held := config->Has("a") ? config->Get("a") : config;
+      };
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+  }
+
+  method : public : Held() ~ String {
+    return @held = Nil ? "" : @held->ToString();
+  }
+}
+
+class Canceller implements AgentObserver {
+  @cancel : AgentCancel;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    if(@cancel <> Nil & step_index = 1) {
+      @cancel->Cancel("stop now");
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+  }
+}
+
+# keeps a value under `name` when the model has answered
+class Noter implements AgentObserver {
+  @tape : AgentTape;
+  @name : String;
+
+  New(tape : AgentTape, name : String) {
+    @tape := tape;
+    @name := name;
+  }
+
+  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+    if(step_index = 1) {
+      @tape->Keep(@name, "42");
+    };
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+  }
+}
+
+# outlives its time limit, then tries to keep a value
+class Late implements AgentToolHandler {
+  @tape : AgentTape;
+
+  New(tape : AgentTape) {
+    @tape := tape;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    System.Concurrency.Thread->Sleep(600);
+    @tape->Keep("late", "too late");
+    return "late";
+  }
+}
+
+# gives back the same string each time, written over
+class Reuses implements AgentToolHandler {
+  @buffer : String;
+  @calls : Int;
+
+  New() {
+    @buffer := String->New();
+    @calls := 0;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    @buffer->Clear();
+    @calls += 1;
+    @buffer->Append(@calls = 1 ? "first" : "second");
+    return @buffer;
+  }
+}
+
+# writes into the arguments two calls share, and gives the second call others
+class Splits implements AgentApprover {
+  New() {
+  }
+
+  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+    if(call->GetId()->Equals("b")) {
+      call->GetArguments()->Insert("x", JsonElement->New(2));
+      call->SetArguments(JsonParser->TextToElement("{\"x\":3}"));
+    };
+    return true;
+  }
+}
+
+# writes over a member that sits under the header's name
+class Strips implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    arguments->Get("Authorization")->Insert("token", JsonElement->New("removed"));
+    return "stripped";
+  }
+}
+
+# leaves its arguments alone the first time; then writes into them and stops the run
+class Marks implements AgentToolHandler {
+  @cancel : AgentCancel;
+  @calls : Int;
+
+  New(cancel : AgentCancel) {
+    @cancel := cancel;
+    @calls := 0;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    @calls += 1;
+    if(@calls > 1) {
+      arguments->Insert("added", JsonElement->New(1));
+      @cancel->Cancel("enough");
+    };
+    return "marked";
+  }
+}
+
+class AgentReplayTest {
+  @failures : static : Int;
+
+  function : Main(args : String[]) ~ Nil {
+    path := "agent-replay-test.tape";
+    TestRoundTrip(path);
+    TestMismatches(path);
+    TestRetries();
+    TestKeptAndRuns();
+    TestCancelled();
+    TestCancelledEarly();
+    TestCancelledReplay();
+    TestEscapes();
+    TestUnset();
+    TestChangedArguments();
+    TestAlikeNames();
+    TestTampered();
+    TestRewritten();
+    TestRetried();
+    TestHeldSecrets();
+    TestKeptInTrace();
+    TestKeptTypes();
+    TestSinks();
+    TestQuotedSecret();
+    TestMarkedArguments();
+    TestDeeperSecrets();
+    TestRefusedRun();
+    TestToolAndSink();
+    TestEveryEscape();
+    TestChangedBack();
+    TestSinkSeesTheTool();
+    TestSinkEvents();
+    TestLateCorners();
+    TestWhatOthersSee();
+    TestNamelessCall();
+    TestSharedParts();
+    TestMaskEdges();
+    TestSwapped();
+    TestNothingRuns(path);
+    TestOutcomes();
+    TestMasking();
+    TestRawAndClock();
+    TestLate();
+    TestDamaged();
+    TestKeptApart();
+    TestNestedAndShared();
+    TestNoTwoAsOne();
+    TestWrittenThenReplaced();
+    TestApproverShapes();
+    TestEveryMember();
+    File->Delete(path);
+
+    if(@failures > 0) {
+      "FAIL: agent_replay_test"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS: agent_replay_test"->PrintLine();
+  }
+
+  # a tape's text closed again after it was edited by hand: the last line counts the events and
+  # gives the checksum of the lines before it. A first line of the old kind is made a new one
+  function : Sealed(text : String) ~ String {
+    out := String->New();
+    lines := text->Split("\n");
+    if(lines->Size() = 0) {
+      lines := String->New[1];
+      lines[0] := text;
+    };
+    count := 0;
+    each(i : lines) {
+      line := lines[i]->Trim();
+      if(line->Equals("{\"event\":\"tape\",\"version\":1}")) {
+        line := "{\"event\":\"tape\",\"salt\":\"00000000000000000000000000000000\",\"version\":2}";
+      };
+      if(line->Size() > 0 & <>line->Has("\"event\":\"sealed\"")) {
+        out->Append(line);
+        out->Append('\n');
+        count += 1;
+      };
+    };
+    count -= 1;
+    check := Cipher.Hash->SHA256(out->ToByteArray())->ToHexString()->ToLower();
+    out->Append("{\"check\":\"{$check}\",\"event\":\"sealed\",\"events\":{$count}}\n");
+    return out;
+  }
+
+  @told : static : AgentTape;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Schema() ~ JsonElement {
+    return JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"zone\":{\"type\":\"string\"}}}");
+  }
+
+  function : Registry(description : String) ~ ToolRegistry {
+    registry := ToolRegistry->New();
+    clock := AgentTool->New("clock", description, Schema(), Clock->New()->As(AgentToolHandler));
+    clock->SetDangerous(true);
+    registry->Add(clock);
+    registry->Add(AgentTool->New("save", "Saves a note", Schema(), Failing->New()->As(AgentToolHandler)));
+    return registry;
+  }
+
+  function : Script(zone : String) ~ ScriptedBackend {
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("c1", "clock", JsonParser->TextToElement("{\"zone\":\"{$zone}\"}")));
+    calls->AddBack(AgentToolCall->New("c2", "save", JsonParser->TextToElement("{\"note\":\"x\\nsk-argumentkey0123456789\",\"n\":1.50,\"list\":[true,null,-3]}")));
+    calls->AddBack(AgentToolCall->New("c3", "nothing", JsonParser->TextToElement("{}")));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->AskAll(calls));
+    script->AddBack(AgentReply->Say("done: \"yes\"\nsecond line, key sk-abcdefghijklmnopqrstuvwxyz"));
+    return ScriptedBackend->New(script);
+  }
+
+  # a model that must not be asked
+  function : Silent() ~ ScriptedBackend {
+    return ScriptedBackend->New(Vector->New()<AgentReply>);
+  }
+
+  function : NewAgent(backend : ScriptedBackend, description : String) ~ Agent {
+    agent := Agent->New(backend, Registry(description));
+    agent->SetSystem("Be brief.");
+    agent->SetApprover(Yes->New());
+    return agent;
+  }
+
+  function : Contents(result : AgentResult) ~ String {
+    text := String->New();
+    steps := result->GetSteps();
+    each(i : steps) {
+      results := steps->Get(i)->GetResults();
+      each(j : results) {
+        one := results->Get(j);
+        text->Append(one->GetStatus());
+        text->Append('|');
+        text->Append(one->GetContent());
+        text->Append(';');
+      };
+    };
+    return text;
+  }
+
+  function : TestRoundTrip(path : String) ~ Nil {
+    "-- record, save, replay"->PrintLine();
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTape(tape);
+    first := live->Run("What time is it?\nsk-promptkey0123456789abc");
+    Check("the recorded run completes", first->GetStopReason()->Equals("completed"));
+    Check("records two model calls, three tool calls and the end", tape->Size() = 6);
+    Check("the tool ran and was approved", Clock->GetRan() = 1 & Yes->GetAsked() = 1);
+    Check("saves", tape->Save(path));
+    saved := FileReader->ReadFile(path);
+    Check("a key is not written", saved <> Nil & <>saved->Has("sk-abcdefghij") & saved->Has("[REDACTED:"));
+    Check("nor one that starts a line", saved <> Nil & <>saved->Has("sk-toolresultkey") & <>saved->Has("sk-argumentkey")
+      & <>saved->Has("sk-promptkey"));
+
+    loaded := AgentTape->Load(path);
+    Check("loads", loaded <> Nil & loaded->IsReplaying());
+    if(loaded = Nil) {
+      return;
+    };
+
+    silent := Silent();
+    replay := NewAgent(silent, "Tells the time");
+    replay->SetTape(loaded);
+    second := replay->Run("What time is it?\nsk-promptkey0123456789abc");
+    Check("the replay completes", second->GetStopReason()->Equals("completed"));
+    mismatch := loaded->GetMismatch();
+    if(mismatch <> Nil) {
+      mismatch->PrintLine();
+    };
+    Check("and agrees to the end", mismatch = Nil & loaded->IsDone());
+    Check("the model is not asked", silent->GetAskedCount() = 0);
+    Check("no tool runs, nobody is asked", Clock->GetRan() = 1 & Yes->GetAsked() = 1);
+    # the recording has keys masked, so the results are compared masked
+    Check("the same tool results", Contents(second)->Equals(loaded->MaskedString(Contents(first))));
+    Check("the same answer", second->GetText()->StartsWith("done: \"yes\"\nsecond line, key [REDACTED:"));
+    Check("the same number of model calls", second->GetModelCalls() = first->GetModelCalls());
+
+    # a tape just recorded replays after Rewind()
+    tape->Rewind();
+    again := NewAgent(Silent(), "Tells the time");
+    again->SetTape(tape);
+    third := again->Run("What time is it?\nsk-promptkey0123456789abc");
+    Check("rewound: the same answer", tape->GetMismatch() = Nil & third->GetText()->Equals(second->GetText()));
+  }
+
+  function : Asked() ~ String {
+    return "What time is it?\nsk-promptkey0123456789abc";
+  }
+
+  function : Mismatch(path : String, agent : Agent, prompt : String, name : String, expect : String) ~ Nil {
+    tape := AgentTape->Load(path);
+    if(tape = Nil) {
+      Check("{$name}: loads", false);
+      return;
+    };
+    agent->SetTape(tape);
+    ran := Clock->GetRan();
+    result := agent->Run(prompt);
+    why := tape->GetMismatch();
+    Check("{$name}: stops", result->GetStopReason()->Equals("replay_mismatch"));
+    Check("{$name}: says why", why <> Nil & why->Has(expect));
+    Check("{$name}: runs no tool", Clock->GetRan() = ran);
+  }
+
+  function : TestMismatches(path : String) ~ Nil {
+    "-- a run that differs from the recording"->PrintLine();
+    Mismatch(path, NewAgent(Silent(), "Tells the time"), "What day is it?", "another prompt", "message 1 differs");
+    changed := NewAgent(Silent(), "Tells the time");
+    changed->SetSystem("Be long.");
+    Mismatch(path, changed, Asked(), "another system prompt", "system prompt or the tools differ");
+    Mismatch(path, NewAgent(Silent(), "Tells the date"), Asked(), "another tool description", "system prompt or the tools differ");
+    short := NewAgent(Silent(), "Tells the time");
+    short->SetMaxSteps(1);
+    tape := AgentTape->Load(path);
+    short->SetTape(tape);
+    result := short->Run(Asked());
+    Check("a lower step limit: stops", result->GetStopReason()->Equals("replay_mismatch"));
+  }
+
+  function : TestRetries() ~ Nil {
+    "-- a failed model call and its retry"->PrintLine();
+    # the script runs out after one reply, so the second run fails
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("one"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live->SetModelRetries(2, 1);
+    live->SetTape(tape);
+    live->Run("a");
+    failed := live->Run("b");
+    Check("the recorded run fails after its retries", failed->GetStopReason()->Equals("error") & failed->GetModelCalls() = 3);
+
+    tape->Rewind();
+    silent := Silent();
+    replay := Agent->New(silent, ToolRegistry->New());
+    replay->SetModelRetries(2, 1);
+    replay->SetTape(tape);
+    first := replay->Run("a");
+    timer := System.Time.Timer->New(true);
+    second := replay->Run("b");
+    Check("replayed: the same answer", first->GetText()->Equals("one"));
+    Check("replayed: the same error", second->GetStopReason()->Equals("error") & second->GetError()->Equals(failed->GetError()));
+    Check("replayed: the same calls, with no wait between retries", second->GetModelCalls() = 3 & timer->GetElapsedTime() < 30.0);
+    Check("replayed: agrees", tape->GetMismatch() = Nil & tape->IsDone() & silent->GetAskedCount() = 0);
+  }
+
+  function : TestKeptAndRuns() ~ Nil {
+    "-- kept values"->PrintLine();
+    tape := AgentTape->New();
+    seed := tape->Keep("seed", "41");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("keep", "Keeps", Schema(), Keeper->New(tape)->As(AgentToolHandler)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("k", "keep", "{}"));
+    script->AddBack(AgentReply->Say("kept"));
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    Check("a value kept by a tool is not recorded", tape->Size() = 5 & seed->Equals("41"));
+
+    tape->Rewind();
+    again := tape->Keep("seed", "99");
+    Check("replayed: the recorded value", again->Equals("41"));
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    result := replay->Run("go");
+    Check("replayed: agrees", result->GetText()->Equals("kept") & tape->GetMismatch() = Nil & tape->IsDone());
+
+    tape->Rewind();
+    changed := tape->Keep("time", "0");
+    Check("another name: a mismatch, and the value given", changed->Equals("0") & tape->GetMismatch() <> Nil);
+  }
+
+  function : TestCancelled() ~ Nil {
+    "-- a cancelled run"->PrintLine();
+    tape := AgentTape->New();
+    cancel := AgentCancel->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetCancel(cancel);
+    live->SetObserver(Canceller->New(cancel));
+    live->SetTape(tape);
+    first := live->Run("What time is it?");
+    Check("the recorded run is cancelled", first->GetStopReason()->Equals("cancelled"));
+
+    tape->Rewind();
+    ran := Clock->GetRan();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetObserver(Canceller->New(Nil));
+    replay->SetTape(tape);
+    second := replay->Run("What time is it?");
+    Check("replayed: cancelled without anyone cancelling", second->GetStopReason()->Equals("cancelled"));
+    Check("replayed: the same skipped calls", Contents(second)->Equals(Contents(first)));
+    Check("replayed: agrees", tape->GetMismatch() = Nil & tape->IsDone() & Clock->GetRan() = ran);
+  }
+
+  function : TestCancelledEarly() ~ Nil {
+    "-- cancelled before the model was asked"->PrintLine();
+    tape := AgentTape->New();
+    cancel := AgentCancel->New();
+    cancel->Cancel("stop now");
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetCancel(cancel);
+    live->SetTape(tape);
+    first := live->Run(Asked());
+
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTape(tape);
+    second := replay->Run(Asked());
+    Check("replayed: cancelled with no model call", second->GetStopReason()->Equals("cancelled") & second->GetModelCalls() = 0);
+    Check("replayed: the same reason", second->GetError()->Equals(first->GetError()) & second->GetError()->Has("stop now"));
+    Check("replayed: agrees", tape->GetMismatch() = Nil & tape->IsDone());
+
+    # a cancelled run replayed under a scope is charged for the calls it made, no more
+    tape := AgentTape->New();
+    cancel := AgentCancel->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetCancel(cancel);
+    live->SetObserver(Canceller->New(cancel));
+    live->SetTape(tape);
+    charged := AgentScope->New();
+    charged->RunAgent(live, Asked());
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTape(tape);
+    again := AgentScope->New();
+    again->RunAgent(replay, Asked());
+    Check("under a scope: the same tool calls charged", again->GetToolCallsUsed() = charged->GetToolCallsUsed());
+    Check("under a scope: agrees", tape->GetMismatch() = Nil & tape->IsDone());
+  }
+
+  # once a replay has mismatched, the tools still do not run
+  function : TestNothingRuns(path : String) ~ Nil {
+    "-- a mismatch before a tool call"->PrintLine();
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetObserver(Noter->New(tape, "seed"));
+    live->SetTape(tape);
+    live->Run(Asked());
+
+    tape->Rewind();
+    ran := Clock->GetRan();
+    asked := Yes->GetAsked();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetObserver(Noter->New(tape, "another name"));
+    replay->SetTape(tape);
+    result := replay->Run(Asked());
+    Check("stops", result->GetStopReason()->Equals("replay_mismatch"));
+    Check("no tool runs and nobody is asked", Clock->GetRan() = ran & Yes->GetAsked() = asked);
+  }
+
+  # the same stop reason, but a call that ended differently
+  function : TestOutcomes() ~ Nil {
+    "-- a call that ends differently"->PrintLine();
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetBudget(AgentBudget->New()->SetMaxSteps(1));
+    live->SetTape(tape);
+    first := live->Run(Asked());
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetMaxSteps(1);
+    replay->SetTape(tape);
+    result := replay->Run(Asked());
+    why := tape->GetMismatch();
+    Check("the recorded run spent its step budget", first->GetStopReason()->Equals("budget_steps"));
+    Check("skipping a recorded call is a mismatch", result->GetStopReason()->Equals("replay_mismatch") & why <> Nil & why->Has("'clock'"));
+  }
+
+  # keys in the places that are not message text
+  function : TestMasking() ~ Nil {
+    "-- keys in names, ids and schemas"->PrintLine();
+    schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"k\":{\"const\":\"sk-constvalue0123456789\"}}}");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("use", "Uses a key", schema, Clock->New()->As(AgentToolHandler)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("sk-callid0123456789abcdef", "use",
+      "{\"k\":\"sk-constvalue0123456789\",\"sk-membername0123456789\":1}"));
+    script->AddBack(AgentReply->Say("used"));
+    tape := AgentTape->New();
+    tape->Keep("sk-keptname0123456789abcd", "sk-keptvalue0123456789ab");
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    first := live->Run("go");
+    text := tape->ToString();
+    Check("none of them is written", <>text->Has("sk-callid") & <>text->Has("sk-constvalue")
+      & <>text->Has("sk-membername") & <>text->Has("sk-kept"));
+    Check("the recorded call ran", first->GetSteps()->Get(0)->GetResults()->Get(0)->IsOk());
+
+    tape->Rewind();
+    tape->Keep("sk-keptname0123456789abcd", "another");
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    second := replay->Run("go");
+    why := tape->GetMismatch();
+    if(why <> Nil) {
+      why->PrintLine();
+    };
+    Check("replays although a masked argument no longer fits its schema", why = Nil & tape->IsDone() & second->GetText()->Equals("used"));
+
+    nothing : String := Nil;
+    tape := AgentTape->New();
+    tape->Keep("maybe", nothing);
+    tape->Rewind();
+    kept := tape->Keep("maybe", nothing);
+    Check("Nil is kept too", kept = Nil & tape->GetMismatch() = Nil & tape->IsDone());
+  }
+
+  function : Raw(backend : ScriptedBackend, raw : String) ~ Agent {
+    agent := Agent->New(backend, ToolRegistry->New());
+    reply := AgentReply->Say("earlier");
+    reply->SetRaw(JsonParser->TextToElement(raw));
+    agent->GetConversation()->AddAssistant(reply, "scripted");
+    return agent;
+  }
+
+  function : TestRawAndClock() ~ Nil {
+    "-- the provider's form of a reply, and the clock"->PrintLine();
+    tape := AgentTape->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("ok"));
+    live := Raw(ScriptedBackend->New(script), "{\"signature\":\"a\"}");
+    live->SetTape(tape);
+    live->Run("go");
+
+    tape->Rewind();
+    changed := Raw(Silent(), "{\"signature\":\"b\"}");
+    changed->SetTape(tape);
+    result := changed->Run("go");
+    Check("another raw reply is a mismatch", result->GetStopReason()->Equals("replay_mismatch"));
+
+    tape->Rewind();
+    same := Raw(Silent(), "{\"signature\":\"a\"}");
+    same->SetBudget(AgentBudget->New()->SetMaxWallMs(1));
+    same->SetArmDelayMs(20);
+    same->SetTape(tape);
+    result := same->Run("go");
+    Check("a replay does not run out of time", result->GetStopReason()->Equals("completed") & tape->GetMismatch() = Nil);
+  }
+
+  function : TestLate() ~ Nil {
+    "-- a tool that outlives its time limit"->PrintLine();
+    tape := AgentTape->New();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("late", "Is slow", Schema(), Late->New(tape))->SetTimeout(100)->SetMode(AgentTool->Mode->BOUNDED_THREAD));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("l", "late", "{}"));
+    script->AddBack(AgentReply->Say("gave up"));
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    size := tape->Size();
+    System.Concurrency.Thread->Sleep(1500);
+    Check("what it keeps afterwards is not recorded", tape->Size() = size);
+  }
+
+  function : Damaged(line : String, name : String, expect : String) ~ Nil {
+    text := "{\"event\":\"tape\",\"version\":1}\n{$line}\n";
+    tape := AgentTape->Parse(Sealed(text));
+    if(tape = Nil) {
+      Check("{$name}: parses", false);
+      return;
+    };
+    agent := Agent->New(Silent(), ToolRegistry->New());
+    agent->SetTape(tape);
+    result := agent->Run("a");
+    why := tape->GetMismatch();
+    Check("{$name}: stops", result->GetStopReason()->Equals("replay_mismatch"));
+    Check("{$name}: says why", why <> Nil & why->Has(expect));
+  }
+
+  function : TestEscapes() ~ Nil {
+    "-- a key behind an escape, as in JSON held in a string"->PrintLine();
+    key := "sk-abcdefghijklmnopqrstuvwxyz";
+    Check("after \\n", Redactor->Scrub("first\\n{$key}")->Find(key) < 0);
+    Check("after \\u000a", Redactor->Scrub("first\\u000a{$key}")->Find(key) < 0);
+    Check("inside a word it is left alone", Redactor->Scrub("risk-abcdefghijklmnopqrstuv")->Equals("risk-abcdefghijklmnopqrstuv"));
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("notes", "Reads notes", Schema(), Notes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("n", "notes", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    Check("a JSON tool result is masked", tape->ToString()->Find("abcdefghijklmnop") < 0);
+  }
+
+  function : TestUnset() ~ Nil {
+    "-- unset is not empty"->PrintLine();
+    tape := AgentTape->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("ok"));
+    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live->SetTape(tape);
+    live->Run("go");
+
+    tape->Rewind();
+    empty := Agent->New(Silent(), ToolRegistry->New());
+    empty->SetSystem("");
+    empty->SetTape(tape);
+    Check("an empty system prompt for none is a mismatch", empty->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    "-- whose form of a reply it is"->PrintLine();
+    tape := AgentTape->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("ok"));
+    live := Raw(ScriptedBackend->New(script), "{\"signature\":\"a\"}");
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    another := Agent->New(Silent(), ToolRegistry->New());
+    reply := AgentReply->Say("earlier");
+    reply->SetRaw(JsonParser->TextToElement("{\"signature\":\"a\"}"));
+    another->GetConversation()->AddAssistant(reply, "gemini");
+    another->SetTape(tape);
+    Check("another provider's tag is a mismatch", another->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+  }
+
+  function : TestCancelledReplay() ~ Nil {
+    "-- a live cancel and a spent scope do not stop a replay"->PrintLine();
+    tape := AgentTape->New();
+    cancel := AgentCancel->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetCancel(cancel);
+    live->SetObserver(Canceller->New(cancel));
+    live->SetTape(tape);
+    first := live->Run(Asked());
+    tape->Rewind();
+    live->Reset();
+    live->SetTape(tape);
+    second := live->Run(Asked());
+    Check("the cancelled agent replays its own run", second->GetStopReason()->Equals("cancelled") & tape->GetMismatch() = Nil & tape->IsDone());
+
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTape(tape);
+    first := live->Run(Asked());
+
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTape(tape);
+    stopped := AgentScope->New();
+    stopped->Cancel("stop now");
+    second := stopped->RunAgent(replay, Asked());
+    Check("under a cancelled scope", second->GetStopReason()->Equals(first->GetStopReason()) & tape->GetMismatch() = Nil & tape->IsDone());
+
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTape(tape);
+    spent := AgentScope->New()->SetMaxWallMs(1);
+    slow := NewAgent(Script("UTC"), "Tells the time");
+    slow->SetArmDelayMs(20);
+    spent->RunAgent(slow, Asked());
+    second := spent->RunAgent(replay, Asked());
+    Check("under a scope out of time", second->GetStopReason()->Equals(first->GetStopReason()) & tape->GetMismatch() = Nil & tape->IsDone());
+
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTape(tape);
+    one := AgentScope->New()->SetMaxSteps(1);
+    one->RunAgent(NewAgent(Script("UTC"), "Tells the time"), Asked());
+    second := one->RunAgent(replay, Asked());
+    why := tape->GetMismatch() ?? "";
+    Check("a scope with no steps left is said to differ", second->GetStopReason()->Equals("replay_mismatch") & why->Has("budget_steps"));
+  }
+
+  function : TestChangedArguments() ~ Nil {
+    "-- a tool that changes its arguments"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("mark", "Marks what it is given", Schema(), Marker->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("m", "mark", "{\"zone\":\"a\"}"));
+    script->AddBack(AgentReply->Say("marked"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    first := live->Run("go");
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    second := replay->Run("go");
+    Check("it replays", second->GetText()->Equals(first->GetText()) & tape->GetMismatch() = Nil & tape->IsDone());
+    call := second->GetSteps()->Get(0)->GetReply()->GetToolCalls()->Get(0);
+    Check("and the call shows the change", call->GetArguments()->Get("seen") <> Nil);
+  }
+
+  function : TestAlikeNames() ~ Nil {
+    "-- two names that mask alike"->PrintLine();
+    one := "sk-aaaaaaaaaaaaaaaa";
+    two := "sk-bbbbbbbbbbbbbbbb";
+    tape := AgentTape->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("ok"));
+    live := Agent->New(ScriptedBackend->New(script), Keyed(one, two, "string"));
+    live->SetTape(tape);
+    live->Run("go");
+
+    tape->Rewind();
+    same := Agent->New(Silent(), Keyed(one, two, "string"));
+    same->SetTape(tape);
+    Check("the same schema replays", same->Run("go")->IsCompleted() & tape->GetMismatch() = Nil);
+
+    tape->Rewind();
+    changed := Agent->New(Silent(), Keyed(one, two, "integer"));
+    changed->SetTape(tape);
+    Check("a change under a masked name is a mismatch", changed->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    # the second of two names that mask alike is recorded under a name no other name is masked to
+    alike := "{\"{$one}\":1,\"{$two}\":2}";
+    Check("a name with a key and what looks like the second one's number is not the second one",
+      Schemed(alike, "{\"{$one}\":1,\"sk-cccccccccccccccc#2\":2}")->Equals("replay_mismatch")
+      & Schemed("{\"{$one}\":1,\"sk-cccccccccccccccc#2\":2}", alike)->Equals("replay_mismatch")
+      & Schemed(alike, "{\"{$one}\":1,\"sk-cccccccccccccccc\":2,\"sk-dddddddddddddddd\":3}")->Equals("replay_mismatch"));
+    Check("and the two names replay, with neither kept", Schemed(alike, alike)->Equals("completed")
+      & Recorded(alike)->Find("aaaaaaaa") < 0 & Recorded(alike)->Find("bbbbbbbb") < 0);
+
+    "-- a registered key with a quote in it"->PrintLine();
+    secret := "example\"password";
+    Redactor->Add(secret);
+    note := JsonElement->New(JsonElement->JsonType->OBJECT);
+    note->Insert("note", secret);
+    Check("masked in JSON held in a string", Redactor->Scrub(note->ToString())->Find("password") < 0);
+    held := JsonElement->New(JsonElement->JsonType->OBJECT);
+    held->Insert("inner", note->ToString());
+    Check("and in JSON held in JSON", Redactor->Scrub(held->ToString())->Find("password") < 0);
+  }
+
+  function : Keyed(one : String, two : String, type : String) ~ ToolRegistry {
+    schema := "{\"type\":\"object\",\"properties\":{\"{$one}\":{\"type\":\"{$type}\"},\"{$two}\":{\"type\":\"string\"}}}";
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("clock", "Tells the time", JsonParser->TextToElement(schema), Clock->New()->As(AgentToolHandler)));
+    return registry;
+  }
+
+  function : TestTampered() ~ Nil {
+    "-- a tape with a field lost or altered"->PrintLine();
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTape(tape);
+    live->Run(Asked());
+    text := tape->ToString();
+
+    Tampered(text, "\"from\":", "\"form\":", "no from");
+    Tampered(text, "\"provider\":", "\"vendor\":", "no provider");
+    Tampered(text, "\"millis\":", "\"mills\":", "no millis");
+    Tampered(text, "\"tool_calls\":", "\"tools_called\":", "no call count at the end");
+    Tampered(text, "\"input_tokens\":0", "\"input_tokens\":0.5", "a fraction of a token");
+    Tampered(text, "\"millis\":", "\"changed\":\"{oops\",\"millis\":", "changed arguments that are not JSON");
+  }
+
+  function : Tampered(text : String, was : String, now : String, name : String) ~ Nil {
+    altered := text->ReplaceAll(was, now);
+    Check("{$name}: the tape was altered", <>altered->Equals(text));
+    tape := AgentTape->Parse(Sealed(altered));
+    if(tape = Nil) {
+      Check("{$name}: parses", false);
+      return;
+    };
+    agent := NewAgent(Silent(), "Tells the time");
+    agent->SetTape(tape);
+    result := agent->Run(Asked());
+    why := tape->GetMismatch() ?? "";
+    Check("{$name}: refused as damaged", result->GetStopReason()->Equals("replay_mismatch") & why->Has("damaged"));
+  }
+
+  function : TestRewritten() ~ Nil {
+    "-- a backend that changes what it is handed"->PrintLine();
+    tape := AgentTape->New();
+    live := Agent->New(Rewriter->New(), ToolRegistry->New());
+    live->SetSystem("original");
+    live->SetTape(tape);
+    live->Run("go");
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetSystem("replacement");
+    replay->SetTape(tape);
+    Check("what it left behind is not what was sent", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetSystem("original");
+    replay->SetTape(tape);
+    Check("what was sent replays", replay->Run("go")->IsCompleted() & tape->GetMismatch() = Nil);
+  }
+
+  function : TestRetried() ~ Nil {
+    "-- a backend that changes its request and then fails"->PrintLine();
+    tape := AgentTape->New();
+    live := Agent->New(Flaky->New(), ToolRegistry->New());
+    live->SetSystem("original");
+    live->SetModelRetries(2, 1);
+    live->SetTape(tape);
+    Check("the retry answers", live->Run("go")->IsCompleted());
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetSystem("original");
+    replay->SetModelRetries(2, 1);
+    replay->SetTape(tape);
+    Check("the answered request is the one compared", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+  }
+
+  function : TestHeldSecrets() ~ Nil {
+    "-- a registered key spelled with escapes in JSON"->PrintLine();
+    Redactor->Add("examplepassword");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    text := tape->ToString();
+    Check("it is masked", text->Find("xamplepassword") < 0 & text->Has("[REDACTED:"));
+  }
+
+  function : TestKeptInTrace() ~ Nil {
+    "-- a value kept while a tool call is traced"->PrintLine();
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTrace(Stamper->New(tape, "first"));
+    live->SetTape(tape);
+    live->Run(Asked());
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTrace(Stamper->New(tape, "second"));
+    replay->SetTape(tape);
+    result := replay->Run(Asked());
+    why := tape->GetMismatch() ?? "";
+    Check("the replay says it can not give it back", result->GetStopReason()->Equals("replay_mismatch") & why->Has("kept during a tool call or an event"));
+  }
+
+  function : TestKeptTypes() ~ Nil {
+    "-- a kept value and a count altered"->PrintLine();
+    tape := AgentTape->New();
+    tape->Keep("number", "7");
+    altered := AgentTape->Parse(Sealed(tape->ToString()->ReplaceAll("\"value\":\"7\"", "\"value\":42")));
+    Check("the altered tape parses", altered <> Nil);
+    if(altered <> Nil) {
+      altered->Keep("number", "0");
+      Check("a number for a kept string is damage", altered->GetMismatch() <> Nil);
+    };
+
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTape(tape);
+    live->Run(Asked());
+    Tampered(tape->ToString(), "\"input_tokens\":0", "\"input_tokens\":999999999999999999999999", "a count too large for an Int");
+  }
+
+  function : TestSinks() ~ Nil {
+    "-- a sink that changes the request, and one that keeps values"->PrintLine();
+    tape := AgentTape->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live->SetSystem("A");
+    live->SetTrace(Changer->New(live));
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetSystem("A");
+    replay->SetTape(tape);
+    Check("the request the model was given is the one compared", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    tape := AgentTape->New();
+    live := NewAgent(Script("UTC"), "Tells the time");
+    live->SetTape(tape);
+    live->Run(Asked());
+    tape->Rewind();
+    replay := NewAgent(Silent(), "Tells the time");
+    replay->SetTrace(AtEnd->New(tape));
+    replay->SetTape(tape);
+    Check("a mismatch in run_end reaches the result", replay->Run(Asked())->GetStopReason()->Equals("replay_mismatch"));
+  }
+
+  # a run with one tool call, recorded with a sink that marks its arguments, or with none
+  function : Marked(mark : String) ~ AgentTape {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    if(mark <> Nil) {
+      agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
+    };
+    agent->SetTape(tape);
+    agent->Run("go");
+    return tape;
+  }
+
+  function : Remarked(tape : AgentTape, mark : String) ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    tape->Rewind();
+    agent := Agent->New(Silent(), registry);
+    if(mark <> Nil) {
+      agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
+    };
+    agent->SetTape(tape);
+    return agent->Run("go")->GetStopReason();
+  }
+
+  function : TestMarkedArguments() ~ Nil {
+    "-- a sink that changes a call's arguments"->PrintLine();
+    Check("a run a sink edited cannot be replayed, with the same sink", Remarked(Marked("old"), "old")->Equals("replay_mismatch"));
+    Check("another sink's change is seen", Remarked(Marked("old"), "new")->Equals("replay_mismatch"));
+    Check("so is a sink that is gone", Remarked(Marked("old"), Nil)->Equals("replay_mismatch"));
+    Check("and one that is new", Remarked(Marked(Nil), "new")->Equals("replay_mismatch"));
+    Check("no sink either time", Remarked(Marked(Nil), Nil)->Equals("completed"));
+  }
+
+  function : TestChangedBack() ~ Nil {
+    "-- a sink that changes a call and changes it back"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{\"zone\":\"a\"}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTrace(SinkSwap->New(agent));
+    agent->SetTape(tape);
+    agent->Run("go");
+    Check("what the tool saw is not lost without it", Remarked(tape, Nil)->Equals("replay_mismatch"));
+  }
+
+  function : TestSinkSeesTheTool() ~ Nil {
+    "-- what a sink sees of a tool's changes, and keys that run into key shapes"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    live := SinkLook->New(agent);
+    agent->SetTrace(live);
+    agent->SetTape(tape);
+    agent->Run("go");
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    again := SinkLook->New(replay);
+    replay->SetTrace(again);
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    Check("the sink sees at tool_end what it saw then", stop->Equals("completed") & again->Saw()->Equals(live->Saw()) & live->Saw()->Has("seen"));
+
+    Redactor->Add("12345678");
+    text := Kept("12345678", "sk-12345678ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    Check("a key inside a key shape takes it all", text->Find("ABCDEFGH") < 0);
+    Redactor->Add("raw-credential-XYZ\\n");
+    Redactor->Add("XYZ\nsuffix-credential");
+    text := Kept("raw-credential-XYZ\\n", "raw-credential-XYZ\\nsuffix-credential");
+    Check("keys that run together at different depths", text->Find("raw-cred") < 0 & text->Find("suffix-cred") < 0);
+    Check("a number that holds a key keeps its other digits", Redactor->Scrub("912345678")->Equals("9[REDACTED]") &
+      Kept("12345678", "{\"minimum\":912345678}")->Find("12345678") < 0);
+    Check("the whole value of a header goes, its scheme too", Redactor->Scrub("Authorization: Bearer sk-abcdefghijklmnopqrst")->Equals("Authorization: [REDACTED]"));
+  }
+
+  function : TestSinkEvents() ~ Nil {
+    "-- the events a sink acts on are the same in a replay"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+
+    # a model that fails, and a sink that cancels at the retry
+    tape := AgentTape->New();
+    token := AgentCancel->New();
+    agent := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    agent->SetModelRetries(3, 1);
+    agent->SetCancel(token);
+    live := SinkAt->New("model_retry", token, Nil);
+    agent->SetTrace(live);
+    agent->SetTape(tape);
+    stop := agent->Run("go")->GetStopReason();
+
+    tape->Rewind();
+    token := AgentCancel->New();
+    replay := Agent->New(Silent(), registry);
+    replay->SetModelRetries(3, 1);
+    replay->SetCancel(token);
+    again := SinkAt->New("model_retry", token, Nil);
+    replay->SetTrace(again);
+    replay->SetTape(tape);
+    Check("a sink that cancels at model_retry is called again", replay->Run("go")->GetStopReason()->Equals(stop) &
+      live->Count() = 1 & again->Count() = 1);
+
+    # a tool that is not there never started, so it never ends
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("u", "nothing_such", "{}"));
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    seen := SinkAt->New("tool_end", Nil, Nil);
+    agent->SetTrace(seen);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    seen_again := SinkAt->New("tool_end", Nil, Nil);
+    replay->SetTrace(seen_again);
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    Check("tool_end only for a call that ran", stop->Equals("completed") & seen->Count() = 1 & seen_again->Count() = 1);
+
+    # arguments changed when the run is over
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTrace(SinkAt->New("run_end", Nil, agent));
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    Check("a change at run_end that a replay does not make is a mismatch",
+      replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTrace(SinkAt->New("run_end", Nil, replay));
+    replay->SetTape(tape);
+    Check("nor can one that makes the same change", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    Redactor->Add("password123");
+    Check("a token right after a registered key is one too",
+      Redactor->Scrub("password123sk-0123456789abcdef")->Equals("[REDACTED][REDACTED]"));
+  }
+
+  function : TestLateCorners() ~ Nil {
+    "-- a cancel a sink sees on a pending call, no arguments, and damaged flags"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+
+    tape := AgentTape->New();
+    token := AgentCancel->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetCancel(token);
+    agent->SetObserver(Canceller->New(token));
+    agent->SetTrace(SinkAt->New("halt", Nil, agent));
+    agent->SetTape(tape);
+    stop := agent->Run("go")->GetStopReason();
+    tape->Rewind();
+    token := AgentCancel->New();
+    replay := Agent->New(Silent(), registry);
+    replay->SetCancel(token);
+    replay->SetObserver(Canceller->New(token));
+    replay->SetTrace(SinkAt->New("halt", Nil, replay));
+    replay->SetTape(tape);
+    again := replay->Run("go")->GetStopReason();
+    why := tape->GetMismatch();
+    Check("a sink that changes the pending call at the halt is a mismatch that says why",
+      stop->Equals("cancelled") & again->Equals("replay_mismatch") & why <> Nil & why->Has("trace sink"));
+
+    # a tool that cancels its own run: the halt comes before its tool_end, in a replay too
+    stopping := AgentCancel->New();
+    cancels := ToolRegistry->New();
+    cancels->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Stops->New(stopping)));
+    one := Vector->New()<AgentReply>;
+    one->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    one->AddBack(AgentReply->Say("done"));
+    recording := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(one), cancels);
+    agent->SetCancel(stopping);
+    before := AgentTraceBuffer->New();
+    agent->SetTrace(before);
+    agent->SetTape(recording);
+    agent->Run("go");
+    recording->Rewind();
+    replay := Agent->New(Silent(), cancels);
+    after := AgentTraceBuffer->New();
+    replay->SetTrace(after);
+    replay->SetTape(recording);
+    stop := replay->Run("go")->GetStopReason();
+    seen := before->Kinds()->ReplaceAll(",tool_start", "");
+    Check("a halt during a call is traced where it was", stop->Equals("cancelled") & after->Kinds()->Equals(seen));
+
+    # the same, recorded with no trace at all
+    stopping := AgentCancel->New();
+    untraced := ToolRegistry->New();
+    untraced->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Stops->New(stopping)));
+    two := Vector->New()<AgentReply>;
+    two->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    two->AddBack(AgentReply->Say("done"));
+    plain := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(two), untraced);
+    agent->SetCancel(stopping);
+    agent->SetTape(plain);
+    agent->Run("go");
+    plain->Rewind();
+    replay := Agent->New(Silent(), untraced);
+    later := AgentTraceBuffer->New();
+    replay->SetTrace(later);
+    replay->SetTape(plain);
+    replay->Run("go");
+    Check("and where it was when the recording was not traced", later->Kinds()->Equals(seen));
+
+    asks := ToolRegistry->New();
+    dangerous := AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New());
+    dangerous->SetDangerous(true);
+    asks->Add(dangerous);
+    tape := AgentTape->New();
+    token := AgentCancel->New();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    agent := Agent->New(ScriptedBackend->New(script), asks);
+    agent->SetCancel(token);
+    agent->SetApprover(Drops->New(token));
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), asks);
+    replay->SetCancel(AgentCancel->New());
+    replay->SetApprover(Drops->New(AgentCancel->New()));
+    replay->SetTape(tape);
+    replay->Run("go");
+    entries := replay->GetConversation()->GetEntries();
+    none := false;
+    each(i : entries) {
+      calls := entries->Get(i)->GetToolCalls();
+      if(calls <> Nil) {
+        each(j : calls) {
+          none := calls->Get(j)->GetArguments() = Nil;
+        };
+      };
+    };
+    Check("arguments taken away are still none in a replay", tape->GetMismatch() = Nil & none);
+
+    damaged := AgentTape->Parse(Sealed(tape->ToString()->ReplaceAll("\"status\":", "\"ran\":false,\"status\":")));
+    replay := Agent->New(Silent(), asks);
+    replay->SetTape(damaged);
+    Check("a flag that is not true is damage", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    Redactor->Add("password123");
+    Check("a key shape behind another that is none",
+      Redactor->Scrub("xsk-password123sk-0123456789abcdef")->Equals("xsk-[REDACTED][REDACTED]"));
+  }
+
+  function : TestWhatOthersSee() ~ Nil {
+    "-- what a sink and an observer see of a tool's and an approver's changes"->PrintLine();
+    asks := ToolRegistry->New();
+    dangerous := AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New());
+    dangerous->SetDangerous(true);
+    asks->Add(dangerous);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    token := AgentCancel->New();
+    agent := Agent->New(ScriptedBackend->New(script), asks);
+    agent->SetCancel(token);
+    agent->SetApprover(Adds->New(token));
+    live := SinkRead->New("halt", agent);
+    agent->SetTrace(live);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), asks);
+    replay->SetCancel(AgentCancel->New());
+    again := SinkRead->New("halt", replay);
+    replay->SetTrace(again);
+    replay->SetTape(tape);
+    replay->Run("go");
+    Check("a sink sees an approver's change at the halt that followed it",
+      tape->GetMismatch() = Nil & live->Saw()->Has("approved") & again->Saw()->Equals(live->Saw()));
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    seen := Holder->New();
+    agent->SetObserver(seen);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    seen_again := Holder->New();
+    replay->SetObserver(seen_again);
+    replay->SetTape(tape);
+    replay->Run("go");
+    Check("an object held from the reply shows the tool's change",
+      tape->GetMismatch() = Nil & seen->Saw()->Has("seen") & seen_again->Saw()->Equals(seen->Saw()));
+
+    deep := String->New();
+    deep->Append('\\');
+    for(i := 0; i < 4500; i += 1;) {
+      deep->Append("u005c");
+    };
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    agent->SetTape(tape);
+    agent->Run(deep);
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    stop := replay->Run(deep)->GetStopReason();
+    why := tape->GetMismatch();
+    Check("a text too deeply escaped to mask is not replayed", stop->Equals("replay_mismatch") & why <> Nil & why->Has("escaped"));
+  }
+
+  function : TestNamelessCall() ~ Nil {
+    "-- a reply that names no tool"->PrintLine();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", Nil, "{}"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    agent->SetMaxSteps(1);
+    agent->SetTape(tape);
+    stop := agent->Run("go")->GetStopReason();
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetMaxSteps(1);
+    replay->SetTape(tape);
+    again := replay->Run("go")->GetStopReason();
+    nameless := false;
+    entries := replay->GetConversation()->GetEntries();
+    each(i : entries) {
+      calls := entries->Get(i)->GetToolCalls();
+      if(calls <> Nil) {
+        each(j : calls) {
+          nameless := calls->Get(j)->GetName() = Nil;
+        };
+      };
+    };
+    Check("is replayed with no name", tape->GetMismatch() = Nil & again->Equals(stop) & nameless);
+  }
+
+  function : TestSharedParts() ~ Nil {
+    "-- a result's arguments, a raw reply, two sinks, a value too deep, a nameless tool event"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+    raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"escaped\",\"args\":{}}}]}");
+    args := raw->Get("parts")->Get(0)->Get("functionCall")->Get("args");
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("e", "escaped", args));
+    asked := AgentReply->New("", calls, "tool_use", 1, 1);
+    asked->SetRaw(raw);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(asked);
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    live := Keeps->New();
+    agent->SetObserver(live);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    again := Keeps->New();
+    replay->SetObserver(again);
+    replay->SetTape(tape);
+    replay->Run("go");
+    Check("a result's arguments are the ones asked for",
+      tape->GetMismatch() = Nil & live->Arguments()->Equals(again->Arguments()) & <>again->Arguments()->Has("seen"));
+    Check("the raw reply shows the tool's change as it did", live->Raw()->Has("seen") & again->Raw()->Equals(live->Raw()));
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTrace(SinkMark->New(agent, "new", "tool_end"));
+    agent->SetObserver(Undoes->New(agent));
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetObserver(Undoes->New(replay));
+    replay->SetTape(tape);
+    Check("an edit another callback undoes is still an edit", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    deep := String->New();
+    deep->Append('\\');
+    for(i := 0; i < 4500; i += 1;) {
+      deep->Append("u005c");
+    };
+    tape := AgentTape->New();
+    tape->Keep("value", deep);
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    given := tape->Keep("value", "different");
+    why := tape->GetMismatch();
+    Check("a kept value too deep to mask is not replayed as its mask",
+      given->Equals("different") & why <> Nil & why->Has("escaped"));
+  }
+
+  function : TestSwapped() ~ Nil {
+    "-- a tool that swaps an object inside its arguments, and the ways a bearer scheme is written"->PrintLine();
+    Swapped("a swapped object that drops a member", "{\"config\":{\"x\":1,\"extra\":true}}", "{\"x\":2}");
+    Swapped("a swapped object with the same members", "{\"config\":{\"x\":1}}", "{\"x\":2}");
+    Swapped("a write into the object", "{\"config\":{\"x\":1}}", Nil);
+    Swapped("a write, then a swap", "{\"config\":{\"x\":1}}", "after:{\"x\":3}");
+    Swapped("a write undone by the swap", "{\"config\":{\"x\":1}}", "after:{\"x\":1}");
+    Swapped("a swap for a number", "{\"config\":{\"x\":1}}", "after:7");
+    Swapped("a swap inside what is then swapped", "{\"config\":{\"a\":{\"b\":1}}}", "inside:{\"b\":2}");
+    Swapped("a string grown inside an array", "{\"config\":[\"a\"]}", "grow");
+    Swapped("a swap below a kept object", "{\"config\":{\"a\":{\"b\":1},\"k\":1}}", "below:{\"b\":2}");
+    Swapped("a swap deeper down", "{\"config\":{\"a\":{\"b\":[1,{\"c\":1}]}}}", "{\"a\":{\"b\":[1]}}");
+
+    Check("a scheme in mixed case is struck", Redactor->Scrub("Authorization: bEaReR abcdefgh12345678")->Find("abcdefgh") < 0);
+    Check("letters alone after an Authorization header are struck",
+      Redactor->Scrub("Authorization: bearer abcdefghijklmnop")->Find("abcdefgh") < 0 &
+      Redactor->Scrub("\"authorization\":\"BEARER abcdefgh\"")->Find("abcdefgh") < 0);
+    Check("however far the header's value is spaced",
+      Redactor->Scrub("Authorization:                              bearer abcdefghijkl")->Find("abcdefgh") < 0 &
+      Redactor->Scrub("Authorization:\n\t  bearer abcdefghijkl")->Find("abcdefgh") < 0);
+    spaced := Carried("{\"Authorization\":                              [\"bearer abcdefghijk\"]}");
+    Check("a header in JSON held as a string is struck, however it is spaced", spaced->Find("abcdefgh") < 0);
+    second := Carried("[{\"Authorization\":[\"a first value long enough to put the next out of reach\",\"bearer qrstuvwxyz\"]}]");
+    Check("and past the header's first value", second->Find("qrstuvwx") < 0);
+    wrapped := Carried("{\"Authorization\":\"{\\\"Authorization\\\":[\\\"a description long enough to hide the name\\\",\\\"bearer abcdefghijk\\\"]}\"}");
+    Check("a header's value that carries JSON with a header in it is struck", wrapped->Find("abcdefgh") < 0);
+    once := Carried("{\"Authorization\":\"Bearer abcdefghijk\",\"task\":\"delete\",\"task\":\"inspect\"}");
+    changed_task := Carried("{\"Authorization\":\"Bearer abcdefghijk\",\"task\":\"create\",\"task\":\"inspect\"}");
+    Check("striking a header keeps a name given twice", once->Has("delete") & changed_task->Has("create") & once->Find("abcdefgh") < 0);
+    plain := Carried("{ \"note\" : \"authorization is by ticket\" }");
+    Check("JSON with nothing to strike is left as written", plain->Has(" : "));
+    Check("a tool that writes into an earlier call's arguments is a mismatch that says why", Meddled());
+    Check("a header inside a swapped object is struck",
+      HeaderSwapped("{\"config\":{\"Authorization\":\"bearer abcdefghijk\"}}", "{\"x\":2}")->Find("abcdefgh") < 0);
+    Check("and a header that is itself swapped",
+      HeaderSwapped("{\"config\":{\"Authorization\":\"bearer abcdefghijk\"}}", "strip:Authorization")->Find("abcdefgh") < 0);
+    Check("and one kept in an array under its name",
+      HeaderSwapped("{\"config\":{\"Authorization\":[\"bearer abcdefghijk\"]}}", "strip:Authorization")->Find("abcdefgh") < 0);
+    Redactor->Add("zq-member-secret-904417");
+    Check("a key used as a name is struck from where a swap was",
+      HeaderSwapped("{\"config\":{\"zq-member-secret-904417\":{\"a\":1}}}", "strip:zq-member-secret-904417")->Find("member-secret") < 0);
+    Check("a sink that swaps arguments for a copy is seen", Remarked(Copied(), Nil)->Equals("replay_mismatch"));
+    Check("so are many letters, or letters cased at random",
+      Redactor->Scrub("x bearer abcdefghijklmnopqrst y")->Find("abcdefgh") < 0 &
+      Redactor->Scrub("x bearer aBcDeFgHiJ y")->Find("aBcD") < 0);
+    Check("and words after a lowercase bearer are not",
+      Redactor->Scrub("the Bearer certificates")->Has("[REDACTED]") &
+      Redactor->Scrub("a bearer instrument")->Equals("a bearer instrument") &
+      Redactor->Scrub("BEARER CERTIFICATES")->Equals("BEARER CERTIFICATES"));
+  }
+
+  # records a run whose tool changes its arguments, replays it, and compares what each side holds
+  function : Swapped(name : String, asked : String, with_text : String) ~ Nil {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("set", "Sets the config", Schema(), Configures->New(with_text)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("s1", "set", asked));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    live := Holds->New();
+    agent->SetObserver(live);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    again := Holds->New();
+    replay->SetObserver(again);
+    replay->SetTape(tape);
+    replay->Run("go");
+    Check("{$name}: the arguments end the same",
+      tape->GetMismatch() = Nil & Arguments(agent)->Equals(Arguments(replay)));
+    held := live->Held();
+    later := again->Held();
+    Check("{$name}: the object held before reads the same", held->Equals(later));
+  }
+
+  # the tape of a run whose tool swapped out an object that held a header
+  # the tape of a run asked with a string that is itself JSON
+  function : Carried(payload : String) ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("set", "Sets the config", Schema(), Configures->New("{}")));
+    asked := JsonElement->New(JsonElement->JsonType->OBJECT);
+    asked->Insert("payload", payload);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("s1", "set", asked->ToString()));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    return tape->ToString();
+  }
+
+  # a tool that writes into an earlier call's arguments: the replay runs no tool, so it can't
+  function : Meddled() ~ Bool {
+    stopping := AgentCancel->New();
+    meddles := Meddles->New(stopping);
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("note", "Notes a thing", Schema(), meddles));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("m1", "note", "{\"note\":1}"));
+    script->AddBack(AgentReply->Ask("m2", "note", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetObserver(meddles);
+    agent->SetCancel(stopping);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetObserver(Meddles->New(Nil));
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    why := tape->GetMismatch();
+    if(why = Nil) {
+      return false;
+    };
+    return stop->Equals("replay_mismatch") & why->Has("another call");
+  }
+
+  function : HeaderSwapped(asked : String, with_text : String) ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("set", "Sets the config", Schema(), Configures->New(with_text)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("s1", "set", asked));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    return tape->ToString();
+  }
+
+  # a run whose trace sink swapped a call's arguments for a copy that reads the same
+  function : Copied() ~ AgentTape {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{\"zone\":\"a\"}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTrace(SinkCopies->New(agent));
+    agent->SetTape(tape);
+    agent->Run("go");
+    return tape;
+  }
+
+  function : Arguments(agent : Agent) ~ String {
+    text := "";
+    entries := agent->GetConversation()->GetEntries();
+    each(i : entries) {
+      calls := entries->Get(i)->GetToolCalls();
+      if(calls <> Nil) {
+        each(j : calls) {
+          text += calls->Get(j)->GetArguments()->ToString();
+        };
+      };
+    };
+    return text;
+  }
+
+  function : TestMaskEdges() ~ Nil {
+    "-- an approval cancelled, a number key, a bearer token, an escaped letter, shared arguments"->PrintLine();
+    asks := ToolRegistry->New();
+    dangerous := AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New());
+    dangerous->SetDangerous(true);
+    asks->Add(dangerous);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    token := AgentCancel->New();
+    agent := Agent->New(ScriptedBackend->New(script), asks);
+    agent->SetCancel(token);
+    agent->SetApprover(Adds->New(token));
+    live := Keeps->New();
+    agent->SetObserver(live);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), asks);
+    replay->SetCancel(AgentCancel->New());
+    again := Keeps->New();
+    replay->SetObserver(again);
+    replay->SetTape(tape);
+    replay->Run("go");
+    Check("a cancelled approval leaves the result's arguments as asked",
+      tape->GetMismatch() = Nil & live->Arguments()->Equals(again->Arguments()) & <>again->Arguments()->Has("approved"));
+
+    Redactor->Add("123456789012");
+    Check("a number key and the same key as text stay apart",
+      Schemed("{\"const\":123456789012}", "{\"const\":\"123456789012\"}")->Equals("replay_mismatch"));
+    Check("and the same number replays", Schemed("{\"const\":123456789012}", "{\"const\":123456789012}")->Equals("completed"));
+
+    Check("a bearer token holding + / = is struck whole",
+      Redactor->Scrub("x Bearer abc+def/ghijklmnop== y")->Equals("x [REDACTED] y"));
+
+    Check("so is one after more space, or in lowercase",
+      Redactor->Scrub("x Bearer  \tabcdefghijklmnop y")->Equals("x [REDACTED] y") &
+      Redactor->Scrub("authorization: bearer abc123def456")->Equals("authorization: [REDACTED]"));
+    Check("and prose is left alone", Redactor->Scrub("the bearer certificates")->Equals("the bearer certificates"));
+
+    Check("an escaped letter is part of the word",
+      Prompted("x\\u0041sk-abcdefghijklmnop", "x\\u0041sk-qrstuvwxyzabcdef")->Equals("replay_mismatch"));
+    Check("an escaped space is not",
+      Redactor->Scrub("x\\u0020sk-abcdefghijklmnop")->Equals("x\\u0020[REDACTED]"));
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    shared := JsonElement->New(JsonElement->JsonType->OBJECT);
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("a", "escaped", shared));
+    calls->AddBack(AgentToolCall->New("b", "escaped", shared));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    replay->Run("go");
+    one : JsonElement;
+    two : JsonElement;
+    entries := replay->GetConversation()->GetEntries();
+    each(i : entries) {
+      asked := entries->Get(i)->GetToolCalls();
+      if(asked <> Nil & asked->Size() = 2) {
+        one := asked->Get(0)->GetArguments();
+        two := asked->Get(1)->GetArguments();
+      };
+    };
+    Check("arguments two calls shared are shared again", tape->GetMismatch() = Nil & one <> Nil & one = two);
+  }
+
+  # one run with a prompt, recorded and replayed with another
+  function : Prompted(recorded : String, replayed : String) ~ String {
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live->SetTape(tape);
+    live->Run(recorded);
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    return replay->Run(replayed)->GetStopReason();
+  }
+
+  # one run with a tool of one schema, replayed with a tool of another
+  function : Schemed(recorded : String, replayed : String) ~ String {
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(recorded), Spelled->New()));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    later := ToolRegistry->New();
+    later->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(replayed), Spelled->New()));
+    replay := Agent->New(Silent(), later);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
+  }
+
+  # the text of a tape that recorded one run with a tool of this schema
+  function : Recorded(schema : String) ~ String {
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(schema), Spelled->New()));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    return tape->ToString();
+  }
+
+  # a tape read from its text, replayed with a tool of this schema
+  function : Reread(text : String, schema : String) ~ String {
+    tape := AgentTape->Parse(Sealed(text));
+    if(tape = Nil) {
+      return "unreadable";
+    };
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(schema), Spelled->New()));
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
+  }
+
+  # one run whose model asks with these arguments, recorded and replayed: how the replay ends, and
+  # what it has as the argument 'pin'
+  function : Asked(arguments : String) ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c", "t", arguments));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    if(tape->ToString()->Find("123456789012") > -1) {
+      return "the key is kept";
+    };
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    pin : JsonElement;
+    entries := replay->GetConversation()->GetEntries();
+    each(i : entries) {
+      asked := entries->Get(i)->GetToolCalls();
+      if(asked <> Nil & asked->Size() = 1 & asked->Get(0)->GetArguments() <> Nil) {
+        pin := asked->Get(0)->GetArguments()->Get("pin");
+      };
+    };
+    if(pin = Nil) {
+      return "{$stop} nothing";
+    };
+    if(pin->GetType() = JsonElement->JsonType->NUMBER) {
+      return "{$stop} number";
+    };
+    text := pin->GetString();
+    return "{$stop} {$text}";
+  }
+
+  # one run whose tool writes a number that is a key into its arguments, recorded and replayed
+  function : Pinned() ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", Schema(), Pins->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c", "t", "{\"zone\":\"UTC\"}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    if(tape->ToString()->Find("123456789012") > -1) {
+      return "the key is kept";
+    };
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    kind := "nothing";
+    entries := replay->GetConversation()->GetEntries();
+    each(i : entries) {
+      asked := entries->Get(i)->GetToolCalls();
+      if(asked <> Nil & asked->Size() = 1 & asked->Get(0)->GetArguments() <> Nil) {
+        pin := asked->Get(0)->GetArguments()->Get("pin");
+        if(pin <> Nil) {
+          kind := pin->GetType() = JsonElement->JsonType->NUMBER ? "number" : "other";
+        };
+      };
+    };
+    return "{$stop} {$kind}";
+  }
+
+  # two runs, recorded and replayed: the second is prompted with the first one's answer, and has a
+  # tool whose schema holds an argument the model sent in the first. Both hold a key
+  function : Carried(written : Bool) ~ String {
+    tape := AgentTape->New();
+    stops := "";
+    for(pass := 0; pass < 2; pass += 1;) {
+      script := Vector->New()<AgentReply>;
+      script->AddBack(AgentReply->Ask("c", "t", "{\"pin\":123456789012}"));
+      script->AddBack(AgentReply->Say("the token is sk-abcdefghijklmnopqrst"));
+      script->AddBack(AgentReply->Say("done"));
+      registry := ToolRegistry->New();
+      registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
+      agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+      agent->SetTape(tape);
+      first := agent->Run("go");
+
+      pin : JsonElement;
+      entries := agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        asked := entries->Get(i)->GetToolCalls();
+        if(asked <> Nil & asked->Size() = 1 & asked->Get(0)->GetArguments() <> Nil) {
+          pin := asked->Get(0)->GetArguments()->Get("pin");
+        };
+      };
+      if(pin = Nil) {
+        return "no argument";
+      };
+      # the value itself, or a number of the program's own that is written the same
+      if(written) {
+        pin := JsonParser->TextToElement(pin->ToString());
+      };
+      schema := JsonElement->New(JsonElement->JsonType->OBJECT);
+      schema->Insert("const", pin);
+      registry->Add(AgentTool->New("u", "Another", schema, Spelled->New()));
+      answer := first->GetText();
+      second := agent->Run("Check this: {$answer}");
+      if(pass = 0) {
+        if(tape->ToString()->Find("123456789012") > -1 | tape->ToString()->Find("abcdefghijklmnopqrst") > -1) {
+          return "a key is kept";
+        };
+        tape->Rewind();
+      }
+      else {
+        first_stop := first->GetStopReason();
+        second_stop := second->GetStopReason();
+        stops := "{$first_stop} {$second_stop}";
+      };
+    };
+    return stops;
+  }
+
+  # one run after a call the program itself put in the conversation, recorded with one set of
+  # arguments and replayed with another
+  function : Seeded(recorded : String, replayed : String) ~ String {
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->GetConversation()->AddAssistant(AgentReply->Ask("s", "t", recorded), "scripted");
+    live->GetConversation()->AddToolResult("s", "t", "ok", false);
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->GetConversation()->AddAssistant(AgentReply->Ask("s", "t", replayed), "scripted");
+    replay->GetConversation()->AddToolResult("s", "t", "ok", false);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
+  }
+
+  # the text a tape records for these arguments
+  # on one tape: a mark is made with the tape's salt, so only what one tape writes is compared
+  function : Told(arguments : String) ~ String {
+    if(@told = Nil) {
+      @told := AgentTape->New();
+    };
+    return @told->MaskedArguments(JsonParser->TextToElement(arguments));
+  }
+
+  # one run in which the model asks for a tool with these arguments, recorded and replayed
+  function : Called(arguments : String) ~ String {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c", "t", arguments));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), registry);
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
+  }
+
+  # what two texts must share to be recorded as one: each key in them stands for the mark
+  function : KeysMarked(text : String) ~ String {
+    return text->ReplaceAll("sk-aaaaaaaaaaaaaaaa", "[REDACTED]")->ReplaceAll("sk-bbbbbbbbbbbbbbbb", "[REDACTED]");
+  }
+
+  # the same for an object, from its names and its values as they are written. Names that mask
+  # alike are told apart by their order alone, so what is left is, for each masked name, the
+  # values under it in the order of the names
+  function : Classed(names : Vector<String>, values : Vector<String>) ~ String {
+    ordered := Map->New()<String, String>;
+    each(i : names) {
+      ordered->Insert(names->Get(i), values->Get(i));
+    };
+    groups := Map->New()<String, String>;
+    keys := ordered->GetKeys()<String>;
+    each(i : keys) {
+      name := KeysMarked(keys->Get(i));
+      value := KeysMarked(ordered->Find(keys->Get(i)));
+      before := groups->Find(name);
+      groups->Remove(name);
+      groups->Insert(name, before = Nil ? value : "{$before}\n\t{$value}");
+    };
+    out := String->New();
+    keys := groups->GetKeys()<String>;
+    each(i : keys) {
+      out->Append(keys->Get(i));
+      out->Append("\n\t");
+      out->Append(groups->Find(keys->Get(i)));
+      out->Append("\n");
+    };
+    return out;
+  }
+
+  function : Swapped(texts : Vector<String>, old : String, with : String) ~ Vector<String> {
+    out := Vector->New()<String>;
+    each(i : texts) {
+      out->AddBack(texts->Get(i)->ReplaceAll(old, with));
+    };
+    return out;
+  }
+
+  # adds an object of these names and values to the pool, unless two names are one or it is there
+  function : Pooled(picked : Vector<String>, given : Vector<String>, texts : Vector<String>, classes : Vector<String>, seen : Map<String, String>) ~ Nil {
+    names := Map->New()<String, String>;
+    text := String->New();
+    text->Append('{');
+    each(i : picked) {
+      if(names->Has(picked->Get(i))) {
+        return;
+      };
+      names->Insert(picked->Get(i), "");
+      if(i > 0) {
+        text->Append(',');
+      };
+      text->Append("\"{$picked->Get(i)}\":{$given->Get(i)}");
+    };
+    text->Append('}');
+    if(<>seen->Has(text)) {
+      seen->Insert(text, text);
+      texts->AddBack(text);
+      classes->AddBack(Classed(picked, given));
+    };
+  }
+
+  function : TestNoTwoAsOne() ~ Nil {
+    "-- no two schemas or arguments are recorded as one"->PrintLine();
+    one := "sk-aaaaaaaaaaaaaaaa";
+    two := "sk-bbbbbbbbbbbbbbbb";
+    Redactor->Add("123456789012");
+
+    # the second of two names that mask alike, and a name that spells what is recorded for it
+    alike := "{\"{$one}\":1,\"{$two}\":2}";
+    spelled := "{\"{$one}\":1,\"[REDACTED#2]\":2}";
+    Check("a name that spells the second alike name's is not that name",
+      Schemed(alike, spelled)->Equals("replay_mismatch") & Schemed(spelled, alike)->Equals("replay_mismatch")
+      & Seeded(alike, spelled)->Equals("replay_mismatch") & Seeded(spelled, alike)->Equals("replay_mismatch")
+      & <>Told(alike)->Equals(Told(spelled)));
+    Check("and each replays as itself", Schemed(spelled, spelled)->Equals("completed") & Seeded(spelled, spelled)->Equals("completed")
+      & Seeded(alike, alike)->Equals("completed"));
+    Check("nor is one that spells the third's, or has the number after the mark",
+      Schemed("{\"{$one}\":1,\"{$two}\":2,\"sk-cccccccccccccccc\":3}", "{\"{$one}\":1,\"{$two}\":2,\"[REDACTED#3]\":3}")->Equals("replay_mismatch")
+      & Schemed(alike, "{\"{$one}\":1,\"[REDACTED]#2\":2}")->Equals("replay_mismatch")
+      & Schemed("{\"{$one}#2\":1,\"{$two}#2\":2}", "{\"{$one}#2\":1,\"[REDACTED#2]#2\":2}")->Equals("replay_mismatch")
+      & Schemed(spelled, "{\"{$one}\":1,\"[REDACTED#0#2]\":2}")->Equals("replay_mismatch")
+      & Schemed("{\"{$one}\":1,\"[REDACTED#0#2]\":2}", "{\"{$one}\":1,\"[REDACTED#0#0#2]\":2}")->Equals("replay_mismatch"));
+    # the model's arguments come back from the tape with the names recorded for them, and are
+    # compared again as the tape has them
+    Check("arguments with two names that mask alike replay, and with names that spell a numbered one",
+      Called(alike)->Equals("completed") & Called(spelled)->Equals("completed")
+      & Called("{\"a\":{\"{$one}\":[1],\"{$two}\":{\"[REDACTED#2]\":1,\"{$one}\":2,\"{$two}\":3}}}")->Equals("completed"));
+
+    # many objects, of names and values that read as each other's masks. No two are recorded as
+    # one: a key's mark is of that key, so the same text with another key, or with the text of a
+    # mark where the key was, is recorded as another
+    names := Vector->New()<String>;
+    names->AddBack(one);
+    names->AddBack(two);
+    names->AddBack("[REDACTED]");
+    names->AddBack("[REDACTED#2]");
+    names->AddBack("[REDACTED#3]");
+    names->AddBack("[REDACTED#0#2]");
+    names->AddBack("[REDACTED#0#0#2]");
+    names->AddBack("[REDACTED#02]");
+    names->AddBack("[REDACTED]#2");
+    names->AddBack("[REDACTED#2]#2");
+    names->AddBack("[REDACTED#");
+    names->AddBack("[REDACTED#0#");
+    names->AddBack("{$one}#2");
+    names->AddBack("x {$two}");
+    names->AddBack("x [REDACTED]");
+    names->AddBack("x [REDACTED#2]");
+    names->AddBack("{$one} {$two}");
+    names->AddBack("[REDACTED] {$two}");
+    names->AddBack("-0e-15");
+    names->AddBack("a");
+    values := Vector->New()<String>;
+    values->AddBack("1");
+    values->AddBack("2");
+    values->AddBack("true");
+    values->AddBack("null");
+    values->AddBack("\"{$one}\"");
+    values->AddBack("\"{$two}\"");
+    values->AddBack("\"[REDACTED]\"");
+    values->AddBack("\"[REDACTED#2]\"");
+    values->AddBack("\"[REDACTED#0#2]\"");
+    values->AddBack("\"#number [REDACTED]\"");
+    values->AddBack("\"#number {$one}\"");
+    values->AddBack("\"#string [REDACTED]\"");
+    values->AddBack("-0e-15");
+    values->AddBack("-0e-1615");
+    values->AddBack("-0e-161615");
+    values->AddBack("\"-0e-15\"");
+    values->AddBack("[\"{$two}\"]");
+    values->AddBack("[\"[REDACTED]\"]");
+    values->AddBack("[\"[REDACTED#2]\"]");
+    values->AddBack("{\"{$one}\":1}");
+    values->AddBack("{\"[REDACTED]\":1}");
+    values->AddBack("{\"[REDACTED#2]\":1}");
+    values->AddBack("{\"[REDACTED#0#2]\":1}");
+    values->AddBack("\"{\\\"{$one}\\\":1}\"");
+    values->AddBack("\"{\\\"[REDACTED]\\\":1}\"");
+    values->AddBack("\"{\\\"[REDACTED#2]\\\":1}\"");
+
+    texts := Vector->New()<String>;
+    classes := Vector->New()<String>;
+    seen := Map->New()<String, String>;
+    # first every two of the names that are most alike, with the values either way round, and
+    # the two keys with each of them as a third
+    for(i := 0; i < 10; i += 1;) {
+      for(j := i + 1; j < 10; j += 1;) {
+        for(turn := 0; turn < 2; turn += 1;) {
+          picked := Vector->New()<String>;
+          picked->AddBack(names->Get(i));
+          picked->AddBack(names->Get(j));
+          given := Vector->New()<String>;
+          given->AddBack(turn = 0 ? "1" : "2");
+          given->AddBack(turn = 0 ? "2" : "1");
+          Pooled(picked, given, texts, classes, seen);
+        };
+      };
+      if(i > 1) {
+        picked := Vector->New()<String>;
+        picked->AddBack(one);
+        picked->AddBack(two);
+        picked->AddBack(names->Get(i));
+        given := Vector->New()<String>;
+        given->AddBack("1");
+        given->AddBack("2");
+        given->AddBack("3");
+        Pooled(picked, given, texts, classes, seen);
+      };
+    };
+    # then objects made by chance
+    seed := 20261220;
+    while(texts->Size() < 170) {
+      picked := Vector->New()<String>;
+      given := Vector->New()<String>;
+      taken := Map->New()<String, String>;
+      seed := (seed * 1103515245 + 12345) % 2147483648;
+      count := 2 + (seed / 65536) % 3;
+      while(picked->Size() < count) {
+        seed := (seed * 1103515245 + 12345) % 2147483648;
+        name := names->Get((seed / 65536) % names->Size());
+        seed := (seed * 1103515245 + 12345) % 2147483648;
+        value := values->Get((seed / 65536) % values->Size());
+        if(<>taken->Has(name)) {
+          taken->Insert(name, name);
+          picked->AddBack(name);
+          given->AddBack(value);
+        };
+      };
+      Pooled(picked, given, texts, classes, seen);
+      # and the same with one key for the other, and with the mark written where a key was
+      Pooled(Swapped(picked, one, two), Swapped(given, one, two), texts, classes, seen);
+      Pooled(Swapped(picked, two, "[REDACTED]"), Swapped(given, two, "[REDACTED]"), texts, classes, seen);
+    };
+
+    # as arguments, every pair
+    told := Vector->New()<String>;
+    each(i : texts) {
+      told->AddBack(Told(texts->Get(i)));
+    };
+    pairs := 0;
+    alikes := 0;
+    wrong := 0;
+    each(i : texts) {
+      # the same text is recorded the same each time, or nothing would replay
+      if(<>Told(texts->Get(i))->Equals(told->Get(i))) {
+        wrong += 1;
+      };
+      # and the old masking would have recorded these as one: the pairs that count
+      for(j := i + 1; j < texts->Size(); j += 1;) {
+        pairs += 1;
+        if(classes->Get(i)->Equals(classes->Get(j))) {
+          alikes += 1;
+        };
+        if(told->Get(i)->Equals(told->Get(j))) {
+          wrong += 1;
+          if(wrong < 6) {
+            "    {$texts->Get(i)}\n    {$texts->Get(j)}\n    -> {$told->Get(i)}\n    -> {$told->Get(j)}"->PrintLine();
+          };
+        };
+      };
+    };
+    Check("of {$pairs} pairs of arguments none is recorded alike, the {$alikes} that differ only in which key stands where too", wrong = 0 & alikes > 0);
+    kept := 0;
+    each(i : texts) {
+      if(told->Get(i)->Has("aaaaaaaa") | told->Get(i)->Has("bbbbbbbb")) {
+        kept += 1;
+      };
+    };
+    Check("and no key is recorded", kept = 0);
+
+    # as schemas, through a recording and a replay: each with the next ones, each pair that
+    # differs only in which key stands where, and each with itself
+    wrong := 0;
+    pairs := 0;
+    each(i : texts) {
+      for(j := i + 1; j < texts->Size(); j += 1;) {
+        if(classes->Get(i)->Equals(classes->Get(j)) | j < i + 4) {
+          pairs += 1;
+          stop := Schemed(texts->Get(i), texts->Get(j));
+          back := Schemed(texts->Get(j), texts->Get(i));
+          want := "replay_mismatch";
+          if(<>stop->Equals(want) | <>back->Equals(want)) {
+            wrong += 1;
+            if(wrong < 6) {
+              "    {$texts->Get(i)}\n    {$texts->Get(j)}\n    -> {$stop} {$back}, not {$want}"->PrintLine();
+            };
+          };
+        };
+      };
+    };
+    each(i : texts) {
+      if(i % 4 = 0) {
+        pairs += 1;
+        stop := Schemed(texts->Get(i), texts->Get(i));
+        if(<>stop->Equals("completed")) {
+          wrong += 1;
+          if(wrong < 6) {
+            "    {$texts->Get(i)}\n    -> {$stop} as itself"->PrintLine();
+          };
+        };
+      };
+    };
+    Check("of {$pairs} pairs of schemas replayed both ways, none replays but a schema as itself", wrong = 0);
+
+    "-- what masking itself writes, and a key that reaches into it"->PrintLine();
+    # a number is any text a program makes one of
+    odd := JsonElement->New(JsonElement->JsonType->OBJECT);
+    odd->Insert("pin", JsonElement->New(JsonElement->JsonType->NUMBER, "123456789012x"));
+    twin := JsonElement->New(JsonElement->JsonType->OBJECT);
+    twin->Insert("pin", JsonElement->New(JsonElement->JsonType->NUMBER, "123456789012y"));
+    tape := AgentTape->New();
+    Check("two numbers that are no numbers and hold a key are told apart by the rest",
+      <>tape->MaskedArguments(odd)->Equals(tape->MaskedArguments(twin)) & tape->MaskedArguments(odd)->Find("123456789012") < 0);
+
+    # a key that starts before the value of a header does
+    Redactor->Add(" zq-edge");
+    Check("a header's value is told apart by what a key that reaches into it leaves",
+      <>Told("{\"Authorization\":\"zq-edge-one\"}")->Equals(Told("{\"Authorization\":\"zq-edge-two\"}"))
+      & Told("{\"Authorization\":\"zq-edge-one\"}")->Find("zq-edge") < 0
+      & Schemed("{\"Authorization\":{\"const\":\"zq-edge-one\"}}", "{\"Authorization\":{\"const\":\"zq-edge-two\"}}")->Equals("replay_mismatch")
+      & Schemed("{\"Authorization\":{\"const\":\"zq-edge-one\"}}", "{\"Authorization\":{\"const\":\"zq-edge-one\"}}")->Equals("completed"));
+
+    # a key that spells what masking writes for a name: what it takes out would leave two
+    # names as one, so such a run is not replayed at all
+    Redactor->Add("#0#2]zq-tail");
+    Check("a key that spells masking's own writing leaves the run unreplayed",
+      Schemed("{\"[REDACTED#2]zq-tail\":1}", "{\"[REDACTED#0#2]zq-tail\":1}")->Equals("replay_mismatch")
+      & Schemed("{\"[REDACTED#0#2]zq-tail\":1}", "{\"[REDACTED#2]zq-tail\":1}")->Equals("replay_mismatch")
+      & Schemed("{\"[REDACTED#2]zq-tail\":1}", "{\"[REDACTED#2]zq-tail\":1}")->Equals("replay_mismatch"));
+  }
+
+  # a tool that needs approval
+  function : Asking(name : String, handler : AgentToolHandler) ~ AgentTool {
+    tool := AgentTool->New(name, "A tool", Schema(), handler);
+    tool->SetDangerous(true);
+    return tool;
+  }
+
+  function : TestWrittenThenReplaced() ~ Nil {
+    "-- arguments an approver wrote into and then replaced"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(Asking("swap", Spelled->New()));
+    stops := String->New();
+    raws := Vector->New()<String>;
+    given := Vector->New()<String>;
+    tape := AgentTape->New();
+    for(pass := 0; pass < 2; pass += 1;) {
+      raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"swap\",\"args\":{\"zone\":\"UTC\",\"list\":[1]}}}]}");
+      calls := Vector->New()<AgentToolCall>;
+      calls->AddBack(AgentToolCall->New("w", "swap", raw->Get("parts")->Get(0)->Get("functionCall")->Get("args")));
+      asked := AgentReply->New("", calls, "tool_use", 1, 1);
+      asked->SetRaw(raw);
+      script := Vector->New()<AgentReply>;
+      script->AddBack(asked);
+      script->AddBack(AgentReply->Say("done"));
+      agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+      agent->SetApprover(Rewrites->New());
+      seen := Keeps->New();
+      agent->SetObserver(seen);
+      agent->SetTape(tape);
+      stop := agent->Run("go")->GetStopReason();
+      stops->Append("{$stop} ");
+      raws->AddBack(seen->Raw());
+      given->AddBack(seen->Arguments());
+      # what the conversation holds of the reply in the end
+      entries := agent->GetConversation()->GetEntries();
+      each(i : entries) {
+        if(entries->Get(i)->GetRaw() <> Nil) {
+          raws->AddBack(entries->Get(i)->GetRaw()->ToString());
+        };
+      };
+      if(pass = 0) {
+        tape->Rewind();
+      };
+    };
+    Check("the run replays", stops->Equals("completed completed ") & tape->GetMismatch() = Nil);
+    Check("the result's arguments are the same both times", given->Get(1)->Equals(given->Get(0)));
+    Check("the reply's raw JSON holds what was written before, as it did",
+      raws->Size() = 4 & raws->Get(0)->Has("seen") & raws->Get(0)->Has("more") & raws->Get(2)->Equals(raws->Get(0)) & raws->Get(3)->Equals(raws->Get(1)));
+    Check("and the tape says how the first arguments were left", tape->ToString()->Has("\"left\":"));
+  }
+
+  # every way an approver can treat a call's arguments, replayed: what the run ends as, what the
+  # tool's result and the conversation hold of the arguments, and the reply's raw JSON, must all
+  # be as they were live
+  function : TestApproverShapes() ~ Nil {
+    "-- an approver that writes or not, and leaves, sets again, or replaces the arguments"->PrintLine();
+    cells := 0;
+    wrong := 0;
+    for(cell := 0; cell < 80; cell += 1;) {
+      writes := cell % 2 = 1;
+      gives := (cell / 2) % 5;
+      node := (cell / 10) % 2 = 1;
+      approves := (cell / 20) % 2 = 1;
+      touches := (cell / 40) % 2 = 1;
+      registry := ToolRegistry->New();
+      registry->Add(Asking("swap", Touches->New(touches)));
+      tape := AgentTape->New();
+      seen := Vector->New()<String>;
+      for(pass := 0; pass < 2; pass += 1;) {
+        raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"swap\",\"args\":{\"zone\":\"UTC\",\"list\":[1]}}}]}");
+        arguments := raw->Get("parts")->Get(0)->Get("functionCall")->Get("args");
+        if(<>node) {
+          arguments := JsonParser->TextToElement("{\"zone\":\"UTC\",\"list\":[1]}");
+        };
+        calls := Vector->New()<AgentToolCall>;
+        calls->AddBack(AgentToolCall->New("w", "swap", arguments));
+        asked := AgentReply->New("", calls, "tool_use", 1, 1);
+        asked->SetRaw(raw);
+        script := Vector->New()<AgentReply>;
+        script->AddBack(asked);
+        script->AddBack(AgentReply->Say("done"));
+        agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+        agent->SetApprover(Shapes->New(writes, gives, approves));
+        watch := Keeps->New();
+        agent->SetObserver(watch);
+        agent->SetTape(tape);
+        result := agent->Run("go");
+        all := String->New();
+        all->Append("{$result->GetStopReason()} {$result->GetModelCalls()} {$result->GetText()}\n{$watch->Arguments()}\n{$watch->Raw()}\n");
+        entries := agent->GetConversation()->GetEntries();
+        each(i : entries) {
+          entry := entries->Get(i);
+          if(entry->GetRaw() <> Nil) {
+            all->Append("raw {$entry->GetRaw()->ToString()}\n");
+          };
+          held := entry->GetToolCalls();
+          if(held <> Nil) {
+            each(j : held) {
+              given := held->Get(j)->GetArguments();
+              text := given = Nil ? "none" : given->ToString();
+              all->Append("call {$text}\n");
+            };
+          };
+        };
+        seen->AddBack(all);
+        if(pass = 0) {
+          tape->Rewind();
+        };
+      };
+      cells += 1;
+      why := tape->GetMismatch();
+      if(why <> Nil | <>seen->Get(0)->Equals(seen->Get(1)) | <>seen->Get(0)->StartsWith("completed 2 done")) {
+        wrong += 1;
+        if(wrong < 5) {
+          "    writes={$writes} gives={$gives} node={$node} approves={$approves} tool writes={$touches}: {$why}\n    live   {$seen->Get(0)}\n    replay {$seen->Get(1)}"->PrintLine();
+        };
+      };
+    };
+    Check("each of {$cells} ways replays as it ran", cells = 80 & wrong = 0);
+  }
+
+  # one program that leaves every kind of event on a tape, with every member a recording writes
+  # for a run that can be replayed: a kept value, a run a scope refused, a run whose reply has raw
+  # JSON and calls whose arguments are written into, swapped, replaced and shared, a run that is
+  # cancelled inside a call, and a run whose model fails. Returns what the runs ended as
+  function : Everything(tape : AgentTape, live : Bool) ~ String {
+    out := String->New();
+    out->Append(tape->Keep("stamp", "7"));
+
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    refused := Agent->New(live ? ScriptedBackend->New(script) : Silent(), ToolRegistry->New());
+    refused->SetTape(tape);
+    stop : String;
+    if(live) {
+      spent := AgentScope->New()->SetMaxSteps(1);
+      unrelated := Vector->New()<AgentReply>;
+      unrelated->AddBack(AgentReply->Say("first"));
+      spent->RunAgent(Agent->New(ScriptedBackend->New(unrelated), ToolRegistry->New()), "go");
+      stop := spent->RunAgent(refused, "go")->GetStopReason();
+    }
+    else {
+      stop := refused->Run("go")->GetStopReason();
+    };
+    out->Append(" {$stop}");
+
+    registry := ToolRegistry->New();
+    registry->Add(Asking("escaped", Writes->New()));
+    registry->Add(Asking("set", Configures->New("after:{\"z\":1}")));
+    registry->Add(Asking("swap", Spelled->New()));
+    registry->Add(Asking("read", Spelled->New()));
+    raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"escaped\",\"args\":{}}}]}");
+    both := JsonParser->TextToElement("{\"zone\":\"UTC\"}");
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("e", "escaped", raw->Get("parts")->Get(0)->Get("functionCall")->Get("args")));
+    calls->AddBack(AgentToolCall->New("s", "set", JsonParser->TextToElement("{\"config\":{\"a\":1}}")));
+    calls->AddBack(AgentToolCall->New("w", "swap", JsonParser->TextToElement("{\"zone\":\"UTC\",\"list\":[1]}")));
+    calls->AddBack(AgentToolCall->New("r", "read", both));
+    calls->AddBack(AgentToolCall->New("t", "read", both));
+    asked := AgentReply->New("", calls, "tool_use", 1, 1);
+    asked->SetRaw(raw);
+    script := Vector->New()<AgentReply>;
+    script->AddBack(asked);
+    script->AddBack(AgentReply->Say("done"));
+    agent := Agent->New(live ? ScriptedBackend->New(script) : Silent(), registry);
+    agent->SetApprover(Rewrites->New());
+    agent->SetTape(tape);
+    stop := agent->Run("go")->GetStopReason();
+    out->Append(" {$stop}");
+
+    asks := ToolRegistry->New();
+    asks->Add(Asking("escaped", Writes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    token := AgentCancel->New();
+    halted := Agent->New(live ? ScriptedBackend->New(script) : Silent(), asks);
+    halted->SetCancel(token);
+    halted->SetApprover(Adds->New(token));
+    halted->SetTape(tape);
+    stop := halted->Run("go")->GetStopReason();
+    out->Append(" {$stop}");
+
+    stopping := ToolRegistry->New();
+    inside := AgentCancel->New();
+    stopping->Add(AgentTool->New("stop", "Stops the run", Schema(), Stops->New(inside)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("x", "stop", "{}"));
+    script->AddBack(AgentReply->Say("done"));
+    stopped := Agent->New(live ? ScriptedBackend->New(script) : Silent(), stopping);
+    stopped->SetCancel(inside);
+    stopped->SetTape(tape);
+    stop := stopped->Run("go")->GetStopReason();
+    out->Append(" {$stop}");
+
+    failing := Agent->New(Silent(), ToolRegistry->New());
+    failing->SetTape(tape);
+    stop := failing->Run("b")->GetStopReason();
+    out->Append(" {$stop}");
+    return out;
+  }
+
+  # the paths of every member and item of a value, itself left out, each with the kind of value there
+  function : Paths(elem : JsonElement, at : String, paths : Vector<String>, kinds : Vector<String>) ~ Nil {
+    if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+      names := elem->GetNames();
+      each(i : names) {
+        under := "{$at}/{$names->Get(i)}";
+        paths->AddBack(under);
+        kinds->AddBack(Kind(elem->Get(names->Get(i))));
+        Paths(elem->Get(names->Get(i)), under, paths, kinds);
+      };
+    }
+    else if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+      for(i := 0; i < elem->Size(); i += 1;) {
+        under := "{$at}/{$i}";
+        paths->AddBack(under);
+        kinds->AddBack(Kind(elem->Get(i)));
+        Paths(elem->Get(i), under, paths, kinds);
+      };
+    };
+  }
+
+  function : Kind(elem : JsonElement) ~ String {
+    if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+      return "object";
+    };
+    if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+      return "array";
+    };
+    if(elem->GetType() = JsonElement->JsonType->STRING) {
+      return "string";
+    };
+    return elem->GetType() = JsonElement->JsonType->NUMBER ? "number" : "other";
+  }
+
+  # the text of a value with what is at one path written as something else
+  function : Altered(elem : JsonElement, at : String, path : String, with : String, out : String) ~ Nil {
+    if(at->Equals(path)) {
+      out->Append(with);
+    }
+    else if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+      out->Append('{');
+      names := elem->GetNames();
+      each(i : names) {
+        if(i > 0) {
+          out->Append(',');
+        };
+        out->Append(JsonElement->New(names->Get(i))->ToString());
+        out->Append(':');
+        Altered(elem->Get(names->Get(i)), "{$at}/{$names->Get(i)}", path, with, out);
+      };
+      out->Append('}');
+    }
+    else if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+      out->Append('[');
+      for(i := 0; i < elem->Size(); i += 1;) {
+        if(i > 0) {
+          out->Append(',');
+        };
+        Altered(elem->Get(i), "{$at}/{$i}", path, with, out);
+      };
+      out->Append(']');
+    }
+    else {
+      out->Append(elem->ToString());
+    };
+  }
+
+  function : TestEveryMember() ~ Nil {
+    "-- every member of every event of a tape, made null or another kind of value"->PrintLine();
+    tape := AgentTape->New();
+    recorded := Everything(tape, true);
+    tape->Rewind();
+    replayed := Everything(tape, false);
+    Check("the tape replays as recorded ({$recorded})", replayed->Equals(recorded) & tape->GetMismatch() = Nil & tape->IsDone());
+    text := tape->ToString();
+    wanted := ["\"event\":\"value\"", "\"event\":\"refused\"", "\"event\":\"model\"", "\"event\":\"tool\"", "\"event\":\"end\"",
+      "\"failure\":", "\"calls\":", "\"raw\":", "\"raw_node\":", "\"same_as\":", "\"changed\":", "\"swapped\":", "\"replaced\":",
+      "\"left\":", "\"halted\":", "\"halt\":", "\"halt_before\":", "\"why\":", "\"ran\":", "\"head\":", "\"stop\":"];
+    missing := String->New();
+    each(i : wanted) {
+      if(<>text->Has(wanted[i])) {
+        missing->Append(wanted[i]);
+      };
+    };
+    Check("it holds every kind of event and member {$missing}", missing->Size() = 0);
+
+    lines := text->Split("\n");
+    tried := 0;
+    silent := 0;
+    unnamed := 0;
+    for(n := 1; n < lines->Size(); n += 1;) {
+      if(lines[n]->Trim()->Size() > 0 & <>lines[n]->Has("\"event\":\"sealed\"")) {
+        event := JsonParser->TextToElement(lines[n]);
+        paths := Vector->New()<String>;
+        kinds := Vector->New()<String>;
+        Paths(event, "", paths, kinds);
+        each(p : paths) {
+          kind := kinds->Get(p);
+          # null, and then a value of another kind: text for a number or a flag, a number for
+          # text, a list for an object and an object for a list
+          retyped := "7";
+          if(kind->Equals("number") | kind->Equals("retyped")) {
+            retyped := "\"7\"";
+          }
+          else if(kind->Equals("object")) {
+            retyped := "[]";
+          }
+          else if(kind->Equals("array")) {
+            retyped := "{}";
+          };
+          for(turn := 0; turn < 2; turn += 1;) {
+            line := String->New();
+            put := turn = 0 ? "null" : retyped;
+            Altered(event, "", paths->Get(p), put, line);
+            edited := String->New();
+            each(k : lines) {
+              if(lines[k]->Trim()->Size() > 0) {
+                edited->Append(k = n ? line : lines[k]);
+                edited->Append('\n');
+              };
+            };
+            tried += 1;
+            damaged := AgentTape->Parse(Sealed(edited));
+            if(damaged = Nil) {
+              silent += 1;
+              "    not read: {$line}"->PrintLine();
+            }
+            else {
+              Everything(damaged, false);
+              why := damaged->GetMismatch();
+              # the last step of the path is the member's name or the item's place
+              steps := paths->Get(p)->Split("/");
+              last := steps[steps->Size() - 1];
+              if(why = Nil) {
+                silent += 1;
+                if(silent < 8) {
+                  "    replays: {$paths->Get(p)} as {$put} in {$lines[n]}"->PrintLine();
+                };
+              }
+              else if(<>why->Has("event {$n} of the recording is damaged") | <>why->Has(last)) {
+                unnamed += 1;
+                if(unnamed < 8) {
+                  "    {$paths->Get(p)} as {$put}: {$why}"->PrintLine();
+                };
+              };
+            };
+          };
+        };
+      };
+    };
+    Check("of {$tried} such edits none replays", tried > 250 & silent = 0);
+    Check("and each is reported as damage to that event, naming the member", unnamed = 0);
+  }
+
+  function : TestKeptApart() ~ Nil {
+    "-- what two things share, and what reads alike"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("reuse", "Says which call", Schema(), Reuses->New()));
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("a", "reuse", JsonElement->New(JsonElement->JsonType->OBJECT)));
+    calls->AddBack(AgentToolCall->New("b", "reuse", JsonElement->New(JsonElement->JsonType->OBJECT)));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
+    script->AddBack(AgentReply->Say("done"));
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->Run("go");
+    said := agent->GetConversation()->GetEntries();
+    results := String->New();
+    each(i : said) {
+      results->Append(said->Get(i)->GetText() ?? "");
+      results->Append(' ');
+    };
+    Check("a result keeps what its own call returned", results->Has("first") & results->Has("second"));
+
+    asks := ToolRegistry->New();
+    dangerous := AgentTool->New("t", "A tool", Schema(), Spelled->New());
+    dangerous->SetDangerous(true);
+    asks->Add(dangerous);
+    shared := JsonParser->TextToElement("{\"x\":1}");
+    calls := Vector->New()<AgentToolCall>;
+    calls->AddBack(AgentToolCall->New("a", "t", shared));
+    calls->AddBack(AgentToolCall->New("b", "t", shared));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), asks);
+    live->SetApprover(Splits->New());
+    live->SetBudget(AgentBudget->New()->SetMaxSteps(1));
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(Silent(), asks);
+    replay->SetApprover(Splits->New());
+    replay->SetBudget(AgentBudget->New()->SetMaxSteps(1));
+    replay->SetTape(tape);
+    stop := replay->Run("go")->GetStopReason();
+    Check("a change to shared arguments that a replay cannot make stops it", stop->Equals("replay_mismatch"));
+
+    spaced := AgentTape->New();
+    spaced->Keep("header", "Response: {\"Authorization\":                              [\"bearer qrstuvwxyz\"]}");
+    Check("a header's value far after its name, in prose, is struck", spaced->ToString()->Find("qrstuvwxyz") < 0);
+
+    stored := AgentTape->New();
+    stored->Keep("header", "{\"Authorization\":\"{\\\"very_long_token_description_field\\\":\\\"bearer qwertyuiopas\\\"}\"}");
+    Check("a token in JSON stored as text under the header's name is struck", stored->ToString()->Find("qwertyuiopas") < 0);
+
+    Redactor->Add("123456789012");
+    Check("a number that is a key is not the string that marks one",
+      Schemed("{\"const\":123456789012}", "{\"const\":\"#number 123456789012\"}")->Equals("replay_mismatch"));
+
+    # a number that is a key is recorded as a number, so no string reads as it, whatever it says
+    keyed := "{\"const\":123456789012}";
+    reads := "{\"const\":\"#number [REDACTED]\"}";
+    Check("a number that is a key is not a string that reads as its mask",
+      Schemed(keyed, reads)->Equals("replay_mismatch") & Schemed(keyed, "{\"const\":\"[REDACTED]\"}")->Equals("replay_mismatch")
+      & Schemed(keyed, "{\"const\":\"-0e-15\"}")->Equals("replay_mismatch"));
+    Check("nor the other way around",
+      Schemed(reads, keyed)->Equals("replay_mismatch") & Schemed("{\"const\":\"[REDACTED]\"}", keyed)->Equals("replay_mismatch")
+      & Schemed("{\"const\":\"-0e-15\"}", keyed)->Equals("replay_mismatch"));
+    Check("nor the key written as a string", Schemed(keyed, "{\"const\":\"123456789012\"}")->Equals("replay_mismatch")
+      & Schemed("{\"const\":\"123456789012\"}", keyed)->Equals("replay_mismatch"));
+    Check("nor a list or an object that holds one", Schemed(keyed, "{\"const\":[\"#number [REDACTED]\"]}")->Equals("replay_mismatch")
+      & Schemed(keyed, "{\"const\":{\"#number\":\"[REDACTED]\"}}")->Equals("replay_mismatch"));
+    numbered := "{\"const\":\"#number 123456789012\"}";
+    stringed := "{\"const\":\"#string #number 123456789012\"}";
+    Check("two strings that hold a key and differ beside it are told apart",
+      Schemed(numbered, stringed)->Equals("replay_mismatch") & Schemed(stringed, numbered)->Equals("replay_mismatch"));
+    Check("a digit beside a key in a number is compared",
+      Schemed("{\"const\":9123456789012}", "{\"const\":8123456789012}")->Equals("replay_mismatch")
+      & Schemed("{\"const\":9123456789012}", "{\"const\":1234567890129}")->Equals("replay_mismatch")
+      & Schemed("{\"const\":9123456789012}", keyed)->Equals("replay_mismatch")
+      & Schemed("{\"const\":123456789012.5}", keyed)->Equals("replay_mismatch")
+      & Schemed("{\"const\":-123456789012}", keyed)->Equals("replay_mismatch"));
+    Check("each of them replays as itself", Schemed(keyed, keyed)->Equals("completed") & Schemed(reads, reads)->Equals("completed")
+      & Schemed(numbered, numbered)->Equals("completed") & Schemed(stringed, stringed)->Equals("completed")
+      & Schemed("{\"const\":9123456789012}", "{\"const\":9123456789012}")->Equals("completed")
+      & Schemed("{\"const\":123456789012.5}", "{\"const\":123456789012.5}")->Equals("completed"));
+
+    marks := Recorded(keyed);
+    Check("the recording holds a number in the key's place, and no key",
+      (marks->Has(":-0e-152") | marks->Has(":-0e-153")) & <>marks->Has("#number") & marks->Find("123456789012") < 0);
+    Check("and replays from its text", Reread(marks, keyed)->Equals("completed") & Reread(marks, reads)->Equals("replay_mismatch"));
+    Check("the digits beside a key are recorded, and no key",
+      Recorded("{\"const\":9123456789012}")->Has(":-0e-0915") & Recorded("{\"const\":9123456789012}")->Find("123456789012") < 0);
+
+    # in a call's arguments: what the model asked with, and what the program put in the conversation
+    Check("a number that is a key in a call's arguments comes back as a number", Asked("{\"pin\":123456789012}")->Equals("completed number"));
+    Check("and a string that reads as its mask as that string", Asked("{\"pin\":\"#number [REDACTED]\"}")->Equals("completed #number [REDACTED]"));
+    Check("in arguments the program gave, a number that is a key is not a string that reads as its mask",
+      Seeded("{\"pin\":123456789012}", "{\"pin\":\"#number [REDACTED]\"}")->Equals("replay_mismatch")
+      & Seeded("{\"pin\":\"#number [REDACTED]\"}", "{\"pin\":123456789012}")->Equals("replay_mismatch")
+      & Seeded("{\"pin\":123456789012}", "{\"pin\":\"[REDACTED]\"}")->Equals("replay_mismatch"));
+    Check("and each replays as itself", Seeded("{\"pin\":123456789012}", "{\"pin\":123456789012}")->Equals("completed")
+      & Seeded("{\"pin\":\"#number [REDACTED]\"}", "{\"pin\":\"#number [REDACTED]\"}")->Equals("completed"));
+    # a replay hands the program the mask where the recording handed it the key, so what the
+    # program then builds from it has to compare as it did: a mask reads as the key it stands for
+    Check("a key the model sent, used in the next prompt and in the next schema, replays", Carried(false)->Equals("completed completed"));
+    Check("a number written out like the one a replay handed back is the program's own, and not the key",
+      Carried(true)->Equals("completed replay_mismatch"));
+
+    # a number the program or the model writes as a masked number is written, and is not one
+    zero := "{\"const\":-0e-15}";
+    Check("a number that is a key is not a number written as its mask",
+      Schemed(keyed, zero)->Equals("replay_mismatch") & Schemed(zero, keyed)->Equals("replay_mismatch")
+      & Schemed("{\"const\":9123456789012}", "{\"const\":-0e-0915}")->Equals("replay_mismatch")
+      & Schemed("{\"const\":[1,{\"a\":123456789012}]}", "{\"const\":[1,{\"a\":-0e-15}]}")->Equals("replay_mismatch"));
+    Check("nor is one written as what such a number is recorded as",
+      Schemed(keyed, "{\"const\":-0e-1615}")->Equals("replay_mismatch") & Schemed(zero, "{\"const\":-0e-1615}")->Equals("replay_mismatch")
+      & Schemed("{\"const\":-0e-1615}", "{\"const\":-0e-161615}")->Equals("replay_mismatch"));
+    Check("nor a zero written another way", Schemed(keyed, "{\"const\":0}")->Equals("replay_mismatch")
+      & Schemed(keyed, "{\"const\":-0}")->Equals("replay_mismatch") & Schemed(keyed, "{\"const\":-0E-15}")->Equals("replay_mismatch")
+      & Schemed(zero, "{\"const\":-0}")->Equals("replay_mismatch"));
+    Check("each of them replays as itself", Schemed(zero, zero)->Equals("completed")
+      & Schemed("{\"const\":-0e-1615}", "{\"const\":-0e-1615}")->Equals("completed") & Schemed("{\"const\":-0e-0915}", "{\"const\":-0e-0915}")->Equals("completed"));
+    Check("in arguments the program gave too", Seeded("{\"pin\":123456789012}", "{\"pin\":-0e-15}")->Equals("replay_mismatch")
+      & Seeded("{\"pin\":-0e-15}", "{\"pin\":123456789012}")->Equals("replay_mismatch")
+      & Seeded("{\"pin\":-0e-15}", "{\"pin\":-0e-15}")->Equals("completed"));
+    Check("a number the model wrote that way replays, and a key a tool wrote into its arguments",
+      Asked("{\"pin\":-0e-15}")->Equals("completed number") & Asked("{\"pin\":[-0e-15,123456789012]}")->StartsWith("completed")
+      & Pinned()->Equals("completed number"));
+
+    Check("spelling beside a struck value is compared",
+      Prompted("{\"Authorization\":\"Bearer abc12345\\u0021\"}", "{\"Authorization\":\"Bearer abc12345!\"}")->Equals("replay_mismatch"));
+    Check("and the same spelling replays",
+      Prompted("{\"Authorization\":\"Bearer abc12345\\u0021\"}", "{\"Authorization\":\"Bearer abc12345\\u0021\"}")->Equals("completed"));
+
+    # the text of a mark that the prompt itself holds, right beside a struck value
+    head := "{\"Authorization\":\"";
+    Check("spelling is compared after a mark the prompt holds and a struck value",
+      Prompted("{$head}[REDACTED]Bearer abc12345\\u0021\"}", "{$head}[REDACTED]Bearer abc12345!\"}")->Equals("replay_mismatch"));
+    Check("and after a struck value and a mark the prompt holds",
+      Prompted("{$head}Bearer abc12345[REDACTED]\\u0021\"}", "{$head}Bearer abc12345[REDACTED]!\"}")->Equals("replay_mismatch"));
+    Check("and before both",
+      Prompted("{$head}\\u0021[REDACTED]Bearer abc12345\"}", "{$head}![REDACTED]Bearer abc12345\"}")->Equals("replay_mismatch"));
+    Check("and between two marks the prompt holds, beside two struck values",
+      Prompted("{$head}Bearer abc12345[REDACTED]\\u0021[REDACTED]Bearer qrstuvwxyz\"}", "{$head}Bearer abc12345[REDACTED]![REDACTED]Bearer qrstuvwxyz\"}")->Equals("replay_mismatch"));
+    Check("how the prompt spells its own mark is compared",
+      Prompted("{$head}\\u005bREDACTED]Bearer abc12345\"}", "{$head}[REDACTED]Bearer abc12345\"}")->Equals("replay_mismatch")
+      & Prompted("{$head}Bearer abc12345 \\u005bREDACTED]\"}", "{$head}Bearer abc12345 [REDACTED]\"}")->Equals("replay_mismatch"));
+    inner := "{\"payload\":\"{\\\"Authorization\\\":\\\"[REDACTED]Bearer abcdefghijk";
+    Check("and in JSON that a string holds",
+      Prompted("{$inner}\\u0021\\\"}\"}", "{$inner}!\\\"}\"}")->Equals("replay_mismatch")
+      & Prompted("{$inner}\\\\u0021\\\"}\"}", "{$inner}!\\\"}\"}")->Equals("replay_mismatch"));
+    Check("each of them replays as itself",
+      Prompted("{$head}[REDACTED]Bearer abc12345\\u0021\"}", "{$head}[REDACTED]Bearer abc12345\\u0021\"}")->Equals("completed")
+      & Prompted("{$head}Bearer abc12345[REDACTED]\\u0021\"}", "{$head}Bearer abc12345[REDACTED]\\u0021\"}")->Equals("completed")
+      & Prompted("{$head}\\u0021[REDACTED]Bearer abc12345\"}", "{$head}\\u0021[REDACTED]Bearer abc12345\"}")->Equals("completed")
+      & Prompted("{$head}\\u005bREDACTED]Bearer abc12345\"}", "{$head}\\u005bREDACTED]Bearer abc12345\"}")->Equals("completed")
+      & Prompted("{$inner}\\u0021\\\"}\"}", "{$inner}\\u0021\\\"}\"}")->Equals("completed")
+      & Prompted("{$inner}\\\\u0021\\\"}\"}", "{$inner}\\\\u0021\\\"}\"}")->Equals("completed"));
+    beside := AgentTape->New();
+    beside->Keep("header", "{$head}[REDACTED]Bearer abc12345\\u0021\"} {$head}\\u005bREDACTED]Bearer qrstuvwxyz\"} {$inner}\\u0021\\\"}\"}");
+    Check("and none of the struck values is kept",
+      beside->ToString()->Find("abc12345") < 0 & beside->ToString()->Find("qrstuvwxyz") < 0 & beside->ToString()->Find("abcdefghijk") < 0);
+  }
+
+  function : TestNestedAndShared() ~ Nil {
+    "-- under a header's name, between two secrets, and across replies"->PrintLine();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("strip", "Removes a token", Schema(), Strips->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "strip", "{\"Authorization\":{\"token\":\"bearer abcdefghijk\"}}"));
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    Check("a token under the header's name is struck, also when written over", tape->ToString()->Find("abcdefghijk") < 0);
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetTape(tape);
+    Check("and that recording replays", replay->Run("go")->GetStopReason()->Equals("completed"));
+
+    before := "{\"payload\":\"{\\\"Authorization\\\":\\\"Bearer abcdefghijk\\\",\\\"note\\\":\\\"";
+    after := "\\\",\\\"Authorization\\\":\\\"Bearer qrstuvwxyz\\\"}\"}";
+    escaped := "{$before}\\u0041{$after}";
+    plain := "{$before}A{$after}";
+    Check("spelling between two struck values is compared", Prompted(escaped, plain)->Equals("replay_mismatch"));
+    Check("and the same spelling replays", Prompted(escaped, escaped)->Equals("completed"));
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("mark", "Marks", Schema(), Marks->New(AgentCancel->New())));
+    Check("arguments two replies share are not written by a replay, so it stops", Spread(registry)->Equals("replay_mismatch"));
+  }
+
+  # two replies that ask with one object, recorded and replayed
+  function : Spread(unused : ToolRegistry) ~ String {
+    token := AgentCancel->New();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("mark", "Marks", Schema(), Marks->New(token)));
+    shared := JsonElement->New(JsonElement->JsonType->OBJECT);
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(Twice(shared)), registry);
+    live->SetCancel(token);
+    live->SetTape(tape);
+    live->Run("go");
+    tape->Rewind();
+    replay := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    replay->SetTape(tape);
+    return replay->Run("go")->GetStopReason();
+  }
+
+  function : Twice(shared : JsonElement) ~ Vector<AgentReply> {
+    script := Vector->New()<AgentReply>;
+    each(i : 2) {
+      calls := Vector->New()<AgentToolCall>;
+      calls->AddBack(AgentToolCall->New("c{$i}", "mark", shared));
+      script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
+    };
+    return script;
+  }
+
+  function : TestDeeperSecrets() ~ Nil {
+    "-- a key at two depths of escaping, and text beside one"->PrintLine();
+    Redactor->Add("examplepassword");
+    tape := AgentTape->New();
+    tape->Keep("credentials", "{\"a\":\"\\u0065xamplepassword\",\"b\":\"{\\\"key\\\":\\\"\\\\u0065xamplepassword\\\"}\"}");
+    text := tape->ToString();
+    Check("neither depth is kept", text->Find("xamplepassword") < 0 & text->Has("[REDACTED:"));
+
+    spelled := "Credential: {\"key\":\"\\u0065xamplepassword\"}";
+    literal := "Print the literal notation \\u0041. {$spelled}";
+    plain := "Print the literal notation A. {$spelled}";
+    Check("the same prompt replays", Prompted(literal, literal)->Equals("completed"));
+    Check("text beside a key is compared as written", Prompted(literal, plain)->Equals("replay_mismatch"));
+
+    altered := AgentTape->Parse(Sealed(Marked(Nil)->ToString()->ReplaceAll("\"status\":\"ok\"", "\"status\":\"bogus\"")));
+    Check("a status that is none is damage", altered <> Nil & Remarked(altered, Nil)->Equals("replay_mismatch") & (altered->GetMismatch() ?? "")->Has("damaged"));
+  }
+
+  # a run refused by a scope, then one that runs: the replay has to see both
+  function : TestRefusedRun() ~ Nil {
+    "-- a run a scope refused"->PrintLine();
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Say("done"));
+    tape := AgentTape->New();
+    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live->SetTape(tape);
+    # its one step goes to another agent
+    spent := AgentScope->New()->SetMaxSteps(1);
+    unrelated := Vector->New()<AgentReply>;
+    unrelated->AddBack(AgentReply->Say("first"));
+    spent->RunAgent(Agent->New(ScriptedBackend->New(unrelated), ToolRegistry->New()), "go");
+    first := spent->RunAgent(live, "go")->GetStopReason();
+    second := live->Run("go")->GetStopReason();
+    Check("recorded as refused, then run", first->Equals("budget_steps") & second->Equals("completed"));
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    first := replay->Run("go")->GetStopReason();
+    second := replay->Run("go")->GetStopReason();
+    Check("replayed the same way", first->Equals("budget_steps") & second->Equals("completed") & tape->GetMismatch() = Nil);
+
+    altered := AgentTape->Parse(Sealed(tape->ToString()->ReplaceAll("\"stop\":\"budget_steps\"", "\"stop\":\"fine\"")));
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(altered);
+    Check("a reason that is none is damage", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
+
+    tape->Rewind();
+    replay := Agent->New(Silent(), ToolRegistry->New());
+    replay->SetTape(tape);
+    through := AgentScope->New();
+    first := through->RunAgent(replay, "go")->GetStopReason();
+    second := through->RunAgent(replay, "go")->GetStopReason();
+    Check("and the same through a scope", first->Equals("budget_steps") & second->Equals("completed") & tape->GetMismatch() = Nil);
+  }
+
+  function : TestToolAndSink() ~ Nil {
+    "-- a tool and a sink that change one call"->PrintLine();
+    Check("cannot be replayed, and says so", Remarked(Changed("new"), "new")->Equals("replay_mismatch"));
+    Check("the tool alone can", Remarked(Changed(Nil), Nil)->Equals("completed"));
+  }
+
+  # as Marked, with a tool that also writes into its arguments
+  function : Changed(mark : String) ~ AgentTape {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    if(mark <> Nil) {
+      agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
+    };
+    agent->SetTape(tape);
+    agent->Run("go");
+    return tape;
+  }
+
+  function : Kept(secret : String, value : String) ~ String {
+    Redactor->Add(secret);
+    tape := AgentTape->New();
+    tape->Keep("value", value);
+    return tape->ToString();
+  }
+
+  function : TestEveryEscape() ~ Nil {
+    "-- control escapes, deep wrapping, numbers and versions"->PrintLine();
+    text := Kept("abc\ndefghij", "{\"k\":\"\\u0061bc\\ndefghij\"}");
+    Check("a key behind a newline escape", text->Find("defghij") < 0);
+    text := Kept("tab\tkey-0123456", "{\"k\":\"\\u0074ab\\tkey-0123456\"}");
+    Check("and behind a tab escape", text->Find("key-0123456") < 0);
+    # past U+FFFF on every platform, whatever a string stores it as
+    emoji := String->FromCodePoint(0x1F600);
+    text := Kept("face-{$emoji}-secret", "{\"k\":\"\\u0066ace-\\ud83d\\ude00-secret\"}");
+    Check("and past U+FFFF, spelled as a pair", text->Find("-secret") < 0);
+
+    deep := String->New("\\u0065xamplepassword");
+    each(i : 24) {
+      deep := deep->ReplaceAll("\\", "\\u005c");
+    };
+    text := Kept("examplepassword", deep);
+    Check("twenty-five levels down", text->Find("xamplepassword") < 0 & text->Has("[REDACTED:"));
+    deep := String->New("\\u0041");
+    each(i : 90) {
+      deep := deep->ReplaceAll("\\", "\\u005c");
+    };
+    text := Kept("examplepassword", deep);
+    Check("and is left as it is where no key is", text->Has("u005c") & text->Find("[REDACTED]") < 0);
+    Check("so two such prompts still differ", Prompted("Approve {$deep}", "Reject {$deep}")->Equals("replay_mismatch"));
+
+    Redactor->Add("prefix1234");
+    text := Kept("prefix1234PRIVATE_SUFFIX", "prefix1234PRIVATE_SUFFIX");
+    Check("a key that holds another is masked whole", text->Find("PRIVATE") < 0);
+    Redactor->Add("abcdefgh-over");
+    text := Kept("over-ijklmnop", "abcdefgh-over-ijklmnop");
+    Check("and keys that run into each other", text->Find("ijklmnop") < 0 & text->Find("abcdefgh") < 0);
+    text := Kept("abc\ufffdsecret123", "{\"k\":\"\\u0061bc\\ud800secret123\"}");
+    Check("an unpaired surrogate is what the parser reads", text->Find("secret123") < 0);
+
+    Redactor->Add("examplepassword");
+    tape := AgentTape->New();
+    tape->Keep("\\u0065xamplepassword", "v");
+    tape->Rewind();
+    Check("a kept name compares as it was masked", tape->Keep("\\u0065xamplepassword", "w")->Equals("v") & tape->GetMismatch() = Nil);
+
+    Redactor->Add("123456789012");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("e", "escaped", "{\"zone\":\"a\",\"pin\":123456789012}"));
+    script->AddBack(AgentReply->Say("read"));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    agent->Run("go");
+    Check("a number that is a key is masked", tape->ToString()->Find("123456789012") < 0);
+    Check("and the recording still replays", Remarked(tape, Nil)->Equals("completed"));
+
+    Check("a version with a fraction", AgentTape->Parse("{\"event\":\"tape\",\"version\":1.5}\n") = Nil);
+  }
+
+  function : TestQuotedSecret() ~ Nil {
+    "-- an escaped key in a bare string, and after other text"->PrintLine();
+    Redactor->Add("examplepassword");
+    tape := AgentTape->New();
+    tape->Keep("quoted", "\"\\u0065xamplepassword\"");
+    tape->Keep("prose", "it said {\"a\":\"\\u0065xamplepassword\"} twice");
+    tape->Keep("plain", "a\\u0041b");
+    text := tape->ToString();
+    Check("both are masked", text->Find("xamplepassword") < 0);
+    Check("text with no key keeps its escapes", text->Has("u0041b"));
+  }
+
+  function : TestDamaged() ~ Nil {
+    "-- files that are not tapes"->PrintLine();
+    Check("no file", AgentTape->Load("no-such-file.tape") = Nil);
+    Check("not a tape", AgentTape->Parse("hello") = Nil & AgentTape->Parse("{\"a\":1}") = Nil);
+    Check("a later version", AgentTape->Parse(Sealed("{\"event\":\"tape\",\"salt\":\"00000000000000000000000000000000\",\"version\":3}\n")) = Nil);
+    empty := AgentTape->Parse(Sealed("{\"event\":\"tape\",\"version\":1}\n"));
+    Check("an empty tape", empty <> Nil);
+    agent := Agent->New(Silent(), ToolRegistry->New());
+    agent->SetTape(empty);
+    result := agent->Run("a");
+    Check("replaying it stops", result->GetStopReason()->Equals("replay_mismatch"));
+
+    head := "\"head\":\"{\\\"tools\\\":[]}\"";
+    Damaged("{\"event\":\"model\",{$head},\"from\":0,\"added\":[null],\"text\":\"x\"}", "a null message", "damaged");
+    Damaged("{\"event\":\"model\",{$head},\"from\":0,\"added\":[1],\"text\":\"x\"}", "a number for a message", "damaged");
+    Damaged("{\"event\":\"model\",\"from\":0,\"added\":[]}", "no head", "system prompt or the tools differ");
+    Damaged("{\"event\":\"model\",{$head},\"from\":9,\"added\":[]}", "more messages than there are", "damaged");
+    Damaged("{\"event\":\"model\",{$head},\"from\":0,\"added\":[\"{\\\"role\\\":\\\"user\\\",\\\"text\\\":\\\"a\\\"}\"],\"calls\":[{}]}", "a call with no name", "damaged");
+    said := "\"from\":0,\"added\":[\"{\\\"role\\\":\\\"user\\\",\\\"text\\\":\\\"a\\\"}\"]";
+    counts := "\"input_tokens\":1,\"output_tokens\":1,\"provider\":\"scripted\"";
+    Damaged("{\"event\":\"model\",{$head},{$said},{$counts}}", "a reply with no text", "damaged");
+    Damaged("{\"event\":\"model\",{$head},{$said},\"text\":\"x\"}", "a reply with no token counts", "damaged");
+    Damaged("{\"event\":\"model\",{$head},{$said},{$counts},\"text\":\"x\",\"raw\":\"{oops\"}", "a raw reply that is not JSON", "damaged");
+    shared := "\"text\":\"\",\"calls\":[{\"id\":\"a\",\"name\":\"x\",\"arguments\":\"{}\",";
+    Damaged("{\"event\":\"model\",{$head},{$said},{$counts},{$shared}\"same_as\":\"invalid\"}]}", "a shared call that is not a number", "damaged");
+    Damaged("{\"event\":\"model\",{$head},{$said},{$counts},{$shared}\"raw_node\":-1}]}", "a shared part below zero", "damaged");
+    Damaged("{\"event\":\"model\",{$head},{$said},{$counts},{$shared}\"same_as\":0}]}", "a call shared with itself", "damaged");
+    Damaged("{\"event\":\"model\",{$head},{$said},{$counts},\"raw\":\"{}\",{$shared}\"raw_node\":999999}]}", "a shared part past the raw reply", "damaged");
+    Damaged("{\"event\":5}", "an event of no kind", "event 1 of the recording is damaged: 'event' is not a string");
+    Damaged("{}", "an empty event", "event 1 of the recording is damaged: it has no 'event'");
+  }
+}

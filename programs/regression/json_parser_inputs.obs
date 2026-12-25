@@ -1,0 +1,170 @@
+#~
+Every way into Data.JSON.JsonParser reads all of its input or none of it.
+
+- JsonParser->New(Char[]) turned the characters into a String with Char[]->ToString(), which ends at the
+  first NUL: `{}`, a NUL and `x` was read as `{}`. The Byte[] constructor refused the same input.
+- A String can hold a NUL too, and one in a comment, or in a string read leniently, was let by.
+- An unpaired surrogate is no character. A String or a Char[] that holds one is refused, as the bytes
+  that spell one are; an escape that spells one is still read as U+FFFD.
+- IsValidText(bytes, size) said true for a negative size, and a size over the array's ended the program.
+~#
+
+use Data.JSON;
+
+class JsonParserInputs {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(ok : Bool, name : String) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# the template's characters, with 'code' where '@' stands
+	function : Chars(template : String, code : Int) ~ Char[] {
+		out := template->ToCharArray();
+		each(i : out) {
+			if(out[i] = '@') {
+				out[i] := code->As(Char);
+			};
+		};
+		return out;
+	}
+
+	# a String of those characters: Append(Char[], offset, length) keeps a NUL
+	function : Text(chars : Char[]) ~ String {
+		text := String->New();
+		text->Append(chars, 0, chars->Size());
+		return text;
+	}
+
+	function : Bytes(chars : Char[]) ~ Byte[] {
+		out := Byte->New[chars->Size()];
+		each(i : chars) {
+			code := chars[i]->As(Int);
+			out[i] := code->As(Byte);
+		};
+		return out;
+	}
+
+	function : Refused(parser : JsonParser, name : String) ~ Nil {
+		Check(<>parser->Parse() & parser->GetRoot() = Nil, "{$name} is refused");
+		Check(parser->GetError() <> Nil, "{$name}: the error says why");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+
+		Zero();
+		Surrogates();
+		Plain();
+		Sizes();
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} JSON input checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: JSON parser inputs ({$@checks} checks)"->PrintLine();
+	}
+
+	function : Zero() ~ Nil {
+		templates := ["{}@x", "{}@", "@{}", "{@}", "[1@2]", "[1,@2]", "12@34", "[\"a@b\"]", "{\"a@\":1}", "[tr@ue]",
+			"// c@\n{}", "{} // c@", "{} // c@d\n", "[1] @ {\"error\":1}", "@", "[\"\\u00@41\"]"];
+		each(i : templates) {
+			name := templates[i];
+			chars := Chars(name, 0);
+			Refused(JsonParser->New(chars), "Char[] {$name}");
+			Refused(JsonParser->New(Text(chars)), "String {$name}");
+			Refused(JsonParser->New(Bytes(chars)), "Byte[] {$name}");
+			Refused(JsonParser->New(chars)->AllowControlCharacters(true), "lenient Char[] {$name}");
+			Refused(JsonParser->New(Text(chars))->AllowControlCharacters(true), "lenient String {$name}");
+			Check(JsonParser->TextToElement(Text(chars)) = Nil, "TextToElement {$name}");
+			Check(JsonParser->TextToElementLenient(Text(chars)) = Nil, "TextToElementLenient {$name}");
+			Check(JsonParser->BytesToElement(Bytes(chars)) = Nil, "BytesToElement {$name}");
+			Check(JsonParser->BytesToText(Bytes(chars)) = Nil, "BytesToText {$name}");
+		};
+	}
+
+	function : Surrogates() ~ Nil {
+		templates := ["[\"@\"]", "[\"a@b\"]", "{\"@\":1}", "[1] // @", "@[1]"];
+		codes := [0xD800, 0xDBFF, 0xDC00, 0xDFFF];
+		each(i : templates) {
+			each(j : codes) {
+				name := templates[i];
+				code := codes[j];
+				chars := Chars(name, code);
+				Refused(JsonParser->New(chars), "Char[] {$name} with {$code}");
+				Refused(JsonParser->New(Text(chars)), "String {$name} with {$code}");
+			};
+		};
+
+		# two halves in the wrong order are not a pair
+		chars := "[\"@@\"]"->ToCharArray();
+		chars[2] := 0xDC00->As(Char);
+		chars[3] := 0xD800->As(Char);
+		Refused(JsonParser->New(chars), "a pair the wrong way round");
+
+		# a character outside the BMP, however the platform stores it, and the escapes of one and of a half
+		text := "[\"";
+		text->Append(String->FromCodePoint(0x1F600));
+		text->Append("\"]");
+		each(i : 2) {
+			parser := i = 0 ? JsonParser->New(text) : JsonParser->New(text->ToCharArray());
+			read := parser->Parse();
+			Check(read, "a character outside the BMP is read, {$i}");
+			if(read) {
+				Check(parser->GetRoot()->Get(0)->GetValue()->Equals(String->FromCodePoint(0x1F600)), "and is the one given, {$i}");
+			};
+		};
+		escaped := JsonParser->TextToElement("[\"\\ud83d\\ude00\",\"\\ud800\"]");
+		Check(escaped <> Nil, "the escapes of a pair and of a half are read");
+		if(escaped <> Nil) {
+			Check(escaped->Get(0)->GetValue()->Equals(String->FromCodePoint(0x1F600)), "the pair is one character");
+			Check(escaped->Get(1)->GetValue()->Equals(String->FromCodePoint(0xFFFD)), "the half is U+FFFD");
+		};
+	}
+
+	# what was read before still is
+	function : Plain() ~ Nil {
+		documents := ["{}", " [1, 2.5e3] ", "\n{\"a\":\"\u00e9\u20ac\"}\r\n", "\"x\"", "42", "// c\n[true]", "[\u000c 1\u000b]", "\u00a0[1]\u3000", "[\"\\u0000\"]"];
+		wants := ["{}", "[1,2.5e3]", "{\"a\":\"\\u00e9\\u20ac\"}", "\"x\"", "42", "[true]", "[1]", "[1]", "[\"\\u0000\"]"];
+		each(i : documents) {
+			parser := JsonParser->New(documents[i]->ToCharArray());
+			Check(parser->Parse(), "Char[] case {$i} is read");
+			if(parser->GetRoot() <> Nil) {
+				Check(parser->GetRoot()->ToString()->Equals(wants[i]), "Char[] case {$i} is what was written");
+			};
+			Check(JsonParser->TextToElement(documents[i]) <> Nil, "String case {$i} is read");
+		};
+
+		empty := Char->New[0];
+		none : Char[];
+		Check(<>JsonParser->New(empty)->Parse(), "no characters are no document");
+		Check(<>JsonParser->New(none)->Parse(), "Nil is no document");
+	}
+
+	function : Sizes() ~ Nil {
+		bytes := "{}\u00e9"->ToByteArray();
+		Check(JsonParser->IsValidText(bytes, 0), "no bytes are text");
+		Check(JsonParser->IsValidText(bytes, 2), "two of the bytes");
+		Check(<>JsonParser->IsValidText(bytes, 3), "half a character");
+		Check(JsonParser->IsValidText(bytes, 4), "all of the bytes");
+
+		empty := Byte->New[0];
+		none : Byte[];
+		Check(JsonParser->IsValidText(empty, 0), "an empty array");
+		Check(JsonParser->IsValidText(none, 0), "Nil and 0");
+		Check(<>JsonParser->IsValidText(bytes, -1), "a negative size");
+		Check(<>JsonParser->IsValidText(none, 1), "a size and no array");
+		Check(JsonParser->BytesToText(none)->IsEmpty() & JsonParser->BytesToText(empty)->IsEmpty(), "no bytes are an empty text");
+		Check(JsonParser->BytesToElement(none) = Nil & JsonParser->BytesToElement(empty) = Nil, "and no document");
+
+		# last: these ended the program
+		Check(<>JsonParser->IsValidText(bytes, 5), "one byte more than there are");
+		Check(<>JsonParser->IsValidText(empty, 1), "one byte of an empty array");
+	}
+}

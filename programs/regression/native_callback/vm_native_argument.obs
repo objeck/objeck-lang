@@ -1,0 +1,136 @@
+#~
+Fixture for run_vm_flag_tests.py section 20: gives every argument helper of lib_api.h (each
+case of callback_argument in callback_lib.cpp) an object of every class. The helper reads
+those of its own class, and a class below it, and every other one is a runtime error.
+~#
+use System.API;
+
+class Thing {
+	@number : Int;
+	New(number : Int) { @number := number; }
+}
+
+class SmallThing from Thing {
+	@more : Int;
+	New(number : Int) { Parent(number); }
+}
+
+class OtherThing {
+	@number : Int;
+	New(number : Int) { @number := number; }
+}
+
+class NoFields {
+	New() {}
+}
+
+class MyInt from IntRef {
+	New(number : Int) { Parent(number); }
+}
+
+class VmNativeArgument {
+	@lib : static : DllProxy;
+	@wrong : static : Int;
+
+	function : Object(which : Int) ~ Base {
+		select(which) {
+			label 0: { return IntRef->New(42); }
+			label 1: { return FloatRef->New(42.0); }
+			label 2: { return BoolRef->New(true); }
+			label 3: { return CharRef->New('*'); }
+			label 4: { return ByteRef->New(42); }
+			label 5: { return "four"; }
+			label 6: { return IntArrayRef->New(Int->New[3]); }
+			label 7: { return FloatArrayRef->New(Float->New[3]); }
+			label 8: { return BoolArrayRef->New(Bool->New[3]); }
+			label 9: { return CharArrayRef->New("abc"->ToCharArray()); }
+			label 10: { return ByteArrayRef->New(Byte->New[3]); }
+			label 11: { return StringArrayRef->New(["a", "b", "c"]); }
+			label 12: { return Thing->New(42); }
+			label 13: { return SmallThing->New(42); }
+			label 14: { return OtherThing->New(42); }
+			label 15: { return NoFields->New(); }
+			label 16: { return MyInt->New(42); }
+			other: { return Nil; }
+		};
+	}
+
+	# what the helper reads from the object, or -1 where that is an error
+	function : Expected(helper : Int, which : Int) ~ Int {
+		if(helper >= 15) {
+			return which = helper - 15 | (helper = 15 & which = 16) ? 1 : -1;
+		};
+		if(which = 17) {
+			# Nil: no text and no array, but no number either
+			if(helper >= 6 & helper <= 12) { return 0; };
+			return helper = 13 ? 100 : -1;
+		};
+		if(helper = 0 & which = 16) { return 42; };
+		if(helper = 12) { return which >= 6 & which <= 11 ? 3 : -1; };
+		if(helper = 13 | helper = 14) { return which = 12 | which = 13 ? 42 : -1; };
+		if(helper <> which) { return -1; };
+		if(helper = 2) { return 1; };
+		if(helper = 5) { return 4; };
+		return helper >= 6 ? 3 : 42;
+	}
+
+	New() {}
+
+	method : public : Call(args : Base[]) ~ Nil {
+		@lib->CallFunction("callback_argument", args);
+	}
+
+	function : Check(helper : Int, which : Int) ~ Nil {
+		result := IntRef->New(-1);
+		object := Object(which);
+		args := Base->New[3];
+		args[0] := result;
+		args[1] := IntRef->New(helper);
+		args[2] := object;
+		Runtime->ClearError();
+		caller := VmNativeArgument->New();
+		caller?->Call(args);
+		error := Runtime->GetError();
+		expected := Expected(helper, which);
+		good := false;
+		if(expected < 0) {
+			good := error <> Nil & error->StartsWith("Invalid argument 2 of a native library function: '");
+		}
+		else {
+			good := error = Nil & result->Get() = expected;
+			if(helper = 15) { good := good & object->As(IntRef)->Get() = 7; }
+			else if(helper = 16) { good := good & object->As(FloatRef)->Get() = 7.0; }
+			else if(helper = 17) { good := good & object->As(BoolRef)->Get(); }
+			else if(helper = 18) { good := good & object->As(CharRef)->Get() = '7'; }
+			else if(helper = 19) { good := good & object->As(ByteRef)->Get() = 7; };
+		};
+		if(<>good) {
+			value := result->Get();
+			"FAIL: helper {$helper}, object {$which}: value {$value}, expected {$expected}, error {$error}"->PrintLine();
+			@wrong += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@lib := DllProxy->New(args[0]);
+		if(args->Size() > 1) {
+			# an error nothing recovers
+			last := Base->New[3];
+			last[0] := IntRef->New();
+			last[1] := IntRef->New(5);
+			last[2] := IntRef->New(0x4141414141);
+			VmNativeArgument->New()->Call(last);
+			"still running"->PrintLine();
+			return;
+		};
+		for(round := 0; round < 60; round += 1;) {
+			for(helper := 0; helper < 20; helper += 1;) {
+				# (Nil gives the helper for text nothing to measure: the library would read it)
+				for(which := 0; which < (helper = 5 ? 17 : 18); which += 1;) {
+					Check(helper, which);
+				};
+			};
+		};
+		"arguments done, wrong {$@wrong}"->PrintLine();
+	}
+}

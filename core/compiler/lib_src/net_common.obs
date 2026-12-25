@@ -678,6 +678,1541 @@ bundle Web.HTTP {
 	}
 
 	class WebCommon {
+		# whether the text of a reply to a request that was refused for want of money, or of a quota that does not
+		# come back by waiting: a retry would only be refused again, and spends a request.
+		# A body that is JSON is read as JSON: its "code", "type" or "status", at the top (or in each object of a
+		# top array) or in its "error" object (or "errors" list), is one of the words insufficient_quota,
+		# credit_balance_exhausted or spend_limit_exceeded, in whatever case and however the JSON spells it
+		# (insufficient\u005fquota is the same word). A body that merely MENTIONS a word, in a message or in a member
+		# that is not one of those, is not such a refusal. Only a body that is not JSON is searched as text.
+		#~
+		@hidden
+		~#
+		function : IsBillingError(text : String) ~ Bool {
+			if(text = Nil) {
+				return false;
+			};
+
+			if(IsWellFormedJson(text)) {
+				return HoldsBillingCode(text);
+			};
+
+			lower := text->ToLower();
+			return lower->Find("insufficient_quota") > -1 | lower->Find("credit_balance_exhausted") > -1 |
+				lower->Find("spend_limit_exceeded") > -1;
+		}
+
+		# whether a word (decoded, in lower case) is one that says the money or the quota is gone
+		function : private : IsBillingWord(word : String) ~ Bool {
+			return word->Equals("insufficient_quota") | word->Equals("credit_balance_exhausted") | word->Equals("spend_limit_exceeded");
+		}
+
+		# the string whose opening quote is at 'start' (the text is well formed JSON), with its escapes undone and
+		# in lower case; a character past ASCII is kept as a '?', which no word has
+		function : private : DecodedWord(text : String, start : Int, end : Int) ~ String {
+			word := "";
+			i := start + 1;
+			while(i < end - 1) {
+				c := text->Get(i);
+				if(c = '\\') {
+					next := text->Get(i + 1);
+					if(next = 'u') {
+						value := 0;
+						for(k := 0; k < 4; k += 1;) {
+							digit := text->Get(i + 2 + k);
+							value *= 16;
+							if(digit >= '0' & digit <= '9') {
+								value += digit->As(Int) - '0'->As(Int);
+							}
+							else if(digit >= 'a' & digit <= 'f') {
+								value += digit->As(Int) - 'a'->As(Int) + 10;
+							}
+							else {
+								value += digit->As(Int) - 'A'->As(Int) + 10;
+							};
+						};
+						word += value > 0 & value < 128 ? value->As(Char) : '?';
+						i += 6;
+					}
+					else {
+						word += next = 'n' ? '\n' : (next = 't' ? '\t' : (next = 'r' ? '\r' : (next = 'b' | next = 'f' ? '?' : next)));
+						i += 2;
+					};
+				}
+				else {
+					word += c;
+					i += 1;
+				};
+			};
+
+			return word->ToLower();
+		}
+
+		# whether well formed JSON holds a billing word as the "code", "type" or "status" of an error: an object at the
+		# top, or in a top array, or the "error" (or an "errors" list) of one. It does not recurse
+		function : private : HoldsBillingCode(text : String) ~ Bool {
+			size := text->Size();
+			# per container: 1 an object, 2 an array; whether it may hold the error; the member name now being read;
+			# whether a name is what comes next
+			kinds := Int->New[256];
+			trusted := Bool->New[256];
+			names := String->New[256];
+			wants_name := Bool->New[256];
+			depth := 0;
+			i := 0;
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '{' | c = '[') {
+					if(depth >= 256) {
+						return false;
+					};
+					may := depth = 0;
+					if(depth > 0) {
+						if(kinds[depth - 1] = 2) {
+							may := trusted[depth - 1];
+						}
+						else if(trusted[depth - 1]) {
+							may := names[depth - 1] <> Nil & (names[depth - 1]->Equals("error") | names[depth - 1]->Equals("errors"));
+						};
+					};
+					kinds[depth] := c = '{' ? 1 : 2;
+					trusted[depth] := may;
+					names[depth] := Nil;
+					wants_name[depth] := c = '{';
+					depth += 1;
+					i += 1;
+				}
+				else if(c = '}' | c = ']') {
+					depth -= 1;
+					i += 1;
+				}
+				else if(c = ':') {
+					wants_name[depth - 1] := false;
+					i += 1;
+				}
+				else if(c = ',') {
+					wants_name[depth - 1] := kinds[depth - 1] = 1;
+					i += 1;
+				}
+				else if(c = '"') {
+					end := EndOfJsonString(text, i);
+					if(depth > 0) {
+						if(kinds[depth - 1] = 1) {
+							if(wants_name[depth - 1]) {
+								names[depth - 1] := DecodedWord(text, i, end);
+							}
+							else if(trusted[depth - 1] & names[depth - 1] <> Nil) {
+								if((names[depth - 1]->Equals("code") | names[depth - 1]->Equals("type") | names[depth - 1]->Equals("status")) &
+										IsBillingWord(DecodedWord(text, i, end))) {
+									return true;
+								};
+							};
+						};
+					};
+					i := end;
+				}
+				else {
+					i += 1;
+				};
+			};
+
+			return false;
+		}
+
+		# whether a reply is a refusal of that kind (see IsBillingError)
+		#~
+		@hidden
+		~#
+		function : IsBillingResponse(response : Response) ~ Bool {
+			if(response = Nil) {
+				return false;
+			};
+
+			content := response->GetContent();
+			if(content = Nil) {
+				return false;
+			};
+
+			return IsBillingError(content->ToString());
+		}
+
+		# text with a key of one to three characters struck where it stands as a word of its own: struck wherever
+		# it is spelled, it would cut up ordinary words. A quoted string is judged as it reads, with its JSON and
+		# percent escapes undone, so a key spelled with escapes is found. A longer key is StrikeJson's, and the
+		# text is left as it is
+		#~
+		@hidden
+		~#
+		function : StrikeShortKey(text : String, key : String) ~ String {
+			if(text = Nil | key = Nil | key->Size() < 1 | key->Size() > 3) {
+				return text;
+			};
+			if(text->Find(key) < 0 & text->Find('\\') < 0 & text->Find('%') < 0) {
+				return text;
+			};
+
+			out := String->New();
+			size := text->Size();
+			begin := 0;
+			i := 0;
+			while(i < size) {
+				end := -1;
+				if(text->Get(i) = '"') {
+					end := EndOfJsonString(text, i);
+				};
+				if(end > i + 1) {
+					if(text->Get(end - 1) = '"') {
+						out->Append(StrikeKeyWords(text->SubString(begin, i - begin), key));
+						out->Append(StrikeShortToken(text->SubString(i, end - i), key));
+						begin := end;
+						i := end;
+					}
+					else {
+						i += 1;
+					};
+				}
+				else {
+					i += 1;
+				};
+			};
+			out->Append(StrikeKeyWords(text->SubString(begin, size - begin), key));
+
+			return out->ToString();
+		}
+
+		# a quoted string, rewritten only when what it says holds the key as a word
+		function : private : StrikeShortToken(token : String, key : String) ~ String {
+			raw := token->SubString(1, token->Size() - 2);
+			value := DecodedString(raw);
+			struck := StrikeKeyWords(value, key);
+			if(struck->Equals(value) & value->Find('%') > -1) {
+				plain := Web.HTTP.Url->DecodePath(value);
+				if(plain <> Nil) {
+					value := plain;
+					struck := StrikeKeyWords(value, key);
+				};
+			};
+			if(struck->Equals(value)) {
+				return token;
+			};
+
+			return "\"" + EncodedString(struck) + "\"";
+		}
+
+		function : private : StrikeKeyWords(text : String, key : String) ~ String {
+			if(text->Find(key) < 0) {
+				return text;
+			};
+
+			out := String->New();
+			size := text->Size();
+			length := key->Size();
+			pos := 0;
+			while(pos < size) {
+				found := pos + length <= size;
+				if(found) {
+					found := key->Equals(text->SubString(pos, length));
+				};
+				if(found & pos > 0) {
+					found := <>IsKeyWordChar(text->Get(pos - 1));
+				};
+				if(found & pos + length < size) {
+					found := <>IsKeyWordChar(text->Get(pos + length));
+				};
+
+				if(found) {
+					out->Append("[redacted]");
+					pos += length;
+				}
+				else {
+					out->Append(text->Get(pos));
+					pos += 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		function : private : IsKeyWordChar(c : Char) ~ Bool {
+			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9');
+		}
+
+		# text with a secret struck out of it, as StrikeSpelled does, but a JSON document stays one: the secret is
+		# looked for in each string of it (a name or a value) after the string's escapes are undone, and only a string
+		# that holds it is written again, so the rest of the document is exactly as it was and reads back as the same
+		# values. A stream's line, "data: {...}", is a document after its prefix, and each line of a text that is
+		# lines is read so. Anything that is not JSON is struck as StrikeSpelled strikes it.
+		#~
+		@hidden
+		~#
+		function : StrikeJson(text : String, secret : String) ~ String {
+			if(text = Nil | secret = Nil | secret->Size() = 0) {
+				return text;
+			};
+			if(text->Find(secret) < 0 & text->Find('\\') < 0 & text->Find('%') < 0) {
+				return text;
+			};
+
+			if(IsWellFormedJson(text)) {
+				return StrikeDocument(text, secret);
+			};
+			if(text->Find('\n') < 0) {
+				return StrikeLine(text, secret);
+			};
+
+			out := String->New();
+			size := text->Size();
+			begin := 0;
+			for(i := 0; i <= size; i += 1;) {
+				if(i = size | text->Get(i) = '\n') {
+					out->Append(StrikeLine(text->SubString(begin, i - begin), secret));
+					if(i < size) {
+						out->Append('\n');
+					};
+					begin := i + 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# one line: a document, or a document after "data:", or text
+		function : private : StrikeLine(line : String, secret : String) ~ String {
+			size := line->Size();
+			at := 0;
+			while(at < size & (line->Get(at) = ' ' | line->Get(at) = '\t')) {
+				at += 1;
+			};
+			if(at < size) {
+				rest := line->SubString(at, size - at);
+				if(rest->StartsWith("data:")) {
+					at += 5;
+					while(at < size & line->Get(at) = ' ') {
+						at += 1;
+					};
+					body := line->SubString(at, size - at);
+					if(IsWellFormedJson(body)) {
+						return line->SubString(0, at) + StrikeDocument(body, secret);
+					};
+					return line->SubString(0, at) + StrikeSpelled(body, secret);
+				};
+			};
+			if(IsWellFormedJson(line)) {
+				return StrikeDocument(line, secret);
+			};
+
+			return StrikeSpelled(line, secret);
+		}
+
+		# a well formed document with the secret out of each of its strings, and out of a number or a word that holds it
+		function : private : StrikeDocument(text : String, secret : String) ~ String {
+			out := String->New();
+			size := text->Size();
+			i := 0;
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '"') {
+					end := EndOfJsonString(text, i);
+					if(end <= i) {
+						end := i + 1;
+					};
+					token := text->SubString(i, end - i);
+					# the member that says a reply failed keeps its name, whatever the secret is: struck, a
+					# failure would read as a success
+					if(NamesError(token, text, end)) {
+						out->Append(token);
+					}
+					else {
+						out->Append(StrikeToken(token, secret));
+					};
+					i := end;
+				}
+				else if(c = '-' | IsDigit(c) | c = 't' | c = 'f' | c = 'n') {
+					end := EndOfJsonLiteral(text, i);
+					if(end <= i) {
+						end := i + 1;
+					};
+					literal := text->SubString(i, end - i);
+					if(literal->Find(secret) > -1) {
+						out->Append("\"[redacted]\"");
+					}
+					else {
+						out->Append(literal);
+					};
+					i := end;
+				}
+				else {
+					out->Append(c);
+					i += 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# whether a string token is the member name 'error': it decodes to that word and a colon follows it
+		function : private : NamesError(token : String, text : String, end : Int) ~ Bool {
+			if(token->Size() < 7) {
+				return false;
+			};
+
+			i := end;
+			while(i < text->Size() & (text->Get(i) = ' ' | text->Get(i) = '\t' | text->Get(i) = '\r' | text->Get(i) = '\n')) {
+				i += 1;
+			};
+			if(i >= text->Size() | text->Get(i) <> ':') {
+				return false;
+			};
+
+			return DecodedString(token->SubString(1, token->Size() - 2))->Equals("error");
+		}
+
+		# a string of a document, with its quotes: itself, or where it holds the secret, what is left of its value
+		function : private : StrikeToken(token : String, secret : String) ~ String {
+			raw := token->SubString(1, token->Size() - 2);
+			if(raw->Find(secret) < 0 & raw->Find('\\') < 0 & raw->Find('%') < 0) {
+				return token;
+			};
+
+			value := DecodedString(raw);
+			struck := StrikeSpelled(value, secret);
+			if(struck->Equals(value)) {
+				return token;
+			};
+
+			return "\"" + EncodedString(struck) + "\"";
+		}
+
+		# the value of what is between the quotes of a JSON string
+		function : private : DecodedString(raw : String) ~ String {
+			out := String->New();
+			size := raw->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := raw->Get(i);
+				if(c <> '\\' | i + 1 >= size) {
+					out->Append(c);
+				}
+				else {
+					next := raw->Get(i + 1);
+					if(next = 'n') {
+						out->Append('\n');
+					}
+					else if(next = 'r') {
+						out->Append('\r');
+					}
+					else if(next = 't') {
+						out->Append('\t');
+					}
+					else if(next = 'b') {
+						out->Append(8->As(Char));
+					}
+					else if(next = 'f') {
+						out->Append(12->As(Char));
+					}
+					else if(next = 'u' & i + 5 < size) {
+						code := HexCode(raw, i + 2);
+						if(code < 0) {
+							out->Append(c);
+							i -= 1;
+						}
+						else {
+							out->Append(code->As(Char));
+							i += 4;
+						};
+					}
+					else {
+						out->Append(next);
+					};
+					i += 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# text as what goes between the quotes of a JSON string
+		function : private : EncodedString(text : String) ~ String {
+			out := String->New();
+			digits := "0123456789abcdef";
+			size := text->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i);
+				code := c->As(Int);
+				if(c = '"') {
+					out->Append("\\\"");
+				}
+				else if(c = '\\') {
+					out->Append("\\\\");
+				}
+				else if(c = '\n') {
+					out->Append("\\n");
+				}
+				else if(c = '\r') {
+					out->Append("\\r");
+				}
+				else if(c = '\t') {
+					out->Append("\\t");
+				}
+				else if(code < 32) {
+					out->Append("\\u00");
+					out->Append(digits->Get(code / 16));
+					out->Append(digits->Get(code % 16));
+				}
+				else {
+					out->Append(c);
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# whether a name of a parameter of an address, or of a form, is one that holds a secret
+		function : private : IsSecretName(name : String) ~ Bool {
+			lower := name->ToLower();
+			if(lower->Equals("sig") | lower->Equals("code") | lower->Equals("pwd")) {
+				return true;
+			};
+
+			return lower->Find("key") > -1 | lower->Find("token") > -1 | lower->Find("secret") > -1 | lower->Find("passw") > -1 |
+				lower->Find("signature") > -1 | lower->Find("credential") > -1 | lower->Find("auth") > -1;
+		}
+
+		# 'name=value&name=value' with the value of each parameter that holds a secret struck out
+		function : private : MaskedParameters(parameters : String) ~ String {
+			out := String->New();
+			size := parameters->Size();
+			begin := 0;
+			for(i := 0; i <= size; i += 1;) {
+				if(i = size | parameters->Get(i) = '&' | parameters->Get(i) = ';') {
+					piece := parameters->SubString(begin, i - begin);
+					equals := piece->Find('=');
+					if(equals > -1) {
+						name := piece->SubString(equals);
+						decoded := Web.HTTP.Url->Decode(name);
+						if(decoded = Nil) {
+							decoded := name;
+						};
+						if(IsSecretName(decoded)) {
+							out->Append(name);
+							out->Append("=[redacted]");
+						}
+						else {
+							out->Append(piece);
+						};
+					}
+					else {
+						out->Append(piece);
+					};
+					if(i < size) {
+						out->Append(parameters->Get(i));
+					};
+					begin := i + 1;
+				};
+			};
+
+			return out->ToString();
+		}
+
+		# an address with what it holds that is secret struck out: the user and password before the host, the value of each
+		# parameter of its query or of its fragment whose name says it holds one (key, api_key, apikey, token,
+		# access_token, auth, signature, sig, secret, password, x-goog-api-key, or a name with key, token, secret,
+		# passw, signature, credential or auth in it), and a secret that is registered. The rest, the scheme, the host, the
+		# path and the other parameters, is as it was
+		#~
+		@hidden
+		~#
+		function : MaskedUrl(address : String, secret : String) ~ String {
+			if(address = Nil) {
+				return Nil;
+			};
+
+			size := address->Size();
+			scheme := address->Find("://");
+			start := 0;
+			authority_end := 0;
+			if(scheme > -1) {
+				start := scheme + 3;
+				authority_end := start;
+				while(authority_end < size & address->Get(authority_end) <> '/' & address->Get(authority_end) <> '?' & address->Get(authority_end) <> '#') {
+					authority_end += 1;
+				};
+			};
+
+			out := String->New();
+			out->Append(address->SubString(0, start));
+			at := -1;
+			for(i := start; i < authority_end; i += 1;) {
+				if(address->Get(i) = '@') {
+					at := i;
+				};
+			};
+			if(at > -1) {
+				out->Append("[redacted]");
+				out->Append(address->SubString(at, authority_end - at));
+			}
+			else {
+				out->Append(address->SubString(start, authority_end - start));
+			};
+
+			query := authority_end;
+			while(query < size & address->Get(query) <> '?' & address->Get(query) <> '#') {
+				query += 1;
+			};
+			out->Append(address->SubString(authority_end, query - authority_end));
+
+			fragment := query;
+			if(query < size & address->Get(query) = '?') {
+				fragment := query + 1;
+				while(fragment < size & address->Get(fragment) <> '#') {
+					fragment += 1;
+				};
+				out->Append('?');
+				out->Append(MaskedParameters(address->SubString(query + 1, fragment - query - 1)));
+			};
+			if(fragment < size) {
+				held := address->SubString(fragment + 1, size - fragment - 1);
+				out->Append('#');
+				if(held->Find('=') > -1) {
+					out->Append(MaskedParameters(held));
+				}
+				else {
+					out->Append(held);
+				};
+			};
+
+			result := out->ToString();
+			if(secret <> Nil & secret->Size() > 3) {
+				result := StrikeSpelled(result, secret);
+			};
+
+			return result;
+		}
+
+		# a text with each address in it struck as MaskedUrl strikes one; an address ends at a blank, a quote or a bracket
+		#~
+		@hidden
+		~#
+		function : MaskedUrls(text : String, secret : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+			if(text->Find("://") < 0) {
+				return text;
+			};
+
+			out := String->New();
+			rest := text;
+			more := true;
+			while(more) {
+				at := rest->Find("://");
+				if(at < 0) {
+					more := false;
+				}
+				else {
+					size := rest->Size();
+					# the scheme is before it, and the address after
+					begin := at;
+					while(begin > 0 & IsSchemeChar(rest->Get(begin - 1))) {
+						begin -= 1;
+					};
+					to := at + 3;
+					while(to < size & <>IsUrlEnd(rest->Get(to))) {
+						to += 1;
+					};
+					kept := to;
+					while(kept > at + 3 & IsUrlTail(rest->Get(kept - 1))) {
+						kept -= 1;
+					};
+					out->Append(rest->SubString(0, begin));
+					out->Append(MaskedUrl(rest->SubString(begin, kept - begin), secret));
+					out->Append(rest->SubString(kept, to - kept));
+					rest := rest->SubString(to, size - to);
+				};
+			};
+			out->Append(rest);
+
+			return out->ToString();
+		}
+
+		function : private : IsSchemeChar(c : Char) ~ Bool {
+			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9') | c = '+' | c = '-' | c = '.';
+		}
+
+		function : private : IsUrlEnd(c : Char) ~ Bool {
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = '"' | c = '\'' | c = '<' | c = '>' | c = '\\' | c = '`';
+		}
+
+		function : private : IsUrlTail(c : Char) ~ Bool {
+			return c = '.' | c = ',' | c = ';' | c = ':' | c = ')' | c = ']' | c = '}' | c = '!';
+		}
+
+		# text with a secret struck out of it, however JSON's escapes spell it: where undoing
+		# them brings the secret out, what comes back is the text decoded that far, without it
+		#~
+		@hidden
+		~#
+		function : StrikeSpelled(text : String, secret : String) ~ String {
+			if(text = Nil | secret = Nil | secret->Size() = 0) {
+				return text;
+			};
+
+			result := text;
+			level := text;
+			depth := 0;
+			more := true;
+			while(more) {
+				if(level->Find(secret) > -1) {
+					level := level->ReplaceAll(secret, "[redacted]");
+					result := level;
+				};
+
+				more := false;
+				if(level->Find("\\") > -1) {
+					decoded := UndoEscapes(level);
+					if(decoded->Size() < level->Size()) {
+						# nothing real is escaped this many times over, so none of it is shown
+						if(depth = 8) {
+							return "[redacted]";
+						};
+						level := decoded;
+						depth += 1;
+						more := true;
+					};
+				};
+				# and percent escapes, as an address writes them
+				if(<>more & level->Find('%') > -1) {
+					plain := Web.HTTP.Url->DecodePath(level);
+					if(plain <> Nil) {
+						if(plain->Size() < level->Size()) {
+							if(depth = 8) {
+								return "[redacted]";
+							};
+							level := plain;
+							depth += 1;
+							more := true;
+						};
+					};
+				};
+			};
+
+			return result;
+		}
+
+		# a text with every JSON and percent escape in it undone, as deep as they are nested
+		#~
+		@hidden
+		~#
+		function : Unspelled(text : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			level := text;
+			depth := 0;
+			more := true;
+			while(more & depth < 8) {
+				more := false;
+				if(level->Find("\\") > -1) {
+					decoded := UndoEscapes(level);
+					if(decoded->Size() < level->Size()) {
+						level := decoded;
+						depth += 1;
+						more := true;
+					};
+				};
+				if(<>more & level->Find('%') > -1) {
+					plain := Web.HTTP.Url->DecodePath(level);
+					if(plain <> Nil) {
+						if(plain->Size() < level->Size()) {
+							level := plain;
+							depth += 1;
+							more := true;
+						};
+					};
+				};
+			};
+
+			return level;
+		}
+
+		# true for an "error" or ".failed" event line, or data or a line that is an error object
+		#~
+		@hidden
+		~#
+		function : IsErrorLine(line : String) ~ Bool {
+			if(line->StartsWith("event:")) {
+				return IsFailureName(line->SubString(6, line->Size() - 6)->Trim());
+			};
+			if(line->StartsWith("data:")) {
+				return IsErrorJson(line->SubString(5, line->Size() - 5));
+			};
+			return IsErrorJson(line);
+		}
+
+		function : private : IsFailureName(name : String) ~ Bool {
+			if(name = Nil) {
+				return false;
+			};
+			return name->Equals("error") | name->EndsWith(".failed");
+		}
+
+		# true for an object, or a list starting with one, whose own members hold an "error"
+		# that is not null or false, or a "type" or "event_type" that names an error or a
+		# failure. Members may come in any order and spacing; what is nested is not looked at.
+		#~
+		@hidden
+		~#
+		function : IsErrorJson(data : String) ~ Bool {
+			if(data = Nil) {
+				return false;
+			};
+
+			return IsErrorValue(data, 0);
+		}
+
+		# How many of the first size bytes are left once a multi-byte sequence that the end of them cut
+		# short is taken off. What is taken off is a trailing sequence that is a PREFIX of a valid
+		# UTF-8 sequence (RFC 3629): a lead byte and the continuation bytes after it, fewer than the
+		# lead asks for, where every byte received so far is still one that a valid sequence could
+		# have there. So a lead of C2..DF, E0..EF or F0..F4 is a prefix alone; after E0 the next byte
+		# must be A0..BF (80..9F after ED, 90..BF after F0, 80..8F after F4, 80..BF after any other
+		# lead), and each byte after that 80..BF. A byte that no valid sequence has there (C0, C1,
+		# F5..FF, an ED A0 that would be a surrogate, an E0 80 that would be overlong) is not a
+		# cut character but a bad one, and stays for IsUtf8 to refuse. It is for a body that a wait
+		# of ours ended, which may have ended it in the middle of a character, and for nothing else.
+		#~
+		@hidden
+		~#
+		function : TrimIncompleteUtf8(bytes : Byte[], size : Int) ~ Int {
+			lead := size - 1;
+			while(lead >= 0 & lead >= size - 3 & IsContinuation(bytes[lead]->As(Int))) {
+				lead -= 1;
+			};
+
+			if(lead < 0) {
+				return size;
+			};
+
+			value := bytes[lead]->As(Int);
+			if(value < 0) {
+				value += 256;
+			};
+
+			wanted := 0;
+			if(value >= 194 & value <= 223) {
+				wanted := 2;
+			}
+			else if(value >= 224 & value <= 239) {
+				wanted := 3;
+			}
+			else if(value >= 240 & value <= 244) {
+				wanted := 4;
+			};
+
+			have := size - lead;
+			if(wanted = 0 | have >= wanted) {
+				return size;
+			};
+
+			# the byte after the lead has a narrower range for four of the leads
+			if(have >= 2) {
+				second := bytes[lead + 1]->As(Int);
+				if(second < 0) {
+					second += 256;
+				};
+
+				low := 128;
+				high := 191;
+				if(value = 224) {
+					low := 160;
+				}
+				else if(value = 237) {
+					high := 159;
+				}
+				else if(value = 240) {
+					low := 144;
+				}
+				else if(value = 244) {
+					high := 143;
+				};
+
+				if(second < low | second > high) {
+					return size;
+				};
+			};
+
+			return lead;
+		}
+
+		function : IsContinuation(value : Int) ~ Bool {
+			if(value < 0) {
+				value += 256;
+			};
+			return value >= 128 & value <= 191;
+		}
+
+		# Whether the first size bytes are UTF-8 as RFC 3629 has it: no overlong form, no surrogate,
+		# nothing past U+10FFFF, no sequence cut short. The VM turns bytes into text with a decoder
+		# that gives up on a bad sequence (leaving an empty string on Linux and macOS, a replacement
+		# character on Windows), so a line that is not UTF-8 has to be found in its bytes, before it
+		# is turned into text: what the conversion dropped could be an error.
+		#~
+		@hidden
+		~#
+		function : IsUtf8(bytes : Byte[], size : Int) ~ Bool {
+			i := 0;
+			while(i < size) {
+				lead := bytes[i]->As(Int);
+				if(lead < 0) {
+					lead += 256;
+				};
+
+				if(lead < 128) {
+					i += 1;
+				}
+				else {
+					count := 0;
+					least := 0;
+					if(lead >= 194 & lead <= 223) {
+						count := 1;
+						least := 128;
+					}
+					else if(lead >= 224 & lead <= 239) {
+						count := 2;
+						least := 2048;
+					}
+					else if(lead >= 240 & lead <= 244) {
+						count := 3;
+						least := 65536;
+					}
+					else {
+						return false;
+					};
+
+					if(i + count >= size) {
+						return false;
+					};
+
+					code := lead - (count = 1 ? 192 : (count = 2 ? 224 : 240));
+					for(n := 1; n <= count; n += 1;) {
+						next := bytes[i + n]->As(Int);
+						if(next < 0) {
+							next += 256;
+						};
+						if(next < 128 | next > 191) {
+							return false;
+						};
+						code := code * 64 + (next - 128);
+					};
+
+					# overlong, a surrogate, or past the last code point
+					if(code < least | (code >= 55296 & code <= 57343) | code > 1114111) {
+						return false;
+					};
+					i += count + 1;
+				};
+			};
+
+			return true;
+		}
+
+		#~
+		Whether the first size bytes are text a program can read as a String: UTF-8 as RFC 3629 has it and no NUL
+		byte. The VM turns bytes into text up to the first NUL, so a body of `ok`, a NUL and `x` would read as `ok`; this is the
+		rule that Data.JSON.JsonParser->IsValidText applies to a JSON reply, for a body that is text and not JSON
+		@param bytes the bytes
+		@param size how many of them to check
+		@return true when they hold no NUL and are UTF-8
+		@hidden
+		~#
+		function : IsText(bytes : Byte[], size : Int) ~ Bool {
+			if(bytes = Nil | size < 0 | size > bytes->Size()) {
+				return bytes = Nil & size = 0;
+			};
+			for(i := 0; i < size; i += 1;) {
+				if(bytes[i] = 0) {
+					return false;
+				};
+			};
+
+			return IsUtf8(bytes, size);
+		}
+
+		#~
+		A body as text, after IsText: the one place a body that is not JSON becomes a String
+		@param bytes the body
+		@return the text, an empty string for no bytes, Nil when the bytes hold a NUL byte or are not UTF-8
+		@hidden
+		~#
+		function : BytesToText(bytes : Byte[]) ~ String {
+			if(bytes = Nil | bytes->Size() = 0) {
+				return "";
+			};
+			if(<>IsText(bytes, bytes->Size())) {
+				return Nil;
+			};
+
+			return bytes->ToString();
+		}
+
+		# Whether the text is one JSON object or array, well formed (RFC 8259: strings with no raw
+		# control character and only valid escapes, numbers, true, false, null), with nothing but
+		# blank space after it. It reads the text once, with a stack of its own and no recursion, so
+		# no depth is too deep for it.
+		#~
+		@hidden
+		~#
+		function : IsWellFormedJson(text : String) ~ Bool {
+			if(text = Nil) {
+				return false;
+			};
+
+			size := text->Size();
+			i := 0;
+			if(size > 0) {
+				if(text->Get(0)->As(Int) = 65279) {
+					i := 1;
+				};
+			};
+
+			# 0 a value, 1 a value or the end of an array, 2 a key or the end of an object, 3 a key,
+			# 4 a colon, 5 after a value, 6 the document is whole
+			state := 0;
+			stack := Byte->New[256];
+			depth := 0;
+			c := ' ';
+			end := 0;
+			while(true) {
+				while(i < size & IsJsonSpace(text->Get(i))) {
+					i += 1;
+				};
+				if(i >= size) {
+					return state = 6;
+				};
+				if(state = 6) {
+					return false;
+				};
+
+				c := text->Get(i);
+				if(state = 0 | state = 1) {
+					if(c = '{' | c = '[') {
+						if(depth = stack->Size()) {
+							larger := Byte->New[depth * 2];
+							Runtime->Copy(larger, 0, stack, 0, depth);
+							stack := larger;
+						};
+						stack[depth] := c = '{' ? 1->As(Byte) : 2->As(Byte);
+						depth += 1;
+						state := c = '{' ? 2 : 1;
+						i += 1;
+					}
+					else if(depth = 0) {
+						return false;
+					}
+					else if(c = ']' & state = 1) {
+						depth -= 1;
+						state := depth = 0 ? 6 : 5;
+						i += 1;
+					}
+					else if(c = '"') {
+						end := EndOfJsonString(text, i);
+						if(end < 0) {
+							return false;
+						};
+						i := end;
+						state := 5;
+					}
+					else {
+						end := EndOfJsonLiteral(text, i);
+						if(end < 0) {
+							return false;
+						};
+						i := end;
+						state := 5;
+					};
+				}
+				else if(state = 2 | state = 3) {
+					if(c = '}' & state = 2) {
+						depth -= 1;
+						state := depth = 0 ? 6 : 5;
+						i += 1;
+					}
+					else if(c = '"') {
+						end := EndOfJsonString(text, i);
+						if(end < 0) {
+							return false;
+						};
+						i := end;
+						state := 4;
+					}
+					else {
+						return false;
+					};
+				}
+				else if(state = 4) {
+					if(c <> ':') {
+						return false;
+					};
+					state := 0;
+					i += 1;
+				}
+				else {
+					if(c = ',') {
+						state := stack[depth - 1] = 1 ? 3 : 0;
+						i += 1;
+					}
+					else if((c = '}' & stack[depth - 1] = 1) | (c = ']' & stack[depth - 1] = 2)) {
+						depth -= 1;
+						state := depth = 0 ? 6 : 5;
+						i += 1;
+					}
+					else {
+						return false;
+					};
+				};
+			};
+
+			return false;
+		}
+
+		function : private : IsJsonSpace(c : Char) ~ Bool {
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n';
+		}
+
+		# the index after the string whose opening quote is at 'start', or -1 when it is not a valid one
+		function : private : EndOfJsonString(text : String, start : Int) ~ Int {
+			size := text->Size();
+			i := start + 1;
+			c := ' ';
+			next := ' ';
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '"') {
+					return i + 1;
+				};
+				if(c->As(Int) < 32) {
+					return -1;
+				};
+				if(c = '\\') {
+					if(i + 1 >= size) {
+						return -1;
+					};
+					next := text->Get(i + 1);
+					if(next = '"' | next = '\\' | next = '/' | next = 'b' | next = 'f' | next = 'n' | next = 'r' | next = 't') {
+						i += 2;
+					}
+					else if(next = 'u' & i + 5 < size & IsHexDigit(text->Get(i + 2)) & IsHexDigit(text->Get(i + 3)) & IsHexDigit(text->Get(i + 4)) & IsHexDigit(text->Get(i + 5))) {
+						i += 6;
+					}
+					else {
+						return -1;
+					};
+				}
+				else {
+					i += 1;
+				};
+			};
+
+			return -1;
+		}
+
+		function : private : IsHexDigit(c : Char) ~ Bool {
+			return (c >= '0' & c <= '9') | (c >= 'a' & c <= 'f') | (c >= 'A' & c <= 'F');
+		}
+
+		function : private : IsDigit(c : Char) ~ Bool {
+			return c >= '0' & c <= '9';
+		}
+
+		# the index after the number, true, false or null at 'start', or -1 when it is none of them
+		function : private : EndOfJsonLiteral(text : String, start : Int) ~ Int {
+			size := text->Size();
+			i := start;
+			c := text->Get(i);
+			if(c = 't') {
+				return IsWord(text, i, "true");
+			};
+			if(c = 'f') {
+				return IsWord(text, i, "false");
+			};
+			if(c = 'n') {
+				return IsWord(text, i, "null");
+			};
+
+			if(c = '-') {
+				i += 1;
+			};
+			if(i >= size) {
+				return -1;
+			};
+			if(text->Get(i) = '0') {
+				i += 1;
+			}
+			else if(text->Get(i) >= '1' & text->Get(i) <= '9') {
+				while(i < size & IsDigit(text->Get(i))) {
+					i += 1;
+				};
+			}
+			else {
+				return -1;
+			};
+
+			if(i < size) {
+				if(text->Get(i) = '.') {
+					i += 1;
+					if(i >= size | <>IsDigit(text->Get(i))) {
+						return -1;
+					};
+					while(i < size & IsDigit(text->Get(i))) {
+						i += 1;
+					};
+				};
+			};
+			if(i < size) {
+				if(text->Get(i) = 'e' | text->Get(i) = 'E') {
+					i += 1;
+					if(i < size) {
+						if(text->Get(i) = '+' | text->Get(i) = '-') {
+							i += 1;
+						};
+					};
+					if(i >= size | <>IsDigit(text->Get(i))) {
+						return -1;
+					};
+					while(i < size & IsDigit(text->Get(i))) {
+						i += 1;
+					};
+				};
+			};
+
+			return i;
+		}
+
+		function : private : IsWord(text : String, start : Int, word : String) ~ Int {
+			if(start + word->Size() > text->Size()) {
+				return -1;
+			};
+			for(i := 0; i < word->Size(); i += 1;) {
+				if(text->Get(start + i) <> word->Get(i)) {
+					return -1;
+				};
+			};
+			return start + word->Size();
+		}
+
+		# An object, or each object of an array (an array of events), from the first value at or after 'start'.
+		# It does not recurse: a document nested a million arrays deep is one loop, so no depth can
+		# take the process down (the JSON parser refuses what is nested more than 64 deep, and so
+		# fails an event that is; here a document is judged by what it says, wherever it stands).
+		function : IsErrorValue(data : String, start : Int) ~ Bool {
+			size := data->Size();
+			i := start;
+			while(i < size & IsGap(data, i, ' ')) {
+				i += 1;
+			};
+			if(i >= size) {
+				return false;
+			};
+
+			if(data->Get(i) = '{') {
+				return IsErrorObject(data, i);
+			};
+
+			if(data->Get(i) <> '[') {
+				return false;
+			};
+
+			# the elements of the array and of any array inside it: an object is looked into, a
+			# string is stepped over (brackets in it do not count), anything else is passed
+			depth := 0;
+			while(i < size) {
+				c := data->Get(i);
+				if(c = '"') {
+					i := EndOfString(data, i);
+				}
+				else if(c = '{') {
+					if(IsErrorObject(data, i)) {
+						return true;
+					};
+					i := EndOfValue(data, i);
+				}
+				else if(c = '[') {
+					depth += 1;
+					i += 1;
+				}
+				else if(c = ']') {
+					depth -= 1;
+					if(depth <= 0) {
+						return false;
+					};
+					i += 1;
+				}
+				else {
+					i += 1;
+				};
+			};
+
+			return false;
+		}
+
+		# the index just after the string whose opening quote is at 'start'
+		function : EndOfString(data : String, start : Int) ~ Int {
+			size := data->Size();
+			i := start + 1;
+			while(i < size & data->Get(i) <> '"') {
+				i += data->Get(i) = '\\' ? 2 : 1;
+			};
+			return i + 1;
+		}
+
+		# the index just after the value that starts at 'start' (the end of the text for one cut short)
+		function : EndOfValue(data : String, start : Int) ~ Int {
+			size := data->Size();
+			depth := 0;
+			i := start;
+			while(i < size) {
+				c := data->Get(i);
+				if(c = '"') {
+					i += 1;
+					while(i < size & data->Get(i) <> '"') {
+						i += data->Get(i) = '\\' ? 2 : 1;
+					};
+					if(depth = 0) {
+						return i + 1;
+					};
+				}
+				else if(c = '{' | c = '[') {
+					depth += 1;
+				}
+				else if(c = '}' | c = ']') {
+					depth -= 1;
+					if(depth <= 0) {
+						return i + 1;
+					};
+				}
+				else if(depth = 0 & (c = ',' | IsGap(data, i, ' '))) {
+					return i;
+				};
+				i += 1;
+			};
+
+			return size;
+		}
+
+		# the members of the object that starts at 'start'
+		function : IsErrorObject(data : String, start : Int) ~ Bool {
+			size := data->Size();
+			i := start;
+			depth := 0;
+			name : String := Nil;
+			valued := false;
+			# the members of a "response" object, where an event that says a reply ended may say it failed
+			in_response := false;
+			response_name : String := Nil;
+			response_valued := false;
+			while(i < size) {
+				c := data->Get(i);
+				if(c = '"') {
+					start := i + 1;
+					i := start;
+					while(i < size & <>IsAt(data, i, '"')) {
+						i += IsAt(data, i, '\\') ? 2 : 1;
+					};
+					if(i >= size) {
+						return false;
+					};
+
+					if(depth = 2 & in_response) {
+						if(response_valued) {
+							if(response_name->Equals("error")) {
+								return true;
+							};
+							if(response_name->Equals("status")) {
+								# a reply that says it ended in failure, with no error member to say why
+								status := UndoEscapes(data->SubString(start, i - start));
+								if(status->Equals("failed") | status->Equals("cancelled")) {
+									return true;
+								};
+							};
+							response_name := Nil;
+							response_valued := false;
+						}
+						else {
+							response_name := UndoEscapes(data->SubString(start, i - start));
+						};
+					}
+					else if(depth = 1) {
+						text := "";
+						if(i > start) {
+							text := UndoEscapes(data->SubString(start, i - start));
+						};
+
+						if(valued) {
+							if(name->Equals("error")) {
+								return true;
+							};
+							if((name->Equals("type") | name->Equals("event_type")) & IsFailureName(text)) {
+								return true;
+							};
+							name := Nil;
+							valued := false;
+						}
+						else {
+							name := text;
+						};
+					};
+					i += 1;
+				}
+				else if(c = '{' | c = '[') {
+					if(depth = 2 & in_response & response_valued) {
+						if(response_name->Equals("error")) {
+							return true;
+						};
+						response_name := Nil;
+						response_valued := false;
+					};
+					if(depth = 1 & valued) {
+						if(name->Equals("error")) {
+							return true;
+						};
+						if((name->Equals("response") | name->Equals("interaction")) & c = '{') {
+							in_response := true;
+							response_name := Nil;
+							response_valued := false;
+						};
+						name := Nil;
+						valued := false;
+					};
+					depth += 1;
+					i += 1;
+				}
+				else if(c = '}' | c = ']') {
+					depth -= 1;
+					if(depth = 0) {
+						return false;
+					};
+					if(depth = 1) {
+						in_response := false;
+					};
+					i += 1;
+				}
+				else if(c = ':') {
+					if(depth = 1 & name <> Nil) {
+						valued := true;
+					}
+					else if(depth = 2 & in_response & response_name <> Nil) {
+						response_valued := true;
+					};
+					i += 1;
+				}
+				else if(IsGap(data, i, ',')) {
+					i += 1;
+				}
+				else {
+					# a number, true, false or null
+					if(depth = 2 & in_response & response_valued) {
+						if(response_name->Equals("error") & c <> 'n' & c <> 'f') {
+							return true;
+						};
+						response_name := Nil;
+						response_valued := false;
+					};
+					if(depth = 1 & valued) {
+						if(name->Equals("error") & c <> 'n' & c <> 'f') {
+							return true;
+						};
+						name := Nil;
+						valued := false;
+					};
+					while(i < size & <>IsGap(data, i, ',') & <>IsAt(data, i, '}') & <>IsAt(data, i, ']')) {
+						i += 1;
+					};
+				};
+			};
+
+			return false;
+		}
+
+		function : private : IsAt(text : String, i : Int, c : Char) ~ Bool {
+			return text->Get(i) = c;
+		}
+
+		# blank space, or the separator given
+		function : private : IsGap(text : String, i : Int, separator : Char) ~ Bool {
+			c := text->Get(i);
+			# a byte order mark is blank space here: a body may start with one
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c = separator | c->As(Int) = 65279;
+		}
+
+		# text with one level of JSON's escapes undone
+		#~
+		@hidden
+		~#
+		function : UndoEscapes(text : String) ~ String {
+			out := String->New();
+			size := text->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i);
+				next := i + 1 < size ? text->Get(i + 1) : ' ';
+				if(c <> '\\') {
+					out->Append(c);
+				}
+				else if(next = '"' | next = '\\' | next = '/') {
+					out->Append(next);
+					i += 1;
+				}
+				else if(next = 'n') {
+					out->Append('\n');
+					i += 1;
+				}
+				else if(next = 'r') {
+					out->Append('\r');
+					i += 1;
+				}
+				else if(next = 't') {
+					out->Append('\t');
+					i += 1;
+				}
+				else {
+					code := next = 'u' & i + 5 < size ? HexCode(text, i + 2) : -1;
+					if(code < 0) {
+						out->Append(c);
+					}
+					else {
+						out->Append(code->As(Char));
+						i += 5;
+					};
+				};
+			};
+
+			return out;
+		}
+
+		# the value of four hex digits, or -1
+		function : private : HexCode(text : String, at : Int) ~ Int {
+			code := 0;
+			for(i := at; i < at + 4; i += 1;) {
+				digit := text->Get(i)->As(Int);
+				value := -1;
+				if(digit >= '0'->As(Int) & digit <= '9'->As(Int)) {
+					value := digit - '0'->As(Int);
+				}
+				else if(digit >= 'a'->As(Int) & digit <= 'f'->As(Int)) {
+					value := digit - 'a'->As(Int) + 10;
+				}
+				else if(digit >= 'A'->As(Int) & digit <= 'F'->As(Int)) {
+					value := digit - 'A'->As(Int) + 10;
+				};
+
+				if(value < 0) {
+					return -1;
+				};
+				code := code * 16 + value;
+			};
+
+			return code;
+		}
+
 		function : ParseAttribs(attrib_str : String) ~ Map<String, String> {
 			attribs := Map->New()<String, String>;
 
@@ -717,7 +2252,7 @@ bundle Web.HTTP {
 
 			done := false;
 			do {
-				chunk_size := ChunkSize(socket->ReadLine());
+				chunk_size := ChunkSize(ChunkLine(socket));
 				if(chunk_size < 0) {
 					return Nil;
 				};
@@ -738,11 +2273,16 @@ bundle Web.HTTP {
 						total_read += read;
 					};
 
-					# read CR/LF
-					socket->ReadByte();
-					socket->ReadByte();
+					# the CR and LF that end the chunk, and after the last chunk the blank line that
+					# ends the trailer section: a body cut short is no reply
+					if(<>ChunkEnd(socket)) {
+						return Nil;
+					};
 				}
 				else {
+					if(<>EndOfTrailer(socket)) {
+						return Nil;
+					};
 					done := true;
 				};
 			}
@@ -761,10 +2301,8 @@ bundle Web.HTTP {
 				return -1;
 			};
 
+			# the readers take the CR of the line break off; one left is a bare CR, which is refused
 			end := line->Size();
-			if(end > 0 & line->Get(end - 1) = '\r') {
-				end -= 1;
-			};
 
 			i := 0;
 			while(i < end & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
@@ -810,11 +2348,95 @@ bundle Web.HTTP {
 				i += 1;
 			};
 
-			if(i < end & line->Get(i) <> ';') {
-				return -1;
+			if(i < end) {
+				if(line->Get(i) <> ';' | <>ChunkExtensionsValid(line, i, end)) {
+					return -1;
+				};
 			};
 
 			return size;
+		}
+
+		# The chunk extensions of a chunk-size line (RFC 9112 sec. 7.1.1), from the first ";" up to
+		# `end`: any number of `;` name [`=` value], with optional blanks (spaces and tabs) around
+		# the `;` and the `=`, a name that is a token, and a value that is a token or a quoted string
+		# (`"` and then any text without a control character, with `\` quoting the next, and `"`). A
+		# control character (a NUL arrives as one) or any other shape is no extension, and the line is
+		# refused, as it could be what makes a reader and a server disagree where the chunk ends.
+		function : ChunkExtensionsValid(line : String, start : Int, end : Int) ~ Bool {
+			i := start;
+			while(i < end) {
+				i := SkipBlanks(line, i, end);
+				if(i >= end) {
+					return true;
+				};
+				if(line->Get(i) <> ';') {
+					return false;
+				};
+				i := SkipBlanks(line, i + 1, end);
+
+				first := i;
+				while(i < end & IsTokenChar(line->Get(i)->As(Int))) {
+					i += 1;
+				};
+				if(i = first) {
+					return false;
+				};
+
+				i := SkipBlanks(line, i, end);
+				if(i < end & line->Get(i) = '=') {
+					i := SkipBlanks(line, i + 1, end);
+					if(i < end & line->Get(i) = '"') {
+						i += 1;
+						closed := false;
+						while(<>closed & i < end) {
+							c := line->Get(i)->As(Int);
+							if(c = 34) {
+								closed := true;
+								i += 1;
+							}
+							else if(c = 92) {
+								# a quoted pair: the next character is taken as it is, if it is not a control
+								if(i + 1 >= end) {
+									return false;
+								};
+								next := line->Get(i + 1)->As(Int);
+								if((next < 32 & next <> 9) | next = 127) {
+									return false;
+								};
+								i += 2;
+							}
+							else if((c < 32 & c <> 9) | c = 127) {
+								return false;
+							}
+							else {
+								i += 1;
+							};
+						};
+						if(<>closed) {
+							return false;
+						};
+					}
+					else {
+						value_start := i;
+						while(i < end & IsTokenChar(line->Get(i)->As(Int))) {
+							i += 1;
+						};
+						if(i = value_start) {
+							return false;
+						};
+					};
+				};
+			};
+
+			return true;
+		}
+
+		function : SkipBlanks(line : String, i : Int, end : Int) ~ Int {
+			while(i < end & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
+				i += 1;
+			};
+			return i;
 		}
 
 		# How a Transfer-Encoding header frames a response body (RFC 9112 sec. 6.1): a
@@ -830,24 +2452,27 @@ bundle Web.HTTP {
 			chunked := false;
 			tokens := value->Split(",");
 			each(i : tokens) {
-				token := tokens[i]->ToLower()->Trim();
-				parameter := token->Find(';');
-				if(parameter > -1) {
-					token := token->SubString(parameter)->Trim();
+				element := tokens[i]->Trim();
+				# RFC 9112 sec. 6.1: transfer-coding = token *( OWS ";" OWS transfer-parameter ). RFC 9110
+				# lets a recipient skip an empty list element, but a framing field it cannot fully read
+				# is not guessed at: an empty element, a name that is no token and a parameter that is not
+				# `name=token` or `name="quoted"` all fail the response
+				name := TransferCodingName(element);
+				if(name = Nil) {
+					return -1;
 				};
 
-				if(<>token->IsEmpty()) {
-					# nothing may follow "chunked", "identity" included
-					if(chunked) {
+				token := name->ToLower();
+				# nothing may follow "chunked"
+				if(chunked) {
+					return -1;
+				};
+
+				if(<>token->Equals("identity")) {
+					if(<>token->Equals("chunked")) {
 						return -1;
 					};
-
-					if(<>token->Equals("identity")) {
-						if(<>token->Equals("chunked")) {
-							return -1;
-						};
-						chunked := true;
-					};
+					chunked := true;
 				};
 			};
 
@@ -855,6 +2480,87 @@ bundle Web.HTTP {
 				return 1;
 			};
 			return 0;
+		}
+
+		# The coding name of one element of a Transfer-Encoding list when the element is a valid
+		# transfer-coding, Nil when it is not (empty, a name that is no token, a malformed parameter)
+		function : TransferCodingName(element : String) ~ String {
+			end := element->Size();
+			i := 0;
+			while(i < end & IsTokenChar(element->Get(i)->As(Int))) {
+				i += 1;
+			};
+			if(i = 0) {
+				return Nil;
+			};
+
+			name := element->SubString(i);
+			while(i < end) {
+				i := SkipBlanks(element, i, end);
+				if(i >= end) {
+					return name;
+				};
+				if(element->Get(i) <> ';') {
+					return Nil;
+				};
+
+				i := SkipBlanks(element, i + 1, end);
+				first := i;
+				while(i < end & IsTokenChar(element->Get(i)->As(Int))) {
+					i += 1;
+				};
+				if(i = first) {
+					return Nil;
+				};
+
+				i := SkipBlanks(element, i, end);
+				if(i >= end | element->Get(i) <> '=') {
+					return Nil;
+				};
+
+				i := SkipBlanks(element, i + 1, end);
+				if(i < end & element->Get(i) = '"') {
+					i += 1;
+					closed := false;
+					while(<>closed & i < end) {
+						c := element->Get(i)->As(Int);
+						if(c = 34) {
+							closed := true;
+							i += 1;
+						}
+						else if(c = 92) {
+							if(i + 1 >= end) {
+								return Nil;
+							};
+							next := element->Get(i + 1)->As(Int);
+							if((next < 32 & next <> 9) | next = 127) {
+								return Nil;
+							};
+							i += 2;
+						}
+						else if((c < 32 & c <> 9) | c = 127) {
+							return Nil;
+						}
+						else {
+							i += 1;
+						};
+					};
+					if(<>closed) {
+						return Nil;
+					};
+				}
+				else {
+					value_start := i;
+					while(i < end & IsTokenChar(element->Get(i)->As(Int))) {
+						i += 1;
+					};
+					if(i = value_start) {
+						return Nil;
+					};
+				};
+			};
+
+			return name;
 		}
 
 		# Whether a Content-Encoding header leaves the body as sent: absent, empty, or a
@@ -888,6 +2594,10 @@ bundle Web.HTTP {
 			# one byte over may be the CR of the CR LF that ends the line
 			while(read = 1 & one[0] <> 10 & count <= max) {
 				value := one[0]->As(Int) and 0xff;
+				# a NUL would end the String in the VM: kept as a control character, so the line is refused, not cut short
+				if(value = 0) {
+					value := 1;
+				};
 				line->Append(value->As(Char));
 				count += 1;
 				read := input->ReadBuffer(0, 1, one);
@@ -905,11 +2615,17 @@ bundle Web.HTTP {
 			return line;
 		}
 
-		# Why a response header line cannot be taken as it is, or Nil when it can. A line
-		# folded onto the one before (obs-fold) and blanks between the field name and its
-		# colon are refused, as RFC 9112 sec. 5.1 and 5.2 allow a client to: either could
-		# hide a framing field such as Content-Length or Transfer-Encoding from one reader
-		# and not from another.
+		# Why a response header line cannot be taken as it is, or Nil when it can (an empty line is
+		# the end of the head, and no field). A field is `name:` and a value, the name a token
+		# (RFC 9110 sec. 5.1: letters, digits and !#$%&'*+-.^_`|~), with nothing before the colon,
+		# nothing before the name, and no control character (a bare CR, a NUL) anywhere in the line.
+		# A line that is none of this is refused, not skipped: a skipped line could be the
+		# Content-Length or Transfer-Encoding the reader then never saw (RFC 9112 sec. 5 lets a
+		# client refuse what it cannot read as a field, and sec. 6.3 asks it not to guess a body's
+		# length), and a body whose length is thought unknown is read to the close, whole or not.
+		# A line folded onto the one before (obs-fold) and blanks between the field name and its
+		# colon are refused too (RFC 9112 sec. 5.1 and 5.2): either could hide a framing field from
+		# one reader and not from another.
 		function : HeaderLineError(line : String) ~ String {
 			if(line = Nil | line->IsEmpty()) {
 				return Nil;
@@ -921,30 +2637,289 @@ bundle Web.HTTP {
 			};
 
 			colon := line->Find(':');
-			if(colon > 0) {
-				last := line->Get(colon - 1);
-				if(last = ' ' | last = '\t') {
-					return "blanks before a header's colon";
+			if(colon < 0) {
+				return "a header line with no colon";
+			};
+			if(colon = 0) {
+				return "a header line with no field name";
+			};
+
+			last := line->Get(colon - 1);
+			if(last = ' ' | last = '\t') {
+				return "blanks before a header's colon";
+			};
+
+			each(i : colon) {
+				if(<>IsTokenChar(line->Get(i)->As(Int))) {
+					return "a character that is not allowed in a header field name";
+				};
+			};
+
+			size := line->Size();
+			for(i := colon + 1; i < size; i += 1;) {
+				code := line->Get(i)->As(Int);
+				if((code < 32 & code <> 9) | code = 127) {
+					return "a control character in a header line";
 				};
 			};
 
 			return Nil;
 		}
 
+		# whether a character is a token character, RFC 9110 sec. 5.6.2
+		function : IsTokenChar(code : Int) ~ Bool {
+			if(code >= 48 & code <= 57) {
+				return true;
+			};
+			if(code >= 65 & code <= 90) {
+				return true;
+			};
+			if(code >= 97 & code <= 122) {
+				return true;
+			};
+
+			return code = 33 | code = 35 | code = 36 | code = 37 | code = 38 | code = 39 | code = 42 | code = 43 |
+				code = 45 | code = 46 | code = 94 | code = 95 | code = 96 | code = 124 | code = 126;
+		}
+
+		# The status code of a status line, `HTTP/1.0` or `HTTP/1.1`, a space, three digits (a code
+		# from 100 to 599), and then nothing or a space and a reason, which has no control character
+		# in it. 0 for anything else: a reader treats that as no response, as for a dead socket.
+		function : StatusLineCode(line : String) ~ Int {
+			# the readers take the CR of the line break off; one left is a bare CR, which is refused
+			if(line = Nil | line->Size() < 12 | <>line->StartsWith("HTTP/1.")) {
+				return 0;
+			};
+
+			minor := line->Get(7);
+			if((minor <> '0' & minor <> '1') | line->Get(8) <> ' ') {
+				return 0;
+			};
+
+			code := 0;
+			for(i := 9; i < 12; i += 1;) {
+				digit := line->Get(i)->As(Int) - '0'->As(Int);
+				if(digit < 0 | digit > 9) {
+					return 0;
+				};
+				code := code * 10 + digit;
+			};
+			if(code < 100 | code > 599) {
+				return 0;
+			};
+
+			size := line->Size();
+			if(size > 12 & line->Get(12) <> ' ') {
+				return 0;
+			};
+			for(i := 12; i < size; i += 1;) {
+				value := line->Get(i)->As(Int);
+				if((value < 32 & value <> 9) | value = 127) {
+					return 0;
+				};
+			};
+
+			return code;
+		}
+
 		# The value a response field holds once it is seen again, `earlier` being what it
 		# held. The framing and coding fields are lists, so a repeat extends them; a repeated
 		# Content-Length is joined the same way, which BodyLength then refuses, so that two
 		# lengths can never be read as whichever came last. Any other field keeps the last.
+		function : RepeatMark() ~ String {
+			mark := Char->New[1];
+			mark[0] := 1->As(Char);
+			return String->New(mark);
+		}
+
 		function : MergeField(name : String, earlier : String, value : String) ~ String {
 			if(earlier = Nil) {
 				return value;
 			};
 
-			if(name->Equals("transfer-encoding") | name->Equals("content-encoding") | name->Equals("content-length")) {
+			# a repeated Transfer-Encoding field is marked, so that Framing can tell it from one field
+			# that holds a list: any repeat of it is refused, whatever the values (identity included)
+			if(name->Equals("transfer-encoding")) {
+				mark := RepeatMark();
+				return "{$earlier},{$mark}{$value}";
+			};
+
+			# every upload URL a reply names is a grant its reader has to know of
+			if(name->Equals("content-encoding") | name->Equals("content-length") |
+					name->Equals("x-goog-upload-url") | name->Equals("retry-after")) {
 				return "{$earlier}, {$value}";
 			};
 
 			return value;
+		}
+
+		# How a response's body is framed, ONE decision for every reader of a response (HttpStream,
+		# StreamPost's SSEStream, HttpClient and HttpsClient, GetToFile): RFC 9112 sec. 6.
+		#  0  no body: the request was a HEAD, or the status is 1xx, 204 or 304, whatever the headers say
+		#  1  chunked
+		#  2  a Content-Length: size[0] is the byte count
+		#  3  no framing: the body runs to the close
+		# -1  the headers do not frame it: a Transfer-Encoding that is empty, unknown, repeated or has
+		#     "chunked" anywhere but last, a Content-Length that is repeated, a list, signed, empty, too
+		#     long or not a number, or a Transfer-Encoding together with a Content-Length (sec. 6.3:
+		#     such a response is an error, the pair is what request smuggling is made of). The
+		#     reader fails the response; it never falls through to another framing.
+		# A Transfer-Encoding of "identity" alone is no coding (the next rule decides). `encoding` and
+		# `length` are the field values with a repeated field joined by a comma (MergeField), or Nil.
+		function : Framing(verb : String, status : Int, encoding : String, length : String, size : Int[]) ~ Int {
+			if((verb <> Nil & verb->Equals("HEAD")) | status < 200 | status = 204 | status = 304) {
+				return 0;
+			};
+
+			if(encoding <> Nil) {
+				if(encoding->Trim()->IsEmpty() | encoding->Has(RepeatMark())) {
+					return -1;
+				};
+
+				coding := TransferCoding(encoding);
+				if(coding < 0) {
+					return -1;
+				};
+
+				if(length <> Nil) {
+					return -1;
+				};
+
+				if(coding = 1) {
+					return 1;
+				};
+			};
+
+			if(length <> Nil) {
+				count := BodyLength(length);
+				if(count < 0) {
+					return -1;
+				};
+
+				if(size <> Nil & size->Size() > 0) {
+					size[0] := count;
+				};
+				return 2;
+			};
+
+			return 3;
+		}
+
+		# Why Framing refused the headers, for the error a reader reports
+		function : FramingError(encoding : String, length : String) ~ String {
+			if(encoding <> Nil) {
+				if(encoding->Trim()->IsEmpty()) {
+					return "an empty Transfer-Encoding";
+				};
+
+				if(encoding->Has(RepeatMark())) {
+					return "a repeated Transfer-Encoding field";
+				};
+
+				if(TransferCoding(encoding) < 0) {
+					return "unsupported Transfer-Encoding: {$encoding}";
+				};
+
+				if(length <> Nil) {
+					return "both Transfer-Encoding and Content-Length";
+				};
+			};
+
+			return "invalid Content-Length";
+		}
+
+		# The response of an exchange whose body could not be read whole (a chunked body without its end,
+		# a short or over-long body, a bad chunk size or extension): code 0 and the reason, never the
+		# status of the head, which a 2xx would make look like a success
+		function : BodyFailed() ~ Response {
+			return Response->New(0, 0, "the response body was cut short or malformed");
+		}
+
+		# The response of a request whose connection never opened: refused, no such host, or a
+		# TLS handshake that failed. Only the host and port are named, since a path or query can
+		# carry a key.
+		function : ConnectFailed(address : String, port : Int, error : String) ~ Response {
+			reason := "could not connect to {$address}:{$port}";
+			if(error <> Nil) {
+				if(error->Size() > 0) {
+					reason += ": {$error}";
+				};
+			};
+			return Response->New(0, 0, reason);
+		}
+
+		# The status line of a response, read byte by byte so that nothing is lost on the way (the
+		# socket's own ReadLine() ends a line at a NUL and drops it): Nil when there is none or
+		# it is longer than the head may be
+		function : ReadStatusLine(input : System.IO.InputStream) ~ String {
+			line := ReadHeadLine(input, Web.HTTP.ResponseHead->MAX_BYTES->As(Int));
+			if(line <> Nil & line->Size() > Web.HTTP.ResponseHead->MAX_BYTES->As(Int)) {
+				return Nil;
+			};
+			return line;
+		}
+
+		# The status line of the final response, after any interim 1xx responses (100 Continue, 102,
+		# 103 Early Hints) which are read and dropped, as HttpStream does: RFC 9110 sec. 15.2 has a
+		# client wait for the final one. 101 is final (a protocol switch). At most 8 interim responses
+		# are read; an interim response that has a Content-Length or a Transfer-Encoding (it has no
+		# body), a malformed head or a head over the limit is refused. Nil then, as for no status line.
+		function : ReadFinalStatusLine(input : System.IO.InputStream) ~ String {
+			head_max := Web.HTTP.ResponseHead->MAX_BYTES->As(Int);
+			interim := 0;
+			line := ReadStatusLine(input);
+			code := StatusLineCode(line);
+			while(code >= 100 & code < 200 & code <> 101) {
+				interim += 1;
+				if(interim > 8) {
+					return Nil;
+				};
+
+				bytes := 0;
+				lines := 0;
+				field : String := Nil;
+				do {
+					field := ReadHeadLine(input, head_max);
+					if(field = Nil) {
+						return Nil;
+					};
+
+					if(field->Size() > 0) {
+						bytes += field->Size();
+						lines += 1;
+						if(bytes > head_max | lines > Web.HTTP.ResponseHead->MAX_LINES->As(Int)) {
+							return Nil;
+						};
+						if(HeaderLineError(field) <> Nil) {
+							return Nil;
+						};
+
+						colon := field->Find(':');
+						if(colon > 0) {
+							name := field->SubString(colon)->ToLower();
+							if(name->Equals("content-length") | name->Equals("transfer-encoding")) {
+								return Nil;
+							};
+						};
+					};
+				}
+				while(field->Size() > 0);
+
+				line := ReadStatusLine(input);
+				code := StatusLineCode(line);
+			};
+
+			return line;
+		}
+
+		# The chunk-size line of a chunked body, byte by byte for the same reason: a NUL stays in it
+		# as a control character, which ChunkSize refuses. Nil when there is none or it is over 8 KB
+		function : ChunkLine(input : System.IO.InputStream) ~ String {
+			line := ReadHeadLine(input, 8192);
+			if(line <> Nil & line->Size() > 8192) {
+				return Nil;
+			};
+			return line;
 		}
 
 		# A Content-Length header as a byte count: -1 when there is none, -2 when it is
@@ -993,7 +2968,7 @@ bundle Web.HTTP {
 			total := 0;
 			done := false;
 			do {
-				chunk_size := ChunkSize(socket->ReadLine());
+				chunk_size := ChunkSize(ChunkLine(socket));
 				if(chunk_size < 0) {
 					return -1;
 				};
@@ -1004,11 +2979,17 @@ bundle Web.HTTP {
 					};
 					total += chunk_size;
 
-					# read CR/LF
-					socket->ReadByte();
-					socket->ReadByte();
+					# the CR and LF that end the chunk; anything else, or nothing, is a body cut short
+					if(<>ChunkEnd(socket)) {
+						return -1;
+					};
 				}
 				else {
+					# the last chunk is followed by a trailer section that ends at a blank line;
+					# a connection that closes first has not finished the body
+					if(<>EndOfTrailer(socket)) {
+						return -1;
+					};
 					done := true;
 				};
 			}
@@ -1017,21 +2998,111 @@ bundle Web.HTTP {
 			return total;
 		}
 
+		# True when the CR and LF that end a chunk's data were read; false for anything else or
+		# when the connection ended first
+		function : private : ChunkEnd(socket : System.IO.InputStream) ~ Bool {
+			one := Byte->New[1];
+			if(socket->ReadBuffer(0, 1, one) <> 1 | one[0]->As(Int) <> 13) {
+				return false;
+			};
+			if(socket->ReadBuffer(0, 1, one) <> 1 | one[0]->As(Int) <> 10) {
+				return false;
+			};
+
+			return true;
+		}
+
+		# True when the blank line that ends a chunked body's trailer section was read; false
+		# when the connection ended first (a line is complete only at its LF), the trailer is
+		# longer than 100 lines, or one of its lines is not a field or is 65,536 bytes or more.
+		# Every byte of a line is looked at as it is read, none is passed over unjudged.
+		function : private : EndOfTrailer(socket : System.IO.InputStream) ~ Bool {
+			lines := 0;
+			while(lines <= 100) {
+				line := ReadHeadLine(socket, 65536);
+				if(line = Nil) {
+					return false;
+				};
+
+				if(line->IsEmpty()) {
+					return true;
+				};
+
+				# a line over the cap is refused at the cap (ReadHeadLine stops reading there)
+				if(line->Size() >= 65536) {
+					return false;
+				};
+
+				# a trailer line is a field like any other: one that is not could hide a framing field
+				if(HeaderLineError(line) <> Nil) {
+					return false;
+				};
+				lines += 1;
+			};
+
+			return false;
+		}
+
+		# Whether a read of a body that runs to the close, which returned no byte, found that close and
+		# not a failure: a read that failed or timed out (a negative number) says nothing about where the
+		# body ends. A TLS peer says that it closes (close_notify), which the socket reports as an error
+		# of that name.
+		function : IsClosed(socket : System.IO.InputStream, read : Int) ~ Bool {
+			if(read = 0) {
+				return true;
+			};
+
+			if(<>socket->TypeOf(System.IO.Net.TCPSecureSocket)) {
+				return false;
+			};
+
+			reason := System.IO.Net.TCPSecureSocket->GetLastError();
+			if(reason = Nil) {
+				return false;
+			};
+			return reason->Has("peer notified us that the connection is going to be closed");
+		}
+
+		# Whether the read that just returned some bytes was ended by a failure, a reset say. The bytes come
+		# first and the reason is in GetLastError(), until the socket's next call: Linux and macOS tell of a
+		# reset once, and the read after that finds what looks like an orderly close. A read that waited as
+		# long as it may is no such failure; the next one waits again.
+		function : ReadCut(socket : System.IO.InputStream) ~ Bool {
+			reason : String := Nil;
+			if(socket->TypeOf(System.IO.Net.TCPSecureSocket)) {
+				reason := System.IO.Net.TCPSecureSocket->GetLastError();
+				# the peer said that it closes: the end of the body
+				if(IsClosed(socket, -1)) {
+					return false;
+				};
+			}
+			else if(socket->TypeOf(System.IO.Net.TCPSocket)) {
+				reason := System.IO.Net.TCPSocket->GetLastError();
+			};
+
+			return reason <> Nil & <>reason->ToLower()->Has("timed out");
+		}
+
 		# Streams a body that ends when the server closes: the bytes written, or -1
-		# when a write failed.
+		# when a write failed, or a read did before the server had closed.
 		function : CopyUntilClose(socket : System.IO.InputStream, out : System.IO.OutputStream) ~ Int {
 			buffer := Byte->New[256*1024];
 			total := 0;
+			read := 0;
 			do {
 				read := socket->ReadBuffer(0, buffer->Size(), buffer);
 				if(read > 0) {
-					if(out->WriteBuffer(0, read, buffer) <> read) {
+					if(ReadCut(socket) | out->WriteBuffer(0, read, buffer) <> read) {
 						return -1;
 					};
 					total += read;
 				};
 			}
 			while(read > 0);
+
+			if(<>IsClosed(socket, read)) {
+				return -1;
+			};
 			return total;
 		}
 
@@ -1040,6 +3111,13 @@ bundle Web.HTTP {
 		# download never leaves a truncated file under the real name. The bytes
 		# written, or -1 (and no file) on failure.
 		function : SaveBody(socket : System.IO.InputStream, encoding : String, length_header : String, path : String) ~ Int {
+			# the framing is decided as for every reader, before anything is written
+			size := Int->New[1];
+			kind := Framing("GET", 200, encoding, length_header, size);
+			if(kind < 0) {
+				return -1;
+			};
+
 			part := "{$path}.part";
 			System.IO.Filesystem.File->Delete(part);
 
@@ -1049,17 +3127,11 @@ bundle Web.HTTP {
 			};
 
 			written : Int;
-			if(WebCommon->TransferCoding(encoding) = 1) {
+			if(kind = 1) {
 				written := CopyChunked(socket, writer);
 			}
-			else if(length_header <> Nil) {
-				length := length_header->Trim()->ToInt();
-				if(length < 0) {
-					written := -1;
-				}
-				else {
-					written := CopyLength(length, socket, writer);
-				};
+			else if(kind = 2) {
+				written := CopyLength(size[0], socket, writer);
 			}
 			else {
 				written := CopyUntilClose(socket, writer);
@@ -1103,17 +3175,27 @@ bundle Web.HTTP {
 			return ByteBuffer->Wrap(buffer); # the array is ours: no copy
 		}
 
+		# A body that ends when the server closes; Nil when a read failed before it had, since what
+		# arrived may be any part of the body
 		function : ReadUntilClose(socket : System.IO.InputStream) ~ ByteBuffer {
 			chunk := 4096;
 			output := ByteBuffer->New();
 			buffer := Byte->New[chunk];
+			read := 0;
 			do {
 				read := socket->ReadBuffer(0, chunk, buffer);
 				if(read > 0) {
+					if(ReadCut(socket)) {
+						return Nil;
+					};
 					output->Append(read, buffer);
 				};
 			}
 			while(read > 0);
+
+			if(<>IsClosed(socket, read)) {
+				return Nil;
+			};
 			return output;
 		}
 
@@ -1149,6 +3231,11 @@ bundle Web.HTTP {
 		# dead transport and a garbage reply land in the same bucket, and neither can
 		# be mistaken for something the server actually returned.
 		function : ParseStatusCode(status_line : String) ~ Int {
+			# a status line too short to hold a code leaves nothing to slice off
+			if(status_line = Nil) {
+				return 0;
+			};
+
 			index := status_line->Find(' ');
 			if(index > 0) {
 				return status_line->SubString(index)->ToInt();
@@ -1826,7 +3913,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					"name='{$name}'"->PrintLine();
 				}
 				else {
-					"name='{$name}', value='{$value}'"->PrintLine();
+					# the value of a cookie is a credential as often as not: its debug line never shows it
+					"name='{$name}', value='[redacted]'"->PrintLine();
 				};
 			};
 		}
@@ -2184,6 +4272,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@type : String;
 		@error_code : Int;
 		@error : String;
+		@text_error : String;
 
 		New(code : Int) {
 			@content := Nil;
@@ -2258,6 +4347,49 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		~#
 		method : public : GetContent() ~ Byte[] {
 			return @content;
+		}
+
+		#~
+		Gets the response content as text, when it is text: the bytes hold no NUL and are UTF-8. A String made from
+		the bytes any other way (`String->New(response->GetContent())`) ends at the first NUL and drops what is not UTF-8,
+		so a body of `ok`, a NUL and `error` reads as `ok`. Use this for a body that is read as text and not
+		as JSON (a JSON reply is read with Data.JSON.JsonParser->BytesToElementStrict, which makes the same check).
+		A download, an image, audio or any other binary body is read with GetContent() and is not checked.
+		@return the text, an empty string for an empty body, Nil for no body, and Nil when the body holds a NUL byte or is not UTF-8 (GetTextError() says which)
+
+		```
+		response := Web.HTTP.HttpsClient->QuickGet(Web.HTTP.Url->New("https://example.com/status.txt"));
+		if(response <> Nil) {
+		  text := response->GetContentText();
+		  if(text = Nil) {
+		    response->GetTextError()->PrintLine();
+		  }
+		  else {
+		    text->PrintLine();
+		  };
+		};
+		```
+		~#
+		method : public : GetContentText() ~ String {
+			@text_error := Nil;
+			if(@content = Nil) {
+				return Nil;
+			};
+
+			text := WebCommon->BytesToText(@content);
+			if(text = Nil) {
+				@text_error := "the body holds a NUL byte or bytes that are not UTF-8";
+			};
+
+			return text;
+		}
+
+		#~
+		Why the last GetContentText() gave no text
+		@return the reason, Nil when it gave text or the response has no body
+		~#
+		method : public : GetTextError() ~ String {
+			return @text_error;
 		}
 
 		#~
@@ -2345,6 +4477,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@return true if done
 		~#
 		method : public : IsDone() ~ Bool {
+			if(@event <> Nil) {
+				if(@event->Equals("error") | @event->EndsWith(".failed")) {
+					return false;
+				};
+			};
+
 			return @data <> Nil & @data->Equals("[DONE]");
 		}
 
@@ -2354,6 +4492,399 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		~#
 		method : public : ToString() ~ String {
 			return "SSEEvent: event={$@event}, data={$@data}";
+		}
+	}
+
+	#~
+	What a provider lets follow the event that completes a reply. A body that goes on after that event
+	(it is read to its declared end, see SSEStream->FinishBody and HttpStream->FinishBody) may hold only
+	events its own reader would accept at that point, and the few that carry no content: a ping, a
+	keep-alive, a usage trailer. TailCheck asks this for every event that is well formed and reports
+	no error; an event it does not accept (a content delta, a tool-call delta, an output item, an event of
+	a type it does not know, one that has no type) fails the reply, as a malformed one does. An event
+	that is named is judged by its name even when it holds nothing (no data, or the end mark): a
+	"content_block_delta" with no data fails the reply as one with data does. Without a policy any
+	well-formed event with no error is let go, as it was before the policies.
+	~#
+	interface TailPolicy {
+		#~
+		Whether an event may follow the end of a reply
+		@param name the event's name, "message" when it has none
+		@param data the event's data: one JSON value that is well formed and holds no error, "" when the
+		event has none, or "[DONE]" for the end mark
+		@return true if the reply may be followed by it
+		~#
+		method : virtual : public : Accepts(name : String, data : String) ~ Bool;
+	}
+
+	#~
+	@hidden
+	~#
+	class TailCheck {
+		#~
+		What a body may hold after a reply has ended, as a list of what is allowed, not of what
+		is wrong: every line is one of these or the body is refused.
+
+		* a blank line, which ends the event gathered so far
+		* a comment, a line that starts with a colon
+		* the end mark, a "data: [DONE]" event
+		* an event: "data:" lines whose text is a JSON object or array that is well formed
+		  and holds no error (WebCommon->IsErrorJson), with "event:", "id" and "retry" lines
+		  of its own, an "event:" name that does not say a failure, and nothing after the
+		  event's own lines but its blank line
+
+		Everything else fails the body, whatever it says and however it is laid out: a JSON
+		document outside an event (pretty-printed or not, whether or not it reports an error),
+		plain text, an HTML page, a line of a header, a "data:" event that is not JSON, one with
+		JSON that is not an object or an array, an event named for a failure. A gateway that adds
+		text after the end of a reply fails the reply, and so does a stream that ends in the middle
+		of such a line, since what was cut off is not known to be allowed. Lines end in LF, CR LF
+		or CR (the readers split them). A body that runs to the close may have been cut by the
+		wait for it and not by the server: its last event is then judged only for the error it
+		reports, not for being well formed.
+		~#
+		@name : String;
+		@data : String;
+		@has_data : Bool;
+		@pending : Bool;
+		@found : Bool;
+		@rejected : Bool;
+		@limit : Int;
+		@policy : TailPolicy;
+
+		New(limit : Int) {
+			@limit := limit;
+			@name := "message";
+			@data := "";
+		}
+
+		# a tail that is judged by the provider's own rule as well (see TailPolicy)
+		New(limit : Int, policy : TailPolicy) {
+			@limit := limit;
+			@name := "message";
+			@data := "";
+			@policy := policy;
+		}
+
+		method : public : Line(line : String) ~ Nil {
+			if(@found | @rejected) {
+				return;
+			};
+
+			if(IsBlank(line)) {
+				if(@pending) {
+					Dispatch(true);
+				};
+				return;
+			};
+
+			if(line->Get(0) = ':') {
+				return;
+			};
+
+			colon := line->Find(':');
+			field := line;
+			value := "";
+			if(colon >= 0) {
+				field := line->SubString(colon);
+				if(colon + 1 < line->Size()) {
+					value := line->SubString(colon + 1, line->Size() - colon - 1);
+					if(value->Size() > 0 & value->Get(0) = ' ') {
+						value := value->SubString(1, value->Size() - 1);
+					};
+				};
+			};
+
+			if(field->Equals("data")) {
+				if(@has_data) {
+					Gather("\n");
+				};
+				Gather(value);
+				@has_data := true;
+				@pending := true;
+			}
+			else if(field->Equals("event")) {
+				@name := value;
+				@pending := true;
+			}
+			else if(field->Equals("id") | field->Equals("retry")) {
+				@pending := true;
+			}
+			else {
+				# not on the list, which is what fails the body; a line that is also an error object
+				# is named so, for the message only
+				@rejected := true;
+				if(Web.HTTP.WebCommon->IsErrorJson(line)) {
+					@found := true;
+				};
+			};
+		}
+
+		# the body ended: an event whose blank line never came is judged as it stands
+		method : public : Finish(whole : Bool) ~ Nil {
+			if(<>(@found | @rejected) & @pending) {
+				Dispatch(whole);
+			};
+		}
+
+		# true when an event was one that reports an error
+		method : public : Found() ~ Bool {
+			return @found;
+		}
+
+		# true when something other than what is allowed was there
+		method : public : Rejected() ~ Bool {
+			return @rejected;
+		}
+
+		method : Gather(text : String) ~ Nil {
+			if(@data->Size() <= @limit) {
+				@data->Append(text);
+			};
+		}
+
+		method : Dispatch(strict : Bool) ~ Nil {
+			if(Web.HTTP.WebCommon->IsErrorLine("event: {$@name}")) {
+				@found := true;
+			}
+			else if(@has_data & <>@data->Equals("[DONE]")) {
+				if(Web.HTTP.WebCommon->IsErrorJson(@data)) {
+					@found := true;
+				}
+				else if(strict & (@data->Size() > @limit | <>Web.HTTP.WebCommon->IsWellFormedJson(@data))) {
+					@rejected := true;
+				}
+				else if(strict & @policy <> Nil) {
+					# an event that is whole is still not one that may follow the end of this provider's reply
+					if(<>@policy->Accepts(@name, @data)) {
+						@rejected := true;
+					};
+				};
+			}
+			else if(strict & @policy <> Nil) {
+				# an event with no data, or the end mark: what it is named still says what it is, so a
+				# named content or completion event fails the reply with nothing in it, and so does one
+				# that is named and holds the end mark
+				shown := @has_data ? @data : "";
+				if(<>@policy->Accepts(@name, shown)) {
+					@rejected := true;
+				};
+			};
+
+			@name := "message";
+			@data := "";
+			@has_data := false;
+			@pending := false;
+		}
+
+		function : IsBlank(line : String) ~ Bool {
+			size := line->Size();
+			blank := true;
+			i := 0;
+			while(blank & i < size) {
+				c := line->Get(i);
+				blank := c = ' ' | c = '\t' | c = '\r' | c = '\n' | c->As(Int) = 65279;
+				i += 1;
+			};
+			return blank;
+		}
+	}
+
+	#~
+	@hidden
+	~#
+	class BodyScan {
+		#~
+		The lines of a body that are not part of the events or objects its reader handles (text
+		in a gap between events, what follows the end of the reply), judged for what they say:
+
+		* a JSON document, however it is laid out (one line, or indented over many, with CR LF
+		  or LF, after blank lines, after a byte order mark), is an error when it reports one:
+		  the "error" member, or an event type that names a failure (WebCommon->IsErrorJson).
+		  A document that does not report one is data, and is let go
+		* anything else (plain text, an HTML page from a gateway, a JSON value that is not an
+		  object or an array) is not what an event stream holds. At the end of the body it is
+		  reported as unexpected; between events it is let go, as the SSE specification has it
+
+		This is for the events of a reply that is still going. What follows a reply's end is
+		not judged by what it says but by a list of what it may hold (TailCheck).
+
+		A document is followed by its brackets, so one that is cut short is judged by what
+		arrived of it.
+		~#
+		@text : String;
+		@depth : Int;
+		@in_string : Bool;
+		@escaped : Bool;
+		@active : Bool;
+		@plain : Bool;
+		@found : Bool;
+		@unexpected : Bool;
+		@limit : Int;
+
+		New(limit : Int) {
+			@limit := limit;
+			@text := "";
+		}
+
+		# whether a document laid out over lines is still going: a line then belongs to it, a
+		# line that starts with a colon included
+		method : public : IsActive() ~ Bool {
+			return @active;
+		}
+
+		# one line that is none of the reader's own; after_end is true once the reply has ended.
+		# Nothing here recurses and nothing is kept past the limit, however many documents a line
+		# holds or however deep they are nested: the line is walked once, by position
+		method : public : Add(line : String, after_end : Bool) ~ Nil {
+			size := line->Size();
+			pos := 0;
+			while(pos < size) {
+				first := SkipBlank(line, pos);
+				if(first >= size) {
+					if(@active) {
+						Append("\n");
+					};
+					return;
+				};
+
+				if(<>@active) {
+					if(line->Get(first) <> '{' & line->Get(first) <> '[') {
+						# text that is no JSON document
+						@plain := true;
+						if(after_end) {
+							@unexpected := true;
+						};
+						return;
+					};
+					Start();
+					pos := first;
+				};
+
+				# where this document ends on the line, if it does: brackets inside a string do not
+				# count, and a backslash escapes the next character
+				closed := Walk(line, pos);
+				if(closed >= 0) {
+					Append(line->SubString(pos, closed + 1 - pos));
+					Judge(false);
+					pos := closed + 1;
+				}
+				else {
+					Append(line->SubString(pos, size - pos));
+					Append("\n");
+					pos := size;
+				};
+			};
+		}
+
+		method : SkipBlank(line : String, pos : Int) ~ Int {
+			i := pos;
+			while(i < line->Size() & IsBlank(line->Get(i))) {
+				i += 1;
+			};
+			return i;
+		}
+
+		# the index of the bracket that closes the document, or -1; the state carries over to the next line
+		method : Walk(line : String, pos : Int) ~ Int {
+			size := line->Size();
+			i := pos;
+			while(i < size) {
+				c := line->Get(i);
+				if(@in_string) {
+					if(@escaped) {
+						@escaped := false;
+					}
+					else if(c = '\\') {
+						@escaped := true;
+					}
+					else if(c = '"') {
+						@in_string := false;
+					};
+				}
+				else if(c = '"') {
+					@in_string := true;
+				}
+				else if(c = '{' | c = '[') {
+					@depth += 1;
+				}
+				else if(c = '}' | c = ']') {
+					@depth -= 1;
+					if(@depth <= 0) {
+						return i;
+					};
+				};
+				i += 1;
+			};
+			return -1;
+		}
+
+		# a field of the reader's own ends a document that was still going
+		method : public : Interrupt() ~ Nil {
+			if(@active) {
+				Judge(false);
+			};
+		}
+
+		# the body ends: a document still going is judged by what arrived, and text left over after the last event is reported
+		method : public : Finish(after_end : Bool) ~ Nil {
+			if(@active) {
+				Judge(true);
+			};
+			if(@plain) {
+				@unexpected := true;
+				@plain := false;
+			};
+		}
+
+		# an event was handed out: the text before it was a gap between events
+		method : public : ClearPlain() ~ Nil {
+			@plain := false;
+		}
+
+		method : public : Found() ~ Bool {
+			return @found;
+		}
+
+		method : public : Unexpected() ~ Bool {
+			return @unexpected;
+		}
+
+		method : public : Reset() ~ Nil {
+			@found := false;
+			@unexpected := false;
+		}
+
+		method : Judge(at_end : Bool) ~ Nil {
+			if(Web.HTTP.WebCommon->IsErrorJson(@text)) {
+				@found := true;
+			};
+			# a document the body ends in the middle of, and that has reported no error so far, is let go: it
+			# said nothing, and a body cut short is the framing's to find (Content-Length, the last chunk)
+			@active := false;
+			@text := "";
+			@depth := 0;
+			@in_string := false;
+			@escaped := false;
+		}
+
+		method : Start() ~ Nil {
+			@active := true;
+			@text := "";
+			@depth := 0;
+			@in_string := false;
+			@escaped := false;
+		}
+
+		method : Append(text : String) ~ Nil {
+			# past the limit nothing more is kept, though the document is still followed to its end
+			if(@text->Size() <= @limit) {
+				@text->Append(text);
+			};
+		}
+
+		function : IsBlank(c : Char) ~ Bool {
+			return c = ' ' | c = '\t' | c = '\r' | c = '\n' | c->As(Int) = 65279;
 		}
 	}
 
@@ -2381,6 +4912,14 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		before its blank line, FRAMING_BYTES the longest chunk-size or trailer line (the
 		chunk extension included) and TRAILER_LINES the most trailer lines after the last
 		chunk.
+
+		What is read after a reply's end mark depends on the framing. A chunked body, or one
+		with a Content-Length, is read to its declared end and discarded (never stored): it
+		may take as long as the call's read timeout (SetTailTimeout) and pass at most
+		FRAMED_TAIL_BYTES, and a body that runs past either is an error. A body that runs to
+		the connection's close cannot show a cut, so it is read on only briefly, for at most
+		TAIL_BYTES and TAIL_MS, and a server that holds it open longer is let go, with no
+		error.
 		~#
 		consts Limit {
 			LINE_BYTES := 1048576,
@@ -2388,7 +4927,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			FRAMING_BYTES := 4096,
 			TRAILER_LINES := 64,
 			TAIL_BYTES := 65536,
-			TAIL_MS := 2000
+			TAIL_MS := 2000,
+			FRAMED_TAIL_BYTES := 8388608
 		}
 
 		@socket : System.IO.InputStream;
@@ -2406,6 +4946,10 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@max_line : Int;
 		@max_event : Int;
 		@line_bytes : Int;          # bytes of the line ReadStreamLine returned last
+		@cut_line : String;         # what the body ended on without a line ending
+		@reported : Bool;           # a drain met an error the server sent
+		@scan : BodyScan;           # the lines that are not fields of an event, judged for what they say
+		@lines : Int;               # lines of the body handed out so far
 		@line_buf : Byte[];
 		@one : Byte[];
 		@error : String;
@@ -2415,7 +4959,17 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@tail_read : Int;
 		@tail_clock : System.Time.Timer;
 		@tail_spent : Float;        # seconds the tail has taken, read from the clock
-		@tail_cut : Bool;           # latched: a tail limit ended the body before its end
+		@tail_cut : Bool;           # latched: a tail limit, or a failed read in the tail, ended the body before its end
+		@tail_strict : Bool;        # the tail is a framed body read to its declared end: a limit is an error
+		@end_name : String;         # the name the end mark came under
+		@tail_policy : TailPolicy;  # what may follow the end of the reply, Nil for any event that is whole
+		@tail_timeout : Int;        # most milliseconds the rest of a framed body may take
+		@tail_applied : Int;        # the receive timeout last given to the socket in the tail
+		@deadline_left : Int;       # milliseconds the call's deadline had left when the stream was made, -1 for none
+		@born : System.Time.Timer;
+		@block : Byte[];            # body bytes read ahead in a framed tail, and the part of it not yet handed out
+		@block_pos : Int;
+		@block_len : Int;
 
 		#~
 		@hidden
@@ -2444,25 +4998,25 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		@param content_encoding value of the Content-Encoding header, or Nil
 		~#
 		New(socket : System.IO.InputStream, closeable : System.IO.OutputStream, status_code : Int, transfer_encoding : String, content_length : String, content_encoding : String) {
-			coding := WebCommon->TransferCoding(transfer_encoding);
-			Setup(socket, closeable, status_code, coding = 1, -1);
+			# the framing is decided as for every reader of a response: no body for a 1xx, 204 or 304
+			size := Int->New[1];
+			kind := WebCommon->Framing("POST", status_code, transfer_encoding, content_length, size);
+			Setup(socket, closeable, status_code, kind = 1, -1);
+			if(kind = 0) {
+				@is_done := true;
+				@body_ended := true;
+			};
 
 			if(<>WebCommon->IsIdentityEncoding(content_encoding)) {
 				shown := Shown(content_encoding);
 				Fail("unsupported Content-Encoding: {$shown} (the stream is read as plain text)");
 			}
-			else if(coding < 0) {
-				shown := Shown(transfer_encoding);
-				Fail("unsupported Transfer-Encoding: {$shown}");
+			else if(kind < 0) {
+				reason := WebCommon->FramingError(transfer_encoding, content_length);
+				Fail(reason);
 			}
-			else if(coding = 0) {
-				length := WebCommon->BodyLength(content_length);
-				if(length = -2) {
-					Fail("invalid Content-Length");
-				}
-				else {
-					@content_length := length;
-				};
+			else if(kind = 2) {
+				@content_length := size[0];
 			};
 		}
 
@@ -2476,8 +5030,30 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			@max_line := 1048576;
 			@max_event := 16777216;
 			@one := Byte->New[1];
+			@scan := BodyScan->New(8388608);
 			@retry := -1;
 			@tail_bytes := -1;
+			@tail_timeout := 300000;
+			@deadline_left := -1;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetCallDeadline(left_ms : Int) ~ Nil {
+			@deadline_left := left_ms;
+			@born := System.Time.Timer->New(true);
+		}
+
+		#~
+		Sets how long the rest of a chunked or Content-Length body may take, once the event
+		that completes a reply has been read: the body is read to its declared end, and one
+		whose end has not arrived in that time is an error (see GetError). HttpsClient->StreamPost
+		sets it to the client's read timeout. The default is 300000, five minutes.
+		@param ms milliseconds, 1 or more
+		~#
+		method : public : SetTailTimeout(ms : Int) ~ Nil {
+			@tail_timeout := ms < 1 ? 1 : ms;
 		}
 
 		#~
@@ -2493,7 +5069,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		#~
 		Checks whether the body was read to its end: the last chunk and its trailer, the
 		declared Content-Length, or, for a body that runs to the close, the close. False
-		while it is still open, after an error, and when a SetTail limit ended it first.
+		while it is still open, after an error, and when a SetTail limit, or a failed read
+		after SetTail, ended a body that runs to the close first.
 		@return true when the whole body has been read
 		~#
 		method : public : IsBodyComplete() ~ Bool {
@@ -2503,58 +5080,198 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		#~
 		Bounds the rest of the stream, for a caller that has what it needs (the last
 		event of a reply) and reads on only to see the body end or to pick up a trailing
-		event. From now on at most max_bytes more raw bytes are read, framing included,
-		and for at most about max_ms milliseconds; when either runs out the stream ends
-		with no error, and IsBodyComplete() is false. A cut connection or bad framing met
-		within the limits is still an error. The connection's read timeout is lowered to
-		max_ms, so close the stream afterwards rather than reuse the connection.
-		@param max_bytes most raw bytes still to read, 0 or more
-		@param max_ms most milliseconds still to read for, 1 or more
+		event.
+
+		A chunked body, or one with a Content-Length, has a declared end, so it is read to
+		that end whatever the arguments say: for as long as SetTailTimeout allows and for at
+		most Limit->FRAMED_TAIL_BYTES raw bytes, framing included, which are checked and
+		discarded, never stored. A body cut short, malformed, or still unfinished when
+		either limit is reached is an error (GetError says which), and so is an error event
+		in what is read. A framed body that has all its bytes returns at once, whether or not
+		the server keeps the connection open.
+
+		A body that runs to the connection's close cannot be checked: its end looks the same
+		cut or whole. It is read on at most max_bytes more raw bytes and about max_ms
+		milliseconds, and when either runs out the stream ends with no error and
+		IsBodyComplete() is false. So too when the connection fails while it is read: the reply is already
+		in, so that is no error either.
+
+		The connection's read timeout is lowered while the rest is read, so close the stream
+		afterwards rather than reuse the connection.
+		@param max_bytes most raw bytes still to read of a body that runs to the close, 0 or more
+		@param max_ms most milliseconds still to read for of a body that runs to the close, 1 or more
 		~#
 		method : public : SetTail(max_bytes : Int, max_ms : Int) ~ Nil {
 			if(@tail_bytes >= 0) {
 				return;
 			};
 
-			@tail_bytes := max_bytes < 0 ? 0 : max_bytes;
-			@tail_ms := max_ms < 1 ? 1 : max_ms;
+			if(IsFramed()) {
+				# the rest of a framed body takes as long as a read may, or what is left of the
+				# call's deadline if that is less. The socket holds the read to it, bytes arriving
+				# or not, so the time needs no watching byte by byte and the body is read in blocks
+				@tail_strict := true;
+				@tail_bytes := SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int);
+				@tail_ms := @tail_timeout;
+				if(@deadline_left >= 0) {
+					left := @deadline_left - (@born->GetElapsedTime() * 1000.0)->As(Int);
+					left := left < 1 ? 1 : left;
+					if(left < @tail_ms) {
+						@tail_ms := left;
+					};
+				};
+			}
+			else {
+				@tail_bytes := max_bytes < 0 ? 0 : max_bytes;
+				@tail_ms := max_ms < 1 ? 1 : max_ms;
+			};
 			@tail_read := 0;
 			@tail_spent := 0.0;
 			@tail_clock := System.Time.Timer->New(true);
+			@tail_applied := @tail_ms;
 
 			if(@socket->TypeOf(TCPSecureSocket)) {
 				@socket->As(TCPSecureSocket)->SetRecvTimeout(@tail_ms);
+				if(@tail_strict) {
+					@socket->As(TCPSecureSocket)->SetDeadline(@tail_ms);
+				};
 			}
 			else if(@socket->TypeOf(TCPSocket)) {
 				@socket->As(TCPSocket)->SetRecvTimeout(@tail_ms);
+				if(@tail_strict) {
+					@socket->As(TCPSocket)->SetDeadline(@tail_ms);
+				};
 			};
+		}
+
+		#~
+		Sets what may follow the event that completes a reply: an event in the rest of the body that the
+		policy does not accept fails the stream (GetError says so), as a malformed one does. Without it any
+		event that is well formed and reports no error is let go
+		@param policy the provider's rule, see TailPolicy
+		~#
+		method : public : SetTailPolicy(policy : TailPolicy) ~ Nil {
+			@tail_policy := policy;
+		}
+
+		#~
+		Whether an event that was read after the one that completed the reply may be there, by the policy
+		(SetTailPolicy). For a reader that goes on reading events after the completing one (an event that
+		says why the model stopped is not always the last): it fails the reply with an event that is not
+		one the policy accepts. An event that is named holds nothing of what it names when it has no data,
+		and is judged by its name; one with no name and no data says nothing, and is let go; so is any
+		when there is no policy
+		@param name the event's name
+		@param data the event's data
+		@return true if the reply may be followed by the event
+		~#
+		method : public : AcceptsAfterEnd(name : String, data : String) ~ Bool {
+			if(@tail_policy = Nil) {
+				return true;
+			};
+
+			if(name = Nil | name->Size() = 0) {
+				name := "message";
+			};
+
+			return @tail_policy->Accepts(name, data = Nil ? "" : data->Trim());
 		}
 
 		#~
 		Reads and discards the rest of the body, the part after a "[DONE]" event
 		included, so that a body cut short is seen (see GetError) and a whole one ends
-		(see IsBodyComplete). Without SetTail first this waits for as long as the server
+		(see IsBodyComplete). An error the server sent in what is left, an "error" event
+		or a line holding an error object, is reported by GetError too. Without SetTail first this waits for as long as the server
 		keeps the body open.
+
+		What is left is checked against a list of what may follow a reply (TailCheck): blank
+		lines, comments, the end mark, and "data:" events whose text is a well-formed JSON
+		object or array with no error in it. Anything else fails the stream.
 		~#
 		method : public : Drain() ~ Nil {
+			# what follows the reply is checked against a list of what it may hold (TailCheck), not
+			# for what is wrong with it, so a layout nobody thought of is refused too
+			tail := Web.HTTP.TailCheck->New(SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int), @tail_policy);
+			# an end mark that was sent under a name is that event, and the policy judges it by its name
+			if(@tail_policy <> Nil & @end_name <> Nil) {
+				if(<>@tail_policy->Accepts(@end_name, "[DONE]")) {
+					@error := @error ?? "the stream held an event after the end of the reply";
+					@reported := true;
+				};
+			};
+			line := ReadStreamLine();
+			while(line <> Nil) {
+				tail->Line(line);
+				line := ReadStreamLine();
+			};
+			# the line the body ended in the middle of is one too, and so is what a wait that was cut
+			# off (a body that runs to the close) left unfinished: all of it was received
+			if(@cut_line <> Nil) {
+				if(@cut_line->Size() > 0) {
+					tail->Line(@cut_line);
+				};
+			};
+			@cut_line := Nil;
+			# what was received is judged whole, as if the body had ended where the wait did
+			tail->Finish(true);
+			if(tail->Found()) {
+				@error := @error ?? "the server reported an error after the end of the reply";
+				@reported := true;
+			}
+			else if(tail->Rejected()) {
+				@error := @error ?? "the body held something other than events after the end of the reply";
+				@reported := true;
+			};
 			while(ReadBodyByte() >= 0) {
 			};
 			@is_done := true;
 		}
 
 		#~
+		Reads what is left of the body as text, for at most max bytes: for the body of a reply that
+		is not a stream (an error). Call it only for a status other than 200; it stops at the end of
+		the body, at max, or at the first read that fails
+		@param max the most bytes to read
+		@return the text read, Nil when what was read holds a NUL byte or is not UTF-8
+		@hidden
+		~#
+		method : public : ReadErrorBody(max : Int) ~ String {
+			body := ByteBuffer->New();
+			while(body->Size() < max) {
+				value := ReadBodyByte();
+				if(value < 0) {
+					break;
+				};
+				body->Append(value->As(Byte));
+			};
+
+			# a body that holds a NUL or is not UTF-8 is no text: Nil, so what it said is not read short
+			return body->Size() = 0 ? "" : WebCommon->BytesToText(body->ToByteArray());
+		}
+
+		#~
 		Checks the end of the body once the event that completes a reply has been read.
-		A chunked body, or one of a declared length, is read to its end and discarded,
-		bounded by SetTail with Limit->TAIL_BYTES and Limit->TAIL_MS (or the limits
-		already set): a body cut short or malformed within them is reported; a server
-		that keeps the body open longer is let go, and the reply counts as whole. A body
-		that runs to the close is not read on, as its end cannot show a cut.
-		@return false when the body was cut short or is malformed, see GetError
+		A chunked body, or one of a declared length, is read to its declared end and
+		discarded, as SetTail says: for as long as the call's read timeout allows and
+		for at most Limit->FRAMED_TAIL_BYTES bytes. A body cut short or malformed, an
+		error the server sent in it, and a body whose end has not come within those limits
+		are all reported. A body that has all its bytes returns at once, even when the
+		server holds the connection open. A body that runs to the close cannot show a cut:
+		it is read on only briefly (Limit->TAIL_BYTES and Limit->TAIL_MS, or the limits
+		already set) for an error the server sent there, and a server that holds it open
+		longer is let go, and the reply counts as whole.
+		@return false when the body was cut short, is malformed or an error followed, see GetError
 		~#
 		method : public : FinishBody() ~ Bool {
-			if(IsFramed() & <>@body_ended) {
+			if(<>@body_ended) {
+				earlier := @error;
+				@reported := false;
 				SetTail(SSEStream->Limit->TAIL_BYTES->As(Int), SSEStream->Limit->TAIL_MS->As(Int));
 				Drain();
+				# with no framing, only what the server said counts against the reply
+				if(<>IsFramed() & <>@reported) {
+					@error := earlier;
+				};
 			};
 			return @error = Nil;
 		}
@@ -2562,7 +5279,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		#~
 		Sets the size limits; a stream that passes one ends and reports it, see GetError
 		@param max_line most bytes of one decoded line, a value below 1 keeps the current one
-		@param max_event most bytes one event may gather before its blank line, a value below 1 keeps the current one
+		@param max_event most bytes one event may gather before its blank line, a value below 1 keeps the current one.
+		It does not count what FinishBody reads after the reply, which the tail's own limits bound
 		~#
 		method : public : SetLimits(max_line : Int, max_event : Int) ~ Nil {
 			if(max_line > 0) {
@@ -2603,7 +5321,11 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 		#~
 		Checks if more events are available. An event the stream ended before its blank
-		line is not one, as the SSE specification has it; the "[DONE]" event ends the stream.
+		line is not one, as the SSE specification has it, and is not handed out; but it is
+		judged as an event after the end of a reply is: it fails the stream (GetError says
+		so) when it reports an error (an "error" event, or data that is an error object) or
+		when its data is neither "[DONE]" nor a well-formed JSON object or array. The "[DONE]"
+		event ends the stream.
 		@return true if another event can be read
 		~#
 		method : public : HasNext() ~ Bool {
@@ -2619,6 +5341,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 			if(@next_event->IsDone()) {
 				@is_done := true;
+				# the name the end mark came under is judged once the body is read on (Drain)
+				@end_name := @next_event->GetEvent();
 				return false;
 			};
 
@@ -2654,15 +5378,20 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			while(line <> Nil) {
 				event_size += @line_bytes + 1;
 				if(event_size > @max_event) {
-					Fail("an SSE event is larger than the limit of {$@max_event} bytes");
+					FailBytes("an SSE event is larger than the limit of {$@max_event} bytes");
 					return Nil;
 				};
 
 				if(line->IsEmpty()) {
 					# Blank line = end of event
-					if(has_data) {
+					# an event that was given a name is told even with nothing to say: what it should
+					# have carried is missing, and that is for its reader to judge
+					if(has_data | <>event_type->Equals("message")) {
+						@scan->ClearPlain();
 						return SSEEvent->New(event_type, data_buf, id);
 					};
+					# a blank line inside a document laid out over lines is part of it
+					@scan->Add(line, false);
 					# Nothing gathered: the next event starts afresh
 					event_type := "message";
 					event_size := 0;
@@ -2670,17 +5399,23 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					continue;
 				};
 
-				# Skip comments
+				# Skip comments, unless a document laid out over lines is still going: a line that starts
+				# with a colon is then part of it
 				if(line->Get(0) = ':') {
+					if(@scan->IsActive()) {
+						@scan->Add(line, false);
+						Told();
+					};
 					line := ReadStreamLine();
 					continue;
 				};
 
 				# Parse field
 				colon := line->Find(':');
+				field := line;
+				value := "";
 				if(colon >= 0) {
 					field := line->SubString(colon);
-					value := "";
 					if(colon + 1 < line->Size()) {
 						value := line->SubString(colon + 1, line->Size() - colon - 1);
 						# SSE spec: strip single leading space after colon
@@ -2688,31 +5423,138 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 							value := value->SubString(1, value->Size() - 1);
 						};
 					};
+				};
 
-					if(field->Equals("data")) {
-						if(has_data) {
-							data_buf += "\n";
-						};
-						data_buf += value;
-						has_data := true;
-					}
-					else if(field->Equals("event")) {
-						event_type := value;
-					}
-					else if(field->Equals("id")) {
-						id := value;
-					}
-					else if(field->Equals("retry")) {
-						SetRetry(value);
+				if(field->Equals("data")) {
+					InterruptScan();
+					if(has_data) {
+						data_buf += "\n";
 					};
+					data_buf += value;
+					has_data := true;
+				}
+				else if(field->Equals("event")) {
+					InterruptScan();
+					event_type := value;
+				}
+				else if(field->Equals("id")) {
+					InterruptScan();
+					id := value;
+				}
+				else if(field->Equals("retry")) {
+					InterruptScan();
+					SetRetry(value);
+				}
+				else {
+					# no field of an event: a line of a document, or text, that the body holds outside its events
+					@scan->Add(line, false);
+					Told();
 				};
 
 				line := ReadStreamLine();
 			};
 
 			# The stream ended: what was gathered never reached its blank line, so it is
-			# not an event
+			# not an event, unless it reports an error: a reader that took the end of the
+			# body for the end of the reply would otherwise miss it
+			CheckPending(event_type, data_buf, has_data);
 			return Nil;
+		}
+
+		# a field of an event ends a document that was still going
+		method : InterruptScan() ~ Nil {
+			@scan->Interrupt();
+			Told();
+		}
+
+		# what BodyScan found is the stream's error
+		method : Told() ~ Nil {
+			if(@scan->Found()) {
+				@error := @error ?? "the server reported an error in the body";
+				@reported := true;
+			};
+			if(@scan->Unexpected()) {
+				@error := @error ?? "the body ended with content that is not an event";
+				@reported := true;
+			};
+			@scan->Reset();
+		}
+
+		# An event the body ended in the middle of, with no blank line after it (or a last line
+		# with no line ending), is not delivered as the SSE specification has it, but it is judged:
+		# an event that says it is an error, by its name or by its data, fails the stream, as the
+		# same event does when its blank line is there, and so does one whose data is not the end
+		# mark or a well-formed JSON object or array (what TailCheck allows after a reply's end). GetError reports it. What is outside the
+		# events is judged too, and a document laid out over lines that the body ends in the
+		# middle of by what arrived of it.
+		method : CheckPending(named : String, data : String, has_data : Bool) ~ Nil {
+			if(@cut_line <> Nil & @cut_line->Size() > 0) {
+				cut := @cut_line;
+				@cut_line := Nil;
+				colon := cut->Find(':');
+				field := cut;
+				if(colon >= 0) {
+					field := cut->SubString(colon);
+				};
+
+				if(cut->Get(0) = ':') {
+					# a comment
+					field := ":";
+				}
+				else if(field->Equals("data")) {
+					if(has_data) {
+						data += "\n";
+					};
+					piece := cut->SubString(colon + 1, cut->Size() - colon - 1);
+					# SSE spec: strip single leading space after colon
+					if(piece->Size() > 0 & piece->Get(0) = ' ') {
+						piece := piece->SubString(1, piece->Size() - 1);
+					};
+					data += piece;
+					has_data := true;
+				}
+				else if(field->Equals("event")) {
+					named := cut->SubString(colon + 1, cut->Size() - colon - 1)->Trim();
+				}
+				else if(<>field->Equals("id") & <>field->Equals("retry")) {
+					@scan->Add(cut, false);
+				};
+			};
+
+			failing := Web.HTTP.WebCommon->IsErrorLine("event: {$named}");
+			if(<>failing & has_data) {
+				failing := Web.HTTP.WebCommon->IsErrorJson(data);
+			};
+
+			if(failing) {
+				@error := @error ?? "the server reported an error in an event that the body ended before the end of";
+				@reported := true;
+			}
+			else if(has_data | <>named->Equals("message")) {
+				# the event is dropped, but it is judged as an event after the end of a reply is: its
+				# data must be the end mark or a JSON object or array that is well formed (and holds
+				# no error). What the body ended inside of is no more allowed to be anything than
+				# what it ended after
+				judge := TailCheck->New(SSEStream->Limit->FRAMED_TAIL_BYTES->As(Int), @tail_policy);
+				if(<>named->Equals("message")) {
+					judge->Line("event: {$named}");
+				};
+				if(has_data) {
+					judge->Line("data: {$data}");
+				};
+				judge->Finish(true);
+				if(judge->Found()) {
+					@error := @error ?? "the server reported an error in an event that the body ended before the end of";
+					@reported := true;
+				}
+				else if(judge->Rejected()) {
+					@error := @error ?? "the body ended inside an event that is not well formed";
+					@reported := true;
+				};
+			};
+
+			@scan->Finish(false);
+			Told();
 		}
 
 		# the value of a "retry" field: ASCII digits only, anything else is ignored
@@ -2761,10 +5603,21 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			size := 0;
+			high := false;
 			while(value >= 0 & value <> 10 & value <> 13) {
 				if(size >= @max_line) {
-					Fail("an SSE line is longer than the limit of {$@max_line} bytes");
+					FailBytes("an SSE line is longer than the limit of {$@max_line} bytes");
 					return Nil;
+				};
+
+				# the VM's conversion to text stops at the first zero byte, so what follows one would
+				# be dropped unread: a body that holds one is refused, here, on the bytes
+				if(value = 0) {
+					FailBytes("the stream holds a NUL byte");
+					return Nil;
+				};
+				if(value > 127) {
+					high := true;
 				};
 
 				if(size = @line_buf->Size()) {
@@ -2778,6 +5631,26 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			if(value < 0) {
+				# not a line of an event, but a drain still looks at it for an error. What a wait that
+				# was cut off left of a multi-byte character is not a bad line, only an unfinished one
+				# Everything received is judged as if the body had ended there. Only a character that our own
+				# wait cut off in the middle, at the very end, is let go, and only that last sequence
+				usable := size;
+				if(high) {
+					if(@tail_cut) {
+						usable := WebCommon->TrimIncompleteUtf8(@line_buf, size);
+					};
+					if(<>WebCommon->IsUtf8(@line_buf, usable)) {
+						FailBytes("the stream holds bytes that are not UTF-8");
+						return Nil;
+					};
+				};
+				part := Byte->New[usable];
+				Runtime->Copy(part, 0, @line_buf, 0, usable);
+				chars := Byte->ToUnicode(part);
+				if(chars <> Nil) {
+					@cut_line := String->New(chars);
+				};
 				return Nil;
 			};
 
@@ -2787,12 +5660,24 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 
 			@line_bytes := size;
 			if(size = 0) {
+				@lines += 1;
 				return "";
+			};
+
+			if(high & <>WebCommon->IsUtf8(@line_buf, size)) {
+				FailBytes("the stream holds bytes that are not UTF-8");
+				return Nil;
 			};
 
 			line := Byte->New[size];
 			Runtime->Copy(line, 0, @line_buf, 0, size);
-			return String->New(Byte->ToUnicode(line));
+			text := String->New(Byte->ToUnicode(line));
+			# the SSE specification drops a byte order mark that starts the body
+			if(@lines = 0 & text->Size() > 0 & text->Get(0)->As(Int) = 65279) {
+				text := text->SubString(1, text->Size() - 1);
+			};
+			@lines += 1;
+			return text;
 		}
 
 		# one byte of the body, with any chunk framing taken off; -1 at the end, which stays
@@ -2808,7 +5693,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					return -1;
 				};
 
-				value := ReadRawByte();
+				value := ReadDataByte(@content_length >= 0 ? @content_length - @body_read : 0);
 				if(value < 0) {
 					if(@content_length >= 0) {
 						Fail("the stream ended before the declared Content-Length");
@@ -2829,7 +5714,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				};
 			};
 
-			value := ReadRawByte();
+			value := ReadDataByte(@chunk_left);
 			if(value < 0) {
 				Fail("the stream ended inside a chunk");
 				return -1;
@@ -2890,51 +5775,7 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		# a ";" and the chunk extension. -1 when the line is anything else or the size would
 		# not fit.
 		method : ParseChunkSize(line : String) ~ Int {
-			size := 0;
-			digits := 0;
-			i := 0;
-			scanning := true;
-			while(scanning & i < line->Size()) {
-				c := line->Get(i);
-				digit := -1;
-				if(c >= '0' & c <= '9') {
-					digit := c->As(Int) - '0'->As(Int);
-				}
-				else if(c >= 'a' & c <= 'f') {
-					digit := c->As(Int) - 'a'->As(Int) + 10;
-				}
-				else if(c >= 'A' & c <= 'F') {
-					digit := c->As(Int) - 'A'->As(Int) + 10;
-				};
-
-				if(digit < 0) {
-					scanning := false;
-				}
-				else {
-					# the largest Int is 9223372036854775807: one more digit on a size past
-					# its sixteenth part would wrap, and a wrapped size can read as 0, the last chunk
-					if(size > 576460752303423487) {
-						return -1;
-					};
-					size := size * 16 + digit;
-					digits += 1;
-					i += 1;
-				};
-			};
-
-			if(digits = 0) {
-				return -1;
-			};
-
-			while(i < line->Size() & (line->Get(i) = ' ' | line->Get(i) = '\t')) {
-				i += 1;
-			};
-
-			if(i < line->Size() & line->Get(i) <> ';') {
-				return -1;
-			};
-
-			return size;
+			return Web.HTTP.WebCommon->ChunkSize(line);
 		}
 
 		# the lines after the last chunk, up to the blank line that ends the body
@@ -2945,6 +5786,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 				lines += 1;
 				if(lines > SSEStream->Limit->TRAILER_LINES->As(Int)) {
 					Fail("the chunked trailer has more lines than the limit");
+					return;
+				};
+				# a trailer line is a field like any other: one that is not could hide a framing field
+				refused := WebCommon->HeaderLineError(trailer);
+				if(refused <> Nil) {
+					Fail("malformed trailer: {$refused}");
 					return;
 				};
 				trailer := ReadFramingLine();
@@ -2963,6 +5810,10 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 					return Nil;
 				};
 
+				# a NUL would end the String in the VM: kept as a control character, so the line is refused, not cut short
+				if(value = 0) {
+					value := 1;
+				};
 				line->Append(value->As(Char));
 				count += 1;
 				value := ReadRawByte();
@@ -2980,21 +5831,84 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			return line;
 		}
 
-		method : ReadRawByte() ~ Int {
-			if(@tail_bytes >= 0 & <>TailLeft()) {
-				CutTail();
+		# A byte of the body proper, `left` of them still unread in the chunk or the declared
+		# length (0 when that is not known). Outside a framed tail it is one byte per socket
+		# read. In one the body is only being checked, and what is left of the chunk or length
+		# is known exactly, so a read of that many bytes (up to a block) cannot run past the end
+		# of the framing, and a tail of megabytes is not read a byte at a time.
+		method : ReadDataByte(left : Int) ~ Int {
+			if(@block_pos < @block_len) {
+				value := @block[@block_pos]->As(Int) and 0xff;
+				@block_pos += 1;
+				return value;
+			};
+
+			if(<>@tail_strict | left < 2) {
+				return ReadRawByte();
+			};
+
+			if(@tail_read >= @tail_bytes) {
+				CutTail(true);
 				return -1;
 			};
 
-			if(@socket->ReadBuffer(0, 1, @one) <> 1) {
+			if(@block = Nil) {
+				@block := Byte->New[4096];
+			};
+			want := left < @block->Size() ? left : @block->Size();
+			if(want > @tail_bytes - @tail_read) {
+				want := @tail_bytes - @tail_read;
+			};
+
+			read := @socket->ReadBuffer(0, want, @block);
+			if(read <= 0) {
+				# a quiet server is the tail running out; anything else is a connection that ended
+				if(TimedOut()) {
+					CutTail(false);
+				};
+				return -1;
+			};
+
+			@tail_read += read;
+			@block_len := read;
+			@block_pos := 1;
+			return @block[0]->As(Int) and 0xff;
+		}
+
+		method : ReadRawByte() ~ Int {
+			if(@tail_bytes >= 0) {
+				if(@tail_read >= @tail_bytes) {
+					CutTail(true);
+					return -1;
+				};
+				# a framed tail's time is held by the socket's deadline
+				if(<>@tail_strict & <>TailLeft()) {
+					CutTail(false);
+					return -1;
+				};
+			};
+
+			read := @socket->ReadBuffer(0, 1, @one);
+			if(read <> 1) {
 				# a body that runs to the close would otherwise end here as if it were whole
 				if(TimedOut()) {
-					# in the tail a quiet server is the limit running out, not a failure
+					# in the tail a quiet server is the limit running out: no failure for a
+					# body that runs to the close, whose end cannot be seen
 					if(@tail_bytes >= 0) {
-						CutTail();
+						CutTail(false);
 						return -1;
 					};
 					Fail("the stream timed out waiting for the server");
+				}
+				else if(<>@is_chunked & @content_length < 0 & <>WebCommon->IsClosed(@socket, read)) {
+					# the read failed (a reset, say): that is not the close such a body ends at. Once the
+					# reply is in it is no error, but the body was not seen to its end
+					if(@tail_bytes >= 0) {
+						@tail_cut := true;
+					}
+					else {
+						Fail("the connection failed before the server closed it");
+					};
 				};
 				return -1;
 			};
@@ -3006,12 +5920,8 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			return @one[0]->As(Int) and 0xff;
 		}
 
-		# whether the SetTail limits let one more byte be read
+		# whether the SetTail time limit lets one more byte be read
 		method : TailLeft() ~ Bool {
-			if(@tail_read >= @tail_bytes) {
-				return false;
-			};
-
 			@tail_spent += @tail_clock->GetElapsedTime();
 			@tail_clock->Start();
 			left := @tail_ms - (@tail_spent * 1000.0)->As(Int);
@@ -3020,19 +5930,38 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			};
 
 			# the next read waits no longer than the time that is left, so a server that
-			# sends a byte now and then cannot stretch one read past the limit
-			if(@socket->TypeOf(TCPSecureSocket)) {
-				@socket->As(TCPSecureSocket)->SetRecvTimeout(left);
-			}
-			else if(@socket->TypeOf(TCPSocket)) {
-				@socket->As(TCPSocket)->SetRecvTimeout(left);
+			# sends a byte now and then cannot stretch one read past the limit. The socket is
+			# told only when that is more than 50 ms short of what it has: a tail
+			# of megabytes reads a byte at a time
+			if(@tail_applied - left > 50) {
+				@tail_applied := left;
+				if(@socket->TypeOf(TCPSecureSocket)) {
+					@socket->As(TCPSecureSocket)->SetRecvTimeout(left);
+				}
+				else if(@socket->TypeOf(TCPSocket)) {
+					@socket->As(TCPSocket)->SetRecvTimeout(left);
+				};
 			};
 			return true;
 		}
 
-		# a tail limit ends the body; what the cut leaves unfinished is not an error
-		method : CutTail() ~ Nil {
-			@tail_cut := true;
+		# A tail limit ends the body. What it leaves unfinished is no error for a body that
+		# runs to the close, whose end cannot be seen anyway; for a framed body, whose end is
+		# declared, it is: the end never came.
+		method : CutTail(bytes : Bool) ~ Nil {
+			if(@tail_strict) {
+				if(@error = Nil) {
+					if(bytes) {
+						@error := "the body was still going {$@tail_bytes} bytes after the end of the reply, more than is read to check it";
+					}
+					else {
+						@error := "the end of the body did not come within {$@tail_ms} ms after the end of the reply";
+					};
+				};
+			}
+			else {
+				@tail_cut := true;
+			};
 			@body_ended := true;
 		}
 
@@ -3049,6 +5978,15 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			return error <> Nil & error->ToLower()->Has("timed out");
 		}
 
+		# ends the body at once because of what its bytes are, or how many of them there are, which no
+		# wait cut off: the reason is kept whatever the tail's limits did, and it counts against the reply even when the
+		# body has no framing to check
+		method : FailBytes(reason : String) ~ Nil {
+			@error := @error ?? reason;
+			@reported := true;
+			@body_ended := true;
+		}
+
 		# ends the body at once; the first reason given is kept
 		method : Fail(reason : String) ~ Nil {
 			if(@error = Nil & <>@tail_cut) {
@@ -3057,10 +5995,12 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 			@body_ended := true;
 		}
 
-		# a header value as it may go into an error message
+		# a header value as it may go into an error message: whole or not at all, as a caller that
+		# masks a secret in the message could not find one that had been cut
 		method : Shown(value : String) ~ String {
-			if(value->Size() > 64) {
-				return value->SubString(0, 64);
+			size := value->Size();
+			if(size > 64) {
+				return "a value of {$size} characters";
 			};
 			return value;
 		}

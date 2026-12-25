@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Learn — Objeck Language</title>
-  <meta name="description" content="Each is built around a program that was compiled and run; the output shown is what it printed.">
+  <meta name="description" content="A model makes random choices with sample, states what it saw with observe, and infer runs it many times and reports what the choices were likely to have been. enumerate() is exact; importance and rejection take a number of runs and a seed.">
   <meta name="color-scheme" content="dark light">
   <link rel="canonical" href="https://www.objeck.org/learn.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Objeck">
   <meta property="og:title" content="Learn — Objeck Language">
-  <meta property="og:description" content="Each is built around a program that was compiled and run; the output shown is what it printed.">
+  <meta property="og:description" content="A model makes random choices with sample, states what it saw with observe, and infer runs it many times and reports what the choices were likely to have been. enumerate() is exact; importance and rejection take a number of runs and a seed.">
   <meta property="og:url" content="https://www.objeck.org/learn.html">
   <meta property="og:image" content="https://www.objeck.org/style/social-card.png">
   <meta property="og:image:width" content="1200">
@@ -49,12 +49,12 @@
    <nav class="sidebar" aria-label="Learn sections">
     <p class="nav-title">Start</p><ul><li><a href="start.html">Get started</a></li><li><a href="learn.html" aria-current="page">Learn overview</a></li><li><a href="getting_started.html">Quick start tour</a></li></ul>
     <p class="nav-title">Guides</p><ul><li><a href="guides.html">All guides</a></li><li><a href="guide_whats_new_11_4.html">What is new in v2026.11.4</a></li><li><a href="guide_whats_new.html">What is new in v2026.10.3</a></li><li><a href="guide_query.html">Query.Structured</a></li><li><a href="guide_http.html">HTTP Client and Web Server</a></li><li><a href="guide_data.html">JSON, XML and RegEx</a></li><li><a href="guide_collections.html">Collections</a></li><li><a href="guide_language_sugar.html">Less Ceremony: Six Small Language Additions</a></li><li><a href="guide_ai.html">Game AI</a></li><li><a href="guide_editors.html">Editor and Language Server</a></li></ul>
-    <p class="nav-title">AI and ML</p><ul><li><a href="agents.html">Agents</a></li><li><a href="ai_guide.html">AI &amp; ML developer guide</a></li><li><a href="doc_models.html">Which models run</a></li><li><a href="doc_ai.html">AI examples</a></li></ul>
+    <p class="nav-title">AI and ML</p><ul><li><a href="agents.html">Agents</a></li><li><a href="probabilistic.html">Probabilistic programs</a></li><li><a href="ai_guide.html">AI &amp; ML developer guide</a></li><li><a href="doc_models.html">Which models run</a></li><li><a href="doc_ai.html">AI examples</a></li></ul>
    </nav>
    <div class="content">
 <!-- content:start -->
     <h1 class="page-title">Learn</h1>
-    <p class="page-lead">Each is built around a program that was compiled and run; the output shown is what it printed.</p>
+    <p class="page-lead">A <code>model</code> makes random choices with <code>sample</code>, states what it saw with <code>observe</code>, and <code>infer</code> runs it many times and reports what the choices were likely to have been. <code>enumerate()</code> is exact; <code>importance</code> and <code>rejection</code> take a number of runs and a seed.</p>
 
     <h2 id="start">Start</h2>
     <ul>
@@ -122,7 +122,44 @@ compiler: 8
 jit: 3
 collector: 9
 42</pre>
+    <h2 id="probabilistic-programs">Probabilistic programs</h2>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.AI;
+
+<span class="t-com"># the grass is wet: did it rain, or was it the sprinkler?</span>
+<span class="t-kw">model</span> <span class="t-cls">Rain</span>(p_rain : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Bool</span> {
+  rain <span class="t-op">:=</span> <span class="t-kw">sample</span> Bernoulli(p_rain);
+  chance <span class="t-op">:=</span> <span class="t-num">0.4</span>;
+  <span class="t-kw">if</span>(rain) {
+    chance <span class="t-op">:=</span> <span class="t-num">0.01</span>;
+  };
+  sprinkler <span class="t-op">:=</span> <span class="t-kw">sample</span> Bernoulli(chance);
+  <span class="t-kw">observe</span> rain | sprinkler;
+  <span class="t-kw">return</span> rain;
+}
+
+<span class="t-kw">class</span> <span class="t-cls">Demo</span> {
+  <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+    exact <span class="t-op">:=</span> <span class="t-kw">infer</span> Rain(<span class="t-num">0.2</span>) <span class="t-kw">using</span> <span class="t-kw">enumerate</span>();
+    <span class="t-str">"exact:   it rained with probability {$Pct(exact-&gt;Probability(true))}"</span><span class="t-op">-&gt;</span>PrintLine();
+
+    sampled <span class="t-op">:=</span> <span class="t-kw">infer</span> Rain(<span class="t-num">0.2</span>) <span class="t-kw">using</span> <span class="t-kw">importance</span>(<span class="t-num">20000</span>, <span class="t-num">7</span>);
+    <span class="t-str">"sampled: it rained with probability {$Pct(sampled-&gt;Probability(true))}"</span><span class="t-op">-&gt;</span>PrintLine();
+  }
+
+  <span class="t-com"># a share as a percentage to one place, worked out in whole numbers so that it prints the same everywhere</span>
+  <span class="t-kw">function</span> : <span class="t-fn">Pct</span>(x : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">String</span> {
+    tenths <span class="t-op">:=</span> (x * <span class="t-num">1000.0</span> + <span class="t-num">0.5</span>)<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>);
+    <span class="t-kw">return</span> <span class="t-str">"{$(tenths / 10)}.{$(tenths % 10)}%"</span>;
+  }
+}
+</code></pre>
+<pre class="cmd">$ obc -src model.obs -lib ai,gen_collect
+$ obr model.obe
+exact:   it rained with probability 38.5%
+sampled: it rained with probability 38.6%</pre>
+    <p>The <a href="probabilistic.html">Probabilistic programs</a> page has the syntax, what a model is rewritten to, the three inference methods and the distributions. The <a href="doc_features.html#probabilistic-models">language reference</a> has the rules, <a href="doc_ai.html#probabilistic-programs-systemai">the AI reference</a> the <code>Posterior</code> calls, and <a href="https://github.com/objeck/objeck-lang/blob/master/programs/deploy/probabilistic_53.obs" target="_blank" rel="noopener"><code>probabilistic_53.obs</code></a> a longer example.</p>
     <h2 id="guides">Guides</h2>
+    <p>Each is built around a program that was compiled and run; the output shown is what it printed.</p>
     <table class="ref-table">
      <thead>
       <tr><th>Guide</th><th>Topic</th></tr>
@@ -139,7 +176,8 @@ collector: 9
     </table>
     <h2 id="agents-ai-and-ml">Agents, AI and ML</h2>
     <ul>
-     <li><a href="agents.html">Agents</a>: tools, MCP servers and clients, agents with limits, local models</li>
+     <li><a href="agents.html">Agents</a>: tools, MCP servers and clients, agents with limits, record and replay, local models</li>
+     <li><a href="probabilistic.html">Probabilistic programs</a>: <code>model</code>, <code>sample</code>, <code>observe</code> and <code>infer</code></li>
      <li><a href="ai_guide.html">AI and ML guide</a></li>
      <li><a href="doc_models.html">Which models run</a></li>
      <li><a href="doc_ai.html">AI reference</a></li>
@@ -170,7 +208,7 @@ collector: 9
    </div>
    <nav class="toc" aria-label="On this page">
     <p class="nav-title">On this page</p>
-    <ul><li><a href="#start">Start</a></li><li><a href="#classes-and-lambdas">Classes and lambdas</a></li><li><a href="#guides">Guides</a></li><li><a href="#agents-ai-and-ml">Agents, AI and ML</a></li><li><a href="#reference">Reference</a></li><li><a href="#inside">Inside</a></li><li><a href="#more">More</a></li></ul>
+    <ul><li><a href="#start">Start</a></li><li><a href="#classes-and-lambdas">Classes and lambdas</a></li><li><a href="#probabilistic-programs">Probabilistic programs</a></li><li><a href="#guides">Guides</a></li><li><a href="#agents-ai-and-ml">Agents, AI and ML</a></li><li><a href="#reference">Reference</a></li><li><a href="#inside">Inside</a></li><li><a href="#more">More</a></li></ul>
    </nav>
   </div>
   </main>

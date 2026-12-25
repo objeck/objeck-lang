@@ -12,6 +12,9 @@ carried on and every OTHER thread then blocked on it forever. The emitter now
 releases every section a jump leaves, innermost first: `return` all of them,
 `break`/`continue` those opened inside the loop they leave.
 
+A section also releases the mutex it took when its variable names another one by
+the time it is left: it used to unlock the other one and keep its own for ever.
+
 The last check takes the lock from a second thread after the main thread has
 returned out of critical sections many times. With the old compiler that
 thread (Windows) or the second call (POSIX) never comes back.
@@ -22,11 +25,13 @@ use System.Concurrency;
 class Guarded {
 	@m : ThreadMutex;
 	@inner : ThreadMutex;
+	@spare : ThreadMutex;
 	@value : Int;
 
 	New() {
 		@m := ThreadMutex->New("m");
 		@inner := ThreadMutex->New("inner");
+		@spare := ThreadMutex->New("spare");
 		@value := 41;
 	}
 
@@ -56,6 +61,18 @@ class Guarded {
 	method : public : Maybe(early : Bool) ~ Int {
 		critical(@m) {
 			if(early) {
+				return 1;
+			};
+		};
+		return 2;
+	}
+
+	# the section's variable is given another mutex inside it: the one taken is released
+	method : public : Reassigned(leave : Bool) ~ Int {
+		m := @m;
+		critical(m) {
+			m := @spare;
+			if(leave) {
 				return 1;
 			};
 		};
@@ -145,6 +162,8 @@ class CriticalExitUnlocks {
 		CheckInt("return from nested critical sections", g->ReadNested(), 41);
 		CheckInt("early return path", g->Maybe(true), 1);
 		CheckInt("fall-through path", g->Maybe(false), 2);
+		CheckInt("variable reassigned, fall-through", g->Reassigned(false), 2);
+		CheckInt("variable reassigned, return", g->Reassigned(true), 1);
 		CheckInt("break and continue inside critical, in a loop (odd i before 7)", g->Loop(), 3);
 		CheckInt("break inside a loop inside critical", g->LoopInside(), 3);
 		CheckInt("and again, after every exit", g->Loop() + g->Read(), 3 + 42);

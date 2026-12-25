@@ -299,6 +299,62 @@ $ obr scope.obe
 question 1: completed
 question 2: budget_steps
 question 3: budget_steps</pre>
+    <h2 id="record-and-replay">Record and replay</h2>
+    <p>A model answers differently each time, and so can a tool. An <code>AgentTape</code> records each model reply and tool result of a run, and a replay hands them back in order, so the run repeats with no model, no tool and no key. Before it uses an answer the replay checks that the agent asks for the same thing (system prompt, messages, tools, tool name and arguments, the model and its settings). A run that differs ends as <code>replay_mismatch</code>, and <code>GetMismatch()</code> says where, so a tape also catches a change to the program that alters what the model sees.</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, <span class="t-cls">Data</span>.JSON, Collection;
+
+<span class="t-kw">class</span> <span class="t-cls">Demo</span> {
+  @runs : <span class="t-mod">static</span> : <span class="t-type">Int</span>;
+
+  <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+    registry <span class="t-op">:=</span> <span class="t-cls">ToolRegistry</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
+    schema <span class="t-op">:=</span> <span class="t-cls">JsonParser</span><span class="t-op">-&gt;</span>TextToElement(<span class="t-str">"{\"type\":\"object\",\"properties\":{}}"</span>);
+    registry<span class="t-op">-&gt;</span>Add(<span class="t-cls">AgentTool</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"clock"</span>, <span class="t-str">"The time"</span>, schema,
+      <span class="t-type">Func2Ref</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">Demo</span><span class="t-op">-&gt;</span>Clock(JsonElement) <span class="t-op">~</span> <span class="t-type">String</span>)&lt;JsonElement, <span class="t-type">String</span>&gt;));
+
+    <span class="t-com"># record: a real model would answer here; a scripted one needs no key</span>
+    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;;
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"t1"</span>, <span class="t-str">"clock"</span>, <span class="t-str">"{}"</span>));
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"It is noon."</span>));
+    tape <span class="t-op">:=</span> <span class="t-cls">AgentTape</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
+    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
+    agent<span class="t-op">-&gt;</span>SetTape(tape);
+    result <span class="t-op">:=</span> agent<span class="t-op">-&gt;</span>Run(<span class="t-str">"What time is it?"</span>);
+    <span class="t-str">"recorded: {$result-&gt;GetStopReason()}, the tool ran {$@runs} time"</span><span class="t-op">-&gt;</span>PrintLine();
+
+    <span class="t-com"># replay: no model is asked and the tool does not run</span>
+    replay <span class="t-op">:=</span> <span class="t-cls">AgentTape</span><span class="t-op">-&gt;</span>Parse(tape<span class="t-op">-&gt;</span>ToString());
+    <span class="t-kw">if</span>(replay = <span class="t-const">Nil</span>) {
+      <span class="t-str">"the recording cannot be read"</span><span class="t-op">-&gt;</span>PrintLine();
+      <span class="t-kw">return</span>;
+    };
+    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;), registry);
+    agent<span class="t-op">-&gt;</span>SetTape(replay);
+    result <span class="t-op">:=</span> agent<span class="t-op">-&gt;</span>Run(<span class="t-str">"What time is it?"</span>);
+    <span class="t-str">"replayed: {$result-&gt;GetStopReason()}, the tool ran {$@runs} time"</span><span class="t-op">-&gt;</span>PrintLine();
+
+    <span class="t-com"># a run that differs from the recording is stopped, and says where</span>
+    replay<span class="t-op">-&gt;</span>Rewind();
+    agent<span class="t-op">-&gt;</span>Reset();
+    agent<span class="t-op">-&gt;</span>SetTape(replay);
+    result <span class="t-op">:=</span> agent<span class="t-op">-&gt;</span>Run(<span class="t-str">"What day is it?"</span>);
+    <span class="t-str">"changed: {$result-&gt;GetStopReason()}"</span><span class="t-op">-&gt;</span>PrintLine();
+    replay<span class="t-op">-&gt;</span>GetMismatch()<span class="t-op">-&gt;</span>PrintLine();
+  }
+
+  <span class="t-kw">function</span> : <span class="t-fn">Clock</span>(args : JsonElement) <span class="t-op">~</span> <span class="t-type">String</span> {
+    @runs += <span class="t-num">1</span>;
+    <span class="t-kw">return</span> <span class="t-str">"12:00"</span>;
+  }
+}
+</code></pre>
+<pre class="cmd">$ obc -src replay.obs -lib agent,json,net,cipher,misc
+$ obr replay.obe
+recorded: completed, the tool ran 1 time
+replayed: completed, the tool ran 1 time
+changed: replay_mismatch
+model call 1: message 1 differs; recorded {"role":"user","text":"What time is it?"}, now {"role":"user","text":"What day is it?"}</pre>
+    <p><code>tape-&gt;Save(path)</code> and <code>AgentTape-&gt;Load(path)</code> keep a tape in a file; <code>Load</code> and <code>Parse</code> return <code>Nil</code> for a tape that cannot be read or is not whole (cut short, changed, a member given twice, too large, a symbolic link), and <code>SetTape(Nil)</code> removes the tape, so check before using it. <code>Save</code> writes a file that only its owner can read, in one step. Keys and key-shaped text are taken out before they are recorded, each replaced with a mark of its own (<code>[REDACTED:</code> and digits of a salted hash), but a tape holds your prompts and tool results: keep it private. A clock, a random number or a file read outside a tool goes through <code>tape-&gt;Keep(name, value)</code>. The <a href="doc_ai.html#record-and-replay">reference</a> lists what a tape does not cover.</p>
     <h2 id="local-models-no-key">Local models, no key</h2>
     <p><code>OllamaBackend</code> talks to a model on your own machine at <code>localhost:11434</code>. There is no key and nothing leaves the box. The program below runs the scripted model by default and a local one with <code>obr local.obe ollama</code>; the agent, the tool and the budget are the same code.</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, Collection;
@@ -343,6 +399,7 @@ $ obr local.obe
      <li><a href="doc_mcp.html">MCP walkthrough</a>: declare, serve, consume, hand to an agent, with a real model</li>
      <li><a href="https://github.com/objeck/objeck-lang/blob/master/docs/ai_sections/mcp.md" target="_blank" rel="noopener">MCP reference</a>: what the server and client support, and what they do not</li>
      <li><a href="https://github.com/objeck/objeck-lang/blob/master/docs/ai_sections/agent.md" target="_blank" rel="noopener">Agent reference</a> and <a href="https://github.com/objeck/objeck-lang/blob/master/docs/ai_sections/agent_control.md" target="_blank" rel="noopener">run control</a>: the loop, the gates, budgets, cancel, scope</li>
+     <li><a href="doc_ai.html#record-and-replay">Record and replay</a>: what a tape holds, checks and leaves out</li>
      <li><a href="libraries.html">Libraries</a>: <code>agent</code>, <code>mcp</code>, <code>mcp_agent</code>, <code>actor</code>, <code>telemetry</code>, <code>llm_util</code>, <code>rag</code></li>
      <li><a href="ai_guide.html">AI and ML guide</a></li>
     </ul>
@@ -350,7 +407,7 @@ $ obr local.obe
    </div>
    <nav class="toc" aria-label="On this page">
     <p class="nav-title">On this page</p>
-    <ul><li><a href="#declare-a-tool">Declare a tool</a></li><li><a href="#serve-it">Serve it</a></li><li><a href="#call-a-server-through-a-typed-client">Call a server through a typed client</a></li><li><a href="#run-an-agent">Run an agent</a></li><li><a href="#limits-for-a-block">Limits for a block</a></li><li><a href="#local-models-no-key">Local models, no key</a></li><li><a href="#built-to-run-agents">Built to run agents</a></li><li><a href="#reference">Reference</a></li></ul>
+    <ul><li><a href="#declare-a-tool">Declare a tool</a></li><li><a href="#serve-it">Serve it</a></li><li><a href="#call-a-server-through-a-typed-client">Call a server through a typed client</a></li><li><a href="#run-an-agent">Run an agent</a></li><li><a href="#limits-for-a-block">Limits for a block</a></li><li><a href="#record-and-replay">Record and replay</a></li><li><a href="#local-models-no-key">Local models, no key</a></li><li><a href="#built-to-run-agents">Built to run agents</a></li><li><a href="#reference">Reference</a></li></ul>
    </nav>
   </div>
   </main>

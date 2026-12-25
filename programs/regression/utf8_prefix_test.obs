@@ -1,0 +1,228 @@
+# EXTRA_LIBS: net
+# TIMEOUT: 300
+#~
+What a wait of ours may leave unjudged at the end of a body it cut (gate 69): a trailing sequence
+that is a PREFIX of a valid UTF-8 sequence (RFC 3629), nothing else. A lead byte alone, or a lead
+and the continuation bytes after it, fewer than it asks for, where every byte so far is one that a
+valid sequence could have in that place. ED A0 (the start of a surrogate), E0 80 (overlong), F0 8F,
+F4 90 (past U+10FFFF), C0, C1, F5..FF and a stray continuation byte are bad bytes already, and stay
+for the check of the whole to refuse.
+
+WebCommon->TrimIncompleteUtf8(bytes, size) returns how many bytes are left once such a tail is
+taken off. It is run here over every first byte, every two bytes and every three bytes drawn from the
+classes that tell the cases apart, after nothing, after a letter and after a whole three-byte
+character, and its answer is compared with a table of RFC 3629 table 3-7 that is written another way
+(the byte ranges of each position of each lead, not the code of the function).
+
+The readers (SSEStream and HttpStream, the wait expiring) are run on the same bytes in
+stream_cut_tail_test.
+~#
+use Collection;
+use Web.HTTP;
+
+class Utf8PrefixTest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	# the bytes a position of a lead may hold: [low, high] of each position after the first, by lead
+	function : Lead(first : Int) ~ Int {
+		# how many bytes the sequence has; 0 for a byte that starts none
+		if(first >= 194 & first <= 223) { return 2; };
+		if(first >= 224 & first <= 239) { return 3; };
+		if(first >= 240 & first <= 244) { return 4; };
+		return 0;
+	}
+
+	function : Low(first : Int, place : Int) ~ Int {
+		if(place = 1) {
+			if(first = 224) { return 160; };
+			if(first = 240) { return 144; };
+		};
+		return 128;
+	}
+
+	function : High(first : Int, place : Int) ~ Int {
+		if(place = 1) {
+			if(first = 237) { return 159; };
+			if(first = 244) { return 143; };
+		};
+		return 191;
+	}
+
+	# the oracle: whether the last `count` of the bytes are a proper prefix of a valid sequence
+	function : IsPrefix(bytes : Int[], size : Int, count : Int) ~ Bool {
+		if(count > size) {
+			return false;
+		};
+		start := size - count;
+		wanted := Lead(bytes[start]);
+		if(wanted = 0 | count >= wanted) {
+			return false;
+		};
+		each(place : count) {
+			if(place > 0) {
+				if(bytes[start + place] < Low(bytes[start], place) | bytes[start + place] > High(bytes[start], place)) {
+					return false;
+				};
+			};
+		};
+		return true;
+	}
+
+	# the answer the function should give
+	function : Expected(bytes : Int[], size : Int) ~ Int {
+		for(count := 1; count <= 3; count += 1;) {
+			if(IsPrefix(bytes, size, count)) {
+				return size - count;
+			};
+		};
+		return size;
+	}
+
+	function : Try(bytes : Int[], size : Int, buffer : Byte[]) ~ Nil {
+		each(i : size) {
+			buffer[i] := bytes[i]->As(Byte);
+		};
+
+		want := Expected(bytes, size);
+		got := WebCommon->TrimIncompleteUtf8(buffer, size);
+		@checks += 1;
+		if(got <> want) {
+			text := "";
+			each(i : size) {
+				text += "{$bytes[i]} ";
+			};
+			"  [FAIL] bytes {$text}: kept {$got} of {$size}, should keep {$want}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+
+		bytes := Int->New[8];
+		buffer := Byte->New[8];
+		each(b : 4) {
+			# what comes before the sequence under test: 0 nothing, 1 "A", 2 a whole character
+			# E2 82 AC, 3 a lead and a continuation byte that the next bytes finish or break
+			pad := 0;
+			if(b = 1) {
+				pad := 1;
+				bytes[0] := 65;
+			}
+			else if(b = 2) {
+				pad := 3;
+				bytes[0] := 226;
+				bytes[1] := 130;
+				bytes[2] := 172;
+			}
+			else if(b = 3) {
+				pad := 2;
+				bytes[0] := 226;
+				bytes[1] := 130;
+			};
+
+			# one byte: every value
+			each(a : 256) {
+				bytes[pad] := a;
+				Try(bytes, pad + 1, buffer);
+			};
+
+			# two bytes: every first, every second
+			each(a : 256) {
+				bytes[pad] := a;
+				each(c : 256) {
+					bytes[pad + 1] := c;
+					Try(bytes, pad + 2, buffer);
+				};
+			};
+
+			# three bytes: every lead (and the bytes round the leads), every second, every third on a
+			# clean start; on the others the thirds that tell the ranges apart
+			thirds := Int->New[8];
+			thirds[0] := 0;
+			thirds[1] := 127;
+			thirds[2] := 128;
+			thirds[3] := 143;
+			thirds[4] := 144;
+			thirds[5] := 191;
+			thirds[6] := 192;
+			thirds[7] := 255;
+			for(a := 192; a <= 255; a += 1;) {
+				bytes[pad] := a;
+				each(c : 256) {
+					bytes[pad + 1] := c;
+					if(b = 0) {
+						each(d : 256) {
+							bytes[pad + 2] := d;
+							Try(bytes, pad + 3, buffer);
+						};
+					}
+					else {
+						each(d : 8) {
+							bytes[pad + 2] := thirds[d];
+							Try(bytes, pad + 3, buffer);
+						};
+					};
+				};
+			};
+			# a first byte that is no lead: ASCII, a continuation byte
+			each(a : 192) {
+				bytes[pad] := a;
+				each(c : 256) {
+					bytes[pad + 1] := c;
+					each(d : 8) {
+						bytes[pad + 2] := thirds[d];
+						Try(bytes, pad + 3, buffer);
+					};
+				};
+			};
+		};
+
+		# the cases the review named, with the answer written out: how many bytes are kept
+		Named(237, 160, -1, 2, 2, "ED A0, the start of a surrogate: stays");
+		Named(224, 128, -1, 2, 2, "E0 80, overlong: stays");
+		Named(240, 143, -1, 2, 2, "F0 8F, overlong: stays");
+		Named(244, 144, -1, 2, 2, "F4 90, past U+10FFFF: stays");
+		Named(192, -1, -1, 1, 1, "C0: stays");
+		Named(193, -1, -1, 1, 1, "C1: stays");
+		Named(245, -1, -1, 1, 1, "F5: stays");
+		Named(255, -1, -1, 1, 1, "FF: stays");
+		Named(128, -1, -1, 1, 1, "a continuation byte alone: stays");
+		Named(237, 159, -1, 2, 0, "ED 9F, a prefix: goes");
+		Named(244, 143, -1, 2, 0, "F4 8F, a prefix: goes");
+		Named(226, 130, -1, 2, 0, "E2 82, a prefix: goes");
+		Named(224, 160, -1, 2, 0, "E0 A0, a prefix: goes");
+		Named(240, 144, -1, 2, 0, "F0 90, a prefix: goes");
+		Named(240, 159, 152, 3, 0, "F0 9F 98, a prefix: goes");
+		Named(226, -1, -1, 1, 0, "E2 alone, a prefix: goes");
+		Named(237, 160, 128, 3, 3, "ED A0 80, a whole surrogate: stays");
+		Named(226, 130, 172, 3, 3, "E2 82 AC, a whole character: stays");
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} buffers were trimmed the wrong way"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: utf8_prefix_test ({$@checks} buffers)"->PrintLine();
+	}
+
+	# bytes given by hand (-1 is no byte) and the number of them to be kept, for a case that is
+	# not left to the table
+	function : Named(a : Int, b : Int, c : Int, size : Int, kept : Int, name : String) ~ Nil {
+		buffer := Byte->New[4];
+		buffer[0] := a->As(Byte);
+		if(b >= 0) {
+			buffer[1] := b->As(Byte);
+		};
+		if(c >= 0) {
+			buffer[2] := c->As(Byte);
+		};
+		got := WebCommon->TrimIncompleteUtf8(buffer, size);
+		@checks += 1;
+		if(got <> kept) {
+			"  [FAIL] {$name}: kept {$got}, should keep {$kept}"->PrintLine();
+			@failures += 1;
+		};
+	}
+}

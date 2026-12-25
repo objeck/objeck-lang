@@ -734,6 +734,10 @@ def main():
              "method flag out of range"),
             ("an image that ends before a method's function flag", entry, [], (ENTRY_SIGNATURE, "function"), "bytecode"),
             ("an image that ends before a method's entry mark", entry, [], (ENTRY_SIGNATURE, "mcp_entry"), "bytecode"),
+            # an instance method whose record says 'function' reads the instance it would not have as a
+            # function: the loader holds every variable a method names to the class it belongs to
+            ("an instance method whose record says 'function'", instance, [(ENTRY_SIGNATURE, "function", 1)], None,
+             "a variable the object's class does not declare"),
         )
         for number, (about, source, changes, cut_at, message) in enumerate(refused):
             made = crafted("refused%d" % number, source, changes, cut_at)
@@ -744,16 +748,6 @@ def main():
                 check("%s is refused when the file is loaded (%s)" % (about, "--mcp" if flags else "no flag"),
                       code == 1 and message in err and "was started" not in err and out.strip() == "",
                       "rc=%s out=%s err=%s" % (code, out, err))
-
-        # An instance method whose record claims to be a function (a file obc did not write) is started as
-        # the function it says it is. Its first use of the instance it does not have is the VM's error for
-        # a Nil reference, in every mode; never a crash.
-        liar = crafted("liar", instance, [(ENTRY_SIGNATURE, "function", 1)])
-        if liar:
-            for label, flags, extra in modes:
-                code, out, err = run(flags + ["--mcp", liar], extra_env=extra)
-                check("an instance method whose record says 'function' ends in the VM's Nil error, not a crash (%s)" % label,
-                      code == 1 and "Nil" in err, "rc=%s out=%s err=%s" % (code, out, err))
 
         # ---- nothing changes without the flags ----
         code, out, err = run([shop])

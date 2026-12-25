@@ -1,0 +1,232 @@
+#~
+What JsonParser makes of a document must not depend on how it allocates the
+strings it reads, or on whether it copies its input to trim it. This pins the
+values, the text they serialize back to, and what is refused and why, at the
+lengths and with the surrounding space where either could differ.
+~#
+use Data.JSON;
+use Collection;
+
+class JsonParseStrings {
+  @fails : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      "FAIL: {$name}"->PrintLine();
+      @fails += 1;
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    Lengths();
+    Escapes();
+    Numbers();
+    Around();
+    Within();
+    Refusals();
+    Large();
+
+    if(@fails > 0) {
+      "FAIL: {$@fails} check(s) failed"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS: json_parse_strings"->PrintLine();
+  }
+
+  function : Letters(size : Int) ~ String {
+    out := String->New();
+    for(i := 0; i < size; i += 1;) {
+      out->Append(('a'->As(Int) + i % 26)->As(Char));
+    };
+    return out;
+  }
+
+  # a value as a key and as a string, at lengths around the smallest buffer
+  function : Lengths() ~ Nil {
+    sizes := [0, 1, 2, 6, 7, 8, 9, 15, 16, 17, 63, 64, 65, 1000, 5000];
+    each(i : sizes) {
+      size := sizes[i];
+      word := Letters(size);
+      document := "{\"{$word}\":\"{$word}\"}";
+      root := JsonParser->TextToElement(document);
+      Check("length {$size} parses", root <> Nil);
+      if(root <> Nil) {
+        Check("length {$size} serializes back", root->ToString()->Equals(document));
+        value := root->Get(word);
+        Check("length {$size} is found by its name", value <> Nil);
+        if(value <> Nil) {
+          read := value->GetValue();
+          Check("length {$size} holds its text", read->Size() = size & read->Equals(word) & read->HashID() = word->HashID());
+          read->Append("+more");
+          Check("length {$size} can grow", read->Size() = size + 5 & read->EndsWith("+more"));
+        };
+      };
+    };
+
+    root := JsonParser->TextToElement("[\"abcdefg\",\"abcdefgh\",\"abcdefghi\"]");
+    Check("neighbours do not share", root <> Nil & root->Get(0)->GetValue()->Equals("abcdefg") &
+      root->Get(1)->GetValue()->Equals("abcdefgh") & root->Get(2)->GetValue()->Equals("abcdefghi"));
+    Check("and serialize as written", root <> Nil & root->ToString()->Equals("[\"abcdefg\",\"abcdefgh\",\"abcdefghi\"]"));
+  }
+
+  function : Reads(document : String, expected : String) ~ Nil {
+    root := JsonParser->TextToElement(document);
+    Check("{$document} reads", root <> Nil & root->GetValue() <> Nil & root->GetValue()->Equals(expected));
+  }
+
+  function : Escapes() ~ Nil {
+    Reads("\"a\\nb\"", "a\nb");
+    Reads("\"abcdefgh\\tij\"", "abcdefgh\tij");
+    Reads("\"\\\"quoted\\\" and \\\\ slashed\\/\"", "\"quoted\" and \\ slashed/");
+    Reads("\"\\u0041\\u00e9\\u4e16\"", "A\u00e9\u4e16");
+    Reads("\"ends with an escape\\n\"", "ends with an escape\n");
+    Reads("\"\\nstarts with one\"", "\nstarts with one");
+    Reads("\"raw caf\u00e9 \u4e16\u754c\"", "raw caf\u00e9 \u4e16\u754c");
+    # a raw control character in a string is refused (RFC 8259 section 7); json_control_chars covers it
+    Check("a raw tab is refused", JsonParser->TextToElement("\"raw\ttab\"") = Nil);
+    Reads("\"\"", "");
+  }
+
+  function : Numbers() ~ Nil {
+    texts := ["0", "-0", "7", "1234567", "12345678", "123456789", "1234567890123456", "9223372036854775807",
+      "-9223372036854775807", "0.5", "-12.25", "1e3", "2.5E+2", "-1.5e-3", "123456789.125", "99999999999999999999"];
+    each(i : texts) {
+      text := texts[i];
+      root := JsonParser->TextToElement("[{$text}]");
+      Check("{$text} parses", root <> Nil & root->Size() = 1);
+      if(root <> Nil & root->Size() = 1) {
+        written := root->ToString();
+        Check("{$text} keeps its text", written->Equals("[{$text}]"));
+      };
+    };
+
+    root := JsonParser->TextToElement("[1234567,12345678,123456789012,-42]");
+    Check("integer values", root <> Nil & root->Get(0)->GetInt() = 1234567 & root->Get(1)->GetInt() = 12345678 &
+      root->Get(2)->GetInt() = 123456789012 & root->Get(3)->GetInt() = -42);
+    root := JsonParser->TextToElement("[123456789.125,-1.5e-3]");
+    Check("float values", root <> Nil & root->Get(0)->GetFloat() = 123456789.125 & root->Get(1)->GetFloat() = -0.0015);
+  }
+
+  # every character Trim takes off, before and after a document
+  function : Around() ~ Nil {
+    codes := [32, 9, 13, 10, 11, 12, 0xa0, 0x1680, 0x2000, 0x2005, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000];
+    documents := ["{\"a\":1}", "[true]", "\"text\"", "12345678", "null"];
+    each(i : codes) {
+      code := codes[i];
+      space := String->New();
+      space->Append(code->As(Char));
+      each(j : documents) {
+        document := documents[j];
+        before := String->New(space);
+        before->Append(document);
+        after := String->New(document);
+        after->Append(space);
+        both := String->New(before);
+        both->Append(space);
+        both->Append(space);
+
+        Check("{$document} after character {$code}", Reads(before) <> Nil & Reads(before)->Equals(document));
+        Check("{$document} before character {$code}", Reads(after) <> Nil & Reads(after)->Equals(document));
+        Check("{$document} between character {$code}", Reads(both) <> Nil & Reads(both)->Equals(document));
+      };
+      Check("character {$code} alone", JsonParser->TextToElement(space) = Nil);
+    };
+
+    # the parser keeps its own copy, whether or not there was anything to trim
+    given := String->New("[123]");
+    parser := JsonParser->New(given);
+    given->Delete(1, 1);
+    Check("a change to the input is not seen", parser->Parse() & parser->GetRoot()->ToString()->Equals("[123]"));
+
+    # a zero written as the escape \u0000 is a character of the string; a raw one is refused
+    zero := String->New("[\"a\\u0000b\"]");
+    root := JsonParser->TextToElement(zero);
+    Check("an escaped zero inside a string is kept", root <> Nil & root->Get(0)->GetValue()->Size() = 3);
+    zero := String->New("[\"a");
+    zero->Append('\0');
+    zero->Append("b\"]");
+    Check("a raw zero inside a string is refused", JsonParser->TextToElement(zero) = Nil);
+    Check("the error names the word and offset", Why("  [tru]  ")->Equals("*** Unexpected bare word 'tru' at offset 1 ***"));
+
+    # String->Trim takes U+0085 off, so it is space at the ends of a document and not inside
+    Check("a next-line character at the ends is space", Reads("[1]\u0085")->Equals("[1]") & Reads("\u0085[1]")->Equals("[1]"));
+    Check("a next-line character inside is not space", Reads("[1,\u00852]") = Nil);
+
+    text := "  [1]  ";
+    JsonParser->TextToElement(text);
+    Check("the input is left as it was", text->Equals("  [1]  "));
+  }
+
+  function : Reads(document : String) ~ String {
+    root := JsonParser->TextToElement(document);
+    return root = Nil ? Nil : root->ToString();
+  }
+
+  function : Within() ~ Nil {
+    Check("space between tokens", Reads(" { \"a\" :\t[ 1 ,\r\n 2 ] } ")->Equals("{\"a\":[1,2]}"));
+    Check("a comment at the end", Reads("[1] // and no more")->Equals("[1]"));
+    Check("a comment at the start", Reads("// first\n[1]")->Equals("[1]"));
+    Check("comments with space around", Reads("  // one\n  [1, // two\n 2]  ")->Equals("[1,2]"));
+    Check("an empty comment at the end", Reads("[1] //")->Equals("[1]"));
+    Check("a comment alone", Reads("// nothing") = Nil);
+    Check("no-break space inside is not space", Reads("[1,\u00a02]") = Nil);
+  }
+
+  function : Why(document : String) ~ String {
+    parser := JsonParser->New(document);
+    if(parser->Parse()) {
+      return "";
+    };
+    return parser->GetError();
+  }
+
+  function : Refusals() ~ Nil {
+    # an offset counts from the first character that is not space, as it did when the
+    # input was always trimmed first
+    documents := ["[1 x]", "{\"a\":\"unterminated", "[tru]", "[01]", "[1]]", "{\"a\" 1}", "[\"\\x\"]"];
+    each(i : documents) {
+      document := documents[i];
+      bare := Why(document);
+      Check("{$document} is refused", bare->Size() > 0);
+      padded := " \t\r\n\u00a0 {$document} \n\u3000";
+      Check("{$document} with space around says the same", Why(padded)->Equals(bare));
+    };
+
+    Check("empty", JsonParser->TextToElement("") = Nil);
+    Check("only space", JsonParser->TextToElement("  \r\n\t  ") = Nil);
+    Check("one space", JsonParser->TextToElement(" ") = Nil);
+
+    nothing : String;
+    parser := JsonParser->New(nothing);
+    Check("Nil", <>parser->Parse());
+  }
+
+  # many strings of every short length, so that collections run while they are read
+  function : Large() ~ Nil {
+    document := String->New("[");
+    for(i := 0; i < 20000; i += 1;) {
+      if(i > 0) {
+        document->Append(',');
+      };
+      word := Letters(i % 40);
+      document->Append("{\"id\":{$i},\"name\":\"{$word}\"}");
+    };
+    document->Append(']');
+
+    each(pass : 3) {
+      root := JsonParser->TextToElement(document);
+      Check("the large document parses", root <> Nil & root->Size() = 20000);
+      if(root <> Nil & root->Size() = 20000) {
+        bad := 0;
+        for(i := 0; i < 20000; i += 1;) {
+          item := root->Get(i);
+          if(item->Get("id")->GetInt() <> i | <>item->Get("name")->GetValue()->Equals(Letters(i % 40))) {
+            bad += 1;
+          };
+        };
+        Check("every member is as written", bad = 0);
+        Check("it serializes back", root->ToString()->Equals(document));
+      };
+    };
+  }
+}

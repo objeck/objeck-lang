@@ -282,6 +282,28 @@
    "reason": "no objeck_sqlite_test data source"
   },
   {
+   "test": "odbc_handle_lifecycle",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "no ODBC data source"
+  },
+  {
+   "test": "opencv_handle_lifecycle",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "this OpenCV cannot write a video"
+  },
+  {
    "test": "onnx_concurrency",
    "class": "skip_allowed",
    "platforms": [
@@ -448,6 +470,17 @@
   },
   {
    "test": "sdl_game_sprite_clips",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "SDL video could not start with the dummy driver"
+  },
+  {
+   "test": "sdl_handle_lifecycle",
    "class": "skip_allowed",
    "platforms": [
     "*"

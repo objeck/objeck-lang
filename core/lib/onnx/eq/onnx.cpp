@@ -139,7 +139,7 @@ static bool ep_is_available(const std::string& ep) {
 // so a caller can refuse instead of quietly dropping every option it was given.
 static bool read_string_array(VMContext& context, size_t index, std::vector<std::wstring>& out) {
    out.clear();
-   size_t* array = APITools_GetArrayAddress(APITools_GetObjectValue(context, index));
+   size_t* array = APITools_GetArrayOf(context, index, APITOOLS_STRING_ARRAY);
    const size_t size = APITools_GetArraySize(array);
    for(size_t i = 0; i < size; ++i) {
       const wchar_t* value = APITools_GetStringValue(array, i);
@@ -235,6 +235,7 @@ extern "C" {
 #endif
    void onnx_has_provider(VMContext& context) {
       const wchar_t* name = APITools_GetStringValue(context, 1);
+      APITOOLS_ARGS_OK;
       if(!name) {
          // a Nil name: no provider, rather than a null pointer into UnicodeToBytes
          APITools_SetIntValue(context, 0, 0);
@@ -263,6 +264,7 @@ extern "C" {
       }
 
       const wchar_t* model_arg = APITools_GetStringValue(context, 3);
+      APITOOLS_ARGS_OK;
       if(!model_arg) {
          std::wcerr << L">>> ONNX: the model path is Nil; no session was created. <<<" << std::endl;
          APITools_SetIntValue(context, 0, 0);
@@ -506,7 +508,7 @@ extern "C" {
          }
          registry_add(session, ep, device_id);
 
-         APITools_SetIntValue(context, 0, (size_t)session);
+         APITools_SetIntValue(context, 0, APITools_OpenHandle(SESSION_KIND, session, close_session_handle));
       }
       catch(const std::exception& ex) {
          // Write the failure into the return slot rather than leaving it as the

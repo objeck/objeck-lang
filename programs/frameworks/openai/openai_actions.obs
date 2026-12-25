@@ -33,7 +33,7 @@ class Test {
 				message := args[1];
 
 				# the speech models shut down on 2027-01-06 and no replacement is named for this endpoint
-				response := API.OpenAI.Audio.Speech->Speak("gpt-4o-mini-tts", message, "marin", "mp3", token)<String, ByteArrayRef>;				
+				response := API.OpenAI.Audio.Speech->Speak("gpt-4o-mini-tts", message, "marin", "mp3", token)<String, ByteArrayRef>;
 				if(response <> Nil & response->GetFirst()->Has("audio")) {
 					System.IO.Filesystem.FileWriter->WriteFile("speech.mp3", response->GetSecond()->Get());
 				};

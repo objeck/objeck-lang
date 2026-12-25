@@ -45,7 +45,7 @@
   </header>
   <main id="main" tabindex="-1">
    <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li><a href="docs.html">Docs</a></li><li><a href="docs.html#language-and-libraries">Language and libraries</a></li><li aria-current="page">Objeck Language Features</li></ol></nav>
-  <div class="layout has-side">
+  <div class="layout has-side has-toc">
    <nav class="sidebar" aria-label="Documentation sections">
     <p class="nav-title">Documentation</p><ul><li><a href="docs.html">All documentation</a></li></ul>
     <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html">Architecture map</a></li><li><a href="doc_architecture.html">Objeck Language Architecture</a></li><li><a href="doc_assessment.html">Architecture assessment, November 2026</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
@@ -280,6 +280,35 @@ n : <span class="t-type">Int</span> <span class="t-op">:=</span> <span class="t-
 n<span class="t-op">-&gt;</span>PrintLine();              <span class="t-com"># 3</span>
 </code></pre>
     <p><code>x := value</code> declares <code>x</code> only when no enclosing block has one; otherwise it assigns to the nearest. To hide an outer name, declare the inner one with its type. Declaring a name twice in one block is the error <code>Variable already defined in this scope</code>. Tests: <code>block_local_shadowing</code>, <code>bad_local_redeclared_in_block</code>, <code>bad_local_redeclares_parameter</code>.</p>
+    <h3 id="a-variable-with-the-name-of-a-class">A variable with the name of a class</h3>
+    <p>A parameter, a local or a loop variable may have the name of a class or an enum. Each place a name can stand has one meaning:</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Written</th><th><code>Name</code> is</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Written"><code>Name-&gt;Method(..)</code></td><td data-label="Name is">the variable, if one is in scope, whatever its type; otherwise the class</td></tr>
+      <tr><td data-label="Written"><code>Name-&gt;New(..)</code>, <code>Name-&gt;New[n]</code></td><td data-label="Name is">the class</td></tr>
+      <tr><td data-label="Written"><code>Name-&gt;ITEM</code> (no parentheses: an enum item or a constant)</td><td data-label="Name is">the enum or the class</td></tr>
+      <tr><td data-label="Written"><code>Name-&gt;F</code> or <code>Name-&gt;F(Int) ~ Int</code>, a function reference</td><td data-label="Name is">the class</td></tr>
+      <tr><td data-label="Written"><code>Name</code> as a type: a declaration, <code>-&gt;As(Name)</code>, <code>-&gt;TypeOf(Name)</code>, <code>is Name</code></td><td data-label="Name is">the class or enum</td></tr>
+      <tr><td data-label="Written"><code>Bundle.Name-&gt;...</code></td><td data-label="Name is">the class: a variable has no bundle</td></tr>
+      <tr><td data-label="Written"><code>Method(..)</code>, with nothing before it, inside <code>Name</code></td><td data-label="Name is">no name at all: a call in the current class</td></tr>
+     </tbody>
+    </table>
+    <p>The first row is the same in a lambda (a captured variable or a field), in <code>"{$Name-&gt;Method()}"</code>, for a <code>ref</code> parameter and along a chain. If the variable's type has no such method, that is a compile error, and it says that the name is the variable; the class is not tried:</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">class</span> <span class="t-cls">Named</span> {
+  <span class="t-kw">New</span>() { }
+  <span class="t-kw">function</span> : <span class="t-mod">public</span> : <span class="t-fn">Stat</span>() <span class="t-op">~</span> <span class="t-type">String</span> { <span class="t-kw">return</span> <span class="t-str">"static"</span>; }
+}
+
+<span class="t-kw">function</span> : <span class="t-fn">Use</span>(Named : <span class="t-type">Int</span>) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+  <span class="t-cls">Named</span><span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># the Int's</span>
+  <span class="t-cls">Named</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();                     <span class="t-com"># a new object of the class</span>
+  <span class="t-cls">Named</span><span class="t-op">-&gt;</span>Stat();                    <span class="t-com"># error: 'Named' is the variable (Int) here, not the class 'Named'</span>
+}
+</code></pre>
+    <p><code>New(..)</code> on a variable whose name is not a class is an error too: an object is made from a class. Such a variable can be used only before <code>-&gt;</code>. Read or assigned by itself, or before <code>-&gt;As(..)</code> and <code>-&gt;TypeOf(..)</code>, it is the error <code>Variable 'Named' already used to define a class</code>; only <code>"{$Named}"</code> and a lambda that captured it read the variable's value. Tests: <code>variable_named_like_class_test</code>, <code>bad_variable_named_like_class_int</code>, <code>bad_variable_named_like_class_string</code>, <code>bad_variable_named_like_class_lambda</code>, <code>bad_new_on_variable</code>.</p>
     <h3 id="nil-guard-and-bail">Nil-guard and bail</h3>
     <p><code>x := E ?? return V;</code> (also <code>?? break;</code> and <code>?? continue;</code>) leaves when <code>E</code> is <code>Nil</code>, and otherwise binds <code>x</code> to the value. The block form <code>x := E ?? { ...; return V };</code>, and <code>x ?? { ...; return };</code> for a variable you already have, run a block that must end in <code>return</code>, <code>break</code>, <code>continue</code> or <code>Runtime-&gt;Exit(..)</code> (a block that can fall through would leave <code>x</code> Nil, so it is an error). It is only a spelling of <code>x := E;</code> followed by <code>if(x = Nil) { ... }</code>; the value form <code>a ?? b</code> is unchanged. The guard belongs to an assignment or declaration statement, not to an argument. The target may be an array element, <code>cells[i] := E ?? return;</code>: the guard tests that element, and <code>E</code> and <code>i</code> are evaluated once.</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># before</span>
@@ -293,6 +322,11 @@ x <span class="t-op">:=</span> Find(v, i) ?? <span class="t-kw">return</span> -<
     <p>Test: <code>nil_guard</code>, <code>nil_guard_element</code>, <code>bad_nil_guard_*</code>.</p>
     <h3 id="nil-safety">Nil Safety</h3>
     <p><code>value-&gt;TypeOf(Type)</code> is false when the value is <code>Nil</code> (Nil is of no type), and <code>Nil-&gt;As(Type)</code> is <code>Nil</code>.</p>
+    <p><code>TypeOf</code> yields a <code>Bool</code>, and calls can follow it: <code>value-&gt;TypeOf(Type)-&gt;ToString()</code> is <code>"true"</code> or <code>"false"</code>. It asks about an object; on a number or an enum value it is a compile error. A cast or a check in parentheses means what it means without them, and is held to the same rules: <code>(text-&gt;As(Float))-&gt;ToString()</code> is refused as <code>text-&gt;As(Float)</code> is.</p>
+    <p>A class cast that no object can satisfy is a compile error. Any other is checked when it runs, wherever it stands: on a variable, in the middle of a chain, on an element, on what a function value returns, on the value of a <code>?:</code> or a <code>??</code>. An object of another class raises a <code>CastError</code> ("Invalid object cast: 'Thing' to 'Kid'") at the cast, before the next call; <code>Nil</code> passes, and stays <code>Nil</code>:</p>
+<pre class="line-numbers"><code class="language-objeck">order<span class="t-op">-&gt;</span>GetItem()<span class="t-op">-&gt;</span>GetOwner()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(Player)<span class="t-op">-&gt;</span>Score()   <span class="t-com"># raises unless the owner is a Player or Nil</span>
+</code></pre>
+    <p>A conversion that is not written, <code>player : Player := order-&gt;GetOwner()</code>, is checked the same way. <code>try</code> and <code>?-&gt;</code> recover from the error like any other. Test: <code>chain_cast_checked_test</code>, <code>chain_cast_uncaught</code>, <code>cast_in_parentheses_checked</code>.</p>
     <p><code>?-&gt;</code> calls a method only when the receiver is non-<code>Nil</code>, yielding <code>Nil</code> instead of faulting. <code>??</code> supplies a value when the left side is <code>Nil</code>.</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># without them</span>
 city <span class="t-op">:=</span> <span class="t-const">Nil</span>;
@@ -318,6 +352,7 @@ text <span class="t-op">:=</span> maybe?<span class="t-op">-&gt;</span>Trim()<sp
 <pre class="line-numbers"><code class="language-objeck">size <span class="t-op">:=</span> maybe?<span class="t-op">-&gt;</span>ToUpper()<span class="t-op">-&gt;</span>Size() ?? -<span class="t-num">1</span>;
 </code></pre>
     <p>For a guarded value -- <code>Bool</code>, <code>Byte</code>, <code>Char</code>, <code>Int</code>, <code>Float</code>, an enum or a <code>consts</code> value, or such an element of a call's result (<code>p?-&gt;Items()[0]</code>) -- the default replaces only a failure: <code>size</code> above is <code>-1</code> when <code>maybe</code> is <code>Nil</code> and <code>0</code> when it is <code>""</code>, and <code>p?-&gt;Ratio() ?? -1.0</code> is <code>0.0</code> when <code>Ratio()</code> returns <code>0.0</code>. For a guarded object, <code>??</code> takes the default when the chain failed or yielded <code>Nil</code>.</p>
+    <p>The receiver of <code>?-&gt;</code> is something that can be <code>Nil</code>. An enum or a <code>consts</code> value is a number, so <code>tone?-&gt;ToString()</code> is a compile error; write <code>tone-&gt;ToString()</code>.</p>
     <p>Both build on the <code>Try()</code>/<code>Otherwise()</code> intrinsics, so <code>a?-&gt;b()</code> is exactly <code>a-&gt;Try()-&gt;b()</code> and <code>a ?? b</code> is <code>a-&gt;Otherwise(b)</code>. One consequence worth knowing: <code>Try()</code> guards against most runtime errors in the chain, not only a <code>Nil</code> dereference — <code>a?-&gt;Get(999)</code> yields <code>Nil</code> on an out-of-range index rather than faulting. An invalid object cast is recovered too, in interpreted and in JIT-compiled code alike — the same program behaves the same way whether or not the failing method happened to be compiled. A call-stack overflow (more than <code>--call-depth</code> frames, default 16384) is recovered too, as a <code>RuntimeError</code> with the message <code>call stack bounds have been exceeded</code>, in interpreted and in JIT-compiled code: compiled call sites also check the native-stack floor (v2026.10.2; <code>core_call_depth_max.obs</code>).</p>
     <p>A guarded call works as a statement too: <code>t?-&gt;Close();</code> runs <code>Close()</code> unless <code>t</code> is <code>Nil</code>, and recovers a runtime error inside it. A method that returns nothing yields <code>Nil</code> through the guard.</p>
     <h3 id="reading-a-recovered-error">Reading a recovered error</h3>
@@ -575,8 +610,8 @@ bytes <span class="t-op">:=</span> serializer<span class="t-op">-&gt;</span>Seri
 bytes<span class="t-op">-&gt;</span>Size()<span class="t-op">-&gt;</span>PrintLine();
 </code></pre>
     <hr class="section-end">
-    <div class="raw"><a name="functional"></a>
-    ## Functional Programming</div>
+    <div class="raw"><a name="functional"></a></div>
+    <h2 id="functional-programming">Functional Programming</h2>
     <h3 id="closures-and-lambda-expressions">Closures and Lambda Expressions</h3>
     <p>A lambda is written one of two ways, and which you need depends on whether it takes parameters.</p>
     <p><strong>No parameters — the shorthand <code>\() =&gt; body</code>.</strong> When the surrounding context expects a <code>FuncRef&lt;R&gt;</code> — an assignment target, a <code>return</code>, a method argument, or a collection element — the return type is inferred and the lambda <strong>auto-wraps</strong> into a <code>FuncRef&lt;R&gt;</code> (no explicit <code>FuncRef-&gt;New(...)&lt;R&gt;</code> or <code>~ R :</code> annotation). Call a <code>FuncRef</code> <strong>directly</strong> with <code>v()</code> — no <code>-&gt;Get()</code>/<code>-&gt;Call()</code> step — and chain on the result (<code>v()-&gt;Get()</code>).</p>
@@ -610,7 +645,20 @@ funcs <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class=
     <p>The verbose form with an explicit annotation is still supported and equivalent: <code>FuncRef-&gt;New(\() ~ IntRef : () =&gt; x)&lt;IntRef&gt;</code>.</p>
     <h4 id="method-references-without-ceremony">Method references without ceremony</h4>
     <p>Where a function value is wanted, a static function can be named by itself: <code>Class-&gt;Function</code>. The compiler reads the signature from the function and builds the <code>FuncRef</code>, <code>Func2Ref</code>, <code>Func3Ref</code> or <code>Func4Ref</code> the long form would have built; the compiled program is byte-for-byte the same.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># before</span>
+<pre class="line-numbers"><code class="language-objeck">
+A <span class="t-kw">function</span> value is called, assigned, passed <span class="t-kw">and</span> returned. No operator takes one: `f = g`
+<span class="t-kw">and</span> `f + g` are compile errors, <span class="t-kw">and</span> so are a <span class="t-kw">function</span> value as a condition <span class="t-kw">and</span> on either side
+of `??` (it is never `<span class="t-const">Nil</span>`). It can be stored where its type fits: the number of parameters is
+the same, a primitive, an <span class="t-kw">enum</span> <span class="t-kw">or</span> an array is the same type (nothing is converted on the
+way, so `() <span class="t-op">~</span> <span class="t-type">Int</span>` is no `() <span class="t-op">~</span> <span class="t-type">Float</span>`), <span class="t-kw">and</span> <span class="t-kw">for</span> objects a <span class="t-kw">function</span> may <span class="t-kw">return</span> a subclass of
+what is wanted <span class="t-kw">or</span> take a parent <span class="t-kw">class</span> <span class="t-cls">of</span> it.
+
+What a call of one returns is used as any <span class="t-kw">other</span> result: `f()[<span class="t-num">1</span>]`, `f()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(Kid)<span class="t-op">-&gt;</span>Play()`,
+`f() ?? <span class="t-str">"none"</span>`. A call written on a receiver, `x<span class="t-op">-&gt;</span>f(<span class="t-num">3</span>)`, is always a <span class="t-kw">method</span> of `x`; it never
+means a variable `f`.
+Test: `function_result_test`, `value_conversion_test`, `bad_function_types`, `bad_function_value_operators`, `bad_function_variable_as_method`.
+
+<span class="t-com"># before</span>
 registry<span class="t-op">-&gt;</span>Add(<span class="t-cls">AgentTool</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"get_weather"</span>, <span class="t-str">"Get the weather"</span>, schema,
   <span class="t-type">Func2Ref</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">AgentTour</span><span class="t-op">-&gt;</span>Weather(JsonElement) <span class="t-op">~</span> <span class="t-type">String</span>)&lt;JsonElement, <span class="t-type">String</span>&gt;));
 <span class="t-com"># after</span>
@@ -679,8 +727,42 @@ next : <span class="t-type">FuncRef</span>&lt;<span class="t-type">IntRef</span>
     <p>Each call to <code>Compose</code> produces an independent function, so several may be live at once.</p>
     <div class="note"><strong>Do not route the captures through static fields.</strong> It is the obvious way to write this without a lambda, because a plain function reference has nowhere to put <code>f</code> and <code>g</code> — and it is wrong:  ``<code>ruby @f : static : (Int) ~ Int; @g : static : (Int) ~ Int;  function : native : BadCompose(x : Int) ~ Int { return @f(@g(x)); }  function : BadComposer(f : (Int) ~ Int, g : (Int) ~ Int) ~ (Int) ~ Int { @f := f;  @g := g; return BadCompose(Int) ~ Int; } </code>`<code>  Every result refers to the same </code>BadCompose`, which reads whichever pair was stored last. Build two and the first silently changes meaning — no error, no warning, just a wrong number. Use the lambda above.</div>
     <hr class="section-end">
-    <div class="raw"><a name="reserved"></a>
-    ## Reserved Words</div>
+    <div class="raw"><a name="models"></a></div>
+    <h2 id="probabilistic-models">Probabilistic Models</h2>
+    <p><code>model</code>, <code>sample</code>, <code>observe</code> and <code>infer</code> write a program that makes random choices, states what it saw, and asks what the choices were likely to have been. A <code>model</code> is a function that returns <code>Bool</code>, <code>Int</code>, <code>Float</code> or <code>String</code>; <code>infer Name(args) using method(settings)</code> runs it many times and returns a <code>Posterior</code>.</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.AI;
+
+<span class="t-kw">model</span> <span class="t-cls">Rain</span>(p_rain : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Bool</span> {
+  rain <span class="t-op">:=</span> <span class="t-kw">sample</span> Bernoulli(p_rain);        <span class="t-com"># a random choice</span>
+  chance <span class="t-op">:=</span> <span class="t-num">0.4</span>;
+  <span class="t-kw">if</span>(rain) {
+    chance <span class="t-op">:=</span> <span class="t-num">0.01</span>;
+  };
+  sprinkler <span class="t-op">:=</span> <span class="t-kw">sample</span> Bernoulli(chance);
+  <span class="t-kw">observe</span> rain | sprinkler;                <span class="t-com"># keep the runs where the grass is wet</span>
+  <span class="t-kw">return</span> rain;
+}
+
+<span class="t-kw">class</span> <span class="t-cls">Demo</span> {
+  <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+    posterior <span class="t-op">:=</span> <span class="t-kw">infer</span> Rain(<span class="t-num">0.2</span>) <span class="t-kw">using</span> <span class="t-kw">enumerate</span>();
+    posterior<span class="t-op">-&gt;</span>Probability(<span class="t-const">true</span>)<span class="t-op">-&gt;</span>PrintLine();
+  }
+}
+</code></pre>
+<pre class="plain">$ obc -src rain.obs -lib ai,gen_collect
+$ obr rain.obe
+0.384615</pre>
+    <ul>
+     <li><code>sample Dist(args)</code> draws a value; <code>observe holds;</code> keeps the runs where <code>holds</code> is true; <code>observe value ~ Dist(args);</code> weighs a run by how likely <code>Dist</code> makes <code>value</code>.</li>
+     <li>The method is <code>enumerate()</code> (exact, discrete choices), <code>importance(runs, seed)</code> or <code>rejection(runs, seed)</code>. There is no default. The same model, count and seed give the same posterior; every platform draws the same random stream, and the last digits can differ between platforms.</li>
+     <li><code>model</code>, <code>sample</code>, <code>observe</code> and <code>infer</code> are contextual: they remain ordinary names, and <code>sample</code> and <code>observe</code> are keywords only inside a model's body.</li>
+     <li>A model becomes a class, so an error in its text is reported at the line and column where it was written, and a program that uses none of this compiles to the same <code>.obe</code> as before.</li>
+    </ul>
+    <p>The distributions, the <code>Posterior</code> calls, the compile errors and the library underneath are in <a href="doc_ai.html#probabilistic-programs-systemai">Probabilistic programs</a>; what a model is rewritten to, the contextual words and the inference methods are on the <a href="probabilistic.html">Probabilistic programs page</a>; the runnable example is <code>programs/deploy/probabilistic_53.obs</code>. Tests: <code>prob_model_syntax_test</code>, <code>prob_model_bundle_test</code>, <code>prob_errors_test</code> and the <code>bad_model_*</code> tests.</p>
+    <hr class="section-end">
+    <div class="raw"><a name="reserved"></a></div>
+    <h2 id="reserved-words">Reserved Words</h2>
     <p>These 40 words cannot be used as identifiers:</p>
 <pre class="plain">alias      and        break      bundle     class      consts     continue
 critical   do         each       else       enum       false      for
@@ -700,10 +782,10 @@ true       use        virtual    while      xor</pre>
       <tr><td data-label="word"><code>reverse</code></td><td data-label="reserved for"><code>each(... reverse ...)</code></td><td data-label="commonly wanted as">a sort direction</td></tr>
      </tbody>
     </table>
-    <p><code>self</code>, <code>parent</code> and <code>value</code> are <strong>not</strong> reserved as identifiers. The capitalized <code>Byte</code>, <code>Int</code>, <code>Float</code>, <code>Char</code>, <code>Bool</code>, <code>Nil</code>, <code>New</code>, <code>Parent</code>, <code>As</code> and <code>TypeOf</code> are keywords of the scanner too (<code>ident_map</code> in <code>scanner.cpp</code>), so they cannot name a variable either. <code>ref</code>, <code>try</code>, <code>on</code>, <code>finally</code>, <code>out</code>, <code>is</code>, <code>json</code>, <code>match</code>, <code>spawn</code>, <code>assert</code>, <code>using</code>, <code>prompt</code>, <code>agent</code>, <code>get</code> and <code>set</code> are <strong>contextual</strong>: a keyword only where the grammar expects it, so they remain usable as names. <code>prompt</code> is the keyword only directly before a string literal that opens on the same line: a <code>prompt</code> that ends a line is a variable, and a string on the next line starts the next statement.</p>
+    <p><code>self</code>, <code>parent</code> and <code>value</code> are <strong>not</strong> reserved as identifiers. The capitalized <code>Byte</code>, <code>Int</code>, <code>Float</code>, <code>Char</code>, <code>Bool</code>, <code>Nil</code>, <code>New</code>, <code>Parent</code>, <code>As</code> and <code>TypeOf</code> are keywords of the scanner too (<code>ident_map</code> in <code>scanner.cpp</code>), so they cannot name a variable either. <code>ref</code>, <code>try</code>, <code>on</code>, <code>finally</code>, <code>out</code>, <code>is</code>, <code>json</code>, <code>match</code>, <code>spawn</code>, <code>assert</code>, <code>using</code>, <code>prompt</code>, <code>agent</code>, <code>model</code>, <code>infer</code>, <code>sample</code>, <code>observe</code>, <code>get</code> and <code>set</code> are <strong>contextual</strong>: a keyword only where the grammar expects it, so they remain usable as names. <code>model</code> starts a declaration, <code>infer</code> is followed by a model's name, and <code>sample</code> and <code>observe</code> are keywords only inside the body of a <code>model</code> (see <a href="doc_ai.html#probabilistic-programs-systemai">Probabilistic programs</a>). <code>prompt</code> is the keyword only directly before a string literal that opens on the same line: a <code>prompt</code> that ends a line is a variable, and a string on the next line starts the next statement.</p>
     <hr class="section-end">
-    <div class="raw"><a name="integers"></a>
-    ## Integer Arithmetic</div>
+    <div class="raw"><a name="integers"></a></div>
+    <h2 id="integer-arithmetic">Integer Arithmetic</h2>
     <ul>
      <li><strong>Width:</strong> <code>Int</code> is 64-bit two's-complement; <code>Byte</code> and <code>Char</code> widen to <code>Int</code>.</li>
      <li><strong>Overflow:</strong> <code>+ - *</code> wrap and never trap.</li>
@@ -776,8 +858,8 @@ j<span class="t-op">-&gt;</span>PrintLine();                <span class="t-com">
 </code></pre>
     <p>Before v2026.11.4 a <code>while</code> or <code>for</code> condition made the change inside the loop body, after its first statement: that statement read the old value, the failing test changed nothing (<code>i</code> ended at 0 above), and a skipped operand changed it anyway. A loop written to that rule needs its body or the test after the loop adjusted.</p>
     <hr class="section-end">
-    <div class="raw"><a name="strings"></a>
-    ## Strings & Formatting</div>
+    <div class="raw"><a name="strings"></a></div>
+    <h2 id="strings--formatting">Strings &amp; Formatting</h2>
     <h3 id="interpolation">Interpolation</h3>
     <p>Embed a value in a string literal with <code>{$...}</code>. The braces may hold any expression — a bare variable, a field, an arithmetic / comparison / logical expression, an array access, or a method call:</p>
 <pre class="line-numbers"><code class="language-objeck">name <span class="t-op">:=</span> <span class="t-str">"World"</span>;
@@ -823,6 +905,20 @@ items[<span class="t-num">1</span>] <span class="t-op">:=</span> <span class="t-
 <span class="t-str">"id  = {$n:05}"</span><span class="t-op">-&gt;</span>PrintLine();    <span class="t-com"># id  = 00042</span>
 <span class="t-str">"hex = {$v:x}"</span><span class="t-op">-&gt;</span>PrintLine();     <span class="t-com"># hex = 0xff</span>
 </code></pre>
+    <h3 id="escapes">Escapes</h3>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Escape</th><th>Character</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Escape"><code>\n</code> <code>\r</code> <code>\t</code> <code>\b</code> <code>\a</code> <code>\e</code> <code>\f</code></td><td data-label="Character">Line feed, carriage return, tab, backspace, bell, escape (27), form feed</td></tr>
+      <tr><td data-label="Escape"><code>\"</code> <code>\\</code> <code>\$</code></td><td data-label="Character">A quote, a backslash, a dollar sign that starts no interpolation</td></tr>
+      <tr><td data-label="Escape"><code>\uXXXX</code></td><td data-label="Character">The character with that code, exactly four hex digits</td></tr>
+      <tr><td data-label="Escape"><code>\xXX</code></td><td data-label="Character">The character with that code, exactly two hex digits</td></tr>
+      <tr><td data-label="Escape"><code>\0</code>, <code>\7</code>, <code>\033</code></td><td data-label="Character">The character with that code, one to three octal digits</td></tr>
+     </tbody>
+    </table>
+    <p>An escape takes no more digits than that, and what follows is text: <code>"\u00e9cole"</code> is <code>école</code>. Too few hex digits is a compile error. A character literal takes the same escapes, with <code>\'</code> for <code>\"</code>; of the octal ones only <code>'\0'</code>.</p>
     <h3 id="string-format">String-&gt;Format</h3>
     <p>For a positional template — handy when the format string is reused or built at runtime — use <code>String-&gt;Format</code>. Placeholders <code>{0}</code>, <code>{1}</code>, … are replaced by the matching argument's <code>ToString</code>; <code>{{</code> and <code>}}</code> produce literal braces:</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-type">String</span><span class="t-op">-&gt;</span>Format(<span class="t-str">"{0} = {1}"</span>, <span class="t-str">"x"</span>, <span class="t-str">"y"</span>)<span class="t-op">-&gt;</span>PrintLine();      <span class="t-com"># x = y</span>
@@ -842,8 +938,8 @@ buffer<span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span>Pr
 <span class="t-str">"42"</span><span class="t-op">-&gt;</span>PadTo(<span class="t-num">5</span>, <span class="t-str">'0'</span>, <span class="t-const">true</span>)<span class="t-op">-&gt;</span>PrintLine();     <span class="t-com"># 00042</span>
 </code></pre>
     <hr class="section-end">
-    <div class="raw"><a name="platform"></a>
-    ## Platform Support</div>
+    <div class="raw"><a name="platform"></a></div>
+    <h2 id="platform-support">Platform Support</h2>
     <h3 id="unicode">Unicode</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-str">"Καλημέρα κόσμε"</span><span class="t-op">-&gt;</span>PrintLine();
 <span class="t-str">"こんにちは 世界"</span><span class="t-op">-&gt;</span>PrintLine();
@@ -853,6 +949,7 @@ buffer<span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span>Pr
 content<span class="t-op">-&gt;</span>Size()<span class="t-op">-&gt;</span>PrintLine();
 <span class="t-cls">System</span>.<span class="t-cls">IO</span>.<span class="t-cls">Filesystem</span>.<span class="t-cls">File</span><span class="t-op">-&gt;</span>Size(filename)<span class="t-op">-&gt;</span>PrintLine();
 </code></pre>
+    <p><code>File-&gt;CreatePrivate(name)</code> makes a new, empty file that only its owner can open (mode 0600; on Windows an access list for the owner and SYSTEM), never through a symbolic link. It reads the protection back and returns false where the file system cannot give it, such as FAT32, exFAT or a Windows drive under WSL without metadata; the file is not left behind. <code>File-&gt;WritePrivate(name, bytes)</code> makes the same file and writes the bytes through it before closing it, all of them or no file: use it for confidential text, because opening a name again to write trusts whatever is under the name by then.</p>
     <h3 id="sockets">Sockets</h3>
 <pre class="line-numbers"><code class="language-objeck">socket<span class="t-op">-&gt;</span>WriteString(<span class="t-str">"GET / HTTP/1.1\nHost:google.com\nUser Agent: Mozilla/5.0 (compatible)\nConnection: Close\n\n"</span>);
 line <span class="t-op">:=</span> socket<span class="t-op">-&gt;</span>ReadString();
@@ -863,7 +960,18 @@ line <span class="t-op">:=</span> socket<span class="t-op">-&gt;</span>ReadStrin
 socket<span class="t-op">-&gt;</span>Close();
 </code></pre>
     <p>A line read (<code>ReadLine</code>, <code>ReadString</code>) ends at a carriage return, a line feed or the two together, on a TCP socket, a TLS socket and a pipe alike. It returns as soon as the line end has arrived: after a bare carriage return it does not wait to see whether a line feed follows, and a line feed that arrives later is dropped by the next read, so the pair is one line end however its two bytes are delivered.</p>
-    <p><strong>Known limit: closing a plain socket under another thread's read.</strong> <code>Close()</code> on a <code>TCPSocket</code>, <code>TCPSocketServer</code>, <code>UDPSocket</code>, <code>UDPSocketServer</code> or <code>Pipe</code> may be called twice or from two threads. Whether it ends a read blocked on another thread depends on the system: on Windows and macOS it does; on Linux it ends a blocked <code>Accept()</code>, but a blocked TCP read ends only when the peer closes or the receive timeout (30 seconds by default) runs out. A thread that has started a read and is paused just before its system call makes that call after the other thread's <code>Close()</code>; if the program has opened another connection in between, the system may have given it the closed socket's number and the late read takes that connection's bytes. To stop a reader, have the reading thread close the socket itself (set a flag and use <code>SetRecvTimeout</code>), or wait until the reader has returned before opening the next connection. <code>TCPSecureSocket</code> and <code>DTLSSocket</code> do not have this window.</p>
+    <p><strong>Known limit: closing a plain socket under another thread's read.</strong> <code>Close()</code> on a <code>TCPSocket</code>, <code>TCPSocketServer</code>, <code>UDPSocket</code>, <code>UDPSocketServer</code> or <code>Pipe</code> may be called twice or from two threads. Whether it ends a read blocked on another thread depends on the system: on Windows and macOS it does; on Linux it ends a blocked <code>Accept()</code>, but a blocked TCP read ends only when the peer closes or the receive timeout (30 seconds by default) runs out, and a blocked <code>Pipe</code> read only when the other end closes. A thread that has started a read and is paused just before its system call makes that call after the other thread's <code>Close()</code>; if the program has opened another connection in between, the system may have given it the closed socket's number and the late read takes that connection's bytes. To stop a reader, have the reading thread close the socket itself (set a flag and use <code>SetRecvTimeout</code>), or wait until the reader has returned before opening the next connection. <code>TCPSecureSocket</code> and <code>DTLSSocket</code> do not have this window.</p>
+    <h3 id="arguments-from-a-file">Arguments from a File</h3>
+    <p><code>obr program.obe @arguments.txt</code> takes the program's arguments from a file, one a line:</p>
+    <ul>
+     <li>a line ends in LF or CR LF, on every system, and the last line may end with the file;</li>
+     <li>an empty line is an empty argument;</li>
+     <li>every other byte is part of the argument: spaces and quotes, a CR that no LF follows (also at the end of the file), and 0x1A, which is not an end of file on Windows either;</li>
+     <li>the text is UTF-8, on every system. A file that is not is refused, with <code>Unable to read the argument file: invalid UTF-8 at byte N</code> (counted from 1) and exit code 1: this covers overlong forms, encoded surrogates, code points above U+10FFFF and a character cut short. So a file saved as UTF-16 is refused;</li>
+     <li>a UTF-8 byte order mark at the start of the file is not part of the first argument;</li>
+     <li>a file that holds a NUL byte is refused.</li>
+    </ul>
+    <p>A file that is not there is not an error: the program gets the text <code>@arguments.txt</code>. One that is there and cannot be read, or only in part, is.</p>
     <h3 id="named-pipes">Named Pipes</h3>
 <pre class="line-numbers"><code class="language-objeck">pipe <span class="t-op">:=</span> <span class="t-cls">System</span>.<span class="t-cls">IO</span>.<span class="t-cls">Pipe</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"foobar"</span>, <span class="t-cls">Pipe</span><span class="t-op">-&gt;</span><span class="t-cls">Mode</span><span class="t-op">-&gt;</span>CREATE);
 <span class="t-kw">if</span>(pipe<span class="t-op">-&gt;</span>Connect()) {
@@ -873,6 +981,19 @@ socket<span class="t-op">-&gt;</span>Close();
 };
 </code></pre>
     <p><code>ReadLine</code> gives one line for each line end in what the other side wrote, whether the lines were written one at a time or several in one write. On Windows a write with no line end in it is also a line by itself, as in the example above; on Linux and macOS the same bytes are returned when a line end follows or the writer closes.</p>
+    <p><code>Close()</code> of a pipe ends the reads that other threads are blocked in on Windows, however many there are; on Linux and macOS they end when the other side closes (see the known limit above).</p>
+    <p><code>ReadBuffer</code> returns 0 when the other end has closed, and -1 when the read failed or the pipe is not open. <code>Console-&gt;ReadBuffer</code> does the same for standard input, and a file's <code>ReadBuffer</code> for a file.</p>
+    <p>A file, a pipe and the console also keep the error of a failed read: <code>IsOK()</code> is false and <code>GetLastError()</code> has its number, until <code>ClearError()</code>. This does not change what a read returns: <code>ReadLine</code> and <code>ReadByte</code> return the same when the read failed as at the end (<code>Nil</code> for a file and the console, an empty line for a pipe, and 0), and only <code>IsOK()</code> tells which it was:</p>
+<pre class="line-numbers"><code class="language-objeck">line <span class="t-op">:=</span> <span class="t-cls">Console</span><span class="t-op">-&gt;</span>ReadLine();
+<span class="t-kw">while</span>(line <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
+  line<span class="t-op">-&gt;</span>PrintLine();
+  line <span class="t-op">:=</span> <span class="t-cls">Console</span><span class="t-op">-&gt;</span>ReadLine();
+};
+<span class="t-kw">if</span>(<span class="t-op">&lt;&gt;</span><span class="t-cls">Console</span><span class="t-op">-&gt;</span>IsOK()) {
+  <span class="t-str">"the input was not read to its end"</span><span class="t-op">-&gt;</span>ErrorLine();
+};
+</code></pre>
+    <p>A file on disk is read one byte ahead when it is opened for reading and after each line, so that <code>IsEoF()</code> is true as soon as the last line has been read. When that byte cannot be read the line is still returned, and <code>IsOK()</code> is false.</p>
     <h3 id="threading-with-mutexes">Threading with Mutexes</h3>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">class</span> <span class="t-cls">CalculateThread</span> <span class="t-kw">from</span> <span class="t-cls">Thread</span> {
   ...
@@ -1014,6 +1135,10 @@ yesterday<span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span
     </ul>
 <!-- content:end -->
    </div>
+   <nav class="toc" aria-label="On this page">
+    <p class="nav-title">On this page</p>
+    <ul><li><a href="#object-oriented-programming">Object-Oriented Programming</a></li><li><a href="#functional-programming">Functional Programming</a></li><li><a href="#probabilistic-models">Probabilistic Models</a></li><li><a href="#reserved-words">Reserved Words</a></li><li><a href="#integer-arithmetic">Integer Arithmetic</a></li><li><a href="#strings--formatting">Strings &amp; Formatting</a></li><li><a href="#platform-support">Platform Support</a></li><li><a href="#more-information">More Information</a></li></ul>
+   </nav>
   </div>
   </main>
   <footer class="site-footer">

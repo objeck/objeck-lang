@@ -12,6 +12,7 @@ with `obr --jit=off t.obe`.
 ## Table of Contents
 - [Object-Oriented Programming](#oop)
 - [Functional Programming](#functional)
+- [Probabilistic Models](#models)
 - [Integer Arithmetic](#integers)
 - [Strings & Formatting](#strings)
 - [Platform Support](#platform)
@@ -19,6 +20,7 @@ with `obr --jit=off t.obe`.
 ---
 
 <a name="oop"></a>
+
 ## Object-Oriented Programming
 
 ### Inheritance
@@ -373,6 +375,43 @@ n->PrintLine();              # 3
 the nearest. To hide an outer name, declare the inner one with its type. Declaring a
 name twice in one block is the error `Variable already defined in this scope`. Tests:
 `block_local_shadowing`, `bad_local_redeclared_in_block`, `bad_local_redeclares_parameter`.
+
+### A variable with the name of a class
+
+A parameter, a local or a loop variable may have the name of a class or an enum. Each place a name can
+stand has one meaning:
+
+| Written | `Name` is |
+|---|---|
+| `Name->Method(..)` | the variable, if one is in scope, whatever its type; otherwise the class |
+| `Name->New(..)`, `Name->New[n]` | the class |
+| `Name->ITEM` (no parentheses: an enum item or a constant) | the enum or the class |
+| `Name->F` or `Name->F(Int) ~ Int`, a function reference | the class |
+| `Name` as a type: a declaration, `->As(Name)`, `->TypeOf(Name)`, `is Name` | the class or enum |
+| `Bundle.Name->...` | the class: a variable has no bundle |
+| `Method(..)`, with nothing before it, inside `Name` | no name at all: a call in the current class |
+
+The first row is the same in a lambda (a captured variable or a field), in `"{$Name->Method()}"`, for a
+`ref` parameter and along a chain. If the variable's type has no such method, that is a compile error, and it
+says that the name is the variable; the class is not tried:
+```ruby
+class Named {
+  New() { }
+  function : public : Stat() ~ String { return "static"; }
+}
+
+function : Use(Named : Int) ~ Nil {
+  Named->ToString()->PrintLine();   # the Int's
+  Named->New();                     # a new object of the class
+  Named->Stat();                    # error: 'Named' is the variable (Int) here, not the class 'Named'
+}
+```
+`New(..)` on a variable whose name is not a class is an error too: an object is made from a class. Such a
+variable can be used only before `->`. Read or assigned by itself, or before `->As(..)` and `->TypeOf(..)`, it is
+the error `Variable 'Named' already used to define a class`; only `"{$Named}"` and a lambda that captured it
+read the variable's value. Tests: `variable_named_like_class_test`, `bad_variable_named_like_class_int`,
+`bad_variable_named_like_class_string`, `bad_variable_named_like_class_lambda`, `bad_new_on_variable`.
+
 ### Nil-guard and bail
 
 `x := E ?? return V;` (also `?? break;` and `?? continue;`) leaves when `E` is `Nil`, and
@@ -399,6 +438,24 @@ Test: `nil_guard`, `nil_guard_element`, `bad_nil_guard_*`.
 ### Nil Safety
 `value->TypeOf(Type)` is false when the value is `Nil` (Nil is of no type), and
 `Nil->As(Type)` is `Nil`.
+
+`TypeOf` yields a `Bool`, and calls can follow it: `value->TypeOf(Type)->ToString()`
+is `"true"` or `"false"`. It asks about an object; on a number or an enum value it is
+a compile error. A cast or a check in parentheses means what it means without them,
+and is held to the same rules: `(text->As(Float))->ToString()` is refused as
+`text->As(Float)` is.
+
+A class cast that no object can satisfy is a compile error. Any other is checked when
+it runs, wherever it stands: on a variable, in the middle of a chain, on an element, on
+what a function value returns, on the value of a `?:` or a `??`. An object of another
+class raises a `CastError` ("Invalid object cast: 'Thing' to 'Kid'") at the cast, before
+the next call; `Nil` passes, and stays `Nil`:
+```ruby
+order->GetItem()->GetOwner()->As(Player)->Score()   # raises unless the owner is a Player or Nil
+```
+A conversion that is not written, `player : Player := order->GetOwner()`, is checked the
+same way. `try` and `?->` recover from the error like any other.
+Test: `chain_cast_checked_test`, `chain_cast_uncaught`, `cast_in_parentheses_checked`.
 
 `?->` calls a method only when the receiver is non-`Nil`, yielding `Nil` instead
 of faulting. `??` supplies a value when the left side is `Nil`.
@@ -442,6 +499,9 @@ default replaces only a failure: `size` above is `-1` when `maybe` is `Nil` and
 `0` when it is `""`, and `p?->Ratio() ?? -1.0` is `0.0` when `Ratio()` returns
 `0.0`. For a guarded object, `??` takes the default when the chain failed or
 yielded `Nil`.
+
+The receiver of `?->` is something that can be `Nil`. An enum or a `consts` value is
+a number, so `tone?->ToString()` is a compile error; write `tone->ToString()`.
 
 Both build on the `Try()`/`Otherwise()` intrinsics, so `a?->b()` is exactly
 `a->Try()->b()` and `a ?? b` is `a->Otherwise(b)`. One consequence worth
@@ -826,6 +886,7 @@ bytes->Size()->PrintLine();
 ---
 
 <a name="functional"></a>
+
 ## Functional Programming
 
 ### Closures and Lambda Expressions
@@ -887,6 +948,19 @@ the `FuncRef`, `Func2Ref`, `Func3Ref` or `Func4Ref` the long form would have bui
 the compiled program is byte-for-byte the same.
 
 ```ruby
+
+A function value is called, assigned, passed and returned. No operator takes one: `f = g`
+and `f + g` are compile errors, and so are a function value as a condition and on either side
+of `??` (it is never `Nil`). It can be stored where its type fits: the number of parameters is
+the same, a primitive, an enum or an array is the same type (nothing is converted on the
+way, so `() ~ Int` is no `() ~ Float`), and for objects a function may return a subclass of
+what is wanted or take a parent class of it.
+
+What a call of one returns is used as any other result: `f()[1]`, `f()->As(Kid)->Play()`,
+`f() ?? "none"`. A call written on a receiver, `x->f(3)`, is always a method of `x`; it never
+means a variable `f`.
+Test: `function_result_test`, `value_conversion_test`, `bad_function_types`, `bad_function_value_operators`, `bad_function_variable_as_method`.
+
 # before
 registry->Add(AgentTool->New("get_weather", "Get the weather", schema,
   Func2Ref->New(AgentTour->Weather(JsonElement) ~ String)<JsonElement, String>));
@@ -1033,7 +1107,51 @@ at once.
 
 ---
 
+<a name="models"></a>
+
+## Probabilistic Models
+
+`model`, `sample`, `observe` and `infer` write a program that makes random choices, states what it saw, and asks what the choices were likely to have been. A `model` is a function that returns `Bool`, `Int`, `Float` or `String`; `infer Name(args) using method(settings)` runs it many times and returns a `Posterior`.
+
+```ruby
+use System.AI;
+
+model Rain(p_rain : Float) ~ Bool {
+  rain := sample Bernoulli(p_rain);        # a random choice
+  chance := 0.4;
+  if(rain) {
+    chance := 0.01;
+  };
+  sprinkler := sample Bernoulli(chance);
+  observe rain | sprinkler;                # keep the runs where the grass is wet
+  return rain;
+}
+
+class Demo {
+  function : Main(args : String[]) ~ Nil {
+    posterior := infer Rain(0.2) using enumerate();
+    posterior->Probability(true)->PrintLine();
+  }
+}
+```
+
+```
+$ obc -src rain.obs -lib ai,gen_collect
+$ obr rain.obe
+0.384615
+```
+
+- `sample Dist(args)` draws a value; `observe holds;` keeps the runs where `holds` is true; `observe value ~ Dist(args);` weighs a run by how likely `Dist` makes `value`.
+- The method is `enumerate()` (exact, discrete choices), `importance(runs, seed)` or `rejection(runs, seed)`. There is no default. The same model, count and seed give the same posterior; every platform draws the same random stream, and the last digits can differ between platforms.
+- `model`, `sample`, `observe` and `infer` are contextual: they remain ordinary names, and `sample` and `observe` are keywords only inside a model's body.
+- A model becomes a class, so an error in its text is reported at the line and column where it was written, and a program that uses none of this compiles to the same `.obe` as before.
+
+The distributions, the `Posterior` calls, the compile errors and the library underneath are in [Probabilistic programs](AI.md#probabilistic-programs-systemai); what a model is rewritten to, the contextual words and the inference methods are on the [Probabilistic programs page](site/probabilistic.md); the runnable example is `programs/deploy/probabilistic_53.obs`. Tests: `prob_model_syntax_test`, `prob_model_bundle_test`, `prob_errors_test` and the `bad_model_*` tests.
+
+---
+
 <a name="reserved"></a>
+
 ## Reserved Words
 
 These 40 words cannot be used as identifiers:
@@ -1061,14 +1179,16 @@ word. Four of them read as ordinary identifiers and are worth knowing about:
 `Byte`, `Int`, `Float`, `Char`, `Bool`, `Nil`, `New`, `Parent`, `As` and `TypeOf` are
 keywords of the scanner too (`ident_map` in `scanner.cpp`), so they cannot name a
 variable either. `ref`, `try`, `on`, `finally`, `out`, `is`, `json`, `match`, `spawn`, `assert`,
-`using`, `prompt`, `agent`, `get` and `set` are **contextual**: a keyword only where the grammar
-expects it, so they remain usable as names. `prompt` is the keyword only directly before a string
+`using`, `prompt`, `agent`, `model`, `infer`, `sample`, `observe`, `get` and `set` are **contextual**: a keyword only where the grammar
+expects it, so they remain usable as names. `model` starts a declaration, `infer` is followed by a model's name, and `sample`
+and `observe` are keywords only inside the body of a `model` (see [Probabilistic programs](AI.md#probabilistic-programs-systemai)). `prompt` is the keyword only directly before a string
 literal that opens on the same line: a `prompt` that ends a line is a variable, and a string on
 the next line starts the next statement.
 
 ---
 
 <a name="integers"></a>
+
 ## Integer Arithmetic
 
 - **Width:** `Int` is 64-bit two's-complement; `Byte` and `Char` widen to `Int`.
@@ -1151,6 +1271,7 @@ Before v2026.11.4 a `while` or `for` condition made the change inside the loop b
 ---
 
 <a name="strings"></a>
+
 ## Strings & Formatting
 
 ### Interpolation
@@ -1216,6 +1337,20 @@ pi := 3.14159; n := 42; v := 255;
 "hex = {$v:x}"->PrintLine();     # hex = 0xff
 ```
 
+### Escapes
+
+| Escape | Character |
+|---|---|
+| `\n` `\r` `\t` `\b` `\a` `\e` `\f` | Line feed, carriage return, tab, backspace, bell, escape (27), form feed |
+| `\"` `\\` `\$` | A quote, a backslash, a dollar sign that starts no interpolation |
+| `\uXXXX` | The character with that code, exactly four hex digits |
+| `\xXX` | The character with that code, exactly two hex digits |
+| `\0`, `\7`, `\033` | The character with that code, one to three octal digits |
+
+An escape takes no more digits than that, and what follows is text: `"\u00e9cole"` is `école`.
+Too few hex digits is a compile error. A character literal takes the same escapes, with `\'` for
+`\"`; of the octal ones only `'\0'`.
+
 ### String->Format
 For a positional template — handy when the format string is reused or built at
 runtime — use `String->Format`. Placeholders `{0}`, `{1}`, … are replaced by the
@@ -1247,6 +1382,7 @@ buffer->ToString()->PrintLine();           # count=7
 ---
 
 <a name="platform"></a>
+
 ## Platform Support
 
 ### Unicode
@@ -1261,6 +1397,8 @@ content := System.IO.Filesystem.FileReader->ReadFile(filename);
 content->Size()->PrintLine();
 System.IO.Filesystem.File->Size(filename)->PrintLine();
 ```
+
+`File->CreatePrivate(name)` makes a new, empty file that only its owner can open (mode 0600; on Windows an access list for the owner and SYSTEM), never through a symbolic link. It reads the protection back and returns false where the file system cannot give it, such as FAT32, exFAT or a Windows drive under WSL without metadata; the file is not left behind. `File->WritePrivate(name, bytes)` makes the same file and writes the bytes through it before closing it, all of them or no file: use it for confidential text, because opening a name again to write trusts whatever is under the name by then.
 
 ### Sockets
 ```ruby
@@ -1279,7 +1417,23 @@ end has arrived: after a bare carriage return it does not wait to see whether a 
 follows, and a line feed that arrives later is dropped by the next read, so the pair is one
 line end however its two bytes are delivered.
 
-**Known limit: closing a plain socket under another thread's read.** `Close()` on a `TCPSocket`, `TCPSocketServer`, `UDPSocket`, `UDPSocketServer` or `Pipe` may be called twice or from two threads. Whether it ends a read blocked on another thread depends on the system: on Windows and macOS it does; on Linux it ends a blocked `Accept()`, but a blocked TCP read ends only when the peer closes or the receive timeout (30 seconds by default) runs out. A thread that has started a read and is paused just before its system call makes that call after the other thread's `Close()`; if the program has opened another connection in between, the system may have given it the closed socket's number and the late read takes that connection's bytes. To stop a reader, have the reading thread close the socket itself (set a flag and use `SetRecvTimeout`), or wait until the reader has returned before opening the next connection. `TCPSecureSocket` and `DTLSSocket` do not have this window.
+**Known limit: closing a plain socket under another thread's read.** `Close()` on a `TCPSocket`, `TCPSocketServer`, `UDPSocket`, `UDPSocketServer` or `Pipe` may be called twice or from two threads. Whether it ends a read blocked on another thread depends on the system: on Windows and macOS it does; on Linux it ends a blocked `Accept()`, but a blocked TCP read ends only when the peer closes or the receive timeout (30 seconds by default) runs out, and a blocked `Pipe` read only when the other end closes. A thread that has started a read and is paused just before its system call makes that call after the other thread's `Close()`; if the program has opened another connection in between, the system may have given it the closed socket's number and the late read takes that connection's bytes. To stop a reader, have the reading thread close the socket itself (set a flag and use `SetRecvTimeout`), or wait until the reader has returned before opening the next connection. `TCPSecureSocket` and `DTLSSocket` do not have this window.
+
+### Arguments from a File
+`obr program.obe @arguments.txt` takes the program's arguments from a file, one a line:
+
+- a line ends in LF or CR LF, on every system, and the last line may end with the file;
+- an empty line is an empty argument;
+- every other byte is part of the argument: spaces and quotes, a CR that no LF follows (also at
+  the end of the file), and 0x1A, which is not an end of file on Windows either;
+- the text is UTF-8, on every system. A file that is not is refused, with `Unable to read the argument
+  file: invalid UTF-8 at byte N` (counted from 1) and exit code 1: this covers overlong forms, encoded
+  surrogates, code points above U+10FFFF and a character cut short. So a file saved as UTF-16 is refused;
+- a UTF-8 byte order mark at the start of the file is not part of the first argument;
+- a file that holds a NUL byte is refused.
+
+A file that is not there is not an error: the program gets the text `@arguments.txt`. One that is
+there and cannot be read, or only in part, is.
 
 ### Named Pipes
 ```ruby
@@ -1295,6 +1449,31 @@ if(pipe->Connect()) {
 lines were written one at a time or several in one write. On Windows a write with no line
 end in it is also a line by itself, as in the example above; on Linux and macOS the same
 bytes are returned when a line end follows or the writer closes.
+
+`Close()` of a pipe ends the reads that other threads are blocked in on Windows, however many there are;
+on Linux and macOS they end when the other side closes (see the known limit above).
+
+`ReadBuffer` returns 0 when the other end has closed, and -1 when the read failed or the pipe is
+not open. `Console->ReadBuffer` does the same for standard input, and a file's `ReadBuffer` for a file.
+
+A file, a pipe and the console also keep the error of a failed read: `IsOK()` is false and
+`GetLastError()` has its number, until `ClearError()`. This does not change what a read returns:
+`ReadLine` and `ReadByte` return the same when the read failed as at the end (`Nil` for a file and the
+console, an empty line for a pipe, and 0), and only `IsOK()` tells which it was:
+```ruby
+line := Console->ReadLine();
+while(line <> Nil) {
+  line->PrintLine();
+  line := Console->ReadLine();
+};
+if(<>Console->IsOK()) {
+  "the input was not read to its end"->ErrorLine();
+};
+```
+
+A file on disk is read one byte ahead when it is opened for reading and after each line, so that
+`IsEoF()` is true as soon as the last line has been read. When that byte cannot be read the line is
+still returned, and `IsOK()` is false.
 
 ### Threading with Mutexes
 ```ruby

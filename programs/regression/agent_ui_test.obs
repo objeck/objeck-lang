@@ -3854,6 +3854,8 @@ Session, observer and approver the window uses, read the events off the bus the 
 check what the screen would have been told. Used by programs/regression/agent_ui_test.obs, which also
 compiles the window code with it: so a change that breaks the window's build fails here too.
 ~#
+
+
 class AgentUiTests {
   @failures : static : Int;
   @began : static : Int;

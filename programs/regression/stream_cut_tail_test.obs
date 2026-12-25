@@ -1,0 +1,431 @@
+# EXTRA_LIBS: net
+# TIMEOUT: 300
+#~
+What follows the end of a reply is judged whole, even when the wait for it is cut off (gate 68).
+A body that runs to the close cannot show a cut, so the stream reads on only briefly after the
+reply and then lets the connection go, but everything it received by then is judged exactly as if
+the body had ended there: a NUL byte, bytes that are not UTF-8, JSON that is not well formed, an
+error document, an event that is no event. The one thing a wait of ours may have done is to end
+the body in the middle of a character, so a multi-byte sequence cut short at the very end of what
+was received is let go, and only that last sequence.
+
+The same bodies go through SSEStream (on a socket with nothing but the body) and HttpStream (a
+response), in each way the body can end:
+ * the wait expires: the server keeps the connection open and a body of no declared length is
+   cut at the stream's limit
+ * the body closes: the server closes the connection after it
+ * framed: the body has a Content-Length, and the server keeps the connection open
+
+and with the bytes at the very end of what was received, or followed by more. Every body that
+holds something that is not allowed is refused; the controls, the same text made whole, are not.
+~#
+use Collection;
+use System.IO.Net;
+use Web.HTTP;
+
+class Peer from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+	@body : static : Byte[];
+	@mode : static : Int;      # 0 the connection is held open, 1 closed after the body, 2 held open, with a Content-Length
+	@raw : static : Bool;      # no request is read and no head is sent: the body alone
+	@held : static : Vector<TCPSocket>;
+
+	New(server : TCPSocketServer) {
+		Parent("cut-tail-peer");
+		@server := server;
+		@held := Vector->New()<TCPSocket>;
+	}
+
+	function : Set(body : Byte[], mode : Int, raw : Bool) ~ Nil {
+		@body := body;
+		@mode := mode;
+		@raw := raw;
+	}
+
+	function : Release() ~ Nil {
+		each(i : @held) {
+			@held->Get(i)->Close();
+		};
+		@held->Empty();
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			head := "";
+			if(<>@raw) {
+				line := client->ReadLine();
+				while(line <> Nil & line->Size() > 0) {
+					line := client->ReadLine();
+				};
+				size := @body->Size();
+				head := "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n";
+				if(@mode = 2) {
+					head := "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n";
+				};
+			};
+
+			head_bytes := head->ToByteArray();
+			whole := Byte->New[head_bytes->Size() + @body->Size()];
+			Runtime->Copy(whole, 0, head_bytes, 0, head_bytes->Size());
+			Runtime->Copy(whole, head_bytes->Size(), @body, 0, @body->Size());
+			client->WriteBuffer(0, whole->Size(), whole);
+			if(@mode = 1) {
+				client->CloseGracefully();
+			}
+			else {
+				@held->AddBack(client);
+			};
+		};
+	}
+}
+
+class Shape {
+	@name : String;
+	@head : String;
+	@raw : Int[];
+	@tail : String;
+	@good : Bool;       # a control: made whole, it is read as usual
+	@lenient : Bool;    # a sequence cut short at the very end, which a wait of ours may have cut
+	@always : Bool;     # tried by HttpStream when the wait expires too, which costs two seconds
+
+	New(name : String, head : String, raw : Int[], tail : String, good : Bool) {
+		@name := name;
+		@head := head;
+		@raw := raw;
+		@tail := tail;
+		@good := good;
+	}
+
+	method : public : Lenient() ~ Shape {
+		@lenient := true;
+		return @self;
+	}
+
+	method : public : Always() ~ Shape {
+		@always := true;
+		return @self;
+	}
+
+	method : public : IsAlways() ~ Bool { return @always; }
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetHead() ~ String { return @head; }
+	method : public : GetRaw() ~ Int[] { return @raw; }
+	method : public : GetTail() ~ String { return @tail; }
+	method : public : IsGood() ~ Bool { return @good; }
+	method : public : IsLenient() ~ Bool { return @lenient; }
+}
+
+class StreamCutTailTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@port : static : Int;
+	@max_line : static : Int;
+	@error : static : String;
+
+	function : Joined(head : String, raw : Int[], tail : String) ~ Byte[] {
+		first := head->ToByteArray();
+		last := tail->ToByteArray();
+		whole := Byte->New[first->Size() + raw->Size() + last->Size()];
+		Runtime->Copy(whole, 0, first, 0, first->Size());
+		each(i : raw) {
+			whole[first->Size() + i] := raw[i]->As(Byte);
+		};
+		Runtime->Copy(whole, first->Size() + raw->Size(), last, 0, last->Size());
+		return whole;
+	}
+
+	function : Bytes(a : Int) ~ Int[] {
+		raw := Int->New[1];
+		raw[0] := a;
+		return raw;
+	}
+
+	function : Bytes(a : Int, b : Int) ~ Int[] {
+		raw := Int->New[2];
+		raw[0] := a;
+		raw[1] := b;
+		return raw;
+	}
+
+	function : Bytes(a : Int, b : Int, c : Int) ~ Int[] {
+		raw := Int->New[3];
+		raw[0] := a;
+		raw[1] := b;
+		raw[2] := c;
+		return raw;
+	}
+
+	function : None() ~ Int[] {
+		return Int->New[0];
+	}
+
+	# what follows the end of a reply, in the ways it can be wrong, and the controls
+	function : Shapes() ~ Vector<Shape> {
+		shapes := Vector->New()<Shape>;
+		shapes->AddBack(Shape->New("a NUL, the last byte", "", Bytes(0), "", false));
+		shapes->AddBack(Shape->New("a NUL after a comment", ": ok", Bytes(0), "", false));
+		shapes->AddBack(Shape->New("0xFF, the last byte", ": k", Bytes(255), "", false));
+		shapes->AddBack(Shape->New("an overlong zero (C0 80)", ": k", Bytes(192, 128), "", false));
+		shapes->AddBack(Shape->New("a surrogate (ED A0 80)", ": k", Bytes(237, 160, 128), "", false));
+		shapes->AddBack(Shape->New("a four byte sequence cut short", ": k", Bytes(240, 159, 152), "", false)->Lenient());
+		shapes->AddBack(Shape->New("a three byte sequence cut short", ": k", Bytes(226, 130), "", false)->Lenient());
+		shapes->AddBack(Shape->New("JSON that stops short", "data: {\"a\":", None(), "", false));
+		shapes->AddBack(Shape->New("JSON that is not well formed", "data: {not json}", None(), "", false));
+		shapes->AddBack(Shape->New("an error document", "{\"error\":\"late\"}", None(), "", false));
+		shapes->AddBack(Shape->New("an error event's data", "data: {\"error\":\"late\"}", None(), "", false));
+		shapes->AddBack(Shape->New("text", "Bad Gateway", None(), "", false));
+		# a tail that is the start of a sequence no continuation can make valid is a bad byte, not
+		# a cut character (gate 69); a tail that still could be valid is a cut one
+		shapes->AddBack(Shape->New("ED A0, the start of a surrogate", "data: {\"a\":1}", Bytes(237, 160), "", false)->Always());
+		shapes->AddBack(Shape->New("E0 80, the start of an overlong form", "data: {\"a\":1}", Bytes(224, 128), "", false));
+		shapes->AddBack(Shape->New("F4 90, the start of a code point past U+10FFFF", "data: {\"a\":1}", Bytes(244, 144), "", false));
+		shapes->AddBack(Shape->New("F0 8F, the start of an overlong form", "data: {\"a\":1}", Bytes(240, 143), "", false));
+		shapes->AddBack(Shape->New("C0 alone", "data: {\"a\":1}", Bytes(192), "", false));
+		shapes->AddBack(Shape->New("F5 alone", "data: {\"a\":1}", Bytes(245), "", false));
+		shapes->AddBack(Shape->New("E0 A0, a cut character", "data: {\"a\":1}", Bytes(224, 160), "", false)->Lenient()->Always());
+		shapes->AddBack(Shape->New("ED 9F, a cut character", "data: {\"a\":1}", Bytes(237, 159), "", false)->Lenient());
+		shapes->AddBack(Shape->New("F4 8F, a cut character", "data: {\"a\":1}", Bytes(244, 143), "", false)->Lenient());
+		shapes->AddBack(Shape->New("E2 alone, a cut character", "data: {\"a\":1}", Bytes(226), "", false)->Lenient());
+		shapes->AddBack(Shape->New("a comment (control)", ": ok", None(), "", true));
+		shapes->AddBack(Shape->New("an event of JSON (control)", "data: {\"a\":1}", None(), "", true));
+		shapes->AddBack(Shape->New("a character of two bytes (control)", ": caf", Bytes(195, 169), "", true));
+		shapes->AddBack(Shape->New("a character of four bytes (control)", ": ", Bytes(240, 159, 152, 128), "", true));
+		return shapes;
+	}
+
+	function : Bytes(a : Int, b : Int, c : Int, d : Int) ~ Int[] {
+		raw := Int->New[4];
+		raw[0] := a;
+		raw[1] := b;
+		raw[2] := c;
+		raw[3] := d;
+		return raw;
+	}
+
+	function : ModeName(mode : Int) ~ String {
+		if(mode = 0) {
+			return "the wait expires";
+		};
+		if(mode = 1) {
+			return "the body closes";
+		};
+		return "framed";
+	}
+
+	# whether the body is refused: everything that is not allowed is, bar one case. A sequence
+	# cut short at the very end of what a wait of ours received is the wait's doing, not the body's
+	function : Refused(shape : Shape, more : Bool, mode : Int) ~ Bool {
+		if(shape->IsGood()) {
+			return false;
+		};
+		if(shape->IsLenient() & <>more & mode = 0) {
+			return false;
+		};
+		return true;
+	}
+
+	# the tail: the shape, alone at the very end or followed by more
+	function : Tail(shape : Shape, more : Bool) ~ Byte[] {
+		# (a String is changed in place, and the shape's own is not to be)
+		tail := String->New(shape->GetTail());
+		if(more) {
+			tail += "\n: more\n\n";
+		};
+		return Joined(shape->GetHead(), shape->GetRaw(), tail);
+	}
+
+	function : Cat(first : String, rest : Byte[]) ~ Byte[] {
+		head := first->ToByteArray();
+		whole := Byte->New[head->Size() + rest->Size()];
+		Runtime->Copy(whole, 0, head, 0, head->Size());
+		Runtime->Copy(whole, head->Size(), rest, 0, rest->Size());
+		return whole;
+	}
+
+	# SSEStream on a socket that carries the body alone; true when the stream is whole and clean
+	function : RunSse(body : Byte[], mode : Int) ~ Bool {
+		Peer->Set(body, mode, true);
+		client := TCPSocket->New("127.0.0.1", @port);
+		client->SetRecvTimeout(5000);
+		length : String := Nil;
+		if(mode = 2) {
+			length := body->Size()->ToString();
+		};
+		stream := SSEStream->New(client, client, 200, Nil, length, Nil);
+		stream->SetTailTimeout(500);
+		if(@max_line > 0) {
+			stream->SetLimits(@max_line, 4096);
+		};
+		while(stream->HasNext()) {
+			stream->Next();
+		};
+		if(@max_line > 0) {
+			# FinishBody is where an error of a body with no framing may be let go
+			stream->FinishBody();
+		}
+		else {
+			stream->SetTail(65536, 200);
+			stream->Drain();
+		};
+		@error := stream->GetError();
+		clean := @error = Nil;
+		client->Close();
+		return clean;
+	}
+
+	# HttpStream on a response; the first line is read by the caller, FinishBody judges the rest
+	function : RunLines(body : Byte[], mode : Int) ~ Bool {
+		Peer->Set(body, mode, false);
+		stream := HttpStream->New("GET", Url->New("http://127.0.0.1:{$@port}/x"));
+		stream->SetReadTimeout(5000);
+		if(@max_line > 0) {
+			stream->SetLimits(@max_line);
+		};
+		if(<>stream->Send(Nil, Nil)) {
+			stream->Close();
+			return false;
+		};
+		stream->ReadLine();
+		whole := stream->FinishBody();
+		@error := stream->GetError();
+		clean := @error = Nil;
+		stream->Close();
+		return whole & clean;
+	}
+
+	# a line past the limit after the reply is the server's doing, not a cut of ours: the body is
+	# refused however it ends, and the same comment within the limit is taken
+	function : TryLimit(sse : Bool, long : Bool, mode : Int) ~ Nil {
+		reply := "data: one\n\ndata: [DONE]\n\n";
+		if(<>sse) {
+			reply := "{\"n\":1}\n";
+		};
+		comment := ": ok";
+		if(long) {
+			for(i := 0; i < 8; i += 1;) {
+				comment += " past the limit";
+			};
+		};
+		comment += "\n\n";
+		body := Cat(reply, comment->ToByteArray());
+
+		@max_line := 64;
+		took := false;
+		if(sse) {
+			took := RunSse(body, mode);
+		}
+		else {
+			took := RunLines(body, mode);
+		};
+		@max_line := 0;
+		Peer->Release();
+
+		@checks += 1;
+		if(took = long) {
+			@failures += 1;
+			kind := sse ? "SSEStream" : "HttpStream";
+			size := long ? "over" : "within";
+			how := ModeName(mode);
+			"  [FAIL] {$kind}, a line {$size} the limit after the reply, {$how}: {$@error}"->PrintLine();
+		};
+	}
+
+	function : Try(sse : Bool, shape : Shape, more : Bool, mode : Int) ~ Nil {
+		reply := "data: one\n\ndata: [DONE]\n\n";
+		if(<>sse) {
+			reply := "{\"n\":1}\n";
+		};
+		body := Cat(reply, Tail(shape, more));
+
+		took := false;
+		if(sse) {
+			took := RunSse(body, mode);
+		}
+		else {
+			took := RunLines(body, mode);
+		};
+		Peer->Release();
+
+		want := <>Refused(shape, more, mode);
+		@checks += 1;
+		if(took <> want) {
+			who := "SSEStream";
+			if(<>sse) {
+				who := "HttpStream";
+			};
+			what := shape->GetName();
+			how := ModeName(mode);
+			where := "at the very end";
+			if(more) {
+				where := "followed by more";
+			};
+			said := "refused";
+			if(took) {
+				said := "taken";
+			};
+			should := "refused";
+			if(want) {
+				should := "taken";
+			};
+			why := @error ?? "no error";
+			"  [FAIL] {$who}, {$what}, {$where}, {$how}: {$said}, should be {$should} ({$why})"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(8)) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@port := server->GetPort();
+		Peer->New(server)->Execute(Nil);
+
+		shapes := Shapes();
+		"-- SSEStream"->PrintLine();
+		each(s : shapes) {
+			each(mode : 3) {
+				each(more : 2) {
+					Try(true, shapes->Get(s), more = 1, mode);
+				};
+			};
+		};
+
+		# a response is read in the same ways, but a wait that expires costs the full two seconds,
+		# so it is tried on the shapes that tell the cases apart
+		"-- HttpStream"->PrintLine();
+		each(s : shapes) {
+			each(mode : 3) {
+				each(more : 2) {
+					if(mode = 0 & (s % 3 <> 0 & <>shapes->Get(s)->IsGood() & <>shapes->Get(s)->IsAlways())) {
+						continue;
+					};
+					Try(false, shapes->Get(s), more = 1, mode);
+				};
+			};
+		};
+
+		"-- a line past the limit"->PrintLine();
+		each(mode : 3) {
+			each(long : 2) {
+				TryLimit(true, long = 1, mode);
+				TryLimit(false, long = 1, mode);
+			};
+		};
+
+		server->Close();
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} bodies were read the wrong way"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: stream_cut_tail_test ({$@checks} bodies)"->PrintLine();
+	}
+}

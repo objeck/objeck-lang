@@ -8,7 +8,9 @@
 		"regex.obl",
 		"net.obl",
 		"misc.obl",
-		"odbc.obl"
+		"odbc.obl",
+		"json.obl",
+		"cipher.obl"
 	],
 	"flags": ""
 }

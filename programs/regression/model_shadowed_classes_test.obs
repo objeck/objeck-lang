@@ -1,0 +1,55 @@
+# EXTRA_LIBS: ai
+#~
+Classes of the program with the names of those the compiler writes for a 'model' and an 'infer': where System.AI is
+not in a 'use' they are the program's own, and a model still becomes one of System.AI's.
+~#
+
+class ProbTrace {
+	function : public : Name() ~ String { return "mine"; }
+}
+
+class ProbValue {
+	function : public : Of(value : Bool) ~ Bool {
+		Runtime->Raise(Error->New("the program's ProbValue was used"));
+		return value;
+	}
+}
+
+class ProbModel {
+	@name : String;
+
+	New(name : String) {
+		@name := name;
+	}
+
+	method : public : GetName() ~ String {
+		return @name;
+	}
+}
+
+class Infer {
+	function : public : Enumerate(model : ProbModel) ~ Int {
+		return 7;
+	}
+}
+
+model Coin(p : Float) ~ Bool {
+	rain := sample System.AI.Bernoulli(p);
+	observe rain;
+	return rain;
+}
+
+class ModelShadowedClassesTest {
+	function : Main(args : String[]) ~ Nil {
+		p := infer Coin(0.25) using enumerate();
+		ok := p->Probability(true) = 1.0 & p->GetEvidence() = 0.25;
+		ok := ok & (infer Coin(0.5) using importance(100, 1))->Probability(true) > 0.999999;
+		if(ok & ProbModel->New("mine")->GetName()->Equals("mine") & Infer->Enumerate(Nil) = 7) {
+			"model shadowed classes: ok"->PrintLine();
+		}
+		else {
+			"FAIL: a class of the program was used"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

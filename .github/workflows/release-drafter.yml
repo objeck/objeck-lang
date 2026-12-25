@@ -1,11 +1,13 @@
 name: Release Drafter
 
+# Pushes to master only. A pull_request_target trigger also ran this for every
+# pull request update, which the draft does not need (it collects merged PRs, and
+# release-drafter.yml sets no autolabeler), and GitHub now refuses that trigger on
+# public repositories unless an Actions policy allows it.
 on:
   push:
     branches:
       - master
-  pull_request_target:
-    types: [opened, reopened, synchronize]
 
 permissions:
   contents: write

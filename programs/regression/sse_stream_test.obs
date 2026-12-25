@@ -1,4 +1,5 @@
 # EXTRA_LIBS: net
+# TIMEOUT: 180
 #~
 Web.HTTP.SSEStream, the reader behind every streamed LLM reply, fed from files and from
 loopback sockets so no network is involved. A stream that ends without its closing blank
@@ -17,20 +18,68 @@ finished stream.
 ~#
 use Web.HTTP, System.IO.Filesystem, System.IO.Net;
 
-# sends the rest of a body after a pause
+# sends the rest of a body after a pause (300 ms unless told), and closes the connection after it when asked
 class DelayedSend from System.Concurrency.Thread {
 	@peer : TCPSocket;
 	@rest : String;
+	@delay : Int;
+	@close : Bool;
 
 	New(peer : TCPSocket, rest : String) {
 		Parent("sse-delayed-send");
 		@peer := peer;
 		@rest := rest;
+		@delay := 300;
+	}
+
+	New(peer : TCPSocket, rest : String, delay : Int, close : Bool) {
+		Parent("sse-delayed-send");
+		@peer := peer;
+		@rest := rest;
+		@delay := delay;
+		@close := close;
 	}
 
 	method : public : Run(param : System.Base) ~ Nil {
-		System.Concurrency.Thread->Sleep(300);
-		@peer->WriteString(@rest);
+		System.Concurrency.Thread->Sleep(@delay);
+		if(<>@rest->IsEmpty()) {
+			@peer->WriteString(@rest);
+		};
+		if(@close) {
+			@peer->CloseGracefully();
+		};
+	}
+}
+
+# sends `megabytes` MiB of SSE comment lines as fast as the reader takes them
+class Flood from System.Concurrency.Thread {
+	@peer : TCPSocket;
+	@megabytes : Int;
+
+	New(peer : TCPSocket, megabytes : Int) {
+		Parent("sse-flood");
+		@peer := peer;
+		@megabytes := megabytes;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		line := ": ";
+		each(i : 61) {
+			line->Append('x');
+		};
+		line->Append('\n');
+		# 64 lines of 64 bytes: a block of 4 KiB
+		block := "";
+		each(i : 64) {
+			block->Append(line);
+		};
+		bytes := block->ToByteArray();
+		blocks := @megabytes * 256;
+		each(i : blocks) {
+			if(@peer->WriteBuffer(bytes) <= 0) {
+				return;
+			};
+		};
 	}
 }
 
@@ -58,6 +107,40 @@ class Pinger from System.Concurrency.Thread {
 			System.Concurrency.Thread->Sleep(50);
 			@peer->WriteString(": ping\n\n");
 		};
+	}
+}
+
+# gives its text and then fails, as a connection that is reset does; its socket never says it closed
+class FailingInput implements System.IO.InputStream {
+	@data : Byte[];
+	@pos : Int;
+
+	New(text : String) {
+		@data := text->ToByteArray();
+	}
+
+	method : public : ReadByte() ~ Byte {
+		return 0;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
+		if(@pos >= @data->Size() | num < 1) {
+			return -1;
+		};
+		buffer[offset] := @data[@pos];
+		@pos += 1;
+		return 1;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int {
+		return -1;
+	}
+
+	method : public : ReadLine() ~ String {
+		return Nil;
+	}
+
+	method : public : Close() ~ Nil {
 	}
 }
 
@@ -94,6 +177,13 @@ class SseStreamTest {
 		events := Read("", false);
 		Check("empty body", events->Equals(""));
 
+		# the SSE specification drops a byte order mark that starts the body
+		marks := Char->New[1];
+		marks[0] := 65279->As(Char);
+		bom := String->New(marks);
+		events := Read("{$bom}data: one\n\n", false);
+		Check("a byte order mark starting the body is dropped", events->Equals("one") & @error = Nil);
+
 		events := Read(": keep-alive\n\nevent: note\ndata: a\ndata: b\n\n", false);
 		Check("comment, event name and two data lines", events->Equals("a\nb"));
 
@@ -104,6 +194,7 @@ class SseStreamTest {
 		Check("a closed socket is not a timeout", @error = Nil);
 		Check("socket closed before any event", FromSocket("")->Equals(""));
 
+		Pending();
 		LineEnds();
 		ChunkEnd();
 		Limits();
@@ -119,6 +210,88 @@ class SseStreamTest {
 			Runtime->Exit(1);
 		};
 		"PASS: sse_stream_test"->PrintLine();
+	}
+
+	# an event the body ends in the middle of is dropped, unless it says it is an error: that fails the
+	# stream (GetError), where the same event with its blank line is an event of its own
+	function : Pending() ~ Nil {
+		ok := "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}\n\n";
+		late := "{\"error\":{\"message\":\"late failure\"}}";
+
+		# an error event with its blank line is an event
+		events := Read(ok + "event: error\ndata: " + late + "\n\n", false);
+		Check("terminated error event is dispatched", events->Has("late failure"));
+
+		# the same, the body ending right after the data line
+		events := Read(ok + "event: error\ndata: " + late + "\n", false);
+		Check("unterminated named error event: not an event", <>events->Has("late failure"));
+		Check("unterminated named error event: an error", @error <> Nil);
+
+		events := Read(ok + "data: " + late + "\n", false);
+		Check("unterminated data that is an error object: an error", @error <> Nil);
+
+		# no line ending at all after the data
+		events := Read(ok + "event: error\ndata: " + late, false);
+		Check("named error event, last line with no ending: an error", @error <> Nil);
+		events := Read(ok + "data: " + late, false);
+		Check("error object, last line with no ending: an error", @error <> Nil);
+
+		# a name alone, a failure name with a different spelling, a plain JSON line
+		events := Read(ok + "event: error\n", false);
+		Check("an error event name and nothing else: an error", @error <> Nil);
+		events := Read(ok + "event: response.failed\ndata: {}\n", false);
+		Check("a .failed event name: an error", @error <> Nil);
+		events := Read(ok + late + "\n", false);
+		Check("a plain JSON error line with no blank line: an error", @error <> Nil);
+		events := Read(ok + late + "\n\n", false);
+		Check("a plain JSON error line with its blank line: an error", @error <> Nil);
+		events := Read(ok + late + "\n\ndata: [DONE]\n\n", false);
+		Check("a plain JSON error line, its blank line, then DONE: an error", @error <> Nil);
+		events := Read(ok + "{\"choices\":[]}\n\n", false);
+		Check("a plain JSON line that is no error, with its blank line: no error", @error = Nil);
+
+		# data over several lines, the error object across them
+		events := Read(ok + "data: {\"error\":\ndata: {\"message\":\"x\"}}\n", false);
+		Check("an error object over two data lines: an error", @error <> Nil);
+
+		# what is not an error stays dropped, with no error
+		events := Read(ok + "data: {\"choices\":[]}\n", false);
+		Check("unterminated data that is not an error: dropped", events->Equals("{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}]}") & @error = Nil);
+		events := Read(ok + "event: ping\ndata: {}\n", false);
+		Check("unterminated ping event: dropped", @error = Nil);
+		events := Read(ok + "data: {\"error\":null}\n", false);
+		Check("unterminated data with a null error: dropped", @error = Nil);
+		events := Read(ok + "data: [DONE]", false);
+		Check("unterminated DONE: dropped", @error = Nil);
+		events := Read(ok + ": error\n", false);
+		Check("a comment that says error: dropped", @error = Nil);
+		events := Read(ok, false);
+		Check("a whole body: no error", @error = Nil);
+
+		# in a chunked body, over a file too, the same
+		events := Read(ChunkOf(ok + "event: error\ndata: " + late + "\n") + "0\r\n\r\n", true);
+		Check("chunked, unterminated error event: an error", @error <> Nil);
+
+		# a body with a declared end that ends so, over a socket kept open
+		framed := ok + "event: error\ndata: " + late + "\n";
+		events := FromOpen(ChunkOf(framed) + "0\r\n\r\n", "chunked", Nil, Nil, 0);
+		Check("socket, chunked, unterminated error event: an error", @error <> Nil);
+		events := FromOpen(ok + "event: error\ndata: " + late + "\n", Nil, "{$framed->ToByteArray()->Size()}", Nil, 0);
+		Check("socket, Content-Length, unterminated error event: an error", @error <> Nil);
+
+		# ... and a non-error one in the same bodies is not
+		plain := ok + "data: {\"choices\":[]}\n";
+		events := FromOpen(ChunkOf(plain) + "0\r\n\r\n", "chunked", Nil, Nil, 0);
+		Check("socket, chunked, unterminated plain event: no error", @error = Nil);
+		events := FromOpen(plain, Nil, "{$plain->ToByteArray()->Size()}", Nil, 0);
+		Check("socket, Content-Length, unterminated plain event: no error", @error = Nil);
+	}
+
+	# one chunk holding the text
+	function : ChunkOf(text : String) ~ String {
+		size := text->ToByteArray()->Size();
+		hex := Hex(size);
+		return "{$hex}\r\n{$text}\r\n";
 	}
 
 	# CR, LF and CRLF all end a line
@@ -141,7 +314,8 @@ class SseStreamTest {
 		Check("zero chunk inside a line, connection open",
 			FromOpen("9\r\ndata: one\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals(""));
 		Check("zero chunk inside a line: no wait", @elapsed < 1.0);
-		Check("zero chunk inside a line: no error", @error = Nil);
+		# what the body ended inside of is judged as what follows a reply's end is: "one" is no JSON
+		Check("zero chunk inside a line: judged, and refused", @error <> Nil & @error->Has("not well formed"));
 
 		Check("event then zero chunk, connection open",
 			FromOpen("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, Nil, 0)->Equals("one"));
@@ -285,8 +459,8 @@ class SseStreamTest {
 		# no length: read to the close
 		Check("no length, to the close", FromClosed("data: one\n\ndata: two\n\n", Nil, Nil, Nil)->Equals("one|two") & @error = Nil);
 
-		# chunked wins over a Content-Length
-		Check("chunked beats Content-Length", FromOpen("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", "3", Nil, 0)->Equals("one"));
+		# a Transfer-Encoding together with a Content-Length is refused (RFC 9112 section 6.3)
+		Check("chunked with a Content-Length is refused", FromOpen("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", "3", Nil, 0)->Equals("") & @error <> Nil & @error->Has("both Transfer-Encoding and Content-Length"));
 	}
 
 	function : Codings() ~ Nil {
@@ -361,28 +535,204 @@ class SseStreamTest {
 		Check("DONE, then a cut chunked body: an error", @error <> Nil);
 		Check("DONE, then the length: complete", AfterDone("data: one\n\ndata: [DONE]\n\n", Nil, "25")->Equals("one") & @error = Nil & @complete);
 		Check("DONE, then the zero chunk: complete", AfterDone("19\r\ndata: one\n\ndata: [DONE]\n\n\r\n0\r\n\r\n", "chunked", Nil)->Equals("one") & @error = Nil & @complete);
-		Check("DONE, then the close: complete", AfterDone("data: one\n\ndata: [DONE]\n\ndata: two\n\n", Nil, Nil)->Equals("one") & @error = Nil & @complete);
+		# an error laid out over lines after the end mark (gate 63), and what else a body may hold there
+		pretty := "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n\n";
+		done := "data: one\n\ndata: [DONE]\n\n";
+		pretty_size := (done + pretty)->ToByteArray()->Size();
+		Check("DONE, then an indented error: an error", AfterDone(done + pretty, Nil, "{$pretty_size}")->Equals("one") & @error <> Nil);
+		pretty_crlf := pretty->ReplaceAll("\n", "\r\n");
+		crlf_size := (done + pretty_crlf)->ToByteArray()->Size();
+		Check("DONE, then an indented error, CR LF: an error", AfterDone(done + pretty_crlf, Nil, "{$crlf_size}")->Equals("one") & @error <> Nil);
+		html := "<html>\n<body>502 Bad Gateway</body>\n</html>\n";
+		html_size := (done + html)->ToByteArray()->Size();
+		Check("DONE, then an HTML page: an error", AfterDone(done + html, Nil, "{$html_size}")->Equals("one") & @error <> Nil);
+		# what only a list of what is allowed catches (gate 65). A line that starts with a colon is a comment
+		# only outside a document: in a pretty-printed error it belongs to it
+		colon := "{\n  \"error\"\n: \"late failure\"\n}\n";
+		AfterDone(done + colon, Nil, Nil);
+		Check("DONE, then an error with a colon on a line of its own: an error", @error <> Nil);
+		Read("data: one\n\n" + colon + "\ndata: two\n\n", false);
+		Check("between events, an error with a colon on a line of its own: an error", @error <> Nil);
+		# a body that runs to the close, its last line with no line ending
+		AfterDone(done + "{\"error\":\"late failure\"}", Nil, Nil);
+		Check("DONE, then an error with no line ending, the body running to the close: an error", @error <> Nil);
+		AfterDone(done + "Bad Gateway", Nil, Nil);
+		Check("DONE, then text with no line ending, the body running to the close: an error", @error <> Nil);
+		AfterDone(done + ": keep-alive", Nil, Nil);
+		Check("DONE, then a comment with no line ending, the body running to the close: complete", @error = Nil & @complete);
+		# bare CR line ends
+		AfterDone(done + "event: error\rdata: {}\r\r", Nil, Nil);
+		Check("DONE, then an error event with bare CR line ends: an error", @error <> Nil);
+		AfterDone(done + ": ok\r\r", Nil, Nil);
+		Check("DONE, then a comment with bare CR line ends: complete", @error = Nil & @complete);
+		# a zero byte ends what the VM makes of a line, so what follows it would go unread: the body
+		# is refused, whatever it holds and wherever the zero is (gate 67). The message is the same
+		late := "{\"error\":\"late\"}\n\n";
+		AfterDoneBytes(Joined(done, One(0), late), Nil, Nil);
+		Check("DONE, a NUL, then an error: refused, the NUL named", @error <> Nil & @error->Has("NUL byte") & <>@complete);
+		length := (done->Size() + 1 + late->Size())->ToString();
+		AfterDoneBytes(Joined(done, One(0), late), Nil, length);
+		Check("DONE, a NUL, then an error, a declared length: refused", @error <> Nil & @error->Has("NUL byte") & <>@complete);
+		AfterDoneBytes(Joined(done, One(0), "\n"), Nil, Nil);
+		Check("DONE, then a NUL alone on a line: refused", @error <> Nil & @error->Has("NUL byte"));
+		AfterDoneBytes(Joined(done + "data: {\"a\":\"x", One(0), "y\"}\n\n"), Nil, Nil);
+		Check("DONE, then a NUL inside a JSON string: refused", @error <> Nil & @error->Has("NUL byte"));
+		AfterDoneBytes(Joined(done + "data: {}", One(0), ""), Nil, Nil);
+		Check("DONE, then a NUL as the last byte, no line ending: refused", @error <> Nil & @error->Has("NUL byte"));
+		AfterDoneBytes(Joined(done + ": k", One(0), "k\n\n"), Nil, Nil);
+		Check("DONE, then a NUL in a comment: refused", @error <> Nil & @error->Has("NUL byte"));
+		Read("data: one\n\n" + "data: {\"a\":\"x", false);
+		Check("without a NUL the same body: the JSON it ended in is cut, and refused", @error <> Nil & @error->Has("not well formed"));
+		Read("data: one\n\n" + "data: {\"a\":\"xy\"}", false);
+		Check("without a NUL, and with whole JSON at its end, the same body reads", @error = Nil);
+		ReadBytes(Joined("data: one\n\ndata: tw", One(0), "o\n\ndata: three\n\n"), false);
+		Check("a NUL between the events of a stream: refused, the NUL named", @error <> Nil & @error->Has("NUL byte"));
+		ReadBytes(Joined("data: one\n\n", One(0), "data: two\n\n"), false);
+		Check("a NUL at the start of a line, between events: refused", @error <> Nil & @error->Has("NUL byte"));
+		# a chunk of the body that holds only the zero byte
+		chunked := Joined("b\r\ndata: one\n\n\r\n1\r\n", One(0), "\r\n12\r\n" + late + "\r\n0\r\n\r\n");
+		ReadBytes(chunked, true);
+		Check("a NUL in a chunk of its own: refused", @error <> Nil & @error->Has("NUL byte"));
+		# bytes that are not UTF-8 are dropped (Linux, macOS) or replaced (Windows) by the conversion
+		AfterDoneBytes(Joined(done + "data: {\"a\":\"x", One(255), "y\"}\n\n"), Nil, Nil);
+		Check("DONE, then a 0xFF byte inside an event: refused, UTF-8 named", @error <> Nil & @error->Has("UTF-8"));
+		AfterDoneBytes(Joined(done + ": k", Two(192, 128), "k\n\n"), Nil, Nil);
+		Check("DONE, then an overlong zero in a comment: refused", @error <> Nil & @error->Has("UTF-8"));
+		AfterDoneBytes(Joined(done + ": k", Three(237, 160, 128), "k\n\n"), Nil, Nil);
+		Check("DONE, then a lone surrogate in a comment: refused", @error <> Nil & @error->Has("UTF-8"));
+		AfterDoneBytes(Joined(done + ": k", Two(226, 130), "k\n\n"), Nil, Nil);
+		Check("DONE, then a sequence cut short, a byte after it: refused", @error <> Nil & @error->Has("UTF-8"));
+		AfterDoneBytes(Joined(done + ": k", Two(226, 130), ""), Nil, Nil);
+		Check("DONE, then a sequence cut short, the last bytes of the body: refused", @error <> Nil & @error->Has("UTF-8"));
+		ReadBytes(Joined("data: one\n\ndata: t", One(255), "\n\n"), false);
+		Check("0xFF inside an event, mid-stream: refused, UTF-8 named", @error <> Nil & @error->Has("UTF-8"));
+		# text that is UTF-8 (two, three and four bytes) is read as before
+		AfterDoneBytes(Joined(done + ": caf", Two(195, 169), " " + "\n\n"), Nil, Nil);
+		Check("DONE, then a comment with a two byte character: complete", @error = Nil & @complete);
+		AfterDoneBytes(Joined(done + ": ", Three(226, 130, 172), "\n\n"), Nil, Nil);
+		Check("DONE, then a comment with a three byte character: complete", @error = Nil & @complete);
+		AfterDoneBytes(Joined(done + ": ", Three(240, 159, 152), "\n\n"), Nil, Nil);
+		Check("DONE, then a comment with a cut four byte character: refused", @error <> Nil);
+		# not well formed JSON
+		AfterDone(done + "{not json}\n", Nil, Nil);
+		Check("DONE, then {not json}: an error", @error <> Nil);
+		AfterDone(done + "data: {not json}\n\n", Nil, Nil);
+		Check("DONE, then an event of {not json}: an error", @error <> Nil);
 
-		# the tail: a body kept open is let go when a limit runs out, with no error
+		# a document nested a million deep is judged by what it says: no recursion, so no depth ends the process
+		layers := String->New();
+		each(i : 1000000) {
+			layers->Append('[');
+		};
+		closing := String->New();
+		each(i : 1000000) {
+			closing->Append(']');
+		};
+		Check("a million nested arrays with nothing in them: no error", <>Web.HTTP.WebCommon->IsErrorJson("{$layers}0{$closing}"));
+		Check("a million nested arrays with an error in the middle: an error", Web.HTTP.WebCommon->IsErrorJson("{$layers}{\"error\":\"x\"}{$closing}"));
+		usage := "{\n  \"usage\": {\n    \"error\": \"nested\"\n  }\n}\n";
+		usage_size := (done + usage)->ToByteArray()->Size();
+		# only what is on the list may follow the reply: a document outside an event is not, whether or not it reports an error
+		Check("DONE, then an indented document with no error: refused", AfterDone(done + usage, Nil, "{$usage_size}")->Equals("one") & @error <> Nil);
+
+		Check("DONE, then an event with no JSON, then the close: refused", AfterDone("data: one\n\ndata: [DONE]\n\ndata: two\n\n", Nil, Nil)->Equals("one") & @error <> Nil);
+		Check("DONE, then a JSON event, then the close: complete", AfterDone("data: one\n\ndata: [DONE]\n\ndata: {\"a\":1}\n\n", Nil, Nil)->Equals("one") & @error = Nil & @complete);
+
+		# an error the server sends after its end mark is not thrown away with the rest
+		after := ["event: error\ndata: {}\n\n", "data: {\"error\":{\"message\":\"late\"}}\n\n",
+			"data: {\"type\":\"error\",\"code\":\"x\"}\n\n", "{\"error\":\"late\"}\n",
+			"data: {\"type\" : \"error\",\"message\":\"late\"}\n\n", "data: {\"request_id\":\"r\",\"error\":{\"message\":\"late\"}}\n\n",
+			"data: {\"a\":[1,{\"b\":\"}\"}],\ndata:  \"error\" : {}}\n\n",
+			"data: {\"seq\":2,\ndata:  \"type\":\"response.failed\"}\n\n", "event: response.failed\ndata: {}\n\n",
+			"data: [ {\"error\":{\"code\":500}} ]\n\n", "data: {\"\\u0065rror\":\"late\"}"];
+		each(i : after) {
+			trailing := after[i];
+			AfterDone("data: one\n\ndata: [DONE]\n\n{$trailing}", Nil, Nil);
+			Check("an error after DONE is seen: {$i}", @error <> Nil);
+		};
+		calm := ["data: {\"error\":null}\n\n", "data: {}\n\n", ": comment\n\n", "data: [DONE]\n\n",
+			"data: {\"error\" : false}\n\n", "data: {\"usage\":{\"error\":1}}\n\n",
+			"data: {\"note\":\"\\\"error\\\": {}\",\"type\":\"ping\"}\n\n", "data: {\"delta\":{\"type\":\"error\"}}\n\n"];
+		each(i : calm) {
+			trailing := calm[i];
+			AfterDone("data: one\n\ndata: [DONE]\n\n{$trailing}", Nil, Nil);
+			Check("what is on the list after DONE is let be: {$i}", @error = Nil);
+		};
+		# and what is not on it fails, though none of it is an error
+		refused := ["{\n", "data: two\n\n", "x-trace: 1\n", "Bad Gateway\n", "{not json}\n", "data: {not json}\n\n", "data: 42\n\n", "data: \"text\"\n\n", "data: {\"a\":1,}\n\n", "{\"a\":1}\n"];
+		each(i : refused) {
+			trailing := refused[i];
+			AfterDone("data: one\n\ndata: [DONE]\n\n{$trailing}", Nil, Nil);
+			Check("what is not on the list after DONE fails: {$i}", @error <> Nil);
+		};
+
+		# FinishBody reads on in a body that runs to the close too
+		Check("a body that runs to the close, an error after DONE: FinishBody fails", <>Finishes("data: one\n\ndata: [DONE]\n\ndata: {\"error\":\"late\"}\n\n"));
+		Check("a body that runs to the close, nothing after DONE: FinishBody passes", Finishes("data: one\n\ndata: [DONE]\n\n"));
+
+		# a secret written with percent escapes, once or twice over, is struck
+		Check("a percent-spelled secret is struck", Web.HTTP.WebCommon->StrikeSpelled("at %6Bey123", "key123")->Equals("at [redacted]"));
+		Check("and one escaped twice", Web.HTTP.WebCommon->StrikeSpelled("at %256Bey123", "key123")->Equals("at [redacted]"));
+		Check("text with a percent sign is kept", Web.HTTP.WebCommon->StrikeSpelled("50% of 100%", "key123")->Equals("50% of 100%"));
+
+		# A body with a declared end is read to it, within the tail timeout (the call's read
+		# timeout): a server that keeps it open without ending it is an error, not a reply
+		# let go. 400 ms stands in for the timeout here.
 		Check("quiet chunked tail", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 400, Nil)->Equals("one"));
-		Check("quiet chunked tail: no error", @error = Nil & <>@complete);
-		Check("quiet chunked tail: let go in time", @elapsed < 2.0);
+		Check("quiet chunked tail: an error, not complete", @error <> Nil & @error->Has("did not come within") & <>@complete);
+		Check("quiet chunked tail: ended at the timeout", @elapsed > 0.3 & @elapsed < 2.0);
 		Check("quiet tail short of the length", Tail("data: one\n\n", Nil, "500", 4096, 400, Nil)->Equals("one"));
-		Check("quiet tail short of the length: no error, let go", @error = Nil & <>@complete & @elapsed < 2.0);
+		Check("quiet tail short of the length: an error, not complete", @error <> Nil & @error->Has("did not come within") & <>@complete & @elapsed < 2.0);
 
-		# keep-alive comments that never end: the byte limit, then the time limit
+		# keep-alive comments that never end ride on the same timeout, byte for byte
 		pings := "";
 		each(i : 200) {
 			pings->Append(": ping\n\n");
 		};
-		Check("keep-alive past the byte limit", Tail("data: one\n\n{$pings}", Nil, "100000", 100, 5000, Nil)->Equals("one"));
-		Check("keep-alive past the byte limit: no error, let go", @error = Nil & <>@complete & @elapsed < 2.0);
-		Check("keep-alive past the time limit", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "pings")->Equals("one"));
-		Check("keep-alive past the time limit: no error, let go", @error = Nil & <>@complete & @elapsed < 3.0);
+		Check("keep-alive on a framed body", Tail("data: one\n\n{$pings}", Nil, "100000", 100, 400, Nil)->Equals("one"));
+		Check("keep-alive on a framed body: the arguments do not cut it", @error <> Nil & @error->Has("did not come within") & <>@complete & @elapsed < 2.0);
+		Check("keep-alive that goes on", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "pings")->Equals("one"));
+		Check("keep-alive that goes on: an error at the timeout", @error <> Nil & @error->Has("did not come within") & <>@complete & @elapsed < 3.0);
 
-		# a byte every 100 ms: each read is bounded, not only each event
-		Check("a tail dripped a byte at a time", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "drip")->Equals("one"));
-		Check("a tail dripped a byte at a time: no error, let go", @error = Nil & <>@complete & @elapsed < 1.2);
+		# a byte every 100 ms: each read is bounded, and so is the whole
+		Check("a framed tail dripped a byte at a time", Tail("data: one\n\n", Nil, "100000", 1000000, 400, "drip")->Equals("one"));
+		Check("a framed tail dripped a byte at a time: an error at the timeout", @error <> Nil & @error->Has("did not come within") & <>@complete & @elapsed < 1.5);
+
+		# a body that runs to the close cannot show a cut: it is read on briefly, then let go with no error
+		Check("quiet tail, no length", Tail("data: one\n\n", Nil, Nil, 4096, 400, Nil)->Equals("one"));
+		Check("quiet tail, no length: no error, let go", @error = Nil & <>@complete & @elapsed < 2.0);
+		Check("keep-alive past the byte limit, no length", Tail("data: one\n\n{$pings}", Nil, Nil, 100, 5000, Nil)->Equals("one"));
+		Check("keep-alive past the byte limit, no length: no error, let go", @error = Nil & <>@complete & @elapsed < 2.0);
+		Check("keep-alive past the time limit, no length", Tail("data: one\n\n", Nil, Nil, 1000000, 400, "pings")->Equals("one"));
+		Check("keep-alive past the time limit, no length: no error, let go", @error = Nil & <>@complete & @elapsed < 3.0);
+		Check("a tail dripped a byte at a time, no length", Tail("data: one\n\n", Nil, Nil, 1000000, 400, "drip")->Equals("one"));
+		# what it drips is text that is no event, and all of it was received: judged as if the body had ended there
+		Check("a tail dripped a byte at a time, no length: the text it dripped is refused", @error <> Nil & (@error->Has("other than events") | @error->Has("not an event")) & <>@complete & @elapsed < 1.2);
+
+		# a framed body with all its bytes returns at once, the connection kept open
+		Check("a whole Content-Length body, the connection kept open", Tail("data: one\n\n", Nil, "11", 4096, 400, Nil)->Equals("one"));
+		Check("a whole Content-Length body: complete, at once", @error = Nil & @complete & @elapsed < 0.3);
+		Check("a whole chunked body, the connection kept open", Tail("b\r\ndata: one\n\n\r\n0\r\n\r\n", "chunked", Nil, 4096, 400, Nil)->Equals("one"));
+		Check("a whole chunked body: complete, at once", @error = Nil & @complete & @elapsed < 0.3);
+
+		# the end comes late, after more than the two seconds this was once held to
+		Check("a slow tail that ends whole", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 6000, "0\r\n\r\n", 2600)->Equals("one"));
+		Check("a slow tail that ends whole: complete", @error = Nil & @complete & @elapsed > 2.0);
+		late := "data: {\"error\":\"late\"}\n\n";
+		size := Hex(late->ToByteArray()->Size());
+		chunk := "{$size}\r\n{$late}\r\n0\r\n\r\n";
+		Check("an error event that comes late: FinishBody fails", <>LateError("b\r\ndata: one\n\n\r\n", chunk, 2600));
+		Check("an error event that comes late: seen after FinishBody", @error <> Nil & @error->Has("error after the end") & <>@complete & @elapsed > 2.0);
+		Check("a tail cut short of the length, late", Tail("data: one\n\n", Nil, "500", 4096, 6000, "", 2600, true)->Equals("one"));
+		Check("a tail cut short of the length, late: an error", @error <> Nil & @error->Has("Content-Length") & <>@complete & @elapsed > 2.0);
+		Check("a calm event that comes late", LateError("b\r\ndata: one\n\n\r\n", "f\r\ndata: {\"a\":1}\n\n\r\n0\r\n\r\n", 2600) & @error = Nil & @complete);
+		Check("a tail cut inside a chunk, late", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 6000, "40\r\ndata: tw", 2600, true)->Equals("one"));
+		Check("a tail cut inside a chunk, late: an error", @error <> Nil & <>@complete & @elapsed > 2.0);
+
+		# a body that goes on past the byte budget is an error that says so; the tail is checked and
+		# dropped as it comes, not kept
+		Check("a tail past the byte budget", Tail("data: one\n\n", Nil, "999999999", 4096, 60000, "flood", 0, false, 60000)->Equals("one"));
+				Check("a tail past the byte budget: an error", @error <> Nil & @error->Has("bytes after the end of the reply") & <>@complete);
 
 		# within the limits the end is still checked
 		Check("tail that ends whole", Tail("b\r\ndata: one\n\n\r\n", "chunked", Nil, 4096, 3000, "0\r\n\r\n")->Equals("one"));
@@ -393,6 +743,15 @@ class SseStreamTest {
 		Check("tail cut short of the length: an error", @error <> Nil & <>@complete);
 		Check("tail cut inside a chunk", TailClosed("40\r\ndata: one\n\n", "chunked", Nil)->Equals("one"));
 		Check("tail cut inside a chunk: an error", @error <> Nil & <>@complete);
+
+		# a body that runs to the close, whose connection fails once the reply is in: no error for a
+		# reply that is whole, but the body was not seen to its end
+		failing := SSEStream->New(FailingInput->New("data: one\n\n"), Nil, 200, Nil, Nil, Nil);
+		Check("tail that fails: the event", failing->HasNext() & failing->Next()->GetData()->Equals("one"));
+		failing->SetTail(4096, 3000);
+		failing->Drain();
+		Check("tail that fails: no error", failing->GetError() = Nil);
+		Check("tail that fails: not complete", <>failing->IsBodyComplete());
 	}
 
 	function : Framed(transfer_encoding : String, content_length : String) ~ Bool {
@@ -401,10 +760,65 @@ class SseStreamTest {
 	}
 
 	# the events up to "[DONE]", then the rest drained; the body ends as a file does
-	function : AfterDone(body : String, transfer_encoding : String, content_length : String) ~ String {
+	# FinishBody's answer for a body with no length and no chunks, after its events are read
+	function : Finishes(body : String) ~ Bool {
 		path := "sse_stream_test.tmp";
 		writer := FileWriter->New(path);
 		writer->WriteBuffer(body->ToByteArray());
+		writer->Close();
+
+		reader := FileReader->New(path);
+		stream := SSEStream->New(reader, Nil, 200, Nil, Nil, Nil);
+		Drain(stream);
+		whole := stream->FinishBody();
+		reader->Close();
+		File->Delete(path);
+
+		return whole;
+	}
+
+	function : AfterDone(body : String, transfer_encoding : String, content_length : String) ~ String {
+		return AfterDoneBytes(body->ToByteArray(), transfer_encoding, content_length);
+	}
+
+	# head, then the bytes (each 0 to 255), then tail
+	function : Joined(head : String, raw : Int[], tail : String) ~ Byte[] {
+		first := head->ToByteArray();
+		last := tail->ToByteArray();
+		whole := Byte->New[first->Size() + raw->Size() + last->Size()];
+		Runtime->Copy(whole, 0, first, 0, first->Size());
+		each(i : raw) {
+			whole[first->Size() + i] := raw[i]->As(Byte);
+		};
+		Runtime->Copy(whole, first->Size() + raw->Size(), last, 0, last->Size());
+		return whole;
+	}
+
+	function : One(a : Int) ~ Int[] {
+		raw := Int->New[1];
+		raw[0] := a;
+		return raw;
+	}
+
+	function : Two(a : Int, b : Int) ~ Int[] {
+		raw := Int->New[2];
+		raw[0] := a;
+		raw[1] := b;
+		return raw;
+	}
+
+	function : Three(a : Int, b : Int, c : Int) ~ Int[] {
+		raw := Int->New[3];
+		raw[0] := a;
+		raw[1] := b;
+		raw[2] := c;
+		return raw;
+	}
+
+	function : AfterDoneBytes(body : Byte[], transfer_encoding : String, content_length : String) ~ String {
+		path := "sse_stream_test.tmp";
+		writer := FileWriter->New(path);
+		writer->WriteBuffer(body);
 		writer->Close();
 
 		reader := FileReader->New(path);
@@ -446,6 +860,21 @@ class SseStreamTest {
 	# socket kept open with a read timeout of 10 s, so only the tail can end the read in
 	# time. `rest` is sent after a pause; "pings" sends keep-alive comments for 4 s.
 	function : Tail(body : String, transfer_encoding : String, content_length : String, max_bytes : Int, max_ms : Int, rest : String) ~ String {
+		return Tail(body, transfer_encoding, content_length, max_bytes, max_ms, rest, 300, false);
+	}
+
+	function : Tail(body : String, transfer_encoding : String, content_length : String, max_bytes : Int, max_ms : Int, rest : String, delay : Int) ~ String {
+		return Tail(body, transfer_encoding, content_length, max_bytes, max_ms, rest, delay, false);
+	}
+
+	# As Tail, `rest` going out after `delay` ms (then the connection closed, if `close`). The
+	# tail timeout of a framed body is max_ms; "flood" sends a megabyte of comments beyond the
+	# byte budget and the tail timeout is `timeout` ms.
+	function : Tail(body : String, transfer_encoding : String, content_length : String, max_bytes : Int, max_ms : Int, rest : String, delay : Int, close : Bool) ~ String {
+		return Tail(body, transfer_encoding, content_length, max_bytes, max_ms, rest, delay, close, max_ms);
+	}
+
+	function : Tail(body : String, transfer_encoding : String, content_length : String, max_bytes : Int, max_ms : Int, rest : String, delay : Int, close : Bool, timeout : Int) ~ String {
 		server := TCPSocketServer->New("127.0.0.1", 0);
 		if(<>server->Listen(1)) {
 			return "no listener";
@@ -456,17 +885,25 @@ class SseStreamTest {
 		peer->WriteString(body);
 
 		pinger : Pinger := Nil;
+		flood : Flood := Nil;
+		sender : DelayedSend := Nil;
 		if(rest <> Nil) {
 			if(rest->Equals("pings") | rest->Equals("drip")) {
 				pinger := Pinger->New(peer, rest->Equals("drip"));
 				pinger->Execute(Nil);
 			}
+			else if(rest->Equals("flood")) {
+				flood := Flood->New(peer, 10);
+				flood->Execute(Nil);
+			}
 			else {
-				DelayedSend->New(peer, rest)->Execute(Nil);
+				sender := DelayedSend->New(peer, rest, delay, close);
+				sender->Execute(Nil);
 			};
 		};
 
 		stream := SSEStream->New(client, client, 200, transfer_encoding, content_length, Nil);
+		stream->SetTailTimeout(timeout);
 		timer := System.Time.Timer->New(true);
 		events := "";
 		if(stream->HasNext()) {
@@ -481,14 +918,53 @@ class SseStreamTest {
 		@error := stream->GetError();
 		@complete := stream->IsBodyComplete();
 
+		client->Close();
 		if(pinger <> Nil) {
 			pinger->Join();
 		};
-		client->Close();
+		if(flood <> Nil) {
+			flood->Join();
+		};
+		if(sender <> Nil) {
+			sender->Join();
+		};
 		peer->Close();
 		server->Close();
 
 		return events;
+	}
+
+	# FinishBody after the first event, over a socket whose server sends `rest` after `delay` ms;
+	# true when the whole body was read and no error came. The answer is in @error and @elapsed.
+	function : LateError(body : String, rest : String, delay : Int) ~ Bool {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(1)) {
+			return false;
+		};
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		peer := server->Accept();
+		client->SetRecvTimeout(10000);
+		peer->WriteString(body);
+		sender := DelayedSend->New(peer, rest, delay, false);
+		sender->Execute(Nil);
+
+		stream := SSEStream->New(client, client, 200, "chunked", Nil, Nil);
+		stream->SetTailTimeout(6000);
+		timer := System.Time.Timer->New(true);
+		if(stream->HasNext()) {
+			stream->Next();
+		};
+		whole := stream->FinishBody();
+		@elapsed := timer->GetElapsedTime();
+		@error := stream->GetError();
+		@complete := stream->IsBodyComplete();
+
+		client->Close();
+		sender->Join();
+		peer->Close();
+		server->Close();
+
+		return whole;
 	}
 
 	# the reconnection time a body leaves behind

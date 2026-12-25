@@ -46,12 +46,19 @@ bundle API.Inference {
 		@return parsed element, or Nil
 		~#
 		function : ParseResponse(body : String) ~ JsonElement {
-			if(body = Nil | body->IsEmpty()) {
+			if(body = Nil) {
+				# the bytes held a NUL or were not UTF-8 (JsonParser->BytesToText)
+				EndPoint->SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
+				return Nil;
+			};
+
+			if(body->IsEmpty()) {
 				EndPoint->SetLastError("empty response from the server");
 				return Nil;
 			};
 
-			parser := JsonParser->New(body);
+			# what a server sent: no comment, as Python's json.loads has it
+			parser := JsonParser->New(body)->Strict(true);
 			if(<>parser->Parse()) {
 				EndPoint->SetLastError("response was not JSON: {$body}");
 				return Nil;
@@ -285,7 +292,7 @@ bundle API.Inference {
 					return false;
 				};
 
-				root := Wire->ParseResponse(content->ToString());
+				root := Wire->ParseResponse(JsonParser->BytesToReplyText(content));
 				if(root = Nil) {
 					return false;
 				};
@@ -345,7 +352,7 @@ bundle API.Inference {
 				return Nil;
 			};
 
-			root := Wire->ParseResponse(content->ToString());
+			root := Wire->ParseResponse(JsonParser->BytesToReplyText(content));
 			if(root = Nil) {
 				return Nil;
 			};
@@ -632,11 +639,17 @@ bundle API.Inference {
 			content := response->GetContent();
 			if(content = Nil) {
 				code := response->GetCode();
-				EndPoint->SetLastError("empty response body, HTTP {$code}");
+				reason := response->GetError();
+				if(reason <> Nil) {
+					EndPoint->SetLastError("no response from {$@host}: {$reason}");
+				}
+				else {
+					EndPoint->SetLastError("empty response body, HTTP {$code}");
+				};
 				return Nil;
 			};
 
-			return Wire->ParseResponse(content->ToString());
+			return Wire->ParseResponse(JsonParser->BytesToReplyText(content));
 		}
 
 		function : ShapeToJson(shape : Int[]) ~ JsonElement {

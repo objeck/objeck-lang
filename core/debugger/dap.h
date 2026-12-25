@@ -31,14 +31,13 @@ using json = nlohmann::json;
 namespace Runtime {
 
   // Variable reference handle encoding:
-  // Local scope handles: 1000 + frame_index
-  // Variable handles: 2000 + (frame_index * 1000) + var_index
-  // Instance scope handles: 3000 + frame_index
-  // Class scope handles: 4000 + frame_index
-  static const int SCOPE_HANDLE_BASE = 1000;
-  static const int VAR_HANDLE_BASE = 2000;
-  static const int INST_SCOPE_HANDLE_BASE = 3000;
-  static const int CLS_SCOPE_HANDLE_BASE = 4000;
+  // the scopes of a frame: a base for each kind + frame_index. A call stack can
+  // be thousands of frames deep, so the bases are a span apart that no depth
+  // reaches; the dynamic handles below stay under all of them.
+  static const int SCOPE_HANDLE_SPAN = 100000000;
+  static const int SCOPE_HANDLE_BASE = 100000000;
+  static const int INST_SCOPE_HANDLE_BASE = 200000000;
+  static const int CLS_SCOPE_HANDLE_BASE = 300000000;
 
   // Dynamic handles for drilling into objects, arrays and collections.
   // Allocated on demand while stopped and discarded on every resume: they hold
@@ -66,7 +65,14 @@ namespace Runtime {
     int seq;
     bool is_initialized;
     bool is_launched;
-    bool is_terminated;
+    // configurationDone was taken; the program was started at least once
+    bool is_configured;
+    bool is_started;
+    std::atomic<bool> is_terminated;
+    // the program ended the process it shares with this session (OnProgramExit)
+    std::atomic<bool> program_exited{false};
+    // the thread that serves the client
+    std::thread::id session_thread;
 
     // Threading synchronization
     std::mutex mtx;
@@ -153,6 +159,7 @@ namespace Runtime {
     std::mutex reader_mtx;
     std::condition_variable reader_cv;
     int readers_running = 0;
+    std::atomic<size_t> readers_bytes{0};     // all they have read
     std::atomic<int> readers_forwarding{0};   // of those, the ones with bytes read and not yet sent
 
     // The VM execution thread spawned in HandleConfigurationDone. Stored
@@ -164,6 +171,10 @@ namespace Runtime {
     // True while the VM worker thread is inside its run loop. The halt watchdog
     // reads it to tell a program that unwound from one that is stuck.
     std::atomic<bool> vm_running{false};
+    // Whether the worker may still go round for a restart (guarded by mtx). Once
+    // it is false the program has ended and a restart needs a new worker.
+    bool worker_looping;
+    void StartProgram(int request_seq);
 
     // Serializes SendMessage across the main DAP thread and the two
     // output reader threads (otherwise their headers/bodies interleave
@@ -176,6 +187,9 @@ namespace Runtime {
     // After disconnect / terminate: halt every VM thread, and if the worker has
     // not unwound within a couple of seconds (a thread blocked in a syscall
     // cannot see a halt), flush what was printed and end the process.
+    // the client is done: ends the program, and with it the session
+    void EndSession();
+
     void HaltProgramAndWatch();
     void OutputReaderLoop(int fd, const std::string& category);
 
@@ -196,6 +210,7 @@ namespace Runtime {
     void HandleScopes(int seq, const json& args);
     void HandleVariables(int seq, const json& args);
     void Resume(bool into, bool over, bool out);
+    bool RefuseResume(int seq, const std::string& command, const json& args);
     void HandleContinue(int seq, const json& args);
     void HandleNext(int seq, const json& args);
     void HandleStepIn(int seq, const json& args);
@@ -235,6 +250,12 @@ namespace Runtime {
 
     // Frame lookup helper
     StackFrame* GetFrameByIndex(int frame_index);
+    // the frame a request's 'frameId' names, checked
+    int FrameArg(const json& args);
+    json DescribeFrame(long pos);
+    // the frame of a scope's variablesReference
+    bool ScopeFrame(int ref, int base, int& frame_index);
+    void ExpandDeclarations(StackDclr** dclrs, long dclrs_num, size_t* mem, int offset, long slots, json& variables);
 
     // Variable formatting helpers
     std::string FormatVariableType(StackDclr& dclr);
@@ -274,8 +295,11 @@ namespace Runtime {
     void OnStopped(const std::string& reason, int line, const std::wstring& file,
                    StackFrame* frame, StackFrame** call_stack, long call_stack_pos);
 
-    // Called when program terminates
-    void OnTerminated();
+    // Called when program terminates; with the status when it ended the process itself
+    void OnTerminated(const int* exit_status = nullptr);
+
+    // called on the program's thread when it is about to end the process
+    void OnProgramExit(int status);
     // The program is loaded: report breakpoints that moved or cannot bind, and
     // warn when it was built without -debug.
     void OnProgramLoaded(bool has_debug_info, const std::vector<Debugger::BreakResolution>& changed);

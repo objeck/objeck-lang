@@ -1,0 +1,13 @@
+# EXPECT_COMPILE_ERROR: Invalid escape sequence
+# EXPECT_ERROR_COUNT: 1
+#~
+A \u with no digit after it, at the end of an interpolated string, is refused at the escape.
+~#
+class BadStringEscapeUnicodeEmpty {
+	function : Main(args : String[]) ~ Nil {
+		n := 1;
+		n->PrintLine();
+		s := "{$n} \u";
+		s->PrintLine();
+	}
+}

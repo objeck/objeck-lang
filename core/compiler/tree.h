@@ -551,6 +551,8 @@ namespace frontend {
     Type* eval_type;
     Type* cast_type;
     Type* type_of;
+    bool conversion_checked = false;
+    bool to_own_type = false;
     MethodCall* method_call;
     Expression* prev_expr;
     Class* to_class;
@@ -578,6 +580,15 @@ namespace frontend {
     }
 
   public:
+    // the class cast is unwritten and to the type the value has already
+    void SetToOwnType(bool t) {
+      to_own_type = t;
+    }
+
+    bool IsToOwnType() {
+      return to_own_type;
+    }
+
     void SetToClass(Class* t) {
       to_class = t;
     }
@@ -676,6 +687,18 @@ namespace frontend {
       return type_of;
     }
 
+    void ClearTypeOf() {
+      type_of = nullptr;
+    }
+
+    // true the first time: a cast or a 'TypeOf(..)' is held against the type the expression had when it was
+    // written, which the analysis replaces
+    bool TakeConversionCheck() {
+      const bool is_first = !conversion_checked;
+      conversion_checked = true;
+      return is_first;
+    }
+
     virtual ExpressionType GetExpressionType() = 0;
   };
 
@@ -766,6 +789,8 @@ namespace frontend {
     SymbolEntry* dynamic_entry = nullptr;
     // the holder the numbers of the literal are boxed as (see SetBoxAs)
     Type* box_as = nullptr;
+    // of a subscripted literal: what its elements are
+    Type* element_type = nullptr;
 
     // the literal's extent in each dimension, outermost first: '[[1, 2, 3], [4, 5, 6]]'
     // is {2, 3}
@@ -831,6 +856,10 @@ namespace frontend {
       is_dynamic = true;
     }
 
+    void SetElementType(Type* t) {
+      element_type = t;
+    }
+
     SymbolEntry* GetDynamicEntry() {
       return dynamic_entry;
     }
@@ -852,6 +881,11 @@ namespace frontend {
     }
 
     EntryType GetType() {
+      // '[1, 2][0]' keeps the elements' type when the element is wanted as another
+      if(element_type) {
+        return element_type->GetType();
+      }
+
       // a literal built at run time: its elements' type (#1245)
       if(is_dynamic && GetEvalType()) {
         return GetEvalType()->GetType();
@@ -1017,7 +1051,6 @@ namespace frontend {
     std::wstring char_string;
     std::vector<CharacterStringSegment*> segments;
     SymbolEntry* concat;
-    SymbolEntry* nil_temp;
     int nil_string_id;
     bool is_lit;
     // where the first character of the text is in the source (Token::SetTextStart); the
@@ -1032,7 +1065,6 @@ namespace frontend {
       text_pos = line_pos;
       is_processed = false;
       concat = nullptr;
-      nil_temp = nullptr;
       nil_string_id = -1;
       is_lit = l;
     }
@@ -1048,6 +1080,27 @@ namespace frontend {
     }
 
   public:
+    // the hex digits an escape takes: four after \u, two after \x
+    static size_t EscapeDigits(wchar_t kind) {
+      return kind == L'u' || kind == L'U' ? 4 : 2;
+    }
+
+    // true when the text of 'size' characters starts with 'count' hex digits
+    static bool HasHexDigits(const wchar_t* text, size_t size, size_t count) {
+      if(size < count) {
+        return false;
+      }
+
+      for(size_t i = 0; i < count; ++i) {
+        const wchar_t c = text[i];
+        if(!((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'))) {
+          return false;
+        }
+      }
+
+      return true;
+    }
+
     void SetTextStart(int line, int pos) {
       if(line > 0 && pos > 0) {
         text_line = line;
@@ -1079,15 +1132,11 @@ namespace frontend {
       return concat;
     }
 
-    // An interpolated object that is Nil reads as "Nil": the emitter keeps the value in this
-    // temporary to test it, and appends the literal with this id instead.
-    void SetNilCheck(SymbolEntry* t, int id) {
-      nil_temp = t;
+    // An interpolated object that is Nil reads as "Nil": the emitter keeps the value in a
+    // temporary to test it, and appends the literal with this id instead (-1 where nothing
+    // interpolated can be Nil).
+    void SetNilCheck(int id) {
       nil_string_id = id;
-    }
-
-    SymbolEntry* GetNilTemp() {
-      return nil_temp;
     }
 
     int GetNilStringId() {
@@ -1205,9 +1254,9 @@ namespace frontend {
     std::unordered_map<Expression*, LibraryMethod*> lib_method_to_string;
 
     StringConcat(std::list<Expression*> e, std::unordered_map<Expression*, Method*> ms, std::unordered_map<Expression*, LibraryMethod*> ls) : Expression(L"", -1, -1) {
-      concat_exprs = e;
-      method_to_string = ms;
-      lib_method_to_string = ls;
+      concat_exprs = std::move(e);
+      method_to_string = std::move(ms);
+      lib_method_to_string = std::move(ls);
       concat = nullptr;
 
       SetEvalType(TypeFactory::Instance()->MakeType(CLASS_TYPE, L"System.String"), true);
@@ -1265,6 +1314,7 @@ namespace frontend {
     std::vector<Type*> concrete_types;
     bool is_alt;
     bool is_special;
+    bool is_compiler_written = false;
 
     Variable(const std::wstring& file_name, const int line_num, const int line_pos, const std::wstring& n) : Expression(file_name, line_num, line_pos) {
       name = n;
@@ -1400,6 +1450,16 @@ namespace frontend {
 
     OperationAssignment* GetPostStatement() {
       return post_operation;
+    }
+
+    // a name in the class the compiler writes for a 'model' or an 'agent': it is the variable, also when the
+    // program has a class of that name, which a parameter of a model may (a program's own text is refused)
+    void SetCompilerWritten() {
+      is_compiler_written = true;
+    }
+
+    bool IsCompilerWritten() const {
+      return is_compiler_written;
     }
 
     void SetInternalVariable(bool s) {
@@ -2056,11 +2116,21 @@ namespace frontend {
   class CriticalSection : public Statement {
     Variable* variable;
     StatementList* statements;
+    long lock_local; // the emitter's: where the mutex that was taken is kept
 
   public:
   CriticalSection(const std::wstring &file_name, const int line_num, const int line_pos, const int end_line_num, const int end_line_pos, Variable* v, StatementList* s) : Statement(file_name, line_num, line_pos, end_line_num, end_line_pos) {
       variable = v;
       statements = s;
+      lock_local = -1;
+    }
+
+    void SetLockLocal(long l) {
+      lock_local = l;
+    }
+
+    long GetLockLocal() {
+      return lock_local;
     }
 
     ~CriticalSection() {
@@ -2647,6 +2717,7 @@ namespace frontend {
     MethodType method_type;
     bool is_lambda;
     bool is_spawn_body;
+    bool is_compiler_written = false;
     bool is_static;
     bool is_native;
     bool has_and_or;
@@ -2659,7 +2730,6 @@ namespace frontend {
     std::vector<Assignment*> forwarded_defaults;
     SymbolTable* symbol_table;
     Class* klass;
-    SymbolEntry* interp_temp;
     // its own type parameters' names, 'Max<T : Compare>' (#1242); the parser
     // erases each to its bound, and a name of one is not a class
     std::set<std::wstring> generic_names;
@@ -2697,7 +2767,6 @@ namespace frontend {
       has_and_or = false;
       is_mcp_entry = false;
       original = nullptr;
-      interp_temp = nullptr;
     }
 
     Method(const std::wstring& f, const int l, const int p, const int ml, const int mp, const std::wstring& n) : ParseNode(f, l, p) {
@@ -2718,7 +2787,6 @@ namespace frontend {
       has_and_or = false;
       is_mcp_entry = false;
       original = nullptr;
-      interp_temp = nullptr;
     }
 
     ~Method() {
@@ -2744,16 +2812,6 @@ namespace frontend {
     }
 
   public:
-    // the one temporary the method's interpolations use to test an object for Nil: each
-    // holds it only between storing a value and loading it back
-    SymbolEntry* GetInterpTemp() {
-      return interp_temp;
-    }
-
-    void SetInterpTemp(SymbolEntry* t) {
-      interp_temp = t;
-    }
-
     void SetId();
 
     int GetId() {
@@ -2774,6 +2832,15 @@ namespace frontend {
 
     void SetMcpEntry(bool e) {
       is_mcp_entry = e;
+    }
+
+    // a lambda in the text the compiler writes for a 'model', and not one the user wrote in its body
+    bool IsCompilerWritten() const {
+      return is_compiler_written;
+    }
+
+    void SetCompilerWritten(bool w) {
+      is_compiler_written = w;
     }
 
     // the block of a 'spawn': a lambda that runs as a thread and returns nothing
@@ -3026,6 +3093,7 @@ namespace frontend {
     bool is_public;
     bool is_record;
     bool is_readonly_record;
+    bool is_model = false;
     bool is_json = false;                       // 'class Name : json': the compiler writes JsonSchema, JsonFill and FromJson
     std::vector<std::wstring> json_optional;    // the fields 'json(a, b)' marks optional
     MethodCall* anonymous_call;
@@ -3258,6 +3326,16 @@ namespace frontend {
 
     bool IsJson() {
       return is_json;
+    }
+
+    // the class a 'model' is written out as: its one function that holds the user's lines is Run, and the
+    // rest is glue the compiler wrote
+    void SetModel(bool m) {
+      is_model = m;
+    }
+
+    bool IsModel() {
+      return is_model;
     }
 
     const std::vector<std::wstring>& GetJsonOptional() {
@@ -3505,6 +3583,8 @@ namespace frontend {
     // defaulted in-class: the constructor in tree.cpp that builds 'New' calls never set it
     bool is_try_guarded = false;
     bool is_otherwise_intrinsic;
+    bool is_class_receiver = false;
+    bool is_unqualified = false;
     // Subscript applied to the RESULT of this call, as in 'GetItems()[0]'.
     // Distinct from Variable::indices, which subscripts a named variable.
     // Defaulted in-class so the five constructors need not each set it.
@@ -3631,6 +3711,19 @@ namespace frontend {
     void SetTryGuarded(bool v) { is_try_guarded = v; }
     bool IsTryIntrinsic() const { return is_try_intrinsic; }
     void SetTryIntrinsic(bool v) { is_try_intrinsic = v; }
+
+    // The name before '->' is a class and never a variable: 'infer M()', 'sample Dist()' and the class
+    // the compiler writes for a 'model' or an 'agent', whose names a program's variables may share.
+    bool IsClassReceiver() const { return is_class_receiver; }
+    void SetClassReceiver() { is_class_receiver = true; }
+
+    // 'Run(x)', with nothing before it: the variable name is the class the call is written in, put there
+    // by the parser. It is not a name in the program, so no variable is meant by it.
+    bool IsUnqualified() const { return is_unqualified; }
+    void SetUnqualified(bool u = true) { is_unqualified = u; }
+
+    // the name of the receiver is never looked up as a variable
+    bool HasNoVariableReceiver() const { return is_class_receiver || is_unqualified; }
 
     // Subscript applied to this call's result: 'GetItems()[0]'
     ExpressionList* GetCallIndices() { return call_indices; }
@@ -4208,7 +4301,7 @@ namespace frontend {
     }
 
     StringConcat* MakeStringConcat(std::list<Expression*> e, std::unordered_map<Expression*, Method*> ms, std::unordered_map<Expression*, LibraryMethod*> ls) {
-      StringConcat* tmp = new StringConcat(e, ms, ls);
+      StringConcat* tmp = new StringConcat(std::move(e), std::move(ms), std::move(ls));
       expressions.push_back(tmp);
       return tmp;
     }

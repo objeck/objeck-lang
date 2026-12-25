@@ -32,14 +32,23 @@ class AnthropicParseTest {
     TestText();
     TestToolUse();
     TestThinking();
+    TestThinkingForms();
     TestErrors();
     TestRequest();
     TestToolResults();
     TestStream();
     TestStreamError();
+    TestStreamMissingPiece();
+    TestStreamAgreement();
+    TestStreamToolCalls();
+    TestStreamUsage();
     TestStreamReplay();
     TestThinkingRequest();
     TestHistoryRules();
+    TestStreamStrict();
+    TestStreamAccepted();
+    TestReplyStrict();
+    TestNumbers();
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();
@@ -86,6 +95,78 @@ class AnthropicParseTest {
     Check("the text beside the call is kept", Same(reply->GetText(), "Checking."));
   }
 
+  # the form of thinking a request sends (gate 77): the current models refuse "enabled", and take "adaptive" and an effort
+  function : Request(model : String, setup : Int) ~ JsonElement {
+    chat := Chat->New(model, "k");
+    chat->SetMaxTokens(4000)->SetTemperature(0.5);
+    if(setup = 1) {
+      chat->SetThinking(2000);
+    }
+    else if(setup = 2) {
+      chat->SetAdaptiveThinking();
+    }
+    else if(setup = 3) {
+      chat->SetBudgetThinking(2000);
+    }
+    else if(setup = 4) {
+      chat->SetThinking(2000)->SetEffort("high")->SetThinkingDisplay("omitted");
+    }
+    else if(setup = 5) {
+      chat->SetEffort("max");
+    }
+    else if(setup = 6) {
+      chat->SetThinking(2000)->SetThinking(0);
+    }
+    else if(setup = 7) {
+      chat->SetThinking(2000)->SetEffort("low")->SetEffort(Nil);
+    };
+    chat->AddMessage("user", "hi");
+    return chat->BuildRequest(Nil, false);
+  }
+
+  function : TestThinkingForms() ~ Nil {
+    "-- the form of thinking and effort"->PrintLine();
+    # the models that refuse the budget form get the adaptive one from SetThinking
+    current := ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-fable-5-2", "claude-new-model-9"];
+    each(i : current) {
+      model := current[i];
+      json := Request(model, 1);
+      thinking := json->Get("thinking");
+      Check("{$model}: SetThinking sends adaptive", thinking <> Nil & thinking->Get("type")->GetString()->Equals("adaptive") & <>thinking->Has("budget_tokens"));
+      Check("{$model}: and no sampling", <>json->Has("temperature"));
+      Check("{$model}: and no effort unless it is set", <>json->Has("output_config"));
+    };
+    # the ones that take a budget keep it
+    older := ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-opus-4-5-20251101", "claude-sonnet-4-5", "claude-3-7-sonnet-20250219", "claude-mythos-preview"];
+    each(i : older) {
+      model := older[i];
+      json := Request(model, 1);
+      thinking := json->Get("thinking");
+      Check("{$model}: SetThinking sends the budget", thinking <> Nil & thinking->Get("type")->GetString()->Equals("enabled") & thinking->Get("budget_tokens")->GetInt() = 2000);
+      Check("{$model}: it takes the budget form", Chat->TakesThinkingBudget(model));
+    };
+    Check("a current model does not take it", <>Chat->TakesThinkingBudget("claude-sonnet-5-5") & <>Chat->TakesThinkingBudget("claude-opus-4-8") & <>Chat->TakesThinkingBudget(Nil));
+
+    # the form chosen by hand
+    json := Request("claude-opus-4-6", 2);
+    Check("adaptive on a model that takes a budget", json->Get("thinking")->Get("type")->GetString()->Equals("adaptive") & <>json->Has("temperature"));
+    json := Request("claude-sonnet-5-5", 3);
+    Check("a budget on a model that refuses it, on request", json->Get("thinking")->Get("type")->GetString()->Equals("enabled") & json->Get("thinking")->Get("budget_tokens")->GetInt() = 2000);
+
+    # effort and display
+    json := Request("claude-sonnet-5-5", 4);
+    Check("effort goes in output_config", json->Get("output_config")->Get("effort")->GetString()->Equals("high"));
+    Check("display goes in thinking", json->Get("thinking")->Get("display")->GetString()->Equals("omitted") & json->Get("thinking")->Get("type")->GetString()->Equals("adaptive"));
+    json := Request("claude-sonnet-5-5", 5);
+    Check("effort without thinking", json->Get("output_config")->Get("effort")->GetString()->Equals("max") & <>json->Has("thinking") & json->Has("temperature"));
+    json := Request("claude-sonnet-5-5", 6);
+    Check("thinking turned off again", <>json->Has("thinking") & json->Has("temperature"));
+    json := Request("claude-sonnet-5-5", 7);
+    Check("effort taken out again", <>json->Has("output_config") & json->Has("thinking"));
+    json := Request("claude-sonnet-5-5", 0);
+    Check("none of it by default", <>json->Has("thinking") & <>json->Has("output_config"));
+  }
+
   function : TestThinking() ~ Nil {
     "-- thinking"->PrintLine();
     body := "{\"id\":\"msg_t\",\"model\":\"m\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Let me see.\",\"signature\":\"sig\"},{\"type\":\"text\",\"text\":\"Done.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}";
@@ -124,6 +205,26 @@ class AnthropicParseTest {
 
     reply := Reply->Parse("[1,2,3]");
     Check("a JSON array yields Nil without crashing", reply = Nil);
+
+    # a message that carries an error is not a reply
+    EndPoint->SetLastError(Nil);
+    reply := Reply->Parse("{\"type\":\"message\",\"content\":[],\"stop_reason\":\"end_turn\",\"error\":{\"message\":\"Request failed\"}}");
+    err := EndPoint->GetLastError();
+    Check("a message with an error yields Nil", reply = Nil);
+    Check("and says what the error said", err <> Nil & err->Find("Request failed") > -1);
+
+    # a repeated member is not named: its name may be the key the request went out with
+    EndPoint->SetLastError(Nil);
+    assembler := StreamAssembler->New("qa-secret-123456");
+    assembler->Apply("message_start", "{\"qa-secret-123456\":1,\"qa-secret-123456\":2}");
+    err := EndPoint->GetLastError();
+    Check("a repeated member in an event is refused", err <> Nil & err->Find("twice") > -1);
+    Check("without the key in the message", err <> Nil & err->Find("qa-secret") < 0);
+
+    EndPoint->SetLastError(Nil);
+    reply := Reply->Parse("{\"qa-secret-123456\":1,\"qa-secret-123456\":2}");
+    err := EndPoint->GetLastError();
+    Check("nor in a whole reply's", reply = Nil & err <> Nil & err->Find("qa-secret") < 0);
   }
 
   function : TestRequest() ~ Nil {
@@ -206,6 +307,358 @@ class AnthropicParseTest {
     else {
       Check(what, Same(text, expected));
     };
+  }
+
+  function : Started(block : String) ~ StreamAssembler {
+    assembler := StreamAssembler->New();
+    assembler->Apply("message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}");
+    assembler->Apply("content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{$block}}");
+    return assembler;
+  }
+
+  function : TestStreamUsage() ~ Nil {
+    assembler := StreamAssembler->New();
+    assembler->Apply("message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{\"input_tokens\":2679,\"output_tokens\":3}}}");
+    assembler->Apply("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":10682,\"output_tokens\":510}}");
+    assembler->Apply("message_stop", "{\"type\":\"message_stop\"}");
+    reply := assembler->GetReply();
+    counted := false;
+    if(reply <> Nil) {
+      counted := reply->GetInputTokens() = 10682 & reply->GetOutputTokens() = 510;
+    };
+    Check("the input count grows with what the server tools read", counted);
+  }
+
+  function : TestStreamToolCalls() ~ Nil {
+    "-- a tool call must be whole"->PrintLine();
+    stop := "{\"type\":\"content_block_stop\",\"index\":0}";
+    end := "{\"type\":\"message_stop\"}";
+    why := "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}";
+
+    blocks := ["{\"type\":\"tool_use\",\"name\":\"n\",\"input\":{}}", "{\"type\":\"tool_use\",\"id\":\"t\",\"input\":{}}",
+      "{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":[]}"];
+    each(i : blocks) {
+      assembler := Started(blocks[i]);
+      assembler->Apply("content_block_stop", stop);
+      Check("a call that cannot be run fails: {$i}", assembler->IsFailed());
+    };
+
+    assembler := Started("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}");
+    assembler->Apply("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"[]\"}}");
+    assembler->Apply("content_block_stop", stop);
+    Check("so does input that is a list", assembler->IsFailed());
+
+    assembler := Started("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{\"city\":\"Paris\"}}");
+    assembler->Apply("content_block_stop", stop);
+    assembler->Apply("message_delta", why);
+    assembler->Apply("message_stop", end);
+    reply := assembler->GetReply();
+    kept := false;
+    if(reply <> Nil & reply->HasToolUses()) {
+      kept := Same(reply->GetToolUses()->Get(0)->GetArgument("city"), "Paris");
+    };
+    Check("input that came with the start is kept", kept);
+
+    assembler := Started("{\"type\":\"thinking\",\"thinking\":\"first\",\"signature\":\"sig\"}");
+    assembler->Apply("content_block_stop", stop);
+    assembler->Apply("message_delta", why);
+    assembler->Apply("message_stop", end);
+    reply := assembler->GetReply();
+    thought := false;
+    if(reply <> Nil) {
+      thought := Same(reply->GetThinking(), "first");
+    };
+    Check("thinking that came with the start is kept", thought);
+  }
+
+  # each case is events in pairs of name and data
+  function : Replay(events : String[]) ~ StreamAssembler {
+    assembler := StreamAssembler->New();
+    i := 0;
+    while(i + 1 < events->Size()) {
+      assembler->Apply(events[i], events[i + 1]);
+      i += 2;
+    };
+    return assembler;
+  }
+
+  function : Refuses(events : String[], why : String, what : String) ~ Nil {
+    EndPoint->SetLastError(Nil);
+    assembler := Replay(events);
+    error := EndPoint->GetLastError();
+    Check("refused: {$what}", assembler->IsFailed() & assembler->GetReply() = Nil & error <> Nil & error->Find(why) > -1);
+  }
+
+  function : Accepts(events : String[], what : String) ~ Nil {
+    EndPoint->SetLastError(Nil);
+    assembler := Replay(events);
+    Check("accepted: {$what}", <>assembler->IsFailed() & assembler->GetReply() <> Nil);
+  }
+
+  function : TestStreamStrict() ~ Nil {
+    "-- streams that cannot be used as they came"->PrintLine();
+    Refuses(["message_start", "{\"type\":\"message_start\"}"], "without its message", "a start without a message");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":7}"], "without its message", "a message that is a number");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":7}}"], "id is not text", "a numeric id");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"model\":true}}"], "model is not text", "a numeric model");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"type\":\"completion\"}}"], "not a message", "another message type");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"role\":\"user\"}}"], "not from the assistant", "a user role");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"stop_reason\":7}}"], "stop reason is not text", "a numeric stop reason at the start");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"usage\":[]}}"], "usage is not an object", "a usage list");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":\"5\"}}}"], "token count", "a text token count");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"lost\"}]}}"], "held content", "content at the start");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"content\":{}}}"], "held content", "content that is an object");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}"], "second time", "a second message_start");
+    Refuses(["content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}"], "after its content", "a block before the message");
+    Refuses(["message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}"], "second time", "a stop reason before the message");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "after the stop reason", "a block after the stop reason");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"ping\"}"], "disagree", "message_stop named over another type");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":3}"], "disagree", "a numeric type");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message", "{\"type\":\"message_stop\"}"], "disagree", "an unnamed event that says message_stop");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "ping", "{\"type\":\"message_stop\"}"], "disagree", "a ping that says message_stop");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"], "overloaded_error", "message_stop with an error in it");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"], "overloaded_error", "an unnamed error");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "[]"], "not an object", "message_stop holding []");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "true"], "not an object", "message_stop holding true");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "\"message_stop\""], "not an object", "message_stop holding a string message_stop");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":5}"], "held no object", "a scalar message_delta");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"stop_sequence\",\"stop_sequence\":7},\"usage\":{\"output_tokens\":1}}"], "stop sequence is not text", "a numeric stop_sequence");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":5}"], "usage is not an object", "a scalar usage in message_delta");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":\"3\"}}"], "token count", "a text output count");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_stop", "{\"type\":\"message_stop\"}"], "without a stop reason", "no message_delta");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":null},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "without a stop reason", "a null stop reason");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "without a stop reason", "an empty stop reason");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":\"0\",\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "whole number", "a text index");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":-1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "whole number", "a negative index");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0.5,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "whole number", "a fractional index");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0.5,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}"], "whole number", "a fractional index on a delta");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":\"0\"}"], "whole number", "a text index on a stop");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":5,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":5}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":5,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "earlier number", "a repeated index");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":5,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":5}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "earlier number", "an index that goes back");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"], "no open block", "a stray block stop");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"novel_delta\"}}"], "no open block", "an unknown delta with no block");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":123}}"], "missing its piece", "a numeric delta type");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"\"}}"], "missing its piece", "an empty delta type");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"a\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"b\"}}"], "signed twice", "two signatures");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":7}}"], "no type", "a numeric block type");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":true}}"], "no type", "a Boolean block type");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"\"}}"], "no type", "an empty block type");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":7}"], "not an object", "a block that is a number");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":5}}"], "text is not text", "a numeric text");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":5}}"], "signature is not text", "a numeric thinking");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":5}}"], "signature is not text", "a numeric signature");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":5,\"name\":\"n\",\"input\":{}}}"], "id or name", "a numeric tool id");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":{},\"input\":{}}}"], "id or name", "an object tool name");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":\"x\"}}"], "not an object", "a text tool input");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"name\":\"web_search\",\"input\":{}}}"], "id or name", "a server tool without an id");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"redacted_thinking\"}}"], "without its data", "redacted thinking without data");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":5}}"], "without its data", "numeric redacted data");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"web_search_tool_result\",\"content\":[]}}"], "id of its call", "a tool result without a call id");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":5,\"content\":[]}}"], "id of its call", "a numeric call id");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"s\",\"content\":5}}"], "cannot be read", "a numeric result content");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0}"], "content block is missing", "no content_block at all");
+  }
+
+  # a whole stream, with the counts of its start, the number of its one block, and the counts of its end, as JSON text
+  function : Counted(start : String, index : String, end : String) ~ String[] {
+    return ["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{$start}}}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":{$index},\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+      "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":{$index},\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":{$index}}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{$end}}",
+      "message_stop", "{\"type\":\"message_stop\"}"];
+  }
+
+  # the first events of such a stream: where it is not whole, a later event must not say why it was refused
+  function : Cut(events : String[], count : Int) ~ String[] {
+    kept := String->New[count];
+    each(i : count) {
+      kept[i] := events[i];
+    };
+    return kept;
+  }
+
+  # a count and a number of a block are whole numbers, read from the digits they were written with: 5.5 is not a count,
+  # nor is 1e30 or a number of a size that does not fit, and 7.0 and 7e0 are 7
+  function : TestNumbers() ~ Nil {
+    "-- counts and numbers of blocks: whole numbers, to the last digit"->PrintLine();
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":9}"), "whole counts");
+    Accepts(Counted("{\"input_tokens\":7.0,\"output_tokens\":1e0}", "0", "{\"output_tokens\":9.00}"), "counts written as 7.0, 1e0 and 9.00");
+    Refuses(Cut(Counted("{\"input_tokens\":5.5,\"output_tokens\":1}", "0", "{\"output_tokens\":9}"), 2), "token count", "a fraction as the input count");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1.5}", "0", "{\"output_tokens\":9}"), 2), "token count", "a fraction as the output count");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":9.25}"), 10), "token count", "a fraction as the count at the end");
+    Refuses(Cut(Counted("{\"input_tokens\":-7,\"output_tokens\":1}", "0", "{\"output_tokens\":9}"), 2), "token count", "a negative count");
+    Refuses(Cut(Counted("{\"input_tokens\":1e30,\"output_tokens\":1}", "0", "{\"output_tokens\":9}"), 2), "token count", "a count that does not fit");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":18446744073709551616}"), 10), "token count", "a count of 2 to the 64");
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":9223372036854775807}"), "the largest count that fits");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":9223372036854775808}"), 10), "token count", "one more than the largest count that fits");
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "1.0", "{\"output_tokens\":9}"), "a block number of 1.0");
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "1e2", "{\"output_tokens\":9}"), "a block number of 1e2");
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "9007199254740993", "{\"output_tokens\":9}"), "a block number past what a Float holds");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "9223372036854775808", "{\"output_tokens\":9}"), 4), "whole number", "a block number that does not fit");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0.5", "{\"output_tokens\":9}"), 4), "whole number", "a block number of 0.5");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "-1", "{\"output_tokens\":9}"), 4), "whole number", "a block number below 0");
+
+    # two blocks whose numbers a Float cannot tell apart are two blocks
+    events := ["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740992,\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":9007199254740992}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740993,\"content_block\":{\"type\":\"text\",\"text\":\"b\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":9007199254740993}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}",
+      "message_stop", "{\"type\":\"message_stop\"}"];
+    Accepts(events, "two block numbers that differ in the last digit past 2 to the 53");
+    again := ["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740993,\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":9007199254740993}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740992,\"content_block\":{\"type\":\"text\",\"text\":\"b\"}}"];
+    Refuses(again, "earlier number", "a block number that goes back by one past 2 to the 53");
+  }
+
+  function : TestStreamAccepted() ~ Nil {
+    "-- streams that stay accepted"->PrintLine();
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"type\":null,\"role\":null,\"usage\":null,\"content\":null,\"stop_reason\":null}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "null fields in the first message, but its id and model");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":null,\"model\":\"m\"}}"], "lacks a member", "a first message with a null id");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}"], "lacks a member", "a first message with no model");
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "a stop reason added later");
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"compaction\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "a compaction stop reason");
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":null},\"usage\":{\"output_tokens\":1}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "message_delta without a reason between blocks");
+    Accepts(["message_start", "{\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "message_delta", "{\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{}"], "events without a type of their own");
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "novel_event", "{\"type\":\"novel_event\"}", "ping", "{\"type\":\"ping\"}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "an event of a kind added later");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":null,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "lacks a member", "a block with a null number");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "lacks a member", "a block with no number");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}"], "lacks a member", "a delta with no number");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\"}"], "lacks a member", "a stop with no number");
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":2}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "indexes with a gap");
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"novel_delta\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "an unknown delta in a block");
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "thinking that is not signed");
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"a\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"a\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "one signature said twice");
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"fallback\",\"model\":\"m\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "a kind of block added later");
+    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"s\",\"name\":\"web_search\",\"input\":{}}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"s\",\"content\":{\"type\":\"web_search_tool_result_error\",\"error_code\":\"unavailable\"}}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":1}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"mcp_tool_result\",\"tool_use_id\":\"m\",\"content\":\"done\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":2}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "server tool blocks");
+
+    reply := Replay(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{\"input_tokens\":25}}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":40}}", "message_delta", "{\"delta\":{},\"usage\":{}}", "message_delta", "{\"delta\":{},\"usage\":{}}", "message_stop", "{\"type\":\"message_stop\"}"])->GetReply();
+    Check("a later message_delta without counts keeps them", reply <> Nil & reply->GetInputTokens() = 25 & reply->GetOutputTokens() = 40);
+  }
+
+  function : Unparsed(body : String, why : String, what : String) ~ Nil {
+    EndPoint->SetLastError(Nil);
+    reply := Reply->Parse(body);
+    error := EndPoint->GetLastError();
+    Check("refused: {$what}", reply = Nil & error <> Nil & error->Find(why) > -1);
+  }
+
+  function : TestReplyStrict() ~ Nil {
+    "-- bodies that cannot be used as they came"->PrintLine();
+    Unparsed("{\"id\":5,\"content\":[]}", "id is not text", "a numeric id");
+    Unparsed("{\"model\":{},\"content\":[]}", "model is not text", "an object model");
+    Unparsed("{\"type\":\"completion\",\"content\":[]}", "not a message", "another type");
+    Unparsed("{\"role\":\"user\",\"content\":[]}", "not from the assistant", "a user role");
+    Unparsed("{\"stop_reason\":5,\"content\":[]}", "stop reason is not text", "a numeric stop reason");
+    Unparsed("{\"stop_sequence\":5,\"content\":[]}", "stop sequence is not text", "a numeric stop sequence");
+    Unparsed("{\"usage\":[],\"content\":[]}", "usage is not an object", "a usage list");
+    Unparsed("{\"usage\":{\"output_tokens\":\"1\"},\"content\":[]}", "token count", "a text token count");
+    Unparsed("{\"content\":[7]}", "not an object", "a block that is a number");
+    Unparsed("{\"content\":[{}]}", "no type", "a block without a type");
+    Unparsed("{\"content\":[{\"type\":7}]}", "no type", "a numeric block type");
+    Unparsed("{\"content\":[{\"type\":\"text\",\"text\":5}]}", "text is not text", "a numeric text");
+    Unparsed("{\"content\":[{\"type\":\"tool_use\",\"name\":\"n\",\"input\":{}}]}", "id or name", "a call without an id");
+    Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"\",\"input\":{}}]}", "id or name", "a call with an empty name");
+    Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":[]}]}", "not an object", "a call whose input is a list");
+    Unparsed("{\"content\":[{\"type\":\"redacted_thinking\"}]}", "without its data", "redacted thinking without data");
+
+    reply := Reply->Parse("{\"id\":null,\"model\":null,\"type\":null,\"role\":null,\"stop_reason\":null,\"stop_sequence\":null,\"usage\":null,\"content\":[{\"type\":\"text\",\"text\":\"\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}]}");
+    whole := false;
+    if(reply <> Nil & reply->HasToolUses()) {
+      input := reply->GetToolUses()->Get(0)->GetInput();
+      whole := input <> Nil & input->GetType() = JsonElement->JsonType->OBJECT;
+    };
+    Check("accepted: null fields, and an empty input is an empty object", whole);
+    # a call with no input is not a call with an empty one: the input it had may have been lost
+    Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\"}]}", "without its input", "a call with no input");
+    Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":null}]}", "without its input", "a call whose input is null");
+    Unparsed("{\"content\":[{\"type\":\"server_tool_use\",\"id\":\"t\",\"name\":\"n\"}]}", "without its input", "a server call with no input");
+  }
+
+  function : TestStreamMissingPiece() ~ Nil {
+    "-- a delta without its piece"->PrintLine();
+    deltas := ["null", "{\"text\":\"x\"}", "{\"type\":\"text_delta\"}", "{\"type\":\"input_json_delta\",\"partial_json\":null}",
+      "{\"type\":\"thinking_delta\",\"thinking\":1}", "{\"type\":\"signature_delta\"}"];
+    each(i : deltas) {
+      delta := deltas[i];
+      assembler := StreamAssembler->New();
+      Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}}", Nil, "a tool block starts");
+      Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{$delta}}", Nil, "a lost piece adds no text");
+      Check("and fails the stream: {$i}", assembler->IsFailed());
+    };
+
+    assembler := StreamAssembler->New();
+    Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", Nil, "a text block starts");
+    Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"citation\":{}}}", Nil, "a kind not read here adds no text");
+    Check("and is let by", <>assembler->IsFailed());
+  }
+
+  # what a stream says in more than one place has to agree, and what it cites is kept
+  function : TestStreamAgreement() ~ Nil {
+    "-- a stream's citations, and what it says twice"->PrintLine();
+    start := "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}";
+    cite := "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"citation\":{\"type\":\"char_location\",\"cited_text\":\"Rome\",\"document_index\":0}}}";
+    text := "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}";
+    said := "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Rome\"}}";
+    stop := "{\"type\":\"content_block_stop\",\"index\":0}";
+    last := "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}";
+
+    assembler := StreamAssembler->New();
+    assembler->Apply("message_start", start);
+    assembler->Apply("content_block_start", text);
+    assembler->Apply("content_block_delta", said);
+    assembler->Apply("content_block_delta", cite);
+    assembler->Apply("content_block_stop", stop);
+    assembler->Apply("message_delta", last);
+    assembler->Apply("message_stop", "{\"type\":\"message_stop\"}");
+    Check("a citation delta does not fail the stream", <>assembler->IsFailed() & assembler->IsDone());
+    reply := assembler->GetReply();
+    Check("the reply builds", reply <> Nil);
+    if(reply <> Nil) {
+      block := reply->GetContent()->Get(0);
+      cited := block->Get("citations");
+      Check("the citation is kept on its text block", cited <> Nil & cited->Size() = 1);
+      Check("as the API sent it", cited <> Nil & Same(cited->Get(0)->Get("cited_text")->GetString(), "Rome"));
+    };
+
+    # a citation of a block that is not text has nothing to be kept on
+    assembler := Started("{\"type\":\"thinking\",\"thinking\":\"\"}");
+    assembler->Apply("content_block_delta", cite);
+    Check("a citation in a thinking block fails the stream", assembler->IsFailed());
+
+    # a tool block given its input whole and then in pieces says it twice
+    assembler := Started("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{\"a\":1}}");
+    assembler->Apply("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}");
+    Check("input given with the block and in pieces fails the stream", assembler->IsFailed());
+
+    assembler := Started("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}");
+    assembler->Apply("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\\\":1}\"}}");
+    Check("an empty input given with the block, then pieces, is not said twice", <>assembler->IsFailed());
+
+    # counts that go down
+    assembler := StreamAssembler->New();
+    assembler->Apply("message_start", start);
+    assembler->Apply("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}");
+    assembler->Apply("message_delta", "{\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":4}}");
+    Check("output tokens that go down fail the stream", assembler->IsFailed());
+
+    assembler := StreamAssembler->New();
+    assembler->Apply("message_start", start);
+    assembler->Apply("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}");
+    assembler->Apply("message_delta", "{\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":4}}");
+    Check("output tokens that stay are let by", <>assembler->IsFailed());
+
+    # kinds that have not been invented yet are let by, as the API adds them
+    assembler := StreamAssembler->New();
+    assembler->Apply("message_start", start);
+    assembler->Apply("a_future_event", "{\"type\":\"a_future_event\",\"x\":1}");
+    assembler->Apply("content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"a_future_block\",\"x\":1}}");
+    assembler->Apply("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"a_future_delta\",\"x\":1}}");
+    Check("an event, a block and a delta of a kind not read are let by", <>assembler->IsFailed());
   }
 
   function : TestStream() ~ Nil {
@@ -319,7 +772,7 @@ class AnthropicParseTest {
 
   function : TestThinkingRequest() ~ Nil {
     "-- extended thinking in the request"->PrintLine();
-    chat := Chat->New("m", "k");
+    chat := Chat->New("claude-opus-4-6", "k");
     chat->SetMaxTokens(3000)->SetTemperature(0.5)->SetThinking(2000);
     chat->AddMessage("user", "hi");
     request := chat->BuildRequest(Nil, false);
@@ -347,7 +800,7 @@ class AnthropicParseTest {
     chat->AddMessage("user", "q");
     empty := StreamAssembler->New();
     Feed(empty, "message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"b\",\"model\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}", Nil, "message_start");
-    Feed(empty, "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":0}}", Nil, "an empty turn");
+    Feed(empty, "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", Nil, "an empty turn");
     Feed(empty, "message_stop", "{\"type\":\"message_stop\"}", Nil, "stop");
     reply := chat->FinishStream(empty);
     Check("an empty reply is returned", reply <> Nil);

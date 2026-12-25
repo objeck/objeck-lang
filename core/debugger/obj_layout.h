@@ -36,6 +36,18 @@ namespace Runtime {
     VAR_BIT_SET
   };
 
+  // Whether a declaration's name was written by the compiler: 'prob$trace' in a model, 'agent$b' in an agent, the
+  // '#index#' of an expression. No program can spell a '$' inside a name or start one with '#'. Every surface of the
+  // debugger asks here, so a name that one of them hides cannot be reached through another. 'name' may carry the
+  // 'Class:Method:' in front.
+  inline bool IsCompilerName(const std::wstring& name)
+  {
+    const size_t sep = name.find_last_of(L':');
+    const size_t start = (sep == std::wstring::npos) ? 0 : sep + 1;
+    // a library's declarations have no name at all, which is not a name to hide
+    return start < name.size() && (name[start] == L'#' || name.find(L'$', start + 1) != std::wstring::npos);
+  }
+
   // declared up front because several of these call one another
   inline bool FieldIndex(StackClass* klass, const std::wstring& short_name, int fallback_index, int& out_index);
   inline bool FindInstanceField(StackClass* klass, const std::wstring& short_name, int& out_index);
@@ -90,7 +102,7 @@ namespace Runtime {
   {
     out_index = 0;
 
-    if(!klass || short_name.empty()) {
+    if(!klass || short_name.empty() || IsCompilerName(short_name)) {
       return nullptr;
     }
 
@@ -401,6 +413,10 @@ namespace Runtime {
         return std::string(1, (char)(wchar_t)value);
 
       case INT_PARM: {
+        // a Bool, when the program was built with debug symbols and so can say it is one
+        if(dclr.is_bool) {
+          return value ? "true" : "false";
+        }
         std::ostringstream oss;
         oss << (long)value;
         return oss.str();

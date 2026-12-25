@@ -1,0 +1,53 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: 'observe' is reserved inside a model
+# EXPECT_ERROR_COUNT: 8
+#~
+Variables called 'observe' inside a model: assigned, declared with a type, of the loops, of a lambda and of an
+'on'. Each is one error, at the name.
+~#
+use System.AI;
+
+model M0(p : Float) ~ Bool {
+	observe := 3;
+	return true;
+}
+
+model M1(p : Float) ~ Bool {
+	observe : Int := 3;
+	return true;
+}
+
+model M2(p : Float) ~ Bool {
+	each(observe : 3) { p += 1.0; };
+	return true;
+}
+
+model M3(p : Float) ~ Bool {
+	reverse(observe := [1, 2]) { p += 1.0; };
+	return true;
+}
+
+model M4(p : Float) ~ Bool {
+	f := \(Int) ~ Int : (observe) => 1;
+	return true;
+}
+
+model M5(p : Float) ~ Bool {
+	f := \(Int, Int) ~ Int : (a, observe) => a;
+	return true;
+}
+
+model M6(p : Float) ~ Bool {
+	try { p += 1.0; } on(observe : Error) { };
+	return true;
+}
+
+model M7(p : Float) ~ Bool {
+	for(observe := 0; p < 1.0; p += 1.0;) { };
+	return true;
+}
+
+class BadModelReserved {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

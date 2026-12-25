@@ -1,4 +1,5 @@
 # EXTRA_LIBS: openai,json,net,net_server,cipher,misc
+# TIMEOUT: 180
 #~
 API.OpenAI against a local server (no key, no network beyond loopback; openssl on PATH makes the
 certificate). The server records what the client sends and answers from recorded bodies, over HTTPS,
@@ -50,6 +51,7 @@ class MockReply {
 	@type : String;
 	@body : String;
 	@header : String;
+	@bad : Bool;
 
 	New(status : Int, body : String) {
 		@status := status;
@@ -63,6 +65,12 @@ class MockReply {
 		@body := body;
 	}
 
+	# send each '~' of the body as the byte 0xFF, which no UTF-8 holds
+	method : public : SetBadByte() ~ MockReply {
+		@bad := true;
+		return @self;
+	}
+
 	method : public : SetHeader(header : String) ~ MockReply {
 		@header := header;
 		return @self;
@@ -70,6 +78,13 @@ class MockReply {
 
 	method : public : Write(client : TCPSecureSocket) ~ Nil {
 		content := @body->ToByteArray();
+		if(@bad) {
+			each(i : content) {
+				if(content[i] = '~') {
+					content[i] := 255;
+				};
+			};
+		};
 		size := content->Size();
 		head := "HTTP/1.1 {$@status} X\r\nContent-Type: {$@type}\r\nContent-Length: {$size}\r\nConnection: close\r\n";
 		if(@header <> Nil) {
@@ -173,8 +188,29 @@ class MockServer from System.Concurrency.Thread {
 		# closed), or kept open ("-open")
 		crafted := OpenAIFeaturesTest->Crafted(body);
 		if(crafted <> Nil) {
-			declared := crafted->ToByteArray()->Size() + 100;
+			# "-open": the body whole, the connection then kept open (its end is known: no wait).
+			# "-late-ok", "-late-err": the body is declared to include a tail, sent 2.6 s late, a
+			# keep-alive comment or an error event. "-late-cut": short of its length, the connection
+			# closing 2.6 s late. "-short": short of its length, closed at once.
+			tail := "";
+			if(body->Find("-late-ok") > -1) {
+				tail := ": still here\n\n";
+			}
+			else if(body->Find("-late-err") > -1) {
+				tail := "data: {\"error\":{\"message\":\"late failure\"}}\n\n";
+			};
+			declared := crafted->ToByteArray()->Size() + tail->ToByteArray()->Size();
+			if(body->Find("-short") > -1 | body->Find("-late-cut") > -1) {
+				declared += 100;
+			};
 			client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$crafted}");
+			if(body->Find("-late-") > -1) {
+				System.Concurrency.Thread->Sleep(2600);
+				if(tail->Size() > 0) {
+					client->WriteString(tail);
+				};
+				return true;
+			};
 			return body->Find("-open") < 0;
 		};
 		if(headers->Find("sec-websocket-key") <> Nil) {
@@ -215,11 +251,34 @@ class MockServer from System.Concurrency.Thread {
 	}
 
 	method : Realtime(client : TCPSecureSocket) ~ Nil {
-		Send(client, "{\"type\":\"session.created\",\"session\":{}}");
+		if(OpenAIFeaturesTest->RealtimeOdd() = 7) {
+			Send(client, "{\"type\":\"session.updated\",\"session\":{}}");
+		}
+		else {
+			Send(client, "{\"type\":\"session.created\",\"session\":{}}");
+		};
 		message := Receive(client);
 		while(message <> Nil) {
 			if(message->Find("response.create\"") > -1) {
-				if(OpenAIFeaturesTest->RealtimeFails()) {
+				if(OpenAIFeaturesTest->RealtimeOdd() > 3 & OpenAIFeaturesTest->RealtimeOdd() <> 7) {
+					events := OpenAIFeaturesTest->RealtimeEvents();
+					each(i : events) {
+						Send(client, events[i]);
+					};
+				}
+				else if(OpenAIFeaturesTest->RealtimeOdd() > 0 & OpenAIFeaturesTest->RealtimeOdd() <> 7) {
+					if(OpenAIFeaturesTest->RealtimeOdd() = 1) {
+						Send(client, "{\"type\":\"response.done\",\"response\":{}}");
+					}
+					else if(OpenAIFeaturesTest->RealtimeOdd() = 3) {
+						Send(client, "{\"type\":\"response.done\",\"response\":{\"status\":\"incomplete\",\"output\":[]}}");
+					}
+					else {
+						Send(client, "{\"type\":\"response.output_audio.delta\",\"delta\":\"!!!!\"}");
+						Send(client, OpenAIFeaturesTest->RealtimeDone());
+					};
+				}
+				else if(OpenAIFeaturesTest->RealtimeFails()) {
 					Send(client, OpenAIFeaturesTest->RealtimeError());
 				}
 				else {
@@ -243,16 +302,31 @@ class MockServer from System.Concurrency.Thread {
 		if(message = Nil) {
 			return;
 		};
+		if(OpenAIFeaturesTest->LiveOdd() > 0) {
+			Send(client, OpenAIFeaturesTest->LiveOddStarted());
+			return;
+		};
 		Send(client, OpenAIFeaturesTest->LiveStarted());
 		message := Receive(client);
 		if(message <> Nil) {
 			Send(client, OpenAIFeaturesTest->LiveAudio());
+			Send(client, "{oops");
 		};
 	}
 
 	method : Responses(client : TCPSecureSocket) ~ Nil {
 		message := Receive(client);
 		if(message = Nil) {
+			return;
+		};
+		if(message->Find("m-ws-bad") > -1) {
+			# a piece that cannot be read, then a response that looks whole
+			Send(client, "{\"type\":\"response.output_text.delta\",\"delta\":7}");
+			Send(client, OpenAIFeaturesTest->SocketFirst());
+			message := Receive(client);
+			if(message <> Nil) {
+				Send(client, OpenAIFeaturesTest->SocketSecond());
+			};
 			return;
 		};
 		Send(client, OpenAIFeaturesTest->SocketDelta());
@@ -339,13 +413,15 @@ class OpenAIFeaturesTest {
 	@polls : static : Int;
 	@attempts : static : Int;
 	@realtime_fails : static : Bool;
+	@realtime_odd : static : Int;
+	@live_odd : static : Int;
 
 	function : FullReply() ~ String {
 		return "{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":7,\"model\":\"gpt-6-luna\",\"status\":\"completed\",\"previous_response_id\":\"resp_0\",\"conversation\":{\"id\":\"conv_1\"},\"error\":null,\"usage\":{\"input_tokens\":11,\"input_tokens_details\":{\"cached_tokens\":3},\"output_tokens\":22,\"output_tokens_details\":{\"reasoning_tokens\":5},\"total_tokens\":33},\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Looked it up\"}]},{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"See objeck.org\",\"annotations\":[{\"type\":\"url_citation\",\"start_index\":4,\"end_index\":14,\"url\":\"https://objeck.org\",\"title\":\"Objeck\"}]}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\",\"status\":\"completed\"},{\"type\":\"mcp_approval_request\",\"id\":\"mcpr_1\",\"name\":\"search\",\"arguments\":\"{}\",\"server_label\":\"docs\"}]}";
 	}
 
 	function : StreamReply() ~ String {
-		return "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_s\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}}\n\nevent: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"thought\",\"summary_index\":0}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"lo\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_s\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}}\n\n";
+		return "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_s\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"in_progress\",\"output\":[]}}\n\nevent: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"thought\",\"item_id\":\"rs1\",\"summary_index\":0}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"lo\",\"item_id\":\"msg\",\"output_index\":0,\"content_index\":0}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_s\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]},{\"type\":\"reasoning\",\"id\":\"rs1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"thought\"}]}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}}\n\n";
 	}
 
 	function : StreamFailReply() ~ String {
@@ -359,6 +435,45 @@ class OpenAIFeaturesTest {
 	# a delta that did not arrive as JSON, between two that did
 	function : StreamBadReply() ~ String {
 		return StreamCutReply() + "data: {oops\n\n" + StreamCutReply() + "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_b\",\"status\":\"completed\",\"output\":[]}}\n\n";
+	}
+
+	# a text delta, then an event that lacks what it must carry, then a whole end
+	function : StreamShapeReply(index : Int) ~ String {
+		events := ["{\"type\":\"response.completed\",\"response\":[]}", "{\"type\":\"response.completed\"}",
+			"{\"type\":\"response.incomplete\",\"response\":null}", "{\"type\":\"response.output_text.delta\"}",
+			"{\"type\":\"response.reasoning_summary_text.delta\",\"delta\":1}",
+			"{\"type\":\"response.completed\",\"response\":{}}",
+			"{\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"output\":\"x\"}}"];
+		event := events[index];
+		return StreamCutReply() + "data: {$event}\n\n";
+	}
+
+	# a tool call in pieces with one of them the wrong kind, then a whole end
+	function : ChatShapeReply(index : Int) ~ String {
+		deltas := ["{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":[]}}]}",
+			"{\"tool_calls\":[{\"index\":0,\"function\":7}]}",
+			"{\"tool_calls\":[7]}",
+			"{\"tool_calls\":{}}",
+			"{\"content\":[]}",
+			"{\"tool_calls\":[{\"index\":999,\"function\":{\"arguments\":\"5\"}}]}",
+			"{\"tool_calls\":[{\"index\":\"0\",\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":0,\"id\":\"c2\",\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"{}\"}}]}",
+			"{\"tool_calls\":[{\"index\":0,\"id\":\"\",\"function\":{\"name\":\"\",\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"log\",\"arguments\":\"{}\"}},{\"function\":{\"arguments\":\"1\"}}]}",
+			"{\"tool_calls\":[{\"function\":{\"name\":\"refund\",\"arguments\":\"\"}}]}",
+			"{},\"finish_reason\":false",
+			"{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"log\",\"arguments\":\"{}\"}}]}",
+			"{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"log\",\"arguments\":\"{\\\"a\\\":\"}}]}",
+			"{\"tool_calls\":[{\"index\":0.5,\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":1e30,\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":-1,\"function\":{\"arguments\":\"\"}}]}",
+			"{\"tool_calls\":[{\"index\":18446744073709551616,\"function\":{\"arguments\":\"\"}}]}"];
+		delta := deltas[index];
+		first := "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"pay\",\"arguments\":\"{\\\"amount\\\":\"}}]}";
+		last := "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"5}\"}}]}";
+		head := "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":";
+		return "{$head}{$first}}]}\n\n{$head}{$delta}}]}\n\n{$head}{$last},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
 	}
 
 	function : ChatBadReply() ~ String {
@@ -376,6 +491,18 @@ class OpenAIFeaturesTest {
 
 	function : StreamLongReply() ~ String {
 		return StreamCutReply() + LongData();
+	}
+
+	# a chat stream whose reply is spoken: the audio comes in pieces, with its transcript
+	function : ChatAudioReply(late : Bool) ~ String {
+		head := "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":5,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":";
+		body := head + "{\"role\":\"assistant\",\"audio\":{\"id\":\"audio_1\",\"data\":\"AAAA\",\"transcript\":\"Hel\"}},\"finish_reason\":null}]}\n\n";
+		body += head + "{\"audio\":{\"data\":\"BBBB\",\"transcript\":\"lo\",\"expires_at\":99}},\"finish_reason\":null}]}\n\n";
+		body += head + "{},\"finish_reason\":\"stop\"}]}\n\n";
+		if(late) {
+			body += head + "{\"audio\":{\"data\":\"CCCC\"}},\"finish_reason\":null}]}\n\n";
+		};
+		return body + "data: [DONE]\n\n";
 	}
 
 	function : ChatLongReply() ~ String {
@@ -502,8 +629,298 @@ class OpenAIFeaturesTest {
 		return "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ws2\",\"object\":\"response\",\"created_at\":1,\"model\":\"m\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"green\",\"annotations\":[]}]}]}}";
 	}
 
+	function : RealtimeOdd() ~ Int {
+		return @realtime_odd;
+	}
+
 	function : RealtimeFails() ~ Bool {
 		return @realtime_fails;
+	}
+
+	function : LiveOdd() ~ Int {
+		return @live_odd;
+	}
+
+	function : LiveOddStarted() ~ String {
+		events := ["{'type':'session.started','session':{'id':5}}", "{'type':'session.started','session':'live_1'}"];
+		return Q(events[@live_odd - 1]);
+	}
+
+	# text with ' for a double quote
+	function : Q(text : String) ~ String {
+		out := "";
+		each(i : text) {
+			c := text->Get(i);
+			if(c->As(Int) = 39) {
+				out->Append('"');
+			}
+			else {
+				out->Append(c);
+			};
+		};
+		return out;
+	}
+
+	# the events after response.create for the realtime modes above 3
+	function : RealtimeEvents() ~ String[] {
+		done := "{'type':'response.done','response':{'status':'completed','output':[]}}";
+		said := "{'type':'response.output_audio_transcript.delta','delta':'Hi'}";
+		events : String[];
+		if(@realtime_odd = 4) {
+			events := [said, "{'type':'response.done','response':{'status':'in_progress','output':[]}}"];
+		}
+		else if(@realtime_odd = 5) {
+			events := ["{'type':'response.output_text.delta','delta':5}", done];
+		}
+		else if(@realtime_odd = 6) {
+			events := ["{'type':'response.output_audio_transcript.delta','delta':true}", done];
+		}
+		else if(@realtime_odd = 8) {
+			events := ["{'type':'response.output_audio_transcript.delta','response_id':'resp_a','delta':'Hi'}",
+				"{'type':'response.output_audio_transcript.delta','response_id':'resp_b','delta':' there'}", done];
+		}
+		else if(@realtime_odd = 9) {
+			events := [said, "{'type':'response.done','response':{'status':'completed','output':'x'}}"];
+		}
+		else if(@realtime_odd = 10) {
+			events := ["{'type':'response.done','response':{'status':'completed','output':[{'type':'message','content':[{'type':'output_audio','transcript':'Hi'}]}]}}"];
+		}
+		else if(@realtime_odd = 11) {
+			events := [said, "{'type':5}", done];
+		}
+		else if(@realtime_odd = 12) {
+			events := [said, "{'error':{'message':'gateway down'}}", done];
+		}
+		else if(@realtime_odd = 13) {
+			events := [said, "{'type':'response.done','response':{'status':'completed','output':[{'type':'message','content':[{'type':'output_audio','transcript':'Hi there'}]}]}}"];
+		}
+		else if(@realtime_odd = 15) {
+			events := [said, "{'type':'response.done','response':{'status':'completed','output':[{'type':'message','content':'broken'}]}}"];
+		}
+		else if(@realtime_odd = 14) {
+			events := ["{'type':'response.output_audio.delta','delta':'YWI='}", "{'type':'response.done','response':{'status':'completed','output':[{'type':'message','content':[{'type':'output_audio','transcript':'Hello'}]}]}}"];
+		}
+		else {
+			# a whole reply, with the IDs and output a server sends and an event that is new
+			events := ["{'type':'rate_limits.updated','rate_limits':[]}",
+				"{'type':'response.output_audio_transcript.delta','response_id':'resp_a','item_id':'i1','delta':'Hi'}",
+				"{'type':'response.output_audio_transcript.done','response_id':'resp_a','transcript':'Hi'}",
+				"{'type':'response.done','response':{'id':'resp_a','status':'completed','output':[{'type':'message','content':[{'type':'output_audio','transcript':'Hi'}]}]}}"];
+		};
+
+		each(i : events) {
+			events[i] := Q(events[i]);
+		};
+		return events;
+	}
+
+	# a text delta, then the event of one fault; a whole end follows, for a fault that is not one
+	function : StreamFaultReply(index : Int) ~ String {
+		good := "{'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}";
+		head := "{'type':'response.completed','response':{'id':'r','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}],";
+		faults := ["%'status':'in_progress'}}", "%'status':'failed'}}", "%'status':5}}",
+			"%'status':'completed','error':{'message':'broke late'}}}",
+			"{'type':'response.incomplete','response':{'status':'completed','output':[]}}",
+			"{'type':'response.function_call_arguments.delta'}",
+			"{'type':'response.custom_tool_call_input.delta','delta':7}",
+			"{'type':3}",
+			"{'error':{'message':'gateway down'}}",
+			"{'type':'response.completed','response':{'status':'completed','output':[]}}",
+			"%'status':'completed','usage':[]}}",
+			"%'status':'cancelled'}}",
+			"{'type':'response.refusal.delta','delta':{}}",
+			"{'type':'keepalive'}\n\nevent: error\ndata: {'message':'Upstream generation failed'}",
+			"{'type':'keepalive'}\n\nevent: error\ndata: {'type':'upstream_timeout','error':{'message':'Gateway failed'}}",
+			"{'type':'keepalive'}\n\nevent: error\ndata: [DONE]",
+			"{'type':'keepalive'}\n\nevent: error",
+			"{'type':'keepalive'}\n\nevent: response.failed\ndata: {'type':'keepalive'}",
+			"{'type':'upstream_timeout','error':{'message':'Gateway failed'}}",
+			"{'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'parrot'}]}]}}",
+			"{'type':'keepalive'}\n\nevent: response.output_text.delta\ndata: {}",
+			"{'type':'keepalive'}\n\nevent: response.reasoning_summary_text.delta\ndata:",
+			"{'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{\\'city\\':\\'Cairo\\'}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'city\\':\\'Kyiv\\'}'}]}}",
+			"{'type':'response.completed','response':{'id':'r','status':'incomplete','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{'}]}}",
+			"{'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}",
+			"{'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc9','call_id':'c1','name':'weather','arguments':'{}'}]}}",
+			"{'type':'response.function_call_arguments.delta','delta':'{}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}",
+			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':''}}\n\ndata: {'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'delete','arguments':'{}'}]}}",
+			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':''}}\n\ndata: {'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c9','name':'weather','arguments':'{}'}]}}",
+			"{'type':'response.function_call_arguments.delta','delta':'{\\'a\\':1}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'a\\':2}'}]}}",
+			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':''}}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc2','call_id':'c2','name':'delete','arguments':'{}'}]}}",
+			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':''}}\n\ndata: {'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'delete','arguments':''}}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'delete','arguments':'{}'}]}}",
+			"{'type':'response.created','response':{'id':'r1','status':'in_progress'}}\n\ndata: {'type':'response.completed','response':{'id':'r2','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}",
+			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':''}}\n\ndata: {'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{}'}\n\ndata: {'type':'response.output_item.done','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'delete','arguments':'{}'}}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':'{}'}]}}",
+			"{'type':'response.output_item.done','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'city\\':\\'Cairo\\'}'}}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'city\\':\\'Kyiv\\'}'}]}}",
+			"{'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}\n\ndata: {'type':'response.completed','response':{'error':{'message':'Generation failed'}}}",
+			"{'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{\\'city\\':\\'Cairo\\'}'}\n\ndata: {'type':'response.function_call_arguments.done','item_id':'fc1','arguments':'{\\'city\\':\\'Kyiv\\'}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'city\\':\\'Cairo\\'}'}]}}",
+			"{'type':'response.function_call_arguments.done','item_id':'fc1'}",
+			"{'type':'response.function_call_arguments.done','item_id':'fc1','arguments':{}}",
+			"{'type':'response.output_item.added','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':''}}\n\ndata: {'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{}'}\n\ndata: {'type':'response.output_item.done','item':{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':'{\\'a\\':1}'}}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'preview','arguments':'{}'}]}}"];
+		fault := faults[index];
+		fault := Q(fault->ReplaceAll("%", head));
+		end := Q(good);
+		reply := StreamCutReply();
+		reply += "data: {$fault}\n\ndata: {$end}\n\n";
+		return reply;
+	}
+
+	# what a stream may rightly hold
+	function : StreamKeptReply(index : Int) ~ String {
+		done := "{'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}";
+		events := ["{'type':'response.completed','response':{'status':'incomplete','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}",
+			"{}",
+			"{'type':'response.something_new','delta':{}}",
+			"{'type':'response.completed','response':{'error':null,'output':[{'type':'message','content':[{'type':'output_text','text':'par'}]}]}}",
+			"{'type':'response.incomplete','response':{'status':'incomplete','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{'}]}}",
+			"{'type':'response.function_call_arguments.delta','item_id':'fc1','delta':'{\\'city\\':\\'Cairo\\'}'}\n\ndata: {'type':'response.completed','response':{'id':'r','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'par'}]},{'type':'function_call','id':'fc1','call_id':'c1','name':'weather','arguments':'{\\'city\\':\\'Cairo\\'}'}]}}"];
+		event := Q(events[index]);
+		end := Q(done);
+		reply := StreamCutReply();
+		reply += "data: {$event}\n\ndata: {$end}\n\n";
+		return reply;
+	}
+
+	# the chunks of one fault, as the data of each event
+	function : ChatFaultReply(index : Int) ~ String {
+		head := "{'id':'c','choices':[{'index':0,'delta':";
+		text := "%{'content':'A'}}]}"->ReplaceAll("%", head);
+		stop := "%{},'finish_reason':'stop'}]}"->ReplaceAll("%", head);
+		tools := "%{},'finish_reason':'tool_calls'}]}"->ReplaceAll("%", head);
+		call := "%{'tool_calls':[{'index':0,'id':'c1','function':{'name':'f','arguments':'{}'}}]}}]}"->ReplaceAll("%", head);
+
+		chunks : String[];
+		if(index = 0) {
+			chunks := [text, tools];
+		}
+		else if(index = 1) {
+			chunks := [call, "%{'tool_calls':[{'index':1,'id':'c1','function':{'name':'g','arguments':'{}'}}]}}]}", tools];
+		}
+		else if(index = 2) {
+			chunks := [text, "{'choices':[{'index':'1','delta':{'content':'B'}}]}", stop];
+		}
+		else if(index = 3) {
+			chunks := [text, "{'choices':[{'index':0.8,'delta':{'content':'B'}}]}", stop];
+		}
+		else if(index = 4) {
+			chunks := [call, "%{'tool_calls':[{'index':0.5,'function':{'arguments':''}}]}}]}", tools];
+		}
+		else if(index = 5) {
+			chunks := ["%{'tool_calls':[{'index':0,'id':'c1','type':'custom','function':{'name':'f','arguments':'{}'}}]}}]}", tools];
+		}
+		else if(index = 6) {
+			chunks := ["%{'tool_calls':[{'index':0,'id':'c1','type':123,'function':{'name':'f','arguments':'{}'}}]}}]}", tools];
+		}
+		else if(index = 7) {
+			chunks := [text, stop, text];
+		}
+		else if(index = 8) {
+			chunks := [text, stop, "%{},'finish_reason':'length'}]}"];
+		}
+		else if(index = 9) {
+			chunks := ["%{'function_call':{'name':'f','arguments':'{}'}}}]}", "%{},'finish_reason':'function_call'}]}"];
+		}
+		else if(index = 10) {
+			chunks := ["%{'role':'user','content':'A'}}]}", stop];
+		}
+		else if(index = 18) {
+			chunks := [text, stop, "{'choices':[]}\n\nevent: error\ndata: {'message':'Upstream generation failed'}"];
+		}
+		else if(index = 19) {
+			chunks := [text, stop, "{'choices':[]}\n\nevent: error\ndata: [DONE]"];
+		}
+		else if(index = 20) {
+			chunks := [text, stop, "{'choices':[]}\n\nevent: error"];
+		}
+		else if(index = 21) {
+			chunks := [text, stop, "{'choices':[]}\n\nevent: response.failed\ndata: {'choices':[]}"];
+		}
+		else if(index = 22) {
+			chunks := ["%{'tool_calls':[{'index':0,'id':'c1','function':{'name':'f','arguments':''}}]}}]}"->ReplaceAll("%", head), tools];
+		}
+		else if(index = 11) {
+			chunks := ["%{'role':123,'content':'A'}}]}", stop];
+		}
+		else if(index = 12) {
+			chunks := ["{'id':123,'choices':[{'index':0,'delta':{'content':'A'}}]}", stop];
+		}
+		else if(index = 13) {
+			chunks := [text, "{'choices':[],'usage':'x'}", stop];
+		}
+		else if(index = 14) {
+			chunks := [text, "{'choices':[],'usage':{'prompt_tokens':'4'}}", stop];
+		}
+		else if(index = 15) {
+			chunks := [text, stop, call];
+		}
+		else if(index = 16) {
+			chunks := ["{'created':'now','choices':[{'index':0,'delta':{'content':'A'}}]}", stop];
+		}
+		else if(index = 23) {
+			# a call split across two completions
+			chunks := ["{'id':'A','choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'id':'c1','function':{'name':'pay','arguments':'{\\'amount\\':'}}]}}]}", "{'id':'B','choices':[{'index':0,'delta':{'tool_calls':[{'index':0,'function':{'arguments':'100}'}}]},'finish_reason':'tool_calls'}]}"];
+		}
+		else {
+			# the older call, with a finish reason that does not say so
+			chunks := ["%{'function_call':{'name':'f','arguments':'{}'}}}]}", stop];
+		};
+
+		each(i : chunks) {
+			chunk := chunks[i];
+			chunks[i] := chunk->ReplaceAll("%", head);
+		};
+		return Events(chunks);
+	}
+
+	# chunks a provider or a gateway may rightly send
+	function : ChatKeptReply(index : Int) ~ String {
+		head := "{'id':'c','model':'m','choices':[{'index':0,'delta':";
+		text := "%{'content':'A'}}]}"->ReplaceAll("%", head);
+		stop := "%{},'finish_reason':'stop'}]}"->ReplaceAll("%", head);
+
+		chunks : String[];
+		if(index = 0) {
+			# a content filter's first chunk, with nothing in it yet
+			chunks := ["{'id':'','object':'','created':0,'model':'','choices':[],'prompt_filter_results':[]}", text, stop];
+		}
+		else if(index = 1) {
+			# a gateway's usage chunk repeats the finish reason over an empty delta
+			chunks := [text, stop, "%{'role':'assistant','content':''},'finish_reason':'stop'}],'usage':{'prompt_tokens':1,'completion_tokens':1,'total_tokens':2,'cost':0.1}}"];
+		}
+		else if(index = 2) {
+			chunks := [text, stop, "%{},'finish_reason':'content_filter'}]}"];
+		}
+		else if(index = 3) {
+			chunks := ["{'id':'c','model':'m','choices':[{'delta':{'role':'','content':'A','function_call':null,'tool_calls':null}}]}", stop];
+		}
+		else {
+			chunks := ["{'id':'c','model':'m','choices':null}", "%null}]}", text, stop];
+		};
+
+		each(i : chunks) {
+			chunk := chunks[i];
+			chunks[i] := chunk->ReplaceAll("%", head);
+		};
+		return Events(chunks);
+	}
+
+	function : Events(chunks : String[]) ~ String {
+		reply := "";
+		each(i : chunks) {
+			chunk := Q(chunks[i]);
+			reply += "data: {$chunk}\n\n";
+		};
+		reply += "data: [DONE]\n\n";
+		return reply;
+	}
+
+	# the one- or two-digit number that follows a marker in a request
+	function : Numbered(body : String, marker : String) ~ Int {
+		at := body->Find(marker) + marker->Size();
+		digits := body->SubString(at, 2);
+		if(<>digits->Get(1)->IsDigit()) {
+			digits := body->SubString(at, 1);
+		};
+		return digits->ToInt();
 	}
 
 	function : Upgraded(request : MockRequest) ~ Nil {
@@ -525,7 +942,27 @@ class OpenAIFeaturesTest {
 			return MockReply->New(400, "{\"error\":{\"message\":\"Only one of conversation and previous_response_id may be used\",\"code\":\"invalid_request\"}}");
 		};
 
+		# a gateway that sends the key back in a JSON reply that has other quotes in it (gate 77): the key is
+		# spelled with an escape in a value, plain in a list and as a name
+		if(body->Find("echo-quoted") > -1) {
+			auth := request->GetHeader("authorization");
+			key := auth->SubString(7, auth->Size() - 7);
+			spelled := key->SubString(3) + "\\u0064" + key->SubString(4, key->Size() - 4);
+			status := body->Find("echo-quoted-refused") > -1 ? 403 : 200;
+			echoed := "{\"text\":\"He said \\\"hello\\\". {$spelled}\",\"list\":[\"{$key}\",{\"{$key}\":1}],\"url\":\"https://h.example/i?key={$key}&q=1\"}";
+			if(status = 403) {
+				echoed := "{\"error\":{\"message\":\"bad \\\"key\\\" {$spelled} at https://h.example/i?api_key={$key}&q=1\",\"code\":\"{$spelled}\"}}";
+			};
+			return MockReply->New(status, echoed);
+		};
+
 		if(path->Equals("/v1/responses")) {
+			if(body->Find("m-code-key") > -1) {
+				return MockReply->New(400, "{\"error\":{\"message\":\"Invalid request\",\"code\":\"sk-code-5Rt8w1\"}}");
+			};
+			if(body->Find("m-echo-key") > -1) {
+				return MockReply->New(401, "{\"error\":{\"message\":\"Incorrect API key provided: sk-echo-7Qp2x9\",\"code\":\"invalid_api_key\"}}");
+			};
 			if(body->Find("m-retry") > -1) {
 				@attempts += 1;
 				if(@attempts = 1) {
@@ -541,6 +978,36 @@ class OpenAIFeaturesTest {
 				@attempts += 1;
 				return MockReply->New(429, "{\"error\":{\"message\":\"Come back later\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 3600");
 			};
+			if(body->Find("m-zeros") > -1) {
+				@attempts += 1;
+				if(@attempts = 1) {
+					return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 0000000000");
+				};
+				return MockReply->New(200, OkReply());
+			};
+			if(body->Find("m-list") > -1) {
+				@attempts += 1;
+				return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 0, 120");
+			};
+			if(body->Find("m-twice") > -1) {
+				@attempts += 1;
+				return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 120\r\nRetry-After: 0");
+			};
+			if(body->Find("m-part") > -1) {
+				@attempts += 1;
+				if(@attempts = 1) {
+					return MockReply->New(429, "{\"error\":{\"message\":\"Slow down\",\"code\":\"rate_limit_exceeded\"}}")->SetHeader("Retry-After: 0.5");
+				};
+				return MockReply->New(200, OkReply());
+			};
+			if(body->Find("m-date") > -1) {
+				@attempts += 1;
+				return MockReply->New(503, "{\"error\":{\"message\":\"Later\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: Wed, 21 Oct 2037 07:28:00 GMT");
+			};
+			if(body->Find("m-huge") > -1) {
+				@attempts += 1;
+				return MockReply->New(503, "{\"error\":{\"message\":\"Later\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: 18446744073709552");
+			};
 			if(body->Find("m-overload") > -1) {
 				@attempts += 1;
 				return MockReply->New(503, "{\"error\":{\"message\":\"Overloaded\",\"code\":\"slow_down\"}}")->SetHeader("Retry-After: 0");
@@ -555,11 +1022,25 @@ class OpenAIFeaturesTest {
 				return MockReply->New(200, QueuedReply());
 			};
 			if(body->Find("\"stream\":true") > -1) {
+				if(body->Find("m-s-fault-") > -1) {
+					return MockReply->New(200, "text/event-stream", StreamFaultReply(Numbered(body, "m-s-fault-")));
+				};
+				if(body->Find("m-s-kept-") > -1) {
+					return MockReply->New(200, "text/event-stream", StreamKeptReply(Numbered(body, "m-s-kept-")));
+				};
+				if(body->Find("m-s-header") > -1) {
+					auth := request->GetHeader("authorization");
+					return MockReply->New(200, "text/event-stream", StreamReply())->SetHeader("X-Debug-Authorization: {$auth}");
+				};
 				if(body->Find("m-s-fail") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamFailReply());
 				};
 				if(body->Find("m-s-bad") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamBadReply());
+				};
+				if(body->Find("m-s-shape-") > -1) {
+					at := body->Find("m-s-shape-") + 10;
+					return MockReply->New(200, "text/event-stream", StreamShapeReply(body->SubString(at, 1)->ToInt()));
 				};
 				if(body->Find("m-s-cut") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamCutReply());
@@ -569,6 +1050,14 @@ class OpenAIFeaturesTest {
 				};
 				if(body->Find("m-s-error") > -1) {
 					return MockReply->New(200, "text/event-stream", StreamErrorReply());
+				};
+				if(body->Find("m-s-echo") > -1) {
+					return MockReply->New(200, "text/event-stream",
+						"event: error\ndata: {\"type\":\"error\",\"code\":\"x\",\"message\":\"refused sk-stream-2Mn7c4\",\"param\":null}\n\n");
+				};
+				if(body->Find("m-s-torn") > -1) {
+					return MockReply->New(200, "text/event-stream",
+						"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":{}}]}]}}\n\n");
 				};
 				if(body->Find("m-s-denied") > -1) {
 					return MockReply->New(401, "{\"error\":{\"message\":\"Bad key\"}}");
@@ -589,17 +1078,36 @@ class OpenAIFeaturesTest {
 			return MockReply->New(200, CancelledReply());
 		};
 
+		if(path->Equals("/v1/conversations/conv_kept") & verb->Equals("DELETE")) {
+			return MockReply->New(200, "{\"id\":\"conv_kept\",\"object\":\"conversation.deleted\",\"deleted\":false}");
+		};
 		if(path->StartsWith("/v1/conversations")) {
 			if(path->EndsWith("/items")) {
 				return MockReply->New(200, ItemsReply());
+			};
+			if(verb->Equals("DELETE") & path->Find("/items/") < 0) {
+				return MockReply->New(200, "{\"id\":\"conv_1\",\"object\":\"conversation.deleted\",\"deleted\":true}");
 			};
 			return MockReply->New(200, ConversationReply());
 		};
 
 		if(path->Equals("/v1/chat/completions")) {
 			if(body->Find("\"stream\":true") > -1) {
+				if(body->Find("m-c-fault-") > -1) {
+					return MockReply->New(200, "text/event-stream", ChatFaultReply(Numbered(body, "m-c-fault-")));
+				};
+				if(body->Find("m-c-kept-") > -1) {
+					return MockReply->New(200, "text/event-stream", ChatKeptReply(Numbered(body, "m-c-kept-")));
+				};
 				if(body->Find("m-c-bad") > -1) {
 					return MockReply->New(200, "text/event-stream", ChatBadReply());
+				};
+				if(body->Find("m-c-shape-") > -1) {
+					at := body->Find("m-c-shape-") + 10;
+					return MockReply->New(200, "text/event-stream", ChatShapeReply(Numbered(body, "m-c-shape-")));
+				};
+				if(body->Find("m-c-audio-") > -1) {
+					return MockReply->New(200, "text/event-stream", ChatAudioReply(body->Find("m-c-audio-late") > -1));
 				};
 				if(body->Find("m-c-long") > -1) {
 					return MockReply->New(200, "text/event-stream", ChatLongReply());
@@ -609,6 +1117,68 @@ class OpenAIFeaturesTest {
 			return MockReply->New(200, ChatReply());
 		};
 
+		# an upload and a delete answered with an error under a success status
+		if(body->Find("error-200-upload") > -1) {
+			return MockReply->New(200, "{\"error\":{\"message\":\"the upload was not kept\"}}");
+		};
+		if(path->Equals("/v1/responses/resp_kept") & verb->Equals("DELETE")) {
+			return MockReply->New(200, "{\"id\":\"resp_kept\",\"object\":\"response\",\"deleted\":false}");
+		};
+		if(path->Equals("/v1/responses/resp_zero") & verb->Equals("DELETE")) {
+			return MockReply->New(200, "{\"id\":\"resp_zero\",\"object\":\"response\",\"deleted\":0}");
+		};
+		if(path->Equals("/v1/responses/resp_blank") & verb->Equals("DELETE")) {
+			return MockReply->New(200, "");
+		};
+		if(path->Equals("/v1/responses/resp_err")) {
+			return MockReply->New(200, "{\"error\":{\"message\":\"it was not deleted\"}}");
+		};
+
+		# a gateway that sends the key back, in a header and in the body
+		if(body->Find("echo-key") > -1) {
+			auth := request->GetHeader("authorization");
+			key := auth->SubString(7, auth->Size() - 7);
+			status := body->Find("echo-key-refused") > -1 ? 403 : 200;
+			echoed := "{\"text\":\"{$key}\",\"data\":[{\"url\":\"https://example.com/i?key={$key}\"}]}";
+			return MockReply->New(status, echoed)->SetHeader("X-Debug-Authorization: {$auth}");
+		};
+
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-error") > -1) {
+			return MockReply->New(200, "{\"error\":{\"message\":\"transcription failed\"}}");
+		};
+		if(path->Equals("/v1/audio/speech") & body->Find("m-said-error") > -1) {
+			return MockReply->New(200, "audio/mpeg", "{\"error\":{\"message\":\"speech failed\"}}");
+		};
+		if(path->Equals("/v1/audio/speech") & body->Find("m-said-key") > -1) {
+			return MockReply->New(200, "audio/mpeg", "  {\"error\":{\"message\":\"Rejected qa-token-12345\"}}");
+		};
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-key") > -1) {
+			return MockReply->New(200, "text/plain", "{\"error\":{\"message\":\"Rejected qa-token-12345\"}}");
+		};
+		if(path->Equals("/v1/audio/speech") & body->Find("m-said-word") > -1) {
+			return MockReply->New(200, "audio/mpeg", "{\"error\":{\"message\":\"Rejected error\"}}");
+		};
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-word") > -1) {
+			return MockReply->New(200, "text/plain", "{\"\\u0065rror\":{\"message\":\"Rejected error\"}}");
+		};
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-twice") > -1) {
+			return MockReply->New(200, "text/plain", "{\"error\":{\"message\":\"Rejected q7z\"},\"request_id\":\"a\",\"request_id\":\"b\"}");
+		};
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-said-empty") > -1) {
+			return MockReply->New(200, "text/plain", "The bottle is EMPTY.");
+		};
+		if(path->Equals("/v1/audio/speech") & body->Find("m-said-quiet") > -1) {
+			return MockReply->New(200, "audio/mpeg", "{\"status\":\"queued\"}");
+		};
+		if(path->Equals("/v1/audio/speech") & body->Find("m-said-json") > -1) {
+			return MockReply->New(200, "{\"status\":\"queued\"}");
+		};
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-bad-text") > -1) {
+			return MockReply->New(200, "text/plain", "hello ~ there")->SetBadByte();
+		};
+		if(path->Equals("/v1/audio/transcriptions") & body->Find("m-good-text") > -1) {
+			return MockReply->New(200, "text/plain", "hello there");
+		};
 		if(path->Equals("/v1/audio/transcriptions")) {
 			return MockReply->New(200, TranscriptReply());
 		};
@@ -913,6 +1483,48 @@ class OpenAIFeaturesTest {
 		Check("and not waited for", @attempts = 1 & EndPoint->GetRetryAfter() = 3600);
 
 		@attempts := 0;
+		response := ResponseRequest->New("m-zeros", "x")->Send("test-key");
+		Check("a wait written with leading zeros is its number", response <> Nil & @attempts = 2 & EndPoint->GetRetryAfter() = -1);
+
+		@attempts := 0;
+		Check("two waits in one header are Nil", ResponseRequest->New("m-list", "x")->Send("test-key") = Nil);
+		Check("and neither is taken", @attempts = 1 & EndPoint->GetRetryAfter() = -1);
+		@attempts := 0;
+		Check("so are two headers", ResponseRequest->New("m-twice", "x")->Send("test-key") = Nil);
+		Check("and the later one is not taken alone", @attempts = 1);
+		@attempts := 0;
+		response := ResponseRequest->New("m-part", "x")->Send("test-key");
+		Check("a wait with a fraction is waited for", response <> Nil & @attempts = 2);
+
+		# a part of a second is a part of a second, under a cap shorter than one
+		EndPoint->SetMaxRetryDelay(750);
+		@attempts := 0;
+		response := ResponseRequest->New("m-part", "x")->Send("test-key");
+		Check("half a second fits a cap of 750 milliseconds", response <> Nil & @attempts = 2);
+		headers := Collection.Hash->New()<String, String>;
+		headers->Insert("retry-after", "0.5");
+		Check("and is half a second", EndPoint->RetryDelay(429, 0, Nil, headers) = 500);
+		headers := Collection.Hash->New()<String, String>;
+		headers->Insert("retry-after", "0.0005");
+		Check("less than a millisecond is one", EndPoint->RetryDelay(429, 0, Nil, headers) = 1);
+		EndPoint->SetMaxRetryDelay(60000);
+
+		# a wait that cannot be measured, or is past the cap, is not cut short
+		@attempts := 0;
+		Check("a wait given as a date is Nil", ResponseRequest->New("m-date", "x")->Send("test-key") = Nil);
+		Check("and is not sent early", @attempts = 1);
+		@attempts := 0;
+		Check("a wait too large to count in milliseconds is Nil", ResponseRequest->New("m-huge", "x")->Send("test-key") = Nil);
+		Check("and is not sent again", @attempts = 1);
+
+		# a key that spells the wait: the header is struck for the caller, and still obeyed
+		@attempts := 0;
+		Check("a wait that spells the key is Nil", ResponseRequest->New("m-wait", "x")->Send("3600") = Nil);
+		Check("and is not sent again either", @attempts = 1);
+		@attempts := 0;
+		Check("nor is a stream", ResponseRequest->New("m-wait", "x")->Stream("3600") = Nil & @attempts = 1);
+
+		@attempts := 0;
 		ResponseRequest->New("m-overload", "x")->Send("test-key");
 		Check("a 503 is retried twice", @attempts = 3 & EndPoint->GetLastStatusCode() = 503);
 
@@ -964,6 +1576,12 @@ class OpenAIFeaturesTest {
 		Check("and says so", Has(EndPoint->GetLastError(), "ended before"));
 		Check("with no reason added", Same(EndPoint->GetLastError(), "The stream ended before the response was complete"));
 
+		each(i : 7) {
+			stream := ResponseRequest->New("m-s-shape-{$i}", "x")->Stream("test-key");
+			Check("a stream event without what it must carry fails: {$i}", stream <> Nil & stream->GetResponse() = Nil &
+				stream->IsFailed() & Has(EndPoint->GetLastError(), "Unable to parse"));
+		};
+
 		stream := ResponseRequest->New("m-s-long", "x")->Stream("test-key");
 		Check("a stream the reader cuts off has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
 		Check("says it was not finished", Has(EndPoint->GetLastError(), "ended before the response was complete"));
@@ -972,8 +1590,103 @@ class OpenAIFeaturesTest {
 		stream := ResponseRequest->New("m-s-error", "x")->Stream("test-key");
 		Check("an error event fails the stream", stream <> Nil & stream->GetResponse() = Nil & Same(EndPoint->GetLastError(), "Bad stream"));
 
+		stream := ResponseRequest->New("m-s-echo", "x")->Stream("sk-stream-2Mn7c4");
+		Check("a stream error that quotes the key is struck", stream <> Nil & stream->GetResponse() = Nil &
+			Has(EndPoint->GetLastError(), "[redacted]") & <>Has(EndPoint->GetLastError(), "sk-stream-2Mn7c4"));
+
+		stream := ResponseRequest->New("m-s-torn", "x")->Stream("test-key");
+		Check("a finished reply with a piece that cannot be read fails the stream", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
+
 		Check("a refused stream is Nil", ResponseRequest->New("m-s-denied", "x")->Stream("test-key") = Nil);
 		Check("with the status", Same(EndPoint->GetLastError(), "HTTP 401") & EndPoint->GetLastStatusCode() = 401);
+	}
+
+	# replies that cannot stand, and ones that must
+	function : TestFaults() ~ Nil {
+		"-- streamed replies that are not whole --"->PrintLine();
+		each(i : 40) {
+			EndPoint->SetLastError(Nil);
+			stream := ResponseRequest->New("m-s-fault-{$i}", "x")->Stream("test-key");
+			Check("a response stream with fault {$i} has no response", stream <> Nil & stream->GetResponse() = Nil & stream->IsFailed());
+		};
+		each(i : 6) {
+			stream := ResponseRequest->New("m-s-kept-{$i}", "x")->Stream("test-key");
+			response := stream = Nil ? Nil : stream->GetResponse();
+			if(i = 1 | i = 2) {
+				Check("a response stream of kind {$i} is read", response <> Nil & Same(response->GetText(), "par"));
+			}
+			else {
+				# a second event that ends the response is not one that may follow the end of the first
+				Check("a response stream of kind {$i} that ends twice fails", stream <> Nil & response = Nil & stream->IsFailed());
+			};
+		};
+
+		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := JsonParser->TextToElement("[]");
+		# the audio of a reply is kept, joined from its pieces
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-audio-whole", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		completion := chat = Nil ? Nil : chat->GetCompletion();
+		Check("a chat stream with audio is read", completion <> Nil & chat <> Nil & <>chat->IsFailed());
+		if(completion <> Nil) {
+			message := completion->GetFirstChoice()->GetMessageJson();
+			audio := message->Get("audio");
+			Check("its audio is kept", audio <> Nil);
+			if(audio <> Nil) {
+				Check("with its id", Same(audio->Get("id")->GetString(), "audio_1"));
+				Check("and its bytes joined", Same(audio->Get("data")->GetString(), "AAAABBBB"));
+				Check("and its transcript joined", Same(audio->Get("transcript")->GetString(), "Hello"));
+				Check("and when it expires", audio->Get("expires_at")->GetInt() = 99);
+			};
+		};
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-audio-late", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		Check("audio after the finish reason fails the stream", chat <> Nil & chat->GetCompletion() = Nil & chat->IsFailed());
+		each(i : 24) {
+			EndPoint->SetLastError(Nil);
+			chat := Completion->StreamWithTools("m-c-fault-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			Check("a chat stream with fault {$i} has no completion", chat <> Nil & chat->GetCompletion() = Nil & chat->IsFailed() &
+				EndPoint->GetLastError() <> Nil);
+		};
+		each(i : 5) {
+			chat := Completion->StreamWithTools("m-c-kept-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			completion := chat = Nil ? Nil : chat->GetCompletion();
+			Check("a chat stream of kind {$i} is read", completion <> Nil & Same(completion->GetFirstChoice()->GetMessage()->GetSecond(), "A"));
+			if(i = 0) {
+				Check("with the first real ID and model", completion <> Nil & Same(completion->GetId(), "c") & Same(completion->GetModel(), "m"));
+			};
+		};
+	}
+
+	# a gateway that hands the key back with an upload, or in a header
+	function : TestEchoedKey() ~ Nil {
+		"-- a key sent back to its sender --"->PrintLine();
+		key := "sk-upload-9Xw4Lm2Q";
+		made := API.OpenAI.File->Create("echo-key.txt", "x"->ToByteArray(), key);
+		header := EndPoint->GetResponseHeader("x-debug-authorization");
+		Check("a header of a reply that worked is struck", made & Has(header, "[redacted]") & <>Has(header, key));
+
+		made := API.OpenAI.File->Create("echo-key-refused.txt", "x"->ToByteArray(), key);
+		header := EndPoint->GetResponseHeader("x-debug-authorization");
+		Check("so is a header of a refusal", <>made & Has(header, "[redacted]") & <>Has(header, key));
+
+		stream := ResponseRequest->New("m-s-header", "x")->Stream(key);
+		header := EndPoint->GetResponseHeader("x-debug-authorization");
+		Check("so is a header of a stream", stream <> Nil & Has(header, "[redacted]") & <>Has(header, key));
+		if(stream <> Nil) {
+			stream->GetResponse();
+		};
+
+		image := Image->Edit("echo-key.png", "png"->ToByteArray(), "x", key);
+		url : String;
+		if(image <> Nil & image->GetUrls()->Size() = 1) {
+			url := image->GetUrls()[0]->ToString();
+		};
+		Check("an edited image's URL is struck", url <> Nil & <>Has(url, key));
+		Check("and the reply as received", image <> Nil & <>Has(image->GetJson()->ToString(), key));
+
+		text := Transcription->Transcribe("echo-key.wav", "pcm"->ToByteArray(), "gpt-transcribe", key);
+		Check("a transcript is struck", text <> Nil & <>Has(text, key));
 	}
 
 	function : TestStored() ~ Nil {
@@ -992,6 +1705,18 @@ class OpenAIFeaturesTest {
 		Check("Cancel", cancelled <> Nil & Same(cancelled->GetStatus(), "cancelled"));
 		Check("Delete", API.OpenAI.Responses.Response->Delete("resp_bg", "test-key"));
 		Sends("DELETE", "/v1/responses/resp_bg");
+		deleted := API.OpenAI.Responses.Response->Delete("resp_err", "test-key");
+		Check("a delete answered with an error", <>deleted);
+		deleted := API.OpenAI.Responses.Response->Delete("resp_kept", "test-key");
+		Check("a delete the server says it did not do", <>deleted);
+		deleted := API.OpenAI.Responses.Conversations->Delete("conv_kept", "test-key");
+		Check("and a conversation's", <>deleted);
+		deleted := API.OpenAI.Responses.Response->Delete("resp_zero", "test-key");
+		Check("a delete answered with a number for the flag", <>deleted);
+		deleted := API.OpenAI.Responses.Response->Delete("resp_blank", "test-key");
+		Check("a delete answered with nothing", <>deleted);
+		uploaded := API.OpenAI.File->Create("error-200-upload.txt", "assistants", "x"->ToByteArray(), "test-key");
+		Check("an upload answered with an error", <>uploaded);
 
 		items := Vector->New()<JsonElement>;
 		items->AddBack(ResponseRequest->MessageItem("user", "My name is Ada"));
@@ -1067,7 +1792,53 @@ class OpenAIFeaturesTest {
 		if(body->Find("m-c-done-") > -1) {
 			return ChatStreamReply();
 		};
+		# a finish reason, then an event the body ends in the middle of (no blank line after it),
+		# or a whole one: -err and -errcut (the last line with no line ending) are errors, -errend
+		# is an error with its blank line, -plain and -ping are not errors
+		if(body->Find("m-c-pend-") > -1) {
+			return "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n" + PendingTail(body);
+		};
+		if(body->Find("m-r-pend-") > -1) {
+			return StreamReply() + PendingTail(body);
+		};
 		return Nil;
+	}
+
+	function : PendingTail(body : String) ~ String {
+		late := "{\"error\":{\"message\":\"late failure\"}}";
+		if(body->Find("-errcut") > -1) {
+			return "event: error\ndata: {$late}";
+		};
+		if(body->Find("-errend") > -1) {
+			return "event: error\ndata: {$late}\n\n";
+		};
+		if(body->Find("-err") > -1) {
+			return "event: error\ndata: {$late}\n";
+		};
+		if(body->Find("-plain") > -1) {
+			return "data: {\"choices\":[]}\n";
+		};
+		# an event the body ends inside of is judged as the end of a reply is: not JSON, JSON cut
+		# short, and text are refused, as they are with their blank line
+		if(body->Find("-badcut") > -1) {
+			return "data: {not json}";
+		};
+		if(body->Find("-badend") > -1) {
+			return "data: {not json}\n\n";
+		};
+		if(body->Find("-bad") > -1) {
+			return "data: {not json}\n";
+		};
+		if(body->Find("-trunc") > -1) {
+			return "data: {\"choices\":[{\"delta\":\n";
+		};
+		if(body->Find("-text") > -1) {
+			return "Bad Gateway\n";
+		};
+		if(body->Find("-whole") > -1) {
+			return "data: {\"choices\":[]}";
+		};
+		return "event: ping\ndata: {}\n";
 	}
 
 	# a body cut, or kept open, after the event that completes the reply
@@ -1083,7 +1854,29 @@ class OpenAIFeaturesTest {
 		timer := System.Time.Timer->New(true);
 		response := stream = Nil ? Nil : stream->GetResponse();
 		Check("response.completed, then kept open: a response", response <> Nil);
-		Check("response.completed, then kept open: let go", timer->GetElapsedTime() < 5.0);
+		Check("response.completed, then kept open: let go", timer->GetElapsedTime() < 2.0);
+
+		# the end of a framed body comes 2.6 s after response.completed: waited for, and an error
+		# event or a cut in it is seen
+		EndPoint->SetLastError(Nil);
+		stream := ResponseRequest->New("m-r-done-late-ok", "x")->Stream("test-key");
+		timer := System.Time.Timer->New(true);
+		response := stream = Nil ? Nil : stream->GetResponse();
+		Check("response.completed, a whole tail 2.6 s late: a response", response <> Nil & timer->GetElapsedTime() > 2.0);
+
+		EndPoint->SetLastError(Nil);
+		stream := ResponseRequest->New("m-r-done-late-err", "x")->Stream("test-key");
+		timer := System.Time.Timer->New(true);
+		response := stream = Nil ? Nil : stream->GetResponse();
+		Check("response.completed, an error event 2.6 s late: no response", stream <> Nil & response = Nil & timer->GetElapsedTime() > 2.0);
+		Check("response.completed, an error event 2.6 s late: says so", Has(EndPoint->GetLastError(), "error after the end"));
+
+		EndPoint->SetLastError(Nil);
+		stream := ResponseRequest->New("m-r-done-late-cut", "x")->Stream("test-key");
+		timer := System.Time.Timer->New(true);
+		response := stream = Nil ? Nil : stream->GetResponse();
+		Check("response.completed, a cut 2.6 s late: no response", stream <> Nil & response = Nil & timer->GetElapsedTime() > 2.0);
+		Check("response.completed, a cut 2.6 s late: says why", Has(EndPoint->GetLastError(), "Content-Length"));
 
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
 		tools := JsonParser->TextToElement("[]");
@@ -1097,7 +1890,24 @@ class OpenAIFeaturesTest {
 		timer := System.Time.Timer->New(true);
 		completion := chat = Nil ? Nil : chat->GetCompletion();
 		Check("[DONE], then kept open: a completion", completion <> Nil);
-		Check("[DONE], then kept open: let go", timer->GetElapsedTime() < 5.0);
+		Check("[DONE], then kept open: let go", timer->GetElapsedTime() < 2.0);
+
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-done-late-ok", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		timer := System.Time.Timer->New(true);
+		completion := chat = Nil ? Nil : chat->GetCompletion();
+		Check("[DONE], a whole tail 2.6 s late: a completion", completion <> Nil & timer->GetElapsedTime() > 2.0);
+
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-done-late-err", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		completion := chat = Nil ? Nil : chat->GetCompletion();
+		Check("[DONE], an error event 2.6 s late: no completion", chat <> Nil & completion = Nil & chat->IsFailed());
+
+		EndPoint->SetLastError(Nil);
+		chat := Completion->StreamWithTools("m-c-done-late-cut", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		completion := chat = Nil ? Nil : chat->GetCompletion();
+		Check("[DONE], a cut 2.6 s late: no completion", chat <> Nil & completion = Nil & chat->IsFailed());
+		Check("[DONE], a cut 2.6 s late: says why", Has(EndPoint->GetLastError(), "Content-Length"));
 
 		chat := Completion->StreamWithTools("m-c-done-open", messages, tools, -1, ReasoningEffort->NA, "test-key");
 		text := chat <> Nil & chat->HasNext() ? chat->Next() : Nil;
@@ -1115,6 +1925,36 @@ class OpenAIFeaturesTest {
 		Check("a finish reason, then only keep-alives: let go", timer->GetElapsedTime() < 5.0);
 	}
 
+	# an event the body ends in the middle of: an error one fails the reply, as it does with its
+	# blank line; one that is not an error is dropped
+	function : TestPendingEvent() ~ Nil {
+		"-- an event the body ends in the middle of --"->PrintLine();
+		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
+		tools := JsonParser->TextToElement("[]");
+		cases := ["err", "errcut", "errend", "plain", "ping", "bad", "badcut", "badend", "trunc", "text", "whole"];
+		each(i : cases) {
+			kind := cases[i];
+			# a "plain" or "whole" event is well formed but no event that may follow the end of a reply (a
+			# chunk with empty choices is the usage trailer only when it carries the usage)
+			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc") | kind->Equals("text") | kind->Equals("plain") | kind->Equals("whole");
+			chat_word := fails ? "no completion" : "a completion";
+			response_word := fails ? "no response" : "a response";
+
+			EndPoint->SetLastError(Nil);
+			chat := Completion->StreamWithTools("m-c-pend-{$kind}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			completion := chat = Nil ? Nil : chat->GetCompletion();
+			Check("chat, finish reason then {$kind}: {$chat_word}", chat <> Nil & (fails ? completion = Nil & chat->IsFailed() : completion <> Nil));
+			if(fails) {
+				Check("chat, finish reason then {$kind}: an error is set", EndPoint->GetLastError() <> Nil);
+			};
+
+			EndPoint->SetLastError(Nil);
+			stream := ResponseRequest->New("m-r-pend-{$kind}", "x")->Stream("test-key");
+			response := stream = Nil ? Nil : stream->GetResponse();
+			Check("responses, completed then {$kind}: {$response_word}", stream <> Nil & (fails ? response = Nil : response <> Nil));
+		};
+	}
+
 	function : TestChatCutOff() ~ Nil {
 		"-- a chat stream the reader cuts off --"->PrintLine();
 		messages := JsonParser->TextToElement("[{\"role\":\"user\",\"content\":\"hi\"}]");
@@ -1127,6 +1967,80 @@ class OpenAIFeaturesTest {
 		bad := Completion->StreamWithTools("m-c-bad", messages, tools, -1, ReasoningEffort->NA, "test-key");
 		Check("a chunk that is not JSON fails the chat stream", bad <> Nil & bad->GetCompletion() = Nil & bad->IsFailed());
 		Check("and the chat error says so", Has(EndPoint->GetLastError(), "not a JSON object"));
+
+		# a later piece may repeat an empty id and name
+		repeated := Completion->StreamWithTools("m-c-shape-9", messages, tools, -1, ReasoningEffort->NA, "test-key");
+		completion := repeated = Nil ? Nil : repeated->GetCompletion();
+		named := completion <> Nil & completion->GetFirstChoice()->GetToolCalls()->Size() = 1;
+		if(named) {
+			call := completion->GetFirstChoice()->GetToolCalls()->Get(0);
+			named := Same(call->GetName(), "pay") & Same(call->GetId(), "c1");
+		};
+		Check("an empty id and name leave the call as it was", named);
+
+		EndPoint->SetLastError(Nil);
+		Check("a refused key: no response", ResponseRequest->New("m-echo-key", "x")->Send("sk-echo-7Qp2x9") = Nil);
+		quoted := EndPoint->GetLastError();
+		Check("the key sent with a call is struck from its error",
+			quoted <> Nil & quoted->Has("[redacted]") & quoted->Find("sk-echo-7Qp2x9") < 0);
+
+		ResponseRequest->New("m-code-key", "x")->Send("sk-code-5Rt8w1");
+		code := EndPoint->GetLastErrorCode();
+		Check("a key sent back as the error's code is struck", code <> Nil & code->Find("sk-code-5Rt8w1") < 0);
+
+		# a reply that is JSON stays JSON when it quotes the key, however it spells it (gate 77)
+		audio_bytes := "pcm"->ToByteArray();
+		eq_key := "abcdefghijkl";
+		eq_reply := Transcription->TranscribeJson("a.wav", audio_bytes, "m-echo-quoted", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), eq_key);
+		Check("a transcript that quotes the key is still a reply", eq_reply <> Nil);
+		if(eq_reply <> Nil) {
+			Check("and its text", Same(At(eq_reply, "text"), "He said \"hello\". [redacted]"));
+			Check("and a list in it", Same(At(eq_reply, "list/0"), "[redacted]"));
+			Check("and the address in it has no key parameter", At(eq_reply, "url") <> Nil & At(eq_reply, "url")->Find(eq_key) < 0);
+			Check("and the name that was the key", eq_reply->Get("list")->Get(1)->Get("[redacted]") <> Nil);
+		};
+		EndPoint->SetLastError(Nil);
+		eq_refused := Transcription->TranscribeJson("a.wav", audio_bytes, "m-echo-quoted-refused", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), eq_key);
+		eq_error := EndPoint->GetLastError();
+		Check("a refusal that quotes the key says so without it", eq_refused = Nil & eq_error <> Nil & eq_error->Find(eq_key) < 0 & eq_error->Has("[redacted]"));
+		Check("and keeps the address without its key parameter", eq_error <> Nil & eq_error->Has("api_key=[redacted]"));
+		Check("and the code of it", EndPoint->GetLastErrorCode() = Nil | Has(EndPoint->GetLastErrorCode(), "[redacted]"));
+
+		# with the log on, nothing it prints holds the key, in a body or in an address
+		EndPoint->SetDebug(true);
+		EndPoint->CaptureDebug(true);
+		Transcription->TranscribeJson("a.wav", audio_bytes, "m-echo-quoted", "A call", Strings("Objeck", "obc"), Strings("en", "fr"), eq_key);
+		eq_log := EndPoint->DebugText();
+		EndPoint->CaptureDebug(false);
+		EndPoint->SetDebug(false);
+		Check("the log has the request", eq_log <> Nil & eq_log->Has("--- POST /audio/transcriptions"));
+		EndPoint->SetDebug(true);
+		EndPoint->CaptureDebug(true);
+		EndPoint->SetLastError(Nil);
+		ResponseRequest->New("m-echo-quoted", "x")->Send(eq_key);
+		eq_log3 := EndPoint->DebugText();
+		EndPoint->CaptureDebug(false);
+		EndPoint->SetDebug(false);
+		Check("the log of a reply that worked has it, and not the key", eq_log3 <> Nil & eq_log3->Has("He said") & eq_log3->Find(eq_key) < 0 & eq_log3->Find("abc\\u0064") < 0 & eq_log3->Has("key=[redacted]"));
+		Check("the log has the reply", eq_log <> Nil & eq_log->Has("He said"));
+		Check("the log has no key", eq_log <> Nil & eq_log->Find(eq_key) < 0 & eq_log->Find("abc\\u0064") < 0 & eq_log->Has("key=[redacted]"));
+
+
+		each(i : 9) {
+			EndPoint->SetLastError(Nil);
+			shaped := Completion->StreamWithTools("m-c-shape-{$i}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			Check("a chat piece of the wrong kind fails the stream: {$i}",
+				shaped <> Nil & shaped->GetCompletion() = Nil & shaped->IsFailed() & EndPoint->GetLastError() <> Nil);
+		};
+
+		# a position that is not a whole number, or does not fit one
+		each(i : 4) {
+			EndPoint->SetLastError(Nil);
+			at := 15 + i;
+			shaped := Completion->StreamWithTools("m-c-shape-{$at}", messages, tools, -1, ReasoningEffort->NA, "test-key");
+			Check("a chat tool call at a position that is not a whole number fails the stream: {$i}",
+				shaped <> Nil & shaped->GetCompletion() = Nil & shaped->IsFailed() & EndPoint->GetLastError() <> Nil);
+		};
 
 		EndPoint->SetLastError(Nil);
 		stream := Completion->StreamWithTools("m-c-long", messages, tools, -1, ReasoningEffort->NA, "test-key");
@@ -1149,6 +2063,41 @@ class OpenAIFeaturesTest {
 		Check("keywords are repeated", Has(form, "name=\"keywords[]\"\r\n\r\nObjeck") & Has(form, "name=\"keywords[]\"\r\n\r\nobc"));
 		Check("languages are repeated", Has(form, "name=\"languages[]\"\r\n\r\nen") & Has(form, "name=\"languages[]\"\r\n\r\nfr"));
 		Check("file and model", Has(form, "filename=\"a.wav\"") & Has(form, "name=\"model\"\r\n\r\ngpt-transcribe"));
+		sound := "pcm"->ToByteArray();
+		plain := Transcription->Translate("a.wav", sound, "m-good-text", "", "text", -1.0, "test-key");
+		Check("a plain text reply is the text", plain <> Nil & Same(plain, "hello there"));
+		plain := Transcription->Translate("a.wav", sound, "m-bad-text", "", "text", -1.0, "test-key");
+		Check("bytes that are not UTF-8 are no text", plain = Nil);
+		formats := ["text", "srt", "vtt"];
+		each(i : formats) {
+			format := formats[i];
+			plain := Transcription->Translate("a.wav", sound, "m-said-error", "", format, -1.0, "test-key");
+			Check("an error is no {$format} transcript", plain = Nil & Has(EndPoint->GetLastError(), "transcription failed"));
+		};
+		spoken := Speech->Speak("m-said-error", "Hello", "coral", "mp3", 1.0, "", "test-key");
+		Check("an error is no audio", spoken = Nil & Has(EndPoint->GetLastError(), "speech failed"));
+		spoken := Speech->Speak("m-said-json", "Hello", "coral", "mp3", 1.0, "", "test-key");
+		Check("JSON is no audio", spoken = Nil & Has(EndPoint->GetLastError(), "not audio"));
+		# an error that quotes the request's key, in a reply labelled as audio and behind blanks
+		spoken := Speech->Speak("m-said-key", "Hello", "coral", "mp3", 1.0, "", "qa-token-12345");
+		Check("such an error is no audio", spoken = Nil & Has(EndPoint->GetLastError(), "Rejected"));
+		Check("and the key is struck from it", <>Has(EndPoint->GetLastError(), "qa-token-12345"));
+		plain := Transcription->Translate("a.wav", sound, "m-said-key", "", "text", -1.0, "qa-token-12345");
+		Check("nor is it a transcript", plain = Nil & Has(EndPoint->GetLastError(), "Rejected"));
+		Check("with the key struck there too", <>Has(EndPoint->GetLastError(), "qa-token-12345"));
+		# a key that is the very word 'error' is struck from the message and leaves the failure a failure
+		spoken := Speech->Speak("m-said-word", "Hello", "coral", "mp3", 1.0, "", "error");
+		Check("striking a key 'error' leaves speech refused", spoken = Nil);
+		Check("with the message", Has(EndPoint->GetLastError(), "Rejected"));
+		plain := Transcription->Translate("a.wav", sound, "m-said-word", "", "text", -1.0, "error");
+		Check("and a transcript too, spelled with an escape", plain = Nil & Has(EndPoint->GetLastError(), "Rejected"));
+		plain := Transcription->Translate("a.wav", sound, "m-said-twice", "", "text", -1.0, "q7z");
+		Check("an error with a member twice is no transcript", plain = Nil);
+		Check("and its short key is not kept", <>Has(EndPoint->GetLastError(), "q7z"));
+		plain := Transcription->Translate("a.wav", sound, "m-said-empty", "", "text", -1.0, "EMPTY");
+		Check("a stand-in key is not struck from a transcript", plain <> Nil & plain->Has("EMPTY"));
+		spoken := Speech->Speak("m-said-quiet", "Hello", "coral", "mp3", 1.0, "", "test-key");
+		Check("no audio is a JSON object", spoken = Nil & Has(EndPoint->GetLastError(), "not audio"));
 		Check("transcript", reply <> Nil & Same(At(reply, "text"), "hello objeck") & Same(At(reply, "languages/0/code"), "en"));
 		text := Transcription->Transcribe("a.wav", audio, "gpt-transcribe", "test-key");
 		Check("transcript text", Same(text, "hello objeck"));
@@ -1298,6 +2247,33 @@ class OpenAIFeaturesTest {
 			Is(JsonParser->TextToElement(@messages->Get(2)), "type", "response.create");
 		};
 
+		odd := ["a done event with no status", "audio that is not base64", "a response cut short", "a response still running",
+			"a text delta that is a number", "a transcript delta that is true", "no session.created", "pieces of two responses",
+			"an output that is not a list", "words that were never streamed", "an event name that is a number", "an error with no event name",
+			"a transcript the end contradicts", "audio and a transcript only at the end", "content that is not a list"];
+		each(i : odd) {
+			@messages := Vector->New()<String>;
+			@realtime_odd := i + 1;
+			EndPoint->SetLastError(Nil);
+			answer := Realtime->Respond("Say hi", "gpt-realtime-2.1", "marin", "test-key");
+			note := odd[i];
+			Check("a realtime reply with {$note} is Nil", answer = Nil & EndPoint->GetLastError() <> Nil);
+		};
+		@messages := Vector->New()<String>;
+		@realtime_odd := 16;
+		whole := Realtime->Respond("Say hi", "gpt-realtime-2.1", "marin", "test-key");
+		Check("a reply with its IDs, its output and a new event is read", whole <> Nil & Same(whole->GetFirst(), "Hi"));
+		@realtime_odd := 0;
+
+		each(i : 2) {
+			@messages := Vector->New()<String>;
+			@live_odd := i + 1;
+			EndPoint->SetLastError(Nil);
+			Check("a live session that starts wrongly is Nil: {$i}", LiveSession->Open("gpt-live-1.1", "Be brief", "marin", "test-key") = Nil &
+				EndPoint->GetLastError() <> Nil);
+		};
+		@live_odd := 0;
+
 		@messages := Vector->New()<String>;
 		@realtime_fails := true;
 		Check("a realtime error is Nil", Realtime->Respond("pcm"->ToByteArray(), "gpt-realtime-2.1", "test-key") = Nil);
@@ -1317,6 +2293,8 @@ class OpenAIFeaturesTest {
 			Is(start, "session/instructions", "Be brief");
 			Is(start, "session/audio/output/voice", "marin");
 			Is(JsonParser->TextToElement(@messages->Get(1)), "audio", "YWJj");
+			EndPoint->SetLastError(Nil);
+			Check("a live event that cannot be read is an error", session->ReadEvent() = Nil & EndPoint->GetLastError() <> Nil);
 			session->Close();
 		};
 
@@ -1337,6 +2315,38 @@ class OpenAIFeaturesTest {
 			Is(JsonParser->TextToElement(@messages->Get(0)), "type", "response.create");
 			Is(JsonParser->TextToElement(@messages->Get(0)), "model", "m");
 			Is(JsonParser->TextToElement(@messages->Get(1)), "previous_response_id", "resp_ws1");
+			socket->Close();
+		};
+
+		# a response that failed leaves events on the connection: the next request must not read them
+		socket := ResponsesSocket->Open("test-key");
+		if(socket <> Nil) {
+			EndPoint->SetLastError(Nil);
+			bad := socket->Send(ResponseRequest->New("m-ws-bad", "x"));
+			Check("a socket response with a piece that cannot be read fails", bad = Nil & EndPoint->GetLastError() <> Nil);
+			next := socket->Send(ResponseRequest->New("m", "Another"));
+			Check("and the next request does not read the events of the last", next = Nil);
+			socket->Close();
+		};
+
+		# a stream closed before its end leaves the same events on the connection
+		socket := ResponsesSocket->Open("test-key");
+		if(socket <> Nil) {
+			EndPoint->SetLastError(Nil);
+			first := socket->Stream(ResponseRequest->New("m", "Name a color"));
+			if(first <> Nil) {
+				first->Close();
+			};
+			Check("a request after a stream was closed early does not read its events", first <> Nil & socket->Send(ResponseRequest->New("m", "Another")) = Nil);
+			socket->Close();
+		};
+
+		# a response not read to its end is not the next one's
+		socket := ResponsesSocket->Open("test-key");
+		if(socket <> Nil) {
+			EndPoint->SetLastError(Nil);
+			first := socket->Stream(ResponseRequest->New("m", "Name a color"));
+			Check("a second request before the first is read is refused", first <> Nil & socket->Stream(ResponseRequest->New("m", "Another")) = Nil & EndPoint->GetLastError() <> Nil);
 			socket->Close();
 		};
 	}
@@ -1395,9 +2405,12 @@ class OpenAIFeaturesTest {
 		TestReply(response);
 		TestErrors();
 		TestStream();
+		TestFaults();
+		TestEchoedKey();
 		TestStored();
 		TestChat();
 		TestChatCutOff();
+		TestPendingEvent();
 		TestCutAfterCompletion();
 		TestMedia();
 		TestStoresAndModels();

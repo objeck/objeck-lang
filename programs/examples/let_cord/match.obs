@@ -496,6 +496,7 @@ class LcMatch {
           @stroke->Prime(@players[1 - who]->X());
         };
       };
+      @stroke->Facing(@players[1 - who]->X(), @players[1 - who]->Depth());
       speed := @stroke->Hit(player, @ball, input, @bounces, @rally = 1, @rng);
       @style := @stroke->Style();
       player->Swing(kind, across >= -0.15, @style);

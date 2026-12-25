@@ -454,6 +454,9 @@ class Scanner {
  private:
   // syntax
   bool alt_syntax;
+  // text the compiler wrote itself (the code of a 'model' or an 'agent'): a '$' may sit inside a name, which no
+  // program can write, so the names the compiler adds can never be the name of what a program declares
+  bool compiler_text;
   // input file name
   std::wstring filename;
   // input buffer
@@ -464,9 +467,9 @@ class Scanner {
   size_t buffer_pos;
   bool is_first_token;
   // start marker position
-  size_t start_pos;
+  size_t start_pos = 0;
   // end marker position
-  size_t end_pos;
+  size_t end_pos = 0;
   // input characters
   wchar_t cur_char, nxt_char, nxt_nxt_char;
   // map of reserved identifiers
@@ -539,7 +542,13 @@ class Scanner {
 
  public:
   // default constructor
-  Scanner(std::wstring f, bool a, const std::wstring c = L"");
+  Scanner(std::wstring f, bool a, const std::wstring c = L"", bool compiler_written = false);
+
+  // whether the text is one the compiler wrote, where a name may have a '$' in it
+  bool IsCompilerText() const {
+    return compiler_text;
+  }
+
   // default destructor
   ~Scanner();
 

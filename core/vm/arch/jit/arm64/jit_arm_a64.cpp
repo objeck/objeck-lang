@@ -585,6 +585,23 @@ void JitArm64::ProcessInstructions() {
     instr->SetOffset(code_index);
     // the reference map's index for every spill this instruction emits
     ref_map_ip = instr_index - 1;
+    // Nothing reaches this one, so nothing checked what it finds on the stack: code
+    // after a return could take more than the working stack held here. (A select's
+    // slots are read by its header and never run.) A label is not one of these: a jump
+    // resolves to the instruction after its label, so a label that only jumps reach has
+    // no height of its own, yet its case below ends the block before it (the flush of
+    // the local cache and of the working stack), and the code after it must not start
+    // with the ended block's registers.
+    if(ref_map && ref_map->ok && ref_map->height[ref_map_ip] < 0 && instr->GetType() != JMP_TABLE_SLOT &&
+       instr->GetType() != LBL) {
+      // F3: a pinned loop may end in a jump back that nothing reaches (its body always
+      // returns). What follows the loop is outside it all the same: its locals are in
+      // their slots, and the registers were never loaded if the loop was not entered.
+      if(active_pin_region >= 0 && ref_map_ip == pin_regions[active_pin_region].end) {
+        active_pin_region = -1;
+      }
+      continue;
+    }
     // F3: a pinned loop's header loads its locals into X20.. . The fall-through
     // path and jumps from outside land on the instruction's offset, before the
     // loads; jumps from inside the loop land on loop_offset, past them and on
@@ -5999,6 +6016,9 @@ void JitArm64::cmov_reg(Register reg, InstructionType oper)
 
 void JitArm64::ProcessFloatOperation(StackInstr* instruction)
 {
+  if(!HasMathOperands(1)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 
@@ -6166,6 +6186,9 @@ void JitArm64::ProcessFloatOperation(StackInstr* instruction)
 
 void JitArm64::ProcessFloatRound(StackInstr* instruction, const wchar_t mode)
 {
+  if(!HasMathOperands(1)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 
@@ -6206,6 +6229,9 @@ void JitArm64::ProcessFloatRound(StackInstr* instruction, const wchar_t mode)
 
 void JitArm64::ProcessFloatSquareRoot(StackInstr* instruction)
 {
+  if(!HasMathOperands(1)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 
@@ -6236,6 +6262,9 @@ void JitArm64::ProcessFloatSquareRoot(StackInstr* instruction)
 
 void JitArm64::ProcessFloatOperation2(StackInstr* instruction)
 {
+  if(!HasMathOperands(2)) {
+    return;
+  }
   RegInstr* left = working_stack.front();
   working_stack.pop_front();
 

@@ -101,11 +101,12 @@ bundle API.MCP {
 		function : Error(id : JsonElement, code : Int, message : String) ~ JsonElement {
 			reply := JsonElement->New(JsonElement->JsonType->OBJECT);
 			reply->Insert("jsonrpc", "2.0");
-			if(id = Nil) {
-				reply->Insert("id", NullId());
+			# what is no id is answered as null, so the reply is JSON whatever the request held
+			if(IsId(id)) {
+				reply->Insert("id", id);
 			}
 			else {
-				reply->Insert("id", id);
+				reply->Insert("id", NullId());
 			};
 
 			err := JsonElement->New(JsonElement->JsonType->OBJECT);
@@ -185,11 +186,16 @@ bundle API.MCP {
 		#~
 		Says whether a value can be a JSON-RPC request id, which is a string or a number
 		@param id the value, may be Nil
-		@return true for a string or a number, false for Nil or any other type
+		@return true for a string or a finite number, false for Nil, NaN, an infinity or any other type
 		~#
 		function : IsId(id : JsonElement) ~ Bool {
 			if(id = Nil) {
 				return false;
+			};
+			# the parser reads these words as numbers; written back they are not JSON
+			if(id->GetType() = JsonElement->JsonType->NUMBER) {
+				word := id->ToString();
+				return <>(word->Equals("NaN") | word->Equals("Infinity") | word->Equals("-Infinity"));
 			};
 			return id->GetType() = JsonElement->JsonType->STRING | id->GetType() = JsonElement->JsonType->NUMBER;
 		}
@@ -224,7 +230,10 @@ bundle API.MCP {
 				return Nil;
 			};
 
-			root := JsonParser->TextToElement(trimmed);
+			# a message from the other end, read as Python's json.loads reads it: a comment, or white space that JSON does not
+			# have, is not part of one
+			# and one with a member twice is none: the parser would keep the last of the two without a word
+			root := System.Utility.StrictJson->Parse(text);
 			if(root = Nil) {
 				return Nil;
 			};
@@ -397,6 +406,7 @@ bundle API.MCP {
 		@mode : static : Int;
 		@queue : static : Int[];
 		@queued : static : Int;
+		@failed : static : Bool;
 
 		#~
 		Sets the longest message ReadMessage returns whole, in characters. Call it before the first read
@@ -420,8 +430,16 @@ bundle API.MCP {
 		}
 
 		#~
+		Tells whether ReadMessage returned Nil because standard input could not be read, not because it ended
+		@return true after a failed read
+		~#
+		function : HasFailed() ~ Bool {
+			return @failed;
+		}
+
+		#~
 		Reads the next message from standard input, skipping blank lines
-		@return the line without its line ending, or Nil at the end of input
+		@return the line without its line ending, or Nil at the end of input. Nil too when a read fails (HasFailed() is then true): what came of the line before it is dropped
 		~#
 		function : ReadMessage() ~ String {
 			while(true) {
@@ -438,7 +456,7 @@ bundle API.MCP {
 			return Nil;
 		}
 
-		# the next byte, -1 at the end of input; bytes pushed back by the mode check come first
+		# the next byte, -1 at the end of input or once a read has failed (@failed); bytes pushed back by the mode check come first
 		function : private : NextByte() ~ Int {
 			if(@queued > 0) {
 				value := @queue[0];
@@ -447,8 +465,14 @@ bundle API.MCP {
 				return value;
 			};
 
+			if(@failed) {
+				return -1;
+			};
+
 			chunk := Byte->New[1];
-			if(System.IO.Console->ReadBuffer(0, 1, chunk) <= 0) {
+			read := System.IO.Console->ReadBuffer(0, 1, chunk);
+			if(read <= 0) {
+				@failed := read < 0;
 				return -1;
 			};
 			return chunk[0]->As(Int);
@@ -498,8 +522,9 @@ bundle API.MCP {
 			while(true) {
 				value := NextByte();
 				if(value < 0) {
-					# the end of input: a last line with no line ending is still a message
-					if(length = 0 & <>too_long) {
+					# the end of input: a last line with no line ending is still a message, but not
+					# one that a failed read cut
+					if(@failed | (length = 0 & <>too_long)) {
 						return Nil;
 					};
 					break;
@@ -535,7 +560,13 @@ bundle API.MCP {
 
 			exact := Byte->New[length];
 			Runtime->Copy(exact, 0, bytes, 0, length);
-			return String->New(exact->ToUnicode())->Trim();
+			# the conversion to text ends at a NUL, and drops or replaces what is not UTF-8
+			text := JsonParser->BytesToText(exact);
+			if(text = Nil) {
+				# answered as a parse error, never dispatched
+				return "{";
+			};
+			return text->Trim();
 		}
 
 		# a line of UTF-16LE: two bytes a character
@@ -550,7 +581,7 @@ bundle API.MCP {
 			while(true) {
 				low := NextByte();
 				if(low < 0) {
-					if(<>seen) {
+					if(@failed | <>seen) {
 						return Nil;
 					};
 					break;
@@ -559,6 +590,9 @@ bundle API.MCP {
 
 				high := NextByte();
 				if(high < 0) {
+					if(@failed) {
+						return Nil;
+					};
 					# the input ended inside a character: the line is not what was sent
 					broken := true;
 					break;
@@ -728,7 +762,7 @@ bundle API.MCP {
 					if(text->Size() > 0) {
 						text += "\n";
 					};
-					text += McpMessage->Str(item, "text");
+					text += McpMessage->Str(item, "text") ?? "";
 				};
 			};
 			return text;
@@ -1497,6 +1531,8 @@ bundle API.MCP {
 		@description : String;
 		@mime_type : String;
 		@text : String;
+		@title : String;
+		@size : Int;
 		@handler : Func2Ref<String, McpContents>;
 
 		#~
@@ -1513,6 +1549,7 @@ bundle API.MCP {
 			@description := description;
 			@mime_type := mime_type;
 			@handler := handler;
+			@size := -1;
 		}
 
 		#~
@@ -1529,6 +1566,7 @@ bundle API.MCP {
 			@description := description;
 			@mime_type := mime_type;
 			@text := text;
+			@size := -1;
 		}
 
 		#~
@@ -1561,6 +1599,38 @@ bundle API.MCP {
 		~#
 		method : public : GetMimeType() ~ String {
 			return @mime_type;
+		}
+
+		#~
+		Sets the title, the name for a person to read
+		@param title title, Nil for none
+		~#
+		method : public : SetTitle(title : String) ~ Nil {
+			@title := title;
+		}
+
+		#~
+		Gets the title
+		@return title, Nil if none
+		~#
+		method : public : GetTitle() ~ String {
+			return @title;
+		}
+
+		#~
+		Sets the size in bytes of what the resource holds
+		@param size size, -1 for not known
+		~#
+		method : public : SetSize(size : Int) ~ Nil {
+			@size := size;
+		}
+
+		#~
+		Gets the size in bytes of what the resource holds, as the server said it
+		@return size, -1 if the server gave none
+		~#
+		method : public : GetSize() ~ Int {
+			return @size;
 		}
 
 		#~
@@ -1616,11 +1686,17 @@ bundle API.MCP {
 				json->Insert("uri", @uri);
 			};
 			json->Insert("name", @name);
+			if(@title <> Nil) {
+				json->Insert("title", @title);
+			};
 			if(@description <> Nil) {
 				json->Insert("description", @description);
 			};
 			if(@mime_type <> Nil) {
 				json->Insert("mimeType", @mime_type);
+			};
+			if(@size > -1) {
+				json->Insert("size", @size);
 			};
 			return json;
 		}
@@ -1638,7 +1714,13 @@ bundle API.MCP {
 			};
 
 			handler : Func2Ref<String, McpContents>;
-			return McpResource->New(uri, McpMessage->Str(json, "name"), McpMessage->Str(json, "description"), McpMessage->Str(json, "mimeType"), handler);
+			resource := McpResource->New(uri, McpMessage->Str(json, "name"), McpMessage->Str(json, "description"), McpMessage->Str(json, "mimeType"), handler);
+			resource->SetTitle(McpMessage->Str(json, "title"));
+			size_json := json->Get("size");
+			if(size_json <> Nil & size_json->GetType() = JsonElement->JsonType->NUMBER) {
+				resource->SetSize(size_json->GetInt());
+			};
+			return resource;
 		}
 	}
 
@@ -1739,6 +1821,7 @@ bundle API.MCP {
 		@description : String;
 		@args : JsonElement;
 		@required : Vector<String>;
+		@title : String;
 		@handler : Func2Ref<McpCall, McpPromptResult>;
 
 		#~
@@ -1791,6 +1874,22 @@ bundle API.MCP {
 		}
 
 		#~
+		Sets the title, the name for a person to read
+		@param title title, Nil for none
+		~#
+		method : public : SetTitle(title : String) ~ Nil {
+			@title := title;
+		}
+
+		#~
+		Gets the title
+		@return title, Nil if none
+		~#
+		method : public : GetTitle() ~ String {
+			return @title;
+		}
+
+		#~
 		Gets the declared arguments as a JSON array
 		@return array of {name, description, required}
 		~#
@@ -1820,6 +1919,9 @@ bundle API.MCP {
 		method : public : ToJson() ~ JsonElement {
 			json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			json->Insert("name", @name);
+			if(@title <> Nil) {
+				json->Insert("title", @title);
+			};
 			if(@description <> Nil) {
 				json->Insert("description", @description);
 			};
@@ -1841,6 +1943,7 @@ bundle API.MCP {
 			};
 
 			prompt := McpPrompt->New(name, McpMessage->Str(json, "description"), Nil);
+			prompt->SetTitle(McpMessage->Str(json, "title"));
 			args := json->Get("arguments");
 			if(args <> Nil & args->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < args->Size(); i += 1;) {
@@ -1896,7 +1999,7 @@ bundle API.MCP {
 				};
 			}
 			on(e : Error) {
-				failure := e->GetMessage();
+				failure := Web.HTTP.WebCommon->MaskedUrls(e->GetMessage(), Nil);
 				"MCP call failed: {$failure}"->ErrorLine();
 			};
 			@service->Release(@scope, @root->Get("id"), @slot);
@@ -2117,7 +2220,7 @@ bundle API.MCP {
 		}
 
 		#~
-		Serves the stdio transport: reads newline-delimited JSON-RPC messages from standard input and writes replies, one per line, to standard output, until standard input ends. Nothing else may be written to standard output; log with ErrorLine, which goes to standard error
+		Serves the stdio transport: reads newline-delimited JSON-RPC messages from standard input and writes replies, one per line, to standard output, until standard input ends or cannot be read, which is said on standard error (McpStdio->HasFailed() is then true). Nothing else may be written to standard output; log with ErrorLine, which goes to standard error
 		~#
 		method : public : ServeStdio() ~ Nil {
 			sink := McpStdoutSink->New();
@@ -2125,6 +2228,9 @@ bundle API.MCP {
 			while(true) {
 				line := McpStdio->ReadMessage();
 				if(line = Nil) {
+					if(McpStdio->HasFailed()) {
+						"mcp: standard input could not be read, the server is ending"->ErrorLine();
+					};
 					break;
 				};
 
@@ -2458,7 +2564,7 @@ bundle API.MCP {
 				};
 			}
 			on(e : Error) {
-				failure := e->GetMessage();
+				failure := Web.HTTP.WebCommon->MaskedUrls(e->GetMessage(), Nil);
 				if(has_id) {
 					reply := McpMessage->Error(id, McpProtocol->InternalError(), "Internal error: {$failure}");
 				};
@@ -2717,6 +2823,10 @@ bundle API.MCP {
 			meta := params->Get("_meta");
 			if(meta <> Nil & meta->GetType() = JsonElement->JsonType->OBJECT) {
 				token := meta->Get("progressToken");
+				# a token goes back to the caller as it came, so it is held to what an id may be
+				if(<>McpMessage->IsId(token)) {
+					token := Nil;
+				};
 			};
 
 			# The call takes its place among those in progress, under its connection and its id. A slot the
@@ -2765,7 +2875,7 @@ bundle API.MCP {
 				result := fn(call);
 			}
 			on(e : Error) {
-				reason := e->GetMessage();
+				reason := Web.HTTP.WebCommon->MaskedUrls(e->GetMessage(), Nil);
 				result := McpToolResult->Error("Tool {$name} failed: {$reason}");
 			};
 
@@ -2834,7 +2944,7 @@ bundle API.MCP {
 					contents := resource->Read(uri);
 				}
 				on(e : Error) {
-					failure := e->GetMessage();
+					failure := Web.HTTP.WebCommon->MaskedUrls(e->GetMessage(), Nil);
 				};
 			};
 
@@ -2900,7 +3010,7 @@ bundle API.MCP {
 				result := fn(McpCall->New(name, arguments, id, Nil, Nil));
 			}
 			on(e : Error) {
-				failure := e->GetMessage();
+				failure := Web.HTTP.WebCommon->MaskedUrls(e->GetMessage(), Nil);
 			};
 
 			if(failure <> Nil) {
@@ -3310,7 +3420,11 @@ bundle API.MCP {
 				return false;
 			};
 
-			body := request->GetContent();
+			# the body as bytes: its text would end at a NUL, so `{}`, a NUL and anything would read as `{}`
+			body : String;
+			if(request->GetContentBytes() <> Nil) {
+				body := JsonParser->BytesToText(request->GetContentBytes());
+			};
 			root : JsonElement;
 			if(body <> Nil) {
 				root := McpMessage->Parse(body);
@@ -3544,7 +3658,11 @@ bundle API.MCP {
 				return Nil;
 			};
 
-			text := String->New(content);
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				@last_error := "the reply holds a NUL byte or bytes that are not UTF-8";
+				return Nil;
+			};
 			kind := response->GetType();
 			if(kind <> Nil & kind->StartsWith("text/event-stream")) {
 				return FromEvents(text, id);
@@ -3568,8 +3686,10 @@ bundle API.MCP {
 		~#
 		method : Post(message : String) ~ Web.HTTP.Response {
 			response := @client->Post(Web.HTTP.Url->New(@url), message->ToByteArray(), "application/json");
+			# an address is named in an error without what it holds that is secret: a key in its query, a user and password
+			shown := Web.HTTP.WebCommon->MaskedUrl(@url, Nil);
 			if(response = Nil) {
-				@last_error := "no response from {$@url}";
+				@last_error := "no response from {$shown}";
 				return Nil;
 			};
 
@@ -3577,30 +3697,40 @@ bundle API.MCP {
 			if(code <> 200 & code <> 202) {
 				body := "";
 				if(response->GetContent() <> Nil) {
-					body := String->New(response->GetContent());
+					# Nil when it holds a NUL or is not UTF-8: then it is no reply
+					body := JsonParser->BytesToText(response->GetContent());
 				};
 
 				# a JSON-RPC error body is the reply, whatever the status
-				if(code = 400 & body->Find("\"error\"") > -1) {
-					return response;
+				if(code = 400) {
+					# decided on the document, not on the text of it: JSON may spell "error" with escapes
+					error_json := System.Utility.StrictJson->Parse(body);
+					if(error_json <> Nil) {
+						if(error_json->GetType() = JsonElement->JsonType->OBJECT & error_json->Has("error")) {
+							return response;
+						};
+					};
 				};
 
-				@last_error := "HTTP {$code} from {$@url}";
+				@last_error := "HTTP {$code} from {$shown}";
 				return Nil;
 			};
 			return response;
 		}
 
 		#~
-		Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined, and an event ends at a blank line
+		Reads a server-sent event stream and takes the data of the event whose JSON-RPC id equals the request id; the data lines of an event are joined with a newline between them (as the SSE specification has it), and an event ends at a blank line. A message that names a method is a request or a notification of the server's, not the reply, and an event for another id is skipped. A server that answers the request twice must say the same both times: two replies that differ are no reply, and the error says so. Lines end at a line feed, a carriage return or both (as the SSE specification has it). The id is compared as a JSON value (1 is 1.0, and "1" is not 1), and an event that answers the request but cannot be read (a member twice, or not JSON at all where the id can still be told) is a failed call, never a skipped event
 		@param text the stream
 		@param id the request id, as JSON text
-		@return that event's JSON text, Nil when no event answers the request
+		@return that event's JSON text, Nil when no event answers the request or two events answer it differently (see GetError)
 		~#
 		# the data of the event that carries the reply to the request
-		method : FromEvents(text : String, id : String) ~ String {
-			lines := text->ReplaceAll("\r", "");
+		method : public : FromEvents(text : String, id : String) ~ String {
+			lines := text->ReplaceAll("\r\n", "\n")->ReplaceAll("\r", "\n");
+			wanted := System.Utility.StrictJson->Parse(id);
 			data := "";
+			has_data := false;
+			replies := Vector->New()<JsonElement>;
 			start := 0;
 			while(start <= lines->Size()) {
 				end := lines->Find(start, '\n');
@@ -3616,24 +3746,208 @@ bundle API.MCP {
 					if(value->StartsWith(" ")) {
 						value := McpMessage->Tail(value, 1);
 					};
-					data += value;
-				}
-				else if(line->IsEmpty() & data->Size() > 0) {
-					json := JsonParser->TextToElement(data);
-					data := "";
-					if(json <> Nil & json->Has("id") & json->Get("id")->ToString()->Equals(id)) {
-						return json->ToString();
+					# the lines of one event's data are joined by a line feed: they are one document laid out over lines
+					if(has_data) {
+						data += "\n";
 					};
+					data += value;
+					has_data := true;
+				}
+				else if(line->IsEmpty() & has_data) {
+					if(<>Answer(data, id, wanted, replies)) {
+						return Nil;
+					};
+					data := "";
+					has_data := false;
 				};
 			};
 
-			if(data->Size() > 0) {
-				json := JsonParser->TextToElement(data);
-				if(json <> Nil & json->Has("id") & json->Get("id")->ToString()->Equals(id)) {
-					return json->ToString();
+			if(has_data) {
+				if(<>Answer(data, id, wanted, replies)) {
+					return Nil;
 				};
 			};
-			return Nil;
+
+			if(replies->IsEmpty()) {
+				return Nil;
+			};
+			each(i : replies) {
+				if(<>System.Utility.JsonSame->Identical(replies->Get(0), replies->Get(i))) {
+					@last_error := "the server answered request {$id} twice, and the two replies differ";
+					return Nil;
+				};
+			};
+
+			return replies->Get(0)->ToString();
+		}
+
+		# whether the text of a value that an event gives as its 'id' is the id of the request
+		function : private : IsId(token : String, id : String, wanted : JsonElement) ~ Bool {
+			token := token->Trim();
+			quoted := false;
+			text := token;
+			if(token->Size() >= 2) {
+				if(token->StartsWith("\"") & token->EndsWith("\"")) {
+					quoted := true;
+					text := Unescaped(token->SubString(1, token->Size() - 2));
+				};
+			};
+
+			# by value, as a reply that can be read is compared: a text is not a number
+			if(wanted <> Nil) {
+				if(wanted->GetType() = JsonElement->JsonType->STRING) {
+					return quoted & text->Equals(wanted->GetString());
+				};
+				if(wanted->GetType() = JsonElement->JsonType->NUMBER) {
+					return <>quoted & System.Utility.JsonSame->SameNumber(token, wanted->GetString());
+				};
+			};
+
+			# the request's id was given as text that is no JSON
+			return token->Equals(id) | (quoted & text->Equals(id));
+		}
+
+		# a name or a string as it reads: what is between its quotes, with the escapes resolved
+		function : private : Unescaped(raw : String) ~ String {
+			if(raw->Find('\\') < 0) {
+				return raw;
+			};
+			decoded := Data.JSON.JsonParser->TextToElementLenient("[\"" + raw + "\"]");
+			if(decoded = Nil) {
+				return raw;
+			};
+
+			return decoded->Get(0)->GetString();
+		}
+
+		# the next character of an event that means anything: past white space and '//' comments
+		function : private : PastSpace(data : String, at : Int) ~ Int {
+			size := data->Size();
+			i := at;
+			while(i < size) {
+				c := data->Get(i);
+				if(c = ' ' | c = '\t' | c = '\n' | c = '\r') {
+					i += 1;
+				}
+				else if(c = '/' & i + 1 < size & data->Get(i + 1) = '/') {
+					while(i < size & (data->Get(i) <> '\n' & data->Get(i) <> '\r')) {
+						i += 1;
+					};
+				}
+				else {
+					return i;
+				};
+			};
+
+			return size;
+		}
+
+		# the values, as they are written, that members named 'key' have at the top level of the text of an event, however the
+		# text is broken: every one of a member said twice is found, which a parser that keeps one of them cannot tell
+		function : private : TopValues(data : String, key : String) ~ Vector<String> {
+			found := Vector->New()<String>;
+			size := data->Size();
+			depth := 0;
+			i := 0;
+			while(i < size) {
+				c := data->Get(i);
+				if(c = '"') {
+					start := i + 1;
+					j := start;
+					while(j < size & data->Get(j) <> '"') {
+						if(data->Get(j) = '\\') {
+							j += 1;
+						};
+						j += 1;
+					};
+					if(j > size) {
+						j := size;
+					};
+					text := data->SubString(start, j - start);
+					i := j + 1;
+					if(depth = 1 & Unescaped(text)->Equals(key)) {
+						k := PastSpace(data, i);
+						if(k < size) {
+							if(data->Get(k) = ':') {
+								k := PastSpace(data, k + 1);
+								end := k;
+								if(end < size) {
+									if(data->Get(end) = '"') {
+										end += 1;
+										while(end < size & data->Get(end) <> '"') {
+											if(data->Get(end) = '\\') {
+												end += 1;
+											};
+											end += 1;
+										};
+										end += 1;
+									}
+									else {
+										while(end < size & data->Get(end) <> ',' & data->Get(end) <> '}' & data->Get(end) <> ']' & data->Get(end) <> '/') {
+											end += 1;
+										};
+									};
+								};
+								if(end > size) {
+									end := size;
+								};
+								found->AddBack(data->SubString(k, end - k));
+							};
+						};
+					};
+				}
+				else if(c = '/' & i + 1 < size & data->Get(i + 1) = '/') {
+					i := PastSpace(data, i);
+				}
+				else {
+					if(c = '{' | c = '[') {
+						depth += 1;
+					}
+					else if(c = '}' | c = ']') {
+						depth -= 1;
+					};
+					i += 1;
+				};
+			};
+
+			return found;
+		}
+
+		# keeps the message of an event when it is the reply to the request: it has the id, and is not a request of the server's
+		method : Answer(data : String, id : String, wanted : JsonElement, replies : Vector<JsonElement>) ~ Bool {
+			json := System.Utility.StrictJson->Parse(data);
+			if(json = Nil) {
+				# not a document that can be kept: when it is addressed to this request, the call is not whole without it. It is
+				# addressed to it when ANY 'id' of its top level is the request's (a member said twice may be said twice
+				# differently, and the one that counts is not known), and it is not a request of the server's
+				if(TopValues(data, "method")->IsEmpty()) {
+					tokens := TopValues(data, "id");
+					each(t : tokens) {
+						if(IsId(tokens->Get(t), id, wanted)) {
+							@last_error := "an event that answers request {$id} cannot be read (" + (System.Utility.StrictJson->Repeated(data) ?? "it is not valid JSON") + ")";
+							return false;
+						};
+					};
+				};
+
+				return true;
+			};
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return true;
+			};
+			if(json->Has("method") | <>json->Has("id")) {
+				return true;
+			};
+			if(wanted <> Nil) {
+				if(System.Utility.JsonSame->Equal(json->Get("id"), wanted)) {
+					replies->AddBack(json);
+				};
+			}
+			else if(json->Get("id")->ToString()->Equals(id)) {
+				replies->AddBack(json);
+			};
+
+			return true;
 		}
 
 		#~
@@ -3740,30 +4054,32 @@ bundle API.MCP {
 			writer->Close();
 
 			output := System.Runtime->CommandOutput("{$@command} < \"{$path}\"");
+			# a command line may hold an address with a key in it
+			shown := Web.HTTP.WebCommon->MaskedUrls(@command, Nil);
 			System.IO.Filesystem.File->Delete(path);
 
 			if(output = Nil) {
-				@last_error := "could not run: {$@command}";
+				@last_error := "could not run: {$shown}";
 				return Nil;
 			};
 
 			lines := output->GetOutput();
 			if(lines = Nil) {
-				@last_error := "no output from: {$@command}";
+				@last_error := "no output from: {$shown}";
 				return Nil;
 			};
 
 			each(line in lines) {
 				trimmed := line->Trim();
 				if(trimmed->StartsWith("{")) {
-					json := JsonParser->TextToElement(trimmed);
+					json := System.Utility.StrictJson->Parse(trimmed);
 					if(json <> Nil & json->Has("id") & json->Get("id")->ToString()->Equals(id)) {
 						return trimmed;
 					};
 				};
 			};
 
-			@last_error := "no reply to request {$id} from: {$@command}";
+			@last_error := "no reply to request {$id} from: {$shown}";
 			return Nil;
 		}
 
@@ -3969,6 +4285,9 @@ bundle API.MCP {
 
 			tools := Vector->New()<McpTool>;
 			list := result->Get("tools");
+			if(<>Entries(list, "tool", "tools")) {
+				return Nil;
+			};
 			if(list <> Nil & list->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < list->Size(); i += 1;) {
 					tool := McpTool->FromJson(list->Get(i));
@@ -3989,7 +4308,8 @@ bundle API.MCP {
 		method : public : CallTool(name : String, arguments : String) ~ McpToolResult {
 			args := McpMessage->EmptyObject();
 			if(arguments <> Nil) {
-				args := JsonParser->TextToElement(arguments);
+				# a model may have written them: a member given twice is no argument list
+				args := System.Utility.StrictJson->Repeated(arguments) = Nil ? JsonParser->TextToElement(arguments) : Nil;
 				if(args = Nil) {
 					Fail(McpProtocol->InvalidParams(), "arguments are not JSON");
 					return Nil;
@@ -4027,6 +4347,9 @@ bundle API.MCP {
 
 			result := Call("tools/call", params);
 			if(result = Nil) {
+				return Nil;
+			};
+			if(<>Whole(result, "toolresult") | <>Entries(result->Get("content"), "content", "content")) {
 				return Nil;
 			};
 			return McpToolResult->FromJson(result);
@@ -4076,6 +4399,9 @@ bundle API.MCP {
 
 			resources := Vector->New()<McpResource>;
 			list := result->Get(field);
+			if(<>Entries(list, "resource", field)) {
+				return Nil;
+			};
 			if(list <> Nil & list->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < list->Size(); i += 1;) {
 					resource := McpResource->FromJson(list->Get(i));
@@ -4102,6 +4428,9 @@ bundle API.MCP {
 
 			contents := Vector->New()<McpContents>;
 			list := result->Get("contents");
+			if(<>Entries(list, "contents", "contents")) {
+				return Nil;
+			};
 			if(list <> Nil & list->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < list->Size(); i += 1;) {
 					item := McpContents->FromJson(list->Get(i));
@@ -4125,6 +4454,9 @@ bundle API.MCP {
 
 			prompts := Vector->New()<McpPrompt>;
 			list := result->Get("prompts");
+			if(<>Entries(list, "prompt", "prompts")) {
+				return Nil;
+			};
 			if(list <> Nil & list->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < list->Size(); i += 1;) {
 					prompt := McpPrompt->FromJson(list->Get(i));
@@ -4153,6 +4485,17 @@ bundle API.MCP {
 			if(result = Nil) {
 				return Nil;
 			};
+			if(<>Whole(result, "promptresult")) {
+				return Nil;
+			};
+			messages := result->Get("messages");
+			each(i : messages->Size()) {
+				one := messages->Get(i);
+				if(System.Utility.RowShape->Misfit(one, System.Utility.RowShape->Members(ShapeTable(), "promptmessage")) <> Nil | System.Utility.RowShape->Misfit(one->Get("content"), System.Utility.RowShape->Members(ShapeTable(), "content")) <> Nil | Deeper(one->Get("content"), "content") <> Nil) {
+					Fail(McpProtocol->InvalidRequest(), "message {$i} of the reply's 'messages' has no 'role' or 'content' of its kind");
+					return Nil;
+				};
+			};
 			return McpPromptResult->FromJson(result);
 		}
 
@@ -4161,6 +4504,119 @@ bundle API.MCP {
 		~#
 		method : public : Close() ~ Nil {
 			@transport->Close();
+		}
+
+		#~
+		What the results of a server are made of, as rows of "kind|member:kinds,member?:kinds" (see System.Utility.RowShape): a name, a uri or a
+		description is text, a flag is a Boolean, a size a whole number from 0 up. A reply with a member of another kind, or a list with an
+		entry that is not an object of its kind, fails the call. The tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : ShapeTable() ~ String[] {
+			return ["tool|name:s,description?:s,title?:s,inputSchema?:o,outputSchema?:o,annotations?:o,_meta?:o",
+				"resource|uri/uriTemplate:s,name?:s,title?:s,description?:s,mimeType?:s,size?:c,annotations?:o,_meta?:o",
+				"contents|uri:s,mimeType?:s,text?:s,blob?:s,_meta?:o",
+				"prompt|name:s,title?:s,description?:s,arguments?:a,_meta?:o",
+				"content|type:s,text?:s,data?:s,mimeType?:s,uri?:s,name?:s,title?:s,description?:s,resource?:o,annotations?:o,_meta?:o",
+				"toolresult|content?:a,structuredContent?:o,isError?:b,_meta?:o",
+				"promptresult|messages:a,description?:s,_meta?:o",
+				"toolhints|title?:s,readOnlyHint?:b,destructiveHint?:b,idempotentHint?:b,openWorldHint?:b",
+				"promptargument|name:s,title?:s,description?:s,required?:b",
+				"promptmessage|role:s,content:o"];
+		}
+
+		# the members of an entry that are read deeper than the entry's own members (the hints of a tool, the arguments of a prompt); the name of the one that is not of its kind, or Nil
+		method : Deeper(entry : JsonElement, kind : String) ~ String {
+			if(kind->Equals("tool")) {
+				notes := entry->Get("annotations");
+				if(notes <> Nil & <>notes->IsNull() & System.Utility.RowShape->Misfit(notes, System.Utility.RowShape->Members(ShapeTable(), "toolhints")) <> Nil) {
+					return "annotations";
+				};
+			}
+			else if(kind->Equals("content")) {
+				# an item of the kind it says it is: a text has its text, a picture or a sound its bytes and their media type, a resource its resource,
+				# a link its address and name (a getter that reads the text of a text item would have none to read)
+				type := McpMessage->Str(entry, "type");
+				if(type <> Nil) {
+					if(type->Equals("text") & McpMessage->Str(entry, "text") = Nil) {
+						return "text";
+					};
+					if(type->Equals("image") | type->Equals("audio")) {
+						if(McpMessage->Str(entry, "data") = Nil) {
+							return "data";
+						};
+						if(McpMessage->Str(entry, "mimeType") = Nil) {
+							return "mimeType";
+						};
+					};
+					if(type->Equals("resource")) {
+						held := entry->Get("resource");
+						if(held = Nil | held->GetType() <> JsonElement->JsonType->OBJECT) {
+							return "resource";
+						};
+					};
+					if(type->Equals("resource_link")) {
+						if(McpMessage->Str(entry, "uri") = Nil) {
+							return "uri";
+						};
+						if(McpMessage->Str(entry, "name") = Nil) {
+							return "name";
+						};
+					};
+				};
+			}
+			else if(kind->Equals("prompt")) {
+				args := entry->Get("arguments");
+				if(args <> Nil & <>args->IsNull()) {
+					each(i : args->Size()) {
+						if(System.Utility.RowShape->Misfit(args->Get(i), System.Utility.RowShape->Members(ShapeTable(), "promptargument")) <> Nil) {
+							return "arguments";
+						};
+					};
+				};
+			};
+
+			return Nil;
+		}
+
+		# whether a result is of its kind; if not the call fails and says which member
+		method : Whole(json : JsonElement, kind : String) ~ Bool {
+			member := System.Utility.RowShape->Misfit(json, System.Utility.RowShape->Members(ShapeTable(), kind));
+			if(member <> Nil) {
+				Fail(McpProtocol->InvalidRequest(), "the reply's {$kind} has no '{$member}' or has one that is not of its kind");
+				return false;
+			};
+
+			return true;
+		}
+
+		# whether a list of a result is one, with an entry of the kind for each of its elements; a list that is missing or null is nothing
+		method : Entries(list : JsonElement, kind : String, name : String) ~ Bool {
+			if(list = Nil) {
+				return true;
+			};
+			if(list->IsNull()) {
+				return true;
+			};
+			if(list->GetType() <> JsonElement->JsonType->ARRAY) {
+				Fail(McpProtocol->InvalidRequest(), "the reply's '{$name}' is not a list");
+				return false;
+			};
+			each(i : list->Size()) {
+				member := System.Utility.RowShape->Misfit(list->Get(i), System.Utility.RowShape->Members(ShapeTable(), kind));
+				if(member <> Nil) {
+					Fail(McpProtocol->InvalidRequest(), "entry {$i} of the reply's '{$name}' has no '{$member}' or has one that is not of its kind");
+					return false;
+				};
+				member := Deeper(list->Get(i), kind);
+				if(member <> Nil) {
+					Fail(McpProtocol->InvalidRequest(), "entry {$i} of the reply's '{$name}' has a '{$member}' that is not of its kind");
+					return false;
+				};
+			};
+
+			return true;
 		}
 
 		#~
@@ -4186,9 +4642,9 @@ bundle API.MCP {
 				return Nil;
 			};
 
-			reply := JsonParser->TextToElement(text);
+			reply := System.Utility.StrictJson->Parse(text);
 			if(reply = Nil | reply->GetType() <> JsonElement->JsonType->OBJECT) {
-				Fail(McpProtocol->ParseError(), "the reply to {$rpc} is not JSON");
+				Fail(McpProtocol->ParseError(), System.Utility.StrictJson->Repeated(text) ?? "the reply to {$rpc} is not JSON");
 				return Nil;
 			};
 
@@ -4226,6 +4682,11 @@ bundle API.MCP {
 			result := reply->Get("result");
 			if(result = Nil) {
 				Fail(McpProtocol->InvalidRequest(), "the reply to {$rpc} has no result");
+				return Nil;
+			};
+			# every result of the protocol is an object: a listing that is a number is not an empty listing
+			if(result->GetType() <> JsonElement->JsonType->OBJECT) {
+				Fail(McpProtocol->InvalidRequest(), "the result of the reply to {$rpc} is not an object");
 				return Nil;
 			};
 			return result;
@@ -5405,7 +5866,7 @@ spec->AddTo(service, Func2Ref->New(Calc->Add(McpCall) ~ McpToolResult)<McpCall, 
 				if(c >= 'A' & c <= 'Z') {
 					if(i > 0 & out->Size() > 0 & out->Get(out->Size() - 1) <> '_') {
 						previous := name->Get(i - 1);
-						if(previous >= 'a' & previous <= 'z' | previous >= '0' & previous <= '9') {
+						if((previous >= 'a' & previous <= 'z') | (previous >= '0' & previous <= '9')) {
 							out->Append('_');
 						};
 					};

@@ -1,0 +1,241 @@
+#~
+An error that leaves a critical section and is recovered outside it releases the lock. The
+section's end is skipped, and the lock stayed held: the same thread waited for itself when
+it took the lock again (not on Windows, where a thread may take a lock twice), and every
+other thread waited for good. A section opened outside the recovery keeps its lock.
+~#
+# TIMEOUT: 90
+use System.Concurrency;
+
+class Trouble {
+	@lock : ThreadMutex;
+	@outer : ThreadMutex;
+	@ready : Condition;
+	@text : String;
+
+	New() {
+		@lock := ThreadMutex->New("lock");
+		@outer := ThreadMutex->New("outer");
+		@ready := Condition->New();
+	}
+
+	method : public : GetLock() ~ ThreadMutex { return @lock; }
+	method : public : GetOuter() ~ ThreadMutex { return @outer; }
+
+	method : public : Divide(by : Int) ~ Int {
+		result := 0;
+		critical(@lock) { result := 12 / by; };
+		return result;
+	}
+
+	method : public : Text(by : Int) ~ Int {
+		result := 0;
+		critical(@lock) {
+			text : String;
+			if(by <> 0) { text := "abc"; };
+			result := text->Size();
+		};
+		return result;
+	}
+
+	method : public : Element(by : Int) ~ Int {
+		result := 0;
+		values := Int->New[3];
+		critical(@lock) { result := values[by = 0 ? 3 : 1]; };
+		return result;
+	}
+
+	method : public : Raise(by : Int) ~ Int {
+		critical(@lock) {
+			if(by = 0) { Runtime->Raise(Error->New("raised")); };
+		};
+		return 1;
+	}
+
+	# the error is in a method the section calls, and two sections are left
+	method : public : Nested(by : Int) ~ Int {
+		result := 0;
+		critical(@outer) {
+			critical(@lock) { result := Quotient(by); };
+		};
+		return result;
+	}
+
+	# fails while another thread waits for the lock
+	method : public : Hold(taker : Taker) ~ Nil {
+		critical(@lock) {
+			taker->Execute(Nil);
+			Thread->Sleep(50);
+			zero := 0;
+			zero := 5 / zero;
+		};
+	}
+
+	method : Quotient(by : Int) ~ Int { return 7 / by; }
+
+	# recovered inside the outer section, which keeps its lock
+	method : public : Inside(by : Int, seen : Bool[]) ~ Nil {
+		critical(@outer) {
+			Divide(by);
+			seen[0] := Free(@lock);
+			seen[1] := Free(@outer);
+		};
+	}
+
+	method : public : InsideTry(by : Int, seen : Bool[]) ~ Nil {
+		critical(@outer) {
+			try { Divide(by); }
+			on(e : System.DivideByZeroError) { };
+			seen[0] := Free(@lock);
+			seen[1] := Free(@outer);
+		};
+	}
+
+	# Wait lets go of the outer lock and takes it again while the inner one is held: it is
+	# still the outer one
+	method : public : AfterWait(by : Int, seen : Bool[]) ~ Nil {
+		critical(@outer) {
+			try {
+				critical(@lock) {
+					@ready->Wait(@outer, 1);
+					by := 5 / by;
+				};
+			}
+			on(e : System.DivideByZeroError) { };
+			seen[0] := Free(@lock);
+			seen[1] := Free(@outer);
+		};
+	}
+
+	# the section holds the region, whose own code still runs under the lock
+	method : public : Finally(by : Int, seen : Bool[]) ~ Nil {
+		critical(@lock) {
+			try { by := 5 / by; }
+			finally { seen[1] := Free(@lock); };
+		};
+	}
+
+	# whether another thread can take the lock now
+	function : Free(lock : ThreadMutex) ~ Bool {
+		taker := Taker->New(lock);
+		taker->Execute(Nil);
+		for(i := 0; i < 200 & <>taker->Done(); i += 1;) { Thread->Sleep(1); };
+		return taker->Done();
+	}
+}
+
+class Taker from Thread {
+	@lock : ThreadMutex;
+	@done : Bool;
+
+	New(lock : ThreadMutex) {
+		Parent("taker");
+		@lock := lock;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		critical(@lock) { @done := true; };
+	}
+
+	method : public : Done() ~ Bool { return @done; }
+}
+
+# ends the program when it waits for itself
+class Watchdog from Thread {
+	New() { Parent("watchdog"); }
+
+	method : public : Run(param : Base) ~ Nil {
+		Thread->Sleep(60000);
+		"FAIL: a lock was not released, and the program waits for it"->PrintLine();
+		System.IO.Console->Flush();
+		Runtime->Exit(1);
+	}
+}
+
+class CriticalRecoveredError {
+	@failures : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			"  [FAIL] {$what}"->PrintLine();
+			System.IO.Console->Flush();
+			@failures += 1;
+		};
+	}
+
+	function : Call(t : Trouble, kind : Int, by : Int) ~ Int {
+		select(kind) {
+			label 0: { return t?->Divide(by); }
+			label 1: { return t?->Text(by); }
+			label 2: { return t?->Element(by); }
+			label 3: { return t?->Raise(by); }
+			other: { return t?->Nested(by); }
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		watchdog := Watchdog->New();
+		watchdog->Execute(Nil);
+		names := ["divide by zero", "a Nil", "an index", "a raised error", "two sections"];
+
+		for(kind := 0; kind < 5; kind += 1;) {
+			name := names[kind];
+			t := Trouble->New();
+			# enough calls to be compiled
+			wrong := 0;
+			for(i := 0; i < 3000; i += 1;) {
+				Call(t, kind, 0);
+				if(Runtime->GetError() = Nil) { wrong += 1; };
+				Runtime->ClearError();
+				Call(t, kind, 1);
+				if(Runtime->GetError() <> Nil) { wrong += 1; };
+			};
+			Check("{$name}: the same thread takes the lock again, wrong {$wrong}", wrong = 0);
+			Call(t, kind, 0);
+			Runtime->ClearError();
+			Check("{$name}: another thread takes it", Trouble->Free(t->GetLock()));
+			Check("{$name}: and the outer one", Trouble->Free(t->GetOuter()));
+		};
+
+		t := Trouble->New();
+		seen := Bool->New[2];
+		t?->Inside(0, seen);
+		Check("the error went past both sections", Trouble->Free(t->GetLock()) & Trouble->Free(t->GetOuter()));
+
+		t := Trouble->New();
+		seen := Bool->New[2];
+		t->InsideTry(0, seen);
+		Check("recovered inside: the inner lock is free", seen[0]);
+		Check("recovered inside: the outer lock is held", <>seen[1]);
+		Check("recovered inside: the outer lock is free after", Trouble->Free(t->GetOuter()));
+
+		t := Trouble->New();
+		seen := Bool->New[2];
+		t->AfterWait(0, seen);
+		Check("after a wait: the inner lock is free", seen[0]);
+		Check("after a wait: the outer lock is held", <>seen[1]);
+		Check("after a wait: the outer lock is free after", Trouble->Free(t->GetOuter()));
+
+		t := Trouble->New();
+		seen := Bool->New[2];
+		t?->Finally(0, seen);
+		Check("a finally block in the section runs under the lock", <>seen[1]);
+		Check("and the lock is free after", Trouble->Free(t->GetLock()));
+
+		# a thread that waits while the error happens
+		t := Trouble->New();
+		taker := Taker->New(t->GetLock());
+		t?->Hold(taker);
+		for(i := 0; i < 2000 & <>taker->Done(); i += 1;) { Thread->Sleep(1); };
+		Check("a thread that was waiting gets the lock", taker->Done());
+
+		if(@failures > 0) {
+			"FAIL: critical_recovered_error, {$@failures} checks"->PrintLine();
+			System.IO.Console->Flush();
+			Runtime->Exit(1);
+		};
+		"PASS: critical_recovered_error"->PrintLine();
+		System.IO.Console->Flush();
+		Runtime->Exit(0);
+	}
+}

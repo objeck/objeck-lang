@@ -1,0 +1,15 @@
+use System.AI;
+
+bundle Games {
+	model Dice(sides : Int) ~ Int {
+		thrown := sample UniformInt(1, sides);
+		observe thrown > 1;
+		return thrown;
+	}
+
+	class Table {
+		function : Main(args : String[]) ~ Nil {
+			(infer Games.Dice(6) using enumerate())->Mean()->PrintLine();
+		}
+	}
+}

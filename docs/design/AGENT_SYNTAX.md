@@ -196,7 +196,7 @@ are written.
 
 **Compile-time checks, each at the line and column of the setting or entry:** an unknown setting or limit name
 (the valid ones are listed), a setting given twice, no `backend`, an empty list, a missing `;` or `:`, an
-empty budget, a parameter named `agent__...`, `Class->Function` as a tool, a class of the program with no
+empty budget, `Class->Function` as a tool, a class of the program with no
 `@tool` function (checked when every file has been parsed, so the class may be declared later or in another
 file), and, from the analyzer at the position of the user's own text, a value of the wrong type
 (`backend : "text"`), an undefined name or class, a parameter of an unknown type. At run time `Build` raises an
@@ -207,17 +207,17 @@ a person would write and parsed by the same parser, as the MCP stack does for `@
 
 ```
 class Helper { function : Build(script : Vector<AgentReply>, remote : McpClient) ~ API.Agent.Agent {
-  agent__r := API.Agent.ToolRegistry->New();
-  agent__b : API.Agent.ChatBackend := ScriptedBackend->New(script);
-  agent__i : String := "Answer in one sentence.";
-  agent__s2 := API.MCP.McpService->New("Tools", "1.0"); Tools->McpTools(agent__s2);
-  agent__c2 := API.MCP.McpClient->InProcess(agent__s2); agent__c2->Initialize("Helper", "1.0");
-  if(API.MCP.McpAgentTools->AddAll(agent__r, agent__c2) < 0) { Runtime->Raise(Error->New("...")); };
-  agent__t3 : API.Agent.AgentTool := AgentTools->Calculator();
-  if(agent__t3 = Nil) { Runtime->Raise(Error->New("...")); }; agent__r->Add(agent__t3);
+  agent$r := API.Agent.ToolRegistry->New();
+  agent$b : API.Agent.ChatBackend := ScriptedBackend->New(script);
+  agent$i : System.String := "Answer in one sentence.";
+  agent$s2 := API.MCP.McpService->New("Tools", "1.0"); Tools->McpTools(agent$s2);
+  agent$c2 := API.MCP.McpClient->InProcess(agent$s2); agent$c2->Initialize("Helper", "1.0");
+  if(API.MCP.McpAgentTools->AddAll(agent$r, agent$c2) < 0) { System.Runtime->Raise(System.Error->New("...")); };
+  agent$t3 : API.Agent.AgentTool := AgentTools->Calculator();
+  if(agent$t3 = Nil) { System.Runtime->Raise(System.Error->New("...")); }; agent$r->Add(agent$t3);
   ...
-  agent__a := API.Agent.Agent->New(agent__b, agent__r); agent__a->SetSystem(agent__i); ...
-  return agent__a; } }
+  agent$a := API.Agent.Agent->New(agent$b, agent$r); agent$a->SetSystem(agent$i); ...
+  return agent$a; } }
 ```
 
 The user's own text (the parameter list and each expression) is not copied into that source. Each piece is
@@ -225,10 +225,11 @@ read by a second scanner over the original characters, started at the piece's ow
 (`Scanner::GetSourceBefore`, `Scanner::StartAt`), and spliced in where the written class has a placeholder name
 (`Parser::agent_splices`, null except while a declaration is being parsed: one pointer test each in
 `ParseSimpleExpression`, `ParseStatement` and `ParseDecelerationList`). The names the compiler declares for the
-values (`agent__b`, ...) and the class names of `tools` are placed the same way, at the value they belong to.
+values (`agent$b`, ...; a `$` inside a name, which no program can write, so a parameter of the agent called `agent__b` is an ordinary name, and which a string interpolation cannot read either) and the class names of `tools` are placed the same way, at the value they belong to.
 So an error inside `backend : ...` is reported exactly where the user wrote it, and the expression is parsed
 inside `Build`, where lambdas and parameters mean what they should. `class` and `agent` have the same length,
 so the class name also keeps its column.
+The library classes the written code calls are marked as classes, so an agent's parameter may have the name of one (`Runtime`, `Error`).
 
 **Contextual keywords.** `agent` is special only as the first word of a declaration at class level, followed
 by a name and `(` or `{`; an identifier there was a syntax error before. The setting and limit names

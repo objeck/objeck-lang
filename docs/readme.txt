@@ -1,8 +1,10 @@
 v2026.12.1 (Unreleased)
 ===
-The AI client libraries catch up with the providers' current APIs, no API key goes over a TLS connection the VM does not verify, the JSON parsers refuse input they used to accept, OpenGL gets 4.1 and tessellation, and three games ship with the release.
+Objeck gains probabilistic programs as syntax and record and replay for agents, the AI client libraries catch up with the providers' current APIs, no API key goes over a TLS connection the VM does not verify, the JSON parsers refuse input they used to accept, OpenGL gets 4.1 and tessellation, and three games ship with the release.
 
 v2026.12.1
+- Probabilistic programs as syntax: model Name(params) ~ Result { x := sample Dist(args); observe ...; return x; } declares a function that makes random choices and states what it saw, and infer Name(args) using enumerate() (or importance(runs, seed), rejection(runs, seed)) returns a Posterior, the distribution of what the model returned among the runs that agree with the observations. Nine distributions are built in. model, sample, observe and infer are contextual words, so existing programs compile to the same .obe.
+- Record and replay for agents: Agent->SetTape(tape) with an AgentTape records a run's model replies and tool results; replaying the tape repeats the run with no model, no tool and no key, and a run that differs from the recording stops as replay_mismatch and says where. Keys are masked before they are recorded.
 - AI libraries on the current APIs: OpenAI, Gemini and Ollama gain streaming, function calling and tool loops, plus conversations, file search and realtime where the provider has them; Web.HTTP.HttpStream reads a response line by line. Some OpenAI and Gemini classes and constants were removed.
 - No key over an unverified connection: the AI libraries, agent backends and model hub refuse to send an API key while the VM does not verify TLS certificates, key headers are dropped on a cross-origin redirect, and the Ollama environment key goes only to ollama.com.
 - Stricter JSON (check your code): JsonParser now refuses missing and trailing commas, bare words and content after the document. StreamParser reports the right tokens and refuses what is not JSON; its levels are one lower than before. Strings that need escaping are written much faster.

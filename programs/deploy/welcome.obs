@@ -41,7 +41,7 @@ class Welcome {
 			"rag_36.obs", "structured_37.obs", "telemetry_38.obs", "forecast_39.obs",
 			"mcp_declare_40.obs", "mcp_stub_41.obs", "mcp_agent_42.obs", "mcp_resources_43.obs", "mcp_serve_44.obs", "agent_scope_45.obs", "json_class_46.obs",
 			"prompt_literal_47.obs", "agent_decl_48.obs", "nil_safety_49.obs", "assert_50.obs",
-			"using_51.obs", "local_model_52.obs"];
+			"using_51.obs", "local_model_52.obs", "probabilistic_53.obs"];
 
 		libs := [
 			"",
@@ -96,7 +96,8 @@ class Welcome {
 			"",
 			"",
 			"",
-			"agent,json,net,cipher,misc"];
+			"agent,json,net,cipher,misc",
+			"ai,gen_collect"];
 
 		about := [
 			"a class, a function, Main, and one line of output",
@@ -151,7 +152,8 @@ class Welcome {
 			"Nil safety: ??, ?->, ?? return and a recovered error, instead of a pyramid of if(x <> Nil)",
 			"assert: a check that stops the program with the file, line and values when it fails",
 			"using: a file, connection or your own class closed on every way out of a block",
-			"an agent on a model on your own machine (Ollama), with a scripted stand-in by default"];
+			"an agent on a model on your own machine (Ollama), with a scripted stand-in by default",
+			"probabilistic models: sample, observe and infer, with exact, importance and rejection inference"];
 
 		""->PrintLine();
 		"Objeck example programs"->PrintLine();

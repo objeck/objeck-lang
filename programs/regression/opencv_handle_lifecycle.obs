@@ -1,0 +1,79 @@
+# SKIP_ALLOWED: this OpenCV cannot write a video
+# EXTRA_LIBS: opencv
+#~
+A VideoCapture and a VideoWriter after Release(). Both kept the address of what was freed:
+releasing one twice freed it twice, and reading from it used freed memory. They hold a
+handle now and let go of it: a released one is not open, has no frames and takes none.
+
+Opening a file that is not there gives a capture that is not open, many times over.
+~#
+use System.IO.Filesystem;
+use API.OpenCV;
+
+class OpencvHandleLifecycle {
+	@failures : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"PASS: {$what}"->PrintLine();
+		}
+		else {
+			"FAIL: {$what}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		each(i : 50) {
+			missing := VideoCapture->New("no_such_video.avi");
+			if(missing->IsOpen()) { Check("a file that is not there does not open", false); };
+			missing->Release();
+			missing->Release();
+		};
+
+		id := Runtime->GetProcessId();
+		video := "opencv_life_{$id}.avi";
+		picture := "opencv_life_{$id}.ppm";
+		out := FileWriter->New(picture);
+		out->WriteString("P3\n64 48\n255\n");
+		each(i : 3072) { out->WriteString("200 100 50\n"); };
+		out->Close();
+		frame := Image->Load(picture);
+		File->Delete(picture);
+		Check("the picture loads", frame <> Nil);
+
+		writer := VideoWriter->New(video, VideoWriter->FourCC('M', 'J', 'P', 'G'), 10.0, 64, 48);
+		if(<>writer->IsOpen()) {
+			"SKIP: this OpenCV cannot write a video"->PrintLine();
+			writer->Release();
+			return;
+		};
+		each(i : 5) { writer->Write(frame); };
+		writer->Release();
+		Check("a released writer is not open", <>writer->IsOpen());
+		writer->Write(frame);
+		writer->Release();
+		Check("writing to it and releasing it again do nothing", true);
+
+		capture := VideoCapture->New(video);
+		if(capture->IsOpen()) {
+			frames := 0;
+			while(capture->Read() <> Nil) { frames += 1; };
+			Check("5 frames are read back ({$frames})", frames = 5);
+			capture->Release();
+			Check("a released capture is not open", <>capture->IsOpen());
+			Check("and has no frames", capture->Read() = Nil);
+			capture->Release();
+		}
+		else {
+			"  note: this OpenCV cannot read the video it wrote"->PrintLine();
+		};
+		File->Delete(video);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s)"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: OpenCV captures and writers after Release()"->PrintLine();
+	}
+}

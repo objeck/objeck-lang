@@ -109,6 +109,23 @@ class Replies {
 			out->WriteBuffer(0, 500, block);
 			return true;
 		}
+		else if(line->Has(" /notrailer ")) {
+			# the last chunk and no blank line after it
+			Head(out, "200 OK", "Transfer-Encoding: chunked");
+			Text(out, "3\r\nabc\r\n0\r\n");
+			return true;
+		}
+		else if(line->Has(" /badchunkend ")) {
+			# a chunk not followed by its CR and LF
+			Head(out, "200 OK", "Transfer-Encoding: chunked");
+			Text(out, "3\r\nabcXY0\r\n\r\n");
+			return true;
+		}
+		else if(line->Has(" /trailer ")) {
+			# a trailer line is allowed, and then the blank line
+			Head(out, "200 OK", "Transfer-Encoding: chunked");
+			Text(out, "3\r\nabc\r\n0\r\nX-Sum: 1\r\n\r\n");
+		}
 		else {
 			Head(out, "404 Not Found", "Content-Length: 0");
 		};
@@ -288,6 +305,17 @@ class HttpStreamToFile {
 		response := client->GetToFile(Url->New(base + "/short"), path);
 		Check("http: a body cut short returns Nil", response = Nil & client->GetDownloadSize() = -1);
 		Check("http: a body cut short leaves no file and no .part", <>File->Exists(path) & <>File->Exists("{$path}.part"));
+
+		# a chunked body whose last chunk has no blank line after it, or a chunk not followed by its
+		# CR and LF, is cut short; a trailer line before the blank line is fine
+		File->Delete(path);
+		client := HttpClient->New();
+		response := client->GetToFile(Url->New(base + "/notrailer"), path);
+		Check("http: a chunked body with no blank line after the last chunk returns Nil", response = Nil & <>File->Exists(path) & <>File->Exists("{$path}.part"));
+		response := client->GetToFile(Url->New(base + "/badchunkend"), path);
+		Check("http: a chunk with no CR and LF after it returns Nil", response = Nil & <>File->Exists(path) & <>File->Exists("{$path}.part"));
+		response := client->GetToFile(Url->New(base + "/trailer"), path);
+		Check("http: a chunked body with a trailer line is whole", response <> Nil & response->GetCode() = 200 & File->Exists(path) & File->Size(path) = 3);
 
 		File->Delete(path);
 	}

@@ -12,6 +12,7 @@ All AI and ML capabilities are **standard library** — no third-party packages,
   - [Embeddings](#embeddings)
   - [Moderation](#moderation)
   - [Batch Processing](#batch-processing)
+- [Streamed replies: what reaches the result](#streamed-replies-what-reaches-the-result)
 - [Anthropic (Claude)](#anthropic-claude)
   - [Chat and system prompts](#chat-and-system-prompts)
   - [Tool use](#tool-use)
@@ -39,6 +40,7 @@ All AI and ML capabilities are **standard library** — no third-party packages,
 - [Model Context Protocol (API.MCP)](#model-context-protocol-apimcp)
 - [Retrieval-augmented generation (System.ML.Rag)](#retrieval-augmented-generation-systemmlrag)
 - [Actors and supervision (System.Actor)](#actors-and-supervision-systemactor)
+- [Probabilistic programs (System.AI)](#probabilistic-programs-systemai)
 - [Inference telemetry (System.Telemetry)](#inference-telemetry-systemtelemetry)
 - [LLM utilities (API.LlmUtil)](#llm-utilities-apillmutil)
 - [LLM evaluation (System.LLM.Eval)](#llm-evaluation-systemllmeval)
@@ -412,6 +414,56 @@ each(j in jobs) {
 
 ---
 
+## Streamed replies: what reaches the result
+
+Every reader of a streamed reply (OpenAI Responses and chat, Anthropic, Gemini content and interactions, Ollama generate and chat) holds to one rule: a datum that arrives in the stream either reaches the result you read, or is proven equal to something that did, or the whole stream fails (`GetReply()` and the like return `Nil`, and `EndPoint->GetLastError()` says why). Nothing is dropped without a word. The same holds for the readers of whole (not streamed) replies.
+
+What the rule means in practice:
+
+- A value said twice (an id, a model, a creation time, a stop reason, a usage, a citation) must say the same both times. A value that is announced at the start of a response or an interaction and left out of its end is kept: the end carries what was announced. A contradiction fails the stream.
+- **What a response is announced with is the response's.** Every member that `response.created`, `response.in_progress` or `response.queued` gives besides the progress of the response (its `id`, `object`, `status`, `output`, `error`, `incomplete_details` and `completed_at`) is held: the model, the creation time, `previous_response_id`, `conversation`, `usage`, `metadata` and the rest. The end carries a member it leaves out or sets to `null`; a member it says another way fails the stream, and so do two announcements that disagree. Three cases differ and are allowed: a model asked for by an alias and named at the end by its dated version (`gpt-x` and `gpt-x-2026-01-02`; only a `-YYYY-MM-DD` suffix counts, and the dated name is the one kept); a `service_tier`, which a request may ask for as `auto` and the end gives as served (a text for a text; a tier that changes its type fails); and a member an announcement gives empty (`null`, `""`, `[]`, `{}`, or a usage that is `null` or has fewer counts) that the end fills: the end's value is the reply's, and two non-empty values that differ fail. The output an announcement lists (a `response.in_progress` that carries items) is held too: an end that lists fewer items than were announced fails. A Gemini interaction is held the same way to what `interaction.created` gave (its `model`, `created`, `role`, `previous_interaction_id`); there is no alias rule there.
+- **A response that ends early keeps what it streamed, or fails.** `response.completed` and `response.incomplete` are held to the same rule: an item, a text or a tool call that was streamed and is missing from the response that ends the stream fails it (an `incomplete` response must list what it holds), and `response.failed` fails.
+- **A count is a count, in every usage of every provider.** A member of a usage whose name says token, count, request or duration (`prompt_tokens`, `cache_read_input_tokens`, `rejected_prediction_tokens`, `web_search_requests`, a detail object, at any depth) must be a whole number from 0 up: `3.5`, `-1`, `1e30` and `"7"` fail the reply and are not cut to a whole number (a Gemini count may be a string of digits, as protobuf JSON writes a 64-bit count). A number in a member with another name (a price) is not held to anything. A Boolean is not a count (`true` in `total_tokens` fails), a count written as text must be digits, and a count (a number or digits) must fit a 64-bit integer: `"9223372036854775808"` fails. Two usages of one OpenAI chat stream are put together (the members of each; a count they both give is the same); Anthropic, Gemini and Ollama counts may stay or grow from one chunk to the next, and a count that goes down fails. A Gemini `usageMetadata` is on every chunk of a stream and cumulative, so an equal count is legal; its lists of counts by modality (`promptTokensDetails` and the rest) are joined by `modality`, a modality a later chunk adds is added, and each modality's count follows the same rule. The durations of an Ollama line (`total_duration` and the rest) are measurements, not running totals: the last line's value is the reply's, and one that is smaller than an earlier line's is not an error (its counts are still held to the rule).
+- **The speaker is the assistant.** A chat delta (OpenAI) or a message (Ollama) that gives a `role` other than `assistant` fails the stream; an empty role states none, as a missing one does. A Gemini candidate's `role` is kept in its content (`Candidate->GetContentJson()`).
+- **The members of a Gemini candidate that come in pieces are put together, not overwritten.** A `finishMessage` that is said again says the same; an `avgLogprobs` is the mean over the tokens so far, so the last one stands; `tokenCount` may grow; `safetyRatings` are joined by `category` (the more severe `probability` of two ratings of one category wins, `blocked` wins a tie, what only one says is added, and any other difference, or a word for the degree that is not NEGLIGIBLE, LOW, MEDIUM or HIGH, fails); `citationMetadata`, `groundingMetadata`, `urlContextMetadata` and `logprobsResult` are joined as before. `Candidate->GetJson()` holds the candidate with every one of these, and `UsageMetadata->GetJson()` the whole usage with its counts by modality. The OpenAI chat reply keeps what it carried too: `Completion->GetServiceTier()`, `GetSystemFingerprint()`, `Choice->GetLogprobs()` (the entries of every chunk), `reasoning_content` in the message object (as some services send it), and `TokenUsage->GetJson()` with every detail count; Anthropic's `Reply->GetUsageJson()` holds the whole usage (service tier, cache breakdown, server tool use), and `stop_sequence` of `message_start` is kept and must agree with the end's.
+- **After the end mark nothing new may come.** A chunk or event that follows the end of a reply (`[DONE]`, the finish reason, `message_stop`) may repeat, exactly, what the reply holds; an id, a model, a creation time, a candidate member (`citationMetadata` and the rest) or a count that the reply does not have, or says another way, is refused and not dropped. (A Gemini usage that grows while the stream is open is the reply's; once the end mark has come it must say what the reply holds.)
+- **An object that has a member twice is refused, wherever it is.** The JSON parser keeps the last of two members of one name, so `{"error":{"message":"x"},"error":null}` read as no error. Every reply, event and error body of the OpenAI, Anthropic, Gemini, Ollama and MCP-over-HTTP readers is scanned for it (`System.Utility.JsonDuplicates->Find`, linear in the size of the body, which decodes the escapes of a name) before it is parsed, and a body with a member twice at any depth is an error. The agent library's backends, the events that may follow a stream's end and every MCP message are read the same way. A tool call's arguments that a model wrote are read by the lenient reader, which refuses a duplicate too, and so does the validator behind `StructuredCall`, which sends the model the error to correct.
+- Counts are cumulative where the provider makes them so (Anthropic `usage`, Gemini `usageMetadata`, Ollama counts on any line): a later count is the same or larger, a count that is not repeated keeps its earlier value, and a count that goes down fails.
+- Gemini `citationMetadata`, `groundingMetadata` and `urlContextMetadata` that arrive in several chunks are put together (a source that is said again counts once); `logprobsResult` follows chunk by chunk.
+- A member that a provider spells two ways (`thoughtSignature` and `thought_signature`, `inlineData` and `inline_data`, `fileData` and `file_data`, `functionCall` and `function_call`, and so on) fails the reply where the two spellings hold different values.
+- An item that is finished with no id, two different items that are finished with one id, two entries for one choice of an OpenAI chat chunk, an OpenAI legacy `function_call` beside `tool_calls`, a tool call with no input (Anthropic), arguments that come in pieces after whole arguments (Gemini interactions), a step that is never stopped, and a line that has both `response` and `message` (Ollama) each fail the reply.
+- A usage that follows the end mark: the readers read a usage that comes before `[DONE]`. A usage that comes after it cannot reach the reply, so it is refused, and not dropped, unless it says again, exactly (a count written 1 or 1.0 is the same count), the usage the reply already holds. The same rule applies to every provider.
+- **A reply that was whole is held to what a streamed one is (gate 80).** `Completion->ParseCompletion`, `Completion->Complete` (OpenAI chat, which had no check of its own), `Model->ParseResponse` (Gemini) and `Reply->Parse` (Anthropic) run the same shape and count rules as the stream: a usage count that is a Boolean, a fraction, a negative number or out of the 64-bit range; a `created` that is not whole; a choice index that comes twice; a message `role` other than the assistant; a tool call with no name or arguments that are not an object; a Gemini candidate whose parts are not a list (every candidate, not only the first); `groundingChunkIndices` that name a source the reply does not hold (the indices count the sources of all the chunks of a stream, in order); an Anthropic `container` that is not an object.
+- **A stream you close is not a stream you read to its end.** `Close()` on a Gemini or OpenAI chat stream after the finish reason was read returns the reply it holds, as before, but the candidate or completion says `IsComplete()` is `false`: the tail that would have been checked (a late error, a usage that disagrees) was never read. A stream read to the end, `HasNext()` returning `false`, gives a reply that is complete. The same is `false` when a reply's body has no length or chunk framing and the server holds the connection open longer than the wait after the reply's end.
+- **What an interaction was created with is kept.** A Gemini `interaction.created` that carries `usage` has it held and put together with the usage of `interaction.completed` (the end's counts are the same or larger, or the stream fails); a usage that only the start gave is the reply's. The steps are returned in the order of their `index`, whatever the order of the events, and an index that is missing (0 and 2 with no 1) fails.
+- **Members only an announcement or the first line gave are the reply's.** An Anthropic `container`, `stop_details` and `diagnostics` (from `message_start` or `message_delta`) reach `Reply->GetContainer()`, `GetContainerId()`, `GetStopDetails()` and `GetDiagnostics()`, and two that disagree fail; an empty `role` is accepted as a missing one. An Ollama `context` reaches `Reply->GetContext()`. An OpenAI chat `service_tier` is the last tier a chunk gave (a text, so `auto` then `default` stands) and a `system_fingerprint` that is empty may be filled by a later chunk; two different non-empty fingerprints fail.
+- **Every record of a whole reply is held to its kinds, not only the completions (gate 80).** A file, model, batch, vector store, fine-tuning job, listing, image, embedding, moderation, decision or search page of OpenAI; a model, file, cached content, operation, embedding, token count or interaction of Gemini; a model list, show record, version, status, progress line, embedding or chat reply of Ollama; and what an MCP client reads (tools, resources, resource contents, prompts, tool results) is read through a table of its members' kinds (`System.Utility.RowShape`): a name, id or time is text, a flag is a Boolean, a count, size or duration is a whole number from 0 up within 64 bits (`true`, `3.5`, `-1`, `"7"` and `1e30` fail; a Gemini count may be digits), a list holds objects, and an object with a member twice is refused. A reply that does not fit is `Nil` with `GetLastError()` naming the member, instead of a record with a member read as 0 or left out. An embedding with a value that is not a number, an Ollama model list with an entry that is not an object, and a Gemini interaction with a step that is not an object were read as zeros, skipped, or dereferenced `Nil`. The test is `ai_records_test` (OpenAI and MCP), `ai_records_gemini_test` and `ai_records_ollama_test`; `reader_conservation_test` runs the whole Responses reply and the whole interaction through its conservation rule too.
+- **The streams recorded from the real APIs are a test (gate 80).** `programs/regression/data/live_captures` holds 22 recorded streams (OpenAI Responses and chat, Anthropic, Gemini content and interactions; keys, ids of the account and the like are masked) and `reader_conservation_test` reads each through its reader and requires that every member reaches the result, is said again by a later event (a count that runs up, a blob the finished item replaces) or is on the table above. It found that `tool_usage` (a running total) and the `obfuscation`, `sequence_number` and `interaction_id` members were not on the table, and that a Gemini `interaction.status_update` named an interaction that nothing compared. A further 23 captures of a real Ollama 0.40.18 (`ollama_*.txt`: chat and generate streams, with a tool call, thinking, log probabilities, raw and an option that does not exist; the whole replies, listings, `/api/show` of qwen3 and llama3.1 and the server's errors; thinking streams are cut to their first and last five lines) are read by the same test and by `ollama_live_captures_test`. The streams carry no Gemini log probabilities (the API refuses them in streaming mode) and no error events of the other providers.
+- **MCP over HTTP reads an event stream as the SSE specification does.** The `data:` lines of one event are joined with a line feed. A message with a `method` (a notification, or a request of the server's) is not the reply, an event for another request is passed over, and a request that is answered twice must be answered the same way both times (the JSON is compared by value): two different replies are an error that names the request id.
+
+What a reader may leave out of its result is only this, and each row says why (the framing of an event is not data; it is checked, and the datum it carries is kept). It is the table that `reader_conservation_test` holds each reader to:
+
+| Reader | Left out of the result | Why |
+|--------|------------------------|-----|
+| Responses | `type` of an event or an item; `item_id`, `output_index`, `content_index`, `summary_index`, `annotation_index` of a piece; `sequence_number` (its value is not kept: it must be a whole number, and the events must come in an order that goes up, a gap is let by); `obfuscation`; `object`; the `in_progress` status | framing and routing: a piece is checked against the items the end lists, and the end's own kind, status and places are the ones kept. The model and the creation time are not on this table: they reach the result or the stream fails |
+| OpenAI chat | `object`; `index` and `type` of a choice, a call or a delta; a `role` of `assistant`; `obfuscation` | framing: the completion fixes the places of its choice and calls; the role is a constant (any other word fails the stream); `obfuscation` is the random padding the API adds to hide the length of a streamed text |
+| Anthropic | `type` of an event, block or piece; `index` of a block; a `role` of `assistant`; the `output_tokens` that `message_start` gives | framing; the role is a constant, and the count of the end is cumulative and supersedes the start's |
+| Gemini content | the `index` of a candidate | only the first candidate is put together, so the number is 0 by construction. The `role` is not on the table: it is in the candidate's content |
+| Gemini interactions | `event_type` and `type`; `interaction_id` of a status event (when it is there it must be the stream's own; one that comes in a `status_update` before `interaction.created` is remembered and compared with the interaction's); the `in_progress` and `requires_action` statuses (a status told on its own that is `failed`, `cancelled` or any other word fails the stream) | framing: the end's status is the one kept. The `index` of a step is not on this table in effect: the steps are returned in the order of their indices, and the indices must be 0, 1, 2 with none missing |
+| Ollama generate and chat | a `role` of `assistant`; the `created_at` of a line that is not the last | the role is a constant (any other word fails the stream); each line is stamped with its own time and the last one is the reply's (the last line's `created_at` is its own datum: a line that says `done` is held to every member it carries, and the exception does not excuse its payload). A generate stream holds only the members of `/api/generate` (`response`, `thinking`, `context`) and a chat stream only those of `/api/chat` (`message`), also on the last line; the durations of a line are whole numbers of nanoseconds that fit 64 bits (a real Ollama sends integers). The `context` array of a generate reply is not left out: `Reply->GetContext()` returns it (`Nil` when there is none), every number must be a whole number from 0 up, and two lines that give different contexts fail |
+
+The test checks a datum structurally: each leaf of a stream is looked for in the part of the result that its path belongs to (an explicit table of paths and getters per reader), not anywhere in the dump, and it is run over a second scripted stream per reader written from the providers' published schemas (every kind of Responses item, annotation and delta, Anthropic block kind, Gemini part and candidate member, interaction step kind, chat delta and usage detail, and the members of an Ollama line).
+
+**What the readers do not do.** Only the first choice of an OpenAI chat stream (`index` 0) and the first candidate of a Gemini stream are put together into the result; the others are checked for their shape (a Gemini candidate that is not the first is checked as the first is: its content, parts, finish reason and the members of its candidate table) and ignored. A Gemini `functionCall` with no `args` is a call with no arguments (the API leaves `args` out for a function that takes none); an Ollama tool call must carry an `arguments` object.
+
+**The other endpoints are held by a getter test.** For a file, a batch, a vector store, a model, an embedding, a moderation, a fine-tuning job, a conversation (OpenAI), a model, a file, a cached content, an operation, a file search store and a token count (Gemini), a model list, a show record, a version, a pull status, an embedding and a reply (Ollama), a message (Anthropic) and the results of an MCP server, `record_oracle_*_test` has a sample, reads it through the parser, and records what every getter says. Then each member, in turn, is taken out, said twice, replaced by a value of another kind (a number, text, a Boolean, a list, an object, a fraction or a negative number where a count is) and has an unknown member added beside it: the parse must fail, or every getter must say what it said before. A record must also fail when its `object` says it is another kind than the call asks for. A part of a record that the library hands on as it came (a JSON schema, `_meta`, the annotations of a content block) is not taken apart.
+
+**What the oracle covers, exactly.** There is one oracle per provider (`record_oracle_openai_test`, `_openai_responses_`, `_openai_chat_`, `_gemini_`, `_ollama_`, `_anthropic_`, `_mcp_`), and each file lists, in `# ORACLE-CLASS` lines, every class it fingerprints and the getters it calls (`tools/cicd/check_oracle_getters.py` fails when a class gains a public getter that its line does not list, and runs in `local_ci.py` and in CI). Its samples hold tool calls and log probabilities for Ollama, OpenAI chat and Gemini, the output item kinds of the Responses API, and the content kinds of an Anthropic message and an MCP result. For each sample: (1) the fingerprint is typed and length-prefixed (a Nil, an empty text and the text `<nil>` differ); (2) a member said twice always fails; (3) taking out a member, or an entry of a list, must fail the parse or remove a line of the fingerprint that holds a value of what was taken out, unless the member left out says the same as a default (`false`, 0, an empty text, list or object); (4) a member replaced by another kind (also a fraction or a negative number for a count) must fail, or change nothing; a `null` is judged member by member and means a member that is left out; (5) every text and whole number of a sample must appear in the value of some getter, except the members on the sample's list; (6) an unknown member added anywhere changes nothing. **Carried raw:** a getter that returns JSON as it came (`GetJson()`, `GetContentJson()`, `GetUsageJson()`, `GetRaw()` and the like) carries what is in it exactly and is not checked member by member; those lines are fingerprinted apart (`R:`) and a member that only such a getter holds may be of any kind. The members that are read and checked but that no getter hands on (framing such as `first_id`, `has_more`, `last_id` of a listing; a fine-tuning job's `seed`, `trained_tokens`; a file's `status`; a store's counts; the `title` and `size` of an MCP resource were such a member, and now have getters) are listed in each oracle as read and not given: they are held to their kinds and checked, and what the library does with them is nothing. What is not covered: the Gemini Corpus, Document and Chunk records (private constructors; only `Corpus->ParseQueryResults` is), the Realtime, audio and file-content endpoints (they hand on the bytes or text of a body, or only the deltas of events), `GeminiBatch`, and a member of the published schema that no sample holds.
+
+Booleans and nulls (for example `done`) are protocol state that the strict member tables check; they carry no data of their own.
+
+**What a server sends is read strictly.** The default `JsonParser` takes `//` comments and form feed and vertical tab as white space, which suits a document a person writes. The libraries do not use it for a reply: every reader of what a server sends (the replies and events of OpenAI, Gemini, Anthropic and Ollama, the agent backends, the model hub, MCP over HTTP, the inference client, JSON-RPC) reads it with `JsonParser->TextToElementStrict`, `BytesToElementStrict` or `Strict(true)`, which take what Python's `json.loads` takes and fail with the reader's error for a body that is not JSON when a comment, a form feed or a vertical tab is in it. The strict reading takes what Python's `json.loads` takes, so it reads NaN, Infinity and -Infinity as numbers, and skips one UTF-8 byte order mark at the start of bytes (not of text). A `Float` that is not finite is written as `null` (`JsonElement->New(Float)`), valid JSON, not `nan` or `inf`. Only the text of a model (the arguments of a tool call, read by `TextToElementLenient`) keeps an extension: a raw control character in a string. A body that is text and not JSON is read with `Response->GetContentText()` (or `Request->GetContentText()`, `WebSocket->ReadSocketText()`), which gives `Nil` for a NUL byte or bytes that are not UTF-8 and not the text that ends at the NUL; a body that is data is read as bytes (`GetContent()`).
+
 ## Anthropic (Claude)
 
 `API.Anthropic` is a client for the Anthropic Messages API: chat with a system prompt, tool use, streaming over server-sent events, structured output, and extended-thinking blocks. Compile with `-lib anthropic`. A failed call returns `Nil`, and `EndPoint->GetLastError()` says why, as in the other clients. Requests go over HTTPS; `EndPoint->SetBaseUrl` points the client at a gateway and `EndPoint->SetCertificate` pins its certificate.
@@ -431,7 +483,7 @@ chat->Send("And at sunset?")->PrintLine();
 
 `SendReply(message, tools)` returns the whole `Reply`: `GetText()`, `GetThinking()`, `GetStopReason()`, `GetInputTokens()`, `GetOutputTokens()`, and the tool calls. Pass `Nil` as the message to send the history as it stands.
 
-`SetThinking(budget_tokens)` turns on extended thinking. The API needs a budget of at least 1024 tokens and a `SetMaxTokens` above it. While thinking is on the temperature is not sent, and `SendJson` leaves thinking off for its one request, because the API rejects a forced tool with thinking.
+`SetThinking(budget_tokens)` turns thinking on in the form the model takes. The current models (the 5.x family, Opus 4.7 and 4.8) refuse a token budget (`"thinking":{"type":"enabled"}` answers HTTP 400) and think adaptively, so for them it sends `"thinking":{"type":"adaptive"}` and the budget is not used; Opus 4.5 and 4.6, Sonnet 4.5 and 4.6, Haiku 4.5, Mythos Preview and the earlier Claude 3.7 and 4 models get the budget (at least 1024 tokens and a `SetMaxTokens` above it); a model the library does not know gets the adaptive form (`Chat->TakesThinkingBudget(model)` says which). `SetAdaptiveThinking()` and `SetBudgetThinking(budget_tokens)` choose the form yourself. `SetEffort("low" | "medium" | "high" | "xhigh" | "max")` sends `"output_config":{"effort":...}`, with or without thinking, and is the way to steer how hard an adaptive model thinks; `SetThinkingDisplay("omitted")` (or `"summarized"`) sets which text thinking blocks hold (a model that omits its thinking text sends blocks with only a signature, and `GetThinking()` is empty). While thinking is on the temperature, top_p and top_k are not sent, and `SendJson` leaves thinking off for its one request, because the API rejects a forced tool with thinking.
 
 What joins the history, so a chat never wedges: a reply that fails is dropped together with the message that asked for it; a refusal (`stop_reason` `refusal`) and an empty reply are returned to you but not kept, as the API advises; an empty text block is removed from a turn before it is replayed; thinking blocks, including redacted ones, are replayed whole.
 
@@ -1240,8 +1292,8 @@ class Live {
 - `AgentTool->SetDangerous(true)` sends every call through the `AgentApprover`; with no approver the call is refused.
 - Arguments are checked against the tool's schema before the handler runs. Write schemas with `required`, `enum`, bounds and `"additionalProperties": false`; a path or command line still needs checking inside the handler.
 - Model output and tool output are untrusted. Do not give one agent both a tool that reads untrusted content and a tool that can send or delete without approval.
-- API keys are masked in error messages and in `AgentResult->ToString()` and `ToJson()` (`Redactor->Scrub(text)` does the same for anything else you log).
-- `AgentTools` has three ready-made, non-dangerous tools: `Calculator()`, `CurrentTime()` and `ReadFile(directory)`. The file reader is lexical: it refuses `..` and absolute paths but does not detect a symbolic link that points outside the directory.
+- API keys are masked in error messages and in `AgentResult->ToString()` and `ToJson()` (`Redactor->Scrub(text)` does the same for anything else you log). `Redactor->Add(secret)` registers a key of any length: one of 8 characters or more is masked wherever it is written, a shorter one where it stands alone.
+- `AgentTools` has three ready-made, non-dangerous tools: `Calculator()`, `CurrentTime()` and `ReadFile(directory)`. The file reader refuses `..`, absolute paths, a path that goes through a symbolic link inside the directory, and a file larger than 4 MiB. It reads with `File->ReadWithin`, so a link swapped in while the agent runs can't lead the read outside the directory.
 
 **Limits.**
 
@@ -1370,6 +1422,201 @@ cancel: cancelled after 231 ms
 ```
 
 Compiled and run with the current toolchain; the elapsed time varies. `agent_control_test` in the regression suite covers each budget and stop reason, the cancel cases, a hung tool with an abandoned worker, the trace and its key redaction, and retries, all on a scripted model. The provider backends' own total deadline is not covered.
+
+### Record and replay
+
+A model answers differently each time, and so can a tool. `AgentTape` makes a run repeatable: it records
+each model reply and tool result, and a replay hands them back in order. The replayed agent asks no model,
+runs no tool handler and asks no approver, so a replay costs nothing and needs no key. Observers and trace
+sinks still run, so whatever they do happens again. A replay's trace has no `tool_start` events, as no
+tool starts.
+
+Before each answer is used, the replay checks that the agent asks for the same thing (system prompt,
+messages, tools and schemas, tool name and arguments). If it does not, the run ends with the stop reason
+`replay_mismatch` and `GetMismatch()` says where. So a tape also catches a change to the program that
+alters what the model sees; testing such a change needs a new recording.
+
+A trace sink only reads: it must not change a tool call's arguments. A recording in which one did, and a
+replay whose sink does, end the replay as `replay_mismatch`, and `GetMismatch()` says why. As in a
+recording, `tool_end` comes only for a call that reached its tool.
+
+```ruby
+use API.Agent;
+use Data.JSON;
+use Collection;
+
+class Demo {
+  function : Main(args : String[]) ~ Nil {
+    registry := ToolRegistry->New();
+    schema := JsonParser->TextToElement("{\"type\":\"object\"}");
+    registry->Add(AgentTool->New("roll", "Rolls a die", schema, Func2Ref->New(Demo->Roll(JsonElement) ~ String)<JsonElement, String>));
+
+    # record: a real model would go here; a scripted one needs no key
+    script := Vector->New()<AgentReply>;
+    script->AddBack(AgentReply->Ask("c1", "roll", "{}"));
+    script->AddBack(AgentReply->Say("You rolled it."));
+    tape := AgentTape->New();
+    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent->SetTape(tape);
+    Show("recorded", agent->Run("Roll the die"));
+    tape->Save("die.tape");
+
+    # replay: no model is asked and the die is not rolled again
+    tape := AgentTape->Load("die.tape");
+    if(tape = Nil) {
+      "no recording, so nothing to replay"->PrintLine();
+      return;
+    };
+    agent := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    agent->SetTape(tape);
+    Show("replayed", agent->Run("Roll the die"));
+
+    # a run that differs is stopped, and says where
+    tape->Rewind();
+    agent->Reset();
+    agent->SetTape(tape);
+    result := agent->Run("Roll two dice");
+    result->GetStopReason()->PrintLine();
+    tape->GetMismatch()->PrintLine();
+  }
+
+  function : Show(when : String, result : AgentResult) ~ Nil {
+    rolled := result->GetSteps()->Get(0)->GetResults()->Get(0)->GetContent();
+    "{$when}: {$rolled}, {$result->GetStopReason()}"->PrintLine();
+  }
+
+  function : Roll(arguments : JsonElement) ~ String {
+    face := (Float->Random() * 6.0)->As(Int) + 1;
+    return "a {$face}";
+  }
+}
+```
+
+```
+recorded: a 2, completed
+replayed: a 2, completed
+replay_mismatch
+model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"}, now {"role":"user","text":"Roll two dice"}
+```
+
+The die lands differently on each run of the program; the replay repeats whatever was recorded. Compile
+with `-lib agent,net,json,cipher,misc`.
+
+What a tape covers, and what it does not:
+
+- A clock, a random number or a file that your own code reads **outside a tool** goes through
+  `tape->Keep("name", value)`, which records the value and gives it back on replay.
+- A cancel or a passed deadline is replayed at the same step, taken from the tape and not from the clock.
+  A live cancel, or an `AgentScope` with nothing left, does not keep a replay from starting. Step, call and
+  token budgets are counted again. A run that a scope refused while recording, for want of a
+  limit or after a cancel, is on the tape too, and replays as refused.
+- The model and its settings are compared: the provider, the model's name, the address asked, the token
+  limit and the temperature, as the backend's `GetSettings()` gives them (the `ChatSettings` interface; a
+  backend of your own that does not implement it is known by its `GetName()` alone). A replay with another
+  model or setting stops with `replay_mismatch` and says both. `tape->SetCheckSettings(false)` turns the
+  comparison off, for a tape that is replayed with a stand-in backend.
+- Keys and key-shaped text are taken out before they are recorded. Each is replaced with a mark of its
+  own: `[REDACTED:` and sixteen digits of a hash of the key and of a random salt the tape keeps, so the
+  same key has the same mark all through one tape, and another key, or another tape, has another.
+- The marks are made of the keys, and the salt is in the tape. Someone who has the tape can try
+  candidates for a key against a mark (2,049 SHA-256 steps a try), which finds a short or guessable key.
+  A tape also holds your prompts and tool results. Keep the file as private as those: `Save` makes it
+  readable by its owner alone.
+- What is taken out: a registered key wherever it is written, also in base64 (either alphabet, at any
+  place in a longer base64 text such as the `user:password` of a `Basic` header), percent-encoded once or
+  twice, and spelled with JSON escapes, in JSON that a string holds too; a registered key of under 8
+  characters where it stands alone, with no letter or digit against it; text shaped like a key (`sk-...`,
+  `AIza...`, the token after `Bearer`); the whole value of a header line named `Authorization`,
+  `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key` or `Api-Key`, whatever its scheme; and the
+  whole value, a number too, of a JSON member whose name says it holds a credential: those header names,
+  and a name whose last word is `token`, `secret`, `password`, `passwd`, `bearer`, `apikey` or starts with
+  `credential`, or is `key` after `api`, `secret`, `private` or `access` (`access_token`, `clientSecret`,
+  `x-api-key`; not `max_tokens` or `token_type`).
+- A key of 4 to 7 characters is four or five characters of base64, which a long base64 text (an image,
+  say) can hold by chance; that stretch of base64 is then masked too. Register the longest form of a key
+  you have. A key with characters outside ASCII is not looked for in percent-encoding.
+- What can't be found is a key that is cut in pieces which are written in different values (half in one
+  argument and half in another), or changed in a way of the server's own (reversed, encrypted, hashed).
+  Nothing in such text says a key is there, so it can't be refused either.
+- A registered key of one to three characters is masked like any short key, where it stands alone. One
+  that is a single letter of a JSON escape (`n`, `t`) is met in every line end the tape writes, which
+  leaves the run recorded but not replayed, as described below.
+- `Save` writes the text to a new file beside the one named, which only its owner can read (mode 0600;
+  on Windows an access list for the owner and SYSTEM, inheriting nothing), and that file then takes the
+  place of the one named in one step. A save that fails returns false, leaves the old file as it was, and
+  `GetSaveError()` says why. `Save` deletes nothing: when the finished file can't be renamed over the
+  one named, it is left beside it, readable by its owner alone, and the message gives its name. A path that is a symbolic link or a directory is
+  refused.
+- The text is written with `File->WritePrivate`, through the file that was made and checked and never by
+  opening its name again, so it cannot be steered into a link or another file that someone put under
+  the name. In a directory that other users can write, one of them can still swap the finished file's
+  name before it is moved, and then their file takes the place of the one named: the tape is lost but
+  not read, and they could have replaced the file named at any time. Keep tapes in a directory that
+  only you can write.
+- A tape can't be saved where a file can't be kept to its owner: on FAT32 or exFAT, on a Windows drive
+  seen from WSL without metadata, on some network shares and FUSE mounts, or in a directory whose new
+  files inherit an access list entry for another user. `File->WritePrivate` reads the
+  new file's protection back and fails when it is not there, so `Save` returns false with the reason and
+  the old tape stays; on Linux and macOS an empty file is left beside it, and the message names it. There is no setting to save anyway: save to a disk that keeps permissions.
+- `Load` reads a file only when it is no symbolic link and no larger than `AgentTape->MaxBytes()` (256
+  MiB), which is checked before anything is read; `Load(path, max_bytes, follow_links)` takes a limit of
+  your own and can be told to read through a link.
+- A tape ends with a line that counts its events and gives the SHA-256 of all lines before it. A tape
+  that is cut short, also exactly at the end of a run, that has an event added, removed, moved or
+  changed, that gives a member twice anywhere (however the name is spelled), that is nested more than 64
+  deep or holds more than `AgentTape->MaxEvents()` events (1,000,000) is not read: `Load` and `Parse`
+  return `Nil`, and `LoadProblem(path)` and `Problem(text)` say why. The checksum catches damage, not
+  forgery: it is not keyed.
+- A backend's own changes to the conversation, such as rewriting the system prompt as it answers, are
+  not on the tape, so a replay keeps what it had.
+- A tool or approver that changes the arguments of a call other than its own can't be replayed: the
+  replay ends as `replay_mismatch` and says so.
+- What a tool or approver did to a call's arguments comes back as their values. Which objects inside
+  them are the same ones is restored only for a member written or replaced in place; code that holds a
+  nested object across a tool call, after it was moved or shared, may read something else in a replay.
+- A tape that was edited by hand so that a member is `null`, or of another kind than the recorder writes,
+  stops the replay with `replay_mismatch`, and `GetMismatch()` names the event and the member
+  (`event 3 of the recording is damaged: 'calls[1]' is null`).
+- `Load` and `Parse` return `Nil` for a tape that can't be read. Check for it: `SetTape(Nil)` removes
+  the tape, so the agent would call the real model and run real tools.
+- `Keep` records nothing during a tool call or from a trace sink; a replay that reaches such a call
+  ends as `replay_mismatch`.
+- The check compares what was not taken out as it is written, and each key by its mark. So a request
+  with another key where a key was does not replay, and neither does one with the text `[REDACTED]` or a
+  made-up mark there. The one text that replays in a key's place is that key's own mark from that tape:
+  a replay hands your program the mark where the recording handed it the key, and what the program builds
+  from it (the next prompt, a schema) has to compare as it did. A key spelled another way (with a JSON
+  escape, say) has another mark. A secret you register with `Redactor->Add` has to be registered for the
+  replay too.
+- A number that is a key is recorded as a number, and comes back as one: `-0e-15` and 32 digits for the
+  key's mark, a zero no one writes, with two more digits for each character beside the key (`-0e-0915...`
+  for a 9 in front of it). So a number
+  that is a key never compares equal to a string, whatever the string says. Nor to a number of your own
+  or the model's that is written that way: such a number is recorded with `16` put in (`-0e-1615`), which
+  no masked number starts with. The value a replay hands back is known by which object it is, so pass that
+  on as it is (into a schema, say) and it compares as the key did; write it out as text and parse it again,
+  and it is a number of your own, which stops the replay with `replay_mismatch`.
+- Two member names that mask alike are told apart by a number in the mark: the second is recorded as
+  `[REDACTED#2]`, the third as `[REDACTED#3]`, in the order of the names. A name that spells such a mark
+  itself is recorded with `#0#` in it (`[REDACTED#2]` as `[REDACTED#0#2]`, and `[REDACTED#0#2]` as
+  `[REDACTED#0#0#2]`), which no numbered mark has, so it is never taken for one of the alike names. As with
+  a number, an object a replay hands back is known by which object it is, and keeps its recorded names when
+  it is passed on; copy its members into an object of your own and a name like `[REDACTED#2]` is a name you
+  wrote, which stops the replay.
+- So no two schemas, sets of arguments or prompts are recorded as the same text. Where masking can't
+  keep that promise, the run is recorded but not replayed, and a replay of it stops with `replay_mismatch`: a text escaped too many
+  times over to look through, JSON in a string whose masked form does not line up with how it was spelled,
+  and a registered key that spells what masking itself writes (`#0#2]...`, `-0e-0915`) or that reaches across
+  a name and its value.
+- Text beside a mask is compared as it is written, escapes included (`\u0021` is not `!`).
+- One tape serves one agent at a time, and records only on the thread that runs it. An agent run from
+  inside a tool is replaced by that tool's recorded result. Two tapes share nothing: what one of them
+  could not mask leaves the other's runs as they are.
+- What a replay says differs (`GetMismatch()`, the result's error) has registered keys taken out, as
+  every error of a backend has.
+- Only `API.Agent` records. Calls made straight to the provider libraries are not recorded.
+
+`agent_replay_test` and `agent_tape_safety_test` in the regression suite cover these cases.
 
 ### Local models with Ollama
 
@@ -1594,7 +1841,7 @@ The bridge is tested against a local server (`mcp_core_test`). On 2026-11-25 the
 - Tool input is validated for `required` names and each property's `type` only; `enum`, `minimum`, patterns, nested objects and `$ref` are not checked.
 - Each `tools/call` takes a thread of its own, with no cap.
 - Standard input is read a byte at a time, which makes a line of any length work and is slow for very large messages.
-- A stdio server ends when its input does; there is no `shutdown`.
+- A stdio server ends when its input does; there is no `shutdown`. It ends too when its input cannot be read, and says so on standard error.
 
 **A function is a tool.** A line that starts with `@tool` in a function's doc comment makes it an MCP tool: the compiler derives the name, the description, the JSON Schema (from the parameter types, defaults and `@param` lines), the `@readonly`/`@destructive` hints and the code that reads the typed arguments, and writes `Class->McpTools(server)` (see [MCP](ai_sections/mcp.md) for the rules and the limits). `@resource <uri>` (a fixed URI or a template such as `weather://{city}`, read into the function's parameters) and `@prompt` make resources and prompts the same way, and `McpTools` registers all three. **Declaring tools from types, typed clients, agents.** `McpToolSpec` derives a tool's JSON Schema from the Objeck types you name (`->Add("a", "Int", "first")->AddOptional("units", "enum(metric,imperial)", Nil)->ReadOnly()->AddTo(server, handler)`), sets the `readOnlyHint`/`destructiveHint` annotations, and its schema equals the hand-written one of every tool in the repository's servers (`mcp_declare_test`). `tools/mcp/mcp_stubs.obs` (`McpStubGenerator`) reads a server's `tools/list` and writes a typed client class, so `weather->Forecast("Denver", 3)` is checked by the compiler and a failed call is `Nil` with `GetError()`. The library `mcp_agent` (`McpAgentTools->FromSpec`, `AddAll`) hands a declared function or a server's tools to `API.Agent`, whose approval rules read the hints: a destructive tool always asks, and `Agent->SetApproveUnlessReadOnly(true)` asks about everything not known to be read-only. Details, the type mapping table and the tests are in [MCP](ai_sections/mcp.md); the design and what needs compiler support are in `docs/design/MCP_FIRST_CLASS.md`.
 
@@ -1837,6 +2084,114 @@ The 5 sent before the failure is gone: the new incarnation answers 7, not 12.
 Tests: `actor_mailbox_test`, `actor_mailbox_stress_test` (eight producers, one consumer), `actor_core_test`, `actor_supervisor_test` and `actor_agents_test`, with scripted handlers and latches, no network and no key. The two programs above were compiled and run for this guide; the `actor_agents` library was not run here (see `actor_agents_test`). Example: `programs/examples/actor_supervision_demo.obs`; the full reference is [ai_sections/actor.md](ai_sections/actor.md).
 
 ---
+
+## Probabilistic programs (System.AI)
+
+A *model* is a function that makes random choices and states what it saw. Asking the model a question runs it many times and reports what the choices were likely to have been, given what was seen. This is how a program reasons under uncertainty: a diagnosis from symptoms, the bias of a coin from its flips, the true value behind noisy readings.
+
+```
+use System.AI;
+
+model Rain(p_rain : Float) ~ Bool {
+	rain := sample Bernoulli(p_rain);           # it rains with probability p_rain
+	chance := 0.4;
+	if(rain) {
+		chance := 0.01;                          # the sprinkler runs less often when it rains
+	};
+	sprinkler := sample Bernoulli(chance);
+	observe rain | sprinkler;                   # the grass is wet: one of them happened
+	return rain;
+}
+
+class Demo {
+	function : Main(args : String[]) ~ Nil {
+		posterior := infer Rain(0.2) using enumerate();
+		posterior->Probability(true)->PrintLine();       # 0.384615 = 0.2 / 0.52
+	}
+}
+```
+
+Compile with `obc -src rain.obs -lib ai,gen_collect`. `programs/deploy/probabilistic_53.obs` is a longer example with its output, and the [Probabilistic programs page](site/probabilistic.md) has the design, with what each construct becomes.
+
+### Writing a model
+
+`model Name(parameters) ~ Type { statements }` declares a class `Name`. Its result type is a `Bool`, `Int`, `Float` or `String`: the values `infer` can count. Inside the body, and only there:
+
+| written | meaning |
+|---|---|
+| `x := sample Dist(args);` | a random value, drawn from `Dist`. Each `sample` is a separate choice, also when it runs in a loop |
+| `observe holds;` | the run counts only if `holds` is true. A run where it is false is discarded |
+| `observe value ~ Dist(args);` | the run counts in proportion to how likely `Dist` makes `value`. This is how data enters a model |
+| `return value;` | what this run found out. `infer` reports the distribution of these |
+
+`sample` and `observe` are words only inside a model. Elsewhere `sample`, `observe`, `infer` and `model` remain ordinary names, and a model's body is otherwise ordinary Objeck: `if`, loops, calls, `return` from inside a loop, your own classes. The body runs thousands of times, so keep it free of side effects: printing, writing files or changing a field of another object would repeat that many times.
+
+### Asking a question
+
+`infer Name(arguments) using method(settings)` returns a `Posterior`. There is no default method, because the three answer different questions:
+
+| method | what it does | use it when |
+|---|---|---|
+| `enumerate()` | follows every combination of choices; the answer is exact | every distribution is discrete and there are not too many paths. `enumerate(n)` stops with an error beyond `n` runs (default 1,000,000) |
+| `importance(samples, seed)` | runs the model `samples` times and weighs each run by how likely its observations were | anything: continuous values, observed data, many choices |
+| `rejection(samples, seed)` | keeps `samples` runs where every `observe holds;` held | the conditions are not rare. Cannot use `observe value ~ Dist` |
+
+The seed makes a sampling run repeatable: the same model, count and seed give the same posterior. Every platform draws the same random stream; what is computed from it goes through the platform's own logarithm and exponential, so two platforms can differ in the last digits. A `Posterior` answers:
+
+```
+posterior->Probability(true);          # Probability(Bool), (Int) or (String): the type the model returns
+posterior->Mean();                     # Mean, Variance, StdDev, Min, Max of a Bool, Int or Float result
+posterior->Quantile(0.95);             # the value below which 95% of the probability lies
+posterior->ProbabilityBetween(a, b);
+posterior->Mode();                     # the most probable result
+posterior->Outcomes();                 # every distinct result with its probability, most probable first;
+                                       # GetLogProbability() is its logarithm, for a result too unlikely for a Float
+posterior->LogProbability(true);       # the same for one result; LogProbabilityBetween(a, b) for a range;
+                                       # ProbError if it is below -1.8e308, which no Float holds (the probability is 0)
+posterior->LogVariance();              # LogStdDev() too: where the variance is below 5e-324 or past 1.8e308
+posterior->GetEvidence();              # the probability (for continuous values, the density) of what was observed;
+                                       # GetLogEvidence() is its logarithm, ProbError below -1.8e308
+posterior->GetEffectiveSampleSize();   # how many independent samples the weights are worth
+```
+
+`GetEffectiveSampleSize` is how to tell an importance estimate is poor: far below `Size()` means the observations were unlikely under the model, and few runs carry the answer. Raise the number of runs, or reorder the model so the observed value is chosen first. A call can follow `infer` directly: `infer Rain(0.2) using enumerate()->Probability(true)`.
+
+### Distributions
+
+| class | arguments | draws | enumerate |
+|---|---|---|---|
+| `Bernoulli(p)` | chance of `true` | `Bool` | yes |
+| `Categorical(weights)` | a `Float[]`, normalized for you | `Int`, the index | yes |
+| `UniformInt(low, high)` | both included | `Int` | yes |
+| `Binomial(n, p)` | trials up to 100,000 | `Int` | yes |
+| `Poisson(rate)` | above 0, at most 700 | `Int` | no |
+| `Uniform(low, high)` | `high` above `low` | `Float` | no |
+| `Normal(mean, sd)` | `sd` above 0; both at most 1e300 in size | `Float` | no |
+| `Exponential(rate)` | from 1e-300 to 1e300 | `Float` | no |
+| `Beta(a, b)` | both from 1e-12 to 1e9 | `Float` | no |
+
+`Poisson->LogProbParts(count)` and `Normal->LogProbParts(value)` return the log probability as two `Float`s, a high part and what it leaves, for the counts and distances at which one `Float` cannot tell two rates or means apart.
+
+Arguments are checked when the distribution is made: a probability outside 0 to 1, a negative spread, or NaN raises `ProbError` naming the class and the value. Any class with `Draw(trace : ProbTrace, site : Int)` is a distribution you can `sample`, and one that also has `Observe(trace, site, value)` can follow `~` in an `observe`: wrap a library distribution, as `Skewed` does in `programs/regression/prob_model_syntax_test.obs`.
+
+### What the compiler tells you
+
+| mistake | message (the start of it) |
+|---|---|
+| no `~ Type` | `The model 'Coin' does not say what it returns` |
+| a result that is not Bool, Int, Float or String | `The model 'Coin' returns identifier 'Vector'` |
+| `sample` or `observe` outside a model | `'sample' is only meaningful in the body of a 'model'` |
+| `infer` with no `using`, or an unknown method | `Expected 'using' after 'infer Coin(...)'`, `Unknown method 'magic' after 'using'` |
+| the wrong number of settings | `'using importance' takes two settings`, `'using enumerate' takes no settings or the most runs allowed` |
+| `observe 3;` | `'observe' needs a condition that is true or false` |
+| `sample` with no distribution | `Expected a distribution after 'sample'` |
+| a model body never closed | `The model 'Coin' is not closed: expected '}'` |
+
+An error in a model's own text, a misspelled variable or a type that does not match, is reported at the line and column where you wrote it.
+
+### Without the syntax
+
+The syntax is a convenience over a library. `ProbModel->New(name, \(ProbTrace) ~ ProbValue : (t) => ...)` takes a function of a `ProbTrace`, which hands out choices (`Bernoulli->New(p)->Draw(t, site)`, with your own number for each site) and records observations (`t->Condition(holds)`, `Normal->New(m, s)->Observe(t, site, value)`); `Infer->Importance`, `Infer->Rejection` and `Infer->Enumerate` run it. Use it to build models from data at run time, which a `model` declaration, being fixed text, cannot. A run is stopped with a `ProbError` after 1,000,000 random draws or observations, so a loop that waits for an outcome that cannot be drawn (below about 2.3e-10, the generator's step) ends in an error and not a hang; `Infer->SetMaxDraws(n)` or a last `max_draws` argument of the three calls changes the limit. An `Int` and a `Float` result are different results even where they are the same number, a result that is NaN makes `Min`, `Max`, `Quantile`, `Mean` and `Variance` NaN, and a `String` result that is Nil is an error.
 
 ## Inference telemetry (System.Telemetry)
 

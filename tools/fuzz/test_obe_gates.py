@@ -120,7 +120,7 @@ class AcceptedFile(unittest.TestCase):
     def test_the_checked_in_file_is_complete(self):
         if os.path.isfile(camp.DEFAULT_ACCEPTED):
             data = camp.load_accepted(camp.DEFAULT_ACCEPTED)
-            self.assertTrue(data["entries"])
+            # (none since v2026.12.1: the file says why)
             for e in data["entries"]:
                 self.assertTrue(all(1 <= c <= 8 for c in e["classes"]), e)
 
@@ -196,8 +196,8 @@ import os, sys
 a = sys.argv[1:]
 src = a[a.index("-src") + 1]
 dest = a[a.index("-dest") + 1]
-text = open(src, encoding="utf-8", errors="replace").read()
-if "FAILME" in text:
+text = "".join(open(f, encoding="utf-8", errors="replace").read() for f in src.split(","))
+if "NEEDSB" in text and "class B" not in text or "FAILME" in text:
     print("%s:(3,5): Undefined class: 'Foo'" % src)
     sys.exit(1)
 if "TIMEOUTME" in text:
@@ -264,10 +264,12 @@ class CorpusGate(unittest.TestCase):
             json.dump({"format": 1, "entries": entries}, f)
         return p
 
-    def run_gate(self, *extra, expected=None, exclusions=None):
+    def run_gate(self, *extra, expected=None, exclusions=None, programs=None):
         args = [sys.executable, "-I", GATE, self.tree, self.deploy, self.out, "2",
                 "--expected-refusals", expected or self.write_json("er.json", []),
-                "--exclusions", exclusions or self.write_json("ex.json", [])] + list(extra)
+                "--exclusions", exclusions or self.write_json("ex.json", []),
+                "--programs", programs or self.write_json("pr.json", []),
+                "--changed-control", "REFUSEME"] + list(extra)
         r = subprocess.run(args, capture_output=True, text=True, timeout=300)
         return r.returncode, r.stdout + r.stderr
 
@@ -364,6 +366,102 @@ class CorpusGate(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("refusing to delete", out)
         self.assertTrue(os.path.exists(keep))
+
+    # ---- programs of several files ----
+    def ledger(self):
+        with open(os.path.join(self.out, "ledger.json")) as f:
+            return json.load(f)["rows"]
+
+    def add_program(self, where, command, main="NEEDSB"):
+        self.add_source("programs/two/a.obs", main)
+        self.add_source("programs/two/b.obs", "class B {}")
+        self.add_source(where, command)
+
+    def assert_built_together(self, out):
+        built = [row for row in self.ledger() if row["kind"] == "program"]
+        self.assertTrue(built, out)
+        for row in built:
+            self.assertEqual(row["files"], ["programs/two/a.obs", "programs/two/b.obs"])
+            self.assertEqual(row["outcome"], "loaded")
+        self.assertNotIn("programs/two/b.obs", [row["source"] for row in self.ledger()])
+
+    def test_a_scripts_command_makes_a_program(self):
+        for where, command in (
+                ("programs/two/build.sh", 'SRC=a.obs,b.obs\nMORE="$SRC"\n"$BIN/obc" -src "$MORE" -lib net -dest x\n'),
+                ("programs/two/build.cmd", 'set SRC=a.obs\r\nset "SRC=%SRC%,b.obs"\r\n%BIN%\\obc.exe -src %SRC% -dest x\r\n'),
+                ("programs/two/up/build.sh", "obc -src ../a.obs,../b.obs -dest x\n"),
+                ("programs/two/build.json", '{"files": ["a.obs", "b.obs"], "libs": ["net.obl"]}')):
+            with self.subTest(where):
+                self.add_program(where, command)
+                rc, out = self.run_gate()
+                self.assertEqual(rc, 0, out)
+                self.assert_built_together(out)
+                os.remove(os.path.join(self.tree, *where.split("/")))
+
+    def test_a_sources_header_makes_a_program(self):
+        self.add_program("programs/two/a.obs", "# obc -src a.obs,b.obs -dest x\nNEEDSB")
+        rc, out = self.run_gate()
+        self.assertEqual(rc, 0, out)
+        self.assert_built_together(out)
+
+    def test_the_table_makes_a_program(self):
+        self.add_program("programs/two/notes.txt", "")
+        rc, out = self.run_gate(programs=self.write_json("pr.json", [
+            {"with": ["programs/two/a.obs", "programs/two/b.obs"], "from": "a runner", "reason": "a runner builds it"}]))
+        self.assertEqual(rc, 0, out)
+        self.assert_built_together(out)
+
+    def test_a_table_entry_for_a_file_that_is_gone_stops_the_run(self):
+        rc, out = self.run_gate(programs=self.write_json("pr.json", [
+            {"with": ["programs/ok.obs", "programs/gone.obs"], "from": "a runner", "reason": "a runner builds it"}]))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("names a file that is not there", out)
+
+    def test_a_program_without_its_command_fails_as_its_files_do_alone(self):
+        for command in ("", "# obc -src a.obs,b.obs\n", "obc -src a.obs,gone.obs -dest x\n", "obc -src a.obs,b.obs -tar lib -dest x\n"):
+            with self.subTest(command):
+                self.add_program("programs/two/build.sh", command)
+                rc, out = self.run_gate()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("UNACCOUNTED programs/two/a.obs", out)
+
+    def test_a_program_that_does_not_compile_fails_and_no_list_excuses_it(self):
+        self.add_program("programs/two/build.sh", "obc -src a.obs,b.obs -dest x\n", main="FAILME")
+        listed = self.write_json("er.json", [{"source": "programs/two/a.obs", "refusal": "Undefined class: 'X'",
+                                              "reason": "listed"}])
+        rc, out = self.run_gate(expected=listed)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the program does not compile", out)
+
+    def test_a_program_the_loader_refuses_fails(self):
+        self.add_program("programs/two/build.sh", "obc -src a.obs,b.obs -dest x\n", main="REFUSEME")
+        rc, out = self.run_gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("REFUSED", out)
+
+    # ---- the gate can fail ----
+    def test_an_entry_no_source_needs_fails(self):
+        listed = self.write_json("er.json", [{"source": "programs/ok.obs", "refusal": "Undefined class: 'X'",
+                                              "reason": "it was once a fragment"}])
+        rc, out = self.run_gate(expected=listed)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("UNUSED expected-refusals entry", out)
+
+    def test_an_injected_refusal_fails(self):
+        rc, out = self.run_gate("--inject-refusal")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("REFUSED", out)
+        self.assertIn("(injected)", out)
+        self.assertIn("verdict: FAIL", out)
+
+    def test_a_loader_that_refuses_nothing_stops_the_run(self):
+        with open(os.path.join(self.deploy, "bin", "obr")) as f:
+            text = f.read()
+        with open(os.path.join(self.deploy, "bin", "obr"), "w") as f:
+            f.write(text.replace("REFUSEME", "NOTHING"))
+        rc, out = self.run_gate()
+        self.assertEqual(rc, 2, out)
+        self.assertIn("negative control failed", out)
 
     def test_no_sources_is_not_a_pass(self):
         os.remove(os.path.join(self.tree, "programs", "ok.obs"))

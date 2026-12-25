@@ -1,0 +1,18 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (11,3): 'observe' is only meaningful in the body of a 'model'
+# EXPECT_ERROR_COUNT: 1
+#~
+'observe' is a keyword only in a model's body.
+~#
+use System.AI;
+
+class Helper {
+	function : Check(x : Bool) ~ Nil {
+		observe x;
+	}
+}
+
+class BadModelObserveOutside {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

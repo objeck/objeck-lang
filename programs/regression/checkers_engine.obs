@@ -5010,7 +5010,7 @@ class CkSfx {
 
 # ---- checkers_tests.obs ----
 #~
-# compile: obc -src checkers_engine.obs,checkers_game.obs,checkers_ai.obs,checkers_logic.obs,checkers_tests.obs -lib ai,json -dest checkers_tests.obe
+# compile: obc -src checkers_engine.obs,checkers_game.obs,checkers_ai.obs,checkers_logic.obs,checkers_music.obs,checkers_tests.obs -lib ai,json -dest checkers_tests.obe
 # run:     obr checkers_tests.obe
 #
 # Tests for the checkers engine, rules, fun mode, computer players and the

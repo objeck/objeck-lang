@@ -20024,7 +20024,7 @@ runs := source->Read();
 					return Nil;
 				};
 
-				text := SourceText->Read(fetched->GetPath());
+				text := SourceText->ReadJson(fetched->GetPath(), error);
 				parser := Data.JSON.JsonParser->New(text <> Nil ? text : "");
 				if(text = Nil | <>parser->Parse()) {
 					@error := "'{$url}': the response is not valid JSON";
@@ -20179,6 +20179,47 @@ runs := source->Read();
 				error->Set(Failure(path));
 			};
 			return text;
+		}
+
+		# The text of a JSON source: as Read, but from the file's bytes, which must hold no NUL and be
+		# UTF-8 (Data.JSON.JsonParser->IsValidText), since the conversion to text ends at a NUL and drops a
+		# bad sequence, and what it dropped could be what makes the document not JSON. Nil with 'error' set.
+		function : ReadJson(path : String, error : StringHolder) ~ String {
+			if(path = Nil) {
+				error->Set("no file and no text");
+				return Nil;
+			};
+
+			local := path;
+			if(UrlCache->IsUrl(path)) {
+				fetched := UrlCache->Fetch(path, error);
+				if(fetched = Nil) {
+					return Nil;
+				};
+				local := fetched->GetPath();
+			};
+
+			bytes := FileReader->ReadBinaryFile(local);
+			if(bytes <> Nil & local->EndsWith(".gz")) {
+				try {
+					bytes := bytes->UncompressGzip();
+				}
+				on(e : Error) {
+					bytes := Nil;
+				};
+			};
+
+			if(bytes = Nil) {
+				# the same reasons as Read gives
+				return Read(path, error);
+			};
+
+			if(<>Data.JSON.JsonParser->IsValidText(bytes, bytes->Size())) {
+				error->Set("'{$path}' holds a NUL byte or bytes that are not UTF-8");
+				return Nil;
+			};
+
+			return bytes->ToString();
 		}
 
 		function : ReadLocal(path : String) ~ String {
@@ -20718,7 +20759,7 @@ runs->Describe()->ToString()->PrintLine();
 			text := @text;
 			if(text = Nil) {
 				reason := StringHolder->New();
-				text := SourceText->Read(@path, reason);
+				text := SourceText->ReadJson(@path, reason);
 				if(text = Nil) {
 					@error := reason->Get();
 					return Nil;
@@ -21123,7 +21164,7 @@ rs := catalog->Query("select r.name, t.value from runs r join runs_tags t on t._
 			text := @text;
 			if(text = Nil) {
 				reason := StringHolder->New();
-				text := SourceText->Read(@path, reason);
+				text := SourceText->ReadJson(@path, reason);
 				if(text = Nil) {
 					@error := reason->Get();
 					return Nil;
@@ -22052,6 +22093,12 @@ if(catalog->Load(ArchiveSource->New("results.zip"))) {
 				};
 				tables->AddBack(Renamed(table, path));
 				return tables;
+			};
+
+			# JSON members are read as text only when the bytes hold no NUL and are UTF-8 (see SourceText->ReadJson)
+			if((format->Equals("json") | format->Equals("jsonl")) & <>Data.JSON.JsonParser->IsValidText(bytes, bytes->Size())) {
+				error->Set("{$where} holds a NUL byte or bytes that are not UTF-8");
+				return Nil;
 			};
 
 			text := bytes->ToString();

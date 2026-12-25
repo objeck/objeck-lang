@@ -1,0 +1,240 @@
+# EXTRA_LIBS: json_stream
+#~
+# A pipe read that fails returns -1, and 0 only when the pipe has ended
+#
+# On Windows both came back as 0, so a read that failed passed for the end of the data and a
+# reader took what it had for the whole of it. POSIX and the TCP sockets told them apart.
+#
+# A read into a Char[] made the same of a failure on every system: it returned 0 where a TCP
+# socket's returned -1.
+#
+# The end and a pipe that is not open are tested everywhere. A read the system refuses is
+# tested on Windows, where opening the empty name opens the named pipe file system itself: it
+# opens, it is not a pipe, and every read from it is an error. On Linux a pipe is a UNIX socket:
+# one whose peer closed with bytes left unread answers the next read with a reset, once.
+#
+# ReadLine and ReadByte cannot say which it was: the pipe keeps the error (IsOK, GetLastError).
+~#
+
+use System.Concurrency, System.IO, Data.JSON.Stream;
+
+class PipeOwner from Thread {
+	@name : String;
+	@pipe : Pipe;
+
+	New(name : String) {
+		Parent("pipe-owner");
+		@name := name;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		# waits for the client to open the pipe
+		@pipe := Pipe->New(@name, Pipe->Mode->CREATE);
+	}
+
+	method : public : GetPipe() ~ Pipe {
+		return @pipe;
+	}
+}
+
+class PipeReadFailure {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		TestEnd();
+		TestStreamEnd();
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			TestFailure();
+		}
+		else if(Runtime->GetPlatform()->Has("Linux")) {
+			TestReset();
+			TestResetLater();
+		}
+		else {
+			"not tested on this system: a read that the system refuses (Windows and Linux only)"->PrintLine();
+		};
+
+		if(@fails > 0) {
+			"FAIL: {$@fails}"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			@fails += 1;
+			"FAIL: {$what}"->PrintLine();
+		};
+	}
+
+	# the two ends of a new pipe: the owner's, then the client's
+	function : Connect() ~ Pipe[] {
+		name := "objeck-pipe-fail-{$Int->Random(100000, 999999)}";
+		owner := PipeOwner->New(name);
+		owner->Execute(Nil);
+
+		client : Pipe;
+		opened := false;
+		for(tries := 0; <>opened & tries < 250; tries += 1;) {
+			Thread->Sleep(20);
+			client := Pipe->New(name, Pipe->Mode->OPEN);
+			opened := client->IsOpen();
+		};
+		owner->Join();
+
+		if(<>opened) {
+			"FAIL: the pipe did not connect"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		ends := Pipe->New[2];
+		ends[0] := owner->GetPipe();
+		ends[1] := client;
+		return ends;
+	}
+
+	function : TestEnd() ~ Nil {
+		buffer := Byte->New[8];
+		chars := Char->New[8];
+
+		# whichever end closes, the other reads what was sent and then 0, each time it asks
+		for(side := 0; side < 2; side += 1;) {
+			ends := Connect();
+			writer := ends[side];
+			reader := ends[1 - side];
+			writer->WriteBuffer(0, 2, "ok"->ToByteArray());
+			writer->Close();
+			read := reader->ReadBuffer(0, 8, buffer);
+			Check("end {$side}: the bytes sent, got {$read}", read = 2);
+			read := reader->ReadBuffer(0, 8, buffer);
+			Check("end {$side}: 0 after them, got {$read}", read = 0);
+			read := reader->ReadBuffer(0, 8, buffer);
+			Check("end {$side}: 0 again, got {$read}", read = 0);
+			read := reader->ReadBuffer(0, 8, chars);
+			Check("end {$side}: 0 characters at the end, got {$read}", read = 0);
+			Check("end {$side}: no line at the end", reader->ReadLine()->IsEmpty());
+			Check("end {$side}: no byte at the end", reader->ReadByte() = 0);
+			Check("end {$side}: the end is not an error", reader->IsOK() & reader->GetLastError() = 0);
+			reader->Close();
+			read := reader->ReadBuffer(0, 8, buffer);
+			Check("end {$side}: -1 once closed here, got {$read}", read = -1);
+			read := reader->ReadBuffer(0, 8, chars);
+			Check("end {$side}: -1 characters once closed here, got {$read}", read = -1);
+		};
+	}
+
+	function : TestStreamEnd() ~ Nil {
+		ends := Connect();
+		text := "[1,2]"->ToByteArray();
+		ends[1]->WriteBuffer(0, text->Size(), text);
+		ends[1]->Close();
+		parser := StreamParser->New(ends[0]);
+		while(parser->Next()) {};
+		Check("a document and then the end is read whole", <>parser->HasError());
+		ends[0]->Close();
+	}
+
+	function : TestReset() ~ Nil {
+		bytes := Byte->New[8];
+		chars := Char->New[8];
+		for(kind := 0; kind < 4; kind += 1;) {
+			ends := Connect();
+			ends[0]->WriteBuffer(0, 2, "no"->ToByteArray());
+			ends[1]->Close();
+			read := -1;
+			if(kind = 2) {
+				Check("a reset is no line", ends[0]->ReadLine()->IsEmpty());
+			}
+			else if(kind = 3) {
+				Check("a reset is no byte", ends[0]->ReadByte() = 0);
+			}
+			else {
+				read := kind = 0 ? ends[0]->ReadBuffer(0, 8, bytes) : ends[0]->ReadBuffer(0, 8, chars);
+			};
+			Check("kind {$kind}: a reset is -1, got {$read}", read = -1);
+			CheckError("kind {$kind}", ends[0]);
+			read := kind = 0 ? ends[0]->ReadBuffer(0, 8, bytes) : ends[0]->ReadBuffer(0, 8, chars);
+			Check("kind {$kind}: then the end, got {$read}", read = 0);
+			Check("kind {$kind}: which is no error", ends[0]->IsOK());
+			ends[0]->Close();
+		};
+	}
+
+	# A reset is told once. The one that meets it can be a read past what was asked for: for the rest
+	# of a character, or for the LF that may follow a CR. It was dropped there, and the next read
+	# found a pipe that had ended as it should.
+	function : TestResetLater() ~ Nil {
+		chars := Char->New[8];
+
+		reader := ResetAfter([0x61, 0xe2]);
+		read := reader->ReadBuffer(0, 2, chars);
+		Check("a character cut by a reset: the one before it, got {$read}", read = 1 & chars[0] = 'a');
+		CheckError("a character cut by a reset", reader);
+		reader->Close();
+
+		reader := ResetAfter([0xe2]);
+		read := reader->ReadBuffer(0, 1, chars);
+		Check("only a character cut by a reset is -1, got {$read}", read = -1);
+		CheckError("only a character cut by a reset", reader);
+		reader->Close();
+
+		reader := ResetAfter([0x61, 0x62, 0x0d]);
+		Check("a line and then a reset", reader->ReadLine()->Equals("ab"));
+		CheckError("a line and then a reset", reader);
+		reader->Close();
+	}
+
+	# the end of a pipe that has these bytes and then a reset
+	function : ResetAfter(values : Int[]) ~ Pipe {
+		bytes := Byte->New[values->Size()];
+		for(i := 0; i < values->Size(); i += 1;) {
+			bytes[i] := values[i];
+		};
+		ends := Connect();
+		ends[0]->WriteBuffer(0, 2, "no"->ToByteArray());
+		ends[1]->WriteBuffer(0, bytes->Size(), bytes);
+		ends[1]->Close();
+		return ends[0];
+	}
+
+	# the read before this failed: the pipe says so, until it is cleared
+	function : CheckError(what : String, pipe : Pipe) ~ Nil {
+		Check("{$what}: the error is kept", <>pipe->IsOK() & pipe->GetLastError() <> 0);
+		pipe->ClearError();
+		Check("{$what}: and cleared", pipe->IsOK() & pipe->GetLastError() = 0);
+	}
+
+	function : TestFailure() ~ Nil {
+		refused := Pipe->New("", Pipe->Mode->OPEN);
+		if(<>refused->IsOpen()) {
+			Check("the named pipe file system opens", false);
+			return;
+		};
+
+		buffer := Byte->New[8];
+		buffer[0] := 42;
+		read := refused->ReadBuffer(0, 8, buffer);
+		Check("a refused read is -1, got {$read}", read = -1);
+		CheckError("bytes", refused);
+		read := refused->ReadBuffer(2, 1, buffer);
+		Check("a refused read of one byte is -1, got {$read}", read = -1);
+		Check("a refused read leaves the buffer as it was", buffer[0] = 42);
+
+		chars := Char->New[8];
+		chars[0] := 'z';
+		read := refused->ReadBuffer(0, 8, chars);
+		Check("a refused read of characters is -1, got {$read}", read = -1);
+		CheckError("characters", refused);
+		Check("a refused line is empty", refused->ReadLine()->IsEmpty());
+		CheckError("a line", refused);
+		Check("a refused byte is 0", refused->ReadByte() = 0);
+		CheckError("a byte", refused);
+
+		parser := StreamParser->New(refused);
+		while(parser->Next()) {};
+		why := parser->GetError();
+		Check("the parser says that the read failed: {$why}", why <> Nil & why->Has("read"));
+		refused->Close();
+	}
+}

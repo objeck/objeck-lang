@@ -1,0 +1,377 @@
+# EXTRA_LIBS: net,net_server,json,cipher,misc
+# TIMEOUT: 300
+#~
+The order in which a stream's calls are made. A stream is read, finished, drained, closed and asked
+again in many orders by the readers built on it, so each order that could matter is run on a body
+that is whole and on one with an error after the reply, for the event stream (SSEStream) and for
+the lines of a body (HttpStream), and each must give the one answer the rules give:
+
+ * the error after the reply is reported by whichever of FinishBody and Drain comes first, unless
+   the stream was closed before or the caller was handed that text as a line of its own
+ * FinishBody gives the same answer, and GetError the same error, every time it is asked
+ * a whole body is never reported as failed, and nothing hangs or ends the process, whatever is
+   called after the end, after a failure or after Close
+~#
+use Collection, System.IO.Filesystem;
+
+class Mock from System.Concurrency.Thread {
+	@server : System.IO.Net.TCPSecureSocketServer;
+	@body : static : String;
+	@type : static : String;
+	@frame : static : Int;   # 0 Content-Length, 1 chunked, 2 runs to the close
+
+	New(server : System.IO.Net.TCPSecureSocketServer) {
+		Parent();
+		@server := server;
+	}
+
+	function : Hex(value : Int) ~ String {
+		digits := "0123456789abcdef";
+		out := "";
+		if(value = 0) {
+			return "0";
+		};
+		while(value > 0) {
+			out := "{$digits->Get(value % 16)}{$out}";
+			value /= 16;
+		};
+		return out;
+	}
+
+	function : Frame(frame : Int) ~ Nil {
+		@frame := frame;
+	}
+
+	function : GetFrame() ~ Int {
+		return @frame;
+	}
+
+	function : Set(type : String, body : String) ~ Nil {
+		@type := type;
+		@body := body;
+	}
+
+	method : public : Run(arg : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			bytes := @body->ToByteArray();
+			size := bytes->Size();
+			if(@frame = 1) {
+				hex := Hex(size);
+				client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{$hex}\r\n");
+				client->WriteBuffer(0, size, bytes);
+				client->WriteString("\r\n0\r\n\r\n");
+			}
+			else if(@frame = 2) {
+				client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nConnection: close\r\n\r\n");
+				client->WriteBuffer(0, size, bytes);
+			}
+			else {
+				client->WriteString("HTTP/1.1 200 OK\r\nContent-Type: {$@type}\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
+				client->WriteBuffer(0, size, bytes);
+			};
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+class StreamCallOrderTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@port : static : Int;
+	@cert : static : String;
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			frame := Mock->GetFrame();
+			"  [FAIL] frame {$frame}: {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# ---- the event stream ----
+
+	# runs the calls of 'order' on a stream: A all events, H one event, D Drain, F FinishBody,
+	# C Close, T SetTail, B IsBodyComplete, E GetError
+	function : RunEvents(order : String, bad : Bool) ~ Nil {
+		tail := ": ok\n\n";
+		if(bad) {
+			tail := "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n\n";
+		};
+		Mock->Set("text/event-stream", "data: {\"n\":1}\n\ndata: {\"n\":2}\n\ndata: [DONE]\n\n{$tail}");
+
+		client := Web.HTTP.HttpsClient->New();
+		stream := client->StreamPost(Web.HTTP.Url->New("https://localhost:{$@port}/v1/x"), "{}"->ToByteArray(), "application/json", @cert);
+		if(stream = Nil) {
+			Check("events {$order}: the stream opened", false);
+			return;
+		};
+
+		closed := false;
+		looked := false;
+		first_finish := true;
+		first_verdict := false;
+		first_error : String;
+		each(i : order->Size()) {
+			call := order->Get(i);
+			if(call = 'A') {
+				while(stream->HasNext()) {
+					stream->Next();
+				};
+			}
+			else if(call = 'H') {
+				if(stream->HasNext()) {
+					stream->Next();
+				};
+			}
+			else if(call = 'D') {
+				stream->Drain();
+				if(<>closed) {
+					looked := true;
+				};
+			}
+			else if(call = 'F') {
+				verdict := stream->FinishBody();
+				error := stream->GetError();
+				if(first_finish) {
+					first_finish := false;
+					first_verdict := verdict;
+					first_error := error;
+					if(<>closed) {
+						looked := true;
+					};
+				}
+				else {
+					same_error := (error = Nil & first_error = Nil) | (error <> Nil & first_error <> Nil & error->Equals(first_error));
+					Check("events {$order} bad={$bad}: FinishBody asked again gives the same answer", verdict = first_verdict & same_error);
+				};
+			}
+			else if(call = 'C') {
+				stream->Close();
+				closed := true;
+			}
+			else if(call = 'T') {
+				stream->SetTail(4096, 3000);
+			}
+			else if(call = 'B') {
+				stream->IsBodyComplete();
+			}
+			else if(call = 'E') {
+				stream->GetError();
+			};
+		};
+
+		error := stream->GetError();
+		stream->Close();
+
+		if(<>closed & looked) {
+			if(bad) {
+				Check("events {$order}: an error after the reply is reported", error <> Nil);
+				if(<>first_finish) {
+					Check("events {$order}: FinishBody says false for it", <>first_verdict);
+				};
+			}
+			else {
+				Check("events {$order}: a whole body has no error", error = Nil);
+				if(<>first_finish) {
+					Check("events {$order}: FinishBody says true for a whole body", first_verdict);
+				};
+			};
+		};
+	}
+
+	# ---- the lines of a body ----
+
+	# L one line, M a line and then the rest read as a body, S SetTail, F FinishBody, C Close,
+	# B ReadBody, E GetError, T IsTruncated
+	function : RunLines(order : String, bad : Bool) ~ Nil {
+		tail := ": ok\n";
+		if(bad) {
+			tail := "{\n  \"error\": {\n    \"message\": \"late failure\"\n  }\n}\n";
+		};
+		Mock->Set("application/x-ndjson", "{\"n\":1}\n{\"n\":2}\n{$tail}");
+
+		stream := Web.HTTP.HttpStream->New("GET", Web.HTTP.Url->New("https://localhost:{$@port}/x"));
+		stream->SetCertificate(@cert);
+		stream->SetReadTimeout(5000);
+		if(<>stream->Send(Nil, Nil)) {
+			Check("lines {$order}: the stream opened", false);
+			return;
+		};
+
+		closed := false;
+		handed := 0;
+		took_rest := false;
+		first_finish := true;
+		first_verdict := false;
+		first_error : String;
+		judged := false;
+		seen := 0;
+		each(i : order->Size()) {
+			call := order->Get(i);
+			if(call = 'L') {
+				line := stream->ReadLine();
+				if(line <> Nil) {
+					handed += 1;
+				};
+			}
+			else if(call = 'S') {
+				stream->SetTail();
+			}
+			else if(call = 'F') {
+				verdict := stream->FinishBody();
+				error := stream->GetError();
+				if(first_finish) {
+					first_finish := false;
+					first_verdict := verdict;
+					first_error := error;
+					judged := <>closed & <>took_rest;
+					seen := handed;
+				}
+				else {
+					same_error := (error = Nil & first_error = Nil) | (error <> Nil & first_error <> Nil & error->Equals(first_error));
+					Check("lines {$order} bad={$bad}: FinishBody asked again gives the same answer", verdict = first_verdict & same_error);
+				};
+			}
+			else if(call = 'C') {
+				stream->Close();
+				closed := true;
+			}
+			else if(call = 'B') {
+				stream->ReadBody();
+				took_rest := true;
+			}
+			else if(call = 'E') {
+				stream->GetError();
+			}
+			else if(call = 'T') {
+				stream->IsTruncated();
+			};
+		};
+
+		error := stream->GetError();
+		stream->Close();
+
+		# what FinishBody judges is what the caller was not handed, against the list of what may
+		# follow a reply (TailCheck): the reply's own two lines are not on it, so a call made before
+		# they were read fails, and so does any of the error document's lines (it is nine lines);
+		# a tail that is a comment is fine. Not so when the caller took the rest of the body or
+		# closed the stream first
+		if(<>first_finish & judged) {
+			if(bad) {
+				Check("lines {$order}: an error after the reply is reported", <>first_verdict & first_error <> Nil);
+			}
+			else if(seen >= 2) {
+				# (a body that runs to the close, read to its end by the caller, leaves the TLS close notice
+				# in GetError: how that ends a body is not what is tried here)
+				Check("lines {$order}: a whole body is whole", first_verdict & (first_error = Nil | Mock->GetFrame() = 2));
+			}
+			else {
+				Check("lines {$order}: the reply's own lines are not allowed after it", <>first_verdict & first_error <> Nil);
+			};
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@cert := "stream-call-order-{$Runtime->GetProcessId()}-cert.pem";
+		key := "stream-call-order-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		server := System.IO.Net.TCPSecureSocketServer->New(@cert, key, "", 0);
+		if(<>server->Listen()) {
+			"  [FAIL] the server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@port := server->GetPort();
+		Mock->New(server)->Execute(Nil);
+
+		events := ["AF", "AFF", "AFFF", "FF", "F", "D", "DD", "DF", "FD", "AD", "ADF", "ADD", "AT", "ATF", "TAF", "TF", "TD", "HF", "HHF", "HD",
+			"AFA", "AFH", "AFC", "AFCF", "AFCD", "FCF", "FC", "CF", "CD", "CA", "CH", "CC", "AC", "ACF", "HC", "HCF", "AEF", "EF", "FE", "AFBE", "BF", "BAF",
+			"AFTF", "TTF", "FTF", "HFA", "HAF", "ADFC", "AFDF", "DAF", "DHF", "FHF"];
+		each(frame : 3) {
+			Mock->Frame(frame);
+			each(i : events) {
+				RunEvents(events[i], false);
+				RunEvents(events[i], true);
+			};
+		};
+
+		lines := ["F", "FF", "FFF", "LF", "LLF", "LLLF", "LLLLF", "LFF", "LSF", "SLF", "LLSF", "LSLF", "SF", "SSF", "SFF", "BF", "LBF", "LLBF", "FB",
+			"FL", "FLF", "FC", "FCF", "CF", "LCF", "LLCF", "CL", "CB", "CC", "LFL", "LFB", "LFC", "SC", "SCF", "LSCF", "EF", "FE", "LEF", "LTF", "FTE"];
+		each(frame : 3) {
+			Mock->Frame(frame);
+			each(i : lines) {
+				RunLines(lines[i], false);
+				RunLines(lines[i], true);
+			};
+		};
+
+		File->Delete(@cert);
+		File->Delete(key);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: stream_call_order_test ({$@checks} checks)"->PrintLine();
+	}
+}

@@ -51,6 +51,13 @@
 
 #undef max
 
+// Kept out of the instruction handlers: what is rare must not cost what is not
+#ifdef _MSC_VER
+#define OBJECK_NOINLINE __declspec(noinline)
+#else
+#define OBJECK_NOINLINE __attribute__((noinline))
+#endif
+
 namespace Runtime {
   class Debugger;
   // The one debugger in the process, or nullptr. A free function because this
@@ -182,6 +189,9 @@ namespace Runtime {
       std::vector<long> stack;
       std::vector<size_t> stack_pos;
       std::vector<long> call_stack_pos;
+      // the locks the thread held where the region begins: an error that leaves critical
+      // sections opened in it skips their ends, so the recovery releases the others
+      std::vector<size_t> locks_held;
       int pos = 0;
       long recovery_ip = -1;
 
@@ -562,11 +572,13 @@ namespace Runtime {
         state.stack.push_back(handler_ip);
         state.stack_pos.push_back(saved_stack_pos);
         state.call_stack_pos.push_back(saved_call_stack_pos);
+        state.locks_held.push_back(ThreadMutexesHeld());
       }
       else {
         state.stack[state.pos] = handler_ip;
         state.stack_pos[state.pos] = saved_stack_pos;
         state.call_stack_pos[state.pos] = saved_call_stack_pos;
+        state.locks_held[state.pos] = ThreadMutexesHeld();
       }
       ++state.pos;
     }
@@ -636,7 +648,11 @@ namespace Runtime {
           // the thread's sentinel: unwind to the entry frame, which FinishThreadFault releases
           saved_call_pos = 0;
         }
-        if(thread_fault) {
+        // (a thread that ends says how many it lets go of: FinishThreadFault)
+        if(!thread_fault) {
+          ThreadMutexReleaseTo(state.locks_held[state.pos - 1]);
+        }
+        else {
           state.isolated = false;
           state.faulted = true;
         }
@@ -836,10 +852,10 @@ namespace Runtime {
     void ObjTypeOf(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void ObjInstCast(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void AsyncMthdCall(size_t* &op_stack, size_t* &stack_pos);
-    void ThreadJoin(size_t* &op_stack, size_t* &stack_pos);
+    OBJECK_NOINLINE void ThreadJoin(size_t* &op_stack, size_t* &stack_pos);
     void ThreadMutex(size_t* &op_stack, size_t* &stack_pos);
-    void CriticalStart(size_t* &op_stack, size_t* &stack_pos);
-    void CriticalEnd(size_t* &op_stack, size_t* &stack_pos);
+    OBJECK_NOINLINE void CriticalStart(size_t* &op_stack, size_t* &stack_pos);
+    OBJECK_NOINLINE void CriticalEnd(size_t* &op_stack, size_t* &stack_pos);
 
     void ProcessNewArray(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos, instructions::MemoryType elem_type);
     void ProcessNewByteArray(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
@@ -887,11 +903,13 @@ namespace Runtime {
     void ProcessLoadFloat(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void ProcessCopyFloat(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
 
-    void SharedLibraryLoad(StackInstr* instr);
-    void SharedLibraryUnload(StackInstr* instr, size_t* &stack_pos);
+    OBJECK_NOINLINE void SharedLibraryLoad(StackInstr* instr, size_t* &stack_pos);
+    OBJECK_NOINLINE void SharedLibraryUnload(StackInstr* instr, size_t* &stack_pos);
     void SharedLibraryNilInstance(size_t* &stack_pos);
-    void SharedLibraryCall(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
+    OBJECK_NOINLINE void InvalidHandle(size_t* &stack_pos);
+    OBJECK_NOINLINE void SharedLibraryCall(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos);
     void SharedLibraryCallbackFailure(size_t* &stack_pos);
+    bool SharedLibraryArgument(size_t* &stack_pos);
     // Drops every thread's cache of resolved native entry points. Called
     // when a shared library is unloaded, so nothing keeps a pointer into it.
     static void InvalidateSharedLibraryCache();
@@ -908,6 +926,9 @@ namespace Runtime {
 
     // initialize the runtime system
     static void Initialize(StackProgram* p, size_t m);
+
+    // ready the lock HaltAllExcept and its like take; a second call does nothing
+    static void InitializeThreadsLock();
 
 #ifdef _WIN32
     inline static void SetBinaryStdio(bool i) {

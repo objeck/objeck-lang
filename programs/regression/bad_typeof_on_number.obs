@@ -1,0 +1,12 @@
+# EXPECT_COMPILE_ERROR: (9,13): Invalid 'TypeOf' check, only complex classes are supported: 'n' is Int
+# EXPECT_ERROR_COUNT: 1
+#~
+A number has no class to ask about. The check was compiled, and read the number as a reference.
+~#
+class Test {
+  function : Main(args : String[]) ~ Nil {
+    n := 7;
+    same := n->TypeOf(String);
+    same->PrintLine();
+  }
+}

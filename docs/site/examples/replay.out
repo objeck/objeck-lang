@@ -1,0 +1,6 @@
+$ obc -src replay.obs -lib agent,json,net,cipher,misc
+$ obr replay.obe
+recorded: completed, the tool ran 1 time
+replayed: completed, the tool ran 1 time
+changed: replay_mismatch
+model call 1: message 1 differs; recorded {"role":"user","text":"What time is it?"}, now {"role":"user","text":"What day is it?"}

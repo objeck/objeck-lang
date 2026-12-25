@@ -283,13 +283,35 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
 
   if(is_response_file) {
     // skip '@'
-    std::ifstream file_in(ToFsPath(wide_args[2] + 1).c_str());
-    if(file_in.is_open()) {
+    std::string text;
+    const int error = ReadWholeFile(wide_args[2] + 1, text);
+    // no such file: the argument is not the name of one, and is passed as it is. A file that is
+    // there and cannot be read whole is an error, not fewer arguments
+    if(error && error != ENOENT && error != ENOTDIR && error != EINVAL && error != ENAMETOOLONG) {
+      std::wcerr << L"Unable to read the argument file: '" << (wide_args[2] + 1) << L"'" << std::endl;
+      VmExit(1);
+    }
+
+    if(!error) {
+      // The text is UTF-8 on every system. Bytes that are not are refused: they became U+FFFD on
+      // Windows, and an empty argument elsewhere. The mark some editors put before UTF-8 text is not
+      // part of the first argument.
+      const size_t invalid = FindInvalidUtf8(text);
+      if(invalid != std::string::npos) {
+        std::wcerr << L"Unable to read the argument file: invalid UTF-8 at byte " << (invalid + 1) << L": '"
+          << (wide_args[2] + 1) << L"'" << std::endl;
+        VmExit(1);
+      }
+      if(text.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+        text.erase(0, 3);
+      }
+      std::istringstream file_in(text);
       constexpr int ARG_OFFSET = 2;
 
       // copy vm and file parameters
       wchar_t* vm_name = wide_args[0];
       wchar_t* file_name = wide_args[1];
+      wchar_t* file_name_at = wide_args[2];
 
       delete[] wide_args;
       wide_args = nullptr;
@@ -297,10 +319,20 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
       // copy file parameters
       std::string line;
       std::vector<std::wstring> file_line_params;
+      // A line ends in LF or CR LF, on every system, and the last one may end with the file. Every
+      // other byte is the argument's: a CR anywhere else, one that ends the file included, and 0x1A,
+      // which ended the file where the C library read it as text (Windows). A NUL cannot be in one.
+      if(text.find('\0') != std::string::npos) {
+        std::wcerr << L"The argument file holds a NUL byte: '" << (file_name_at + 1) << L"'" << std::endl;
+        VmExit(1);
+      }
       while(std::getline(file_in, line)) {
+        // at the end of the file there was no LF for the CR to belong to
+        if(!file_in.eof() && !line.empty() && line.back() == '\r') {
+          line.pop_back();
+        }
         file_line_params.push_back(BytesToUnicode(line));
       }
-      file_in.close();
 
       // rebuilt command line with file parameters
       wide_args = new wchar_t*[file_line_params.size() + ARG_OFFSET];
@@ -311,11 +343,8 @@ wchar_t** ProcessCommandLine(int &argc, const char* argv[])
       for(size_t i = 0; i < response_file_size; ++i) {
         const std::wstring file_line_arg = file_line_params[i];
         wchar_t* wide_arg = new wchar_t[file_line_arg.size() + 1];
-#ifdef _WIN32
-        wcsncpy_s(wide_arg, file_line_arg.size() + 1, file_line_arg.c_str(), file_line_arg.size());
-#else
-        wcsncpy(wide_arg, file_line_arg.c_str(), file_line_arg.size());
-#endif
+        // with its end: wcsncpy wrote none on POSIX, and the argument went on into whatever followed
+        std::char_traits<wchar_t>::copy(wide_arg, file_line_arg.c_str(), file_line_arg.size() + 1);
         wide_args[i + ARG_OFFSET] = wide_arg;
       }
       argc = (int)response_file_size + ARG_OFFSET;

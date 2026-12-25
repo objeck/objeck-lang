@@ -1,0 +1,177 @@
+# EXTRA_LIBS: ai
+#~
+The parts of System.AI probabilistic execution that are called directly rather than
+through 'infer': every distribution's log probability against its formula, the value a
+model returns (ProbValue), a trace and a model used by hand, and the two errors no other
+test raises.
+~#
+use System.AI;
+
+class ProbApiTest {
+	@fails : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+
+		LogProbs();
+		Values();
+		Traces();
+		Errors();
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: prob api ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : LogProbs() ~ Nil {
+		nothing := Float->NegInf();
+
+		b := Bernoulli->New(0.2);
+		Near(b->LogProb(true), 0.2->Log(), "Bernoulli true");
+		Near(b->LogProb(false), 0.8->Log(), "Bernoulli false");
+		Check(Bernoulli->New(0.0)->LogProb(true) = nothing, "Bernoulli(0) never true");
+
+		w := Float->New[2];
+		w[0] := 1.0; w[1] := 3.0;
+		c := Categorical->New(w);
+		Near(c->LogProb(0), 0.25->Log(), "Categorical 0, weights are normalized");
+		Near(c->LogProb(1), 0.75->Log(), "Categorical 1");
+		Check(c->LogProb(-1) = nothing & c->LogProb(2) = nothing, "Categorical outside");
+
+		u := UniformInt->New(2, 5);
+		Near(u->LogProb(2), 0.25->Log(), "UniformInt low end");
+		Near(u->LogProb(5), 0.25->Log(), "UniformInt high end");
+		Check(u->LogProb(1) = nothing & u->LogProb(6) = nothing, "UniformInt outside");
+
+		bi := Binomial->New(10, 0.3);
+		# C(10,3) 0.3^3 0.7^7
+		Near(bi->LogProb(3), (120.0 * 0.027 * 0.0823543)->Log(), "Binomial 3 of 10");
+		Near(bi->LogProb(0), 10.0 * 0.7->Log(), "Binomial 0 of 10");
+		Check(bi->LogProb(-1) = nothing & bi->LogProb(11) = nothing, "Binomial outside");
+
+		p := Poisson->New(3.0);
+		Near(p->LogProb(0), -3.0, "Poisson 0");
+		Near(p->LogProb(2), -3.0 + 4.5->Log(), "Poisson 2");
+		Check(p->LogProb(-1) = nothing, "Poisson below 0");
+
+		un := Uniform->New(2.0, 6.0);
+		Near(un->LogProb(3.0), 0.25->Log(), "Uniform inside");
+		Check(un->LogProb(1.9) = nothing & un->LogProb(6.1) = nothing, "Uniform outside");
+
+		half_log_two_pi := 0.5 * (2.0 * Float->Pi())->Log();
+		n := Normal->New(1.0, 2.0);
+		Near(n->LogProb(1.0), -1.0 * 2.0->Log() - half_log_two_pi, "Normal at the mean");
+		Near(n->LogProb(3.0), -0.5 - 2.0->Log() - half_log_two_pi, "Normal one deviation out");
+
+		e := Exponential->New(2.0);
+		Near(e->LogProb(0.0), 2.0->Log(), "Exponential at 0");
+		Near(e->LogProb(1.5), 2.0->Log() - 3.0, "Exponential at 1.5");
+		Check(e->LogProb(-0.1) = nothing, "Exponential below 0");
+
+		be := Beta->New(2.0, 3.0);
+		# 12 x (1-x)^2
+		Near(be->LogProb(0.5), 1.5->Log(), "Beta at a half");
+		Check(be->LogProb(0.0) = nothing & be->LogProb(1.0) = nothing, "Beta outside (0, 1)");
+	}
+
+	function : Values() ~ Nil {
+		yes := ProbValue->Of(true);
+		no := ProbValue->Of(false);
+		seven := ProbValue->Of(7);
+		quarter := ProbValue->Of(0.25);
+		word := ProbValue->Of("tea");
+
+		Check(yes->GetKind() = ProbValue->Kind->BOOL & seven->GetKind() = ProbValue->Kind->INT &
+			quarter->GetKind() = ProbValue->Kind->FLOAT & word->GetKind() = ProbValue->Kind->STRING, "kinds");
+		Check(yes->IsNumeric() & seven->IsNumeric() & quarter->IsNumeric() & <>word->IsNumeric(), "which are numbers");
+
+		# each As method gives its own kind, and nothing for the others
+		Check(yes->AsBool() & <>no->AsBool() & <>seven->AsBool() & <>ProbValue->Of(1)->AsBool() & <>word->AsBool(), "AsBool");
+		Check(seven->AsInt() = 7 & yes->AsInt() = 0 & quarter->AsInt() = 0 & word->AsInt() = 0, "AsInt");
+		Check(quarter->AsFloat() = 0.25 & yes->AsFloat() = 0.0 & seven->AsFloat() = 0.0 & word->AsFloat() = 0.0, "AsFloat");
+		Check(word->AsString()->Equals("tea") & yes->AsString()->Equals("") & seven->AsString()->Equals(""), "AsString");
+
+		Check(yes->ToNumber() = 1.0 & no->ToNumber() = 0.0 & seven->ToNumber() = 7.0 &
+			quarter->ToNumber() = 0.25 & word->ToNumber() = 0.0, "ToNumber");
+
+		Check(yes->Equals(ProbValue->Of(true)) & <>yes->Equals(no) & no->Equals(ProbValue->Of(false)), "Bools compare");
+		Check(seven->Equals(ProbValue->Of(7)) & <>seven->Equals(ProbValue->Of(8)), "Ints compare");
+		Check(<>yes->Equals(ProbValue->Of(1)), "a Bool is not the Int 1");
+		Check(word->Equals(ProbValue->Of("tea")) & <>word->Equals(ProbValue->Of("milk")), "Strings compare");
+	}
+
+	function : Traces() ~ Nil {
+		w := Float->New[2];
+		w[0] := 1.0; w[1] := 3.0;
+
+		# a sampled choice is recorded with the outcome taken
+		t := ProbTrace->Sampling(3);
+		picked := t->Choose(0, w);
+		Check(t->GetTaken(0) = picked, "the outcome taken is the one returned");
+
+		# an enumerating trace follows the path it is given, and keeps the prior of it
+		path := Int->New[1];
+		path[0] := 1;
+		follow := ProbTrace->Enumerating(path);
+		Near(follow->GetLogPrior(), 0.0, "no choices, prior 1");
+		Check(follow->Choose(0, w) = 1 & follow->GetTaken(0) = 1, "the path is followed");
+		Near(follow->GetLogPrior(), 0.75->Log(), "a weighted choice adds its probability");
+		follow->ChooseUniform(1, 4);
+		Near(follow->GetLogPrior(), (0.75 * 0.25)->Log(), "a uniform choice adds its probability");
+
+		# a model run by hand
+		model := ProbModel->New("die", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(UniformInt->New(1, 6)->Draw(t, 0));
+		});
+		Check(model->GetName()->Equals("die"), "GetName");
+		by_hand := ProbTrace->Sampling(11);
+		value := model->Run(by_hand);
+		Check(value->AsInt() >= 1 & value->AsInt() <= 6 & by_hand->GetCount() = 1, "Run draws once from the trace");
+		Check(model->Run(ProbTrace->Sampling(11))->Equals(value), "the same seed gives the same draw");
+	}
+
+	function : Errors() ~ Nil {
+		coin := ProbModel->New("coin", \(ProbTrace) ~ ProbValue : (t) => {
+			return ProbValue->Of(Bernoulli->New(0.5)->Draw(t, 0));
+		});
+		posterior := Infer->Enumerate(coin);
+		msg := "";
+		try {
+			posterior->Probability(1);
+		}
+		on(e : ProbError) {
+			msg := e->GetMessage();
+		};
+		Check(msg->Has("holds Bool results"), "an Int asked of Bool results: '{$msg}'");
+
+		nothing := ProbModel->New("nothing", \(ProbTrace) ~ ProbValue : (t) => {
+			return Nil;
+		});
+		msg := "";
+		try {
+			Infer->Importance(nothing, 10, 1);
+		}
+		on(e : ProbError) {
+			msg := e->GetMessage();
+		};
+		Check(msg->Has("'nothing' returned Nil"), "a model that returns Nil: '{$msg}'");
+	}
+
+	function : Near(got : Float, want : Float, what : String) ~ Nil {
+		if(<>((got - want)->Abs() <= 0.00000001)) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL {$what}"->PrintLine();
+			@fails += 1;
+		};
+	}
+}

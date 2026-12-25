@@ -1,0 +1,87 @@
+#~
+Only an object has a class to check. On the number a call returned, 'TypeOf(..)' read it as an object.
+~#
+# EXPECT_COMPILE_ERROR: only complex classes are supported: the value is Int
+# EXPECT_ERROR_COUNT: 5
+use Collection;
+
+enum Tone := 5 {
+	LOW,
+	HIGH
+}
+
+class Thing {
+	@n : Int;
+
+	New() {
+		@n := 5;
+	}
+
+	method : public : Me() ~ Thing {
+		return @self;
+	}
+
+	method : public : Num() ~ Int {
+		return @n;
+	}
+
+	method : public : Kind() ~ String {
+		return "thing";
+	}
+
+	method : public : Item() ~ Tone {
+		return Tone->HIGH;
+	}
+
+	method : public : Ints() ~ Int[] {
+		return [7, 8];
+	}
+
+	method : public : Fn() ~ (Int) ~ Int {
+		return \(Int) ~ Int : (q) => q + 9;
+	}
+}
+
+class Kid from Thing {
+	New() {
+		Parent();
+	}
+
+	method : public : Only() ~ String {
+		return "only";
+	}
+}
+
+class Test {
+	function : Text(s : String) ~ Nil {
+		s->PrintLine();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		name := "s";
+		names := ["a", "b"];
+		ints := [4, 5];
+		tones := [Tone->LOW, Tone->HIGH];
+		tone := Tone->HIGH;
+		number := 7;
+		real := 2.5;
+		thing := Thing->New();
+		add : (Int) ~ Int := \(Int) ~ Int : (q) => q + 1;
+		more : (Int) ~ Int := \(Int) ~ Int : (q) => q + 2;
+		r0 := thing->Num()->TypeOf(String);
+		r0->PrintLine();
+		r1 := (number + 1)->TypeOf(String);
+		r1->PrintLine();
+		r2 := name->Size()->TypeOf(String);
+		r2->PrintLine();
+		r3 := thing->Item()->TypeOf(String);
+		r3->PrintLine();
+
+		inside := \() ~ Nil : () => {
+			q0 := thing->Num()->TypeOf(String);
+			q0->PrintLine();
+			return;
+		};
+		inside();
+	}
+}

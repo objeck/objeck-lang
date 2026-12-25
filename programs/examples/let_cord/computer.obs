@@ -315,21 +315,24 @@ class LcComputer {
     };
     @aim_deep := @rng->Range(-0.1, 0.55);
 
+    # topspin is the rally ball, slice slows things down, and flat is kept for the winner:
+    # the other player pulled wide and a ball that is there to be hit
     roll := @rng->Next();
+    opening := ox->Abs() > 2.0 & @meet_y > 0.7 & @meet_z * side < 12.8;
     if(@late) {
       @kind := LcButton->SLICE();
     }
-    else if(@meet_y > 1.4) {
+    else if(@meet_y > 1.4 & @meet_z * side < 10.5) {
       @kind := LcButton->FLAT();
     }
+    else if(opening & roll < 0.45) {
+      @kind := LcButton->FLAT();
+      @aim_right := LcMath->Sign(0.0 - ox * side) * @rng->Range(0.6, 0.85);
+    }
     else {
-      topspin := 0.45 + spin->As(Float) * 0.04;
       @kind := LcButton->TOP();
-      if(roll > topspin) {
+      if(roll > 0.62 + spin->As(Float) * 0.03) {
         @kind := LcButton->SLICE();
-        if(roll > topspin + (1.0 - topspin) * 0.5) {
-          @kind := LcButton->FLAT();
-        };
       };
     };
 

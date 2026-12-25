@@ -3,6 +3,7 @@
 # run:     obr eof_lines.obe < somefile      (or: printf 'a\n\nb' | obr eof_lines.obe)
 #
 # Console->ReadLine returns Nil at the end of input; a blank line is still "".
+# A read that fails ends the loop too, and Console->IsOK is then false.
 ~#
 class EofLines {
 	function : Main(args : String[]) ~ Nil {
@@ -15,6 +16,9 @@ class EofLines {
 				blank += 1;
 			};
 			line := System.IO.Console->ReadLine();
+		};
+		if(<>System.IO.Console->IsOK()) {
+			"the input was not read to its end"->ErrorLine();
 		};
 		"{$lines} lines, {$blank} blank"->PrintLine();
 	}

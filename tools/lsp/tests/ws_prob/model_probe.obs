@@ -1,0 +1,39 @@
+# A probabilistic program for the language server: models, 'sample', 'observe' and 'infer'.
+use System.AI;
+
+# the grass is wet; either it rained, or the sprinkler ran
+model Rain(p_rain : Float) ~ Bool {
+	rain := sample Bernoulli(p_rain);
+	probability := 0.4;
+	if(rain) {
+		probability := 0.01;
+	};
+	sprinkler := sample Bernoulli(probability);
+	scaled := probability * 2.0;
+	observe rain | sprinkler | (scaled > 0.0);
+	return rain;
+}
+
+# no parameters, a value observed against a distribution,
+model Reading ~ Float {
+	level := sample Normal(0.0, 1.0);
+	observe level ~ Normal(0.0, 2.0);
+	return level;
+}
+
+# names that start the way the compiler's own names once did are the program's, and are offered
+model Named(prob__total : Float) ~ Bool {
+	prob__heads := sample Bernoulli(prob__total);
+	return prob__heads;
+}
+
+class ModelProbe {
+	function : Main(args : String[]) ~ Nil {
+		exact := infer Rain(0.2) using enumerate();
+		sampled := infer Rain(0.2) using importance(1000, 7);
+		exact->Probability(true)->PrintLine();
+		sampled->Probability(true)->PrintLine();
+		prob__total := 42;
+		prob__total->PrintLine();
+	}
+}

@@ -23,7 +23,10 @@ syntax.add {
     { pattern = "[%a_][%w_]*",              type = "symbol"   },
   },
   symbols = {
-    -- keywords and contextual keywords
+    -- Only words that are always keywords: a Lite XL symbol has no context. The contextual words 'prompt', 'agent',
+    -- 'model', 'infer', 'sample', 'observe', 'json', 'match', 'is', 'using' and 'assert' are ordinary names except in a
+    -- few places (docs/design/AGENT_SYNTAX.md, docs/design/PROBABILISTIC_SYNTAX.md), so they are left out on purpose.
+    -- keywords
     ["class"] = "keyword",
     ["method"] = "keyword",
     ["function"] = "keyword",
@@ -61,6 +64,8 @@ syntax.add {
     ["label"] = "keyword",
     ["return"] = "keyword",
     ["critical"] = "keyword",
+    ["record"] = "keyword",
+    ["readonly"] = "keyword",
     ["New"] = "keyword",
     ["and"] = "keyword",
     ["or"] = "keyword",

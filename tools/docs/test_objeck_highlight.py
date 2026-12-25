@@ -68,6 +68,22 @@ class Highlight(unittest.TestCase):
         self.assertNotIn(("kw", "agent"), classes('    agent := 3;\n    agent->Run("x");\n    x := agent Foo {\n'))
         self.assertNotIn("agent", h.KEYWORDS)
 
+    def test_model_words_are_keywords_only_where_they_are_words(self):
+        src = ('model Coin(p : Float) ~ Bool {\n  x := sample Bernoulli(p);\n  observe x;\n'
+               '  observe 0.5 ~ Normal(0.0, 1.0);\n  return x;\n}\n'
+               'posterior := infer Coin(0.5) using importance(100, 7);\n')
+        got = classes(src)
+        for word in ("model", "sample", "observe", "infer", "using", "importance"):
+            self.assertIn(("kw", word), got, word)
+        self.assertEqual(got.count(("kw", "observe")), 2)
+        self.assertIn(("cls", "Coin"), got)
+        plain = classes('sample := 3;\nsample->Size();\nobserve := 1;\nobserve->Run();\nmodel := 2;\n'
+                        'infer(3);\nx := infer;\nusing(w := f) { };\n')
+        for word in ("model", "sample", "observe", "infer", "using"):
+            self.assertNotIn(("kw", word), plain, word)
+        for word in ("model", "sample", "observe", "infer"):
+            self.assertNotIn(word, h.KEYWORDS)
+
     def test_grammar_words_loaded(self):
         self.assertIn("while", h.KEYWORDS)
         self.assertIn("static", h.MODIFIERS)

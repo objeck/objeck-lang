@@ -1,0 +1,625 @@
+# EXTRA_LIBS: ai
+#~
+Where a probabilistic answer goes wrong without saying so: weights too large or too small to
+hold, outcomes that cannot happen, parameters at the ends of what a Float holds, tails smaller
+than a rounding allowance, ruled-out results that are infinite, settings given by name, and the
+four new words used as the ordinary names they also are. Each value is known in closed form.
+~#
+use System.AI;
+
+# the observation says nothing about x, and its likelihood is exp(-5e19)
+model Far() ~ Bool {
+	x := sample Bernoulli(0.5);
+	observe 1.0e10 ~ Normal(0.0, 1.0);
+	return x;
+}
+
+# one path in 2001 passes, and its probability is 2^-2000
+model Rare() ~ Int {
+	x := sample Binomial(2000, 0.5);
+	observe x = 0;
+	return x;
+}
+
+model Lopsided() ~ Int {
+	w := Float->New[2];
+	w[0] := 1.0e-300;
+	w[1] := 1.0e300;
+	x := sample Categorical(w);
+	observe x = 0;
+	return x;
+}
+
+# one path, not 2^20 of them
+model Certain() ~ Bool {
+	each(i : 20) {
+		sample Bernoulli(1.0);
+	};
+	return true;
+}
+
+model NeverTaken() ~ Bool {
+	if(sample Bernoulli(0.0)) {
+		while(true) {
+		};
+	};
+	return false;
+}
+
+model Upper() ~ Bool {
+	return sample Bernoulli(1.0e-13);
+}
+
+model Lower() ~ Bool {
+	return sample Bernoulli(0.9999999999999);
+}
+
+model Discarded() ~ Float {
+	if(sample Bernoulli(0.5)) {
+		observe false;
+		return Float->Inf();
+	};
+	return 3.0;
+}
+
+model Coin() ~ Bool {
+	return sample Bernoulli(0.5);
+}
+
+# a likelihood that tells the runs nothing apart, however large, leaves the prior
+model Skewed() ~ Bool {
+	x := sample Bernoulli(0.2);
+	observe 1.0e10 ~ Normal(0.0, 1.0);
+	return x;
+}
+
+# and what a second observation says is not rounded away beside it
+model Beside() ~ Bool {
+	x := sample Bernoulli(0.5);
+	observe 1.0e10 ~ Normal(0.0, 1.0);
+	observe true ~ Bernoulli(x ? 0.8 : 0.2);
+	return x;
+}
+
+# four logarithms of -5e307: their sum is past what a Float holds
+model Distant() ~ Bool {
+	x := sample Bernoulli(0.2);
+	each(i : 4) {
+		observe 1.0e154 ~ Normal(0.0, 1.0);
+	};
+	return x;
+}
+
+# 1e300 with a probability of 2^-1200
+model RareMoment() ~ Float {
+	x := sample Binomial(1200, 0.5);
+	return x = 0 ? 1.0e300 : 0.0;
+}
+
+model Spread(scale : Float) ~ Float {
+	return sample Bernoulli(0.5) ? scale : scale * -1.0;
+}
+
+model SmallBeta() ~ Bool {
+	x := sample Beta(0.001, 1.0);
+	return x < 1.0e-300;
+}
+
+model UntilHead() ~ Int {
+	n := 1;
+	while(<>(sample Bernoulli(0.5))) {
+		n += 1;
+	};
+	return n;
+}
+
+# ten paths, the longest with nine choices on it
+model Ten() ~ Int {
+	each(i : 9) {
+		if(sample Bernoulli(0.5)) {
+			return i;
+		};
+	};
+	return 9;
+}
+
+model AlmostFair() ~ Bool {
+	return sample Bernoulli(0.5000000001);
+}
+
+# calls on an observed value and on a value drawn
+model Chained(x : Float) ~ Bool {
+	distance := sample Normal(0.0, 1.0)->Abs();
+	face := sample UniformInt(1, 1)->As(Float);
+	observe x->Abs() ~ Normal(distance, 1.0);
+	return distance >= 0.0 & face = 1.0;
+}
+
+# three sizes of log likelihood: the smallest is all that tells the runs apart
+model Scales() ~ Bool {
+	x := sample Bernoulli(0.5);
+	observe 1.0e150 ~ Normal(0.0, 1.0);
+	observe 1.0e100 ~ Normal(0.0, 1.0);
+	observe true ~ Bernoulli(x ? 0.8 : 0.2);
+	return x;
+}
+
+# squared, the distance from the wrong mean is past what a Float holds
+model Narrow() ~ Bool {
+	x := sample Bernoulli(0.2);
+	observe 1.0 ~ Normal(x ? 1.0 : 0.0, 1.0e-200);
+	return x;
+}
+
+# the rounding of the quotient is far larger than what tells the means apart
+model FarShift() ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe 1.0e100 ~ Normal(b ? 1.0 : 0.0, 3.0);
+	return b;
+}
+
+# two rates, one count: the factorial they share is far larger than their difference
+model LargeCount() ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe 1152921504606846976 ~ Poisson(b ? 1.0000000000000002 : 1.0);
+	return b;
+}
+
+model TinyConstant() ~ Float {
+	sample Bernoulli(0.5);
+	return Float->Pow(2.0, -1074.0);
+}
+
+model HugeConstant() ~ Float {
+	sample Bernoulli(0.0001);
+	return 1.7976931348623157e308;
+}
+
+# a very peaked Beta, observed at its mode and just off it
+model BetaPeak() ~ Bool {
+	b := sample Bernoulli(0.5);
+	reading := b ? 0.5000000001 : 0.5;
+	each(i : 1000000) {
+		observe reading ~ Beta(1.0e9, 1.0e9);
+	};
+	return b;
+}
+
+# an observation so far from the mode that its distance rounds to the mode itself
+model Tail() ~ Bool {
+	observe 1.0e-20 ~ Beta(10001.0, 10001.0);
+	return true;
+}
+
+# parentheses inside an observed expression are not a function type
+model Summed() ~ Bool {
+	x := 2.0;
+	observe 1.0 + (x + 1.0) ~ Normal(0.0, 1.0);
+	return true;
+}
+
+model Echo(text : String) ~ String {
+	return text;
+}
+
+# a mean the value's own rounding would swallow
+model Shift() ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe 1.0e10 ~ Normal(b ? 1.0e-10 : 0.0, 1.0);
+	return b;
+}
+
+# one log density is within a Float and the other, twice it, is not
+model Waiting() ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe 1.5e308 ~ Exponential(b ? 2.0 : 1.0);
+	return b;
+}
+
+# many observations of a density with a large shape, against one of the same height
+model BetaEvidence() ~ Bool {
+	b := sample Bernoulli(0.5);
+	each(i : 100000) {
+		if(b) {
+			observe 1.0e-20 ~ Beta(1.0, 1.0e9);
+		}
+		else {
+			observe 1.0e-20 ~ Uniform(0.0, 1.0e-9);
+		};
+	};
+	return b;
+}
+
+model WideInts() ~ Int {
+	return sample Bernoulli(0.5) ? 9007199254740993 : -9007199254740992;
+}
+
+model LastInts() ~ Int {
+	return sample UniformInt(9223372036854775806, 9223372036854775807);
+}
+
+# finite log likelihoods, further apart than a Float can say
+model FarBehind() ~ Int {
+	if(sample Bernoulli(0.5)) {
+		each(i : 4) {
+			observe 1.0e154 ~ Normal(0.0, 1.0);
+		};
+		return 1;
+	};
+	return 0;
+}
+
+model Balance() ~ Float {
+	x := sample UniformInt(0, 2);
+	if(x = 0) {
+		return 1.0e300;
+	};
+	if(x = 1) {
+		return 1.0;
+	};
+	return -1.0e300;
+}
+
+model Opposite() ~ Float {
+	return sample Bernoulli(0.1) ? -1.0e308 : 1.0e308;
+}
+
+model Neighbors() ~ Int {
+	return sample UniformInt(9007199254740992, 9007199254740993);
+}
+
+model Heavy() ~ Int {
+	w := Float->New[3];
+	w[0] := 1.0e308;
+	w[1] := 1.0e308;
+	w[2] := 1.0e-300;
+	x := sample Categorical(w);
+	observe x = 2;
+	return x;
+}
+
+# a call with no name before it, observed
+model Called(f : (Int) ~ Bool) ~ Bool {
+	x := sample Bernoulli(0.5);
+	observe f(1) ~ Bernoulli(x ? 0.8 : 0.2);
+	return x;
+}
+
+class Shape {
+	New() {
+	}
+}
+
+class Circle from Shape {
+	New() {
+		Parent();
+	}
+}
+
+class ProbNumericsTest {
+	@fails : static : Int;
+	@seen : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+
+		Weights();
+		Choices();
+		Ranges();
+		Parameters();
+		Summaries();
+		Settings();
+		OrdinaryNames();
+		Extremes();
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: prob numerics ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Weights() ~ Nil {
+		p := infer Far() using enumerate();
+		Near(p->Probability(true), 0.5, 1.0e-12, "a huge log weight, enumerated");
+		Near(p->Mean(), 0.5, 1.0e-12, "its mean");
+
+		p := infer Far() using importance(1000, 3);
+		total := p->Probability(true) + p->Probability(false);
+		Near(total, 1.0, 1.0e-12, "a huge log weight, sampled: the probabilities add to 1");
+		Near(p->GetEffectiveSampleSize(), 1000.0, 1.0e-6, "and every run counts the same");
+
+		p := infer Rare() using enumerate();
+		Near(p->Probability(0), 1.0, 1.0e-12, "an event of probability 2^-2000");
+		Near(p->GetLogEvidence(), -1386.2943611198906, 1.0e-6, "and its logarithm");
+
+		p := infer Lopsided() using enumerate();
+		Near(p->Probability(0), 1.0, 1.0e-12, "a weight 600 orders below the other");
+
+		refused := false;
+		try {
+			t := ProbTrace->Sampling(1);
+			t->Score(Float->Inf());
+		}
+		on(e : ProbError) {
+			refused := true;
+		};
+		Check(refused, "an infinite likelihood is refused");
+	}
+
+	function : Choices() ~ Nil {
+		p := infer Certain() using enumerate();
+		Check(p->Size() = 1, "twenty certain choices are one path");
+		p := infer NeverTaken() using enumerate();
+		Check(p->Size() = 1, "a branch that cannot be taken is not run");
+		Near(p->Probability(false), 1.0, 1.0e-12, "what is left of it");
+	}
+
+	function : Ranges() ~ Nil {
+		# 1024 values for each word of the stream: one draw would only ever give multiples of 1024
+		wide := 4398046298112;
+		r := ProbRandom->New(42);
+		between := false;
+		inside := true;
+		low := 0;
+		each(i : 10000) {
+			v := r->NextInt(wide);
+			inside := inside & v >= 0 & v < wide;
+			between := between | v % 1024 <> 0;
+			if(v < wide / 2) {
+				low += 1;
+			};
+		};
+		Check(inside, "a wide range is kept to");
+		Check(between, "a wide range has values between the words of the stream");
+		Check(low > 4800 & low < 5200, "and is drawn evenly: {$low} of 10000 in the lower half");
+
+		# the widest there is
+		most := 9223372036854775807;
+		inside := true;
+		each(i : 1000) {
+			v := r->NextInt(most);
+			inside := inside & v >= 0 & v < most;
+		};
+		Check(inside, "the widest range is kept to");
+
+		Check(Refused(0), "a range too wide to count is refused");
+	}
+
+	function : Parameters() ~ Nil {
+		Check(Refused(1), "an infinite bound is refused");
+		Check(Refused(2), "an infinite mean is refused");
+		Check(Refused(3), "bounds whose difference overflows are refused");
+		Check(Refused(4), "shapes too large to compute with are refused");
+		Check(Refused(5), "a rate too small to draw from is refused");
+		Check(Refused(6), "an observed value that is not a number is refused");
+
+		flat := Uniform->New(-1.0e300, 1.0e300);
+		x := flat->Draw(ProbTrace->Sampling(42), 0);
+		Check(x >= -1.0e300 & x <= 1.0e300, "the widest uniform stays in its range");
+		Near(flat->LogProb(0.0), -1.0 * 2.0e300->Log(), 1.0e-9, "and has its density");
+
+		normal := Normal->New(-1.0e300, 1.0e300);
+		Near(normal->LogProb(1.0e300), -2.0 - 1.0e300->Log() - 0.5 * (2.0 * Float->Pi())->Log(), 1.0e-9, "a value two deviations out, at the largest scale");
+
+		sharp := Beta->New(1.0e9, 1.0e9);
+		share := sharp->Draw(ProbTrace->Sampling(42), 0);
+		Near(share, 0.5, 0.001, "a sharp Beta draws at its centre");
+		Near(sharp->LogProb(0.5), 10.482, 0.01, "and has its density there");
+
+		tiny := Beta->New(1.0e-12, 1.0e-12);
+		trace := ProbTrace->Sampling(42);
+		inside := true;
+		each(i : 100) {
+			share := tiny->Draw(trace, 0);
+			inside := inside & share > 0.0 & share < 1.0;
+		};
+		Check(inside, "the smallest shapes draw inside (0, 1)");
+	}
+
+	function : Summaries() ~ Nil {
+		p := infer Upper() using enumerate();
+		Near(p->Quantile(1.0), 1.0, 0.0, "the largest result, however unlikely");
+		Near(p->Quantile(0.5), 0.0, 0.0, "the median beside it");
+		p := infer Lower() using enumerate();
+		Near(p->Quantile(1.0e-14), 0.0, 0.0, "a lower tail smaller than the rounding allowance was");
+		Near(p->Quantile(0.5), 1.0, 0.0, "the median beside it");
+		Near(p->Quantile(0.0), 0.0, 0.0, "the smallest result");
+
+		p := infer Discarded() using enumerate();
+		Near(p->Mean(), 3.0, 1.0e-12, "a ruled-out infinity leaves the mean alone");
+		Near(p->Variance(), 0.0, 1.0e-12, "and the variance");
+		Near(p->ProbabilityBetween(0.0, 10.0), 1.0, 1.0e-12, "and a range");
+	}
+
+	function : Settings() ~ Nil {
+		p := infer Coin() using importance(seed: 42, samples: 1000);
+		Check(p->GetRuns() = 1000, "settings given by name go to their names");
+		p := infer Coin() using enumerate(max_runs: 2);
+		Check(p->Size() = 2, "also for enumerate");
+	}
+
+	# 'infer', 'sample' and 'observe' ahead of a statement that starts on the next line
+	function : OrdinaryNames() ~ Nil {
+		@seen := 0;
+		infer := 7;
+		x := infer
+		Note(x);
+		sample := 5;
+		y := sample
+		Note(y);
+		observe := 3;
+		z := observe
+		Note(z);
+		Check(@seen = 15, "the new words stay names, with no ';' after them: {$@seen}");
+
+		a : Shape := Circle->New();
+		infer2 := a;
+		if(infer2 is Circle c) {
+			Note(1);
+		};
+		Check(@seen = 16, "and a type test reads as before");
+	}
+
+	function : Extremes() ~ Nil {
+		p := infer Skewed() using enumerate();
+		Near(p->Probability(true), 0.2, 1.0e-12, "a huge log weight leaves an unequal prior");
+		p := infer Skewed() using importance(2000, 11);
+		Near(p->Probability(true), 0.2, 0.05, "also when sampled");
+		p := infer Beside() using enumerate();
+		Near(p->Probability(true), 0.8, 1.0e-12, "a small observation beside a huge one");
+		p := infer Distant() using enumerate();
+		Near(p->Probability(true), 0.2, 1.0e-12, "log weights whose sum overflows, enumerated");
+		p := infer Distant() using importance(2000, 11);
+		Near(p->Probability(true), 0.2, 0.05, "and sampled");
+
+		half := Float->Pow(2.0, -600.0);
+		p := infer RareMoment() using enumerate();
+		Near(p->Mean() / (half * 1.0e300 * half), 1.0, 1.0e-9, "a mean made by a probability too small to hold");
+		Near(p->Max() / 1.0e300, 1.0, 0.0, "its largest result");
+		Near(p->Quantile(1.0) / 1.0e300, 1.0, 0.0, "and the quantile there");
+		Near(p->StdDev() / (half * 1.0e300), 1.0, 1.0e-9, "and its standard deviation");
+
+		p := infer Spread(1.0e200) using enumerate();
+		Near(p->StdDev() / 1.0e200, 1.0, 1.0e-9, "a standard deviation whose square overflows");
+		p := infer Spread(1.0e-200) using enumerate();
+		Near(p->StdDev() / 1.0e-200, 1.0, 1.0e-9, "and one whose square underflows");
+
+		p := infer SmallBeta() using importance(20000, 7);
+		Near(p->Probability(true), 0.501187, 0.02, "half of Beta(0.001, 1) is below 1e-300");
+
+		refused := false;
+		try {
+			p := infer UntilHead() using enumerate(10);
+		}
+		on(e : ProbError) {
+			refused := true;
+		};
+		Check(refused, "a run that never ends is stopped by the limit");
+		p := infer Ten() using enumerate(10);
+		Check(p->Size() = 10, "ten paths are within a limit of ten: {$p->Size()}");
+		refused := false;
+		try {
+			p := infer Ten() using enumerate(9);
+		}
+		on(e : ProbError) {
+			refused := true;
+		};
+		Check(refused, "and past a limit of nine");
+
+		p := infer AlmostFair() using enumerate();
+		Near(p->Quantile(0.5), 1.0, 0.0, "a median a hair past the middle");
+
+		w := Float->New[2];
+		w[0] := 1.0e308;
+		w[1] := 1.0e308;
+		Near(Categorical->New(w)->LogProb(0), 0.5->Log(), 1.0e-12, "weights whose sum overflows");
+
+		p := infer Chained(0.5) using importance(100, 5);
+		Near(p->Probability(true), 1.0, 1.0e-12, "calls on values observed and drawn");
+
+		p := infer Scales() using enumerate();
+		Near(p->Probability(true), 0.8, 1.0e-12, "three sizes of log likelihood");
+		p := infer Narrow() using enumerate();
+		Near(p->Probability(true), 1.0, 1.0e-12, "a density whose logarithm overflows beside one that does not");
+		p := infer Shift() using enumerate();
+		Near(p->Probability(true), 0.7310585786300049, 1.0e-9, "a mean smaller than the value's rounding");
+		p := infer Waiting() using enumerate();
+		Near(p->Probability(true), 0.0, 1.0e-12, "the less likely rate does not win by overflow");
+		p := infer BetaEvidence() using enumerate();
+		Near(p->Probability(true), 0.5, 1.0e-4, "a large Beta shape, observed many times");
+		p := infer WideInts() using enumerate();
+		Near(p->Mean(), 0.5, 1.0e-12, "the mean of Ints past 2 to the 53rd");
+		p := infer LastInts() using enumerate();
+		Near(p->Variance(), 0.25, 1.0e-12, "the variance of the last two Ints");
+		p := infer FarBehind() using enumerate();
+		Near(p->Max(), 1.0, 1.0e-12, "a result of next to no weight can still happen");
+		draws := ProbTrace->Sampling(42);
+		tiny := Float->New[2];
+		tiny[0] := Float->Pow(2.0, -1074.0);
+		tiny[1] := tiny[0];
+		first := 0;
+		each(i : 1000) {
+			if(draws->Choose(0, tiny) = 0) {
+				first += 1;
+			};
+		};
+		Check(first > 420 & first < 580, "two equal tiny weights are drawn equally: {$first} of 1000");
+		infer Shift() using enumerate()->Probability(true)->PrintLine();
+		p := infer FarShift() using enumerate();
+		Near(p->Probability(true), 1.0, 1.0e-9, "a mean under the quotient's rounding");
+		p := infer LargeCount() using enumerate();
+		Near(p->Probability(true), 1.0, 1.0e-9, "two rates of a large count");
+		p := infer Neighbors() using enumerate();
+		Near(p->ProbabilityBetween(9007199254740992.0, 9007199254740992.0), 0.5, 1.0e-12, "a range that holds one of two neighbouring Ints");
+		p := infer TinyConstant() using enumerate();
+		Check(p->Mean() = Float->Pow(2.0, -1074.0), "the mean of the smallest Float");
+		p := infer HugeConstant() using enumerate();
+		Check(p->Mean() = 1.7976931348623157e308, "the mean of the largest Float");
+		p := infer BetaPeak() using enumerate();
+		Near(p->Probability(true), 0.49999, 1.0e-6, "a peaked Beta, observed a million times");
+		p := infer Tail() using enumerate();
+		Near(p->Probability(true), 1.0, 1.0e-12, "a Beta far out in its tail");
+		p := infer Summed() using enumerate();
+		Near(p->Probability(true), 1.0, 1.0e-12, "parentheses in an observed expression");
+		p := infer Echo("same") using enumerate();
+		p->Mode()->AsString()->Append("!");
+		Near(p->Probability("same"), 1.0, 1.0e-12, "a result's text written over");
+		word := String->New("first");
+		p := infer Echo(word) using enumerate();
+		word->Append("!");
+		Near(p->Probability("first"), 1.0, 1.0e-12, "a result written over after inference");
+		p := infer Balance() using enumerate();
+		Near(p->Mean(), 1.0 / 3.0, 1.0e-12, "a mean of results that cancel");
+		p := infer Opposite() using enumerate();
+		Near(p->StdDev() / 6.0e307, 1.0, 1.0e-9, "a standard deviation between opposite huge results");
+		p := infer Neighbors() using enumerate();
+		Near(p->Variance(), 0.25, 1.0e-12, "a variance of neighbouring Ints");
+		p := infer Heavy() using enumerate();
+		Near(p->Probability(2), 1.0, 1.0e-12, "a tiny weight beside two whose sum overflows");
+		most := Binomial->New(100000, 0.9999999999999999)->LogProb(100000);
+		Check(most <= 0.0 & most > -1.0e-9, "a Binomial probability never passes 1: {$most}");
+		p := infer Called(\(Int) ~ Bool : (n) => n > 0) using enumerate();
+		Near(p->Probability(true), 0.8, 1.0e-12, "a call of a function value, observed");
+	}
+
+	function : Note(value : Int) ~ Nil {
+		@seen += value;
+	}
+
+	function : Refused(which : Int) ~ Bool {
+		refused := false;
+		try {
+			select(which) {
+				label 0: { UniformInt->New(-5000000000000000000, 5000000000000000000); }
+				label 1: { Uniform->New(0.0, Float->Inf()); }
+				label 2: { Normal->New(Float->Inf(), 1.0); }
+				label 3: { Uniform->New(-1.0e308, 1.0e308); }
+				label 4: { Beta->New(1.0e16, 1.0); }
+				label 5: { Exponential->New(1.0e-320); }
+				label 6: { Uniform->New(0.0, 1.0)->Observe(ProbTrace->Sampling(1), 0, Float->NaN()); }
+			};
+		}
+		on(e : ProbError) {
+			refused := true;
+		};
+
+		return refused;
+	}
+
+	function : Near(got : Float, want : Float, tolerance : Float, what : String) ~ Nil {
+		if(<>((got - want)->Abs() <= tolerance)) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL {$what}"->PrintLine();
+			@fails += 1;
+		};
+	}
+}

@@ -41,6 +41,8 @@
 #include <utility>
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
+#include <map>
 
 // The collector does not know which operand-stack words are references: the
 // interpreter pushes an object, an array and an Int the same way, so every word
@@ -103,6 +105,36 @@
     // per method allocated and freed some forty vectors each time.
     ref_map_detail::Builder* builder;
     RefMap* map;
+
+    // The types declarations name, taken apart: a class with its type arguments, a
+    // type parameter, an array, a function type. Two that are the same are one. The
+    // first is the type nothing is said of.
+    enum TermKind : uint8_t {
+      TK_UNSAID,
+      TK_CLASS,     // 'value' is its id; its type arguments
+      TK_ARRAY,     // of the one in 'args'
+      TK_NUMBERS,   // 'value' is an ArrayKind
+      TK_WORD,      // a number, or no value: 'value' is its letter
+      TK_FUNCTION,  // its parameters, then its return
+      TK_PARAMETER, // a type parameter of the method, or of its class
+      // what a type parameter of a method called, or of an instance made, stands for at
+      // one instruction, and what one of an inlined method does
+      TK_VARIABLE
+    };
+    struct Term {
+      uint8_t kind = TK_UNSAID;
+      long value = 0;
+      std::vector<int> args;
+    };
+    std::vector<Term> terms;
+    std::map<std::vector<long>, int> term_ids;
+    std::unordered_map<std::wstring, int> parsed_terms;
+    std::unordered_map<std::wstring, long> parameter_ids;
+    // what a program lists (Loader::ResolveDeclaredTypes), and the term of each once asked
+    const std::vector<std::wstring>* declared_types = nullptr;
+    std::vector<int> declared_terms;
+    // by class id: how many type parameters it has
+    std::vector<int> class_arity;
 
     struct Signature {
       std::vector<uint8_t> object_param;   // by parameter word, the first parameter first
@@ -174,6 +206,11 @@
     // the class hierarchy with two vectors of its own
     struct RelatedEntry { long have = -1; long want = -1; bool related = false; };
     RelatedEntry related_cache[256];
+    RelatedEntry is_a_cache[256];
+    // the ids of two classes whose declarations say too little (Builder::FitsClass)
+    static const long CLASS_NOT_LOOKED_UP = -2;
+    long base_class = CLASS_NOT_LOOKED_UP;
+    long error_class = CLASS_NOT_LOOKED_UP;
     // a call whose receiver is known to be an instance of 'cls', which is not the
     // callee's class nor one that inherits from it
     struct ReceiverCheck { StackMethod* caller; long ip; StackMethod* callee; long cls; };
@@ -188,10 +225,6 @@
   class RefMap {
   public:
     bool ok;
-    // set with a failure that makes the method unsafe to run (an empty operand stack
-    // popped, a join at two heights, a non-address read through), as opposed to one
-    // that only means the map cannot be built (an instruction it does not model)
-    bool refuse;
     std::wstring error;
     long error_ip;
     // per instruction: operand-stack height on entry, -1 where unreachable
@@ -209,7 +242,7 @@
     // (Loader::Verify), which checks the compiler's count of it against this one.
     long growth;
 
-    RefMap() : ok(false), refuse(false), error_ip(-1), growth(-1) {}
+    RefMap() : ok(false), error_ip(-1), growth(-1) {}
 
     inline uint8_t Kind(long ip, int depth) const {
       return kinds[offset[ip] + depth];
@@ -225,6 +258,8 @@
     // the method must be refused, with the rule it broke and where. The map
     // itself is not kept.
     static bool Verify(StackProgram* prgm, StackMethod* method, VerifyContext* context, std::wstring& why, long& where);
+    // the same for what a class declares, once its program's methods have been verified
+    static bool VerifyClass(StackClass* cls, VerifyContext* context, std::wstring& why);
   };
 
   namespace ref_map_detail {
@@ -482,10 +517,10 @@
     // (run_vm_flag_tests.py section 34 then fails its three class cases, which
     // is the reminder to take them out).
     //
-    // ARRAY_KIND_RULES: Byte, Char, Float and word arrays told apart. OFF: it
-    // refuses none of those 19 and no valid image, so it would only be a risk. It
-    // becomes worth having when declarations carry a class
-    // (docs/design/OBE_TYPE_VERIFIER.md).
+    // ARRAY_KIND_RULES: Byte, Char, Float and word arrays told apart by the
+    // instructions alone. OFF: CheckDeclaredTypes does it from what the arrays are
+    // declared, which an image records since 0xffc1
+    // (docs/design/OBE_TYPE_VERIFIER.md, section 0).
     static const bool CLASS_RULES = true;
     static const bool ARRAY_KIND_RULES = false;
 
@@ -658,7 +693,11 @@
       std::vector<long> func_load_slot;
       // a use of two words as a function value: 'words' < 0 where the use names no
       // signature (a store to a local or a field)
-      struct FuncUse { int id; int closure; long ip; long words; int rtrn_words; bool rtrn_float; };
+      // ('args': where a DYN_MTHD_CALL's arguments begin in dyn_args, the first parameter
+      // first, and 'result' the word it leaves; 'type': the function type spelled for it)
+      struct FuncUse { int id; int closure; long ip; long words; int rtrn_words; bool rtrn_float;
+                       long args; int result; const std::wstring* type; };
+      std::vector<int> dyn_args;
       std::vector<FuncUse> func_uses;
       struct FuncStore { long slot; int id; };
       std::vector<FuncStore> func_stores;
@@ -698,7 +737,8 @@
       }
 
       // two words used as a function value: the id on top, the closure below it
-      void UseFunction(int id, int closure, long ip, long words = -1, int rtrn_words = 0, bool rtrn_float = false) {
+      void UseFunction(int id, int closure, long ip, long words = -1, int rtrn_words = 0, bool rtrn_float = false,
+                       long args = -1, const std::wstring* type = nullptr) {
         if(!verify) {
           return;
         }
@@ -708,7 +748,7 @@
         }
         // the callee runs with the closure as its instance, and the collector marks it
         MarkRef(closure);
-        func_uses.push_back({ id, closure, ip, words, rtrn_words, rtrn_float });
+        func_uses.push_back({ id, closure, ip, words, rtrn_words, rtrn_float, args, -1, type });
       }
 
       void UseFunctionAs(int id, int closure, long ip, const std::wstring& type) {
@@ -716,7 +756,7 @@
         int rtrn_words;
         bool rtrn_float;
         if(ParseFunctionType(type, words, rtrn_words, rtrn_float)) {
-          UseFunction(id, closure, ip, words, rtrn_words, rtrn_float);
+          UseFunction(id, closure, ip, words, rtrn_words, rtrn_float, -1, &type);
         }
         else {
           UseFunction(id, closure, ip);
@@ -734,7 +774,47 @@
         return mthd && mthd->GetInstructionCount() > 0 ? mthd : nullptr;
       }
 
+      static bool ReturnsWithoutValue(StackMethod* m);
       bool CheckFunctions();
+
+      // A value given where a reference is declared for the collector or a callee to read
+      // through: a new closure's capture, a field of the method's own class, an argument of
+      // a call through a function value. False when it is a number, or an object for an
+      // array or the other way round; what it holds as a load of a local is met with the
+      // declaration when the locals are (CheckFacts).
+      struct GivenRef { int value; long ip; SlotType declared; const wchar_t* why; };
+      std::vector<GivenRef> given_refs;
+
+      bool GiveRef(int value, long ip, const SlotType& declared, const wchar_t* why) {
+        const int v = Find(value);
+        const Facts& given = facts[v];
+        const uint8_t shape = given.shape_made | (given.from_self && !method->IsLambda() ? SHAPE_OBJECT : SHAPE_NONE);
+        if(lit_ip[v] >= 0 || (given.made & (F_INT | F_FLOAT | F_CLS | F_FUNC)) ||
+           ((shape & SHAPE_OBJECT) && declared.shape == SHAPE_ARRAY) || ((shape & SHAPE_ARRAY) && declared.shape == SHAPE_OBJECT)) {
+          return Fail(ip, why);
+        }
+        given_refs.push_back({ value, ip, declared, why });
+        return true;
+      }
+
+      bool FitsFunctionType(const FuncUse& use, StackMethod* named);
+      bool FitsSpelledType(const FuncUse& use, const std::wstring& type);
+
+      // the class a reference is of, as far as the method says: its static class, or for a
+      // load of a local the one class of everything stored there
+      std::vector<ClassSet> slot_classes;
+      long StaticClass(int value) {
+        ClassSet claimed;
+        ClassesOf(value, claimed);
+        if(claimed.n == 1) {
+          return claimed.ids[0];
+        }
+        const long slot = facts[Find(value)].load_id;
+        if(slot >= 0 && slot < (long)slot_classes.size() && slot_classes[slot].n == 1) {
+          return slot_classes[slot].ids[0];
+        }
+        return -1;
+      }
 
       int ClassFind(int v) {
         while(class_parent[v] != v) {
@@ -750,6 +830,7 @@
         if(a != b) {
           class_parent[b] = a;
           claims[a].Meet(claims[b]);
+          std::swap(type_ring[a], type_ring[b]);
         }
       }
 
@@ -872,6 +953,267 @@
       }
 
       bool CheckClasses();
+
+      // Load-time verification: what a value is, as the declarations say (StackDclr::
+      // cls): one for each producer. Values that meet keep each its own ('type_ring',
+      // the members of a class union), so a use is held to every one of them.
+      enum DeclaredKind : uint8_t {
+        DK_ANY = 0,     // nothing says
+        DK_NIL,
+        DK_NUMBER,
+        DK_OBJECT,      // of 'cls'
+        DK_OBJECTS,     // an array of objects of 'cls'
+        DK_NEW_OBJECTS, // the same, just made: what it is stored to says of what
+        DK_NUMBERS,     // a Byte, Char, Int or Float array
+        DK_CLOSURE,
+        DK_FUNCTION,
+        DK_CLASS_MEMORY,
+        DK_NO_INSTANCE, // the instance word of a function, which has no instance
+        DK_PENDING      // a field or an element, until its receiver or array is known
+      };
+      // 'cls' is the class of an object, or of an array's objects, and for DK_NUMBERS
+      // which array it is (an ArrayKind)
+      struct DeclaredType {
+        uint8_t kind = DK_ANY;
+        long cls = instructions::DCLR_CLASS_UNSAID;
+        const std::wstring* func = nullptr;
+        // what is said beyond that, a generic class's type arguments or a type parameter
+        // (VerifyContext::Term); 0 when there is no more. An array's is its elements'.
+        int term = 0;
+
+        bool operator==(const DeclaredType& other) const {
+          return kind == other.kind && cls == other.cls && term == other.term && (func == other.func || (func && other.func && *func == *other.func));
+        }
+      };
+      static DeclaredType NumbersOf(long array_kind) {
+        DeclaredType type;
+        type.kind = DK_NUMBERS;
+        type.cls = array_kind;
+        return type;
+      }
+      static long ArrayKindOf(wchar_t letter) {
+        return letter == L'b' || letter == L'l' ? AK_BYTE : letter == L'c' ? AK_CHAR : letter == L'f' ? AK_FLOAT : AK_WORD;
+      }
+      std::vector<DeclaredType> types;
+      std::vector<int> type_ring;
+      struct TypeUse { int value; DeclaredType want; long ip; const wchar_t* what; bool met; };
+      std::vector<TypeUse> type_uses;
+      std::vector<DeclaredType> local_types;
+      struct ArrayUse { int value; uint8_t allowed; long ip; };
+      std::vector<ArrayUse> array_uses;
+      // a function value's id loaded through a receiver, and a call through one: what
+      // they give is known once the receiver, or the value, is
+      struct FunctionLoad { int receiver; long index; int id; long ip; bool load; };
+      std::vector<FunctionLoad> function_links;
+      struct FunctionCall { int id; int result; long args; long words; long ip; };
+      std::vector<FunctionCall> function_calls;
+      std::unordered_map<std::wstring, DeclaredType> word_types;
+
+      // a word of a function type a declaration records ("i", "o.A.B*", "o.?", "m.(..)~i")
+      DeclaredType TypeOfWord(const std::wstring& text) {
+        std::unordered_map<std::wstring, DeclaredType>::iterator found = word_types.find(text);
+        if(found != word_types.end()) {
+          return found->second;
+        }
+        DeclaredType type;
+        const bool is_array = text.size() > 1 && text.back() == L'*';
+        if(text.empty()) {
+          type.kind = DK_ANY;
+        }
+        else if(text[0] == L'm') {
+          type.kind = DK_FUNCTION;
+        }
+        else if(text[0] == L'o') {
+          size_t end = text.size();
+          while(end > 2 && text[end - 1] == L'*') {
+            --end;
+          }
+          const std::wstring name = text.substr(2, end - 2);
+          type.kind = is_array ? DK_OBJECTS : DK_OBJECT;
+          StackClass* cls = name == L"?" ? nullptr : prgm->GetClass(name);
+          type.cls = cls ? cls->GetId() : (name == L"?" ? instructions::DCLR_CLASS_UNSAID : instructions::DCLR_CLASS_ABSENT);
+        }
+        else {
+          type.kind = DK_NUMBER;
+          if(is_array) {
+            type = NumbersOf(ArrayKindOf(text[0]));
+          }
+        }
+        found = word_types.insert(std::make_pair(text, type)).first;
+        if(type.kind == DK_FUNCTION) {
+          found->second.func = &found->first;
+        }
+        return found->second;
+      }
+
+      // the words of "m.(a,b,)~c": its parameters, then its return
+      static bool FunctionWords(const std::wstring& type, std::vector<std::wstring>& out) {
+        out.clear();
+        if(type.size() < 5 || type[0] != L'm' || type[1] != L'.' || type[2] != L'(') {
+          return false;
+        }
+        long depth = 1;
+        size_t at = 3;
+        size_t start = 3;
+        for(; at < type.size() && depth > 0; ++at) {
+          if(type[at] == L'(') {
+            ++depth;
+          }
+          else if(type[at] == L')') {
+            --depth;
+          }
+          else if(type[at] == L',' && depth == 1) {
+            out.push_back(type.substr(start, at - start));
+            start = at + 1;
+          }
+        }
+        if(depth != 0 || at >= type.size() || type[at] != L'~') {
+          return false;
+        }
+        out.push_back(type.substr(at + 1));
+        return true;
+      }
+
+      DeclaredType TypeOf(const StackDclr* dclr) {
+        DeclaredType type;
+        switch(dclr->type) {
+        case OBJ_PARM: type.kind = DK_OBJECT; type.cls = dclr->cls; break;
+        case OBJ_ARY_PARM: type.kind = DK_OBJECTS; type.cls = dclr->cls; break;
+        case BYTE_ARY_PARM: type = NumbersOf(AK_BYTE); break;
+        case CHAR_ARY_PARM: type = NumbersOf(AK_CHAR); break;
+        case INT_ARY_PARM: type = NumbersOf(AK_WORD); break;
+        case FLOAT_ARY_PARM: type = NumbersOf(AK_FLOAT); break;
+        case FUNC_PARM: type.kind = DK_FUNCTION; type.func = &dclr->func_type; break;
+        default: type.kind = DK_NUMBER; break;
+        }
+        if(context && dclr->type_id > 0) {
+          type.term = dclr->type == FUNC_PARM ? ParseTerm(dclr->func_type) : DeclaredTerm(dclr->type_id);
+        }
+        return type;
+      }
+
+      // A parameter: what it is declared, or where that is a type parameter resolved to
+      // its bound, the bound the method's name spells ('Max<T : Compare>(a : T, b : T)').
+      // (Not so for what is returned: the caller has it as the argument for the
+      // parameter, which may be a class below the bound.)
+      DeclaredType ParamTypeOf(const StackDclr* dclr, const VerifyContext::Signature* sig, size_t word) {
+        DeclaredType type = TypeOf(dclr);
+        if((type.kind == DK_OBJECT || type.kind == DK_OBJECTS) && type.cls == instructions::DCLR_CLASS_UNSAID &&
+           sig && word < sig->param_class.size() && sig->param_class[word] >= 0) {
+          type.cls = sig->param_class[word];
+        }
+        return type;
+      }
+
+      DeclaredType ReturnTypeOf(StackMethod* m) {
+        DeclaredType type;
+        const std::wstring& name = m->GetReturnName();
+        if(name.empty() || name[0] == L'm') {
+          return type;
+        }
+        const bool is_array = name.back() == L'*';
+        if(name[0] == L'o' && m->GetReturnClass() != instructions::DCLR_CLASS_ENUM) {
+          type.kind = is_array ? DK_OBJECTS : DK_OBJECT;
+          type.cls = m->GetReturnClass();
+          type.term = context && m->GetReturnTypeId() > 0 ? DeclaredTerm(m->GetReturnTypeId()) : 0;
+        }
+        else if(is_array) {
+          type = NumbersOf(ArrayKindOf(name[0]));
+        }
+        else {
+          type.kind = DK_NUMBER;
+        }
+        return type;
+      }
+
+      static DeclaredType ObjectOf(long cls, int term = 0) {
+        DeclaredType type;
+        type.kind = DK_OBJECT;
+        type.cls = cls;
+        type.term = term;
+        return type;
+      }
+
+      void SetType(int v, const DeclaredType& type) {
+        if(verify) {
+          types[v] = type;
+        }
+      }
+
+      void UseType(int v, const DeclaredType& want, long ip, const wchar_t* what) {
+        if(verify && (want.kind == DK_OBJECT || want.kind == DK_OBJECTS || want.kind == DK_NUMBERS || want.kind == DK_FUNCTION ||
+                      want.kind == DK_NUMBER)) {
+          type_uses.push_back({ v, want, ip, what, false });
+        }
+      }
+
+      // Whether a value declared as one type fits where another is wanted. UNPROVEN: the
+      // image does not say. Most of them are a generic's result used as its argument
+      // ('names->Get(i)->Size()'): the compiler checked it, and neither the declaration
+      // ("T") nor an instruction records it. Not a reason to refuse a program.
+      enum Fit : uint8_t { FITS, UNPROVEN, REFUSED };
+
+      // Type arguments (VerifyContext::Term). A method called is taken as declared with
+      // a variable for each type parameter it has: what is passed, and the instance it is
+      // called on, say what the variable is at least, and what its result is used as what
+      // it is at most. Each at least is held to each at most (TermFits), so nothing beside
+      // a call need say what it was inferred to stand for.
+      typedef VerifyContext::Term Term;
+      struct TermBounds { std::vector<int> least; std::vector<int> most; };
+      std::unordered_map<int, TermBounds> term_bounds;
+      std::unordered_set<uint64_t> terms_met;
+      std::unordered_map<uint64_t, int> call_variables;
+      int MakeTerm(uint8_t kind, long value, const std::vector<int>& args = std::vector<int>());
+      int ParseTerm(const std::wstring& text);
+      int ParseTermAt(const std::wstring& text, size_t& at, int depth = 0);
+      std::vector<std::pair<int, int>> term_pairs;
+      int DeclaredTerm(int type_id);
+      int TermOf(const DeclaredType& type);
+      int TermOfMethod(StackMethod* named, long ip);
+      DeclaredType TypeOfTerm(int term);
+      int ArityOf(long cls);
+      int VariableAt(long ip, int parameter);
+      // the type parameters in a term replaced: by the variables of an instruction, or by
+      // the type arguments of an instance ('of', where not one it is given is known)
+      int AtCall(int term, long ip);
+      int InInstance(int term, int of);
+      DeclaredType AtCall(DeclaredType type, long ip) {
+        type.term = type.term ? AtCall(type.term, ip) : 0;
+        return type;
+      }
+      DeclaredType InstanceOf(long cls, long ip);
+      Fit TermFits(int have, int want);
+      // what is known of a variable, for a member of it to be found
+      int KnownTerm(int term);
+      // whether a type parameter is one of the class whose method this is
+      inline bool IsOwnParameter(long value) {
+        return value >= 0 && method->GetClass() && value < (long)ArityOf(method->GetClass()->GetId());
+      }
+      Fit FitsClass(long have, long want);
+      Fit FitsType(int value, const DeclaredType& want);
+      Fit FitsFunction(StackMethod* named, const std::wstring& type);
+      Fit FitsWord(const std::wstring& have, const std::wstring& want);
+      Fit FieldOf(int value, long context_of, long index, DeclaredType& out);
+      // where a verdict is met: false refuses the program
+      bool Accept(Fit fit, long ip, const wchar_t* why) {
+        return fit != REFUSED || Fail(ip, why);
+      }
+      std::unordered_map<int, long> new_array_class;
+      long BaseClass() {
+        return NamedClass(context->base_class, L"System.Base");
+      }
+      long ErrorClass() {
+        return NamedClass(context->error_class, L"System.Error");
+      }
+      long NamedClass(long& id, const wchar_t* name) {
+        if(id == VerifyContext::CLASS_NOT_LOOKED_UP) {
+          StackClass* cls = prgm->GetClass(name);
+          id = cls ? cls->GetId() : -1;
+        }
+        return id;
+      }
+      bool CheckDeclaredTypes();
+      bool CheckOwnDeclarations();
       // a local's loads and stores, met after the pass: a local is typed by its
       // declaration alone, so what was stored says what a load can be
       struct LocalUse { long id; int value; long ip; };
@@ -945,6 +1287,9 @@
       }
 
       void UseArrayKind(int v, uint8_t allowed) {
+        if(verify && allowed && allowed != AK_ANY) {
+          array_uses.push_back({ v, allowed, cur_ip });
+        }
         if(ARRAY_KIND_RULES && verify && allowed && allowed != AK_ANY) {
           Facts& f = facts[Find(v)];
           f.ary_used &= allowed;
@@ -973,6 +1318,13 @@
       // refused valid programs. The meets are held back until the slot's liveness is
       // known and made only where a path goes on to read it.
       struct AndOrJoin { long to; int known; int arriving; };
+      // Load-time verification only: the try regions an instruction is inside, as an
+      // index into 'tries' (0 is none). The interpreter keeps its handlers beside the
+      // call stack and trusts the code to open and close them in pairs.
+      struct TryRegion { int outer; long handler; size_t height; };
+      std::vector<TryRegion> tries;
+      std::vector<int> try_state;
+      int cur_try = 0;
       std::vector<AndOrJoin> andor_joins;
       std::vector<std::pair<long, long> > edges;
       std::vector<bool> seen;
@@ -987,9 +1339,12 @@
       // constraints resolved after the pass
       // 'load': the value comes from the element or field (it produces the value);
       // otherwise it goes there (a use of the value)
-      struct ElemLink { int array; int value; bool load; };
-      struct FieldLink { int receiver; long index; int value; bool load; long context; };
+      struct ElemLink { int array; int value; bool load; long ip; };
+      struct FieldLink { int receiver; long index; int value; bool load; long context; long ip; };
       std::vector<ElemLink> elem_links;
+      // a cast's result, what was cast and to which class
+      struct CastLink { int value; int of; long cls; };
+      std::vector<CastLink> cast_links;
       std::vector<FieldLink> field_links;
       std::vector<SlotType> self_fields;
       std::vector<SlotType> class_fields;
@@ -1011,6 +1366,9 @@
           facts.back().made = FactOf(k);
           class_parent.push_back(id);
           claims.push_back(ClassSet());
+          types.push_back(DeclaredType());
+          types.back().kind = k == RK_INT || k == RK_FLOAT ? DK_NUMBER : DK_ANY;
+          type_ring.push_back(id);
           tag.push_back(k == RK_UNKNOWN || k == RK_LIT ? TAG_NONE : TAG_TYPED);
           made_ip.push_back(-1);
           ring.push_back(id);
@@ -1131,10 +1489,9 @@
         }
       }
 
-      bool Fail(long ip, const std::wstring& why, bool unsafe = false) {
+      bool Fail(long ip, const std::wstring& why) {
         if(map->ok) {
           map->ok = false;
-          map->refuse = unsafe;
           map->error = why;
           map->error_ip = ip;
         }
@@ -1144,7 +1501,7 @@
       // control reaches 'to' with 'stack' and 'andor'
       bool Flow(long from, long to, const std::vector<int>& stack, int andor) {
         if(to < 0 || to >= count) {
-          return Fail(from, L"a jump outside the method", true);
+          return Fail(from, L"a jump outside the method");
         }
         if(verify) {
           // The depth limit (see Run), before this state is kept: a copy of the stack
@@ -1154,7 +1511,7 @@
           // compiled one), and a crafted image is as long as its author likes.
           if(stack.size() > entry_stack.size() + MAX_OPERAND_GROWTH) {
             return Fail(to, L"the operand stack grows to " + std::to_wstring(stack.size() - entry_stack.size()) +
-                        L" words past the arguments, more than a call's room", true);
+                        L" words past the arguments, more than a call's room");
           }
           edges.push_back({ from, to });
         }
@@ -1164,14 +1521,20 @@
           state_size[to] = static_cast<uint32_t>(stack.size());
           arena.insert(arena.end(), stack.begin(), stack.end());
           andor_state[to] = andor;
+          if(verify) {
+            try_state[to] = cur_try;
+          }
           worklist.push_back(to);
           return true;
+        }
+        if(verify && try_state[to] != cur_try) {
+          return Fail(to, L"control flow joins inside different try regions");
         }
         const size_t known_size = state_size[to];
         const size_t known_at = state_at[to];
         if(known_size != stack.size()) {
           return Fail(to, L"stack heights differ where control flow joins (" +
-                      std::to_wstring(known_size) + L" and " + std::to_wstring(stack.size()) + L")", true);
+                      std::to_wstring(known_size) + L" and " + std::to_wstring(stack.size()) + L")");
         }
         for(size_t i = 0; i < stack.size(); ++i) {
           Union(arena[known_at + i], stack[i]);
@@ -1191,7 +1554,7 @@
 
       bool Pop(std::vector<int>& stack, long ip, int& v, bool consume = true) {
         if(stack.empty()) {
-          return Fail(ip, L"the operand stack runs out", true);
+          return Fail(ip, L"the operand stack runs out");
         }
         v = stack.back();
         stack.pop_back();
@@ -1486,7 +1849,7 @@
         if(dimensions > MAX_ARRAY_DIMENSIONS) {
           return Fail(ip, L"an array of " + std::to_wstring(dimensions) + L" dimensions is created, and an array has at most " +
                       std::to_wstring(MAX_ARRAY_DIMENSIONS) + L". An array literal nested that deep ('[[[...]]]') makes one:"
-                      L" use fewer dimensions, or hold arrays in a jagged array ('Type[][]') or a class", true);
+                      L" use fewer dimensions, or hold arrays in a jagged array ('Type[][]') or a class");
         }
         return true;
       }
@@ -1512,6 +1875,11 @@
 
       bool LocalType(long ip, long id, SlotType& out) {
         if(id < 0 || id >= (long)locals.size()) {
+          // no declaration covers the word: the collector does not see what it holds,
+          // and compiled code has no place for it
+          if(verify && context) {
+            return Fail(ip, L"a word of the frame the method does not declare");
+          }
           if(verify && id >= 0) {
             out = { RK_UNKNOWN, RK_UNKNOWN };
             return true;
@@ -1588,13 +1956,17 @@
         }
         if(words == W_FLOAT) {
           Made(value, RK_FLOAT);
+          types[value].kind = DK_NUMBER;
         }
         else if(words == W_INT) {
           Made(value, RK_INT);
+          types[value].kind = DK_NUMBER;
         }
         else if(!(words & (W_INT | W_FLOAT))) {
           if(!(words & W_OBJ)) {
             Made(value, RK_REF, SHAPE_ARRAY);
+            types[value].kind = (words & W_OBJ_ARY) ? DK_OBJECTS : DK_NUMBERS;
+            types[value].cls = (words & W_OBJ_ARY) ? (long)instructions::DCLR_CLASS_UNSAID : (long)TrapArrays(words);
             // one array named: the result is that one
             const uint8_t made = TrapArrays(words);
             if(made == AK_BYTE || made == AK_CHAR || made == AK_WORD || made == AK_FLOAT) {
@@ -1608,6 +1980,7 @@
               StackClass* cls = prgm->GetClass(result.classes);
               if(cls) {
                 Claim(value, cls->GetId());
+                types[value] = ObjectOf(cls->GetId());
               }
             }
           }
@@ -1638,14 +2011,14 @@
           row = trap_signatures::Find(instrs[ip - 1].GetInt64Operand());
         }
         if(!row) {
-          return Fail(ip, L"a trap id the compiler does not write", true);
+          return Fail(ip, L"a trap id the compiler does not write");
         }
         if(row->rtrn != rtrn) {
-          return Fail(ip, std::wstring(L"trap ") + row->name + (row->rtrn ? L" is written TRAP_RTRN" : L" is written TRAP"), true);
+          return Fail(ip, std::wstring(L"trap ") + row->name + (row->rtrn ? L" is written TRAP_RTRN" : L" is written TRAP"));
         }
         if(row->count >= 0 && row->count != count) {
           return Fail(ip, std::wstring(L"trap ") + row->name + L" takes " + std::to_wstring(row->count) +
-                      L" words, not " + std::to_wstring(count), true);
+                      L" words, not " + std::to_wstring(count));
         }
         // a handler that reads its caller's frame or instance is given them by the
         // library method the directive was written in, and by no other
@@ -1654,7 +2027,7 @@
           track_consumed = false;
         }
         if(row->contexts && !ListHolds(row->contexts, method->GetName())) {
-          return Fail(ip, std::wstring(L"trap ") + row->name + L" outside the library method whose frame it reads", true);
+          return Fail(ip, std::wstring(L"trap ") + row->name + L" outside the library method whose frame it reads");
         }
         int v;
         // the id
@@ -1694,8 +2067,12 @@
       // LOAD_FUNC_VAR and STOR_FUNC_VAR take two words of the frame: those of a local
       // declared a function value, where the method declares the slot at all
       bool FunctionLocal(long ip, long id) {
+        SlotType declared;
+        if(verify && context && (!LocalType(ip, id, declared) || !LocalType(ip, id + 1, declared))) {
+          return false;
+        }
         if(verify && id >= 0 && id < (long)locals.size() && !AndOrLocal(id) && locals[id].part != 1) {
-          return Fail(ip, L"a function value read from or stored to a local that is not one", true);
+          return Fail(ip, L"a function value read from or stored to a local that is not one");
         }
         return true;
       }
@@ -1705,14 +2082,18 @@
       // Float local is read and written as a Float. An Int local may hold one: the
       // temporary of an inlined 'a ? b : c' over Floats is declared Int.
       bool FloatLocal(long ip, long id, bool as_float) {
+        SlotType declared;
+        if(verify && context && !LocalType(ip, id, declared)) {
+          return false;
+        }
         if(!verify || id < 0 || id >= (long)locals.size() || AndOrLocal(id)) {
           return true;
         }
         if(as_float && (locals[id].kind == RK_REF || locals[id].part != 0)) {
-          return Fail(ip, L"a Float read from or stored to a local that holds a reference", true);
+          return Fail(ip, L"a Float read from or stored to a local that holds a reference");
         }
         if(!as_float && locals[id].kind == RK_FLOAT) {
-          return Fail(ip, L"an integer or a reference read from or stored to a Float local", true);
+          return Fail(ip, L"an integer or a reference read from or stored to a Float local");
         }
         return true;
       }
@@ -1763,6 +2144,7 @@
       }
 
     public:
+      bool CheckClassDeclarations(StackClass* cls, std::wstring& why);
       Builder(StackProgram* p, StackMethod* m, RefMap* r, bool v = false, VerifyContext* c = nullptr) :
         prgm(p), method(m), verify(v), context(c), map(r) {
         instrs = m->GetInstructions();
@@ -1798,6 +2180,16 @@
         facts.clear();
         class_parent.clear();
         claims.clear();
+        types.clear();
+        type_ring.clear();
+        type_uses.clear();
+        array_uses.clear();
+        function_links.clear();
+        function_calls.clear();
+        local_types.clear();
+        term_bounds.clear();
+        terms_met.clear();
+        call_variables.clear();
         class_reqs.clear();
         param_slot_class.clear();
         tag.clear();
@@ -1806,6 +2198,8 @@
         spelled.clear();
         func_load_slot.clear();
         func_uses.clear();
+        dyn_args.clear();
+        given_refs.clear();
         func_stores.clear();
         closure_lambda.clear();
         local_loads.clear();
@@ -1821,6 +2215,8 @@
         scratch_params.clear();
         scratch_rtrn.clear();
         andor_state.clear();
+        try_state.clear();
+        tries.clear();
         andor_joins.clear();
         edges.clear();
         seen.clear();
@@ -1828,6 +2224,7 @@
         locals.clear();
         local_is_andor.clear();
         elem_links.clear();
+      cast_links.clear();
         field_links.clear();
         self_fields.clear();
         class_fields.clear();
@@ -1850,6 +2247,8 @@
       int v;
       min_height = stack.size();
       cur_ip = ip;
+      const int entry_andor = andor;
+      const int entry_try = cur_try = verify ? try_state[ip] : 0;
 
       switch(instr->GetType()) {
       case LOAD_INT_LIT: {
@@ -1860,6 +2259,7 @@
         if(verify) {
           tag[lit] = TAG_LIT;
           made_ip[lit] = ip;
+          types[lit].kind = instr->GetInt64Operand() ? DK_NUMBER : DK_NIL;
         }
         stack.push_back(lit);
       }
@@ -1900,16 +2300,14 @@
               facts[value].made = 0;
             }
             local_loads.push_back({ op1, value, ip });
+            if(op1 >= 0 && op1 < (long)local_types.size()) {
+              types[value] = local_types[op1];
+            }
             if(CLASS_RULES) {
               facts[value].load_id = op1 >= 0 ? op1 : -2;
               if(!param_slot_class.empty()) {
                 Claim(value, ParamSlotClass(op1));
               }
-            }
-            // A word of the frame no declaration covers is not a root: the collector
-            // never marks or moves what it holds, so it is not read through
-            if(op1 >= (long)locals.size()) {
-              facts[value].made = F_INT;
             }
           }
           stack.push_back(value);
@@ -1925,7 +2323,7 @@
           if(!Pop(stack, ip, v, false)) return false;
         }
         else {
-          if(stack.empty()) return Fail(ip, L"the operand stack runs out", true);
+          if(stack.empty()) return Fail(ip, L"the operand stack runs out");
           v = stack.back();
         }
         if(AndOrLocal(op1)) {
@@ -1936,6 +2334,9 @@
           UseArrayKind(v, slot.ary);
           if(verify) {
             local_stores.push_back({ op1, v, ip });
+            if(op1 >= 0 && op1 < (long)local_types.size()) {
+              UseType(v, local_types[op1], ip, L"a value stored to a local declared of another type");
+            }
             const long declared = (CLASS_RULES && !param_slot_class.empty()) ? ParamSlotClass(op1) : -1;
             if(declared >= 0) {
               if(CLASS_RULES) class_reqs.push_back({ v, declared, nullptr, ip, REQ_STORE });
@@ -1948,7 +2349,10 @@
         int receiver;
         if(!PopReceiver(stack, ip, op2, receiver)) return false;
         const int value = NewValue(RK_UNKNOWN);
-        field_links.push_back({ receiver, op1, value, true, op2 });
+        if(verify) {
+          types[value].kind = DK_PENDING;
+        }
+        field_links.push_back({ receiver, op1, value, true, op2, ip });
         stack.push_back(value);
       }
         break;
@@ -1956,15 +2360,15 @@
       case STOR_CLS_INST_INT_VAR: {
         int receiver;
         if(!PopReceiver(stack, ip, op2, receiver) || !Pop(stack, ip, v)) return false;
-        field_links.push_back({ receiver, op1, v, false, op2 });
+        field_links.push_back({ receiver, op1, v, false, op2, ip });
       }
         break;
 
       case COPY_CLS_INST_INT_VAR: {
         int receiver;
         if(!PopReceiver(stack, ip, op2, receiver)) return false;
-        if(stack.empty()) return Fail(ip, L"the operand stack runs out", true);
-        field_links.push_back({ receiver, op1, stack.back(), false, op2 });
+        if(stack.empty()) return Fail(ip, L"the operand stack runs out");
+        field_links.push_back({ receiver, op1, stack.back(), false, op2, ip });
       }
         break;
 
@@ -1983,7 +2387,7 @@
       case COPY_FLOAT_VAR:
         if(op2 == LOCL && !FloatLocal(ip, op1, true)) return false;
         if(op2 != LOCL && !PopReceiver(stack, ip, op2, v)) return false;
-        if(stack.empty()) return Fail(ip, L"the operand stack runs out", true);
+        if(stack.empty()) return Fail(ip, L"the operand stack runs out");
         Constrain(stack.back(), RK_FLOAT);
         break;
 
@@ -1994,9 +2398,17 @@
         const int id = NewValue(RK_INT);
         if(verify) {
           tag[closure] = TAG_FUNC_WORD;
+          types[closure].kind = DK_CLOSURE;
           facts[id].made = F_FUNC;
           if(op2 == LOCL) {
             func_load_slot[id] = op1;
+            if(op1 >= 0 && op1 < (long)local_types.size()) {
+              types[id] = local_types[op1];
+            }
+          }
+          else {
+            types[id].kind = DK_PENDING;
+            function_links.push_back({ v, op1, id, ip, true });
           }
         }
         stack.push_back(closure);
@@ -2015,6 +2427,12 @@
         UseFunction(id, closure, ip);
         if(verify && op2 == LOCL) {
           func_stores.push_back({ op1, id });
+          if(op1 >= 0 && op1 < (long)local_types.size()) {
+            UseType(id, local_types[op1], ip, L"a function value stored to a local of another function type");
+          }
+        }
+        else if(verify) {
+          function_links.push_back({ v, op1, id, ip, false });
         }
       }
         break;
@@ -2024,6 +2442,7 @@
         v = NewValue(RK_INT, RK_UNKNOWN, ORIGIN_CLS);
         if(verify) {
           facts[v].made = F_CLS;
+          types[v].kind = DK_CLASS_MEMORY;
         }
         stack.push_back(v);
         break;
@@ -2037,6 +2456,16 @@
           // (a lambda's instance is its closure)
           if(!method->IsLambda() && method->GetClass()) {
             ClaimNew(v, method->GetClass()->GetId());
+            // (a function has none: the word is whatever its caller had, only handed on)
+            if(method->IsFunction()) {
+              types[v].kind = DK_NO_INSTANCE;
+            }
+            else {
+              types[v] = InstanceOf(method->GetClass()->GetId(), -1);
+            }
+          }
+          else {
+            types[v].kind = DK_CLOSURE;
           }
         }
         stack.push_back(v);
@@ -2063,7 +2492,10 @@
         UseArrayKind(array, AK_WORD);
         if(!PopN(stack, ip, op1, RK_INT)) return false;
         const int value = NewValue(RK_UNKNOWN);
-        elem_links.push_back({ array, value, true });
+        if(verify) {
+          types[value].kind = DK_PENDING;
+        }
+        elem_links.push_back({ array, value, true, ip });
         stack.push_back(value);
       }
         break;
@@ -2086,7 +2518,7 @@
         UseArray(array);
         UseArrayKind(array, AK_WORD);
         if(!PopN(stack, ip, op1, RK_INT) || !Pop(stack, ip, v)) return false;
-        elem_links.push_back({ array, v, false });
+        elem_links.push_back({ array, v, false, ip });
       }
         break;
 
@@ -2166,6 +2598,10 @@
         if(!callee) {
           return Fail(ip, L"a call to an unknown method");
         }
+        // (one that is virtual is looked up when it is called: ResolveVirtualTarget)
+        if(verify && !callee->IsVirtual() && callee->GetInstructionCount() < 1) {
+          return Fail(ip, L"a call to a method that has no body");
+        }
         // the receiver on top, then the arguments, the last one nearest it
         int receiver_value;
         // (handing the instance on to a method that is not virtual is not yet a use
@@ -2176,6 +2612,20 @@
           // (not marked as an object: a primitive array's helper function takes the
           // array as its receiver word, 'values->Size()' before it is inlined)
           calls.push_back({ receiver_value, op1, ip, callee });
+          if(!callee->IsFunction()) {
+            UseType(receiver_value, InstanceOf(op1, ip), ip, L"a method called on an object of another class");
+          }
+          // (the declarations of its parameters, by word)
+          StackDclr** taken = callee->GetDeclarations();
+          size_t word = 0;
+          const size_t param_words = callee->GetParamCount();
+          for(long i = 0; i < callee->GetNumberDeclarations() && word < param_words; ++i) {
+            const size_t at = word + (taken[i]->type == FUNC_PARM ? 1 : 0);
+            if(at < param_words && stack.size() + word >= param_words) {
+              UseType(stack[stack.size() - param_words + at], AtCall(ParamTypeOf(taken[i], context ? &SignatureOf(callee) : nullptr, word), ip), ip, L"an argument of another type than the parameter is declared");
+            }
+            word += taken[i]->type == FUNC_PARM ? 2 : 1;
+          }
         }
         // what the callee takes and returns, read from its name once for the
         // program, not at every call of it
@@ -2214,10 +2664,21 @@
         const std::vector<SlotType>& rtrn = words ? words->rtrn : scratch_rtrn;
         // a placeholder body returns without the value its type names, and the
         // caller would go on to read a word nobody pushed
-        if(verify && !rtrn.empty() && callee->GetInstructionCount() == 1 && callee->GetInstruction(0)->GetType() == RTRN) {
-          return Fail(ip, L"a call to a method whose body returns no value where its type names one", true);
+        if(verify && ReturnsWithoutValue(callee)) {
+          return Fail(ip, L"a call to a method whose body returns no value where its type names one");
         }
         PushWords(stack, rtrn);
+        if(verify && rtrn.size() == 1) {
+          types[stack.back()] = AtCall(ReturnTypeOf(callee), ip);
+        }
+        else if(verify && rtrn.size() == 2) {
+          types[stack[stack.size() - 2]].kind = DK_CLOSURE;
+          types[stack.back()].kind = DK_FUNCTION;
+          types[stack.back()].func = &callee->GetReturnFunctionType();
+          if(context && callee->GetReturnTypeId() > 0) {
+            types[stack.back()].term = AtCall(ParseTerm(callee->GetReturnFunctionType()), ip);
+          }
+        }
         if(sig && rtrn.size() == 1 && sig->return_class >= 0) {
           ClaimNew(stack.back(), sig->return_class);
         }
@@ -2236,11 +2697,26 @@
         // the closure the callee runs with as its instance
         Constrain(v, RK_REF);
         MarkRef(v);
+        long args = -1;
+        if(verify && op1 >= 0 && op1 <= (long)stack.size()) {
+          args = (long)dyn_args.size();
+          dyn_args.insert(dyn_args.end(), stack.end() - op1, stack.end());
+        }
         if(!PopN(stack, ip, op1)) return false;
         std::vector<SlotType>& rtrn = scratch_rtrn;
         ReturnWords(L"", (MemoryType)op2, rtrn);
-        UseFunction(id, v, ip, op1, static_cast<int>(rtrn.size()), rtrn.size() == 1 && rtrn[0].kind == RK_FLOAT);
+        UseFunction(id, v, ip, op1, static_cast<int>(rtrn.size()), rtrn.size() == 1 && rtrn[0].kind == RK_FLOAT, args);
         PushWords(stack, rtrn);
+        if(verify) {
+          const int left = rtrn.empty() ? -1 : stack.back();
+          for(size_t i = 0; i < rtrn.size(); ++i) {
+            types[stack[stack.size() - 1 - i]].kind = i ? DK_CLOSURE : DK_PENDING;
+          }
+          function_calls.push_back({ id, left, args, op1, ip });
+          if(rtrn.size() == 1) {
+            func_uses.back().result = stack.back();
+          }
+        }
       }
         break;
 
@@ -2251,7 +2727,6 @@
         break;
 
       case LBL:
-      case TRY_END:
       case END_STMTS:
       case ASYNC_MTHD_CALL:
       case THREAD_JOIN:
@@ -2264,11 +2739,35 @@
       case TRY_START:
         // a handler resumes with the stack as it was here (PushTryHandler)
         if(!Flow(ip, instr->JumpTargetIndex(), stack, andor)) return false;
+        if(verify) {
+          const TryRegion opened = { cur_try, instr->JumpTargetIndex(), stack.size() };
+          size_t i = 1;
+          while(i < tries.size() && (tries[i].outer != opened.outer || tries[i].handler != opened.handler || tries[i].height != opened.height)) {
+            ++i;
+          }
+          if(i == tries.size()) {
+            tries.push_back(opened);
+          }
+          cur_try = static_cast<int>(i);
+        }
+        break;
+
+      case TRY_END:
+        if(verify) {
+          if(!cur_try) {
+            return Fail(ip, L"the end of a try region that is not open");
+          }
+          cur_try = tries[cur_try].outer;
+        }
         break;
 
       case RTRN: {
         const std::vector<SlotType>& rtrn = OwnReturnWords();
         if(verify) {
+          // the handler would name a frame that is gone
+          if(cur_try) {
+            return Fail(ip, L"a return inside a try region");
+          }
           returns.push_back({ ip, (long)stack.size() });
         }
         if(stack.size() >= rtrn.size()) {
@@ -2282,6 +2781,16 @@
           }
           if(verify && rtrn.size() == 2 && rtrn[1].part == 1) {
             UseFunctionAs(stack[stack.size() - 1], stack[stack.size() - 2], ip, method->GetReturnName());
+          }
+          if(verify && rtrn.size() == 2) {
+            DeclaredType want;
+            want.kind = DK_FUNCTION;
+            want.func = &method->GetReturnFunctionType();
+            want.term = context && method->GetReturnTypeId() > 0 ? ParseTerm(*want.func) : 0;
+            UseType(stack.back(), want, ip, L"a value returned of another type than the method declares");
+          }
+          if(verify && rtrn.size() == 1) {
+            UseType(stack.back(), ReturnTypeOf(method), ip, L"a value returned of another type than the method declares");
           }
           if(verify && context && rtrn.size() == 1) {
             const VerifyContext::Signature& own = OwnSignature();
@@ -2303,6 +2812,7 @@
         if(!ArrayDimensions(ip, op1) || !PopN(stack, ip, op1, RK_INT)) return false;
         stack.push_back(NewValue(RK_REF, RK_INT));
         MadeArrayKind(stack.back(), instr->GetType() == NEW_BYTE_ARY ? AK_BYTE : AK_CHAR);
+        if(verify) types[stack.back()] = NumbersOf(instr->GetType() == NEW_BYTE_ARY ? AK_BYTE : AK_CHAR);
         break;
 
       case NEW_INT_ARY:
@@ -2310,18 +2820,21 @@
         if(!ArrayDimensions(ip, op1) || !PopN(stack, ip, op1, RK_INT)) return false;
         stack.push_back(NewValue(RK_REF, RK_INT));
         MadeArrayKind(stack.back(), AK_WORD);
+        if(verify) types[stack.back()] = NumbersOf(AK_WORD);
         break;
 
       case NEW_OBJ_ARY:
         if(!ArrayDimensions(ip, op1) || !PopN(stack, ip, op1, RK_INT)) return false;
         stack.push_back(NewValue(RK_REF));
         MadeArrayKind(stack.back(), AK_WORD);
+        if(verify) types[stack.back()].kind = DK_NEW_OBJECTS;
         break;
 
       case NEW_FLOAT_ARY:
         if(!ArrayDimensions(ip, op1) || !PopN(stack, ip, op1, RK_INT)) return false;
         stack.push_back(NewValue(RK_REF, RK_FLOAT));
         MadeArrayKind(stack.back(), AK_FLOAT);
+        if(verify) types[stack.back()] = NumbersOf(AK_FLOAT);
         break;
 
       case NEW_OBJ_INST:
@@ -2329,6 +2842,7 @@
         if(verify) {
           facts[v].shape_made = SHAPE_OBJECT;
           facts[v].cls_made = op1;
+          types[v] = InstanceOf(op1, ip);
           Claim(v, op1);
         }
         stack.push_back(v);
@@ -2338,6 +2852,7 @@
         v = NewValue(RK_REF);
         if(verify) {
           facts[v].cls_made = CLOSURE;
+          types[v].kind = DK_CLOSURE;
           tag[v] = TAG_CLOSURE_NEW;
           made_ip[v] = ip;
         }
@@ -2374,6 +2889,11 @@
           const int cast = NewValue(RK_UNKNOWN);
           Union(v, cast, false);
           Claim(cast, op1);
+          types[cast] = ObjectOf(op1);
+          if(context && (types[v].kind == DK_PENDING || (types[v].kind == DK_OBJECT && types[v].term))) {
+            cast_links.push_back({ cast, v, op1 });
+            types[cast].kind = DK_PENDING;
+          }
           stack.push_back(cast);
         }
         else {
@@ -2428,7 +2948,7 @@
         break;
 
       case SWAP_INT: {
-        if(stack.size() < 2) return Fail(ip, L"the operand stack runs out", true);
+        if(stack.size() < 2) return Fail(ip, L"the operand stack runs out");
         std::swap(stack[stack.size() - 1], stack[stack.size() - 2]);
       }
         break;
@@ -2472,6 +2992,17 @@
       // dimensions, a call's receiver and arguments) or not yet popped (a new
       // object): the collector accepts any height from this one to the entry's
       map->pops[ip] = entry_height - static_cast<int>(min_height);
+
+      // An error anywhere in a region resumes at its handler with the words that were
+      // on the stack when it opened, and with whatever the and/or slot holds by then.
+      for(int region = entry_try; region; region = tries[region].outer) {
+        if(min_height < tries[region].height) {
+          return Fail(ip, L"a try region that takes what was on the stack before it");
+        }
+        if(andor != entry_andor && andor >= 0 && andor_state[tries[region].handler] >= 0) {
+          andor_joins.push_back({ tries[region].handler, andor_state[tries[region].handler], andor });
+        }
+      }
 
       if(falls_through) {
         return Flow(ip, ip + 1, stack, andor);
@@ -2565,30 +3096,30 @@
         const Facts& f = facts[v];
         // arithmetic, a comparison or a float is not an address
         if(deref[v] && (f.made & (F_INT | F_FLOAT | F_FUNC))) {
-          return Fail(f.deref_ip, L"a number used as a reference", true);
+          return Fail(f.deref_ip, L"a number used as a reference");
         }
         if(f.func_ip >= 0 && (f.made & (F_INT | F_FLOAT | F_REF | F_CLS))) {
-          return Fail(f.func_ip, L"a number or a reference used as a function value", true);
+          return Fail(f.func_ip, L"a number or a reference used as a function value");
         }
         if((f.made & F_FLOAT) && (f.used & (F_INT | F_REF))) {
-          return Fail(f.word_ip, L"a float used as an integer or a reference", true);
+          return Fail(f.word_ip, L"a float used as an integer or a reference");
         }
         // (an integer literal may be: the zero an inlined 'try' leaves for a Float)
         if((f.made & (F_INT | F_REF | F_CLS | F_FUNC)) && (f.used & F_FLOAT)) {
-          return Fail(f.float_ip, L"an integer or a reference used as a float", true);
+          return Fail(f.float_ip, L"an integer or a reference used as a float");
         }
         if((f.shape_made & SHAPE_OBJECT) && (f.shape_used & SHAPE_ARRAY)) {
-          return Fail(f.array_ip, L"an object used as an array", true);
+          return Fail(f.array_ip, L"an object used as an array");
         }
         if((f.shape_made & SHAPE_ARRAY) && (f.shape_used & SHAPE_OBJECT)) {
-          return Fail(f.object_ip, L"an array used as an object", true);
+          return Fail(f.object_ip, L"an array used as an object");
         }
         if(f.ary_made & ~f.ary_used) {
-          return Fail(f.ary_ip, L"an array of one element type used as an array of another", true);
+          return Fail(f.ary_ip, L"an array of one element type used as an array of another");
         }
         if((f.made & F_CLS) && (f.shape_used || (f.used & F_REF))) {
           return Fail(f.array_ip >= 0 ? f.array_ip : (f.object_ip >= 0 ? f.object_ip : f.word_ip),
-                      L"class memory used as an object or an array", true);
+                      L"class memory used as an object or an array");
         }
       }
 
@@ -2603,13 +3134,97 @@
         for(size_t i = 0; i < returns.size(); ++i) {
           if(returns[i].height != (long)rtrn.size()) {
             return Fail(returns[i].ip, L"a return with " + std::to_wstring(returns[i].height) +
-                        L" words on the operand stack where the method returns " + std::to_wstring(rtrn.size()), true);
+                        L" words on the operand stack where the method returns " + std::to_wstring(rtrn.size()));
           }
         }
       }
 
       if(!CheckFunctions()) {
         return false;
+      }
+
+      // What a new closure is given for a capture is what the lambda declares there, and
+      // what is stored in a field of the method's own class what the class declares: the
+      // collector reads both by those declarations. A number it takes for a reference, or
+      // an array it walks as an object, crashed it (found by the mutation campaign: a
+      // declared type changed, or the id of the lambda). A reference given for a number
+      // is left alone: nothing may read through one that is loaded from there (above).
+      for(size_t i = 0; i < field_links.size(); ++i) {
+        const FieldLink& link = field_links[i];
+        if(link.load) {
+          continue;
+        }
+        const int r = Find(link.receiver);
+        std::vector<SlotType> captures;
+        const std::vector<SlotType>* layout = nullptr;
+        const wchar_t* why = L"a field given another kind of value than the class declares";
+        if(facts[r].cls_made == CLOSURE) {
+          std::unordered_map<int, StackMethod*>::iterator made_for = closure_lambda.find(r);
+          if(made_for == closure_lambda.end() || !made_for->second || !made_for->second->GetClass()) {
+            continue;
+          }
+          const std::pair<int, StackDclr**> dclrs =
+            made_for->second->GetClass()->GetClosureDeclarations(static_cast<int>(made_for->second->GetId()));
+          DclrLayout(dclrs.second, dclrs.first, captures);
+          layout = &captures;
+          why = L"a captured variable given another kind of value than the lambda declares";
+        }
+        else if(origin[r] == ORIGIN_SELF && !method->IsLambda()) {
+          layout = &self_fields;
+        }
+        else if(origin[r] == ORIGIN_CLS) {
+          layout = &class_fields;
+        }
+        if(!layout || link.index < 0 || link.index >= (long)layout->size() || (*layout)[link.index].kind != RK_REF || (*layout)[link.index].part) {
+          continue;
+        }
+        if(!GiveRef(link.value, link.ip, (*layout)[link.index], why)) {
+          return false;
+        }
+      }
+
+      // The class of what each local holds, where every store to it is of one class (Nil
+      // aside), and a field read through an object of a known class: a word the class
+      // declares a number is not read through. (A field's index is the same in every class
+      // that inherits it.)
+      slot_classes.clear();
+      if(CLASS_RULES && context) {
+        for(size_t i = 0; i < local_stores.size(); ++i) {
+          const LocalUse& st = local_stores[i];
+          if(st.id < 0 || st.id > 0xffff) {
+            continue;
+          }
+          if(tag[st.value] == TAG_LIT && made_ip[st.value] >= 0 && instrs[made_ip[st.value]].GetInt64Operand() == 0) {
+            continue;
+          }
+          if(st.id >= (long)slot_classes.size()) {
+            slot_classes.resize(st.id + 1);
+          }
+          ClassSet known;
+          ClassesOf(st.value, known);
+          if(known.n == 1) {
+            slot_classes[st.id].Add(known.ids[0]);
+          }
+          else {
+            slot_classes[st.id].n = 0;
+            slot_classes[st.id].mixed = true;
+          }
+        }
+        for(size_t i = 0; i < field_links.size(); ++i) {
+          const FieldLink& link = field_links[i];
+          if(!link.load || !deref[Find(link.value)] || link.context == CLS) {
+            continue;
+          }
+          const long cls = StaticClass(link.receiver);
+          if(cls < 0 || IsInterface(cls)) {
+            continue;
+          }
+          const std::vector<SlotType>& layout = LayoutOf(cls);
+          if(link.index >= 0 && link.index < (long)layout.size() && !layout[link.index].part &&
+             (layout[link.index].kind == RK_INT || layout[link.index].kind == RK_FLOAT)) {
+            return Fail(link.ip, L"a field its class declares a number used as a reference");
+          }
+        }
       }
 
       // a field's receiver is what its context says: class memory for CLS (class
@@ -2619,7 +3234,7 @@
         const Facts& f = facts[Find(receivers[i].value)];
         if(receivers[i].context == CLS) {
           if(f.made != F_CLS) {
-            return Fail(receivers[i].ip, L"a class variable read from something other than class memory", true);
+            return Fail(receivers[i].ip, L"a class variable read from something other than class memory");
           }
         }
         else {
@@ -2627,7 +3242,7 @@
           // a lambda's own instance is its closure: the captures and no more
           if(f.cls_made == NO_CLASS && origin[r] == ORIGIN_SELF && method->IsLambda() &&
              receivers[i].end > (long)closure_fields.size()) {
-            return Fail(receivers[i].ip, L"a captured variable beyond the lambda's closure", true);
+            return Fail(receivers[i].ip, L"a captured variable beyond the lambda's closure");
           }
           // An object NEW_OBJ_INST just made, and the method's own instance, hold
           // their class's fields and no more (the loader bounded the id by the
@@ -2646,7 +3261,7 @@
             int member = r;
             do {
               if(tag[member] == TAG_CLOSURE_NEW && receivers[i].end * (long)sizeof(size_t) > instrs[made_ip[member]].GetOperand()) {
-                return Fail(receivers[i].ip, L"a captured variable beyond the closure", true);
+                return Fail(receivers[i].ip, L"a captured variable beyond the closure");
               }
               member = ring[member];
             } while(member != r);
@@ -2657,10 +3272,10 @@
               std::vector<SlotType> layout;
               DclrLayout(captures.second, captures.first, layout);
               if(index < 0 || receivers[i].end > (long)layout.size()) {
-                return Fail(receivers[i].ip, L"a captured variable beyond the lambda's closure", true);
+                return Fail(receivers[i].ip, L"a captured variable beyond the lambda's closure");
               }
               if(as_float != (layout[index].kind == RK_FLOAT) || (as_func && layout[index].part != 1)) {
-                return Fail(receivers[i].ip, L"a captured variable stored as another kind than the lambda declares", true);
+                return Fail(receivers[i].ip, L"a captured variable stored as another kind than the lambda declares");
               }
             }
           }
@@ -2670,7 +3285,7 @@
           StackClass* known = cls >= 0 ? prgm->GetClass(cls) : nullptr;
           if(known) {
             if(receivers[i].end * (long)sizeof(size_t) > known->GetInstanceMemorySize()) {
-              return Fail(receivers[i].ip, L"an instance variable beyond the object's class", true);
+              return Fail(receivers[i].ip, L"an instance variable beyond the object's class");
             }
             const InstructionType access = instrs[receivers[i].ip].GetType();
             const bool as_float = access == LOAD_FLOAT_VAR || access == STOR_FLOAT_VAR || access == COPY_FLOAT_VAR;
@@ -2680,18 +3295,16 @@
               const std::vector<SlotType>& layout = LayoutOf(cls);
               if(index >= 0 && index < (long)layout.size() &&
                  (as_float != (layout[index].kind == RK_FLOAT) || (as_func && layout[index].part != 1))) {
-                return Fail(receivers[i].ip, L"an instance variable read as another kind than its class declares", true);
+                return Fail(receivers[i].ip, L"an instance variable read as another kind than its class declares");
               }
             }
           }
           else if(CLASS_RULES && context && cls != CLOSURE) {
             // any other reference whose static class is spelled: no field past the
             // largest object of that class's family
-            ClassSet claimed;
-            ClassesOf(receivers[i].value, claimed);
-            if(claimed.n == 1 && !IsInterface(claimed.ids[0]) &&
-               receivers[i].end * (INT64_VALUE)sizeof(size_t) > FamilySize(claimed.ids[0])) {
-              return Fail(receivers[i].ip, L"an instance variable beyond every class the object can be", true);
+            const long claimed = StaticClass(receivers[i].value);
+            if(claimed >= 0 && !IsInterface(claimed) && receivers[i].end * (INT64_VALUE)sizeof(size_t) > FamilySize(claimed)) {
+              return Fail(receivers[i].ip, L"an instance variable beyond every class the object can be");
             }
           }
         }
@@ -2702,10 +3315,10 @@
       for(size_t i = 0; i < calls.size(); ++i) {
         const Facts& f = facts[Find(calls[i].receiver)];
         if(f.cls_made >= 0 && f.made == F_REF && !IsA(f.cls_made, calls[i].callee_cls)) {
-          return Fail(calls[i].ip, L"a method called on a new object of another class", true);
+          return Fail(calls[i].ip, L"a method called on a new object of another class");
         }
         if(f.cls_made == CLOSURE && f.made == F_REF) {
-          return Fail(calls[i].ip, L"a method called on a closure", true);
+          return Fail(calls[i].ip, L"a method called on a closure");
         }
       }
       if(!CheckClasses()) {
@@ -2771,6 +3384,28 @@
             }
           }
         }
+        // a local given for a declared reference (above): one that holds a number or is
+        // declared one, or an array of another kind. Both declarations are the program's
+        // own, and of one variable, so arrays are told apart here whatever
+        // ARRAY_KIND_RULES says (a Byte[] captured as a Float[] is read eight times past
+        // its end, and an Int[] taken for an array of objects has its numbers marked).
+        for(size_t i = 0; i < given_refs.size(); ++i) {
+          const GivenRef& given = given_refs[i];
+          const int given_value = Find(given.value);
+          for(std::vector<std::pair<int, long> >::const_iterator from =
+                std::lower_bound(loaded.begin(), loaded.end(), std::make_pair(given_value, -1L));
+              from != loaded.end() && from->first == given_value; ++from) {
+            bool fits = stored[from->second].number_ip < 0;
+            if(fits && from->second < (long)locals.size()) {
+              const SlotType& local = locals[from->second];
+              fits = local.kind != RK_INT && local.kind != RK_FLOAT && local.part == given.declared.part &&
+                (!local.ary || !given.declared.ary || (local.ary == given.declared.ary && local.elem == given.declared.elem));
+            }
+            if(!fits) {
+              return Fail(given.ip, given.why);
+            }
+          }
+        }
         for(size_t i = 0; i < local_loads.size(); ++i) {
           const LocalUse& ld = local_loads[i];
           if(ld.id < 0 || ld.id >= (long)stored.size()) {
@@ -2779,17 +3414,148 @@
           const int v = Find(ld.value);
           const LocalFacts& lf = stored[ld.id];
           if(deref[v] && lf.number_ip >= 0) {
-            return Fail(lf.number_ip, L"a number stored to a local that is used as a reference", true);
+            return Fail(lf.number_ip, L"a number stored to a local that is used as a reference");
           }
           if((lf.shape_made & SHAPE_OBJECT) && (facts[v].shape_used & SHAPE_ARRAY)) {
-            return Fail(facts[v].array_ip, L"an object used as an array", true);
+            return Fail(facts[v].array_ip, L"an object used as an array");
           }
           if((lf.shape_made & SHAPE_ARRAY) && (facts[v].shape_used & SHAPE_OBJECT)) {
-            return Fail(facts[v].object_ip, L"an array used as an object", true);
+            return Fail(facts[v].object_ip, L"an array used as an object");
           }
         }
       }
       return true;
+    }
+
+    // Load-time verification: a method a function value names against the call or the
+    // function type it is used with, word by word. The counts agree already; here a
+    // number is not given for a parameter the method reads through, nor returned for a
+    // result the caller does, nor an object of another class. (The id of one lambda put
+    // in place of another's did all three, found by the mutation campaign.) A number
+    // taken from a reference does no harm and is left alone.
+    inline bool Builder::FitsFunctionType(const FuncUse& use, StackMethod* named) {
+      if(!context) {
+        return true;
+      }
+      const CalleeWords* words = WordsOf(named);
+      if(!words || !words->sig) {
+        return true;
+      }
+      const VerifyContext::Signature& sig = *words->sig;
+      const std::wstring& rtrn = named->GetReturnName();
+      const bool returns_number = rtrn.size() == 1 && rtrn[0] != L'n';
+      if(use.args >= 0) {
+        for(size_t i = 0; i < words->params.size() && (long)i < use.words; ++i) {
+          const int value = dyn_args[use.args + i];
+          if(i < sig.object_param.size() && sig.object_param[i]) {
+            if(words->params[i].kind == RK_REF &&
+               !GiveRef(value, use.ip, words->params[i], L"an argument of another kind than the function value's method takes")) {
+              return false;
+            }
+            MarkRef(value);
+          }
+          if(words->params[i].part == 1 && i > 0 && i < sig.param_function.size() && !sig.param_function[i].empty()) {
+            UseFunctionAs(value, dyn_args[use.args + i - 1], use.ip, sig.param_function[i]);
+          }
+          if(CLASS_RULES && i < sig.param_class.size() && sig.param_class[i] >= 0) {
+            class_reqs.push_back({ value, sig.param_class[i], nullptr, use.ip, REQ_ARGUMENT });
+          }
+        }
+        if(returns_number && use.result >= 0 && deref[Find(use.result)]) {
+          return Fail(use.ip, L"a function value whose method returns a number the caller uses as a reference");
+        }
+        if(CLASS_RULES && use.result >= 0) {
+          Claim(use.result, sig.return_class);
+        }
+      }
+      if(use.type) {
+        // "m.(i,o.System.String,)~i"
+        const std::wstring& type = *use.type;
+        long depth = 1;
+        size_t start = 3;
+        size_t word = 0;
+        size_t at = 3;
+        for(; at < type.size() && depth > 0; ++at) {
+          const wchar_t c = type[at];
+          if(c == L'(') {
+            ++depth;
+          }
+          else if(c == L')') {
+            --depth;
+          }
+          else if(c == L',' && depth == 1) {
+            if(at - start > 1 && type[start] == L'm' && type[start + 1] == L'.') {
+              word += 2;
+            }
+            else {
+              const TypeFacts& given = FactsOfType(type.data() + start, at - start);
+              if(word < sig.object_param.size() && sig.object_param[word] &&
+                 (at - start == 1 || (CLASS_RULES && given.qualified_class >= 0 && sig.param_class[word] >= 0 &&
+                                      !Related(given.qualified_class, sig.param_class[word])))) {
+                return Fail(use.ip, L"a function value whose method takes another kind of argument than its type's");
+              }
+              ++word;
+            }
+            start = at + 1;
+          }
+        }
+        if(at < type.size() && type[at] == L'~') {
+          const TypeFacts& wanted = FactsOfType(type.data() + at + 1, type.size() - at - 1);
+          if(wanted.names_object && !(type.size() > at + 2 && type[at + 1] == L'm' && type[at + 2] == L'.') &&
+             (returns_number || (CLASS_RULES && wanted.qualified_class >= 0 && sig.return_class >= 0 &&
+                                 !Related(wanted.qualified_class, sig.return_class)))) {
+            return Fail(use.ip, L"a function value whose method returns another kind of value than its type's");
+          }
+        }
+      }
+      return true;
+    }
+
+    // the same for a call through a value whose function type is spelled
+    inline bool Builder::FitsSpelledType(const FuncUse& use, const std::wstring& type) {
+      long depth = 1;
+      size_t start = 3;
+      size_t word = 0;
+      size_t at = 3;
+      for(; at < type.size() && depth > 0; ++at) {
+        const wchar_t c = type[at];
+        if(c == L'(') {
+          ++depth;
+        }
+        else if(c == L')') {
+          --depth;
+        }
+        else if(c == L',' && depth == 1) {
+          if(at - start > 1 && type[start] == L'm' && type[start + 1] == L'.') {
+            word += 2;
+          }
+          else {
+            const TypeFacts& taken = FactsOfType(type.data() + start, at - start);
+            const long cls = taken.qualified_class;
+            const int value = dyn_args[use.args + word];
+            if(taken.names_object) {
+              if(!GiveRef(value, use.ip, { RK_REF, RK_UNKNOWN }, L"an argument of another kind than the function value's method takes")) {
+                return false;
+              }
+              MarkRef(value);
+            }
+            if(CLASS_RULES && cls >= 0) {
+              class_reqs.push_back({ value, cls, nullptr, use.ip, REQ_ARGUMENT });
+            }
+            ++word;
+          }
+          start = at + 1;
+        }
+      }
+      if(use.result >= 0 && at < type.size() && type[at] == L'~') {
+        Claim(use.result, FactsOfType(type.data() + at + 1, type.size() - at - 1).qualified_class);
+      }
+      return true;
+    }
+
+    // a compiler intrinsic's placeholder: a body that is a lone RTRN, whatever its type
+    inline bool Builder::ReturnsWithoutValue(StackMethod* m) {
+      return m->GetReturnName() != L"n" && m->GetInstructionCount() == 1 && m->GetInstruction(0)->GetType() == RTRN;
     }
 
     // Load-time verification: every use of two words as a function value against
@@ -2806,7 +3572,8 @@
       std::vector<int> pending;
       std::vector<long> slots_seen;
       for(size_t u = 0; u < func_uses.size(); ++u) {
-        const FuncUse& use = func_uses[u];
+        // (a copy: a function value given to a function value's method is one more use)
+        const FuncUse use = func_uses[u];
         // the lambda a new closure is paired with, where the id is one literal
         StackMethod* paired = nullptr;
         bool one_literal = true;
@@ -2822,14 +3589,21 @@
               // the runtime's Nil error)
               StackMethod* named = FunctionOf(instrs[made_ip[member]].GetInt64Operand());
               if(!named) {
-                return Fail(made_ip[member], L"a function value that names no method", true);
+                return Fail(made_ip[member], L"a function value that names no method");
+              }
+              // (as a direct call of one is refused: MTHD_CALL)
+              if(ReturnsWithoutValue(named)) {
+                return Fail(made_ip[member], L"a function value whose method returns no value where its type names one");
               }
               if(use.words >= 0) {
                 std::vector<SlotType> rtrn;
                 ReturnWords(named->GetReturnName(), named->GetReturn(), rtrn);
                 if(named->GetParamCount() != use.words || static_cast<int>(rtrn.size()) != use.rtrn_words ||
                    (rtrn.size() == 1 && (rtrn[0].kind == RK_FLOAT) != use.rtrn_float)) {
-                  return Fail(use.ip, L"a function value used with other parameters or another return than its method's", true);
+                  return Fail(use.ip, L"a function value used with other parameters or another return than its method's");
+                }
+                if(!FitsFunctionType(use, named)) {
+                  return false;
                 }
               }
               if(direct) {
@@ -2845,7 +3619,10 @@
               bool rtrn_float;
               if(ParseFunctionType(*spelled[member], words, rtrn_words, rtrn_float) &&
                  (words != use.words || rtrn_words != use.rtrn_words || (rtrn_words == 1 && rtrn_float != use.rtrn_float))) {
-                return Fail(use.ip, L"a function value used with other parameters or another return than its type's", true);
+                return Fail(use.ip, L"a function value used with other parameters or another return than its type's");
+              }
+              if(use.args >= 0 && !FitsSpelledType(use, *spelled[member])) {
+                return false;
               }
             }
             const long slot = func_load_slot[member];
@@ -2868,7 +3645,13 @@
 
         // A lambda reads its captures through the closure it is called with, and the
         // collector walks that closure by the lambda's declarations: the closure is
-        // one made large enough for them (or one this method was handed whole).
+        // one made for exactly them (or one this method was handed whole).
+        // A method that captures nothing is not given one.
+        if(paired && one_literal && tag[Find(use.closure)] == TAG_CLOSURE_NEW &&
+           (!paired->IsLambda() || !paired->GetClass() ||
+            paired->GetClass()->GetClosureDeclarations(static_cast<int>(paired->GetId())).first < 1)) {
+          return Fail(use.ip, L"a closure given to a method that captures nothing");
+        }
         if(paired && paired->IsLambda() && paired->GetClass()) {
           const std::pair<int, StackDclr**> captures = paired->GetClass()->GetClosureDeclarations(static_cast<int>(paired->GetId()));
           long capture_words = 0;
@@ -2882,7 +3665,7 @@
             do {
               switch(tag[member]) {
               case TAG_CLOSURE_NEW:
-                fits = fits || instrs[made_ip[member]].GetOperand() >= capture_words * (long)sizeof(size_t);
+                fits = fits || instrs[made_ip[member]].GetOperand() == capture_words * (long)sizeof(size_t);
                 break;
               case TAG_FUNC_WORD:
               case TAG_NONE:
@@ -2897,7 +3680,7 @@
               member = ring[member];
             } while(member != closure);
             if(!fits) {
-              return Fail(use.ip, L"a lambda paired with a closure that was not made for its captures", true);
+              return Fail(use.ip, L"a lambda paired with a closure that was not made for its captures");
             }
           }
           if(facts[closure].cls_made == CLOSURE) {
@@ -2910,6 +3693,1018 @@
             }
           }
         }
+      }
+      return true;
+    }
+
+    // Whether an object declared of one class fits where another is wanted. (Not said,
+    // an interface and System.Base say too little of the object to refuse it; the
+    // compiler lets a value be used as a class below them without writing a cast, as
+    // it does the System.Error a handler is given.)
+    inline Builder::Fit Builder::FitsClass(long have, long want) {
+      if(have == want || want == instructions::DCLR_CLASS_UNSAID || have == instructions::DCLR_CLASS_ABSENT) {
+        return FITS;
+      }
+      if(have == instructions::DCLR_CLASS_UNSAID) {
+        return UNPROVEN;
+      }
+      if(want >= 0) {
+        VerifyContext::RelatedEntry& entry = context->is_a_cache[((size_t)have * 37 + (size_t)want) & 255];
+        if(entry.have != have || entry.want != want) {
+          entry.have = have;
+          entry.want = want;
+          entry.related = IsA(have, want);
+        }
+        if(entry.related) {
+          return FITS;
+        }
+      }
+      if(have == BaseClass() || IsInterface(have)) {
+        return UNPROVEN;
+      }
+      return have == ErrorClass() && want >= 0 && IsA(want, have) ? UNPROVEN : REFUSED;
+    }
+
+    inline int Builder::MakeTerm(uint8_t kind, long value, const std::vector<int>& args) {
+      std::vector<long> key(args.begin(), args.end());
+      key.push_back(value);
+      key.push_back(kind);
+      const std::pair<std::map<std::vector<long>, int>::iterator, bool> added = context->term_ids.insert(std::make_pair(key, (int)context->terms.size()));
+      if(added.second) {
+        Term term;
+        term.kind = kind;
+        term.value = value;
+        term.args = args;
+        context->terms.push_back(std::move(term));
+      }
+      return added.first->second;
+    }
+
+    // one of "i", "o.A.B<o.C,o.$0,>*", "o.?", "m.(o.$0,i,)~o.%T": 'at' is left after it
+    inline int Builder::ParseTermAt(const std::wstring& text, size_t& at, int depth) {
+      int term = 0;
+      // (deeper than any program written, and than a stack holds)
+      if(depth > 100) {
+        at = text.size();
+        return term;
+      }
+      if(at + 1 < text.size() && text[at] == L'o' && text[at + 1] == L'.') {
+        const size_t end = std::min(text.find_first_of(L"<,>)*", at + 2), text.size());
+        const std::wstring name = text.substr(at + 2, end - at - 2);
+        at = end;
+        if(!name.empty() && name[0] == L'&') {
+          term = MakeTerm(VerifyContext::TK_VARIABLE, context->parameter_ids.insert(std::make_pair(name, (long)context->parameter_ids.size())).first->second);
+        }
+        else if(!name.empty() && (name[0] == L'$' || name[0] == L'%')) {
+          term = MakeTerm(VerifyContext::TK_PARAMETER, name[0] == L'$' ? wcstol(name.c_str() + 1, nullptr, 10) :
+                          -1 - context->parameter_ids.insert(std::make_pair(name, (long)context->parameter_ids.size())).first->second);
+        }
+        else if(!name.empty() && name != L"?") {
+          std::vector<int> args;
+          if(at < text.size() && text[at] == L'<') {
+            for(++at; at < text.size() && text[at] != L'>';) {
+              const size_t from = at;
+              args.push_back(ParseTermAt(text, at, depth + 1));
+              at += at < text.size() && text[at] == L',' ? 1 : 0;
+              if(at == from) {
+                break;
+              }
+            }
+            at += at < text.size() ? 1 : 0;
+          }
+          StackClass* cls = prgm->GetClass(name);
+          term = MakeTerm(VerifyContext::TK_CLASS, cls ? cls->GetId() : (long)instructions::DCLR_CLASS_ABSENT, args);
+          if(cls && args.size() > (size_t)context->class_arity[cls->GetId()]) {
+            context->class_arity[cls->GetId()] = (int)args.size();
+          }
+        }
+      }
+      else if(at + 2 < text.size() && text[at] == L'm' && text[at + 2] == L'(') {
+        std::vector<int> args;
+        for(at += 3; at < text.size() && text[at] != L')';) {
+          const size_t from = at;
+          args.push_back(ParseTermAt(text, at, depth + 1));
+          at += at < text.size() && text[at] == L',' ? 1 : 0;
+          if(at == from) {
+            break;
+          }
+        }
+        // ')~'
+        at = std::min(at + 2, text.size());
+        args.push_back(ParseTermAt(text, at, depth + 1));
+        term = MakeTerm(VerifyContext::TK_FUNCTION, 0, args);
+      }
+      else if(at < text.size() && std::wstring(L"lbicfn").find(text[at]) != std::wstring::npos) {
+        const wchar_t letter = text[at++];
+        if(at < text.size() && text[at] == L'*') {
+          ++at;
+          term = MakeTerm(VerifyContext::TK_NUMBERS, ArrayKindOf(letter));
+        }
+        else {
+          term = MakeTerm(VerifyContext::TK_WORD, letter);
+        }
+      }
+      if(at < text.size() && text[at] == L'*') {
+        term = MakeTerm(VerifyContext::TK_ARRAY, 0, std::vector<int>(1, term));
+        while(at < text.size() && text[at] == L'*') {
+          ++at;
+        }
+      }
+      return term;
+    }
+
+    inline int Builder::ParseTerm(const std::wstring& text) {
+      std::unordered_map<std::wstring, int>::const_iterator found = context->parsed_terms.find(text);
+      if(found != context->parsed_terms.end()) {
+        return found->second;
+      }
+      if(context->class_arity.empty()) {
+        context->class_arity.assign(prgm->GetClassNumber(), 0);
+        MakeTerm(VerifyContext::TK_UNSAID, 0);
+      }
+      size_t at = 0;
+      const int term = ParseTermAt(text, at);
+      context->parsed_terms[text] = term;
+      return term;
+    }
+
+    inline int Builder::DeclaredTerm(int type_id) {
+      if(!context->declared_types) {
+        return 0;
+      }
+      if(context->declared_terms.empty()) {
+        for(size_t i = 0; i < context->declared_types->size(); ++i) {
+          context->declared_terms.push_back(ParseTerm((*context->declared_types)[i]));
+        }
+      }
+      return type_id <= (int)context->declared_terms.size() ? context->declared_terms[type_id - 1] : 0;
+    }
+
+    inline int Builder::ArityOf(long cls) {
+      if(context->declared_terms.empty() && context->declared_types && !context->declared_types->empty()) {
+        DeclaredTerm(1);
+      }
+      return cls >= 0 && cls < (long)context->class_arity.size() ? context->class_arity[cls] : 0;
+    }
+
+    inline int Builder::TermOf(const DeclaredType& type) {
+      if(type.kind == DK_FUNCTION) {
+        return type.term ? type.term : (type.func ? ParseTerm(*type.func) : 0);
+      }
+      int term = type.term;
+      if(context->terms.empty()) {
+        ParseTerm(L"");
+      }
+      if(type.kind == DK_NUMBERS) {
+        return MakeTerm(VerifyContext::TK_NUMBERS, type.cls);
+      }
+      if(type.kind != DK_OBJECT && type.kind != DK_OBJECTS) {
+        return 0;
+      }
+      if(!term && type.cls >= 0) {
+        term = MakeTerm(VerifyContext::TK_CLASS, type.cls);
+      }
+      return type.kind == DK_OBJECTS ? MakeTerm(VerifyContext::TK_ARRAY, 0, std::vector<int>(1, term)) : term;
+    }
+
+    inline Builder::DeclaredType Builder::TypeOfTerm(int id) {
+      DeclaredType type;
+      const Term& term = context->terms[id];
+      switch(term.kind) {
+      case VerifyContext::TK_CLASS:
+        return ObjectOf(term.value, term.args.empty() ? 0 : id);
+      case VerifyContext::TK_ARRAY:
+        type = TypeOfTerm(term.args[0]);
+        // (an array taken as an element)
+        type.term = type.kind == DK_OBJECT ? type.term : 0;
+        type.cls = type.kind == DK_OBJECT ? type.cls : (long)instructions::DCLR_CLASS_UNSAID;
+        type.kind = DK_OBJECTS;
+        return type;
+      case VerifyContext::TK_NUMBERS:
+        return NumbersOf(term.value);
+      case VerifyContext::TK_WORD:
+        type.kind = DK_NUMBER;
+        return type;
+      case VerifyContext::TK_FUNCTION:
+        type.kind = DK_FUNCTION;
+        type.term = id;
+        return type;
+      case VerifyContext::TK_PARAMETER:
+      case VerifyContext::TK_VARIABLE:
+        return ObjectOf(instructions::DCLR_CLASS_UNSAID, id);
+      default:
+        return ObjectOf(instructions::DCLR_CLASS_UNSAID);
+      }
+    }
+
+    // a method as a function value is typed (a lambda's type parameters are those of the
+    // method it is written in)
+    inline int Builder::TermOfMethod(StackMethod* named, long ip) {
+      std::vector<int> args;
+      long left = named->GetParamCount();
+      for(long i = 0; i < named->GetNumberDeclarations() && left > 0; ++i) {
+        const DeclaredType type = TypeOf(named->GetDeclarations()[i]);
+        left -= type.kind == DK_FUNCTION ? 2 : 1;
+        args.push_back(type.kind == DK_NUMBER ? 0 : TermOf(type));
+      }
+      const std::wstring& rtrn = named->GetReturnName();
+      if(!rtrn.empty() && rtrn[0] == L'm') {
+        args.push_back(ParseTerm(named->GetReturnFunctionType()));
+      }
+      else if(rtrn == L"n") {
+        args.push_back(MakeTerm(VerifyContext::TK_WORD, L'n'));
+      }
+      else {
+        const DeclaredType type = ReturnTypeOf(named);
+        args.push_back(type.kind == DK_NUMBER ? MakeTerm(VerifyContext::TK_WORD, rtrn.empty() || rtrn[0] == L'o' ? L'i' : rtrn[0]) : TermOf(type));
+      }
+      const int term = MakeTerm(VerifyContext::TK_FUNCTION, 0, args);
+      return named->IsLambda() ? term : AtCall(term, ip);
+    }
+
+    inline int Builder::VariableAt(long ip, int parameter) {
+      const std::pair<std::unordered_map<uint64_t, int>::iterator, bool> added =
+        call_variables.insert(std::make_pair(((uint64_t)(uint32_t)ip << 32) | (uint32_t)parameter, 0));
+      if(added.second) {
+        // (a method's first is the next one's too: they are kept for the program)
+        added.first->second = MakeTerm(VerifyContext::TK_VARIABLE, -(long)call_variables.size());
+      }
+      return added.first->second;
+    }
+
+    inline int Builder::AtCall(int id, long ip) {
+      const Term term = context->terms[id];
+      if(term.kind == VerifyContext::TK_PARAMETER) {
+        return VariableAt(ip, id);
+      }
+      std::vector<int> args(term.args);
+      for(size_t i = 0; i < args.size(); ++i) {
+        args[i] = AtCall(args[i], ip);
+      }
+      return args == term.args ? id : MakeTerm(term.kind, term.value, args);
+    }
+
+    inline int Builder::InInstance(int id, int of) {
+      const Term term = context->terms[id];
+      if(term.kind == VerifyContext::TK_PARAMETER) {
+        // (a method's own is only met where 'of' is 0, which says nothing)
+        const Term& instance = context->terms[of];
+        return term.value >= 0 && term.value < (long)instance.args.size() ? instance.args[term.value] : 0;
+      }
+      std::vector<int> args(term.args);
+      for(size_t i = 0; i < args.size(); ++i) {
+        args[i] = InInstance(args[i], of);
+      }
+      return args == term.args ? id : MakeTerm(term.kind, term.value, args);
+    }
+
+    // an instance of a class as its own methods have it (-1), or with a variable for each
+    // type parameter
+    inline Builder::DeclaredType Builder::InstanceOf(long cls, long ip) {
+      const int arity = context ? ArityOf(cls) : 0;
+      if(arity < 1) {
+        return ObjectOf(cls);
+      }
+      std::vector<int> args;
+      for(int i = 0; i < arity; ++i) {
+        const int parameter = MakeTerm(VerifyContext::TK_PARAMETER, i);
+        args.push_back(ip < 0 ? parameter : VariableAt(ip, parameter));
+      }
+      return ObjectOf(cls, MakeTerm(VerifyContext::TK_CLASS, cls, args));
+    }
+
+    inline int Builder::KnownTerm(int id) {
+      if(!id || context->terms[id].kind != VerifyContext::TK_VARIABLE) {
+        return id;
+      }
+      const std::unordered_map<int, TermBounds>::const_iterator bounds = term_bounds.find(id);
+      if(bounds == term_bounds.end()) {
+        return 0;
+      }
+      int known = 0;
+      for(size_t i = 0; i < bounds->second.least.size(); ++i) {
+        const int least = bounds->second.least[i];
+        if(context->terms[least].kind == VerifyContext::TK_VARIABLE) {
+          continue;
+        }
+        if(known && known != least) {
+          return 0;
+        }
+        known = least;
+      }
+      return known;
+    }
+
+    inline Builder::Fit Builder::TermFits(int have, int want) {
+      Fit fit = FITS;
+      std::vector<std::pair<int, int>>& todo = term_pairs;
+      todo.clear();
+      todo.push_back(std::make_pair(have, want));
+      while(!todo.empty()) {
+        have = todo.back().first;
+        want = todo.back().second;
+        todo.pop_back();
+        if(have == want || !want) {
+          continue;
+        }
+        // (none is made here: a reference holds)
+        const Term& a = context->terms[have];
+        const Term& b = context->terms[want];
+        const bool is_variable = a.kind == VerifyContext::TK_VARIABLE || b.kind == VerifyContext::TK_VARIABLE;
+        if(!have && !is_variable) {
+          fit = UNPROVEN;
+          continue;
+        }
+        if((is_variable || !a.args.empty()) && !terms_met.insert(((uint64_t)(uint32_t)have << 32) | (uint32_t)want).second) {
+          continue;
+        }
+
+        if(is_variable) {
+          if(b.kind == VerifyContext::TK_VARIABLE) {
+            TermBounds& bounds = term_bounds[want];
+            bounds.least.push_back(have);
+            for(size_t i = 0; i < bounds.most.size(); ++i) {
+              todo.push_back(std::make_pair(have, bounds.most[i]));
+            }
+          }
+          if(a.kind == VerifyContext::TK_VARIABLE) {
+            TermBounds& bounds = term_bounds[have];
+            bounds.most.push_back(want);
+            for(size_t i = 0; i < bounds.least.size(); ++i) {
+              todo.push_back(std::make_pair(bounds.least[i], want));
+            }
+          }
+          continue;
+        }
+
+        Fit one = FITS;
+        if(a.kind == VerifyContext::TK_PARAMETER || b.kind == VerifyContext::TK_PARAMETER) {
+          one = UNPROVEN;
+        }
+        else if(a.kind != b.kind) {
+          one = REFUSED;
+        }
+        else if(a.kind == VerifyContext::TK_CLASS && a.value != b.value) {
+          one = FitsClass(a.value, b.value);
+          // (a parent is named without type arguments)
+          if(!b.args.empty()) {
+            one = std::max(one, UNPROVEN);
+          }
+        }
+        else if(a.kind == VerifyContext::TK_CLASS) {
+          // a type argument stands for itself both ways: what is read from the one is
+          // stored to the other
+          for(size_t i = 0; i < b.args.size(); ++i) {
+            const int argument = i < a.args.size() ? a.args[i] : 0;
+            todo.push_back(std::make_pair(argument, b.args[i]));
+            todo.push_back(std::make_pair(b.args[i], argument));
+          }
+        }
+        else if(a.kind == VerifyContext::TK_ARRAY) {
+          todo.push_back(std::make_pair(a.args[0], b.args[0]));
+        }
+        else if(a.kind == VerifyContext::TK_NUMBERS) {
+          one = (a.value & b.value) ? FITS : REFUSED;
+        }
+        else if(a.kind == VerifyContext::TK_FUNCTION) {
+          if(a.args.size() != b.args.size()) {
+            one = REFUSED;
+          }
+          else {
+            // (what it is called with is what its own parameters are given)
+            todo.push_back(std::make_pair(a.args.back(), b.args.back()));
+            for(size_t i = 0; i + 1 < a.args.size(); ++i) {
+              todo.push_back(std::make_pair(b.args[i], a.args[i]));
+            }
+          }
+        }
+        else {
+          one = a.value == b.value ? FITS : REFUSED;
+        }
+        fit = std::max(fit, one);
+        if(fit == REFUSED) {
+          return fit;
+        }
+      }
+      return fit;
+    }
+
+    // a value of one function type's word where the other's is wanted
+    inline Builder::Fit Builder::FitsWord(const std::wstring& have, const std::wstring& want) {
+      if(have == want) {
+        return FITS;
+      }
+      if(have.empty() || want.empty()) {
+        return UNPROVEN;
+      }
+      if(have[0] != want[0]) {
+        return REFUSED;
+      }
+      if(have[0] == L'm') {
+        std::vector<std::wstring> have_words;
+        std::vector<std::wstring> want_words;
+        if(!FunctionWords(have, have_words) || !FunctionWords(want, want_words) || have_words.size() != want_words.size()) {
+          return REFUSED;
+        }
+        // (what it is called with is what its own parameters are given)
+        Fit fit = FitsWord(have_words.back(), want_words.back());
+        for(size_t i = 0; i + 1 < have_words.size() && fit != REFUSED; ++i) {
+          fit = std::max(fit, FitsWord(want_words[i], have_words[i]));
+        }
+        return fit;
+      }
+      if(have[0] != L'o' || (have.back() == L'*') != (want.back() == L'*')) {
+        return REFUSED;
+      }
+      // (a function may return a class below the one wanted)
+      return FitsClass(TypeOfWord(have).cls, TypeOfWord(want).cls);
+    }
+
+    // the method a function value names against the function type wanted
+    inline Builder::Fit Builder::FitsFunction(StackMethod* named, const std::wstring& type) {
+      std::vector<std::wstring> words;
+      if(!FunctionWords(type, words)) {
+        return UNPROVEN;
+      }
+      // (its parameters are given what the type's name; what it returns is given on)
+      auto fits = [this](const DeclaredType& have, const DeclaredType& want) -> Fit {
+        if(have.kind != want.kind) {
+          return have.kind == DK_ANY || want.kind == DK_ANY ? UNPROVEN : REFUSED;
+        }
+        if(have.kind == DK_FUNCTION) {
+          return have.func && want.func ? FitsWord(*have.func, *want.func) : UNPROVEN;
+        }
+        if(have.kind == DK_OBJECT || have.kind == DK_OBJECTS) {
+          return FitsClass(have.cls, want.cls);
+        }
+        return have.cls == want.cls ? FITS : REFUSED;
+      };
+      Fit fit = FITS;
+      size_t at = 0;
+      long left = named->GetParamCount();
+      for(long i = 0; i < named->GetNumberDeclarations() && left > 0; ++i, ++at) {
+        const StackDclr* dclr = named->GetDeclarations()[i];
+        left -= dclr->type == FUNC_PARM ? 2 : 1;
+        if(at + 1 >= words.size()) {
+          return REFUSED;
+        }
+        fit = std::max(fit, fits(TypeOfWord(words[at]), TypeOf(dclr)));
+      }
+      if(at + 1 != words.size()) {
+        return REFUSED;
+      }
+      const std::wstring& rtrn = named->GetReturnName();
+      if(words.back() == L"n" || rtrn == L"n") {
+        return words.back() == rtrn ? fit : REFUSED;
+      }
+      if(!rtrn.empty() && rtrn[0] == L'm') {
+        return std::max(fit, FitsWord(named->GetReturnFunctionType(), words.back()));
+      }
+      return std::max(fit, fits(ReturnTypeOf(named), TypeOfWord(words.back())));
+    }
+
+    inline Builder::Fit Builder::FitsType(int value, const DeclaredType& want) {
+      const DeclaredType have = types[value];
+      if(have.kind == DK_NIL || (tag[value] != TAG_LIT && have == want)) {
+        return FITS;
+      }
+      if(have.kind == DK_ANY || have.kind == DK_PENDING) {
+        return UNPROVEN;
+      }
+      // (a literal names the method a function value is, and nothing else)
+      if((want.term || have.term) && (want.kind == DK_OBJECT || want.kind == DK_OBJECTS || want.kind == DK_FUNCTION) &&
+         (have.kind == DK_OBJECT || have.kind == DK_OBJECTS || have.kind == DK_FUNCTION || (have.kind == DK_NUMBERS && want.kind == DK_OBJECT)) &&
+         have.cls != instructions::DCLR_CLASS_ENUM && have.cls != instructions::DCLR_CLASS_ABSENT && tag[value] != TAG_LIT) {
+        if(have.cls >= 0 && want.cls >= 0 && !want.term && have.kind == want.kind && have.term && context->terms[have.term].kind == VerifyContext::TK_PARAMETER) {
+          return FitsClass(have.cls, want.cls);
+        }
+        const Fit fit = TermFits(TermOf(have), TermOf(want));
+        // (a type parameter's bound)
+        return want.cls >= 0 && have.cls >= 0 && have.kind == want.kind ? std::max(fit, FitsClass(have.cls, want.cls)) : fit;
+      }
+      // (what a generic's parameter stands for may be an array)
+      const bool unsaid = have.kind == DK_OBJECT && have.cls == instructions::DCLR_CLASS_UNSAID;
+      switch(want.kind) {
+      case DK_OBJECT:
+        if(have.kind == DK_OBJECT) {
+          return FitsClass(have.cls, want.cls);
+        }
+        // (the inliner keeps the instance word it hands on in a local of no class)
+        return want.cls == instructions::DCLR_CLASS_UNSAID &&
+          (have.kind == DK_OBJECTS || have.kind == DK_NEW_OBJECTS || have.kind == DK_NUMBERS ||
+           have.kind == DK_NO_INSTANCE || have.kind == DK_CLOSURE) ? FITS : REFUSED;
+
+      case DK_OBJECTS:
+        if(have.kind == DK_NEW_OBJECTS) {
+          // one array is not made as two: every class it is taken for is one line
+          std::pair<std::unordered_map<int, long>::iterator, bool> first = new_array_class.insert(std::make_pair(value, want.cls));
+          return first.second ? FITS : std::min(FitsClass(first.first->second, want.cls), FitsClass(want.cls, first.first->second));
+        }
+        return have.kind == DK_OBJECTS ? FitsClass(have.cls, want.cls) : (unsaid ? UNPROVEN : REFUSED);
+
+      case DK_NUMBERS:
+        return have.kind == DK_NUMBERS ? ((have.cls & want.cls) ? FITS : REFUSED) : (unsaid ? UNPROVEN : REFUSED);
+
+      case DK_FUNCTION:
+        if(tag[value] == TAG_LIT) {
+          StackMethod* named = FunctionOf(instrs[made_ip[value]].GetInt64Operand());
+          if(named && want.term) {
+            return TermFits(TermOfMethod(named, made_ip[value]), want.term);
+          }
+          return named && want.func ? FitsFunction(named, *want.func) : REFUSED;
+        }
+        return have.kind == DK_FUNCTION ? (have.func && want.func ? FitsWord(*have.func, *want.func) : UNPROVEN) : REFUSED;
+
+      case DK_NUMBER:
+        // a reference kept as a number is an address the program can print, and one the
+        // collector does not see
+        if(have.kind == DK_NUMBER || (have.kind == DK_OBJECT &&
+           (have.cls == instructions::DCLR_CLASS_ENUM || have.cls == instructions::DCLR_CLASS_ABSENT))) {
+          return FITS;
+        }
+        return unsaid ? UNPROVEN : REFUSED;
+
+      default:
+        return FITS;
+      }
+    }
+
+    // the declaration of the word 'index' of what a value points at: an object, a
+    // closure or class memory. REFUSED: there is no such variable
+    inline Builder::Fit Builder::FieldOf(int value, long context_of, long index, DeclaredType& out) {
+      const DeclaredType& of = types[value];
+      StackDclr** dclrs = nullptr;
+      long num = 0;
+      int instance = -1;
+      if(of.kind == DK_NIL) {
+        return FITS;
+      }
+      if(of.kind == DK_CLASS_MEMORY && method->GetClass()) {
+        dclrs = method->GetClass()->GetClassDeclarations();
+        num = method->GetClass()->GetNumberClassDeclarations();
+      }
+      else if(of.kind == DK_CLOSURE) {
+        // one being filled is the lambda's it was made for; a lambda's own is its instance
+        StackMethod* lambda = nullptr;
+        if(tag[value] == TAG_CLOSURE_NEW) {
+          std::unordered_map<int, StackMethod*>::const_iterator made_for = closure_lambda.find(Find(value));
+          if(made_for == closure_lambda.end() || !made_for->second) {
+            return UNPROVEN;
+          }
+          lambda = made_for->second;
+        }
+        else if(tag[value] == TAG_SELF && method->IsLambda()) {
+          lambda = method;
+        }
+        if(!lambda || !lambda->GetClass()) {
+          return REFUSED;
+        }
+        const std::pair<int, StackDclr**> captures = lambda->GetClass()->GetClosureDeclarations(static_cast<int>(lambda->GetId()));
+        dclrs = captures.second;
+        num = captures.first;
+      }
+      else if(of.kind == DK_OBJECT) {
+        if(of.cls == instructions::DCLR_CLASS_ABSENT) {
+          return FITS;
+        }
+        instance = KnownTerm(of.term);
+        const long of_cls = of.cls >= 0 || !instance || context->terms[instance].kind != VerifyContext::TK_CLASS ? of.cls : context->terms[instance].value;
+        if(of_cls < 0 || IsInterface(of_cls)) {
+          // no code reads a variable of a value of its own type parameter: nothing says
+          // which class it is, and the compiler casts first
+          return instance && context->terms[instance].kind == VerifyContext::TK_PARAMETER &&
+            (instance == of.term || IsOwnParameter(context->terms[instance].value)) ? REFUSED : UNPROVEN;
+        }
+        StackClass* cls = prgm->GetClass(of_cls);
+        dclrs = cls->GetInstanceDeclarations();
+        num = cls->GetNumberInstanceDeclarations();
+      }
+      else if(of.kind == DK_ANY || of.kind == DK_PENDING) {
+        return UNPROVEN;
+      }
+
+      long word = 0;
+      for(long i = 0; i < num && word <= index; ++i) {
+        if(word == index) {
+          out = TypeOf(dclrs[i]);
+          if(instance >= 0 && out.term) {
+            out.term = InInstance(out.term, instance);
+          }
+          return FITS;
+        }
+        word += dclrs[i]->type == FUNC_PARM ? 2 : 1;
+      }
+      // (every class is below these two, and the compiler writes no cast)
+      return of.kind == DK_OBJECT && (of.cls == BaseClass() || of.cls == ErrorClass()) ? UNPROVEN : REFUSED;
+    }
+
+    // Load-time verification: the classes a method's parameters and return are declared
+    // of are those its name spells. Its callers are held to the one and its body to the
+    // other, and calls are resolved by the name.
+    inline bool Builder::CheckOwnDeclarations() {
+      if(!context) {
+        return true;
+      }
+      const VerifyContext::Signature& own = OwnSignature();
+      const wchar_t* why = L"a method declared with other classes than its name says";
+      size_t word = 0;
+      for(long i = 0; i < method->GetNumberDeclarations() && word < own.param_class.size(); ++i) {
+        const StackDclr* dclr = method->GetDeclarations()[i];
+        const bool is_object = dclr->type == OBJ_PARM || dclr->type == OBJ_ARY_PARM;
+        // (a type parameter's bound is spelled and not declared: ParamTypeOf)
+        if(is_object && own.param_class[word] >= 0 && dclr->cls != own.param_class[word] &&
+           dclr->cls != instructions::DCLR_CLASS_UNSAID && !Accept(REFUSED, 0, why)) {
+          return false;
+        }
+        word += dclr->type == FUNC_PARM ? 2 : 1;
+      }
+      return own.return_class < 0 || method->GetReturnClass() == own.return_class ||
+        method->GetReturnClass() == instructions::DCLR_CLASS_ENUM || method->GetReturnClass() == instructions::DCLR_CLASS_UNSAID || Accept(REFUSED, 0, why);
+    }
+
+    // Load-time verification: an instance of a class is used as one of each class above
+    // it, so its variables begin with its parent's, and what a virtual method of a class
+    // above it resolves to (StackInterpreter::ResolveVirtualTarget) takes what that is
+    // given and returns what its caller was told.
+    inline bool Builder::CheckClassDeclarations(StackClass* cls, std::wstring& why) {
+      // a virtual call and a thread's start look a method up by its class's name
+      const std::wstring& cls_name = cls->GetName();
+      for(long i = 0; i < cls->GetMethodCount(); ++i) {
+        const std::wstring& name = cls->GetMethods()[i]->GetName();
+        if(name.size() <= cls_name.size() || name[cls_name.size()] != L':' || name.compare(0, cls_name.size(), cls_name)) {
+          why = L"its method '" + name + L"' is named for another class";
+          return false;
+        }
+      }
+
+      StackClass* parent = cls->GetParent();
+      if(parent) {
+        StackDclr** own = cls->GetInstanceDeclarations();
+        StackDclr** above = parent->GetInstanceDeclarations();
+        bool same = cls->GetNumberInstanceDeclarations() >= parent->GetNumberInstanceDeclarations();
+        for(long i = 0; same && i < parent->GetNumberInstanceDeclarations(); ++i) {
+          // (a parent's type parameters say nothing in a class below it)
+          same = own[i]->type == above[i]->type && own[i]->cls == above[i]->cls &&
+            (own[i]->func_type == above[i]->func_type || above[i]->type_id > 0) &&
+            InInstance(TermOf(TypeOf(own[i])), 0) == InInstance(TermOf(TypeOf(above[i])), 0);
+        }
+        if(!same) {
+          why = L"its instance variables do not begin with those of its parent '" + parent->GetName() + L"'";
+          return false;
+        }
+      }
+
+      std::vector<long> above(1, cls->GetId());
+      for(size_t at = 0; at < above.size(); ++at) {
+        auto add = [&](long id) {
+          if(id >= 0 && id < prgm->GetClassNumber() && std::find(above.begin(), above.end(), id) == above.end()) {
+            above.push_back(id);
+          }
+        };
+        const long* interfaces = prgm->GetInterfaces() ? prgm->GetInterfaces()[above[at]] : nullptr;
+        for(; interfaces && *interfaces != INF_ENDING; ++interfaces) {
+          add(*interfaces);
+        }
+        add(prgm->GetHierarchy()[above[at]]);
+
+        StackClass* declares = prgm->GetClass(above[at]);
+        for(long i = 0; i < declares->GetMethodCount(); ++i) {
+          StackMethod* called = declares->GetMethod(i);
+          if(!called || !called->IsVirtual()) {
+            continue;
+          }
+          const std::wstring& name = called->GetName();
+          const size_t ending = name.find(L':');
+          if(ending == std::wstring::npos) {
+            continue;
+          }
+          StackMethod* runs = nullptr;
+          for(StackClass* from = cls; from && !runs; from = from->GetParent()) {
+            runs = from->GetMethod(from->GetName() + name.substr(ending));
+          }
+          if(!runs || runs->GetInstructionCount() < 1 || runs == called) {
+            continue;
+          }
+          // (a word that says nothing is left to what uses it)
+          auto fits = [this](const DeclaredType& have, const DeclaredType& want) -> Fit {
+            if(have.kind != want.kind) {
+              return have.kind == DK_ANY || want.kind == DK_ANY ? UNPROVEN : REFUSED;
+            }
+            if(have.term || want.term) {
+              term_bounds.clear();
+              terms_met.clear();
+              return TermFits(InInstance(TermOf(have), 0), InInstance(TermOf(want), 0));
+            }
+            if(have.kind == DK_FUNCTION) {
+              return have.func && want.func ? FitsWord(*have.func, *want.func) : UNPROVEN;
+            }
+            return have.kind == DK_OBJECT || have.kind == DK_OBJECTS ? FitsClass(have.cls, want.cls) : FITS;
+          };
+          Fit fit = fits(ReturnTypeOf(runs), ReturnTypeOf(called));
+          if(runs->GetReturnTypeId() < 1 && called->GetReturnTypeId() < 1) {
+            fit = std::max(fit, FitsWord(runs->GetReturnFunctionType(), called->GetReturnFunctionType()));
+          }
+          else if(!runs->GetReturnFunctionType().empty() && !called->GetReturnFunctionType().empty()) {
+            fit = std::max(fit, TermFits(InInstance(ParseTerm(runs->GetReturnFunctionType()), 0), InInstance(ParseTerm(called->GetReturnFunctionType()), 0)));
+          }
+          long left = called->GetParamCount();
+          for(long k = 0; k < called->GetNumberDeclarations() && k < runs->GetNumberDeclarations() && left > 0; ++k) {
+            const DeclaredType given = TypeOf(called->GetDeclarations()[k]);
+            fit = std::max(fit, fits(given, TypeOf(runs->GetDeclarations()[k])));
+            left -= given.kind == DK_FUNCTION ? 2 : 1;
+          }
+          method = called;
+          if(!Accept(fit, 0, L"a virtual method's override of another type")) {
+            why = L"'" + runs->GetName() + L"' takes or returns another type than the method it overrides";
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    // Load-time verification: every reference against the declarations of what it is
+    // stored to, passed as, returned as and read through. A value is what each of its
+    // producers is declared, so what can be known of it holds on every path; a field
+    // or an element is known once the object or array it is loaded from is.
+    inline bool Builder::CheckDeclaredTypes() {
+      if(!context) {
+        return true;
+      }
+      std::vector<std::wstring> words;
+      new_array_class.clear();
+
+      // each use of a value once, when what it is is known ('last': or never will be)
+      auto meet = [&](bool last) -> bool {
+        for(size_t i = 0; i < type_uses.size(); ++i) {
+          if(type_uses[i].met) {
+            continue;
+          }
+          int member = type_uses[i].value;
+          bool waits = false;
+          do {
+            waits = waits || types[member].kind == DK_PENDING;
+            member = type_ring[member];
+          } while(!last && !waits && member != type_uses[i].value);
+          if(waits && !last) {
+            continue;
+          }
+          type_uses[i].met = true;
+          member = type_uses[i].value;
+          do {
+            if(!Accept(FitsType(member, type_uses[i].want), type_uses[i].ip, type_uses[i].what)) {
+              return false;
+            }
+            member = type_ring[member];
+          } while(member != type_uses[i].value);
+        }
+        return true;
+      };
+
+      // what is loaded, in the order it is; again while one waits for another. One read
+      // through an object whose class is not known yet waits for the calls and the loads
+      // that say it, until nothing else is left to learn from ('guess')
+      bool stuck = false;
+      bool guess = false;
+      for(bool changed = true; changed || (stuck && !guess); ) {
+        guess = !changed;
+        changed = false;
+        stuck = false;
+        // (first what says which types a generic's instances and calls are of)
+        if(!meet(false)) {
+          return false;
+        }
+        // 'one' says what a producer gives, true when it is known; a load of several is
+        // what they agree on
+        auto settle = [&](int result, int source, int skip, const auto& gives) {
+          DeclaredType found;
+          bool any = false;
+          bool waits = false;
+          int member = source;
+          do {
+            DeclaredType one;
+            if(types[member].kind == DK_PENDING) {
+              waits = waits || member != skip;
+            }
+            else if(types[member].kind != DK_NIL && gives(member, one)) {
+              waits = waits || one.kind == DK_PENDING;
+              if(any && !(one == found)) {
+                one = one.kind == found.kind && one.kind == DK_OBJECT ? ObjectOf(one.cls == found.cls ? one.cls : (long)instructions::DCLR_CLASS_UNSAID) : DeclaredType();
+              }
+              found = one;
+              any = true;
+            }
+            member = type_ring[member];
+          } while(member != source);
+          if(!waits) {
+            types[result] = found;
+            changed = true;
+          }
+        };
+        auto field_of = [&](int member, long context_of, long index, DeclaredType& one) {
+          if(FieldOf(member, context_of, index, one) == UNPROVEN && !guess) {
+            one.kind = DK_PENDING;
+            stuck = true;
+          }
+          return true;
+        };
+        for(size_t i = 0; i < field_links.size(); ++i) {
+          const FieldLink& link = field_links[i];
+          if(link.load && types[link.value].kind == DK_PENDING) {
+            settle(link.value, link.receiver, link.value, [&](int member, DeclaredType& one) {
+              return field_of(member, link.context, link.index, one);
+            });
+          }
+        }
+        for(size_t i = 0; i < function_links.size(); ++i) {
+          const FunctionLoad& link = function_links[i];
+          if(link.load && types[link.id].kind == DK_PENDING) {
+            settle(link.id, link.receiver, link.id, [&](int member, DeclaredType& one) {
+              return field_of(member, INST, link.index, one);
+            });
+          }
+        }
+        for(size_t i = 0; i < function_calls.size(); ++i) {
+          const FunctionCall& call = function_calls[i];
+          if(call.result >= 0 && types[call.result].kind == DK_PENDING) {
+            settle(call.result, call.id, call.result, [&](int member, DeclaredType& one) {
+              if(tag[member] == TAG_LIT) {
+                StackMethod* named = FunctionOf(instrs[made_ip[member]].GetInt64Operand());
+                if(named) {
+                  one = AtCall(ReturnTypeOf(named), call.ip);
+                }
+              }
+              else if(types[member].kind == DK_FUNCTION && types[member].term) {
+                const std::vector<int>& parts = context->terms[types[member].term].args;
+                one = parts.empty() ? DeclaredType() : TypeOfTerm(parts.back());
+              }
+              else if(types[member].kind == DK_FUNCTION && types[member].func && FunctionWords(*types[member].func, words)) {
+                one = TypeOfWord(words.back());
+              }
+              return true;
+            });
+          }
+        }
+        for(size_t i = 0; i < cast_links.size(); ++i) {
+          const CastLink& link = cast_links[i];
+          if(types[link.value].kind == DK_PENDING) {
+            // a value of a type parameter is one still, and of its bound: the compiler
+            // casts 'item : T' to 'Compare' before it stores it to a 'T'
+            settle(link.value, link.of, link.value, [&](int member, DeclaredType& one) {
+              one = ObjectOf(link.cls);
+              const int parameter = types[member].kind == DK_OBJECT ? KnownTerm(types[member].term) : 0;
+              if(parameter && context->terms[parameter].kind == VerifyContext::TK_PARAMETER) {
+                one.term = parameter;
+              }
+              return true;
+            });
+          }
+        }
+        for(size_t i = 0; i < elem_links.size(); ++i) {
+          const ElemLink& link = elem_links[i];
+          if(link.load && types[link.value].kind == DK_PENDING) {
+            settle(link.value, link.array, link.value, [&](int member, DeclaredType& one) {
+              if(types[member].kind == DK_OBJECTS) {
+                one = ObjectOf(types[member].cls, types[member].term);
+              }
+              else if(types[member].kind == DK_NUMBERS) {
+                one.kind = DK_NUMBER;
+              }
+              return true;
+            });
+          }
+        }
+      }
+
+      // (what was cast is Nil, or waits for itself)
+      for(size_t i = 0; i < cast_links.size(); ++i) {
+        DeclaredType& type = types[cast_links[i].value];
+        if(type.kind != DK_OBJECT) {
+          type = ObjectOf(cast_links[i].cls);
+        }
+      }
+
+      // each variable read or written through a reference is one its class declares,
+      // and of the kind the instruction takes
+      for(size_t i = 0; i < receivers.size(); ++i) {
+        const InstructionType access = instrs[receivers[i].ip].GetType();
+        // (a superinstruction, its operands are not this one's: field_links has it)
+        if(access == LOAD_CLS_INST_INT_VAR || access == STOR_CLS_INST_INT_VAR) {
+          continue;
+        }
+        const bool as_float = access == LOAD_FLOAT_VAR || access == STOR_FLOAT_VAR || access == COPY_FLOAT_VAR;
+        const bool as_func = access == LOAD_FUNC_VAR || access == STOR_FUNC_VAR;
+        int member = receivers[i].value;
+        do {
+          DeclaredType field;
+          Fit fit = FieldOf(member, receivers[i].context, instrs[receivers[i].ip].GetOperand(), field);
+          if(!Accept(fit, receivers[i].ip, L"a variable the object's class does not declare")) {
+            return false;
+          }
+          if(field.kind != DK_ANY && ((as_func != (field.kind == DK_FUNCTION)) || (as_float && field.kind != DK_NUMBER))) {
+            return Accept(REFUSED, receivers[i].ip, L"a variable used as another kind than its class declares");
+          }
+          member = type_ring[member];
+        } while(member != receivers[i].value);
+      }
+
+      // what is stored to a variable, an element and a function value's, and what is
+      // given to a function value called
+      for(size_t i = 0; i < field_links.size(); ++i) {
+        const FieldLink& link = field_links[i];
+        int member = link.receiver;
+        do {
+          DeclaredType field;
+          const Fit fit = FieldOf(member, link.context, link.index, field);
+          if(!Accept(fit, link.ip, L"a variable the object's class does not declare")) {
+            return false;
+          }
+          if(!link.load && fit == FITS) {
+            UseType(link.value, field, link.ip, L"a value stored to a variable declared of another type");
+          }
+          member = type_ring[member];
+        } while(member != link.receiver);
+      }
+      for(size_t i = 0; i < function_links.size(); ++i) {
+        const FunctionLoad& link = function_links[i];
+        int member = link.receiver;
+        do {
+          DeclaredType field;
+          if(!link.load && FieldOf(member, INST, link.index, field) == FITS) {
+            UseType(link.id, field, link.ip, L"a function value stored to a variable of another function type");
+          }
+          member = type_ring[member];
+        } while(!link.load && member != link.receiver);
+      }
+      for(size_t i = 0; i < elem_links.size(); ++i) {
+        const ElemLink& link = elem_links[i];
+        int member = link.array;
+        do {
+          if(!link.load && types[member].kind == DK_OBJECTS) {
+            UseType(link.value, ObjectOf(types[member].cls, types[member].term), link.ip, L"an object stored to an array of another class");
+          }
+          member = type_ring[member];
+        } while(!link.load && member != link.array);
+      }
+      for(size_t i = 0; i < function_calls.size(); ++i) {
+        const FunctionCall& call = function_calls[i];
+        int member = call.id;
+        do {
+          if(call.args >= 0 && types[member].kind == DK_FUNCTION && types[member].term) {
+            const std::vector<int> parts = context->terms[types[member].term].args;
+            long at = call.args;
+            const long end = call.args + call.words;
+            for(size_t j = 0; j + 1 < parts.size() && at < end; ++j) {
+              const DeclaredType want = TypeOfTerm(parts[j]);
+              at += want.kind == DK_FUNCTION ? 1 : 0;
+              if(at < end) {
+                UseType(dyn_args[at++], want, call.ip, L"an argument of another type than the function value takes");
+              }
+            }
+          }
+          else if(call.args >= 0 && types[member].kind == DK_FUNCTION && types[member].func && FunctionWords(*types[member].func, words)) {
+            long at = call.args;
+            const long end = call.args + call.words;
+            for(size_t j = 0; j + 1 < words.size() && at < end; ++j) {
+              const DeclaredType want = TypeOfWord(words[j]);
+              at += want.kind == DK_FUNCTION ? 1 : 0;
+              if(at < end) {
+                UseType(dyn_args[at++], want, call.ip, L"an argument of another type than the function value takes");
+              }
+            }
+          }
+          member = type_ring[member];
+        } while(member != call.id);
+      }
+
+      if(!meet(true)) {
+        return false;
+      }
+
+      // an array is read, written and handed to a trap as the kind it is: a Byte[] read as
+      // a Float[] is read eight times past its end
+      for(size_t i = 0; i < array_uses.size(); ++i) {
+        int member = array_uses[i].value;
+        do {
+          const DeclaredType& have = types[member];
+          Fit fit = REFUSED;
+          if(have.kind == DK_NIL) {
+            fit = FITS;
+          }
+          else if(have.kind == DK_ANY || have.kind == DK_PENDING || (have.kind == DK_OBJECT && have.cls == instructions::DCLR_CLASS_UNSAID)) {
+            fit = UNPROVEN;
+          }
+          else if(have.kind == DK_OBJECTS || have.kind == DK_NEW_OBJECTS) {
+            fit = (array_uses[i].allowed & AK_WORD) ? FITS : REFUSED;
+          }
+          else if(have.kind == DK_NUMBERS) {
+            fit = (array_uses[i].allowed & have.cls) ? FITS : REFUSED;
+          }
+          if(!Accept(fit, array_uses[i].ip, L"an array used as one of another kind")) {
+            return false;
+          }
+          member = type_ring[member];
+        } while(member != array_uses[i].value);
       }
       return true;
     }
@@ -2946,13 +4741,13 @@
           if(!fits) {
             switch(req.kind) {
             case REQ_STORE:
-              return Fail(req.ip, L"an object stored to a parameter of another class", true);
+              return Fail(req.ip, L"an object stored to a parameter of another class");
             case REQ_ARGUMENT:
-              return Fail(req.ip, L"an object passed where the parameter is of another class", true);
+              return Fail(req.ip, L"an object passed where the parameter is of another class");
             case REQ_RETURN:
-              return Fail(req.ip, L"an object returned where the method returns another class", true);
+              return Fail(req.ip, L"an object returned where the method returns another class");
             default:
-              return Fail(req.ip, L"a trap given an object of another class than it reads", true);
+              return Fail(req.ip, L"a trap given an object of another class than it reads");
             }
           }
         }
@@ -3143,6 +4938,11 @@
       state_at.assign(count, 0);
       state_size.assign(count, 0);
       andor_state.assign(count, -1);
+      if(verify) {
+        try_state.assign(count, 0);
+        tries.assign(1, { 0, 0, 0 });
+      }
+      cur_try = 0;
       seen.assign(count, false);
       if(verify) {
         // about one value an instruction: grow the per-value tables once
@@ -3171,6 +4971,8 @@
       if(method->HasAndOr()) {
         locals.push_back({ RK_UNKNOWN, RK_UNKNOWN });
         local_is_andor.push_back(true);
+        local_types.push_back(DeclaredType());
+        local_types.back().kind = DK_NUMBER;
       }
       for(long i = 0; i < num_dclrs; ++i) {
         if(dclrs[i]->type == FUNC_PARM) {
@@ -3178,10 +4980,14 @@
           locals.push_back({ RK_REF, RK_UNKNOWN, SHAPE_NONE, 2 });
           local_is_andor.push_back(false);
           local_is_andor.push_back(false);
+          local_types.push_back(TypeOf(dclrs[i]));
+          local_types.push_back(DeclaredType());
+          local_types.back().kind = DK_CLOSURE;
         }
         else {
           locals.push_back(DclrType(dclrs[i]->type));
           local_is_andor.push_back(false);
+          local_types.push_back(TypeOf(dclrs[i]));
         }
       }
 
@@ -3211,9 +5017,33 @@
       if(verify && context && (!params.empty() || method->GetParamCount() > 0)) {
         own_signature = &OwnSignature();
         ReadParamSlotClasses(*own_signature);
+        size_t slot = method->HasAndOr() ? 1 : 0;
+        size_t word = 0;
+        for(long i = 0; i < method->GetNumberDeclarations() && word < params.size() && slot < local_types.size(); ++i) {
+          const StackDclr* dclr = method->GetDeclarations()[i];
+          local_types[slot] = ParamTypeOf(dclr, own_signature, word);
+          const size_t words = dclr->type == FUNC_PARM ? 2 : 1;
+          slot += words;
+          word += words;
+        }
+      }
+      std::vector<DeclaredType> param_types;
+      for(size_t i = method->HasAndOr() ? 1 : 0; i < local_types.size(); ++i) {
+        if(local_types[i].kind == DK_FUNCTION) {
+          // (on the stack the closure is below the id)
+          param_types.push_back(DeclaredType());
+          param_types.back().kind = DK_CLOSURE;
+          param_types.push_back(local_types[i++]);
+        }
+        else {
+          param_types.push_back(local_types[i]);
+        }
       }
       for(size_t i = 0; i < params.size(); ++i) {
         entry.push_back(NewValue(RK_UNKNOWN));
+        if(verify && i < param_types.size()) {
+          types[entry.back()] = param_types[i];
+        }
         // the callers were held to the declarations (MTHD_CALL)
         if(verify) {
           Made(entry.back(), params[i].kind, params[i].shape);
@@ -3261,11 +5091,11 @@
       if(verify) {
         for(size_t v = 0; v < parent.size(); ++v) {
           if(Find(static_cast<int>(v)) == static_cast<int>(v) && deref[v] && lit_ip[v] >= 0) {
-            Fail(lit_ip[v], L"an integer literal used as a reference", true);
+            Fail(lit_ip[v], L"an integer literal used as a reference");
             return;
           }
         }
-        if(!CheckFacts()) {
+        if(!CheckOwnDeclarations() || !CheckFacts() || !CheckDeclaredTypes()) {
           return;
         }
       }
@@ -3294,7 +5124,7 @@
         }
         if(deepest > entry.size() + MAX_OPERAND_GROWTH) {
           Fail(0, L"the operand stack grows to " + std::to_wstring(deepest - entry.size()) +
-                  L" words past the arguments, more than a call's room", true);
+                  L" words past the arguments, more than a call's room");
           return;
         }
         map->growth = static_cast<long>(deepest - entry.size());
@@ -3340,7 +5170,6 @@
     }
     RefMap* map = context->map;
     map->ok = false;
-    map->refuse = false;
     map->error.clear();
     map->error_ip = -1;
     map->growth = -1;
@@ -3352,14 +5181,19 @@
       context->builder->Reset(method, map);
     }
     context->builder->Run();
-    // only a failure that makes the method unsafe refuses the program; one that only
-    // means the map cannot be built (an instruction it does not model) is not a verdict
-    if(!map->ok && map->refuse) {
+    // A walk that did not finish has checked nothing after the place it stopped, so it
+    // refuses the program whatever stopped it: a method was let through unchecked with
+    // an instruction in it the walk does not model (a JMP_TABLE_SLOT that is no table's).
+    if(!map->ok) {
       why = map->error;
       where = map->error_ip;
       return true;
     }
     return false;
+  }
+
+  inline bool RefMap::VerifyClass(StackClass* cls, VerifyContext* context, std::wstring& why) {
+    return context->builder && !context->builder->CheckClassDeclarations(cls, why);
   }
 
   inline VerifyContext::~VerifyContext() {

@@ -2103,7 +2103,12 @@ bundle System.Telemetry {
 				@error := "no such file: {$path}";
 				return false;
 			};
-			return ParseJson(FileReader->ReadFile(path));
+			text := JsonParser->FileToText(path);
+			if(text = Nil) {
+				@error := "cannot read {$path}, or it holds a NUL byte or bytes that are not UTF-8";
+				return false;
+			};
+			return ParseJson(text);
 		}
 
 		#~

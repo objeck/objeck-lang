@@ -199,6 +199,28 @@ class MlApiTest {
 		};
 		File->Delete(model_file);
 
+		# --- Matrix2D: shapes that differ give Nil, in rows as in columns ---
+		two_rows := [[5.0, 6.0, 7.0], [8.0, 9.0, 10.0]];
+		three_rows := [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]];
+		two_cols := [[1.0, 2.0], [3.0, 4.0]];
+		if(Matrix2D->Subtract(two_rows, three_rows) <> Nil) {
+			pass := false;
+			"  FAIL: Subtract took matrices with different row counts"->PrintLine();
+		};
+		if(Matrix2D->Subtract(three_rows, two_rows) <> Nil) {
+			pass := false;
+			"  FAIL: Subtract took a shorter right matrix"->PrintLine();
+		};
+		if(Matrix2D->Subtract(two_rows, two_cols) <> Nil) {
+			pass := false;
+			"  FAIL: Subtract took matrices with different column counts"->PrintLine();
+		};
+		less := Matrix2D->Subtract(two_rows, two_rows);
+		if(less = Nil) {
+			pass := false;
+			"  FAIL: Subtract of one shape"->PrintLine();
+		};
+
 		if(pass) {
 			"PASS: ML API tests"->PrintLine();
 		}

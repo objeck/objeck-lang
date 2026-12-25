@@ -373,6 +373,16 @@ builder->Pop()->ToString()->PrintLine();
 	#~
 	Support for JSON parsing
 
+	The input is one JSON document (RFC 8259), nested 64 levels deep at most, with two extensions:
+	a comment, from `//` to the end of its line, is skipped wherever white space may stand, and form
+	feed and vertical tab are white space, as space, tab, CR and LF are. White space of any kind that
+	String->Trim() takes off (a no-break space, say) is ignored before and after the document, and
+	nowhere inside it. Data.JSON.Stream.StreamParser reads the same documents, with no such limit on nesting.
+	These extensions are for a document that a person writes. What a server sends is read with
+	TextToElementStrict, BytesToElementStrict or Strict(true), which take none of them (no comment, white space of
+	four kinds, nothing trimmed), as Python's json.loads has it, with two differences: nesting is limited to 64 levels, and bytes must be
+	UTF-8, as RFC 8259 requires (Python's json.loads(bytes) also decodes UTF-16 and UTF-32, which are refused here as bytes that are not UTF-8).
+
 	```
 doc := Web.HTTP.HttpsClient->QuickGet(Web.HTTP.Url->New("https://dummyjson.com/carts"));
 if(doc <> Nil) {
@@ -425,11 +435,24 @@ if(doc <> Nil) {
 
 		@root : JsonElement;
 		@error_msg : String;
+		# why the input is not read at all: it is not text a document may be read from
+		@input_error : String;
 		@depth : Int;
 		@max_depth : Int;
 
+		# true for model-generated text, where a raw control character in a string is read
+		@allow_control : Bool;
+
+		# true for a document a program sent (see Strict): no comment, white space of four kinds, nothing trimmed
+		@strict : Bool;
+		# the input as it came, before Trim(): what Strict() reads from
+		@source : String;
+		# true when the input was given as bytes: Strict() skips one leading UTF-8 byte order mark of bytes, and of nothing else
+		@from_bytes : Bool;
+
 		#~
-		Constructor
+		Constructor. The text must hold no NUL and no unpaired surrogate, as the byte and character
+		constructors require: such an input is not read at all, Parse() fails and GetError() says why.
 		@param stream_in JSON string to process
 		~#
 		New(stream_in : String) {
@@ -438,8 +461,18 @@ if(doc <> Nil) {
 				@input := Char->New[0];
 			}
 			else {
-				@input := stream_in->Trim()->ToCharArray();
+				@source := stream_in;
+				# Trim() copies, and a document rarely has anything to trim: one that starts and
+				# ends with visible ASCII is read as it is
+				size := stream_in->Size();
+				if(size > 0 & Visible(stream_in->Get(0)) & Visible(stream_in->Get(size - 1))) {
+					@input := stream_in->ToCharArray();
+				}
+				else {
+					@input := stream_in->Trim()->ToCharArray();
+				};
 			};
+			CheckInput();
 			@input_index := 0;
 
 			@tokens_max := 32;
@@ -448,7 +481,9 @@ if(doc <> Nil) {
 		}
 
 		#~
-		Constructor
+		Constructor. Every character counts: Char[]->ToString() ends at the first NUL, so `{}`, a NUL
+		and `x` would be read as `{}`. An input that holds a NUL or an unpaired surrogate is not read at
+		all: Parse() fails and GetError() says why.
 		@param stream_in JSON character stream
 		~#
 		New(stream_in : Char[]) {
@@ -456,8 +491,12 @@ if(doc <> Nil) {
 				@input := Char->New[0];
 			}
 			else {
-				@input := stream_in->ToString()->Trim()->ToCharArray();
+				text := String->New();
+				text->Append(stream_in, 0, stream_in->Size());
+				@source := text;
+				@input := text->Trim()->ToCharArray();
 			};
+			CheckInput();
 			@input_index := 0;
 
 			@tokens_max := 32;
@@ -466,21 +505,65 @@ if(doc <> Nil) {
 		}
 
 		#~
-		Constructor
+		Constructor. The bytes must be UTF-8 text with no NUL: the VM turns bytes into text up to the
+		first NUL, so `{}`, a NUL and `x` would be read as `{}`, and a sequence that is not UTF-8 is
+		dropped or replaced. Such an input is not read at all: Parse() fails and GetError() says why.
 		@param stream_in JSON byte stream
 		~#
 		New(stream_in : Byte[]) {
 			if(stream_in = Nil) {
 				@input := Char->New[0];
 			}
+			else if(<>JsonParser->IsValidText(stream_in, stream_in->Size())) {
+				@input := Char->New[0];
+				@input_error := "*** The input holds a NUL byte or bytes that are not UTF-8 ***";
+			}
 			else {
-				@input := stream_in->ToString()->Trim()->ToCharArray();
+				@source := stream_in->ToString();
+				@from_bytes := true;
+				@input := @source->Trim()->ToCharArray();
 			};
 			@input_index := 0;
 
 			@tokens_max := 32;
 			@tokens := Token->New[@tokens_max];
 			@max_depth := 64;
+		}
+
+		# an input that is not text is dropped whole, with the reason for Parse()
+		method : CheckInput() ~ Nil {
+			if(<>JsonParser->AreCharacters(@input)) {
+				@input := Char->New[0];
+				@input_error := "*** The input holds a NUL or an unpaired surrogate ***";
+			};
+		}
+
+		# true when each element is a character (a Unicode scalar value) other than NUL. Where a Char is
+		# a UTF-16 unit (Windows) a character outside the BMP is a surrogate pair; where it is a whole
+		# code point no surrogate is a character
+		function : native : AreCharacters(chars : Char[]) ~ Bool {
+			size := chars->Size();
+			for(i := 0; i < size; i += 1;) {
+				code := chars[i]->As(Int);
+				if(code < 1 | code > 0xD7FF) {
+					if(code < 1 | code > 0x10FFFF) {
+						return false;
+					};
+
+					if(code < 0xE000) {
+						if(code > 0xDBFF | i + 1 >= size | <>String->IsUtf16Storage()) {
+							return false;
+						};
+						low := chars[i + 1]->As(Int);
+						if(low < 0xDC00 | low > 0xDFFF) {
+							return false;
+						};
+						i += 1;
+					};
+				};
+			};
+
+			return true;
 		}
 
 		#~
@@ -508,6 +591,305 @@ if(doc <> Nil) {
 		}
 
 		#~
+		Whether the first `size` bytes are text a JSON document may be read from: UTF-8 as RFC 3629 has
+		it (no overlong form, no surrogate, nothing past U+10FFFF, no sequence cut short) and no NUL
+		byte. The VM's conversion of bytes to text ends at the first NUL and gives up on a bad
+		sequence (an empty string on Linux and macOS, a replacement character on Windows), so a
+		reply must pass this before it is turned into text: what the conversion dropped could be
+		an error document. Every library that reads a reply as JSON uses this one check.
+		@param bytes the bytes
+		@param size how many of them to check, from 0 to the size of the array
+		@return true if they hold no NUL and are UTF-8; false when size is negative or more than there are
+		~#
+		function : IsValidText(bytes : Byte[], size : Int) ~ Bool {
+			if(bytes = Nil) {
+				return size = 0;
+			};
+
+			if(size < 0 | size > bytes->Size()) {
+				return false;
+			};
+
+			i := 0;
+			while(i < size) {
+				# a Byte is 0 to 255
+				lead := bytes[i]->As(Int);
+				if(lead > 0 & lead < 128) {
+					i += 1;
+				}
+				else if(lead = 0) {
+					return false;
+				}
+				else {
+					count := 0;
+					least := 0;
+					if(lead >= 194 & lead <= 223) {
+						count := 1;
+						least := 128;
+					}
+					else if(lead >= 224 & lead <= 239) {
+						count := 2;
+						least := 2048;
+					}
+					else if(lead >= 240 & lead <= 244) {
+						count := 3;
+						least := 65536;
+					}
+					else {
+						return false;
+					};
+
+					if(i + count >= size) {
+						return false;
+					};
+
+					code := lead - (count = 1 ? 192 : (count = 2 ? 224 : 240));
+					for(n := 1; n <= count; n += 1;) {
+						next := bytes[i + n]->As(Int);
+						if(next < 128 | next > 191) {
+							return false;
+						};
+						code := code * 64 + (next - 128);
+					};
+
+					if(code < least | (code >= 55296 & code <= 57343) | code > 1114111) {
+						return false;
+					};
+					i += count + 1;
+				};
+			};
+
+			return true;
+		}
+
+		#~
+		The check IsValidText makes, a byte at a time, for a reader that must refuse its input at the first byte that
+		shows it is not text instead of keeping all of it first. Start from state 0 and give each byte in
+		turn; the bytes so far are whole text when the state is 0.
+		@param state the state after the byte before, 0 at the start
+		@param value the byte, 0 to 255
+		@return the state after it, -1 when the byte cannot stand there (a NUL, or not UTF-8)
+		~#
+		# 1, 2 and 3 want that many bytes from 80 to BF. The others are a lead byte whose next byte has a
+		# narrower range: 4 is E0 (no overlong form), 5 is ED (no surrogate), 6 is F0 (no overlong
+		# form) and 7 is F4 (nothing past U+10FFFF)
+		function : NextTextState(state : Int, value : Int) ~ Int {
+			if(state = 0) {
+				if(value > 0 & value < 128) {
+					return 0;
+				};
+				if(value >= 194 & value <= 223) {
+					return 1;
+				};
+				if(value >= 224 & value <= 239) {
+					return value = 224 ? 4 : (value = 237 ? 5 : 2);
+				};
+				if(value >= 240 & value <= 244) {
+					return value = 240 ? 6 : (value = 244 ? 7 : 3);
+				};
+				return -1;
+			};
+
+			least := state = 4 ? 160 : (state = 6 ? 144 : 128);
+			most := state = 5 ? 159 : (state = 7 ? 143 : 191);
+			if(value < least | value > most) {
+				return -1;
+			};
+			return state < 4 ? state - 1 : (state < 6 ? 1 : 2);
+		}
+
+		#~
+		A reply's bytes as text, after IsValidText: the one place a reply becomes text before it is read as JSON
+		@param bytes the bytes, Nil for none
+		@return the text, an empty string for no bytes, Nil if they hold a NUL byte or are not UTF-8
+		~#
+		function : BytesToText(bytes : Byte[]) ~ String {
+			if(bytes = Nil | bytes->Size() = 0) {
+				return "";
+			};
+
+			if(<>JsonParser->IsValidText(bytes, bytes->Size())) {
+				return Nil;
+			};
+
+			return bytes->ToString();
+		}
+
+		#~
+		The bytes of a reply that a server sent, as text: BytesToText, except that one UTF-8 byte order mark (the bytes
+		EF BB BF) at the very start is left out, as the strict reading of bytes does (BytesToElementStrict, Python's
+		json.loads(bytes)). A reader that takes the text of a reply from here and reads it with TextToElementStrict
+		reads what BytesToElementStrict would read. A second mark, or one anywhere else, stays in the text, and the
+		strict reading refuses it.
+		@param bytes the bytes of the reply, Nil for none
+		@return the text, an empty string for no bytes, Nil if they hold a NUL byte or are not UTF-8
+		~#
+		function : BytesToReplyText(bytes : Byte[]) ~ String {
+			text := JsonParser->BytesToText(bytes);
+			if(text <> Nil & text->Size() > 0 & text->Get(0)->As(Int) = 65279) {
+				return text->SubString(1, text->Size() - 1);
+			};
+
+			return text;
+		}
+
+		#~
+		A file's text for a JSON reader: its bytes, read whole, after IsValidText (the file reader's own text
+		conversion ends at a NUL)
+		@param path the file
+		@return the text, Nil if the file cannot be read or holds a NUL byte or is not UTF-8
+		~#
+		function : FileToText(path : String) ~ String {
+			if(path = Nil) {
+				return Nil;
+			};
+
+			bytes := System.IO.Filesystem.FileReader->ReadBinaryFile(path);
+			if(bytes = Nil) {
+				return Nil;
+			};
+
+			return JsonParser->BytesToText(bytes);
+		}
+
+		#~
+		Parses JSON bytes the way TextToElement parses text, after IsValidText
+		@param bytes JSON bytes
+		@return root document element, Nil if the bytes hold a NUL byte, are not UTF-8 or are not JSON
+		~#
+		function : BytesToElement(bytes : Byte[]) ~ JsonElement {
+			parser := JsonParser->New(bytes);
+			if(parser->Parse()) {
+				return parser->GetRoot();
+			};
+
+			return Nil;
+		}
+
+		#~
+		Parses the JSON text that a server or a program sent, as Python's json.loads reads a document. TextToElement
+		reads a document that a person may have written: a `//` comment to the end of a line is skipped wherever white space may stand, form
+		feed and vertical tab are white space, and the white space that String->Trim() takes off is ignored at both
+		ends. A reply on a network is not such a document: `{"ok":1} // {"error":"x"}` read as `{"ok":1}` and hid the
+		error. This entry point refuses a comment, takes only space, tab, line feed and carriage return as white space, and
+		trims nothing, so a no-break space or a byte order mark at the start is a stray character. Everything else is as
+		TextToElement has it. See Strict(). This is the text entry point: a document that starts with U+FEFF is refused, as
+		Python's json.loads(str) refuses it; BytesToElementStrict skips one UTF-8 byte order mark.
+		@param text JSON text a server sent
+		@return root document element, Nil if the text is not JSON (GetError of a parser made by hand says why)
+
+		```
+		elem := Data.JSON.JsonParser->TextToElementStrict("{\"ok\":1}");
+		```
+		~#
+		function : TextToElementStrict(text : String) ~ JsonElement {
+			parser := JsonParser->New(text)->Strict(true);
+			if(parser->Parse()) {
+				return parser->GetRoot();
+			};
+
+			return Nil;
+		}
+
+		#~
+		Parses JSON bytes the way TextToElementStrict parses text, after IsValidText, except that one UTF-8 byte order
+		mark (the bytes EF BB BF) at the very start is skipped, as Python's json.loads(bytes), the fetch API of JavaScript,
+		Json.NET and Jackson read it. A second mark, or one anywhere else, is refused. TextToElement and BytesToElement
+		(the default reading) refuse the mark.
+		@param bytes JSON bytes a server sent
+		@return root document element, Nil if the bytes hold a NUL byte, are not UTF-8 or are not JSON by the rules of Strict()
+		~#
+		function : BytesToElementStrict(bytes : Byte[]) ~ JsonElement {
+			parser := JsonParser->New(bytes)->Strict(true);
+			if(parser->Parse()) {
+				return parser->GetRoot();
+			};
+
+			return Nil;
+		}
+
+		#~
+		Parses JSON text the way TextToElement does, except that a raw control character
+		(U+0001 to U+001F, such as a tab or a line break) inside a string is read as the
+		character it is. A NUL is refused, here as everywhere. RFC 8259 forbids it and TextToElement refuses it; this entry point
+		exists for text a language model wrote, such as tool-call arguments and structured
+		output, where a raw newline inside a string is a common slip. Everything else is as
+		strict as TextToElement. Use TextToElement for anything a program or a server wrote.
+		@param text JSON text a model generated
+		@return root document element, Nil if the text is not JSON
+
+		```
+		elem := Data.JSON.JsonParser->TextToElementLenient("{\"note\":\"a\tb\"}");
+		```
+		~#
+		function : TextToElementLenient(text : String) ~ JsonElement {
+			parser := JsonParser->New(text);
+			parser->AllowControlCharacters(true);
+			if(parser->Parse()) {
+				return parser->GetRoot();
+			};
+
+			return Nil;
+		}
+
+		#~
+		Sets whether a raw control character (U+0001 to U+001F) inside a string is read as
+		the character it is; a NUL never is. It is refused by default, as RFC 8259 requires; allow it only
+		for text a language model generated. Call it before Parse().
+		@param allow true to accept raw control characters inside strings
+		@return this parser
+
+		```
+		parser := Data.JSON.JsonParser->New(model_text)->AllowControlCharacters(true);
+		```
+		~#
+		method : public : AllowControlCharacters(allow : Bool) ~ JsonParser {
+			@allow_control := allow;
+			return @self;
+		}
+
+		#~
+		Reads the input as a program sent it, as Python's json.loads has it, instead of as a person may have written it: a `//` comment is
+		an error (it was skipped), white space is space, tab, line feed and carriage return only (form feed, vertical tab and
+		the white space that String->Trim() took off are errors), and nothing is trimmed from either end of the input. A parser made from
+		bytes skips one UTF-8 byte order mark (EF BB BF) at the start, as Python's json.loads(bytes) does; one made from text refuses
+		U+FEFF there, as json.loads(str) does, and the default reading refuses it in both. NaN, Infinity
+		and -Infinity (exactly these spellings, as Python has them) are numbers, kept as the text they were written in: GetFloat() reads them as
+		the Float value (not a number, or an infinity) and ToString() writes them as they came. The default
+		stays as it was, for configuration files and anything else a person writes (it refuses all three). Use it for what a server sends: a
+		comment after a reply could hide an error from every check made on the reply. Call it before Parse().
+		@param strict true for the strict reading
+		@return this parser
+
+		```
+		parser := Data.JSON.JsonParser->New(body)->Strict(true);
+		if(<>parser->Parse()) {
+		  parser->GetError()->PrintLine();
+		};
+		```
+		~#
+		method : public : Strict(strict : Bool) ~ JsonParser {
+			if(strict & <>@strict & @source <> Nil & @input_error = Nil) {
+				source := @source;
+				# bytes that start with the UTF-8 byte order mark EF BB BF (U+FEFF as text) are read without it, once, as Python's
+				# json.loads(bytes) and the JSON readers of JavaScript, Json.NET and Jackson do; text that starts with U+FEFF is not bytes
+				if(@from_bytes & source->Size() > 0 & source->Get(0)->As(Int) = 65279) {
+					source := source->SubString(1, source->Size() - 1);
+				};
+				@input := source->ToCharArray();
+				CheckInput();
+			}
+			else if(<>strict & @strict & @source <> Nil) {
+				# back to the input as the constructor took it: trimmed
+				@input_error := Nil;
+				@input := @source->Trim()->ToCharArray();
+				CheckInput();
+			};
+			@strict := strict;
+			return @self;
+		}
+
+		#~
 		Parses a Json string
 		@return true is successful, false otherwise
 
@@ -524,6 +906,11 @@ if(doc <> Nil) {
 		```
 		~#
 		method : public : Parse() ~ Bool {
+			if(@input_error <> Nil) {
+				@error_msg := @input_error;
+				return false;
+			};
+
 			NextToken();
 			if(@cur_token->GetType() <> Token->Type->OTHER) {
 # "--- Start Parsing --"->PrintLine();
@@ -638,6 +1025,11 @@ if(doc <> Nil) {
 			};
 
 			return element;
+		}
+
+		# printable ASCII other than a space, which Trim() never takes off
+		function : Visible(c : Char) ~ Bool {
+			return c > ' ' & c < 127->As(Char);
 		}
 
 		method : ParseObject() ~ JsonElement {
@@ -774,6 +1166,12 @@ if(doc <> Nil) {
 	 		};
 		}
 
+		# whether the word at the offset is one that Python's json.loads reads as a number: NaN or Infinity, in these spellings
+		method : IsConstantWord(offset : Int, len : Int) ~ Bool {
+			word := String->New(@input, offset, len);
+			return word->Equals("NaN") | word->Equals("Infinity");
+		}
+
 		method : native : Scan() ~ Nil {
 			# The digit and letter tests are written out rather than asked of Char->IsDigit
 			# and Char->IsChar: they are the same comparisons, and a call from compiled code
@@ -790,12 +1188,16 @@ if(doc <> Nil) {
 						# skip whitespace
 						if(@input_index < @input->Size()) {
 							char := @input[@input_index];
-							while(@input_index < @input->Size() & (char = '\r' | char = '\n' | char = '\t' | char = ' ' | char = '\f' | char = '\v')) {
-								char := @input[++@input_index];
+							while(@input_index < @input->Size() & (char = '\r' | char = '\n' | char = '\t' | char = ' ' | (<>@strict & (char = '\f' | char = '\v')))) {
+								# a document that is not trimmed may end in white space: the last index is the end
+								@input_index += 1;
+								if(@input_index < @input->Size()) {
+									char := @input[@input_index];
+								};
 							};
 						};
-						# comment
-						if(@input_index + 1 < @input->Size() & @input[@input_index] = '/' & @input[@input_index + 1] = '/') {
+						# comment: a document a program sent has none
+						if(<>@strict & @input_index + 1 < @input->Size() & @input[@input_index] = '/' & @input[@input_index + 1] = '/') {
 							@input_index += 2;
 							while(@input_index < @input->Size() & (@input[@input_index] <> '\r' & @input[@input_index] <> '\n')) {
 								# update
@@ -840,6 +1242,10 @@ if(doc <> Nil) {
 											};
 											error := DecodeEscape(decoded);
 											offset := @input_index;
+										}
+										else if(c < ' ' & <>@allow_control) {
+											# RFC 8259 section 7: U+0000 to U+001F must be escaped in a string
+											error := ControlError(c->As(Int), @input_index);
 										}
 										else {
 											# update
@@ -900,6 +1306,11 @@ if(doc <> Nil) {
 										};
 										AddToken(@null_token);
 									}
+									else if(@strict & (len = 3 | len = 8) & IsConstantWord(offset, len)) {
+										# Python's json.loads reads NaN and Infinity as numbers (RFC 8259 has none); the strict
+										# mode takes them as it does, and only in these spellings
+										AddToken(Token->New(Token->Type->FLOAT_NUM, String->New(@input, offset, len)));
+									}
 									else if(len > 0) {
 										# RFC 8259 has three bare words: true, false and null. Any other
 										# ('{a:1}', '[foo]') used to become a string; it is refused, and
@@ -911,6 +1322,11 @@ if(doc <> Nil) {
 										AddToken(Token->New(Token->Type->IDENT, ""));
 									};
 								};
+							}
+							# -Infinity, which the strict mode reads as Python does
+							else if(@strict & @input_index + 8 < @input->Size() & @input[@input_index] = '-' & String->New(@input, @input_index + 1, 8)->Equals("Infinity")) {
+								AddToken(Token->New(Token->Type->FLOAT_NUM, "-Infinity"));
+								@input_index += 9;
 							}
 							# parse number
 							else if(@input_index < @input->Size() & ((@input[@input_index] >= '0' & @input[@input_index] <= '9') | @input[@input_index] = '-' | @input[@input_index] = '.')) {
@@ -1041,7 +1457,12 @@ if(doc <> Nil) {
 										# it is not mistaken for the end of the input, which is the
 										# value-less OTHER token below
 										stray := @input_index;
-										AddToken(Token->New(Token->Type->OTHER, "*** Unexpected character at offset {$stray} ***"));
+										if(@strict & @input[@input_index] = '/') {
+											AddToken(Token->New(Token->Type->OTHER, "*** A comment is not allowed at offset {$stray} ***"));
+										}
+										else {
+											AddToken(Token->New(Token->Type->OTHER, "*** Unexpected character at offset {$stray} ***"));
+										};
 									}
 								};
 								# update
@@ -1061,6 +1482,13 @@ if(doc <> Nil) {
 				@cur_token := @tokens[@token_read_pos++];
 			};
 	 	}
+
+		# the error for a raw control character at 'offset' in a string
+		method : ControlError(code : Int, offset : Int) ~ String {
+			escape := String->New();
+			JsonElement->AppendHexEscape(code, escape);
+			return "*** Raw control character in a string at offset {$offset}; write it as the escape {$escape} ***";
+		}
 
 		#
 		# Decodes the escape at @input_index (a backslash) into 'buffer' and moves
@@ -1369,11 +1797,23 @@ obj->ToString()->PrintLine();
 		Constructor
 		@param value Json float value; written as the shortest text that reads back
 		as the same value ("1.2e-05", "0.1", "3.0"), not ToString's six decimals,
-		which wrote 1.2e-05 as 0.000012 and 1e-07 as 0.000000
+		which wrote 1.2e-05 as 0.000012 and 1e-07 as 0.000000. JSON has no number for NaN or an infinity, so
+		a Float that is not finite makes a null element, written as `null` (valid JSON, as JSON.stringify of
+		JavaScript writes it); it used to be written as `nan`, `inf` or `-inf`, which no JSON parser reads. This is
+		the one place a Float becomes JSON text (Add and Insert of a Float, and JsonBuilder's, call it). A number
+		that was read from the words NaN, Infinity or -Infinity by the strict mode (JsonParser->Strict) is another
+		matter: it keeps the text it was read from and is written as it was read
 		~#
 		New(value : Float) {
-			@type := JsonElement->JsonType->NUMBER;
-			@value := value->ToShortString();
+			# value - value is 0.0 for every finite number, and NaN for NaN and for both infinities
+			if(value - value <> 0.0) {
+				@type := JsonElement->JsonType->NULL;
+				@value := "";
+			}
+			else {
+				@type := JsonElement->JsonType->NUMBER;
+				@value := value->ToShortString();
+			};
 		}
 
 		#~
@@ -2622,6 +3062,126 @@ obj->ToString()->PrintLine();
 
 		method : public : GetValue() ~ String {
 			return @value;
+		}
+	}
+
+	#~
+	What the AI readers hold a JSON text to before they read it: no object has a member twice, at any depth. The
+	JSON parser keeps the last of two members of one name, so `{"content":"first","content":"second"}` would reach a
+	reader as "second" and "first" would be lost without a word. This scans the raw text once (O(n)), tracking the
+	member names of each object that is open, with an escaped spelling (`"a\u0062"` for "ab") read as the name it
+	is. It judges text that is not JSON as it finds it (it may say nothing of it, for the parser to refuse)
+	@hidden
+	~#
+	class JsonDuplicates {
+		#~
+		The first member name that an object of the text has twice
+		@param text JSON text, or Nil
+		@return the name (as decoded), or Nil when no object repeats a member
+		~#
+		function : Find(text : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			size := text->Size();
+			scopes := Vector->New()<Hash<String, String>>;
+			kinds := Vector->New()<String>;
+			key_next := false;
+			i := 0;
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '"') {
+					start := i + 1;
+					plain := true;
+					i += 1;
+					done := false;
+					while(i < size & <>done) {
+						d := text->Get(i);
+						if(d = '\\') {
+							plain := false;
+							i += 2;
+						}
+						else if(d = '"') {
+							done := true;
+						}
+						else {
+							i += 1;
+						};
+					};
+					if(<>done) {
+						return Nil;
+					};
+
+					if(key_next & kinds->Size() > 0) {
+						if(kinds->Get(kinds->Size() - 1)->Equals("o")) {
+							name := text->SubString(start, i - start);
+							if(<>plain) {
+								# as leniently as any reader of this class reads: a raw tab in the name must not
+								# end the scan
+								decoded := Data.JSON.JsonParser->TextToElementLenient("[\"" + name + "\"]");
+								if(decoded = Nil) {
+									return Nil;
+								};
+								name := decoded->Get(0)->GetString();
+							};
+							if(<>scopes->Get(scopes->Size() - 1)->InsertIfAbsent(name, "")) {
+								return name;
+							};
+							key_next := false;
+						};
+					};
+					i += 1;
+				}
+				else if(c = '/' & i + 1 < size & text->Get(i + 1) = '/') {
+					# a comment, which the lenient reader skips to the end of the line: a brace, a comma
+					# or a quote in it is none
+					i += 2;
+					while(i < size & (text->Get(i) <> '\r' & text->Get(i) <> '\n')) {
+						i += 1;
+					};
+				}
+				else if((c = '{' | c = '[') & kinds->Size() >= 64) {
+					# deeper than the parser reads (see JsonParser): it refuses the text, and a table for
+					# every level of a text made of braces would take gigabytes
+					return Nil;
+				}
+				else if(c = '{') {
+					scopes->AddBack(Hash->New()<String, String>);
+					kinds->AddBack("o");
+					key_next := true;
+					i += 1;
+				}
+				else if(c = '[') {
+					scopes->AddBack(Nil);
+					kinds->AddBack("a");
+					key_next := false;
+					i += 1;
+				}
+				else if(c = '}' | c = ']') {
+					if(kinds->Size() > 0) {
+						scopes->RemoveBack();
+						kinds->RemoveBack();
+					};
+					key_next := false;
+					i += 1;
+				}
+				else if(c = ',') {
+					key_next := false;
+					if(kinds->Size() > 0) {
+						key_next := kinds->Get(kinds->Size() - 1)->Equals("o");
+					};
+					i += 1;
+				}
+				else {
+					if(c = ':') {
+						key_next := false;
+					};
+					i += 1;
+				};
+			};
+
+			return Nil;
 		}
 	}
 }

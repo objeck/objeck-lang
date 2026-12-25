@@ -1,4 +1,5 @@
 # EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+# TIMEOUT: 180
 #~
 The Gemini client over the wire, against a local HTTPS server that records what
 the client sends and answers with replies shaped as the Gemini API documents
@@ -63,6 +64,10 @@ class GeminiHttpTest {
 	@linger_ms : static : Int;
 	@pinging : static : Bool;
 	@no_length : static : Bool;
+	# text the next reply sends late: @tail_text goes out @tail_after_ms after the rest, and its
+	# length is part of the Content-Length declared
+	@tail_text : static : String;
+	@tail_after_ms : static : Int;
 
 	# what to answer, first in first out
 	@codes : static : Vector<IntRef>;
@@ -88,6 +93,21 @@ class GeminiHttpTest {
 	@finalize_redirect : static : String;
 	# a refusal's message repeats the key and the upload URL, as a careless server might
 	@echo : static : Bool;
+	# true to end the reply to a start request before the blank line of its head
+	@cut_head : static : Bool;
+	# a start answered with a success status, an upload address and an error
+	@start_error : static : String;
+	# send each '~' of the next queued reply as the byte 0xFF, which no UTF-8 holds
+	@bad_byte : static : Bool;
+	# header lines put ahead of the others in every reply
+	@head : static : String;
+	@say : static : String;
+	# a refusal's whole body, sent as written
+	@raw : static : String;
+	@grant : static : String;
+	# a finalize reply's whole body, sent as written, and header lines of its own
+	@stored : static : String;
+	@stored_head : static : String;
 
 	function : Serve(client : TCPSecureSocket) ~ Nil {
 		line := client->ReadLine();
@@ -152,7 +172,7 @@ class GeminiHttpTest {
 		@bodies->AddBack(body);
 		@upload_headers->AddBack(headers);
 
-		if(path->Equals("/upload/v1beta/files")) {
+		if(path->StartsWith("/upload/")) {
 			ServeUpload(client, verb, query, key, headers, body, buffer);
 			return;
 		};
@@ -168,9 +188,22 @@ class GeminiHttpTest {
 		};
 
 		content := reply->ToByteArray();
+		if(@bad_byte) {
+			@bad_byte := false;
+			each(i : content) {
+				if(content[i] = '~') {
+					content[i] := 255;
+				};
+			};
+		};
 		status := "HTTP/1.1 {$code} Reply\r\nContent-Type: {$type}\r\n";
 		size := content->Size();
-		declared := size + GeminiHttpTest->TakeWithheld();
+		tail_text := @tail_text;
+		tail_after := @tail_after_ms;
+		@tail_text := Nil;
+		@tail_after_ms := 0;
+		tail_bytes := tail_text <> Nil ? tail_text->ToByteArray() : Nil;
+		declared := size + GeminiHttpTest->TakeWithheld() + (tail_bytes <> Nil ? tail_bytes->Size() : 0);
 		if(@no_length) {
 			@no_length := false;
 		}
@@ -181,6 +214,12 @@ class GeminiHttpTest {
 		client->WriteString(status);
 		client->WriteBuffer(0, size, content);
 		client->Flush();
+
+		if(tail_bytes <> Nil) {
+			System.Concurrency.Thread->Sleep(tail_after);
+			client->WriteBuffer(0, tail_bytes->Size(), tail_bytes);
+			client->Flush();
+		};
 
 		linger := @linger_ms;
 		pinging := @pinging;
@@ -204,7 +243,8 @@ class GeminiHttpTest {
 	function : Answer(client : TCPSecureSocket, code : Int, extra : String, reply : String) ~ Nil {
 		content := reply->ToByteArray();
 		size := content->Size();
-		client->WriteString("HTTP/1.1 {$code} Reply\r\nContent-Type: application/json\r\n{$extra}Content-Length: {$size}\r\nConnection: close\r\n\r\n");
+		head := @head ?? "";
+		client->WriteString("HTTP/1.1 {$code} Reply\r\n{$head}Content-Type: application/json\r\n{$extra}Content-Length: {$size}\r\nConnection: close\r\n\r\n");
 		if(size > 0) {
 			client->WriteBuffer(0, size, content);
 		};
@@ -215,7 +255,15 @@ class GeminiHttpTest {
 		if(@echo) {
 			message := "you sent test-key to https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
 		};
-		Answer(client, code, "", J("{'error':{'code':{$code},'message':'{$message}','status':'{$status}'}}"));
+		if(@say <> Nil) {
+			message := @say;
+		};
+		extra := @grant <> Nil ? "X-Goog-Upload-URL: {$@grant}\r\n" : "";
+		body := J("{'error':{'code':{$code},'message':'{$message}','status':'{$status}'}}");
+		if(@raw <> Nil) {
+			body := @raw;
+		};
+		Answer(client, code, extra, body);
 	}
 
 	function : Header(headers : Map<String, String>, name : String) ~ String {
@@ -266,8 +314,14 @@ class GeminiHttpTest {
 		@session_name := name;
 
 		location := @upload_url ?? "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
+		if(@cut_head) {
+			client->WriteString("HTTP/1.1 200 Reply\r\nContent-Length: 0\r\nX-Goog-Upload-URL: {$location}\r\n");
+			client->Flush();
+			return;
+		};
 		extra := location->IsEmpty() ? "" : "X-Goog-Upload-URL: {$location}\r\n";
-		Answer(client, 200, extra, "");
+		reply := @start_error <> Nil ? J(@start_error) : "";
+		Answer(client, 200, extra, reply);
 	}
 
 	function : FinishSession(client : TCPSecureSocket, headers : Map<String, String>, data : Byte[]) ~ Nil {
@@ -290,14 +344,17 @@ class GeminiHttpTest {
 
 		file := JsonElement->New(JsonElement->JsonType->OBJECT);
 		file->Insert("name", "files/f1");
-		file->Insert("displayName", @session_name);
+		# @say stands in for the name, a server that echoes what it was sent
+		file->Insert("displayName", @say <> Nil ? @say : @session_name);
 		file->Insert("mimeType", @session_type);
 		file->Insert("sizeBytes", @session_size->ToString());
 		file->Insert("uri", "https://example/files/f1");
 		file->Insert("state", "ACTIVE");
 		reply := JsonElement->New(JsonElement->JsonType->OBJECT);
 		reply->Insert("file", file);
-		Answer(client, 200, "X-Goog-Upload-Status: final\r\n", reply->ToString());
+		body := @stored ?? reply->ToString();
+		extra := @stored_head ?? "";
+		Answer(client, 200, "{$extra}X-Goog-Upload-Status: final\r\n", body);
 	}
 
 	function : ResetUpload() ~ Nil {
@@ -305,11 +362,18 @@ class GeminiHttpTest {
 		@session_open := false;
 		@uploaded := Nil;
 		@start_code := 0;
+		@start_error := Nil;
 		@finalize_code := 0;
 		@upload_url := Nil;
 		@start_redirect := Nil;
 		@finalize_redirect := Nil;
 		@echo := false;
+		@head := Nil;
+		@say := Nil;
+		@raw := Nil;
+		@grant := Nil;
+		@stored := Nil;
+		@stored_head := Nil;
 	}
 
 	# a header of the index-th request, "" when it was not sent
@@ -387,6 +451,13 @@ class GeminiHttpTest {
 		};
 		@linger_ms := linger_ms;
 		@pinging := pinging;
+	}
+
+	# events whose body is declared to include `tail`, which is sent `after_ms` after the rest
+	function : PushLateTail(events : String, tail : String, after_ms : Int) ~ Nil {
+		PushEvents(events);
+		@tail_text := J(tail);
+		@tail_after_ms := after_ms;
 	}
 
 	function : PushEvents(events : String) ~ Nil {
@@ -575,11 +646,18 @@ class GeminiHttpTest {
 		TestCaching();
 		TestFiles();
 		TestUploadRefusals();
+		TestUploadEchoes();
+		TestShortGrants();
 		TestBatch();
 		TestFileSearch();
 		TestWebhooks();
 		TestInteractions();
 		TestInteractionStream();
+		TestInteractionFaults();
+		TestStreamShapes();
+		TestKeyInPieces();
+		TestCandidateKinds();
+		TestInteractionKinds();
 
 		File->Delete(cert);
 		File->Delete(key);
@@ -893,7 +971,8 @@ class GeminiHttpTest {
 		Reset();
 		Push(200, "{'candidates':[{'content':{'parts':'x'},'safetyRatings':7,'groundingMetadata':{'groundingChunks':[{}],'groundingSupports':[{}]},'citationMetadata':[]}, {'content':{'parts':[{'functionCall':{}},{'inlineData':{}},{'fileData':{}},7]}}, 'x']}");
 		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "test-key");
-		Check("odd shapes do not crash", candidates <> Nil & candidates->Size() = 3);
+		# a reply with members of the wrong kind is refused (as a streamed one is), and does not crash
+		Check("odd shapes do not crash", candidates <> Nil & candidates->Size() = 0 & EndPoint->GetLastError() <> Nil);
 
 		Reset();
 		Push(200, "{'unexpected':true}");
@@ -1013,6 +1092,30 @@ class GeminiHttpTest {
 		Has("the error is kept", EndPoint->GetLastError(), "overloaded");
 		Check("the turn is rolled back", chat->GetAllParts()->Size() = 0);
 
+		# an event named for an error fails the stream whatever its data says
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]},'finishReason':'STOP'}]}") +
+			"event: error\n" + Data("{'message':'Upstream generation failed'}"));
+		chat := Chat->New("gemini-3.8-flash", "test-key");
+		stream := chat->Stream(TextPart->New("hi"), "user");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		Check("an error event fails a content stream", stream <> Nil & stream->GetCandidate() = Nil);
+
+		# nor is one the end-of-stream signal, or nothing for want of data
+		ends := ["event: error\ndata: [DONE]\n\n", "event: error\n\n", "event: response.failed\ndata: {}\n\n"];
+		each(i : ends) {
+			Reset();
+			PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]},'finishReason':'STOP'}]}") + ends[i]);
+			chat := Chat->New("gemini-3.8-flash", "test-key");
+			stream := chat->Stream(TextPart->New("hi"), "user");
+			while(stream <> Nil & stream->HasNext()) {
+				stream->Next();
+			};
+			Check("a bare error event {$i} fails a content stream", stream <> Nil & stream->GetCandidate() = Nil);
+		};
+
 		# the finish reason arrives and then the connection is cut: with text in the
 		# last chunk and without
 		last := ["{'candidates':[{'content':{'parts':[{'text':'lo'}]},'finishReason':'STOP'}]}",
@@ -1061,6 +1164,35 @@ class GeminiHttpTest {
 			stream->Close();
 		};
 		Check("an early close drops the turn", chat->GetAllParts()->Size() = 0);
+
+		"-- a stream error that echoes the key"->PrintLine();
+		Reset();
+		PushEvents(Data("{'error':{'code':400,'message':'Invalid key test-secret-123','status':'INVALID_ARGUMENT'}}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-secret-123");
+		Check("it gives no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("the reason is kept", EndPoint->GetLastError(), "Invalid key [redacted]");
+		Check("without the key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
+
+		# a key with a backslash is escaped in the event, and must be found all the same
+		Reset();
+		PushEvents(Data("{'error':{'code':400,'message':'Invalid key gateway\\\\secret123','status':'INVALID_ARGUMENT'}}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "gateway\\secret123");
+		Check("it is refused", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("its reason is kept", EndPoint->GetLastError(), "Invalid key [redacted]");
+		Check("without the escaped key", EndPoint->GetLastError()->Find("secret123") < 0);
+
+		Reset();
+		PushEvents(Data("{'promptFeedback':{'blockReason':'Invalid key test-secret-123'}}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-secret-123");
+		Check("a blocked stream gives no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("its reason is masked", EndPoint->GetLastError(), "[redacted]");
+		Check("and holds no key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
+
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hel'}]}}]}") + Data("42") + Data("{'candidates':[{'content':{'parts':[{'text':'lo'}]},'finishReason':'STOP'}]}"));
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		Check("an event that is not an object gives no candidate", stream <> Nil & stream->GetCandidate() = Nil);
+		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
 	}
 
 	# which candidate a stream puts together, and when its reply is complete
@@ -1120,24 +1252,87 @@ class GeminiHttpTest {
 		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
 		Check("DONE then the end of the body: a candidate", stream <> Nil & stream->GetCandidate() <> Nil);
 
+		"-- an event the body ends in the middle of, after the finish reason"->PrintLine();
+		late_error := "event: error\ndata: {'error':{'message':'late failure'}}";
+		pending := ["err", "errcut", "errend", "plain", "ping", "bad", "badcut", "trunc"];
+		each(i : pending) {
+			kind := pending[i];
+			# "plain" is an event that is well formed and no event that may follow the end of a reply
+			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc") | kind->Equals("plain");
+			tail := "data: {'candidates':[]}\n";
+			if(kind->Equals("err")) {
+				tail := late_error + "\n";
+			}
+			else if(kind->Equals("errcut")) {
+				tail := late_error;
+			}
+			else if(kind->Equals("errend")) {
+				tail := late_error + "\n\n";
+			}
+			else if(kind->Equals("ping")) {
+				tail := "event: ping\ndata: {}\n";
+			}
+			else if(kind->Equals("bad")) {
+				tail := "data: {not json}\n";
+			}
+			else if(kind->Equals("badcut")) {
+				tail := "data: {not json}";
+			}
+			else if(kind->Equals("trunc")) {
+				tail := "data: {'candidates':\n";
+			};
+			Reset();
+			PushEvents(events + tail);
+			stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+			candidate := stream = Nil ? Nil : stream->GetCandidate();
+			if(fails) {
+				Check("finish reason, then {$kind}: no candidate", stream <> Nil & candidate = Nil);
+				Check("finish reason, then {$kind}: an error is set", EndPoint->GetLastError() <> Nil);
+			}
+			else {
+				Check("finish reason, then {$kind}: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+			};
+		};
+
 		"-- a body kept open after the finish reason"->PrintLine();
+		# a body declared longer than it is, the connection then held quiet for 3 s and closed: the
+		# body's end is waited for, however long that is within the read timeout, and it never comes
 		Reset();
-		PushOpenEvents(events, 100, 5000, false);
+		PushOpenEvents(events, 100, 3000, false);
 		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
 		timer := System.Time.Timer->New(true);
 		candidate := stream = Nil ? Nil : stream->GetCandidate();
 		elapsed := timer->GetElapsedTime();
-		Check("quiet after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
-		Check("quiet after the finish reason: not waited out", elapsed < 4.0);
+		Check("quiet after the finish reason, short of the length: no candidate", stream <> Nil & candidate = Nil);
+		Has("quiet after the finish reason, short of the length: says why", EndPoint->GetLastError(), "Content-Length");
+		Check("quiet after the finish reason, short of the length: the cut was waited for", elapsed > 2.5);
 
 		Reset();
-		PushOpenEvents(events, 100000, 5000, true);
+		PushOpenEvents(events, 100000, 3000, true);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		Check("keep-alive after the finish reason, short of the length: no candidate", stream <> Nil & candidate = Nil);
+
+		# the rest of a framed body, an error event in it, 2.6 s after the finish reason: seen
+		Reset();
+		PushLateTail(events, Data("{'error':{'message':'overloaded'}}"), 2600);
 		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
 		timer := System.Time.Timer->New(true);
 		candidate := stream = Nil ? Nil : stream->GetCandidate();
 		elapsed := timer->GetElapsedTime();
-		Check("keep-alive after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
-		Check("keep-alive after the finish reason: not waited out", elapsed < 4.0);
+		Check("an error event 2.6 s after the finish reason: no candidate", stream <> Nil & candidate = Nil);
+		Has("an error event 2.6 s after the finish reason: says so", EndPoint->GetLastError(), "overloaded");
+		Check("an error event 2.6 s after the finish reason: waited for", elapsed > 2.0);
+
+		# the same, a harmless comment: a slow but whole tail is a candidate
+		Reset();
+		PushLateTail(events, ": still here\n\n", 2600);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		timer := System.Time.Timer->New(true);
+		candidate := stream = Nil ? Nil : stream->GetCandidate();
+		elapsed := timer->GetElapsedTime();
+		Check("a slow, whole tail: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
+		Check("a slow, whole tail: waited for", elapsed > 2.0);
 
 		# a body that runs to the close is not read past the finish reason
 		Reset();
@@ -1148,6 +1343,7 @@ class GeminiHttpTest {
 		elapsed := timer->GetElapsedTime();
 		Check("no length, open after the finish reason: a candidate", candidate <> Nil & candidate->GetAllText()->Equals("Hello"));
 		Check("no length, open after the finish reason: no wait", elapsed < 1.5);
+		System.Concurrency.Thread->Sleep(4000);
 
 		Reset();
 		PushOpenEvents(events, -1, 0, false);
@@ -1161,6 +1357,69 @@ class GeminiHttpTest {
 		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
 		candidate := stream = Nil ? Nil : stream->GetCandidate();
 		Check("usage after the finish reason is kept", candidate <> Nil & candidate->GetUsage() <> Nil & candidate->GetUsage()->GetTotalTokens() = 5);
+	}
+
+	function : TestStreamShapes() ~ Nil {
+		"-- pieces a stream cannot read"->PrintLine();
+		parts := ["'candidates':{}", "'candidates':['x']", "'candidates':[{'content':'Hello'}]",
+			"'candidates':[{'content':{'parts':{}}}]", "'candidates':[{'content':{'parts':['x']}}]",
+			"'candidates':[{'content':{'parts':[{'text':{}}]}}]",
+			"'candidates':[{'content':{'parts':[{'inlineData':{'mimeType':'audio/pcm','data':'!!!'}}]}}]",
+			"'candidates':[{'content':{'parts':[{'functionCall':{'args':{}}}]}}]",
+			"'candidates':[{'content':{'parts':[{'fileData':{}}]}}]",
+			"'candidates':[{'content':{'parts':[{'file_data':{'mimeType':'audio/mp3'}}]}}]",
+			"'candidates':[{'content':{'parts':[{'text':7}]}}]",
+			"'candidates':[{'index':0,'finishReason':false}]",
+			"'candidates':[{'content':{'parts':[{'functionCall':{'name':'','args':{}}}]}}]",
+			"'candidates':[{'content':{'parts':[{'functionCall':{'name':'f','args':[]}}]}}]"];
+		done := Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'finishReason':'STOP'}]}");
+		each(i : parts) {
+			part := parts[i];
+			Reset();
+			PushEvents(Data("{{$part}}") + done);
+			EndPoint->SetLastError(Nil);
+			stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+			while(stream <> Nil & stream->HasNext()) {
+				stream->Next();
+			};
+			candidate := stream = Nil ? Nil : stream->GetCandidate();
+			Check("a piece that cannot be read fails the stream: {$i}", stream <> Nil & candidate = Nil & EndPoint->GetLastError() <> Nil);
+		};
+
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'parts':[{'text':'Hi'}]},'avgLogprobs':-0.5,'logprobsResult':{'logProbabilitySum':-1.0}}]}") + done);
+		scored_stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		while(scored_stream <> Nil & scored_stream->HasNext()) {
+			scored_stream->Next();
+		};
+		scored := scored_stream = Nil ? Nil : scored_stream->GetCandidate();
+		weighed := false;
+		if(scored <> Nil) {
+			weighed := scored->GetAvgLogprobs() < -0.4 & scored->GetLogprobs() <> Nil;
+		};
+		Check("a streamed candidate keeps its log probabilities", weighed);
+
+		# what a step starts with, its media and its annotations are part of the reply
+		Reset();
+		events := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output','content':[{'type':'text','text':'Hel'}]}}");
+		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lo'}}");
+		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text_annotation_delta','annotations':[{'type':'url_citation','url':'https://example.com/a'}]}}");
+		events += Data("{'event_type':'step.delta','index':0,'delta':{'type':'image','mime_type':'image/png','data':'aGk='}}");
+		events += Data("{'event_type':'step.stop','index':0}");
+		events += Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}");
+		PushEvents(events);
+		request := InteractionRequest->New(Model->GEMINI_3_8_FLASH())->SetInput("Weather?");
+		stream := Interaction->Stream(request, "test-key");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream = Nil ? Nil : stream->GetInteraction();
+		Check("a stream with media: a reply", reply <> Nil);
+		if(reply <> Nil) {
+			Same("the start's text is kept with the rest", reply->GetText(), "Hello");
+			Check("its annotation is kept", reply->GetCitations()->Size() = 1);
+			Check("its image is kept", reply->ToString()->Has("aGk="));
+		};
 	}
 
 	function : TestCounting() ~ Nil {
@@ -1281,14 +1540,59 @@ class GeminiHttpTest {
 
 	function : TestUploadRefusals() ~ Nil {
 		"-- uploads that fail"->PrintLine();
+
+		# a head that stops before its blank line may hold half an address: nothing is sent to it
+		ResetUpload();
+		@cut_head := true;
+		Fails("a head cut off", "Upload start failed", 1);
+		@cut_head := false;
+
+		# a header longer than a socket's line buffer: it was read as headers; a line that is no field
+		# (no colon) ended the program, then was skipped, and now fails the reply (the next check)
+		ResetUpload();
+		pad := String->New();
+		each(i : 3000) {
+			pad->Append("0123456789");
+		};
+		@head := "X-Pad: {$pad}\r\n";
+		long_file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		Check("an upload reads past a long header", long_file <> Nil);
+		ResetUpload();
+		@head := "X-Pad: {$pad}\r\nno colon here\r\n";
+		no_colon := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		Check("an upload whose reply has a header line with no colon fails", no_colon = Nil);
+		@head := "X-Pad: {$pad}\r\n";
+		Push(200, "{'files':[]}");
+		long_files := FileManager->List("test-key");
+		Check("and so does a request that only reads", long_files <> Nil);
+		@head := Nil;
+
 		ResetUpload();
 		@start_code := 403;
 		Fails("start refused", "Upload start failed: HTTP 403: PERMISSION_DENIED: uploads are not allowed", 1);
 		Same("it was a start request", Sent(0, "x-goog-upload-command"), "start");
 
 		ResetUpload();
+		@upload_url := "https://test-key.invalid/resume";
+		Fails("a refused host that names the key", "[redacted]", 1);
+		Check("it does not repeat that host", EndPoint->GetLastError()->Find("test-key") < 0);
+
+		ResetUpload();
 		@upload_url := "";
 		Fails("no upload URL", "the response has no x-goog-upload-url header", 1);
+
+		# the file is not sent after a start that says it failed
+		ResetUpload();
+		@start_error := "{'error':{'code':500,'message':'the start was not kept','status':'INTERNAL'}}";
+		Fails("a start that reports an error under a success status", "the start was not kept", 1);
+
+		ResetUpload();
+		@start_error := "{'error':";
+		Fails("a start answered with half a reply", "Upload start failed", 1);
+
+		ResetUpload();
+		@start_error := "[]";
+		Fails("a start answered with no object", "Upload start failed", 1);
 
 		ResetUpload();
 		@finalize_code := 400;
@@ -1306,6 +1610,121 @@ class GeminiHttpTest {
 		@start_code := 403;
 		Fails("a start error that echoes", "[redacted]", 1);
 		Check("it does not repeat the key", EndPoint->GetLastError()->Find("test-key") < 0);
+		Check("nor an upload address it never read", EndPoint->GetLastError()->Find("session-1") < 0);
+
+		# a gateway's upload address need not look like Google's
+		ResetUpload();
+		@grant := "https://localhost:{$@port}/sessions/private-grant-abcdef99";
+		@start_code := 403;
+		@say := "no such session {$@grant}";
+		Fails("a refused start that names its address", "[redacted]", 1);
+		Check("it does not repeat that address", EndPoint->GetLastError()->Find("private-grant") < 0);
+
+		# a refused start may name an address of any shape without ever sending it as a header
+		ResetUpload();
+		@start_code := 403;
+		@say := "Session refused: https://localhost:{$@port}/sessions/private-grant-abcdef99";
+		Fails("a refused start that only mentions its address", "Session refused: [redacted]", 1);
+		Check("it does not repeat what it mentioned", EndPoint->GetLastError()->Find("private-grant") < 0);
+		ResetUpload();
+		@start_code := 403;
+		# a path dressed up, and one with no leading slash
+		ResetUpload();
+		@start_code := 403;
+		@say := "Session refused: path=/sessions/private-grant-abcdef99 (sessions/private-grant-abcdef99) for image/png";
+		Fails("a refused start naming a dressed path", "Upload start failed", 1);
+		error := EndPoint->GetLastError();
+		Check("it loses both, and keeps a content type", error->Find("private-grant") < 0 & error->Find("image/png") > -1);
+		ResetUpload();
+		@start_code := 403;
+
+		# a body that is one JSON string, with the path's slashes written as escapes
+		@raw := "\"\\u002fsessions\\u002fprivate-grant-abcdef99\"";
+		Fails("a refusal that spells a path with escapes", "Upload start failed", 1);
+		Check("the path does not come through", EndPoint->GetLastError()->Find("private-grant") < 0);
+		ResetUpload();
+		@start_code := 403;
+
+		# a key that holds a backslash is found before an escape in it is read as one
+		ResetUpload();
+		@start_code := 403;
+		@raw := "{\"error\":{\"message\":\"Rejected ab\\\\ncd\"}}";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "ab\\ncd");
+		refused := EndPoint->GetLastError();
+		Check("a key holding a backslash is struck", file = Nil & refused->Find("Rejected") > -1 & refused->Find("cd") < 0);
+		ResetUpload();
+		@start_code := 403;
+
+		@say := "Session refused: /sessions/private-grant-abcdef99";
+		Fails("a refused start that mentions a path", "Session refused: [redacted]", 1);
+		Check("it does not repeat that path", EndPoint->GetLastError()->Find("private-grant") < 0);
+
+		# a gateway may put the grant in the path, and an error may hold the path alone
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/private-grant-abcdef99?upload_id=session-1&upload_protocol=resumable";
+		@finalize_code := 400;
+		@say := "no such session /upload/private-grant-abcdef99";
+		Fails("an error that holds only the path", "[redacted]", 2);
+		Check("it does not repeat the path", EndPoint->GetLastError()->Find("private-grant") < 0);
+
+		# a grant may be short, and a piece of the path may be all an error holds
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=q8Z7a2B&upload_protocol=resumable";
+		@finalize_code := 400;
+		@say := "Invalid grant q8Z7a2B";
+		Fails("an error that holds a short grant", "Invalid grant [redacted]", 2);
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/private-grant-abcdef99?upload_id=session-1&upload_protocol=resumable";
+		@finalize_code := 400;
+		@say := "no such grant private-grant-abcdef99 for the upload of files";
+		Fails("an error that holds a piece of the path", "no such grant [redacted] for the upload of files", 2);
+
+		# a reply that was accepted may echo the address too
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=grant-echoed-91&upload_protocol=resumable";
+		@say := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=grant-echoed-91&upload_protocol=resumable";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		echoed := file = Nil ? "grant-echoed-91" : file->GetDisplayName();
+		Check("a grant in an accepted reply is struck", echoed->Find("grant-echoed-91") < 0);
+
+		# a piece of the address alone
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=grant-echoed-91&upload_protocol=resumable";
+		@say := "grant-echoed-91";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		echoed := file = Nil ? "grant-echoed-91" : file->GetDisplayName();
+		Check("a grant alone in an accepted reply is struck", echoed->Find("grant-echoed-91") < 0);
+
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=abc123&upload_protocol=resumable";
+		@say := "abc123";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		echoed := file = Nil ? "abc123" : file->GetDisplayName();
+		Check("a short grant alone in an accepted reply is struck", echoed->Find("abc123") < 0);
+
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/q8Z7a2B?upload_id=session-1&upload_protocol=resumable";
+		@say := "q8Z7a2B";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		echoed := file = Nil ? "q8Z7a2B" : file->GetDisplayName();
+		Check("a short grant in the path is struck from an accepted reply", echoed->Find("q8Z7a2B") < 0);
+
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=abc%2Bdef123456&upload_protocol=resumable";
+		@say := "abc%2bdef123456";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", "test-key");
+		echoed := file = Nil ? "abc%2bdef123456" : file->GetDisplayName();
+		Check("a grant spelled another way is struck from an accepted reply", echoed->Find("def123456") < 0);
+
+		# an error may quote a grant decoded, or with its percent escapes written another way
+		grants := ["Invalid grant abc+def123456", "Invalid grant abc%2bdef123456", "Invalid grant abc%2Bdef123456"];
+		each(i : grants) {
+			ResetUpload();
+			@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=abc%2Bdef123456&upload_protocol=resumable";
+			@finalize_code := 400;
+			@say := grants[i];
+			Fails("an error that holds an encoded grant", "Invalid grant [redacted]", 2);
+		};
 
 		# each of these names this server, so bytes sent to it would be counted
 		session := "/upload/v1beta/files?upload_id=session-1&upload_protocol=resumable";
@@ -1355,6 +1774,512 @@ class GeminiHttpTest {
 		Has("and says why", EndPoint->GetLastError(), "No API key");
 	}
 
+	# an upload through the URL with 'extra' on its query, whose finalize reply is 'file'
+	function : Stored(extra : String, file : String, key : String) ~ GeminiFile {
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1{$extra}&upload_protocol=resumable";
+		@stored := J("{'file':" + file + "}");
+		return FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+	}
+
+	# the display name of such a reply holds nothing of 'secret'
+	function : Loses(name : String, extra : String, said : String, key : String, secret : String) ~ Nil {
+		file := Stored(extra, "{'name':'files/f1','displayName':'" + said + "'}", key);
+		shown := file = Nil ? Nil : file->GetDisplayName();
+		ok := shown <> Nil;
+		if(ok) {
+			ok := shown->Find(secret) < 0 & shown->Has("[redacted]");
+		};
+		Check(name, ok);
+		if(<>ok) {
+			shown := shown ?? "<Nil>";
+			"         got '{$shown}'"->PrintLine();
+		};
+	}
+
+	# a refused upload's error holds nothing of 'secret'
+	function : Refused(name : String, extra : String, said : String, start : Bool, key : String, secret : String) ~ Nil {
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1{$extra}&upload_protocol=resumable";
+		if(start) {
+			@start_code := 403;
+		}
+		else {
+			@finalize_code := 400;
+		};
+		@say := said;
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		error := EndPoint->GetLastError();
+		ok := file = Nil & error <> Nil;
+		if(ok) {
+			ok := error->Find(secret) < 0 & error->Has("[redacted]");
+		};
+		Check(name, ok);
+		if(<>ok) {
+			error := error ?? "<Nil>";
+			"         got '{$error}'"->PrintLine();
+		};
+	}
+
+	# the display name of an accepted upload, as the reply gave it
+	function : ShortName(url : String, said : String, key : String) ~ String {
+		ResetUpload();
+		@upload_url := url;
+		@stored := J("{'file':{'name':'files/f1','displayName':'" + said + "'}}");
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		return file = Nil ? Nil : file->GetDisplayName();
+	}
+
+	# the error of an upload that was refused: the start (403), the finalize (400), or a finalize that
+	# answers with an error of its own
+	function : ShortError(url : String, said : String, how : Int, key : String) ~ String {
+		ResetUpload();
+		@upload_url := url;
+		if(how = 0) {
+			@start_code := 403;
+			@say := said;
+			# a refused start may name the upload URL it would have given
+			@grant := url;
+		}
+		else if(how = 1) {
+			@finalize_code := 400;
+			@say := said;
+		}
+		else {
+			@stored := J("{'error':{'message':'" + said + "'}}");
+		};
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		if(file <> Nil) {
+			return Nil;
+		};
+		return EndPoint->GetLastError();
+	}
+
+	# a grant of one, two or three characters is no key: StrikeCredential leaves a value under four alone.
+	# It may stand in the upload URL's path, in its query, or in both, and it is struck from what the server
+	# says back wherever it stands as a word
+	function : TestShortGrants() ~ Nil {
+		"-- short grants in the path, the query and both"->PrintLine();
+		key := "scoped-key-123";
+		each(len : 3) {
+			size := len + 1;
+			pg := "k9j"->SubString(len + 1);
+			qg := "q7z"->SubString(len + 1);
+			each(place : 3) {
+				path := place = 1 ? "/upload/v1beta/files" : "/upload/{$pg}";
+				extra := place = 0 ? "" : "&token={$qg}";
+				secrets := Vector->New()<String>;
+				if(place <> 1) {
+					secrets->AddBack(pg);
+				};
+				if(place <> 0) {
+					secrets->AddBack(qg);
+				};
+				url := "https://localhost:{$@port}{$path}?upload_id=session-1{$extra}&upload_protocol=resumable";
+				where := ["the path", "the query", "the path and the query"][place];
+				words := "";
+				each(i : secrets) {
+					words += " " + secrets->Get(i) + " ";
+				};
+
+				# the display name of an accepted reply: the grants in a sentence, and each alone
+				shown := ShortName(url, "session" + words + "accepted", key);
+				ok := shown <> Nil & shown->Has("[redacted]");
+				each(i : secrets) {
+					if(ok) {
+						ok := shown->Find(secrets->Get(i)) < 0;
+					};
+				};
+				Check("{$size} characters in {$where}: in a display name", ok);
+				if(<>ok) {
+					shown := shown ?? "<Nil>";
+					"         got '{$shown}'"->PrintLine();
+				};
+
+				each(i : secrets) {
+					alone := secrets->Get(i);
+					shown := ShortName(url, alone, key);
+					Check("{$size} characters in {$where}: a display name that is the grant alone", shown <> Nil & shown->Find(alone) < 0 & shown->Has("[redacted]"));
+				};
+
+				# the words of a refused start, of a refused finalize, and of an error the finalize answered with
+				each(how : 3) {
+					error := ShortError(url, "Invalid grant" + words + "for the upload", how, key);
+					ok := error <> Nil & error->Has("[redacted]");
+					each(i : secrets) {
+						if(ok) {
+							ok := error->Find(secrets->Get(i)) < 0;
+						};
+					};
+					Check("{$size} characters in {$where}: in a refusal ({$how})", ok);
+					if(<>ok) {
+						error := error ?? "<Nil>";
+						"         got '{$error}'"->PrintLine();
+					};
+				};
+
+				# words that only hold a grant are kept
+				kept := "aa" + secrets->Get(0) + " " + secrets->Get(0) + "bb x" + secrets->Get(0) + "9";
+				shown := ShortName(url, kept, key);
+				Check("{$size} characters in {$where}: words that hold it are kept", shown <> Nil & shown->Equals(kept));
+			};
+		};
+	}
+
+	function : TestUploadEchoes() ~ Nil {
+		"-- uploads whose replies echo a secret"->PrintLine();
+		key := "scoped-key-123";
+
+		Loses("a short key", "", "abc123", "abc123", "abc123");
+		Loses("a percent encoded key", "", "scoped%2Dkey%2D123", key, "key%2D123");
+		Loses("a key escaped once more", "", "scoped\\\\u002dkey\\\\u002d123", key, "u002dkey");
+		Loses("a percent encoded grant", "&token=GrantABC123", "Grant%41BC123", key, "BC123");
+		Loses("a twice encoded grant", "&token=GrantABC123", "Grant%2541BC123", key, "BC123");
+		Loses("a grant of three characters", "&token=q7z", "q7z", key, "q7z");
+		Loses("a token with no name", "&abc123", "abc123", key, "abc123");
+		Loses("a grant that is a query name", "&GrantABC123=1", "GrantABC123", key, "GrantABC123");
+		Loses("a grant in upload_protocol's place", "&upload_protocol=secretgrant7", "secretgrant7", key, "secretgrant7");
+		Loses("a session this code was never told", "", "https://gateway.example/resume?upload_id=NewGrant999", key, "NewGrant999");
+
+		file := Stored("&token=123456789", "{'name':'files/f1','displayName':'d','sizeBytes':123456789}", key);
+		Check("a grant of digits that comes back as a number", file <> Nil & file->GetSizeBytes() <> Nil &
+			file->GetSizeBytes()->Find("123456789") < 0);
+
+		file := Stored("", "{'name':'scoped-key-','displayName':'123'}", key);
+		joined := "";
+		if(file <> Nil) {
+			left := file->GetName() ?? "";
+			right := file->GetDisplayName() ?? "";
+			joined := left + right;
+		};
+		Check("a key in halves in two fields", file <> Nil & joined->Find("scoped-key-") < 0 & joined->Has("[redacted]"));
+
+		ResetUpload();
+		@upload_url := "https://localhost:{$@port}/upload/v1beta/files?upload_id=session-1&token=GrantABC123&upload_protocol=resumable";
+		@stored := J("{'file':{'GrantABC123':'value'}}");
+		raw := EndPoint->UploadResumable("/upload/v1beta/files", JsonParser->TextToElement(J("{'file':{'display_name':'t'}}")),
+			"secret"->ToByteArray(), "text/plain", key);
+		Check("a grant in a member name", raw <> Nil & raw->ToString()->Find("GrantABC123") < 0 & raw->ToString()->Has("[redacted]"));
+
+		# the finalize reply names another session than the one the bytes were sent to
+		ResetUpload();
+		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-77\r\n";
+		@say := "rotated-grant-77";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		Check("a replacement grant", file <> Nil & file->GetDisplayName()->Find("rotated") < 0);
+
+		# and when that reply is an error, it is masked where it is printed as well
+		ResetUpload();
+		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-77\r\n";
+		@stored := J("{'error':{'message':'Invalid session rotated-grant-77'}}");
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		Check("a replacement grant in an error", file = Nil & EndPoint->GetLastError()->Find("rotated") < 0);
+
+		# the header may come twice: each grant it names is struck
+		ResetUpload();
+		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-77\r\n" +
+			"X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-88\r\n";
+		@stored := J("{'error':{'message':'Invalid session rotated-grant-77 and rotated-grant-88'}}");
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		Check("two replacement grants in an error", file = Nil & EndPoint->GetLastError()->Find("rotated") < 0);
+
+		# a three character grant inside a longer text, and words that only hold it
+		Loses("a short grant within text", "&token=q7z", "session q7z accepted", key, "q7z");
+		file := Stored("&token=q7z", "{'name':'files/f1','displayName':'aq7z q7zb xq7z9'}", key);
+		Check("words that hold a short grant are kept", file <> Nil & file->GetDisplayName()->Equals("aq7z q7zb xq7z9"));
+
+		# a refused start that names two upload URLs: neither grant is shown
+		ResetUpload();
+		@start_code := 403;
+		@grant := "https://localhost:{$@port}/upload?upload_id=first-grant-123\r\nX-Goog-Upload-URL: https://localhost:{$@port}/upload?upload_id=second-grant-456";
+		@say := "Invalid sessions first-grant-123 and second-grant-456";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		said := EndPoint->GetLastError();
+		Check("two grants in a refused start", file = Nil & said <> Nil & said->Find("first-grant") < 0 & said->Find("second-grant") < 0);
+
+		# an unexpected reply is cut short only after the renamed grant is masked
+		ResetUpload();
+		@stored_head := "X-Goog-Upload-URL: https://localhost:{$@port}/upload/v1beta/files?upload_id=rotated-grant-0123456789\r\n";
+		@stored := "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx rotated-grant-0123456789\"";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		said := EndPoint->GetLastError();
+		Check("a renamed grant where a reply is cut", file = Nil & said <> Nil & said->Has("Unexpected response") & said->Find("rotat") < 0);
+
+		# a short grant the reply itself writes with percent escapes
+		Loses("an encoded short grant in a reply", "&token=q7z", "session q%37z accepted", key, "q%37z");
+
+		# a three character grant written with percent escapes
+		Loses("an encoded short grant", "&token=%71%37%7A", "session q7z accepted", key, "q7z");
+		Refused("an encoded short grant in an error", "&token=%71%37%7A", "Invalid session q7z", false, key, "q7z");
+
+		# an ordinary reply that uses the protocol's words comes through as it is
+		file := Stored("", "{'name':'files/f1','displayName':'resumable upload of files v1beta, 100% done.txt','sizeBytes':'6'," +
+			"'uri':'https://generativelanguage.googleapis.com/v1beta/files/f1','state':'ACTIVE'}", key);
+		Check("an ordinary reply: a file", file <> Nil);
+		if(file <> Nil) {
+			Same("an ordinary reply: the name", file->GetName(), "files/f1");
+			Same("an ordinary reply: the display name", file->GetDisplayName(), "resumable upload of files v1beta, 100% done.txt");
+			Same("an ordinary reply: the uri", file->GetUri(), "https://generativelanguage.googleapis.com/v1beta/files/f1");
+			Same("an ordinary reply: the size", file->GetSizeBytes(), "6");
+		};
+
+		Refused("a named token in a refused start", "", "invalid token token=GrantABC123", true, key, "GrantABC123");
+		Refused("a twice encoded key", "", "Rejected scoped%252Dkey%252D123", false, key, "key%25");
+		Refused("a twice encoded grant", "&token=GrantABC123", "Invalid grant Grant%2541BC123", false, key, "BC123");
+		Refused("a grant of three characters in an error", "&token=q7z", "Invalid grant q7z.", false, key, "q7z");
+		Refused("a grant that is a query name, in an error", "&GrantABC123=x", "Invalid grant GrantABC123", false, key, "GrantABC123");
+		Refused("a token with no name, in an error", "&abc123", "Invalid grant abc123", false, key, "abc123");
+
+		ResetUpload();
+		@upload_url := "https://scoped%2Dkey%2D123.invalid/resume";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		error := EndPoint->GetLastError();
+		Check("a refused host that spells the key with percents", file = Nil & error->Has("refusing the upload URL") &
+			error->Find("key%2D123") < 0 & error->Find(key) < 0);
+
+		ResetUpload();
+		@upload_url := "https://GrantABC123.sessions.invalid/resume";
+		file := FileManager->Upload("t", "secret"->ToByteArray(), "text/plain", key);
+		error := EndPoint->GetLastError();
+		Check("a refused host that is itself a grant", file = Nil & error->Has("sessions.invalid") &
+			error->Find("GrantABC123") < 0);
+		ResetUpload();
+	}
+
+	# whether a streamed reply made of these events is handed out
+	function : Reply(events : String) ~ Candidate {
+		Reset();
+		PushEvents(events);
+		stream := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-key");
+		return stream = Nil ? Nil : stream->GetCandidate();
+	}
+
+	function : TestCandidateKinds() ~ Nil {
+		"-- a streamed reply's fields of the wrong kind"->PrintLine();
+		done := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'Hi'}]},'finishReason':'STOP'}],'responseId':'r1'}");
+
+		# pieces of two responses are not one reply
+		Check("a reply of two responses", Reply(Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'First'}]}}]}") +
+			Data("{'responseId':'r2','candidates':[{'index':0,'content':{'parts':[{'text':'Second'}]},'finishReason':'STOP'}]}")) = Nil);
+		Check("a reply of two responses with an empty ID between", Reply(Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'First'}]}}]}") + Data("{'responseId':''}") +
+			Data("{'responseId':'r2','candidates':[{'index':0,'content':{'parts':[{'text':'Second'}]},'finishReason':'STOP'}]}")) = Nil);
+		Check("and one of a single response", Reply(Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'First'}]}}]}") +
+			Data("{'responseId':'r1','candidates':[{'index':0,'content':{'parts':[{'text':'Second'}]},'finishReason':'STOP'}]}")) <> Nil);
+
+		# parts
+		parts := ["{'thought':'true','text':'a'}", "{'text':'a','thoughtSignature':7}", "{'text':'a','thought_signature':{}}",
+			"{'text':'a','functionCall':{'name':'f','args':{}}}",
+			"{'inlineData':{'mimeType':'a/b','data':'aGk='},'functionCall':{'name':'f'}}",
+			"{'inlineData':{'mimeType':123,'data':'aGk='}}", "{'inline_data':{'mime_type':[],'data':'aGk='}}",
+			"{'inlineData':{'mimeType':'a/b','data':7}}",
+			"{'fileData':{'fileUri':7}}", "{'fileData':{'fileUri':''}}", "{'fileData':{'fileUri':'u','mimeType':1}}",
+			"{'fileData':true}",
+			"{'functionCall':{'name':'f','id':7}}", "{'functionResponse':{'name':7,'response':{}}}",
+			"{'functionResponse':{'name':'','response':{}}}", "{'functionResponse':{'name':'f','response':'x'}}",
+			"{'functionResponse':{'name':'f','id':{},'response':{}}}", "{'functionResponse':true}",
+			"{'executableCode':{}}", "{'executableCode':{'code':7}}", "{'codeExecutionResult':true}",
+			"{'codeExecutionResult':{'output':'1'}}", "{'code_execution_result':{'outcome':1}}"];
+		each(i : parts) {
+			part := parts[i];
+			candidate := Reply(Data("{'candidates':[{'content':{'parts':[" + part + "]}}]}") + done);
+			Check("a part that cannot be read fails the stream: {$i}", candidate = Nil);
+		};
+
+		# what is said beside the parts
+		chunks := ["'candidates':[{'content':{'role':7}}]", "'candidates':[{'content':{'role':'user'}}]",
+			"'responseId':7", "'modelVersion':{}", "'usageMetadata':5", "'usageMetadata':{'totalTokenCount':{}}",
+			"'usageMetadata':{'promptTokenCount':'many'}", "'usageMetadata':{'serviceTier':1}",
+			"'candidates':[{'index':'0'}]", "'candidates':[{'index':0.5}]", "'candidates':[{'index':true}]",
+			"'candidates':[{'index':-1}]", "'candidates':[{'content':{'parts':[{'text':'a'}]}},{'content':{'parts':[{'text':'b'}]}}]",
+			"'candidates':[{'finishMessage':7}]", "'candidates':[{'finishReason':'MAX_TOKENS'}]",
+			"'candidates':[{'safetyRatings':{}}]", "'candidates':[{'safetyRatings':['x']}]",
+			"'candidates':[{'safetyRatings':[{'category':1}]}]",
+			"'candidates':[{'citationMetadata':[]}]", "'candidates':[{'citationMetadata':{'citationSources':{}}}]",
+			"'candidates':[{'citationMetadata':{'citationSources':[7]}}]",
+			"'candidates':[{'citationMetadata':{'citationSources':[{'startIndex':'a'}]}}]",
+			"'candidates':[{'citationMetadata':{'citationSources':[{'uri':7}]}}]",
+			"'candidates':[{'groundingMetadata':[]}]", "'candidates':[{'groundingMetadata':{'groundingChunks':{}}}]",
+			"'candidates':[{'groundingMetadata':{'groundingChunks':[{'web':'x'}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingChunks':[{'web':{'uri':7}}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'segment':7}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'segment':{'text':7}}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':['0']}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':[0.5]}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':[1e30]}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':[-1]}]}}]",
+			"'candidates':[{'groundingMetadata':{'groundingSupports':[{'groundingChunkIndices':[18446744073709551616]}]}}]",
+			"'usageMetadata':{'promptTokenCount':5.5}", "'usageMetadata':{'totalTokenCount':-1}", "'usageMetadata':{'candidatesTokenCount':1e30}",
+			"'candidates':[{'index':1e30}]",
+			"'candidates':[{'groundingMetadata':{'webSearchQueries':[7]}}]",
+			"'candidates':[{'groundingMetadata':{'webSearchQueries':'q'}}]",
+			"'candidates':[{'groundingMetadata':{'searchEntryPoint':{'renderedContent':7}}}]",
+			"'candidates':[{'urlContextMetadata':{'urlMetadata':{}}}]",
+			"'candidates':[{'urlContextMetadata':{'urlMetadata':[{'retrievedUrl':7}]}}]",
+			"'candidates':[{'url_context_metadata':7}]"];
+		each(i : chunks) {
+			chunk := chunks[i];
+			# after a reply that has its role and its reason, then on its own before one
+			events := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'a'}]},'finishReason':'STOP'}]}");
+			candidate := Reply(events + Data("{{$chunk}}"));
+			Check("a field that cannot be read fails the stream: {$i}", candidate = Nil);
+		};
+
+		Check("an unspecified finish reason does not end a reply",
+			Reply(Data("{'candidates':[{'finishReason':'FINISH_REASON_UNSPECIFIED'}]}")) = Nil);
+
+		# what a provider does send
+		accepted := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'a','thought':false,'thoughtSignature':null}]},'finishReason':'FINISH_REASON_UNSPECIFIED','index':null}],'usageMetadata':null}");
+		accepted += Data("{'usageMetadata':{'promptTokenCount':'3','totalTokenCount':4,'promptTokensDetails':[{'modality':'TEXT'}]}}");
+		accepted += Data("{'candidates':[{'content':{'parts':[{'executableCode':{'language':'PYTHON','code':'print(1)'}},{'codeExecutionResult':{'outcome':'OUTCOME_OK'}},{'text':'','thoughtSignature':'s'}]},'safetyRatings':[{'category':'c','blocked':true}],'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':2,'uri':'u'}]},'groundingMetadata':{'groundingChunks':[{'web':{'uri':'u','title':'t'}},{'other':{}}],'groundingSupports':[{'segment':{'endIndex':2,'text':'a'},'groundingChunkIndices':[0],'confidenceScores':[0.5]}],'webSearchQueries':['q'],'searchEntryPoint':{'renderedContent':'h'}},'url_context_metadata':{'url_metadata':[{'retrieved_url':'u','url_retrieval_status':'OK'}]},'finishReason':'STOP','finishMessage':null,'index':0},{'index':1,'content':{'parts':[{'text':'other'}]}}]}");
+		accepted += Data("{'candidates':[{'finishReason':'STOP','safetyRatings':null}]}");
+		candidate := Reply(accepted);
+		Check("what a provider sends is read", candidate <> Nil);
+
+		# whole numbers, as they are written: 7.0, 7e0 and a count larger than a Float holds exactly
+		numbers := ["'candidates':[{'index':0.0}]", "'candidates':[{'groundingMetadata':{'groundingChunks':[{},{},{}],'groundingSupports':[{'groundingChunkIndices':[0,1.0,2e0]}]}}]",
+			"'usageMetadata':{'promptTokenCount':7.0}", "'usageMetadata':{'totalTokenCount':9007199254740993}"];
+		each(i : numbers) {
+			chunk := numbers[i];
+			whole := Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'a'}]}}]}") + Data("{{$chunk}}") + Data("{'candidates':[{'finishReason':'STOP'}]}");
+			Check("a number written as a whole number is read: {$i}", Reply(whole) <> Nil);
+		};
+		if(candidate <> Nil) {
+			Check("with its sources", candidate->GetCitations()->Size() = 1 & candidate->GetGroundingChunks()->Size() = 2);
+			Check("its safety ratings kept past a null", candidate->GetSafetyRatings() <> Nil);
+			Check("and the URLs read under the other spelling", candidate->GetUrlRetrievals()->Size() = 1);
+		};
+		Check("a candidate stopped by a filter has no content", Reply(Data("{'candidates':[{'finishReason':'SAFETY'}]}")) <> Nil);
+	}
+
+	# the step.stop events for every step these events started and did not stop: an interaction that
+	# completes with a step still open may have lost its end, so a stream that is whole stops its steps
+	function : Stopped(events : String) ~ String {
+		stops := "";
+		at := events->Find("'step.start','index':");
+		while(at > -1) {
+			from_at := at + 21;
+			digits := "";
+			while(from_at < events->Size() & events->Get(from_at) >= '0' & events->Get(from_at) <= '9') {
+				digits->Append(events->Get(from_at));
+				from_at += 1;
+			};
+			if(digits->Size() > 0 & events->Find("'step.stop','index':{$digits}}") < 0) {
+				stops += Data("{'event_type':'step.stop','index':{$digits}}");
+			};
+			at := events->Find(from_at, "'step.start','index':");
+		};
+
+		return stops;
+	}
+
+	# a streamed interaction made of these events and a completed one with 'completed'
+	function : Interacted(events : String, completed : String) ~ Interaction {
+		Reset();
+		PushEvents(events + Stopped(events) + Data("{'event_type':'interaction.completed','interaction':" + completed + "}"));
+		request := InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+		stream := Interaction->Stream(request, "test-key");
+		return stream = Nil ? Nil : stream->GetInteraction();
+	}
+
+	function : Start(index : Int, step : String) ~ String {
+		return Data("{'event_type':'step.start','index':{$index},'step':" + step + "}");
+	}
+
+	function : Delta(index : Int, delta : String) ~ String {
+		return Data("{'event_type':'step.delta','index':{$index},'delta':" + delta + "}");
+	}
+
+	function : TestInteractionKinds() ~ Nil {
+		"-- a streamed interaction's fields of the wrong kind"->PrintLine();
+		done := "{'id':'i1','status':'completed'}";
+		output := Start(0, "{'type':'model_output'}");
+		thought := Start(0, "{'type':'thought'}");
+		call := Start(0, "{'type':'function_call','id':'s1','name':'f','arguments':{}}");
+
+		ends := ["{'id':'i1','status':'failed'}", "{'status':'cancelled'}", "{'status':'in_progress'}", "{'status':7}",
+			"{'id':7,'status':'completed'}", "{'model':{},'status':'completed'}", "{'status':'completed','usage':[]}",
+			"{'status':'completed','usage':{'total_tokens':'x'}}", "{'status':'completed','steps':{}}",
+			"{'status':'completed','steps':[7]}", "{'status':'completed','steps':[{'type':'function_call','name':'f'}]}",
+			"{'status':'completed','steps':[{'type':'model_output','content':{}}]}"];
+		each(i : ends) {
+			Check("a completed event that cannot be read: {$i}", Interacted("", ends[i]) = Nil);
+		};
+		Interacted("", "{'status':'failed','error':{'message':'it broke'}}");
+		Has("a failed interaction says why", EndPoint->GetLastError(), "status 'failed': it broke");
+
+		cases := Vector->New()<String>;
+		cases->AddBack(Start(0, "{'type':7}"));
+		cases->AddBack(Start(0, "{'type':''}"));
+		cases->AddBack(Start(0, "{'type':'model_output','content':{}}"));
+		cases->AddBack(Start(0, "{'type':'model_output','content':[7]}"));
+		cases->AddBack(Start(0, "{'type':'model_output','content':[{}]}"));
+		cases->AddBack(Start(0, "{'type':'model_output','content':[{'text':false}]}"));
+		cases->AddBack(Start(0, "{'type':'thought','summary':{}}"));
+		cases->AddBack(Start(0, "{'type':'thought','signature':7}"));
+		cases->AddBack(Start(0, "{'type':'model_output','content':[{'type':'text','annotations':{}}]}"));
+		cases->AddBack(output + output);
+		cases->AddBack(Data("{'event_type':'step.start','index':0.5,'step':{'type':'model_output'}}"));
+		cases->AddBack(Data("{'event_type':'step.start','index':-1,'step':{'type':'model_output'}}"));
+		cases->AddBack(Data("{'event_type':'step.stop','index':0}"));
+		cases->AddBack(output + Data("{'event_type':'step.stop','index':1}"));
+		cases->AddBack(output + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'step.stop','index':0}"));
+		cases->AddBack(output + Data("{'event_type':'step.stop','index':'0'}"));
+		cases->AddBack(output + Data("{'event_type':'step.stop','index':0}") + Delta(0, "{'type':'text','text':'late'}"));
+		cases->AddBack(output + Delta(0, "{'type':7}"));
+		cases->AddBack(output + Delta(0, "{'type':''}"));
+		cases->AddBack(output + Delta(0, "{'type':'image'}"));
+		cases->AddBack(output + Delta(0, "{'type':'audio','data':7}"));
+		cases->AddBack(output + Delta(0, "{'type':'document','uri':null}"));
+		cases->AddBack(call + Delta(0, "{'type':'image','data':'aGk='}"));
+		cases->AddBack(output + Delta(0, "{'type':'text_annotation_delta','annotations':{}}"));
+		cases->AddBack(output + Delta(0, "{'type':'text_annotation_delta','annotations':[7]}"));
+		cases->AddBack(output + Delta(0, "{'type':'text_annotation_delta','annotations':[{'url':7}]}"));
+		cases->AddBack(thought + Delta(0, "{'type':'thought_summary','content':{'type':7,'text':'x'}}"));
+		cases->AddBack(thought + Delta(0, "{'type':'thought_summary','content':{'type':'image'}}"));
+		cases->AddBack(Start(0, "{'type':'google_search_call'}") + Delta(0, "{'type':'arguments_delta','arguments':'{'}"));
+		cases->AddBack(Data("{'event_type':7}"));
+		cases->AddBack(Data("{'delta':{'type':'text','text':'lost'}}"));
+		cases->AddBack(Data("{'event_type':'interaction.created','interaction':7}"));
+		cases->AddBack(Data("{'event_type':'interaction.created','interaction':{'id':7}}"));
+		cases->AddBack(Data("{'event_type':'interaction.created','interaction':{'id':'other'}}"));
+		each(i : cases) {
+			Check("an event that cannot be read: {$i}", Interacted(cases->Get(i), done) = Nil);
+		};
+
+		reply := Interacted("", "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'final'}]},{'type':'function_call','id':'s1','name':'f','arguments':{'a':1}}]}");
+		Check("steps listed only at the end are the reply", reply <> Nil & reply->GetText()->Equals("final") &
+			reply->GetFunctionCalls()->Size() = 1);
+
+		events := Data("{'event_type':'interaction.created','interaction':{'id':'i1'}}") + Data("{}") +
+			Data("{'event_type':'interaction.status_update','status':'in_progress'}");
+		events += Start(0, "{'type':'function_call','id':'s1','name':'f','arguments':{}}");
+		events += Delta(0, "{'type':'thought_signature','signature':'callsig'}");
+		events += Data("{'event_type':'step.stop','index':0}");
+		events += Start(2, "{'type':'google_search_call','id':'g1'}");
+		events += Delta(2, "{'type':'arguments_delta','arguments':'{\\'queries\\':[]}'}");
+		events += Start(1, "{'type':'model_output'}");
+		events += Delta(1, "{'type':'image','mime_type':'image/png','data':'aGk='}");
+		events += Delta(1, "{'type':'text_annotation_delta','annotations':[{'type':'url_citation','url':'u'}]}");
+		events += Delta(1, "{'type':'new_kind_of_delta'}");
+		events += Delta(1, "{'type':'thought_signature','signature':'outsig'}");
+		events += Delta(1, "{'type':'audio','data':''}");
+		reply := Interacted(events, "{'status':'requires_action','usage':{'total_tokens':'8'}}");
+		Check("what a provider may send is read", reply <> Nil);
+		if(reply <> Nil) {
+			steps := reply->GetJson()->ToString();
+			Check("a call's signature is kept", steps->Has("callsig"));
+			Check("so is one sent to the output", steps->Has("outsig"));
+			Check("its empty arguments are its arguments", reply->GetFunctionCalls()->Size() = 1 &
+				reply->GetFunctionCalls()->Get(0)->GetArgs() <> Nil);
+			Check("a tool step keeps the arguments streamed to it", steps->Has("queries"));
+			Check("an annotation beside media alone is kept", reply->GetCitations()->Size() = 1);
+		};
+		Check("an incomplete interaction is handed out", Interacted(output, "{'status':'incomplete'}") <> Nil);
+		Check("one that gives no status says nothing of how it ended and fails", Interacted(output, "{}") = Nil);
+		Check("so does one with a status nobody defined", Interacted(output, "{'status':'bogus'}") = Nil);
+		Check("and a step.stop that says nothing of where it is", Interacted(output + Data("{'event_type':'step.stop'}"), "{'status':'completed'}") = Nil);
+	}
+
 	function : TestBatch() ~ Nil {
 		"-- batches"->PrintLine();
 		Reset();
@@ -1395,6 +2320,111 @@ class GeminiHttpTest {
 			Has("with its error", batch->GetError(), "the batch broke");
 		};
 
+		"-- errors that echo the key"->PrintLine();
+		secret := "test-secret-123456";
+		Reset();
+		Push(200, "{'name':'batches/b4','done':true,'error':{'message':'Invalid key test-secret-123456'}}");
+		batch := GeminiBatch->Get("b4", secret);
+		failure := batch <> Nil ? batch->GetError() : Nil;
+		Check("a batch error is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		Reset();
+		Push(200, "{'name':'batches/b5','done':true,'response':{'inlinedResponses':{'inlinedResponses':[{'error':{'message':'Invalid key test-secret-123456'}}]}}}");
+		batch := GeminiBatch->Get("b5", secret);
+		failure := batch <> Nil ? batch->GetResponseError(0) : Nil;
+		Check("a request's error in a batch is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		Reset();
+		Push(200, "{'name':'operations/op9','done':true,'error':{'message':'Invalid key test-secret-123456'}}");
+		failed := GeminiOperation->Get("operations/op9", secret);
+		failure := failed <> Nil ? failed->GetError() : Nil;
+		Check("an operation error is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		Reset();
+		Push(200, "{'name':'batches/b6','done':true,'error':{'test-secret-123456':'Invalid credential'}}");
+		batch := GeminiBatch->Get("b6", secret);
+		failure := batch <> Nil ? batch->GetError() : Nil;
+		Check("a key used as a name is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		Reset();
+		Push(200, "{'promptFeedback':{'blockReason':'Invalid key test-secret-123456'}}");
+		blocked := Model->GenerateContent("gemini-3.8-flash", User("hi"), secret);
+		failure := EndPoint->GetLastError();
+		Check("a block reason is masked", failure <> Nil & failure->Has("[redacted]") & failure->Find(secret) < 0);
+
+		# downloaded results are lines of their own, and one may spell the key with an escape
+		Reset();
+		escaped := "gateway\\secret123";
+		Push(200, "{'name':'batches/b7','done':true,'response':{'responsesFile':'files/out7'}}");
+		Push(200, "{'key':'r1','error':{'message':'Invalid key gateway\\\\secret123'}}\n{'key':'r2','note':'test-secret-123456'}");
+		batch := GeminiBatch->Get("b7", escaped);
+		text := batch <> Nil ? batch->DownloadResponses(escaped) : Nil;
+		Check("downloaded results are masked", text <> Nil & text->Has("[redacted]") & text->Find("secret123") < 0);
+		Check("and keep their other lines", text <> Nil & text->Has("test-secret-123456"));
+
+		Reset();
+		Push(200, "{'name':'batches/b8','done':true,'response':{'responsesFile':'files/out8'}}");
+		Push(200, "{'key':'r1','error':{'message':'Invalid key test-secret-123456'}}");
+		batch := GeminiBatch->Get("b8", secret);
+		text := batch <> Nil ? batch->DownloadResponses(secret) : Nil;
+		Check("a downloaded error is masked", text <> Nil & text->Has("[redacted]") & text->Find(secret) < 0);
+
+		# a downloaded reply is read joined too
+		Reset();
+		Push(200, "{'name':'batches/b9','done':true,'response':{'responsesFile':'files/out9'}}");
+		Push(200, "{'key':'r1','response':{'candidates':[{'content':{'parts':[{'text':'test-secret-'},{'text':'123456'}]}}]}}");
+		batch := GeminiBatch->Get("b9", secret);
+		text := batch <> Nil ? batch->DownloadResponses(secret) : Nil;
+		Check("halves of a key in a downloaded reply are struck", text <> Nil & text->Has("[redacted]") & <>text->Has("123456"));
+
+		# an error with no message is printed as it is written, escapes and all
+		Reset();
+		Push(400, "{'error':{'details':'gateway\\\\secret123'}}");
+		Check("it is refused", Model->Get("gemini-3.8-flash", escaped) = Nil);
+		Has("its details are kept", EndPoint->GetLastError(), "400");
+		Check("without the escaped key", EndPoint->GetLastError()->Find("secret123") < 0);
+
+		# a gateway's key may be short
+		Reset();
+		Push(400, "{'error':{'message':'Rejected credential a7Z9!q','status':'UNAUTHENTICATED'}}");
+		Check("it is refused", Model->Get("gemini-3.8-flash", "a7Z9!q") = Nil);
+		Has("a short key is masked in an error", EndPoint->GetLastError(), "[redacted]");
+		Check("and is not kept", EndPoint->GetLastError()->Find("a7Z9!q") < 0);
+
+		Reset();
+		Push(200, "{'promptFeedback':{'blockReason':'Invalid key a7Z9!q'}}");
+		blocked := Model->GenerateContent("gemini-3.8-flash", User("hi"), "a7Z9!q");
+		failure := EndPoint->GetLastError();
+		Check("and in a block reason", failure <> Nil & failure->Has("[redacted]") & failure->Find("a7Z9!q") < 0);
+
+		Reset();
+		Push(200, TextReply("the word test stays"));
+		kept := Model->GenerateContent("gemini-3.8-flash", User("hi"), "test");
+		said := kept <> Nil & kept->Size() > 0 ? kept->Get(0)->GetAllText() : "";
+		Check("a short key leaves a reply's words alone", said->Has("the word test stays"));
+
+		Reset();
+		Push(200, "{'name':'batches/b9','done':true,'response':{'responsesFile':'files/out9'}}");
+		Push(200, "{'key':'r1','error':{'message':'Invalid key a7\\u005a9!q'}}");
+		batch := GeminiBatch->Get("b9", "a7Z9!q");
+		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
+		Check("a short key escaped in a downloaded error is masked", text <> Nil & text->Has("[redacted]") & text->Find("u005a") < 0 & text->Find("a7Z9!q") < 0);
+
+		# the member's name may be spelled with an escape as well as its value
+		Reset();
+		Push(200, "{'name':'batches/b10','done':true,'response':{'responsesFile':'files/out10'}}");
+		Push(200, "{'key':'r1','\\u0065rror':{'message':'Invalid key a7Z9!q'}}");
+		batch := GeminiBatch->Get("b10", "a7Z9!q");
+		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
+		Check("an error under an escaped name is masked", text <> Nil & text->Has("[redacted]") & text->Find("a7Z9!q") < 0);
+
+		# only the key is taken from what the model says
+		Reset();
+		Push(200, TextReply("put it at https://example.com/upload and keep test-secret-123456"));
+		kept := Model->GenerateContent("gemini-3.8-flash", User("hi"), secret);
+		said := kept <> Nil & kept->Size() > 0 ? kept->Get(0)->GetAllText() : "";
+		Check("a link in a reply is left, the key is not", said->Has("https://example.com/upload") & said->Find(secret) < 0);
+
 		Reset();
 		Push(200, "{'name':'batches/b3','done':true,'response':{'responsesFile':'files/out1'}}");
 		Push(200, "{'line':1}");
@@ -1406,6 +2436,96 @@ class GeminiHttpTest {
 			Has("downloaded", text, "line");
 			Same("download path", Path(1), "/download/v1beta/files/out1:download");
 			Same("as media", Query(1), "alt=media");
+		};
+
+		# only a success that reads as text is a download
+		Reset();
+		Push(200, "{'name':'batches/b3','done':true,'response':{'responsesFile':'files/out1'}}");
+		held := GeminiBatch->Get("b3", "test-key");
+		Check("a batch to download from", held <> Nil);
+		if(held <> Nil) {
+			Push(200, "{'line':'~'}");
+			@bad_byte := true;
+			text := held->DownloadResponses("test-key");
+			Check("a download that is not UTF-8 is no text", text = Nil);
+			Has("and says why", EndPoint->GetLastError(), "not UTF-8");
+			Push(200, "{'error':{'code':500,'message':'the file was not kept','status':'INTERNAL'}}");
+			text := held->DownloadResponses("test-key");
+			Check("an error reply is no download", text = Nil);
+			Has("and says what", EndPoint->GetLastError(), "the file was not kept");
+			Push(200, "{'error':{'code':500,'message':'the file was lost','status':'INTERNAL'},'requestId':'r1'}");
+			text := held->DownloadResponses("test-key");
+			Check("nor is an error reply with more to say", text = Nil);
+			Has("and says what", EndPoint->GetLastError(), "the file was lost");
+			Push(200, "{'response':null,'error':{'code':500,'message':'results file missing'}}");
+			text := held->DownloadResponses("test-key");
+			Check("nor is one with a null response", text = Nil);
+			Push(200, "{'key':null,'error':{'code':500,'message':'no such file'}}");
+			text := held->DownloadResponses("test-key");
+			Check("or a null key", text = Nil);
+			Push(200, "{'key':'r1','error':{'message':'Invalid key q7z'}}");
+			text := held->DownloadResponses("q7z");
+			Check("a failed line is kept", text <> Nil & text->Has("r1"));
+			Check("without its short key", text <> Nil & <>text->Has("q7z"));
+			Push(200, "{'key':'r1','error':{'q7z':'Rejected'},'detail':'Invalid key q7z'}");
+			text := held->DownloadResponses("q7z");
+			Check("nor in a name, or beside the error", text <> Nil & <>text->Has("q7z") & text->Has("r1"));
+			Push(200, "{'error':{'message':'results file missing'},'error':null}");
+			text := held->DownloadResponses("test-key");
+			Check("an error reply with a member twice is no results", text = Nil);
+			Push(200, "{'error':{'message':'results\tfile missing'}}");
+			text := held->DownloadResponses("test-key");
+			Check("nor is one that cannot be read", text = Nil);
+			Push(200, "{'error': {\n 'message': 'Invalid API key q7z9K2',\n 'code': 401\n}");
+			text := held->DownloadResponses("q7z9K2");
+			Check("nor is one cut short over several lines", text = Nil);
+			Push(200, "{'key':'r1','response':{}}\nBad gateway for q7z9K2");
+			text := held->DownloadResponses("q7z9K2");
+			Check("or results followed by a line that is none", text = Nil);
+			Has("and says so", EndPoint->GetLastError(), "not JSON Lines");
+			Push(200, "{'key':'q7z','error':{'message':'rejected'}}");
+			text := held->DownloadResponses("q7z");
+			Check("nor in a request named for it", text <> Nil & <>text->Has("q7z"));
+			Push(200, "{'key':'r1','response':{}}\n{'key':'r2','key':'r2'");
+			text := held->DownloadResponses("test-key");
+			Check("a line cut short, with a member twice, is no results", text = Nil);
+			Push(200, "{'key':'%71%37%7A','error':{'message':'rejected'}}");
+			text := held->DownloadResponses("q7z");
+			Check("nor in one that spells it", text <> Nil & <>text->Has("%71%37%7A"));
+			Push(200, "{'key':'r1','response':{}}\n[{'x':1,'x':2}]");
+			text := held->DownloadResponses("test-key");
+			Check("an array with a member twice is no line", text = Nil);
+			held_line := "{'key':'r1','response':{}}\n{'key':'r2',#'key':'r2'}";
+			Push(200, held_line->ReplaceAll("#", 12->As(Char)->ToString()));
+			text := held->DownloadResponses("test-key");
+			Check("a form feed between tokens is no line", text = Nil);
+			Push(200, "{'key':'r1','response':{'value':NaN}}");
+			text := held->DownloadResponses("test-key");
+			Check("a NaN, which is no JSON, is no line", text = Nil);
+			feed_line := "{'key':'r1','response':{}}\n#\n{'key':'r2','response':{}}";
+			Push(200, feed_line->ReplaceAll("#", 12->As(Char)->ToString()));
+			text := held->DownloadResponses("test-key");
+			Check("a line of only a form feed is not blank", text = Nil);
+			Push(200, "{'key':'r1','response':{}}\n \t\r\n{'key':'r2','response':{}}");
+			text := held->DownloadResponses("test-key");
+			Check("a line of JSON spaces is", text <> Nil & text->Has("r2"));
+			Push(206, "{'key':'r1','response':{}}\n");
+			text := held->DownloadResponses("test-key");
+			Check("a part of the file is not the results", text = Nil);
+			Has("and says which status", EndPoint->GetLastError(), "HTTP 206");
+			Push(200, "{'key':'r1','response':{'value':-Infinity}}");
+			text := held->DownloadResponses("test-key");
+			Check("nor is an Infinity", text = Nil);
+			Push(200, "{'key':'r1','response':{'value':'NaN and Infinity'}}");
+			text := held->DownloadResponses("test-key");
+			Check("the words in a text are", text <> Nil & text->Has("NaN and Infinity"));
+			Push(200, "{'key':'r1','response':{}} // {'key':'r2'}");
+			text := held->DownloadResponses("test-key");
+			Check("nor is a comment", text = Nil);
+			Push(307, "{'line':'moved'}");
+			text := held->DownloadResponses("test-key");
+			Check("a redirect's body is no download", text = Nil);
+			Has("and says so", EndPoint->GetLastError(), "redirect");
 		};
 
 		Reset();
@@ -1578,6 +2698,326 @@ class GeminiHttpTest {
 		Has("with the message", EndPoint->GetLastError(), "no such model");
 	}
 
+	# a key handed out in halves, and a short one in the words that say why a reply ended
+	function : TestKeyInPieces() ~ Nil {
+		"-- a key in pieces"->PrintLine();
+		secret := "test-secret-123456";
+		request := InteractionRequest->New("gemini-3.8-flash")->SetInput("hi");
+
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':\\'test-secret-'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'123456\\'}'}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'requires_action'}}"));
+		stream := Interaction->Stream(request, secret);
+		reply := stream <> Nil ? stream->GetInteraction() : Nil;
+		calls := reply <> Nil ? reply->GetFunctionCalls() : Nil;
+		city := calls <> Nil & calls->Size() = 1 ? Value(calls->Get(0)->GetArgs(), "city") : "";
+		Same("arguments that add up to the key are masked", city, "[redacted]");
+
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'it is test-secret-'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'123456'}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		stream := Interaction->Stream(request, secret);
+		pieces := "";
+		while(stream <> Nil & stream->HasNext()) {
+			pieces += stream->Next();
+		};
+		Check("an interaction's pieces never add up to the key", pieces->Find(secret) < 0 & pieces->Find("123456") < 0);
+		Check("and it gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("and says why", EndPoint->GetLastError(), "spelled out the API key");
+
+		Reset();
+		PushEvents(Data("{'event_type':'upstream_timeout','error':{'message':'Gateway failed'}}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		stream := Interaction->Stream(request, secret);
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		Check("an interaction event with an error fails the stream", stream <> Nil & stream->GetInteraction() = Nil);
+
+		# the halves may be in different events, or in one event's parts, of the text or the thoughts
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'it is test-secret-'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'123456'}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		pieces := "";
+		while(content <> Nil & content->HasNext()) {
+			pieces += content->Next();
+		};
+		Check("a reply's pieces never add up to the key", pieces->Find("123456") < 0);
+		Check("and it gives no reply", content <> Nil & content->GetCandidate() = Nil);
+		Has("for the same reason", EndPoint->GetLastError(), "spelled out the API key");
+
+		# a key written with percent escapes, whole in a reply or in halves across a stream
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'it is test%2Dsecret%2D123456'}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		pieces := "";
+		while(content <> Nil & content->HasNext()) {
+			pieces += content->Next();
+		};
+		Check("an encoded key in a streamed reply is struck", pieces->Has("[redacted]") & pieces->Find("123456") < 0);
+
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test%2Dsecret%2D'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'123456'}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		while(content <> Nil & content->HasNext()) {
+			content->Next();
+		};
+		Check("encoded halves never add up to the key", content <> Nil & content->GetCandidate() = Nil);
+
+		# escaped twice, the first piece is far longer than the key it spells
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2574%2565%2573%2574%252d%2573%2565%2563%2572%2565%2574%252d%2531%2532%2533%2534%2535'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2536'}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		while(content <> Nil & content->HasNext()) {
+			content->Next();
+		};
+		Check("long encoded halves never add up to the key", content <> Nil & content->GetCandidate() = Nil);
+
+		# a key that itself holds a percent sign
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2574%2565%2573%2574%252d%2573%2565%2563%2572%2565%2574%2525%257a%2531%2532%2533%2534%2535'}]}}]}") + Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'%2536'}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), "test-secret%z123456");
+		while(content <> Nil & content->HasNext()) {
+			content->Next();
+		};
+		Check("halves never add up to a key holding a percent sign", content <> Nil & content->GetCandidate() = Nil);
+
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		Check("thoughts that add up to the key give no reply", content <> Nil & content->GetCandidate() = Nil);
+
+		# an interaction's thoughts are read joined across its steps
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'thought_summary','content':{'type':'text','text':'test-secret-'}}}") + Data("{'event_type':'step.start','index':1,'step':{'type':'thought'}}") + Data("{'event_type':'step.delta','index':1,'delta':{'type':'thought_summary','content':{'type':'text','text':'123456'}}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'step.stop','index':1}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		stream := Interaction->Stream(request, secret);
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		reply := stream <> Nil ? stream->GetInteraction() : Nil;
+		joined := reply <> Nil ? reply->GetThoughts() : "";
+		Check("thoughts of two steps never add up to the key", joined->Find(secret) < 0 & stream <> Nil & reply = Nil);
+
+		# a reply that is not an object is quoted in the error: an escape in it hides no key
+		Reset();
+		Push(400, "\"Rejected test-\\u0073ecret-123456\"");
+		Interaction->Get("i1", secret);
+		error := EndPoint->GetLastError();
+		Check("an escaped key is struck from an unexpected reply", error <> Nil & error->Find("Rejected") > -1 & error->Find("ecret-123456") < 0);
+
+		# a key made of digits that comes back as a number
+		Reset();
+		Push(400, "{\"error\":{\"message\":12345678}}");
+		Interaction->Get("i1", "12345678");
+		error := EndPoint->GetLastError();
+		Check("a key of digits is struck from a number", error <> Nil & error->Find("12345678") < 0);
+
+		# a completed interaction or a step that is not an object, or a delta without its piece, fails the stream
+		start := "{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}";
+		events := ["{'event_type':'interaction.completed','interaction':null}", "{'event_type':'step.start','index':0}",
+			"{'event_type':'step.start','index':0,'step':null}",
+			"{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lost'}}",
+			"{'event_type':'step.start','index':0,'step':{}}",
+			"{'event_type':'step.start','step':{'type':'model_output'}}",
+			"{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1'}}",
+			"{'event_type':'step.start','index':0,'step':{'type':'function_call','name':'f','arguments':{}}}",
+			"{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'','arguments':{}}}",
+			"{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s1','name':'f','arguments':[]}}"];
+		deltas := ["null", "{'text':'x'}", "{'type':'arguments_delta','arguments':null}", "{'type':'arguments_delta'}",
+			"{'type':'text'}", "{'type':'thought_signature','signature':1}", "{'type':'thought_summary'}",
+			"{'type':'thought_summary','content':{'type':'text'}}"];
+		cases := Vector->New()<String>;
+		each(i : events) {
+			cases->AddBack(Data(events[i]));
+		};
+		each(i : deltas) {
+			delta := deltas[i];
+			cases->AddBack(Data(start) + Data("{'event_type':'step.delta','index':0,'delta':{$delta}}"));
+		};
+		# a delta that its step does not take, or one with no place
+		output := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}");
+		cases->AddBack(Data(start) + Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'lost'}}"));
+		cases->AddBack(output + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{}'}}"));
+		cases->AddBack(output + Data("{'event_type':'step.delta','delta':{'type':'text','text':'lost'}}"));
+		each(i : cases) {
+			Reset();
+			PushEvents(cases->Get(i) + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+			stream := Interaction->Stream(request, secret);
+			while(stream <> Nil & stream->HasNext()) {
+				stream->Next();
+			};
+			reply := stream <> Nil ? stream->GetInteraction() : Nil;
+			Check("an event with a piece missing fails the stream: {$i}", stream <> Nil & reply = Nil);
+		};
+
+		# a reply that was not streamed is read joined across its parts and steps too
+		Reset();
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-'},{'text':'why','thought':true},{'text':'123456'}]},'finishReason':'STOP'}]}");
+		candidates := Model->GenerateContent("m", User("q"), secret);
+		said := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetAllText() : "";
+		Check("parts that add up to the key are struck", said->Has("[redacted]") & <>said->Has("123456"));
+		Reset();
+		Push(200, "{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-','thought':true},{'text':'123456','thought':true},{'text':'ok'}]},'finishReason':'STOP'}]}");
+		candidates := Model->GenerateContent("m", User("q"), secret);
+		thoughts := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetThoughts() : "";
+		said := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetAllText() : "";
+		Check("so are thoughts, and the text beside them is kept", <>thoughts->Has("123456") & said->Equals("ok"));
+		Reset();
+		steps := "{'id':'i1','status':'completed','steps':[{'type':'thought','summary':[{'type':'text','text':'test-secret-'}]},{'type':'model_output','content':[{'type':'text','text':'test-secret-'}]},{'type':'thought','summary':[{'type':'text','text':'123456'}]},{'type':'model_output','content':[{'type':'text','text':'123456'}]}]}";
+		Push(200, steps);
+		Push(200, steps);
+		replies := [Interaction->Create(request, secret), Interaction->Get("i1", secret)];
+		each(i : replies) {
+			made : Interaction := replies[i];
+			Check("steps that add up to the key are struck: {$i}",
+				made <> Nil & <>made->GetText()->Has("123456") & <>made->GetThoughts()->Has("123456"));
+		};
+
+		# a part is thought only when its flag is true: one marked false is text like the one before
+		Reset();
+		PushEvents(Data("{'candidates':[{'content':{'role':'model','parts':[{'text':'test-secret-'},{'text':'123456','thought':false}]},'finishReason':'STOP'}]}"));
+		content := Model->StreamContent("gemini-3.8-flash", User("hi"), secret);
+		Check("a part whose thought flag is false is text", content <> Nil & content->GetCandidate() = Nil);
+
+		# a key too short to take out of a reply's words still goes from why the reply ended
+		refusal := "{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}";
+		Reset();
+		Push(200, refusal);
+		candidates := Model->GenerateContent("gemini-3.8-flash", User("q"), "a7Z9!q");
+		message := candidates <> Nil & candidates->Size() = 1 ? candidates->Get(0)->GetFinishMessage() : "";
+		Same("a finish message loses a short key", message, "Rejected credential [redacted]");
+
+		Reset();
+		PushEvents(Data(refusal));
+		content := Model->StreamContent("gemini-3.8-flash", User("q"), "a7Z9!q");
+		candidate := content <> Nil ? content->GetCandidate() : Nil;
+		message := candidate <> Nil ? candidate->GetFinishMessage() : "";
+		Same("a streamed one too", message, "Rejected credential [redacted]");
+
+		Reset();
+		Push(200, "{'name':'batches/b11','done':true,'response':{'responsesFile':'files/out11'}}");
+		Push(200, "{'key':'r1','response':{'candidates':[{'finishReason':'SAFETY','finishMessage':'Rejected credential a7Z9!q'}]}}");
+		batch := GeminiBatch->Get("b11", "a7Z9!q");
+		text := batch <> Nil ? batch->DownloadResponses("a7Z9!q") : Nil;
+		Check("and one in downloaded results", text <> Nil & text->Has("[redacted]") & text->Find("a7Z9!q") < 0);
+	}
+
+	# what an interaction stream that loses something must not hand out
+	function : TestInteractionFaults() ~ Nil {
+		"-- a streamed interaction that lost something"->PrintLine();
+		text := Start(0, "{'type':'model_output'}") + Delta(0, "{'type':'text','text':'Hel'}");
+		whole := "{'id':'i1','status':'completed'}";
+
+		# a named event with no data, or with data of no kind
+		named := ["event: step.delta\n\n", "event: step.delta\ndata:\n\n", "event: step.delta\ndata: {}\n\n"];
+		each(i : named) {
+			Check("an event named but without its payload: {$i}", Interacted(text + named[i] + Delta(0, "{'type':'text','text':'lo'}"), whole) = Nil);
+		};
+
+		# an error of its own on a completed interaction
+		Check("a completed interaction with an error", Interacted(text, "{'id':'i1','status':'completed','error':{'message':'Upstream generation failed'}}") = Nil);
+
+		# steps listed with streamed ones: the same, or no interaction
+		call := "{'type':'function_call','id':'s1','name':'get_weather','arguments':{'city':'Cairo'}}";
+		Check("a completed interaction with a call the stream never had", Interacted(text, "{'id':'i1','status':'requires_action','steps':[{'type':'model_output'}," + call + "]}") = Nil);
+		Check("and with fewer steps", Interacted(text + Start(1, "{'type':'thought'}"), "{'id':'i1','status':'completed','steps':[{'type':'model_output'}]}") = Nil);
+		Check("and with the same steps it is whole", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output'}]}") <> Nil);
+
+		# a call with no arguments at all, streamed or whole
+		bare := "{'type':'function_call','id':'s1','name':'get_weather'}";
+		Check("a streamed call that never got arguments", Interacted(Start(0, bare), "{'id':'i1','status':'requires_action'}") = Nil);
+		Check("nor one whose arguments are null", Interacted(Start(0, "{'type':'function_call','id':'s1','name':'get_weather','arguments':null}"), "{'id':'i1','status':'requires_action'}") = Nil);
+		Reset();
+		Push(200, "{'id':'i1','status':'requires_action','steps':[" + bare + "]}");
+		EndPoint->SetLastError(Nil);
+		Check("a whole interaction holding one", Interaction->Create(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key") = Nil & EndPoint->GetLastError() <> Nil);
+
+		# a completed interaction that says something else than what streamed
+		cairo := Start(0, "{'type':'function_call','id':'s1','name':'get_weather','arguments':{'city':'Cairo'}}");
+		Check("a call listed with the same arguments", Interacted(cairo, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'get_weather','arguments':{'city':'Cairo'}}]}") <> Nil);
+		Check("a call listed with other arguments", Interacted(cairo, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'get_weather','arguments':{'city':'Kyiv'}}]}") = Nil);
+		Check("a call listed with another name", Interacted(cairo, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'get_time','arguments':{'city':'Cairo'}}]}") = Nil);
+		Check("an output listed with other text", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Howdy'}]}]}") = Nil);
+
+		# the whole of a step, however deep, and a number to its last digit
+		big := Start(0, "{'type':'function_call','id':'s1','name':'f','arguments':{'n':9007199254740992,'a':[1,{'b':2.0}],'s':'x'}}");
+		whole := "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'f','arguments':{'s':'x','a':[1,{'b':2}],'n':9007199254740992}}]}";
+		Check("a call listed with its members in another order and a number written another way", Interacted(big, whole) <> Nil);
+		each(i : 6) {
+			changes := ["'n':9007199254740993", "'n':9007199254740992,'extra':1", "'a':[1,{'b':3}]", "'a':[{'b':2},1]", "'s':'X'", "'a':[1,{'b':2},4]"];
+			Check("a call listed with a number or a member changed: {$i}",
+				Interacted(big, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'s1','name':'f','arguments':{'s':'x','a':[1,{'b':2}],'n':9007199254740992," + changes[i] + "}}]}") = Nil);
+		};
+		Check("an output listed with a member that never streamed", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output','signature':'zz'}]}") = Nil);
+
+		# a stored interaction holds what a created one does
+		Reset();
+		Push(200, "{'id':'i1','status':'requires_action','steps':[" + bare + "]}");
+		EndPoint->SetLastError(Nil);
+		Check("a stored interaction holding a call with no arguments", Interaction->Get("i1", "test-key") = Nil & EndPoint->GetLastError() <> Nil);
+		Reset();
+		Push(200, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hi'}]}]}");
+		Check("a whole stored interaction", Interaction->Get("i1", "test-key") <> Nil);
+
+		# media that only the completed interaction has
+		Check("a completed interaction with media the stream never had", Interacted(text + Delta(0, "{'type':'text','text':'lo'}"), "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hello'},{'type':'image','mime_type':'image/png','data':'aGk='}]}]}") = Nil);
+		Check("and with the same text alone", Interacted(text + Delta(0, "{'type':'text','text':'lo'}"), "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'text','text':'Hello'}]}]}") <> Nil);
+
+		# media that disagrees with what streamed, and steps of the wrong kind
+		image := "{'type':'image','mime_type':'image/png','data':'aGk='}";
+		shown := Start(0, "{'type':'model_output'}") + Delta(0, image);
+		Check("a completed interaction whose image is another", Interacted(shown, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'image','mime_type':'image/png','data':'Ynll'}]}]}") = Nil);
+		Check("and whose image is the same", Interacted(shown, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':[{'type':'image','mime_type':'image/png','data':'aGk='}]}]}") <> Nil);
+		Check("a completed interaction whose steps are an object", Interacted(text, "{'id':'i1','status':'completed','steps':{}}") = Nil);
+		Reset();
+		Push(200, "{'id':'i1','status':'completed','steps':{}}");
+		EndPoint->SetLastError(Nil);
+		Check("a stored interaction whose steps are an object", Interaction->Get("i1", "test-key") = Nil & EndPoint->GetLastError() <> Nil);
+		Reset();
+		Push(200, "{'id':'i1','status':'completed','steps':'none'}");
+		Check("a created interaction whose steps are a string", Interaction->Create(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key") = Nil);
+
+		# listed steps of the wrong kind, beside streamed ones as without
+		Check("a completed interaction whose content is an object", Interacted(text, "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':{}}]}") = Nil);
+		Check("and whose content is a string", Interacted("", "{'id':'i1','status':'completed','steps':[{'type':'model_output','content':'Hi'}]}") = Nil);
+		Check("and whose call has no arguments beside a streamed output", Interacted(text, "{'id':'i1','status':'requires_action','steps':[{'type':'model_output'},{'type':'function_call','id':'s1','name':'f'}]}") = Nil);
+
+		# two calls with one ID, streamed, listed beside streamed ones, and whole
+		first := Start(0, "{'type':'function_call','id':'c1','name':'first','arguments':{}}") + Data("{'event_type':'step.stop','index':0}");
+		both := first + Start(1, "{'type':'function_call','id':'c1','name':'second','arguments':{}}") + Data("{'event_type':'step.stop','index':1}");
+		Check("two streamed calls with one ID", Interacted(both, "{'id':'i1','status':'requires_action'}") = Nil);
+		Check("a call and another with its own ID", Interacted(first + Start(1, "{'type':'function_call','id':'c2','name':'second','arguments':{}}") + Data("{'event_type':'step.stop','index':1}"), "{'id':'i1','status':'requires_action'}") <> Nil);
+		Check("two listed calls with one ID", Interacted("", "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'c1','name':'a','arguments':{}},{'type':'function_call','id':'c1','name':'b','arguments':{}}]}") = Nil);
+		Reset();
+		Push(200, "{'id':'i1','status':'requires_action','steps':[{'type':'function_call','id':'c1','name':'a','arguments':{}},{'type':'function_call','id':'c1','name':'b','arguments':{}}]}");
+		Check("a stored interaction with two calls of one ID", Interaction->Get("i1", "test-key") = Nil);
+
+		# one stream, one interaction
+		created := Data("{'event_type':'interaction.created','interaction':{'id':'i1'}}");
+		Check("a stream that creates two interactions", Interacted(created + text + Data("{'event_type':'interaction.created','interaction':{'id':'i2'}}"), "{'id':'i2','status':'completed'}") = Nil);
+		Check("and an empty ID after one", Interacted(created + text + Data("{'event_type':'interaction.created','interaction':{'id':''}}"), "{'id':'i2','status':'completed'}") = Nil);
+		Check("and one interaction created again", Interacted(created + text + created, "{'id':'i1','status':'completed'}") <> Nil);
+
+		# an error inside an interaction event sent after the end
+		Reset();
+		PushEvents(created + text + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'failed','error':{'message':'Generation failed'}}}"));
+		tail := Interaction->Stream(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key");
+		Check("an error after the end in an interaction", tail <> Nil & tail->GetInteraction() = Nil);
+
+		# a failed status sent after the end, with no error member to say why
+		Reset();
+		PushEvents(created + text + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'failed'}}"));
+		tail := Interaction->Stream(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key");
+		Check("a failed status after the end in an interaction", tail <> Nil & tail->GetInteraction() = Nil);
+		Reset();
+		PushEvents(created + text + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}") +
+			Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'cancelled'}}"));
+		tail := Interaction->Stream(InteractionRequest->New("gemini-3.8-flash")->SetInput("hi"), "test-key");
+		Check("a cancelled status after the end in an interaction", tail <> Nil & tail->GetInteraction() = Nil);
+
+		# an event whose name says one thing and whose data another
+		Check("a named event of another kind", Interacted(text + "event: step.delta\n" + Data("{'event_type':'step.stop','index':0}"), whole) = Nil);
+	}
+
 	function : TestInteractionStream() ~ Nil {
 		"-- a streamed interaction"->PrintLine();
 		events := Data("{'event_type':'interaction.created','interaction':{'id':'v1_s','status':'in_progress'}}");
@@ -1591,6 +3031,8 @@ class GeminiHttpTest {
 		events += Data("{'event_type':'step.start','index':2,'step':{'type':'function_call','id':'s1','name':'get_weather','arguments':{}}}");
 		events += Data("{'event_type':'step.delta','index':2,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':'}}");
 		events += Data("{'event_type':'step.delta','index':2,'delta':{'type':'arguments_delta','arguments':'\\'Cairo\\'}'}}");
+		events += Data("{'event_type':'step.stop','index':1}");
+		events += Data("{'event_type':'step.stop','index':2}");
 		events += Data("{'event_type':'interaction.completed','interaction':{'id':'v1_s','status':'requires_action','usage':{'total_tokens':8}}}");
 		events += "event: done\ndata: [DONE]\n\n";
 
@@ -1633,9 +3075,28 @@ class GeminiHttpTest {
 		Has("and keeps the message", EndPoint->GetLastError(), "stream broke");
 
 		Reset();
-		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{oops") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s2','name':'get_weather','arguments':{}}}") + Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':'}}") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'requires_action'}}"));
+		stream := Interaction->Stream(request, "test-key");
+		Check("half of a call's arguments gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("and says so", EndPoint->GetLastError(), "arguments incomplete");
+
+		Reset();
+		PushEvents(Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}") + Data("{oops") + Data("{'event_type':'step.stop','index':0}") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
 		stream := Interaction->Stream(request, "test-key");
 		Check("an event that is not JSON gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
+
+		Reset();
+		PushEvents(Data("{'event_type':'error','error':{'code':'invalid_argument','message':'Invalid key test-secret-123'}}"));
+		stream := Interaction->Stream(request, "test-secret-123");
+		Check("an error that echoes the key gives no interaction", stream <> Nil & stream->GetInteraction() = Nil);
+		Has("the reason is kept", EndPoint->GetLastError(), "Invalid key [redacted]");
+		Check("without the key", EndPoint->GetLastError()->Find("test-secret-123") < 0);
+
+		Reset();
+		PushEvents(Data("42") + Data("{'event_type':'interaction.completed','interaction':{'id':'i1','status':'completed'}}"));
+		stream := Interaction->Stream(request, "test-key");
+		Check("an event that is not an object gives none", stream <> Nil & stream->GetInteraction() = Nil);
 		Has("and says it could not be parsed", EndPoint->GetLastError(), "Unable to parse");
 
 		Reset();
@@ -1651,9 +3112,79 @@ class GeminiHttpTest {
 		Has("says it was not finished", EndPoint->GetLastError(), "ended before the interaction was complete");
 		Has("and why", EndPoint->GetLastError(), "longer than the limit");
 
+		"-- a function call whose arguments the model wrote with a raw line break"->PrintLine();
+		raw := Data("{'event_type':'step.start','index':0,'step':{'type':'function_call','id':'s9','name':'get_weather','arguments':{}}}");
+		raw += Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'{\\'city\\':\\'Ca\\n'}}");
+		raw += Data("{'event_type':'step.delta','index':0,'delta':{'type':'arguments_delta','arguments':'iro\\t!\\'}'}}");
+		raw += Data("{'event_type':'step.stop','index':0}");
+		raw += Data("{'event_type':'interaction.completed','interaction':{'id':'i9','status':'requires_action'}}");
+		Reset();
+		PushEvents(raw);
+		stream := Interaction->Stream(request, "test-key");
+		reply := stream = Nil ? Nil : stream->GetInteraction();
+		Check("arguments with a raw line break and tab: an interaction", reply <> Nil);
+		if(reply <> Nil) {
+			calls := reply->GetFunctionCalls();
+			Check("arguments with a raw line break and tab: the call", calls->Size() = 1);
+			if(calls->Size() = 1) {
+				Same("arguments with a raw line break and tab: the text is kept", Value(calls->Get(0)->GetArgs(), "city"), "Ca" + "\n" + "iro" + "\t" + "!");
+			};
+		};
+
+		"-- a streamed interaction whose body ends in the middle of an event"->PrintLine();
+		started := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}");
+		started += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hi'}}");
+		started += Data("{'event_type':'step.stop','index':0}");
+		whole := started + Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'completed'}}");
+		late_error := "event: error\ndata: {'event_type':'error','error':{'message':'late failure'}}";
+		pending := ["err", "errcut", "plain", "bad", "badcut", "trunc"];
+		each(i : pending) {
+			kind := pending[i];
+			fails := kind->StartsWith("err") | kind->StartsWith("bad") | kind->Equals("trunc") | kind->Equals("plain");
+			tail := "data: {'event_type':'step.stop','index':9}\n";
+			if(kind->Equals("err")) {
+				tail := late_error + "\n";
+			}
+			else if(kind->Equals("errcut")) {
+				tail := late_error;
+			}
+			else if(kind->Equals("bad")) {
+				tail := "data: {not json}\n";
+			}
+			else if(kind->Equals("badcut")) {
+				tail := "data: {not json}";
+			}
+			else if(kind->Equals("trunc")) {
+				tail := "data: {'event_type':\n";
+			};
+
+			# after interaction.completed
+			Reset();
+			PushEvents(whole + tail);
+			stream := Interaction->Stream(request, "test-key");
+			reply := stream = Nil ? Nil : stream->GetInteraction();
+			if(fails) {
+				Check("completed, then {$kind}: none", stream <> Nil & reply = Nil);
+			}
+			else {
+				Check("completed, then {$kind}: an interaction", reply <> Nil);
+			};
+
+			# before it: the interaction was not completed, and the reason is the error
+			Reset();
+			PushEvents(started + tail);
+			stream := Interaction->Stream(request, "test-key");
+			reply := stream = Nil ? Nil : stream->GetInteraction();
+			Check("no completed event, then {$kind}: none", stream <> Nil & reply = Nil);
+			if(fails & kind->StartsWith("err")) {
+				Has("no completed event, then {$kind}: the error is the reason", EndPoint->GetLastError(), "reported an error");
+			};
+		};
+
 		"-- a streamed interaction whose body is cut after it completes"->PrintLine();
 		done := Data("{'event_type':'step.start','index':0,'step':{'type':'model_output'}}");
 		done += Data("{'event_type':'step.delta','index':0,'delta':{'type':'text','text':'Hi'}}");
+		done += Data("{'event_type':'step.stop','index':0}");
 		done += Data("{'event_type':'interaction.completed','interaction':{'id':'i2','status':'completed'}}");
 		Reset();
 		PushCutEvents(done);
@@ -1671,13 +3202,30 @@ class GeminiHttpTest {
 		stream := Interaction->Stream(request, "test-key");
 		Check("completed, DONE, whole: an interaction", stream <> Nil & stream->GetInteraction() <> Nil);
 
+		# short of the length, then quiet for 3 s: the cut is waited for, and no interaction
 		Reset();
-		PushOpenEvents(done, 100, 5000, false);
+		PushOpenEvents(done, 100, 3000, false);
 		stream := Interaction->Stream(request, "test-key");
 		timer := System.Time.Timer->New(true);
 		reply := stream = Nil ? Nil : stream->GetInteraction();
 		elapsed := timer->GetElapsedTime();
-		Check("quiet after completing: an interaction", reply <> Nil & reply->GetText()->Equals("Hi"));
-		Check("quiet after completing: not waited out", elapsed < 4.0);
+		Check("quiet after completing, short of the length: none", stream <> Nil & reply = Nil);
+		Check("quiet after completing, short of the length: the cut was waited for", elapsed > 2.5);
+
+		# an error event 2.6 s after completing: seen
+		Reset();
+		PushLateTail(done, Data("{'event_type':'error','error':{'message':'late failure'}}"), 2600);
+		stream := Interaction->Stream(request, "test-key");
+		reply := stream = Nil ? Nil : stream->GetInteraction();
+		Check("an error event 2.6 s after completing: none", stream <> Nil & reply = Nil);
+		Has("an error event 2.6 s after completing: says so", EndPoint->GetLastError(), "error after the end");
+
+		# a slow but whole tail: an interaction
+		Reset();
+		PushLateTail(done, "event: done\ndata: [DONE]\n\n", 2600);
+		stream := Interaction->Stream(request, "test-key");
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetInteraction();
+		Check("a slow, whole tail after completing: an interaction", reply <> Nil & reply->GetText()->Equals("Hi"));
 	}
 }

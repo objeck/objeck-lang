@@ -92,6 +92,15 @@
       ]
     },
     {
+      "name": "Probabilistic Programs",
+      "folder": "probabilistic",
+      "demos": [
+        { "id": "rain-sprinkler", "file": "rain_or_sprinkler.obs", "title": "Rain or Sprinkler?", "description": "model, sample, observe and infer: exact and sampled" },
+        { "id": "three-methods", "file": "three_methods.obs", "title": "Three Ways to Infer", "description": "enumerate, importance and rejection on two dice" },
+        { "id": "noisy-readings", "file": "noisy_readings.obs", "title": "Noisy Readings", "description": "Observe data from a distribution to find a true value" }
+      ]
+    },
+    {
       "name": "Math & Puzzles",
       "folder": "math",
       "demos": [

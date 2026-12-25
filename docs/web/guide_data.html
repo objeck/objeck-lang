@@ -49,7 +49,7 @@
    <nav class="sidebar" aria-label="Learn sections">
     <p class="nav-title">Start</p><ul><li><a href="start.html">Get started</a></li><li><a href="learn.html">Learn overview</a></li><li><a href="getting_started.html">Quick start tour</a></li></ul>
     <p class="nav-title">Guides</p><ul><li><a href="guides.html">All guides</a></li><li><a href="guide_whats_new_11_4.html">What is new in v2026.11.4</a></li><li><a href="guide_whats_new.html">What is new in v2026.10.3</a></li><li><a href="guide_query.html">Query.Structured</a></li><li><a href="guide_http.html">HTTP Client and Web Server</a></li><li><a href="guide_data.html" aria-current="page">JSON, XML and RegEx</a></li><li><a href="guide_collections.html">Collections</a></li><li><a href="guide_language_sugar.html">Less Ceremony: Six Small Language Additions</a></li><li><a href="guide_ai.html">Game AI</a></li><li><a href="guide_editors.html">Editor and Language Server</a></li></ul>
-    <p class="nav-title">AI and ML</p><ul><li><a href="agents.html">Agents</a></li><li><a href="ai_guide.html">AI &amp; ML developer guide</a></li><li><a href="doc_models.html">Which models run</a></li><li><a href="doc_ai.html">AI examples</a></li></ul>
+    <p class="nav-title">AI and ML</p><ul><li><a href="agents.html">Agents</a></li><li><a href="probabilistic.html">Probabilistic programs</a></li><li><a href="ai_guide.html">AI &amp; ML developer guide</a></li><li><a href="doc_models.html">Which models run</a></li><li><a href="doc_ai.html">AI examples</a></li></ul>
    </nav>
    <div class="content">
 <!-- content:start -->
@@ -277,6 +277,7 @@ finding in Nil text gives Nil: true</pre>
      <li><strong>Nil text.</strong> <code>MatchExact</code>, <code>Match</code>, <code>Find</code>, <code>FindFirst</code>, <code>ReplaceFirst</code> and <code>ReplaceAll</code> on a <code>Nil</code> string match nothing (<code>FindFirst</code> and the replace methods return <code>Nil</code>). A <code>Nil</code> replacement is the empty string.</li>
     </ul>
     <p>Two more 10.3 fixes in the same family, for programs that use them: the JSON-RPC client sends a fresh request id each call and rejects a reply that echoes another id, and a JSON-RPC request without <code>params</code> (allowed by the specification) reaches the handler as an empty object instead of ending the server.</p>
+    <p>Since v2026.12.1 a read that fails or times out is never taken for the end of a document. A <code>StreamParser</code> sets <code>HasError()</code>, with the reason in <code>GetError()</code>; a JSON-RPC call fails with code -32000; a JSON-RPC server drops the connection. Both hold a line or a message to 16 MiB unless <code>SetMaxLineSize</code> or <code>SetMaxMessageSize</code> sets another limit.</p>
     <h2 id="regex-behaviour-worth-knowing">RegEx behaviour worth knowing</h2>
     <ul>
      <li><strong>How it matches.</strong> A match is the leftmost-longest one. The end of a match is found with a lazily built DFA (one table lookup per character), and capture groups are then recovered from the matched text. Patterns that use <code>\b</code> or <code>\B</code>, or that need more than 1,024 DFA states, run on an NFA instead; the answers are the same, only slower. See <code>docs/performance.md</code>, "Library workloads".</li>

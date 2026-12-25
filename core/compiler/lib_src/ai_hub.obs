@@ -374,7 +374,7 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				@error := "the Hub's answer for '{$repo}' is empty";
 				return Nil;
 			};
-			root := JsonParser->TextToElement(String->New(body));
+			root := JsonParser->BytesToElementStrict(body);
 			if(root = Nil | root->GetType() <> JsonElement->JsonType->OBJECT) {
 				@error := "the Hub's answer for '{$repo}' is not JSON";
 				return Nil;

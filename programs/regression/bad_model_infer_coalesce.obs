@@ -1,0 +1,18 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (16,27): 'using enumerate' takes no settings or the most runs allowed
+# EXPECT_ERROR_COUNT: 1
+#~
+An 'infer' with the wrong number of settings and then '??': the operator took the expression that was not made, and
+the compiler ended with an access violation in place of the error.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	return true;
+}
+
+class BadModelInferCoalesce {
+	function : Main(args : String[]) ~ Nil {
+		p := infer Coin() using enumerate(1, 2) ?? Nil;
+	}
+}

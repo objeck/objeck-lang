@@ -267,6 +267,24 @@ mutating (to re-derive signatures), `--write-accepted FILE` writes a skeleton to
 `--no-accepted` accepts nothing. What still crashes, and why, is in
 [docs/design/OBE_TYPE_VERIFIER.md](../../docs/design/OBE_TYPE_VERIFIER.md).
 
+`--focus handles` puts every change where a native handle is kept (`File`, the sockets, locks,
+`Thread`, `DllProxy`, the classes of the native libraries): a number that was made up, the handle
+with a bit changed, another variable, or the handle of before a close or an open put back after it.
+Each must be a runtime error or do nothing; none may crash the VM.
+
+`--focus closures` puts every change where a lambda's captures are described: the size
+`NEW_FUNC_INST` asks for, the closure, instance and class declarations and sizes of a class
+record, a method's lambda flag, and the ids of captured variables and lambdas. With
+`--checker <loader_check>` (`loader/build.sh --check`) a sanitizer build of the loader reads each
+mutant first, and one it accepts whose captures do not fit is a crash of the kind
+`accepted-invalid`. `--modes default,off,jit1,gc` adds a run with a 64 KB nursery and
+`OBJECK_GC_VERIFY=1`, which stops at the first word the collector was told wrongly of.
+
+    CXX=g++ bash tools/fuzz/loader/build.sh --check <check dir>
+    python3 tools/fuzz/adhoc/obe_campaign.py --obr <obr> --checker <check dir>/loader_check \
+        --focus closures --seeds <dir of .obe> --out <dir> --count 20000 --seed 1 \
+        --modes default,off,jit1,gc --no-accepted
+
 The other half is `adhoc/obe_corpus_gate.py <tree> <deploy dir> <out dir> [jobs]`:
 every `.obs` of the tree compiled at `-opt s0`, `s1`, `s2` and `s3` (a quarter with
 `-debug` too), and one program per library that names every
@@ -282,6 +300,23 @@ carrying its marker), fails on any `.obe` it did not write, any image it did not
 left unaccounted, prints attempted and completed counts and writes `<out>/ledger.json`. It exits 1 on
 a loader refusal and when no library class linked whole (an API index that names no library file
 leaves that half with nothing to load).
+
+A program of several files (the games, the language server, `llm_eval`) is compiled as that program, with
+the files and the `-lib` list of its own build command, and not file by file. The gate reads the commands
+from the tree: `obc -src a.obs,b.obs` in a `.sh`, a `.cmd` or a source's header, and `build.json`.
+`--list-programs` prints them. Programs whose command is not written down that way are in
+`adhoc/obe_corpus_programs.json`. A program that does not compile fails the run; no list excuses it.
+The expected-refusals list is only for sources that cannot be compiled at all, and an entry that no
+source needed fails the run too, so a source that is repaired is held to loading from then on.
+
+The gate shows on every run that it can fail: an image with one changed byte goes through the same load
+step first, and the run stops (exit 2) if the loader takes it. `--inject-refusal` puts such an image
+among the corpus's own; that run must end with `verdict: FAIL` and exit 1.
+
+It takes about 5 minutes on 32 CPUs, so it is not one of the static checks of `tools/cicd/local_ci.py`
+(which runs the gate's unit tests, `test_obe_gates.py`). Run it for a change to the compiler, the loader
+or the verifier, and before a release: `tools/cicd/local_linux.sh <ref>` does it on the tree it
+has just built.
 
 The same run holds the two counts of the operand stack equal. `obc` reports an
 expression whose method needs more operand stack than the loader allows

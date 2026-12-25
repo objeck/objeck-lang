@@ -1,0 +1,2 @@
+0|{"error":"This server does not support embeddings. Start it with `--embeddings`"}
+HTTP 500

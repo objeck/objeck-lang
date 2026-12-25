@@ -72,6 +72,7 @@
 #include "../shared/traps.h"
 #include "../shared/int_ops.h"
 #include "../shared/num_parse.h"
+#include "../shared/handle_table.h"
 #include <mbedtls/ssl.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/entropy.h>
@@ -334,12 +335,11 @@ inline uint32_t TlsVerifyFlags(int error, const mbedtls_ssl_context* ssl)
 //
 #ifdef _WIN32
 inline bool ReadTlsFile(const std::string& name, std::vector<unsigned char>& data) {
-  std::ifstream in(ToFsPath(BytesToUnicode(name)).c_str(), std::ios::binary);
-  if(!in.good()) {
+  // the certificates before a failed read are not all of the file's
+  if(ReadWholeFile(BytesToUnicode(name), data)) {
     return false;
   }
 
-  data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   data.push_back('\0');
   return true;
 }
@@ -1187,6 +1187,17 @@ struct StackDclr
   std::wstring name;
   ParamType type;
   long id;
+  // a Bool, which is an INT_PARM here: set only from the debug information of a program built with symbols, and
+  // for a debugger to show true or false
+  bool is_bool = false;
+  // for an object and an object array the class of the object, or of the elements: an id, or DCLR_CLASS_UNSAID or
+  // DCLR_CLASS_ABSENT. What the verifier holds the code to (ref_map.h); nothing reads it once a program runs.
+  long cls = instructions::DCLR_CLASS_UNSAID;
+  // the same with a generic class's type arguments, or a type parameter: one more than its place in the types the
+  // program lists (Loader::ResolveDeclaredTypes), 0 for neither. For a function value 1 when its type has either.
+  int type_id = 0;
+  // for a function value its type, "m.(o.System.String,i,)~o.?"; empty when the program does not say
+  std::wstring func_type;
 };
 
 /********************************
@@ -1559,6 +1570,10 @@ class StackMethod {
   std::atomic<int> jit_state;
   MemoryType rtrn_type;
   std::wstring rtrn_name;
+  // the class or the function type of what is returned, as a declaration's (StackDclr)
+  long rtrn_cls = instructions::DCLR_CLASS_UNSAID;
+  std::wstring rtrn_func_type;
+  int rtrn_type_id = 0;
   StackDclr** dclrs;
   long num_dclrs;
   StackClass* cls;
@@ -1659,6 +1674,7 @@ class StackMethod {
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
+          found.is_bool = dclr->is_bool;
           found.id = index;
           return true;
         }
@@ -1746,6 +1762,24 @@ class StackMethod {
 
   // the encoded return type ("o.System.String", "i*", "n"), for reflection's
   // Method->GetReturn(); rtrn_type keeps only its memory type (#1175)
+  void SetReturnClass(long c, const std::wstring& f, int id = 0) {
+    rtrn_cls = c;
+    rtrn_func_type = f;
+    rtrn_type_id = id;
+  }
+
+  int GetReturnTypeId() const {
+    return rtrn_type_id;
+  }
+
+  long GetReturnClass() const {
+    return rtrn_cls;
+  }
+
+  const std::wstring& GetReturnFunctionType() const {
+    return rtrn_func_type;
+  }
+
   void SetReturnName(const std::wstring& n) {
     rtrn_name = n;
   }
@@ -1819,6 +1853,8 @@ class StackClass {
   long inst_num_dclrs;
   size_t* cls_mem;
   bool is_debug;
+  // which of the argument classes of a native library this is (lib_api.h), -1 until asked
+  std::atomic<int> native_kind{-1};
 
   // The override each virtual declaration reaches for a receiver of this class, filled
   // in as calls resolve (ResolveVirtualTarget). Every thread making a virtual call reads
@@ -2045,6 +2081,11 @@ class StackClass {
     return inst_dclrs;
   }
 
+  // every lambda's captures, by method id
+  inline const std::map<int, std::pair<int, StackDclr**> >& GetClosures() const {
+    return closure_dclrs;
+  }
+
   inline std::pair<int, StackDclr**> GetClosureDeclarations(const int id) const {
     // A LOOKUP, never an insert. The collector calls this from its marking threads
     // (CheckStatic / CheckStack / CheckPdaRoots / CheckJitRoots) for every FUNC_PARM
@@ -2068,6 +2109,9 @@ class StackClass {
   }
 
   StackClass* GetParent();
+
+  // APITOOLS_INT and the like for System.IntRef and the like, or a class below one; 0 for others
+  int GetNativeKind();
 
   inline bool IsVirtual() {
     return is_virtual;
@@ -2127,6 +2171,7 @@ class StackClass {
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
+          found.is_bool = dclr->is_bool;
           found.id = index;
           context = INST;
           return true;
@@ -2147,6 +2192,7 @@ class StackClass {
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
+          found.is_bool = dclr->is_bool;
           found.id = index;
           context = CLS;
           return true;
@@ -2193,6 +2239,7 @@ class StackClass {
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
+          found.is_bool = dclr->is_bool;
           found.id = index;
           return true;
         }
@@ -2218,6 +2265,7 @@ class StackClass {
         if(dclr_name == name) {
           found.name = dclr->name;
           found.type = dclr->type;
+          found.is_bool = dclr->is_bool;
           found.id = index;
           return true;
         }
@@ -3829,6 +3877,10 @@ class TrapProcessor {
   static bool FileDelete(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
   static bool FileRename(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool FileCreateNew(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
+  static bool StdInError(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
+  static bool FileCreatePrivate(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
+  static bool FileWritePrivate(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
+  static bool FileReadWithin(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool ProcessId(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool ProcessAlive(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
   static bool ThreadCurrentId(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame);
@@ -3988,6 +4040,7 @@ class TrapProcessor {
  public:
 
   static bool ProcessTrap(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
+  static bool RunTrap(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame);
 
 #ifdef _MODULE
   static StackProgram* program;
@@ -4011,6 +4064,14 @@ void ThreadMutexUnlock(size_t* instance);
 // Releases every lock the calling thread still holds (thread-fault isolation:
 // a thread that ends in a fault inside a critical section); returns how many
 size_t ThreadMutexReleaseAll();
+// How many locks this thread holds, and releasing those it took after it held 'count'
+// (a plain count beside the list: every guarded call reads it)
+// (in a function: some native libraries include this file and are built as C++14)
+inline size_t& ThreadMutexesHeld() {
+  static thread_local size_t held = 0;
+  return held;
+}
+size_t ThreadMutexReleaseTo(size_t count);
 
 /********************************
  * Call back for DLL method calls

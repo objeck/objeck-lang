@@ -1,0 +1,275 @@
+# EXTRA_LIBS: net
+# TIMEOUT: 120
+#~
+An HTTP body with neither a length nor chunks ends when the server closes the connection. A read that
+fails, when the connection is reset, was taken for that close, so part of a body came back as a
+whole one with status 200. It is a failed response now, in memory, in a file and in a stream. A read of many
+bytes that is reset returns those it had, and on Linux and macOS the next one finds an orderly close: only
+the reason the first left tells that the body was cut.
+
+A socket whose reads are scripted gives the two ends exactly. A real server resets as well: a second process
+that ends with bytes of the request unread. The client may lose what it had received when the reset comes, the
+head of the response too (Windows drops it, Linux does not): that is a failed response as well, so the test
+holds either way.
+~#
+
+use System.IO.Net;
+use System.IO.Filesystem;
+use System.Concurrency;
+use Web.HTTP;
+
+# seven bytes, and then the end given: 0 for a peer that closed, -1 for a read that failed
+class ScriptedSocket from TCPSocket {
+	@given : Bool;
+	@end : Int;
+
+	# connected to a server that never answers: only the scripted bytes are read
+	New(port : Int, end : Int) {
+		Parent("127.0.0.1", port);
+		@end := end;
+	}
+
+	method : public : ReadBuffer(offset : Int, num : Int, buffer : Byte[]) ~ Int {
+		if(@given) {
+			return @end;
+		};
+		@given := true;
+		text := "[1,2,3]"->ToByteArray();
+		Runtime->Copy(buffer, offset, text, 0, text->Size());
+		return text->Size();
+	}
+}
+
+class BodyServer from Thread {
+	@server : TCPSocketServer;
+
+	New() {
+		Parent("body");
+		@server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>@server->Listen(4)) {
+			"FAIL: the server cannot listen"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	method : public : GetPort() ~ Int {
+		return @server->GetPort();
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		client := @server->Accept();
+		if(client = Nil) {
+			return;
+		};
+
+		line := client->ReadLine();
+		while(line <> Nil & line->Size() > 0) {
+			line := client->ReadLine();
+		};
+
+		client->WriteString(HttpBodyReset->Reply());
+		# let the client have what there is, and wait in its read of the rest
+		Thread->Sleep(300);
+		client->CloseGracefully(3000);
+	}
+}
+
+# this program run again as the server: it answers one connection and ends with bytes of the request
+# unread and the socket open, which resets the connection. Close() does not: it ends the sending first, on
+# Windows as elsewhere, so the client reads an orderly end.
+class ResetPeer from Thread {
+	@port_file : String;
+	@status : Int;
+
+	New() {
+		Parent("reset");
+		@port_file := "http_body_reset_{$Runtime->GetProcessId()}.port";
+		@status := -1;
+	}
+
+	# starts the server; its port, or 0 if it did not start
+	method : public : Start() ~ Int {
+		File->Delete(@port_file);
+		Execute(Nil);
+
+		port := 0;
+		waited := 0;
+		while(port = 0 & @status < 0 & waited < 30000) {
+			# Nil while the file is not there, or is there and cannot be opened yet
+			text := File->Exists(@port_file) ? FileReader->ReadFile(@port_file) : Nil;
+			if(text <> Nil) {
+				port := text->Trim()->ToInt();
+			}
+			else {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+		};
+		File->Delete(@port_file);
+		return port;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		obe := Runtime->GetEnvironmentVariable("OBJECK_TEST_OBE");
+		if(obe = Nil | obe->IsEmpty()) {
+			obe := "http_body_reset.obe";
+		};
+		windows := Directory->GetSlash() = '\\';
+		vm := Runtime->GetInstallDir();
+		vm += windows ? "\\bin\\obr.exe" : "/bin/obr";
+		command := "\"{$vm}\" \"{$obe}\" reset {$@port_file}";
+		if(windows) {
+			# cmd /c strips the first and last quote of a line that starts with one
+			command := "\"{$command}\"";
+		};
+		@status := Runtime->Command(command);
+	}
+
+	# the server's side, in the process that was started
+	function : Serve(reply : String, port_file : String) ~ Nil {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(1)) {
+			Runtime->Exit(1);
+		};
+		# the file is there with the port in it, or not at all
+		FileWriter->WriteFile("{$port_file}.new", "{$server->GetPort()}");
+		File->Rename("{$port_file}.new", port_file);
+
+		client := server->Accept();
+		if(client = Nil) {
+			Runtime->Exit(1);
+		};
+		client->ReadBuffer(0, 1, Byte->New[1]);
+		client->WriteBuffer(reply->ToByteArray());
+		# so that the client most often has the reply and waits for the rest; the reset may also take
+		# what it had not read. Either way there is a failure to report, so the test does not need this.
+		Thread->Sleep(300);
+		Runtime->Exit(0);
+	}
+}
+
+class HttpBodyReset {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(ok : Bool, name : String) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	# a head and seven bytes of a body whose length is not given
+	function : Reply() ~ String {
+		return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[1,2,3]";
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() = 2 & args[0]->Equals("reset")) {
+			ResetPeer->Serve(Reply(), args[1]);
+			return;
+		};
+
+		Scripted();
+		InMemory(false);
+		InFile(false);
+		InStream(false);
+		InMemory(true);
+		InFile(true);
+		InStream(true);
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} HTTP body reset checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: HTTP body reset ({$@checks} checks)"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	function : Scripted() ~ Nil {
+		quiet := TCPSocketServer->New("127.0.0.1", 0);
+		quiet->Listen(8);
+		port := quiet->GetPort();
+		body := WebCommon->ReadUntilClose(ScriptedSocket->New(port, 0));
+		Check(body <> Nil, "a close ends the body");
+		if(body <> Nil) {
+			Check(body->Size() = 7, "with all of it");
+		};
+		Check(WebCommon->ReadUntilClose(ScriptedSocket->New(port, -1)) = Nil, "a read that failed does not");
+
+		path := "http_body_scripted_{$Runtime->GetProcessId()}.tmp";
+		ends := [0, -1];
+		wants := [7, -1];
+		each(i : ends) {
+			writer := FileWriter->New(path);
+			wrote := WebCommon->CopyUntilClose(ScriptedSocket->New(port, ends[i]), writer);
+			writer->Close();
+			Check(wrote = wants[i], "to a file: a read that ends with {$ends[i]} gives {$wrote}");
+		};
+		File->Delete(path);
+		quiet->Close();
+	}
+
+	function : Start(reset : Bool) ~ Url {
+		port := 0;
+		if(reset) {
+			port := ResetPeer->New()->Start();
+			if(port = 0) {
+				"FAIL: the server that resets did not start"->PrintLine();
+				Runtime->Exit(1);
+			};
+		}
+		else {
+			server := BodyServer->New();
+			server->Execute(Nil);
+			port := server->GetPort();
+		};
+		return Url->New("http://127.0.0.1:{$port}/");
+	}
+
+	function : InMemory(reset : Bool) ~ Nil {
+		response := HttpClient->New()->Get(Start(reset));
+		code := response = Nil ? 0 : response->GetCode();
+		if(reset) {
+			Check(code <> 200, "a body cut by a reset is no response, code {$code}");
+		}
+		else {
+			Check(code = 200, "a body ended by a close, code {$code}");
+			if(code = 200) {
+				Check(String->New(response->GetContent())->Equals("[1,2,3]"), "and all of it");
+			};
+		};
+	}
+
+	function : InFile(reset : Bool) ~ Nil {
+		path := "http_body_reset_{$Runtime->GetProcessId()}.tmp";
+		File->Delete(path);
+		response := HttpClient->New()->GetToFile(Start(reset), path);
+		code := response = Nil ? 0 : response->GetCode();
+		if(reset) {
+			Check(code <> 200, "to a file: a body cut by a reset, code {$code}");
+			Check(<>File->Exists(path), "to a file: nothing is left");
+		}
+		else {
+			Check(code = 200 & File->Exists(path), "to a file: a body ended by a close, code {$code}");
+		};
+		File->Delete(path);
+	}
+
+	function : InStream(reset : Bool) ~ Nil {
+		stream := HttpStream->New("GET", Start(reset));
+		stream->Send(Nil, Nil);
+		body := stream->ReadBody();
+		error := stream->GetError();
+		if(reset) {
+			Check(error <> Nil, "a stream: a body cut by a reset is an error");
+			Check(stream->IsTruncated(), "a stream: and the body counts as cut short");
+		}
+		else {
+			Check(error = Nil & body <> Nil, "a stream: a body ended by a close [{$error}]");
+			Check(<>stream->IsTruncated(), "a stream: and the close is its end");
+		};
+		stream->Close();
+	}
+}

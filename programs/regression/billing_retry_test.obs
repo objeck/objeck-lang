@@ -1,0 +1,386 @@
+# EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
+# TIMEOUT: 120
+#~
+A reply of HTTP 429 or 503 is sent again after a wait, unless its body says the refusal is for want of money
+or of a quota that does not come back by waiting (insufficient_quota, credit_balance_exhausted,
+spend_limit_exceeded): a retry would only be refused again. Every request here is counted at a mock server.
+
+OpenAI is tried on its stream (which read no body before and passed none to the check) and on its other
+calls; Anthropic, Gemini and Ollama on their calls, which go through the shared client's own retries;
+HttpClient and HttpsClient themselves, with a plain 429 (retried as before) and with each billing word.
+~#
+use Collection;
+use API.Google.Gemini;
+use System.IO.Filesystem;
+use System.IO.Net;
+use Web.HTTP;
+
+class Fixture {
+	@response : static : Byte[];
+
+	function : Set(response : Byte[]) ~ Nil {
+		@response := response;
+	}
+
+	function : Get() ~ Byte[] {
+		return @response;
+	}
+
+	@count : static : Int;
+
+	function : Reset() ~ Nil {
+		@count := 0;
+	}
+
+	function : Hit() ~ Nil {
+		@count += 1;
+	}
+
+	function : Count() ~ Int {
+		return @count;
+	}
+}
+
+# a request is read (head and any body) and the fixture's bytes are the reply
+class PlainMock from System.Concurrency.Thread {
+	@server : TCPSocketServer;
+
+	New(server : TCPSocketServer) {
+		Parent("plain-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			Fixture->Hit();
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->CloseGracefully();
+		};
+	}
+}
+
+class TlsMock from System.Concurrency.Thread {
+	@server : TCPSecureSocketServer;
+
+	New(server : TCPSecureSocketServer) {
+		Parent("tls-mock");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client = Nil) {
+				return;
+			};
+
+			length := 0;
+			line := client->ReadLine();
+			while(line <> Nil & line->Size() > 0) {
+				if(line->ToLower()->StartsWith("content-length:")) {
+					length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+				};
+				line := client->ReadLine();
+			};
+			if(length > 0) {
+				request := Byte->New[length];
+				read := 0;
+				count := 1;
+				while(read < length & count > 0) {
+					count := client->ReadBuffer(read, length - read, request);
+					read += count > 0 ? count : 0;
+				};
+			};
+
+			Fixture->Hit();
+			reply := Fixture->Get();
+			client->WriteBuffer(0, reply->Size(), reply);
+			client->Flush();
+			client->CloseGracefully();
+		};
+	}
+}
+
+
+# one event that follows the end of a reply, and whether the reply stands with it
+
+class BillingRetryTest {
+	@failures : static : Int;
+	@checks : static : Int;
+	@plain_port : static : Int;
+	@tls_port : static : Int;
+	@cert : static : String;
+
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+
+	# a refusal, with the Retry-After the retries of the libraries honour
+	function : Refusal(code : Int, body : String) ~ Byte[] {
+		size := body->Size();
+		return "HTTP/1.1 {$code} Refused\r\nContent-Type: application/json\r\nRetry-After: 0\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}"->ToByteArray();
+	}
+
+	function : Counted(name : String, wanted : Int) ~ Nil {
+		got := Fixture->Count();
+		@checks += 1;
+		if(got <> wanted) {
+			"  [FAIL] {$name}: {$got} requests, should be {$wanted}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Quota() ~ String {
+		return "{\"error\":{\"message\":\"You exceeded your current quota\",\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}";
+	}
+
+	# the word with its first letter and its underscores written as JSON escapes (insufficient\u005fquota)
+	function : Escape(code : Int) ~ String {
+		hex := "0123456789abcdef";
+		high := hex->Get(code / 16);
+		low := hex->Get(code % 16);
+		return "\\u00{$high}{$low}";
+	}
+
+	function : Spelled(word : String) ~ String {
+		return Escape(word->Get(0)->As(Int)) + word->SubString(1, word->Size() - 1)->ReplaceAll("_", Escape(95));
+	}
+
+	# every character of it as an escape
+	function : AllSpelled(word : String) ~ String {
+		text := "";
+		each(i : word->Size()) {
+			text += Escape(word->Get(i)->As(Int));
+		};
+		return text;
+	}
+
+	# bodies that say the money or the quota is gone, in the forms JSON allows
+	function : BillingForms(word : String) ~ String[] {
+		spelled := Spelled(word);
+		all := AllSpelled(word);
+		upper := word->ToUpper();
+		return ["{\"error\":{\"message\":\"No credit\",\"type\":\"{$word}\"}}",
+			"{\"error\":{\"message\":\"No credit\",\"code\":\"{$word}\"}}",
+			"{\"error\":{\"message\":\"No credit\",\"status\":\"{$word}\"}}",
+			"{\"type\":\"{$word}\",\"message\":\"No credit\"}",
+			"{\"code\":\"{$word}\"}",
+			"{\"type\":\"error\",\"error\":{\"type\":\"{$word}\",\"message\":\"No credit\"}}",
+			"[{\"error\":{\"code\":\"{$word}\",\"message\":\"No credit\"}}]",
+			"{\"error\":{\"code\":\"{$spelled}\",\"message\":\"Quota exceeded\"}}",
+			"{\"error\":{\"code\":\"{$all}\",\"message\":\"Quota exceeded\"}}",
+			"{\"error\":{\"type\":\"{$upper}\",\"message\":\"Quota exceeded\"}}",
+			"{ \"error\" : { \"message\" : \"x\" , \"code\" : \"{$word}\" } }\n",
+			"{\"\\u0065rror\":{\"c\\u006fde\":\"{$word}\"}}",
+			"{\"error\":{\"message\":\"x\",\"details\":[],\"code\":\"{$word}\",\"param\":null}}",
+			"{\"error\":{\"code\":\"{$word}\"},\"code\":\"rate_limit_exceeded\"}",
+			"{\"errors\":[{\"code\":\"{$word}\"}]}",
+			"error: {$word}"];
+	}
+
+	# bodies that only mention a word, or say another, and are retried
+	function : PlainForms() ~ String[] {
+		return ["{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"This is not insufficient_quota\"}}",
+			"{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"credit_balance_exhausted\"}}",
+			"{\"error\":{\"code\":\"rate_limit_exceeded\",\"param\":\"spend_limit_exceeded\"}}",
+			"{\"error\":{\"code\":\"x\",\"message\":\"insufficient\\u005fquota\"}}",
+			"{\"data\":{\"code\":\"insufficient_quota\"},\"error\":{\"code\":\"rate_limit_exceeded\"}}",
+			"{\"error\":{\"code\":\"insufficient_quota_soon\"}}",
+			"{\"error\":{\"code\":\"insufficient\\u005fquotas\"}}",
+			"{\"error\":{\"code\":[\"insufficient_quota\"],\"type\":\"rate_limit_exceeded\"}}",
+			"{\"error\":{\"inner\":{\"code\":\"insufficient_quota\"},\"code\":\"rate_limit_exceeded\"}}",
+			"{\"message\":\"insufficient_quota\",\"code\":\"rate_limit_exceeded\"}"];
+	}
+
+	function : Slow() ~ String {
+		return "{\"error\":{\"message\":\"Slow down\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}}";
+	}
+
+	function : Calls(provider : Int) ~ Nil {
+		if(provider = 0) {
+			API.OpenAI.EndPoint->SetLastError(Nil);
+			API.OpenAI.Responses.ResponseRequest->New("m", "x")->Stream("test-key");
+		}
+		else if(provider = 1) {
+			API.OpenAI.EndPoint->SetLastError(Nil);
+			API.OpenAI.Responses.ResponseRequest->New("m", "x")->Send("test-key");
+		}
+		else if(provider = 2) {
+			API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key")->Send("hello");
+		}
+		else if(provider = 3) {
+			content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
+			candidates := API.Google.Gemini.Model->GenerateContent("gemini-3.8-flash", content, "test-key");
+			if(candidates <> Nil) {
+				"unexpected candidates"->PrintLine();
+			};
+		}
+		else if(provider = 4) {
+			API.Ollama.Completion->Generate("m", "hi");
+		}
+		else if(provider = 5) {
+			client := HttpsClient->New();
+			client->SetRetry(2, 10);
+			client->Post(Url->New("https://localhost:{$@tls_port}/x"), "{}"->ToByteArray(), "application/json", @cert);
+		}
+		else {
+			client := HttpClient->New();
+			client->SetRetry(2, 10);
+			client->Post(Url->New("http://127.0.0.1:{$@plain_port}/x"), "{}"->ToByteArray(), "application/json");
+		};
+	}
+
+	function : ProviderName(provider : Int) ~ String {
+		names := ["OpenAI stream", "OpenAI send", "Anthropic", "Gemini", "Ollama", "HttpsClient", "HttpClient"];
+		return names[provider];
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+		@cert := "billing-retry-{$Runtime->GetProcessId()}-cert.pem";
+		key := "billing-retry-{$Runtime->GetProcessId()}-key.pem";
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
+			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		plain := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>plain->Listen(8)) {
+			"  [FAIL] the plain server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@plain_port := plain->GetPort();
+		PlainMock->New(plain)->Execute(Nil);
+
+		secure := TCPSecureSocketServer->New(@cert, key, "", 0);
+		if(<>secure->Listen()) {
+			"  [FAIL] the TLS server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+		@tls_port := secure->GetPort();
+		TlsMock->New(secure)->Execute(Nil);
+
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
+		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
+		port := @tls_port;
+		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.OpenAI.EndPoint->SetMaxRetries(2);
+		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		API.Anthropic.EndPoint->SetCertificate(@cert);
+		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
+		API.Google.Gemini.EndPoint->SetCertificate(@cert);
+		plain_port := @plain_port;
+		API.Ollama.EndPoint->SetHost("http://127.0.0.1:{$plain_port}");
+
+		words := ["insufficient_quota", "credit_balance_exhausted", "spend_limit_exceeded"];
+		each(provider : 7) {
+			who := ProviderName(provider);
+			"-- {$who}"->PrintLine();
+			each(w : 3) {
+				word := words[w];
+				body := "{\"error\":{\"message\":\"No credit\",\"type\":\"{$word}\"}}";
+				Fixture->Set(Refusal(429, body));
+				Fixture->Reset();
+				Calls(provider);
+				Counted("{$who}: a 429 that says {$word}", 1);
+			};
+
+			# a plain 429 is sent again as before: the OpenAI libraries by their own count (2 retries), the
+			# shared clients by SetRetry(2, ...)
+			if(provider = 0 | provider = 1 | provider = 5 | provider = 6) {
+				Fixture->Set(Refusal(429, Slow()));
+				Fixture->Reset();
+				Calls(provider);
+				Counted("{$who}: a plain 429", 3);
+			};
+		};
+
+		# the forms a body can say it in: JSON spells a word in many ways, and a reader that looks for the word
+		# in the text of the body is told another story than the one the JSON tells
+		each(provider : 7) {
+			who := ProviderName(provider);
+			"-- {$who}, the forms of the body"->PrintLine();
+			each(w : 3) {
+				word := words[w];
+				forms := BillingForms(word);
+				each(f : forms) {
+					form := forms[f];
+					Fixture->Set(Refusal(429, form));
+					Fixture->Reset();
+					Calls(provider);
+					Counted("{$who}: a 429 that says {$word}, form {$f}: {$form}", 1);
+				};
+			};
+
+			if(provider = 0 | provider = 1 | provider = 5 | provider = 6) {
+				mentions := PlainForms();
+				each(f : mentions) {
+					form := mentions[f];
+					Fixture->Set(Refusal(429, form));
+					Fixture->Reset();
+					Calls(provider);
+					Counted("{$who}: a 429 that is not one for want of money, form {$f}: {$form}", 3);
+				};
+			};
+		};
+
+		File->Delete(@cert);
+		File->Delete(key);
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} counts were wrong"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: billing_retry_test ({$@checks} counts)"->PrintLine();
+		Runtime->Exit(0);
+	}
+}

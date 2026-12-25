@@ -5,7 +5,7 @@ Copyright (c) 2026 Randy Hollines
 use Web.HTTP, Collection, Data.JSON, Data.JSON.Scheme;
 
 #~
-Anthropic Messages API client (Claude). Plain and multi-turn chat with a system prompt, tool use, streaming over server-sent events, structured (JSON) output through a forced tool, and extended-thinking blocks. Responses and errors follow the other AI client libraries: a failed call returns Nil and EndPoint->GetLastError() says why. The key comes from SetApiKey, the ANTHROPIC_API_KEY environment variable, or anthropic_api_key.dat in the working directory. Requests go over HTTPS. Compile with -lib anthropic.
+Anthropic Messages API client (Claude). Plain and multi-turn chat with a system prompt, tool use, streaming over server-sent events, structured (JSON) output through a forced tool, and extended-thinking blocks. Responses and errors follow the other AI client libraries: a failed call returns Nil and EndPoint->GetLastError() says why. The key comes from SetApiKey, the ANTHROPIC_API_KEY environment variable, or anthropic_api_key.dat in the working directory. Requests go over HTTPS. Compile with -lib net,json,cipher,misc,anthropic.
 ~#
 bundle API.Anthropic {
 	#~
@@ -18,7 +18,40 @@ bundle API.Anthropic {
 		@pem : static : String;
 
 		function : SetLastError(last_error : String) ~ Nil {
-			@last_error := last_error;
+			@last_error := Redacted(last_error);
+		}
+
+		# text with the key from SetApiKey replaced by a marker. Each request strikes the key it
+		# sent, which may be another, from what comes back to it, so threads share nothing
+		function : private : Redacted(text : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			return Web.HTTP.WebCommon->MaskedUrls(Without(text, @api_key), @api_key);
+		}
+
+		# 'text' without the key a request went out with: a server may quote it back
+		#~
+		@hidden
+		~#
+		function : Struck(text : String, key : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			return Without(text, key);
+		}
+
+		function : private : Without(text : String, key : String) ~ String {
+			if(key = Nil) {
+				return text;
+			};
+			# a shorter one is struck only as a word of its own
+			if(key->Size() < 4) {
+				return Web.HTTP.WebCommon->StrikeShortKey(text, key);
+			};
+			return Web.HTTP.WebCommon->StrikeJson(text, key);
 		}
 
 		#~
@@ -174,14 +207,15 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			json := JsonParser->TextToElement(body);
+			json := System.Utility.StrictJson->Parse(body);
 			if(json = Nil) {
-				SetLastError("response was not JSON");
+				SetLastError(System.Utility.StrictJson->Repeated(body) ?? "response was not JSON");
 				return Nil;
 			};
 
-			if(Field->Is(json, "type", "error")) {
-				error_json := json->Get("error");
+			# a body that says why it failed is a failure, whatever its type says
+			error_json := Field->Given(json, "error");
+			if(error_json <> Nil | Field->Is(json, "type", "error")) {
 				message := Field->Text(error_json, "message");
 				kind := Field->Text(error_json, "type");
 				message := message ?? "the API returned an error";
@@ -219,7 +253,37 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			return content->ToString();
+			# the bytes are checked before they become text: the VM's conversion ends at a NUL, and `{}`, a NUL
+			# and an error document would read as `{}`
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
+				return Nil;
+			};
+			# a status that is not a success has to bring an error object; a message under one
+			# is not a reply to what was asked
+			status := response->GetCode();
+			if(status < 200 | status > 299) {
+				failure := System.Utility.StrictJson->Parse(text);
+				if(failure = Nil | failure->GetType() <> JsonElement->JsonType->OBJECT | <>Field->Is(failure, "type", "error")) {
+					SetLastError("HTTP {$status} without an error in its body");
+					return Nil;
+				};
+			};
+
+			# a reply that says why it failed may quote the key; a message is left as it came
+			struck := Struck(text, key);
+			if(<>struck->Equals(text)) {
+				reply := System.Utility.StrictJson->Parse(text);
+				if(response->GetCode() <> 200 | reply = Nil) {
+					return struck;
+				};
+				if(reply->GetType() <> JsonElement->JsonType->OBJECT | Field->Is(reply, "type", "error") | Field->Given(reply, "error") <> Nil) {
+					return struck;
+				};
+			};
+
+			return text;
 		}
 	}
 
@@ -269,6 +333,219 @@ bundle API.Anthropic {
 				return 0;
 			};
 			return elem->GetInt();
+		}
+
+		# the named child when it carries a value: a missing member and a null one say the same
+		function : Given(json : JsonElement, name : String) ~ JsonElement {
+			elem := Child(json, name);
+			if(elem = Nil) {
+				return Nil;
+			};
+			if(elem->IsNull()) {
+				return Nil;
+			};
+			return elem;
+		}
+
+		# true when the named child is left out, null, or of this kind
+		function : AllowsOptional(json : JsonElement, name : String, type : JsonElement->JsonType) ~ Bool {
+			elem := Given(json, name);
+			return elem = Nil | elem->GetType() = type;
+		}
+
+		# true when the named child is text with something in it
+		function : IsWord(json : JsonElement, name : String) ~ Bool {
+			elem := Given(json, name);
+			if(elem = Nil) {
+				return false;
+			};
+			if(elem->GetType() <> JsonElement->JsonType->STRING) {
+				return false;
+			};
+			return elem->GetString()->Size() > 0;
+		}
+
+		# why the fields beside a message's content cannot be read, or Nil when they can
+		function : MessageFault(message : JsonElement) ~ String {
+			names := ["id", "model", "type", "role"];
+			each(i : names) {
+				name := names[i];
+				if(<>AllowsOptional(message, name, JsonElement->JsonType->STRING)) {
+					return "a reply's {$name} is not text";
+				};
+			};
+			if(<>AllowsOptional(message, "container", JsonElement->JsonType->OBJECT)) {
+				return "a reply's container is not an object";
+			};
+			if(Given(message, "type") <> Nil & <>Is(message, "type", "message")) {
+				return "a reply is not a message";
+			};
+			# a role that is empty says nothing (a gateway may leave it so, as OpenAI's chat completions and Ollama may); one
+			# that says something is the assistant's
+			spoken := Text(message, "role");
+			if(spoken <> Nil) {
+				if(spoken->Size() > 0 & <>spoken->Equals("assistant")) {
+					return "a reply is not from the assistant";
+				};
+			};
+
+			fault := StopFault(message);
+			if(fault <> Nil) {
+				return fault;
+			};
+			return UsageFault(message);
+		}
+
+		function : StopFault(json : JsonElement) ~ String {
+			if(<>AllowsOptional(json, "stop_reason", JsonElement->JsonType->STRING)) {
+				return "a reply's stop reason is not text";
+			};
+			if(<>AllowsOptional(json, "stop_sequence", JsonElement->JsonType->STRING)) {
+				return "a reply's stop sequence is not text";
+			};
+			return Nil;
+		}
+
+		function : UsageFault(json : JsonElement) ~ String {
+			if(<>AllowsOptional(json, "usage", JsonElement->JsonType->OBJECT)) {
+				return "a reply's usage is not an object";
+			};
+			return CountFault(Given(json, "usage"));
+		}
+
+		# why the counts of a usage are not counts, or Nil. Each count a getter reads (the input, output, cache creation and
+		# cache read counts) is a whole number from 0 up, and so is every count of the breakdowns that hold nothing but counts
+		# (cache_creation, server_tool_use, output_tokens_details, input_tokens_details): {} and "7" in the place of one
+		# are not counts, and nothing is made of them (a count that was read as 0 would be a count that was never given)
+		function : CountFault(usage : JsonElement) ~ String {
+			if(usage = Nil) {
+				return Nil;
+			};
+			if(usage->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "a reply's usage is not an object";
+			};
+			if(System.Utility.RowShape->Misfit(usage, "input_tokens?:c,output_tokens?:c,cache_creation_input_tokens?:c,cache_read_input_tokens?:c,cache_creation?:o,server_tool_use?:o,output_tokens_details?:o,input_tokens_details?:o,service_tier?:s,inference_geo?:s,speed?:s") <> Nil) {
+				return "a reply's token count is not a whole number";
+			};
+			breakdowns := ["cache_creation", "server_tool_use", "output_tokens_details", "input_tokens_details"];
+			each(b : breakdowns) {
+				inner := Given(usage, breakdowns[b]);
+				if(inner <> Nil) {
+					names := inner->GetNames();
+					each(n : names) {
+						if(System.Utility.RowShape->Misfit(inner, names->Get(n) + ":c") <> Nil) {
+							return "a reply's token count is not a whole number";
+						};
+					};
+				};
+			};
+			# any other number of the usage is a whole number too
+			if(System.Utility.JsonUnion->Fault(usage, false) <> Nil) {
+				return "a reply's token count is not a whole number";
+			};
+			return Nil;
+		}
+
+		# Why a content block cannot be used, or answered, or sent back, or Nil when it can. A kind
+		# not known here is taken as it is
+		function : BlockFault(block : JsonElement) ~ String {
+			if(block = Nil) {
+				return "a content block is missing";
+			};
+			if(block->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "a content block is not an object";
+			};
+			if(<>IsWord(block, "type")) {
+				return "a content block has no type";
+			};
+
+			kind := Text(block, "type");
+			if(kind->Equals("text")) {
+				if(<>AllowsOptional(block, "text", JsonElement->JsonType->STRING)) {
+					return "a text block's text is not text";
+				};
+			}
+			else if(kind->Equals("thinking")) {
+				if(<>(AllowsOptional(block, "thinking", JsonElement->JsonType->STRING) & AllowsOptional(block, "signature", JsonElement->JsonType->STRING))) {
+					return "a thinking block's thinking or signature is not text";
+				};
+			}
+			else if(kind->Equals("redacted_thinking")) {
+				# the API wants it back as it came
+				if(<>IsWord(block, "data")) {
+					return "a redacted_thinking block came without its data";
+				};
+			}
+			else if(kind->Equals("tool_use") | kind->Equals("server_tool_use") | kind->Equals("mcp_tool_use")) {
+				if(<>(IsWord(block, "id") & IsWord(block, "name"))) {
+					return "a tool call came without its id or name";
+				};
+				if(<>AllowsOptional(block, "input", JsonElement->JsonType->OBJECT)) {
+					return "a tool's input is not an object";
+				};
+			}
+			else if(kind->EndsWith("_tool_result")) {
+				if(<>IsWord(block, "tool_use_id")) {
+					return "a tool result came without the id of its call";
+				};
+				content := Given(block, "content");
+				if(content <> Nil) {
+					type := content->GetType();
+					if(<>(type = JsonElement->JsonType->STRING | type = JsonElement->JsonType->ARRAY | type = JsonElement->JsonType->OBJECT)) {
+						return "a tool result's content cannot be read";
+					};
+				};
+			};
+
+			# a block of a kind in the table has (a fault found above is the one that is told) the members its row gives, of the kinds it gives
+			spec := System.Utility.RowShape->Members(StreamAssembler->BlockTable(), kind);
+			if(spec <> Nil) {
+				if(<>System.Utility.RowShape->Fits(block, spec)) {
+					return "a {$kind} block lacks a member, or has one that is not of its kind";
+				};
+			};
+			if(kind->Equals("text")) {
+				cited := Given(block, "citations");
+				if(cited <> Nil) {
+					each(i : cited->Size()) {
+						if(CitationFault(cited->Get(i)) <> Nil) {
+							return "a citation of a text block is not of its kind";
+						};
+					};
+				};
+			};
+
+			return Nil;
+		}
+
+		#~
+		Whether a citation is made of what its kind is made of: the text it quotes and its titles are text, the places it names (a document, a character, a page, a block, a search result) are whole numbers from 0 up. A citation of a kind that is not known is let by
+		@param citation the citation
+		@return the member that is not of its kind, or Nil
+		@hidden
+		~#
+		function : CitationFault(citation : JsonElement) ~ String {
+			if(citation = Nil) {
+				return "citation";
+			};
+			if(citation->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "citation";
+			};
+			kind := Text(citation, "type");
+			rows := ["char_location|cited_text?:s,document_index?:c,document_title?:s,file_id?:s,start_char_index?:c,end_char_index?:c",
+				"page_location|cited_text?:s,document_index?:c,document_title?:s,file_id?:s,start_page_number?:c,end_page_number?:c",
+				"content_block_location|cited_text?:s,document_index?:c,document_title?:s,file_id?:s,start_block_index?:c,end_block_index?:c",
+				"web_search_result_location|url?:s,title?:s,encrypted_index?:s,cited_text?:s",
+				"search_result_location|source?:s,title?:s,cited_text?:s,search_result_index?:c,start_block_index?:c,end_block_index?:c"];
+			if(kind = Nil) {
+				return Nil;
+			};
+			spec := System.Utility.RowShape->Members(rows, kind);
+			if(spec = Nil) {
+				return Nil;
+			};
+
+			return System.Utility.RowShape->Misfit(citation, spec);
 		}
 	}
 
@@ -348,7 +625,7 @@ bundle API.Anthropic {
 		New(block : JsonElement) {
 			@id := Field->Text(block, "id");
 			@name := Field->Text(block, "name");
-			@input := block->Get("input");
+			@input := Field->Given(block, "input");
 			@input := @input ?? JsonElement->New(JsonElement->JsonType->OBJECT);
 		}
 
@@ -399,6 +676,13 @@ bundle API.Anthropic {
 		@content : JsonElement;
 		@input_tokens : Int;
 		@output_tokens : Int;
+		@stop_sequence : String;
+		@cache_creation : Int;
+		@cache_read : Int;
+		@usage_json : JsonElement;
+		@container_json : JsonElement;
+		@stop_details : JsonElement;
+		@diagnostics : JsonElement;
 
 		#~
 		Parses a response body without a server, for tests and for replaying recorded responses
@@ -422,6 +706,26 @@ bundle API.Anthropic {
 				EndPoint->SetLastError("response did not contain a content list");
 				return Nil;
 			};
+
+			fault := Field->MessageFault(json);
+			index := 0;
+			while(fault = Nil & index < content->Size()) {
+				fault := Field->BlockFault(content->Get(index));
+				# a call with no input is not a call with an empty one: the input it was given may have been lost
+				if(fault = Nil) {
+					called := Field->Text(content->Get(index), "type");
+					if(called <> Nil) {
+						if((called->Equals("tool_use") | called->Equals("server_tool_use") | called->Equals("mcp_tool_use")) & Field->Given(content->Get(index), "input") = Nil) {
+							fault := "a tool call came without its input";
+						};
+					};
+				};
+				index += 1;
+			};
+			if(fault <> Nil) {
+				EndPoint->SetLastError(fault);
+				return Nil;
+			};
 			return Reply->New(json, content);
 		}
 
@@ -429,6 +733,7 @@ bundle API.Anthropic {
 			@id := Field->Text(json, "id");
 			@model := Field->Text(json, "model");
 			@stop_reason := Field->Text(json, "stop_reason");
+			@stop_sequence := Field->Text(json, "stop_sequence");
 			@content := content;
 			@tool_uses := Vector->New()<ToolUse>;
 			@text := "";
@@ -455,9 +760,62 @@ bundle API.Anthropic {
 				};
 			};
 
+			@container_json := Field->Given(json, "container");
+			@stop_details := Field->Given(json, "stop_details");
+			@diagnostics := Field->Given(json, "diagnostics");
+
 			usage := json->Get("usage");
 			@input_tokens := Field->IntOf(usage, "input_tokens");
 			@output_tokens := Field->IntOf(usage, "output_tokens");
+			@cache_creation := Field->IntOf(usage, "cache_creation_input_tokens");
+			@cache_read := Field->IntOf(usage, "cache_read_input_tokens");
+			if(usage <> Nil) {
+				if(<>usage->IsNull()) {
+					@usage_json := usage;
+				};
+			};
+		}
+
+		#~
+		Get the whole usage object the reply came with: the counts above, and with them the cache breakdowns, the server tool
+		counts, the service tier and whatever else the API gave
+		@return the usage object, or Nil when the reply gave none
+		~#
+		method : public : GetUsageJson() ~ JsonElement {
+			return @usage_json;
+		}
+
+		#~
+		Get the container the reply ran its code in, as the API gave it (its "id" and when it "expires_at"), which a later request
+		names to carry the work on in the same container
+		@return the container object, or Nil when the reply gave none
+		~#
+		method : public : GetContainer() ~ JsonElement {
+			return @container_json;
+		}
+
+		#~
+		Get the details of why the model stopped, as the API gave them (a stop that has more to say than its reason)
+		@return the details, or Nil when the reply gave none
+		~#
+		method : public : GetStopDetails() ~ JsonElement {
+			return @stop_details;
+		}
+
+		#~
+		Get the diagnostics the API attached to the reply, as it gave them
+		@return the diagnostics, or Nil when the reply gave none
+		~#
+		method : public : GetDiagnostics() ~ JsonElement {
+			return @diagnostics;
+		}
+
+		#~
+		Get the id of the container the reply ran its code in
+		@return the id, or Nil when the reply gave none
+		~#
+		method : public : GetContainerId() ~ String {
+			return Field->Text(@container_json, "id");
 		}
 
 		#~
@@ -539,6 +897,30 @@ bundle API.Anthropic {
 		method : public : GetOutputTokens() ~ Int {
 			return @output_tokens;
 		}
+
+		#~
+		Get the stop sequence that ended the reply, when the stop reason is stop_sequence
+		@return the sequence, or Nil
+		~#
+		method : public : GetStopSequence() ~ String {
+			return @stop_sequence;
+		}
+
+		#~
+		Get the input tokens written to the prompt cache
+		@return cache creation tokens, 0 when none were given
+		~#
+		method : public : GetCacheCreationTokens() ~ Int {
+			return @cache_creation;
+		}
+
+		#~
+		Get the input tokens read from the prompt cache
+		@return cache read tokens, 0 when none were given
+		~#
+		method : public : GetCacheReadTokens() ~ Int {
+			return @cache_read;
+		}
 	}
 
 	#~
@@ -546,21 +928,34 @@ bundle API.Anthropic {
 	it returns the text that event added. Public so a recorded stream can be replayed without a server.
 	~#
 	class StreamAssembler {
+		@key : String;  # the one the request sent, to strike from what comes back
 		@id : String;
 		@model : String;
 		@stop_reason : String;
+		@stop_sequence : String;
 		@input_tokens : Int;
 		@output_tokens : Int;
+		@cache_creation : Int;
+		@cache_read : Int;
+		@usage_json : JsonElement;   # every member of the usage so far, the counts as the latest event said them
+		@container_json : JsonElement;   # the container the reply ran its code in, which the start or the end of the message names
+		@stop_details : JsonElement;     # why the model stopped, beyond its reason, which the start or the end of the message may say
+		@diagnostics : JsonElement;
 		@blocks : Vector<JsonElement>;
 		@kind : String;
+		@block_index : Int;  # of the open block, or -1 where the server numbers none
+		@last_index : Int;   # the highest number a block has had, or -1
+		@has_blocks : Bool;  # a block has started
 		@text : String;
 		@json : String;
 		@tool_id : String;
 		@tool_name : String;
 		@signature : String;
+		@citations : Vector<JsonElement>;  # of the open text block
 		@start : JsonElement;
 		@done : Bool;
 		@failed : Bool;
+		@started : Bool;
 
 		New() {
 			@blocks := Vector->New()<JsonElement>;
@@ -568,6 +963,92 @@ bundle API.Anthropic {
 			@json := "";
 			@done := false;
 			@failed := false;
+			@last_index := -1;
+			@has_blocks := false;
+		}
+
+		#~
+		@hidden
+		~#
+		New(key : String) {
+			@key := key;
+			@blocks := Vector->New()<JsonElement>;
+			@text := "";
+			@json := "";
+			@done := false;
+			@failed := false;
+			@last_index := -1;
+			@has_blocks := false;
+		}
+
+		#~
+		Every kind of event of a message stream that the reader reads, with the members it must carry, as
+		"kind|member:kinds,member?:kinds" (see System.Utility.RowShape: s text, n number, o object, a array, b boolean; '?'
+		may be left out or null). An event of one of these kinds that lacks a member that is not marked, or has
+		one of another kind, fails the stream; it is not skipped. A ping is let by, and an event of a kind that is
+		not here (the API adds kinds), with a name and a type that agree and members, is let by too. The tests
+		go through these tables, so a kind cannot be added to one without a test.
+		@return the rows
+		@hidden
+		~#
+		function : EventTable() ~ String[] {
+			return ["message_start|message:o",
+				"content_block_start|index:n,content_block:o",
+				"content_block_delta|index:n,delta:o",
+				"content_block_stop|index:n",
+				"message_delta|delta:o,usage:o",
+				"message_stop|",
+				"ping|",
+				"error|"];
+		}
+
+		#~
+		The members of the message of message_start, of the delta of message_delta and of the usage of either
+		(see EventTable)
+		@return the rows
+		@hidden
+		~#
+		function : MessageTable() ~ String[] {
+			return ["message_start.message|id:s,model:s,type?:s,role?:s,content?:a,stop_reason?:s,stop_sequence?:s,usage?:o",
+				"message_delta.delta|stop_reason?:s,stop_sequence?:s",
+				"usage|input_tokens?:n,output_tokens?:n"];
+		}
+
+		#~
+		The kinds of content block that the reader knows, with the members each must carry (see EventTable). A
+		kind of block that is not here is kept as it came
+		@return the rows
+		@hidden
+		~#
+		function : BlockTable() ~ String[] {
+			return ["text|text:s,citations?:a",
+				"thinking|thinking:s,signature?:s",
+				"redacted_thinking|data:s",
+				"tool_use|id:s,name:s,input?:o",
+				"server_tool_use|id:s,name:s,input?:o",
+				"mcp_tool_use|id:s,name:s,server_name?:s,input?:o",
+				"web_search_tool_result|tool_use_id:s,content:ao",
+				"web_fetch_tool_result|tool_use_id:s,content:ao",
+				"code_execution_tool_result|tool_use_id:s,content:o",
+				"bash_code_execution_tool_result|tool_use_id:s,content:o",
+				"text_editor_code_execution_tool_result|tool_use_id:s,content:o",
+				"tool_search_tool_result|tool_use_id:s,content:o",
+				"mcp_tool_result|tool_use_id:s,content:sa",
+				"container_upload|file_id:s"];
+		}
+
+		#~
+		The kinds of delta of a content block that the reader knows, with the members each must carry (see
+		EventTable). A delta of a kind that is not here is let by
+		@return the rows
+		@hidden
+		~#
+		function : DeltaTable() ~ String[] {
+			return ["text_delta|text:s",
+				"thinking_delta|thinking:s",
+				"input_json_delta|partial_json:s",
+				"signature_delta|signature:s",
+				"citations_delta|citation:o"];
 		}
 
 		#~
@@ -587,12 +1068,22 @@ bundle API.Anthropic {
 		}
 
 		#~
+		Text with the key the request sent struck from it, for what the server or the reader
+		reports
+		@param text text to show
+		@return the text without the key
+		~#
+		method : public : Strike(text : String) ~ String {
+			return EndPoint->Struck(text, @key);
+		}
+
+		#~
 		Marks the stream failed for a reason found outside its events, such as a body cut
 		short after message_stop
 		@param message the reason, set as the last error
 		~#
 		method : public : Fail(message : String) ~ Nil {
-			EndPoint->SetLastError(message);
+			EndPoint->SetLastError(Strike(message));
 			@failed := true;
 		}
 
@@ -607,94 +1098,596 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			json := JsonParser->TextToElement(data);
+			# an event named for a failure is one, with data or without
+			failing := event->Equals("error") | event->EndsWith(".failed");
+			json := System.Utility.StrictJson->Parse(data);
 			if(json = Nil) {
 				# skipping it would leave a hole in a reply that then reports success
 				if(data->Trim()->Size() > 0) {
-					EndPoint->SetLastError("the stream held an event that is not JSON");
-					@failed := true;
+					Refuse(System.Utility.StrictJson->Repeated(data) ?? "the stream held an event that is not JSON");
+				}
+				else if(failing) {
+					Refuse("the stream carried an error");
+				}
+				else if(IsRead(event)) {
+					# a block, a delta or a stop that lost what it carried
+					Refuse("the stream held an event with no data");
 				};
 				return Nil;
 			};
 
+			# the data names the event a second time, and the two must not say different things
+			typed := Field->Given(json, "type");
+			named : String;
+			if(typed <> Nil) {
+				if(typed->GetType() = JsonElement->JsonType->STRING) {
+					named := typed->GetString();
+				};
+			};
+
+			# an error is one, whatever the event is called, and so is data the shared check reads as
+			# one (an array of events, a failed "response")
+			if(failing | (named <> Nil & named->Equals("error")) | Field->Given(json, "error") <> Nil | Web.HTTP.WebCommon->IsErrorJson(data)) {
+				StreamError(json);
+				return Nil;
+			};
+
+			if(<>IsRead(event)) {
+				# pings and kinds of event added later are let by, named; one with no name is read by its type, and
+				# one that has no type is not one to skip, since it may be a piece of the message
+				if(named <> Nil & IsRead(named)) {
+					Refuse("a stream event's name and type disagree");
+				}
+				else if(named = Nil & json->GetType() = JsonElement->JsonType->OBJECT & json->Size() > 0 & (event->Size() = 0 | event->Equals("message"))) {
+					Refuse("a stream event has no type");
+				};
+				return Nil;
+			};
+
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				Refuse("a stream event is not an object");
+				return Nil;
+			};
+			# the name of the event is the one that decides, so data with no type is let by (a type that is there is
+			# the name, or the event is refused)
+			if(typed <> Nil & (named = Nil | <>event->Equals(named))) {
+				Refuse("a stream event's name and type disagree");
+				return Nil;
+			};
+
+			added : String := Nil;
 			if(event->Equals("message_start")) {
-				message := json->Get("message");
-				@id := Field->Text(message, "id");
-				@model := Field->Text(message, "model");
-				@input_tokens := Field->IntOf(Field->Child(message, "usage"), "input_tokens");
+				StartMessage(json);
 			}
 			else if(event->Equals("content_block_start")) {
-				block := json->Get("content_block");
-				@kind := Field->Text(block, "type");
-				@start := block;
-				@text := "";
-				@json := "";
-				@signature := Nil;
-				@tool_id := Field->Text(block, "id");
-				@tool_name := Field->Text(block, "name");
-				if(@kind <> Nil & @kind->Equals("text")) {
-					start := Field->Text(block, "text");
-					if(start <> Nil & start->Size() > 0) {
-						@text += start;
-						return start;
-					};
-				};
+				added := StartBlock(json);
 			}
 			else if(event->Equals("content_block_delta")) {
-				delta := json->Get("delta");
-				kind := Field->Text(delta, "type");
-				if(kind <> Nil) {
-					if(kind->Equals("text_delta")) {
-						part := Field->Text(delta, "text");
-						if(part <> Nil) {
-							@text += part;
-							return part;
-						};
-					}
-					else if(kind->Equals("thinking_delta")) {
-						part := Field->Text(delta, "thinking");
-						if(part <> Nil) {
-							@text += part;
-						};
-					}
-					else if(kind->Equals("input_json_delta")) {
-						part := Field->Text(delta, "partial_json");
-						if(part <> Nil) {
-							@json += part;
-						};
-					}
-					else if(kind->Equals("signature_delta")) {
-						@signature := Field->Text(delta, "signature");
-					};
-				};
+				added := AddPiece(json);
 			}
 			else if(event->Equals("content_block_stop")) {
-				CloseBlock();
+				if(OfOpenBlock(json)) {
+					CloseBlock();
+				};
 			}
 			else if(event->Equals("message_delta")) {
-				delta := json->Get("delta");
-				reason := Field->Text(delta, "stop_reason");
-				if(reason <> Nil) {
-					@stop_reason := reason;
-				};
-				@output_tokens := Field->IntOf(Field->Child(json, "usage"), "output_tokens");
+				EndContent(json);
 			}
-			else if(event->Equals("message_stop")) {
-				@done := true;
-			}
-			else if(event->Equals("error")) {
-				error_json := json->Get("error");
-				message := Field->Text(error_json, "message");
-				message := message ?? "the stream carried an error";
-				kind := Field->Text(error_json, "type");
-				if(kind <> Nil) {
-					message := "{$kind}: {$message}";
+			else {
+				EndMessage();
+			};
+
+			# an event of a kind in the table carries what its row says, or the stream is refused (a fault found
+			# above is the one that is told)
+			if(<>@failed) {
+				spec := System.Utility.RowShape->Members(StreamAssembler->EventTable(), event);
+				if(spec <> Nil) {
+					if(<>System.Utility.RowShape->Fits(json, spec)) {
+						Refuse("a stream's {$event} event lacks a member, or has one that is not of its kind");
+						return Nil;
+					};
 				};
-				EndPoint->SetLastError(message);
-				@failed := true;
+			};
+
+			return added;
+		}
+
+		# the events read here, besides "error"
+		method : private : IsRead(event : String) ~ Bool {
+			return event->Equals("message_start") | event->Equals("content_block_start") | event->Equals("content_block_delta") |
+				event->Equals("content_block_stop") | event->Equals("message_delta") | event->Equals("message_stop");
+		}
+
+		method : private : Refuse(message : String) ~ Nil {
+			EndPoint->SetLastError(Strike(message));
+			@failed := true;
+		}
+
+		method : private : StartMessage(json : JsonElement) ~ Nil {
+			# a second start would take over the id, the model and the counts of the first
+			if(@started | @has_blocks | @stop_reason <> Nil) {
+				Refuse("a stream began its message a second time, or after its content");
+				return;
+			};
+
+			message := json->Get("message");
+			if(message = Nil) {
+				Refuse("a stream began without its message");
+				return;
+			};
+			if(message->GetType() <> JsonElement->JsonType->OBJECT) {
+				Refuse("a stream began without its message");
+				return;
+			};
+			fault := Field->MessageFault(message);
+			if(fault <> Nil) {
+				Refuse(fault);
+				return;
+			};
+			# the API starts with an empty list; content here would be missing from the reply
+			content := Field->Given(message, "content");
+			if(content <> Nil) {
+				if(content->GetType() <> JsonElement->JsonType->ARRAY | content->Size() > 0) {
+					Refuse("a stream's first event held content, which is not read from there");
+					return;
+				};
+			};
+
+			if(<>System.Utility.RowShape->Fits(message, System.Utility.RowShape->Members(StreamAssembler->MessageTable(), "message_start.message"))) {
+				Refuse("a stream began with a message that lacks a member, or has one that is not of its kind");
+				return;
+			};
+
+			@started := true;
+			@id := Field->Text(message, "id");
+			@model := Field->Text(message, "model");
+			# a stop that the start already says is the reply's: the end may say it again, and may not say another
+			started_reason := Field->Text(message, "stop_reason");
+			if(started_reason <> Nil) {
+				if(started_reason->Size() > 0) {
+					@stop_reason := started_reason;
+				};
+			};
+			started_sequence := Field->Text(message, "stop_sequence");
+			if(started_sequence <> Nil) {
+				if(started_sequence->Size() > 0) {
+					@stop_sequence := started_sequence;
+				};
+			};
+			usage := Field->Given(message, "usage");
+			if(usage <> Nil) {
+				if(usage->GetType() = JsonElement->JsonType->OBJECT) {
+					@usage_json := usage;
+				};
+			};
+			if(<>Keep(message)) {
+				return;
+			};
+			if(Field->Given(usage, "input_tokens") <> Nil) {
+				@input_tokens := Field->IntOf(usage, "input_tokens");
+			};
+			if(Field->Given(usage, "output_tokens") <> Nil) {
+				@output_tokens := Field->IntOf(usage, "output_tokens");
+			};
+			if(Field->Given(usage, "cache_creation_input_tokens") <> Nil) {
+				@cache_creation := Field->IntOf(usage, "cache_creation_input_tokens");
+			};
+			if(Field->Given(usage, "cache_read_input_tokens") <> Nil) {
+				@cache_read := Field->IntOf(usage, "cache_read_input_tokens");
+			};
+		}
+
+		method : private : StartBlock(json : JsonElement) ~ String {
+			# an earlier block still open would be dropped from the reply
+			if(@kind <> Nil) {
+				Refuse("a stream block is missing its start or its end");
+				return Nil;
+			};
+			if(@stop_reason <> Nil) {
+				Refuse("a stream block came after the stop reason");
+				return Nil;
+			};
+
+			block := json->Get("content_block");
+			fault := Field->BlockFault(block);
+			if(fault <> Nil) {
+				Refuse(fault);
+				return Nil;
+			};
+
+			if(<>IsIndexed(json)) {
+				Refuse("a stream block's number is not a whole number");
+				return Nil;
+			};
+			number := Numbered(json);
+			if(number >= 0) {
+				if(number <= @last_index) {
+					Refuse("a stream block repeats an earlier number, or goes back");
+					return Nil;
+				};
+				@last_index := number;
+			};
+
+			@kind := Field->Text(block, "type");
+			@has_blocks := true;
+			@block_index := number;
+			@start := block;
+			@text := "";
+			@json := "";
+			@signature := Nil;
+			@citations := Vector->New()<JsonElement>;
+			if(@kind->Equals("thinking")) {
+				thought := Field->Text(block, "thinking");
+				if(thought <> Nil) {
+					@text += thought;
+				};
+				signed := Field->Text(block, "signature");
+				if(signed <> Nil) {
+					if(signed->Size() > 0) {
+						@signature := signed;
+					};
+				};
+			};
+			if(@kind->Equals("text")) {
+				# a citation the block began with is one of the block's
+				cited := Field->Given(block, "citations");
+				if(cited <> Nil) {
+					each(i : cited->Size()) {
+						@citations->AddBack(cited->Get(i));
+					};
+				};
+				start := Field->Text(block, "text");
+				if(start <> Nil & start->Size() > 0) {
+					@text += start;
+					return start;
+				};
 			};
 
 			return Nil;
+		}
+
+		# a content_block_delta; the text it added, or Nil
+		method : private : AddPiece(json : JsonElement) ~ String {
+			if(<>OfOpenBlock(json)) {
+				return Nil;
+			};
+			delta := json->Get("delta");
+			# a piece that is lost leaves a reply, or a tool's input, that reads as whole
+			if(<>HasPiece(delta)) {
+				Refuse("a stream event is missing its piece");
+				return Nil;
+			};
+			kind := Field->Text(delta, "type");
+			if(<>Takes(kind)) {
+				Refuse("a stream event does not fit its block");
+				return Nil;
+			};
+
+			if(kind->Equals("text_delta")) {
+				part := Field->Text(delta, "text");
+				@text += part;
+				return part;
+			}
+			else if(kind->Equals("thinking_delta")) {
+				@text += Field->Text(delta, "thinking");
+			}
+			else if(kind->Equals("input_json_delta")) {
+				# the input of a call came with its block, and pieces of it as well: which is it
+				began := Field->Given(@start, "input");
+				if(began <> Nil) {
+					if(began->Size() > 0) {
+						Refuse("a tool's input came with its block, and in pieces as well");
+						return Nil;
+					};
+				};
+				@json += Field->Text(delta, "partial_json");
+			}
+			else if(kind->Equals("citations_delta")) {
+				if(Field->CitationFault(delta->Get("citation")) <> Nil) {
+					Refuse("a stream event holds a citation that is not of its kind");
+					return Nil;
+				};
+				@citations->AddBack(delta->Get("citation"));
+			}
+			else if(kind->Equals("signature_delta")) {
+				signed := Field->Text(delta, "signature");
+				if(signed->Size() > 0) {
+					# one signature signs a block: keeping either of two would lose the other
+					if(@signature <> Nil) {
+						if(<>@signature->Equals(signed)) {
+							Refuse("a thinking block was signed twice");
+							return Nil;
+						};
+					};
+					@signature := signed;
+				};
+			};
+
+			return Nil;
+		}
+
+		# a message_delta: why the model stopped, and the tokens it used
+		method : private : EndContent(json : JsonElement) ~ Nil {
+			if(<>Field->AllowsOptional(json, "delta", JsonElement->JsonType->OBJECT)) {
+				Refuse("a stream's message_delta held no object");
+				return;
+			};
+			delta := Field->Given(json, "delta");
+			# what is not text must not read as the mark of a whole reply
+			fault := Field->StopFault(delta);
+			fault := fault ?? Field->UsageFault(json);
+			if(fault <> Nil) {
+				Refuse(fault);
+				return;
+			};
+			if(<>System.Utility.RowShape->Fits(delta, System.Utility.RowShape->Members(StreamAssembler->MessageTable(), "message_delta.delta")) |
+					<>System.Utility.RowShape->Fits(Field->Given(json, "usage"), System.Utility.RowShape->Members(StreamAssembler->MessageTable(), "usage"))) {
+				Refuse("a stream's message_delta lacks a member, or has one that is not of its kind");
+				return;
+			};
+
+			reason := Field->Text(delta, "stop_reason");
+			if(reason <> Nil) {
+				if(reason->Size() > 0) {
+					# a reply stops for one reason: said again it changes nothing, said differently it is two replies'
+					if(@stop_reason <> Nil) {
+						if(<>@stop_reason->Equals(reason)) {
+							Refuse("a stream gave two different stop reasons");
+							return;
+						};
+					};
+					@stop_reason := reason;
+				};
+			};
+			if(<>Keep(delta)) {
+				return;
+			};
+			# the sequence that stopped the reply is part of how it ended: said again it changes nothing
+			sequence := Field->Text(delta, "stop_sequence");
+			if(sequence <> Nil) {
+				if(@stop_sequence <> Nil) {
+					if(<>@stop_sequence->Equals(sequence)) {
+						Refuse("a stream gave two different stop sequences");
+						return;
+					};
+				};
+				@stop_sequence := sequence;
+			};
+			# a later one without a count leaves the last one standing
+			usage := Field->Given(json, "usage");
+			if(usage <> Nil) {
+				if(Field->CountFault(usage) <> Nil) {
+					Refuse("a stream's usage holds a count that is not a whole number");
+					return;
+				};
+			};
+			# the counts of the cache are cumulative as the others are
+			if(Field->Given(usage, "cache_creation_input_tokens") <> Nil) {
+				written := Field->IntOf(usage, "cache_creation_input_tokens");
+				if(written < @cache_creation) {
+					Refuse("a stream's cache creation count went down");
+					return;
+				};
+				@cache_creation := written;
+			};
+			if(Field->Given(usage, "cache_read_input_tokens") <> Nil) {
+				reads := Field->IntOf(usage, "cache_read_input_tokens");
+				if(reads < @cache_read) {
+					Refuse("a stream's cache read count went down");
+					return;
+				};
+				@cache_read := reads;
+			};
+			# cumulative: server tools raise the input count after the start
+			if(Field->Given(usage, "input_tokens") <> Nil) {
+				processed := Field->IntOf(usage, "input_tokens");
+				if(processed < @input_tokens) {
+					Refuse("a stream's input token count went down");
+					return;
+				};
+				@input_tokens := processed;
+			};
+			if(Field->Given(usage, "output_tokens") <> Nil) {
+				# the count is of the whole message so far, so a smaller one is not of the same message
+				counted := Field->IntOf(usage, "output_tokens");
+				if(counted < @output_tokens) {
+					Refuse("a stream's output token count went down");
+					return;
+				};
+				@output_tokens := counted;
+			};
+			# the rest of the usage (the breakdowns of the cache, the server tools, the tier) is cumulative or the same
+			if(usage <> Nil) {
+				if(usage->GetType() = JsonElement->JsonType->OBJECT) {
+					joined := System.Utility.JsonUnion->Join(@usage_json, usage, true);
+					if(joined = Nil) {
+						Refuse("a stream's usage says one thing and then another");
+						return;
+					};
+					@usage_json := joined;
+				};
+			};
+		}
+
+		# the container that the start or the end of the message names: an object, the same where said again, and not
+		# lost. False (with the stream refused) where it is not an object or says another
+		method : private : Keep(where : JsonElement) ~ Bool {
+			named := Field->Given(where, "container");
+			if(named <> Nil) {
+				if(named->GetType() <> JsonElement->JsonType->OBJECT) {
+					Refuse("a stream's container is not an object");
+					return false;
+				};
+
+				joined := System.Utility.JsonUnion->Join(@container_json, named, false);
+				if(joined = Nil) {
+					Refuse("a stream named two different containers");
+					return false;
+				};
+				@container_json := joined;
+			};
+
+			# what is said of the stop beyond its reason, and the diagnostics: null where the API has nothing to say, and said
+			# again the same
+			why := Field->Given(where, "stop_details");
+			if(why <> Nil) {
+				joined := System.Utility.JsonUnion->Join(@stop_details, why, false);
+				if(joined = Nil) {
+					Refuse("a stream gave two different details of its stop");
+					return false;
+				};
+				@stop_details := joined;
+			};
+			found := Field->Given(where, "diagnostics");
+			if(found <> Nil) {
+				joined := System.Utility.JsonUnion->Join(@diagnostics, found, false);
+				if(joined = Nil) {
+					Refuse("a stream gave two different diagnostics");
+					return false;
+				};
+				@diagnostics := joined;
+			};
+			return true;
+		}
+
+		method : private : EndMessage() ~ Nil {
+			# the end of a message that never began would read as an empty reply
+			if(<>@started) {
+				Refuse("a stream ended a message it never began");
+				return;
+			};
+			if(@kind <> Nil) {
+				Refuse("a stream block was not closed");
+				return;
+			};
+			# the API always says why it stopped; without it a cut reply reads as whole
+			if(@stop_reason = Nil) {
+				Refuse("a stream ended its message without a stop reason");
+				return;
+			};
+			@done := true;
+		}
+
+		method : private : StreamError(json : JsonElement) ~ Nil {
+			error_json := Field->Child(json, "error");
+			message := Field->Text(error_json, "message");
+			message := message ?? "the stream carried an error";
+			kind := Field->Text(error_json, "type");
+			if(kind <> Nil) {
+				message := "{$kind}: {$message}";
+			};
+			EndPoint->SetLastError(EndPoint->Struck(message, @key));
+			@failed := true;
+		}
+
+		# whether the event's number is left out, or one a block could have
+		method : private : IsIndexed(json : JsonElement) ~ Bool {
+			index_json := Field->Given(json, "index");
+			if(index_json = Nil) {
+				return true;
+			};
+			if(index_json->GetType() <> JsonElement->JsonType->NUMBER) {
+				return false;
+			};
+			return System.Utility.JsonSame->WholeNumber(index_json) >= 0;
+		}
+
+		# the block's number, or -1 where the event carries none; see IsIndexed
+		method : private : Numbered(json : JsonElement) ~ Int {
+			index_json := Field->Given(json, "index");
+			if(index_json = Nil) {
+				return -1;
+			};
+			return index_json->GetInt();
+		}
+
+		# a piece for another block would be joined to the open one, and one for none would be lost
+		method : private : OfOpenBlock(json : JsonElement) ~ Bool {
+			if(<>IsIndexed(json)) {
+				Refuse("a stream block's number is not a whole number");
+				return false;
+			};
+			if(@kind = Nil) {
+				Refuse("a stream event has no open block");
+				return false;
+			};
+
+			index := Numbered(json);
+			if(index < 0 | @block_index < 0 | index = @block_index) {
+				return true;
+			};
+
+			Refuse("a stream event is for another block");
+			return false;
+		}
+
+		# whether the open block is one a delta of this kind adds to; other kinds are not read
+		method : private : Takes(kind : String) ~ Bool {
+			if(kind->Equals("text_delta")) {
+				return IsOpen("text");
+			};
+			if(kind->Equals("thinking_delta") | kind->Equals("signature_delta")) {
+				return IsOpen("thinking");
+			};
+			if(kind->Equals("citations_delta")) {
+				return IsOpen("text");
+			};
+			if(kind->Equals("input_json_delta")) {
+				return IsOpen("tool_use") | IsOpen("server_tool_use") | IsOpen("mcp_tool_use");
+			};
+			return true;
+		}
+
+		method : private : IsOpen(kind : String) ~ Bool {
+			if(@kind = Nil) {
+				return false;
+			};
+			return @kind->Equals(kind);
+		}
+
+		# whether a content delta has a kind and, for a kind read here, its piece
+		method : private : HasPiece(delta : JsonElement) ~ Bool {
+			if(delta = Nil) {
+				return false;
+			};
+
+			if(delta->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			if(<>Field->IsWord(delta, "type")) {
+				return false;
+			};
+			kind := Field->Text(delta, "type");
+
+			member : String;
+			if(kind->Equals("text_delta")) {
+				member := "text";
+			}
+			else if(kind->Equals("thinking_delta")) {
+				member := "thinking";
+			}
+			else if(kind->Equals("input_json_delta")) {
+				member := "partial_json";
+			}
+			else if(kind->Equals("signature_delta")) {
+				member := "signature";
+			}
+			else if(kind->Equals("citations_delta")) {
+				# a citation is an object, which belongs to a text block
+				return System.Utility.RowShape->Fits(delta, System.Utility.RowShape->Members(StreamAssembler->DeltaTable(), kind));
+			}
+			else {
+				# a kind of delta added later is let by, which is not to say its members are unread
+				return true;
+			};
+
+			piece := delta->Get(member);
+			if(piece = Nil) {
+				return false;
+			};
+
+			return piece->GetType() = JsonElement->JsonType->STRING;
 		}
 
 		method : CloseBlock() ~ Nil {
@@ -706,11 +1699,19 @@ bundle API.Anthropic {
 			block->Insert("type", @kind);
 			if(@kind->Equals("text")) {
 				# the API rejects an empty text block on replay, so a block that got no text is dropped
-				if(@text->IsEmpty()) {
+				# unless it carries citations: those are the reply's, and would be lost with it
+				if(@text->IsEmpty() & @citations->Size() = 0) {
 					@kind := Nil;
 					return;
 				};
 				block->Insert("text", @text);
+				if(@citations->Size() > 0) {
+					cited := JsonElement->New(JsonElement->JsonType->ARRAY);
+					each(i : @citations) {
+						cited->Add(@citations->Get(i));
+					};
+					block->Insert("citations", cited);
+				};
 			}
 			else if(@kind->Equals("thinking")) {
 				block->Insert("thinking", @text);
@@ -722,7 +1723,9 @@ bundle API.Anthropic {
 				block := @start;
 				input : JsonElement;
 				if(@json->Size() > 0) {
-					input := JsonParser->TextToElement(@json);
+					# the pieces of text the model wrote, where a raw line break in a string is a
+					# known slip, so the one place this library reads raw control characters
+					input := System.Utility.StrictJson->ParseLenient(@json);
 					if(input = Nil) {
 						EndPoint->SetLastError("a tool's input was cut off or is not JSON (was max_tokens reached?)");
 						@failed := true;
@@ -731,7 +1734,20 @@ bundle API.Anthropic {
 					};
 				}
 				else {
-					input := JsonElement->New(JsonElement->JsonType->OBJECT);
+					# the input may come whole with the block's start
+					input := Field->Given(block, "input");
+					if(input = Nil) {
+						EndPoint->SetLastError("a tool call ended without its input");
+						@failed := true;
+						@kind := Nil;
+						return;
+					};
+				};
+				if(input->GetType() <> JsonElement->JsonType->OBJECT) {
+					EndPoint->SetLastError("a tool's input is not an object");
+					@failed := true;
+					@kind := Nil;
+					return;
 				};
 				block->Insert("input", input);
 			}
@@ -770,9 +1786,29 @@ bundle API.Anthropic {
 			};
 
 			usage := JsonElement->New(JsonElement->JsonType->OBJECT);
+			if(@usage_json <> Nil) {
+				names := @usage_json->GetNames();
+				each(i : names) {
+					usage->Insert(names->Get(i), @usage_json->Get(names->Get(i)));
+				};
+			};
 			usage->Insert("input_tokens", @input_tokens);
 			usage->Insert("output_tokens", @output_tokens);
+			usage->Insert("cache_creation_input_tokens", @cache_creation);
+			usage->Insert("cache_read_input_tokens", @cache_read);
 			message->Insert("usage", usage);
+			if(@container_json <> Nil) {
+				message->Insert("container", @container_json);
+			};
+			if(@stop_details <> Nil) {
+				message->Insert("stop_details", @stop_details);
+			};
+			if(@diagnostics <> Nil) {
+				message->Insert("diagnostics", @diagnostics);
+			};
+			if(@stop_sequence <> Nil) {
+				message->Insert("stop_sequence", @stop_sequence);
+			};
 			message->Insert("content", JsonElement->New(@blocks));
 			return Reply->FromJson(message);
 		}
@@ -801,10 +1837,12 @@ reply := stream->GetReply();
 		#~
 		@hidden
 		~#
-		New(events : SSEStream, chat : Chat) {
+		New(events : SSEStream, chat : Chat, key : String) {
 			@events := events;
+			# what may follow message_stop: a ping, nothing that carries content (see TailPolicy)
+			@events->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
 			@chat := chat;
-			@assembler := StreamAssembler->New();
+			@assembler := StreamAssembler->New(key);
 			@finished := false;
 			@settled := false;
 		}
@@ -884,7 +1922,7 @@ reply := stream->GetReply();
 				# why a reply without its message_stop ended, when the reader knows
 				reason := @events->GetError();
 				if(reason <> Nil & <>@assembler->IsDone() & <>@assembler->IsFailed()) {
-					EndPoint->SetLastError("the stream ended before message_stop: {$reason}");
+					EndPoint->SetLastError(@assembler->Strike("the stream ended before message_stop: {$reason}"));
 				};
 			};
 		}
@@ -919,6 +1957,9 @@ chat->Send("And at sunset?")->PrintLine();
 		@top_k : Int;
 		@has_top_k : Bool;
 		@thinking_budget : Int;
+		@thinking_mode : Int;
+		@thinking_display : String;
+		@effort : String;
 		@stream_added : Bool;
 		@messages : Vector<JsonElement>;
 		@last_reply : Reply;
@@ -937,6 +1978,7 @@ chat->Send("And at sunset?")->PrintLine();
 			@has_top_p := false;
 			@has_top_k := false;
 			@thinking_budget := 0;
+			@thinking_mode := 0;
 			@stream_added := false;
 			@messages := Vector->New()<JsonElement>;
 		}
@@ -997,15 +2039,103 @@ chat->Send("And at sunset?")->PrintLine();
 		}
 
 		#~
-		Turns extended thinking on. The API needs a budget of at least 1024 tokens and a max_tokens above it,
-		so call SetMaxTokens too. While it is on, the temperature, top_p and top_k are not sent (the API rejects both together),
-		and SendJson leaves thinking off for its one request because a forced tool is rejected with it.
+		Turns thinking on, in the form the model takes. The current models (the 5.x family, Opus 4.7 and 4.8) refuse
+		the budget form, "thinking":{"type":"enabled"} (HTTP 400), and think adaptively: for those, this sends
+		"thinking":{"type":"adaptive"} and the budget is not sent (the model decides how much to think; steer it with
+		SetEffort). A model that takes a budget (Opus 4.5 and 4.6, Sonnet 4.5 and 4.6, Haiku 4.5, Mythos Preview, and the
+		earlier Claude 3.7 and 4 models, see TakesThinkingBudget) gets the budget form, which needs at least 1024
+		tokens and a max_tokens above it, so call SetMaxTokens too. A model this library does not know gets the
+		adaptive form. SetAdaptiveThinking and SetBudgetThinking choose the form yourself. While thinking is on,
+		the temperature, top_p and top_k are not sent (the API rejects them together), and SendJson leaves
+		thinking off for its one request because a forced tool is rejected with it.
 		@param budget_tokens tokens the model may think with, 0 to turn thinking off
 		@return self for chaining
 		~#
 		method : public : SetThinking(budget_tokens : Int) ~ Chat {
 			@thinking_budget := budget_tokens;
+			if(budget_tokens <= 0) {
+				@thinking_mode := 0;
+			}
+			else if(TakesThinkingBudget(@model)) {
+				@thinking_mode := 1;
+			}
+			else {
+				@thinking_mode := 2;
+			};
 			return @self;
+		}
+
+		#~
+		Turns adaptive thinking on whatever the model: "thinking":{"type":"adaptive"}. Claude decides whether and
+		how much to think; SetEffort says how hard. Older models (Opus 4.5, Haiku 4.5) refuse it. Streaming, the
+		blocks of a reply and GetThinking are the same as with a budget; a model that omits its thinking text by
+		default (see SetThinkingDisplay) sends thinking blocks with only their signature.
+		@return self for chaining
+		~#
+		method : public : SetAdaptiveThinking() ~ Chat {
+			@thinking_mode := 2;
+			@thinking_budget := 0;
+			return @self;
+		}
+
+		#~
+		Turns thinking on with a budget whatever the model: "thinking":{"type":"enabled","budget_tokens":n}. Only
+		the older models take it (see TakesThinkingBudget); the current ones answer HTTP 400.
+		@param budget_tokens tokens the model may think with, at least 1024 and below max_tokens; 0 turns thinking off
+		@return self for chaining
+		~#
+		method : public : SetBudgetThinking(budget_tokens : Int) ~ Chat {
+			@thinking_budget := budget_tokens;
+			@thinking_mode := budget_tokens > 0 ? 1 : 0;
+			return @self;
+		}
+
+		#~
+		Sets how much effort the model puts into the whole reply (thinking, tool calls and text): "output_config":{"effort":...}.
+		The levels are "low", "medium", "high", "xhigh" and "max" (which a model takes is the API's to say); it is
+		sent with or without thinking. Nil or empty takes it back out.
+		@param effort the level
+		@return self for chaining
+		~#
+		method : public : SetEffort(effort : String) ~ Chat {
+			@effort := effort <> Nil & effort->Size() > 0 ? effort : Nil;
+			return @self;
+		}
+
+		#~
+		Sets which text a thinking block holds: "summarized", "omitted" (no text, only the signature, so the answer
+		starts sooner) and the like; sent with thinking, as "thinking":{"display":...}. Nil or empty leaves it to the model.
+		@param display the value
+		@return self for chaining
+		~#
+		method : public : SetThinkingDisplay(display : String) ~ Chat {
+			@thinking_display := display <> Nil & display->Size() > 0 ? display : Nil;
+			return @self;
+		}
+
+		#~
+		Whether a model takes thinking with a token budget ("enabled"): the earlier families, which are Claude 3.7,
+		Sonnet 4 and 4.5 and 4.6, Opus 4, 4.1, 4.5 and 4.6, Haiku 4.5 and Mythos Preview. Any other model, the current
+		ones among them, takes the adaptive form only.
+		@param model model id
+		@return true when the budget form is the one to send
+		~#
+		function : TakesThinkingBudget(model : String) ~ Bool {
+			if(model = Nil) {
+				return false;
+			};
+
+			prefixes := ["claude-3-7", "claude-sonnet-4-0", "claude-sonnet-4-2025", "claude-sonnet-4-5", "claude-sonnet-4-6",
+				"claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-2025", "claude-opus-4-5", "claude-opus-4-6",
+				"claude-haiku-4-5", "claude-mythos-preview"];
+			lower := model->ToLower();
+			each(i : prefixes) {
+				if(lower->StartsWith(prefixes[i])) {
+					return true;
+				};
+			};
+
+			return false;
 		}
 
 		#~
@@ -1109,20 +2239,33 @@ chat->Send("And at sunset?")->PrintLine();
 			if(@system <> Nil) {
 				request->Insert("system", @system);
 			};
-			if(@has_temperature & (@thinking_budget <= 0 | tool_choice <> Nil)) {
+			if(@has_temperature & (@thinking_mode = 0 | tool_choice <> Nil)) {
 				request->Insert("temperature", @temperature);
 			};
-			if(@has_top_p & (@thinking_budget <= 0 | tool_choice <> Nil)) {
+			if(@has_top_p & (@thinking_mode = 0 | tool_choice <> Nil)) {
 				request->Insert("top_p", @top_p);
 			};
-			if(@has_top_k & (@thinking_budget <= 0 | tool_choice <> Nil)) {
+			if(@has_top_k & (@thinking_mode = 0 | tool_choice <> Nil)) {
 				request->Insert("top_k", @top_k);
 			};
-			if(@thinking_budget > 0 & tool_choice = Nil) {
+			if(@thinking_mode > 0 & tool_choice = Nil) {
 				thinking := JsonElement->New(JsonElement->JsonType->OBJECT);
-				thinking->Insert("type", "enabled");
-				thinking->Insert("budget_tokens", @thinking_budget);
+				if(@thinking_mode = 1) {
+					thinking->Insert("type", "enabled");
+					thinking->Insert("budget_tokens", @thinking_budget);
+				}
+				else {
+					thinking->Insert("type", "adaptive");
+				};
+				if(@thinking_display <> Nil) {
+					thinking->Insert("display", @thinking_display);
+				};
 				request->Insert("thinking", thinking);
+			};
+			if(@effort <> Nil) {
+				output_config := JsonElement->New(JsonElement->JsonType->OBJECT);
+				output_config->Insert("effort", @effort);
+				request->Insert("output_config", output_config);
 			};
 			if(stream) {
 				request->Insert("stream", true);
@@ -1323,7 +2466,7 @@ reply->GetText()->PrintLine();
 				return Nil;
 			};
 
-			return ReplyStream->New(events, @self);
+			return ReplyStream->New(events, @self, key);
 		}
 
 		#~

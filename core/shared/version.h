@@ -63,9 +63,18 @@
 // reported as corrupt where it is only another layout. A layout gets a magic
 // of its own even when the last one has not been released: builds of one
 // version exchange files too. A program has no enum records and keeps 0xffc0.
+//
+// Since 0xffc1 (program) and 0xffbd (library) the declaration of an object, of an
+// object array and of a function value says which class or function type it is of,
+// and a method record says it of what the method returns: the loader's verifier
+// holds the code to them (docs/design/OBE_TYPE_VERIFIER.md).
+// Since 0xffc3 (program) and 0xffc2 (library) it also says what a generic class is
+// given ('Collection.Vector<o.System.String,>') and which type parameter a variable is
+// of; a program holds these once each, in a table after its classes. (0xffc2 is not a
+// program's: a number has only ever meant one of the two.)
 // The record layouts are in docs/ARCHITECTURE_MAP.md.
-#define MAGIC_NUM_EXE 0xffc0
-#define MAGIC_NUM_LIB 0xffbc
+#define MAGIC_NUM_EXE 0xffc3
+#define MAGIC_NUM_LIB 0xffc2
 // Every layout a program or a library has had since the magics above began is
 // 0xffXX. A file that carries this toolchain's VER_NUM and such a magic, but not
 // one of the two current ones, was written by another build of the same version

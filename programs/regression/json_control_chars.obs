@@ -1,0 +1,188 @@
+# EXTRA_LIBS: json_stream
+#~
+A raw control character (U+0000 to U+001F) inside a JSON string is an error, as RFC 8259
+section 7 requires: JsonParser and StreamParser used to take a literal tab or line break
+in a string. The escapes (\t, \n, \u0000) and DEL (U+007F, which the grammar allows) are
+still read, and white space between tokens is untouched.
+
+Model output is the exception: a language model sometimes writes tool-call arguments with a
+raw newline inside a string. JsonParser->TextToElementLenient (and AllowControlCharacters)
+reads those and nothing else the strict parser refuses, and the AI libraries use it only for
+text a model wrote.
+~#
+
+use Data.JSON;
+use Data.JSON.Stream;
+use System.IO.Filesystem;
+
+class JsonControlChars {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+		@checks := 0;
+
+		Refused();
+		Allowed();
+		Message();
+		Lenient();
+		Streams();
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} JSON control character checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		"PASS: JSON control characters ({$@checks} checks)"->PrintLine();
+	}
+
+	# a document with 'c' written raw where '@' stands in the template
+	function : With(template : String, c : Int) ~ String {
+		out := String->New();
+		each(i : template) {
+			if(template->Get(i) = '@') {
+				out->Append(c->As(Char));
+			}
+			else {
+				out->Append(template->Get(i));
+			};
+		};
+		return out;
+	}
+
+	function : Refused() ~ Nil {
+		templates := ["\"a@b\"", "[\"a@b\"]", "{\"k\":\"a@b\"}", "{\"a@b\":1}", "{\"k\":[\"x\",{\"deep\":[\"y@\"]}]}",
+			"[\"@\"]", "{\"k\":\"@\"}", "[\"ok\",\"a@b\"]"];
+		codes := [0x00, 0x01, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x1B, 0x1F];
+		each(i : templates) {
+			each(j : codes) {
+				document := With(templates[i], codes[j]);
+				template := templates[i];
+				code := codes[j];
+				Check("{$template} with U+{$code} is refused", JsonParser->TextToElement(document) = Nil);
+				parser := JsonParser->New(document);
+				Check("Parse() refuses it too", <>parser->Parse() & parser->GetRoot() = Nil);
+			};
+		};
+	}
+
+	function : Allowed() ~ Nil {
+		# DEL is not a control character in RFC 8259
+		del := JsonParser->TextToElement(With("[\"a@b\"]", 0x7F));
+		Check("DEL inside a string is read", del <> Nil & del->Get(0)->GetValue()->Size() = 3);
+
+		# the escapes are
+		escaped := JsonParser->TextToElement("[\"a\\u0000b\\u001f\\t\\n\\r\\b\\f\"]");
+		Check("escapes are read", escaped <> Nil & escaped->Get(0)->GetValue()->Size() = 9);
+		Check("and written back as escapes", escaped <> Nil & escaped->ToString()->Equals("[\"a\\u0000b\\u001f\\t\\n\\r\\b\\f\"]"));
+
+		# a raw one outside a string is white space, as before
+		spaced := JsonParser->TextToElement("\t{\r\n\t\"a\" :\t[ 1 ,\n 2 ] }\r\n");
+		Check("white space between tokens", spaced <> Nil & spaced->ToString()->Equals("{\"a\":[1,2]}"));
+
+		# text without a control character reads the same strict or not
+		Check("a long plain string", JsonParser->TextToElement("[\"abcdefghijklmnopqrstuvwxyz and caf\u00e9 \u4e16\u754c\"]") <> Nil);
+
+		# a comment's line break is not a string's
+		Check("a comment before a string", JsonParser->TextToElement("// c\n[\"x\"]") <> Nil);
+	}
+
+	function : Message() ~ Nil {
+		parser := JsonParser->New("[\"ab" + "\t" + "c\"]");
+		Check("a tab is refused", <>parser->Parse());
+		error := parser->GetError();
+		Check("the error says what and where", error <> Nil & error->Find("Raw control character in a string at offset 4") >= 0);
+		Check("and how to write it", error <> Nil & error->Find("\\u0009") >= 0);
+
+		parser := JsonParser->New("{\"a\":\"x\ny\"}");
+		Check("a newline is refused", <>parser->Parse());
+		error := parser->GetError();
+		Check("with its offset", error <> Nil & error->Find("at offset 7") >= 0 & error->Find("\\u000a") >= 0);
+
+		parser := JsonParser->New(With("{\"k@\":1}", 0x01));
+		Check("one in a key is refused", <>parser->Parse());
+		error := parser->GetError();
+		Check("with the same message", error <> Nil & error->Find("Raw control character in a string at offset 3") >= 0);
+	}
+
+	function : Lenient() ~ Nil {
+		tab := JsonParser->TextToElementLenient("{\"note\":\"a" + "\t" + "b" + "\n" + "c\",\"list\":[\"x" + "\r" + "y\"]}");
+		Check("the lenient entry point reads a raw tab and newline", tab <> Nil);
+		if(tab <> Nil) {
+			Check("the tab and newline are in the value", tab->Get("note")->GetValue()->Equals("a\tb\nc"));
+			Check("a carriage return too", tab->Get("list")->Get(0)->GetValue()->Equals("x\ry"));
+			Check("and the value is written back escaped", tab->Get("note")->ToString()->Equals("\"a\\tb\\nc\"") & tab->Get("list")->ToString()->Equals("[\"x\\ry\"]"));
+		};
+
+		zero := String->New("[\"a");
+		zero->Append('\0');
+		zero->Append("b\"]");
+		Check("a raw zero is refused, as in every reader", JsonParser->TextToElementLenient(zero) = Nil);
+
+		key := JsonParser->TextToElementLenient(With("{\"k@\":1}", 0x09));
+		Check("a raw tab in a key", key <> Nil & key->Has("k\t"));
+
+		# the parser object takes the same switch, and only for its own reads
+		parser := JsonParser->New("[\"a" + "\t" + "b\"]")->AllowControlCharacters(true);
+		Check("AllowControlCharacters(true)", parser->Parse() & parser->GetRoot()->Get(0)->GetValue()->Equals("a\tb"));
+		parser := JsonParser->New("[\"a" + "\t" + "b\"]")->AllowControlCharacters(false);
+		Check("AllowControlCharacters(false) is the default", <>parser->Parse());
+		Check("a new strict read after a lenient one", JsonParser->TextToElement("[\"a" + "\t" + "b\"]") = Nil);
+
+		# nothing else is let through
+		refused := ["[1 2]", "[1,]", "{\"a\":1} x", "[foo]", "[\"\\x\"]", "[\"unterminated", "{\"a\" 1}", "01", ""];
+		each(i : refused) {
+			one := refused[i];
+			Check("lenient still refuses {$one}", JsonParser->TextToElementLenient(one) = Nil);
+		};
+		Check("lenient with Nil", JsonParser->TextToElementLenient(Nil) = Nil);
+	}
+
+	function : Reads(document : String) ~ String {
+		suffix := Int->Random(1000000000);
+		name := "json_control_chars_{$suffix}.tmp";
+		writer := FileWriter->New(name);
+		writer->WriteString(document);
+		writer->Close();
+
+		reader := FileReader->New(name);
+		parser := StreamParser->New(reader);
+		out := String->New();
+		count := 0;
+		while(count < 1000 & parser->Next()) {
+			if(count > 0) {
+				out->Append(' ');
+			};
+			out->Append(parser->GetTypeValue());
+			count += 1;
+		};
+		failed := parser->HasError();
+		reader->Close();
+		File->Delete(name);
+
+		return failed ? "ERROR after {$out}" : out;
+	}
+
+	function : Streams() ~ Nil {
+		Check("a plain string", Reads("[\"ab\"]")->Equals("[ ab ]"));
+		Check("a raw tab in a string", Reads(With("[\"a@b\"]", 0x09))->StartsWith("ERROR after ["));
+		Check("a raw control character at the start", Reads(With("[\"@ab\"]", 0x01))->StartsWith("ERROR"));
+		Check("one before the closing quote", Reads(With("{\"k\":\"ab@\"}", 0x1F))->StartsWith("ERROR after {"));
+		Check("one in a name", Reads(With("{\"k@\":1}", 0x09))->StartsWith("ERROR after {"));
+		Check("one in a nested string", Reads(With("{\"a\":[{\"b\":[\"c@\"]}]}", 0x0B))->StartsWith("ERROR"));
+		Check("a raw line break in a string", Reads("[\"a" + "\n" + "b\"]")->StartsWith("ERROR after ["));
+		Check("the first tokens are still reported", Reads(With("[1,2,\"a@\"]", 0x09))->Equals("ERROR after [ 1 2"));
+		Check("DEL is read", Reads(With("[\"a@b\"]", 0x7F))->Equals(With("[ a@b ]", 0x7F)));
+		Check("an escaped one is read", Reads("[\"a\\u0000b\\t\"]")->Equals(With("[ a@b", 0) + "\t ]"));
+		Check("white space between tokens", Reads("\t[\n\t1,\r\n\t2 ]\n")->Equals("[ 1 2 ]"));
+	}
+}

@@ -72,6 +72,21 @@ regexes = [
   # of the agent PR has it as one literal (generic-api-key), a later commit builds it from two pieces, and
   # gitleaks scans every commit of a PR
   '''AIzaSyA1234567890abcdefghijklmnopqrstu''',
+  # made-up API keys that programs/regression/gemini_http_test.obs and anthropic_http_test.obs send to a local
+  # fake server to check that the client puts the key where the provider expects it and keeps it out of its
+  # error text; they belong to no account (generic-api-key reads them as keys next to a variable named key)
+  '''scoped-key-123''',
+  '''echo-key-7Qp2x9''',
+  '''echo-stream-5Rt8w1''',
+  # the made-up value programs/regression/api_key_environment_test.obs puts in ANTHROPIC_API_KEY to check that
+  # it is read; it belongs to no account
+  '''env-anthropic-key-6''',
+  # a counting-pattern token in programs/regression/agent_tape_safety_test.obs, one of the made-up credentials
+  # the test checks are kept out of a tape (generic-api-key reads it as a token beside the word TOKEN)
+  '''0a1b2c3d4e5f''',
+  # the placeholder AES key of a round trip in programs/tests/test_mbedtls_migration.obs, found again in each
+  # old commit that added or moved that file
+  '''MySecretKey12345''',
 ]
 
 # The seventeen historical commits behind the 326 findings a FULL-HISTORY scan

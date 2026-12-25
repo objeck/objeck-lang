@@ -214,6 +214,11 @@ void Linker::ResloveExternalClass(LibraryClass* klass)
         // test
       case LIB_NEW_OBJ_INST:
       case LIB_OBJ_INST_CAST:
+      // a class tested with TypeOf, or whose function is taken as a value, is used too:
+      // left out, it has no id (-1), so the test is written with a class id the VM
+      // refuses at load and the function value is written as 0, which reads as Nil
+      case LIB_OBJ_TYPE_OF:
+      case LIB_FUNC_DEF:
       case LIB_MTHD_CALL: {
         LibraryClass* lib_klass = SearchClassLibraries(instr->GetOperand5());
         if(lib_klass) {
@@ -1014,8 +1019,13 @@ char* Library::LoadFileBuffer(std::wstring filename, size_t& buffer_size)
       throw CompilerFatal(L"Unable to allocate memory for file: '" + filename + L"'");
     }
     in.read(buffer, buffer_size);
+    const bool whole = (size_t)in.gcount() == buffer_size;
     // close file
     in.close();
+    if(!whole) {
+      free(buffer);
+      throw CompilerFatal(L"Unable to read file: '" + filename + L"'");
+    }
 
 #ifdef _DIAG_LIB
     if(LibraryCacheEnabled()) {
@@ -1453,20 +1463,15 @@ void Library::LoadMethods(LibraryClass* cls, bool is_debug)
     const bool is_mcp_entry = ReadByte() != 0;
     const std::wstring &name = ReadString();
     const std::wstring &rtrn_name = ReadString();
+    std::wstring rtrn_type_name;
+    if(!rtrn_name.empty() && (rtrn_name[0] == L'o' || rtrn_name[0] == L'm')) {
+      rtrn_type_name = ReadString();
+    }
     int params = ReadInt();
     int mem_size = ReadInt();
 
     // read type parameters
-    backend::IntermediateDeclarations* entries = new backend::IntermediateDeclarations;
-    int num_params = ReadInt();
-    for(int i = 0; i < num_params; ++i) {
-      instructions::ParamType type = (instructions::ParamType)ReadInt();
-      std::wstring var_name;
-      if(is_debug) {
-        var_name = ReadString();
-      }
-      entries->AddParameter(new backend::IntermediateDeclaration(var_name, type));
-    }
+    backend::IntermediateDeclarations* entries = LoadEntries(is_debug);
 
 #ifdef _DEBUG
     const std::wstring &msg = L"(method: name=" + name + L"; id=" + Linker::ToString(id) + L"; num_params: " +
@@ -1479,6 +1484,7 @@ void Library::LoadMethods(LibraryClass* cls, bool is_debug)
                                             is_native, is_static, is_lambda, params, mem_size, cls, entries);
     mthd->SetAndOrTempType(LibraryMethod::DecodeAndOrTempType(and_or));
     mthd->SetMcpEntry(is_mcp_entry);
+    mthd->SetReturnTypeName(rtrn_type_name);
 
     // the parameters' names, and which take a default value (#1244)
     std::vector<std::wstring> param_names;

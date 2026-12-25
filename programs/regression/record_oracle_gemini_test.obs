@@ -1,0 +1,1319 @@
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+# TIMEOUT: 120
+#~
+A getter-differential oracle over the parsers of Gemini records, whole replies and listings (the lines of a stream are read in
+reader_conservation_test, leaf by leaf).
+
+For each sample (a reply that is whole) the oracle writes down the fingerprint: what every public getter of the result, and of every
+record in it, says (the //ORACLE-CLASS lines name the classes and the getters; tools/cicd/check_oracle_getters.py fails when a public getter
+of such a class is not in the list). A value is written with its kind and its length, so that no value can be taken for another.
+A getter that hands JSON back as it came (//ORACLE-EXCLUDED) is not written: what it holds is what the server sent.
+
+For every node of the sample (each member, each entry of a list, each object and list) copies are made that differ in that one place, and the
+parser must refuse the copy or give the fingerprint of the sample, as follows:
+  - the node replaced by a value of another kind (text, a number, a Boolean, null, an object, a list), a whole number made a fraction,
+    a negative number or one beyond 64 bits, digits written as text: refused, or the same fingerprint (the change was in a member no getter
+    says); a null is the member left out
+  - an unknown member added: refused, or the same fingerprint
+  - a member said twice: always refused
+  - a member or a list entry taken out: refused if the sample lists it as one the record cannot be without; else the fingerprint must
+    differ in a line that says a value of what was taken out, unless that member is on the sample's list of the members no getter says
+    (a '-' entry, reviewed: the members that are read, checked and not given by any getter), or is a flag that is false, a count of 0, or a
+    text, a list or an object that is empty (that is what a member left out says)
+  - every text and every whole number of the sample is in some getter's value, unless it is on that list
+The entries of the list of a sample: '=path' (a part that a getter hands back as it came: its members are not entered, a null in it is
+a null of that getter), 'path' (the same, below it), '-path' (read and not given by a getter), '~path' (read and said another way than it was
+written: a date, a name), '^path' (a null in it is a null of a getter that hands JSON back).
+~#
+use Collection;
+use Data.JSON;
+use API.Google.Gemini;
+# ORACLE-CLASS gemini.obs Model GetDescription,GetDisplayName,GetInputTokenLimit,GetName,GetOutputTokenLimit,GetGenerationMethods,GetTemperature,GetMaxTemperature,HasThinking,GetTopK,GetTopP,GetVersion
+# ORACLE-CLASS gemini.obs FileDataPart GetUri,GetMimeType,ToJson,GetThoughtSignature
+# ORACLE-CLASS gemini.obs GeminiFile GetName,GetDisplayName,GetMimeType,GetSizeBytes,GetCreateTime,GetUri,ToPart,GetState,IsActive
+# ORACLE-CLASS gemini.obs CachedContentItem GetName,GetDisplayName,GetModel,GetCreateTime,GetUpdateTime,GetExpireTime,GetTokenCount
+# ORACLE-CLASS gemini.obs GeminiOperation GetName,IsDone,GetError,GetResponse
+# ORACLE-CLASS gemini.obs FileSearchStore GetName,GetDisplayName,GetEmbeddingModel,GetActiveDocumentsCount,GetPendingDocumentsCount,GetFailedDocumentsCount
+# ORACLE-CLASS gemini.obs FileSearchDocument GetName,GetDisplayName,GetState,GetMimeType,GetSizeBytes,GetCreateTime
+# ORACLE-CLASS gemini.obs Webhook GetId,GetName,GetUri,GetState,GetSigningSecret,GetEvents
+# ORACLE-CLASS gemini.obs FunctionCallPart GetName,GetArgs,GetId,ToJson,GetThoughtSignature
+# ORACLE-CLASS gemini.obs Citation GetStartIndex,GetEndIndex,GetUri,GetTitle,GetLicense
+# ORACLE-CLASS gemini.obs UsageMetadata GetJson,GetPromptTokens,GetCachedContentTokens,GetCandidatesTokens,GetToolUsePromptTokens,GetThoughtsTokens,GetTotalTokens,GetServiceTier
+# ORACLE-CLASS gemini.obs Interaction GetId,GetStatus,GetModel,GetJson,GetText,GetThoughts,GetFunctionCalls,GetCitations,GetUsage
+# ORACLE-CLASS gemini.obs GeminiBatch GetName,GetState,IsDone,GetError,GetResponsesFile,GetResponseCount
+# ORACLE-CLASS gemini.obs GroundingChunk GetKind,GetUri,GetTitle,GetText
+# ORACLE-CLASS gemini.obs GroundingSupport GetStartIndex,GetEndIndex,GetText,GetChunkIndices
+# ORACLE-CLASS gemini.obs TextPart GetText,ToJson,GetThoughtSignature
+# ORACLE-CLASS gemini.obs ThoughtPart GetText,ToJson,GetThoughtSignature
+# ORACLE-CLASS gemini.obs BinaryPart GetBase64Data,GetData,GetMimeType,ToJson,GetThoughtSignature
+# ORACLE-CLASS gemini.obs AudioPart GetBase64Data,GetData,GetMimeType,ToJson,GetThoughtSignature
+# ORACLE-CLASS gemini.obs FunctionResponsePart GetName,GetId,GetResponse,ToJson,GetThoughtSignature
+# ORACLE-CLASS gemini.obs ExecutableCodePart GetCode,GetLanguage,ToJson,GetThoughtSignature
+# ORACLE-CLASS gemini.obs CodeExecutionResultPart GetOutcome,GetOutput,ToJson,GetThoughtSignature
+# ORACLE-CLASS gemini.obs Part GetThoughtSignature
+# ORACLE-CLASS gemini.obs Candidate GetFinishMessage,GetSafetyRatings,GetContentJson,GetUsage,GetResponseId,GetModelVersion,GetCitations,GetGroundingChunks,GetGroundingSupports,GetSearchQueries,GetSearchEntryPoint,GetUrlRetrievals,GetAvgLogprobs,GetLogprobs,GetJson,IsComplete,GetCreateTime,GetParts,GetAllText,GetThoughts,GetFunctionCalls,GetFirstPart,GetRole,ToJson
+class Node {
+	@kind : Int;      # 0 text, 1 number, 2 Boolean, 3 null, 4 object, 5 list
+	@whole : Bool;
+	@path : String;
+	@name : String;
+	@in_object : Bool;
+	@in_array : Bool;
+	@text : String;
+	@value : String;
+
+	New(kind : Int, whole : Bool, path : String, name : String, in_object : Bool, in_array : Bool, text : String, value : String) {
+		@value := value;
+		@kind := kind;
+		@whole := whole;
+		@path := path;
+		@name := name;
+		@in_object := in_object;
+		@in_array := in_array;
+		@text := text;
+	}
+
+	method : public : GetKind() ~ Int { return @kind; }
+	method : public : IsWhole() ~ Bool { return @whole; }
+	method : public : GetPath() ~ String { return @path; }
+	method : public : GetName() ~ String { return @name; }
+	method : public : InObject() ~ Bool { return @in_object; }
+	method : public : InArray() ~ Bool { return @in_array; }
+	method : public : GetText() ~ String { return @text; }
+	method : public : GetValue() ~ String { return @value; }
+}
+
+class Sample {
+	@name : String;
+	@kind : Int;
+	@json : String;
+	@required : String;
+	@raw : String;
+
+	New(name : String, kind : Int, json : String, required : String, raw : String) {
+		@name := name;
+		@kind := kind;
+		@json := json;
+		@required := required;
+		@raw := raw;
+	}
+
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetKind() ~ Int { return @kind; }
+	method : public : GetJson() ~ String { return @json; }
+	method : public : GetRequired() ~ String { return @required; }
+	method : public : GetRaw() ~ String { return @raw; }
+}
+
+class Oracle {
+	@checks : static : Int;
+	@failures : static : Int;
+	@shown : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	# ---- fingerprints: what every getter of a result says. Each value is written with its kind and, for a text, its length, so that a Nil,
+	# the text "<nil>", an empty text and a list of texts that run together cannot be taken for one another
+	function : Enc(value : String) ~ String {
+		if(value = Nil) {
+			return "N;";
+		};
+
+		return "S{$value->Size()}:{$value};";
+	}
+
+	function : Fp(b : String, why : String, value : String) ~ Nil {
+		b->Append(why);
+		b->Append('=');
+		b->Append(Enc(value));
+		b->Append('\n');
+	}
+
+	# what a getter that hands JSON back as it came says: kept apart (R:), so that what a record carries whole is told from what it reads
+	function : FpRaw(b : String, why : String, value : String) ~ Nil {
+		b->Append("R:");
+		b->Append(why);
+		b->Append('=');
+		b->Append(Enc(value));
+		b->Append('\n');
+	}
+
+	function : Js(element : JsonElement) ~ String {
+		if(element = Nil) {
+			return Nil;
+		};
+
+		if(element->IsNull()) {
+			return Nil;
+		};
+
+		return element->ToString();
+	}
+
+	function : Strs(values : Vector<String>) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values->Get(i)));
+		};
+
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Strs2(values : String[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i]));
+		};
+
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Urls(values : Web.HTTP.Url[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i] = Nil ? Nil : values[i]->ToString()));
+		};
+
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Flts(values : Float[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i]->ToString()));
+		};
+
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Ints(values : Int[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i]->ToString()));
+		};
+
+		return "V{$values->Size()}:{$text}";
+	}
+
+	function : Bytes(values : Byte[]) ~ String {
+		if(values = Nil) {
+			return Nil;
+		};
+		text := String->New();
+		each(i : values) {
+			text->Append(Enc(values[i]->ToString()));
+		};
+
+		return "V{$values->Size()}:{$text}";
+	}
+
+	# ---- the tree of a sample, in the order Emit writes it
+	function : Collect(element : JsonElement, path : String, name : String, in_object : Bool, in_array : Bool, nodes : Vector<Node>) ~ Nil {
+		type := element->GetType();
+		kind := 3;
+		whole := false;
+		text := element->ToString();
+		if(type = JsonElement->JsonType->STRING) {
+			kind := 0;
+		}
+		else if(type = JsonElement->JsonType->NUMBER) {
+			kind := 1;
+			whole := text->Find('.') < 0 & text->Find('e') < 0 & text->Find('E') < 0;
+		}
+		else if(type = JsonElement->JsonType->TRUE | type = JsonElement->JsonType->FALSE) {
+			kind := 2;
+		}
+		else if(type = JsonElement->JsonType->OBJECT) {
+			kind := 4;
+		}
+		else if(type = JsonElement->JsonType->ARRAY) {
+			kind := 5;
+		};
+		nodes->AddBack(Node->New(kind, whole, path, name, in_object, in_array, text, type = JsonElement->JsonType->STRING ? element->GetString() : text));
+
+		if(kind = 4) {
+			names := element->GetNames();
+			each(i : names) {
+				member := names->Get(i);
+				Collect(element->Get(member), "{$path}.{$member}", member, true, false, nodes);
+			};
+		}
+		else if(kind = 5) {
+			each(i : element->Size()) {
+				Collect(element->Get(i), "{$path}[{$i}]", "", false, true, nodes);
+			};
+		};
+	}
+
+	# the document again, with the node 'target' changed: mode 1 replaces it with the text 'repl', 2 takes it out of
+	# its object or list, 3 says it twice, 4 adds a member nobody knows to an object; mode 0 changes nothing
+	function : Emit(element : JsonElement, counter : Int[], target : Int, mode : Int, repl : String) ~ String {
+		idx := counter[0];
+		counter[0] := idx + 1;
+		if(idx = target & mode = 1) {
+			return repl;
+		};
+
+		type := element->GetType();
+		if(type = JsonElement->JsonType->OBJECT) {
+			out := String->New();
+			out->Append('{');
+			first := true;
+			names := element->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				child := counter[0];
+				value := Emit(element->Get(name), counter, target, mode, repl);
+				if(child = target & mode = 2) {
+					continue;
+				};
+				member := JsonElement->New(name)->ToString() + ":" + value;
+				if(<>first) {
+					out->Append(',');
+				};
+				out->Append(member);
+				first := false;
+				if(child = target & mode = 3) {
+					out->Append(',');
+					out->Append(member);
+				};
+			};
+			if(idx = target & mode = 4) {
+				if(<>first) {
+					out->Append(',');
+				};
+				out->Append("\"zz_unknown\":1");
+			};
+			out->Append('}');
+
+			return out;
+		};
+
+		if(type = JsonElement->JsonType->ARRAY) {
+			out := String->New();
+			out->Append('[');
+			first := true;
+			each(i : element->Size()) {
+				child := counter[0];
+				value := Emit(element->Get(i), counter, target, mode, repl);
+				if(child = target & mode = 2) {
+					continue;
+				};
+				if(<>first) {
+					out->Append(',');
+				};
+				out->Append(value);
+				first := false;
+				if(child = target & mode = 3) {
+					out->Append(',');
+					out->Append(value);
+				};
+			};
+			out->Append(']');
+
+			return out;
+		};
+
+		return element->ToString();
+	}
+
+	function : IsDigits(quoted : String) ~ Bool {
+		if(quoted->Size() < 3) {
+			return false;
+		};
+		for(i := 1; i < quoted->Size() - 1; i += 1;) {
+			c := quoted->Get(i);
+			if(c < '0' | c > '9') {
+				return false;
+			};
+		};
+
+		return true;
+	}
+
+	# the texts that a node may be replaced with: each is of a kind other than the node's, or is a fraction, a negative or a
+	# huge number where a whole one was, or says the same thing in the wrong form (digits as text)
+	function : Alternatives(node : Node) ~ Vector<String> {
+		alts := Vector->New()<String>;
+		kind := node->GetKind();
+		if(kind = 0) {
+			# digits as text are the same value as the number of those digits
+			alts->AddBack(IsDigits(node->GetText()) ? node->GetText()->SubString(1, node->GetText()->Size() - 2) : "7");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+			alts->AddBack("[]");
+			alts->AddBack("[" + node->GetText() + "]");
+		}
+		else if(kind = 1) {
+			alts->AddBack("\"" + node->GetText() + "\"");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+			alts->AddBack("[]");
+			if(node->IsWhole()) {
+				alts->AddBack(node->GetText() + ".5");
+				alts->AddBack("-1");
+				alts->AddBack("1e30");
+			};
+		}
+		else if(kind = 2) {
+			alts->AddBack(node->GetText()->Equals("true") ? "\"true\"" : "\"false\"");
+			alts->AddBack("1");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+			alts->AddBack("[]");
+		}
+		else if(kind = 4) {
+			alts->AddBack("7");
+			alts->AddBack("\"x\"");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("[]");
+		}
+		else if(kind = 5) {
+			alts->AddBack("7");
+			alts->AddBack("\"x\"");
+			alts->AddBack("true");
+			alts->AddBack("null");
+			alts->AddBack("{}");
+		};
+
+		return alts;
+	}
+
+	# whether a node is inside a member that a getter hands back as it came (its members are not the library's to check)
+	function : IsRaw(path : String, raw : String) ~ Bool {
+		if(raw->Size() = 0) {
+			return false;
+		};
+		places := raw->Split(",");
+		each(i : places) {
+			if(places[i]->StartsWith("=")) {
+				continue;
+			};
+			if(path->StartsWith(places[i] + ".") | path->StartsWith(places[i] + "[")) {
+				return true;
+			};
+		};
+
+		return false;
+	}
+
+	function : IsRawNode(path : String, raw : String) ~ Bool {
+		if(raw->Size() = 0) {
+			return false;
+		};
+		places := raw->Split(",");
+		each(i : places) {
+			if(path->Equals(places[i]) | ("=" + path)->Equals(places[i])) {
+				return true;
+			};
+		};
+
+		return false;
+	}
+
+	function : Diff(was : String, now : String) ~ String {
+		a := was->Split("\n");
+		b := now->Split("\n");
+		each(i : a) {
+			if(i >= b->Size()) {
+				return "{$a[i]} -> (gone)";
+			};
+			if(<>a[i]->Equals(b[i])) {
+				return "{$a[i]} -> {$b[i]}";
+			};
+		};
+
+		return "(longer)";
+	}
+
+	# whether a node is in a member of the record that no getter says (it frames the record: the kind it says it is, a version): such a
+	# member may be left out or changed with no change in the result. Each of these is in the sample's list, with '-' before it
+	function : Marked(path : String, raw : String, mark : String) ~ Bool {
+		if(raw->Size() = 0) {
+			return false;
+		};
+		places := raw->Split(",");
+		each(i : places) {
+			if(places[i]->StartsWith(mark)) {
+				member := places[i]->SubString(1, places[i]->Size() - 1);
+				if(path->Equals(member) | path->StartsWith(member + ".") | path->StartsWith(member + "[")) {
+					return true;
+				};
+			};
+		};
+
+		return false;
+	}
+
+	function : IsUnread(path : String, raw : String) ~ Bool {
+		return Marked(path, raw, "-");
+	}
+
+	# read, and said another way than it was written (a date, a count in words): its value is not looked for as written
+	function : IsConverted(path : String, raw : String) ~ Bool {
+		return Marked(path, raw, "~");
+	}
+
+	# a part that a getter hands back as it came, so that a null in it is a null in the result
+	function : IsNullRaw(path : String, raw : String) ~ Bool {
+		return Marked(path, raw, "^");
+	}
+
+	# the lines of a fingerprint
+	function : Lines(text : String) ~ Map<String, IntRef> {
+		lines := Map->New()<String, IntRef>;
+		parts := text->Split("\n");
+		each(i : parts) {
+			held := lines->Find(parts[i]);
+			if(held = Nil) {
+				lines->Insert(parts[i], IntRef->New(1));
+			}
+			else {
+				held->Set(held->Get() + 1);
+			};
+		};
+
+		return lines;
+	}
+
+	# the first line of the fingerprint 'was' that 'now' does not have, or Nil
+	function : Lost(was : String, now : String) ~ String {
+		have := Lines(now);
+		parts := was->Split("\n");
+		counts := Map->New()<String, IntRef>;
+		each(i : parts) {
+			seen := counts->Find(parts[i]);
+			if(seen = Nil) {
+				counts->Insert(parts[i], IntRef->New(1));
+				seen := counts->Find(parts[i]);
+			}
+			else {
+				seen->Set(seen->Get() + 1);
+			};
+			held := have->Find(parts[i]);
+			if(held = Nil) {
+				return parts[i];
+			};
+			if(seen->Get() > held->Get()) {
+				return parts[i];
+			};
+		};
+
+		return Nil;
+	}
+
+	# whether some line that the result lost says a value of the node taken out (or one of the members of it)
+	function : LostValue(base : String, got : String, nodes : Vector<Node>, at : Int) ~ Bool {
+		have := Lines(got);
+		parts := base->Split("\n");
+		node := nodes->Get(at);
+		each(i : parts) {
+			if(have->Find(parts[i]) <> Nil) {
+				continue;
+			};
+			each(n : nodes) {
+				leaf := nodes->Get(n);
+				if(leaf->GetPath()->Equals(node->GetPath()) | leaf->GetPath()->StartsWith(node->GetPath() + ".") | leaf->GetPath()->StartsWith(node->GetPath() + "[")) {
+					if((leaf->GetKind() = 0 | leaf->GetKind() = 1 | leaf->GetKind() = 2) & leaf->GetValue()->Size() > 0) {
+						if(parts[i]->Find(leaf->GetValue()) > -1) {
+							return true;
+						};
+					};
+				};
+			};
+		};
+
+		return false;
+	}
+
+	function : Limit() ~ Int {
+		value := Runtime->GetEnvironmentVariable("ORACLE_SHOW") ?? "";
+		return value->IsEmpty() ? 12 : value->ToInt();
+	}
+
+	# a fingerprint without the lines of the getters that hand JSON back as it came (they start with R:), and the lines of the ones the sample names
+	function : Strip(text : String) ~ String {
+		keys := RawKeys()->Split(",");
+		kept := String->New();
+		parts := text->Split("\n");
+		each(i : parts) {
+			drop := parts[i]->StartsWith("R:");
+			each(k : keys) {
+				if(keys[k]->Size() > 0 & parts[i]->StartsWith(keys[k] + "=")) {
+					drop := true;
+				};
+			};
+			if(<>drop) {
+				kept->Append(parts[i]);
+				kept->Append('\n');
+			};
+		};
+
+		return kept;
+	}
+
+	# the lines of a fingerprint of the getters that hand JSON back as it came
+	function : RawLines(text : String) ~ String {
+		kept := String->New();
+		parts := text->Split("\n");
+		each(i : parts) {
+			if(parts[i]->StartsWith("R:")) {
+				kept->Append(parts[i]);
+				kept->Append('\n');
+			};
+		};
+
+		return kept;
+	}
+
+	# whether a value of the node (or of a member below it) is in what a getter hands back as it came: the member is carried, not read
+	function : CarriedRaw(base : String, nodes : Vector<Node>, at : Int) ~ Bool {
+		held := RawLines(base);
+		node := nodes->Get(at);
+		each(n : nodes) {
+			leaf := nodes->Get(n);
+			if(leaf->GetPath()->Equals(node->GetPath()) | leaf->GetPath()->StartsWith(node->GetPath() + ".") | leaf->GetPath()->StartsWith(node->GetPath() + "[")) {
+				if((leaf->GetKind() = 0 | leaf->GetKind() = 1) & leaf->GetValue()->Size() > 0) {
+					if(held->Find(leaf->GetValue()) > -1) {
+						return true;
+					};
+				};
+			};
+		};
+
+		return false;
+	}
+
+	function : Note(s : Sample, path : String, text : String) ~ Nil {
+		@failures += 1;
+		@shown += 1;
+		if(@shown <= Limit()) {
+			"  [FAIL] {$s->GetName()}: {$path}: {$text}"->PrintLine();
+		};
+	}
+
+	function : Try(s : Sample, root : JsonElement, node : Node, target : Int, mode : Int, repl : String, why : String, base : String) ~ Nil {
+		# a record that hands a part of itself on as it came (a getter of raw JSON) shows a null as the null it was
+		if(mode = 1 & repl->Equals("null") & IsRawNode(node->GetPath(), s->GetRaw())) {
+			return;
+		};
+		counter := Int->New[1];
+		text := Emit(root, counter, target, mode, repl);
+		if((Runtime->GetEnvironmentVariable("ORACLE_TRACE") ?? "")->Size() > 0) {
+			"      {$why} => {$text}"->PrintLine();
+		};
+		got := Parse(s->GetKind(), text);
+		@checks += 1;
+		if(got = Nil) {
+			return;
+		};
+		if(Strip(got)->Equals(Strip(base))) {
+			return;
+		};
+		# a part that a getter hands back as it came: a null in it is a null in that getter's result, and in no other
+		if(mode = 1 & repl->Equals("null") & IsNullRaw(node->GetPath(), s->GetRaw())) {
+			if(Strip(got)->Equals(Strip(base))) {
+				return;
+			};
+		};
+		# a null where a member may be left out is the member left out
+		taken := "";
+		if(mode = 1 & repl->Equals("null") & node->InObject()) {
+			removed := Parse(s->GetKind(), Emit(root, Int->New[1], target, 2, ""));
+			if(removed <> Nil) {
+				if(Strip(removed)->Equals(Strip(got))) {
+					return;
+				};
+				taken := " (left out it gives: {$Diff(Strip(got), Strip(removed))})";
+			}
+			else {
+				taken := " (left out it is refused)";
+			};
+		};
+
+		Note(s, node->GetPath(), "{$why}: read, and the result changed: {$Diff(Strip(base), Strip(got))}{$taken}");
+	}
+
+	function : Run(s : Sample) ~ Nil {
+		@shown := 0;
+		before := @failures;
+		root := JsonParser->TextToElement(Q(s->GetJson()));
+		if(root = Nil) {
+			Check("{$s->GetName()}: the sample is JSON", false);
+			return;
+		};
+		base := Parse(s->GetKind(), Emit(root, Int->New[1], -1, 0, ""));
+		Check("{$s->GetName()}: the sample is read", base <> Nil);
+		if(base = Nil) {
+			return;
+		};
+
+		nodes := Vector->New()<Node>;
+		Collect(root, "", "", false, false, nodes);
+		required := "," + s->GetRequired() + ",";
+		each(n : nodes) {
+			node := nodes->Get(n);
+			if(IsRaw(node->GetPath(), s->GetRaw())) {
+				continue;
+			};
+			unread := IsUnread(node->GetPath(), s->GetRaw());
+			if((Runtime->GetEnvironmentVariable("ORACLE_TRACE") ?? "")->Size() > 0) {
+				"  . {$s->GetName()}: {$node->GetPath()}"->PrintLine();
+			};
+
+			# what the sample says is in the result: every text, and every whole number (the others by the check of what taking them out does)
+			if((node->GetKind() = 0 | (node->GetKind() = 1 & node->IsWhole())) & <>unread & <>IsConverted(node->GetPath(), s->GetRaw()) & <>IsRawNode(node->GetPath(), s->GetRaw()) & node->GetValue()->Size() > 0) {
+				@checks += 1;
+				if(base->Find(node->GetValue()) < 0) {
+					Note(s, node->GetPath(), "the value {$node->GetText()} is in no getter of the result (a member that is read and not given, or one to list as unread)");
+				};
+			};
+
+			if(node->GetKind() = 4 & <>IsRawNode(node->GetPath(), s->GetRaw())) {
+				Try(s, root, node, n, 4, "", "an unknown member added", base);
+			};
+			# the record says what kind it is, and a record of another kind is not this one
+			if(node->GetKind() = 0 & node->GetName()->Equals("object") & node->InObject()) {
+				other_kind := Parse(s->GetKind(), Emit(root, Int->New[1], n, 1, "\"zz_kind\""));
+				Check("{$s->GetName()}: {$node->GetPath()}: a record of another kind is refused", other_kind = Nil);
+			};
+			if(node->InObject()) {
+				# a member said twice is refused, always: which of the two is the member is not known
+				text := Emit(root, Int->New[1], n, 3, "");
+				@checks += 1;
+				if(Parse(s->GetKind(), text) <> Nil) {
+					Note(s, node->GetPath(), "the member said twice was read");
+				};
+			};
+			if(node->InObject() | node->InArray()) {
+				text := Emit(root, Int->New[1], n, 2, "");
+				got := Parse(s->GetKind(), text);
+				@checks += 1;
+				if(required->Find("," + node->GetName() + ",") > -1 & node->InObject()) {
+					if(got <> Nil) {
+						Note(s, node->GetPath(), "a member the record cannot be without was left out, and it was read");
+					};
+				}
+				else if(got <> Nil) {
+					if(unread | IsRawNode(node->GetPath(), s->GetRaw())) {
+						if(<>Strip(got)->Equals(Strip(base)) & <>IsRawNode(node->GetPath(), s->GetRaw())) {
+							Note(s, node->GetPath(), "a member that is listed as unread was left out and the result changed: {$Diff(base, got)}");
+						};
+					}
+					else if(Strip(got)->Equals(Strip(base))) {
+						# a flag that is false, a count of 0, a text or a list or an object that is empty are what a member that is left out says
+						if(<>CarriedRaw(base, nodes, n) & <>((node->GetKind() = 2 & node->GetText()->Equals("false")) | (node->GetKind() = 1 & node->GetText()->Equals("0")) | (node->GetKind() = 0 & node->GetValue()->Size() = 0) | (node->GetKind() = 5 & node->GetText()->Equals("[]")) | (node->GetKind() = 4 & node->GetText()->Equals("{}")))) {
+							Note(s, node->GetPath(), "taken out and the result did not change: no getter says it");
+						};
+					}
+					else if(<>IsConverted(node->GetPath(), s->GetRaw()) & <>LostValue(Strip(base), Strip(got), nodes, n)) {
+						Note(s, node->GetPath(), "taken out and the result changed where it does not say the member: {$Diff(base, got)}");
+					};
+				};
+			};
+			alts := Alternatives(node);
+			each(a : alts) {
+				Try(s, root, node, n, 1, alts->Get(a), "replaced by {$alts->Get(a)}", base);
+			};
+		};
+		count := @failures - before;
+		if(count > Limit()) {
+			"  ... {$count} in all for {$s->GetName()}"->PrintLine();
+		};
+	}
+
+	function : RawKeys() ~ String {
+		return "";
+	}
+	function : FpModel(b : String, p : String, o : API.Google.Gemini.Model) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetDescription", o->GetDescription());
+		Fp(b, p + ".GetDisplayName", o->GetDisplayName());
+		Fp(b, p + ".GetInputTokenLimit", o->GetInputTokenLimit()->ToString());
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetOutputTokenLimit", o->GetOutputTokenLimit()->ToString());
+		Fp(b, p + ".GetGenerationMethods", Strs(o->GetGenerationMethods()));
+		Fp(b, p + ".GetTemperature", o->GetTemperature()->ToString());
+		Fp(b, p + ".GetMaxTemperature", o->GetMaxTemperature()->ToString());
+		Fp(b, p + ".HasThinking", o->HasThinking()->ToString());
+		Fp(b, p + ".GetTopK", o->GetTopK()->ToString());
+		Fp(b, p + ".GetTopP", o->GetTopP()->ToString());
+		Fp(b, p + ".GetVersion", o->GetVersion());
+	}
+
+	function : FpFileDataPart(b : String, p : String, o : API.Google.Gemini.FileDataPart) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetUri", o->GetUri());
+		Fp(b, p + ".GetMimeType", o->GetMimeType());
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+	}
+
+	function : FpFile(b : String, p : String, o : API.Google.Gemini.GeminiFile) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetDisplayName", o->GetDisplayName());
+		Fp(b, p + ".GetMimeType", o->GetMimeType());
+		Fp(b, p + ".GetSizeBytes", o->GetSizeBytes());
+		Fp(b, p + ".GetCreateTime", o->GetCreateTime());
+		Fp(b, p + ".GetUri", o->GetUri());
+		FpFileDataPart(b, p + ".ToPart", o->ToPart());
+		Fp(b, p + ".GetState", o->GetState());
+		Fp(b, p + ".IsActive", o->IsActive()->ToString());
+	}
+
+	function : FpCached(b : String, p : String, o : API.Google.Gemini.CachedContentItem) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetDisplayName", o->GetDisplayName());
+		Fp(b, p + ".GetModel", o->GetModel());
+		Fp(b, p + ".GetCreateTime", o->GetCreateTime());
+		Fp(b, p + ".GetUpdateTime", o->GetUpdateTime());
+		Fp(b, p + ".GetExpireTime", o->GetExpireTime());
+		Fp(b, p + ".GetTokenCount", o->GetTokenCount()->ToString());
+	}
+
+	function : FpOperation(b : String, p : String, o : API.Google.Gemini.GeminiOperation) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".IsDone", o->IsDone()->ToString());
+		Fp(b, p + ".GetError", o->GetError());
+		FpRaw(b, p + ".GetResponse", Js(o->GetResponse()));
+	}
+
+	function : FpStore(b : String, p : String, o : API.Google.Gemini.FileSearchStore) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetDisplayName", o->GetDisplayName());
+		Fp(b, p + ".GetEmbeddingModel", o->GetEmbeddingModel());
+		Fp(b, p + ".GetActiveDocumentsCount", o->GetActiveDocumentsCount()->ToString());
+		Fp(b, p + ".GetPendingDocumentsCount", o->GetPendingDocumentsCount()->ToString());
+		Fp(b, p + ".GetFailedDocumentsCount", o->GetFailedDocumentsCount()->ToString());
+	}
+
+	function : FpDocument(b : String, p : String, o : API.Google.Gemini.FileSearchDocument) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetDisplayName", o->GetDisplayName());
+		Fp(b, p + ".GetState", o->GetState());
+		Fp(b, p + ".GetMimeType", o->GetMimeType());
+		Fp(b, p + ".GetSizeBytes", o->GetSizeBytes());
+		Fp(b, p + ".GetCreateTime", o->GetCreateTime());
+	}
+
+	function : FpWebhook(b : String, p : String, o : API.Google.Gemini.Webhook) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetUri", o->GetUri());
+		Fp(b, p + ".GetState", o->GetState());
+		Fp(b, p + ".GetSigningSecret", o->GetSigningSecret());
+		Fp(b, p + ".GetEvents", Strs(o->GetEvents()));
+	}
+
+	function : FpFunctionCallPart(b : String, p : String, o : API.Google.Gemini.FunctionCallPart) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetName", o->GetName());
+		FpRaw(b, p + ".GetArgs", Js(o->GetArgs()));
+		Fp(b, p + ".GetId", o->GetId());
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+	}
+
+	function : FpCitation(b : String, p : String, o : API.Google.Gemini.Citation) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetStartIndex", o->GetStartIndex()->ToString());
+		Fp(b, p + ".GetEndIndex", o->GetEndIndex()->ToString());
+		Fp(b, p + ".GetUri", o->GetUri());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetLicense", o->GetLicense());
+	}
+
+	function : FpUsage(b : String, p : String, o : API.Google.Gemini.UsageMetadata) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		FpRaw(b, p + ".GetJson", Js(o->GetJson()));
+		Fp(b, p + ".GetPromptTokens", o->GetPromptTokens()->ToString());
+		Fp(b, p + ".GetCachedContentTokens", o->GetCachedContentTokens()->ToString());
+		Fp(b, p + ".GetCandidatesTokens", o->GetCandidatesTokens()->ToString());
+		Fp(b, p + ".GetToolUsePromptTokens", o->GetToolUsePromptTokens()->ToString());
+		Fp(b, p + ".GetThoughtsTokens", o->GetThoughtsTokens()->ToString());
+		Fp(b, p + ".GetTotalTokens", o->GetTotalTokens()->ToString());
+		Fp(b, p + ".GetServiceTier", o->GetServiceTier());
+	}
+
+	function : FpInteraction(b : String, p : String, o : API.Google.Gemini.Interaction) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetStatus", o->GetStatus());
+		Fp(b, p + ".GetModel", o->GetModel());
+		FpRaw(b, p + ".GetJson", Js(o->GetJson()));
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetThoughts", o->GetThoughts());
+		v_GetFunctionCalls := o->GetFunctionCalls();
+		if(v_GetFunctionCalls <> Nil) {
+			Fp(b, p + ".GetFunctionCalls.Size", v_GetFunctionCalls->Size()->ToString());
+			each(i : v_GetFunctionCalls) {
+				FpFunctionCallPart(b, p + ".GetFunctionCalls[{$i}]", v_GetFunctionCalls->Get(i));
+			};
+		}
+		else {
+			Fp(b, p + ".GetFunctionCalls", Nil);
+		};
+		v_GetCitations := o->GetCitations();
+		if(v_GetCitations <> Nil) {
+			Fp(b, p + ".GetCitations.Size", v_GetCitations->Size()->ToString());
+			each(i : v_GetCitations) {
+				FpCitation(b, p + ".GetCitations[{$i}]", v_GetCitations->Get(i));
+			};
+		}
+		else {
+			Fp(b, p + ".GetCitations", Nil);
+		};
+		FpUsage(b, p + ".GetUsage", o->GetUsage());
+	}
+
+	function : FpBatch(b : String, p : String, o : API.Google.Gemini.GeminiBatch) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetState", o->GetState());
+		Fp(b, p + ".IsDone", o->IsDone()->ToString());
+		Fp(b, p + ".GetError", o->GetError());
+		Fp(b, p + ".GetResponsesFile", o->GetResponsesFile());
+		Fp(b, p + ".GetResponseCount", o->GetResponseCount()->ToString());
+	}
+
+	function : FpGroundingChunk(b : String, p : String, o : API.Google.Gemini.GroundingChunk) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetKind", o->GetKind());
+		Fp(b, p + ".GetUri", o->GetUri());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetText", o->GetText());
+	}
+
+	function : FpGroundingSupport(b : String, p : String, o : API.Google.Gemini.GroundingSupport) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetStartIndex", o->GetStartIndex()->ToString());
+		Fp(b, p + ".GetEndIndex", o->GetEndIndex()->ToString());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetChunkIndices", Ints(o->GetChunkIndices()));
+	}
+
+	function : FpTextPart(b : String, p : String, o : API.Google.Gemini.TextPart) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetText", o->GetText());
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+	}
+
+	function : FpThoughtPart(b : String, p : String, o : API.Google.Gemini.ThoughtPart) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetText", o->GetText());
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+	}
+
+	function : FpBinaryPart(b : String, p : String, o : API.Google.Gemini.BinaryPart) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetBase64Data", o->GetBase64Data());
+		Fp(b, p + ".GetData", Bytes(o->GetData()));
+		Fp(b, p + ".GetMimeType", o->GetMimeType());
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+	}
+
+	function : FpAudioPart(b : String, p : String, o : API.Google.Gemini.AudioPart) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetBase64Data", o->GetBase64Data());
+		Fp(b, p + ".GetData", Bytes(o->GetData()));
+		Fp(b, p + ".GetMimeType", o->GetMimeType());
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+	}
+
+	function : FpFunctionResponsePart(b : String, p : String, o : API.Google.Gemini.FunctionResponsePart) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetName", o->GetName());
+		Fp(b, p + ".GetId", o->GetId());
+		FpRaw(b, p + ".GetResponse", Js(o->GetResponse()));
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+	}
+
+	function : FpExecutableCodePart(b : String, p : String, o : API.Google.Gemini.ExecutableCodePart) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetCode", o->GetCode());
+		Fp(b, p + ".GetLanguage", o->GetLanguage());
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+	}
+
+	function : FpCodeExecutionResultPart(b : String, p : String, o : API.Google.Gemini.CodeExecutionResultPart) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetOutcome", o->GetOutcome());
+		Fp(b, p + ".GetOutput", o->GetOutput());
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+	}
+
+	function : FpPart(b : String, p : String, o : API.Google.Gemini.Part) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetThoughtSignature", o->GetThoughtSignature());
+		if(o->TypeOf(TextPart)) {
+			FpTextPart(b, p + ":TextPart", o->As(TextPart));
+		};
+		if(o->TypeOf(ThoughtPart)) {
+			FpThoughtPart(b, p + ":ThoughtPart", o->As(ThoughtPart));
+		};
+		if(o->TypeOf(BinaryPart)) {
+			FpBinaryPart(b, p + ":BinaryPart", o->As(BinaryPart));
+		};
+		if(o->TypeOf(AudioPart)) {
+			FpAudioPart(b, p + ":AudioPart", o->As(AudioPart));
+		};
+		if(o->TypeOf(FileDataPart)) {
+			FpFileDataPart(b, p + ":FileDataPart", o->As(FileDataPart));
+		};
+		if(o->TypeOf(FunctionCallPart)) {
+			FpFunctionCallPart(b, p + ":FunctionCallPart", o->As(FunctionCallPart));
+		};
+		if(o->TypeOf(FunctionResponsePart)) {
+			FpFunctionResponsePart(b, p + ":FunctionResponsePart", o->As(FunctionResponsePart));
+		};
+		if(o->TypeOf(ExecutableCodePart)) {
+			FpExecutableCodePart(b, p + ":ExecutableCodePart", o->As(ExecutableCodePart));
+		};
+		if(o->TypeOf(CodeExecutionResultPart)) {
+			FpCodeExecutionResultPart(b, p + ":CodeExecutionResultPart", o->As(CodeExecutionResultPart));
+		};
+	}
+
+	function : FpCandidate(b : String, p : String, o : API.Google.Gemini.Candidate) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".GetFinishMessage", o->GetFinishMessage());
+		pv_GetSafetyRatings := o->GetSafetyRatings();
+		if(pv_GetSafetyRatings <> Nil) {
+			each(i : pv_GetSafetyRatings) {
+				Fp(b, p + ".GetSafetyRatings[{$i}].First", pv_GetSafetyRatings->Get(i)->GetFirst());
+				Fp(b, p + ".GetSafetyRatings[{$i}].Second", pv_GetSafetyRatings->Get(i)->GetSecond());
+			};
+		}
+		else {
+			Fp(b, p + ".GetSafetyRatings", Nil);
+		};
+		FpRaw(b, p + ".GetContentJson", Js(o->GetContentJson()));
+		FpUsage(b, p + ".GetUsage", o->GetUsage());
+		Fp(b, p + ".GetResponseId", o->GetResponseId());
+		Fp(b, p + ".GetModelVersion", o->GetModelVersion());
+		v_GetCitations := o->GetCitations();
+		if(v_GetCitations <> Nil) {
+			Fp(b, p + ".GetCitations.Size", v_GetCitations->Size()->ToString());
+			each(i : v_GetCitations) {
+				FpCitation(b, p + ".GetCitations[{$i}]", v_GetCitations->Get(i));
+			};
+		}
+		else {
+			Fp(b, p + ".GetCitations", Nil);
+		};
+		v_GetGroundingChunks := o->GetGroundingChunks();
+		if(v_GetGroundingChunks <> Nil) {
+			Fp(b, p + ".GetGroundingChunks.Size", v_GetGroundingChunks->Size()->ToString());
+			each(i : v_GetGroundingChunks) {
+				FpGroundingChunk(b, p + ".GetGroundingChunks[{$i}]", v_GetGroundingChunks->Get(i));
+			};
+		}
+		else {
+			Fp(b, p + ".GetGroundingChunks", Nil);
+		};
+		v_GetGroundingSupports := o->GetGroundingSupports();
+		if(v_GetGroundingSupports <> Nil) {
+			Fp(b, p + ".GetGroundingSupports.Size", v_GetGroundingSupports->Size()->ToString());
+			each(i : v_GetGroundingSupports) {
+				FpGroundingSupport(b, p + ".GetGroundingSupports[{$i}]", v_GetGroundingSupports->Get(i));
+			};
+		}
+		else {
+			Fp(b, p + ".GetGroundingSupports", Nil);
+		};
+		Fp(b, p + ".GetSearchQueries", Strs(o->GetSearchQueries()));
+		Fp(b, p + ".GetSearchEntryPoint", o->GetSearchEntryPoint());
+		pv_GetUrlRetrievals := o->GetUrlRetrievals();
+		if(pv_GetUrlRetrievals <> Nil) {
+			each(i : pv_GetUrlRetrievals) {
+				Fp(b, p + ".GetUrlRetrievals[{$i}].First", pv_GetUrlRetrievals->Get(i)->GetFirst());
+				Fp(b, p + ".GetUrlRetrievals[{$i}].Second", pv_GetUrlRetrievals->Get(i)->GetSecond());
+			};
+		}
+		else {
+			Fp(b, p + ".GetUrlRetrievals", Nil);
+		};
+		Fp(b, p + ".GetAvgLogprobs", o->GetAvgLogprobs()->ToString());
+		FpRaw(b, p + ".GetLogprobs", Js(o->GetLogprobs()));
+		FpRaw(b, p + ".GetJson", Js(o->GetJson()));
+		Fp(b, p + ".IsComplete", o->IsComplete()->ToString());
+		Fp(b, p + ".GetCreateTime", o->GetCreateTime());
+		v_GetParts := o->GetParts();
+		if(v_GetParts <> Nil) {
+			Fp(b, p + ".GetParts.Size", v_GetParts->Size()->ToString());
+			each(i : v_GetParts) {
+				FpPart(b, p + ".GetParts[{$i}]", v_GetParts->Get(i));
+			};
+		}
+		else {
+			Fp(b, p + ".GetParts", Nil);
+		};
+		Fp(b, p + ".GetAllText", o->GetAllText());
+		Fp(b, p + ".GetThoughts", o->GetThoughts());
+		v_GetFunctionCalls := o->GetFunctionCalls();
+		if(v_GetFunctionCalls <> Nil) {
+			Fp(b, p + ".GetFunctionCalls.Size", v_GetFunctionCalls->Size()->ToString());
+			each(i : v_GetFunctionCalls) {
+				FpFunctionCallPart(b, p + ".GetFunctionCalls[{$i}]", v_GetFunctionCalls->Get(i));
+			};
+		}
+		else {
+			Fp(b, p + ".GetFunctionCalls", Nil);
+		};
+		FpPart(b, p + ".GetFirstPart", o->GetFirstPart());
+		Fp(b, p + ".GetRole", o->GetRole());
+		FpRaw(b, p + ".ToJson", Js(o->ToJson()));
+	}
+
+	function : Parse(kind : Int, text : String) ~ String {
+		API.Google.Gemini.EndPoint->SetLastError(Nil);
+		b := String->New();
+		if(kind = 0) {
+			list0 := API.Google.Gemini.Model->ParseModels(text);
+			if(list0 = Nil) { return Nil; };
+			each(i : list0) { FpModel(b, "[{$i}]", list0->Get(i)); };
+		}
+		else if(kind = 1) {
+			one1 := API.Google.Gemini.Model->ParseModel(text);
+			if(one1 = Nil) { return Nil; };
+			FpModel(b, "model", one1);
+		}
+		else if(kind = 2) {
+			one2 := API.Google.Gemini.Model->ParseEmbedding(text);
+			if(one2 = Nil) { return Nil; };
+			Fp(b, "embedding", Flts(one2));
+		}
+		else if(kind = 3) {
+			list3 := API.Google.Gemini.Model->ParseBatchEmbeddings(text);
+			if(list3 = Nil) { return Nil; };
+			each(i : list3) { Fp(b, "[{$i}]", Flts(list3->Get(i)->Get())); };
+		}
+		else if(kind = 4) {
+			count := API.Google.Gemini.Model->ParseTokenCount(text);
+			if(count < 0) { return Nil; };
+			Fp(b, "tokens", count->ToString());
+		}
+		else if(kind = 5) {
+			list5 := API.Google.Gemini.FileManager->ParseList(text);
+			if(list5 = Nil) { return Nil; };
+			each(i : list5) { FpFile(b, "[{$i}]", list5->Get(i)); };
+		}
+		else if(kind = 6) {
+			json := API.Google.Gemini.EndPoint->ParseBody(text);
+			if(json = Nil) { return Nil; };
+			FpFile(b, "file", API.Google.Gemini.GeminiFile->New(json));
+		}
+		else if(kind = 7) {
+			list7 := API.Google.Gemini.CachedContent->ParseList(text);
+			if(list7 = Nil) { return Nil; };
+			each(i : list7) { FpCached(b, "[{$i}]", list7->Get(i)); };
+		}
+		else if(kind = 8) {
+			one8 := API.Google.Gemini.CachedContent->ParseItem(text);
+			if(one8 = Nil) { return Nil; };
+			FpCached(b, "cached", one8);
+		}
+		else if(kind = 9) {
+			json := API.Google.Gemini.EndPoint->ParseBody(text);
+			if(json = Nil) { return Nil; };
+			FpOperation(b, "operation", API.Google.Gemini.GeminiOperation->New(json));
+		}
+		else if(kind = 10) {
+			json := API.Google.Gemini.EndPoint->ParseBody(text);
+			if(json = Nil) { return Nil; };
+			FpStore(b, "store", API.Google.Gemini.FileSearchStore->New(json));
+		}
+		else if(kind = 11) {
+			json := API.Google.Gemini.EndPoint->ParseBody(text);
+			if(json = Nil) { return Nil; };
+			FpDocument(b, "document", API.Google.Gemini.FileSearchDocument->New(json));
+		}
+		else if(kind = 12) {
+			json := API.Google.Gemini.EndPoint->ParseBody(text);
+			if(json = Nil) { return Nil; };
+			FpWebhook(b, "webhook", API.Google.Gemini.Webhook->New(json));
+		}
+		else if(kind = 16) {
+			json := API.Google.Gemini.EndPoint->ParseBody(text);
+			if(json = Nil) { return Nil; };
+			results := API.Google.Gemini.Corpus.Corpus->ParseQueryResults(json);
+			if(results = Nil) { return Nil; };
+			each(i : results) {
+				one16 := results->Get(i);
+				Fp(b, "[{$i}].score", one16->GetFirst()->Get()->ToString());
+				Fp(b, "[{$i}].text", one16->GetSecond());
+				metadata := one16->GetThird();
+				keys := metadata->GetKeys();
+				each(k : keys) {
+					Fp(b, "[{$i}].metadata[" + keys->Get(k) + "]", metadata->Find(keys->Get(k)));
+				};
+			};
+		}
+		else if(kind = 17) {
+			one17 := API.Google.Gemini.Interaction->ParseInteraction(text);
+			if(one17 = Nil) { return Nil; };
+			FpInteraction(b, "interaction", one17);
+		}
+		else if(kind = 18) {
+			list18 := API.Google.Gemini.Model->ParseCandidates(text);
+			if(list18 = Nil | API.Google.Gemini.EndPoint->GetLastError() <> Nil) { return Nil; };
+			Fp(b, "count", list18->Size()->ToString());
+			each(i : list18) { FpCandidate(b, "[{$i}]", list18->Get(i)); };
+		};
+
+		return b;
+	}
+
+	function : Samples() ~ Vector<Sample> {
+		list := Vector->New()<Sample>;
+		list->AddBack(Sample->New("Gemini model list", 0, "{'models':[{'name':'models/gemini-x','version':'001','displayName':'Gemini X','description':'d','inputTokenLimit':1048576,'outputTokenLimit':8192,'supportedGenerationMethods':['generateContent','countTokens'],'temperature':1.0,'maxTemperature':2.0,'topP':0.95,'topK':40,'thinking':true}],'nextPageToken':'t'}", "name", "-.nextPageToken"));
+		list->AddBack(Sample->New("Gemini model", 1, "{'name':'models/gemini-x','version':'001','displayName':'Gemini X','description':'d','inputTokenLimit':1048576,'outputTokenLimit':8192,'supportedGenerationMethods':['generateContent','countTokens'],'temperature':1.0,'maxTemperature':2.0,'topP':0.95,'topK':40,'thinking':true}", "name", ""));
+		list->AddBack(Sample->New("Gemini embedding", 2, "{'embedding':{'values':[0.1,0.2,0.3]}}", "embedding,values", ""));
+		list->AddBack(Sample->New("Gemini batch embeddings", 3, "{'embeddings':[{'values':[0.1,0.2]},{'values':[0.3,0.4]}]}", "embeddings,values", ""));
+		list->AddBack(Sample->New("Gemini token count", 4, "{'totalTokens':42,'cachedContentTokenCount':0,'promptTokensDetails':[{'modality':'TEXT','tokenCount':42}]}", "totalTokens", ".promptTokensDetails,-.cachedContentTokenCount"));
+		list->AddBack(Sample->New("Gemini file list", 5, "{'files':[{'name':'files/f1','displayName':'d','mimeType':'text/plain','sizeBytes':'120','createTime':'2026-01-01T00:00:00Z','updateTime':'2026-01-01T00:00:00Z','expirationTime':'2026-01-03T00:00:00Z','sha256Hash':'aGk=','uri':'https://example.com/files/f1','downloadUri':'https://example.com/d','state':'ACTIVE','source':'UPLOADED'}],'nextPageToken':'t'}", "name", "-.files[0].downloadUri,-.files[0].expirationTime,-.files[0].sha256Hash,-.files[0].source,-.files[0].updateTime"));
+		list->AddBack(Sample->New("Gemini file", 6, "{'name':'files/f1','displayName':'d','mimeType':'text/plain','sizeBytes':'120','createTime':'2026-01-01T00:00:00Z','updateTime':'2026-01-01T00:00:00Z','expirationTime':'2026-01-03T00:00:00Z','sha256Hash':'aGk=','uri':'https://example.com/files/f1','downloadUri':'https://example.com/d','state':'ACTIVE','source':'UPLOADED'}", "", "-.downloadUri,-.expirationTime,-.sha256Hash,-.source,-.updateTime"));
+		list->AddBack(Sample->New("Gemini cached content list", 7, "{'cachedContents':[{'name':'cachedContents/c1','model':'models/gemini-x','displayName':'d','createTime':'2026-01-01T00:00:00Z','updateTime':'2026-01-01T00:00:00Z','expireTime':'2026-01-02T00:00:00Z','usageMetadata':{'totalTokenCount':100}}],'nextPageToken':'t'}", "name", "-.nextPageToken"));
+		list->AddBack(Sample->New("Gemini cached content", 8, "{'name':'cachedContents/c1','model':'models/gemini-x','displayName':'d','createTime':'2026-01-01T00:00:00Z','updateTime':'2026-01-01T00:00:00Z','expireTime':'2026-01-02T00:00:00Z','usageMetadata':{'totalTokenCount':100}}", "name", ""));
+		list->AddBack(Sample->New("Gemini operation", 9, "{'name':'operations/o2','done':true,'response':{'@type':'y'}}", "", ".response"));
+		list->AddBack(Sample->New("Gemini file search store", 10, "{'name':'fileSearchStores/s1','displayName':'d','createTime':'2026-01-01T00:00:00Z','updateTime':'2026-01-01T00:00:00Z','activeDocumentsCount':'1','pendingDocumentsCount':'0','failedDocumentsCount':'0','sizeBytes':'10','embeddingModel':'models/e'}", "", "-.createTime,-.failedDocumentsCount,-.pendingDocumentsCount,-.sizeBytes,-.updateTime"));
+		list->AddBack(Sample->New("Gemini file search document", 11, "{'name':'fileSearchStores/s1/documents/d1','displayName':'d','state':'STATE_ACTIVE','mimeType':'text/plain','sizeBytes':'10','createTime':'2026-01-01T00:00:00Z'}", "", ""));
+		list->AddBack(Sample->New("Gemini webhook", 12, "{'id':'wh_1','name':'webhooks/wh_1','uri':'https://example.com/hook','state':'ENABLED','new_signing_secret':'sec','subscribed_events':['batch.succeeded','batch.failed']}", "", ""));
+		list->AddBack(Sample->New("Gemini query results", 16, "{'relevantChunks':[{'chunkRelevanceScore':0.5,'chunk':{'name':'corpora/c1/documents/d1/chunks/k1','data':{'stringValue':'text'},'customMetadata':[{'key':'a','stringValue':'b'}]}}]}", "", "-.relevantChunks[0].chunk.name"));
+		list->AddBack(Sample->New("Gemini interaction", 17, "{'id':'v1_w1','status':'requires_action','model':'mdl-w2','role':'model','steps':[{'type':'model_output','content':[{'type':'text','text':'Answer_w3'}]},{'type':'function_call','id':'call_w4','name':'fn_w5','arguments':{'z':7919}}],'usage':{'total_input_tokens':4243,'total_output_tokens':5167,'total_tokens':9410}}", "", ""));
+		list->AddBack(Sample->New("Gemini generated content", 18, "{'candidates':[{'content':{'role':'model','parts':[{'text':'Answer'},{'executableCode':{'language':'PYTHON','code':'code_w5'}},{'codeExecutionResult':{'outcome':'OUTCOME_OK','output':'out_w6'}},{'fileData':{'mimeType':'image/png','fileUri':'gs://w7/file'}},{'functionCall':{'name':'fn_w8','args':{'a':7919},'id':'id_w9'}},{'functionResponse':{'name':'fn_w18','response':{'r':'res_w19'}}},{'inlineData':{'mimeType':'audio/wav','data':'QkJCQg=='}},{'text':'Vid_w20','videoMetadata':{'startOffset':'1s','endOffset':'2s'}}]},'index':0,'finishReason':'STOP','finishMessage':'done_w10','tokenCount':5167,'avgLogprobs':-0.5,'citationMetadata':{'citationSources':[{'startIndex':1,'endIndex':4,'uri':'https://w11.example/','license':'lic_w12'}]},'groundingMetadata':{'webSearchQueries':['query_w13'],'groundingChunks':[{'web':{'uri':'https://w14.example/','title':'title_w15'}}],'groundingSupports':[{'segment':{'startIndex':0,'endIndex':6,'text':'Answer'},'groundingChunkIndices':[0],'confidenceScores':[0.5]}],'searchEntryPoint':{'renderedContent':'<b>w16</b>'}},'urlContextMetadata':{'urlMetadata':[{'retrievedUrl':'https://w17.example/','urlRetrievalStatus':'URL_RETRIEVAL_STATUS_SUCCESS'}]},'logprobsResult':{'topCandidates':[],'chosenCandidates':[{'token':'Answer','logProbability':-0.5}]}}],'usageMetadata':{'promptTokenCount':4243,'candidatesTokenCount':5167,'totalTokenCount':9410,'thoughtsTokenCount':77,'cachedContentTokenCount':79,'toolUsePromptTokenCount':83,'promptTokensDetails':[{'modality':'TEXT','tokenCount':4243}],'candidatesTokensDetails':[{'modality':'TEXT','tokenCount':5167}]},'responseId':'resp_w3','modelVersion':'mdl-w4','createTime':'2026-01-01T00:00:00Z'}", "", ""));
+		return list;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@checks := 0;
+		@failures := 0;
+		only := Runtime->GetEnvironmentVariable("ORACLE_ONLY") ?? "";
+		samples := Samples();
+		each(i : samples) {
+			if(only->IsEmpty() | samples->Get(i)->GetName()->Find(only) > -1) {
+				Run(samples->Get(i));
+			};
+		};
+		if(@failures = 0) {
+			"PASS: RecordOracleGemini ({$@checks} checks)"->PrintLine();
+		}
+		else {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

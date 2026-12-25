@@ -1,0 +1,16 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (9,11): The parameters of the model 'Coin' are not closed
+# EXPECT_ERROR_COUNT: 1
+#~
+A model's parameters are closed before the '~' of its result.
+~#
+use System.AI;
+
+model Coin(p : Float ~ Bool {
+	return true;
+}
+
+class BadModelParamsUnclosed {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

@@ -1,0 +1,14 @@
+HTTP 200
+0|interaction.created|{"interaction":{"id":"v1_ChdhRk1xYTVXc0RmNm1fdU1QejZ1MWtRSRIXYUZNcWE1V3NEZjZtX3VNUHo2dTFrUUk","object":"interaction","model":"gemini-3.5-flash-lite"},"event_type":"interaction.created"}
+1|interaction.status_update|{"interaction_id":"v1_ChdhRk1xYTVXc0RmNm1fdU1QejZ1MWtRSRIXYUZNcWE1V3NEZjZtX3VNUHo2dTFrUUk","status":"in_progress","event_type":"interaction.status_update"}
+2|step.start|{"index":0,"step":{"type":"thought"},"event_type":"step.start"}
+3|step.delta|{"index":0,"delta":{"signature":"EqQBCqEBAVjVB3vbJdjFFgrUOrxK1wrGLj3L0JfftBsI4EXMDu4qIsoOFZNGLFL67IM8uOM0V8B3mbV9rps1aGFefrzOcLwxNY4+plhk6VhQXVWUrrAyuN4b3rU/uH6soqgqnAqw8WZSEaLdGNnVre5rfMxTQ1V/furtqeV1YxugudVMPHZtCKT9O/EOwQOAoMEhzmE1l4VkhZVOja479+b0+jVWn40=","type":"thought_signature"},"event_type":"step.delta"}
+4|step.stop|{"index":0,"event_type":"step.stop"}
+5|step.start|{"index":1,"step":{"type":"model_output"},"event_type":"step.start"}
+6|step.delta|{"index":1,"delta":{"text":"1 2 ","type":"text"},"event_type":"step.delta"}
+7|step.delta|{"index":1,"delta":{"text":"3 4 5 6 7 8 9 10","type":"text"},"event_type":"step.delta"}
+8|step.delta|{"index":1,"delta":{"text":" 11 12 13 14 15 16 17 18 19 ","type":"text"},"event_type":"step.delta"}
+9|step.delta|{"index":1,"delta":{"text":"20 21 22 23 24 25 26 27 ","type":"text"},"event_type":"step.delta"}
+10|step.delta|{"index":1,"delta":{"text":"28 29 30","type":"text"},"event_type":"step.delta"}
+11|step.stop|{"index":1,"event_type":"step.stop"}
+12|interaction.completed|{"interaction":{"id":"v1_ChdhRk1xYTVXc0RmNm1fdU1QejZ1MWtRSRIXYUZNcWE1V3NEZjZtX3VNUHo2dTFrUUk","status":"completed","usage":{"total_tokens":96,"total_input_tokens":16,"input_tokens_by_modality":[{"modality":"text","tokens":16}],"total_cached_tokens":0,"total_output_tokens":80,"total_tool_use_tokens":0,"total_thought_tokens":0,"initial_input_tokens":16},"created":"2026-12-22T10:39:37Z","updated":"2026-12-22T10:39:37Z","service_tier":"standard","object":"interaction","model":"gemini-3.5-flash-lite"},"event_type":"interaction.completed"}

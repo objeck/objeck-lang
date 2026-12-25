@@ -157,7 +157,10 @@ def main():
         # before this one carried the magic one lower (version.in lists them), which is
         # what a file left from an earlier build of this version has.
         magic = struct.unpack("<i", stream[4:8])[0]
-        superseded = magic - 1
+        # (or two lower, when the one between is this toolchain's library magic)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "core", "shared", "version.h"), encoding="utf-8") as f:
+            this_library = int(re.search(r"#define MAGIC_NUM_LIB (0x[0-9a-f]+)", f.read()).group(1), 16)
+        superseded = magic - 1 if magic - 1 != this_library else magic - 2
         patched = os.path.join(work, "probe_magic_%x.obe" % superseded)
         write_obe(patched, stream[:4] + struct.pack("<i", superseded) + stream[8:])
         code, out = run([obr, patched], env, work)

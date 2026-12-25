@@ -1,0 +1,316 @@
+# EXTRA_LIBS: ai
+# TIMEOUT: 120
+#~
+The edges of what a Float holds, where a probabilistic answer used to lose a result or return 0:
+two Poisson rates one unit apart in their last digit, observed with a count in the quintillions;
+a Normal density where the difference of the value and the mean is past the largest Float; the
+spread of results that differ only by the smallest Floats; the mean of results that cancel
+beside one far smaller; and outcomes whose paths are each less likely than the smallest Float.
+Each expected value was found with 120-digit arithmetic, outside Objeck.
+~#
+use System.AI;
+
+# two rates one unit in the last place apart (700 and 700 less 2^-43), one count: the logarithms of the
+# rates are the same Float, and what tells them apart is in the digits after it
+model Rates(count : Int, up : Bool) ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe count ~ Poisson((b = up) ? 700.0 : 700.0 - Float->Pow(2.0, -43.0));
+	return b;
+}
+
+# the same, for a small rate, which is near the other end of what a Float holds
+model SmallRates() ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe 9000000000000000000 ~ Poisson(b ? 1.0e-300 : 1.0000000000000002e-300);
+	return b;
+}
+
+# results a few of the smallest Floats apart: halving them rounds the difference away
+model Units(base : Int) ~ Float {
+	i := sample UniformInt(0, 10);
+	return (base + i)->As(Float) * Float->Pow(2.0, -1074.0);
+}
+
+# results that cancel exactly, beside one a hundred orders of magnitude below what a sum can hold
+# next to them
+model Cancel() ~ Float {
+	x := sample UniformInt(0, 2);
+	if(x = 0) {
+		return 1.0e300;
+	};
+	if(x = 1) {
+		return -1.0e300;
+	};
+	return 1.0e-310;
+}
+
+# a weight of 1 and 299 weights of 1.2e-162: a path through two of the small ones is 1.4e-324, which is 0
+model Tails() ~ Bool {
+	w := Float->New[300];
+	each(i : 300) {
+		w[i] := 1.2e-162;
+	};
+	w[0] := 1.0;
+	a := sample Categorical(w);
+	b := sample Categorical(w);
+	return a > 0 & b > 0;
+}
+
+# four results, each by one path of 1e-400 or less
+model Faint() ~ Int {
+	w := Float->New[3];
+	w[0] := 1.0;
+	w[1] := 1.0e-250;
+	w[2] := 1.0e-200;
+	a := sample Categorical(w);
+	b := sample Categorical(w);
+	return a * 10 + b;
+}
+
+# two results the smallest Float apart: the variance is a quarter of its square, 1e-648
+model Pair() ~ Float {
+	return sample Bernoulli(0.5) ? Float->Pow(2.0, -1074.0) : 0.0;
+}
+
+model Word() ~ String {
+	return "a";
+}
+
+# the density is e to the -1e616, and no run can be compared with another
+model Unreachable() ~ Bool {
+	b := sample Bernoulli(0.5);
+	observe 1.0e308 ~ Normal(b ? 0.0 : 1.0, 1.0e-300);
+	return b;
+}
+
+# opposite results of the largest size: the variance is 3e616
+model Poles() ~ Float {
+	return sample Bernoulli(0.5) ? 1.7976931348623157e308 : -1.7976931348623157e308;
+}
+
+class ProbLimitsTest {
+	@fails : static : Int;
+
+	function : Begin(part : String) ~ Nil {
+		part->PrintLine();
+		System.IO.Console->Flush();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@fails := 0;
+
+		# each part says it has begun, flushed, so that a run stopped for its time shows where it was
+		Begin("Poissons");
+		Poissons();
+		Begin("Normals");
+		Normals();
+		Begin("Spreads");
+		Spreads();
+		Begin("Means");
+		Means();
+		Begin("Tiny");
+		Tiny();
+		Begin("Logs");
+		Logs();
+		Begin("Parts");
+		Parts();
+		Begin("Counting");
+		Counting();
+
+		if(@fails = 0) {
+			"OK"->PrintLine();
+		}
+		else {
+			"FAIL: prob limits ({$@fails})"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Poissons() ~ Nil {
+		# a difference of 1.0001 in the logarithms of the likelihoods: the answer is a logistic of it
+		p := infer Rates(6158000000000000, true) using enumerate();
+		Near(p->Probability(true), 0.731082044091667, 1.0e-9, "two rates one unit apart, a count of 6e15");
+		p := infer Rates(6158000000000000, false) using enumerate();
+		Near(p->Probability(true), 1.0 - 0.731082044091667, 1.0e-9, "and the other way round");
+		p := infer Rates(6158000000000003, true) using enumerate();
+		Near(p->Probability(true), 0.7310820440916671, 1.0e-9, "a count not a multiple of 2^32");
+
+		# a difference of 1462: the larger rate is all there is
+		p := infer Rates(9000000000000000000, true) using enumerate();
+		Near(p->Probability(true), 1.0, 1.0e-12, "a count of 9e18: the larger rate");
+		p := infer Rates(9000000000000000000, false) using enumerate();
+		Near(p->Probability(true), 0.0, 1.0e-12, "and not the smaller");
+		p := infer Rates(9000000000000000000, true) using importance(200, 5);
+		Near(p->Probability(true), 1.0, 1.0e-12, "also when sampled");
+
+		p := infer SmallRates() using enumerate();
+		Near(p->Probability(false), 1.0, 1.0e-12, "two rates near 1e-300, a count of 9e18");
+	}
+
+	function : Normals() ~ Nil {
+		wide := Normal->New(-1.0e300, 1.0e300);
+		lp := wide->LogProb(1.7976931348623157e308);
+		Near(lp / -1.6158503215425504e16, 1.0, 1.0e-9, "a difference past the largest Float: {$lp}");
+		lp := Normal->New(1.0e300, 1.0e300)->LogProb(-1.7976931348623157e308);
+		Near(lp / -1.6158503215425504e16, 1.0, 1.0e-9, "and from the other side: {$lp}");
+		lp := wide->LogProb(1.0e300);
+		Near(lp, -2.0 - 1.0e300->Log() - 0.5 * (2.0 * Float->Pi())->Log(), 1.0e-9, "two deviations out: unchanged");
+
+		# here the density's logarithm is below the smallest Float, and negative infinity is right
+		lp := Normal->New(-1.0e300, 1.0)->LogProb(1.7976931348623157e308);
+		Check(lp = Float->NegInf(), "a logarithm of -1e616 is past what a Float holds: {$lp}");
+		lp := Normal->New(0.0, 1.0)->LogProb(1.0e154);
+		Near(lp / -5.0e307, 1.0, 1.0e-9, "and 5e307 is not: {$lp}");
+	}
+
+	function : Spreads() ~ Nil {
+		unit := Float->Pow(2.0, -1074.0);
+		# the standard deviation of 0 to 10 is the root of 10, 3.16 units, which rounds to 3
+		p := infer Units(0) using enumerate();
+		Check(p->StdDev() = 3.0 * unit, "results 0 to 10 of the smallest Float: {$p->StdDev()}");
+		Near(p->Mean() / unit, 5.0, 1.0e-12, "their mean");
+		p := infer Units(20000000000000) using enumerate();
+		Check(p->StdDev() = 3.0 * unit, "the same beside a base of 1e-310: {$p->StdDev()}");
+		Near(p->Mean() / (20000000000005.0 * unit), 1.0, 1.0e-12, "and its mean");
+		Check(p->Variance() = 0.0, "a variance of 1e-647 is 0, which a Float cannot say");
+	}
+
+	function : Means() ~ Nil {
+		p := infer Cancel() using enumerate();
+		third := 1.0e-310 * 0.3333333333333333;
+		Near(p->Mean() / third, 1.0, 1.0e-6, "the small result beside two that cancel: {$p->Mean()}");
+		Near(p->StdDev() / (1.0e300 * 0.8164965809277261), 1.0, 1.0e-9, "their standard deviation");
+	}
+
+	function : Tiny() ~ Nil {
+		p := infer Tails() using enumerate(100000);
+		want := 299.0 * 1.2e-162;
+		want := want * want;
+		Check(want > 0.0, "the expected probability is a Float: {$want}");
+		Near(p->Probability(true) / want, 1.0, 1.0e-3, "90000 paths, each of 0 as a Float: {$p->Probability(true)}");
+		Near(p->ProbabilityBetween(0.5, 1.5) / want, 1.0, 1.0e-3, "also a Bool in a range");
+		outcomes := p->Outcomes();
+		Check(outcomes->Size() = 2, "two outcomes");
+		Near(outcomes->Get(1)->GetProbability() / want, 1.0, 1.0e-3, "the outcome's own probability");
+		Near(outcomes->Get(1)->GetLogProbability(), want->Log(), 1.0e-3, "and its logarithm");
+		Check(outcomes->Get(0)->GetValue()->AsBool() = false, "the likely one comes first");
+
+		# each result's one path is 1e-400, 1e-450 or 1e-500, so every probability is 0 as a Float
+		p := infer Faint() using enumerate();
+		Check(p->Probability(22) = 0.0, "a probability of 1e-400 is 0");
+		outcomes := p->Outcomes();
+		Check(outcomes->Size() = 9, "nine outcomes: {$outcomes->Size()}");
+		order := "";
+		each(i : outcomes) {
+			order += outcomes->Get(i)->GetValue()->ToString();
+			order += " ";
+		};
+		Check(order->Equals("0 2 20 1 10 22 12 21 11 "), "most probable first by logarithm: {$order}");
+		Near(outcomes->Get(5)->GetLogProbability(), -400.0 * 10.0->Log(), 1.0e-9, "a logarithm of -921");
+		Check(p->Mode()->AsInt() = 0, "the mode");
+	}
+
+	# what a Float cannot hold, as logarithms: probabilities below 5e-324 and variances far from 1
+	function : Logs() ~ Nil {
+		p := infer Faint() using enumerate();
+		Near(p->LogProbability(22), -400.0 * 10.0->Log(), 1.0e-9, "the logarithm of a probability of 1e-400");
+		Near(p->LogProbability(12), -450.0 * 10.0->Log(), 1.0e-9, "of 1e-450");
+		Near(p->LogProbability(0), 0.0, 1.0e-12, "of a likely result");
+		Check(p->LogProbability(99) = Float->NegInf(), "and of one that cannot happen");
+		Near(p->LogProbabilityBetween(11.0, 12.0), -450.0 * 10.0->Log(), 1.0e-9, "of 1e-450 and 1e-500 in a range");
+		Near(p->LogProbabilityBetween(11.0, 11.0), -500.0 * 10.0->Log(), 1.0e-9, "of 1e-500, in a range");
+
+		p := infer Tails() using enumerate(100000);
+		Near(p->LogProbability(true), 2.0 * (299.0 * 1.2e-162)->Log(), 1.0e-9, "90000 paths of 1e-326: {$p->LogProbability(true)}");
+		Near(p->LogProbability(false), 0.0, 1.0e-12, "and the rest");
+
+		unit_log := -1074.0 * 2.0->Log();
+		p := infer Units(0) using enumerate();
+		Near(p->LogVariance(), 10.0->Log() + 2.0 * unit_log, 1.0e-9, "the logarithm of a variance of 1e-647");
+		Near(p->LogStdDev(), 0.5 * 10.0->Log() + unit_log, 1.0e-9, "and of a standard deviation of 3.16 of the smallest Floats");
+		Check(p->Variance() = 0.0, "a variance below the smallest Float is 0, and the logarithm is not");
+		p := infer Pair() using enumerate();
+		Near(p->LogStdDev(), 0.5->Log() + unit_log, 1.0e-9, "half the smallest Float, which no Float is nearer to than 0 and 1: {$p->LogStdDev()}");
+		Check(p->StdDev() = 0.0 | p->StdDev() = Float->Pow(2.0, -1074.0), "its standard deviation is the one of them");
+
+		p := infer Poles() using enumerate();
+		Near(p->LogVariance(), 2.0 * 1.7976931348623157e308->Log(), 1.0e-9, "the logarithm of a variance of 3e616");
+		Check(p->Variance() = Float->Inf(), "a variance past the largest Float is infinity, and the logarithm is not");
+		Near(p->LogStdDev(), 1.7976931348623157e308->Log(), 1.0e-9, "and its root");
+
+		refused := false;
+		try {
+			words := infer Word() using enumerate();
+			words->LogVariance();
+		}
+		on(e : ProbError) {
+			refused := true;
+		};
+		Check(refused, "a String result has no logarithm of a variance");
+	}
+
+	# the logarithm of a density as two Floats, where one cannot tell two parameters apart
+	function : Parts() ~ Nil {
+		# two rates one unit apart, a count of 9e18: a Float's gaps there are 65,536
+		a := Poisson->New(700.0)->LogProbParts(9000000000000000000);
+		b := Poisson->New(700.0 - Float->Pow(2.0, -43.0))->LogProbParts(9000000000000000000);
+		Near((a[0] - b[0]) + (a[1] - b[1]), 1461.6879135636348, 1.0e-6, "two rates one unit apart, as a pair");
+		whole := Poisson->New(700.0)->LogProb(9000000000000000000) - Poisson->New(700.0 - Float->Pow(2.0, -43.0))->LogProb(9000000000000000000);
+		Check((whole - 1461.6879135636348)->Abs() > 100.0, "and as one Float: {$whole}");
+		small := Poisson->New(2.5)->LogProbParts(3);
+		Near(small[0] + small[1], -1.5428872736055899, 1.0e-14, "a small count");
+		Check(Poisson->New(2.5)->LogProbParts(-1)[0] = Float->NegInf(), "a count below 0");
+
+		# the same for a value far from the mean, where the exponent's squares are 2^999
+		sd := Float->Pow(2.0, -1000.0);
+		near := Normal->New(Float->Pow(2.0, -500.0), sd)->LogProbParts(Float->Pow(2.0, -499.0));
+		far := Normal->New(Float->Pow(2.0, -500.0) + Float->Pow(2.0, -552.0), sd)->LogProbParts(Float->Pow(2.0, -499.0));
+		Near(((far[0] - near[0]) + (far[1] - near[1])) / 2.3792270535644526e285, 1.0, 1.0e-12, "two means one unit apart, as a pair");
+
+		# a difference past the largest Float, with the digits a Float has no room for
+		wide := Normal->New(-1.0e300, 1.0e300)->LogProbParts(1.7976931348623157e308);
+		Near(wide[0], -1.6158503215425504e16, 0.0, "past the largest Float: the high part");
+		Near(wide[1], -0.04635035246628089, 1.0e-9, "and the low part");
+		edge := Normal->New(0.0, 1.0)->LogProbParts(1.0e154);
+		Near(edge[0] / -5.0e307, 1.0, 1.0e-12, "a density near the edge of what a Float holds");
+		Near(edge[1] / -3.1458013873338e291, 1.0, 1.0e-6, "and what it leaves");
+
+		# below that, no Float holds the logarithm, high part or low, and a model that needs it is told so
+		refused := false;
+		try {
+			p := infer Unreachable() using enumerate();
+		}
+		on(e : ProbError) {
+			refused := true;
+		};
+		Check(refused, "an observation of a density of e to the -1e616 is an error, not a posterior");
+		gone := Normal->New(-1.0e300, 1.0)->LogProbParts(1.7976931348623157e308);
+		Check(gone[0] = Float->NegInf() & gone[1] = 0.0, "a logarithm of -1e616 is beyond every Float");
+		same := Normal->New(0.0, 1.0)->LogProbParts(1.0);
+		Near(same[0] + same[1], -1.4189385332046727, 1.0e-15, "an ordinary density");
+		Check(Normal->New(0.0, 1.0)->LogProbParts(Float->Inf())[0] = Float->NegInf(), "an infinite value");
+	}
+
+	# one observation counts as one toward the limit, however many terms its likelihood is added in
+	function : Counting() ~ Nil {
+		Infer->SetMaxDraws(1);
+		trace := ProbTrace->Sampling(42);
+		Poisson->New(3.0)->Observe(trace, 0, 2);
+		Near(trace->GetLogWeight(), Poisson->New(3.0)->LogProb(2), 1.0e-12, "a Poisson observation under a limit of 1");
+		Infer->SetMaxDraws(1000000);
+	}
+
+	function : Near(got : Float, want : Float, tolerance : Float, what : String) ~ Nil {
+		if(<>((got - want)->Abs() <= tolerance)) {
+			"FAIL {$what}: got {$got}, want {$want}"->PrintLine();
+			@fails += 1;
+		};
+	}
+
+	function : Check(ok : Bool, what : String) ~ Nil {
+		if(<>ok) {
+			"FAIL {$what}"->PrintLine();
+			@fails += 1;
+		};
+	}
+}

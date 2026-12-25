@@ -48,9 +48,13 @@ goto failed
 :have_compiler
 set "PATH=%BUILD_BIN%;%PATH%"
 set "OBJECK_LIB_PATH=%~f1\lib"
+REM Each play.cmd changes folder under its own setlocal, which restores it on return. The
+REM pushd and popd keep the caller of this script in core\release even without that.
+pushd .
 for %%g in (checkers draughts lifter_one) do (
 	call "%GAMES_DIR%\%%g\play.cmd" build || goto failed
 )
+popd
 echo games verified: checkers, draughts and lifter_one build from %GAMES_DIR%
 exit /b 0
 

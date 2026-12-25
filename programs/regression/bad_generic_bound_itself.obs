@@ -1,0 +1,31 @@
+# EXPECT_COMPILE_ERROR: Undefined backing generic interface: 'T'
+#~
+The bound of a type parameter is a class or an interface. A parameter bounded by itself, or by one that is
+bounded by it, was followed round and round until the compiler ran out of stack.
+~#
+class Holder<T : T> {
+	@item : T;
+
+	New(item : T) {
+		@item := item;
+	}
+
+	method : public : Item() ~ T {
+		return @item;
+	}
+}
+
+class Ring<U : V, V : U> {
+	@item : U;
+
+	New(item : U) {
+		@item := item;
+	}
+}
+
+class Test {
+	function : Main(args : String[]) ~ Nil {
+		holder := Holder->New("a")<String>;
+		holder->Item()->ToString()->PrintLine();
+	}
+}

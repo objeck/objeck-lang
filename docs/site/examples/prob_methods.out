@@ -1,0 +1,6 @@
+$ obc -src prob_methods.obs -lib ai,gen_collect
+$ obr prob_methods.obe
+enumerate:  36 runs, a 6 with probability 50.0%
+importance: 20000 runs, a 6 with probability 49.8%
+rejection:  2000 runs, a 6 with probability 49.6%
+most likely first die: 6

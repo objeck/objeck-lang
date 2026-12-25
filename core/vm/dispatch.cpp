@@ -812,7 +812,7 @@ static DispatchResult Handle_RAISE_SIGNAL([[maybe_unused]] DispatchContext& ctx)
 // External library operations (124-126)
 //
 static DispatchResult Handle_EXT_LIB_LOAD(DispatchContext& ctx) {
-  ctx.interp->SharedLibraryLoad(ctx.instr);
+  ctx.interp->SharedLibraryLoad(ctx.instr, ctx.stack_pos);
   return DispatchResult::CONTINUE;
 }
 

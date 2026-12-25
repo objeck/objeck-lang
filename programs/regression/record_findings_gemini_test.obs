@@ -1,0 +1,67 @@
+# EXTRA_LIBS: gemini,net,net_server,json,cipher,misc
+#~
+Records of the Gemini endpoints other than a chat or a reply, one case for each thing that the reviews of gate 81 found
+that a reader had read as something it was not (the structural check is record_oracle_*_test): a record that says
+it is another kind than the endpoint's, a count that is not a count, a list of text with an entry that is not text,
+an entry that names nothing, an error that is read as an answer.
+~#
+use Collection;
+use Data.JSON;
+use API.Google.Gemini;
+
+class RecordFindingsGeminiTest {
+	@failures : static : Int;
+	@checks : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Q(text : String) ~ String {
+		return text->ReplaceAll("'", "\"");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		Gemini();
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: record_findings_gemini_test ({$@checks} checks)"->PrintLine();
+	}
+
+	function : Gemini() ~ Nil {
+		model := "{'name':'models/g','displayName':'G','supportedGenerationMethods':['generateContent'],'topK':40,'topP':0.9,'temperature':1.0}";
+		Check("a model list stands", API.Google.Gemini.Model->ParseModels("{\"models\":[" + Q(model) + "]}")->Size() = 1);
+		Check("a model whose generation methods are a number is refused", API.Google.Gemini.Model->ParseModels("{\"models\":[" + Q(model->ReplaceAll("['generateContent']", "17")) + "]}") = Nil);
+		Check("a model whose generation methods hold a number is refused", API.Google.Gemini.Model->ParseModels("{\"models\":[" + Q(model->ReplaceAll("['generateContent']", "['generateContent',7]")) + "]}") = Nil);
+		Check("a model whose topK is 3.5 is refused", API.Google.Gemini.Model->ParseModels("{\"models\":[" + Q(model->ReplaceAll("'topK':40", "'topK':3.5")) + "]}") = Nil);
+		Check("a model whose temperature is text is refused", API.Google.Gemini.Model->ParseModels("{\"models\":[" + Q(model->ReplaceAll("'temperature':1.0", "'temperature':'hot'")) + "]}") = Nil);
+		Check("a model that names nothing is refused", API.Google.Gemini.Model->ParseModels("{\"models\":[" + Q(model->ReplaceAll("'name':'models/g',", "")) + "]}") = Nil);
+		Check("a single model that names nothing is refused", API.Google.Gemini.Model->ParseModel(Q(model->ReplaceAll("'name':'models/g',", ""))) = Nil);
+		Check("a single model stands", API.Google.Gemini.Model->ParseModel(Q(model)) <> Nil);
+
+		Check("batch embeddings stand", API.Google.Gemini.Model->ParseBatchEmbeddings(Q("{'embeddings':[{'values':[0.5,0.25]},{'values':[1.0,2.0]}]}"))->Size() = 2);
+		Check("an embedding without values is not an empty vector", API.Google.Gemini.Model->ParseBatchEmbeddings(Q("{'embeddings':[{'values':[0.5]},{}]}")) = Nil);
+		Check("an embedding whose values are text is refused", API.Google.Gemini.Model->ParseBatchEmbeddings(Q("{'embeddings':[{'values':['a']}]}")) = Nil);
+		Check("a reply with no embeddings is refused", API.Google.Gemini.Model->ParseBatchEmbeddings(Q("{}")) = Nil);
+		Check("a single embedding stands", API.Google.Gemini.Model->ParseEmbedding(Q("{'embedding':{'values':[0.5,0.25]}}")) <> Nil);
+		Check("a single embedding with no values is refused", API.Google.Gemini.Model->ParseEmbedding(Q("{'embedding':{}}")) = Nil);
+
+		# a candidate whose parts are null has no parts: it is a candidate with no text
+		found := API.Google.Gemini.Model->ParseResponse(JsonParser->TextToElement(Q("{'candidates':[{'content':{'role':'model','parts':null},'finishReason':'STOP','index':0}]}")));
+		Check("a whole reply with parts null stands", found->Size() = 1);
+
+		cached := "{'name':'cachedContents/c1','model':'models/g','usageMetadata':{'totalTokenCount':10}}";
+		Check("a cached content stands", API.Google.Gemini.CachedContent->ParseItem(Q(cached)) <> Nil);
+		Check("a cached content that names nothing is refused", API.Google.Gemini.CachedContent->ParseItem(Q(cached->ReplaceAll("'name':'cachedContents/c1',", ""))) = Nil);
+		file := "{'name':'files/f1','mimeType':'text/plain','sizeBytes':'12','state':'ACTIVE'}";
+		Check("a file list stands", API.Google.Gemini.FileManager->ParseList(Q("{'files':[" + file + "]}"))->Size() = 1);
+		Check("a file whose state is a number is refused", API.Google.Gemini.FileManager->ParseList(Q("{'files':[" + file->ReplaceAll("'ACTIVE'", "7") + "]}")) = Nil);
+		Check("a file that names nothing is refused", API.Google.Gemini.FileManager->ParseList(Q("{'files':[" + file->ReplaceAll("'name':'files/f1',", "") + "]}")) = Nil);
+	}
+}

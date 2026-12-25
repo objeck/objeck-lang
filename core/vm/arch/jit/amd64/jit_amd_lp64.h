@@ -911,6 +911,20 @@ namespace Runtime {
       compile_success = false;
     }
 
+    // The next 'count' operands as a math call takes them, in a register or in the frame.
+    // The compiler hands it nothing else; a changed image's literal was read as an offset
+    // from the frame. Such a method is left to the interpreter.
+    bool HasMathOperands(size_t count) {
+      for(size_t i = 0; i < count; ++i) {
+        const RegType type = i < working_stack.size() ? working_stack[i]->GetType() : IMM_INT;
+        if(type != REG_FLOAT && type != MEM_FLOAT && type != MEM_INT) {
+          CompileFailed(L"a math operation on an operand of an unexpected kind");
+          return false;
+        }
+      }
+      return true;
+    }
+
     // What holds the pool's registers, for an exhaustion report
     std::wstring PoolPressure() {
       size_t gp_stack = 0, xmm_stack = 0;

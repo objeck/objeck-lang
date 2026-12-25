@@ -1,4 +1,5 @@
 # EXTRA_LIBS: net
+# TIMEOUT: 180
 #~
 How the stream readers frame a response body: Web.HTTP.HttpStream, and
 HttpsClient->StreamPost (the server-sent-event reader, Web.HTTP.SSEStream) over https,
@@ -53,6 +54,40 @@ class Replies {
 		};
 		framed->Append("0\r\n\r\n");
 		return framed;
+	}
+
+	# a fixture writes bytes no String can hold as private-use characters: U+E000 (EE 80 80) is a zero
+	# byte and U+E001 (EE 80 81) a 0xFF byte, each one byte in what is sent
+	function : RawBytes(bytes : Byte[]) ~ Byte[] {
+		out := Byte->New[bytes->Size()];
+		size := 0;
+		i := 0;
+		while(i < bytes->Size()) {
+			if(i + 2 < bytes->Size() & bytes[i] = 238 & bytes[i + 1] = 128 & (bytes[i + 2] = 128 | bytes[i + 2] = 129)) {
+				out[size] := bytes[i + 2] = 128 ? 0->As(Byte) : 255->As(Byte);
+				size += 1;
+				i += 3;
+			}
+			else {
+				out[size] := bytes[i];
+				size += 1;
+				i += 1;
+			};
+		};
+
+		whole := Byte->New[size];
+		Runtime->Copy(whole, 0, out, 0, size);
+		return whole;
+	}
+
+	function : Pr(which : Int) ~ String {
+		return Uni(57344 + which);
+	}
+
+	function : Uni(code : Int) ~ String {
+		marks := Char->New[1];
+		marks[0] := code->As(Char);
+		return String->New(marks);
 	}
 
 	function : Head(extra : String) ~ String {
@@ -198,6 +233,21 @@ class Replies {
 		else if(path->Equals("/done_short")) {
 			return Head("Content-Length: 50") + first;
 		}
+		else if(path->Equals("/done_error")) {
+			return Head("Content-Length: 25") + first + "{\"error\":\"late\"}\n";
+		}
+		else if(path->Equals("/late_end") | path->Equals("/late_error")) {
+			# a whole line, then the rest of the body 2.5 s later (see Serve)
+			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
+		}
+		else if(path->Equals("/late_short")) {
+			# short of its length, and the connection closes 2.5 s later (see Serve)
+			return Head("Content-Length: 50") + first;
+		}
+		else if(path->Equals("/late_length")) {
+			# the length is met only when the rest comes, 2.5 s later (see Serve)
+			return Head("Content-Length: 25") + first;
+		}
 		else if(path->Equals("/long_header")) {
 			# the first header line fills a socket ReadLine()'s buffer exactly
 			pad := Pad(8191 - "X-Pad: "->Size());
@@ -207,12 +257,28 @@ class Replies {
 			pad := Pad(8191 - "X-Pad: "->Size());
 			return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Pad: {$pad}\r\nContent-Encoding: gzip\r\n\r\ndata: one\n\n";
 		}
+		else if(path->Equals("/long_status")) {
+			# a status line over the limit on the whole head
+			pad := Pad(1048576 + 16);
+			return "HTTP/1.1 200 {$pad}\r\nContent-Length: 1\r\n\r\nZ";
+		}
+		else if(path->Equals("/short_status")) {
+			# a status line too short to hold a code
+			return "HTTP/1.1\r\n\r\n";
+		}
 		else if(path->Equals("/head_cut")) {
 			# the connection closes before the blank line that ends the head
 			return "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Cut: yes\r\n";
 		}
 		else if(path->Equals("/idle_chunk")) {
 			return Head("Transfer-Encoding: chunked") + "8\r\n{$first}\r\n";
+		}
+		else if(path->Equals("/close_quiet")) {
+			# no length and no chunking, the connection kept open and quiet: the body runs to a close that does not come
+			return "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n{$first}";
+		}
+		else if(path->Equals("/done_close_error")) {
+			return "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\r\n{$first}{\"error\":\"late\"}\n";
 		}
 		else if(path->Equals("/sse_idle") | path->Equals("/sse_close")) {
 			return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: one\n\n";
@@ -257,11 +323,57 @@ class Replies {
 		else if(path->Equals("/twice")) {
 			return Head("Transfer-Encoding: chunked, chunked") + ndjson;
 		}
+		else if(path->Equals("/cr_error")) {
+			# a whole line, then an error event whose lines end in a bare CR
+			return Head("Content-Length: 31") + "{\"n\":1}\n" + "event: error\rdata: {}\r\r";
+		}
+		else if(path->Equals("/cr_comment")) {
+			return Head("Content-Length: 14") + "{\"n\":1}\n" + ": ok\r\r";
+		}
+		else if(path->Equals("/colon_error")) {
+			# a pretty-printed error, a line of it starting with a colon
+			return Head("Content-Length: 39") + "{\"n\":1}\n" + "{\n  \"error\"\n: \"late failure\"\n}\n";
+		}
+		else if(path->Equals("/nul_error")) {
+			# a zero byte, then an error object: the VM's conversion would stop at the zero
+			return Head("Content-Length: 27") + "{\"n\":1}\n" + Pr(0) + "{\"error\":\"late\"}\n\n";
+		}
+		else if(path->Equals("/nul_string")) {
+			return Head("Content-Length: 27") + "{\"n\":1}\n" + "data: {\"a\":\"x" + Pr(0) + "y\"}\n\n";
+		}
+		else if(path->Equals("/nul_last")) {
+			return Head("Content-Length: 9") + "{\"n\":1}\n" + Pr(0);
+		}
+		else if(path->Equals("/nul_first")) {
+			return Head("Content-Length: 9") + "{\"n\"" + ":" + Pr(0) + "1}\n";
+		}
+		else if(path->Equals("/ff_string")) {
+			return Head("Content-Length: 27") + "{\"n\":1}\n" + "data: {\"a\":\"x" + Pr(1) + "y\"}\n\n";
+		}
+		else if(path->Equals("/utf8_comment")) {
+			# a two byte character, in UTF-8: read as it always was (the 2 bytes are written as one char)
+			return Head("Content-Length: 16") + "{\"n\":1}\n" + ": caf" + Uni(233) + "\n";
+		}
+		else if(path->Equals("/not_json")) {
+			return Head("Content-Length: 19") + "{\"n\":1}\n" + "{not json}\n";
+		}
+		else if(path->Equals("/whole_length")) {
+			return Head("Content-Length: 8") + "{\"n\":1}\n";
+		}
 		else if(path->Equals("/length")) {
 			return Head("Content-Length: 16") + "{\"n\":1}\n{\"n\":2}\n";
 		}
 		else if(path->Equals("/both")) {
 			return Head("Transfer-Encoding: Chunked\r\nContent-Length: 3") + ndjson;
+		}
+		else if(path->Equals("/crlf_body")) {
+			return Head("Content-Length: 4") + "a\r\nb";
+		}
+		else if(path->Equals("/crlf_split")) {
+			return Head("Transfer-Encoding: chunked") + Chunked(["a\r", "\nb"]);
+		}
+		else if(path->Equals("/two_feeds")) {
+			return Head("Content-Length: 5") + "a\r\n\nb";
 		}
 		else if(path->Equals("/plain_chunked")) {
 			return Head("Content-Type: text/plain\r\nTransfer-Encoding: Chunked") + Chunked(["hello wo", "rld"]);
@@ -285,6 +397,9 @@ class Replies {
 		}
 		else if(path->Equals("/sse_gzip")) {
 			return Head("Content-Type: text/event-stream\r\nContent-Encoding: gzip\r\nContent-Length: 11") + "data: one\n\n";
+		}
+		else if(path->Equals("/sse_gzip_long")) {
+			return Head("Content-Type: text/event-stream\r\nContent-Encoding: gzip,xxxxxxxxxxxxxxxxxxxxxtest-secret-123456789012345678901234567\r\nContent-Length: 11") + "data: one\n\n";
 		}
 		else if(path->Equals("/sse_gzip_chunked")) {
 			return Head("Content-Type: text/event-stream\r\nTransfer-Encoding: gzip, chunked") + events;
@@ -324,7 +439,7 @@ class Replies {
 			total += read;
 		};
 
-		reply := For(parts[1])->ToByteArray();
+		reply := Replies->RawBytes(For(parts[1])->ToByteArray());
 		output->WriteBuffer(0, reply->Size(), reply);
 
 		# a trailer line that never ends, a byte every 100 ms for up to 6 s, stopping once
@@ -340,6 +455,25 @@ class Replies {
 				else {
 					sent += 1;
 				};
+			};
+		};
+
+		# the end of a body, 2.5 s after its first line: whole, with an error in it, or the close
+		if(parts[1]->Equals("/late_end") | parts[1]->Equals("/late_error") | parts[1]->Equals("/late_short") | parts[1]->Equals("/late_length")) {
+			System.Concurrency.Thread->Sleep(2500);
+			rest := "";
+			if(parts[1]->Equals("/late_end")) {
+				rest := "0\r\n\r\n";
+			}
+			else if(parts[1]->Equals("/late_error")) {
+				rest := "11\r\n{\"error\":\"late\"}\n\r\n0\r\n\r\n";
+			}
+			else if(parts[1]->Equals("/late_length")) {
+				rest := "{\"error\":\"late\"}\n";
+			};
+			bytes := rest->ToByteArray();
+			if(bytes->Size() > 0) {
+				output->WriteBuffer(0, bytes->Size(), bytes);
 			};
 		};
 
@@ -359,7 +493,8 @@ class Replies {
 
 		# the one body that ends at the close
 		if(parts[1]->Equals("/sse_close") | parts[1]->Equals("/done_cut") | parts[1]->Equals("/done_short")
-				| parts[1]->Equals("/head_cut") | parts[1]->Equals("/long_header_events")) {
+				| parts[1]->Equals("/head_cut") | parts[1]->Equals("/long_header_events")
+				| parts[1]->Equals("/short_status") | parts[1]->Equals("/done_close_error") | parts[1]->Equals("/late_short")) {
 			return;
 		};
 
@@ -415,6 +550,8 @@ class HttpStreamChunkedTest {
 	@plain_port : static : Int;
 	@error : static : String;
 	@elapsed : static : Float;
+	@again : static : Bool;
+	@first_error : static : String;
 	@truncated : static : Bool;
 
 	function : Main(args : String[]) ~ Nil {
@@ -452,16 +589,23 @@ class HttpStreamChunkedTest {
 	function : HttpStreamCases(cert : String) ~ Nil {
 		both := "{\"n\":1}|{\"n\":2}";
 
+		# the LF of a line ending CR LF belongs to the line, whichever method reads on
+		Check("a line, then the body: the LF is the line's", LineThenBody(cert, "/crlf_body")->Equals("a|b"));
+		Check("a line, then the body: CR and LF in two chunks", LineThenBody(cert, "/crlf_split")->Equals("a|b"));
+		Check("a line, then the body: a second LF is the body's", LineThenBody(cert, "/two_feeds")->Equals("a|\nb"));
+
 		Check("lower case chunked", Lines(cert, "/lower")->Equals(both));
 		Check("lower case chunked: no error", @error = Nil);
 		Check("Chunked", Lines(cert, "/mixed")->Equals(both));
 		Check("Chunked: no error", @error = Nil);
 		Check("CHUNKED", Lines(cert, "/upper")->Equals(both));
 		Check("identity, Chunked", Lines(cert, "/list")->Equals(both));
-		Check("two Transfer-Encoding lines are one list", Lines(cert, "/twolines")->Equals(both));
+		# a repeated Transfer-Encoding field is refused, whatever its values (identity then chunked included)
+		Check("two Transfer-Encoding lines are refused", Lines(cert, "/twolines")->Equals("send failed") & @error <> Nil & @error->Has("repeated Transfer-Encoding"));
 		Check("Content-Length body", Lines(cert, "/length")->Equals(both));
 		Check("Content-Length body: no error", @error = Nil);
-		Check("chunked beats Content-Length", Lines(cert, "/both")->Equals(both));
+		# a Transfer-Encoding together with a Content-Length is refused (RFC 9112 section 6.3), not read as either
+		Check("chunked with a Content-Length is refused", Lines(cert, "/both")->Equals("send failed") & @error <> Nil & @error->Has("both Transfer-Encoding and Content-Length"));
 
 		# a coding that cannot be undone is refused, not read as text
 		Check("gzip, chunked", Lines(cert, "/gzip_chunked")->Equals("send failed") & @error <> Nil & @error->Has("Transfer-Encoding"));
@@ -506,6 +650,12 @@ class HttpStreamChunkedTest {
 		Check("a header line longer than a socket's ReadLine()", Lines(cert, "/long_header")->Equals("Z") & @error = Nil);
 		Check("and on an event stream, the field after it is seen", Events("/long_header_events", cert)->Equals("")
 			& @error <> Nil & @error->Has("Content-Encoding"));
+		Check("a status line over the header limit", Lines(cert, "/long_status")->Equals("send failed")
+			& @error <> Nil & @error->Has("too large"));
+		Check("a status line over the header limit, on an event stream", Events("/long_status", cert)->Equals("no stream"));
+		Check("a status line with no code", Lines(cert, "/short_status")->Equals("send failed") & @error <> Nil);
+		short := Events("/short_status", cert);
+		Check("a status line with no code, on an event stream", short->Equals("") | short->Equals("no stream"));
 		Check("headers cut before their blank line", Lines(cert, "/head_cut")->Equals("send failed") & @error <> Nil);
 		Check("headers cut before their blank line, on an event stream", Events("/head_cut", cert)->Equals("no stream"));
 		Check("too many header lines", Lines(cert, "/many_headers")->Equals("send failed") & @error <> Nil & @error->Has("too large"));
@@ -525,12 +675,47 @@ class HttpStreamChunkedTest {
 		# FinishBody: the end of the body after the line a caller needed
 		Check("cut after the line: FinishBody fails", <>Finished(cert, "/done_cut") & @truncated & @error <> Nil);
 		Check("short of the length after the line: FinishBody fails", <>Finished(cert, "/done_short") & @truncated & @error <> Nil);
-		Check("whole after the line: FinishBody passes", Finished(cert, "/length") & @error = Nil);
-		Check("quiet after the line: FinishBody lets go", Finished(cert, "/idle_chunk") & @error = Nil & <>@truncated);
-		Check("quiet after the line: not waited out", @elapsed < 2.9);
-		# a server that drips a byte at a time inside the trailer cannot hold FinishBody
-		Check("a trailer dripped a byte at a time: FinishBody lets go", Finished(cert, "/drip") & @error = Nil & <>@truncated);
-		Check("a trailer dripped a byte at a time: within the limit", @elapsed < 3.0);
+		Check("an error after the line: FinishBody fails", <>Finished(cert, "/done_error") & @error <> Nil);
+		# asked again, FinishBody gives the same answer and the same error, whole body or not
+		verdict := Finished(cert, "/done_error", 3000, true);
+		Check("an error after the line, FinishBody twice: false both times, one error", <>verdict & <>@again & @error <> Nil & @error->Equals(@first_error));
+		verdict := Finished(cert, "/late_end", 8000, true);
+		Check("a whole body, FinishBody twice: true both times", verdict & @again & @error = Nil);
+		verdict := Finished(cert, "/done_short", 3000, true);
+		Check("a cut body, FinishBody twice: false both times", <>verdict & <>@again & @error <> Nil & @error->Equals(@first_error));
+		Check("an error after the line, the body running to the close: FinishBody fails", <>Finished(cert, "/done_close_error") & @error <> Nil);
+		Check("a bare CR error event after the line: FinishBody fails", <>Finished(cert, "/cr_error") & @error <> Nil);
+		Check("a bare CR comment after the line: FinishBody passes", Finished(cert, "/cr_comment") & @error = Nil);
+		Check("an error with a colon on a line of its own: FinishBody fails", <>Finished(cert, "/colon_error") & @error <> Nil);
+		# a zero byte, wherever it is, fails the stream: the VM's conversion to text stops at it (gate 67)
+		Check("a NUL, then an error object, after the line: FinishBody fails, the NUL named", <>Finished(cert, "/nul_error") & @error <> Nil & @error->Has("NUL byte") & @truncated);
+		Check("a NUL inside an event after the line: FinishBody fails", <>Finished(cert, "/nul_string") & @error <> Nil & @error->Has("NUL byte"));
+		Check("a NUL as the last byte, no line ending: FinishBody fails", <>Finished(cert, "/nul_last") & @error <> Nil & @error->Has("NUL byte"));
+		Check("a NUL in the first line, which the caller reads: no line, FinishBody fails", <>Finished(cert, "/nul_first") & @error <> Nil & @error->Has("NUL byte"));
+		Check("0xFF inside an event after the line: FinishBody fails, UTF-8 named", <>Finished(cert, "/ff_string") & @error <> Nil & @error->Has("UTF-8"));
+		Check("a character that is UTF-8 in a comment after the line: FinishBody passes", Finished(cert, "/utf8_comment") & @error = Nil);
+		Check("{not json} after the line: FinishBody fails", <>Finished(cert, "/not_json") & @error <> Nil);
+		Check("whole after the line: FinishBody passes", Finished(cert, "/whole_length") & @error = Nil);
+		# a chunked body whose end never comes is not whole: the read timeout (3 s here) is how long
+		# its end is waited for, and then it is an error, not a reply let go
+		Check("quiet after the line: FinishBody fails", <>Finished(cert, "/idle_chunk") & @truncated & @error <> Nil & @error->Has("did not come within"));
+		Check("quiet after the line: waited for the timeout", @elapsed > 2.5 & @elapsed < 5.0);
+		# and a server that drips a byte at a time inside the trailer cannot hold FinishBody past it
+		Check("a trailer dripped a byte at a time: FinishBody fails", <>Finished(cert, "/drip") & @truncated & @error <> Nil & @error->Has("did not come within"));
+		Check("a trailer dripped a byte at a time: within the timeout", @elapsed < 5.0);
+
+		# a body that runs to the close cannot be checked: it is read on for about two seconds and let go, as before
+		Check("quiet after the line, no length: FinishBody lets go", Finished(cert, "/close_quiet", 8000) & @error = Nil & <>@truncated);
+		Check("quiet after the line, no length: not waited out", @elapsed > 1.5 & @elapsed < 4.0);
+
+		# the end comes 2.5 s late, later than the two seconds this was once held to
+		Check("the last chunk 2.5 s late: FinishBody passes", Finished(cert, "/late_end", 8000) & @error = Nil & <>@truncated);
+		Check("the last chunk 2.5 s late: waited for", @elapsed > 2.0);
+		Check("an error line 2.5 s late: FinishBody fails", <>Finished(cert, "/late_error", 8000) & @error <> Nil & @error->Has("error after the end"));
+		Check("an error line 2.5 s late: seen", @elapsed > 2.0);
+		Check("the rest of a Content-Length body 2.5 s late, an error in it: FinishBody fails", <>Finished(cert, "/late_length", 8000) & @error <> Nil & @error->Has("error after the end"));
+		Check("short of the length, the close 2.5 s late: FinishBody fails", <>Finished(cert, "/late_short", 8000) & @truncated & @error <> Nil);
+		Check("short of the length, the close 2.5 s late: seen", @elapsed > 2.0);
 
 		# a chunk size too large for an Int, and leading zeros that are not
 		Check("a chunk size that would wrap to 0", Lines(cert, "/size_wrap")->Equals("") & @truncated & @error <> Nil);
@@ -578,17 +763,46 @@ class HttpStreamChunkedTest {
 		return ok;
 	}
 
-	# the first line of `path`, then FinishBody's answer; @elapsed is the time FinishBody took
-	function : Finished(cert : String, path : String) ~ Bool {
+	# the first line of `path`, then what ReadBody gives, joined with '|'
+	function : LineThenBody(cert : String, path : String) ~ String {
 		stream := HttpStream->New("GET", Url->New("https://localhost:{$@secure_port}{$path}"));
 		stream->SetCertificate(cert);
 		stream->SetReadTimeout(3000);
+		got := "send failed";
+		if(stream->Send(Nil, Nil)) {
+			line := stream->ReadLine();
+			body := stream->ReadBody()->ToString();
+			got := "{$line}|{$body}";
+		};
+		stream->Close();
+
+		return got;
+	}
+
+	# the first line of `path`, then FinishBody's answer; @elapsed is the time FinishBody took
+	function : Finished(cert : String, path : String) ~ Bool {
+		return Finished(cert, path, 3000);
+	}
+
+	function : Finished(cert : String, path : String, timeout : Int) ~ Bool {
+		return Finished(cert, path, timeout, false);
+	}
+
+	# with 'twice', FinishBody is asked again: the second answer is in @again, the first error in @first_error
+	function : Finished(cert : String, path : String, timeout : Int, twice : Bool) ~ Bool {
+		stream := HttpStream->New("GET", Url->New("https://localhost:{$@secure_port}{$path}"));
+		stream->SetCertificate(cert);
+		stream->SetReadTimeout(timeout);
 		whole := false;
 		if(stream->Send(Nil, Nil)) {
 			stream->ReadLine();
 			timer := System.Time.Timer->New(true);
 			whole := stream->FinishBody();
 			@elapsed := timer->GetElapsedTime();
+			if(twice) {
+				@first_error := stream->GetError();
+				@again := stream->FinishBody();
+			};
 		};
 		@error := stream->GetError();
 		@truncated := stream->IsTruncated();
@@ -666,7 +880,7 @@ class HttpStreamChunkedTest {
 		Check("https chunked: ends at the zero chunk, not at the timeout", @elapsed < 2.0);
 		Check("https chunked: no error", @error = Nil);
 
-		Check("https, two Transfer-Encoding lines", Events("/sse_twolines", cert)->Equals("one|two"));
+		Check("https, two Transfer-Encoding lines are refused", Events("/sse_twolines", cert)->Equals("") & @error <> Nil & @error->Has("repeated Transfer-Encoding"));
 		Check("https two lines: no wait", @elapsed < 2.0);
 
 		Check("https, trailer after the last chunk", Events("/sse_trailer", cert)->Equals("one"));
@@ -688,6 +902,7 @@ class HttpStreamChunkedTest {
 
 		Check("https, Content-Encoding: gzip", Events("/sse_gzip", cert)->Equals("") & @error <> Nil & @error->Has("Content-Encoding"));
 		Check("https gzip: no wait", @elapsed < 2.0);
+		Check("https, a long Content-Encoding is not shown in part", Events("/sse_gzip_long", cert)->Equals("") & @error <> Nil & @error->Has("Content-Encoding") & @error->Find("test-secret") < 0);
 		Check("https, Transfer-Encoding: gzip, chunked", Events("/sse_gzip_chunked", cert)->Equals("") & @error <> Nil & @error->Has("Transfer-Encoding"));
 
 		Check("https, two different Content-Lengths", Events("/sse_two_lengths", cert)->Equals("") & @error <> Nil & @error->Has("Content-Length"));

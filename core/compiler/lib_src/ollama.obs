@@ -34,50 +34,197 @@ if(reply = Nil) {
 		@retry_delay_ms : static : Int;
 		@last_status : static : Int;
 		@retry_after : static : Int;
-		# every API key a request carried, so no error text keeps one (see Redacted)
-		@sent_keys : static : Vector<String>;
 
 		#~
 		Records the message of the last failed request. The text of an error is often the
-		server's own, and a gateway may echo the credential it rejected: any API key a
-		request carried is replaced by [redacted] before the message is kept.
+		server's own, and a gateway may echo the credential it rejected: the key in use,
+		from SetApiKey or OLLAMA_API_KEY, is replaced by [redacted] before the message is
+		kept. What comes back from a request has that request's own key struck as it arrives.
 		@param last_error error message
 		~#
 		function : SetLastError(last_error : String) ~ Nil {
 			@last_error := Redacted(last_error);
 		}
 
-		# text with every API key this library sent replaced by a marker
+		# text with the keys in use replaced by a marker
 		function : private : Redacted(text : String) ~ String {
-			if(text = Nil | @sent_keys = Nil) {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			return Web.HTTP.WebCommon->MaskedUrls(Without(Without(text, @api_key), GetApiKey()), @api_key);
+		}
+
+		# a message about a request, without the key that request carried. Each request strikes
+		# its own, so a key changed since is struck too, and threads share nothing
+		#~
+		@hidden
+		~#
+		function : Struck(text : String, authorization : String) ~ String {
+			if(text = Nil | authorization = Nil) {
 				return text;
 			};
 
-			each(i : @sent_keys) {
-				key := @sent_keys->Get(i);
-				if(key->Size() > 0 & text->Find(key) > -1) {
-					text := text->ReplaceAll(key, "[redacted]");
-				};
-			};
-			return text;
+			return Without(text, KeyOf(authorization));
 		}
 
-		# remembers a key a request is about to carry
-		function : private : NoteSent(key : String) ~ Nil {
-			if(key = Nil | key->Size() = 0) {
-				return;
+		# a reply, with that key struck from the members that say why something failed. Only those
+		# are rewritten, and only when they spell the key: the rest of a reply is left as it came
+		#~
+		@hidden
+		~#
+		function : StruckReply(text : String, authorization : String) ~ String {
+			if(text = Nil | authorization = Nil) {
+				return text;
 			};
 
-			if(@sent_keys = Nil) {
-				@sent_keys := Vector->New()<String>;
+			key := KeyOf(authorization);
+			if(Without(text, key)->Equals(text)) {
+				return text;
 			};
 
-			each(i : @sent_keys) {
-				if(@sent_keys->Get(i)->Equals(key)) {
-					return;
+			json := System.Utility.StrictJson->Parse(text);
+			if(json = Nil) {
+				# a body with a member twice is left for its reader to refuse, with the key out of it:
+				# written out again here it would lose one of the two
+				return System.Utility.StrictJson->Repeated(text) <> Nil ? Without(text, key) : text;
+			};
+			if(json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return text;
+			};
+
+			changed := false;
+			if(json->Has("error")) {
+				json->Insert("error", StruckValue(json->Get("error"), key));
+				changed := true;
+			};
+
+			# a status also says a pull has succeeded, and that one word is left as it is
+			if(json->Has("status")) {
+				status := json->Get("status");
+				if(status->GetType() <> JsonElement->JsonType->STRING) {
+					# struck, it stays no string: its reader refused it, and has to go on doing so
+					if(<>StruckValue(status, key)->ToString()->Equals(status->ToString())) {
+						json->Insert("status", JsonElement->New(JsonElement->JsonType->ARRAY));
+						changed := true;
+					};
+				}
+				else if(<>status->GetString()->Equals("success")) {
+					json->Insert("status", StruckValue(status, key));
+					changed := true;
 				};
 			};
-			@sent_keys->AddBack(key);
+
+			return changed ? json->ToString() : text;
+		}
+
+		function : private : KeyOf(authorization : String) ~ String {
+			start := "Bearer "->Size();
+			return authorization->SubString(start, authorization->Size() - start);
+		}
+
+		# a copy of a value with the key struck from its names, strings and numbers
+		function : private : StruckValue(elem : JsonElement, key : String) ~ JsonElement {
+			if(elem->GetType() = JsonElement->JsonType->STRING) {
+				return JsonElement->New(Without(elem->GetString(), key));
+			};
+
+			# a key made of digits can come back as a number
+			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
+				written := elem->ToString();
+				clean := Without(written, key);
+				return clean->Equals(written) ? elem : JsonElement->New(clean);
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->OBJECT) {
+				copy := JsonElement->New(JsonElement->JsonType->OBJECT);
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					copy->Insert(Without(name, key), StruckValue(elem->Get(name), key));
+				};
+				return copy;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->ARRAY) {
+				copy := JsonElement->New(JsonElement->JsonType->ARRAY);
+				for(i := 0; i < elem->Size(); i += 1;) {
+					copy->Add(StruckValue(elem->Get(i), key));
+				};
+				return copy;
+			};
+
+			return elem;
+		}
+
+		function : private : StruckBytes(content : Byte[], authorization : String) ~ Byte[] {
+			if(content = Nil | authorization = Nil) {
+				return content;
+			};
+
+			# the text the readers will read: ToString() keeps a byte order mark, which they drop, and
+			# stops at a NUL, which they refuse. Bytes that are no text are left as they came
+			text := JsonParser->BytesToReplyText(content);
+			clean := StruckReply(text, authorization);
+			if(clean = Nil | clean->Equals(text)) {
+				return content;
+			};
+
+			return clean->ToByteArray();
+		}
+
+		function : private : StruckResponse(response : Web.HTTP.Response, authorization : String) ~ Web.HTTP.Response {
+			if(response = Nil | authorization = Nil) {
+				return response;
+			};
+
+			content := response->GetContent();
+			clean := StruckBytes(content, authorization);
+			if(clean = Nil) {
+				return response;
+			};
+			if(clean->Size() = content->Size() & clean->ToString()->Equals(content->ToString())) {
+				return response;
+			};
+
+			return Web.HTTP.Response->New(clean, response->GetCode(), response->GetType());
+		}
+
+		function : private : Without(text : String, key : String) ~ String {
+			return Web.HTTP.WebCommon->StrikeJson(text, key);
+		}
+
+		# the seconds of a 'Retry-After' value. Two fields arrive as one list, of which the longest wait is
+		# kept, so that a caller never comes back early. A part of a date is not a wait
+		function : private : WaitOf(value : String) ~ Int {
+			parts := value->Split(",");
+			longest := -1;
+			each(i : parts) {
+				part := parts[i]->Trim();
+				seconds := <>part->IsEmpty();
+				each(j : part) {
+					c := part->Get(j);
+					if(c <> '.' & <>(c >= '0' & c <= '9')) {
+						seconds := false;
+					};
+				};
+				if(seconds & part->ToInt() > longest) {
+					longest := part->ToInt();
+				};
+			};
+
+			return longest < 0 ? value->Trim()->ToInt() : longest;
+		}
+
+		# The key to strike from the text of a successful reply, or Nil. A short key is a
+		# placeholder for a local server ("ollama"), and a word such as speech may hold
+		function : private : EchoedKey(authorization : String) ~ String {
+			if(authorization = Nil) {
+				return Nil;
+			};
+
+			key := KeyOf(authorization);
+			return key->Size() >= 8 ? key : Nil;
 		}
 
 		#~
@@ -124,11 +271,143 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 				SetLastError("empty response");
 				return Nil;
 			};
-			json := JsonParser->TextToElement(body);
+			json := System.Utility.StrictJson->Parse(body);
 			if(json = Nil) {
-				SetLastError("response was not JSON");
+				SetLastError(System.Utility.StrictJson->Repeated(body) ?? "response was not JSON");
+				return Nil;
 			};
+
+			# a reply of any endpoint is held to the kinds of the members they share (a count is a whole number from 0 up)
+			if(json->GetType() = JsonElement->JsonType->OBJECT) {
+				member := System.Utility.RowShape->Misfit(json, System.Utility.RowShape->Members(ReplyTable(), "reply"));
+				if(member <> Nil) {
+					SetLastError("Unexpected response: the reply's '{$member}' is of the wrong kind");
+					return Nil;
+				};
+				member := NestedFault(json);
+				if(member <> Nil) {
+					SetLastError("Unexpected response: the reply's '{$member}' is of the wrong kind");
+					return Nil;
+				};
+
+				# a reply that carries an error is an error, whatever else it holds
+				error_json := json->Get("error");
+				if(error_json <> Nil) {
+					if(<>error_json->IsNull()) {
+						ReportError(json);
+						return Nil;
+					};
+				};
+			};
+
 			return json;
+		}
+
+		# the member of a reply that is not what the getters read it as, or Nil: the lists of text a getter reads (a value that
+		# is not text is not skipped), and the members of the objects inside it (details, thinking, and the entries of a listing)
+		function : private : NestedFault(json : JsonElement) ~ String {
+			names := ["capabilities", "voices", "licenses"];
+			each(i : names) {
+				if(<>AllTexts(json, names[i])) {
+					return names[i];
+				};
+			};
+			member := DetailsFault(json->Get("details"));
+			if(member <> Nil) {
+				return "details." + member;
+			};
+			thinking_json := json->Get("thinking");
+			if(thinking_json <> Nil) {
+				if(thinking_json->GetType() = JsonElement->JsonType->OBJECT) {
+					# the default and each of the values are a flag (thinking on or off) or a level of text; the levels are text
+					if(System.Utility.RowShape->Misfit(thinking_json, "default?:sb,values?:a,levels?:a") <> Nil) {
+						return "thinking";
+					};
+					values_json := thinking_json->Get("values");
+					if(values_json <> Nil) {
+						if(values_json->GetType() = JsonElement->JsonType->ARRAY) {
+							each(v : values_json->Size()) {
+								value_type := values_json->Get(v)->GetType();
+								if(value_type <> JsonElement->JsonType->STRING & value_type <> JsonElement->JsonType->TRUE & value_type <> JsonElement->JsonType->FALSE) {
+									return "thinking.values[{$v}]";
+								};
+							};
+						};
+					};
+					if(<>AllTexts(thinking_json, "levels")) {
+						return "thinking.levels";
+					};
+				};
+			};
+			models_json := json->Get("models");
+			if(models_json <> Nil) {
+				if(models_json->GetType() = JsonElement->JsonType->ARRAY) {
+					each(i : models_json->Size()) {
+						entry_json := models_json->Get(i);
+						if(entry_json->GetType() = JsonElement->JsonType->OBJECT) {
+							if(<>AllTexts(entry_json, "capabilities")) {
+								return "models[{$i}].capabilities";
+							};
+							member := DetailsFault(entry_json->Get("details"));
+							if(member <> Nil) {
+								return "models[{$i}].details." + member;
+							};
+						};
+					};
+				};
+			};
+
+			return Nil;
+		}
+
+		function : private : DetailsFault(details_json : JsonElement) ~ String {
+			if(details_json = Nil) {
+				return Nil;
+			};
+			if(details_json->IsNull()) {
+				return Nil;
+			};
+			if(details_json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return "(not an object)";
+			};
+			member := System.Utility.RowShape->Misfit(details_json, "parent_model?:s,format?:s,family?:s,parameter_size?:s,quantization_level?:s,families?:a");
+			if(member <> Nil) {
+				return member;
+			};
+			if(<>AllTexts(details_json, "families")) {
+				return "families";
+			};
+
+			return Nil;
+		}
+
+		# whether a member that may be left out holds nothing but text (the readers skip an entry of another kind)
+		function : private : AllTexts(json : JsonElement, name : String) ~ Bool {
+			list_json := json->Get(name);
+			if(list_json = Nil) {
+				return true;
+			};
+			if(list_json->IsNull() | list_json->GetType() <> JsonElement->JsonType->ARRAY) {
+				return true;
+			};
+			each(i : list_json->Size()) {
+				if(list_json->Get(i)->GetType() <> JsonElement->JsonType->STRING) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		#~
+		The members the replies of the endpoints share, as rows of "kind|member:kinds,member?:kinds" (see System.Utility.RowShape): names,
+		times and texts are text, a count or a duration is a whole number from 0 up (c). The tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : ReplyTable() ~ String[] {
+			return ["reply|error?:so,model?:s,created_at?:s,done?:b,done_reason?:s,response?:s,message?:os,total_duration?:c,load_duration?:c,prompt_eval_count?:c,prompt_eval_duration?:c,eval_count?:c,eval_duration?:c,status?:s,digest?:s,total?:c,completed?:c,version?:s,models?:a,embeddings?:a,embedding?:a,modelfile?:s,parameters?:s,template?:s,system?:s,license?:s,details?:o,model_info?:o,capabilities?:a,modified_at?:s,context?:a,renderer?:s,parser?:s,template_source?:s,requires?:s,voices?:a,licenses?:a",
+				"model|name?:s,model?:s,modified_at?:s,size?:c,digest?:s,details?:o,expires_at?:s,size_vram?:c,context_length?:c,remote_model?:s,remote_host?:s"];
 		}
 
 		#~
@@ -204,6 +483,8 @@ if(Completion->Generate("gpt-oss:120b", "hi") = Nil & EndPoint->GetLastStatus() 
 		@param api_key API key, or Nil for none
 		~#
 		function : SetApiKey(api_key : String) ~ Nil {
+			# both before the change, so a key is never in use and unknown: the one being
+			# replaced may be the environment's, and be on its way in a request
 			@api_key := api_key;
 		}
 
@@ -432,12 +713,16 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				};
 			};
 
-			NoteSent(key);
 			return "Bearer {$key}";
 		}
 
 		# one request whose reply is read whole; Nil, with the last error set, when it was not sent
 		function : private : Exchange(verb : String, target : String, data : Byte[], content_type : String) ~ Web.HTTP.Response {
+			return Exchange(verb, target, data, content_type, String->New[1]);
+		}
+
+		# sent[0] gets what the request carried, for a caller to strike from a successful reply
+		function : private : Exchange(verb : String, target : String, data : Byte[], content_type : String, sent : String[]) ~ Web.HTTP.Response {
 			SetLastError(Nil);
 			@last_status := 0;
 			@retry_after := 0;
@@ -448,6 +733,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			if(refused[0]) {
 				return Nil;
 			};
+			sent[0] := authorization;
 
 			response : Web.HTTP.Response;
 			wait : String;
@@ -466,7 +752,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 					body := stream->ReadBody();
 					if(stream->IsTruncated()) {
 						error := stream->GetError();
-						SetLastError("the response from {$target} was cut off: {$error}");
+						SetLastError(Struck("the response from {$target} was cut off: {$error}", authorization));
 					}
 					else {
 						response := Web.HTTP.Response->New(body, code, stream->GetHeader("content-type"));
@@ -474,7 +760,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				}
 				else {
 					error := stream->GetError();
-					SetLastError("no response from {$target}: {$error}");
+					SetLastError(Struck("no response from {$target}: {$error}", authorization));
 				};
 				stream->Close();
 			}
@@ -522,10 +808,20 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				@last_status := response->GetCode();
 			};
 			if(wait <> Nil) {
-				@retry_after := wait->Trim()->ToInt();
+				@retry_after := WaitOf(wait);
 			};
 
-			return response;
+			# said here, where the request's key is at hand: the reason may quote a header
+			if(response <> Nil & GetLastError() = Nil) {
+				if(response->GetCode() = 0) {
+					reason := response->GetError();
+					if(reason <> Nil) {
+						SetLastError(Struck("no response from {$target}: {$reason}", authorization));
+					};
+				};
+			};
+
+			return StruckResponse(response, authorization);
 		}
 
 		# POST a JSON body to an /api path; the response text, or Nil with the last error set
@@ -586,15 +882,21 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 				return Nil;
 			};
 
-			return content->ToString();
+			# the bytes are checked before they become text (a NUL ends it, a bad sequence is dropped)
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
+				return Nil;
+			};
+			return text;
 		}
 
 		# the last error for a reply whose status is not a success
 		function : private : Failure(code : Int, content : Byte[]) ~ Nil {
 			if(content <> Nil & content->Size() > 0) {
-				json := JsonParser->TextToElement(content->ToString());
+				json := JsonParser->BytesToElementStrict(content);
 				if(json <> Nil) {
-					if(json->GetType() = JsonElement->JsonType->OBJECT & json->Has("error")) {
+					if(json->GetType() = JsonElement->JsonType->OBJECT & Field->Errs(json)) {
 						ReportError(json);
 						return;
 					};
@@ -614,16 +916,44 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 
 			code := response->GetCode();
 			if(code = 200) {
-				return true;
+				return Accepted(response->GetContent());
 			};
 
 			Failure(code, response->GetContent());
 			return false;
 		}
 
+		# for a call that asks for nothing back: true when the reply to it, under a success status,
+		# is empty or an object that reports no error
+		function : private : Accepted(content : Byte[]) ~ Bool {
+			text : String;
+			if(content <> Nil) {
+				text := JsonParser->BytesToReplyText(content);
+				if(text = Nil) {
+					SetLastError("the reply holds a NUL byte or bytes that are not UTF-8");
+					return false;
+				};
+			};
+			if(text = Nil | text->Trim()->IsEmpty()) {
+				return true;
+			};
+
+			json := System.Utility.StrictJson->Parse(text);
+			if(json = Nil) {
+				SetLastError(System.Utility.StrictJson->Repeated(text) ?? "the reply is not JSON");
+				return false;
+			};
+			if(json->GetType() <> JsonElement->JsonType->OBJECT | Field->Errs(json)) {
+				ReportError(json);
+				return false;
+			};
+			return true;
+		}
+
 		# Sends a request whose reply is read as it arrives; Nil, with the last error set,
 		# unless the server answered with a success status
-		function : private : OpenStream(path : String, request : JsonElement) ~ Web.HTTP.HttpStream {
+		# sent[0] gets what the request carried, for the stream's reader to strike
+		function : private : OpenStream(path : String, request : JsonElement, sent : String[]) ~ Web.HTTP.HttpStream {
 			SetLastError(Nil);
 			@last_status := 0;
 			@retry_after := 0;
@@ -636,6 +966,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			if(refused[0]) {
 				return Nil;
 			};
+			sent[0] := authorization;
 
 			stream := HttpStream->New("POST", url);
 			if(authorization <> Nil) {
@@ -647,7 +978,7 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 
 			if(<>stream->Send(request->ToString()->ToByteArray(), "application/json")) {
 				error := stream->GetError();
-				SetLastError("no response from {$target}: {$error}");
+				SetLastError(Struck("no response from {$target}: {$error}", authorization));
 				stream->Close();
 				return Nil;
 			};
@@ -655,16 +986,18 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			@last_status := stream->GetStatusCode();
 			wait := stream->GetHeader("retry-after");
 			if(wait <> Nil) {
-				@retry_after := wait->Trim()->ToInt();
+				@retry_after := WaitOf(wait);
 			};
 
 			code := stream->GetStatusCode();
 			if(code < 200 | code >= 300) {
-				Failure(code, stream->ReadBody());
+				Failure(code, StruckBytes(stream->ReadBody(), authorization));
 				stream->Close();
 				return Nil;
 			};
 
+			# after the object that says done, a "data:" event may be a ping and nothing else (see TailPolicy)
+			stream->SetTailPolicy(System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
 			return stream;
 		}
 
@@ -695,6 +1028,19 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 	# a value read here is the text itself and an element can be sent back as
 	# it is: the serializer escapes it once on the way out.
 	class : private : Field {
+		# whether a reply reports an error: it has an "error" member, and the member is not null
+		#~
+		@hidden
+		~#
+		function : Errs(json : JsonElement) ~ Bool {
+			if(json = Nil | json->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+
+			error_json := json->Get("error");
+			return error_json <> Nil & <>error_json->IsNull();
+		}
+
 		# decoded string value, or Nil when absent or null
 		#~
 		Reads a JSON value as text: a string as is, any other value in its JSON form
@@ -831,6 +1177,280 @@ EndPoint->SetRetry(0, 0);  # fail at once, then look at GetRetryAfter
 			if(value <> Nil) {
 				buffer->Append(value);
 			};
+		}
+	}
+
+	# What a reply, or a piece of a streamed one, must be for a caller to use and answer it.
+	# A member left out or null is accepted throughout; one of another kind is not
+	class : private : Shape {
+		# piece is where the text and calls are: a chat's message, else json itself.
+		# ids gathers the call ids, as a result goes back to one call by its id
+		function : Usable(json : JsonElement, piece : JsonElement, ids : JsonElement) ~ Bool {
+			if(<>OptionalFits(json, "message", JsonElement->JsonType->OBJECT) |
+					<>OptionalFits(json, "response", JsonElement->JsonType->STRING) |
+					<>OptionalFlag(json, "done") |
+					<>Metadata(json) |
+					<>Logprobs(json, "logprobs")) {
+				return false;
+			};
+
+			if(piece = Nil) {
+				return true;
+			};
+
+			# a chat's reply is the assistant's: another speaker's words are not one
+			if(piece <> json) {
+				if(<>OptionalFits(piece, "role", JsonElement->JsonType->STRING)) {
+					return false;
+				};
+				role := Field->Text(piece, "role");
+				# an empty role states none
+				if(role <> Nil & role->Size() > 0 & <>role->Equals("assistant")) {
+					return false;
+				};
+			};
+
+			return OptionalFits(piece, "content", JsonElement->JsonType->STRING) &
+				OptionalFits(piece, "thinking", JsonElement->JsonType->STRING) &
+				Calls(piece, ids) &
+				Images(piece);
+		}
+
+		# a status event of a pull, push or create
+		function : Event(json : JsonElement) ~ Bool {
+			status := json->Get("status");
+			return status <> Nil & status->GetType() = JsonElement->JsonType->STRING & status->GetString()->Size() > 0 &
+				OptionalFits(json, "digest", JsonElement->JsonType->STRING) &
+				Size(json, "total") &
+				Size(json, "completed");
+		}
+
+		# whether a member that may be left out or null is otherwise of its kind
+		function : private : OptionalFits(json : JsonElement, name : String, kind : JsonElement->JsonType) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			return member->IsNull() | member->GetType() = kind;
+		}
+
+		function : private : OptionalFlag(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			return member->IsNull() | member->GetType() = JsonElement->JsonType->TRUE | member->GetType() = JsonElement->JsonType->FALSE;
+		}
+
+		# a number with no fraction, however it is written
+		function : private : IsWhole(elem : JsonElement) ~ Bool {
+			if(elem->GetType() <> JsonElement->JsonType->NUMBER) {
+				return false;
+			};
+			return System.Utility.JsonSame->IsInteger(elem);
+		}
+
+		# a whole number, or left out
+		function : private : OptionalWhole(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			return member->IsNull() | IsWhole(member);
+		}
+
+		# a count or a position: whole and not negative
+		function : private : Size(json : JsonElement, name : String) ~ Bool {
+			if(<>OptionalWhole(json, name)) {
+				return false;
+			};
+			member := json->Get(name);
+			return member = Nil | member->IsNull() | System.Utility.JsonSame->WholeNumber(member) >= 0;
+		}
+
+		# a duration is a whole number of nanoseconds from 0 up that fits an Int (the getters give it as one: a fraction or a
+		# number beyond the range would be changed on the way to them), null or left out
+		function : private : Duration(json : JsonElement, name : String) ~ Bool {
+			return Size(json, name);
+		}
+
+		function : private : Metadata(json : JsonElement) ~ Bool {
+			return OptionalFits(json, "model", JsonElement->JsonType->STRING) &
+				OptionalFits(json, "created_at", JsonElement->JsonType->STRING) &
+				OptionalFits(json, "done_reason", JsonElement->JsonType->STRING) &
+				OptionalFits(json, "remote_model", JsonElement->JsonType->STRING) &
+				OptionalFits(json, "remote_host", JsonElement->JsonType->STRING) &
+				Duration(json, "total_duration") &
+				Duration(json, "load_duration") &
+				Duration(json, "prompt_eval_duration") &
+				Duration(json, "eval_duration") &
+				Size(json, "prompt_eval_count") &
+				Size(json, "prompt_eval_cached_count") &
+				Size(json, "eval_count") &
+				Tokens(json, "context");
+		}
+
+		# a list of token ids (the context of a generate reply), each a whole number from 0 up, or left out
+		function : private : Tokens(json : JsonElement, name : String) ~ Bool {
+			member := json->Get(name);
+			if(member = Nil) {
+				return true;
+			};
+			if(member->IsNull()) {
+				return true;
+			};
+			if(member->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+			each(i : member->Size()) {
+				if(System.Utility.JsonSame->WholeNumber(member->Get(i)) < 0) {
+					return false;
+				};
+			};
+
+			return true;
+		}
+
+		# a call a caller can run and answer: a name, arguments by name, and an id, if
+		# there is one, that no other call of the reply has
+		function : private : Calls(piece : JsonElement, ids : JsonElement) ~ Bool {
+			if(<>OptionalFits(piece, "tool_calls", JsonElement->JsonType->ARRAY)) {
+				return false;
+			};
+
+			calls := Field->Array(piece, "tool_calls");
+			if(calls = Nil) {
+				return true;
+			};
+
+			for(i := 0; i < calls->Size(); i += 1;) {
+				call := calls->Get(i);
+				function_json := Field->Object(call, "function");
+				if(function_json = Nil) {
+					return false;
+				};
+
+				name := function_json->Get("name");
+				if(name = Nil | name->GetType() <> JsonElement->JsonType->STRING | name->GetString()->Size() = 0) {
+					return false;
+				};
+
+				# a call that gives no arguments object is not a call with none: they may have been lost on the way
+				arguments_json := function_json->Get("arguments");
+				if(arguments_json = Nil) {
+					return false;
+				};
+				if(arguments_json->IsNull() | arguments_json->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+
+				if(<>Size(function_json, "index") |
+						<>OptionalFits(call, "id", JsonElement->JsonType->STRING)) {
+					return false;
+				};
+
+				id := Field->Text(call, "id");
+				if(id <> Nil & id->Size() > 0) {
+					if(ids->Has(id)) {
+						return false;
+					};
+					ids->Insert(id, true);
+				};
+			};
+
+			return true;
+		}
+
+		function : private : Images(piece : JsonElement) ~ Bool {
+			if(<>OptionalFits(piece, "images", JsonElement->JsonType->ARRAY)) {
+				return false;
+			};
+
+			images := Field->Array(piece, "images");
+			if(images <> Nil) {
+				for(i := 0; i < images->Size(); i += 1;) {
+					image := images->Get(i);
+					if(image->GetType() <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+					if(<>IsBase64(image->GetString())) {
+						return false;
+					};
+				};
+			};
+
+			return true;
+		}
+
+		# base64 text: either alphabet, padded or not, in lines or one, bare or a data: URL
+		function : private : IsBase64(text : String) ~ Bool {
+			start := 0;
+			if(text->StartsWith("data:")) {
+				marker := text->Find(";base64,");
+				if(marker < 0) {
+					return false;
+				};
+				start := marker + 8;
+			};
+
+			digits := 0;
+			padding := 0;
+			for(i := start; i < text->Size(); i += 1;) {
+				c := text->Get(i);
+				if(c = '=') {
+					padding += 1;
+				}
+				else if(c <> '\r' & c <> '\n') {
+					digit := (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9') |
+						c = '+' | c = '/' | c = '-' | c = '_';
+					if(<>digit | padding > 0) {
+						return false;
+					};
+					digits += 1;
+				};
+			};
+
+			return digits > 0 & digits % 4 <> 1 & padding < 3;
+		}
+
+		# log probabilities: each entry, and each of its alternatives
+		function : private : Logprobs(json : JsonElement, name : String) ~ Bool {
+			if(<>OptionalFits(json, name, JsonElement->JsonType->ARRAY)) {
+				return false;
+			};
+
+			entries := Field->Array(json, name);
+			if(entries = Nil) {
+				return true;
+			};
+
+			for(i := 0; i < entries->Size(); i += 1;) {
+				entry := entries->Get(i);
+				if(entry->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+				if(<>OptionalFits(entry, "token", JsonElement->JsonType->STRING) |
+						<>OptionalFits(entry, "logprob", JsonElement->JsonType->NUMBER) |
+						<>OptionalFits(entry, "bytes", JsonElement->JsonType->ARRAY) |
+						<>Logprobs(entry, "top_logprobs")) {
+					return false;
+				};
+
+				bytes := Field->Array(entry, "bytes");
+				if(bytes <> Nil) {
+					for(j := 0; j < bytes->Size(); j += 1;) {
+						value := bytes->Get(j);
+						if(<>IsWhole(value)) {
+							return false;
+						};
+						if(System.Utility.JsonSame->WholeNumber(value) < 0 | System.Utility.JsonSame->WholeNumber(value) > 255) {
+							return false;
+						};
+					};
+				};
+			};
+
+			return true;
 		}
 	}
 
@@ -1212,7 +1832,7 @@ each(call in reply->GetToolCalls()) {
 		@received : JsonElement;
 
 		#~
-		Constructor; reads the function name and arguments of a tool call, and its id and index when the server sent them. Missing arguments become an empty JSON object.
+		Constructor; reads the function name and arguments of a tool call, and its id and index when the server sent them. Missing arguments become an empty JSON object here, for a call that a program builds; a reply or a stream that holds a call with no arguments object is refused before it gets here.
 		@param call_json tool call JSON object
 		~#
 		New(call_json : JsonElement) {
@@ -1222,8 +1842,13 @@ each(call in reply->GetToolCalls()) {
 			if(func_json <> Nil) {
 				@name := Field->Text(func_json, "name");
 				@arguments := func_json->Get("arguments");
-				if(func_json->Has("index")) {
-					@index := Field->IntOf(func_json, "index");
+				# null arguments are none, and do not go back as they came
+				if(@arguments <> Nil & @arguments->IsNull()) {
+					@arguments := Nil;
+				};
+				index_json := func_json->Get("index");
+				if(index_json <> Nil & index_json->GetType() = JsonElement->JsonType->NUMBER) {
+					@index := index_json->GetInt();
 				};
 				if(@arguments <> Nil) {
 					@received := call_json;
@@ -1410,6 +2035,7 @@ if(reply <> Nil) {
 		@prompt_eval_duration : Int;
 		@eval_count : Int;
 		@eval_duration : Int;
+		@context : Int[];
 
 		#~
 		Constructor; reads a /api/chat or /api/generate response: model, done flag and reason, durations and counts, the role, text, thinking, tool calls and log probabilities. The text is empty rather than Nil when absent.
@@ -1429,6 +2055,13 @@ if(reply <> Nil) {
 			@prompt_eval_duration := Field->IntOf(json, "prompt_eval_duration");
 			@eval_count := Field->IntOf(json, "eval_count");
 			@eval_duration := Field->IntOf(json, "eval_duration");
+			context_json := Field->Array(json, "context");
+			if(context_json <> Nil) {
+				@context := Int->New[context_json->Size()];
+				each(i : context_json) {
+					@context[i] := context_json->Get(i)->GetInt();
+				};
+			};
 			@tool_calls := Vector->New()<ToolCall>;
 			@images := Vector->New()<String>;
 
@@ -1440,7 +2073,7 @@ if(reply <> Nil) {
 				};
 			};
 
-			message_json := json->Get("message");
+			message_json := Field->Object(json, "message");
 			if(message_json <> Nil) {
 				# /api/chat
 				@role := Field->Text(message_json, "role");
@@ -1460,6 +2093,14 @@ if(reply <> Nil) {
 				@role := "assistant";
 				@text := Field->Text(json, "response");
 				@thinking := Field->Text(json, "thinking");
+				@images := Field->Strings(json->Get("images"));
+
+				calls_json := Field->Array(json, "tool_calls");
+				if(calls_json <> Nil) {
+					each(i : calls_json) {
+						@tool_calls->AddBack(ToolCall->New(calls_json->Get(i)));
+					};
+				};
 			};
 
 			@text := @text ?? "";
@@ -1479,7 +2120,12 @@ if(reply <> Nil) {
 			# a chat reply carries a 'message' object and a generate reply a 'response' string; a
 			# 'message' that is text is how a proxy or a gateway words its own error
 			is_reply := false;
-			if(<>json->Has("error")) {
+			# a reply is of one kind: with the text of both, one of the two would be dropped
+			if(Field->Text(json, "message") <> Nil & Field->Text(json, "response") <> Nil & <>Field->Errs(json)) {
+				EndPoint->SetLastError("the reply held both a 'message' and a 'response'");
+				return Nil;
+			};
+			if(<>Field->Errs(json)) {
 				message_json := json->Get("message");
 				if(message_json <> Nil) {
 					is_reply := message_json->GetType() = JsonElement->JsonType->OBJECT;
@@ -1490,6 +2136,12 @@ if(reply <> Nil) {
 				};
 			};
 			if(is_reply) {
+				piece_json := Field->Object(json, "message");
+				piece_json := piece_json ?? json;
+				if(<>Shape->Usable(json, piece_json, JsonElement->New(JsonElement->JsonType->OBJECT))) {
+					EndPoint->SetLastError("the reply held a value of the wrong kind");
+					return Nil;
+				};
 				return Reply->New(json);
 			};
 
@@ -1511,6 +2163,16 @@ if(reply <> Nil) {
 		~#
 		method : public : GetThinking() ~ String {
 			return @thinking;
+		}
+
+		#~
+		Get the context of a /api/generate reply: the token ids of the conversation so far, which a later request may
+		send back (as the "context" of /api/generate, which Ollama has deprecated in favour of chat) to carry the
+		conversation on. A streamed reply has the context its last line gave
+		@return the token ids, or Nil when the reply carried none (a chat reply carries none)
+		~#
+		method : public : GetContext() ~ Int[] {
+			return @context;
 		}
 
 		#~
@@ -1685,6 +2347,26 @@ if(stream <> Nil) {
 ```
 	~#
 	class ReplyStream {
+		#~
+		The lines of a stream that the reader recognises, as rows of "kind|member:kinds,member?:kinds" (see
+		System.Utility.RowShape: s text, n number, o object, a array, b boolean; '?' may be left out or null): a line
+		of a generate stream, of a chat stream and of the progress of a pull, a push or a create, the message of a
+		chat line, a call in it and the function of the call, and an entry of the log probabilities. A line that
+		lacks a member that is not marked, or has one of another kind, fails the stream; none is skipped. The
+		tests go through this table
+		@return the rows
+		@hidden
+		~#
+		function : StreamTable() ~ String[] {
+			return ["generate|response:s,thinking?:s,context?:a,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:c,load_duration?:c,prompt_eval_count?:c,prompt_eval_duration?:c,eval_count?:c,eval_duration?:c,remote_model?:s,remote_host?:s,logprobs?:a",
+				"chat|message:o,model?:s,created_at?:s,done?:b,done_reason?:s,total_duration?:c,load_duration?:c,prompt_eval_count?:c,prompt_eval_duration?:c,eval_count?:c,eval_duration?:c,remote_model?:s,remote_host?:s,logprobs?:a",
+				"chat.message|role?:s,content?:s,thinking?:s,tool_calls?:a,images?:a",
+				"chat.tool_call|function:o,id?:s",
+				"chat.tool_call.function|name:s,arguments:o,index?:n",
+				"progress|status:s,digest?:s,total?:c,completed?:c",
+				"logprob|token?:s,logprob?:n,bytes?:a,top_logprobs?:a"];
+		}
+
 		@stream : Web.HTTP.HttpStream;
 		@chat : Chat;
 		@content : String;
@@ -1699,11 +2381,16 @@ if(stream <> Nil) {
 		@settled : Bool;
 		@failed : Bool;
 		@reply : Reply;
+		@call_ids : JsonElement;    # the ids of the calls so far
+		@metadata : JsonElement;    # the last value each of these had, for a final line without it
+		@heard : Bool;              # a line has brought a message or a response
+		@sent : String;    # the Authorization value of the request, struck from what comes back
 
 		#~
 		@hidden
 		~#
-		New(stream : Web.HTTP.HttpStream, chat : Chat) {
+		New(stream : Web.HTTP.HttpStream, chat : Chat, sent : String) {
+			@sent := sent;
 			@stream := stream;
 			@chat := chat;
 			@content := "";
@@ -1711,6 +2398,8 @@ if(stream <> Nil) {
 			@tool_calls := JsonElement->New(JsonElement->JsonType->ARRAY);
 			@logprobs := JsonElement->New(JsonElement->JsonType->ARRAY);
 			@images := JsonElement->New(JsonElement->JsonType->ARRAY);
+			@call_ids := JsonElement->New(JsonElement->JsonType->OBJECT);
+			@metadata := JsonElement->New(JsonElement->JsonType->OBJECT);
 			@next_content := "";
 			@next_thinking := "";
 		}
@@ -1727,9 +2416,9 @@ if(stream <> Nil) {
 			};
 
 			while(@finished = false) {
-				line := @stream->ReadLine();
+				line := EndPoint->StruckReply(@stream->ReadLine(), @sent);
 				if(line = Nil) {
-					reason := @stream->GetError();
+					reason := EndPoint->Struck(@stream->GetError(), @sent);
 					message := "the stream ended before the reply was done";
 					if(reason <> Nil) {
 						message += ": " + reason;
@@ -1790,27 +2479,85 @@ if(stream <> Nil) {
 		method : Apply(line : String) ~ Nil {
 			# a line that came with a failed connection is not trusted, though it may parse and
 			# say the reply is done
-			reason := @stream->GetError();
+			reason := EndPoint->Struck(@stream->GetError(), @sent);
 			if(reason <> Nil) {
 				EndPoint->SetLastError("the stream ended before the reply was done: " + reason);
 				Fail();
 				return;
 			};
 
-			json := JsonParser->TextToElement(line);
+			json := System.Utility.StrictJson->Parse(line);
 			if(json = Nil) {
-				EndPoint->SetLastError("the stream held a line that is not JSON");
+				EndPoint->SetLastError(System.Utility.StrictJson->Repeated(line) ?? "the stream held a line that is not JSON");
 				Fail();
 				return;
 			};
 
-			if(json->GetType() <> JsonElement->JsonType->OBJECT | json->Has("error")) {
+			if(json->GetType() <> JsonElement->JsonType->OBJECT | Field->Errs(json)) {
 				EndPoint->ReportError(json);
 				Fail();
 				return;
 			};
 
 			message_json := Field->Object(json, "message");
+			# a line is of one kind of stream: with the text of both, one of the two would be dropped
+			if(Field->Text(json, "message") <> Nil & Field->Text(json, "response") <> Nil) {
+				EndPoint->SetLastError("the stream held a line with both a 'message' and a 'response'");
+				Fail();
+				return;
+			};
+			# a line of a generate stream gives the text in 'response' (and its 'thinking' and 'context'), a line of a chat stream in
+			# 'message': the member of the other kind is not read, so a line that has one would lose it, the last line as well
+			foreign := @chat <> Nil ? ["response", "thinking", "context"] : ["message"];
+			each(f : foreign) {
+				if(<>System.Utility.JsonSame->IsAbsent(json->Get(foreign[f]))) {
+					EndPoint->SetLastError("the stream held a line with '{$foreign[f]}', which a stream of the other endpoint has");
+					Fail();
+					return;
+				};
+			};
+			# a piece of another kind would be dropped from a reply that then reads as whole
+			piece_json := @chat <> Nil ? message_json : json;
+			if(<>Shape->Usable(json, piece_json, @call_ids)) {
+				EndPoint->SetLastError("the stream held a piece of the wrong kind");
+				Fail();
+				return;
+			};
+			# a line that says why the reply was done says it is done
+			if(Field->Text(json, "done_reason") <> Nil & <>Field->BoolOf(json, "done")) {
+				EndPoint->SetLastError("the stream gave a reason for being done on a line that is not the last");
+				Fail();
+				return;
+			};
+			# a line has the members its kind of stream gives, in the kinds it gives
+			rows := ReplyStream->StreamTable();
+			line_kind := @chat <> Nil ? "chat" : "generate";
+			# the last line may say only that the reply is done, as the reply itself is what came before it (a line that
+			# is done and has nothing else is refused below, where nothing came before)
+			closing := Field->BoolOf(json, "done") & json->Get(@chat <> Nil ? "message" : "response") = Nil;
+			if(<>closing & <>System.Utility.RowShape->Fits(json, System.Utility.RowShape->Members(rows, line_kind))) {
+				EndPoint->SetLastError("the stream held a line that lacks a member, or has one that is not of its kind");
+				Fail();
+				return;
+			};
+			if(message_json <> Nil) {
+				if(<>System.Utility.RowShape->Fits(message_json, System.Utility.RowShape->Members(rows, "chat.message"))) {
+					EndPoint->SetLastError("the stream held a message that lacks a member, or has one that is not of its kind");
+					Fail();
+					return;
+				};
+				calls := Field->Array(message_json, "tool_calls");
+				if(calls <> Nil) {
+					each(i : calls) {
+						if(<>System.Utility.RowShape->Fits(calls->Get(i), System.Utility.RowShape->Members(rows, "chat.tool_call")) |
+								<>System.Utility.RowShape->Fits(Field->Object(calls->Get(i), "function"), System.Utility.RowShape->Members(rows, "chat.tool_call.function"))) {
+							EndPoint->SetLastError("the stream held a call that lacks a member, or has one that is not of its kind");
+							Fail();
+							return;
+						};
+					};
+				};
+			};
 			if(@chat <> Nil) {
 				if(message_json = Nil & <>Field->BoolOf(json, "done")) {
 					EndPoint->ReportError(json);
@@ -1837,10 +2584,88 @@ if(stream <> Nil) {
 			Collect(Field->Array(message_json, "tool_calls"), @tool_calls);
 			Collect(Field->Array(message_json, "images"), @images);
 			Collect(Field->Array(json, "logprobs"), @logprobs);
+			Remember(json, "model");
+			# a line is stamped with its own time: the last one's is the reply's
+			if(Field->Text(json, "created_at") <> Nil) {
+				@metadata->Insert("created_at", json->Get("created_at"));
+			};
+			Remember(json, "remote_model");
+			Remember(json, "remote_host");
+			# the context that a line gives is the reply's: given again it is the same, and given differently it is two replies'
+			context_json := Field->Array(json, "context");
+			if(context_json <> Nil) {
+				held_context := @metadata->Get("context");
+				if(held_context <> Nil) {
+					if(<>System.Utility.JsonSame->Equal(held_context, context_json)) {
+						EndPoint->SetLastError("the stream gave two different values for 'context'");
+						Fail();
+						return;
+					};
+				};
+				@metadata->Insert("context", context_json);
+			};
+			if(@failed) {
+				return;
+			};
+			# the counts and the durations of any line are the reply's, and a line that says them again says the same
+			counted := ["total_duration", "load_duration", "prompt_eval_count", "prompt_eval_cached_count", "prompt_eval_duration", "eval_count", "eval_duration"];
+			each(i : counted) {
+				if(json->Has(counted[i])) {
+					held_count := @metadata->Get(counted[i]);
+					if(held_count <> Nil & <>json->Get(counted[i])->IsNull() & counted[i]->EndsWith("_duration")) {
+						# a duration is a measurement that a line may give of its own piece, or of the whole so far: it is not known
+						# to be a total, so the last one stands and is the one the reply has
+						@metadata->Insert(counted[i], json->Get(counted[i]));
+					}
+					else if(held_count <> Nil & <>json->Get(counted[i])->IsNull()) {
+						# the counts are the totals so far: a line may say the same or more, never less
+						joined := System.Utility.JsonUnion->Join(held_count, json->Get(counted[i]), true);
+						if(joined = Nil) {
+							EndPoint->SetLastError("the stream gave a count of '{$counted[i]}' that went down, or another value for it");
+							Fail();
+							return;
+						};
+						@metadata->Insert(counted[i], joined);
+					}
+					else if(held_count = Nil) {
+						@metadata->Insert(counted[i], json->Get(counted[i]));
+					};
+				};
+			};
+
+			if(@chat <> Nil) {
+				if(Field->Object(json, "message") <> Nil) {
+					@heard := true;
+				};
+			}
+			else if(Field->Text(json, "response") <> Nil) {
+				@heard := true;
+			};
 
 			if(Field->BoolOf(json, "done")) {
+				# a done line and nothing else is no reply
+				if(<>@heard & @thinking->Size() = 0 & @tool_calls->Size() = 0) {
+					EndPoint->ReportError(json);
+					Fail();
+					return;
+				};
 				@last := json;
 				Finish();
+			};
+		}
+
+		method : private : Remember(json : JsonElement, name : String) ~ Nil {
+			if(Field->Text(json, name) <> Nil) {
+				# a line of another model, or of another time, is of another reply: what it said would be lost
+				held := @metadata->Get(name);
+				if(held <> Nil) {
+					if(<>System.Utility.JsonSame->Equal(held, json->Get(name))) {
+						EndPoint->SetLastError("the stream gave two different values for '{$name}'");
+						Fail();
+						return;
+					};
+				};
+				@metadata->Insert(name, json->Get(name));
 			};
 		}
 
@@ -1857,7 +2682,17 @@ if(stream <> Nil) {
 			json := JsonElement->New(JsonElement->JsonType->OBJECT);
 			names := @last->GetNames();
 			each(name in names) {
-				json->Insert(name, @last->Get(name));
+				# a message on a generate line would take the place of the generated text
+				if(@chat <> Nil | <>name->Equals("message")) {
+					json->Insert(name, @last->Get(name));
+				};
+			};
+
+			earlier := @metadata->GetNames();
+			each(name in earlier) {
+				if(Field->Text(json, name) = Nil) {
+					json->Insert(name, @metadata->Get(name));
+				};
 			};
 
 			if(@chat <> Nil) {
@@ -1880,6 +2715,12 @@ if(stream <> Nil) {
 				if(@thinking->Size() > 0) {
 					json->Insert("thinking", @thinking);
 				};
+				if(@tool_calls->Size() > 0) {
+					json->Insert("tool_calls", @tool_calls);
+				};
+				if(@images->Size() > 0) {
+					json->Insert("images", @images);
+				};
 			};
 
 			if(@logprobs->Size() > 0) {
@@ -1893,7 +2734,7 @@ if(stream <> Nil) {
 			# the object that says done is not the end of the body: one cut after it is not
 			# whole, and does not join a chat's history
 			if(<>@stream->FinishBody()) {
-				reason := @stream->GetError();
+				reason := EndPoint->Struck(@stream->GetError(), @sent);
 				EndPoint->SetLastError("the stream ended before the reply was done: {$reason}");
 				Fail();
 				return;
@@ -2015,13 +2856,14 @@ stream := Completion->GenerateStream("llava", "Describe this.", images, Nil);
 				return Nil;
 			};
 
-			stream := OpenStream("/api/generate", request);
+			sent := String->New[1];
+			stream := OpenStream("/api/generate", request, sent);
 			if(stream = Nil) {
 				return Nil;
 			};
 
 			chat : Chat;
-			return ReplyStream->New(stream, chat);
+			return ReplyStream->New(stream, chat, sent[0]);
 		}
 
 		#~
@@ -2220,7 +3062,7 @@ chat->Send("What are the major landmarks?")->PrintLine();
 					json := ParseResponse(body);
 					if(json <> Nil) {
 						model_name := Field->Text(json, "model");
-						if(model_name <> Nil & <>json->Has("error")) {
+						if(model_name <> Nil & <>Field->Errs(json)) {
 							@model := model_name;
 						}
 						else {
@@ -2564,7 +3406,8 @@ stream := chat->Stream("What does this show?", images, Nil, Nil);
 			};
 
 			format : String;
-			stream := OpenStream("/api/chat", ChatBody(format, options, tools, true));
+			sent := String->New[1];
+			stream := OpenStream("/api/chat", ChatBody(format, options, tools, true), sent);
 			if(stream = Nil) {
 				if(added) {
 					@messages->RemoveBack();
@@ -2573,7 +3416,7 @@ stream := chat->Stream("What does this show?", images, Nil, Nil);
 			};
 
 			@stream_added := added;
-			return ReplyStream->New(stream, @self);
+			return ReplyStream->New(stream, @self, sent[0]);
 		}
 
 		#~
@@ -3022,7 +3865,9 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 		}
 
 		#~
-		Get every setting 'think' accepts for this model: "true" and "false", and the names of its levels
+		Get every setting 'think' accepts for this model: "true" and "false", and the names of its levels. A model
+		that thinks or does not (qwen3) sends flags, as {"values":[false,true],"default":true}: its settings are "false" and "true"
+		and it has no levels; a model with levels (gpt-oss) sends flags and names, as {"values":[false,"low","medium","high"],"default":"medium"}
 		@return settings, empty if the model has no thinking metadata
 		~#
 		method : public : GetThinkingValues() ~ Vector<String> {
@@ -3031,7 +3876,7 @@ chat->Send("What does this diagram show?", image)->PrintLine();
 
 		#~
 		Get the model's named thinking levels, for Options->SetThink(String)
-		@return level names, empty if the model has none
+		@return level names, empty if the model has none (a model that thinks or does not, such as qwen3, has none)
 
 ```
 info := Model->Show("gpt-oss")->GetInfo();
@@ -3046,7 +3891,7 @@ each(level in info->GetThinkingLevels()) {
 
 		#~
 		Get the setting used when 'think' is not set
-		@return "true", "false" or a level name, or Nil if the model has no thinking metadata
+		@return "true" or "false" (the flag the model sends, a Boolean), or a level name, or Nil if the model has no thinking metadata
 		~#
 		method : public : GetDefaultThinking() ~ String {
 			return @thinking_default;
@@ -3557,7 +4402,9 @@ if(digest <> Nil) {
 			if(@total <= 0) {
 				return 0.0;
 			};
-			return @completed->As(Float) * 100.0 / @total->As(Float);
+			# a server that sends a part of a layer again can count past its size
+			percent := @completed->As(Float) * 100.0 / @total->As(Float);
+			return percent > 100.0 ? 100.0 : percent;
 		}
 	}
 
@@ -3581,12 +4428,26 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 		@next : Progress;
 		@finished : Bool;
 		@success : Bool;
+		@tailed : Bool;      # the success that ends the operation has been read
+		@creating : Bool;    # a create, which first pulls a base model the server lacks
+		@pulling : Bool;     # such a pull is under way, and reports its own success
+		@sent : String;    # the Authorization value of the request, struck from what comes back
 
 		#~
 		@hidden
 		~#
-		New(stream : Web.HTTP.HttpStream) {
+		New(stream : Web.HTTP.HttpStream, sent : String) {
+			@sent := sent;
 			@stream := stream;
+		}
+
+		#~
+		@hidden
+		~#
+		New(stream : Web.HTTP.HttpStream, sent : String, creating : Bool) {
+			@sent := sent;
+			@stream := stream;
+			@creating := creating;
 		}
 
 		#~
@@ -3598,9 +4459,9 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 				return false;
 			};
 
-			line := @stream->ReadLine();
+			line := EndPoint->StruckReply(@stream->ReadLine(), @sent);
 			while(line <> Nil & line->Trim()->Size() = 0) {
-				line := @stream->ReadLine();
+				line := EndPoint->StruckReply(@stream->ReadLine(), @sent);
 			};
 
 			if(line = Nil) {
@@ -3609,7 +4470,7 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			};
 
 			# a line that came with a failed connection is not trusted, even one that reports success
-			reason := @stream->GetError();
+			reason := EndPoint->Struck(@stream->GetError(), @sent);
 			if(reason <> Nil) {
 				EndPoint->SetLastError(reason);
 				Fail();
@@ -3623,13 +4484,36 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 			};
 
 			status := Field->Text(json, "status");
-			if(status = Nil | json->Has("error")) {
+			if(status = Nil | Field->Errs(json)) {
 				EndPoint->ReportError(json);
 				Fail();
 				return false;
 			};
 
+			if(<>Shape->Event(json) | <>System.Utility.RowShape->Fits(json, System.Utility.RowShape->Members(ReplyStream->StreamTable(), "progress"))) {
+				EndPoint->SetLastError("the stream held an event of the wrong kind");
+				Fail();
+				return false;
+			};
+
+			if(@creating & status->StartsWith("pulling ")) {
+				@pulling := true;
+			};
+
 			@success := status->Equals("success");
+			# the operation is over: a body with a declared end is read to it, so a cut or an
+			# error after the success is seen, and one that runs to the close is waited for
+			# only briefly. The success that ends a create's pull of its base is not the end:
+			# the create follows
+			if(@success) {
+				if(@pulling) {
+					@pulling := false;
+				}
+				else {
+					@tailed := true;
+					@stream->SetTail();
+				};
+			};
 			@next := Progress->New(json);
 			return true;
 		}
@@ -3655,9 +4539,29 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 		}
 
 		#~
-		Closes the connection; the server may then abandon the operation
+		Closes the connection; the server may then abandon the operation. After a success
+		event, what is left of the reply is read first, as it may still report an error
+		(a body with a declared end is read to it, for as long as the stream's read timeout allows;
+		a server that keeps a body that runs to the close open is waited for about two seconds).
 		~#
 		method : public : Close() ~ Nil {
+			if(<>@finished & @success) {
+				if(@tailed) {
+					more := HasNext();
+					while(more) {
+						more := HasNext();
+					};
+				}
+				else {
+					# closed between a create's pull and the create itself
+					@success := false;
+					EndPoint->SetLastError("closed before the operation finished");
+				};
+			};
+			Shut();
+		}
+
+		method : private : Shut() ~ Nil {
 			@finished := true;
 			@stream->Close();
 		}
@@ -3666,13 +4570,30 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 		# "success": the operation did not end as reported
 		method : Fail() ~ Nil {
 			@success := false;
-			Close();
+			Shut();
 		}
 
 		# the body ended: an error unless the last event was "success" and the body ended whole
 		method : End() ~ Nil {
-			reason := @stream->GetError();
-			if(@success & reason <> Nil) {
+			# the success is not the end of the body: what follows it is judged before the operation
+			# counts as done. A last line the reading left unjudged (one a tail limit cut, with no line
+			# ending: `{"error":"..."}` sent last and the connection held open), a body cut short and
+			# an error after the success all fail it, whichever way the reading ended
+			if(@success & @tailed & <>@stream->FinishBody()) {
+				@success := false;
+				whole := EndPoint->Struck(@stream->GetError(), @sent);
+				EndPoint->SetLastError("the stream ended before it was complete: {$whole}");
+				Shut();
+				return;
+			};
+
+			reason := EndPoint->Struck(@stream->GetError(), @sent);
+			if(@success & <>@tailed) {
+				# the success was a create's pull of its base, and the body ended with nothing after it
+				@success := false;
+				EndPoint->SetLastError("the stream ended before the operation finished");
+			}
+			else if(@success & reason <> Nil) {
 				@success := false;
 				EndPoint->SetLastError("the stream ended before it was complete: {$reason}");
 			}
@@ -3688,7 +4609,7 @@ if(progress <> Nil & <>progress->IsSuccess()) {
 					EndPoint->SetLastError("empty response");
 				};
 			};
-			Close();
+			Shut();
 		}
 	}
 
@@ -3933,11 +4854,25 @@ if(models <> Nil) {
 			};
 
 			models := Vector->New()<Model>;
-			each(model_json in models_json) {
-				# a listing row names its model; an object with neither field is not a model entry
-				if(model_json->GetType() = JsonElement->JsonType->OBJECT & (model_json->Has("name") | model_json->Has("model"))) {
-					models->AddBack(Model->New(model_json, false));
+			each(i : models_json->Size()) {
+				entry := System.Utility.RowShape->Misfit(models_json->Get(i), System.Utility.RowShape->Members(ReplyTable(), "model"));
+				if(entry <> Nil) {
+					SetLastError("Unexpected response: entry {$i} of the models has no '{$entry}' or has one that is not of its kind");
+					return Nil;
 				};
+				# a listing row names its model: one that does not is no entry, and the listing is not whole without it
+				entry_json := models_json->Get(i);
+				named := Field->Text(entry_json, "name") ?? "";
+				if(named->Size() = 0) {
+					named := Field->Text(entry_json, "model") ?? "";
+				};
+				if(named->Size() = 0) {
+					SetLastError("Unexpected response: entry {$i} of the models names no model");
+					return Nil;
+				};
+			};
+			each(model_json in models_json) {
+				models->AddBack(Model->New(model_json, false));
 			};
 
 			return models;
@@ -3956,7 +4891,7 @@ if(models <> Nil) {
 				return Nil;
 			};
 
-			if(json->Has("error") | json->GetType() <> JsonElement->JsonType->OBJECT) {
+			if(Field->Errs(json) | json->GetType() <> JsonElement->JsonType->OBJECT) {
 				ReportError(json);
 				return Nil;
 			};
@@ -4007,7 +4942,7 @@ if(models <> Nil) {
 			};
 
 			status := Field->Text(json, "status");
-			if(status = Nil | json->Has("error")) {
+			if(status = Nil | Field->Errs(json)) {
 				ReportError(json);
 				return false;
 			};
@@ -4150,11 +5085,12 @@ progress := Model->PushStream("myuser/mymodel", false);
 			};
 			query_json->Insert("stream", true);
 
-			stream := OpenStream(path, query_json);
+			sent := String->New[1];
+			stream := OpenStream(path, query_json, sent);
 			if(stream = Nil) {
 				return Nil;
 			};
-			return ProgressStream->New(stream);
+			return ProgressStream->New(stream, sent[0]);
 		}
 
 		#~
@@ -4309,19 +5245,31 @@ digest := Model->PushBlob("model.gguf");
 			stream->SetReadTimeout(GetTimeout());
 			if(<>stream->SendFile(path, "application/octet-stream")) {
 				error := stream->GetError();
-				SetLastError("no response from {$target}: {$error}");
+				SetLastError(Struck("no response from {$target}: {$error}", authorization));
 				stream->Close();
 				return Nil;
 			};
 
 			code := stream->GetStatusCode();
 			if(code <> 200 & code <> 201) {
-				Failure(code, stream->ReadBody());
+				Failure(code, StruckBytes(stream->ReadBody(), authorization));
+				stream->Close();
+				return Nil;
+			};
+
+			# the server has not answered until all of its reply has come
+			body := stream->ReadBody();
+			if(stream->IsTruncated()) {
+				error := stream->GetError();
+				SetLastError(Struck("the response from {$target} was cut off: {$error}", authorization));
 				stream->Close();
 				return Nil;
 			};
 			stream->Close();
 
+			if(<>Accepted(StruckBytes(body, authorization))) {
+				return Nil;
+			};
 			return digest;
 		}
 
@@ -4406,7 +5354,7 @@ Model->BuildEmbedRequest("embeddinggemma2", inputs, true, 0, Nil)->ToString()->P
 			};
 
 			rows_json := json->Get("embeddings");
-			if(rows_json = Nil | rows_json->GetType() <> JsonElement->JsonType->ARRAY | json->Has("error")) {
+			if(rows_json = Nil | rows_json->GetType() <> JsonElement->JsonType->ARRAY | Field->Errs(json)) {
 				ReportError(json);
 				return Nil;
 			};
@@ -4433,6 +5381,10 @@ Model->BuildEmbedRequest("embeddinggemma2", inputs, true, 0, Nil)->ToString()->P
 				};
 
 				for(j := 0; j < cols; j += 1;) {
+					if(row_json->Get(j)->GetType() <> JsonElement->JsonType->NUMBER) {
+						SetLastError("Unexpected response: an embedding value that is not a number");
+						return Nil;
+					};
 					embeddings[i, j] := row_json->Get(j)->GetFloat();
 				};
 			};
@@ -4649,11 +5601,12 @@ progress := Model->CreateStream("mario", ModelSpec->New()->SetFrom("llama3"));
 ```
 		~#
 		function : CreateStream(name : String, spec : ModelSpec) ~ ProgressStream {
-			stream := OpenStream("/api/create", spec->BuildRequest(name, true));
+			sent := String->New[1];
+			stream := OpenStream("/api/create", spec->BuildRequest(name, true), sent);
 			if(stream = Nil) {
 				return Nil;
 			};
-			return ProgressStream->New(stream);
+			return ProgressStream->New(stream, sent[0], true);
 		}
 
 		#~
@@ -5160,7 +6113,7 @@ each(name in result->GetNames()) {
 			};
 
 			answers := Field->Object(json, "answers");
-			if(answers = Nil | json->Has("error")) {
+			if(answers = Nil | Field->Errs(json)) {
 				EndPoint->ReportError(json);
 				return Nil;
 			};
@@ -5379,7 +6332,80 @@ audio := Audio->Speech("phonon", "Good morning.", "default", "pcm");
 				SetLastError("empty response (HTTP {$code})");
 				return Nil;
 			};
+
+			# a server's error reply under a success status is not the audio
+			if(ErrorReply(response)) {
+				return Nil;
+			};
+			# no audio is JSON, or a JSON object under another name
+			kind := response->GetType();
+			json_reply := kind <> Nil & kind->StartsWith("application/json");
+			if(<>json_reply) {
+				json_reply := IsJsonObject(audio);
+			};
+			if(json_reply) {
+				SetLastError("the reply is JSON, not audio");
+				return Nil;
+			};
 			return audio;
+		}
+
+		# true when the first byte that is neither blank nor outside ASCII (a byte order mark) is '{'
+		function : private : OpensObject(content : Byte[]) ~ Bool {
+			i := 0;
+			while(i < content->Size() & (content[i] = ' ' | content[i] = '\t' | content[i] = '\r' | content[i] = '\n' | content[i] < 0 | content[i] > 127)) {
+				i += 1;
+			};
+			return i < content->Size() & content[i] = '{';
+		}
+
+		# true when the bytes are a JSON object, one with a member twice included
+		function : private : IsJsonObject(content : Byte[]) ~ Bool {
+			if(<>OpensObject(content)) {
+				return false;
+			};
+
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				return false;
+			};
+			json := System.Utility.StrictJson->Parse(text);
+			if(json = Nil) {
+				return System.Utility.StrictJson->Repeated(text) <> Nil;
+			};
+			return json->GetType() = JsonElement->JsonType->OBJECT;
+		}
+
+		# True, with the last error set, when a reply that should be data is the server's error: a JSON
+		# object whose 'error' is not null, whatever the reply calls itself
+		function : private : ErrorReply(response : Web.HTTP.Response) ~ Bool {
+			content := response->GetContent();
+			if(content = Nil) {
+				return false;
+			};
+
+			# audio is not decoded to be looked at
+			if(<>OpensObject(content)) {
+				return false;
+			};
+
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				return false;
+			};
+			said := System.Utility.StrictJson->Parse(text);
+			if(said = Nil) {
+				# a member twice leaves no telling whether it reports an error
+				if(System.Utility.StrictJson->Repeated(text) = Nil) {
+					return false;
+				};
+			}
+			else if(<>Field->Errs(said)) {
+				return false;
+			};
+
+			Failure(response->GetCode(), content);
+			return true;
 		}
 
 		#~
@@ -5449,15 +6475,22 @@ text := Audio->Transcribe("gemma4:e2b", file, "de", "Names: Objeck", Nil);
 
 			host := EndPoint->GetHost();
 			target := "{$host}/v1/audio/transcriptions";
-			response := Exchange("POST", target, body->ToByteArray(), "multipart/form-data; boundary={$boundary}");
+			sent := String->New[1];
+			response := Exchange("POST", target, body->ToByteArray(), "multipart/form-data; boundary={$boundary}", sent);
 			reply := Content(response, target);
 			if(reply = Nil) {
 				return Nil;
 			};
 
+			# a gateway may quote the key it was given in an accepted reply too
+			key := EchoedKey(sent[0]);
 			if(response_format <> Nil) {
 				if(response_format->Equals("text")) {
-					return reply;
+					# the body is the transcript, unless it is the server's error reply
+					if(ErrorReply(response)) {
+						return Nil;
+					};
+					return key <> Nil ? Without(reply, key) : reply;
 				};
 			};
 
@@ -5467,18 +6500,21 @@ text := Audio->Transcribe("gemma4:e2b", file, "de", "Names: Objeck", Nil);
 			};
 
 			text := Field->Text(json, "text");
-			if(text = Nil | json->Has("error")) {
+			if(text = Nil | Field->Errs(json)) {
 				ReportError(json);
 				return Nil;
 			};
 
 			if(response_format <> Nil) {
 				if(response_format->Equals("verbose_json")) {
+					if(key <> Nil & <>Without(reply, key)->Equals(reply)) {
+						return StruckValue(json, key)->ToString();
+					};
 					return reply;
 				};
 			};
 
-			return text;
+			return key <> Nil ? Without(text, key) : text;
 		}
 
 		function : private : AddPart(body : ByteBuffer, boundary : String, name : String, value : String) ~ Nil {
@@ -5552,7 +6588,7 @@ results := Cloud->Search("Objeck language", 10);
 			};
 
 			results_json := Field->Array(json, "results");
-			if(results_json = Nil | json->Has("error")) {
+			if(results_json = Nil | Field->Errs(json)) {
 				ReportError(json);
 				return Nil;
 			};
@@ -5584,7 +6620,7 @@ if(page <> Nil) {
 				return Nil;
 			};
 
-			if(json->Has("error") | (json->Get("content") = Nil & json->Get("title") = Nil)) {
+			if(Field->Errs(json) | (json->Get("content") = Nil & json->Get("title") = Nil)) {
 				ReportError(json);
 				return Nil;
 			};
@@ -5641,7 +6677,7 @@ if(usage <> Nil) {
 				return Nil;
 			};
 
-			if(json->Has("error") | Field->Object(json, "totals") = Nil) {
+			if(Field->Errs(json) | Field->Object(json, "totals") = Nil) {
 				ReportError(json);
 				return Nil;
 			};
@@ -5666,7 +6702,7 @@ if(balance <> Nil) {
 				return Nil;
 			};
 
-			if(json->Has("error") | (Field->Object(json, "included") = Nil & Field->Object(json, "purchased") = Nil)) {
+			if(Field->Errs(json) | (Field->Object(json, "included") = Nil & Field->Object(json, "purchased") = Nil)) {
 				ReportError(json);
 				return Nil;
 			};

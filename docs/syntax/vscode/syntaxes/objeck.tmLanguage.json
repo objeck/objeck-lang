@@ -6,10 +6,22 @@
 			"include": "#comments"
 		},
 		{
+			"include": "#prompt-literals"
+		},
+		{
 			"include": "#strings"
 		},
 		{
+			"include": "#agent-declarations"
+		},
+		{
+			"include": "#model-declarations"
+		},
+		{
 			"include": "#storage-modifiers"
+		},
+		{
+			"include": "#json-class"
 		},
 		{
 			"include": "#entities"
@@ -43,12 +55,36 @@
 				{
 					"begin": "\\#~",
 					"end": "~\\#",
-					"name": "comment.block.objeck"
+					"name": "comment.block.objeck",
+					"patterns": [
+						{
+							"comment": "doc tags that make a function an MCP tool, resource or prompt (docs/design/MCP_FIRST_CLASS.md)",
+							"match": "(?<=^|\\s)@(tool|resource|prompt|mime|readonly|destructive|idempotent|openworld|title)(?=\\s|$|~#)",
+							"name": "storage.type.annotation.objeck"
+						},
+						{
+							"match": "(?<=^|\\s)@(param|return|hidden|class)(?=\\s|$|~#)",
+							"name": "keyword.other.documentation.objeck"
+						}
+					]
 				},
 				{
 					"begin": "\\#",
 					"end": "\\n",
 					"name": "comment.line.objeck"
+				}]
+		},
+		"json-class": {
+			"patterns": [
+				{
+					"comment": "class Name : json -- the compiler writes the schema and the reader (docs/design/AGENT_SYNTAX.md)",
+					"match": "\\b(class)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(:)\\s*(json)\\b",
+					"captures": {
+						"1": { "name": "storage.type.class.objeck" },
+						"2": { "name": "entity.name.class.objeck" },
+						"3": { "name": "punctuation.separator.objeck" },
+						"4": { "name": "storage.modifier.json.objeck" }
+					}
 				}]
 		},
 		"entities": {
@@ -68,19 +104,19 @@
 		"numbers": {
 			"patterns": [
 				{
-					"match": "(?x)\n\\b(?<!\\$)\n0(x|X)\n(\n  (?<!\\.)[0-9a-fA-F]([0-9a-fA-F_]*[0-9a-fA-F])?[Ll]?(?!\\.)\n  |\n  (\n    [0-9a-fA-F]([0-9a-fA-F_]*[0-9a-fA-F])?\\.?\n    |\n    ([0-9a-fA-F]([0-9a-fA-F_]*[0-9a-fA-F])?)?\\.[0-9a-fA-F]([0-9a-fA-F_]*[0-9a-fA-F])?\n  )\n  [Pp][+-]?[0-9]([0-9_]*[0-9])?[FfDd]?\n)\n\\b(?!\\$)",
+					"match": "(?x)\n\\b(?<!\\$)\n0(x|X)\n(\n  (?<!\\.)[0-9a-fA-F]([0-9a-fA-F_]*[0-9a-fA-F])?[Ll]?[uU]?(?!\\.)\n  |\n  (\n    [0-9a-fA-F]([0-9a-fA-F_]*[0-9a-fA-F])?\\.?\n    |\n    ([0-9a-fA-F]([0-9a-fA-F_]*[0-9a-fA-F])?)?\\.[0-9a-fA-F]([0-9a-fA-F_]*[0-9a-fA-F])?\n  )\n  [Pp][+-]?[0-9]([0-9_]*[0-9])?[FfDd]?\n)\n\\b(?!\\$)",
 					"name": "constant.numeric.objeck"
 				},
 				{
-					"match": "\\b(?<!\\$)0(b|B)[01]([01_]*[01])?[Ll]?\\b(?!\\$)",
+					"match": "\\b(?<!\\$)0(b|B)[01]([01_]*[01])?[Ll]?[uU]?\\b(?!\\$)",
 					"name": "constant.numeric.objeck"
 				},
 				{
-					"match": "\\b(?<!\\$)0[oO][0-7]([0-7_]*[0-7])?[Ll]?\\b(?!\\$)",
+					"match": "\\b(?<!\\$)0[oO][0-7]([0-7_]*[0-7])?[Ll]?[uU]?\\b(?!\\$)",
 					"name": "constant.numeric.octal.objeck"
 				},
 				{
-					"match": "(?x)\n(?<!\\$)\n(\n  \\b[0-9]([0-9_]*[0-9])?\\.\\B(?!\\.)\n  |\n  \\b[0-9]([0-9_]*[0-9])?\\.([Ee][+-]?[0-9]([0-9_]*[0-9])?)[FfDd]?\\b\n  |\n  \\b[0-9]([0-9_]*[0-9])?\\.([Ee][+-]?[0-9]([0-9_]*[0-9])?)?[FfDd]\\b\n  |\n  \\b[0-9]([0-9_]*[0-9])?\\.([0-9]([0-9_]*[0-9])?)([Ee][+-]?[0-9]([0-9_]*[0-9])?)?[FfDd]?\\b\n  |\n  (?<!\\.)\\B\\.[0-9]([0-9_]*[0-9])?([Ee][+-]?[0-9]([0-9_]*[0-9])?)?[FfDd]?\\b\n  |\n  \\b[0-9]([0-9_]*[0-9])?([Ee][+-]?[0-9]([0-9_]*[0-9])?)[FfDd]?\\b\n  |\n  \\b[0-9]([0-9_]*[0-9])?([Ee][+-]?[0-9]([0-9_]*[0-9])?)?[FfDd]\\b\n  |\n  \\b(0|[1-9]([0-9_]*[0-9])?)(?!\\.)[Ll]?\\b\n)\n(?!\\$)",
+					"match": "(?x)\n(?<!\\$)\n(\n  \\b[0-9]([0-9_]*[0-9])?\\.\\B(?!\\.)\n  |\n  \\b[0-9]([0-9_]*[0-9])?\\.([Ee][+-]?[0-9]([0-9_]*[0-9])?)[FfDd]?\\b\n  |\n  \\b[0-9]([0-9_]*[0-9])?\\.([Ee][+-]?[0-9]([0-9_]*[0-9])?)?[FfDd]\\b\n  |\n  \\b[0-9]([0-9_]*[0-9])?\\.([0-9]([0-9_]*[0-9])?)([Ee][+-]?[0-9]([0-9_]*[0-9])?)?[FfDd]?\\b\n  |\n  (?<!\\.)\\B\\.[0-9]([0-9_]*[0-9])?([Ee][+-]?[0-9]([0-9_]*[0-9])?)?[FfDd]?\\b\n  |\n  \\b[0-9]([0-9_]*[0-9])?([Ee][+-]?[0-9]([0-9_]*[0-9])?)[FfDd]?\\b\n  |\n  \\b[0-9]([0-9_]*[0-9])?([Ee][+-]?[0-9]([0-9_]*[0-9])?)?[FfDd]\\b\n  |\n  \\b(0|[1-9]([0-9_]*[0-9])?)(?!\\.)[Ll]?[uU]?\\b\n)\n(?!\\$)",
 					"name": "constant.numeric.objeck"
 				}
 			]
@@ -96,8 +132,8 @@
 		"keywords": {
 			"patterns": [
 				{
-					"comment": "contextual: 'match subject { pattern => ... }'",
-					"match": "\\bmatch(?=\\s+[A-Za-z_@])",
+					"comment": "contextual: 'if(value is Type name) { ... }'",
+					"match": "\\bis(?=\\s+[A-Za-z_][\\w.]*\\s+[A-Za-z_]\\w*\\s*\\))",
 					"name": "keyword.control.objeck"
 				},
 				{
@@ -106,12 +142,12 @@
 					"name": "keyword.control.objeck"
 				},
 				{
-					"comment": "contextual: 'if(value is Type name) { ... }'",
-					"match": "\\bis(?=\\s+[A-Za-z_][\\w.]*\\s+[A-Za-z_]\\w*\\s*\\))",
+					"comment": "contextual: 'match subject { pattern => ... }'",
+					"match": "\\bmatch(?=\\s+[A-Za-z_@])",
 					"name": "keyword.control.objeck"
 				},
 				{
-					"match": "\\b(use|leaving|if|else|do|while|select|break|continue|in|other|for|each|reverse|label|return|critical|spawn|assert|using|from|implements|virtual)\\b",
+					"match": "\\b(use|leaving|if|else|do|while|select|break|continue|in|other|for|each|reverse|label|return|critical|spawn|from|implements|virtual)\\b",
 					"name": "keyword.control.objeck"
 				},
 				{
@@ -124,6 +160,10 @@
 				},
 				{
 					"match": "\\b(not|and|or|xor)\\b",
+					"name": "keyword.operator.objeck"
+				},
+				{
+					"match": "(>>>|<<|>>)",
 					"name": "keyword.operator.objeck"
 				},
 				{
@@ -145,6 +185,144 @@
 				{
 					"name": "storage.modifier.objeck",
 					"match": "\\b(public|private|static|native|virtual)\\b"
+				}
+			]
+		},
+		"model-declarations": {
+			"comment": "'observe (...)' is a word only when an operator follows the parenthesis: 'observe (x);' alone is written as a call of a function named observe is. model Name(...) ~ Type { ... sample Dist(...); observe ...; }: 'model' is a word only at the start of a declaration; 'sample', 'observe' and 'infer ... using' are words only where a name cannot follow a name (docs/design/PROBABILISTIC_SYNTAX.md)",
+			"patterns": [
+				{
+					"match": "^\\s*(model)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*[(~{])",
+					"captures": {
+						"1": {
+							"name": "entity.name.type.class"
+						},
+						"2": {
+							"name": "entity.name.type.model.objeck"
+						}
+					}
+				},
+				{
+					"name": "keyword.control.objeck",
+					"match": "\\b(sample)(?=\\s+[A-Za-z_][A-Za-z0-9_.]*\\s*\\()"
+				},
+				{
+					"name": "keyword.control.objeck",
+					"match": "(?:^|(?<=[;{}]))\\s*\\b(observe)(?=(?:\\s+(?:[A-Za-z_0-9\"'!]|-(?!>))|\\s*\\([^()\\n]*(?:\\([^()\\n]*(?:\\([^()\\n]*\\)[^()\\n]*)*\\)[^()\\n]*)*\\)\\s*(?:[~|&=<>+*/%?]|-(?!>))))"
+				},
+				{
+					"match": "\\b(infer)(?=\\s+[A-Za-z_][A-Za-z0-9_.]*\\s*\\()",
+					"captures": {
+						"1": {
+							"name": "keyword.control.objeck"
+						}
+					}
+				},
+				{
+					"match": "\\b(using)\\s+(importance|rejection|enumerate)(?=\\s*\\()",
+					"captures": {
+						"1": {
+							"name": "keyword.control.objeck"
+						},
+						"2": {
+							"name": "support.function.objeck"
+						}
+					}
+				}
+			]
+		},
+		"agent-declarations": {
+			"comment": "agent Name(...) { backend : ...; ... }: 'agent' is a word only at the start of a declaration; the setting names are words only inside its braces (docs/design/AGENT_SYNTAX.md)",
+			"begin": "^\\s*(agent)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*[({])",
+			"beginCaptures": {
+				"1": {
+					"name": "entity.name.type.class"
+				},
+				"2": {
+					"name": "entity.name.type.agent.objeck"
+				}
+			},
+			"end": "(?<=\\})",
+			"patterns": [
+				{
+					"include": "#agent-braces"
+				},
+				{
+					"include": "$self"
+				}
+			]
+		},
+		"agent-braces": {
+			"begin": "\\{",
+			"end": "\\}",
+			"patterns": [
+				{
+					"name": "keyword.other.agent-setting.objeck",
+					"match": "\\b(backend|instructions|tools|mcp|allow|deny|trace)(?=\\s*:(?!=))"
+				},
+				{
+					"name": "keyword.other.agent-setting.objeck",
+					"match": "\\b(budget)(?=\\s*\\{)"
+				},
+				{
+					"name": "variable.parameter.agent-limit.objeck",
+					"match": "\\b(steps|tokens|tool_calls|model_calls|wall_ms|model_call_ms|cost)(?=\\s*:(?!=))"
+				},
+				{
+					"include": "#agent-braces"
+				},
+				{
+					"include": "$self"
+				}
+			]
+		},
+		"prompt-literals": {
+			"comment": "prompt \"...\": 'prompt' is a word only before a string; {name} and {name : Type} are holes, {{ and }} literal braces (docs/design/AGENT_SYNTAX.md)",
+			"begin": "\\b(prompt)(\\s*)(\")",
+			"beginCaptures": {
+				"1": {
+					"name": "keyword.control.prompt.objeck"
+				},
+				"3": {
+					"name": "string.quoted.double.objeck"
+				}
+			},
+			"end": "\"",
+			"endCaptures": {
+				"0": {
+					"name": "string.quoted.double.objeck"
+				}
+			},
+			"contentName": "string.quoted.double.objeck",
+			"patterns": [
+				{
+					"name": "constant.character.escape.objeck",
+					"match": "\\\\."
+				},
+				{
+					"name": "constant.character.escape.objeck",
+					"match": "\\{\\{|\\}\\}"
+				},
+				{
+					"name": "meta.interpolation.objeck",
+					"match": "\\{\\$[^}\"]*\\}"
+				},
+				{
+					"match": "(\\{)\\s*(@?[A-Za-z_][A-Za-z0-9_]*)\\s*(?:(:)\\s*(String|Int|Float|Bool|Char|Byte)\\s*)?(\\})",
+					"captures": {
+						"1": {
+							"name": "punctuation.section.embedded.begin.objeck"
+						},
+						"2": {
+							"name": "variable.parameter.prompt-hole.objeck"
+						},
+						"4": {
+							"name": "storage.type.objeck"
+						},
+						"5": {
+							"name": "punctuation.section.embedded.end.objeck"
+						}
+					}
 				}
 			]
 		},

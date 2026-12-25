@@ -9,7 +9,10 @@ class Test {
 
 		input := FileReader->New("input.txt");
 		if(input->IsOpen()) {
-			input->ReadBuffer(0, len, buffer);
+			if(input->ReadBuffer(0, len, buffer) <> len) {
+				"unable to read the file"->ErrorLine();
+				Runtime->Exit(1);
+			};
 			out := FileWriter->New("output.txt");
 			if(out->IsOpen()) {
 				out->WriteBuffer(0, len, buffer);

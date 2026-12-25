@@ -6,7 +6,7 @@
 # Every two seconds it looks for a run of VM_EXE that the runner (this process's parent,
 # the cmd.exe that interprets run_regression.cmd) started more than SECONDS ago, writes
 # the test's name (the .obe on its command line) to KILLED_FILE, and kills its process
-# tree. The runner then reports that test as timed out. Only the runner's own children
+# tree. A test whose source asks for longer ('# TIMEOUT: <seconds>') gets that. The runner then reports the test as timed out. Only the runner's own children
 # are considered, so another suite or a program a user runs is never touched.
 #
 # It exits when RUNNING_FILE is gone (the runner deletes it at the end), when the runner
@@ -48,6 +48,14 @@ while ($true) {
 
         $name = ''
         if ($info.CommandLine -match '"?([^"\\/\s]+)\.obe"?') { $name = $Matches[1] }
+
+        # a test may ask for longer with a '# TIMEOUT: <seconds>' line, as in run_regression.sh;
+        # SECONDS still applies when it is larger
+        $source = Join-Path $PSScriptRoot "$name.obs"
+        if ($name -and (Test-Path -LiteralPath $source)) {
+            $asked = Select-String -LiteralPath $source -Pattern '^# TIMEOUT: *([0-9]+)' | Select-Object -First 1
+            if ($asked -and ($now - $started).TotalSeconds -lt [int]$asked.Matches[0].Groups[1].Value) { continue }
+        }
         # the name goes down before the kill, so the runner finds it when the run returns
         Add-Content -LiteralPath $KilledFile -Value $name
         & $taskkill /T /F /PID $proc.Id *> $null

@@ -1,0 +1,170 @@
+#~
+A variable that has the name of a class (docs/FEATURES.md, "A variable with the name of a class").
+
+Before '->' the name is the variable, whatever its type; 'Name->New(..)', 'Name->Item' without
+parentheses, a function reference and a type are the class. It used to depend on the type: a call on
+an Int, an array or a library's class went to the class of that name, which gave bytecode the VM
+refuses or ran a method of the class on another type's value.
+~#
+
+use Collection;
+
+enum Tone := 5 {
+  LOW,
+  HIGH
+}
+
+class Named {
+  consts Limits { MOST := 77 }
+
+  New() { }
+
+  method : public : Kind() ~ String { return "an object"; }
+  method : public : ToString() ~ String { return "Named's"; }
+
+  function : public : Size() ~ Int { return 1000; }
+  function : public : Stat() ~ String { return "Named's function"; }
+  function : public : Next(x : IntRef) ~ IntRef { return IntRef->New(x->Get() + 1); }
+
+  function : Pass(s : String) ~ String { return "[{$s}]"; }
+  method : Mine() ~ String { return "mine"; }
+
+  # inside the class itself: an unqualified call is the class's, not a call on the parameter
+  function : public : OwnFunction(Named : Int) ~ String { return Pass(Named->ToString()); }
+  method : public : OwnMethod(Named : String) ~ String { return Pass(Mine() + Named->ToUpper()); }
+}
+
+class Box<H> {
+  @h : H;
+  New(h : H) { @h := h; }
+  method : public : Get() ~ H { return @h; }
+  function : public : Size() ~ Int { return 1000; }
+}
+
+class Other {
+  New() { }
+  method : public : Kind() ~ String { return "other"; }
+}
+
+# a field with the class's name
+class Holder {
+  Named : Int;
+  New() { }
+  method : public : Text() ~ String { return Named->ToString(); }
+  method : public : InLambda() ~ String {
+    f := \() ~ String : () => Named->ToString();
+    return f();
+  }
+}
+
+class Test {
+  @failed : static : Int;
+
+  function : Check(name : String, got : String, want : String) ~ Nil {
+    if(<>got->Equals(want)) {
+      @failed += 1;
+      "FAIL {$name}: '{$got}', expected '{$want}'"->PrintLine();
+    };
+  }
+
+  function : AsInt(Named : Int) ~ String { return Named->ToString(); }
+  function : AsIntChain(Named : Int) ~ Int { return 1 + Named->Abs()->Max(3); }
+  function : AsFloat(Named : Float) ~ String { return Named->ToString(); }
+  function : AsBool(Named : Bool) ~ String { return Named->ToString(); }
+  function : AsChar(Named : Char) ~ String { return Named->ToString(); }
+  function : AsByte(Named : Byte) ~ String { return Named->ToString(); }
+  function : AsString(Named : String) ~ String { return "{$Named->ToString()}/{$Named->Size()}"; }
+  function : AsInts(Named : Int[]) ~ Int { return Named->Size(); }
+  function : AsStrings(Named : String[]) ~ Int { return Named->Size(); }
+  function : AsVector(Named : Vector<IntRef>) ~ Int { return Named->Size(); }
+  function : AsTone(Named : Tone) ~ String { return Named->ToString(); }
+  function : AsOther(Named : Other) ~ String { return Named->Kind(); }
+  function : AsRef(ref Named : Int) ~ String { return Named->ToString(); }
+  function : AsFunction(Named : (Int) ~ Int) ~ Int { return Named(4); }
+  function : AsBox(Box : String) ~ Int { return Box->Size(); }
+  function : AsLibraryClass(StringUtil : Int, Vector : String) ~ String { return StringUtil->ToString() + Vector->ToUpper(); }
+  function : AsEnum(Tone : Int) ~ String { return "{$Tone->ToString()} {$Tone->HIGH}"; }
+
+  # the class, with a variable of its name in scope
+  function : TheClass(Named : Int) ~ String {
+    made := Named->New();
+    many := Named->New[3];
+    next : Func2Ref<IntRef, IntRef> := Named->Next;
+    call := next->Get();
+    three := call(2);
+    most := Named->Limits->MOST;
+    return "{$made->Kind()} {$many->Size()} {$three->Get()} {$most} {$Named->ToString()}";
+  }
+
+  function : InLambdas(Named : Int) ~ String {
+    one := \() ~ String : () => Named->ToString();
+    two := \() ~ String : () => { inner := \() ~ String : () => "<{$Named->ToString()}>"; return inner(); };
+    made := \() ~ String : () => Named->New()->Kind();
+    return one() + two() + made();
+  }
+
+  function : InLambdaString(Named : String) ~ Int {
+    f := \() ~ Int : () => Named->Size();
+    return f();
+  }
+
+  # not a clash, but the same call: an enum a lambda captured, and one in an array
+  function : Tones() ~ String {
+    tone := Tone->HIGH;
+    tones := [Tone->LOW, Tone->HIGH];
+    f := \() ~ String : () => tone->ToString();
+    return f() + tones[0]->ToString();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    Check("Int", AsInt(7), "7");
+    Check("Int chain", AsIntChain(-9)->ToString(), "10");
+    Check("Float", AsFloat(2.5), 2.5->ToString());
+    Check("Bool", AsBool(true), "true");
+    Check("Char", AsChar('q'), "q");
+    Check("Byte", AsByte(65->As(Byte)), 65->As(Byte)->ToString());
+    Check("String", AsString("text"), "text/4");
+    Check("Int[]", AsInts([4, 5, 6])->ToString(), "3");
+    Check("String[]", AsStrings(["a", "b"])->ToString(), "2");
+    v := Vector->New()<IntRef>;
+    v->AddBack(9);
+    Check("Vector", AsVector(v)->ToString(), "1");
+    Check("enum", AsTone(Tone->HIGH), "6");
+    Check("another class", AsOther(Other->New()), "other");
+    n := 11;
+    Check("ref", AsRef(ref n), "11");
+    Check("function", AsFunction(\(Int) ~ Int : (x) => x * 2)->ToString(), "8");
+    Check("generic class", AsBox("boxed")->ToString(), "5");
+    Check("library class", AsLibraryClass(3, "v"), "3V");
+    Check("an enum's name", AsEnum(3), "3 6");
+
+    Check("own class, function", Named->OwnFunction(8), "[8]");
+    Check("own class, method", Named->New()->OwnMethod("up"), "[mineUP]");
+    Check("field", Holder->New()->Text(), "0");
+    Check("field in a lambda", Holder->New()->InLambda(), "0");
+
+    Check("the class", TheClass(7), "an object 3 3 77 7");
+    Check("lambdas", InLambdas(7), "7<7>an object");
+    Check("lambda, String", InLambdaString("four")->ToString(), "4");
+    Check("tones", Tones(), "65");
+
+    # the parameter of a lambda, a loop's variable, a nested block's
+    f := \(Int) ~ String : (Named) => Named->ToString();
+    Check("lambda parameter", f(5), "5");
+    total := "";
+    if(n = 11) {
+      Named : Int;
+      total += Named->ToString();
+    };
+    Check("block", total, "0");
+    Check("no variable", Named->Stat(), "Named's function");
+
+    if(@failed = 0) {
+      "PASS: variable_named_like_class"->PrintLine();
+    }
+    else {
+      "FAIL: {$@failed} checks"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+}

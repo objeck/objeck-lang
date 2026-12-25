@@ -140,9 +140,10 @@ void Scanner::LoadKeywords()
  ****************************/
 void Scanner::CheckIdentifier(int index)
 {
-  // copy std::wstring
+  // copy the token's characters. (buffer, start_pos, length) would copy the whole
+  // input for each token: it makes a std::wstring of the buffer first.
   const int length = end_pos - start_pos;
-  std::wstring ident(buffer, start_pos, length);
+  std::wstring ident(buffer + start_pos, length);
 
   // The keyword map is authoritative -- the same fix as the compiler's scanner.
   // The whitelist switch this replaces had to be kept in step by hand: the
@@ -337,7 +338,7 @@ void Scanner::ParseToken(int index)
     if(cur_char == L'\\') {
       NextChar();
       // read unicode std::wstring
-      if(cur_char == L'u') {
+      if(cur_char == L'u' || cur_char == L'x' || cur_char == L'X') {
         NextChar();
         start_pos = buffer_pos - 1;
         while(isdigit(cur_char) || (cur_char >= L'a' && cur_char <= L'f') ||
@@ -382,6 +383,47 @@ void Scanner::ParseToken(int index)
           case L'0':
             tokens[index]->SetType(TOKEN_CHAR_LIT);
             tokens[index]->SetCharLit('\0');
+            NextChar();
+            NextChar();
+            return;
+          case L'b':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(L'\b');
+            NextChar();
+            NextChar();
+            return;
+          case L'a':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(L'\a');
+            NextChar();
+            NextChar();
+            return;
+          case L'e':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(0x1b);
+            NextChar();
+            NextChar();
+            return;
+          case L'f':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(L'\f');
+            NextChar();
+            NextChar();
+            return;
+          case L'v':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(L'\v');
+            NextChar();
+            NextChar();
+            return;
+          case L'\'':
+            tokens[index]->SetType(TOKEN_CHAR_LIT);
+            tokens[index]->SetCharLit(L'\'');
+            NextChar();
+            NextChar();
+            return;
+          default:
+            tokens[index]->SetType(TOKEN_UNKNOWN);
             NextChar();
             NextChar();
             return;

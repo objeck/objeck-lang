@@ -361,8 +361,14 @@ char* Loader::LoadFileBuffer(std::wstring filename, size_t& buffer_size)
       LoadFailed();
     }
     in.read(buffer, buffer_size);
+    const bool whole = (size_t)in.gcount() == buffer_size;
     // close file
     in.close();
+    if(!whole) {
+      free(buffer);
+      error << L"Unable to read file: '" << filename << L"'" << std::endl;
+      LoadFailed();
+    }
 
     size_t image_size = 0;
     char* out = DecodeImage(buffer, buffer_size, image_size);
@@ -470,6 +476,7 @@ void Loader::LoadClasses()
   verify.max_called.assign(num_classes, -1);
   verify.called_where.assign(num_classes, std::pair<StackMethod*, long>(nullptr, -1));
   verify.inst_end = 0;
+  verify.closure_spaces.clear();
   verify.inst_where = nullptr;
   verify.inst_ip = -1;
 
@@ -576,6 +583,84 @@ void Loader::LoadClasses()
   loaded.classes = nullptr;
   loaded.interfaces = nullptr;
   loaded.hierarchy = nullptr;
+
+  const int num_types = ReadCount();
+  declared_types.clear();
+  for(int i = 0; i < num_types; ++i) {
+    declared_types.push_back(ReadString());
+  }
+  ResolveDeclaredTypes(classes, num_classes);
+}
+
+// What a declaration was given a number for below the class ids: the class it is of
+// (a type parameter is of none that is said) and its place in the list
+long Loader::ResolveDeclaredType(long cls, int &type_id)
+{
+  type_id = 0;
+  if(cls > DCLR_TYPE_FIRST) {
+    return cls;
+  }
+
+  const long index = DCLR_TYPE_FIRST - cls;
+  if(index >= (long)declared_types.size() || declared_types[index].size() < 3 || declared_types[index].compare(0, 2, L"o.")) {
+    error << L">>> Invalid bytecode: a declaration of an unknown type, " << index << L" <<<" << std::endl;
+    LoadFailed();
+  }
+  type_id = (int)index + 1;
+
+  const std::wstring& type = declared_types[index];
+  const size_t arguments = type.find(L'<');
+  if(arguments == std::wstring::npos) {
+    return DCLR_CLASS_UNSAID;
+  }
+  StackClass* named = program->GetClass(type.substr(2, arguments - 2));
+  return named ? named->GetId() : DCLR_CLASS_ABSENT;
+}
+
+void Loader::ResolveDeclaredTypes(StackClass** classes, const int num_classes)
+{
+  auto resolve = [this](StackDclr** dclrs, long num) {
+    for(long i = 0; i < num; ++i) {
+      if(dclrs[i]->type == FUNC_PARM) {
+        dclrs[i]->type_id = dclrs[i]->func_type.find_first_of(L"<$%&") != std::wstring::npos ? 1 : 0;
+      }
+      else {
+        dclrs[i]->cls = ResolveDeclaredType(dclrs[i]->cls, dclrs[i]->type_id);
+      }
+    }
+  };
+
+  for(int i = 0; i < num_classes; ++i) {
+    StackClass* cls = classes[i];
+    resolve(cls->GetClassDeclarations(), cls->GetNumberClassDeclarations());
+    resolve(cls->GetInstanceDeclarations(), cls->GetNumberInstanceDeclarations());
+    for(long j = 0; j < cls->GetMethodCount(); ++j) {
+      StackMethod* mthd = cls->GetMethods()[j];
+      resolve(mthd->GetDeclarations(), mthd->GetNumberDeclarations());
+      const std::pair<int, StackDclr**> captures = cls->GetClosureDeclarations((int)mthd->GetId());
+      resolve(captures.second, captures.first);
+      int type_id = 0;
+      const long rtrn_cls = ResolveDeclaredType(mthd->GetReturnClass(), type_id);
+      if(mthd->GetReturnFunctionType().find_first_of(L"<$%&") != std::wstring::npos) {
+        type_id = 1;
+      }
+      mthd->SetReturnClass(rtrn_cls, mthd->GetReturnFunctionType(), type_id);
+    }
+  }
+}
+
+// The class beside a declaration, or beside what a method returns: the id of one of
+// the program's, or one of the DCLR_CLASS_* values from 'lowest' up
+long Loader::ReadDeclaredClass(const int lowest)
+{
+  const int id = static_cast<int>(ReadInt());
+  // (the types are read after the classes: ResolveDeclaredTypes)
+  if((id < lowest && id > DCLR_TYPE_FIRST) || id >= (int)class_spaces.size()) {
+    error << L">>> Invalid bytecode: a declaration of an unknown class, " << id << L" <<<" << std::endl;
+    LoadFailed();
+  }
+
+  return id;
 }
 
 StackDclr** Loader::LoadDeclarations(const int num_dclrs, const bool is_debug)
@@ -586,6 +671,12 @@ StackDclr** Loader::LoadDeclarations(const int num_dclrs, const bool is_debug)
       // set type: the collector walks frames and objects by these, so an
       // unknown one is refused (verification)
       int type = static_cast<int>(ReadInt());
+      // a Bool of a program built with debug symbols is an Int that says so (BOOL_PARM_MARK)
+      bool is_bool = false;
+      if(is_debug && type == INT_PARM + BOOL_PARM_MARK) {
+        type = INT_PARM;
+        is_bool = true;
+      }
       if(type < CHAR_PARM || type > FUNC_PARM) {
         error << L">>> Invalid bytecode: unknown declaration type " << type << L" <<<" << std::endl;
         LoadFailed();
@@ -596,8 +687,15 @@ StackDclr** Loader::LoadDeclarations(const int num_dclrs, const bool is_debug)
         name = ReadString();
       }
       dclrs[j] = new StackDclr;
+      if(type == FUNC_PARM) {
+        dclrs[j]->func_type = ReadString();
+      }
+      else if(type == OBJ_PARM || type == OBJ_ARY_PARM) {
+        dclrs[j]->cls = ReadDeclaredClass(DCLR_CLASS_ABSENT);
+      }
       dclrs[j]->name = name;
       dclrs[j]->type = (ParamType)type;
+      dclrs[j]->is_bool = is_bool;
     }
   }
   catch(...) {
@@ -864,6 +962,14 @@ void Loader::LoadMethods(StackClass* cls, bool is_debug)
       const std::wstring name = ReadString();
       // return
       const std::wstring rtrn_name = ReadString();
+      long rtrn_cls = DCLR_CLASS_UNSAID;
+      std::wstring rtrn_func_type;
+      if(!rtrn_name.empty() && rtrn_name[0] == L'm') {
+        rtrn_func_type = ReadString();
+      }
+      else if(!rtrn_name.empty() && rtrn_name[0] == L'o') {
+        rtrn_cls = ReadDeclaredClass(DCLR_CLASS_ENUM);
+      }
       // params
       const int params = static_cast<int>(ReadInt());
       // The compiler's entry is the one shape the initialization code can call: a
@@ -975,6 +1081,7 @@ void Loader::LoadMethods(StackClass* cls, bool is_debug)
       // stored before its statements load, so a failure there frees it too
       methods[id] = mthd;
       mthd->SetReturnName(rtrn_name);
+      mthd->SetReturnClass(rtrn_cls, rtrn_func_type);
       mthd->SetEntryKind(is_function, is_mcp_entry);
       // load statements
 #ifdef _DEBUG
@@ -1132,8 +1239,11 @@ void Loader::LoadStatements(StackMethod* method, bool is_debug)
       mthd_instrs[i] = StackInstr(line_num, NEW_OBJ_INST, CheckClassId(method, ip, ReadInt()));
       break;
 
-    case NEW_FUNC_INST:
-      mthd_instrs[i] = StackInstr(line_num, NEW_FUNC_INST, ReadInt());
+    case NEW_FUNC_INST: {
+      const long space = ReadInt();
+      verify.closure_spaces.emplace(space, std::pair<StackMethod*, long>(method, ip));
+      mthd_instrs[i] = StackInstr(line_num, NEW_FUNC_INST, space);
+    }
       break;
 
     case LBL:
@@ -1283,8 +1393,9 @@ void Loader::LoadStatements(StackMethod* method, bool is_debug)
     case DYN_MTHD_CALL: {
       const long num_params = ReadInt();
       const long rtrn_type = ReadInt();
-      // the words the call pops, and what it leaves: a MemoryType
-      if(num_params < 0 || rtrn_type < NIL_TYPE || rtrn_type > INT_ARY_TYPE) {
+      // the words the call pops, and what it leaves. An array is left as any other
+      // reference (INT_TYPE): the JIT takes no result for one of the array types.
+      if(num_params < 0 || (rtrn_type != NIL_TYPE && rtrn_type != INT_TYPE && rtrn_type != FLOAT_TYPE && rtrn_type != FUNC_TYPE)) {
         VerifyFailed(cls, method, ip, L"function call with an unknown return type or a negative parameter count");
       }
       mthd_instrs[i] = StackInstr(line_num, DYN_MTHD_CALL, num_params, rtrn_type);
@@ -1785,6 +1896,11 @@ void Loader::CheckDeclaredSize(StackClass* cls, StackDclr** dclrs, long count, I
   if(bytes < 0 || bytes < words * (INT64_VALUE)sizeof(size_t)) {
     VerifyFailed(cls, nullptr, -1, why);
   }
+  // nor above them: with a declaration taken out the ones after it name the wrong
+  // words, and a number is marked as an object (found by the mutation campaign)
+  if(bytes > words * (INT64_VALUE)sizeof(size_t)) {
+    VerifyFailed(cls, nullptr, -1, L"class or instance size above what the class declares");
+  }
 }
 
 // The checks that need the whole program, run once every class has loaded;
@@ -1799,7 +1915,30 @@ void Loader::Verify()
   // An instance field is read from whatever object is on the stack, and the
   // compiler addresses a field through a holder class whose own layout can be
   // smaller (System.$Byte), so the bound is the largest object any class makes.
+  // What a function value captures is read the same way: a lambda that used more
+  // variables than the largest class has fields was refused. How large that memory
+  // can be is what the lambdas declare, not what an instruction asks for: with the
+  // operand believed, one NEW_FUNC_INST of 2 GB let any field of any object pass.
   INT64_VALUE max_inst_space = 0;
+  std::set<long> captures;
+  for(long i = 0; i < num_classes; ++i) {
+    for(const auto& closure : classes[i]->GetClosures()) {
+      long words = 0;
+      for(int j = 0; j < closure.second.first; ++j) {
+        words += closure.second.second[j]->type == FUNC_PARM ? 2 : 1;
+      }
+      captures.insert(words * (long)sizeof(size_t));
+    }
+  }
+  for(const auto& space : verify.closure_spaces) {
+    // (which lambda it is made for is settled per method: ref_map.h, CheckFunctions)
+    if(space.first < 1 || captures.find(space.first) == captures.end()) {
+      VerifyFailed(nullptr, space.second.first, space.second.second, L"function value memory of a size that no lambda captures");
+    }
+    if(space.first > max_inst_space) {
+      max_inst_space = space.first;
+    }
+  }
   for(long i = 0; i < num_classes; ++i) {
     if(classes[i]->GetInstanceMemorySize() > max_inst_space) {
       max_inst_space = classes[i]->GetInstanceMemorySize();
@@ -1839,7 +1978,7 @@ void Loader::Verify()
   // the entry point, and String's constructor, which the initialization code
   // calls (method 2) once per program argument
   StackClass* start_cls = program->GetClass(start_class_id);
-  if(!start_cls || !start_cls->GetMethod(start_method_id)) {
+  if(!start_cls || !start_cls->GetMethod(start_method_id) || start_cls->GetMethod(start_method_id)->GetInstructionCount() < 1) {
     VerifyFailed(nullptr, nullptr, -1, L"the start method does not exist");
   }
   // the initialization code passes it the argument array and nothing else
@@ -1856,6 +1995,12 @@ void Loader::Verify()
   // (found by the mutation campaign: one byte of the header changed).
   if(!string_cls || string_cls->GetName() != L"System.String") {
     VerifyFailed(nullptr, nullptr, -1, L"the String class id does not name System.String");
+  }
+  // (nothing in the program calls it, so no call holds the parameter to its declaration)
+  StackMethod* start_mthd = start_cls->GetMethod(start_method_id);
+  if(start_mthd->GetNumberDeclarations() < 1 || start_mthd->GetDeclarations()[0]->type != OBJ_ARY_PARM ||
+     start_mthd->GetDeclarations()[0]->cls != string_cls->GetId()) {
+    VerifyFailed(nullptr, start_mthd, -1, L"the start method does not take a String[]");
   }
 
   // The operand stack, per method. Every instruction above checked its own operands;
@@ -1890,6 +2035,7 @@ void Loader::Verify()
 #endif
   }
   VerifyContext context;
+  context.declared_types = &declared_types;
   for(long i = 0; i < num_classes; ++i) {
     StackClass* cls = classes[i];
     for(long j = 0; j < cls->GetMethodCount(); ++j) {
@@ -1915,6 +2061,13 @@ void Loader::Verify()
         }
         depth_out << '\n';
       }
+    }
+  }
+
+  for(long i = 0; i < num_classes; ++i) {
+    std::wstring why;
+    if(RefMap::VerifyClass(classes[i], &context, why)) {
+      VerifyFailed(classes[i], nullptr, -1, why.c_str());
     }
   }
 

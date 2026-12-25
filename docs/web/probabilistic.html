@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+ <head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Probabilistic programs — Objeck Language</title>
+  <meta name="description" content="A model is a function that makes random choices and says what it saw. infer runs it many times and reports what the choices were likely to have been, given what was seen. The model says how the world could produce the data; the runtime work">
+  <meta name="color-scheme" content="dark light">
+  <link rel="canonical" href="https://www.objeck.org/probabilistic.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Objeck">
+  <meta property="og:title" content="Probabilistic programs — Objeck Language">
+  <meta property="og:description" content="A model is a function that makes random choices and says what it saw. infer runs it many times and reports what the choices were likely to have been, given what was seen. The model says how the world could produce the data; the runtime work">
+  <meta property="og:url" content="https://www.objeck.org/probabilistic.html">
+  <meta property="og:image" content="https://www.objeck.org/style/social-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Objeck: an agentic language and runtime. A function with a @tool doc comment, served over MCP.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="style/favicon.ico" type="image/x-icon">
+  <link rel="stylesheet" href="style/site.css">
+  <script>document.documentElement.className = "js";</script>
+ </head>
+ <body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+   <div class="bar">
+    <a class="brand" href="index.html" aria-label="Objeck home"><img src="style/objeck-logo-sm.png" alt="Objeck" width="94" height="36"></a>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav class="site-nav" id="site-nav" aria-label="Main">
+     <ul>
+     <li><a href="start.html">Get started</a></li>
+     <li><a href="agents.html">Agents</a></li>
+     <li><a href="learn.html">Learn</a></li>
+     <li><a href="docs.html">Docs</a></li>
+     <li><a href="libraries.html">Libraries</a></li>
+     <li><a href="community.html">Community</a></li>
+     </ul>
+    </nav>
+    <div class="bar-actions">
+     <a class="link" href="https://github.com/objeck/objeck-lang">GitHub</a>
+     <a class="btn btn-primary btn-small" href="https://playground.objeck.org">Playground</a>
+    </div>
+   </div>
+  </header>
+  <main id="main" tabindex="-1">
+   <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li><li><a href="learn.html">Learn</a></li><li aria-current="page">Probabilistic programs</li></ol></nav>
+  <div class="layout has-side has-toc">
+   <nav class="sidebar" aria-label="Learn sections">
+    <p class="nav-title">Start</p><ul><li><a href="start.html">Get started</a></li><li><a href="learn.html">Learn overview</a></li><li><a href="getting_started.html">Quick start tour</a></li></ul>
+    <p class="nav-title">Guides</p><ul><li><a href="guides.html">All guides</a></li><li><a href="guide_whats_new_11_4.html">What is new in v2026.11.4</a></li><li><a href="guide_whats_new.html">What is new in v2026.10.3</a></li><li><a href="guide_query.html">Query.Structured</a></li><li><a href="guide_http.html">HTTP Client and Web Server</a></li><li><a href="guide_data.html">JSON, XML and RegEx</a></li><li><a href="guide_collections.html">Collections</a></li><li><a href="guide_language_sugar.html">Less Ceremony: Six Small Language Additions</a></li><li><a href="guide_ai.html">Game AI</a></li><li><a href="guide_editors.html">Editor and Language Server</a></li></ul>
+    <p class="nav-title">AI and ML</p><ul><li><a href="agents.html">Agents</a></li><li><a href="probabilistic.html" aria-current="page">Probabilistic programs</a></li><li><a href="ai_guide.html">AI &amp; ML developer guide</a></li><li><a href="doc_models.html">Which models run</a></li><li><a href="doc_ai.html">AI examples</a></li></ul>
+   </nav>
+   <div class="content">
+<!-- content:start -->
+    <h1 class="page-title">Probabilistic programs</h1>
+    <p class="page-lead">A <code>model</code> is a function that makes random choices and says what it saw. <code>infer</code> runs it many times and reports what the choices were likely to have been, given what was seen. The model says how the world could produce the data; the runtime works backwards from it. Each program below was compiled and run with v2026.12.1; the output shown is what it printed. None needs a key or a network.</p>
+
+    <h2 id="a-model-and-a-question">A model and a question</h2>
+    <p>The grass is wet. Either it rained, or the sprinkler ran, and the sprinkler runs less often when it rained. <code>sample</code> makes a random choice, <code>observe</code> states what was seen, and <code>return</code> says what to report.</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.AI;
+
+<span class="t-com"># the grass is wet: did it rain, or was it the sprinkler?</span>
+<span class="t-kw">model</span> <span class="t-cls">Rain</span>(p_rain : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Bool</span> {
+  rain <span class="t-op">:=</span> <span class="t-kw">sample</span> Bernoulli(p_rain);
+  chance <span class="t-op">:=</span> <span class="t-num">0.4</span>;
+  <span class="t-kw">if</span>(rain) {
+    chance <span class="t-op">:=</span> <span class="t-num">0.01</span>;
+  };
+  sprinkler <span class="t-op">:=</span> <span class="t-kw">sample</span> Bernoulli(chance);
+  <span class="t-kw">observe</span> rain | sprinkler;
+  <span class="t-kw">return</span> rain;
+}
+
+<span class="t-kw">class</span> <span class="t-cls">Demo</span> {
+  <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+    exact <span class="t-op">:=</span> <span class="t-kw">infer</span> Rain(<span class="t-num">0.2</span>) <span class="t-kw">using</span> <span class="t-kw">enumerate</span>();
+    <span class="t-str">"exact:   it rained with probability {$Pct(exact-&gt;Probability(true))}"</span><span class="t-op">-&gt;</span>PrintLine();
+
+    sampled <span class="t-op">:=</span> <span class="t-kw">infer</span> Rain(<span class="t-num">0.2</span>) <span class="t-kw">using</span> <span class="t-kw">importance</span>(<span class="t-num">20000</span>, <span class="t-num">7</span>);
+    <span class="t-str">"sampled: it rained with probability {$Pct(sampled-&gt;Probability(true))}"</span><span class="t-op">-&gt;</span>PrintLine();
+  }
+
+  <span class="t-com"># a share as a percentage to one place, worked out in whole numbers so that it prints the same everywhere</span>
+  <span class="t-kw">function</span> : <span class="t-fn">Pct</span>(x : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">String</span> {
+    tenths <span class="t-op">:=</span> (x * <span class="t-num">1000.0</span> + <span class="t-num">0.5</span>)<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>);
+    <span class="t-kw">return</span> <span class="t-str">"{$(tenths / 10)}.{$(tenths % 10)}%"</span>;
+  }
+}
+</code></pre>
+<pre class="cmd">$ obc -src model.obs -lib ai,gen_collect
+$ obr model.obe
+exact:   it rained with probability 38.5%
+sampled: it rained with probability 38.6%</pre>
+    <p><code>enumerate()</code> follows every combination of choices and is exact: 0.2 / 0.52. <code>importance(20000, 7)</code> runs the model 20,000 times with the seed 7, and lands within a tenth of a percent. Both calls return a <code>Posterior</code>, which answers <code>Probability</code>, <code>Mean</code>, <code>Quantile</code>, <code>Outcomes</code> and more.</p>
+    <h2 id="the-syntax">The syntax</h2>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">model</span> <span class="t-cls">Name</span>(parameters) <span class="t-op">~</span> Result { statements }       <span class="t-com"># a declaration, where a class could be</span>
+x <span class="t-op">:=</span> <span class="t-kw">sample</span> Dist(arguments);                         <span class="t-com"># inside a model only</span>
+observe condition;                                   <span class="t-com"># inside a model only</span>
+observe value <span class="t-op">~</span> Dist(arguments);                     <span class="t-com"># inside a model only</span>
+<span class="t-kw">infer</span> Name(arguments) using <span class="t-kw">method</span>(settings)         <span class="t-com"># an expression, anywhere</span>
+</code></pre>
+    <ul>
+     <li><code>Result</code> is <code>Bool</code>, <code>Int</code>, <code>Float</code> or <code>String</code>: the types a <code>Posterior</code> can count.</li>
+     <li><code>method</code> is <code>enumerate()</code>, <code>enumerate(max_runs)</code>, <code>importance(samples, seed)</code> or <code>rejection(samples, seed)</code>. There is no default, because they answer different questions and a silent default would hide which one was used.</li>
+     <li>The body is ordinary Objeck: <code>if</code>, loops, calls, <code>return</code> from inside a loop, your own classes. It runs thousands of times, so keep it free of side effects. The compiler cannot check that.</li>
+    </ul>
+    <h2 id="four-words-that-are-words-only-where-they-mean-something">Four words that are words only where they mean something</h2>
+    <p><code>model</code>, <code>sample</code>, <code>observe</code> and <code>infer</code> are contextual. Everywhere else they are ordinary names, so no existing program changes meaning, and a program that uses none of the syntax compiles to the same <code>.obe</code> as before (the regression suite was compiled with the old and the new compiler to check).</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th>word</th><th>a keyword</th><th>a name</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="word"><code>model</code></td><td data-label="a keyword">at a declaration: <code>model Name (</code>, <code>model Name ~</code>, <code>model Name {</code></td><td data-label="a name">anywhere else</td></tr>
+      <tr><td data-label="word"><code>infer</code></td><td data-label="a keyword">before an identifier</td><td data-label="a name">anywhere else</td></tr>
+      <tr><td data-label="word"><code>sample</code></td><td data-label="a keyword">inside a model body</td><td data-label="a name">anywhere else</td></tr>
+      <tr><td data-label="word"><code>observe</code></td><td data-label="a keyword">inside a model body</td><td data-label="a name">anywhere else</td></tr>
+     </tbody>
+    </table>
+    <p><code>observe (x + 1.0) ~ Normal(m, s);</code> is read as a value and not as the start of a function type, by looking past the matching parenthesis for the <code>~</code>.</p>
+    <h2 id="what-a-model-becomes">What a model becomes</h2>
+    <p>The parser rewrites a model to a class, the way an <code>agent</code> declaration is written to one:</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">model</span> <span class="t-cls">Coin</span>(p : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Bool</span> { ... }
+
+<span class="t-kw">class</span> <span class="t-cls">Coin</span> {
+  <span class="t-kw">function</span> : <span class="t-mod">public</span> : <span class="t-fn">Run</span>(prob$trace : <span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbTrace, p : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Bool</span> { ... }
+  <span class="t-kw">function</span> : <span class="t-mod">public</span> : <span class="t-fn">Model</span>(p : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbModel {
+    <span class="t-kw">return</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.<span class="t-cls">ProbModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"Coin"</span>, \(<span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbTrace) <span class="t-op">~</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.ProbValue : (prob$t) <span class="t-op">=&gt;</span> {
+      <span class="t-kw">return</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.<span class="t-cls">ProbValue</span><span class="t-op">-&gt;</span>Of(<span class="t-cls">Coin</span><span class="t-op">-&gt;</span>Run(prob$t, p));
+    });
+  }
+}
+</code></pre>
+    <table class="ref-table">
+     <thead>
+      <tr><th>written</th><th>becomes</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="written"><code>sample Dist(args)</code></td><td data-label="becomes"><code>Dist-&gt;New(args)-&gt;Draw(prob$trace, site)</code></td></tr>
+      <tr><td data-label="written"><code>observe cond;</code></td><td data-label="becomes"><code>prob$trace-&gt;Condition(cond);</code></td></tr>
+      <tr><td data-label="written"><code>observe v ~ Dist(args);</code></td><td data-label="becomes"><code>Dist-&gt;New(args)-&gt;Observe(prob$trace, site, v);</code></td></tr>
+      <tr><td data-label="written"><code>infer M(args) using importance(n, s)</code></td><td data-label="becomes"><code>System.AI.Infer-&gt;Importance(M-&gt;Model(args), n, s)</code></td></tr>
+      <tr><td data-label="written"><code>infer M(args) using rejection(n, s)</code></td><td data-label="becomes"><code>System.AI.Infer-&gt;Rejection(M-&gt;Model(args), n, s)</code></td></tr>
+      <tr><td data-label="written"><code>infer M(args) using enumerate()</code></td><td data-label="becomes"><code>System.AI.Infer-&gt;Enumerate(M-&gt;Model(args))</code></td></tr>
+     </tbody>
+    </table>
+    <ul>
+     <li><strong>Sites.</strong> <code>site</code> is a number the parser gives each <code>sample</code> and <code>observe</code> in source order, per model. It labels where a choice came from, and the trace records it with the value. A site in a loop is one site hit many times, and every visit is its own choice, taken in order.</li>
+     <li><strong>Errors where you wrote them.</strong> The body, the parameter list and the expressions in <code>sample</code> and <code>observe</code> are read in place, so a type error or a misspelled variable in a model is reported at the line and column of your text, not of the generated class.</li>
+     <li><strong>Hygiene.</strong> The names the lowering adds (<code>prob$trace</code>, <code>prob$t</code>) have a <code>$</code> inside, which no program can write, so a model, its parameters and its locals may be called anything, <code>prob__total</code> included.</li>
+    </ul>
+    <p>Because the syntax is a convenience over a library, a model can also be built without it: <code>ProbModel-&gt;New(name, function)</code> takes a function of a <code>ProbTrace</code>. Use that to build a model from data at run time, which a <code>model</code> declaration, being fixed text, cannot.</p>
+    <h2 id="what-observe-means">What <code>observe</code> means</h2>
+    <p>A run of a model is a path: the <code>(value, probability)</code> of each <code>sample</code>, ended by the <code>return</code>. The program's meaning is the distribution over returns, weighted by how well each path explains what <code>observe</code> saw.</p>
+    <ul>
+     <li><code>observe cond;</code> gives a path weight 1 if <code>cond</code> holds and 0 if not.</li>
+     <li><code>observe v ~ Dist(args);</code> multiplies a path's weight by the probability of <code>v</code> under <code>Dist</code> (the density, for a continuous distribution). This is how data enters a model.</li>
+    </ul>
+    <p>Two readings of a thermostat, each off by about 2 degrees, in a room that could have been anywhere near 20:</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.AI;
+
+<span class="t-com"># a thermostat reads 23.1 and then 22.3; each reading is off by about 2 degrees, and before</span>
+<span class="t-com"># reading it the room could have been anywhere near 20 +/- 5. What is the real temperature?</span>
+<span class="t-kw">model</span> <span class="t-cls">Room</span>(first : <span class="t-type">Float</span>, second : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">Float</span> {
+  truth <span class="t-op">:=</span> <span class="t-kw">sample</span> Normal(<span class="t-num">20.0</span>, <span class="t-num">5.0</span>);
+  <span class="t-kw">observe</span> first <span class="t-op">~</span> Normal(truth, <span class="t-num">2.0</span>);
+  <span class="t-kw">observe</span> second <span class="t-op">~</span> Normal(truth, <span class="t-num">2.0</span>);
+  <span class="t-kw">return</span> truth;
+}
+
+<span class="t-kw">class</span> <span class="t-cls">Demo</span> {
+  <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+    posterior <span class="t-op">:=</span> <span class="t-kw">infer</span> Room(<span class="t-num">23.1</span>, <span class="t-num">22.3</span>) <span class="t-kw">using</span> <span class="t-kw">importance</span>(<span class="t-num">50000</span>, <span class="t-num">3</span>);
+    <span class="t-str">"mean {$Tenths(posterior-&gt;Mean())}, spread {$Tenths(posterior-&gt;StdDev())}"</span><span class="t-op">-&gt;</span>PrintLine();
+    <span class="t-str">"90% between {$Tenths(posterior-&gt;Quantile(0.05))} and {$Tenths(posterior-&gt;Quantile(0.95))}"</span><span class="t-op">-&gt;</span>PrintLine();
+    <span class="t-str">"the runs are worth {$posterior-&gt;GetEffectiveSampleSize()-&gt;As(Int) / 1000} thousand independent ones"</span><span class="t-op">-&gt;</span>PrintLine();
+  }
+
+  <span class="t-com"># a number to one place, worked out in whole numbers so that it prints the same everywhere</span>
+  <span class="t-kw">function</span> : <span class="t-fn">Tenths</span>(x : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">String</span> {
+    t <span class="t-op">:=</span> (x * <span class="t-num">10.0</span> + <span class="t-num">0.5</span>)<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>);
+    <span class="t-kw">return</span> <span class="t-str">"{$(t / 10)}.{$(t % 10)}"</span>;
+  }
+}
+</code></pre>
+<pre class="cmd">$ obc -src prob_data.obs -lib ai,gen_collect
+$ obr prob_data.obe
+mean 22.5, spread 1.4
+90% between 20.3 and 24.7
+the runs are worth 16 thousand independent ones</pre>
+    <p>The exact answer for this model is a mean of 22.5 and a spread of 1.36, which the sampler finds. <code>GetEffectiveSampleSize</code> says how many independent samples the weighted runs are worth: far below the number of runs means the observations were unlikely under the model, and few runs carry the answer.</p>
+    <h2 id="three-ways-to-infer">Three ways to infer</h2>
+    <table class="ref-table">
+     <thead>
+      <tr><th>method</th><th>what it does</th><th>use it when</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="method"><code>enumerate()</code></td><td data-label="what it does">follows every combination of choices; the answer is exact</td><td data-label="use it when">every <code>sample</code> is discrete (<code>Bernoulli</code>, <code>Categorical</code>, <code>UniformInt</code>, <code>Binomial</code>) and the paths are few. <code>enumerate(n)</code> stops with an error beyond <code>n</code> runs</td></tr>
+      <tr><td data-label="method"><code>importance(samples, seed)</code></td><td data-label="what it does">draws every <code>sample</code> from its own distribution and weighs each run by how likely its observations were</td><td data-label="use it when">anything: continuous values, observed data, many choices</td></tr>
+      <tr><td data-label="method"><code>rejection(samples, seed)</code></td><td data-label="what it does">keeps <code>samples</code> runs in which every <code>observe cond;</code> held</td><td data-label="use it when">the condition is not rare. It cannot weigh by <code>observe v ~ Dist</code></td></tr>
+     </tbody>
+    </table>
+    <p>The same question three ways:</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.AI;
+
+<span class="t-com"># two dice are rolled and their total is at least 'least'; what did the first one show?</span>
+<span class="t-kw">model</span> <span class="t-cls">Dice</span>(least : <span class="t-type">Int</span>) <span class="t-op">~</span> <span class="t-type">Int</span> {
+  first <span class="t-op">:=</span> <span class="t-kw">sample</span> UniformInt(<span class="t-num">1</span>, <span class="t-num">6</span>);
+  second <span class="t-op">:=</span> <span class="t-kw">sample</span> UniformInt(<span class="t-num">1</span>, <span class="t-num">6</span>);
+  <span class="t-kw">observe</span> first + second &gt;= least;
+  <span class="t-kw">return</span> first;
+}
+
+<span class="t-kw">class</span> <span class="t-cls">Demo</span> {
+  <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
+    exact <span class="t-op">:=</span> <span class="t-kw">infer</span> Dice(<span class="t-num">10</span>) <span class="t-kw">using</span> <span class="t-kw">enumerate</span>();
+    <span class="t-str">"enumerate:  {$exact-&gt;Size()} runs, a 6 with probability {$Pct(exact-&gt;Probability(6))}"</span><span class="t-op">-&gt;</span>PrintLine();
+
+    weighed <span class="t-op">:=</span> <span class="t-kw">infer</span> Dice(<span class="t-num">10</span>) <span class="t-kw">using</span> <span class="t-kw">importance</span>(<span class="t-num">20000</span>, <span class="t-num">1</span>);
+    <span class="t-str">"importance: {$weighed-&gt;Size()} runs, a 6 with probability {$Pct(weighed-&gt;Probability(6))}"</span><span class="t-op">-&gt;</span>PrintLine();
+
+    kept <span class="t-op">:=</span> <span class="t-kw">infer</span> Dice(<span class="t-num">10</span>) <span class="t-kw">using</span> <span class="t-kw">rejection</span>(<span class="t-num">2000</span>, <span class="t-num">1</span>);
+    <span class="t-str">"rejection:  {$kept-&gt;Size()} runs, a 6 with probability {$Pct(kept-&gt;Probability(6))}"</span><span class="t-op">-&gt;</span>PrintLine();
+
+    <span class="t-str">"most likely first die: {$exact-&gt;Mode()-&gt;ToString()}"</span><span class="t-op">-&gt;</span>PrintLine();
+  }
+
+  <span class="t-com"># a share as a percentage to one place, worked out in whole numbers so that it prints the same everywhere</span>
+  <span class="t-kw">function</span> : <span class="t-fn">Pct</span>(x : <span class="t-type">Float</span>) <span class="t-op">~</span> <span class="t-type">String</span> {
+    tenths <span class="t-op">:=</span> (x * <span class="t-num">1000.0</span> + <span class="t-num">0.5</span>)<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>);
+    <span class="t-kw">return</span> <span class="t-str">"{$(tenths / 10)}.{$(tenths % 10)}%"</span>;
+  }
+}
+</code></pre>
+<pre class="cmd">$ obc -src prob_methods.obs -lib ai,gen_collect
+$ obr prob_methods.obe
+enumerate:  36 runs, a 6 with probability 50.0%
+importance: 20000 runs, a 6 with probability 49.8%
+rejection:  2000 runs, a 6 with probability 49.6%
+most likely first die: 6</pre>
+    <p><code>enumerate</code> is exact and sees all 36 outcomes of two dice; the sampled answers differ from it by the noise a sample of that size has. Each method refuses a question it cannot answer, and the refusal is an error, never a wrong posterior:</p>
+    <table class="ref-table">
+     <thead>
+      <tr><th>mistake</th><th>what happens</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="mistake"><code>enumerate</code> over a <code>Normal</code> or any other continuous draw</td><td data-label="what happens"><code>ProbError</code>: a continuous or unbounded draw cannot be enumerated, use importance or rejection sampling</td></tr>
+      <tr><td data-label="mistake"><code>rejection</code> with <code>observe v ~ Dist</code></td><td data-label="what happens"><code>ProbError</code>: rejection sampling cannot weigh a run by an observed value, use importance sampling or observe a condition</td></tr>
+      <tr><td data-label="mistake"><code>rejection</code> with a condition that almost never holds</td><td data-label="what happens"><code>ProbError</code> after <code>samples * 1000</code> attempts, saying how many of the runs wanted were accepted</td></tr>
+      <tr><td data-label="mistake"><code>importance</code> where no run can be weighed</td><td data-label="what happens"><code>ProbError</code>, not a posterior</td></tr>
+     </tbody>
+    </table>
+    <h2 id="same-seed-same-answer">Same seed, same answer</h2>
+    <p>A sampling method draws from a seeded MRG32k3a stream (L'Ecuyer), started through six steps of MINSTD so nearby seeds are not correlated. It is integer arithmetic and one division to the unit interval, so the same seed gives the same stream on every platform, in the interpreter and in the JIT. What is computed from the stream goes through the platform's own <code>log</code>, <code>cos</code> and <code>exp</code>, so two platforms can differ in the last digits of a posterior, which is why the samples above round before they print.</p>
+    <h2 id="distributions">Distributions</h2>
+    <table class="ref-table">
+     <thead>
+      <tr><th>class</th><th>arguments</th><th>draws</th><th><code>enumerate</code></th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="class"><code>Bernoulli(p)</code></td><td data-label="arguments">chance of <code>true</code></td><td data-label="draws"><code>Bool</code></td><td data-label="enumerate">yes</td></tr>
+      <tr><td data-label="class"><code>Categorical(weights)</code></td><td data-label="arguments">a <code>Float[]</code>, normalized for you</td><td data-label="draws"><code>Int</code>, the index</td><td data-label="enumerate">yes</td></tr>
+      <tr><td data-label="class"><code>UniformInt(low, high)</code></td><td data-label="arguments">both included</td><td data-label="draws"><code>Int</code></td><td data-label="enumerate">yes</td></tr>
+      <tr><td data-label="class"><code>Binomial(n, p)</code></td><td data-label="arguments">trials up to 100,000</td><td data-label="draws"><code>Int</code></td><td data-label="enumerate">yes</td></tr>
+      <tr><td data-label="class"><code>Poisson(rate)</code></td><td data-label="arguments">above 0, at most 700</td><td data-label="draws"><code>Int</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Uniform(low, high)</code></td><td data-label="arguments"><code>high</code> above <code>low</code></td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Normal(mean, sd)</code></td><td data-label="arguments"><code>sd</code> above 0</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Exponential(rate)</code></td><td data-label="arguments">from 1e-300 to 1e300</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+      <tr><td data-label="class"><code>Beta(a, b)</code></td><td data-label="arguments">both from 1e-12 to 1e9</td><td data-label="draws"><code>Float</code></td><td data-label="enumerate">no</td></tr>
+     </tbody>
+    </table>
+    <p>A distribution is any class with <code>Draw(trace : ProbTrace, site : Int)</code>, and one that also has <code>Observe(trace, site, value)</code> can follow <code>~</code> in an <code>observe</code>, so your own class, or one that wraps a library distribution, works as well. Arguments are checked when the distribution is made: a probability outside 0 to 1, a spread that is not above 0, NaN or an infinity raises <code>ProbError</code> naming the class and the value.</p>
+    <h2 id="limits">Limits</h2>
+    <ul>
+     <li><strong>No MCMC or variational inference.</strong> Importance and rejection are weak when the observation is unlikely under the prior, and the effective sample size says so. Metropolis-Hastings over a trace is the natural next step, and the numbering of sites exists to support it.</li>
+     <li><strong>No nested models.</strong> A <code>sample</code> from another model's posterior would need site names qualified by path.</li>
+     <li><strong>Purity is not checked.</strong> I/O or a change to shared state in a body repeats as often as the model runs.</li>
+     <li><strong>Enumeration is discrete only</strong>, and exponential in the number of choices.</li>
+     <li><strong>Precision.</strong> Parameters and values are 64-bit <code>Float</code>s, and a sampling draw has 32 bits, so an outcome rarer than about 1 in 4,000,000,000 is not drawn by <code>importance</code> or <code>rejection</code> (<code>enumerate</code> follows it).</li>
+     <li><strong>Not a probabilistic-agent construct.</strong> Sampling an LLM many times and voting is a use of <code>ProbModel</code>, not part of this syntax.</li>
+    </ul>
+    <h2 id="reference">Reference</h2>
+    <ul>
+     <li><a href="doc_ai.html#probabilistic-programs-systemai">Probabilistic programs in the AI reference</a>: the distributions, every <code>Posterior</code> call and the compile errors</li>
+     <li><a href="doc_features.html#probabilistic-models">Language reference</a>: the rules in one place</li>
+     <li><a href="https://github.com/objeck/objeck-lang/blob/master/docs/design/PROBABILISTIC_SYNTAX.md" target="_blank" rel="noopener">Design note</a>: the full design, the diagnostics and the tests behind each claim above</li>
+     <li><a href="https://github.com/objeck/objeck-lang/blob/master/programs/deploy/probabilistic_53.obs" target="_blank" rel="noopener"><code>probabilistic_53.obs</code></a>: a longer example with a coin of unknown bias</li>
+     <li><a href="libraries.html">Libraries</a>: <code>ai</code> holds <code>System.AI</code>, built with <code>-lib ai,gen_collect</code></li>
+    </ul>
+<!-- content:end -->
+   </div>
+   <nav class="toc" aria-label="On this page">
+    <p class="nav-title">On this page</p>
+    <ul><li><a href="#a-model-and-a-question">A model and a question</a></li><li><a href="#the-syntax">The syntax</a></li><li><a href="#four-words-that-are-words-only-where-they-mean-something">Four words that are words only where they mean something</a></li><li><a href="#what-a-model-becomes">What a model becomes</a></li><li><a href="#what-observe-means">What <code>observe</code> means</a></li><li><a href="#three-ways-to-infer">Three ways to infer</a></li><li><a href="#same-seed-same-answer">Same seed, same answer</a></li><li><a href="#distributions">Distributions</a></li><li><a href="#limits">Limits</a></li><li><a href="#reference">Reference</a></li></ul>
+   </nav>
+  </div>
+  </main>
+  <footer class="site-footer">
+   <div class="wrap">
+    <nav aria-label="Footer"><ul class="footer-links">
+     <li><a href="https://playground.objeck.org">Playground</a></li>
+     <li><a href="agents.html">Agents</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/releases/latest">Download</a></li>
+     <li><a href="https://www.objeck.org/api/latest/index.html">API reference</a></li>
+     <li><a href="ai_guide.html">AI &amp; ML guide</a></li>
+     <li><a href="readme.html">Changelog</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang">GitHub</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/discussions">Discussions</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/issues">Issues</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/blob/master/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+     <li><a href="https://github.com/objeck/objeck-lang/blob/master/LICENSE">License</a></li>
+    </ul></nav>
+    <div class="footer-base">
+     <p>&copy; 2026 Randy Hollines. All Rights Reserved.</p>
+     <a class="powered" href="https://github.com/objeck/objeck-lang" title="This site is served by Objeck's own web server">Powered by <img src="style/objeck-logo-sm.png" alt="Objeck" width="52" height="20"></a>
+    </div>
+   </div>
+  </footer>
+  <script src="style/site.js"></script>
+ </body>
+</html>

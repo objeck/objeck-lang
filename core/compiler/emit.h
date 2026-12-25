@@ -197,6 +197,12 @@ namespace backend {
       return type;
     }
 
+    // takes the instruction off the line it was written for (-1 is no line, as in a program built without debug
+    // symbols): a debugger does not stop on it
+    void SetLineNumber(long l) {
+      line_num = l;
+    }
+
     frontend::Statement* GetStatement() {
       return statement;
     }
@@ -538,6 +544,7 @@ namespace backend {
     std::vector<IntermediateBlock*> blocks;
     IntermediateDeclarations* entries;
     IntermediateClass* klass;
+    std::wstring rtrn_type_name;
     // a library method's parameter names, and which take a default value (#1244)
     std::vector<std::wstring> param_names;
     std::vector<bool> param_defaults;
@@ -586,6 +593,7 @@ namespace backend {
       // as the library's compiler recorded it; unknown from an older one
       and_or_temp_type = lib_method->GetAndOrTempType();
       is_mcp_entry = lib_method->IsMcpEntry();
+      rtrn_type_name = lib_method->GetReturnTypeName();
       klass = k;
       param_names = lib_method->GetParameterNames();
       param_defaults = lib_method->GetParameterDefaults();
@@ -607,6 +615,12 @@ namespace backend {
 
     void SetGenericMarks(const std::vector<std::pair<std::wstring, std::wstring> > &m) {
       generic_marks = m;
+    }
+
+    // The class, or the function type, of what the method returns: as a declaration
+    // names it (IntermediateDeclaration::GetTypeName), or RETURNS_ENUM
+    void SetReturnTypeName(const std::wstring &n) {
+      rtrn_type_name = n;
     }
 
     void SetMcpEntry(bool e) {
@@ -639,6 +653,11 @@ namespace backend {
 
     IntermediateDeclarations* GetEntries() {
       return entries;
+    }
+
+    // a function has no instance of its own
+    bool IsFunction() {
+      return is_function;
     }
 
     IntermediateClass* GetClass() {
@@ -701,6 +720,18 @@ namespace backend {
       return rtrn_name;
     }
 
+    // Takes every instruction off the lines of the source, for a method the compiler wrote and the user did not
+    // (the glue of a 'model'): the program is then built with no line for a debugger to stop on there. A line
+    // number is a debug-information detail: nothing else reads it.
+    void HideLines() {
+      for(size_t i = 0; i < blocks.size(); ++i) {
+        const std::vector<IntermediateInstruction*> instructions = blocks[i]->GetInstructions();
+        for(size_t j = 0; j < instructions.size(); ++j) {
+          instructions[j]->SetLineNumber(-1);
+        }
+      }
+    }
+
     std::vector<IntermediateBlock*> GetBlocks() {
       return blocks;
     }
@@ -709,7 +740,7 @@ namespace backend {
       blocks = std::move(b);
     }
 
-    void Write(bool emit_lib, bool is_debug, OutputStream &out_stream);
+    void Write(bool emit_lib, bool is_debug, ClassIds* class_ids, OutputStream &out_stream);
 
     void Debug();
   };
@@ -725,6 +756,8 @@ namespace backend {
     std::wstring parent_name;
     std::vector<std::wstring> interface_names;
     std::vector<std::wstring> generic_classes;
+    // for each type parameter, whether it is declared 'out' or 'in'
+    std::vector<bool> generic_varies;
     int cls_space;
     int inst_space;
     std::vector<IntermediateBlock*> blocks;
@@ -751,6 +784,11 @@ namespace backend {
       interface_ids = infs;
       interface_names = in;
       generic_classes = gen;
+      for(const std::wstring& generic : gen) {
+        const size_t last = generic.rfind(L'|');
+        const std::wstring variance = last == std::wstring::npos ? L"" : generic.substr(last + 1);
+        generic_varies.push_back(variance == L"out" || variance == L"in");
+      }
       is_interface = is_inf;
       is_public = is_pub;
       is_virtual = is_vrtl;
@@ -771,6 +809,9 @@ namespace backend {
       interface_ids = lib_klass->GetInterfaceIds();
       parent_name = lib_klass->GetParentName();
       interface_names = lib_klass->GetInterfaceNames();
+      for(LibraryClass* generic : lib_klass->GetGenericClasses()) {
+        generic_varies.push_back(generic->GetVariance() != frontend::GENERIC_INVARIANT);
+      }
       is_interface = lib_klass->IsInterface();
       is_public = lib_klass->IsPublic();
       is_virtual = lib_klass->IsVirtual();
@@ -792,6 +833,20 @@ namespace backend {
 
       file_name = lib_klass->GetFileName();
       is_lib = true;
+    }
+
+    // the type of an instance within the class: 'Collection.Vector<o.$0,>' (IntermediateEmitter::VaryingParameters
+    // says why an 'out' or 'in' parameter is '?')
+    std::wstring GetSelfTypeName() const {
+      std::wstring type_name = name;
+      if(!generic_varies.empty()) {
+        type_name += L'<';
+        for(size_t i = 0; i < generic_varies.size(); ++i) {
+          type_name += generic_varies[i] ? L"o.?," : L"o.$" + std::to_wstring(i) + L',';
+        }
+        type_name += L'>';
+      }
+      return type_name;
     }
 
     ~IntermediateClass() {
@@ -887,7 +942,7 @@ namespace backend {
       closure_entries[dclrs] = std::pair<std::wstring, int>(mthd_name, mthd_id);
     }
 
-    void Write(bool emit_lib, OutputStream& out_stream);
+    void Write(bool emit_lib, ClassIds* class_ids, OutputStream& out_stream);
 
     void Debug() {
       GetLogger() << L"=========================================================" << std::endl;

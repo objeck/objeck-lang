@@ -1,0 +1,14 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: 'using enumerate' takes no settings
+#~
+The file ends in the middle of an 'infer'.
+~#
+use System.AI;
+
+model Coin() ~ Bool {
+	return true;
+}
+
+class BadModelTruncated {
+	function : Main(args : String[]) ~ Nil {
+		p := infer Coin() using enumerate(1, 2) ??

@@ -49,6 +49,73 @@ class OpenAIParseTest {
     return err <> Nil & err->Find(text) > -1;
   }
 
+  # offline: the key is a dummy and nothing is sent. A reply is struck of the key its own request
+  # carried as it arrives, so nothing is kept for another request to evict or to race on
+  function : TestStruckReplies() ~ Nil {
+    key := "sk-first-3Kd9q4";
+    body := "{\"error\":{\"message\":\"refused {$key}\",\"code\":\"{$key}\"}}";
+    reply := Web.HTTP.Response->New(body->ToByteArray(), 401, "application/json");
+    EndPoint->HttpFailed(EndPoint->StruckReply(reply, "/responses", key));
+    message := EndPoint->GetLastError();
+    Check("a key in an error reply is struck", message <> Nil & message->Find(key) < 0 & message->Find("[redacted]") > -1);
+    code := EndPoint->GetLastErrorCode();
+    Check("also when it comes back as the error's code", code <> Nil & code->Find(key) < 0);
+
+    page := "proxy says {$key}";
+    struck := EndPoint->StruckReply(Web.HTTP.Response->New(page->ToByteArray(), 200, "text/html"), "/responses", key);
+    Check("a page that is not JSON is struck too", EndPoint->ResponseText(struck)->Find(key) < 0);
+
+    worked := "{\"text\":\"{$key}\"}";
+    kept := EndPoint->StruckReply(Web.HTTP.Response->New(worked->ToByteArray(), 200, "application/json"), "/responses", key);
+    Check("a reply that worked is left as it came", EndPoint->ResponseText(kept)->Equals(worked));
+    nulled := "{\"error\":null,\"text\":\"{$key}\"}";
+    kept := EndPoint->StruckReply(Web.HTTP.Response->New(nulled->ToByteArray(), 200, "application/json"), "/responses", key);
+    Check("also one that says its error is null", EndPoint->ResponseText(kept)->Equals(nulled));
+
+    data := "config {$key}";
+    file := EndPoint->StruckReply(Web.HTTP.Response->New(data->ToByteArray(), 200, "text/plain"), "/files/file-1/content", key);
+    Check("a file's bytes are left as they came", EndPoint->ResponseText(file)->Equals(data));
+    speech := EndPoint->StruckReply(Web.HTTP.Response->New(data->ToByteArray(), 200, "audio/mpeg"), "/audio/speech", key);
+    Check("so is speech", EndPoint->ResponseText(speech)->Equals(data));
+    failed := EndPoint->StruckReply(Web.HTTP.Response->New(data->ToByteArray(), 404, "text/plain"), "/files/file-1/content", key);
+    Check("a failed download is still struck", EndPoint->ResponseText(failed)->Find(key) < 0);
+  }
+
+  # the position of an annotation is a whole number from 0 up, or null (as every other optional member says nothing)
+  function : TestAnnotationPositions() ~ Nil {
+    shape := "{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'Hello','annotations':[{'type':'url_citation','url':'https://x.example/','title':'t',POS}]}]}]}";
+    Check("positions that are null are none", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':null,'end_index':null"))) <> Nil);
+    Check("one null, one whole", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':null,'end_index':3"))) <> Nil);
+    Check("positions that are whole", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':0,'end_index':3"))) <> Nil);
+    Check("a position with a fraction", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':0.5,'end_index':3"))) = Nil);
+    Check("a position below 0", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':-1,'end_index':3"))) = Nil);
+    Check("a position that is text", Response->ParseResponse(Q(shape->ReplaceAll("POS", "'start_index':'0','end_index':3"))) = Nil);
+  }
+
+  # a finished reply with a piece that cannot be read is not whole
+  function : TestTornOutput() ~ Nil {
+    part := Q("{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':{}}]}]}");
+    Check("a text that is not a string fails the reply", Response->ParseResponse(part) = Nil);
+    item := Q("{'status':'completed','output':[{'type':'message','content':'Hello'}]}");
+    Check("so does content that is not a list", Response->ParseResponse(item) = Nil);
+    bare := Q("{'status':'completed','output':[7]}");
+    Check("and an item that is not an object", Response->ParseResponse(bare) = Nil);
+    call := Q("{'status':'completed','output':[{'type':'function_call','call_id':'c1','name':'f'}]}");
+    Check("and a function call with no arguments", Response->ParseResponse(call) = Nil);
+    number := Q("{'status':'completed','output':[{'type':'function_call','call_id':'c1','name':'f','arguments':123}]}");
+    Check("and arguments that are a number", Response->ParseResponse(number) = Nil);
+    said := Q("{'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':true}]}]}");
+    Check("and a text that is true", Response->ParseResponse(said) = Nil);
+    torn := Q("{'status':'completed','output':[{'type':'function_call','call_id':'c1','name':'f','arguments':'{'}]}");
+    Check("and arguments that were not finished", Response->ParseResponse(torn) = Nil);
+    nameless := Q("{'status':'completed','output':[{'type':'function_call','call_id':'','name':'f','arguments':'{}'}]}");
+    Check("and a call with an empty id", Response->ParseResponse(nameless) = Nil);
+    short := Q("{'status':'incomplete','output':[{'type':'function_call','call_id':'c1','name':'f','arguments':'{'}]}");
+    Check("a reply cut short keeps the arguments that arrived", Response->ParseResponse(short) <> Nil);
+    bits := Q("{'status':'completed','output':[{'type':'web_search_call','id':'ws_1'},{'type':'reasoning','summary':[]}]}");
+    Check("an item with no content still reads", Response->ParseResponse(bits) <> Nil);
+  }
+
   function : Main(args : String[]) ~ Nil {
     @failures := 0;
 
@@ -222,6 +289,132 @@ class OpenAIParseTest {
     Check("a stray closing brace is Nil", ToolArguments("{\"a\":1}}") = Nil);
 
     TestStrictArguments();
+    TestStruckReplies();
+    TestUploadReplies();
+    TestTornOutput();
+    TestAnnotationPositions();
+    TestMembers();
+    TestCalls();
+    TestTolerated();
+  }
+
+  # an upload's reply is struck of its key even when it worked
+  function : TestUploadReplies() ~ Nil {
+    key := "sk-first-3Kd9q4";
+    paths := ["/files", "/images/edits", "/audio/transcriptions"];
+    body := "{\"data\":[{\"url\":\"https://example.com/i?key={$key}\"}],\"text\":\"{$key}\"}";
+    each(i : paths) {
+      path := paths[i];
+      reply := EndPoint->StruckReply(Web.HTTP.Response->New(body->ToByteArray(), 200, "application/json"), path, key);
+      text := EndPoint->ResponseText(reply);
+      Check("a successful {$path} reply is struck of the key", text->Find(key) < 0 & text->Find("[redacted]") > -1);
+    };
+
+    words := "{\"text\":\"open lm-studio\"}";
+    reply := EndPoint->StruckReply(Web.HTTP.Response->New(words->ToByteArray(), 200, "application/json"), "/audio/transcriptions", "lm-studio");
+    Check("a short stand-in key leaves a transcript as it was said", EndPoint->ResponseText(reply)->Equals(words));
+  }
+
+  # whether a response body reads
+  function : Reads(body : String) ~ Bool {
+    return Response->IsWholeOutput(JsonParser->TextToElement(Q(body)));
+  }
+
+  function : Refused(name : String, body : String) ~ Nil {
+    Check("refused: {$name}", <>Reads(body));
+  }
+
+  # a finished reply with these output items
+  function : Item(item : String) ~ String {
+    return "{'status':'completed','output':[%]}"->ReplaceAll("%", item);
+  }
+
+  # a finished reply with this content part
+  function : Part(part : String) ~ String {
+    return Item("{'type':'message','content':[%]}"->ReplaceAll("%", part));
+  }
+
+  function : TestMembers() ~ Nil {
+    "Members of the wrong kind"->PrintLine();
+
+    Refused("a status that is a number", "{'status':1,'output':[]}");
+    Refused("an id that is a number", "{'id':123,'output':[]}");
+    Refused("an object that is true", "{'object':true,'output':[]}");
+    Refused("a model that is an object", "{'model':{},'output':[]}");
+    Refused("a previous response that is a number", "{'previous_response_id':1,'output':[]}");
+    Refused("a time that is text", "{'created_at':'123','output':[]}");
+    Refused("an output that is not a list", "{'output':'x'}");
+    Refused("an error code that is an object", "{'error':{'code':{}},'output':[]}");
+    Refused("an error message that is a number", "{'error':{'message':5},'output':[]}");
+    Refused("details that are text", "{'incomplete_details':'x','output':[]}");
+    Refused("a reason that is an object", "{'incomplete_details':{'reason':{}},'output':[]}");
+    Refused("a conversation that is a number", "{'conversation':7,'output':[]}");
+    Refused("a conversation ID that is an object", "{'conversation':{'id':{}},'output':[]}");
+    Refused("a usage that is a list", "{'usage':[],'output':[]}");
+    Refused("a count that is text", "{'usage':{'input_tokens':'1'},'output':[]}");
+    Refused("details of a count that are a number", "{'usage':{'output_tokens_details':3},'output':[]}");
+    Refused("a cached count that is text", "{'usage':{'input_tokens_details':{'cached_tokens':'1'}},'output':[]}");
+
+    Refused("an item type that is a number", Item("{'type':17}"));
+    Refused("an empty item type", Item("{'type':''}"));
+    Refused("an item ID that is a number", Item("{'type':'web_search_call','id':5}"));
+    Refused("an item status that is an object", Item("{'type':'web_search_call','status':{}}"));
+    Refused("a role that is a number", Item("{'type':'message','role':5,'content':[]}"));
+    Refused("a server label that is a number", Item("{'type':'mcp_call','server_label':5}"));
+    Refused("MCP arguments that are a number", Item("{'type':'mcp_call','arguments':5}"));
+    Refused("a part type that is a number", Part("{'type':5}"));
+    Refused("a text that is an object in an unknown part", Part("{'type':'new_part','text':{}}"));
+    Refused("a summary text that is a number", Item("{'type':'reasoning','summary':[{'type':'new_part','text':1}]}"));
+    Refused("annotations that are an object", Part("{'type':'output_text','text':'a','annotations':{}}"));
+    Refused("an annotation that is a number", Part("{'type':'output_text','text':'a','annotations':[7,{}]}"));
+    Refused("an annotation URL that is a number", Part("{'type':'output_text','text':'a','annotations':[{'type':'url_citation','url':5}]}"));
+    Refused("an annotation position that is text", Part("{'type':'output_text','text':'a','annotations':[{'type':'url_citation','start_index':'1'}]}"));
+  }
+
+  function : TestCalls() ~ Nil {
+    "Calls that cannot be run or answered"->PrintLine();
+
+    Refused("function arguments with more after them", Item("{'type':'function_call','call_id':'c','name':'f','arguments':'{} x'}"));
+    Refused("function arguments with a trailing comma", Item("{'type':'function_call','call_id':'c','name':'f','arguments':'{^'a^':1,}'}"));
+    Refused("two calls with one call ID", Item("{'type':'function_call','call_id':'c','name':'f','arguments':'{}'},{'type':'function_call','call_id':'c','name':'g','arguments':'{}'}"));
+    Refused("a custom call with no call ID", Item("{'type':'custom_tool_call','name':'f','input':'x'}"));
+    Refused("a custom call with no name", Item("{'type':'custom_tool_call','call_id':'c','input':'x'}"));
+    Refused("a custom call with no input", Item("{'type':'custom_tool_call','call_id':'c','name':'f'}"));
+    Refused("an approval request with no ID", Item("{'type':'mcp_approval_request','name':'f','arguments':'{}'}"));
+    Refused("an approval request with no name", Item("{'type':'mcp_approval_request','id':'a','arguments':'{}'}"));
+    Refused("an approval request whose arguments are a number", Item("{'type':'mcp_approval_request','id':'a','name':'f','arguments':1}"));
+    Refused("a computer call with no call ID", Item("{'type':'computer_call','action':{'type':'screenshot'}}"));
+    Refused("a computer call with nothing to do", Item("{'type':'computer_call','call_id':'c'}"));
+    Refused("a computer action that is text", Item("{'type':'computer_call','call_id':'c','action':'click'}"));
+    Refused("a shell call with no action", Item("{'type':'shell_call','call_id':'c'}"));
+    Refused("a local shell call with no call ID", Item("{'type':'local_shell_call','action':{}}"));
+    Refused("a patch call with no operation", Item("{'type':'apply_patch_call','call_id':'c'}"));
+  }
+
+  # what a provider or a compatible server may rightly send
+  function : TestTolerated() ~ Nil {
+    "Replies that still read"->PrintLine();
+
+    nulls := "{'id':null,'object':null,'model':null,'status':null,'created_at':null,'error':null,'incomplete_details':null,'conversation':null,'usage':null,'previous_response_id':null,'output':[]}";
+    Check("members that are null", Reads(nulls));
+    Check("a time with a fraction", Reads("{'created_at':1741476542.0,'output':[]}"));
+    Check("a conversation named by its ID alone", Reads("{'conversation':'conv_1','output':[]}"));
+    named := Response->ParseResponse(Q("{'conversation':'conv_1','output':[]}"));
+    Check("and that ID is read", named <> Nil & Same(named->GetConversationId(), "conv_1"));
+    Check("an error code that is a number", Reads("{'status':'failed','error':{'code':500,'message':'x'},'output':[]}"));
+    Check("a tool search, whose arguments are an object", Reads(Item("{'type':'tool_search_call','call_id':null,'arguments':{'paths':[]},'status':'completed'}")));
+    Check("reasoning with no summary", Reads(Item("{'type':'reasoning','id':'rs_1'}")));
+    Check("an item type that is new", Reads(Item("{'type':'new_call','id':'n_1'}")));
+    Check("a part type that is new", Reads(Part("{'type':'new_part'}")));
+    summary := Response->ParseResponse(Q(Item("{'type':'reasoning','summary':[{'type':'new_part','text':null}]}")));
+    Check("a new summary part with a null text is left out", summary <> Nil & summary->GetOutputs()->Get(0)->GetSummaries()->Size() = 0);
+    Check("a citation with a null title", Reads(Part("{'type':'output_text','text':'a','annotations':[{'type':'url_citation','url':'u','title':null,'start_index':0,'end_index':1}]}")));
+    Check("a custom call with an empty input", Reads(Item("{'type':'custom_tool_call','call_id':'c','name':'f','input':''}")));
+    Check("a computer call with a list of actions", Reads(Item("{'type':'computer_call','call_id':'c','actions':[{'type':'screenshot'}]}")));
+    Check("shell and patch calls", Reads(Item("{'type':'shell_call','call_id':'c','action':{'commands':['ls']}},{'type':'apply_patch_call','call_id':'d','operation':{'type':'delete_file'}}")));
+    Check("two calls with their own IDs", Reads(Item("{'type':'function_call','call_id':'c','name':'f','arguments':'{}'},{'type':'custom_tool_call','call_id':'d','name':'g','input':'x'}")));
+    Check("a cut reply with a call still short of its action", Reads("{'status':'incomplete','output':[{'type':'shell_call','call_id':'c'}]}"));
+    Check("null token details", Reads("{'usage':{'input_tokens':1,'output_tokens':2,'total_tokens':3,'input_tokens_details':null,'cost':0.5},'output':[]}"));
   }
 
   # test text with ' for a double quote and ^ for a backslash
@@ -251,7 +444,6 @@ class OpenAIParseTest {
       " {'a' : { 'b' : [ 1 , 2 , { 'c' : null } ] , 'd' : true , 'e' : false } } ",
       "{'s':'q^' b^^ s^/ ^b^f^n^r^t ^u00e9 ^uD83D^uDE00 ^u00Af'}",
       "{'n':[0,-0,1e5,1E+5,-1.5e-3,10,0.5,123456789012345678901234567890,2e-7,0e0]}",
-      "{'a':1,'a':2}",
       "{'':{},'e':[],'x':[[],{}]}",
       "{'a':[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"];
     each(i : valid) {
@@ -270,7 +462,8 @@ class OpenAIParseTest {
       "{'a':Infinity}", "{a:1}", "{'a' 1}", "{'a'::1}", "{'a':}", "{'a'}", "{1:2}", "{'a':'x^q'}",
       "{'a':'^u12G4'}", "{'a':'^u12'}", "{'a':'x}", "{'a':'x^'}", "{'a':1]", "{'a':[1}}", "{'a':[1]",
       "{'a':{'b':1}", "{'a':1}x", "{'a':1},", "x{'a':1}", "{'a':'tab\traw'}", "{'a':'line\nraw'}",
-      "{'a':undefined}", "{'a':1;'b':2}", "{'a':[1,2}]}", "{'a':'b' 'c':'d'}", "{'a':true false}"];
+      "{'a':undefined}", "{'a':1;'b':2}", "{'a':[1,2}]}", "{'a':'b' 'c':'d'}", "{'a':true false}",
+      "{'a':1,'a':2}", "{'a':{'b':1,'b':1}}", "{'a':[{'b':1,'b':2}]}", "{'a':1,'^u0061':2}", "{'ab':1,'a^u0062':2}"];
     each(i : invalid) {
       text := Q(invalid[i]);
       Check("invalid: {$text}", ToolArguments(text) = Nil);
@@ -313,7 +506,7 @@ class OpenAIParseTest {
     Check("an error body sets the last error", HasError("Incorrect API key provided"));
     EndPoint->SetLastError(Nil);
     Check("a body without data yields Nil", Embedding->ParseEmbedding("{\"object\":\"list\"}") = Nil);
-    Check("a body without data sets the last error", HasError("no embedding"));
+    Check("a body without data sets the last error", HasError("data"));
   }
 
   function : TestImages() ~ Nil {
@@ -359,7 +552,7 @@ class OpenAIParseTest {
     Check("an error body yields Nil", API.OpenAI.File->ParseFileList(ErrorBody(), "sk-test") = Nil);
     Check("an error body sets the last error", HasError("Incorrect API key provided"));
     files := API.OpenAI.File->ParseFileList("{\"object\":\"list\"}", "sk-test");
-    Check("a listing without data is empty", files <> Nil & files->Size() = 0);
+    Check("a listing without data is refused, not read as an empty one", files = Nil & HasError("data"));
   }
 
   function : TestModeration() ~ Nil {

@@ -1,4 +1,5 @@
 # EXTRA_LIBS: ollama,net,json,cipher,misc
+# TIMEOUT: 180
 #~
 API.Ollama over the wire, against a mock on loopback that speaks Ollama's shapes over
 http and https (no model, no key, no network beyond the machine). The mock is written
@@ -54,6 +55,36 @@ class Mock {
 	@hold : static : Bool;
 	# milliseconds the connection of the reply being written stays open before the mock closes it
 	@linger_ms : static : Int;
+	# the lines served to a request for the model "scripted"
+	@script : static : Vector<String>;
+	# a blob upload is refused, quoting the key percent-encoded
+	@refuse_blob : static : Bool;
+	# a blob upload is accepted, and the reply to it ends before all of its bytes
+	@cut_blob : static : Bool;
+	# a blob upload is answered with a success status and an error
+	@error_blob : static : Bool;
+
+	function : Script(lines : String[]) ~ Nil {
+		@script := Vector->New()<String>;
+		each(line in lines) {
+			@script->AddBack(line);
+		};
+	}
+
+	function : CutBlob(cut : Bool) ~ Nil {
+		@cut_blob := cut;
+		@blob_held := false;
+	}
+
+	function : ErrorBlob(error : Bool) ~ Nil {
+		@error_blob := error;
+		@blob_held := false;
+	}
+
+	function : RefuseBlob(refuse : Bool) ~ Nil {
+		@refuse_blob := refuse;
+		@blob_held := false;
+	}
 
 	function : Reset() ~ Nil {
 		@requests := Vector->New()<Seen>;
@@ -129,7 +160,13 @@ class Mock {
 		text := String->New(body);
 		streamed := text->Find("\"stream\":true") > -1;
 
-		if(path->Equals("/api/chat")) {
+		if(text->Find("\"model\":\"scripted\"") > -1) {
+			Chunked(output, @script, 4096, true);
+		}
+		else if(path->Equals("/api/create") & text->Find("\"model\":\"pulls-base") > -1) {
+			PullsBase(text->Find("\"model\":\"pulls-base-fails\"") > -1, text->Find("\"model\":\"pulls-base-ends\"") > -1, output);
+		}
+		else if(path->Equals("/api/chat")) {
 			Chat(text, streamed, output, auth);
 		}
 		else if(path->Equals("/api/generate")) {
@@ -161,6 +198,18 @@ class Mock {
 			if(text->Find("\"voice\":\"nobody\"") > -1) {
 				Whole(output, "400 Bad Request", "{\"error\":{\"message\":\"unknown voice; available: default\",\"type\":\"invalid_request_error\"}}");
 			}
+			else if(text->Find("\"voice\":\"said-error\"") > -1) {
+				Whole(output, "200 OK", "{\"error\":\"the voice broke\"}");
+			}
+			else if(text->Find("\"voice\":\"said-late\"") > -1) {
+				Send(output, "200 OK", "audio/wav", " \r\n{\"error\":\"speech failed\"}"->ToByteArray(), "");
+			}
+			else if(text->Find("\"voice\":\"said-quiet\"") > -1) {
+				Send(output, "200 OK", "audio/wav", "{\"status\":\"queued\"}"->ToByteArray(), "");
+			}
+			else if(text->Find("\"voice\":\"said-json\"") > -1) {
+				Whole(output, "200 OK", "{\"status\":\"queued\"}");
+			}
 			else {
 				audio := [82, 73, 70, 70, 0, 1, 255, 0];
 				bytes := Byte->New[audio->Size()];
@@ -171,7 +220,16 @@ class Mock {
 			};
 		}
 		else if(path->Equals("/v1/audio/transcriptions")) {
-			if(text->Find("name=\"response_format\"\r\n\r\ntext") > -1) {
+			if(text->Find("name=\"model\"\r\n\r\necho") > -1) {
+				Echo(text, output, auth);
+			}
+			else if(text->Find("name=\"model\"\r\n\r\ntwice") > -1) {
+				Send(output, "200 OK", "text/plain", "{\"error\":\"lost\",\"id\":\"a\",\"id\":\"b\"}"->ToByteArray(), "");
+			}
+			else if(text->Find("name=\"model\"\r\n\r\nbroken") > -1) {
+				Send(output, "200 OK", "application/json", "{\"error\":\"transcription failed\"}"->ToByteArray(), "");
+			}
+			else if(text->Find("name=\"response_format\"\r\n\r\ntext") > -1) {
 				Send(output, "200 OK", "text/plain", "plain words"->ToByteArray(), "");
 			}
 			else {
@@ -207,6 +265,29 @@ class Mock {
 			# the success line whole, then the connection ends inside the next line
 			CutInsideLine(output, "{\"status\":\"success\"}\n{\"status\":\"veri");
 		}
+		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-then-quiet\"") > -1) {
+			# no length and no chunks, so the body runs to the close; the connection stays
+			# open and quiet for 6 s after the success line
+			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"status\":\"success\"}\n");
+			@linger_ms := 6000;
+		}
+		else if(path->Equals("/api/pull") & (text->Find("\"model\":\"success-then-pings\"") > -1 | text->Find("\"model\":\"success-then-pings-end\"") > -1)) {
+			# the success line, then blank lines for 6 s, and then the connection closes with no last
+			# chunk ("success-then-pings") or the last chunk comes ("success-then-pings-end")
+			reply := ByteBuffer->New();
+			Append(reply, Head());
+			Chunk(reply, "{\"status\":\"success\"}\n"->ToByteArray());
+			Write(output, reply);
+			each(i : 12) {
+				System.Concurrency.Thread->Sleep(500);
+				ping := ByteBuffer->New();
+				Chunk(ping, "\n"->ToByteArray());
+				Write(output, ping);
+			};
+			if(text->Find("pings-end") > -1) {
+				Put(output, "0\r\n\r\n");
+			};
+		}
 		else if(path->Equals("/api/pull") & text->Find("\"model\":\"success-cut\"") > -1) {
 			CutInsideLine(output, "{\"status\":\"pulling manifest\"}\n{\"status\":\"success\"}");
 		}
@@ -218,6 +299,13 @@ class Mock {
 			}
 			else if(text->Find("\"model\":\"leaky\"") > -1) {
 				lines->AddBack("{\"error\":\"pull denied for " + (auth ?? "none") + "\"}");
+			}
+			else if(text->Find("\"model\":\"leaky-status\"") > -1) {
+				lines->AddBack("{\"status\":\"denied " + (auth ?? "none") + "\"}");
+			}
+			else if(text->Find("\"model\":\"status-is-key\"") > -1) {
+				lines->AddBack("{\"status\":7291}");
+				lines->AddBack("{\"status\":\"success\"}");
 			}
 			else if(text->Find("\"model\":\"success-then-error\"") > -1) {
 				lines->AddBack("{\"status\":\"success\"}");
@@ -240,16 +328,29 @@ class Mock {
 			Chunked(output, lines, 4096, true);
 		}
 		else if(path->Equals("/api/delete") | path->Equals("/api/copy")) {
-			Send(output, "200 OK", "text/plain", ""->ToByteArray(), "");
+			said := text->Find("error-200") > -1 ? "{\"error\":\"it was not done\"}" : "";
+			if(text->Find("error-null") > -1) {
+				said := "{\"error\":null}";
+			};
+			Send(output, "200 OK", "text/plain", said->ToByteArray(), "");
 		}
 		else if(path->StartsWith("/api/blobs/")) {
-			if(verb->Equals("HEAD")) {
+			if(@refuse_blob & verb->Equals("POST")) {
+				Whole(output, "403 Forbidden", "{\"error\":\"Rejected " + Encoded(auth) + "\"}");
+			}
+			else if(verb->Equals("HEAD")) {
 				if(@blob_held) {
 					Send(output, "200 OK", "text/plain", ""->ToByteArray(), "");
 				}
 				else {
 					Send(output, "404 Not Found", "text/plain", ""->ToByteArray(), "");
 				};
+			}
+			else if(@error_blob) {
+				Send(output, "201 Created", "application/json", "{\"error\":\"upload failed\"}"->ToByteArray(), "");
+			}
+			else if(@cut_blob) {
+				Put(output, "HTTP/1.1 201 Created\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc");
 			}
 			else {
 				@blob_held := true;
@@ -266,8 +367,32 @@ class Mock {
 		if(text->Find("\"model\":\"leaky\"") > -1) {
 			Whole(output, "401 Unauthorized", "{\"error\":{\"message\":\"invalid bearer token: " + (auth ?? "none") + "\",\"type\":\"auth\"}}");
 		}
+		else if(text->Find("\"model\":\"leaky-bom\"") > -1) {
+			# the key is changed before the answer, which starts with a byte order mark
+			EndPoint->SetApiKey("sk-dummy-changed-bom-51");
+			mark := String->New();
+			mark->Append(65279->As(Char));
+			Whole(output, "401 Unauthorized", mark + "{\"error\":\"rejected " + (auth ?? "none") + "\"}");
+		}
+		else if(text->Find("\"model\":\"nul-tail\"") > -1) {
+			# the key, then NUL bytes: a reply no reader takes, whatever is struck from it
+			bearer := auth ?? "Bearer 0";
+			said := "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"done\":true,\"status\":\"" +
+				bearer->SubString(7, bearer->Size() - 7) + "\"}";
+			bytes := said->ToByteArray();
+			padded := Byte->New[bytes->Size() + 8];
+			each(i : bytes) {
+				padded[i] := bytes[i];
+			};
+			Send(output, "200 OK", "application/json", padded, "");
+		}
 		else if(text->Find("\"model\":\"leaky-text\"") > -1) {
 			Whole(output, "401 Unauthorized", "{\"error\":\"rejected " + (auth ?? "none") + "\"}");
+		}
+		else if(text->Find("\"model\":\"leaky-bare\"") > -1) {
+			# no message, so the object is printed as it was sent, escapes and all
+			echoed := (auth ?? "none")->ReplaceAll("\\", "\\\\");
+			Whole(output, "401 Unauthorized", "{\"error\":{\"credential\":\"" + echoed + "\"}}");
 		}
 		else if(text->Find("\"model\":\"leaky-mid\"") > -1) {
 			lines := Vector->New()<String>;
@@ -275,8 +400,38 @@ class Mock {
 			lines->AddBack("{\"error\":\"upstream refused " + (auth ?? "none") + "\"}");
 			Chunked(output, lines, 4096, true);
 		}
+		else if(text->Find("\"model\":\"leaky-escaped\"") > -1) {
+			# the same, with a letter of the key written as a JSON escape
+			echoed := (auth ?? "none")->ReplaceAll("dummy", "\\u0064ummy");
+			Whole(output, "401 Unauthorized", "{\"error\":\"rejected " + echoed + "\"}");
+		}
+		else if(text->Find("\"model\":\"leaky-mid-escaped\"") > -1) {
+			echoed := (auth ?? "none")->ReplaceAll("dummy", "\\u0064ummy");
+			lines := Vector->New()<String>;
+			lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
+			lines->AddBack("{\"error\":{\"message\":\"upstream refused " + echoed + "\"}}");
+			Chunked(output, lines, 4096, true);
+		}
+		else if(text->Find("\"model\":\"leaky-coding\"") > -1) {
+			EndPoint->SetApiKey("sk-dummy-changed-while-waiting");
+			Send(output, "200 OK", "application/json", ""->ToByteArray(), "Transfer-Encoding: " + (auth ?? "none") + "\r\n");
+		}
+		else if(text->Find("\"model\":\"leaky-number\"") > -1) {
+			bearer := auth ?? "Bearer 0";
+			number := bearer->SubString(7, bearer->Size() - 7);
+			lines := Vector->New()<String>;
+			lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}");
+			lines->AddBack("{\"error\":{\"message\":" + number + "}}");
+			Chunked(output, lines, 4096, true);
+		}
 		else if(text->Find("\"model\":\"limited\"") > -1) {
 			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: 7\r\n");
+		}
+		else if(text->Find("\"model\":\"limited-twice\"") > -1) {
+			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: 2\r\nRetry-After: 7\r\n");
+		}
+		else if(text->Find("\"model\":\"limited-date\"") > -1) {
+			Send(output, "429 Too Many Requests", "application/json", "{\"error\":\"rate limit exceeded\"}"->ToByteArray(), "Retry-After: Wed, 21 Oct 2037 07:28:00 GMT\r\nRetry-After: 120\r\n");
 		}
 		else if(text->Find("\"model\":\"slow\"") > -1) {
 			System.Concurrency.Thread->Sleep(1500);
@@ -315,9 +470,51 @@ class Mock {
 			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {$declared}\r\nConnection: close\r\n\r\n{$body}");
 		}
 		else if(text->Find("\"model\":\"done-then-open\"") > -1) {
-			# the done line whole, then the connection stays open, quiet, for 6 s with no last chunk
+			# the done line whole and the last chunk with it, then the connection stays open, quiet, for 6 s:
+			# the body's end is known, so nothing is waited for
 			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n");
+			Put(output, "0\r\n\r\n");
 			@linger_ms := 6000;
+		}
+		else if(text->Find("\"model\":\"done-then-late\"") > -1 | text->Find("\"model\":\"done-then-lateerr\"") > -1 | text->Find("\"model\":\"done-then-slowcut\"") > -1) {
+			# the done line whole, then 2.6 s of silence, later than the two seconds this was once held
+			# to, and then the last chunk, or an error line and the last chunk, or the close
+			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n");
+			System.Concurrency.Thread->Sleep(2600);
+			if(text->Find("done-then-late\"") > -1) {
+				Put(output, "0\r\n\r\n");
+			}
+			else if(text->Find("done-then-lateerr") > -1) {
+				late := ByteBuffer->New();
+				Chunk(late, "{\"error\":\"late\"}\n"->ToByteArray());
+				Append(late, "0\r\n\r\n");
+				Write(output, late);
+			};
+			@linger_ms := 500;
+		}
+		else if(text->Find("\"model\":\"done-then-quiet\"") > -1) {
+			# the same, with no length or chunks: the body runs to the close
+			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n");
+			@linger_ms := 6000;
+		}
+		else if(text->Find("\"model\":\"done-then-error\"") > -1) {
+			# no length and no chunks, with an error after the line that ends the reply
+			Put(output, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":true}\n{\"error\":\"late\"}\n");
+		}
+		else if(text->Find("\"model\":\"done-then-lasterr\"") > -1 | text->Find("\"model\":\"done-then-lastok\"") > -1) {
+			# the done line, then a last line the body ends in the middle of: no line ending, in a
+			# chunked body that is whole otherwise. An error object there fails the reply; so does
+			# anything that is not on the list of what may follow a reply (a JSON line is not),
+			# and a comment does not
+			last := "{\"error\":\"late\"}";
+			if(text->Find("lastok") > -1) {
+				last := ": fine";
+			};
+			reply := ByteBuffer->New();
+			Append(reply, Head());
+			Chunk(reply, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":true}\n{$last}"->ToByteArray());
+			Append(reply, "0\r\n\r\n");
+			Write(output, reply);
 		}
 		else if(text->Find("\"model\":\"done-cut\"") > -1) {
 			CutInsideLine(output, "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}");
@@ -364,6 +561,37 @@ class Mock {
 			else if(text->Find("\"model\":\"garbage\"") > -1) {
 				lines->AddBack("<html>gateway</html>");
 			}
+			else if(text->Find("\"model\":\"odd-message\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":\"text\",\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-calls\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":{}},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-images\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"images\":\"x\"},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-name\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[null]},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-name-kind\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":7,\"arguments\":{}}}]},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-image-entry\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"images\":[null]},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-empty-name\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"\",\"arguments\":{}}}]},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-after-done\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"a\"},\"done\":true}");
+				lines->AddBack("{\"error\":\"late\"}");
+			}
+			else if(text->Find("\"model\":\"odd-content\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":7},\"done\":true}");
+			}
+			else if(text->Find("\"model\":\"odd-arguments\"") > -1) {
+				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"get_weather\",\"arguments\":[]}}]},\"done\":true}");
+			}
 			else if(text->Find("\"role\":\"tool\"") > -1) {
 				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"It is 18C.\"},\"done\":false}");
 				lines->AddBack("{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}");
@@ -378,6 +606,54 @@ class Mock {
 			};
 			Chunked(output, lines, 17, complete);
 		};
+	}
+
+	# the key a request carried, its hyphens written as percent escapes
+	function : Encoded(auth : String) ~ String {
+		bearer := auth ?? "Bearer none";
+		return bearer->SubString(7, bearer->Size() - 7)->ReplaceAll("-", "%2D");
+	}
+
+	# a gateway that quotes the key in an accepted transcription
+	function : Echo(text : String, output : System.IO.OutputStream, auth : String) ~ Nil {
+		bearer := auth ?? "Bearer none";
+		key := bearer->SubString(7, bearer->Size() - 7);
+		if(text->Find("name=\"model\"\r\n\r\necho-encoded") > -1) {
+			Whole(output, "200 OK", "{\"text\":\"heard " + Encoded(auth) + "\"}");
+		}
+		else if(text->Find("name=\"response_format\"\r\n\r\ntext") > -1) {
+			said := "heard " + key;
+			Send(output, "200 OK", "text/plain", said->ToByteArray(), "");
+		}
+		else {
+			Whole(output, "200 OK", "{\"text\":\"heard " + key + "\",\"segments\":[{\"id\":0,\"text\":\"" + key + "\"}]}");
+		};
+	}
+
+	# a create whose base the server pulls first: that pull reports its own success, and
+	# the create goes on, here after longer than a finished operation is waited for
+	function : PullsBase(fails : Bool, ends : Bool, output : System.IO.OutputStream) ~ Nil {
+		first := ByteBuffer->New();
+		Append(first, Head());
+		Chunk(first, "{\"status\":\"pulling manifest\"}\n{\"status\":\"success\"}\n"->ToByteArray());
+		Write(output, first);
+		if(ends) {
+			# the body ends whole right after the pull, with no create after it
+			last := ByteBuffer->New();
+			Append(last, "0\r\n\r\n");
+			Write(output, last);
+			return;
+		};
+		System.Concurrency.Thread->Sleep(3000);
+		rest := ByteBuffer->New();
+		if(fails) {
+			Chunk(rest, "{\"error\":\"quantizing the model failed\"}\n"->ToByteArray());
+		}
+		else {
+			Chunk(rest, "{\"status\":\"quantizing F16 model to Q4_K_M\",\"digest\":\"0\",\"total\":10,\"completed\":5}\n{\"status\":\"success\"}\n"->ToByteArray());
+		};
+		Append(rest, "0\r\n\r\n");
+		Write(output, rest);
 	}
 
 	# one chunk that stops inside a line, and no last chunk
@@ -650,6 +926,10 @@ class OllamaHttpTest {
 		TestAudio();
 		TestCloud();
 		TestModels();
+		TestReplyShapes();
+		TestReplyAllowances();
+		TestProgressShapes();
+		TestEchoedKey();
 		TestTimeout();
 		TestOpenAfterDone();
 
@@ -774,12 +1054,108 @@ class OllamaHttpTest {
 		error := EndPoint->GetLastError();
 		Check("is the server's error without the key", Has(error, "pull denied for") & error->Find(key) < 0 & Has(error, "[redacted]"));
 
+		EndPoint->SetApiKey("sk-dummy\\back-4242");
+		chat := Chat->New("leaky-bare", false);
+		Check("an error with no message: the call fails", chat->Send("hi") = Nil);
+		error := EndPoint->GetLastError();
+		Check("without the escaped key", error <> Nil & error->Find("back-4242") < 0 & Has(error, "[redacted]"));
+
 		# a key that was rotated is still not kept
 		EndPoint->SetApiKey("sk-dummy-rotated-7");
 		chat := Chat->New("leaky", false);
 		chat->Send("hi");
 		error := EndPoint->GetLastError();
 		Check("the key now in use is redacted", error <> Nil & error->Find("sk-dummy-rotated-7") < 0 & Has(error, "[redacted]"));
+
+		# the key in use is struck even before any request has carried it
+		EndPoint->SetApiKey("sk-dummy-unsent-99");
+		EndPoint->SetLastError("echo sk-dummy-unsent-99");
+		Check("a key not yet sent is redacted", EndPoint->GetLastError()->Find("unsent-99") < 0);
+
+		# a key replaced while a reply is still to be read is struck from it: each request
+		# strikes its own
+		EndPoint->SetApiKey("sk-dummy-replaced-31");
+		chat := Chat->New("leaky-mid", false);
+		stream := chat->Stream("hi");
+		EndPoint->SetApiKey("sk-dummy-after-32");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("a reply loses the key its request carried", Has(error, "upstream refused") & error->Find("replaced-31") < 0 & Has(error, "[redacted]"));
+
+		EndPoint->SetApiKey("sk-dummy-replaced-33");
+		progress := Model->PullStream("leaky");
+		EndPoint->SetApiKey("sk-dummy-after-34");
+		while(progress <> Nil & progress->HasNext()) {
+			progress->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("and so does a pull's", Has(error, "pull denied for") & error->Find("replaced-33") < 0 & Has(error, "[redacted]"));
+
+		# a connection's own error quotes a header the server sent, here one that echoes the key.
+		# The mock changes the key before it answers, as a program might while a request waits
+		EndPoint->SetApiKey("sk-dummy-coding-41");
+		chat := Chat->New("leaky-coding", false);
+		stream := chat->Stream("hi");
+		error := EndPoint->GetLastError();
+		Check("a stream that cannot open loses its request's key", stream = Nil & Has(error, "Transfer-Encoding") & error->Find("coding-41") < 0);
+
+		EndPoint->SetApiKey("sk-dummy-coding-43");
+		chat := Chat->New("leaky-coding", false);
+		reply := chat->Send("hi");
+		error := EndPoint->GetLastError();
+		Check("and so does a plain request", reply = Nil & error <> Nil & error->Find("coding-43") < 0);
+
+		# a status that echoes a short key, from a request made before the key changed
+		EndPoint->SetApiKey("secret");
+		progress := Model->PullStream("leaky-status");
+		EndPoint->SetApiKey("sk-dummy-after-45");
+		while(progress <> Nil & progress->HasNext()) {
+			progress->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("a short key is struck from a status", Has(error, "status: denied") & error->Find("secret") < 0);
+
+		# a key made of digits that comes back as a number
+		EndPoint->SetApiKey("12345678");
+		chat := Chat->New("leaky-number", false);
+		stream := chat->Stream("hi");
+		EndPoint->SetApiKey("sk-dummy-after-47");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("a key of digits is struck from a number", error <> Nil & error->Find("12345678") < 0 & Has(error, "[redacted]"));
+
+		# a status that is a number stays one that is refused when the number is the key
+		EndPoint->SetApiKey("7291");
+		Check("a status that is the key as a number fails the pull", <>Model->Pull("status-is-key"));
+		Check("without the key", EndPoint->GetLastError()->Find("7291") < 0);
+		EndPoint->SetApiKey("sk-dummy-after-47");
+
+		# however the server spells the key: a JSON escape for one of its letters
+		EndPoint->SetApiKey("sk-dummy-escaped-35");
+		chat := Chat->New("leaky-mid-escaped", false);
+		stream := chat->Stream("hi");
+		EndPoint->SetApiKey("sk-dummy-after-36");
+		while(stream <> Nil & stream->HasNext()) {
+			stream->Next();
+		};
+		error := EndPoint->GetLastError();
+		Check("an escaped key is struck from a stream's error", Has(error, "upstream refused") & error->Find("escaped-35") < 0 & Has(error, "[redacted]"));
+
+		EndPoint->SetApiKey("sk-dummy-escaped-37");
+		chat := Chat->New("leaky-escaped", false);
+		chat->Send("hi");
+		error := EndPoint->GetLastError();
+		Check("and from a refused request", Has(error, "rejected") & error->Find("escaped-37") < 0 & Has(error, "[redacted]"));
+
+		# only what reports an error is rewritten: a key that is also a JSON word breaks nothing
+		EndPoint->SetApiKey("true");
+		chat := Chat->New("m", false);
+		reply := chat->Send("hi");
+		Check("a reply is left as it came", reply <> Nil);
 
 		# text that does not hold a key is kept as it is
 		EndPoint->SetLastError("rate limit exceeded");
@@ -937,11 +1313,34 @@ class OllamaHttpTest {
 		StreamFails("no-done", "ended before the reply was done");
 		StreamFails("cut", "ended before the reply was done");
 		StreamFails("garbage", "not JSON");
+		StreamFails("odd-message", "of the wrong kind");
+		StreamFails("odd-calls", "of the wrong kind");
+		StreamFails("odd-images", "of the wrong kind");
+		StreamFails("odd-name", "of the wrong kind");
+		StreamFails("odd-name-kind", "of the wrong kind");
+		StreamFails("odd-arguments", "of the wrong kind");
+		StreamFails("odd-image-entry", "of the wrong kind");
+		StreamFails("odd-content", "of the wrong kind");
+		StreamFails("odd-empty-name", "of the wrong kind");
+		StreamFails("odd-after-done", "after the end");
 		StreamFails("cut-line", "ended before the reply was done: the connection ended");
 		StreamFails("done-cut", "ended before the reply was done: the connection ended");
 		Check("a pull whose success line is cut off", <>Model->Pull("success-cut"));
+		EndPoint->SetCertificate(Nil);
+		EndPoint->SetHost(Local());
+		# over https: a filter on loopback plain http (AdGuard on a Windows dev box) holds the
+		# mock's connection for 30 s after the client has closed its own
+		EndPoint->SetHost(Secure());
+		EndPoint->SetCertificate(@cert);
+		StreamFails("long-line", "ended before the reply was done: a line of the body is longer than the limit");
+		# (over https too: these need the close to arrive within the tail limit)
 		# the line that ends the reply arrives whole, and the body is cut after it
 		StreamFails("done-then-cut", "ended before the reply was done: the connection ended");
+		StreamFails("done-then-lasterr", "error after the end of the reply");
+		chat := Chat->New("done-then-lastok", false);
+		stream := chat->Stream("hi");
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("a last line that is a comment, with no line ending: a reply", reply <> Nil & Same(reply->GetText(), "Hel"));
 		StreamFails("done-then-short", "ended before the reply was done: the connection ended");
 		EndPoint->SetLastError(Nil);
 		Check("a pull cut after its success line", <>Model->Pull("success-then-cut"));
@@ -952,13 +1351,6 @@ class OllamaHttpTest {
 		Check("a pull whose success line is followed by a line that is not JSON", <>Model->Pull("success-then-garbage"));
 		Check("a pull whose success line is followed by a cut line", <>Model->Pull("success-then-part"));
 
-		EndPoint->SetCertificate(Nil);
-		EndPoint->SetHost(Local());
-		# over https: a filter on loopback plain http (AdGuard on a Windows dev box) holds the
-		# mock's connection for 30 s after the client has closed its own
-		EndPoint->SetHost(Secure());
-		EndPoint->SetCertificate(@cert);
-		StreamFails("long-line", "ended before the reply was done: a line of the body is longer than the limit");
 		EndPoint->SetCertificate(Nil);
 		EndPoint->SetHost(Local());
 
@@ -978,6 +1370,15 @@ class OllamaHttpTest {
 		Check("429 without a stream", chat->Send("hi") = Nil & EndPoint->GetRetryAfter() = 7 & EndPoint->GetLastStatus() = 429);
 		Check("SetRetry(0, 0) sends once", Mock->Count() = before + 1);
 
+		# two Retry-After fields: the longer wait, so that a caller never comes back early
+		twice := Chat->New("limited-twice", false);
+		Check("429 with two waits, streamed", twice->Stream("hi") = Nil & EndPoint->GetRetryAfter() = 7);
+		Check("429 with two waits, without a stream", twice->Send("hi") = Nil & EndPoint->GetRetryAfter() = 7);
+		# a date beside a number: the number, and no part of the date
+		dated := Chat->New("limited-date", false);
+		Check("429 with a date and a wait, streamed", dated->Stream("hi") = Nil & EndPoint->GetRetryAfter() = 120);
+		Check("429 with a date and a wait, without a stream", dated->Send("hi") = Nil & EndPoint->GetRetryAfter() = 120);
+
 		chat := Chat->New("qwen3", false);
 		stream := chat->Stream("weather?");
 		if(stream <> Nil) {
@@ -992,8 +1393,8 @@ class OllamaHttpTest {
 	# connection at a time, so nothing comes after it
 	function : TestOpenAfterDone() ~ Nil {
 		"-- a stream kept open after its done line"->PrintLine();
-		# the body kept open after the done line: let go, and the reply kept (over https,
-		# as for long-line)
+		# the body whole after the done line (its last chunk sent), the connection kept open: the end
+		# is known, so the reply comes at once, kept (over https, as for long-line)
 		EndPoint->SetHost(Secure());
 		EndPoint->SetCertificate(@cert);
 		chat := Chat->New("done-then-open", false);
@@ -1001,8 +1402,84 @@ class OllamaHttpTest {
 		timer := System.Time.Timer->New(true);
 		reply := stream = Nil ? Nil : stream->GetReply();
 		Check("open after the done line: a reply", reply <> Nil & Same(reply->GetText(), "Hel"));
-		Check("open after the done line: let go", timer->GetElapsedTime() < 5.0);
+		Check("open after the done line: not waited for", timer->GetElapsedTime() < 3.0);
 		Check("open after the done line: the exchange is kept", chat->GetMessages()->Size() = 2);
+		System.Concurrency.Thread->Sleep(5500);
+
+		# the last chunk comes 2.6 s after the done line: waited for, and the reply kept
+		chat := Chat->New("done-then-late", false);
+		stream := chat->Stream("hi");
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("the last chunk 2.6 s late: a reply", reply <> Nil & Same(reply->GetText(), "Hel"));
+		Check("the last chunk 2.6 s late: waited for", timer->GetElapsedTime() > 2.0);
+		Check("the last chunk 2.6 s late: the exchange is kept", chat->GetMessages()->Size() = 2);
+		System.Concurrency.Thread->Sleep(1000);
+
+		# an error line 2.6 s after the done line is seen
+		EndPoint->SetLastError(Nil);
+		chat := Chat->New("done-then-lateerr", false);
+		stream := chat->Stream("hi");
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("an error line 2.6 s late: no reply", stream <> Nil & reply = Nil & timer->GetElapsedTime() > 2.0);
+		Check("an error line 2.6 s late: reported", Has(EndPoint->GetLastError(), "error after the end of the reply"));
+		Check("an error line 2.6 s late: the exchange is not kept", chat->GetMessages()->Size() = 0);
+		System.Concurrency.Thread->Sleep(1000);
+
+		# the connection closes 2.6 s after the done line with no last chunk: the cut is seen
+		EndPoint->SetLastError(Nil);
+		chat := Chat->New("done-then-slowcut", false);
+		stream := chat->Stream("hi");
+		timer := System.Time.Timer->New(true);
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("a cut 2.6 s late: no reply", stream <> Nil & reply = Nil & timer->GetElapsedTime() > 2.0);
+		Check("a cut 2.6 s late: reported", Has(EndPoint->GetLastError(), "ended before the reply was done: the connection ended"));
+		System.Concurrency.Thread->Sleep(1000);
+
+		# a caller that is slow between events still sees an error that follows success
+		progress := Model->PullStream("success-then-error");
+		while(progress <> Nil & progress->HasNext()) {
+			if(Same(progress->Next()->GetStatus(), "success")) {
+				System.Concurrency.Thread->Sleep(2500);
+			};
+		};
+		Check("an error after success, read late: no success", progress <> Nil & <>progress->IsSuccess());
+
+		# the mock is free again after each case's 6 s, so the next one is timed by itself
+		System.Concurrency.Thread->Sleep(1000);
+		timer := System.Time.Timer->New(true);
+		pulled := Model->Pull("success-then-quiet");
+		Check("an unframed pull that goes quiet after success: success", pulled);
+		Check("an unframed pull that goes quiet after success: let go", timer->GetElapsedTime() < 5.0);
+		System.Concurrency.Thread->Sleep(5000);
+
+		timer := System.Time.Timer->New(true);
+		chat := Chat->New("done-then-quiet", false);
+		stream := chat->Stream("hi");
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("an unframed reply that goes quiet after done: kept", reply <> Nil & Same(reply->GetText(), "Hel"));
+		Check("an unframed reply that goes quiet after done: let go", timer->GetElapsedTime() < 5.0);
+		System.Concurrency.Thread->Sleep(5000);
+
+		timer := System.Time.Timer->New(true);
+		pulled := Model->Pull("success-then-pings-end");
+		Check("a pull that reports success, then blank lines and the last chunk: success", pulled);
+		Check("a pull that reports success, then blank lines and the last chunk: waited for it", timer->GetElapsedTime() > 5.0);
+		System.Concurrency.Thread->Sleep(1000);
+
+		# blank lines, then the connection closes with no last chunk: not complete
+		EndPoint->SetLastError(Nil);
+		pulled := Model->Pull("success-then-pings");
+		Check("a pull that reports success, then blank lines and a cut: no success", <>pulled);
+		Check("a pull that reports success, then blank lines and a cut: says so", Has(EndPoint->GetLastError(), "ended before it was complete"));
+		System.Concurrency.Thread->Sleep(1000);
+
+		EndPoint->SetLastError(Nil);
+		failing := Chat->New("done-then-error", false);
+		errored := failing->Stream("hi");
+		said := errored = Nil ? Nil : errored->GetReply();
+		Check("an unframed reply with an error after done: no reply", errored <> Nil & said = Nil);
 	}
 
 	function : StreamFails(model : String, expect : String) ~ Nil {
@@ -1139,6 +1616,13 @@ class OllamaHttpTest {
 		Check("a refused voice", Audio->Speech("phonon", "Hello.", "nobody", Nil) = Nil);
 		Check("with the /v1 error message", Same(EndPoint->GetLastError(), "unknown voice; available: default"));
 
+		Check("an error under a success status is no audio", Audio->Speech("phonon", "Hello.", "said-error", Nil) = Nil);
+		Check("and says what", Same(EndPoint->GetLastError(), "the voice broke"));
+		Check("JSON is no audio", Audio->Speech("phonon", "Hello.", "said-json", Nil) = Nil);
+		Check("no audio is a JSON object", Audio->Speech("phonon", "Hello.", "said-quiet", Nil) = Nil);
+		Check("nor is an error behind blanks, labelled as audio", Audio->Speech("phonon", "Hello.", "said-late", Nil) = Nil);
+		Check("and it says what", Same(EndPoint->GetLastError(), "speech failed"));
+
 		writer := FileWriter->New("ollama_http_test.wav");
 		writer->WriteString("RIFFdata");
 		writer->Close();
@@ -1158,6 +1642,11 @@ class OllamaHttpTest {
 
 		text := Audio->Transcribe("gemma4:e2b", File->New("ollama_http_test.wav"), Nil, Nil, "text");
 		Check("a text response is returned as is", Same(text, "plain words"));
+		text := Audio->Transcribe("broken", File->New("ollama_http_test.wav"), Nil, Nil, "text");
+		Check("an error is no text transcript", text = Nil);
+		Check("and the error is given", Same(EndPoint->GetLastError(), "transcription failed"));
+		text := Audio->Transcribe("twice", File->New("ollama_http_test.wav"), Nil, Nil, "text");
+		Check("an error with a member twice is no transcript", text = Nil);
 		File->Delete("ollama_http_test.wav");
 	}
 
@@ -1247,6 +1736,307 @@ class OllamaHttpTest {
 		Check("BlobExists", Model->BlobExists(digest) & Sent("HEAD", "/api/blobs/" + digest));
 		File->Delete("ollama_http_test.gguf");
 		Check("a missing file", Model->PushBlob("no-such.gguf") = Nil);
+	}
+
+	# a line that no caller can use as it stands: the stream fails, and so does the same
+	# object as a whole reply
+	function : Refused(name : String, line : String) ~ Nil {
+		Mock->Script([line]);
+		chat := Chat->New("scripted", false);
+		EndPoint->SetLastError(Nil);
+		stream := chat->Stream("hi");
+		reply := stream = Nil ? Nil : stream->GetReply();
+		Check("{$name}: no streamed reply", stream <> Nil & reply = Nil & Has(EndPoint->GetLastError(), "of the wrong kind") & chat->GetMessages()->Size() = 0);
+		EndPoint->SetLastError(Nil);
+		Check("{$name}: no whole reply", Reply->Parse(line) = Nil & Has(EndPoint->GetLastError(), "of the wrong kind"));
+	}
+
+	function : InMessage(member : String) ~ String {
+		return "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"a\"," + member + "},\"done\":true}";
+	}
+
+	function : AtTop(member : String) ~ String {
+		return "{\"message\":{\"role\":\"assistant\",\"content\":\"a\"}," + member + "}";
+	}
+
+	function : Call(members : String) ~ String {
+		return InMessage("\"tool_calls\":[{" + members + "}]");
+	}
+
+	function : Entry(members : String) ~ String {
+		return AtTop("\"done\":true,\"logprobs\":[{" + members + "}]");
+	}
+
+	# the reply of a streamed chat that serves these lines
+	function : StreamedChat(lines : String[]) ~ Reply {
+		Mock->Script(lines);
+		EndPoint->SetLastError(Nil);
+		stream := Chat->New("scripted", false)->Stream("hi");
+		return stream = Nil ? Nil : stream->GetReply();
+	}
+
+	function : StreamedGenerate(lines : String[]) ~ Reply {
+		Mock->Script(lines);
+		EndPoint->SetLastError(Nil);
+		stream := Completion->GenerateStream("scripted", "hi", Nil);
+		return stream = Nil ? Nil : stream->GetReply();
+	}
+
+	function : TestReplyShapes() ~ Nil {
+		"-- replies that hold a value of the wrong kind"->PrintLine();
+		Refused("done as text", AtTop("\"done\":\"false\""));
+		Refused("done as a number", AtTop("\"done\":0"));
+		Refused("done as an object", AtTop("\"done\":{}"));
+		Refused("another role", "{\"message\":{\"role\":\"user\",\"content\":\"a\"},\"done\":true}");
+		Refused("a role that is a number", "{\"message\":{\"role\":7,\"content\":\"a\"},\"done\":true}");
+		Refused("a call id that is a number", Call("\"id\":7,\"function\":{\"name\":\"f\"}"));
+		Refused("a call id that is an object", Call("\"id\":{},\"function\":{\"name\":\"f\"}"));
+		Refused("a call index as text", Call("\"function\":{\"index\":\"0\",\"name\":\"f\"}"));
+		Refused("a call index with a fraction", Call("\"function\":{\"index\":0.5,\"name\":\"f\"}"));
+		Refused("a negative call index", Call("\"function\":{\"index\":-1,\"name\":\"f\"}"));
+		Refused("two calls with one id", InMessage("\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"f\"}},{\"id\":\"c\",\"function\":{\"name\":\"g\"}}]"));
+		Refused("an image that is not base64", InMessage("\"images\":[\"not base64!\"]"));
+		Refused("an empty image", InMessage("\"images\":[\"\"]"));
+		Refused("a token that is a number", Entry("\"token\":7"));
+		Refused("a logprob as text", Entry("\"token\":\"a\",\"logprob\":\"-1\""));
+		Refused("bytes that are an object", Entry("\"bytes\":{}"));
+		Refused("a byte over 255", Entry("\"bytes\":[256]"));
+		Refused("a byte as text", Entry("\"bytes\":[\"a\"]"));
+		Refused("a byte with a fraction", Entry("\"bytes\":[1.5]"));
+		Refused("alternatives that are an object", Entry("\"top_logprobs\":{}"));
+		Refused("an alternative that is a number", Entry("\"top_logprobs\":[7]"));
+		Refused("an alternative's token a number", Entry("\"top_logprobs\":[{\"token\":7}]"));
+		Refused("a model that is a number", AtTop("\"done\":true,\"model\":7"));
+		Refused("a time that is an object", AtTop("\"done\":true,\"created_at\":{}"));
+		Refused("a done reason that is a number", AtTop("\"done\":true,\"done_reason\":7"));
+		Refused("a remote model that is a boolean", AtTop("\"done\":true,\"remote_model\":true"));
+		Refused("a remote host that is an array", AtTop("\"done\":true,\"remote_host\":[]"));
+		Refused("a duration as text", AtTop("\"done\":true,\"total_duration\":\"5\""));
+		Refused("a duration that is an object", AtTop("\"done\":true,\"load_duration\":{}"));
+		Refused("a count as text", AtTop("\"done\":true,\"prompt_eval_count\":\"3\""));
+		Refused("a count with a fraction", AtTop("\"done\":true,\"eval_count\":1.5"));
+		Refused("a count that is a boolean", AtTop("\"done\":true,\"prompt_eval_cached_count\":true"));
+		# a count is a whole number, read from its digits, of any size that is not negative
+		Refused("a count of a tenth", AtTop("\"done\":true,\"eval_count\":1e-1"));
+		Refused("a negative count", AtTop("\"done\":true,\"eval_count\":-1"));
+		Refused("a count with a fraction a Float rounds away", AtTop("\"done\":true,\"prompt_eval_count\":9007199254740993.5"));
+		Refused("a byte of 255.5", Entry("\"bytes\":[255.5]"));
+		Refused("a byte of 2.56e2", Entry("\"bytes\":[2.56e2]"));
+		Refused("a byte of 1e400", Entry("\"bytes\":[1e400]"));
+		Refused("a byte below 0", Entry("\"bytes\":[-1]"));
+
+		chat := Chat->New("scripted", false);
+		reply := StreamedChat(["{\"done\":true}"]);
+		Check("a done line and nothing else is no chat reply", reply = Nil & Has(EndPoint->GetLastError(), "expected field"));
+		reply := StreamedGenerate(["{\"done\":true,\"done_reason\":\"stop\"}"]);
+		Check("nor a generated one", reply = Nil & Has(EndPoint->GetLastError(), "expected field"));
+		reply := StreamedChat(["{\"message\":{\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"f\"}}]},\"done\":false}",
+			"{\"message\":{\"tool_calls\":[{\"id\":\"c\",\"function\":{\"name\":\"f\"}}]},\"done\":true}"]);
+		Check("a call repeated by its id in a later line", reply = Nil & Has(EndPoint->GetLastError(), "of the wrong kind"));
+	}
+
+	function : TestReplyAllowances() ~ Nil {
+		"-- what a reply may leave out, or write its own way"->PrintLine();
+		reply := StreamedChat(["{\"message\":{},\"done\":false}",
+			"{\"model\":\"m1\",\"created_at\":\"t1\",\"remote_model\":\"big\",\"remote_host\":\"h\",\"message\":{\"role\":\"\",\"content\":null,\"thinking\":null,\"tool_calls\":null,\"images\":null},\"done\":null,\"logprobs\":null}",
+			"{\"message\":{\"content\":\"hi\"}}",
+			"{\"done\":true,\"model\":null,\"total_duration\":12,\"eval_count\":6.0,\"prompt_eval_count\":null,\"prompt_eval_cached_count\":9007199254740993,\"load_duration\":1e3}"]);
+		Check("missing and null members are accepted", reply <> Nil & Same(reply->GetText(), "hi") & reply->IsDone());
+		if(reply <> Nil) {
+			Check("earlier metadata is kept when the last line lacks it", Same(reply->GetModel(), "m1") & Same(reply->GetCreatedAt(), "t1") & Same(reply->GetRemoteModel(), "big") & Same(reply->GetRemoteHost(), "h"));
+			Check("a duration with a fraction, a count written 6.0", reply->GetTotalDuration() = 12 & reply->GetEvalCount() = 6);
+		};
+
+		reply := StreamedChat(["{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}]},\"done\":false}",
+			"{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"id\":null,\"function\":{\"name\":\"f\",\"arguments\":{},\"index\":null}}]},\"done\":true}"]);
+		Check("the same call twice, with no ids, is two calls", reply <> Nil & reply->GetToolCalls()->Size() = 2);
+		if(reply <> Nil & reply->GetToolCalls()->Size() = 2) {
+			call := reply->GetToolCalls()->Get(1);
+			arguments := call->GetArguments();
+			Check("explicit empty arguments are an empty object", arguments <> Nil & arguments->GetType() = JsonElement->JsonType->OBJECT);
+			Check("and go back as one", call->ToJson()->ToString()->Find("\"arguments\":{}") > -1);
+			Check("a null index is none", call->GetIndex() = -1 & call->GetId() = Nil);
+		};
+
+		reply := StreamedChat([InMessage("\"images\":[\"aGVsbG8=\",\"aGVsbG8\",\"data:image/png;base64,aGVsbG8=\"]")]);
+		Check("base64 images, padded or not, or a data URL", reply <> Nil & reply->GetImages()->Size() = 3);
+		reply := StreamedChat([Entry("\"token\":null,\"logprob\":null,\"bytes\":null,\"top_logprobs\":null")]);
+		Check("logprob members may be null", reply <> Nil & reply->GetLogprobs()->Size() = 1);
+
+		reply := StreamedGenerate(["{\"response\":\"ok\",\"done\":false,\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}]}",
+			"{\"response\":\"\",\"done\":true,\"images\":[\"aGVsbG8=\"]}"]);
+		Check("a generate stream's tool calls are handed over", reply <> Nil & reply->GetToolCalls()->Size() = 1 & Same(reply->GetText(), "ok"));
+		Check("and its images", reply <> Nil & reply->GetImages()->Size() = 1);
+		reply := Reply->Parse("{\"response\":\"ok\",\"done\":true,\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}],\"images\":[\"aGVsbG8=\"]}");
+		Check("as a whole generate reply's are", reply <> Nil & reply->GetToolCalls()->Size() = 1 & reply->GetImages()->Size() = 1);
+		# a call with no arguments object is not a call with none: they may have been lost, and a stream or a whole reply that holds one is refused
+		reply := Reply->Parse("{\"response\":\"ok\",\"done\":true,\"tool_calls\":[{\"function\":{\"name\":\"f\"}}]}");
+		Check("a whole reply whose call has no arguments is refused", reply = Nil);
+		reply := Reply->Parse("{\"response\":\"ok\",\"done\":true,\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":null}}]}");
+		Check("nor with null ones", reply = Nil);
+		reply := StreamedChat(["{\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"run\"}}]},\"done\":true}"]);
+		Check("a stream that ends with a call that has no arguments is refused", reply = Nil);
+		reply := StreamedChat(["{\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"name\":\"run\",\"arguments\":null}}]},\"done\":true}"]);
+		Check("nor with null ones, in a stream", reply = Nil);
+		reply := StreamedChat(["{\"message\":{\"role\":\"observer\",\"content\":\"x\"},\"done\":true}"]);
+		Check("a message of a speaker that is not the assistant is refused", reply = Nil);
+		reply := StreamedChat(["{\"message\":{\"role\":\"\",\"content\":\"x\"},\"done\":true}"]);
+		Check("while an empty role states none, and the reply stands", reply <> Nil);
+
+		reply := StreamedGenerate(["{\"response\":\"Hel\",\"done\":false}",
+			"{\"response\":\"lo\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}"]);
+		Check("a message on a generate line is refused: one of the two would be dropped", reply = Nil);
+		reply := Reply->Parse("{\"response\":\"hi\",\"message\":null,\"done\":true}");
+		Check("nor does a null one", reply <> Nil & Same(reply->GetText(), "hi"));
+	}
+
+	function : BadEvent(name : String, event : String) ~ Nil {
+		Mock->Script([event, "{\"status\":\"success\"}"]);
+		EndPoint->SetLastError(Nil);
+		Check("{$name}: the pull fails", <>Model->Pull("scripted") & Has(EndPoint->GetLastError(), "of the wrong kind"));
+	}
+
+	# reads to the first success event
+	function : ReadToSuccess(progress : ProgressStream) ~ Bool {
+		while(progress <> Nil & progress->HasNext()) {
+			if(Same(progress->Next()->GetStatus(), "success")) {
+				return true;
+			};
+		};
+		return false;
+	}
+
+	function : TestProgressShapes() ~ Nil {
+		"-- progress events"->PrintLine();
+		BadEvent("a status that is a number", "{\"status\":123}");
+		BadEvent("an empty status", "{\"status\":\"\"}");
+		BadEvent("a digest that is a number", "{\"status\":\"pulling\",\"digest\":7}");
+		BadEvent("a total as text", "{\"status\":\"pulling\",\"total\":\"100\"}");
+		BadEvent("a completed count that is an object", "{\"status\":\"pulling\",\"completed\":{}}");
+		BadEvent("a negative total", "{\"status\":\"pulling\",\"total\":-1}");
+		BadEvent("a completed count with a fraction", "{\"status\":\"pulling\",\"completed\":1.5}");
+
+		Mock->Script(["{\"status\":\"pulling abc\",\"digest\":null,\"total\":null,\"completed\":null}",
+			"{\"status\":\"pulling abc\",\"digest\":\"sha256:abc\",\"total\":200,\"completed\":250}",
+			"{\"status\":\"success\"}"]);
+		progress := Model->PullStream("scripted");
+		percent := -1.0;
+		while(progress <> Nil & progress->HasNext()) {
+			step := progress->Next();
+			if(step->GetTotal() = 200) {
+				percent := step->GetPercent();
+			};
+		};
+		Check("null members and a count past the total: success", progress <> Nil & progress->IsSuccess());
+		Check("the percentage stops at 100", Near(percent, 100.0));
+
+		progress := Model->PullStream("success-then-error");
+		read := ReadToSuccess(progress);
+		if(progress <> Nil) {
+			progress->Close();
+		};
+		Check("closed after success, before an error: no success", read & <>progress->IsSuccess() & Has(EndPoint->GetLastError(), "failed to verify"));
+
+		progress := Model->PullStream("llama3");
+		read := ReadToSuccess(progress);
+		if(progress <> Nil) {
+			progress->Close();
+		};
+		Check("closed after success with nothing wrong: success", read & progress->IsSuccess());
+
+		spec := ModelSpec->New()->SetFrom("llama3");
+		progress := Model->CreateStream("pulls-base", spec);
+		events := 0;
+		while(progress <> Nil & progress->HasNext()) {
+			progress->Next();
+			events += 1;
+		};
+		Check("a create goes on after its base is pulled", events = 4 & progress->IsSuccess());
+
+		EndPoint->SetLastError(Nil);
+		Check("and can still fail", <>Model->Create("pulls-base-fails", spec) & Has(EndPoint->GetLastError(), "quantizing the model failed"));
+
+		progress := Model->CreateStream("pulls-base", spec);
+		read := ReadToSuccess(progress);
+		if(progress <> Nil) {
+			progress->Close();
+		};
+		Check("a create closed at its base's success has not succeeded", read & <>progress->IsSuccess() & Has(EndPoint->GetLastError(), "before the operation finished"));
+
+		EndPoint->SetLastError(Nil);
+		Check("a create whose body ends after its base's success has not succeeded", <>Model->Create("pulls-base-ends", spec) & Has(EndPoint->GetLastError(), "before the operation finished"));
+	}
+
+	function : TestEchoedKey() ~ Nil {
+		"-- a key quoted in an accepted transcription, or a refused upload"->PrintLine();
+		key := "sk-dummy-echo-77";
+		EndPoint->SetApiKey(key);
+		writer := FileWriter->New("ollama_http_test.wav");
+		writer->WriteString("RIFFdata");
+		writer->Close();
+		file := File->New("ollama_http_test.wav");
+
+		text := Audio->Transcribe("echo", file);
+		Check("struck from a transcript", Same(text, "heard [redacted]"));
+		text := Audio->Transcribe("echo", file, Nil, Nil, "text");
+		Check("from a text reply", Same(text, "heard [redacted]"));
+		text := Audio->Transcribe("echo", file, Nil, Nil, "verbose_json");
+		Check("from the whole of a verbose reply", text <> Nil & text->Find(key) < 0 & Has(text, "heard [redacted]") & Has(text, "\"segments\":["));
+		text := Audio->Transcribe("echo-encoded", file);
+		Check("and spelled with percent escapes", text <> Nil & text->Find("echo%2D77") < 0 & text->Find("echo-77") < 0 & Has(text, "[redacted]"));
+
+		# a placeholder key for a local server may be a word of the speech
+		EndPoint->SetApiKey("ollama");
+		text := Audio->Transcribe("echo", file);
+		Check("a short key leaves a transcript as it came", Same(text, "heard ollama"));
+		File->Delete("ollama_http_test.wav");
+
+		EndPoint->SetApiKey(key);
+		writer := FileWriter->New("ollama_http_test.gguf");
+		writer->WriteString("abc");
+		writer->Close();
+		Mock->RefuseBlob(true);
+		EndPoint->SetLastError(Nil);
+		pushed := Model->PushBlob("ollama_http_test.gguf");
+		error := EndPoint->GetLastError();
+		Check("a refused upload that encodes the key", pushed = Nil & Has(error, "Rejected") & error->Find("echo%2D77") < 0 & Has(error, "[redacted]"));
+		Mock->RefuseBlob(false);
+		Mock->CutBlob(true);
+		EndPoint->SetLastError(Nil);
+		pushed := Model->PushBlob("ollama_http_test.gguf");
+		error := EndPoint->GetLastError();
+		Check("an upload whose reply is cut off", pushed = Nil & Has(error, "cut off"));
+		Mock->CutBlob(false);
+		Mock->ErrorBlob(true);
+		EndPoint->SetLastError(Nil);
+		pushed := Model->PushBlob("ollama_http_test.gguf");
+		error := EndPoint->GetLastError();
+		Check("an upload answered with an error under a success status", pushed = Nil & Has(error, "upload failed"));
+		Mock->ErrorBlob(false);
+		File->Delete("ollama_http_test.gguf");
+
+		EndPoint->SetLastError(Nil);
+		deleted := Model->Delete("error-200");
+		Check("a delete answered with an error", <>deleted & Has(EndPoint->GetLastError(), "it was not done"));
+		Check("a null error member is no error", Model->Delete("error-null"));
+		EndPoint->SetLastError(Nil);
+		copied := Model->Copy("error-200", "other");
+		Check("a copy answered with an error", <>copied & Has(EndPoint->GetLastError(), "it was not done"));
+
+		EndPoint->SetApiKey("sk-dummy-before-bom-50");
+		EndPoint->SetLastError(Nil);
+		chat := Chat->New("leaky-bom", false);
+		reply := chat->Send("hi");
+		error := EndPoint->GetLastError();
+		Check("a reply behind a byte order mark loses its request's key", reply = Nil & Has(error, "rejected") & error->Find("before-bom-50") < 0);
+
+		EndPoint->SetApiKey("sk-dummy-before-nul-52");
+		EndPoint->SetLastError(Nil);
+		chat := Chat->New("nul-tail", false);
+		reply := chat->Send("hi");
+		Check("a reply with a NUL is refused though it quotes the key", reply = Nil & Has(EndPoint->GetLastError(), "NUL"));
+		EndPoint->SetApiKey(key);
+		EndPoint->SetApiKey(Nil);
 	}
 
 	function : TestTimeout() ~ Nil {

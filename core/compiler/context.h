@@ -450,10 +450,25 @@ std::vector<std::wstring> alt_error_method_names;
   // is passed to, so those are analyzed again).
   MethodCall* params_analyzed = nullptr;
   bool TakeParamsAnalyzed(MethodCall* method_call);
+  // what the look at a run of '+' has found, for the analysis of the addition: see AnalyzeStringConcat
+  Expression* probed_operand = nullptr;
+  Expression* plain_addition = nullptr;
+  // the links of call chains that have been analyzed: see AnalyzeExpressionMethodCall
+  struct SettledLink {
+    Expression* receiver = nullptr;
+    MethodCall* next = nullptr;
+    Method* method = nullptr;
+    Lambda* lambda = nullptr;
+    std::vector<Expression*> arguments;
+    std::wstring key;
+  };
+  std::unordered_map<MethodCall*, SettledLink> settled_links;
   Class* diag_class = nullptr;
   LibraryClass* diag_lib_class = nullptr;
   // the next call analyzed is the same call, tried on a parent of its class: keep the receiver
   bool diag_parent_walk = false;
+  // the enum whose array the call being resolved is made on, "" for any other array
+  std::wstring enum_array_receiver;
   int expression_depth;
   int nested_call_depth;
   std::set<std::wstring> range_names;
@@ -528,6 +543,9 @@ std::vector<std::wstring> alt_error_method_names;
 
   // returns a symbol table entry by name for a given method
   SymbolEntry* GetEntry(MethodCall* method_call, const std::wstring &variable_name, int depth);
+  // what a failed call says when its receiver is a variable that has the name of a class
+  std::wstring NameClashDetail(MethodCall* method_call);
+  void CheckTypeOfVariable(Variable* variable, Expression* expression);
 
   // returns a type expression
   Type* GetExpressionType(Expression* expression, int depth);
@@ -587,6 +605,7 @@ std::vector<std::wstring> alt_error_method_names;
 
   // checks for sting concatenation
   StringConcat* AnalyzeStringConcat(Expression* expression, int depth);
+  StringConcat* MakeStringConcat(Expression* expression, Expression* first, int depth);
 
   // validate variable cast
   void AnalyzeVariableCast(Type* to_type, Expression* expression);
@@ -597,6 +616,10 @@ std::vector<std::wstring> alt_error_method_names;
   }
 
   // validate parameters for dynamic function
+  // whether a function value of one type can be used as another
+  bool FunctionPartFits(Type* to, Type* from);
+  bool FunctionTypesFit(Type* to, Type* from);
+  std::wstring DescribeFunctionType(Type* type);
   void AnalyzeVariableFunctionParameters(Type* func_type, ParseNode* node, Class* klass);
 
   // add method parameter
@@ -771,6 +794,7 @@ std::vector<std::wstring> alt_error_method_names;
   void ProcessError(ParseNode* n, const std::wstring& msg);
   // records the error, then throws CompilerFatal with the same located text
   [[noreturn]] void ProcessFatalError(ParseNode* n, const std::wstring& msg);
+  void CheckStack(ParseNode* node);
   void ProcessWarning(ParseNode* n, const std::wstring& msg);
   void ProcessErrorAlternativeMethods(std::wstring &message);
   bool ReportJsonLiteralValue(MethodCall* method_call);
@@ -840,11 +864,15 @@ std::vector<std::wstring> alt_error_method_names;
   void AnalyzeConditional(Cond* conditional, const int depth);
   void AnalyzeSequence(SequenceExpression* sequence, const int depth);
   void AnalyzeTryIntrinsic(MethodCall* method_call, Expression* expression, const int depth);
+  void AnalyzeLinkCast(MethodCall* method_call, const int depth);
   void AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Expression* expression, const int depth);
   void AnalyzeStaticArray(StaticArray* array, const int depth);
   void AnalyzeDynamicArray(StaticArray* array, const int depth);
   void AnalyzeJaggedAccess(Variable* variable, Type* array_type, const int depth);
   void AnalyzeCast(Expression* expression, const int depth);
+  Type* OwnValueType(Expression* expression, bool &is_array);
+  void CheckConversion(Expression* expression);
+  bool CheckOperationAssignment(Assignment* assignment, Expression* expression, StatementType type, const int depth);
   void AnalyzeClassCast(Type* left, Expression* expression, const int depth);
   void AnalyzeClassCast(Type* left, Type* right, Expression* expression, bool generic_check, const int depth);
   bool CheckGenericEqualTypes(Type* left, Type* right, Expression* expression, bool check_only = false, bool left_is_target = true);
@@ -872,6 +900,7 @@ std::vector<std::wstring> alt_error_method_names;
   Expression* BoxExpression(Type* type, Expression* expression, int depth);
   Expression* UnboxingExpression(Type* right, Expression* expression, bool is_cast, int depth);
   void AnalyzeCalculation(CalculatedExpression* expression, const int depth);
+  void AnalyzeCalculationOperands(CalculatedExpression* expression, const int depth);
   void AnalyzeCalculationCast(CalculatedExpression* expression, const int depth);
   bool UnboxingCalculation(Type* type, Expression* expression, CalculatedExpression* calc_expression, bool set_left, const int depth);
   // a holder (IntRef, FloatRef, BoolRef, CharRef, ByteRef) where a primitive is wanted, and the reverse
@@ -896,6 +925,10 @@ std::vector<std::wstring> alt_error_method_names;
   void AnalyzeDeclaration(Declaration * declaration, Class * klass, const int depth);
   // checks for method calls, which includes new array and object allocation
   void AnalyzeExpressionMethodCall(Expression* expression, const int depth);
+  void AnalyzeChainLink(Expression* expression, MethodCall* method_call, const int depth);
+  std::wstring LinkKey(Expression* expression, MethodCall* method_call);
+  bool IsLinkSettled(Expression* expression, MethodCall* method_call);
+  void SettleLink(Expression* expression, MethodCall* method_call);
   bool AnalyzeExpressionMethodCall(SymbolEntry* entry, std::wstring &encoding, Class* &klass, LibraryClass* &lib_klass);
   bool AnalyzeExpressionMethodCall(Expression* expression, std::wstring &encoding, Class* &klass, LibraryClass* &lib_klass, bool &is_enum_call);
   bool AnalyzeExpressionMethodCall(Type* type, const int dimension, std::wstring &encoding, Class* &klass, LibraryClass* &lib_klass, bool &is_enum_call);
@@ -927,6 +960,7 @@ std::vector<std::wstring> alt_error_method_names;
   Type* WrittenTypeArgument(Type* type);
   bool UnifyClassGeneric(Type* param, Type* arg, int arg_dimension, Class* klass, LibraryClass* lib_klass,
                          std::vector<Type*> &bindings, std::wstring &error);
+  void MarkAssertedArguments(MethodCall* method_call, Type* rtrn, Class* klass, LibraryClass* lib_klass);
   Type* SubstituteClassGenerics(Type* param, Class* klass, LibraryClass* lib_klass, const std::vector<Type*> &bindings);
   bool ArgumentMayFit(Type* param, Type* arg, int arg_dimension, Expression* argument, Class* klass);
   bool GenericArgumentsMayFit(Type* param, Type* arg, Class* klass, LibraryClass* lib_klass, Class* context);
@@ -1013,6 +1047,8 @@ std::vector<std::wstring> alt_error_method_names;
   //
 #ifdef _DIAG_LIB
 
+
+  SymbolTableManager* MethodTables(Method* method);
 
   bool GetCompletion(ParsedProgram* program, Method* method, const std::wstring var_str, const std::wstring mthd_str,
                      const int line_num, const int line_pos, std::vector<std::pair<int, std::wstring> >& found_completion);

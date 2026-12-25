@@ -5,7 +5,8 @@ loader, stop with a runtime error, or run; none may crash the VM.
     python3 obe_campaign.py --obr <obr> --seeds <dir of .obe> --out <dir>
                             [--count 10000] [--seed 1] [--jobs 16]
                             [--modes default,off,jit1] [--structured 0.7]
-                            [--timeout 10] [--gdb] [--keep-hangs]
+                            [--timeout 10] [--gdb] [--keep-hangs] [--focus closures]
+                            [--checker <loader_check>]
 
 obe_mutfuzz.py changes bytes blindly, and a blind change lands in a string or a
 library method the program never runs nine times in ten. This driver also reads
@@ -15,6 +16,18 @@ the image still parses), an operand, an instruction (dropped, repeated or
 swapped with its neighbour), a method's parameter count, frame size or a
 declaration's type, a class's sizes or parent. Six in ten structured changes
 land in the program's own classes (the ones that run), the rest anywhere.
+
+--focus closures puts every change where a lambda's captures are described: the size
+NEW_FUNC_INST asks for, the class record's closure, instance and class declarations and
+sizes (counts, types, ids; bytes flipped, put in and taken out), the method's lambda flag,
+the ids of captured variables and of the lambda; one to three changes to a mutant.
+--focus handles puts every change where a native handle is kept (File, the sockets, locks,
+Thread, DllProxy, and the native libraries' classes): a number made up, the handle with a bit
+changed, another variable, or the handle of before a close put back after it.
+--checker names a loader built with sanitizers (tools/fuzz/loader/build.sh --check): each
+mutant is loaded by it first, and a report or a hang there is a crash. An image it accepts
+must also hold what the loader promises of closures (closure_faults), or the mutant is a
+crash of the kind 'accepted-invalid'.
 
 Each mutant runs once per mode: 'default' (JIT at its usual threshold), 'off'
 (--jit=off) and 'jit1' (OBJECK_JIT_THRESHOLD=1: every method compiled on its
@@ -102,6 +115,7 @@ class Seed:
         self.image = zlib.decompress(raw[4:])
         _, classes, _ = obe_image.parse(self.image)
         self.classes = classes
+        self.types_at, self.types = obe_image.types_of(self.image)
         self.methods = []  # (class index, method name, start)
         self.own = []
         for ci, cls in enumerate(classes):
@@ -126,7 +140,7 @@ class Seed:
         r.int()
         obe_image.skip_method_flags(r)
         r.string()
-        r.string()
+        obe_image.read_return(r)
         return r.pos, r.pos + 4
 
     def class_fields(self, ci):
@@ -164,6 +178,67 @@ def get_int(b, at):
     return struct.unpack_from("<i", b, at)[0]
 
 
+def class_id(rng, seed, old):
+    """Another class for a declaration or a return: one of the program's, none said, or a
+    type with type arguments."""
+    if seed.types and rng.random() < 0.4:
+        return obe_image.TYPE_FIRST - rng.randrange(len(seed.types) + 1)
+    if rng.random() < 0.2:
+        return rng.choice([obe_image.CLASS_UNSAID, obe_image.CLASS_ABSENT, obe_image.CLASS_ENUM])
+    if rng.random() < 0.3:
+        return near(rng, old if isinstance(old, int) else 0)
+    return rng.randrange(len(seed.classes))
+
+
+def function_type(rng, seed):
+    """The function type of another declaration of the program, or one written here."""
+    if not hasattr(seed, "function_types"):
+        seed.function_types = sorted({of for info in closure_layout(seed.image) for _, _, _, dclrs in info["lists"]
+                                      for of in (d.of for d in dclrs) if isinstance(of, str)}) or [""]
+    return rng.choice(seed.function_types + ["", "m.()~n", "m.(i,)~i", "m.(o.?,)~o.?", "m.(f,)~f", "m.(o.System.String,)~i"])
+
+
+def dclr_record(kind, of):
+    """The bytes of a declaration in a program built without debug symbols."""
+    out = struct.pack("<i", kind)
+    if kind in (obe_image.OBJ_PARM, obe_image.OBJ_ARY_PARM):
+        out += struct.pack("<i", of if isinstance(of, int) and -0x80000000 <= of <= 0x7fffffff else obe_image.CLASS_UNSAID)
+    elif kind == FUNC_PARM:
+        text = (of if isinstance(of, str) else "").encode("utf-8")
+        out += struct.pack("<i", len(text)) + text
+    return out
+
+
+def change_dclr(rng, seed, dclr):
+    """What a declaration becomes: another type, or another class or function type.
+    (The bytes of the class id come and go with the type, so that the change is read
+    as one and not as a record out of step.)"""
+    kind, of = dclr.type, dclr.of
+    if dclr.of_at is None or rng.random() < 0.4:
+        kind = rng.randrange(CHAR_PARM - 1, FUNC_PARM + 2)
+    if kind == FUNC_PARM and (kind != dclr.type or rng.random() < 0.9):
+        of = function_type(rng, seed)
+    elif kind in (obe_image.OBJ_PARM, obe_image.OBJ_ARY_PARM) and (kind == dclr.type or rng.random() < 0.8):
+        of = class_id(rng, seed, of)
+    return dclr_record(kind, of)
+
+
+def change_type(rng, seed):
+    """One of the listed types with one of its parts another's. Returns (description, image)."""
+    at, old = rng.choice(seed.types)
+    parts = re.split(r"([<>,]|o\.)", old)
+    if rng.random() < 0.3:
+        new = rng.choice(seed.types)[1]
+    else:
+        names = ["?", "$0", "$1", "$7", "%T", "&1$0", "System.String", "System.Base"] + [c["name"] for c in seed.classes]
+        parts[rng.randrange(len(parts))] = rng.choice(names + ["", "<", ">", ",", "o."])
+        new = "".join(parts)
+    end = at + 4 + len(old.encode("utf-8"))
+    text = new.encode("utf-8")
+    image = seed.image[:at] + struct.pack("<i", len(text)) + text + seed.image[end:]
+    return "type %s -> %s" % (old, new), image
+
+
 def structured(rng, seed):
     """One change to something the VM acts on. Returns (description, image)."""
     b = bytearray(seed.image)
@@ -177,7 +252,11 @@ def structured(rng, seed):
         return blind(rng, seed)
     where = "%s" % method[1]
     kind = rng.choice(["opcode", "opcode", "opcode", "operand", "operand", "operand", "drop", "repeat", "swap",
-                       "params", "frame", "dclr", "class", "lit"])
+                       "params", "frame", "dclr", "dclr", "return", "class", "lit", "type"])
+    if kind == "type":
+        if seed.types:
+            return change_type(rng, seed)
+        kind = "operand"
     count_at = code[0][1] - 4
     idx = rng.randrange(len(code))
     op, at, operands_at = code[idx]
@@ -247,12 +326,24 @@ def structured(rng, seed):
             old = get_int(b, dclrs_at)
             put_int(b, dclrs_at, near(rng, old))
             return "dclr count %s %d" % (where, old), bytes(b)
+        r = obe_image.Reader(seed.image, dclrs_at)
         which = rng.randrange(n)
-        at = dclrs_at + 4 + 4 * which
-        old = get_int(b, at)
-        new = rng.randrange(-1, 12)
-        put_int(b, at, new)
-        return "dclr %s #%d type %d -> %d" % (where, which, old, new), bytes(b)
+        dclr = obe_image.read_dclrs(r, False)[which]
+        new = change_dclr(rng, seed, dclr)
+        b[dclr.at:dclr.end] = new
+        return "dclr %s #%d %d (%s) -> %s" % (where, which, dclr.type, dclr.of, new.hex()), bytes(b)
+    if kind == "return":
+        r = obe_image.Reader(seed.image, obe_image.method_name_at(method[2]))
+        r.string()
+        rtrn, of_at, of = obe_image.read_return(r)
+        if isinstance(of, int):
+            new = class_id(rng, seed, of)
+            put_int(b, of_at, new)
+            return "return %s %d -> %d" % (where, of, new), bytes(b)
+        if of is not None:
+            new = function_type(rng, seed)
+            b[of_at:r.pos] = struct.pack("<i", len(new.encode())) + new.encode()
+            return "return %s %s -> %s" % (where, of, new), bytes(b)
     # class
     parent_at, cls_size_at, inst_size_at = seed.class_fields(method[0])
     at = rng.choice([parent_at, cls_size_at, inst_size_at])
@@ -261,6 +352,235 @@ def structured(rng, seed):
     put_int(b, at, new)
     label = {parent_at: "parent", cls_size_at: "class size", inst_size_at: "instance size"}[at]
     return "class %s %s %d -> %d" % (seed.classes[method[0]]["name"], label, old, new), bytes(b)
+
+
+def closure_layout(image):
+    """Where an image describes captures: one dict a class (its spans, declarations and sizes)."""
+    _, classes, _ = obe_image.parse(image)
+    layout = []
+    for cls in classes:
+        r = obe_image.Reader(image, cls["start"])
+        r.int()
+        r.string()
+        r.int()
+        r.string()
+        r.skip(4 * max(r.int(), 0))
+        r.byte()
+        debug = r.byte() != 0
+        if debug:
+            r.string()
+        info = {"name": cls["name"], "start": cls["start"], "methods_at": cls["methods_at"], "debug": debug,
+                "sizes_at": r.pos, "lists": [], "closures": [], "methods": cls["methods"]}
+        r.skip(8)
+
+        def dclrs():
+            count_at = r.pos
+            records = obe_image.read_dclrs(r, debug)
+            types = [(d.at, d.type) for d in records]
+            info["lists"].append((count_at, types, r.pos, records))
+            return types
+
+        info["class"] = dclrs()
+        info["instance"] = dclrs()
+        info["closure_count_at"] = r.pos
+        for _ in range(r.int()):
+            id_at = r.pos
+            r.int()
+            info["closures"].append((id_at, dclrs()))
+        layout.append(info)
+    return layout
+
+
+def words_of(types):
+    # a function value is two words
+    return sum(2 if t == FUNC_PARM else 1 for _, t in types)
+
+
+# core/shared: ParamType's first and last value, and MemoryContext's INST
+CHAR_PARM, FUNC_PARM, INST_CONTEXT = -1500, -1491, -3499
+
+
+def closure_faults(image):
+    """What an image that was accepted must hold: every NEW_FUNC_INST asks for the size of some
+    lambda's captures, and every size covers its declarations. Returns what does not."""
+    faults = []
+    layout = closure_layout(image)
+    captures = {8 * words_of(types) for info in layout for _, types in info["closures"]}
+    for info in layout:
+        cls_size, inst_size = struct.unpack_from("<ii", image, info["sizes_at"])
+        if inst_size < 8 * words_of(info["instance"]) or cls_size < 8 * words_of(info["class"]):
+            faults.append("class %s is smaller than its declarations" % info["name"])
+        for name, start, _ in info["methods"]:
+            for op, _, operands_at in obe_image.method_code(image, start, info["debug"])[1]:
+                if op == OP["NEW_FUNC_INST"] and get_int(image, operands_at) not in captures:
+                    faults.append("%s asks for %d bytes of captures" % (name, get_int(image, operands_at)))
+    return faults
+
+
+def closures(rng, seed):
+    """One to three changes to what describes a lambda's captures. Returns (description, image)."""
+    if not hasattr(seed, "layout"):
+        layout = [info for info in closure_layout(seed.image) if info["closures"]]
+        # per class with lambdas: where its methods make closures, and use variables of an instance
+        for info in layout:
+            info["makes"], info["uses"], info["ids"] = [], [], []
+            for name, start, _ in info["methods"]:
+                code = obe_image.method_code(seed.image, start, info["debug"])[1]
+                for op, _, at in code:
+                    if op == OP["NEW_FUNC_INST"]:
+                        info["makes"].append(at)
+                    elif op in _FIELD_OPS and get_int(seed.image, at + 4) == INST_CONTEXT:
+                        info["uses"].append(at)
+                    elif op == OP["LOAD_INT_LIT"]:
+                        value = struct.unpack_from("<q", seed.image, at)[0]
+                        if value > 65535:
+                            info["ids"].append(at)
+        seed.layout = layout
+    if not seed.layout:
+        return structured(rng, seed)
+    b = bytearray(seed.image)
+    touched = []  # where whole values were changed, for the description
+    own = [info for info in seed.layout if "." not in info["name"]]
+    what = []
+    cuts = []  # changes of length, made last and from the end
+    for _ in range(rng.choice([1, 1, 1, 2, 2, 3])):
+        info = rng.choice(own if own and rng.random() < 0.8 else seed.layout)
+        kind = rng.choice(["space", "space", "space", "field", "field", "id", "flag", "size", "closure-id", "closure-count",
+                           "dclr-count", "dclr-type", "dclr-type", "dclr-type", "dclr-type", "dclr-add", "dclr-drop", "flip", "insert", "delete"])
+        lists = info["lists"][2:] if rng.random() < 0.7 else info["lists"]
+        count_at, types, end, records = rng.choice(lists)
+        if kind == "space" and info["makes"]:
+            at = rng.choice(info["makes"])
+            old = get_int(b, at)
+            touched.append(at)
+            put_int(b, at, rng.choice([old + 8 * rng.randint(-4, 8), near(rng, old), rng.choice(INTS)]))
+        elif kind == "field" and info["uses"]:
+            at = rng.choice(info["uses"])
+            touched.append(at)
+            put_int(b, at, near(rng, get_int(b, at)))
+        elif kind == "id" and info["ids"]:
+            at = rng.choice(info["ids"])
+            old = struct.unpack_from("<q", b, at)[0]
+            touched.append(at)
+            struct.pack_into("<q", b, at, old + rng.choice([-65536, -2, -1, 1, 2, 65536]))
+        elif kind == "flag":
+            _, start, _ = rng.choice(info["methods"])
+            b[obe_image.method_flag_at(start, "lambda")] ^= 1
+        elif kind == "size":
+            at = info["sizes_at"] + rng.choice([0, 4])
+            touched.append(at)
+            put_int(b, at, near(rng, get_int(b, at)))
+        elif kind == "closure-id":
+            at = rng.choice(info["closures"])[0]
+            touched.append(at)
+            put_int(b, at, near(rng, get_int(b, at)))
+        elif kind == "closure-count":
+            touched.append(info["closure_count_at"])
+            put_int(b, info["closure_count_at"], near(rng, get_int(b, info["closure_count_at"])))
+        elif kind == "dclr-count":
+            touched.append(count_at)
+            put_int(b, count_at, near(rng, get_int(b, count_at)))
+        elif kind == "dclr-type" and types:
+            dclr = rng.choice(records)
+            if info["debug"]:
+                touched.append(dclr.at)
+                put_int(b, dclr.at, rng.randrange(CHAR_PARM - 1, FUNC_PARM + 2))
+            else:
+                cuts.append((dclr.at, dclr.end - dclr.at, change_dclr(rng, seed, dclr)))
+        elif kind == "dclr-add" and not info["debug"]:
+            put_int(b, count_at, get_int(b, count_at) + 1)
+            cuts.append((rng.choice([count_at + 4, end]), 0, 
+                         dclr_record(rng.randrange(CHAR_PARM, FUNC_PARM + 1), None)))
+        elif kind == "dclr-drop" and types and not info["debug"]:
+            put_int(b, count_at, get_int(b, count_at) - 1)
+            dclr = rng.choice(records)
+            cuts.append((dclr.at, dclr.end - dclr.at, b""))
+        elif kind == "flip":
+            for _ in range(rng.randint(1, 4)):
+                b[rng.randrange(info["start"], info["methods_at"])] ^= 1 << rng.randrange(8)
+        elif kind == "insert":
+            cuts.append((rng.randrange(info["start"], info["methods_at"]), 0,
+                         bytes(rng.randrange(256) for _ in range(rng.randint(1, 8)))))
+        elif kind == "delete":
+            cuts.append((rng.randrange(info["start"], info["methods_at"]), rng.randint(1, 8), b""))
+        else:
+            continue
+        what.append("%s of %s" % (kind, info["name"]))
+    changed = [at for at in touched if get_int(b, at) != get_int(seed.image, at)]
+    if len({at for at, _, _ in cuts}) != len(cuts):
+        cuts = cuts[:1]  # (two changes of one place would undo each other's bounds)
+    for at, size, new in sorted(cuts, reverse=True):
+        b[at:at + size] = new
+    if bytes(b) == seed.image:
+        return structured(rng, seed)
+    diff = "" if cuts else ", ".join("@%d %d -> %d" % (at, get_int(seed.image, at), get_int(b, at)) for at in changed)
+    return "closures %s %s" % ("; ".join(what), diff), bytes(b)
+
+
+_FIELD_OPS = {OP[n] for n in ("LOAD_INT_VAR", "LOAD_FUNC_VAR", "LOAD_FLOAT_VAR", "STOR_INT_VAR", "STOR_FUNC_VAR",
+                              "STOR_FLOAT_VAR", "COPY_INT_VAR", "COPY_FLOAT_VAR")}
+# The classes that keep a native handle in an Int of their own, and where: the first variable,
+# or the second after a name
+_HANDLE_CLASSES = re.compile(r"^(System\.IO\.|System\.Concurrency\.|System\.API\.DllProxy$|System\.Diagnostics\.Analysis$|"
+                             r"Game\.SDL2\.|Database\.ODBC\.|API\.OpenCV\.|API\.Onnx\.)")
+_LEAVES = {OP[name] for name in ("JMP", "RTRN", "LBL", "TRY_START", "JMP_TABLE", "JMP_TABLE_SLOT") if name in OP}
+
+
+def handles(rng, seed):
+    """One to three instructions put into a method of a class that keeps a native handle, which
+    store to the handle: a number, the handle with a bit changed, the class's other variable, or
+    (replay) what was there some instructions before, across a close or an open between the two.
+    Returns (description, image)."""
+    if not hasattr(seed, "keeps"):
+        seed.keeps = [m for m in seed.methods if _HANDLE_CLASSES.match(seed.classes[m[0]]["name"])
+                      and any(op == OP["LOAD_INST_MEM"] for op, _, _ in seed.code(m)[1])]
+        seed.traps = [m for m in seed.keeps if any(op in (OP["TRAP"], OP["TRAP_RTRN"], OP["EXT_LIB_FUNC_CALL"]) for op, _, _ in seed.code(m)[1])]
+    if not seed.keeps:
+        return structured(rng, seed)
+    method = rng.choice(seed.traps if seed.traps and rng.random() < 0.7 else seed.keeps)
+    code = seed.code(method)[1]
+    slot = rng.choice([0, 0, 0, 1, 2])
+    target = [("LOAD_INST_MEM",), ("STOR_INT_VAR", slot, INST_CONTEXT)]
+    own = [("LOAD_INST_MEM",), ("LOAD_INT_VAR", slot, INST_CONTEXT)]
+    at = rng.randrange(len(code))
+    kind = rng.choice(["forge", "tweak", "move", "replay", "replay", "replay"])
+    if kind == "forge":
+        value = rng.choice([3, 255, 65536, 0x7ff612345678, -2, 1 << 62, (rng.getrandbits(35) << 28) | rng.randrange(64), rng.getrandbits(62)])
+        put = [(at, [("LOAD_INT_LIT", value)] + target)]
+        about = "%#x" % value
+    elif kind == "tweak":
+        value = rng.choice([1, 2, 1 << 20, 1 << 27, 1 << 28, 1 << 40, 1 << 61])
+        put = [(at, [("LOAD_INT_LIT", value)] + own + [("ADD_INT",)] + target)]
+        about = "+ %#x" % value
+    elif kind == "move":
+        source = rng.choice([v for v in range(4) if v != slot])
+        put = [(at, [("LOAD_INST_MEM",), ("LOAD_INT_VAR", source, INST_CONTEXT)] + target)]
+        about = "from @%d" % source
+    else:
+        # nothing is joined between the two, so the word that waits under the stack is balanced
+        last = at
+        while last < len(code) and code[last][0] not in _LEAVES:
+            last += 1
+        until = rng.randint(at, last) if last < len(code) else at
+        put = [(until, target), (at, own)]
+        about = "to [%d]" % until
+    image = seed.image
+    count_at = code[0][1] - 4
+    out = bytearray(image)
+    jumps = [o for op, _, o in code if op in (OP["JMP"], OP["TRY_START"])]
+    for index, added in put:
+        for o in jumps:
+            if get_int(image, o) > index:
+                put_int(out, o, get_int(out, o) + len(added))
+    struct.pack_into("<I", out, count_at, len(code) + sum(len(added) for _, added in put))
+    for index, added in put:
+        raw = b"".join(bytes([OP[name]]) + (struct.pack("<q", ints[0]) if name == "LOAD_INT_LIT" else struct.pack("<%di" % len(ints), *ints))
+                       for name, *ints in added)
+        out[code[index][1]:code[index][1]] = raw
+    return "%s %s[%d] @%d %s" % (kind, method[1], at, slot, about), bytes(out)
+
+
+FOCUS = {"closures": closures, "handles": handles}
 
 
 def blind(rng, seed):
@@ -301,6 +621,8 @@ MODES = {
     "default": ([], {}),
     "off": (["--jit=off"], {}),
     "jit1": ([], {"OBJECK_JIT_THRESHOLD": "1"}),
+    # not a default mode: collections as often as they come, each checked
+    "gc": (["--jit=off", "--nursery=64k"], {"OBJECK_GC_VERIFY": "1"}),
 }
 
 
@@ -318,10 +640,18 @@ def _die_with_parent():
 CHILD = {"preexec_fn": _die_with_parent} if sys.platform.startswith("linux") else {}
 
 
+def said(text):
+    """The line of a run's output that names it: a sanitizer's or a verifier's report, else the first."""
+    lines = text.strip().splitlines()
+    named = [line for line in lines if "SUMMARY:" in line or "runtime error:" in line or ">>> gc-verify" in line]
+    return (named or lines or [""])[0][:160]
+
+
 def classify(rc, text):
     if rc == 0:
         return "ran"
-    if rc < 0 or rc >= 0xC0000000 or rc in (139, 134, 136, 132, 135, 138):
+    # (0xFFFFFFFF is exit(-1), 'load error: ...', on Windows)
+    if rc < 0 or 0xC0000000 <= rc < 0xFFFFFFFF or rc in (139, 134, 136, 132, 135, 138):
         return "crash"
     if rc in (1, 255, 4294967295) and text.strip():
         return "refused"
@@ -479,6 +809,8 @@ def main():
     ap.add_argument("--timeout", type=float, default=10)
     ap.add_argument("--gdb", action="store_true")
     ap.add_argument("--keep-hangs", action="store_true")
+    ap.add_argument("--focus", choices=sorted(FOCUS), default=None, help="change only what describes this")
+    ap.add_argument("--checker", default=None, help="a sanitizer build of the loader to load each mutant with first")
     ap.add_argument("--accepted", default=None,
                     help="accepted-crash file (default: obe_accepted_crashes.json beside this script when it "
                          "exists): a crash passes only if its signature is listed")
@@ -517,6 +849,8 @@ def main():
     inputs = {"seed": args.seed, "count": args.count, "seeds": len(seeds),
               "seeds_sha256": seed_list_hash(seeds) if seeds else "replay", "modes": ",".join(modes),
               "structured": args.structured}
+    if args.focus:
+        inputs["focus"] = args.focus
     out = os.path.abspath(args.out)
     work = os.path.join(out, "work")
     keep = os.path.join(out, "crashes")
@@ -534,6 +868,23 @@ def main():
             print("control failed: the unchanged seed %s exits %d: %s" % (seeds[0].name, p.returncode, p.stdout[:200]))
             return RC_USAGE
 
+    def check(path):
+        """The mutant under the sanitizer build of the loader: 'ran' is accepted, and then sound."""
+        try:
+            p = subprocess.run([os.path.abspath(args.checker), path], capture_output=True, timeout=6 * args.timeout,
+                               cwd=work, stdin=subprocess.DEVNULL, **CHILD)
+        except subprocess.TimeoutExpired:
+            return "crash", None, "the loader did not return"
+        text = (p.stdout + p.stderr).decode("utf-8", "replace")
+        if p.returncode == 0 and text.startswith("accepted"):
+            with open(path, "rb") as f:
+                faults = closure_faults(zlib.decompress(f.read()[4:]))
+            return ("crash", 0, "accepted-invalid: " + faults[0]) if faults else ("ran", 0, "")
+        if p.returncode == 0 and text.startswith("refused"):
+            return "refused", 1, text.strip().splitlines()[0][:120]
+        named = [line for line in text.splitlines() if "ERROR:" in line or "runtime error:" in line]
+        return "crash", p.returncode, (named or ["no report"])[0][:200]
+
     def one(i):
         # each mutant draws from its own stream, so a run is the same at any --jobs
         path = os.path.join(work, "m%d_%d.obe" % (args.seed, i))
@@ -548,12 +899,14 @@ def main():
             r = random.Random((args.seed << 32) ^ i)
             seed = r.choice(seeds)
             try:
-                what, image = structured(r, seed) if r.random() < args.structured else blind(r, seed)
+                what, image = FOCUS[args.focus](r, seed) if args.focus else structured(r, seed) if r.random() < args.structured else blind(r, seed)
             except (ValueError, struct.error, IndexError):
                 what, image = blind(r, seed)
             with open(path, "wb") as f:
                 f.write(pack(image))
         results = {}
+        if args.checker:
+            results["checker"] = check(path)
         for mode in modes:
             flags, extra = MODES[mode]
             env = dict(os.environ, **extra)
@@ -562,22 +915,22 @@ def main():
                                    cwd=work, stdin=subprocess.DEVNULL, **CHILD)
                 text = (p.stdout + p.stderr).decode("utf-8", "replace")
                 cls = classify(p.returncode, text)
-                first = text.strip().splitlines()[0][:120] if text.strip() else ""
+                first = said(text)
                 results[mode] = (cls, p.returncode, first)
             except subprocess.TimeoutExpired:
                 results[mode] = ("hang", None, "")
         record = None
-        bad = [m for m in modes if results[m][0] in ("crash", "silent-exit1")]
+        bad = [m for m in results if results[m][0] in ("crash", "silent-exit1")]
         hung = [m for m in modes if results[m][0] == "hang"]
         if bad or (hung and args.keep_hangs):
             kept = os.path.join(keep, seed.name + ".obe" if replay is not None else "%s_%d_%d.obe" % (seed.name, args.seed, i))
             os.replace(path, kept)
             record = {"file": os.path.basename(kept), "seed": seed.name, "change": what,
-                      "results": {m: list(results[m]) for m in modes}}
-            if args.gdb and bad:
+                      "results": {m: list(results[m]) for m in results}}
+            if args.gdb and [m for m in bad if m != "checker"]:
                 # the interpreter's frames name the faulting function; compiled code has none. So the
                 # --jit=off run is traced when it crashed, and the first crashing mode otherwise.
-                traced = "off" if "off" in bad and results["off"][0] == "crash" else bad[0]
+                traced = "off" if "off" in bad and results["off"][0] == "crash" else [m for m in bad if m != "checker"][0]
                 flags, extra = MODES[traced]
                 record["frames"] = gdb_frames(obr, flags, dict(os.environ, **extra), kept, args.timeout)
                 record["frames_by_mode"] = {traced: record["frames"]}
@@ -585,7 +938,11 @@ def main():
             os.remove(path)
         return what.split(" ")[0] if not what.startswith("blind") else what, results, record
 
-    totals = {m: collections.Counter() for m in modes}
+    if args.checker:
+        columns = ["checker"] + modes
+    else:
+        columns = modes
+    totals = {m: collections.Counter() for m in columns}
     by_kind = collections.defaultdict(collections.Counter)
     records = []
     completed = 0
@@ -607,7 +964,7 @@ def main():
             completed += 1
             kind, results, record = done
             worst = "ran"
-            for m in modes:
+            for m in columns:
                 totals[m][results[m][0]] += 1
                 for level in ("crash", "silent-exit1", "hang", "error", "refused"):
                     if results[m][0] == level:
@@ -627,7 +984,7 @@ def main():
     print("mutants attempted %d, completed %d%s" % (args.count, completed,
           "" if not harness_errors else " (harness errors: %s)" % "; ".join(harness_errors[:3])))
     print("mutants %d, seeds %d, rng seed %d" % (args.count, len(seeds), args.seed))
-    for m in modes:
+    for m in columns:
         print("  %-8s %s" % (m, dict(sorted(totals[m].items()))))
     print("by change (worst outcome over the modes):")
     for kind, counts in sorted(by_kind.items()):

@@ -725,6 +725,30 @@ IntermediateClass* IntermediateEmitter::EmitClass(Class* klass)
 }
 
 /****************************
+ * Whether a method of a model's class was
+ * written by the compiler and not the user.
+ * A model is written out as a class: Run
+ * holds the user's lines; Model, which makes
+ * the model, and the lambda in it that calls
+ * Run are glue laid on the line of the
+ * header, where a breakpoint stopped in each
+ * of them. A lambda in the user's own body is
+ * the user's, and keeps its lines: the parser
+ * says which text a lambda was read from.
+ ****************************/
+bool IntermediateEmitter::IsModelGlue(Method* method)
+{
+  if(!current_class || !current_class->IsModel()) {
+    return false;
+  }
+  if(!method->IsLambda()) {
+    return method->GetName() != current_class->GetName() + L":Run";
+  }
+
+  return method->IsCompilerWritten();
+}
+
+/****************************
  * Translates a method
  ****************************/
 IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
@@ -766,6 +790,18 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
                                       method->GetMethodType(), method->IsNative(), method->IsStatic(),
                                       space, num_params, entries, imm_klass);
   imm_method->SetMcpEntry(method->IsMcpEntry());
+  if(method->GetReturn() && (method->GetReturn()->GetType() == frontend::CLASS_TYPE || method->GetReturn()->GetType() == frontend::FUNC_TYPE)) {
+    std::wstring rtrn_type_name;
+    const instructions::ParamType kind = DeclaredKind(method->GetReturn(), current_class, rtrn_type_name);
+    // (a constructor gives an instance of its class as it is, whatever it is called with)
+    if(method->GetMethodType() == NEW_PUBLIC_METHOD || method->GetMethodType() == NEW_PRIVATE_METHOD) {
+      rtrn_type_name = imm_klass->GetSelfTypeName();
+    }
+    if(kind == INT_PARM || kind == INT_ARY_PARM) {
+      rtrn_type_name = RETURNS_ENUM;
+    }
+    imm_method->SetReturnTypeName(rtrn_type_name);
+  }
 
   // the parameters' names as written, and which take a default (#1244)
   {
@@ -956,6 +992,11 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
 
   ClassifyAndOrTemp();
 
+  // The glue of a model has no line for a debugger to stop on.
+  if(IsModelGlue(method)) {
+    imm_method->HideLines();
+  }
+
   current_method = nullptr;
   current_table = nullptr;
 
@@ -1057,6 +1098,13 @@ bool IntermediateEmitter::IsEnumType(Type* type)
 
   return SearchProgramEnums(name) || (current_class && SearchProgramEnums(current_class->GetName() + L"#" + name)) ||
     parsed_program->GetLinker()->SearchEnumLibraries(name, parsed_program->GetLibUses());
+}
+
+// (an enum's array is made as the Int[] it is declared)
+bool IntermediateEmitter::IsEnumArray(Type* type)
+{
+  std::wstring class_name;
+  return type && type->GetType() == frontend::CLASS_TYPE && DeclaredClass(type, current_class, class_name);
 }
 
 /****************************
@@ -1189,173 +1237,7 @@ void IntermediateEmitter::EmitLambda(Lambda* lambda)
     closure_id += closure_copies[i].second->GetType()->GetType() == frontend::FUNC_TYPE ? 2 : 1;
   }
   for(size_t i = 0; i < closure_copies.size(); ++i) {
-    SymbolEntry* entry = closure_copies[i].second;
-    switch(entry->GetType()->GetType()) {
-    case frontend::BOOLEAN_TYPE:
-      if(entry->GetType()->GetDimension() > 0) {
-        // Bool arrays are allocated as byte arrays (NEW_BYTE_ARY), so declare them as such
-#ifdef _DEBUG
-        GetLogger() << L"\t" << entry->GetId() << L": BYTE_ARY_PARM: name=" << entry->GetName()
-          << L", dim=" << entry->GetType()->GetDimension() << std::endl;
-#endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), BYTE_ARY_PARM));
-      }
-      else {
-#ifdef _DEBUG
-        GetLogger() << L"\t" << entry->GetId() << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-      }
-      closure_space++;
-      break;
-
-    case frontend::BYTE_TYPE:
-      if(entry->GetType()->GetDimension() > 0) {
-#ifdef _DEBUG
-        GetLogger() << L"\t" << entry->GetId() << L": BYTE_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), BYTE_ARY_PARM));
-      }
-      else {
-#ifdef _DEBUG
-        GetLogger() << L"\t" << entry->GetId() << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-      }
-      closure_space++;
-      break;
-
-    case frontend::INT_TYPE:
-      if(entry->GetType()->GetDimension() > 0) {
-#ifdef _DEBUG
-        GetLogger() << L"\t" << entry->GetId() << L": INT_ARY_PARM: name=" << entry->GetName()
-          << L", dim=" << entry->GetType()->GetDimension() << std::endl;
-#endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-      }
-      else {
-#ifdef _DEBUG
-        GetLogger() << L"\t" << entry->GetId() << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-      }
-      closure_space++;
-      break;
-
-    case frontend::CHAR_TYPE:
-      if(entry->GetType()->GetDimension() > 0) {
-#ifdef _DEBUG
-        GetLogger() << L"\t" << entry->GetId() << L": CHAR_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), CHAR_ARY_PARM));
-      }
-      else {
-#ifdef _DEBUG
-        GetLogger() << L"\t" << entry->GetId() << L": CHAR_PARM: name=" << entry->GetName() << std::endl;
-#endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), CHAR_PARM));
-      }
-      closure_space++;
-      break;
-
-    case frontend::CLASS_TYPE:
-      // object array
-      if(entry->GetType()->GetDimension() > 0) {
-        if(parsed_program->GetClass(entry->GetType()->GetName())) {
-#ifdef _DEBUG
-          GetLogger() << L"\t" << entry->GetId() << L": OBJ_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), OBJ_ARY_PARM));
-        }
-        else if(SearchProgramEnums(entry->GetType()->GetName())) {
-#ifdef _DEBUG
-          GetLogger() << L"\t" << entry->GetId() << L": INT_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-        }
-        else if(SearchProgramEnums(current_class->GetName() + L"#" + entry->GetType()->GetName())) {
-#ifdef _DEBUG
-          GetLogger() << L"\t" << entry->GetId() << L": INT_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-        }
-        else if(parsed_program->GetLinker()->SearchEnumLibraries(entry->GetType()->GetName(), parsed_program->GetLibUses())) {
-#ifdef _DEBUG
-          GetLogger() << L"\t" << entry->GetId() << L": INT_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-        }
-        else {
-#ifdef _DEBUG
-          GetLogger() << L"\t" << entry->GetId() << L": OBJ_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), OBJ_ARY_PARM));
-        }
-      }
-      // object
-      else {
-        if(SearchProgramClasses(entry->GetType()->GetName())) {
-#ifdef _DEBUG
-          GetLogger() << L"\t" << entry->GetId() << L": OBJ_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), OBJ_PARM));
-        }
-        else if(SearchProgramEnums(entry->GetType()->GetName())) {
-#ifdef _DEBUG
-          GetLogger() << L"\t" << entry->GetId() << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-        }
-        else if(SearchProgramEnums(current_class->GetName() + L"#" + entry->GetType()->GetName())) {
-#ifdef _DEBUG
-          GetLogger() << L"\t" << entry->GetId() << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-        }
-        else if(parsed_program->GetLinker()->SearchEnumLibraries(entry->GetType()->GetName(), parsed_program->GetLibUses())) {
-#ifdef _DEBUG
-          GetLogger() << L"\t" << entry->GetId() << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-        }
-        else {
-#ifdef _DEBUG
-          GetLogger() << L"\t" << entry->GetId() << L": OBJ_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), OBJ_PARM));
-        }
-      }
-      closure_space++;
-      break;
-
-    case frontend::FLOAT_TYPE:
-      if(entry->GetType()->GetDimension() > 0) {
-#ifdef _DEBUG
-        GetLogger() << L"\t" << entry->GetId() << L": FLOAT_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), FLOAT_ARY_PARM));
-        closure_space++;
-      }
-      else {
-#ifdef _DEBUG
-        GetLogger() << L"\t" << entry->GetId() << L": FLOAT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-        closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), FLOAT_PARM));
-        closure_space++;
-      }
-      break;
-
-    case frontend::FUNC_TYPE:
-#ifdef _DEBUG
-      GetLogger() << L"\t" << entry->GetId() << L": FUNC_PARM: name=" << entry->GetName() << std::endl;
-#endif
-      closure_dclrs->AddParameter(new IntermediateDeclaration(entry->GetName(), FUNC_PARM));
-      closure_space += 2;
-      break;
-
-    default:
-      break;
-    }
+    closure_space += AddDeclaration(closure_copies[i].second, current_class, closure_dclrs);
   }
   closure_space *= sizeof(INT64_VALUE);
 
@@ -1457,10 +1339,22 @@ void IntermediateEmitter::EmitLambda(Lambda* lambda)
 }
 
 /****************************
+ * Before a level down the tree: see
+ * ContextAnalyzer::CheckStack
+ ****************************/
+static void CheckStack(ParseNode* node)
+{
+  if(node && StackIsLow()) {
+    throw CompilerFatal(node->GetFileName() + L":(" + std::to_wstring(node->GetLineNumber()) + L',' + std::to_wstring(node->GetLinePosition()) + L"): " + STACK_IS_LOW_MESSAGE);
+  }
+}
+
+/****************************
  * Translates a statement
  ****************************/
 void IntermediateEmitter::EmitStatement(Statement* statement)
 {
+  CheckStack(statement);
   cur_line_num = statement->GetLineNumber();
 
   current_statement = statement;
@@ -1693,11 +1587,11 @@ int IntermediateEmitter::GuardedResultKind(MethodCall* method_call)
   }
 }
 
-// true if any link of the chain is the Try() intrinsic ('?->' desugars to it)
-static bool ChainHasTryIntrinsic(MethodCall* method_call)
+// true if any link of the chain is Try() or Otherwise() ('?->' and '??' desugar to them)
+static bool ChainHasIntrinsic(MethodCall* method_call)
 {
   for(MethodCall* link = method_call; link; link = link->GetMethodCall()) {
-    if(link->IsTryIntrinsic()) {
+    if(link->IsTryIntrinsic() || link->IsOtherwiseIntrinsic()) {
       return true;
     }
   }
@@ -1785,9 +1679,11 @@ void IntermediateEmitter::EmitSimpleStatement(SimpleStatement* simple)
 
   // a Try() region, or an Otherwise() that ends the chain, leaves one word
   // whatever the last guarded call returns (Nil for one that returns nothing)
-  if(ChainEndsInTryResult(expression->GetMethodCall())) {
+  // ('(v?->M())->N();' is a call itself, and starts at the Try())
+  MethodCall* chain = expression->GetExpressionType() == METHOD_CALL_EXPR ? static_cast<MethodCall*>(expression) : expression->GetMethodCall();
+  if(ChainEndsInTryResult(chain)) {
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(simple, cur_line_num,
-                                                                               ChainTryResultIsFloat(expression->GetMethodCall()) ? POP_FLOAT : POP_INT));
+                                                                               ChainTryResultIsFloat(chain) ? POP_FLOAT : POP_INT));
     return;
   }
 
@@ -1845,7 +1741,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       }
     }
   }
-  else if(method_call->IsFunctionalCall()) {
+  else if(method_call->IsFunctionalCall() && !ChainHasIntrinsic(method_call)) {
     MethodCall* tail = method_call;
     while(tail->GetMethodCall()) {
       tail = tail->GetMethodCall();
@@ -1926,6 +1822,13 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
 
     // emit dynamic call (operand2 = real return type so the JIT can marshal it)
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(static_cast<Statement*>(method_call), cur_line_num, DYN_MTHD_CALL, entry->GetType()->GetFunctionParameterCount(), dyn_rtrn));
+    // its subscript and cast, 'f()[1]->PrintLine();', as in EmitMethodCallExpression
+    EmitCallIndices(method_call);
+    EmitCast(method_call);
+    // 'f()->As(C)', and an unwritten conversion: 'k : Kid := f()'
+    if(IsOwnClassCast(method_call)) {
+      EmitClassCast(method_call);
+    }
 
     // discard the result for standalone calls (rogue return is only set then)
     if(!method_call->GetMethodCall()) {
@@ -1950,7 +1853,9 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
     if(nested_type->GetType() == frontend::FUNC_TYPE) {
       nested_type = nested_type->GetFunctionReturn();
     }
-    bool is_nested = method_call->GetMethodCall() && nested_type->GetType() == CLASS_TYPE;
+    bool is_nested = method_call->GetMethodCall() && nested_type->GetType() == CLASS_TYPE &&
+      (nested_type->GetDimension() == 0 || method_call->GetCallIndices()) && !method_call->GetTypeOf() &&
+      !SearchProgramEnums(nested_type->GetName()) && !parsed_program->GetLinker()->SearchEnumLibraries(nested_type->GetName(), parsed_program->GetLibUses());
 
     // emit nested method calls
     method_call = method_call->GetMethodCall();
@@ -2019,7 +1924,7 @@ void IntermediateEmitter::EmitMethodCallStatement(MethodCall* method_call)
       method_call = method_call->GetMethodCall();
     }
   }
-  else if(ChainHasTryIntrinsic(method_call)) {
+  else if(ChainHasIntrinsic(method_call)) {
     // `t?->Show();` as a statement. This path emitted each link as a plain
     // call and never opened the Try() region, so Try() went out as an ordinary
     // call on @self -- Nil in a function -- and the program died with a Nil
@@ -2837,6 +2742,10 @@ void IntermediateEmitter::EmitSystemDirective(SystemStatement* statement)
           imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_FLOAT_VAR, local_id++, LOCL));
           break;
 
+        case '0':
+          imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(statement, cur_line_num, 0));
+          break;
+
         default:
           throw CompilerFatal(statement->GetFileName() + L':' + ToString(statement->GetLineNumber()) +
                               L": internal error: bad word in the trap table's shape for system directive " +
@@ -3093,7 +3002,7 @@ void IntermediateEmitter::EndIndexCapture(Variable* variable)
 
   free_index_temps.insert(free_index_temps.end(), found->second.temps.begin(), found->second.temps.end());
   if(found->second.array_temp > -1) {
-    free_array_temps.push_back(found->second.array_temp);
+    FreeArrayTemp(found->second.array_temp);
   }
   index_captures.erase(found);
 }
@@ -3207,7 +3116,8 @@ void IntermediateEmitter::ResolveCapturedTarget(Variable* variable, MemoryContex
     EmitArrayVariable(variable, mem_context);
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INT_ARY_ELM,
                                                                                (long)variable->GetIndices()->GetExpressions().size(), mem_context));
-    array_temp = NewArrayTemp();
+    // (a chained type is that of the row its subscripts index)
+    array_temp = NewArrayTemp(chained_types.empty() ? variable->GetBaseType() : chained_types[0], chained_types.empty());
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, STOR_INT_VAR, array_temp, LOCL));
     for(size_t k = 0; k + 1 < chained.size(); ++k) {
       EmitIndices(chained[k]);
@@ -3215,6 +3125,8 @@ void IntermediateEmitter::ResolveCapturedTarget(Variable* variable, MemoryContex
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num,
                                                                                  k < chained_types.size() ? ElementInstruction(chained_types[k], true) : LOAD_INT_ARY_ELM,
                                                                                  (long)chained[k]->GetExpressions().size(), LOCL));
+      FreeArrayTemp(array_temp);
+      array_temp = NewArrayTemp(k + 1 < chained_types.size() ? chained_types[k + 1] : variable->GetBaseType(), k + 1 >= chained_types.size());
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, STOR_INT_VAR, array_temp, LOCL));
     }
   }
@@ -3237,7 +3149,7 @@ void IntermediateEmitter::ResolveCapturedTarget(Variable* variable, MemoryContex
 
   if(chained.empty() && index_captures[variable].keeps_array) {
     EmitArrayVariable(variable, mem_context);
-    array_temp = NewArrayTemp();
+    array_temp = NewArrayTemp(variable->GetEntry()->GetType(), false);
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, STOR_INT_VAR, array_temp, LOCL));
   }
 
@@ -3247,17 +3159,34 @@ void IntermediateEmitter::ResolveCapturedTarget(Variable* variable, MemoryContex
   capture.is_resolved = true;
 }
 
-long IntermediateEmitter::NewArrayTemp()
+// A hidden local for an array: one of 'type', or, for a row of a jagged array, one
+// whose elements are of 'type'
+long IntermediateEmitter::NewArrayTemp(Type* type, bool is_element)
 {
-  if(free_array_temps.empty()) {
-    // the collector treats every kind of array slot alike; what the array holds
-    // it reads from the array itself
-    return NewHiddenLocal(INT_ARY_PARM, L"#array#");
+  Type* array_type = TypeFactory::Instance()->MakeType(type);
+  ArrayTempType temp_type(OBJ_ARY_PARM, L"");
+  if(!is_element || array_type->GetDimension() == 0) {
+    if(is_element) {
+      array_type->SetDimension(1);
+    }
+    temp_type.first = DeclaredKind(array_type, current_class, temp_type.second);
   }
 
-  const long temp = free_array_temps.back();
-  free_array_temps.pop_back();
+  std::vector<long> &free_temps = free_array_temps[temp_type];
+  if(free_temps.empty()) {
+    const long temp = NewHiddenLocal(temp_type.first, L"#array#", temp_type.second);
+    array_temp_types[temp] = std::move(temp_type);
+    return temp;
+  }
+
+  const long temp = free_temps.back();
+  free_temps.pop_back();
   return temp;
+}
+
+void IntermediateEmitter::FreeArrayTemp(long temp)
+{
+  free_array_temps[array_temp_types[temp]].push_back(temp);
 }
 
 /****************************
@@ -3290,7 +3219,7 @@ void IntermediateEmitter::EmitCapturedElement(Variable* variable, MemoryContext 
  * declares, and returns its id. For what only the emitter knows it needs: the
  * analyzer has numbered and sized the declared locals already (EmitMethod).
  ****************************/
-long IntermediateEmitter::NewHiddenLocal(instructions::ParamType kind, const std::wstring &label)
+long IntermediateEmitter::NewHiddenLocal(instructions::ParamType kind, const std::wstring &label, const std::wstring &type_name)
 {
   const int words = kind == FUNC_PARM ? 2 : 1;
   const int space = imm_method->GetSpace() + words * (int)sizeof(INT64_VALUE);
@@ -3300,7 +3229,7 @@ long IntermediateEmitter::NewHiddenLocal(instructions::ParamType kind, const std
   }
   imm_method->SetSpace(space);
   imm_method->GetEntries()->AddParameter(new IntermediateDeclaration(current_method->GetName() + L':' + label +
-                                                                     ToString(hidden_local_count++), kind));
+                                                                     ToString(hidden_local_count++), kind, false, type_name));
   const long id = next_local_id;
   next_local_id += words;
 
@@ -3818,7 +3747,14 @@ void IntermediateEmitter::EmitCriticalSection(CriticalSection* critical_stmt)
   StatementList* statement_list = critical_stmt->GetStatements();
   std::vector<Statement*> statements = statement_list->GetStatements();
 
+  // The variable is read once. The mutex it names is kept in a local of the section's
+  // own and that one is released: the body may give the variable another mutex, or
+  // Nil, and the one taken then stayed held for ever
   EmitVariable(critical_stmt->GetVariable());
+  const long lock_local = NewHiddenLocal(OBJ_PARM, L"#critical#", L"System.Concurrency.ThreadMutex");
+  critical_stmt->SetLockLocal(lock_local);
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(critical_stmt, cur_line_num, STOR_INT_VAR, lock_local, LOCL));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(critical_stmt, cur_line_num, LOAD_INT_VAR, lock_local, LOCL));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(critical_stmt, cur_line_num, CRITICAL_START));
 
   active_criticals.push_back(critical_stmt);
@@ -3827,7 +3763,7 @@ void IntermediateEmitter::EmitCriticalSection(CriticalSection* critical_stmt)
   }
   active_criticals.pop_back();
 
-  EmitVariable(critical_stmt->GetVariable());
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(critical_stmt, cur_line_num, LOAD_INT_VAR, critical_stmt->GetLockLocal(), LOCL));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(critical_stmt, cur_line_num, CRITICAL_END));
 }
 
@@ -3880,7 +3816,7 @@ void IntermediateEmitter::EmitCriticalUnlocks(size_t keep_depth, Statement* stat
     }
     else {
       CriticalSection* critical_stmt = static_cast<CriticalSection*>(active);
-      EmitVariable(critical_stmt->GetVariable());
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, LOAD_INT_VAR, critical_stmt->GetLockLocal(), LOCL));
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(statement, cur_line_num, CRITICAL_END));
     }
   }
@@ -4112,6 +4048,13 @@ void IntermediateEmitter::EmitTry(Try* try_stmt)
  ****************************/
 void IntermediateEmitter::EmitExpression(Expression* expression)
 {
+  CheckStack(expression);
+  // a '+' that joins text is emitted as the concatenation the analysis made of it
+  if(expression->GetExpressionType() == ADD_EXPR && expression->GetPreviousExpression() &&
+     expression->GetPreviousExpression()->GetExpressionType() == STR_CONCAT_EXPR) {
+    expression = expression->GetPreviousExpression();
+  }
+
   cur_line_num = expression->GetLineNumber();
 
   switch(expression->GetExpressionType()) {
@@ -4161,6 +4104,13 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
       }
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, array, cur_line_num, instr,
                                                                                  (long)indices->GetExpressions().size(), LOCL));
+      // the element's cast, as a variable's: '[1, 2][0]->As(Float)' was the bits of the Int
+      if(array->GetCastType()) {
+        EmitCast(array);
+      }
+      if(IsOwnClassCast(array)) {
+        EmitClassCast(array);
+      }
     }
   }
     break;
@@ -4242,18 +4192,19 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
 #ifdef _DEBUG
     assert(type_of->GetType() == frontend::CLASS_TYPE);
 #endif
-    long id;
-    if(SearchProgramClasses(type_of->GetName())) {
-      id = SearchProgramClasses(type_of->GetName())->GetId();
+    // a class has no id in a library until the program that uses it is linked
+    if(is_lib) {
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LIB_OBJ_TYPE_OF, type_of->GetName()));
     }
     else {
-      id = parsed_program->GetLinker()->SearchClassLibraries(type_of->GetName(), parsed_program->GetLibUses())->GetId();
-    }
-    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_TYPE_OF, id));
-    // the instance word a following '$Bool' call takes as its receiver slot; with
-    // no call it was left on the stack and stored in place of the Bool
-    if(expression->GetMethodCall()) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LOAD_INST_MEM));
+      long id;
+      if(SearchProgramClasses(type_of->GetName())) {
+        id = SearchProgramClasses(type_of->GetName())->GetId();
+      }
+      else {
+        id = parsed_program->GetLinker()->SearchClassLibraries(type_of->GetName(), parsed_program->GetLibUses())->GetId();
+      }
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_TYPE_OF, id));
     }
   }
 
@@ -4268,11 +4219,18 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
     // objects are considered nested if a method call is present
     // a concatenation leaves its String on the stack just as a literal does:
     // `("a" + b)->ToUpper()` (the chain moves to the concatenation node in analysis)
-    bool is_nested = expression->GetExpressionType() == CHAR_STR_EXPR || expression->GetExpressionType() == STR_CONCAT_EXPR;
+    // (and 'Nil->As(C)->M()' its Nil)
+    bool is_nested = expression->GetExpressionType() == CHAR_STR_EXPR || expression->GetExpressionType() == STR_CONCAT_EXPR ||
+      (expression->GetExpressionType() == NIL_LIT_EXPR && expression->GetCastType() && expression->GetCastType()->GetType() == frontend::CLASS_TYPE);
     // so does one element of a String[] literal: '["a", "b"][1]->Size()'
     if(expression->GetExpressionType() == STAT_ARY_EXPR && static_cast<StaticArray*>(expression)->GetIndices() &&
        static_cast<StaticArray*>(expression)->GetType() == frontend::CLASS_TYPE) {
       is_nested = true;
+    }
+    // after a 'TypeOf(..)' it is a Bool, the first parameter of a '$Bool' function that takes the instance
+    // word too, which EmitMethodCall pushes for any receiver that is not an object
+    if(expression->GetTypeOf()) {
+      is_nested = false;
     }
     while(method_call) {
       // handle Try() intrinsic
@@ -4461,10 +4419,12 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
       tail = tail->GetMethodCall();
     }
 
-    // emit parameters for nested call
+    // emit parameters for nested call (skip intrinsics)
     MethodCall* temp = tail;
     while(temp) {
-      EmitMethodCallParameters(temp);
+      if(!temp->IsTryIntrinsic() && !temp->IsOtherwiseIntrinsic()) {
+        EmitMethodCallParameters(temp);
+      }
       // update
       temp = static_cast<MethodCall*>(temp->GetPreviousExpression());
     }
@@ -4534,10 +4494,16 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
     }
 
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, DYN_MTHD_CALL, entry->GetType()->GetFunctionParameterCount(), dyn_rtrn));
+    // 'f()[1]'
+    EmitCallIndices(method_call);
     // the call's own cast: `h(4)->As(Float)`, and the I2F an Int result needs as
     // an operand of `h(4) * 2.0`. Only the chained calls below got one, so the
     // Int's bits were read as a Float (4.9e-323 for 10).
     EmitCast(method_call);
+    // 'f()->As(C)', and an unwritten conversion: 'k : Kid := f()'
+    if(IsOwnClassCast(method_call)) {
+      EmitClassCast(method_call);
+    }
     if(!method_call->GetMethodCall()) {
       switch(method_call->GetRougeReturn()) {
       case instructions::INT_TYPE:
@@ -4564,9 +4530,21 @@ void IntermediateEmitter::EmitMethodCallExpression(MethodCall* method_call, bool
     if(nested_type->GetType() == frontend::FUNC_TYPE) {
       nested_type = nested_type->GetFunctionReturn();
     }
-    bool is_nested = method_call->GetMethodCall() && nested_type->GetType() == CLASS_TYPE;
+    bool is_nested = method_call->GetMethodCall() && nested_type->GetType() == CLASS_TYPE &&
+      (nested_type->GetDimension() == 0 || method_call->GetCallIndices()) && !method_call->GetTypeOf() &&
+      !SearchProgramEnums(nested_type->GetName()) && !parsed_program->GetLinker()->SearchEnumLibraries(nested_type->GetName(), parsed_program->GetLibUses());
     method_call = method_call->GetMethodCall();
     while(method_call) {
+      // 'f() ?? 3': the result is the receiver
+      if(method_call->IsTryIntrinsic()) {
+        EmitTryIntrinsic(method_call, static_cast<Expression*>(method_call), true);
+        return;
+      }
+      if(method_call->IsOtherwiseIntrinsic()) {
+        EmitOtherwiseIntrinsic(method_call, static_cast<Expression*>(method_call));
+        return;
+      }
+
       EmitMethodCall(method_call, is_nested);
       // subscript on the call result: GetItems()[0]
       EmitCallIndices(method_call);
@@ -4936,8 +4914,8 @@ void IntermediateEmitter::EmitStaticArray(StaticArray* array) {
 
     default:
       // a class, string, function or generic element: an array the collector
-      // scans (GC roots phase 6)
-      new_instr = NEW_OBJ_ARY;
+      // scans (GC roots phase 6). An enum's is an Int[], as it is declared
+      new_instr = IsEnumArray(entry->GetType()) ? NEW_INT_ARY : NEW_OBJ_ARY;
       store_instr = STOR_INT_ARY_ELM;
       break;
     }
@@ -5120,7 +5098,10 @@ void IntermediateEmitter::EmitConditional(Cond* conditional)
   PostUpdateQueue outer_post_statements;
   BeginConditionalOperand(outer_post_statements);
   EmitExpression(conditional->GetExpression());
-  EmitCast(conditional);
+  // (its 'TypeOf(..)' is emitted once, after it, by EmitExpression)
+  if(conditional->GetCastType()) {
+    EmitCast(conditional);
+  }
   DeferConditionalOperand(outer_post_statements, split_mark);
   if(in_and_or) {
     EmitAndOrStore(current_statement, conditional, stor_type, temp_kind);
@@ -5134,7 +5115,9 @@ void IntermediateEmitter::EmitConditional(Cond* conditional)
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, conditional, cur_line_num, LBL, cond));
   BeginConditionalOperand(outer_post_statements);
   EmitExpression(conditional->GetElseExpression());
-  EmitCast(conditional);
+  if(conditional->GetCastType()) {
+    EmitCast(conditional);
+  }
   DeferConditionalOperand(outer_post_statements, split_mark);
   if(in_and_or) {
     EmitAndOrStore(current_statement, conditional, stor_type, temp_kind);
@@ -5146,6 +5129,11 @@ void IntermediateEmitter::EmitConditional(Cond* conditional)
   // expression end
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, conditional, cur_line_num, LBL, end_label));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, conditional, cur_line_num, load_type, temp_id, LOCL));
+  // The class of the value is checked as a variable's is, whether the conversion is written or not; it was
+  // only in an argument. A conversion of what a call after it returns is not of this value.
+  if(IsOwnClassCast(conditional)) {
+    EmitClassCast(conditional);
+  }
 }
 
 /****************************
@@ -5178,7 +5166,9 @@ void IntermediateEmitter::EmitSequence(SequenceExpression* sequence)
   if(sequence->GetCastType()) {
     EmitCast(sequence);
   }
-  EmitClassCast(sequence, true);
+  if(IsOwnClassCast(sequence)) {
+    EmitClassCast(sequence);
+  }
 }
 
 /****************************
@@ -5211,6 +5201,12 @@ bool IntermediateEmitter::IsFloatConditional(Cond* conditional)
     // the eval type's: assigning to an element ('m[i, 0] := c ? 1.0 : 0.0')
     // replaces the eval type with the variable's, dimension and all.
     return base_type->GetDimension() == 0;
+
+  case frontend::CLASS_TYPE:
+    // an enum's value is an Int, which EmitCast converts as one
+    return cast_type && cast_type->GetType() == frontend::FLOAT_TYPE && base_type->GetDimension() == 0 &&
+      (SearchProgramEnums(base_type->GetName()) ||
+       parsed_program->GetLinker()->SearchEnumLibraries(base_type->GetName(), parsed_program->GetLibUses()));
 
   default:
     return false;
@@ -5535,8 +5531,11 @@ void IntermediateEmitter::EmitOtherwiseIntrinsic(MethodCall* method_call, Expres
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LBL, end_label));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LOAD_INT_VAR, 0, LOCL));
   // a conversion of the result is of whichever value was taken (see the
-  // value default in EmitTryIntrinsic)
+  // value default in EmitTryIntrinsic), and so is the check of its class
   EmitCast(method_call);
+  if(IsOwnClassCast(method_call)) {
+    EmitClassCast(method_call);
+  }
   }
 
   // Emit the rest of the chain, the way EmitTryIntrinsic does. Both callers
@@ -5930,25 +5929,33 @@ void IntermediateEmitter::EmitAppendCharacterStringSegment(CharacterStringSegmen
 void IntermediateEmitter::EmitInterpolatedObject(CharacterString* char_str, bool is_string, Method* inst_mthd, LibraryMethod* inst_lib_mthd)
 {
   SymbolEntry* concat_entry = char_str->GetConcat();
-  SymbolEntry* nil_temp = char_str->GetNilTemp();
   const bool is_object = is_string || inst_mthd || inst_lib_mthd;
-  if(!nil_temp || !is_object) {
+  if(char_str->GetNilStringId() < 0 || !is_object) {
     EmitAppendObject(concat_entry, is_string, inst_mthd, inst_lib_mthd);
     return;
   }
+
+  // (declared as what it holds: an instance of the class whose ToString is called)
+  const std::wstring class_name = is_string ? std::wstring(L"System.String") :
+    (inst_mthd ? inst_mthd->GetClass()->GetName() : inst_lib_mthd->GetLibraryClass()->GetName());
+  std::map<std::wstring, long>::iterator known_temp = nil_temps.find(class_name);
+  if(known_temp == nil_temps.end()) {
+    known_temp = nil_temps.insert(std::make_pair(class_name, NewHiddenLocal(OBJ_PARM, L"#_var_interp_#", class_name))).first;
+  }
+  const long nil_temp = known_temp->second;
 
   const long nil_label = ++conditional_label;
   const long end_label = ++unconditional_label;
 
   // test the value for Nil
-  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, STOR_INT_VAR, nil_temp->GetId(), LOCL));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, STOR_INT_VAR, nil_temp, LOCL));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, char_str, cur_line_num, 0));
-  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_INT_VAR, nil_temp->GetId(), LOCL));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_INT_VAR, nil_temp, LOCL));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, EQL_INT));
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, JMP, nil_label, 1L));
 
   // a value: append it as before
-  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_INT_VAR, nil_temp->GetId(), LOCL));
+  imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LOAD_INT_VAR, nil_temp, LOCL));
   EmitAppendObject(concat_entry, is_string, inst_mthd, inst_lib_mthd);
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, JMP, end_label, -1L));
 
@@ -6130,6 +6137,7 @@ void IntermediateEmitter::EmitCharacterStringSegment(CharacterStringSegment* seg
  ****************************/
 void IntermediateEmitter::EmitBranch(Expression* expression, long target_label, bool jump_if_true)
 {
+  CheckStack(expression);
   const ExpressionType type = expression->GetExpressionType();
   if(type == AND_EXPR || type == OR_EXPR) {
     CalculatedExpression* calc = static_cast<CalculatedExpression*>(expression);
@@ -6557,10 +6565,11 @@ void IntermediateEmitter::EmitCast(Expression* expression)
       }
       break;
 
-    // an enum or consts variable holds an Int ('e->As(Float)'); enum item
+    // an enum or consts value is an Int ('e->As(Float)', 'f : Float := o->Level()'); enum item
     // literals get their I2F where the literal is emitted
     case frontend::CLASS_TYPE:
-      if(cast_type->GetType() == frontend::FLOAT_TYPE && expression->GetExpressionType() == VAR_EXPR &&
+      if(cast_type->GetType() == frontend::FLOAT_TYPE &&
+         !(expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->GetCallType() == ENUM_CALL) &&
          (SearchProgramEnums(base_type->GetName()) ||
           parsed_program->GetLinker()->SearchEnumLibraries(base_type->GetName(), parsed_program->GetLibUses()))) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, I2F));
@@ -6606,8 +6615,13 @@ void IntermediateEmitter::EmitCast(Expression* expression)
     // instance word (as in EmitExpression's TypeOf); without it the helper read
     // the Bool as its instance and crashed. Only after a real call: the bare
     // `v->TypeOf(T)->M()` node is no call, and that path already pushes it.
-    if(expression->GetMethodCall() && expression->GetExpressionType() == METHOD_CALL_EXPR &&
-       (static_cast<MethodCall*>(expression)->GetMethod() || static_cast<MethodCall*>(expression)->GetLibraryMethod())) {
+    // Nor after a call that returns an Int[] or the like: the next call pushes it for those.
+    frontend::Type* returned = nullptr;
+    if(expression->GetExpressionType() == METHOD_CALL_EXPR) {
+      MethodCall* call = static_cast<MethodCall*>(expression);
+      returned = call->GetMethod() ? call->GetMethod()->GetReturn() : (call->GetLibraryMethod() ? call->GetLibraryMethod()->GetReturn() : nullptr);
+    }
+    if(expression->GetMethodCall() && returned && returned->GetType() == frontend::CLASS_TYPE) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LOAD_INST_MEM));
     }
   }
@@ -6872,7 +6886,10 @@ void IntermediateEmitter::EmitVariable(Variable* variable)
     case frontend::INT_TYPE:
     case frontend::FLOAT_TYPE:
     case frontend::FUNC_TYPE:
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INST_MEM));
+      // 'n->As(Tone)->ToString()': a call on an enum pushes the instance word itself
+      if(!(variable->GetCastType() && variable->GetCastType()->GetType() == frontend::CLASS_TYPE && variable->GetMethodCall()->IsEnumCall())) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable, cur_line_num, LOAD_INST_MEM));
+      }
       break;
 
     default:
@@ -7419,7 +7436,6 @@ void IntermediateEmitter::EmitCurriedCall(MethodCall* method_call)
 
   emitting_deferred_params = true;
   EmitMethodCallParameters(method_call);
-  emitting_deferred_params = false;
 
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_FUNC_VAR, entry->GetId(), LOCL));
 
@@ -7617,11 +7633,15 @@ void IntermediateEmitter::EmitMethodCallParameters(MethodCall* method_call)
   // Callers emit a call's arguments before the call itself, which would put
   // them underneath a primitive receiver. Those arguments are emitted later
   // instead, by EmitMethodCall, once the receiver is on the stack.
-  if(!emitting_deferred_params && ReceiverIsFirstParameter(method_call)) {
+  // (The mark is for THIS call. Left on, a call among the arguments whose own are emitted later had them
+  // emitted here as well: 'F(a)(F(b)(c))' was invalid bytecode, and took twice the time at each level.)
+  const bool is_deferred = emitting_deferred_params;
+  emitting_deferred_params = false;
+  if(!is_deferred && ReceiverIsFirstParameter(method_call)) {
     return;
   }
   // a call after a Try() or an Otherwise() gets its arguments from the intrinsic
-  if(!emitting_deferred_params && FollowsTryOrOtherwise(method_call)) {
+  if(!is_deferred && FollowsTryOrOtherwise(method_call)) {
     return;
   }
 
@@ -7796,7 +7816,17 @@ void IntermediateEmitter::EmitCallIndices(MethodCall* method_call, size_t* subsc
   }
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, SWAP_INT));
 
+  // the array the call returns: the call's own type is that of its cast, 'Items()[1]->As(Char)'
   Type* type = static_cast<Expression*>(method_call)->GetEvalType();
+  if(method_call->GetMethod()) {
+    type = method_call->GetMethod()->GetReturn();
+  }
+  else if(method_call->GetLibraryMethod()) {
+    type = method_call->GetLibraryMethod()->GetReturn();
+  }
+  else if(method_call->IsFunctionalCall() && method_call->GetFunctionalEntry() && method_call->GetFunctionalEntry()->GetType()->GetFunctionReturn()) {
+    type = method_call->GetFunctionalEntry()->GetType()->GetFunctionReturn();
+  }
   const frontend::EntryType base = type ? type->GetType() : frontend::INT_TYPE;
 
   instructions::InstructionType instr;
@@ -7954,8 +7984,10 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
         break;
 
       case frontend::CLASS_TYPE:
-        // an array of references, which the collector scans (GC roots phase 6)
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, NEW_OBJ_ARY, (long)expressions.size()));
+        // an array of references, which the collector scans (GC roots phase 6); an
+        // enum's is an Int[], as it is declared
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num,
+                                                                                   IsEnumArray(method_call->GetArrayType()) ? NEW_INT_ARY : NEW_OBJ_ARY, (long)expressions.size()));
         break;
 
       case frontend::FLOAT_TYPE:
@@ -7987,6 +8019,10 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
       EmitVariable(variable);
       if(!CastsCallResult(method_call)) {
         EmitClassCast(method_call);
+      }
+      // '(v->As(C))->M()': the cast is the variable's alone, and M() ran on whatever v holds
+      else if(variable->GetCastType() && variable->GetCastType()->GetType() == frontend::CLASS_TYPE) {
+        EmitClassCast(variable);
       }
 
       // An unindexed object array receiver reached through a variable (e.g. an
@@ -8085,7 +8121,6 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
     if(ReceiverIsFirstParameter(method_call)) {
       emitting_deferred_params = true;
       EmitMethodCallParameters(method_call);
-      emitting_deferred_params = false;
     }
 
     // then an array receiver's instance word, last, as for any static '$' call
@@ -8266,7 +8301,7 @@ void IntermediateEmitter::EmitExpressions(ExpressionList* declarations)
  * Calculates the memory space
  * needed for a method or class
  ****************************/
-int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, IntermediateDeclarations* declarations, bool is_static)
+int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, IntermediateDeclarations* declarations, Class* owner, bool is_static)
 {
   if(table) {
     int var_space = 0;
@@ -8278,180 +8313,11 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
         continue;
       }
       if(!entry->IsSelf() && entry->IsStatic() == is_static) {
-        switch(entry->GetType()->GetType()) {
-        case frontend::BOOLEAN_TYPE:
-          if(entry->GetType()->GetDimension() > 0) {
-            // Bool arrays are allocated as byte arrays (NEW_BYTE_ARY), so declare them as such
-#ifdef _DEBUG
-            GetLogger() << L"\t" << index << L": BYTE_ARY_PARM: name=" << entry->GetName()
-      << L", dim=" << entry->GetType()->GetDimension() << std::endl;
-#endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), BYTE_ARY_PARM));
-          }
-          else {
-#ifdef _DEBUG
-            GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-          }
-          entry->SetId(index++);
-          var_space++;
-          break;
-
-        case frontend::BYTE_TYPE:
-          if(entry->GetType()->GetDimension() > 0) {
-#ifdef _DEBUG
-            GetLogger() << L"\t" << index << L": BYTE_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), BYTE_ARY_PARM));
-          }
-          else {
-#ifdef _DEBUG
-            GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-          }
-          entry->SetId(index++);
-          var_space++;
-          break;
-
-        case frontend::INT_TYPE:
-          if(entry->GetType()->GetDimension() > 0) {
-#ifdef _DEBUG
-            GetLogger() << L"\t" << index << L": INT_ARY_PARM: name=" << entry->GetName()
-      << L", dim=" << entry->GetType()->GetDimension() << std::endl;
-#endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-          }
-          else {
-#ifdef _DEBUG
-            GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-          }
-          entry->SetId(index++);
-          var_space++;
-          break;
-
-        case frontend::CHAR_TYPE:
-          if(entry->GetType()->GetDimension() > 0) {
-#ifdef _DEBUG
-            GetLogger() << L"\t" << index << L": CHAR_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), CHAR_ARY_PARM));
-          }
-          else {
-#ifdef _DEBUG
-            GetLogger() << L"\t" << index << L": CHAR_PARM: name=" << entry->GetName() << std::endl;
-#endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), CHAR_PARM));
-          }
-          entry->SetId(index++);
-          var_space++;
-          break;
-
-        case frontend::CLASS_TYPE:
-          // object array
-          if(entry->GetType()->GetDimension() > 0) {
-            if(parsed_program->GetClass(entry->GetType()->GetName())) {
-#ifdef _DEBUG
-              GetLogger() << L"\t" << index << L": OBJ_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-              declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), OBJ_ARY_PARM));
-            }
-            else if(SearchProgramEnums(entry->GetType()->GetName())) {
-#ifdef _DEBUG
-              GetLogger() << L"\t" << index << L": INT_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-              declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-            }
-            else if(SearchProgramEnums(current_class->GetName() + L"#" + entry->GetType()->GetName())) {
-#ifdef _DEBUG
-              GetLogger() << L"\t" << index << L": INT_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-              declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-            }
-            else if(parsed_program->GetLinker()->SearchEnumLibraries(entry->GetType()->GetName(), parsed_program->GetLibUses())) {
-#ifdef _DEBUG
-              GetLogger() << L"\t" << index << L": INT_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-              declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_ARY_PARM));
-            }
-            else {
-#ifdef _DEBUG
-              GetLogger() << L"\t" << index << L": OBJ_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-              declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), OBJ_ARY_PARM));
-            }
-          }
-          // object
-          else {
-            if(SearchProgramClasses(entry->GetType()->GetName())) {
-#ifdef _DEBUG
-              GetLogger() << L"\t" << index << L": OBJ_PARM: name=" << entry->GetName() << std::endl;
-#endif
-              declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), OBJ_PARM));
-            }
-            else if(SearchProgramEnums(entry->GetType()->GetName())) {
-#ifdef _DEBUG
-              GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-              declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-            }
-            else if(SearchProgramEnums(current_class->GetName() + L"#" + entry->GetType()->GetName())) {
-#ifdef _DEBUG
-              GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-              declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-            }
-            else if(parsed_program->GetLinker()->SearchEnumLibraries(entry->GetType()->GetName(), parsed_program->GetLibUses())) {
-#ifdef _DEBUG
-              GetLogger() << L"\t" << index << L": INT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-              declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), INT_PARM));
-            }
-            else {
-#ifdef _DEBUG
-              GetLogger() << L"\t" << index << L": OBJ_PARM: name=" << entry->GetName() << std::endl;
-#endif
-              declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), OBJ_PARM));
-            }
-          }
-          entry->SetId(index++);
-          var_space++;
-          break;
-
-        case frontend::FLOAT_TYPE:
-          if(entry->GetType()->GetDimension() > 0) {
-#ifdef _DEBUG
-            GetLogger() << L"\t" << index << L": FLOAT_ARY_PARM: name=" << entry->GetName() << std::endl;
-#endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), FLOAT_ARY_PARM));
-            entry->SetId(index++);
-            var_space++;
-          }
-          else {
-#ifdef _DEBUG
-            GetLogger() << L"\t" << index << L": FLOAT_PARM: name=" << entry->GetName() << std::endl;
-#endif
-            declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), FLOAT_PARM));
-            entry->SetId(index++);
-            var_space++;
-          }
-          break;
-
-        case frontend::FUNC_TYPE:
-#ifdef _DEBUG
-          GetLogger() << L"\t" << index << L": FUNC_PARM: name=" << entry->GetName() << std::endl;
-#endif
-          declarations->AddParameter(new IntermediateDeclaration(entry->GetName(), FUNC_PARM));
+        const int words = AddDeclaration(entry, owner, declarations);
+        if(words > 0) {
           entry->SetId(index);
-          index += 2;
-          var_space += 2;
-          break;
-
-        default:
-          break;
+          index += words;
+          var_space += words;
         }
       }
     }
@@ -8460,6 +8326,259 @@ int IntermediateEmitter::CalculateEntrySpace(SymbolTable* table, int &index, Int
   }
 
   return 0;
+}
+
+/****************************
+ * Declares a variable: a local, a field or a capture of a class ('owner', which
+ * says what its type parameters and its own enums are called). Returns the words
+ * it takes, two for a function value.
+ *
+ * The declaration is what the collector walks a frame and an object by, and what
+ * the verifier (vm/arch/ref_map.h) holds the code to: besides its kind it says
+ * which class an object, or an element of an object array, is of, and which
+ * function type a function value has.
+ ****************************/
+int IntermediateEmitter::AddDeclaration(SymbolEntry* entry, Class* owner, IntermediateDeclarations* declarations)
+{
+  Type* type = entry->GetType();
+  std::wstring type_name;
+  const instructions::ParamType kind = DeclaredKind(type, owner, type_name);
+  if(kind == NO_DECLARATION) {
+    return 0;
+  }
+
+#ifdef _DEBUG
+  GetLogger() << L"\t" << IntermediateDeclarations::KindName(kind) << L": name=" << entry->GetName()
+    << L", type='" << type_name << L"', dim=" << type->GetDimension() << std::endl;
+#endif
+  const bool is_bool = type->GetType() == frontend::BOOLEAN_TYPE && type->GetDimension() == 0;
+  IntermediateDeclaration* declaration = new IntermediateDeclaration(entry->GetName(), kind, is_bool, type_name);
+  declarations->AddParameter(declaration);
+  // (a parent's field in a class below it)
+  if(owner != current_class) {
+    declaration->ForgetClassParameters();
+  }
+
+  return kind == FUNC_PARM ? 2 : 1;
+}
+
+/****************************
+ * How a variable of a type is declared, and the name its declaration records
+ * (IntermediateDeclaration::GetTypeName).
+ ****************************/
+instructions::ParamType IntermediateEmitter::DeclaredKind(Type* type, Class* owner, std::wstring &type_name)
+{
+  type_name.clear();
+  const bool is_array = type->GetDimension() > 0;
+  switch(type->GetType()) {
+  case frontend::BOOLEAN_TYPE:
+    // Bool arrays are allocated as byte arrays (NEW_BYTE_ARY), so declare them as such
+  case frontend::BYTE_TYPE:
+    return is_array ? BYTE_ARY_PARM : INT_PARM;
+
+  case frontend::INT_TYPE:
+    return is_array ? INT_ARY_PARM : INT_PARM;
+
+  case frontend::CHAR_TYPE:
+    return is_array ? CHAR_ARY_PARM : CHAR_PARM;
+
+  case frontend::FLOAT_TYPE:
+    return is_array ? FLOAT_ARY_PARM : FLOAT_PARM;
+
+  case frontend::CLASS_TYPE:
+    if(DeclaredObject(type, owner, type_name)) {
+      return is_array ? INT_ARY_PARM : INT_PARM;
+    }
+    return is_array ? OBJ_ARY_PARM : OBJ_PARM;
+
+  case frontend::FUNC_TYPE:
+    type_name = DeclaredFunction(type, owner);
+    return FUNC_PARM;
+
+  default:
+    return NO_DECLARATION;
+  }
+}
+
+/****************************
+ * A function type as a declaration records it: the encoding a method's signature
+ * uses, with every class by its full name, an enum as the Int it is and 'o.?' for
+ * an object whose class is not said (a type parameter), which a signature spells
+ * as if 'T' were a class.
+ ****************************/
+std::wstring IntermediateEmitter::DeclaredFunction(Type* type, Class* owner)
+{
+  std::vector<Type*> words = type->GetFunctionParameters();
+  const size_t params = words.size();
+  words.push_back(type->GetFunctionReturn());
+
+  std::wstring encoded = L"m.(";
+  for(size_t i = 0; i < words.size(); ++i) {
+    Type* word = words[i];
+    if(i == params) {
+      encoded += L")~";
+    }
+    if(!word) {
+      // a type known by its spelling only: it says nothing here
+      return L"";
+    }
+
+    std::wstring class_name;
+    switch(word->GetType()) {
+    case frontend::NIL_TYPE:
+      encoded += L'n';
+      break;
+    case frontend::BOOLEAN_TYPE:
+      encoded += L'l';
+      break;
+    case frontend::BYTE_TYPE:
+      encoded += L'b';
+      break;
+    case frontend::INT_TYPE:
+      encoded += L'i';
+      break;
+    case frontend::CHAR_TYPE:
+      encoded += L'c';
+      break;
+    case frontend::FLOAT_TYPE:
+      encoded += L'f';
+      break;
+    case frontend::CLASS_TYPE:
+      if(DeclaredObject(word, owner, class_name)) {
+        encoded += L'i';
+      }
+      else {
+        encoded += L"o." + (class_name.empty() ? std::wstring(L"?") : class_name);
+      }
+      break;
+    case frontend::FUNC_TYPE: {
+      const std::wstring nested = DeclaredFunction(word, owner);
+      if(nested.empty()) {
+        return L"";
+      }
+      encoded += nested;
+    }
+      break;
+    default:
+      return L"";
+    }
+    for(int j = 0; j < word->GetDimension(); ++j) {
+      encoded += L'*';
+    }
+    if(i < params) {
+      encoded += L',';
+    }
+  }
+
+  return encoded;
+}
+
+/****************************
+ * The class a type names, as a declaration records it: with the types a generic
+ * class is given ('Collection.Vector<o.System.String,>'), or the type parameter it
+ * is, '$0' for a class's first and '%T' for a method's own T. True for an enum, and
+ * no name when nothing is known (DeclaredClass).
+ ****************************/
+bool IntermediateEmitter::DeclaredObject(Type* type, Class* owner, std::wstring &type_name)
+{
+  if(DeclaredClass(type, owner, type_name)) {
+    return true;
+  }
+
+  if(type_name.empty()) {
+    if(!type->GetMethodGeneric().empty()) {
+      type_name = L'%' + type->GetMethodGeneric();
+    }
+    else {
+      const int index = owner->GenericIndex(type->GetClassGeneric().empty() ? type->GetName() : type->GetClassGeneric());
+      if(index > -1) {
+        type_name = L'$' + std::to_wstring(index);
+      }
+    }
+    return false;
+  }
+
+  if(type->HasGenerics()) {
+    const std::vector<Type*> arguments = type->GetGenerics();
+    type_name += L'<';
+    const std::vector<bool> varies = VaryingParameters(type_name.substr(0, type_name.size() - 1));
+    for(size_t i = 0; i < arguments.size(); ++i) {
+      std::wstring argument;
+      if(!arguments[i] || arguments[i]->GetType() != frontend::CLASS_TYPE || arguments[i]->GetDimension() > 0 ||
+         DeclaredObject(arguments[i], owner, argument) || argument.empty() || type->IsAsserted() || (i < varies.size() && varies[i])) {
+        argument = L"?";
+      }
+      type_name += L"o." + argument + L',';
+    }
+    type_name += L'>';
+  }
+
+  return false;
+}
+
+/****************************
+ * The type parameters of a class declared 'out' or 'in'. A 'Producer<Dog>' is
+ * passed as a 'Producer<Animal>', so what such an argument is says nothing the
+ * loader could hold another to; it is recorded as unsaid.
+ ****************************/
+std::vector<bool> IntermediateEmitter::VaryingParameters(const std::wstring &class_name)
+{
+  std::vector<bool> varies;
+  if(Class* klass = SearchProgramClasses(class_name)) {
+    for(Class* parameter : klass->GetGenericClasses()) {
+      varies.push_back(parameter->GetVariance() != frontend::GENERIC_INVARIANT);
+    }
+  }
+  else if(LibraryClass* lib_klass = parsed_program->GetLinker()->SearchClassLibraries(class_name, parsed_program->GetLibUses())) {
+    for(LibraryClass* parameter : lib_klass->GetGenericClasses()) {
+      varies.push_back(parameter->GetVariance() != frontend::GENERIC_INVARIANT);
+    }
+  }
+
+  return varies;
+}
+
+/****************************
+ * The class a type names, by its full name, in the analyzer's order of search. True
+ * when the name is an enum's, which is held as an Int. The class name is left empty
+ * for a type parameter and for an array taken as an element (a jagged array's row):
+ * nothing is known of the object there.
+ ****************************/
+bool IntermediateEmitter::DeclaredClass(Type* type, Class* owner, std::wstring &class_name)
+{
+  class_name.clear();
+  const std::wstring name = type->GetName();
+  // (a type parameter resolved to its bound is still one)
+  if(IsRowTypeName(name) || !type->GetMethodGeneric().empty() || !type->GetClassGeneric().empty()) {
+    return false;
+  }
+
+  Class* klass = parsed_program->GetClass(name);
+  if(!klass) {
+    if(parsed_program->GetEnum(name) || parsed_program->GetEnum(owner->GetName() + L"#" + name)) {
+      return true;
+    }
+    if(owner->GetGenericClass(name)) {
+      return false;
+    }
+    klass = SearchProgramClasses(name);
+  }
+  if(klass) {
+    class_name = klass->GetName();
+    return false;
+  }
+
+  if(SearchProgramEnums(name)) {
+    return true;
+  }
+
+  LibraryClass* lib_klass = parsed_program->GetLinker()->SearchClassLibraries(name, parsed_program->GetLibUses());
+  if(lib_klass) {
+    class_name = lib_klass->GetName();
+    return false;
+  }
+
+  return parsed_program->GetLinker()->SearchEnumLibraries(name, parsed_program->GetLibUses()) != nullptr;
 }
 
 /****************************
@@ -8498,7 +8617,7 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
         // update entries
         std::vector<IntermediateDeclaration*> lib_cls_dclrs = lib_parent->GetClassEntries()->GetParameters();
         for(size_t i = 0; i < lib_cls_dclrs.size(); ++i) {
-          declarations->AddParameter(lib_cls_dclrs[i]->Copy());
+          declarations->AddParameter(lib_cls_dclrs[i]->CopyForChild());
         }
       }
       else {
@@ -8506,7 +8625,7 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
         // update entries
         std::vector<IntermediateDeclaration*> lib_inst_dclrs = lib_parent->GetInstanceEntries()->GetParameters();
         for(size_t i = 0; i < lib_inst_dclrs.size(); ++i) {
-          declarations->AddParameter(lib_inst_dclrs[i]->Copy());
+          declarations->AddParameter(lib_inst_dclrs[i]->CopyForChild());
         }
       }
       index = size / sizeof(INT64_VALUE);
@@ -8525,11 +8644,11 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
           table = prgm_cls->GetSymbolTable();
         }
       }
-      size += CalculateEntrySpace(table, index, declarations, is_static);
+      size += CalculateEntrySpace(table, index, declarations, parent, is_static);
     }
 
     // emit current class
-    size += CalculateEntrySpace(current_table, index, declarations, is_static);
+    size += CalculateEntrySpace(current_table, index, declarations, current_class, is_static);
   }
   // method
   else {
@@ -8543,7 +8662,7 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
     if(current_method->HasAndOr()) {
       index = 1;
     }
-    size = CalculateEntrySpace(current_table, index, declarations, false);
+    size = CalculateEntrySpace(current_table, index, declarations, current_class, false);
     // where the emitter's own locals start (NewHiddenLocal)
     next_local_id = index;
     hidden_local_count = 0;
@@ -8554,6 +8673,8 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
     index_captures.clear();
     free_index_temps.clear();
     free_array_temps.clear();
+    array_temp_types.clear();
+    nil_temps.clear();
   }
 
   return size;
@@ -8591,10 +8712,37 @@ bool IntermediateEmitter::CastsCallResult(MethodCall* method_call)
   return !(receiver_cast && receiver_cast->GetType() == frontend::CLASS_TYPE && method_call->GetCastType());
 }
 
+/****************************
+ * Whether an expression's class
+ * cast is of its own value: one
+ * that is written, 'f()->As(C)',
+ * or any if no call follows. The
+ * unwritten conversion of
+ * 'k : Kid := f()->M()' is of
+ * what M() returns. Nor is a
+ * conversion to the type the value
+ * has, 'v : H := f(item)' for a
+ * function that returns H, which
+ * cannot fail: it would be made for
+ * each element of a Map().
+ ****************************/
+bool IntermediateEmitter::IsOwnClassCast(Expression* expression)
+{
+  if(expression->IsToOwnType() && !expression->GetCastType()) {
+    const bool to_interface = (expression->GetToClass() && expression->GetToClass()->IsInterface()) ||
+      (expression->GetToLibraryClass() && expression->GetToLibraryClass()->IsInterface());
+    if(expression->GetExpressionType() != COND_EXPR || to_interface) {
+      return false;
+    }
+  }
+
+  return !expression->GetMethodCall() || (expression->GetCastType() && expression->GetCastType()->GetType() == frontend::CLASS_TYPE);
+}
+
 void IntermediateEmitter::EmitClassCast(Expression* expression, bool whole_expression)
 {
-  // ensure scalar cast
-  if(expression->GetExpressionType() == METHOD_CALL_EXPR) {
+  // ensure scalar cast (one element of an array a call returned, 'Items()[0]->As(C)', is one)
+  if(expression->GetExpressionType() == METHOD_CALL_EXPR && !static_cast<MethodCall*>(expression)->GetCallIndices()) {
     if(static_cast<MethodCall*>(expression)->GetLibraryMethod()) {
       if(static_cast<MethodCall*>(expression)->GetLibraryMethod()->GetReturn()->GetDimension() > 0) {
         return;
@@ -8624,6 +8772,13 @@ void IntermediateEmitter::EmitClassCast(Expression* expression, bool whole_expre
        (expression->GetToLibraryClass() && expression->GetToLibraryClass()->GetName() == cast_name)) {
       return;
     }
+  }
+
+  // checked where the value was made
+  if(whole_expression && !expression->GetMethodCall() && IsOwnClassCast(expression) &&
+     (expression->GetExpressionType() == COND_EXPR || expression->GetExpressionType() == STAT_ARY_EXPR ||
+      (expression->GetExpressionType() == METHOD_CALL_EXPR && static_cast<MethodCall*>(expression)->IsFunctionalCall()))) {
+    return;
   }
 
   // class cast
@@ -8753,6 +8908,8 @@ void IntermediateEmitter::EmitOperatorVariable(Variable* variable, MemoryContext
       break;
 
     case frontend::INT_TYPE:
+    // an element of an enum array: without the load, 'tones[1] += 1' added its operand to the subscript
+    case frontend::CLASS_TYPE:
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable,cur_line_num, LOAD_INT_VAR, variable->GetId(), mem_context));
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, variable,cur_line_num, LOAD_INT_ARY_ELM, dimension, mem_context));
       break;

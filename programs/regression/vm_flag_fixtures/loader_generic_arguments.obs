@@ -1,0 +1,131 @@
+#~
+The program for run_vm_flag_tests.py's section on type arguments
+(check_loader_generic_arguments). It loads and runs as written; the test then
+makes one method at a time call Wide:See, which reads a variable a Num does not
+have, on what a generic gave it, and requires the loader to refuse each result.
+
+Each function of GenericArguments below gets its Num another way and calls See on
+it exactly once. Num and Wide each have a Vector of their own, so both classes and
+both Vectors are in the image. libs: collect
+~#
+
+use Collection;
+
+class Num {
+	@n : Int;
+
+	New(n : Int) {
+		@n := n;
+	}
+
+	# loops, so that the inliner leaves the call
+	method : public : See() ~ Int {
+		each(i : 1) {
+			@n += 0;
+		};
+		return @n;
+	}
+}
+
+class Wide {
+	@a : Int; @b : Int; @c : Int; @d : Int; @e : Int; @f : Int; @g : Int; @h : Int;
+
+	New() {}
+
+	method : public : See() ~ Int {
+		each(i : 1) {
+			@h += 0;
+		};
+		return @h;
+	}
+}
+
+class Holder<T> {
+	@item : T;
+	@items : T[];
+
+	New(item : T) {
+		@item := item;
+		@items := T->New[2];
+		@items[0] := item;
+	}
+
+	method : public : Item() ~ T {
+		return @item;
+	}
+
+	method : public : Items() ~ T[] {
+		return @items;
+	}
+
+	method : public : Wrapped() ~ Holder<T> {
+		return Holder->New(@item)<T>;
+	}
+}
+
+class GenericArguments {
+	@nums : Vector<Num>;
+
+	New(nums : Vector<Num>) {
+		@nums := nums;
+	}
+
+	function : Nums() ~ Vector<Num> {
+		nums := Vector->New()<Num>;
+		nums->AddBack(Num->New(1));
+		return nums;
+	}
+
+	function : Local() ~ Int {
+		nums := Nums();
+		return nums->Get(0)->See();
+	}
+
+	function : Parameter(nums : Vector<Num>) ~ Int {
+		return nums->Get(0)->See();
+	}
+
+	method : public : Field() ~ Int {
+		return @nums->Get(0)->See();
+	}
+
+	function : Nested() ~ Int {
+		rows := Vector->New()<Vector<Num>>;
+		rows->AddBack(Nums());
+		return rows->Get(0)->Get(0)->See();
+	}
+
+	function : Mapped() ~ Int {
+		names := Map->New()<String, Num>;
+		names->Insert("one", Num->New(1));
+		return names->Find("one")->See();
+	}
+
+	function : OwnClass() ~ Int {
+		held := Holder->New(Num->New(1))<Num>;
+		return held->Wrapped()->Item()->See();
+	}
+
+	function : Element() ~ Int {
+		held := Holder->New(Num->New(1))<Num>;
+		return held->Items()[0]->See();
+	}
+
+	function : Captured() ~ Int {
+		nums := Nums();
+		see : () ~ Int := \() ~ Int : () => nums->Get(0)->See();
+		return see();
+	}
+
+	function : Wides() ~ Int {
+		wides := Vector->New()<Wide>;
+		wides->AddBack(Wide->New());
+		return wides->Get(0)->See();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		sum := Local() + Parameter(Nums()) + GenericArguments->New(Nums())->Field() + Nested() + Mapped() +
+			OwnClass() + Element() + Captured() + Wides();
+		"generic arguments {$sum}"->PrintLine();
+	}
+}

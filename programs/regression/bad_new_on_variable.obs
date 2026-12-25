@@ -1,0 +1,17 @@
+# EXPECT_COMPILE_ERROR: (14,14): 'thing' is a variable (Thing), and 'New(..)' is called on a class
+# EXPECT_ERROR_COUNT: 1
+#~
+'New' is called on a class. On a variable it left the variable's value on the stack, and the VM refused the program.
+~#
+class Thing {
+  New() { }
+  method : public : Kind() ~ String { return "thing"; }
+}
+
+class Test {
+  function : Main(args : String[]) ~ Nil {
+    thing := Thing->New();
+    again := thing->New();
+    again->Kind()->PrintLine();
+  }
+}

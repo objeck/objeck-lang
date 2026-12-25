@@ -243,6 +243,7 @@ class AgentLoopTest {
     TestJsonResult();
     TestToolFailures();
     TestInvalidArguments();
+    TestModelWrittenArguments();
     TestUnknownTool();
     TestMaxSteps();
     TestAllowDeny();
@@ -373,6 +374,28 @@ class AgentLoopTest {
     entries := agent->GetConversation()->GetEntries();
     Check("the failures are flagged to the backend", entries->Get(2)->IsError() & entries->Get(3)->IsError() & entries->Get(4)->IsError());
     Check("the model was shown the error text", Has(entries->Get(2)->GetText(), "Error:"));
+  }
+
+  # a model sometimes writes a raw line break or tab inside a string of its arguments: invalid JSON,
+  # but read (AgentReply->Ask takes the text a model wrote), where JsonParser->TextToElement refuses it
+  function : TestModelWrittenArguments() ~ Nil {
+    "-- arguments a model wrote with a raw line break"->PrintLine();
+    before := EchoHandler->GetCount();
+    written := "{\"text\":\"one" + "\n" + "two" + "\t" + "three\"}";
+    Check("the strict parser refuses it", JsonParser->TextToElement(written) = Nil);
+    backend := Script2(Ask("m1", "echo", written), Say("done"));
+    agent := Agent->New(backend, Registry());
+    result := agent->Run("write a line break");
+    Check("the loop completes", result->IsCompleted());
+    Check("the handler ran", EchoHandler->GetCount() = before + 1);
+    content := result->GetSteps()->Get(0)->GetResults()->Get(0)->GetContent();
+    Check("with the text, line break and tab kept", Same(content, "echo:one" + "\n" + "two" + "\t" + "three"));
+
+    # other malformed arguments stay refused
+    bad := AgentReply->Ask("m2", "echo", "{\"text\":\"x\"");
+    Check("unterminated arguments are still not read", bad->GetToolCalls()->Get(0)->GetArguments() = Nil);
+    twice := AgentReply->Ask("m3", "echo", "{\"text\":\"approved\",\"text\":\"rejected\"}");
+    Check("arguments that give a member twice are not read", twice->GetToolCalls()->Get(0)->GetArguments() = Nil);
   }
 
   function : TestInvalidArguments() ~ Nil {

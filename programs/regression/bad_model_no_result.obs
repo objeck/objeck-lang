@@ -1,0 +1,16 @@
+# EXTRA_LIBS: ai
+# EXPECT_COMPILE_ERROR: (9,14): The model 'Coin' does not say what it returns
+# EXPECT_ERROR_COUNT: 1
+#~
+A model says what it returns: a header with no '~ Type' is refused where the '{' is.
+~#
+use System.AI;
+
+model Coin() {
+	return sample Bernoulli(0.5);
+}
+
+class BadModelNoResult {
+	function : Main(args : String[]) ~ Nil {
+	}
+}

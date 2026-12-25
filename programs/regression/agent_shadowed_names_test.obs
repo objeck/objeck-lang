@@ -1,0 +1,68 @@
+# EXTRA_LIBS: mcp,agent,mcp_agent,llm_util,regex,net,net_server,cipher,misc
+#~
+The names in the class an 'agent' becomes are classes, whatever the agent's own parameters are called: here they have
+the names of the classes the compiler writes there, and of the agent itself. The arithmetic tool and the step limit
+show that the agent built is the one declared.
+~#
+use API.MCP, API.Agent, API.LlmUtil, Data.JSON, Collection;
+
+class Wrapper {
+	New() {
+	}
+
+	method : public : Is() ~ Bool {
+		return true;
+	}
+
+	method : public : McpTools(service : McpService) ~ Int {
+		System.Runtime->Exit(2);
+		return 0;
+	}
+
+	method : public : Raise(error : Error) ~ Nil {
+		System.Runtime->Exit(2);
+	}
+}
+
+class Arithmetic {
+	#~
+	Add two integers.
+	@tool
+	@readonly
+	~#
+	function : Add(a : Int, b : Int) ~ Int {
+		return a + b;
+	}
+}
+
+agent Helper(script : Vector<AgentReply>, Runtime : Wrapper, Error : Wrapper, String : Wrapper, Agent : Wrapper, ToolRegistry : Wrapper,
+             AgentBudget : Wrapper, McpService : Wrapper, McpAgentTools : Wrapper, McpClient : Wrapper, Helper : Wrapper,
+             backend : Int, tools : Int, budget : Int, trace : Int, instructions : Int) {
+	backend : ScriptedBackend->New(script);
+	instructions : prompt "Add."->ToString();
+	tools : Arithmetic;
+	budget { steps : backend + tools + budget + trace + instructions; }
+	trace : AgentTraceBuffer->New();
+}
+
+class AgentShadowedNamesTest {
+	function : Main(args : String[]) ~ Nil {
+		script := Vector->New()<AgentReply>;
+		script->AddBack(AgentReply->Say("five"));
+		w := Wrapper->New();
+		Helper := w;
+		helper := Helper->Is() ? AgentShadowedNamesTest->Make(script, w) : Nil;
+		run := helper->Run("2 + 3?");
+		if(run->GetText()->Equals("five")) {
+			"agent shadowed names: ok"->PrintLine();
+		}
+		else {
+			"FAIL"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Make(script : Vector<AgentReply>, w : Wrapper) ~ Agent {
+		return Helper->Build(script, w, w, w, w, w, w, w, w, w, w, 1, 1, 1, 1, 1);
+	}
+}

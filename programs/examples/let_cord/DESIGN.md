@@ -122,6 +122,12 @@ net cord is judgment, with no data found.
 - **Arm, then contact.** A shot button pressed before the ball arrives winds up the swing. Holding
   adds pace and slows the player. A late press is a rushed, weaker shot.
 - **Aim.** The direction held at contact picks the target.
+- **What each shot is for** (from the user, a former college player). Topspin attacks: with no
+  direction it goes away from the opponent, it makes sharper angles than the other shots, and
+  against a net player it flies lower and passes them. Slice is slow and is for position. Flat goes
+  for the winner: about 30% faster than topspin, deeper, lower over the net, and with 1.3 times the
+  scatter. The computer follows the same rules and keeps its flat ball for short high balls and
+  for an opponent pulled wide.
 - **Solving.** The engine searches for the launch angle that sends this speed and spin to the
   target, then adds scatter, so misses go long, wide or into the net for a physical reason.
 - **Scatter** grows with a rushed or late swing, running, stretching, a fast incoming ball, fatigue
@@ -195,10 +201,10 @@ Computer against computer, the latest run:
 
 | | Clay | Hard | Grass | Carpet |
 |---|---|---|---|---|
-| Seconds a point | 6.1 to 6.8 | 6.4 to 6.5 | 4.5 to 5.0 | 5.8 to 6.2 |
+| Seconds a point | 5.9 to 6.7 | 6.4 to 6.7 | 4.8 to 4.9 | 5.5 to 6.3 |
 | Published, 1997-99 | 7.7 | 5.8 to 6.3 | 4.3 | none found |
-| Net approaches won | 63 to 70% | 69 to 71% | 70 to 73% | 65 to 68% |
-| First serves in | 49 to 54% | 44 to 52% | 54 to 55% | 53 to 56% |
+| Net approaches won | 51 to 65% | 69% | 70 to 71% | 69 to 72% |
+| First serves in | 52 to 55% | 52 to 57% | 50 to 58% | 52% |
 
 ## Footwork and fatigue
 
@@ -226,7 +232,7 @@ been tried on real hardware.**
 
 `tests.obs` covers scoring, line calls, ball flight and bounce, the shot solver, serving, the
 speeds and pace ratings above, drop shots and jamming, the timing bonus, the stroke motions (no
-joint jumps between frames, racket up at the serve), the tournament draw and computer-against-
+joint jumps between frames, racket up at the serve), what each shot does, the tournament draw and computer-against-
 computer matches on each surface. A long mode (any argument) plays more games.
 
 ## Not built yet

@@ -309,7 +309,12 @@ server->EndWrite();
 			body : String;
 			bytes := request->GetContentBytes();
 			if(bytes <> Nil) {
-				body := bytes->ToString();
+				# a NUL ends the text the VM makes of bytes, and a sequence that is not UTF-8 is dropped
+				body := Data.JSON.JsonParser->BytesToText(bytes);
+				if(body = Nil) {
+					response->SetCodeContent(400, "the request body holds a NUL byte or bytes that are not UTF-8");
+					return false;
+				};
 			};
 			Dispatch(request, response, body);
 			return false;

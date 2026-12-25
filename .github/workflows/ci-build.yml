@@ -30,10 +30,12 @@ jobs:
     # 6 hours (per-test timeouts in run_regression.sh are the first line of
     # defense; this caps the whole job). The Windows legs are not here: they are
     # the `windows` job below, split into parallel jobs by ci-windows.yml.
-    # macOS gets more: it runs about 55 minutes (both regression passes about 15
-    # each, the VM flag tests about 9), and at 60 a slow runner was cancelled
-    # with nothing wrong.
-    timeout-minutes: ${{ matrix.platform == 'macos-arm64' && 90 || 60 }}
+    # The regression suite is one serial run here, and since the AI-library oracle
+    # and error-shape tests one pass takes about an hour on a Linux runner (the
+    # heaviest six tests alone are about 33 minutes) and the job runs it twice, so
+    # at 60 and again at 120 the job was cancelled in the middle of the second
+    # pass with nothing wrong. macOS runs both passes in about 85 minutes.
+    timeout-minutes: ${{ matrix.platform == 'macos-arm64' && 150 || 210 }}
 
     strategy:
       fail-fast: false
@@ -679,6 +681,19 @@ jobs:
           echo "  libobjk_onnx.so: $(stat -c%s libobjk_onnx.so) bytes"
         done
 
+    # The tests that have caught a JIT code-generation fault before, every method compiled, first
+    # and with a small failure cap: a broken JIT stops this leg in minutes instead of after the hour
+    # the full suite takes (the unreachable-code skip dropped labels and crashed 108 tests on every
+    # ARM64 leg, and each one reported only at the end of its pass). Add a test here when it catches one.
+    - name: JIT smoke tests, every method compiled (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      env:
+        OBJECK_JIT_THRESHOLD: "1"
+        REGRESSION_ONLY: "math_bigint math_rational json_class_test checkers_engine collect_sort_stable ml_outlier_mcd nlp_tfidf_native opt_dead_store_chain jit_loop_dead_code core_arithmetic"
+        REGRESSION_MAX_FAILURES: "3"
+      run: ./run_regression.sh ${{ matrix.arch }}
+
     - name: Run regression tests (POSIX)
       if: runner.os != 'Windows'
       working-directory: ./programs/regression
@@ -696,6 +711,8 @@ jobs:
         # Same for the ODBC tests: every leg has the objeck_sqlite_test data
         # source (see "Configure ODBC test DSN"), so a skip is a broken setup.
         OBJECK_REQUIRE_ODBC: "1"
+        # a pass that breaks reports its first failures and stops, not every test after them
+        REGRESSION_MAX_FAILURES: "10"
       run: |
         chmod +x run_regression.sh
         ARCH="${{ matrix.arch }}"
@@ -722,6 +739,7 @@ jobs:
         OBJECK_JIT_THRESHOLD: "1"
         OBJECK_GL_REQUIRED: "1"
         OBJECK_REQUIRE_ODBC: "1"
+        REGRESSION_MAX_FAILURES: "10"
       run: ./run_regression.sh ${{ matrix.arch }}
 
     - name: Run debugger tests (POSIX)
@@ -1344,6 +1362,18 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_lib_spawn.py "$BIN"
 
+    # The linker keeps the library classes a program uses, and did not count a class a
+    # library names only in 'x->TypeOf(Class)' or as the owner of a function value: the
+    # program was refused at load (class id out of range) or held a Nil function.
+    - name: a library class reached only through TypeOf or a function value (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_lib_typeof.py "$BIN"
+
     # `Vector[]<T>` as a parameter built fine inside a library and resolved for
     # callers inside it, but a program that linked the library was told the method
     # did not exist: the signature came back out of the .obl with its array
@@ -1399,6 +1429,26 @@ jobs:
         BIN="../../core/release/deploy-$ARCH/bin"
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_console_read_offset.py "$BIN"
+
+    - name: Console ReadBuffer tells a failed read from the end (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_console_read_failure.py "$BIN"
+
+    # A read of a file that failed was 0, the end of the file: ReadFile gave zeros for
+    # the rest. Needs another process on Windows, to lock a region of the file.
+    - name: A file read that fails part way is not the end of the file
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_file_read_failure.py "$BIN"
 
     # Console->WriteBuffer of a Byte[] wrote from the start of the array and ignored
     # the offset (found by the Char[] / Byte[] length audit). The runner cannot
@@ -1822,6 +1872,7 @@ jobs:
           ../../../compiler/lib_src/ai_game.obs \
           ../../../compiler/lib_src/ai_optimize.obs \
           ../../../compiler/lib_src/ai_rl.obs \
+          ../../../compiler/lib_src/ai_prob.obs \
           ../../../compiler/lib_src/openai.obs \
           ../../../compiler/lib_src/gemini.obs \
           ../../../compiler/lib_src/ollama.obs \
@@ -1984,6 +2035,16 @@ jobs:
       - name: JIT opt-outs are directives with a stated reason
         run: python3 tools/cicd/check_jit_optouts.py
 
+      # A tape is written to a file only its owner can open, and that protection is
+      # read back from the open file. Save then opened the NAME again to write, and
+      # whoever can write the directory could have put another file or a link there
+      # in between (2026-12-22). The race cannot be staged in a test, so the source
+      # is read: Save makes its file with File->WritePrivate and opens nothing by name.
+      - name: A tape is saved through the file that was checked, not by its name
+        run: |
+          python3 tools/cicd/check_tape_save_handle.py --test
+          python3 tools/cicd/check_tape_save_handle.py
+
       # An intrinsic is declared once, in the trap table (core/shared/trap_table.h:
       # the enum, scanner, parser, code generator and loader range are generated from
       # it) and handled once, in the VM's ProcessTrap, and nothing connected the two:
@@ -1998,6 +2059,7 @@ jobs:
           python3 tools/cicd/gen_trap_signatures.py --check
           python3 tools/cicd/test_gen_trap_signatures.py
           python3 programs/regression/gen_json_int_reference.py --check
+          python3 tools/cicd/json_strict_golden.py --check
 
       # What an opcode carries was written out by hand in the writer, both readers,
       # the label passes, the inliner and the loader's checks, and nothing compared
@@ -2128,6 +2190,14 @@ jobs:
       # run the runner against fake obc/obr executables: nothing built.
       - name: Differential and verifier markers have a stated reason
         run: python3 tools/cicd/check_diff_markers.py
+
+      # The record oracles (programs/regression/record_oracle_*_test.obs) write down what every public getter of a record says;
+      # a getter added to a record and not to its oracle would be a member nobody tests.
+      - name: Oracle tests fingerprint every public getter of their records
+        run: python3 tools/cicd/check_oracle_getters.py
+
+      - name: The getter check can still find a getter left out
+        run: python3 tools/cicd/check_oracle_getters.py --test
 
       - name: Differential runner catches divergence
         run: python3 programs/regression/test_run_differential.py

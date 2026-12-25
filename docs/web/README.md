@@ -9,6 +9,7 @@ web/
 ├── index.html             # Home page (hand-written <main>; the example and release strip are filled in)
 ├── start.html             # Get started        } from docs/site/*.md
 ├── agents.html            # Agents (tested examples: docs/site/examples)
+├── probabilistic.html     # Probabilistic programs (model, sample, observe, infer; tested examples)
 ├── learn.html             # Learn              }
 ├── community.html         # Community          }
 ├── libraries.html         # Libraries, generated from core/compiler/build_libs.sh and lib_src

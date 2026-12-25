@@ -1,0 +1,43 @@
+# EXTRA_LIBS: ai
+# Fixture for debugging a probabilistic model over DAP (dap_model_test.py).
+#
+# A 'model' is written out as a class (Run holds the body, Model makes the ProbModel), and the body
+# is read from these lines, so a breakpoint on one of them must stop on it and the frame must say
+# where in the file it is. 'prob__total' is the program's own name (model and Main): the compiler's have a '$' inside.
+
+use System.AI;
+
+model Coin(p : Float) ~ Bool {
+	heads := sample Bernoulli(p);
+	weight := 0.5; prob__total := 5;
+	observe heads | (weight > 0.1);
+	return heads;
+}
+
+class ModelDebug {
+	function : Main(args : String[]) ~ Nil {
+		bias := 0.25;
+		posterior := infer Coin(bias) using enumerate();
+		chance := posterior->Probability(true);
+		prob__total := 42;
+		"chance={$chance} total={$prob__total}"->PrintLine();
+		"twice={$ModelDebug->Twice(4)}"->PrintLine();
+		(infer Doubled(3) using enumerate())->Mean()->PrintLine();
+	}
+
+	function : Twice(n : Int) ~ Int {
+		twice := \(Int) ~ Int : (x) => {
+			y := x * 2;
+			return y;
+		};
+		return twice(n);
+	}
+}
+
+model Doubled(n : Int) ~ Int {
+	twice := \(Int) ~ Int : (x) => {
+		y := x * 2;
+		return y;
+	};
+	return twice(n);
+}

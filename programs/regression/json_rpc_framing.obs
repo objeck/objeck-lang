@@ -1,0 +1,348 @@
+# EXTRA_LIBS: json_rpc,net
+# TIMEOUT: 180
+#~
+Where a message of Data.JSON.RPC ends.
+
+- A read that failed or timed out was taken for the end of the message: a request or a reply that had stopped
+  arriving, with no line ending, was run or returned as if it were whole. Only the peer closing its side ends a
+  message that has no line ending.
+- LF, CR LF and CR end a line. A line that ended with CR alone waited for an LF until the read timed out.
+- A NUL is refused when it comes, not once the line has ended.
+
+The silent peers wait for the 30 seconds a socket waits by default, all at once. Only calls the
+library had before are used, so the test also runs on the previous one.
+~#
+
+use System.IO.Net;
+use System.IO.Filesystem;
+use System.Concurrency;
+use Collection;
+use Data.JSON;
+use Data.JSON.RPC;
+
+class ServerThread from Thread {
+	@server : Data.JSON.RPC.Server;
+
+	New(server : Data.JSON.RPC.Server) {
+		Parent("rpc");
+		@server := server;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		@server->Process();
+	}
+}
+
+# reads one request, writes 'text' as it is, and then: 0 waits for the client to close, 1 closes
+class ReplyPeer from Thread {
+	@server : TCPSocketServer;
+	@text : String;
+	@then : Int;
+
+	New(text : String, then : Int) {
+		Parent("reply");
+		@text := text;
+		@then := then;
+		@server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>@server->Listen(2)) {
+			"FAIL: the peer cannot listen"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	method : public : Port() ~ Int {
+		return @server->GetPort();
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		client := @server->Accept();
+		if(client = Nil) {
+			return;
+		};
+		one := Byte->New[1];
+		read := client->ReadBuffer(0, 1, one);
+		while(read = 1 & one[0] <> 10) {
+			read := client->ReadBuffer(0, 1, one);
+		};
+		client->WriteBuffer(@text->ToByteArray());
+		if(@then = 0) {
+			client->SetRecvTimeout(60000);
+			client->ReadBuffer(0, 1, one);
+		};
+		client->Close();
+	}
+}
+
+# this program run again as the server: it answers one connection and ends with bytes of the request
+# unread and the socket open, which resets the connection. Close() does not: it ends the sending first, on
+# Windows as elsewhere, so the client reads an orderly end.
+class ResetPeer from Thread {
+	@kind : String;
+	@port_file : String;
+	@status : Int;
+
+	# "half" a reply or a "whole" one, neither with a line ending
+	New(kind : String) {
+		Parent("reset");
+		@kind := kind;
+		@port_file := "json_rpc_framing_{$Runtime->GetProcessId()}.port";
+		@status := -1;
+	}
+
+	# starts the server; its port, or 0 if it did not start
+	method : public : Start() ~ Int {
+		File->Delete(@port_file);
+		Execute(Nil);
+
+		port := 0;
+		waited := 0;
+		while(port = 0 & @status < 0 & waited < 30000) {
+			# Nil while the file is not there, or is there and cannot be opened yet
+			text := File->Exists(@port_file) ? FileReader->ReadFile(@port_file) : Nil;
+			if(text <> Nil) {
+				port := text->Trim()->ToInt();
+			}
+			else {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+		};
+		File->Delete(@port_file);
+		return port;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		obe := Runtime->GetEnvironmentVariable("OBJECK_TEST_OBE");
+		if(obe = Nil | obe->IsEmpty()) {
+			obe := "json_rpc_framing.obe";
+		};
+		windows := Directory->GetSlash() = '\\';
+		vm := Runtime->GetInstallDir();
+		vm += windows ? "\\bin\\obr.exe" : "/bin/obr";
+		command := "\"{$vm}\" \"{$obe}\" {$@kind} {$@port_file}";
+		if(windows) {
+			# cmd /c strips the first and last quote of a line that starts with one
+			command := "\"{$command}\"";
+		};
+		@status := Runtime->Command(command);
+	}
+
+	# the server's side, in the process that was started
+	function : Serve(reply : String, port_file : String) ~ Nil {
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(1)) {
+			Runtime->Exit(1);
+		};
+		# the file is there with the port in it, or not at all
+		FileWriter->WriteFile("{$port_file}.new", "{$server->GetPort()}");
+		File->Rename("{$port_file}.new", port_file);
+
+		client := server->Accept();
+		if(client = Nil) {
+			Runtime->Exit(1);
+		};
+		client->ReadBuffer(0, 1, Byte->New[1]);
+		client->WriteBuffer(reply->ToByteArray());
+		# so that the client most often has the reply and waits for the rest; the reset may also take
+		# what it had not read. Either way there is a failure to report, so the test does not need this.
+		Thread->Sleep(300);
+		Runtime->Exit(0);
+	}
+}
+
+# one call, in its own thread
+class Caller from Thread {
+	@port : Int;
+	@result : JsonElement;
+	@code : Int;
+	@took : Int;
+
+	New(port : Int) {
+		Parent("caller");
+		@port := port;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		start := System.Time.Timer->New(true);
+		client := Client->New("127.0.0.1", @port);
+		@result := client->Call("any", JsonElement->New(JsonElement->JsonType->OBJECT));
+		if(client->GetLastError() <> Nil) {
+			@code := client->GetLastError()->GetFirst()->Get();
+		};
+		@took := start->GetElapsedTime()->As(Int);
+	}
+
+	method : public : HasResult() ~ Bool {
+		return @result <> Nil;
+	}
+
+	method : public : GetCode() ~ Int {
+		return @code;
+	}
+
+	method : public : GetTook() ~ Int {
+		return @took;
+	}
+}
+
+class JsonRpcFraming {
+	@failures : static : Int;
+	@checks : static : Int;
+	@ran : static : Hash<String, IntRef>;
+	@guard : static : ThreadMutex;
+
+	function : Check(ok : Bool, name : String) ~ Nil {
+		@checks += 1;
+		if(<>ok) {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Note(params : JsonElement) ~ JsonElement {
+		critical(@guard) {
+			@ran->Insert(params->Get("tag")->GetValue(), IntRef->New(1));
+		};
+		return JsonElement->New(7);
+	}
+
+	function : Ran(tag : String) ~ Bool {
+		found := false;
+		critical(@guard) {
+			found := @ran->Find(tag) <> Nil;
+		};
+		return found;
+	}
+
+	function : Request(tag : String) ~ String {
+		return "{\"jsonrpc\":\"2.0\",\"method\":\"note\",\"params\":{\"tag\":\"{$tag}\"},\"id\":1}";
+	}
+
+	function : Open(port : Int, bytes : Byte[]) ~ TCPSocket {
+		socket := TCPSocket->New("127.0.0.1", port);
+		socket->WriteBuffer(bytes);
+		return socket;
+	}
+
+	# the reply line, "" when none came in time
+	function : Reply(socket : TCPSocket, wait : Int) ~ String {
+		socket->SetRecvTimeout(wait);
+		line := ByteBuffer->New();
+		one := Byte->New[1];
+		while(socket->ReadBuffer(0, 1, one) = 1 & one[0] <> 10) {
+			line->Append(one[0]);
+		};
+		socket->Close();
+		return String->New(line->ToByteArray()->ToUnicode())->Trim();
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		half := "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":";
+		reply := "{$half}42}";
+		if(args->Size() = 2) {
+			ResetPeer->Serve(args[0]->Equals("half") ? half : reply, args[1]);
+			return;
+		};
+
+		@ran := Hash->New()<String, IntRef>;
+		@guard := ThreadMutex->New("ran");
+		funcs := Hash->New()<String, Func2Ref<JsonElement, JsonElement>>;
+		funcs->Insert("note", Func2Ref->New(\(JsonElement) ~ JsonElement : (p) => JsonRpcFraming->Note(p))<JsonElement, JsonElement>);
+		server := Data.JSON.RPC.Server->New(funcs, 0);
+		ServerThread->New(server)->Execute(Nil);
+		waited := 0;
+		while(<>server->IsListening() & waited < 10000) {
+			Thread->Sleep(10);
+			waited += 10;
+		};
+		port := server->GetPort();
+
+		# the silent ones first, so that their 30 seconds pass beside the rest
+		silent := Open(port, Request("silent")->ToByteArray());
+		quiet_peer := ReplyPeer->New(reply, 0);
+		quiet_peer->Execute(Nil);
+		quiet := Caller->New(quiet_peer->Port());
+		quiet->Execute(Nil);
+
+		"-- requests --"->PrintLine();
+		endings := ["\n", "\r\n", "\r"];
+		names := ["LF", "CR LF", "CR"];
+		each(i : endings) {
+			tag := "line{$i}";
+			got := Reply(Open(port, "{$Request(tag)}{$endings[i]}"->ToByteArray()), 5000);
+			Check(got->Has("\"result\":7") & Ran(tag), "a request ended by {$names[i]} [{$got}]");
+		};
+
+		# the sender closes instead of ending the line
+		Open(port, Request("closed")->ToByteArray())->Close();
+		waited := 0;
+		while(<>Ran("closed") & waited < 5000) {
+			Thread->Sleep(20);
+			waited += 20;
+		};
+		Check(Ran("closed"), "a request ended by a close is run");
+
+		# a NUL, and no end of the line
+		text := Request("zero");
+		text += " ";
+		bytes := text->ToByteArray();
+		bytes[bytes->Size() - 1] := 0;
+		got := Reply(Open(port, bytes), 5000);
+		Check(got->Has("-32700") & <>Ran("zero"), "a request with a NUL is refused at the NUL [{$got}]");
+		bytes[bytes->Size() - 1] := 0xff;
+		got := Reply(Open(port, bytes), 5000);
+		Check(got->Has("-32700") & <>Ran("zero"), "and one with a byte that is not UTF-8 [{$got}]");
+
+		"-- replies --"->PrintLine();
+		each(i : endings) {
+			call := Ask("{$reply}{$endings[i]}", 0);
+			took := call->GetTook();
+			Check(call->HasResult() & took < 5, "a reply ended by {$names[i]}, {$took} s");
+		};
+		call := Ask(reply, 1);
+		Check(call->HasResult(), "a reply ended by a close");
+		call := Ask(half, 1);
+		code := call->GetCode();
+		Check(<>call->HasResult() & code = -32700, "half a reply and a close, code {$code}");
+		call := Ask("", 1);
+		code := call->GetCode();
+		Check(<>call->HasResult() & code = -32000, "a close and no reply, code {$code}");
+		# elsewhere than at a close the text is not to be believed, however complete it is
+		kinds := ["half", "whole"];
+		each(i : kinds) {
+			port := ResetPeer->New(kinds[i])->Start();
+			Check(port <> 0, "the server that resets has started");
+			call := Caller->New(port);
+			call->Execute(Nil);
+			call->Join();
+			code := call->GetCode();
+			Check(<>call->HasResult() & code = -32000, "a {$kinds[i]} reply with no line ending and a reset, code {$code}");
+		};
+
+		"-- peers that fall silent --"->PrintLine();
+		quiet->Join();
+		quiet_peer->Join();
+		code := quiet->GetCode();
+		Check(<>quiet->HasResult() & code = -32000, "a whole reply with no line ending and silence, code {$code}");
+
+		got := Reply(silent, 40000);
+		Check(<>Ran("silent"), "a whole request with no line ending and silence is not run");
+		Check(got->IsEmpty(), "and its connection is dropped [{$got}]");
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} of {$@checks} JSON-RPC framing checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: JSON-RPC framing ({$@checks} checks)"->PrintLine();
+		Runtime->Exit(0);
+	}
+
+	function : Ask(reply : String, then : Int) ~ Caller {
+		peer := ReplyPeer->New(reply, then);
+		peer->Execute(Nil);
+		call := Caller->New(peer->Port());
+		call->Execute(Nil);
+		call->Join();
+		return call;
+	}
+}

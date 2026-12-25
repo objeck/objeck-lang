@@ -1,0 +1,30 @@
+# EXTRA_LIBS: ai,agent,net,cipher,misc
+# EXPECT_COMPILE_ERROR: (15,36): 'using enumerate' takes no settings or the most runs allowed
+#~
+Values of an agent's settings that do not parse, each with something after the part that did not: every one is
+reported where it is written and none ends the compiler.
+~#
+use API.Agent, System.AI;
+
+model Coin() ~ Bool {
+	return true;
+}
+
+agent Helper(script : Vector<AgentReply>) {
+	backend : ScriptedBackend->New(script);
+	instructions : infer Coin() using enumerate(1, 2) ?? "x";
+	tools : infer Coin() using ?? Nil, infer Coin->Mean(), (infer Coin() using enumerate(1, 2))[0], -infer Coin();
+	allow : infer Coin() using enumerate(1, 2) ? "a" : "b", "x"->;
+	deny : sample Bernoulli(0.5) ?? "a", observe ?? "b", \() ~ String : () => infer Coin() using magic() ?? "x";
+	budget { steps : infer Coin() using enumerate(1, 2) ?? 1; cost : + ; tokens : infer ?? 2; }
+	trace : infer Coin() using enumerate(1, 2) ?? Nil;
+}
+
+agent Helper1 { backend : infer Coin() using enumerate(1, 2) ?? Nil; }
+agent Helper2 { backend : infer Coin() using ?? Nil; }
+agent Helper3 { backend : infer Coin ?? Nil; }
+agent Helper4 { backend : (infer Coin() using enumerate(1, 2)) ?? Nil; }
+agent Helper5 { backend : ?? Nil; }
+agent Helper6 { backend : infer Coin() using enumerate(1, 2)->Mean() ?? Nil; }
+agent Helper7 { backend : \\(Int) ~ Int : (x) => infer Coin() using enumerate(1, 2) ?? x; }
+agent Helper8 { backend : [infer Coin() using enumerate(1, 2) ?? 1][0] ?? Nil; }
