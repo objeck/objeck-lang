@@ -27,7 +27,6 @@ goes on. Remove an entry in the change that fixes it.
 | An explicit cast of a generic object is not checked for its type arguments: a `Cell<Dog>` passes as a `Cell<Cat>` | A `Dog` is later used as a `Cat`. A run-time check is being built for this release | Do not cast to a different type argument |
 | `Runtime->Copy` between arrays of different classes reports "Undefined function/method call" | Unclear message | Copy arrays of one class |
 | An array that fits no overload reports "Undefined function/method call" from source, but the array message from a library | Unclear message | |
-| A new `Base->New[n]` is refused where a `Dog[]` is wanted when passed through a function value, or to `Runtime->Copy` | Compile error | Write `Dog->New[n]` |
 | `box->Items()[0]->Age()` fails when `Age` comes from the second bound of `T` | Compile error | Store the element in a `T` local first |
 | With a `T : Dog` argument, `Pick(Mammal)` and `Pick(Animal)` are not ranked | Compile error | Cast the argument |
 | A named call counts an overload that its generic bound rules out | Compile error, "more than one overload" | Pass the arguments by position |

@@ -84,6 +84,7 @@ Directory READMEs: [compiler](../core/compiler/README.md), [VM](../core/vm/READM
 | [UPDATER_DESIGN.md](UPDATER_DESIGN.md) | `obu check`, `update`, `rollback` (**built**; the page's status block records the Windows swap) |
 | [DEB_PACKAGE_DESIGN.md](DEB_PACKAGE_DESIGN.md) | The `.deb` packages (**built**, v2026.10.1) |
 | [design/PORTABLE_LINUX.md](design/PORTABLE_LINUX.md) | Linux releases that run on every glibc 2.28+ distribution: the build container, what is linked in, the rules and their gates (**built**, v2026.11.4) |
+| [DESIGN_GENERIC_CAST_CHECK.md](DESIGN_GENERIC_CAST_CHECK.md) | Run-time check of generic type arguments in casts (**being built**) |
 | [DESIGN_OBL_FROM_SOURCE.md](DESIGN_OBL_FROM_SOURCE.md) | Build the standard libraries in CI instead of committing `core/lib/*.obl`: consumers, the Windows `lang.obl` gap, a prototype (**partly built**: stages 1 to 3 of 4 have landed) |
 | [design/SIGN_WINDOWS_BINARIES.md](design/SIGN_WINDOWS_BINARIES.md) | Signing the Windows executables, not only the installers (**built**, opt-in) |
 | [ROSETTA_HARDENING.md](ROSETTA_HARDENING.md) | Working the Rosetta Code backlog as a hardening vehicle: how to claim a task, what to skip, defects it found (**working**) |

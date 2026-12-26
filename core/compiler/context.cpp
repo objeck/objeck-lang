@@ -8770,6 +8770,11 @@ int ContextAnalyzer::MatchCallingParameter(Expression* calling_param, Type* meth
                 if(ArrayLiteralFits(calling_param, to_type->GetName(), depth + 1)) {
                   return 1;
                 }
+                // (a function value has no later check by name, so a new
+                // array of Base is taken here: see AnalyzeArrayClassCast)
+                if(!by_name && IsNewBaseArray(calling_param, depth + 1)) {
+                  return 1;
+                }
                 return by_name ? MATCH_ARGUMENTS_DIFFER : -1;
               }
               else if(calling_type->HasGenerics() && method_type->HasGenerics() &&
@@ -9597,6 +9602,8 @@ bool ContextAnalyzer::InferMethodGenerics(Method* method, const std::vector<Expr
 {
   std::map<std::wstring, std::vector<std::wstring> > bounds;
   std::vector<Type*> nil_params;
+  // new arrays of Base given for a 'T[]', matched after the other arguments
+  std::vector<std::pair<Type*, Type*> > new_base_arrays;
   std::vector<Declaration*> declarations = method->GetDeclarations()->GetDeclarations();
   for(size_t i = 0; i < declarations.size() && i < arguments.size(); ++i) {
     Type* param = declarations[i]->GetEntry() ? declarations[i]->GetEntry()->GetType() : nullptr;
@@ -9616,9 +9623,17 @@ bool ContextAnalyzer::InferMethodGenerics(Method* method, const std::vector<Expr
     if(arg->GetType() == NIL_TYPE) {
       nil_params.push_back(param);
     }
+    if(!param->GetMethodGeneric().empty() && param->GetDimension() > 0 && IsNewBaseArray(arguments[i], depth + 1)) {
+      new_base_arrays.push_back(std::make_pair(param, arg));
+      continue;
+    }
     if(!UnifyMethodGeneric(param, arg, arg_dimension, bindings, bounds, error)) {
       return false;
     }
+  }
+
+  if(!BindNewBaseArrays(new_base_arrays, bindings, bounds, error)) {
+    return false;
   }
 
   // every binding meets its bound
@@ -9734,6 +9749,7 @@ bool ContextAnalyzer::InferLibraryMethodGenerics(LibraryMethod* method, const st
 {
   std::map<std::wstring, std::vector<std::wstring> > bounds;
   std::vector<Type*> nil_params;
+  std::vector<std::pair<Type*, Type*> > new_base_arrays;
   std::vector<Type*> params = method->GetDeclarationTypes();
   for(size_t i = 0; i < arguments.size() && i + offset < params.size(); ++i) {
     Type* param = params[i + offset];
@@ -9757,9 +9773,17 @@ bool ContextAnalyzer::InferLibraryMethodGenerics(LibraryMethod* method, const st
     if(arg->GetType() == NIL_TYPE) {
       nil_params.push_back(param);
     }
+    if(!param->GetMethodGeneric().empty() && param->GetDimension() > 0 && IsNewBaseArray(arguments[i], depth + 1)) {
+      new_base_arrays.push_back(std::make_pair(param, arg));
+      continue;
+    }
     if(!UnifyMethodGeneric(param, arg, arg_dimension, bindings, bounds, error)) {
       return false;
     }
+  }
+
+  if(!BindNewBaseArrays(new_base_arrays, bindings, bounds, error)) {
+    return false;
   }
 
   if(!BindingsMeetBounds(bindings, bounds, error)) {
@@ -17492,6 +17516,49 @@ void ContextAnalyzer::AnalyzeArrayClassCast(Type* left, Type* right, Expression*
   }
 
   ProcessError(expression, ArrayElementMessage(from_type->GetName(), left->GetName()));
+}
+
+/****************************
+ * A new array of Base is the array of whatever class it is given as, so it
+ * does not say what 'T' is where another argument does: it took 'T' as Base,
+ * and 'Runtime->Copy(Base->New[n], 0, dogs, 0, n)' bound it twice. Bound
+ * after the others.
+ ****************************/
+bool ContextAnalyzer::BindNewBaseArrays(const std::vector<std::pair<Type*, Type*> > &arrays, std::map<std::wstring, Type*> &bindings,
+                                        std::map<std::wstring, std::vector<std::wstring> > &bounds, std::wstring &error)
+{
+  for(size_t i = 0; i < arrays.size(); ++i) {
+    Type* param = arrays[i].first;
+    Type* arg = arrays[i].second;
+    std::map<std::wstring, Type*>::const_iterator found = bindings.find(param->GetMethodGeneric());
+    if(found != bindings.end() && arg->GetDimension() - param->GetDimension() == found->second->GetDimension()) {
+      continue;
+    }
+    if(!UnifyMethodGeneric(param, arg, arg->GetDimension(), bindings, bounds, error)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/****************************
+ * Whether an expression is 'Base->New[n]', given as it is made
+ ****************************/
+bool ContextAnalyzer::IsNewBaseArray(Expression* expression, const int depth)
+{
+  if(expression->GetExpressionType() != METHOD_CALL_EXPR || expression->GetMethodCall() || expression->GetCastType() ||
+     static_cast<MethodCall*>(expression)->GetCallType() != NEW_ARRAY_CALL) {
+    return false;
+  }
+
+  Type* type = GetExpressionType(expression, depth + 1);
+  if(!type || type->GetType() != CLASS_TYPE) {
+    return false;
+  }
+
+  Type* made = TypeFactory::Instance()->MakeType(CLASS_TYPE, type->GetName());
+  return ResolveClassEnumType(made) && made->GetName() == L"System.Base";
 }
 
 /****************************

@@ -85,6 +85,10 @@ class Test {
 		return out;
 	}
 
+	function : Copied(dest : Kid[], src : Kid[]) ~ Int {
+		return Runtime->Copy(dest, 0, src, 0, 1) ? dest->Size() : 0;
+	}
+
 	function : Strings() ~ String[] {
 		return ["m", "n", "o"];
 	}
@@ -121,6 +125,24 @@ class Test {
 		made[1] := Base2->New();
 		if(<>Names(made)->Equals("base+base")) {
 			"FAIL: a new array of Base"->PrintLine();
+			@failed += 1;
+		};
+
+		# also through a function value
+		size : (Kid[]) ~ Int := \(Kid[]) ~ Int : (a) => a->Size();
+		Check("a new array of Base to a function value", size(Base->New[3]), 3);
+
+		# and to a generic method, in either place: the other array says what T is
+		ones := Kid->New[1];
+		ones[0] := Kid->New();
+		if(<>Runtime->Copy(Base->New[1], 0, ones, 0, 1)) {
+			"FAIL: copy into a new array of Base"->PrintLine();
+			@failed += 1;
+		};
+		Check("a new array of Base to a method", Copied(Base->New[1], ones), 1);
+		Runtime->Copy(ones, 0, Base->New[1], 0, 1);
+		if(ones[0] <> Nil) {
+			"FAIL: copy from a new array of Base"->PrintLine();
 			@failed += 1;
 		};
 

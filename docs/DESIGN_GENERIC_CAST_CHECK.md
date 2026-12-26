@@ -1,0 +1,105 @@
+# Run-time check of generic type arguments
+
+Status: **being built for 2026.12.1**. Line numbers were read at commit `18755a8a9f`.
+
+A `Cell<Dog>` held as `Base` and cast with `->As(Cell<Cat>)` passes today, and the `Dog` is then used as a `Cat`.
+The fix: each generic instance remembers its type arguments, and a cast that names type arguments compares them.
+
+## What makes it tractable
+
+- Every cast and `TypeOf`, interpreter and both JITs, ends in `MemoryManager::ValidObjectCast`
+  (`core/vm/arch/memory.cpp:1348`). Neither JIT inlines a cast.
+- `from` and `implements` take bare class names, so arguments only need comparing when the object's class is
+  exactly the target's class.
+- The `.obe` type list already holds terms such as `o.Collection.Vector<o.System.String,>`, `o.$0` and `o.%T`
+  (`core/compiler/types.h:917`), and the VM parses them (`core/vm/arch/ref_map.h:3744`).
+
+## The slot
+
+One extra `INT_PARM` word named `#types`, the **last** own instance field of a generic class (only if no
+ancestor already has one). Last, because a native library writes `Collection.Tuple.Pair` fields by index
+(`core/lib/onnx/eq/common.h:1427`) and the debugger falls back to fixed slot numbers
+(`core/debugger/obj_layout.h:171`). Emitted in `IntermediateEmitter::CalculateEntrySpace`
+(`core/compiler/intermediate.cpp:8425`). Put reads and writes of it behind two accessors.
+
+The value is a small id into a VM table, 0 meaning unknown. An id out of range is treated as unknown.
+
+## Descriptors
+
+- `{class or name-only node, argument ids, has_unknown}`, interned so equal types have equal ids.
+- Fixed chunks never reallocated, so readers take no lock. Inserts take a leaf mutex that is never held across
+  a safepoint and never taken by the collector. Cap nesting depth and table size; past the cap, unknown.
+- Each term is parsed at load. A ground term becomes an id then. A term containing `$i` is resolved at run time
+  from the descriptor of `self`, with a one-entry cache, and only when `self`'s class owns the method.
+- Static functions and lambdas of a generic class have no usable `self`: the compiler writes `?`, and the
+  loader refuses `$` in them.
+- Method type parameters (`%T`) are **unknown** in this release. So are function and enum type arguments.
+- Variance: the class record gains arity and one variance byte per parameter. Invariant arguments must be
+  equal (or match structurally around an unknown); `out` requires a subtype, `in` the reverse. Memoise results.
+
+## Allocation sites
+
+| Path | Site | Slot |
+|---|---|---|
+| Interpreter `NEW_OBJ_INST` | `vm/interpreter.cpp:2168` | stamp after allocation when operand2 is non-zero |
+| JIT callback | `vm/arch/jit/jit_common.cpp:969` | the same |
+| AMD64 inline bump | `vm/arch/jit/amd64/jit_amd_lp64.cpp:1572` | ground term: one more store. Open term: return -1 for the callback |
+| ARM64 | `jit_arm_a64.cpp:972` | callback only |
+| Reflection, deserialization, native libraries | | stays 0 |
+
+The compiler emits `NEW_OBJ_INST` for user classes at one place (`compiler/intermediate.cpp:7741`).
+
+## Format
+
+- `NEW_OBJ_INST`, `OBJ_INST_CAST`, `OBJ_TYPE_OF` gain a second int: term index + 1, or 0.
+- `LIB_NEW_OBJ_INST`, `LIB_OBJ_INST_CAST`, `LIB_OBJ_TYPE_OF` gain the term in operand6, which must survive the
+  linker's resolution (`compiler/linker.cpp:275`).
+- The class record gains the slot index (-1 for none), arity and variance bytes.
+- Also update `core/shared/instr_info.h`, `tools/cicd/check_instr_table.py`, `docs/INSTRUCTION_SET.md`,
+  `tools/fuzz/loader/obe_image.py` and the emit dump. Bump `VER_NUM` and rebuild every `.obl`.
+
+## Compiler
+
+`AnalyzeClassCast` (`context.cpp:17933`) calls `SetToClass` / `SetToLibraryClass` in several places; record
+the whole target type beside each, before the bound substitution. Implicit narrowing takes the same path.
+Encode with `DeclaredObject` (`intermediate.cpp:8603`) plus an "exact" flag, since it blanks `out`/`in`.
+
+## Other effects
+
+- GC, card barriers, JIT field offsets, native ABI: none.
+- Serialization: skip the slot when writing and reading, so the wire format is unchanged.
+- Debugger: the leading `#` already hides the field.
+- Verifier: refuse bytecode that loads or stores a class's slot.
+- Loader: check the slot index is inside the instance and on an `INT_PARM` word.
+- Optimizer: do not inline a method with an open term; add `LIB_OBJ_TYPE_OF` to the refusal list
+  (`optimization.cpp:907`).
+
+## Stages
+
+Each builds and passes on its own.
+
+1. Format only; the VM ignores it.
+2. Descriptor table and templates (`vm/arch/type_desc.{h,cpp}`) with a standalone test.
+3. The slot: layout, loader checks, stamping, serializer skip, verifier rule, inliner refusal. No check yet.
+4. The check in `ValidObjectCast`, with type arguments in the error text. Run the whole suite in warn-only mode
+   first, at `--jit=off` and `--jit=1`, then enforce. Riskiest: any compile-time leniency becomes a run-time
+   failure in a program that ran before.
+5. AMD64 inline cache for open terms, and a benchmark of list and map insertion.
+
+## Tests
+
+Negative: `Cell<Dog>` through `Base` to `Cell<Cat>` (also under `Try` and `TypeOf`), nested
+`Cell<Vector<Dog>>`, a `Cell<T>` made inside `Box<Dog>`, implicit narrowing, `Producer<Animal>` to
+`Producer<Dog>`. Positive: variance both ways, Base and interface casts, Nil. Pin as unchecked: reflection,
+native, deserialized, method type parameters, array `As`. Also: a generic `new` and cast inside a library,
+threaded interning, promotion under a 64k nursery, an image that stores to the slot, the debugger.
+
+## What it does not cover
+
+An unknown passes any cast: objects from reflection, native code, deserialization, anonymous classes, static
+functions and lambdas of a generic class, and anything built from a method type parameter (a `Vector<U>` made
+by a generic method). An explicit `As` on an array is not checked at run time. Closing the method type
+parameter gap needs a hidden argument at every generic method call and is left out.
+
+To check while building: `CheckParent` refuses a program generic class as a parent but no rule was found that
+refuses a library one (`context.cpp:2256`).
