@@ -138,6 +138,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `Runtime->Copy` for object arrays is one generic method, so both arrays must be of one class.
 - **Compiler:** an indexed value (`dogs[0]`, `Dogs()[0]`) is checked as one value everywhere (returning or
   storing an element as an array is refused), and a function type follows its result and parameters.
+- **Libraries:** the key removal and JSON-object checks that the AI libraries each carried are now shared, in
+  `Web.HTTP.WebCommon` and `System.Utility.StrictJson`.
 - **Compiler:** an override returning its own type parameter under a different class than the virtual method's
   is refused (it compiled and failed to load), and a wrong number of type arguments written after a library
   method's call is an error instead of a compiler crash.

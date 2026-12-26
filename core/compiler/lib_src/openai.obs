@@ -266,7 +266,7 @@ audio := Speech->Speak("gpt-4o-mini-tts", "Hello there", "coral", "mp3", 1.0, "S
 				return Nil;
 			};
 			# no audio is a JSON object
-			if(IsJsonObject(response->GetContent())) {
+			if(System.Utility.StrictJson->IsJsonObject(response->GetContent())) {
 				SetLastError("the reply is JSON, not audio");
 				return Nil;
 			};
@@ -13035,7 +13035,7 @@ seconds := EndPoint->GetRetryAfter();
 				return Nil;
 			};
 
-			return Web.HTTP.WebCommon->MaskedUrls(Without(text, @api_key), @api_key);
+			return Web.HTTP.WebCommon->MaskedUrls(Web.HTTP.WebCommon->Without(text, @api_key), @api_key);
 		}
 
 		# 'text' without the key a request went out with: a server may quote it back
@@ -13047,18 +13047,7 @@ seconds := EndPoint->GetRetryAfter();
 				return Nil;
 			};
 
-			return Without(text, key);
-		}
-
-		function : private : Without(text : String, key : String) ~ String {
-			if(key = Nil) {
-				return text;
-			};
-			# a shorter one is struck only as a word of its own
-			if(key->Size() < 4) {
-				return Web.HTTP.WebCommon->StrikeShortKey(text, key);
-			};
-			return Web.HTTP.WebCommon->StrikeJson(text, key);
+			return Web.HTTP.WebCommon->Without(text, key);
 		}
 
 		#~
@@ -13271,7 +13260,7 @@ seconds := EndPoint->GetRetryAfter();
 				kind := response->GetType();
 				# speech, unless it opens as a JSON object would: that may be an error quoting the key
 				if(path->Equals("/audio/speech") & (kind = Nil | <>kind->StartsWith("application/json")) &
-						<>OpensObject(response->GetContent())) {
+						<>System.Utility.StrictJson->OpensObject(response->GetContent())) {
 					return response;
 				};
 			};
@@ -13289,7 +13278,7 @@ seconds := EndPoint->GetRetryAfter();
 				reply := System.Utility.StrictJson->Parse(text);
 				if(reply = Nil) {
 					# one that opens an object and cannot be read, with a member twice say, is no success
-					if(<>OpensObject(response->GetContent())) {
+					if(<>System.Utility.StrictJson->OpensObject(response->GetContent())) {
 						return response;
 					};
 				}
@@ -13320,7 +13309,7 @@ seconds := EndPoint->GetRetryAfter();
 					};
 				}
 				# nor is a short word struck from a success that is text: a transcript, or a file
-				else if(key->Size() < 12 & <>OpensObject(response->GetContent())) {
+				else if(key->Size() < 12 & <>System.Utility.StrictJson->OpensObject(response->GetContent())) {
 					return response;
 				};
 			};
@@ -13409,42 +13398,6 @@ seconds := EndPoint->GetRetryAfter();
 			return true;
 		}
 
-		# true when the first byte that is neither blank nor outside ASCII (a byte order mark) is '{'
-		#~
-		@hidden
-		~#
-		function : OpensObject(content : Byte[]) ~ Bool {
-			if(content = Nil) {
-				return false;
-			};
-
-			i := 0;
-			while(i < content->Size() & (content[i] = ' ' | content[i] = '\t' | content[i] = '\r' | content[i] = '\n' | content[i] < 0 | content[i] > 127)) {
-				i += 1;
-			};
-			return i < content->Size() & content[i] = '{';
-		}
-
-		# true when the bytes are a JSON object, one with a member twice included
-		#~
-		@hidden
-		~#
-		function : IsJsonObject(content : Byte[]) ~ Bool {
-			if(<>OpensObject(content)) {
-				return false;
-			};
-
-			text := JsonParser->BytesToReplyText(content);
-			if(text = Nil) {
-				return false;
-			};
-			json := System.Utility.StrictJson->Parse(text);
-			if(json = Nil) {
-				return System.Utility.StrictJson->Repeated(text) <> Nil;
-			};
-			return json->GetType() = JsonElement->JsonType->OBJECT;
-		}
-
 		# True, with the last error set, when a body that should be data (audio, a transcript) is the API's
 		# error reply: a JSON object whose 'error' is not null
 		#~
@@ -13456,7 +13409,7 @@ seconds := EndPoint->GetRetryAfter();
 			};
 
 			# audio is not decoded to be looked at
-			if(<>OpensObject(content)) {
+			if(<>System.Utility.StrictJson->OpensObject(content)) {
 				return false;
 			};
 
@@ -13466,7 +13419,7 @@ seconds := EndPoint->GetRetryAfter();
 			};
 			json := System.Utility.StrictJson->Parse(text);
 			# a member twice leaves no telling whether it reports an error
-			if(json = Nil & System.Utility.StrictJson->Repeated(text) <> Nil & OpensObject(content)) {
+			if(json = Nil & System.Utility.StrictJson->Repeated(text) <> Nil & System.Utility.StrictJson->OpensObject(content)) {
 				SetLastError("the reply is JSON with a member twice");
 				return true;
 			};

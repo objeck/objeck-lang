@@ -45,7 +45,7 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			return Web.HTTP.WebCommon->MaskedUrls(Without(text, @api_key), @api_key);
+			return Web.HTTP.WebCommon->MaskedUrls(Web.HTTP.WebCommon->Without(text, @api_key), @api_key);
 		}
 
 		# 'text' without the key a request went out with: a server may quote it back
@@ -57,18 +57,7 @@ bundle API.Anthropic {
 				return Nil;
 			};
 
-			return Without(text, key);
-		}
-
-		function : private : Without(text : String, key : String) ~ String {
-			if(key = Nil) {
-				return text;
-			};
-			# a shorter one is struck only as a word of its own
-			if(key->Size() < 4) {
-				return Web.HTTP.WebCommon->StrikeShortKey(text, key);
-			};
-			return Web.HTTP.WebCommon->StrikeJson(text, key);
+			return Web.HTTP.WebCommon->Without(text, key);
 		}
 
 		#~

@@ -3430,6 +3430,42 @@ Spinner->Last();
 	@hidden
 	~#
 	class StrictJson {
+		# true when the first byte that is neither blank nor outside ASCII (a byte order mark) is '{'
+		#~
+		@hidden
+		~#
+		function : OpensObject(content : Byte[]) ~ Bool {
+			if(content = Nil) {
+				return false;
+			};
+
+			i := 0;
+			while(i < content->Size() & (content[i] = ' ' | content[i] = '\t' | content[i] = '\r' | content[i] = '\n' | content[i] < 0 | content[i] > 127)) {
+				i += 1;
+			};
+			return i < content->Size() & content[i] = '{';
+		}
+
+		# true when the bytes are a JSON object, one with a member twice included
+		#~
+		@hidden
+		~#
+		function : IsJsonObject(content : Byte[]) ~ Bool {
+			if(<>OpensObject(content)) {
+				return false;
+			};
+
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				return false;
+			};
+			json := StrictJson->Parse(text);
+			if(json = Nil) {
+				return StrictJson->Repeated(text) <> Nil;
+			};
+			return json->GetType() = JsonElement->JsonType->OBJECT;
+		}
+
 		#~
 		Reads JSON text, strictly
 		@param text JSON text

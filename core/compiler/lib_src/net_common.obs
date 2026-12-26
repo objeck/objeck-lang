@@ -687,6 +687,21 @@ bundle Web.HTTP {
 	}
 
 	class WebCommon {
+		# 'text' without 'key', the key a request went out with: a server may quote it back
+		#~
+		@hidden
+		~#
+		function : Without(text : String, key : String) ~ String {
+			if(key = Nil) {
+				return text;
+			};
+			# a shorter one is struck only as a word of its own
+			if(key->Size() < 4) {
+				return Web.HTTP.WebCommon->StrikeShortKey(text, key);
+			};
+			return Web.HTTP.WebCommon->StrikeJson(text, key);
+		}
+
 		# whether the text of a reply to a request that was refused for want of money, or of a quota that does not
 		# come back by waiting: a retry would only be refused again, and spends a request.
 		# A body that is JSON is read as JSON: its "code", "type" or "status", at the top (or in each object of a

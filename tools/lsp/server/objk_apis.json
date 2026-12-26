@@ -37635,7 +37635,6 @@
 		"IsExpired": ["API.Agent.AgentCancel"],
 		"IsFrom": ["API.Agent.Redactor"],
 		"IsHeld": ["API.Agent.AgentTape"],
-		"IsJsonObject": ["API.OpenAI.EndPoint"],
 		"IsLogprobEntry": ["API.OpenAI.Chat.Completion"],
 		"IsMissing": ["System.AI.ProbValue"],
 		"IsOptionalKind": ["API.OpenAI.Responses.Response"],
@@ -37681,7 +37680,6 @@
 		"Open": ["API.OpenAI.Responses.ResponseStream"],
 		"OpenEvents": ["API.Google.Gemini.EndPoint"],
 		"OpenStream": ["API.Google.Gemini.Model"],
-		"OpensObject": ["API.OpenAI.EndPoint"],
 		"Own": ["API.Agent.AgentTape"],
 		"ParameterSchema": ["API.Google.Gemini.ContentRequest"],
 		"ParseCheckpoints": ["API.OpenAI.Tuning.Tuner"],
@@ -37790,6 +37788,7 @@
 		"WholeTable": ["API.OpenAI.Chat.Completion"],
 		"WholeValue": ["System.AI.ProbValue"],
 		"Withhold": ["API.Google.Gemini.Candidate"],
+		"Without": ["Web.HTTP.KeyGuard"],
 		"WorkerChild": ["API.Agent.AgentScope"]
 	}
 }

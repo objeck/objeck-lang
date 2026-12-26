@@ -47,3 +47,11 @@ goes on. Remove an entry in the change that fixes it.
 | The console test captures output through pipes, so the Windows terminal path is not checked | Nothing visible | |
 | A `String` saved by an older release comes back with its text but not its spare capacity | Slightly slower appends | |
 | The test of copying between object arrays checks only one copied element | Nothing visible | |
+
+## AI library tests
+
+| Issue | Effect | Workaround |
+|---|---|---|
+| The key-echo test does not check that a short key inside a longer word is left alone | Nothing visible | |
+| No test feeds the speech calls malformed or repeated-member JSON that only `IsJsonObject` would catch | Nothing visible | |
+| The repeated-member transcript test does not inspect the reply body for the short key | Nothing visible | |
