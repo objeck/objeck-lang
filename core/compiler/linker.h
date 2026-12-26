@@ -280,6 +280,18 @@ class LibraryMethod {
     return generic_marks;
   }
 
+  // whether it declares a type parameter that stands in no parameter and not
+  // in the return (the 'g' mark): it is called as any other method, and a
+  // reference cannot be to it
+  bool HasUnplacedGeneric() {
+    for(size_t i = 0; i < generic_marks.size(); ++i) {
+      if(generic_marks[i].first == L"g") {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // whether the method declares its own type parameters (#1242)
   bool IsGeneric() {
     if(rtrn_type && rtrn_type->HasMethodGeneric()) {
@@ -1018,7 +1030,7 @@ class Library {
     buffer += size;
 
     std::wstring out;
-    if(!BytesToUnicode(in, out)) {
+    if(!BytesToUnicodeWithNul(in, out)) {
       throw CompilerFatal(L">>> Unable to read unicode std::string <<<");
     }
 

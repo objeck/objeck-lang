@@ -1336,6 +1336,57 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_lib_cross_library.py "$BIN"
 
+    # A lambda or a function reference given where a function type has a type
+    # argument, '(Vector<Thing>) ~ Thing': none fitted, because the analyzer
+    # wrote a function type without its type arguments and a signature has
+    # them. Also a library's function types, and wrong arguments still refused.
+    - name: function types with type arguments take lambdas and references (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_lib_function_type_args.py "$BIN"
+
+    # The rules for generic types, each from both sides: the program that keeps
+    # it runs in three modes, and each program that breaks it (a wrong type
+    # argument at any depth, a bound not met, 'out' and 'in' misused, one type
+    # parameter for another, malformed arguments) is refused with its error.
+    # The classes are declared in source and again in a library.
+    - name: generic types keep their rules, from source and from a library (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_lib_generic_rules.py "$BIN"
+
+    # A character past U+FFFF is two characters of a String on Windows and one
+    # elsewhere, and a literal's array was sized in the compiler's characters: a
+    # program compiled on one kind of machine was refused, or lost the end of the
+    # literal, on the other. The file the other kind writes is made here and run.
+    - name: a literal past U+FFFF reads the same from either character width (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_literal_char_width.py "$BIN"
+
+    # Print and PrintLine of a String stopped at its first NUL, and a library's
+    # literal with one was cut where the linker read it again.
+    - name: a NUL reaches standard output, error and through a library (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_string_nul_output.py "$BIN"
+
     # A primitive is boxed and a holder unboxed to fit a parameter, and the method
     # that fits best is called. A library's methods are matched and ranked by the
     # analyzer's library path, from the signatures in the .obl; this builds a library

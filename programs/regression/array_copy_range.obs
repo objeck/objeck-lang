@@ -1,0 +1,170 @@
+#~
+A range that is not inside its arrays copies nothing. Runtime->Copy checked it with
+32-bit numbers on Windows, so an offset of 2^32 copied from the start of the array and one
+of 2^31 - 1 passed the check and read far outside it. String->Append with a bad Byte range
+appended what it could before it failed, and a huge length failed on the allocation.
+~#
+
+class ArrayCopyRange {
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		Bytes();
+		Chars();
+		Ints();
+		Floats();
+		Strings();
+
+		if(@failed = 0) {
+			"PASS"->PrintLine();
+		}
+		else {
+			"FAILED: {$@failed}"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Bytes() ~ Nil {
+		src := Byte->New[4];
+		dst := Byte->New[4];
+		for(i := 0; i < 4; i += 1;) {
+			src[i] := (i + 1)->As(Byte);
+			dst[i] := (i + 11)->As(Byte);
+		};
+		Refused("Byte source offset 2^32", Runtime->Copy(dst, 0, src, 4294967296, 1));
+		Refused("Byte destination offset 2^32", Runtime->Copy(dst, 4294967296, src, 0, 1));
+		Refused("Byte length 2^32 + 1", Runtime->Copy(dst, 0, src, 0, 4294967297));
+		Refused("Byte source offset 2^31 - 1", Runtime->Copy(dst, 0, src, 2147483647, 1));
+		Refused("Byte destination offset 2^31 - 1", Runtime->Copy(dst, 2147483647, src, 0, 1));
+		Refused("Byte length past the end", Runtime->Copy(dst, 0, src, 2, 3));
+		for(i := 0; i < 4; i += 1;) {
+			Same("Byte untouched at {$i}", dst[i]->As(Int), i + 11);
+		};
+		Taken("Byte whole", Runtime->Copy(dst, 0, src, 0, 4));
+		for(i := 0; i < 4; i += 1;) {
+			Same("Byte copied at {$i}", dst[i]->As(Int), i + 1);
+		};
+	}
+
+	function : Chars() ~ Nil {
+		src := Char->New[4];
+		dst := Char->New[4];
+		for(i := 0; i < 4; i += 1;) {
+			src[i] := ('a'->As(Int) + i)->As(Char);
+			dst[i] := ('p'->As(Int) + i)->As(Char);
+		};
+		Refused("Char source offset 2^32", Runtime->Copy(dst, 0, src, 4294967296, 1));
+		Refused("Char destination offset 2^32", Runtime->Copy(dst, 4294967296, src, 0, 1));
+		Refused("Char length 2^32 + 1", Runtime->Copy(dst, 0, src, 0, 4294967297));
+		Refused("Char source offset 2^31 - 1", Runtime->Copy(dst, 0, src, 2147483647, 1));
+		Refused("Char destination offset 2^31 - 1", Runtime->Copy(dst, 2147483647, src, 0, 1));
+		for(i := 0; i < 4; i += 1;) {
+			Same("Char untouched at {$i}", dst[i]->As(Int), 'p'->As(Int) + i);
+		};
+		Taken("Char whole", Runtime->Copy(dst, 0, src, 0, 4));
+		for(i := 0; i < 4; i += 1;) {
+			Same("Char copied at {$i}", dst[i]->As(Int), 'a'->As(Int) + i);
+		};
+	}
+
+	function : Ints() ~ Nil {
+		src := Int->New[4];
+		dst := Int->New[4];
+		for(i := 0; i < 4; i += 1;) {
+			src[i] := i + 1;
+			dst[i] := i + 11;
+		};
+		Refused("Int source offset 2^32", Runtime->Copy(dst, 0, src, 4294967296, 1));
+		Refused("Int destination offset 2^31 - 1", Runtime->Copy(dst, 2147483647, src, 0, 1));
+		Refused("Int length 2^32 + 1", Runtime->Copy(dst, 0, src, 0, 4294967297));
+		for(i := 0; i < 4; i += 1;) {
+			Same("Int untouched at {$i}", dst[i], i + 11);
+		};
+		Taken("Int whole", Runtime->Copy(dst, 0, src, 0, 4));
+		for(i := 0; i < 4; i += 1;) {
+			Same("Int copied at {$i}", dst[i], i + 1);
+		};
+	}
+
+	function : Floats() ~ Nil {
+		src := Float->New[4];
+		dst := Float->New[4];
+		for(i := 0; i < 4; i += 1;) {
+			src[i] := i->As(Float) + 1.5;
+			dst[i] := i->As(Float) + 11.5;
+		};
+		Refused("Float source offset 2^32", Runtime->Copy(dst, 0, src, 4294967296, 1));
+		Refused("Float destination offset 2^31 - 1", Runtime->Copy(dst, 2147483647, src, 0, 1));
+		Refused("Float length 2^32 + 1", Runtime->Copy(dst, 0, src, 0, 4294967297));
+		for(i := 0; i < 4; i += 1;) {
+			Same("Float untouched at {$i}", (dst[i] * 2.0)->As(Int), i * 2 + 23);
+		};
+		Taken("Float whole", Runtime->Copy(dst, 0, src, 0, 4));
+		for(i := 0; i < 4; i += 1;) {
+			Same("Float copied at {$i}", (dst[i] * 2.0)->As(Int), i * 2 + 3);
+		};
+	}
+
+	function : Strings() ~ Nil {
+		bytes := Byte->New[2];
+		bytes[0] := 65; bytes[1] := 66;
+		chars := "xy"->ToCharArray();
+
+		Text("Byte range past the end", Appended(bytes, 1, 2), "z");
+		Text("Byte offset past the end", Appended(bytes, 2, 1), "z");
+		Text("Byte length huge", Appended(bytes, 0, 4611686018427387904), "z");
+		Text("Byte offset 2^32", Appended(bytes, 4294967296, 1), "z");
+		Text("Byte negative", Appended(bytes, -1, 1), "z");
+		Text("Byte inside", Appended(bytes, 1, 1), "zB");
+
+		Text("Char range past the end", Appended(chars, 1, 2), "z");
+		Text("Char length huge", Appended(chars, 0, 4611686018427387904), "z");
+		Text("Char offset 2^32", Appended(chars, 4294967296, 1), "z");
+		Text("Char inside", Appended(chars, 0, 2), "zxy");
+
+		Text("New with a huge length", String->New(chars, 0, 4611686018427387904), "");
+		Text("New past the end", String->New(chars, 0, 3), "");
+		Text("New inside", String->New(chars, 1, 1), "y");
+	}
+
+	function : Appended(bytes : Byte[], offset : Int, length : Int) ~ String {
+		s := String->New("z");
+		s->Append(bytes, offset, length);
+		return s;
+	}
+
+	function : Appended(chars : Char[], offset : Int, length : Int) ~ String {
+		s := String->New("z");
+		s->Append(chars, offset, length);
+		return s;
+	}
+
+	function : Refused(what : String, taken : Bool) ~ Nil {
+		if(taken) {
+			"  FAIL: {$what} was copied"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Taken(what : String, taken : Bool) ~ Nil {
+		if(<>taken) {
+			"  FAIL: {$what} was refused"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(what : String, got : Int, want : Int) ~ Nil {
+		if(got <> want) {
+			"  FAIL: {$what}: {$got}, want {$want}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Text(what : String, got : String, want : String) ~ Nil {
+		if(<>got->Equals(want)) {
+			size := got->Size();
+			"  FAIL: {$what}: '{$got}' of {$size}, want '{$want}'"->PrintLine();
+			@failed += 1;
+		};
+	}
+}

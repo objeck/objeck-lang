@@ -77,6 +77,15 @@ class Loader {
     std::vector<long> byte_lengths;
     std::vector<long> int_lengths;
     std::vector<long> char_lengths;
+    // the length each character literal has where a character is of the other
+    // width: a character past U+FFFF is two of 16 bits and one of 32 (LoadImage)
+    std::vector<long> char_other_lengths;
+    // the last literal whose array was given this machine's length for it, and
+    // the length it had (CheckLiteralCopy)
+    StackInstr* resized_instrs = nullptr;
+    long resized_ip = -1;
+    INT64_VALUE resized_from = 0;
+    INT64_VALUE resized_to = 0;
   } verify;
 
   // The --mcp / --mcp-http request this load was started with, empty when there
@@ -177,7 +186,7 @@ class Loader {
     buffer += size;
 
     std::wstring out;
-    if(!BytesToUnicode(in, out)) {
+    if(!BytesToUnicodeWithNul(in, out)) {
       error << L">>> Unable to read unicode std::string <<<" << std::endl;
       LoadFailed();
     }

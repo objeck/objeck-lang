@@ -2733,6 +2733,12 @@ namespace frontend {
     // its own type parameters' names, 'Max<T : Compare>' (#1242); the parser
     // erases each to its bound, and a name of one is not a class
     std::set<std::wstring> generic_names;
+    std::vector<std::pair<std::wstring, std::vector<Type*> > > bound_arguments;
+    // and each one's bounds, 'T : Named & Aged': the one it was erased to first
+    std::map<std::wstring, std::vector<std::wstring> > generic_bounds;
+    std::map<std::wstring, size_t> encoded_bounds;
+    // it casts a value to a type parameter, 'value->As(T)'
+    bool parameter_cast = false;
 #ifdef _DIAG_LIB
     std::vector<Expression*> diagnostic_expressions;
     std::vector<MethodCall*> diagnostic_method_calls;
@@ -2743,8 +2749,57 @@ namespace frontend {
       generic_names.insert(n);
     }
 
+    // the type arguments written in the bounds of the method's own type parameters
+    void AddBoundArguments(const std::vector<std::pair<std::wstring, std::vector<Type*> > > &a) {
+      bound_arguments.insert(bound_arguments.end(), a.begin(), a.end());
+    }
+
+    const std::vector<std::pair<std::wstring, std::vector<Type*> > > &GetBoundArguments() const {
+      return bound_arguments;
+    }
+
     bool HasGenericName(const std::wstring& n) const {
       return generic_names.find(n) != generic_names.end();
+    }
+
+    bool HasParameterCast() const {
+      return parameter_cast;
+    }
+
+    void SetParameterCast(bool c) {
+      parameter_cast = c;
+    }
+
+    void SetGenericBounds(const std::wstring& n, const std::vector<std::wstring> &b) {
+      generic_bounds[n] = b;
+    }
+
+    const std::map<std::wstring, std::vector<std::wstring> > &GetGenericBounds() const {
+      return generic_bounds;
+    }
+
+    // The bound of a type parameter that stands for it in the encoded name,
+    // where it is not the first one written: 'Score<U : Aged & Named>(x : U)'
+    // that implements a virtual 'Score<T : Named & Aged>(x : T)' is encoded
+    // as that one is, 'Score:o.Named,', and so found by a call through the
+    // base (ContextAnalyzer::AdoptVirtualBoundOrder). Nothing else changes:
+    // the parameter is still read as its first bound with the others beside it.
+    void SetEncodedBound(const std::wstring &n, size_t index) {
+      encoded_bounds[n] = index;
+    }
+
+    void ClearEncodedBounds() {
+      encoded_bounds.clear();
+    }
+
+    const std::map<std::wstring, size_t> &GetEncodedBounds() const {
+      return encoded_bounds;
+    }
+
+    // a lambda is written in a method, whose type parameters it may name
+    void AddGenericNames(const Method* enclosing) {
+      generic_names.insert(enclosing->generic_names.begin(), enclosing->generic_names.end());
+      generic_bounds.insert(enclosing->generic_bounds.begin(), enclosing->generic_bounds.end());
     }
 
   private:
@@ -3103,6 +3158,7 @@ namespace frontend {
     std::vector<Class*> generic_classes;
     Type* generic_interface;                       // primary/erasure bound (first)
     std::vector<Type*> extra_generic_interfaces;   // additional bounds (T : A & B & ...)
+    std::vector<std::pair<std::wstring, std::vector<Type*> > > bound_arguments;
     GenericVariance generic_variance = GENERIC_INVARIANT;  // out/in declaration-site variance
 #ifdef _DIAG_LIB
     std::vector<Expression*> diagnostic_expressions;
@@ -3221,6 +3277,16 @@ namespace frontend {
     void AddGenericInterface(const std::wstring &n) {
       extra_generic_interfaces.push_back(TypeFactory::Instance()->MakeType(CLASS_TYPE, n));
       interface_names.push_back(n);
+    }
+
+    // The type arguments written in a bound, 'T : Compare<T>', by the bound's
+    // name. The bound is met as the bare class; they are kept to be checked.
+    void AddBoundArguments(const std::wstring &n, const std::vector<Type*> &a) {
+      bound_arguments.push_back(std::make_pair(n, a));
+    }
+
+    const std::vector<std::pair<std::wstring, std::vector<Type*> > > &GetBoundArguments() const {
+      return bound_arguments;
     }
 
     Type* GetGenericInterface() {
@@ -3470,12 +3536,27 @@ namespace frontend {
         return GetUnqualifiedMethods(n);
       }
 
+      // A method a nearer class declares with the same encoded parameters
+      // stands in place of the farther one, as a library's class lists them
+      // (ContextAnalyzer::InheritedLibraryMethods). Both were listed, so a
+      // child's 'Mx<T>(x : T)' over a parent's 'Mx(x : Base)' was called from
+      // a library and the parent's from source.
       std::vector<Method*> results = GetUnqualifiedMethods(n);
+      std::set<std::wstring> seen;
+      for(size_t i = 0; i < results.size(); ++i) {
+        const std::wstring &name = results[i]->GetEncodedName();
+        const size_t start = name.find(L':');
+        seen.insert(start == std::wstring::npos ? name : name.substr(start));
+      }
       Class* next = parent;
       while(next) {
         std::vector<Method*> next_results = next->GetUnqualifiedMethods(n);
         for(size_t i = 0; i < next_results.size(); ++i) {
-          results.push_back(next_results[i]);
+          const std::wstring &name = next_results[i]->GetEncodedName();
+          const size_t start = name.find(L':');
+          if(seen.insert(start == std::wstring::npos ? name : name.substr(start)).second) {
+            results.push_back(next_results[i]);
+          }
         }
         next = next->GetParent();
       }
@@ -3586,6 +3667,9 @@ namespace frontend {
     bool is_try_guarded = false;
     bool is_otherwise_intrinsic;
     bool is_class_receiver = false;
+    std::wstring array_type_parameter;
+    bool on_parameter_bound = false;
+    bool written_is_result = false;
     bool is_unqualified = false;
     // Subscript applied to the RESULT of this call, as in 'GetItems()[0]'.
     // Distinct from Variable::indices, which subscripts a named variable.
@@ -3716,6 +3800,17 @@ namespace frontend {
 
     // The name before '->' is a class and never a variable: 'infer M()', 'sample Dist()' and the class
     // the compiler writes for a 'model' or an 'agent', whose names a program's variables may share.
+    // 'T->New[n]' of a method's own type parameter: the parser names the
+    // bound, and this is the parameter whose array it is
+    const std::wstring &GetArrayTypeParameter() const { return array_type_parameter; }
+    void SetArrayTypeParameter(const std::wstring &n) { array_type_parameter = n; }
+    // a call on a value of a class that a type parameter in scope may be held as (its bound, or a parent of it)
+    bool IsOnParameterBound() const { return on_parameter_bound; }
+    void SetOnParameterBound(bool b) { on_parameter_bound = b; }
+    // what is written after the call, 'Make(a)<Dog>', is the whole of what a generic method returns (its 'T')
+    bool IsWrittenResult() const { return written_is_result; }
+    void SetWrittenResult(bool b) { written_is_result = b; }
+
     bool IsClassReceiver() const { return is_class_receiver; }
     void SetClassReceiver() { is_class_receiver = true; }
 

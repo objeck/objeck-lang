@@ -1,5 +1,11 @@
 class Test<K:Compare,V> {
+	New() {}
+
 	function : Main(args : String[]) ~ Nil {
+	}
+
+	# (in a method: a function is not called on an instance, and has no K or V)
+	method : public : Probe() ~ Nil {
 		a : V[];
 		b := a[0];
 #		b := a[0]->As(Base);

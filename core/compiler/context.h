@@ -68,6 +68,11 @@ class LibraryMethodCallSelection {
   LibraryMethod* method;
   std::vector<Expression*> boxed_params;
   std::vector<int> parm_matches;
+  std::vector<int> parm_details;
+  std::vector<int> parm_closeness;
+  bool is_beaten = false;
+  bool is_inaccessible = false;
+  bool is_unbound = false;
 
  public:
   LibraryMethodCallSelection(LibraryMethod* m, std::vector<Expression*>& b) {
@@ -78,7 +83,32 @@ class LibraryMethodCallSelection {
   ~LibraryMethodCallSelection() {
   }
 
-  bool IsValid() {
+  // how near each parameter is to its argument, and whether another method
+  // that takes the call is nearer (RemoveBeatenMatches)
+  void AddParameterCloseness(int c) {
+    parm_closeness.push_back(c);
+  }
+
+  std::vector<int> GetParameterCloseness() {
+    return parm_closeness;
+  }
+
+  void SetBeaten() {
+    is_beaten = true;
+  }
+
+  // a method with a type parameter of its own that neither the arguments nor
+  // anything written after the call fixes: it cannot be called, so it is not
+  // chosen and beats no other
+  void SetUnbound() {
+    is_unbound = true;
+  }
+
+  bool IsUnbound() {
+    return is_unbound;
+  }
+
+  bool FitsArguments() {
     for(size_t i = 0; i < parm_matches.size(); ++i) {
       if(parm_matches[i] < 0) {
         return false;
@@ -88,12 +118,35 @@ class LibraryMethodCallSelection {
     return true;
   }
 
+  // a private method the call cannot reach, where another it can reach takes
+  // the call: it is not chosen and beats no other
+  void SetInaccessible() {
+    is_inaccessible = true;
+  }
+
+  bool IsValid() {
+    return !is_beaten && !is_unbound && !is_inaccessible && FitsArguments();
+  }
+
   void AddParameterMatch(int p) {
     parm_matches.push_back(p);
   }
 
   std::vector<int> GetParameterMatches() {
     return parm_matches;
+  }
+
+  void SetParameterMatches(const std::vector<int> &p) {
+    parm_matches = p;
+  }
+
+  // how closely a parameter that fits is the argument's own type (see SelectSpecificMatch)
+  void AddParameterDetail(int d) {
+    parm_details.push_back(d);
+  }
+
+  std::vector<int> GetParameterDetails() {
+    return parm_details;
   }
 
   LibraryMethod* GetLibraryMethod() {
@@ -150,6 +203,23 @@ template<typename S> int SelectBoxedMatch(const std::vector<S*> &valid)
           better = true;
         }
       }
+      // (two that fit alike: the one whose parameters are the arguments' own
+      // types, as SelectSpecificMatch has it. 'F(n : IntRef, x : Dog)' and
+      // 'F<T>(n : IntRef, x : T)' were ambiguous for an Int and a Dog)
+      if(best && !better && ranks == other_ranks) {
+        const std::vector<int> details = valid[i]->GetParameterDetails();
+        const std::vector<int> other_details = valid[j]->GetParameterDetails();
+        if(details.size() == ranks.size() && other_details.size() == ranks.size()) {
+          for(size_t k = 0; best && k < details.size(); ++k) {
+            if(details[k] > other_details[k]) {
+              best = false;
+            }
+            else if(details[k] < other_details[k]) {
+              better = true;
+            }
+          }
+        }
+      }
       if(!better) {
         best = false;
       }
@@ -161,6 +231,213 @@ template<typename S> int SelectBoxedMatch(const std::vector<S*> &valid)
   }
 
   return -2;
+}
+
+/****************************
+ * Takes out the methods that another one beats: one that is at least as
+ * near to every argument and nearer to one. A parameter is 0 from an
+ * argument of its type, the number of steps up the argument's class it is
+ * (1 its parent or an interface of its own, and so on to System.Base) and
+ * PARAMETER_CONVERTED for an argument converted, boxed or unboxed to it:
+ * conversions are not ordered among themselves here. What is left is chosen
+ * among as before.
+ *
+ * Without it the order of declaration decided: 'Pick(Int, Float, Float)'
+ * before 'Pick(Int, Float, Int)' for three Ints, 'Pick(Animal[])' before
+ * 'Pick(Dog[])' for a Dog[]; and 'Pick(Animal)' with 'Pick(Base)' took no
+ * Dog at all.
+ ****************************/
+#define PARAMETER_CONVERTED 100000
+
+template<typename S> void RemoveBeatenMatches(std::vector<S*> &valid)
+{
+  std::vector<bool> beaten(valid.size(), false);
+  for(size_t i = 0; i < valid.size(); ++i) {
+    const std::vector<int> closeness = valid[i]->GetParameterCloseness();
+    for(size_t j = 0; !beaten[i] && j < valid.size(); ++j) {
+      if(i == j) {
+        continue;
+      }
+      const std::vector<int> other = valid[j]->GetParameterCloseness();
+      if(other.size() != closeness.size() || closeness.empty()) {
+        continue;
+      }
+      bool as_near = true;
+      bool nearer = false;
+      for(size_t k = 0; as_near && k < closeness.size(); ++k) {
+        if(other[k] > closeness[k]) {
+          as_near = false;
+        }
+        else if(other[k] < closeness[k]) {
+          nearer = true;
+        }
+      }
+      beaten[i] = as_near && nearer;
+    }
+  }
+
+  std::vector<S*> kept;
+  for(size_t i = 0; i < valid.size(); ++i) {
+    if(beaten[i]) {
+      valid[i]->SetBeaten();
+    }
+    else {
+      kept.push_back(valid[i]);
+    }
+  }
+  valid = kept;
+}
+
+// A program's own generic class with other type arguments, 'Cell<Cat>' for a
+// 'Cell<Dog>' parameter. It does not fit. Where no other method takes the
+// call it is kept as the method meant, so that the two types are named
+// ("Incompatible generic type arguments"); where one does, it is no match
+// (SettleDifferingArguments).
+#define MATCH_ARGUMENTS_DIFFER 9
+
+template<typename S> void SettleDifferingArguments(std::vector<S*> &matches)
+{
+  bool other_fits = false;
+  for(size_t i = 0; !other_fits && i < matches.size(); ++i) {
+    const std::vector<int> ranks = matches[i]->GetParameterMatches();
+    bool fits = true;
+    for(size_t k = 0; fits && k < ranks.size(); ++k) {
+      fits = ranks[k] >= 0 && ranks[k] != MATCH_ARGUMENTS_DIFFER;
+    }
+    other_fits = fits;
+  }
+
+  for(size_t i = 0; i < matches.size(); ++i) {
+    std::vector<int> ranks = matches[i]->GetParameterMatches();
+    for(size_t k = 0; k < ranks.size(); ++k) {
+      if(ranks[k] == MATCH_ARGUMENTS_DIFFER) {
+        ranks[k] = other_fits ? -1 : 1;
+      }
+    }
+    matches[i]->SetParameterMatches(ranks);
+  }
+}
+
+/****************************
+ * The method that takes a call and fits every argument at least as well as
+ * each other method that takes it, and one argument better; -1 where there
+ * is none. For a call no method fits in its first argument exactly, which
+ * was refused: 'F(Float, Int)' and 'F(Float, Float)' for two Ints.
+ ****************************/
+template<typename S> int SelectClosestMatch(const std::vector<S*> &matches)
+{
+  for(size_t i = 0; i < matches.size(); ++i) {
+    if(!matches[i]->IsValid()) {
+      continue;
+    }
+    const std::vector<int> ranks = matches[i]->GetParameterMatches();
+    bool best = true;
+    for(size_t j = 0; best && j < matches.size(); ++j) {
+      if(i == j || !matches[j]->IsValid()) {
+        continue;
+      }
+      const std::vector<int> other_ranks = matches[j]->GetParameterMatches();
+      bool better = false;
+      for(size_t k = 0; best && k < ranks.size() && k < other_ranks.size(); ++k) {
+        if(ranks[k] > other_ranks[k]) {
+          best = false;
+        }
+        else if(ranks[k] < other_ranks[k]) {
+          better = true;
+        }
+      }
+      // (two that fit alike: the one whose parameters are the arguments' own
+      // types, as SelectSpecificMatch has it -- 'Pick(Float, String)' before
+      // 'Pick<T>(Float, T)' for an Int and a String)
+      if(best && !better && ranks == other_ranks) {
+        const std::vector<int> details = matches[i]->GetParameterDetails();
+        const std::vector<int> other_details = matches[j]->GetParameterDetails();
+        if(details.size() == ranks.size() && other_details.size() == ranks.size()) {
+          for(size_t k = 0; best && k < details.size(); ++k) {
+            if(details[k] > other_details[k]) {
+              best = false;
+            }
+            else if(details[k] < other_details[k]) {
+              better = true;
+            }
+          }
+        }
+      }
+      if(!better) {
+        best = false;
+      }
+    }
+    if(best) {
+      return (int)i;
+    }
+  }
+
+  return -1;
+}
+
+/****************************
+ * Among the methods that fit a call exactly as well as the one chosen, the
+ * one whose parameters are closest to the arguments. A parameter that fits
+ * is 0 where it is the argument's type, 1 where it is a generic class with
+ * other type arguments that its variance allows ('Src<Animal>' for a
+ * 'Src<Dog>') and 2 where it is written with a type parameter of the method
+ * ('x : T', 'c : Cell<T>'). They all counted as the same match, and the
+ * method declared first was called: 'I(Src<Animal>)' before 'I(Src<Dog>)'
+ * for a Src<Dog>, 'N<T>(Cell<T>)' before 'N(Cell<Dog>)' for a Cell<Dog>, and
+ * another one from a library, which lists its methods in another order.
+ *
+ * Returns the index of the method that is at least as close in every
+ * parameter as each of the others and closer in one, or 'chosen'.
+ ****************************/
+template<typename S> int SelectSpecificMatch(const std::vector<S*> &matches, int chosen)
+{
+  if(chosen < 0 || chosen >= (int)matches.size() || !matches[chosen]->IsValid()) {
+    return chosen;
+  }
+
+  const std::vector<int> chosen_ranks = matches[chosen]->GetParameterMatches();
+  std::vector<int> tied;
+  for(size_t i = 0; i < matches.size(); ++i) {
+    // (one that does not take the call, or that another beats, is not brought
+    // back: its ranks are still the chosen one's)
+    if(matches[i]->IsValid() && matches[i]->GetParameterMatches() == chosen_ranks &&
+       matches[i]->GetParameterDetails().size() == chosen_ranks.size()) {
+      tied.push_back((int)i);
+    }
+  }
+
+  if(tied.size() < 2) {
+    return chosen;
+  }
+
+  for(size_t i = 0; i < tied.size(); ++i) {
+    const std::vector<int> details = matches[tied[i]]->GetParameterDetails();
+    bool best = true;
+    for(size_t j = 0; best && j < tied.size(); ++j) {
+      if(i == j) {
+        continue;
+      }
+      const std::vector<int> other_details = matches[tied[j]]->GetParameterDetails();
+      bool closer = false;
+      for(size_t k = 0; best && k < details.size(); ++k) {
+        if(details[k] > other_details[k]) {
+          best = false;
+        }
+        else if(details[k] < other_details[k]) {
+          closer = true;
+        }
+      }
+      if(!closer) {
+        best = false;
+      }
+    }
+
+    if(best) {
+      return tied[i];
+    }
+  }
+
+  return chosen;
 }
 
 class LibraryMethodCallSelector {
@@ -181,6 +458,8 @@ class LibraryMethodCallSelector {
         valid_matches.push_back(matches[i]);
       }
     }
+    // and the ones another beats
+    RemoveBeatenMatches(valid_matches);
   }
 
   ~LibraryMethodCallSelector() {
@@ -237,6 +516,11 @@ class MethodCallSelection {
   Method* method;
   std::vector<Expression*> boxed_params;
   std::vector<int> parm_matches;
+  std::vector<int> parm_details;
+  std::vector<int> parm_closeness;
+  bool is_beaten = false;
+  bool is_inaccessible = false;
+  bool is_unbound = false;
 
  public:
   MethodCallSelection(Method* m, std::vector<Expression*> &b) {
@@ -244,10 +528,52 @@ class MethodCallSelection {
     boxed_params = b;
   }
 
+  // A method of the library class a program's class derives from that takes
+  // the call, with no method of the program's: it stands among the program
+  // classes' methods so that the nearest of them all is chosen, and where it
+  // is the one, the call goes to the library class (ResolveMethodCall).
+  MethodCallSelection(std::vector<Expression*> &b, const std::vector<int> &ranks, const std::vector<int> &details,
+                      const std::vector<int> &closeness) {
+    method = nullptr;
+    boxed_params = b;
+    parm_matches = ranks;
+    parm_details = details;
+    parm_closeness = closeness;
+  }
+
+  bool IsLibraryParents() {
+    return method == nullptr;
+  }
+
   ~MethodCallSelection() {
   }
 
-  bool IsValid() {
+  // how near each parameter is to its argument, and whether another method
+  // that takes the call is nearer (RemoveBeatenMatches)
+  void AddParameterCloseness(int c) {
+    parm_closeness.push_back(c);
+  }
+
+  std::vector<int> GetParameterCloseness() {
+    return parm_closeness;
+  }
+
+  void SetBeaten() {
+    is_beaten = true;
+  }
+
+  // a method with a type parameter of its own that neither the arguments nor
+  // anything written after the call fixes: it cannot be called, so it is not
+  // chosen and beats no other
+  void SetUnbound() {
+    is_unbound = true;
+  }
+
+  bool IsUnbound() {
+    return is_unbound;
+  }
+
+  bool FitsArguments() {
     for(size_t i = 0; i < parm_matches.size(); ++i) {
       if(parm_matches[i] < 0) {
         return false;
@@ -257,12 +583,35 @@ class MethodCallSelection {
     return true;
   }
 
+  // a private method the call cannot reach, where another it can reach takes
+  // the call: it is not chosen and beats no other
+  void SetInaccessible() {
+    is_inaccessible = true;
+  }
+
+  bool IsValid() {
+    return !is_beaten && !is_unbound && !is_inaccessible && FitsArguments();
+  }
+
   void AddParameterMatch(int p) {
     parm_matches.push_back(p);
   }
 
   std::vector<int> GetParameterMatches() {
     return parm_matches;
+  }
+
+  void SetParameterMatches(const std::vector<int> &p) {
+    parm_matches = p;
+  }
+
+  // how closely a parameter that fits is the argument's own type (see SelectSpecificMatch)
+  void AddParameterDetail(int d) {
+    parm_details.push_back(d);
+  }
+
+  std::vector<int> GetParameterDetails() {
+    return parm_details;
   }
 
   Method* GetMethod() {
@@ -278,6 +627,7 @@ class MethodCallSelector {
   MethodCall* method_call;
   std::vector<MethodCallSelection*> matches;
   std::vector<MethodCallSelection*> valid_matches;
+  MethodCallSelection* chosen = nullptr;
   bool is_ambiguous;
 
  public:
@@ -292,6 +642,8 @@ class MethodCallSelector {
         valid_matches.push_back(matches[i]);
       }
     }
+    // and the ones another beats
+    RemoveBeatenMatches(valid_matches);
   }
 
   ~MethodCallSelector() {
@@ -312,7 +664,9 @@ class MethodCallSelector {
   std::vector<std::wstring> GetValidMethodNames() {
     std::vector<std::wstring> names;
     for(size_t i = 0; i < valid_matches.size(); ++i) {
-      names.push_back(valid_matches[i]->GetMethod()->GetUserName());
+      if(valid_matches[i]->GetMethod()) {
+        names.push_back(valid_matches[i]->GetMethod()->GetUserName());
+      }
     }
 
     return names;
@@ -322,7 +676,9 @@ class MethodCallSelector {
     std::vector<Method*> alt_mthds;
 
     for(size_t i = 0; i < matches.size(); ++i) {
-      alt_mthds.push_back(matches[i]->GetMethod());
+      if(matches[i]->GetMethod()) {
+        alt_mthds.push_back(matches[i]->GetMethod());
+      }
     }
 
     return alt_mthds;
@@ -331,13 +687,25 @@ class MethodCallSelector {
   std::vector<std::wstring> GetAlternativeMethodNames() {
     std::vector<std::wstring> alt_names;
     for(size_t i = 0; i < matches.size(); ++i) {
-      alt_names.push_back(matches[i]->GetMethod()->GetUserName());
+      if(matches[i]->GetMethod()) {
+        alt_names.push_back(matches[i]->GetMethod()->GetUserName());
+      }
     }
 
     return alt_names;
   }
 
   Method* GetSelection();
+
+  // true where the one chosen is a method of the library class the program's derives from
+  bool ChoseLibraryParents() {
+    return chosen && chosen->IsLibraryParents();
+  }
+
+  // the one chosen (SelectBoundClass: which bound's method it is)
+  MethodCallSelection* GetChosen() {
+    return chosen;
+  }
 };
 
 /****************************
@@ -530,6 +898,8 @@ std::vector<std::wstring> alt_error_method_names;
 
   // returns true if a duplicate value is found in the list
   bool DuplicateCaseItem(const std::map<INT64_VALUE, StatementList*>& label_statements, INT64_VALUE value);
+  bool OtherWidthHash(const std::wstring &text, INT64_VALUE &hash);
+  std::wstring ConstantStringText(CharacterString* char_str);
 
   // returns true if method static context is not valid
   bool InvalidStatic(MethodCall* method_call, Method* method);
@@ -562,6 +932,8 @@ std::vector<std::wstring> alt_error_method_names;
   // string encodes type
   const std::wstring EncodeType(Type* type);
   std::wstring EncodeResolvedGenerics(Type* type);
+  // the type arguments of a function type's parameter or return, '<A|B<C>>'
+  std::wstring EncodeFunctionGenerics(Type* type);
 
   // resolves type reference for class or enum
   inline bool ResolveClassEnumType(Type* type) {
@@ -619,6 +991,7 @@ std::vector<std::wstring> alt_error_method_names;
   // validate parameters for dynamic function
   // whether a function value of one type can be used as another
   bool FunctionPartFits(Type* to, Type* from);
+  bool FunctionArgumentsFit(Type* to, Type* from, bool exact = false);
   bool FunctionTypesFit(Type* to, Type* from);
   std::wstring DescribeFunctionType(Type* type);
   void AnalyzeVariableFunctionParameters(Type* func_type, ParseNode* node, Class* klass);
@@ -749,6 +1122,10 @@ std::vector<std::wstring> alt_error_method_names;
     return SearchProgramClasses(n) || SearchLibraryClasses(n, program->GetLibUses(current_class->GetFileName()));
   }
 
+  // how closely a parameter that fits a call's argument is the argument's own type
+  int ParameterDetail(Type* declared, Type* resolved, Expression* argument, int rank, const int depth);
+  int ParameterCloseness(Type* resolved, Expression* argument, Expression* passed, int rank, const int depth);
+
   // class query by name
   bool GetProgramOrLibraryClass(const std::wstring &cls_name, Class*& klass, LibraryClass* &lib_klass);
 
@@ -793,12 +1170,18 @@ std::vector<std::wstring> alt_error_method_names;
   // error processing
   void ProcessError(const std::wstring& fn, int ln, int lp, const std::wstring& msg);
   void ProcessError(ParseNode* n, const std::wstring& msg);
+  void ProcessPrimaryError(ParseNode* n, const std::wstring& msg);
+  std::set<std::wstring> primary_error_lines;
+  // the call a method's open type parameter has been reported for
+  ParseNode* unbound_reported_node = nullptr;
+  std::set<Method*> class_parameter_functions;
   // records the error, then throws CompilerFatal with the same located text
   [[noreturn]] void ProcessFatalError(ParseNode* n, const std::wstring& msg);
   void CheckStack(ParseNode* node);
   void ProcessWarning(ParseNode* n, const std::wstring& msg);
   void ProcessErrorAlternativeMethods(std::wstring &message);
   bool ReportJsonLiteralValue(MethodCall* method_call);
+  Expression* JsonLiteralNumberValue(MethodCall* method_call, std::wstring &error);
   bool ReportMapLiteralEntry(MethodCall* method_call);
   void ProcessAmbiguousCall(MethodCall* method_call, const std::vector<std::wstring> &names);
   void ProcessError(const std::wstring &fn, const std::wstring &msg);
@@ -923,7 +1306,7 @@ std::vector<std::wstring> alt_error_method_names;
   std::vector<ArgumentTypes> SaveArgumentTypes(const std::vector<Expression*> &arguments);
   void RestoreArgumentTypes(const std::vector<ArgumentTypes> &saved);
   MethodCall* BoxUnboxingReturn(Type* to_type, Expression* from_expr, const int depth);
-  void AnalyzeDeclaration(Declaration * declaration, Class * klass, const int depth);
+  void AnalyzeDeclaration(Declaration * declaration, Class * klass, const int depth, bool with_value = true);
   // checks for method calls, which includes new array and object allocation
   void AnalyzeExpressionMethodCall(Expression* expression, const int depth);
   void AnalyzeChainLink(Expression* expression, MethodCall* method_call, const int depth);
@@ -944,12 +1327,49 @@ std::vector<std::wstring> alt_error_method_names;
   void AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_call, bool is_expr, std::wstring &encoding, bool is_parent, const int depth);
   void AnalyzeMethodCall(LibraryMethod* lib_method, MethodCall* method_call, bool is_virtual, bool is_expr, const int depth);
   std::wstring EncodeMethodCall(ExpressionList * calling_params, const int depth);
+  // the methods with type parameters of their own that the last call
+  // resolved refused for them ('T' is not 'Aged'), and why
+  std::map<const void*, std::wstring> unbound_generic_errors;
+  // how near the method the last call resolved to is to each argument, and
+  // (resolve_probe) a resolution that only asks which method would be chosen
+  std::vector<int> resolved_closeness;
+  bool resolve_probe = false;
+  // a program class's call that a method of its library parent takes better
+  bool defer_to_library_parent = false;
+  static bool CloserInEvery(const std::vector<int> &left, const std::vector<int> &right);
+  bool CanReachMethod(Method* method);
+  // the call being resolved is made on the value of an expression, so there is an instance
+  bool resolve_is_expr = false;
+  void AdoptVirtualBoundOrder(Class* klass);
+  void CollectVirtualNames(Class* klass, LibraryClass* lib_klass, const std::wstring &method_name, std::set<std::wstring> &names,
+                           std::set<const void*> &seen, bool own);
+  static bool IsPrivateLibraryMethod(LibraryMethod* lib_method);
+  // (resolve_probe) each method of the library parent that takes the call: how
+  // it fits each argument, by rank, detail and closeness
+  struct ProbeCandidate {
+    std::wstring name;
+    std::vector<int> ranks;
+    std::vector<int> details;
+    std::vector<int> closeness;
+  };
+  std::vector<ProbeCandidate> probe_candidates;
+  // the methods a call on a value of a type parameter with several bounds may
+  // be: the one chosen among all the bounds' (SelectBoundClass)
+  MethodCall* bound_choice_call = nullptr;
+  std::set<std::wstring> bound_choice_names;
+  // the call handed on to the library parent, and how near each method of
+  // the program's classes that takes it is: one of the parent's that such a
+  // method beats is not chosen there either
+  MethodCall* outside_call = nullptr;
+  std::vector<std::vector<int> > outside_closeness;
+  std::wstring OpenGenericError(Type* rtrn, const std::map<std::wstring, Type*> &bindings, MethodCall* method_call);
+  std::vector<LibraryMethod*> InheritedLibraryMethods(LibraryClass* klass, const std::wstring &method_name);
   Method* ResolveMethodCall(Class* klass, MethodCall* method_call, const int depth, Type* receiver = nullptr);
   LibraryMethod* ResolveMethodCall(LibraryClass* klass, MethodCall* method_call, const int depth, Type* receiver = nullptr);
   Type* ReceiverParameterType(const std::wstring &encoding);
   bool IsGenericMethod(Method* method);
   bool UnifyMethodGeneric(Type* param, Type* arg, int arg_dimension, std::map<std::wstring, Type*> &bindings,
-                          std::map<std::wstring, std::wstring> &bounds, std::wstring &error);
+                          std::map<std::wstring, std::vector<std::wstring> > &bounds, std::wstring &error);
   bool InferMethodGenerics(Method* method, const std::vector<Expression*> &arguments,
                            std::map<std::wstring, Type*> &bindings, std::wstring &error, const int depth);
   Type* SubstituteMethodGenerics(Type* type, const std::map<std::wstring, Type*> &bindings);
@@ -964,8 +1384,56 @@ std::vector<std::wstring> alt_error_method_names;
   void MarkAssertedArguments(MethodCall* method_call, Type* rtrn, Class* klass, LibraryClass* lib_klass);
   Type* SubstituteClassGenerics(Type* param, Class* klass, LibraryClass* lib_klass, const std::vector<Type*> &bindings);
   bool ArgumentMayFit(Type* param, Type* arg, int arg_dimension, Expression* argument, Class* klass);
-  bool GenericArgumentsMayFit(Type* param, Type* arg, Class* klass, LibraryClass* lib_klass, Class* context);
-  bool GenericArgumentMayFit(Type* param_argument, Type* argument_argument, GenericVariance variance, Class* context);
+  bool GenericArgumentsMayFit(Type* param, Type* arg, Class* klass, LibraryClass* lib_klass, Class* context, bool exact = false);
+  bool GenericArgumentMayFit(Type* param_argument, Type* argument_argument, GenericVariance variance, Class* context, bool exact = false);
+  bool VariantArgumentFits(Type* declared, size_t index, Type* declared_arg, Type* value_arg);
+  void ValidateNestedConcrete(Type* type, ParseNode* node, Class* scope);
+  void ValidateFunctionConcretes(Type* func_type, ParseNode* node, const int depth, Class* scope);
+  void CheckOverrideReturn(Class* impl_class, Method* impl_method, Type* virtual_return, const std::wstring &virtual_name, Class* virtual_class,
+                           const std::vector<Type*> &virtual_params);
+  bool MethodGenericsCorrespond(Type* virtual_type, Type* impl_type, std::map<std::wstring, std::wstring> &to_impl,
+                                std::map<std::wstring, std::wstring> &to_virtual);
+  bool IsCallerTypeParameter(Type* type, Class* context_klass);
+  bool NamesLibraryClassParameter(Type* type, LibraryClass* lib_klass);
+  std::wstring ClassTypeParameterIn(Type* type, Class* klass);
+  std::wstring TypeParameterWithArguments(Type* type, Class* klass);
+  bool IsDeclaredTypeKnown(Type* type, Class* klass, LibraryClass* lib_klass);
+  bool ResolveGenericArguments(Type* type);
+  std::wstring TypeParameterName(Type* type, bool declared_here = true);
+  Type* InCallerScope(Type* type);
+  std::wstring DescribeScopeType(Type* type, bool declared_here);
+  bool TypeParametersAgree(Type* target, Type* source, int inner, bool declared_here);
+  void CheckTypeParameters(Type* left, Expression* expression, const int depth, bool declared_here = true);
+  void SelectBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass);
+  std::vector<Type*> OtherBounds(Type* type, Class* scope = nullptr);
+  bool OtherBoundMeets(Type* from, const std::wstring &to_name, Class* scope = nullptr);
+  bool MayHoldTypeParameter(Class* klass, LibraryClass* lib_klass);
+  bool BoundTakesCall(Class* klass, LibraryClass* lib_klass, MethodCall* method_call, bool &named);
+  std::wstring OpenMethodGeneric(Type* type);
+  std::wstring unknown_bound_argument;
+  std::wstring bound_argument_error;
+  bool variance_probe = false;
+  bool variance_probe_hit = false;
+  bool SelfOnlyCall(MethodCall* method_call, Method* method);
+  bool SelfOnlyRefuses(MethodCall* method_call, Method* method);
+  bool OverrideReturnShape(Type* virtual_type, Type* impl_type, Class* virtual_class, Class* impl_class, int path);
+  int OverrideParameterFits(Type* virtual_type, Type* impl_type, Class* virtual_class, Class* impl_class);
+  std::wstring UnknownWrittenType(Type* type);
+  void CollectMethodGenerics(Type* type, std::set<std::wstring> &names);
+  bool NilFixesNothing(const std::vector<Type*> &nil_params, Type* rtrn, const std::map<std::wstring, Type*> &bindings, std::wstring &error);
+  bool IsBoundArgumentKnown(Type* type, Class* klass, Method* method);
+  void CheckBoundArguments(const std::vector<std::pair<std::wstring, std::vector<Type*> > > &bound_arguments, Class* klass, Method* method, ParseNode* node, const std::wstring &parameter);
+  void GenericClassAsBound(const std::wstring &parameter, Class* bound_klass, LibraryClass* bound_lib_klass, ParseNode* node);
+  Type* CastReceiverType(MethodCall* method_call);
+  bool FunctionUsesClassParameter(Type* type, ParseNode* node);
+  void BindWrittenMethodGenerics(MethodCall* method_call, Type* declared_rtrn);
+  bool BindingsMeetBounds(std::map<std::wstring, Type*> &bindings, std::map<std::wstring, std::vector<std::wstring> > &bounds, std::wstring &error);
+  void ResolveMethodGenericBounds(Type* type, Method* method);
+  Type* ResolvedSignatureType(Type* type, Class* scope);
+  bool SignatureTypesDiffer(Type* left, Type* right);
+  bool NamesTypeParameter(Type* type, Class* klass);
+  std::wstring PlainClassWithArguments(Type* type);
+  void CheckVariancePlace(Type* type, int place, Method* method, Class* klass);
   bool InferNewTypeArguments(Class* klass, LibraryClass* lib_klass, MethodCall* method_call, const int depth);
   Type* SubstituteAlong(Type* original, Type* resolved, const std::map<std::wstring, Type*> &bindings);
   Type* LambdaResultType(Lambda* lambda);

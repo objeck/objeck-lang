@@ -55,7 +55,7 @@ class Test {
 
 		z1 := Vector->Zip(v1,v2,v3,v4)<Collection.Tuple.Quartet<String, String, String, String>>;
 		each(i : z1) {
-			t := z1->Get(i)<String, String, String>;
+			t := z1->Get(i)<String, String, String, String>;
 			t->ToString()->PrintLine();
 		};
 		"---"->PrintLine();

@@ -177,6 +177,9 @@ class Parser {
   std::vector<Class*> mcp_class_stack;
   // the method being parsed: its type parameters and their bounds, as they erase (#1242)
   std::map<std::wstring, std::wstring> method_generic_bounds;
+  // the bounds each has after its first, 'T : Named & Aged'
+  std::map<std::wstring, std::vector<std::wstring> > method_generic_more_bounds;
+  std::vector<std::pair<std::wstring, std::vector<Type*> > > method_bound_arguments;
   // constructor parameters written '@name' that fill the field of that name (field promotion)
   std::vector<std::wstring> promoted_fields;
   bool ClassDeclaresField(const std::wstring& name);
@@ -197,6 +200,13 @@ class Parser {
   std::vector<std::pair<std::wstring, std::wstring> > programs;
   // '>' still owed by a '>>' or '>>>' that closed several generics at once
   int pending_generic_closes;
+  // type argument and type parameter lists being read: what a '>>' may close
+  int generic_open_lists = 0;
+  struct OpenGenericList {
+    int &count;
+    OpenGenericList(int &c) : count(c) { ++count; }
+    ~OpenGenericList() { --count; }
+  };
   bool is_semi_colon;
   // one-shot: the next ParseMethodCall(IdentifierContext&) is inside a Try() region
   bool next_call_try_guarded = false;
@@ -510,6 +520,7 @@ class Parser {
   MethodCall* ParseSpawn(int depth);
   Variable* ParseVariable(IdentifierContext &context, int depth);
   std::vector<Type*> ParseGenericTypes(int depth);
+  bool PrimitiveTypeArgumentAhead();
   std::vector<Class*> ParseGenericClasses(const std::wstring &bundle_name, int depth);
   MethodCall* ParseMethodCall(int depth);
   MethodCall* ParseMethodCall(IdentifierContext &context, int depth);

@@ -823,6 +823,43 @@ IntermediateMethod* IntermediateEmitter::EmitMethod(Method* method)
     if(method->GetReturn()) {
       method->GetReturn()->GetMethodGenericMarks(L"r", marks);
     }
+    // (a mark lists the bounds beside the one the name is encoded with: where
+    // that is not the first written, Method::SetEncodedBound, every other one)
+    if(!method->GetEncodedBounds().empty()) {
+      for(size_t i = 0; i < marks.size(); ++i) {
+        const std::wstring generic_name = marks[i].second.substr(0, marks[i].second.find(L'&'));
+        std::map<std::wstring, size_t>::const_iterator encoded = method->GetEncodedBounds().find(generic_name);
+        std::map<std::wstring, std::vector<std::wstring> >::const_iterator bounds = method->GetGenericBounds().find(generic_name);
+        if(encoded != method->GetEncodedBounds().end() && bounds != method->GetGenericBounds().end() &&
+           encoded->second < bounds->second.size()) {
+          std::wstring mark = generic_name;
+          for(size_t j = 0; j < bounds->second.size(); ++j) {
+            if(j != encoded->second) {
+              mark += L'&' + bounds->second[j];
+            }
+          }
+          marks[i].second = mark;
+        }
+      }
+    }
+    // and 'g' for a type parameter that stands in no parameter and not in
+    // the return, 'One<T>() ~ Int': nothing else says the method has one, and
+    // a reference to it was taken from a library that is refused from source
+    for(std::map<std::wstring, std::vector<std::wstring> >::const_iterator bound = method->GetGenericBounds().begin();
+        !method->IsLambda() && bound != method->GetGenericBounds().end(); ++bound) {
+      bool placed = false;
+      for(size_t i = 0; !placed && i < marks.size(); ++i) {
+        placed = marks[i].second.substr(0, marks[i].second.find(L'&')) == bound->first;
+      }
+      if(!placed) {
+        marks.push_back(std::make_pair(std::wstring(L"g"), bound->first));
+      }
+    }
+    // and 'x' for a method that casts a value to a type parameter, which the
+    // optimizer does not inline (ItermediateOptimizer::CanInlineMethod)
+    if(method->HasParameterCast()) {
+      marks.push_back(std::make_pair(std::wstring(L"x"), std::wstring(L"cast")));
+    }
     imm_method->SetGenericMarks(marks);
   }
 
@@ -6080,6 +6117,14 @@ void IntermediateEmitter::EmitCharacterStringSegment(CharacterStringSegment* seg
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, char_str, cur_line_num, instructions::CPY_CHAR_STR_ARY));
     imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, TRAP_RTRN, 3L));
 
+    // 'New(Char[])' ends a string at the first NUL, as a C buffer does. A literal
+    // that holds one is made with its offset and length.
+    const bool has_nul = segment->GetString().find(L'\0') != std::wstring::npos;
+    if(has_nul) {
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, char_str, cur_line_num, 0));
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, char_str, cur_line_num, segment->GetString().size()));
+    }
+
     // create 'System.String' instance
     if(is_lib) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_NEW_OBJ_INST, L"System.String"));
@@ -6090,10 +6135,19 @@ void IntermediateEmitter::EmitCharacterStringSegment(CharacterStringSegment* seg
     // note: method ID is position dependent
     if(is_lib) {
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, LIB_MTHD_CALL, 0L,
-                                                                                 L"System.String", L"System.String:New:c*,"));
+                                                                                 L"System.String", has_nul ? L"System.String:New:c*,i,i," : L"System.String:New:c*,"));
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, MTHD_CALL, string_cls_id, 2L, 0L));
+      long new_id = 2;
+      if(has_nul) {
+#ifdef _SYSTEM
+        Method* ranged = SearchProgramClasses(L"System.String")->GetMethod(L"System.String:New:c*,i,i,");
+#else
+        LibraryMethod* ranged = string_cls->GetMethod(L"System.String:New:c*,i,i,");
+#endif
+        new_id = ranged->GetId();
+      }
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, char_str, cur_line_num, MTHD_CALL, string_cls_id, new_id, 0L));
     }
   }
   else {

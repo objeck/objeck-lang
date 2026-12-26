@@ -1,0 +1,76 @@
+#~
+A string literal may hold a NUL. On Windows a program with one did not load
+("literal copy larger than its literal"), and on Linux and macOS the String made
+from it ended at the NUL.
+~#
+
+class StringLiteralNul {
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		Check("\\0", "a\0b", "a~b");
+		Check("\\u0000", "a\u0000b", "a~b");
+		Check("first", "\0ab", "~ab");
+		Check("last", "ab\0", "ab~");
+		Check("alone", "\0", "~");
+		Check("two", "a\0\0b", "a~~b");
+		Check("past U+007F", "\0é€", "~é€");
+
+		tail := "z";
+		Check("concat", "k\0l" + tail, "k~lz");
+		Check("concat after", tail + "k\0l", "zk~l");
+		Check("interpolated", "p{$tail}q\0r", "pzq~r");
+		Check("interpolated before", "p\0q{$tail}r", "p~qzr");
+
+		parts := ["x\0y", "plain", "x\0z"];
+		Check("array literal first", parts[0], "x~y");
+		Check("array literal second", parts[1], "plain");
+		Check("array literal third", parts[2], "x~z");
+
+		chars := ['a', '\0', 'b'];
+		Same("Char array literal size", chars->Size(), 3);
+		Same("Char array literal last", chars[2]->As(Int), 98);
+		Same("ToCharArray size", "a\0b"->ToCharArray()->Size(), 3);
+
+		if("a\0b"->Equals("a\0c")) {
+			"  FAIL: literals that differ after a NUL are equal"->PrintLine();
+			@failed += 1;
+		};
+
+		if(@failed = 0) {
+			"PASS"->PrintLine();
+		}
+		else {
+			"FAILED: {$@failed}"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	# '~' stands for a NUL in 'want', which is built here without one in a literal
+	function : Check(what : String, got : String, want : String) ~ Nil {
+		full := String->New();
+		each(i : want) {
+			c := want->Get(i);
+			if(c = '~') {
+				full->Append(0->As(Char));
+			}
+			else {
+				full->Append(c);
+			};
+		};
+
+		if(<>got->Equals(full)) {
+			size := got->Size();
+			expected := full->Size();
+			"  FAIL: {$what}: {$size} characters, want {$expected}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(what : String, got : Int, want : Int) ~ Nil {
+		if(got <> want) {
+			"  FAIL: {$what}: {$got}, want {$want}"->PrintLine();
+			@failed += 1;
+		};
+	}
+}

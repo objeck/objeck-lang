@@ -273,11 +273,6 @@
    "reason": "written for an older library or language version, or wrong on purpose (not recorded which): refused with every library linked too. First error: (21,2): Classes cannot be derived from interfaces"
   },
   {
-   "source": "programs/tests/prgm350.obs",
-   "refusal": "Undefined function/method call: 'X'",
-   "reason": "written for an older library or language version, or wrong on purpose (not recorded which): refused with every library linked too. First error: (27,9): Undefined function/method call: 'Zip(..)'"
-  },
-  {
    "source": "programs/tests/prgm37.obs",
    "refusal": "Generic to concrete size mismatch",
    "reason": "written for an older library or language version, or wrong on purpose (not recorded which): refused with every library linked too. First error: (43,4): Generic to concrete size mismatch"

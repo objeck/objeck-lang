@@ -1,6 +1,6 @@
 class Heap<H : Compare> {
     function : Main(args : String[]) ~ Nil {
-        heap := Collection.Heap->New(Collection.Heap->Order->MIN)<IntRef>;
+        heap := Collection.Heap->New(Collection.Heap->Order->MIN)<String>;
         
         heap->Insert("skin");
         heap->Insert("hurt");

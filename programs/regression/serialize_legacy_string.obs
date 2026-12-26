@@ -1,0 +1,390 @@
+#~
+A String saved by 2026.12.0 or earlier can still be read, printed and appended to
+
+The serializer of those releases wrote a String's array only up to its first zero, but
+its length and capacity whole, so the restored String claims more room than its array
+has: appending ran past it, and printing the range was refused.
+~#
+use System.IO;
+
+class Holder {
+	@chars : Char[];
+	@text : String;
+
+	New(chars : Char[]) {
+		@chars := chars;
+		@text := String->New(chars, false);
+	}
+
+	method : public : Chars() ~ Char[] {
+		return @chars;
+	}
+
+	method : public : Text() ~ String {
+		return @text;
+	}
+}
+
+class SerializeLegacyString {
+	@failed : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			"  FAIL: {$what}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Grow(text : String) ~ Bool {
+		kept := String->New(text);
+		before := text->Size();
+		for(i := 0; i < 40; i += 1;) {
+			text->Append('!');
+		};
+		return text->StartsWith(kept) & text->Size() = before + 40 & text->Get(before) = '!' & text->Get(before + 39) = '!';
+	}
+
+	# where a Char is a UTF-16 unit, as on Windows
+	function : Utf16() ~ Bool {
+		probe := Char->New[1];
+		probe[0] := 0x10000->As(Char);
+		return probe[0]->As(Int) <> 0x10000;
+	}
+
+	function : Wide(source : String, bytes : Byte[]) ~ Nil {
+		expected := String->New("😀B");
+		reader := Deserializer->New(bytes);
+		text := reader->ReadObject()->As(String);
+		Check("{$source}: the Int after it", reader->ReadInt() = 7);
+		Check("{$source}: every character", text->Size() = expected->Size() & text->StartsWith(expected));
+		text->Append('!');
+		expected->Append('!');
+		Check("{$source}: appending", text->Size() = expected->Size() & text->StartsWith(expected));
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		# written by the released serializer: "hi", "a", 0, "b", "" and the Int 7
+		bytes := Byte->New[80];
+		bytes[0] := 120;
+		bytes[1] := 1;
+		bytes[2] := 99;
+		bytes[3] := 228;
+		bytes[4] := 101;
+		bytes[5] := 128;
+		bytes[6] := 128;
+		bytes[7] := 224;
+		bytes[8] := 202;
+		bytes[9] := 226;
+		bytes[10] := 146;
+		bytes[11] := 212;
+		bytes[12] := 92;
+		bytes[13] := 189;
+		bytes[14] := 224;
+		bytes[15] := 146;
+		bytes[16] := 162;
+		bytes[17] := 204;
+		bytes[18] := 188;
+		bytes[19] := 244;
+		bytes[20] := 255;
+		bytes[21] := 80;
+		bytes[22] := 192;
+		bytes[23] := 248;
+		bytes[24] := 15;
+		bytes[25] := 202;
+		bytes[26] := 96;
+		bytes[27] := 130;
+		bytes[28] := 170;
+		bytes[29] := 98;
+		bytes[30] := 132;
+		bytes[31] := 210;
+		bytes[32] := 48;
+		bytes[33] := 126;
+		bytes[34] := 70;
+		bytes[35] := 38;
+		bytes[36] := 7;
+		bytes[37] := 154;
+		bytes[38] := 8;
+		bytes[39] := 35;
+		bytes[40] := 113;
+		bytes[41] := 6;
+		bytes[42] := 194;
+		bytes[43] := 12;
+		bytes[44] := 66;
+		bytes[45] := 167;
+		bytes[46] := 19;
+		bytes[47] := 97;
+		bytes[48] := 230;
+		bytes[49] := 49;
+		bytes[50] := 195;
+		bytes[51] := 108;
+		bytes[52] := 36;
+		bytes[53] := 206;
+		bytes[54] := 60;
+		bytes[55] := 168;
+		bytes[56] := 106;
+		bytes[57] := 6;
+		bytes[58] := 152;
+		bytes[59] := 121;
+		bytes[60] := 48;
+		bytes[61] := 62;
+		bytes[62] := 204;
+		bytes[63] := 56;
+		bytes[64] := 24;
+		bytes[65] := 95;
+		bytes[66] := 245;
+		bytes[67] := 23;
+		bytes[68] := 196;
+		bytes[69] := 71;
+		bytes[70] := 236;
+		bytes[71] := 48;
+		bytes[72] := 1;
+		bytes[73] := 34;
+		bytes[74] := 105;
+		bytes[75] := 0;
+		bytes[76] := 102;
+		bytes[77] := 229;
+		bytes[78] := 71;
+		bytes[79] := 241;
+
+		reader := Deserializer->New(bytes);
+		short := reader->ReadObject()->As(String);
+		cut := reader->ReadObject()->As(String);
+		empty := reader->ReadObject()->As(String);
+		Check("the Int after them", reader->ReadInt() = 7);
+
+		short->PrintLine();
+		cut->PrintLine();
+		Check("a short String", short->Equals("hi") & short->Size() = 2);
+		Check("one cut at a zero keeps what was saved", cut->Size() = 1 & cut->StartsWith("a"));
+		Check("an empty one", empty->Size() = 0);
+		Check("the short one grows", Grow(short));
+		Check("the cut one grows", Grow(cut));
+		Check("the empty one grows", Grow(empty));
+
+		# written by the released serializer: "<U+1F600>B" and the Int 7
+		old_windows := Byte->New[59];
+		old_windows[0] := 120;
+		old_windows[1] := 1;
+		old_windows[2] := 99;
+		old_windows[3] := 228;
+		old_windows[4] := 101;
+		old_windows[5] := 128;
+		old_windows[6] := 128;
+		old_windows[7] := 224;
+		old_windows[8] := 202;
+		old_windows[9] := 226;
+		old_windows[10] := 146;
+		old_windows[11] := 212;
+		old_windows[12] := 92;
+		old_windows[13] := 189;
+		old_windows[14] := 224;
+		old_windows[15] := 146;
+		old_windows[16] := 162;
+		old_windows[17] := 204;
+		old_windows[18] := 188;
+		old_windows[19] := 244;
+		old_windows[20] := 255;
+		old_windows[21] := 80;
+		old_windows[22] := 192;
+		old_windows[23] := 248;
+		old_windows[24] := 15;
+		old_windows[25] := 202;
+		old_windows[26] := 96;
+		old_windows[27] := 133;
+		old_windows[28] := 170;
+		old_windows[29] := 98;
+		old_windows[30] := 132;
+		old_windows[31] := 210;
+		old_windows[32] := 48;
+		old_windows[33] := 254;
+		old_windows[34] := 135;
+		old_windows[35] := 249;
+		old_windows[36] := 51;
+		old_windows[37] := 26;
+		old_windows[38] := 156;
+		old_windows[39] := 56;
+		old_windows[40] := 160;
+		old_windows[41] := 130;
+		old_windows[42] := 204;
+		old_windows[43] := 80;
+		old_windows[44] := 90;
+		old_windows[45] := 245;
+		old_windows[46] := 23;
+		old_windows[47] := 68;
+		old_windows[48] := 23;
+		old_windows[49] := 59;
+		old_windows[50] := 148;
+		old_windows[51] := 79;
+		old_windows[52] := 58;
+		old_windows[53] := 5;
+		old_windows[54] := 0;
+		old_windows[55] := 245;
+		old_windows[56] := 221;
+		old_windows[57] := 31;
+		old_windows[58] := 72;
+		Wide("saved on Windows", old_windows);
+
+		# written by the released serializer: "<U+1F600>B" and the Int 7
+		old_linux := Byte->New[59];
+		old_linux[0] := 120;
+		old_linux[1] := 1;
+		old_linux[2] := 99;
+		old_linux[3] := 228;
+		old_linux[4] := 101;
+		old_linux[5] := 128;
+		old_linux[6] := 128;
+		old_linux[7] := 224;
+		old_linux[8] := 202;
+		old_linux[9] := 226;
+		old_linux[10] := 146;
+		old_linux[11] := 212;
+		old_linux[12] := 92;
+		old_linux[13] := 189;
+		old_linux[14] := 224;
+		old_linux[15] := 146;
+		old_linux[16] := 162;
+		old_linux[17] := 204;
+		old_linux[18] := 188;
+		old_linux[19] := 244;
+		old_linux[20] := 255;
+		old_linux[21] := 80;
+		old_linux[22] := 192;
+		old_linux[23] := 248;
+		old_linux[24] := 15;
+		old_linux[25] := 202;
+		old_linux[26] := 96;
+		old_linux[27] := 133;
+		old_linux[28] := 170;
+		old_linux[29] := 98;
+		old_linux[30] := 132;
+		old_linux[31] := 210;
+		old_linux[32] := 48;
+		old_linux[33] := 254;
+		old_linux[34] := 135;
+		old_linux[35] := 249;
+		old_linux[36] := 51;
+		old_linux[37] := 26;
+		old_linux[38] := 156;
+		old_linux[39] := 56;
+		old_linux[40] := 160;
+		old_linux[41] := 130;
+		old_linux[42] := 76;
+		old_linux[43] := 80;
+		old_linux[44] := 90;
+		old_linux[45] := 245;
+		old_linux[46] := 23;
+		old_linux[47] := 68;
+		old_linux[48] := 23;
+		old_linux[49] := 59;
+		old_linux[50] := 148;
+		old_linux[51] := 79;
+		old_linux[52] := 58;
+		old_linux[53] := 5;
+		old_linux[54] := 0;
+		old_linux[55] := 245;
+		old_linux[56] := 147;
+		old_linux[57] := 31;
+		old_linux[58] := 71;
+		# old data does not say which platform wrote it, and is read as it was written
+		# there: on Windows, one saved on Linux reads a character short, as it always did
+		if(<>Utf16()) {
+			Wide("saved on Linux", old_linux);
+		};
+
+		# written by the released serializer on Windows: "<U+1F600>B" with "XY" left past its end
+		old_stale := Byte->New[62];
+		old_stale[0] := 120;
+		old_stale[1] := 1;
+		old_stale[2] := 99;
+		old_stale[3] := 228;
+		old_stale[4] := 101;
+		old_stale[5] := 128;
+		old_stale[6] := 128;
+		old_stale[7] := 224;
+		old_stale[8] := 202;
+		old_stale[9] := 226;
+		old_stale[10] := 146;
+		old_stale[11] := 212;
+		old_stale[12] := 92;
+		old_stale[13] := 189;
+		old_stale[14] := 224;
+		old_stale[15] := 146;
+		old_stale[16] := 162;
+		old_stale[17] := 204;
+		old_stale[18] := 188;
+		old_stale[19] := 244;
+		old_stale[20] := 255;
+		old_stale[21] := 80;
+		old_stale[22] := 192;
+		old_stale[23] := 248;
+		old_stale[24] := 15;
+		old_stale[25] := 202;
+		old_stale[26] := 96;
+		old_stale[27] := 135;
+		old_stale[28] := 170;
+		old_stale[29] := 98;
+		old_stale[30] := 132;
+		old_stale[31] := 210;
+		old_stale[32] := 48;
+		old_stale[33] := 254;
+		old_stale[34] := 135;
+		old_stale[35] := 249;
+		old_stale[36] := 51;
+		old_stale[37] := 26;
+		old_stale[38] := 156;
+		old_stale[39] := 34;
+		old_stale[40] := 34;
+		old_stale[41] := 217;
+		old_stale[42] := 160;
+		old_stale[43] := 194;
+		old_stale[44] := 204;
+		old_stale[45] := 80;
+		old_stale[46] := 90;
+		old_stale[47] := 245;
+		old_stale[48] := 23;
+		old_stale[49] := 68;
+		old_stale[50] := 31;
+		old_stale[51] := 76;
+		old_stale[52] := 25;
+		old_stale[53] := 84;
+		old_stale[54] := 152;
+		old_stale[55] := 20;
+		old_stale[56] := 10;
+		old_stale[57] := 0;
+		old_stale[58] := 128;
+		old_stale[59] := 220;
+		old_stale[60] := 31;
+		old_stale[61] := 251;
+		if(Utf16()) {
+			Wide("left in the buffer", old_stale);
+		};
+
+		# saved by the released serializer: an array and the String that took it over, one
+		# array again when read
+		shared := Byte->New[65];
+		shared[0] := 120; shared[1] := 1; shared[2] := 99; shared[3] := 100; shared[4] := 99; shared[5] := 128;
+		shared[6] := 0; shared[7] := 143; shared[8] := 252; shared[9] := 156; shared[10] := 148; shared[11] := 212;
+		shared[12] := 162; shared[13] := 255; shared[14] := 80; shared[15] := 192; shared[16] := 248; shared[17] := 15;
+		shared[18] := 198; shared[19] := 128; shared[20] := 74; shared[21] := 51; shared[22] := 162; shared[23] := 209;
+		shared[24] := 137; shared[25] := 140; shared[26] := 188; shared[27] := 80; shared[28] := 145; shared[29] := 224;
+		shared[30] := 202; shared[31] := 226; shared[32] := 146; shared[33] := 212; shared[34] := 92; shared[35] := 189;
+		shared[36] := 224; shared[37] := 146; shared[38] := 162; shared[39] := 204; shared[40] := 188; shared[41] := 244;
+		shared[42] := 191; shared[43] := 48; shared[44] := 109; shared[45] := 76; shared[46] := 80; shared[47] := 89;
+		shared[48] := 102; shared[49] := 52; shared[50] := 125; shared[51] := 170; shared[52] := 191; shared[53] := 32;
+		shared[54] := 42; shared[55] := 56; shared[56] := 161; shared[57] := 226; shared[58] := 148; shared[59] := 82;
+		shared[60] := 0; shared[61] := 104; shared[62] := 162; shared[63] := 39; shared[64] := 17;
+		shared_reader := Deserializer->New(shared);
+		holder := shared_reader->ReadObject()->As(Holder);
+		holder->Chars()[0] := 'z';
+		Check("an array and its String stay one", holder->Text()->Size() = 1 & holder->Text()->Get(0) = 'z');
+		holder->Text()->Append('c');
+		Check("and the String grows", holder->Text()->Size() = 2 & holder->Text()->Get(1) = 'c');
+		Check("the Int after the holder", shared_reader->ReadInt() = 9);
+
+		if(@failed > 0) {
+			"FAIL: serialize_legacy_string"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: serialize_legacy_string"->PrintLine();
+	}
+}

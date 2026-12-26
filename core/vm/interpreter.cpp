@@ -1457,10 +1457,10 @@ void StackInterpreter::CpyByteAry(size_t* &op_stack, size_t* &stack_pos)
 #ifdef _DEBUG
   std::wcout << L"stack oper: CPY_BYTE_ARY; call_pos=" << (*call_stack_pos) << std::endl;
 #endif
-  const long length = (long)PopInt(op_stack, stack_pos);
-  const long src_offset = (long)PopInt(op_stack, stack_pos);
+  const INT64_VALUE length = (INT64_VALUE)PopInt(op_stack, stack_pos);
+  const INT64_VALUE src_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* src_array = (size_t*)PopInt(op_stack, stack_pos);
-  const long dest_offset = (long)PopInt(op_stack, stack_pos);
+  const INT64_VALUE dest_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* dest_array = (size_t*)PopInt(op_stack, stack_pos);
 
   if(!src_array || !dest_array) {
@@ -1479,7 +1479,7 @@ void StackInterpreter::CpyByteAry(size_t* &op_stack, size_t* &stack_pos)
 
   const INT64_VALUE src_array_len = (INT64_VALUE)src_array[2];
   const INT64_VALUE dest_array_len = (INT64_VALUE)dest_array[2];
-  if(length > 0 && src_offset >= 0 && dest_offset >= 0 && static_cast<long long>(src_offset) + length <= src_array_len && dest_offset + length <= dest_array_len) {
+  if(length > 0 && src_offset >= 0 && dest_offset >= 0 && length <= src_array_len - src_offset && length <= dest_array_len - dest_offset) {
     const char* src_array_ptr = (char*)(src_array + 3);
     char* dest_array_ptr = (char*)(dest_array + 3);
     if(src_array_ptr == dest_array_ptr) {
@@ -1500,10 +1500,10 @@ void StackInterpreter::CpyCharAry(size_t* &op_stack, size_t* &stack_pos)
 #ifdef _DEBUG
   std::wcout << L"stack oper: CPY_CHAR_ARY; call_pos=" << (*call_stack_pos) << std::endl;
 #endif
-  const long length = (long)PopInt(op_stack, stack_pos);
-  const long src_offset = (long)PopInt(op_stack, stack_pos);
+  const INT64_VALUE length = (INT64_VALUE)PopInt(op_stack, stack_pos);
+  const INT64_VALUE src_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* src_array = (size_t*)PopInt(op_stack, stack_pos);
-  const long dest_offset = (long)PopInt(op_stack, stack_pos);
+  const INT64_VALUE dest_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* dest_array = (size_t*)PopInt(op_stack, stack_pos);
 
   if(!src_array || !dest_array) {
@@ -1520,9 +1520,9 @@ void StackInterpreter::CpyCharAry(size_t* &op_stack, size_t* &stack_pos)
 #endif
   }
 
-  const long src_array_len = (long)src_array[2];
-  const long dest_array_len = (long)dest_array[2];
-  if(length > 0 && src_offset >= 0 && dest_offset >= 0 && src_offset + length <= src_array_len && dest_offset + length <= dest_array_len) {
+  const INT64_VALUE src_array_len = (INT64_VALUE)src_array[2];
+  const INT64_VALUE dest_array_len = (INT64_VALUE)dest_array[2];
+  if(length > 0 && src_offset >= 0 && dest_offset >= 0 && length <= src_array_len - src_offset && length <= dest_array_len - dest_offset) {
     wchar_t* src_array_ptr = (wchar_t*)(src_array + 3);
     wchar_t* dest_array_ptr = (wchar_t*)(dest_array + 3);
     if(src_array_ptr == dest_array_ptr) {
@@ -1543,10 +1543,10 @@ void StackInterpreter::CpyIntAry(size_t* &op_stack, size_t* &stack_pos)
 #ifdef _DEBUG
   std::wcout << L"stack oper: CPY_INT_ARY; call_pos=" << (*call_stack_pos) << std::endl;
 #endif
-  const long length = (long)PopInt(op_stack, stack_pos);
-  const long src_offset = (long)PopInt(op_stack, stack_pos);
+  const INT64_VALUE length = (INT64_VALUE)PopInt(op_stack, stack_pos);
+  const INT64_VALUE src_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* src_array = (size_t*)PopInt(op_stack, stack_pos);
-  const long dest_offset = (long)PopInt(op_stack, stack_pos);
+  const INT64_VALUE dest_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* dest_array = (size_t*)PopInt(op_stack, stack_pos);
 
   if(!src_array || !dest_array) {
@@ -1563,9 +1563,9 @@ void StackInterpreter::CpyIntAry(size_t* &op_stack, size_t* &stack_pos)
 #endif
   }
 
-  const long src_array_len = (long)src_array[0];
-  const long dest_array_len = (long)dest_array[0];
-  if(length > 0 && src_offset >= 0 && dest_offset >= 0 && src_offset + length <= src_array_len && dest_offset + length <= dest_array_len) {
+  const INT64_VALUE src_array_len = (INT64_VALUE)src_array[0];
+  const INT64_VALUE dest_array_len = (INT64_VALUE)dest_array[0];
+  if(length > 0 && src_offset >= 0 && dest_offset >= 0 && length <= src_array_len - src_offset && length <= dest_array_len - dest_offset) {
     size_t* src_array_ptr = src_array + 3;
     size_t* dest_array_ptr = dest_array + 3;
     if(src_array_ptr == dest_array_ptr) {
@@ -1590,10 +1590,10 @@ void StackInterpreter::CpyFloatAry(size_t*& op_stack, size_t*& stack_pos)
 #ifdef _DEBUG
   std::wcout << L"stack oper: CPY_FLOAT_ARY; call_pos=" << (*call_stack_pos) << std::endl;
 #endif
-  const long length = (long)PopInt(op_stack, stack_pos);
-  const long src_offset = (long)PopInt(op_stack, stack_pos);
+  const INT64_VALUE length = (INT64_VALUE)PopInt(op_stack, stack_pos);
+  const INT64_VALUE src_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* src_array = (size_t*)PopInt(op_stack, stack_pos);
-  const long dest_offset = (long)PopInt(op_stack, stack_pos);
+  const INT64_VALUE dest_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
   size_t* dest_array = (size_t*)PopInt(op_stack, stack_pos);
 
   if(!src_array || !dest_array) {
@@ -1610,9 +1610,9 @@ void StackInterpreter::CpyFloatAry(size_t*& op_stack, size_t*& stack_pos)
 #endif
   }
 
-  const long src_array_len = (long)src_array[0];
-  const long dest_array_len = (long)dest_array[0];
-  if(length > 0 && src_offset >= 0 && dest_offset >= 0 && src_offset + length <= src_array_len && dest_offset + length <= dest_array_len) {
+  const INT64_VALUE src_array_len = (INT64_VALUE)src_array[0];
+  const INT64_VALUE dest_array_len = (INT64_VALUE)dest_array[0];
+  if(length > 0 && src_offset >= 0 && dest_offset >= 0 && length <= src_array_len - src_offset && length <= dest_array_len - dest_offset) {
     size_t* src_array_ptr = src_array + 3;
     size_t* dest_array_ptr = dest_array + 3;
     if(src_array_ptr == dest_array_ptr) {

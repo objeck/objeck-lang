@@ -31,7 +31,7 @@ class Test {
 
 		pairs := lru->GetKeyValues();
 		each(i : pairs) {
-			pair := pairs->Get(i)<Compare, Base>;
+			pair := pairs->Get(i)<String, String>;
 			pair->GetSecond()->As(String)->PrintLine();
 		};
 	}

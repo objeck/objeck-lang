@@ -1801,23 +1801,13 @@ values<span class="t-op">-&gt;</span>AddBack(<span class="t-str">"Alice"</span>)
 values<span class="t-op">-&gt;</span>AddBack(<span class="t-str">"Oakland"</span>);
 values<span class="t-op">-&gt;</span>AddBack(<span class="t-str">"CA"</span>);
 
-zipped <span class="t-op">:=</span> keys<span class="t-op">-&gt;</span>Zip(values)&lt;<span class="t-type">String</span>&gt;;
+zipped <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span>Zip(keys, values);
 </code></pre>
          <p>
-          <code>Map-&gt;Dict(..)</code> and <code>Hash-&gt;Dict(..)</code> convert a Map or Hash into a vector of key/value pairs for easy iteration.
+          <code>Map-&gt;Dict(..)</code> and <code>Hash-&gt;Dict(..)</code> build a Map or a Hash from a vector of pairs, such as the one above.
          </p>
-         <pre class="line-numbers"><code class="language-objeck">area_codes <span class="t-op">:=</span> <span class="t-cls">Map</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;<span class="t-type">IntRef</span>, <span class="t-type">String</span>&gt;;
-area_codes<span class="t-op">-&gt;</span>Insert(<span class="t-num">510</span>, <span class="t-str">"Oakland"</span>);
-area_codes<span class="t-op">-&gt;</span>Insert(<span class="t-num">415</span>, <span class="t-str">"San Francisco"</span>);
-
-<span class="t-com"># convert to list of pairs</span>
-pairs <span class="t-op">:=</span> area_codes<span class="t-op">-&gt;</span>Dict()&lt;<span class="t-type">IntRef</span>, <span class="t-type">String</span>&gt;;
-<span class="t-kw">each</span>(i : pairs) {
-  pair <span class="t-op">:=</span> pairs<span class="t-op">-&gt;</span>Get(i)&lt;Pair&lt;<span class="t-type">IntRef</span>, <span class="t-type">String</span>&gt; &gt;;
-  key <span class="t-op">:=</span> pair<span class="t-op">-&gt;</span>GetFirst()&lt;<span class="t-type">IntRef</span>&gt;;
-  value <span class="t-op">:=</span> pair<span class="t-op">-&gt;</span>GetSecond()&lt;<span class="t-type">String</span>&gt;;
-  <span class="t-str">"{$key}: {$value}"</span><span class="t-op">-&gt;</span>PrintLine();
-};
+         <pre class="line-numbers"><code class="language-objeck">people <span class="t-op">:=</span> <span class="t-cls">Map</span><span class="t-op">-&gt;</span>Dict(zipped)&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;;
+people<span class="t-op">-&gt;</span>Find(<span class="t-str">"city"</span>)<span class="t-op">-&gt;</span>PrintLine();
 </code></pre>
          <h3 id="collect_primitive">
           Primitive Collections

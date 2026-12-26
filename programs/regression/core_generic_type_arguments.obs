@@ -112,11 +112,15 @@ class CoreGenericTypeArguments {
 		};
 		Check("made in a loop", sum, 15);
 
-		# arguments written after a call are taken at their word; what is stored under
-		# them is still found
+		# arguments written after a call say what the call returns, and must agree with it
 		numbers := Vector->New([IntRef->New(1), IntRef->New(2)])<IntRef>;
-		pairs := Vector->Zip(numbers, numbers)<IntRef>;
+		pairs := Vector->Zip(numbers, numbers)<Collection.Tuple.Pair<IntRef, IntRef>>;
 		Check("arguments written after a call", pairs->Size(), 2);
+		second := pairs->Get(1);
+		Check("a zipped pair's first", second->GetFirst()->Get(), 2);
+		Check("a zipped pair's second", second->GetSecond()->Get(), 2);
+		mixed := Vector->Zip(numbers, Vector->New([IntRef->New(7), IntRef->New(9)])<IntRef>);
+		Check("each from its own vector", mixed->Get(0)->GetFirst()->Get() * 10 + mixed->Get(1)->GetSecond()->Get(), 19);
 
 		if(@failures > 0) {
 			"{$@failures} failed"->PrintLine();

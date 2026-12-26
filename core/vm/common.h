@@ -3167,6 +3167,32 @@ inline size_t StoreCharArraySlice(size_t* array, size_t offset, size_t num, cons
 }
 
 /********************************
+ * The UTF-8 of every character of a one-dimensional Char[], zeros included.
+ * UnicodeToBytes() takes a C string on Windows, so the text between the zeros is
+ * converted a piece at a time.
+ ********************************/
+inline std::string CharArrayBytes(const size_t* array)
+{
+  const wchar_t* data = (const wchar_t*)(array + 3);
+  const size_t size = array[0];
+
+  std::string bytes;
+  size_t start = 0;
+  for(size_t i = 0; i <= size; ++i) {
+    if(i == size || data[i] == L'\0') {
+      if(i > start) {
+        bytes += UnicodeToBytes(std::wstring(data + start, i - start));
+      }
+      if(i < size) {
+        bytes += '\0';
+      }
+      start = i + 1;
+    }
+  }
+  return bytes;
+}
+
+/********************************
  * The text in elements [offset, offset + num) of a one-dimensional Char[] (the
  * caller has checked the range against [0]): up to the first zero in that range
  * and never past its end.

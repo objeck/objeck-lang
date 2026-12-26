@@ -1312,7 +1312,10 @@ void Library::LoadLambdas()
 
       std::map<std::wstring, frontend::Type*> alias_map;
       while(named_type_end != std::wstring::npos) {
-        const std::wstring named_type = named_types.substr(named_type_start, named_type_end);
+        // (a length, not an end: every entry after the first ran on through the
+        // ones that follow it, and a function type among them kept that text as
+        // its name -- '() ~ \Fns->Reader' was then no '() ~ () ~ Int')
+        const std::wstring named_type = named_types.substr(named_type_start, named_type_end - named_type_start);
         size_t named_index = named_type.find(L'|');
         if(named_index != std::wstring::npos) {
           const std::wstring type_name = named_type.substr(0, named_index);

@@ -1,0 +1,363 @@
+#~
+A String saved on one platform reads whole on another
+
+A character above U+FFFF is two elements of a Char[] on Windows and one elsewhere, and a
+String's length and capacity are saved as counted where it was written. The data below was
+saved on Windows and on Linux; both have to read the same text on every platform.
+~#
+use System.IO;
+
+class Marked from String {
+	@mark : Int;
+
+	New(text : String, mark : Int) {
+		Parent(text);
+		@mark := mark;
+	}
+
+	method : public : Mark() ~ Int {
+		return @mark;
+	}
+}
+
+class SerializeOtherPlatformString {
+	@failed : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			"  FAIL: {$what}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(left : String, right : String) ~ Bool {
+		if(left->Size() <> right->Size()) {
+			return false;
+		};
+		for(i := 0; i < left->Size(); i += 1;) {
+			if(left->Get(i) <> right->Get(i)) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : Read(source : String, bytes : Byte[]) ~ Nil {
+		wide := String->New("😀B");
+		cut := String->New("a");
+		cut->Append(0->As(Char));
+		cut->Append("😀c");
+		# a wide character in the room past the end must not shorten the string
+		spare := String->New("a\0X😀\0"->ToCharArray(), false);
+
+		reader := Deserializer->New(bytes);
+		first := reader->ReadObject()->As(String);
+		second := reader->ReadObject()->As(String);
+		third := reader->ReadObject()->As(String);
+		# characters left in the room past a length no zero marks
+		fourth := reader->ReadObject()->As(String);
+		tail := String->New("😀B");
+		marked := reader->ReadObject()->As(Marked);
+		Check("{$source}: a subclass of String", Same(marked, tail) & marked->Mark() = 77);
+		Check("{$source}: nothing past the length", Same(fourth, tail));
+		Check("{$source}: a wide character past the end", Same(third, spare) & third->Size() = 1);
+		Check("{$source}: the Int after them", reader->ReadInt() = 7);
+		Check("{$source}: a wide character", Same(first, wide));
+		# the room saved is kept, not cut to the text: 8 elements where it was saved, and one
+		# more or fewer where the character above U+FFFF takes another number of them
+		probe := Char->New[1];
+		probe[0] := 0x10000->As(Char);
+		utf16 := probe[0]->As(Int) <> 0x10000;
+		room := 8;
+		if(source->Equals("saved on Windows")) {
+			if(<>utf16) {
+				room := 7;
+			};
+		}
+		else {
+			if(utf16) {
+				room := 9;
+			};
+		};
+		Check("{$source}: its room", first->Capacity() = room & marked->Capacity() = room);
+		Check("{$source}: a wide character after a zero", Same(second, cut));
+
+		for(i := 0; i < 20; i += 1;) {
+			first->Append('!');
+			second->Append('?');
+		};
+		wide->Append("!!!!!!!!!!!!!!!!!!!!");
+		cut->Append("????????????????????");
+		Check("{$source}: it grows", Same(first, wide) & Same(second, cut));
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		windows := Byte->New[128];
+		windows[0] := 120;
+		windows[1] := 1;
+		windows[2] := 99;
+		windows[3] := 228;
+		windows[4] := 101;
+		windows[5] := 128;
+		windows[6] := 128;
+		windows[7] := 224;
+		windows[8] := 202;
+		windows[9] := 226;
+		windows[10] := 146;
+		windows[11] := 212;
+		windows[12] := 92;
+		windows[13] := 189;
+		windows[14] := 224;
+		windows[15] := 146;
+		windows[16] := 162;
+		windows[17] := 204;
+		windows[18] := 188;
+		windows[19] := 244;
+		windows[20] := 255;
+		windows[21] := 80;
+		windows[22] := 192;
+		windows[23] := 248;
+		windows[24] := 15;
+		windows[25] := 202;
+		windows[26] := 224;
+		windows[27] := 130;
+		windows[28] := 170;
+		windows[29] := 98;
+		windows[30] := 132;
+		windows[31] := 210;
+		windows[32] := 48;
+		windows[33] := 254;
+		windows[34] := 135;
+		windows[35] := 249;
+		windows[36] := 51;
+		windows[37] := 26;
+		windows[38] := 156;
+		windows[39] := 192;
+		windows[40] := 98;
+		windows[41] := 236;
+		windows[42] := 80;
+		windows[43] := 25;
+		windows[44] := 38;
+		windows[45] := 152;
+		windows[46] := 74;
+		windows[47] := 202;
+		windows[48] := 12;
+		windows[49] := 78;
+		windows[50] := 100;
+		windows[51] := 0;
+		windows[52] := 25;
+		windows[53] := 157;
+		windows[54] := 12;
+		windows[55] := 52;
+		windows[56] := 12;
+		windows[57] := 102;
+		windows[58] := 48;
+		windows[59] := 11;
+		windows[60] := 105;
+		windows[61] := 6;
+		windows[62] := 115;
+		windows[63] := 192;
+		windows[64] := 148;
+		windows[65] := 67;
+		windows[66] := 105;
+		windows[67] := 24;
+		windows[68] := 63;
+		windows[69] := 145;
+		windows[70] := 33;
+		windows[71] := 2;
+		windows[72] := 100;
+		windows[73] := 50;
+		windows[74] := 3;
+		windows[75] := 43;
+		windows[76] := 154;
+		windows[77] := 60;
+		windows[78] := 35;
+		windows[79] := 113;
+		windows[80] := 238;
+		windows[81] := 133;
+		windows[82] := 185;
+		windows[83] := 6;
+		windows[84] := 22;
+		windows[85] := 16;
+		windows[86] := 48;
+		windows[87] := 62;
+		windows[88] := 56;
+		windows[89] := 32;
+		windows[90] := 34;
+		windows[91] := 34;
+		windows[92] := 97;
+		windows[93] := 142;
+		windows[94] := 132;
+		windows[95] := 135;
+		windows[96] := 2;
+		windows[97] := 27;
+		windows[98] := 212;
+		windows[99] := 26;
+		windows[100] := 223;
+		windows[101] := 196;
+		windows[102] := 162;
+		windows[103] := 236;
+		windows[104] := 212;
+		windows[105] := 20;
+		windows[106] := 42;
+		windows[107] := 132;
+		windows[108] := 171;
+		windows[109] := 47;
+		windows[110] := 212;
+		windows[111] := 64;
+		windows[112] := 213;
+		windows[113] := 95;
+		windows[114] := 16;
+		windows[115] := 195;
+		windows[116] := 96;
+		windows[117] := 14;
+		windows[118] := 128;
+		windows[119] := 10;
+		windows[120] := 19;
+		windows[121] := 67;
+		windows[122] := 1;
+		windows[123] := 0;
+		windows[124] := 81;
+		windows[125] := 245;
+		windows[126] := 127;
+		windows[127] := 24;
+		linux := Byte->New[128];
+		linux[0] := 120;
+		linux[1] := 1;
+		linux[2] := 99;
+		linux[3] := 228;
+		linux[4] := 101;
+		linux[5] := 128;
+		linux[6] := 128;
+		linux[7] := 224;
+		linux[8] := 202;
+		linux[9] := 226;
+		linux[10] := 146;
+		linux[11] := 212;
+		linux[12] := 92;
+		linux[13] := 189;
+		linux[14] := 224;
+		linux[15] := 146;
+		linux[16] := 162;
+		linux[17] := 204;
+		linux[18] := 188;
+		linux[19] := 244;
+		linux[20] := 255;
+		linux[21] := 80;
+		linux[22] := 192;
+		linux[23] := 248;
+		linux[24] := 15;
+		linux[25] := 202;
+		linux[26] := 224;
+		linux[27] := 134;
+		linux[28] := 170;
+		linux[29] := 98;
+		linux[30] := 132;
+		linux[31] := 210;
+		linux[32] := 48;
+		linux[33] := 254;
+		linux[34] := 135;
+		linux[35] := 249;
+		linux[36] := 51;
+		linux[37] := 26;
+		linux[38] := 156;
+		linux[39] := 32;
+		linux[40] := 98;
+		linux[41] := 28;
+		linux[42] := 80;
+		linux[43] := 41;
+		linux[44] := 38;
+		linux[45] := 152;
+		linux[46] := 82;
+		linux[47] := 202;
+		linux[48] := 76;
+		linux[49] := 78;
+		linux[50] := 100;
+		linux[51] := 0;
+		linux[52] := 153;
+		linux[53] := 157;
+		linux[54] := 12;
+		linux[55] := 50;
+		linux[56] := 12;
+		linux[57] := 102;
+		linux[58] := 50;
+		linux[59] := 11;
+		linux[60] := 105;
+		linux[61] := 38;
+		linux[62] := 195;
+		linux[63] := 180;
+		linux[64] := 193;
+		linux[65] := 220;
+		linux[66] := 12;
+		linux[67] := 227;
+		linux[68] := 39;
+		linux[69] := 50;
+		linux[70] := 68;
+		linux[71] := 128;
+		linux[72] := 140;
+		linux[73] := 102;
+		linux[74] := 96;
+		linux[75] := 133;
+		linux[76] := 25;
+		linux[77] := 7;
+		linux[78] := 163;
+		linux[79] := 137;
+		linux[80] := 115;
+		linux[81] := 48;
+		linux[82] := 59;
+		linux[83] := 76;
+		linux[84] := 57;
+		linux[85] := 148;
+		linux[86] := 134;
+		linux[87] := 241;
+		linux[88] := 193;
+		linux[89] := 65;
+		linux[90] := 17;
+		linux[91] := 17;
+		linux[92] := 9;
+		linux[93] := 115;
+		linux[94] := 36;
+		linux[95] := 60;
+		linux[96] := 24;
+		linux[97] := 216;
+		linux[98] := 160;
+		linux[99] := 234;
+		linux[100] := 124;
+		linux[101] := 19;
+		linux[102] := 139;
+		linux[103] := 178;
+		linux[104] := 83;
+		linux[105] := 83;
+		linux[106] := 168;
+		linux[107] := 17;
+		linux[108] := 178;
+		linux[109] := 190;
+		linux[110] := 80;
+		linux[111] := 19;
+		linux[112] := 85;
+		linux[113] := 127;
+		linux[114] := 65;
+		linux[115] := 76;
+		linux[116] := 131;
+		linux[117] := 185;
+		linux[118] := 0;
+		linux[119] := 42;
+		linux[120] := 76;
+		linux[121] := 28;
+		linux[122] := 5;
+		linux[123] := 0;
+		linux[124] := 27;
+		linux[125] := 145;
+		linux[126] := 127;
+		linux[127] := 33;
+
+		Read("saved on Windows", windows);
+		Read("saved on Linux", linux);
+
+		if(@failed > 0) {
+			"FAIL: serialize_other_platform_string"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: serialize_other_platform_string"->PrintLine();
+	}
+}

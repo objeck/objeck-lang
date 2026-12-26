@@ -492,6 +492,48 @@ inline bool GetEnvironmentValue(const std::wstring &name, std::wstring &value) {
 #endif
 
 /**
+ * UnicodeToBytes and BytesToUnicode for text that may hold NULs, such as a string
+ * literal in bytecode: on Windows the conversions above stop at the first one
+ */
+inline bool UnicodeToBytesWithNul(const std::wstring &in, std::string &out) {
+  size_t start = 0;
+  for(;;) {
+    const size_t end = in.find(L'\0', start);
+    std::string piece;
+    if(!UnicodeToBytes(in.substr(start, end == std::wstring::npos ? end : end - start), piece)) {
+      return false;
+    }
+    out += piece;
+
+    if(end == std::wstring::npos) {
+      return true;
+    }
+    out.push_back('\0');
+    start = end + 1;
+  }
+}
+
+inline bool BytesToUnicodeWithNul(const std::string &in, std::wstring &out) {
+  size_t start = 0;
+  for(;;) {
+    const size_t end = in.find('\0', start);
+    const std::string bytes = in.substr(start, end == std::string::npos ? end : end - start);
+    std::wstring piece;
+    // an empty run of bytes converts to nothing, and is an error to the Windows call
+    if(!bytes.empty() && !BytesToUnicode(bytes, piece)) {
+      return false;
+    }
+    out += piece;
+
+    if(end == std::string::npos) {
+      return true;
+    }
+    out.push_back(L'\0');
+    start = end + 1;
+  }
+}
+
+/**
  * Byte output stream buffer
  */
 class OutputStream {
@@ -557,7 +599,7 @@ public:
 
   inline void WriteString(const std::wstring &in) {
     std::string out;
-    if(!UnicodeToBytes(in, out)) {
+    if(!UnicodeToBytesWithNul(in, out)) {
       std::wcerr << L">>> Unable to write unicode string <<<" << std::endl;
       exit(1);
     }

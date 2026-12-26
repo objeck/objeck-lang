@@ -310,7 +310,15 @@ std::wstring Method::EncodeType(Type* type, Class* klass, ParsedProgram* program
       // through each use. The own bundle came after every use, so a parameter
       // of a type the bundle declares was encoded as a used bundle's class of
       // the same name, unlike its declaration (the analyzer's search order).
-      const std::wstring type_klass_name = type->GetName();
+      // (a type parameter of the method: the bound it is encoded as, see SetEncodedBound)
+      std::wstring type_klass_name = type->GetName();
+      if(!type->GetMethodGeneric().empty() && !encoded_bounds.empty()) {
+        std::map<std::wstring, size_t>::const_iterator encoded = encoded_bounds.find(type->GetMethodGeneric());
+        std::map<std::wstring, std::vector<std::wstring> >::const_iterator bounds = generic_bounds.find(type->GetMethodGeneric());
+        if(encoded != encoded_bounds.end() && bounds != generic_bounds.end() && encoded->second < bounds->second.size()) {
+          type_klass_name = bounds->second[encoded->second];
+        }
+      }
       const std::wstring own_bundle = klass->GetName().find(L'.') == std::wstring::npos ? L"" : klass->GetBundleName();
       Class* prgm_klass = program->GetClass(type_klass_name);
       if(!prgm_klass && !own_bundle.empty()) {
@@ -464,13 +472,11 @@ std::wstring Method::EncodeFunctionType(std::vector<Type*> &func_params, Type* f
 {
   std::wstring encoded_name = L"(";
   for(size_t i = 0; i < func_params.size(); ++i) {
-    // encode params
+    // encode params, each with its dimension (EncodeType writes it). It was
+    // written here a second time, so a library's '(Dog[]) ~ Dog' was read back
+    // as '(Dog[][]) ~ Dog': the lambda that fits was refused, and one over a
+    // Dog[,] was taken and failed when it ran.
     encoded_name += EncodeType(func_params[i], klass, program, linker);
-
-    // encode dimension
-    for(int j = 0; j < func_params[i]->GetDimension(); ++j) {
-      encoded_name += L'*';
-    }
     encoded_name += L',';
   }
 
@@ -1176,13 +1182,8 @@ std::wstring Alias::EncodeFunctionType(std::vector<Type*> func_params, Type* fun
 {
   std::wstring encoded_name = L"(";
   for(size_t i = 0; i < func_params.size(); ++i) {
-    // encode params
+    // encode params, each with its dimension (see Method::EncodeFunctionType)
     encoded_name += EncodeType(func_params[i], program, linker);
-
-    // encode dimension
-    for(int j = 0; j < func_params[i]->GetDimension(); ++j) {
-      encoded_name += L'*';
-    }
     encoded_name += L',';
   }
 

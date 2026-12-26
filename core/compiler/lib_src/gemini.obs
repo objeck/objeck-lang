@@ -2654,7 +2654,7 @@ while(stream <> Nil & stream->HasNext()) {
 				result := Nil;
 				mapping := funcs->Find(name)<FunctionType, Func2Ref<JsonElement, JsonElement>>;
 				if(mapping <> Nil) {
-					func_callback_ref := mapping->GetSecond()<Func2Ref<JsonElement, JsonElement>>;
+					func_callback_ref := mapping->GetSecond()<JsonElement, JsonElement>;
 					func_callback := func_callback_ref->Get();
 
 					func_args := call->GetArgs();

@@ -2005,7 +2005,7 @@ bundle Web.HTTP.Server {
 				@response_headers->Remove(name);
 			}
 			else {
-				@response_headers->Insert(name, value)<String>;
+				@response_headers->Insert(name, value);
 			};
 		}
 

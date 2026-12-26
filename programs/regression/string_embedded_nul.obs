@@ -1,0 +1,200 @@
+#~
+A String may hold a NUL. SubString, ToUpper, ToLower, Reverse, the copy constructor and
+ToByteArray stopped at the first one, and so did every method built on them. In the strings
+below a '~' stands for a NUL.
+~#
+
+use Collection;
+
+class StringEmbeddedNul {
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		s := Nul("ab~Cd~ef");
+
+		Has("StartsWith a NUL", Nul("~b")->StartsWith(0->As(Char)), true);
+		Has("EndsWith a NUL", Nul("a~")->EndsWith(0->As(Char)), true);
+		Has("StartsWith no NUL", Nul("a~")->StartsWith(0->As(Char)), false);
+		Has("EndsWith no NUL", Nul("~b")->EndsWith(0->As(Char)), false);
+		Has("an empty string starts with nothing", ""->StartsWith(0->As(Char)), false);
+		Has("an empty string ends with nothing", ""->EndsWith(0->As(Char)), false);
+
+		Check("SubString(offset, length)", s->SubString(1, 6), "b~Cd~e");
+		Check("SubString(length)", s->SubString(5), "ab~Cd");
+		Check("SubString of nothing", s->SubString(8, 0), "");
+		Check("SubString of one NUL", s->SubString(2, 1), "~");
+		Check("ToUpper", s->ToUpper(), "AB~CD~EF");
+		Check("ToLower", s->ToLower(), "ab~cd~ef");
+		Check("Reverse", s->Reverse(), "fe~dC~ba");
+		Check("Trim", Nul("  ab~Cd~ef  ")->Trim(), "ab~Cd~ef");
+		Check("TrimChars", Nul("**ab~Cd~ef**")->TrimChars("*"), "ab~Cd~ef");
+		Check("New(String)", String->New(s), "ab~Cd~ef");
+		Check("New(long String)", String->New(s->Repeat(8)), "ab~Cd~efab~Cd~efab~Cd~efab~Cd~efab~Cd~efab~Cd~efab~Cd~efab~Cd~ef");
+		Check("Clone", s->Clone()->As(String), "ab~Cd~ef");
+		Check("Copy", s->Copy(), "ab~Cd~ef");
+
+		parts := s->Split("C");
+		Check("Split(String) first", parts[0], "ab~");
+		Check("Split(String) second", parts[1], "d~ef");
+		lines := Nul("a~b\nc~d")->Lines();
+		Check("Lines first", lines[0], "a~b");
+		Check("Lines second", lines[1], "c~d");
+
+		Check("ReplaceAll", s->ReplaceAll("Cd", "Z"), "ab~Z~ef");
+		Check("ReplaceAll with no match", s->ReplaceAll("zz", "Z"), "ab~Cd~ef");
+		Check("Replace", s->Replace("Cd", "Z"), "ab~Z~ef");
+		Check("RemoveAll", s->RemoveAll("Cd"), "ab~~ef");
+		Check("Truncate", s->Truncate(7), "ab~C...");
+		Check("Truncate that keeps it all", s->Truncate(20), "ab~Cd~ef");
+		Check("PadTo", s->PadTo(11, '*', false), "ab~Cd~ef***");
+		Check("Pad", s->Pad('*', 2), "ab~Cd~ef**");
+		Check("Justify", s->Justify(10), "  ab~Cd~ef");
+		Check("Center", s->Center(10), " ab~Cd~ef ");
+
+		copy := String->New(s);
+		copy->Delete(0, 1);
+		Check("Delete on a copy", copy, "b~Cd~ef");
+		Check("the original after that", s, "ab~Cd~ef");
+
+		Verify("HashID of a copy", s->HashID() = s->Copy()->HashID());
+		Verify("HashID reads past the NUL", Nul("ab~cd")->HashID() <> Nul("ab~ce")->HashID());
+		map := Map->New()<String, IntRef>;
+		map->Insert(s, 1);
+		Verify("Map key found by a copy", map->Find(s->Copy()) <> Nil);
+		Verify("Map key not found by the part before the NUL", map->Find("ab") = Nil);
+
+		CheckBytes("ToByteArray", s->ToByteArray(), [97, 98, 0, 67, 100, 0, 101, 102]);
+		CheckBytes("ToByteArray with a NUL at each end", Nul("~a~")->ToByteArray(), [0, 97, 0]);
+		CheckBytes("ToByteArray past ASCII", Nul("é~é")->ToByteArray(), [195, 169, 0, 195, 169]);
+		CheckBytes("ToByteArray without a NUL", "abc"->ToByteArray(), [97, 98, 99]);
+		CheckBytes("ToByteArray of nothing", ""->ToByteArray(), Int->New[0]);
+
+		# a compressed string has no element past its last character
+		full := s->Copy();
+		full->Compress();
+		CheckBytes("ToByteArray of a full buffer", full->ToByteArray(), [97, 98, 0, 67, 100, 0, 101, 102]);
+		plain := "abc"->Copy();
+		plain->Compress();
+		CheckBytes("ToByteArray of a full buffer without a NUL", plain->ToByteArray(), [97, 98, 99]);
+		Check("SubString of a full buffer", full->SubString(3, 5), "Cd~ef");
+
+		# a buffer taken over as it is still holds what followed its NUL
+		buffer := Char->New[6];
+		buffer[0] := 'a'; buffer[1] := 'b'; buffer[3] := 'X'; buffer[4] := 'Y'; buffer[5] := 'Z';
+		taken := String->New(buffer, false);
+		taken->Append('c');
+		Check("an adopted buffer", taken, "abc");
+		CheckBytes("ToByteArray of an adopted buffer", taken->ToByteArray(), [97, 98, 99]);
+
+		# a range outside the array adds nothing; it added that many NULs
+		chars := "abc"->ToCharArray();
+		past := "z";
+		past->Append(chars, 1, 10);
+		Check("Append past the end", past, "z");
+		Check("New past the end", String->New(chars, 0, 99), "");
+		Check("Append within the array", String->New(chars, 1, 2), "bc");
+
+		# conversions from a buffer still end at its first NUL
+		Check("New(Char[])", String->New(s->ToCharArray()), "ab");
+
+		# the transforming methods make no more room than they did before they kept a NUL
+		Verify("ToUpper capacity", "abc"->ToUpper()->Capacity() = 3);
+		Verify("ToLower capacity", "ABC"->ToLower()->Capacity() = 3);
+		Verify("SubString capacity", "Hello World"->SubString(6, 5)->Capacity() = 5);
+		Verify("Reverse capacity", "abc"->Reverse()->Capacity() = 8);
+
+		if(@failed > 0) {
+			"{$@failed} checks failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+
+	function : Has(what : String, got : Bool, want : Bool) ~ Nil {
+		if(got <> want) {
+			"  FAIL: {$what}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Nul(pattern : String) ~ String {
+		out := "";
+		each(i : pattern->Size()) {
+			c := pattern->Get(i);
+			if(c = '~') {
+				out->Append('\0');
+			}
+			else {
+				out->Append(c);
+			};
+		};
+		return out;
+	}
+
+	# the string with each NUL shown as '~', for a message
+	function : Show(value : String) ~ String {
+		if(value = Nil) {
+			return "Nil";
+		};
+
+		out := "";
+		each(i : value->Size()) {
+			c := value->Get(i);
+			if(c = '\0') {
+				out->Append('~');
+			}
+			else {
+				out->Append(c);
+			};
+		};
+		return out;
+	}
+
+	# compares the characters itself, so it does not depend on the methods under test
+	function : Check(name : String, value : String, pattern : String) ~ Nil {
+		want := Nul(pattern);
+		same := value <> Nil & value->Size() = want->Size();
+		if(same) {
+			each(i : want->Size()) {
+				if(value->Get(i) <> want->Get(i)) {
+					same := false;
+				};
+			};
+		};
+
+		if(<>same) {
+			shown := Show(value);
+			size := value = Nil ? -1 : value->Size();
+			"[FAIL] {$name}: got '{$shown}' ({$size}), want '{$pattern}'"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Verify(name : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			"[FAIL] {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : CheckBytes(name : String, value : Byte[], want : Int[]) ~ Nil {
+		same := value->Size() = want->Size();
+		if(same) {
+			each(i : want->Size()) {
+				if((value[i]->As(Int) and 0xff) <> want[i]) {
+					same := false;
+				};
+			};
+		};
+
+		if(<>same) {
+			shown := "";
+			each(i : value->Size()) {
+				code := value[i]->As(Int) and 0xff;
+				shown->Append(" {$code}");
+			};
+			"[FAIL] {$name}: got{$shown}"->PrintLine();
+			@failed += 1;
+		};
+	}
+}

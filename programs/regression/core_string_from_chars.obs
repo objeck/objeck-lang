@@ -182,7 +182,8 @@ class StringFromChars {
         Check("room for {$length}", String->New(chars, 0, length)->Capacity() = room);
       };
     };
-    Check("a range past the end starts small", String->New(Letters(4), 3, 8)->Capacity() = 24);
+    past := String->New(Letters(4), 3, 8);
+    Check("a range past the end adds nothing and stays small", past->IsEmpty() & past->Capacity() = 8);
   }
 
   # a buffer with no element past its last character, taking nothing off used to write one

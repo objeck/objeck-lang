@@ -1,0 +1,334 @@
+#~
+# WriteString writes the whole string, NULs included
+#
+# Every WriteString handed the VM the characters of the string, and the VM converted them as a C
+# string, so a file, pipe or socket got only what came before the first NUL. The text written below
+# is "ab" NUL "cd" NUL "é": 8 bytes of UTF-8.
+# Driven here: FileWriter, FileReaderWriter, a pipe, TCP and UDP. TLS and DTLS convert the same way.
+#
+# WriteBuffer(Char[]) is the other rule: a Char array is a C buffer, and the write ends at its first
+# zero. Files, pipes, TLS and DTLS did that on Windows only, and wrote past the zero elsewhere.
+# char_array_exact_length.obs checks it for TCP and UDP; files and a pipe are checked here.
+# EXTRA_LIBS: net
+~#
+
+use System.Concurrency, System.IO, System.IO.Net, System.IO.Filesystem;
+
+class NulTextReceiver from Thread {
+	@server : TCPSocketServer;
+	@bytes : Byte[];
+	@count : Int;
+
+	New(server : TCPSocketServer) {
+		Parent("nul-text-receiver");
+		@server := server;
+		@bytes := Byte->New[64];
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil & client->IsOpen()) {
+			client->SetRecvTimeout(10000);
+			# to the end: the sender closes after its one write
+			read := 1;
+			while(read > 0 & @count < @bytes->Size()) {
+				read := client->ReadBuffer(@count, @bytes->Size() - @count, @bytes);
+				if(read > 0) {
+					@count += read;
+				};
+			};
+			client->Close();
+		};
+	}
+
+	method : public : GetBytes() ~ Byte[] { return @bytes; }
+	method : public : GetCount() ~ Int { return @count; }
+}
+
+class NulPipeListener from Thread {
+	@name : String;
+	@pipe : Pipe;
+
+	New(name : String) {
+		Parent("nul-text-pipe");
+		@name := name;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@pipe := Pipe->New(@name, Pipe->Mode->CREATE);
+	}
+
+	method : public : GetPipe() ~ Pipe { return @pipe; }
+}
+
+class NulDatagramReceiver from Thread {
+	@server : UDPSocketServer;
+	@bytes : Byte[];
+	@count : Int;
+	@done : Bool;
+
+	New(server : UDPSocketServer) {
+		Parent("nul-datagram-receiver");
+		@server := server;
+		@bytes := Byte->New[64];
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@count := @server->ReadBuffer(0, @bytes->Size(), @bytes);
+		@done := true;
+	}
+
+	method : public : IsDone() ~ Bool { return @done; }
+	method : public : GetBytes() ~ Byte[] { return @bytes; }
+	method : public : GetCount() ~ Int { return @count; }
+}
+
+class WriteStringNul {
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+
+		CheckFileWriter();
+		CheckFileReaderWriter();
+		CheckPipe();
+		CheckTcp();
+		CheckUdp();
+		CheckFileBuffer();
+		CheckPipeBuffer();
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} WriteString check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: WriteString writes a string past its NULs"->PrintLine();
+	}
+
+	function : Text() ~ String {
+		text := "ab";
+		text->Append('\0');
+		text->Append("cd");
+		text->Append('\0');
+		text->Append('é');
+		return text;
+	}
+
+	function : Want() ~ Int[] {
+		return [97, 98, 0, 99, 100, 0, 195, 169];
+	}
+
+	function : Check(name : String, bytes : Byte[], count : Int) ~ Nil {
+		Check(name, bytes, count, Want());
+	}
+
+	function : Check(name : String, bytes : Byte[], count : Int, want : Int[]) ~ Nil {
+		same := count = want->Size();
+		if(same) {
+			each(i : want->Size()) {
+				if((bytes[i]->As(Int) and 0xff) <> want[i]) {
+					same := false;
+				};
+			};
+		};
+
+		if(same) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			got := "";
+			for(i := 0; i < count; i += 1;) {
+				code := bytes[i]->As(Int) and 0xff;
+				got->Append(" {$code}");
+			};
+			"  FAIL: {$name}: {$count} bytes:{$got}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : CheckFile(name : String, path : String) ~ Nil {
+		bytes := Byte->New[64];
+		reader := FileReader->New(path);
+		count := reader->ReadBuffer(0, bytes->Size(), bytes);
+		reader->Close();
+		File->Delete(path);
+		Check(name, bytes, count);
+	}
+
+	# "ab", a zero, "cd"
+	function : Padded() ~ Char[] {
+		chars := Char->New[5];
+		chars[0] := 'a'; chars[1] := 'b'; chars[3] := 'c'; chars[4] := 'd';
+		return chars;
+	}
+
+	function : CheckFileBuffer() ~ Nil {
+		path := "write_string_nul_wb_{$Runtime->GetProcessId()}.tmp";
+
+		writer := FileWriter->New(path);
+		written := writer->WriteBuffer(0, 5, Padded());
+		writer->Close();
+		CheckPart("FileWriter WriteBuffer(0, 5) returns 2 (got {$written})", path, [97, 98]);
+
+		writer := FileWriter->New(path);
+		later := writer->WriteBuffer(3, 2, Padded());
+		writer->Close();
+		CheckPart("FileWriter WriteBuffer(3, 2) returns 2 (got {$later})", path, [99, 100]);
+		if(written <> 2 | later <> 2) {
+			"  FAIL: FileWriter WriteBuffer returned {$written} and {$later}, not 2"->PrintLine();
+			@failed += 1;
+		};
+
+		writer := FileWriter->New(path);
+		writer->Close();
+		both := FileReaderWriter->New(path);
+		both->WriteBuffer(0, 5, Padded());
+		both->Close();
+		CheckPart("FileReaderWriter WriteBuffer(0, 5)", path, [97, 98]);
+	}
+
+	function : CheckPart(name : String, path : String, want : Int[]) ~ Nil {
+		bytes := Byte->New[64];
+		reader := FileReader->New(path);
+		count := reader->ReadBuffer(0, bytes->Size(), bytes);
+		reader->Close();
+		File->Delete(path);
+		Check(name, bytes, count, want);
+	}
+
+	function : CheckPipeBuffer() ~ Nil {
+		name := "objeck-pipe-buffer-{$Int->Random(100000, 999999)}";
+		owner := NulPipeListener->New(name);
+		owner->Execute(Nil);
+
+		client : Pipe;
+		opened := false;
+		for(tries := 0; <>opened & tries < 250; tries += 1;) {
+			Thread->Sleep(20);
+			client := Pipe->New(name, Pipe->Mode->OPEN);
+			opened := client->IsOpen();
+		};
+		owner->Join();
+		server := owner->GetPipe();
+		if(<>opened | <>server->IsOpen()) {
+			"  FAIL: the pipe did not connect"->PrintLine();
+			@failed += 1;
+			return;
+		};
+
+		client->WriteBuffer(0, 5, Padded());
+		# closing the writer ends the read after what was written
+		client->Close();
+
+		bytes := Byte->New[64];
+		count := 0;
+		read := 1;
+		while(read > 0 & count < bytes->Size()) {
+			read := server->ReadBuffer(count, bytes->Size() - count, bytes);
+			if(read > 0) {
+				count += read;
+			};
+		};
+		server->Close();
+		Check("Pipe WriteBuffer(0, 5)", bytes, count, [97, 98]);
+	}
+
+	function : CheckFileWriter() ~ Nil {
+		path := "write_string_nul_w_{$Runtime->GetProcessId()}.tmp";
+		writer := FileWriter->New(path);
+		writer->WriteString(Text());
+		writer->Close();
+		CheckFile("FileWriter", path);
+	}
+
+	function : CheckFileReaderWriter() ~ Nil {
+		path := "write_string_nul_rw_{$Runtime->GetProcessId()}.tmp";
+		writer := FileWriter->New(path);
+		writer->Close();
+		both := FileReaderWriter->New(path);
+		both->WriteString(Text());
+		both->Close();
+		CheckFile("FileReaderWriter", path);
+	}
+
+	function : CheckPipe() ~ Nil {
+		name := "objeck-pipe-text-{$Int->Random(100000, 999999)}";
+		owner := NulPipeListener->New(name);
+		owner->Execute(Nil);
+
+		client : Pipe;
+		opened := false;
+		for(tries := 0; <>opened & tries < 250; tries += 1;) {
+			Thread->Sleep(20);
+			client := Pipe->New(name, Pipe->Mode->OPEN);
+			opened := client->IsOpen();
+		};
+		owner->Join();
+		server := owner->GetPipe();
+		if(<>opened | <>server->IsOpen()) {
+			"  FAIL: the pipe did not connect"->PrintLine();
+			@failed += 1;
+			return;
+		};
+
+		client->WriteString(Text());
+		# the writer closes, so the reader gets every byte there is and then the end:
+		# a byte too many is seen as well as one missing
+		client->Close();
+
+		bytes := Byte->New[64];
+		count := 0;
+		read := 1;
+		while(read > 0 & count < bytes->Size()) {
+			read := server->ReadBuffer(count, bytes->Size() - count, bytes);
+			if(read > 0) {
+				count += read;
+			};
+		};
+		Check("Pipe", bytes, count);
+
+		client->Close();
+		server->Close();
+	}
+
+	function : CheckTcp() ~ Nil {
+		server := TCPSocketServer->New(0);
+		if(<>server->Listen(5)) {
+			"  FAIL: the TCP server did not listen"->PrintLine();
+			@failed += 1;
+			return;
+		};
+		receiver := NulTextReceiver->New(server);
+		receiver->Execute(Nil);
+
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		client->WriteString(Text());
+		client->Close();
+		receiver->Join();
+		server->Close();
+		Check("TCPSocket", receiver->GetBytes(), receiver->GetCount());
+	}
+
+	function : CheckUdp() ~ Nil {
+		server := UDPSocketServer->New("127.0.0.1", 0);
+		receiver := NulDatagramReceiver->New(server);
+		receiver->Execute(Nil);
+		client := UDPSocket->New("127.0.0.1", server->GetPort());
+		client->WriteString(Text());
+
+		for(waited := 0; <>receiver->IsDone() & waited < 10000; waited += 20;) {
+			Thread->Sleep(20);
+		};
+		arrived := receiver->IsDone();
+		client->Close();
+		# closing the server ends a read that is still waiting
+		server->Close();
+		receiver->Join();
+		if(arrived) {
+			Check("UDPSocket", receiver->GetBytes(), receiver->GetCount());
+		}
+		else {
+			"  FAIL: UDPSocket: no datagram arrived"->PrintLine();
+			@failed += 1;
+		};
+	}
+}

@@ -63,7 +63,7 @@ class AoC {
 			total_points := 0;
 
 			each(i : plays) {
-				play := plays->Get(i)<Pair<IntRef, IntRef>>;
+				play := plays->Get(i)<IntRef, IntRef>;
 
 				opponent_play := play->GetFirst()->Get()->As(Play);
 				your_play := play->GetSecond()->Get()->As(Play);

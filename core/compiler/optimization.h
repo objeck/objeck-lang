@@ -86,6 +86,7 @@ class ItermediateOptimizer {
   std::vector<IntermediateBlock*> JumpToLocation(std::vector<IntermediateBlock*> inputs);
 
   // inline setters/getters
+  bool ReceiverIsTypeParameter(IntermediateInstruction* instr);
   IntermediateBlock* InlineSettersGetters(IntermediateBlock* inputs);
 
   // cleans up jumps and remove useless instructions

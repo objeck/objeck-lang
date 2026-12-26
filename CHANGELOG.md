@@ -21,6 +21,122 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   check: one it has a record for, or a relative `huggingface_hub` symlink into the repository's
   own `blobs` folder, with no link or junction on the way. Run once online for files cached by an
   earlier release.
+- **Compiler: generic declarations that were accepted are refused.** An `out` type parameter may only be
+  returned, and an `in` one only taken as a parameter (constructors excepted). A function cannot declare `out`
+  or `in`, and no type parameter name can be declared twice.
+- **Compiler: generic code that would fail at run time or load is refused.** A static cannot use its class's
+  type parameter (all instances of the class shared it); a method that overrides or implements another must
+  return the same type or a derived class; an array of a varying class does not vary; an `out` or `in` class
+  cannot hold a `T[]`; a cast to a class or a bound no longer satisfies a type parameter (write `As(T)`); and
+  type arguments are refused on a variable, a type parameter, a class that is not generic, or after a call that
+  does not return a generic class (including one that returns nothing), as is a stray `>`. A type parameter
+  that no argument fixes is an error unless the result is written, as in `Make()<Dog>`; type arguments inside a
+  bound are checked; and an override must use its method type parameters as the virtual method does.
+  `gen_collect.obl` is rebuilt.
+- **Compiler: more generic code that was accepted is refused.** An override must give its method type parameters
+  the virtual method's bounds; a variant type argument that is a type parameter converts only in the sound
+  direction; an array cannot be passed where a type parameter takes an object; bounds are checked for their
+  number of type arguments at any depth; type arguments after a call that returns no generic class are refused
+  in a chain too; and a `Nil` argument alone does not say what a type parameter is (write `Nil->As(..)` or
+  the result, `Id(Nil)<Dog>`).
+- **Compiler: more bounds and type arguments are checked.** A generic class cannot be a bound
+  (`T : Base & Cell<Dog>`), and a bound that takes no type arguments accepts only the parameter itself, as in `T : Compare<T>`. A method type parameter
+  cannot reuse its class's name. An implementation cannot add bounds through a type parameter of its own where
+  the virtual names a class. Type arguments written after a call must agree with what its arguments say.
+  A private method of an `out` or `in` class may now take or return what a public one may not, on `@self` only.
+- **`String->New(Byte[])` keeps every byte.** It ended the string at the first zero byte. A program that
+  reads into a larger buffer now gets the zeros too: pass what was read, `String->New(buffer, 0, read)`.
+  The offset and length of that form count bytes; they counted characters, which was wrong for any
+  non-ASCII text.
+  `String->New(Char[])` is unchanged and still ends at the first zero, as a `Char[]` is usually a buffer with
+  room to spare. A `String` holding a zero therefore does not come back from `ToCharArray()` through it; use
+  `String->New(chars, 0, chars->Size())` to keep every character.
+  Bytes that are not UTF-8 convert as before: Windows puts a replacement character, and Linux and macOS
+  drop the run between zeros that holds them.
+- **Compiler: overrides and written type arguments are checked in full.** An override's return must match the
+  virtual's around its type parameters, and may differ only as `out` and `in` allow. Type arguments written
+  after a library call are the arguments of what it returns: on a `Map<String, Vector<IntRef>>`,
+  `GetValues()<Vector<IntRef>>` is a vector of vectors, and was taken for a vector of `IntRef`. A bound's
+  argument must be the parameter it bounds, and an unknown written type argument is an error.
+- **Compiler: the more exact overload wins.** Where two overloads both matched, the first declared could be
+  chosen; an exact or non-generic match now wins over a generic or wider one, whatever the order, and
+  overloads may differ by the type argument of a generic class or array.
+- **A literal with a character above U+FFFF loads the same whichever platform compiled the program.** A
+  Windows build was refused on Linux and macOS, and a Linux build lost the end of the literal on Windows.
+- **`select` labels with an escape sequence now match**, as do labels with a character above U+FFFF compiled
+  on another platform.
+- **Breaking: the better-matching overload now wins, whatever order overloads are declared in.** One that fits
+  every argument at least as closely as another, and one argument more closely, is preferred. An argument's own
+  type is closest, then the nearest parent class or interface (for arrays of classes too), then any conversion
+  or boxing. `Pick(Animal)` beside `Pick(Base)` now takes a `Dog` (it was refused), and `Pick(Int, Float, Int)`
+  is chosen over `Pick(Int, Float, Float)` for three Ints. Where neither is clearly closer, nothing changes.
+  A program that relied on declaration order between such overloads may now call the other one.
+- **Compiler:** among overloads, a generic class with the argument's own type arguments is closer than one its
+  variance allows, and a program's own class matches exactly as a library's class does. An overload that
+  another one beats is never chosen.
+- **Compiler:** a method with type parameters of its own is no longer called with an argument outside their
+  bounds when another method of the same name stands beside it.
+- **Compiler:** type arguments written after a call in a chain are read as they are after a call on a variable
+  (`Make()->Get(0)<Dog>` on a `Vector<Cell<Dog>>` is a `Cell<Dog>`; it was a `Dog`, and could fail to load).
+- **Compiler:** a library alias with more than one entry keeps each entry's own type (a function type among the
+  later entries was not recognised inside another function type).
+- **Compiler:** a call on a library class chooses among the methods it inherits as well as its own, as a call on a
+  program's class does (a parent's `Pick(Dog)` is now taken for a `Dog` over a child's `Pick(Animal)`); likewise
+  for a program class that derives from a library class.
+- **Compiler:** an overload with a type parameter that neither the arguments nor anything written after the call
+  fixes is passed over when another overload takes the call.
+- **Compiler:** type arguments written after a call that returns an array of a class's type parameter are checked
+  (`box->Items()<Cat>` on a `Box<Dog>` compiled), and the correct ones are accepted in an assignment.
+- **Breaking: two methods of one class that differ only on paper are refused** ("already defined or
+  overloaded"): their parameters are the same once type parameters are replaced by their bounds and class
+  names are written in full, such as `Mx<T>(x : T)` beside `Mx(x : Base)`. As a library such a class failed
+  to load, and from source a call through a base class or a function reference reached the wrong method.
+- **Compiler:** a child's method stands in place of a parent's method with the same parameters when called from
+  source, as it already did from a library. A method may implement a virtual one whose type-parameter bounds
+  are written in another order.
+- **Compiler:** a private method the caller cannot reach no longer takes a call that a reachable overload
+  accepts, and an enum, or anything that is not a class, no longer meets a class or interface bound of a
+  method's type parameter.
+- **Compiler:** a method that needs an instance no longer takes a call made where there is none (in a function,
+  on a class name, in a lambda) when a function overload accepts the call; a program class's generic method
+  no longer hides a closer method of the library class it derives from; and type arguments written after a
+  call are checked against the arguments at every depth.
+- **Breaking:** a function reference can no longer name a function that has type parameters of its own by writing
+  their bounds; such a reference could call a method the value does not have.
+- **Compiler:** a call on a value whose type parameter has several bounds chooses the nearest method among all of
+  them, whatever order they are written in; a private method that only this instance may call no longer hides a
+  public overload on another one; a type parameter written with type arguments (`T<Dog>`) is refused in return
+  types, casts and written arguments too; and a call that boxes an argument for a library parent's method no
+  longer fails.
+- **Compiler:** a call on a value whose type parameter has several bounds calls the method chosen among all of
+  them; a method may implement a virtual one that returns a function with a narrower result or wider
+  parameters, as a function value may be assigned; a private overload in a child no longer hides a public
+  method of its library parent from outside; a reference to a library function whose type parameter is in
+  neither its parameters nor its return is refused; and type arguments after a call that returns an enum are
+  refused (with a library enum this crashed the compiler).
+- **Compiler:** an override returning its own type parameter under a different class than the virtual method's
+  is refused (it compiled and failed to load), and a wrong number of type arguments written after a library
+  method's call is an error instead of a compiler crash.
+- **Compiler: a function reference's written type is checked in full.** Where it is a function returning a
+  function, its parameters, return, type arguments and array dimensions must match the method's.
+- **Compiler:** a written type after a call returning an array of the method's type parameter is accepted
+  again, and an override can no longer return an array of a different class than the virtual method declares.
+- **Compiler: overloads taking arrays of unrelated classes are told apart**, and a tie where no first argument
+  fits exactly goes to the non-generic or exact one. An override may return `Source<T>` for `Source<Animal>`
+  where `T : Animal` and the class is covariant. A wrong number of type arguments written after a call is
+  an error for a program's methods, and an indexed `Char` or `Byte` in a JSON literal is refused.
+- **Compiler: overload choice.** An overload refused for its type arguments no longer hides another that
+  takes the call (nor does an overload refused for any other reason, so the order of declaration no
+  longer matters); where none fits the first argument exactly, the one that fits every argument at least as
+  well as the others is chosen; and a boxed argument no longer makes a generic and a non-generic overload
+  ambiguous. An override's return may vary only where every enclosing class lets it (`out`, reversed by `in`).
+- **Compiler: generic calls no longer confuse a caller's type parameter names with the callee's.** A method
+  could be given the wrong object. Chains on library generic classes, `Vector->Map` among them, keep their
+  type arguments; function types with array parameters keep their dimension; a lambda may be written with a
+  method's type parameters; and bounds are checked for `New[n]`, `As` and `TypeOf`.
+- **A `function` cannot use its class's type parameter.** Give it its own. `Vector->Zip` and `Map->Dict` /
+  `Hash->Dict` now do, so write `Vector->Zip(a, b)` or `Zip(a, b)<Pair<String, String>>`: the old
+  `Zip(a, b)<String>` no longer compiles.
 - **Compiler:** `Parent(...)` inside a `function` is now a compile error. Before, the program compiled and was refused when it loaded.
 - **Every `.obe` and `.obl` has to be compiled again: the file format changed.** The declaration of an object, an array of objects and a function value now records its class or function type, and so does what a method returns; a generic class is recorded with its type arguments. A file of an earlier build is refused with `File layout mismatch`, as a file of an earlier release always was. Files grow by about 2%. The loader holds each value to its declaration (see Security).
 - **Compiler: a call through an instance variable in a `function` is a compile error** (`function : F() ~ Int { return @step(1); }`, "Cannot reference an instance variable from this context"), as any other use of one there was. It compiled, and read whatever instance the caller had.
@@ -180,6 +296,67 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **A `String` keeps what follows a NUL.** `SubString`, `Split(String)`, `Lines`, `ToUpper`, `ToLower`,
+  `Reverse`, `TrimChars`, the pad and justify methods, `Clone`, `Copy`, the copy constructor and
+  `ToByteArray` stopped at the first NUL, so `ReplaceAll` and map keys did too. A string made from a
+  `Char` or `Byte` buffer still ends at the buffer's first NUL.
+- **`WriteString` writes the whole string.** To a file, pipe or socket it wrote only what came before the
+  first NUL.
+- `WriteBuffer` with a `Char` array ends at the first zero everywhere. To a file, pipe or TLS socket it
+  did so on Windows only, and on Linux and macOS wrote past it; use a `Byte` array to write zeros.
+- `String->Append` and `String->New` with a range that runs past a `Char` array added that many NULs;
+  they now add nothing.
+- **A string literal may hold a NUL.** On Windows a program with one did not load ("literal copy larger than
+  its literal"), and on Linux and macOS the `String` ended at the NUL.
+- **`Print`, `PrintLine`, `Error` and `ErrorLine` of a `String` write all of it**, past a NUL. `StartsWith`
+  and `EndsWith` find a NUL at either end.
+- **`Runtime->Copy` refuses a range outside its arrays.** On Windows it checked with 32-bit numbers: an offset
+  of 2^31 - 1 read far outside the array and crashed the VM, and one of 2^32 copied from the start.
+  `String->Append` with a range outside its array now adds nothing; with a `Byte` array it appended what it
+  could first.
+- **Generic types keep their rules.** These compiled, and several ran with one class passed off as another; each
+  is now refused: a wrong type argument to a function held in a variable; a bound or argument count broken
+  inside another type argument, a return or a function type; `Vector<Src<Dog>>` as `Vector<Src<Animal>>`;
+  `Src<Cell<Dog>>` as `Src<Cell<Animal>>`; one type parameter used as another, or a class used as one, inside
+  a generic class or method (`Fill<A, B>` could put a `Cat` into a `Vector<Dog>`); arrays of distinct type
+  parameters; type arguments written after a call that disagree with what it returns; and an unknown return
+  class in `() ~ Nope`.
+- **Valid generic programs that were refused now compile:** a call to a method of a second bound
+  (`<T : Named & Aged>`), an `out` or `in` class in an assignment, a `Cell<Dog>` returned by a function held
+  in a variable, a function type whose first type argument is itself generic (`Pair<Vector<String>, String>`),
+  and a library's function type whose type parameters are given each other's names. Also: a method of a generic
+  object reached with `?->`; a generic method of a generic class declared in the program; a generic function
+  given a lambda over its own type parameter; `<T, Other>` written inside `G<T>`; two overloads that differ
+  only in a type argument; and a safe assignment between function types that hold `in` classes.
+- **A program with classes named `H`, `K` or `V`** could pass one where a library's type parameter stands, and
+  the program then would not load. It is now a compile error.
+- **A getter, setter or cast inlined through a type parameter** made a program that would not load at `-opt s1`
+  and above.
+- **A type parameter with two bounds** (`T : Named & Aged`) can be used as either of them. A method's type
+  parameter may have several too; a second was silently dropped.
+- **Appending to a `String` made from an empty array no longer fails** with an index out of bounds.
+- **Limits on data saved by an earlier release.** It does not say which platform wrote it, so a `String` with a
+  character above U+FFFF saved on Linux or macOS still reads a character short on Windows, and one saved on
+  Windows with other text past its end can still show a character of it on Linux or macOS. A restored
+  `String`'s capacity is that of the text that was saved, not the room it had reserved.
+- **A `String` holding a zero is printed whole**, padded by `Console->SetWidth` as any other is.
+- **A saved `String` holding a character above U+FFFF reads whole on another platform.** Its capacity
+  and length are now saved as counts of characters, not of array elements, of which such a character is
+  two on Windows. An earlier release reading new data with one gets the `String` a character short.
+- **A `String` saved by an earlier release can be appended to again.** Its array was saved only up to the first
+  zero but its capacity whole, so appending ran past the array, and one holding a NUL printed nothing.
+- **A serialized `String` or `Char[]` comes back whole.** The serializer stopped at the first zero: a `String`
+  holding a NUL came back with a one-character array, and one with room to spare came back with none, so
+  appending to it ran past the array.
+- **A call chained onto a cast** (`b->As(Cell<Dog>)->Get()->Bark()`) did not compile; a lambda argument is
+  matched across two bounds; `f()<String>` through a function value is checked like a named call; a `select`
+  label holding a NUL matches; and several generic type errors name the right class and are reported once.
+- **A lambda or function reference fits a function type with a type argument**, such as
+  `(Vector<Thing>) ~ Thing` or `(Map<String, Vector<Thing>>, Int) ~ Int`. None did: the compiler left the
+  type arguments out of the function type, so the function was reported undefined. It holds for a
+  library's function types and for a generic class's own parameter. A function with other type arguments
+  is refused, also when assigned to a variable of function type: `(Int) ~ Vector<Thing>` used to accept a
+  function returning `Vector<Odd>`.
 - **A library method's generic types keep their full names.** A program using two libraries with a class
   of the same short name, such as `ToolCall`, could compile and then fail to load.
 - **Across libraries:** an alias with a type argument can be used from another library, a function
@@ -559,8 +736,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Known limitations of the compiler
 
-- No lambda or function reference satisfies a function type whose parameter has a type argument, such as
-  `(Vector<Thing>) ~ Thing`.
+- A cast to a generic class checks the class only: `b->As(Cell<Cat>)` succeeds on a `Cell<Dog>`, and so does
+  assigning a `Base` that holds one to a `Cell<Cat>`. A cast to a type parameter, `value->As(T)`, is not
+  checked when it runs.
+- A class named like another generic class's type parameter (a class `A` beside `Duo<A, B>`) is an error.
 - `??` on a plain `Int`, `Float`, `Bool` or enum value, with no `?->` before it, takes the default when the value is 0 or false.
 - A cast of a `Bool` to `Int`, `Char` or `Byte` is accepted on the result of a chained call and of a `??`, and refused elsewhere; one of an enum value to `Bool` is accepted on a variable and refused on a call's result.
 - The condition of a `?:` may be an `Int` or an object as well as a `Bool`.

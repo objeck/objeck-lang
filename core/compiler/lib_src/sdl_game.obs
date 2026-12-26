@@ -1590,7 +1590,7 @@ bundle Game.Framework {
 		@return image sprite
 		~#
 		method : public : GetImageSprite(name : String) ~ ImageSprite {
-			return @image_sprites_dict->Find(name)<String>;
+			return @image_sprites_dict->Find(name);
 		}
 
 		#~
@@ -1599,7 +1599,7 @@ bundle Game.Framework {
 		@return rectangle
 		~#
 		method : public : GetRectangle(name : String) ~ Rectangle {
-			return @rectangles_dict->Find(name)<String>;
+			return @rectangles_dict->Find(name);
 		}
 
 		#~
@@ -1608,7 +1608,7 @@ bundle Game.Framework {
 		@return text sprite
 		~#
 		method : public : GetTextSprite(name : String) ~ TextSprite {
-			return @text_sprites_dict->Find(name)<String>;
+			return @text_sprites_dict->Find(name);
 		}
 
 		#~
@@ -1617,7 +1617,7 @@ bundle Game.Framework {
 		@return color
 		~#
 		method : public : GetColor(name : String) ~ Color {
-			return @colors_dict->Find(name)<String>;
+			return @colors_dict->Find(name);
 		}
 
 		#~
@@ -1626,7 +1626,7 @@ bundle Game.Framework {
 		@return font
 		~#
 		method : public : GetFont(name : String) ~ Font {
-			return @fonts_dict->Find(name)<String>;
+			return @fonts_dict->Find(name);
 		}
 
 		#~
@@ -1635,7 +1635,7 @@ bundle Game.Framework {
 		@return mix chunk
 		~#
 		method : public : GetMixChunk(name : String) ~ MixChunk {
-			return @chunks_dict->Find(name)<String>;
+			return @chunks_dict->Find(name);
 		}
 
 		#~

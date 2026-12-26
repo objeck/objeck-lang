@@ -5435,7 +5435,8 @@ each(i : cities) {
 			@pos := 0;
 
 			if(string <> Nil) {
-				Append(string->ToCharArray());
+				# Append(String) copies all of it; Append(Char[]) would stop at a NUL
+				Append(string);
 			};
 		}
 
@@ -5528,14 +5529,14 @@ each(i : cities) {
 			@string := Char->New[@max];
 			@pos := 0;
 
-			Append(bytes->ToUnicode());
+			AppendDecoded(bytes, 0, bytes->Size());
 		}
 
 		#~
-		Copy constructor
-		@param bytes array to be copied
-		@param offset offset array index offset
-		@param length number of characters to copy
+		Constructor from a range of UTF-8 bytes; every byte of the range is decoded, zeros too
+		@param bytes array to be decoded
+		@param offset first byte of the range
+		@param length number of bytes
 		~#
 		New(bytes : Byte[], offset : Int, length : Int) {
 			Parent();
@@ -5544,7 +5545,44 @@ each(i : cities) {
 			@string := Char->New[@max];
 			@pos := 0;
 
-			Append(bytes->ToUnicode(), offset, length);
+			# a range that is not inside the array adds nothing
+			if(offset > -1 & length > 0) {
+				if(offset <= bytes->Size() - length) {
+					AppendDecoded(bytes, offset, length);
+				};
+			};
+		}
+
+		#
+		# Appends UTF-8 bytes, all of them. The conversion to text ends at a zero byte,
+		# so the runs between zeros are converted one at a time and the zeros put back.
+		#
+		method : AppendDecoded(bytes : Byte[], offset : Int, length : Int) ~ Nil {
+			stop := offset + length;
+			start := offset;
+			for(i := offset; i <= stop; i += 1;) {
+				zero := false;
+				if(i < stop) {
+					zero := bytes[i]->As(Int) = 0;
+				};
+
+				if(zero | i = stop) {
+					if(start = 0 & i = bytes->Size()) {
+						# the whole array, with no zero in it
+						Append(bytes->ToUnicode());
+					}
+					else if(i > start) {
+						part := Byte->New[i - start];
+						Runtime->Copy(part, 0, bytes, start, i - start);
+						Append(part->ToUnicode());
+					};
+
+					if(zero) {
+						Append(0->As(Char));
+					};
+					start := i + 1;
+				};
+			};
 		}
 
 		#~
@@ -5675,11 +5713,45 @@ each(i : cities) {
 		@return byte array
 		~#
 		method : public : native : ToByteArray() ~ Byte[] {
+			# The conversion reads the buffer up to a NUL, so it can take the whole buffer only when
+			# the string holds none and one follows its last character
+			if(Find('\0') >= 0 | (@pos < @string->Size() & @string[@pos] <> '\0')) {
+				return ToByteArrayByPiece();
+			};
+
 			bytes := @string->ToBytes(); #  Unicode conversion
 			out := Byte->New[bytes->Size()];
 			Byte->Copy(out, 0, bytes, 0, bytes->Size());
 
 			return out;
+		}
+
+		# Converts the characters between the NULs, and leaves a zero byte for each NUL
+		method : private : ToByteArrayByPiece() ~ Byte[] {
+			# no character takes more than 4 bytes
+			out := Byte->New[@pos * 4];
+			size := 0;
+			start := 0;
+			for(i := 0; i <= @pos; i += 1;) {
+				if(i = @pos | (i < @pos & @string[i] = '\0')) {
+					length := i - start;
+					if(length > 0) {
+						piece := Char->New[length];
+						Runtime->Copy(piece, 0, @string, start, length);
+						bytes := piece->ToBytes();
+						Byte->Copy(out, size, bytes, 0, bytes->Size());
+						size += bytes->Size();
+					};
+					if(i < @pos) {
+						size += 1;
+					};
+					start := i + 1;
+				};
+			};
+
+			result := Byte->New[size];
+			Byte->Copy(result, 0, out, 0, size);
+			return result;
 		}
 
 		#~
@@ -5773,7 +5845,9 @@ each(i : cities) {
 		@param length number of characters to copy
 		~#
 		method : public : native : Append(array : Char[], offset : Int, length : Int) ~ Nil {
-			if(offset < 0 | length <= 0) {
+			# a range that is not inside the array adds nothing; checked first, so that
+			# a huge length neither grows the string nor copies the part that fits
+			if(offset < 0 | length <= 0 | offset > array->Size() - length) {
 				return;
 			};
 			max := @pos + length;
@@ -5783,8 +5857,10 @@ each(i : cities) {
 				Runtime->Copy(temp, 0, @string, 0, @string->Size());
 				@string := temp;
 			};
-			Runtime->Copy(@string, @pos, array, offset, length);
-			@pos += length;
+			# a range outside the array copies nothing, and must not lengthen the string
+			if(Runtime->Copy(@string, @pos, array, offset, length)) {
+				@pos += length;
+			};
 		}
 
 		#~
@@ -5814,7 +5890,9 @@ each(i : cities) {
 		@param length number of bytes to copy
 		~#
 		method : public : native : Append(array : Byte[], offset : Int, length : Int) ~ Nil {
-			if(offset < 0 | length <= 0) {
+			# a range that is not inside the array adds nothing; checked first, so that
+			# a huge length neither grows the string nor copies the part that fits
+			if(offset < 0 | length <= 0 | offset > array->Size() - length) {
 				return;
 			};
 			max := @pos + length;
@@ -5857,6 +5935,10 @@ each(i : cities) {
 			if(@pos >= @max) {
 				# expand string
 				@max += @pos << 1;
+				# a String made of an empty array has no capacity to double
+				if(@max <= @pos) {
+					@max := @pos + 8;
+				};
 				temp := Char->New[@max];
 				# copy elements
 				Runtime->Copy(temp, 0, @string, 0, @string->Size());
@@ -6454,7 +6536,7 @@ each(i : cities) {
 		method : public : ReplaceAll(find : String, replace : String) ~ String {
 			find_size := find->Size();
 			if(find_size = 0) {
-				return String->New(@string);
+				return String->New(@string, 0, @pos);
 			};
 			buf := String->New(@pos);
 			offset := 0;
@@ -6774,11 +6856,11 @@ each(i : cities) {
 			value : String;
 			if(is_left) {
 				value := String->New(padding);
-				value->Append(@string);
+				value->Append(@string, 0, @pos);
 
 			}
 			else {
-				value := String->New(@string);
+				value := String->New(@string, 0, @pos);
 				value->Append(padding);
 			};
 
@@ -6798,7 +6880,7 @@ each(i : cities) {
 				return Pad(' ', width - @pos, <>is_left);
 			};
 
-			return String->New(@string);
+			return String->New(@string, 0, @pos);
 		}
 
 		#~
@@ -6821,7 +6903,7 @@ each(i : cities) {
 				return "";
 			};
 			if(@pos <= max) {
-				return String->New(@string);
+				return String->New(@string, 0, @pos);
 			};
 			suffix_len := 0;
 			if(suffix <> Nil) {
@@ -6856,7 +6938,7 @@ each(i : cities) {
 		~#
 		method : public : PadTo(width : Int, ch : Char, is_left : Bool) ~ String {
 			if(@pos >= width) {
-				return String->New(@string);
+				return String->New(@string, 0, @pos);
 			};
 
 			# zero padding goes after a sign: "{$n:06}" of -42 is "-00042", not
@@ -7176,7 +7258,7 @@ each(i : cities) {
 		```
 		~#
 		method : public : StartsWith(char : Char) ~ Bool {
-			return char <> '\0' & Get(0) = char;
+			return @pos > 0 & Get(0) = char;
 		}
 
 		#~
@@ -7190,7 +7272,7 @@ each(i : cities) {
 		```
 		~#
 		method : public : EndsWith(char : Char) ~ Bool {
-			return char <> '\0' & Get(@pos - 1) = char;
+			return @pos > 0 & Get(@pos - 1) = char;
 		}
 
 		#~
@@ -7292,6 +7374,18 @@ each(i : cities) {
 			return true;
 		}
 
+		# A String over this array, taking its first 'length' characters as the text, zeros
+		# included: New(array, false) would stop at the first one
+		function : OverArray(array : Char[], length : Int) ~ String {
+			text := String->New(array, false);
+			text->KeepLength(length);
+			return text;
+		}
+
+		method : KeepLength(length : Int) ~ Nil {
+			@pos := length;
+		}
+
 		#~
 		Reverses a string
 		@return reversed string
@@ -7308,7 +7402,7 @@ each(i : cities) {
 				j -= 1;	i += 1;
 			};
 
-			return String->New(temp, false);
+			return OverArray(temp, @pos);
 		}
 
 		#~
@@ -7412,7 +7506,7 @@ each(i : cities) {
 		~#
 		method : public : TrimChars(chars : String) ~ String {
 			if(chars = Nil | chars->IsEmpty() | @pos = 0) {
-				return String->New(@string);
+				return String->New(@string, 0, @pos);
 			};
 			start := 0;
 			while(start < @pos & chars->Has(@string[start])) {
@@ -7746,7 +7840,7 @@ each(i : cities) {
 		~#
 		method : public : Center(width : Int, ch : Char) ~ String {
 			if(@pos >= width) {
-				return String->New(@string);
+				return String->New(@string, 0, @pos);
 			};
 
 			padding := width - @pos;
@@ -7756,7 +7850,7 @@ each(i : cities) {
 			each(i : left) {
 				centered->Append(ch);
 			};
-			centered->Append(@string);
+			centered->Append(@string, 0, @pos);
 			each(i : right) {
 				centered->Append(ch);
 			};
@@ -7854,7 +7948,7 @@ each(i : cities) {
 				array[i] := c;
 			};
 
-			return String->New(array, false);
+			return OverArray(array, @pos);
 		}
 
 		#~
@@ -7875,7 +7969,7 @@ each(i : cities) {
 				array[i] := c;
 			};
 
-			return String->New(array, false);
+			return OverArray(array, @pos);
 		}
 
 		#~
@@ -7920,12 +8014,13 @@ each(i : cities) {
 				return String->New();
 			};
 
+			# copies exactly this range: the string may hold a NUL
 			array := Char->New[length];
 			if(<>Runtime->Copy(array, 0, @string, offset, length)) {
 				return Nil;
 			};
 
-			return String->New(array, false);
+			return OverArray(array, length);
 		}
 
 		#~
@@ -8060,7 +8155,7 @@ each(i : cities) {
 		@return cloned the object instance
 		~#
 		method : public : Clone() ~ System.String {
-			return String->New(@string);
+			return String->New(@string, 0, @pos);
 		}
 
 		#~
@@ -8068,7 +8163,7 @@ each(i : cities) {
 		@return new string instance
 		~#
 		method : public : Copy() ~ String {
-			return String->New(@string);
+			return String->New(@string, 0, @pos);
 		}
 
 		#~
@@ -8093,29 +8188,75 @@ each(i : cities) {
 		Print a string
 		~#
 		method : public : Print() ~ Nil {
-			@string->Print();
+			if(IsText()) {
+				@string->Print();
+			}
+			else {
+				PrintPadded(-1, @pos, @string);
+			};
 		}
 
 		#~
 		Print a string with a newline
 		~#
 		method : public : PrintLine() ~ Nil {
-			@string->PrintLine();
+			if(IsText()) {
+				@string->PrintLine();
+			}
+			else {
+				PrintPadded(-1, @pos, @string);
+				'\n'->Print();
+			};
 		}
 
 		#~
 		Print an error string
 		~#
 		method : public : Error() ~ Nil {
-			@string->Error();
+			if(IsText()) {
+				@string->Error();
+			}
+			else {
+				System.IO.Console->WriteErrorBuffer(0, @pos, @string);
+			};
 		}
 
 		#~
 		Print an error string with a newline
 		~#
 		method : public : ErrorLine() ~ Nil {
-			@string->ErrorLine();
+			if(IsText()) {
+				@string->ErrorLine();
+			}
+			else {
+				System.IO.Console->WriteErrorBuffer(0, @pos, @string);
+				'\n'->Error();
+			};
 		}
+		# the buffer by its length, padded as a printed string is
+		function : PrintPadded(offset : Int, num : Int, buffer : Char[]) ~ Int {
+			STD_OUT_CHAR_ARY_LEN;
+		}
+
+		#
+		# Whether the buffer reads as the string does: its first zero is where the
+		# string ends. Otherwise the string holds a zero, or characters follow its
+		# end, and it is printed by its length.
+		#
+		method : IsText() ~ Bool {
+			for(i := 0; i < @pos; i += 1;) {
+				if(@string[i] = '\0') {
+					return false;
+				};
+			};
+
+			if(@pos < @string->Size()) {
+				return @string[@pos] = '\0';
+			};
+
+			return true;
+		}
+
 	}
 
 	#~
@@ -9878,6 +10019,11 @@ bundle System.IO {
 		@return number of byte written
 		~#
 		function : public : WriteBuffer(offset : Int, num : Int, buffer : Char[]) ~ Int {
+			# -1 is how String asks the VM for a padded write
+			if(offset < 0) {
+				return -1;
+			};
+
 			STD_OUT_CHAR_ARY_LEN;
 		}
 

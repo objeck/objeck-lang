@@ -12,8 +12,11 @@ class Test {
 	function : Main(a : String[]) ~ Nil {
 		foo := Map->New()<String, Vector<Foo>>;
 		fie := foo->GetValues()<Vector<Foo>>;
-		each(fum in fie) {
-			fum->Bar()->PrintLine();
+		# (the values are a vector of vectors: each value is a Vector<Foo>)
+		each(fums in fie) {
+			each(fum in fums) {
+				fum->Bar()->PrintLine();
+			};
 		};
 	}
 }

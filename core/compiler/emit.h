@@ -617,6 +617,16 @@ namespace backend {
       generic_marks = m;
     }
 
+    // whether the method casts a value to a type parameter (the 'x' mark)
+    bool HasParameterCast() const {
+      for(size_t i = 0; i < generic_marks.size(); ++i) {
+        if(generic_marks[i].first == L"x") {
+          return true;
+        }
+      }
+      return false;
+    }
+
     // The class, or the function type, of what the method returns: as a declaration
     // names it (IntermediateDeclaration::GetTypeName), or RETURNS_ENUM
     void SetReturnTypeName(const std::wstring &n) {

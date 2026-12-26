@@ -1212,6 +1212,46 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python check_lib_cross_library.py "%BIN%"
 
+    - name: function types with type arguments take lambdas and references (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_lib_function_type_args.py "%BIN%"
+
+    # The rules for generic types, each from both sides: the program that keeps
+    # it runs in three modes, and each program that breaks it is refused with
+    # its error. The classes are declared in source and again in a library.
+    - name: generic types keep their rules, from source and from a library (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_lib_generic_rules.py "%BIN%"
+
+    # A character past U+FFFF is two characters of a String on Windows and one
+    # elsewhere, and a literal's array was sized in the compiler's characters.
+    # The file the other kind of machine writes is made here and run.
+    - name: a literal past U+FFFF reads the same from either character width (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_literal_char_width.py "%BIN%"
+
+    # Print and PrintLine of a String stopped at its first NUL, and a library's
+    # literal with one was cut where the linker read it again.
+    - name: a NUL reaches standard output, error and through a library (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_string_nul_output.py "%BIN%"
+
     # A primitive is boxed and a holder unboxed to fit a parameter, and the method
     # that fits best is called. A library's methods are matched and ranked by the
     # analyzer's library path, from the signatures in the .obl; this builds a library

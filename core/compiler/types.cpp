@@ -252,6 +252,13 @@ std::vector<frontend::Type*> TypeParser::ParseGenerics(size_t &index, const std:
 
     if(index < generic_str.size() && generic_str[index] == L'<') {
       type->SetGenerics(ParseGenerics(index, generic_str));
+      // The nested list stops ON its own '>', as this one does for its caller.
+      // Left there, it read as THIS list's end: 'Duo<Vector<String>|String>'
+      // lost every argument after a nested one, and what followed the type was
+      // parsed from inside it ("Undefined class or enum: 'lection.Vector'").
+      if(index < generic_str.size() && generic_str[index] == L'>') {
+        index++;
+      }
     }
     generic_types.push_back(type);
   }

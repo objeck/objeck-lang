@@ -1,0 +1,192 @@
+#~
+A serialized String or Char[] comes back whole
+
+The serializer wrote a Char array as a C string, up to its first zero, and the reader
+stopped there too. A String holding a NUL came back with a one-character array and a
+length of three, and a String with room to spare came back with no room, so that
+appending to it ran past the array.
+~#
+use System.IO;
+
+class Named {
+	@name : String;
+	@after : Int;
+
+	New(name : String, after : Int) {
+		@name := name;
+		@after := after;
+	}
+
+	method : public : GetName() ~ String { return @name; }
+	method : public : GetAfter() ~ Int { return @after; }
+}
+
+class Marked from String {
+	@mark : Int;
+
+	New(text : String, mark : Int) {
+		Parent(text);
+		@mark := mark;
+	}
+
+	method : public : Mark() ~ Int {
+		return @mark;
+	}
+}
+
+class SerializeStringNul {
+	@failed : static : Int;
+
+	function : Check(what : String, ok : Bool) ~ Nil {
+		if(<>ok) {
+			"  FAIL: {$what}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Text() ~ String {
+		nul := 0->As(Char);
+		text := String->New("ab");
+		text->Append(nul);
+		text->Append("cd");
+		text->Append(nul);
+		text->Append('é');
+		return text;
+	}
+
+	function : Same(left : String, right : String) ~ Bool {
+		if(left->Size() <> right->Size()) {
+			return false;
+		};
+		for(i := 0; i < left->Size(); i += 1;) {
+			if(left->Get(i) <> right->Get(i)) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		chars := Char->New[5];
+		chars[0] := 'a';
+		chars[2] := 'é';
+		chars[4] := 'z';
+
+		short := String->New();
+		short->Append("hi");
+
+		writer := Serializer->New();
+		writer->Write(Text()->As(Base));
+		writer->Write(11);
+		writer->Write(chars);
+		writer->Write(22);
+		writer->Write(short->As(Base));
+		writer->Write(Named->New(Text(), 33)->As(Base));
+		writer->Write(""->As(Base));
+		writer->Write(44);
+		writer->Write(String->New("😀B")->As(Base));
+		writer->Write(String->New("abc"->ToCharArray(), false)->As(Base));
+		writer->Write(55);
+		writer->Write(String->New(Char->New[0], false)->As(Base));
+		writer->Write(66);
+		writer->Write(Marked->New("😀B", 77)->As(Base));
+		writer->Write(88);
+
+		reader := Deserializer->New(writer->Serialize());
+		text := reader->ReadObject()->As(String);
+		Check("a String with NULs", Same(text, Text()));
+		Check("the Int after it", reader->ReadInt() = 11);
+		read := reader->ReadCharArray();
+		Check("a Char[] keeps its size", read->Size() = 5);
+		whole := read->Size() = 5;
+		for(i := 0; whole & i < 5; i += 1;) {
+			whole := read[i] = chars[i];
+		};
+		Check("and every element", whole);
+		Check("the Int after it", reader->ReadInt() = 22);
+
+		grown := reader->ReadObject()->As(String);
+		Check("a restored String keeps its room", grown->Capacity() = 8);
+		for(i := 0; i < 20; i += 1;) {
+			grown->Append('!');
+		};
+		Check("a restored String grows", grown->Size() = 22 & grown->StartsWith("hi!!") & grown->Get(21) = '!');
+
+		named := reader->ReadObject()->As(Named);
+		Check("a String field", Same(named->GetName(), Text()) & named->GetAfter() = 33);
+		empty := reader->ReadObject()->As(String);
+		Check("an empty String", empty->Size() = 0);
+		Check("the Int at the end", reader->ReadInt() = 44);
+		wide := reader->ReadObject()->As(String);
+		Check("a character above U+FFFF", Same(wide, String->New("😀B")));
+		exact := reader->ReadObject()->As(String);
+		Check("a String with no room to spare keeps its capacity", exact->Size() = 3 & exact->Capacity() = 3);
+		exact->Append('d');
+		Check("and grows", exact->Equals("abcd"));
+		Check("the Int after them", reader->ReadInt() = 55);
+		bare := reader->ReadObject()->As(String);
+		Check("an empty String with no room keeps none", bare->Size() = 0 & bare->Capacity() = 0);
+		for(i := 0; i < 20; i += 1;) {
+			bare->Append('a');
+		};
+		Check("and grows from nothing", bare->Size() = 20 & bare->Get(19) = 'a');
+		Check("the Int after it", reader->ReadInt() = 66);
+		marked := reader->ReadObject()->As(Marked);
+		Check("a subclass of String", Same(marked, String->New("😀B")) & marked->Mark() = 77);
+		Check("the Int at the very end", reader->ReadInt() = 88);
+
+		# the same bytes on every platform: a writer that saved its own platform's counts
+		# for a character above U+FFFF shows here, where a round trip would not
+		one := Serializer->New();
+		one->Write(String->New("😀B"->ToCharArray(), false)->As(Base));
+		got := one->Serialize();
+		want := Byte->New[52];
+		want[0] := 120; want[1] := 1; want[2] := 99; want[3] := 228; want[4] := 101; want[5] := 128;
+		want[6] := 128; want[7] := 224; want[8] := 202; want[9] := 226; want[10] := 146; want[11] := 212;
+		want[12] := 92; want[13] := 189; want[14] := 224; want[15] := 146; want[16] := 162; want[17] := 204;
+		want[18] := 188; want[19] := 244; want[20] := 255; want[21] := 80; want[22] := 192; want[23] := 248;
+		want[24] := 15; want[25] := 202; want[26] := 96; want[27] := 133; want[28] := 170; want[29] := 98;
+		want[30] := 132; want[31] := 210; want[32] := 48; want[33] := 254; want[34] := 135; want[35] := 249;
+		want[36] := 51; want[37] := 26; want[38] := 156; want[39] := 152; want[40] := 160; want[41] := 130;
+		want[42] := 48; want[43] := 26; want[44] := 202; want[45] := 133; want[46] := 83; want[47] := 0;
+		want[48] := 130; want[49] := 178; want[50] := 24; want[51] := 33;
+		same_bytes := got->Size() = want->Size();
+		if(same_bytes) {
+			each(i : want) {
+				if(got[i] <> want[i]) {
+					same_bytes := false;
+				};
+			};
+		};
+		Check("saved counts are the same on every platform", same_bytes);
+
+		# half of a surrogate pair is one character on its own, and what follows it stays
+		half := String->New();
+		half->Append(0xD800->As(Char));
+		half->Append('X');
+		half->Append("YZ");
+		two := Serializer->New();
+		two->Write(half->As(Base));
+		two->Write(12);
+		halves := Deserializer->New(two->Serialize());
+		back := halves->ReadObject()->As(String);
+		# where a Char is a UTF-16 unit, as on Windows, a lone half is replaced and the rest
+		# stays; elsewhere text cannot hold it and the whole stretch is dropped
+		probe := Char->New[1];
+		probe[0] := 0x10000->As(Char);
+		if(probe[0]->As(Int) <> 0x10000) {
+			Check("half a pair keeps what follows",
+				back->Size() = 4 & back->Get(1) = 'X' & back->Get(3) = 'Z');
+		}
+		else {
+			Check("half a pair is dropped whole", back->Size() = 0);
+		};
+		Check("the Int after the half", halves->ReadInt() = 12);
+
+		if(@failed > 0) {
+			"FAIL: serialize_string_nul"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: serialize_string_nul"->PrintLine();
+	}
+}

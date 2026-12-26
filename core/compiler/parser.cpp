@@ -2473,14 +2473,37 @@ Method* Parser::ParseMethod(bool is_function, bool virtual_requried, int depth)
     NextToken();
 
     // 'Max<T : Compare>(...)': the method's own type parameters (#1242). Each is
-    // erased to its first bound, or System.Base, as the method is parsed.
+    // erased to its first bound, or System.Base, as the method is parsed; the
+    // bounds after the first are kept beside it, for the calls that must meet
+    // them and for the methods of theirs called in the body.
     method_generic_bounds.clear();
+    method_generic_more_bounds.clear();
+    method_bound_arguments.clear();
     if(Match(TOKEN_LES)) {
       std::vector<Class*> generic_params = ParseGenericClasses(L"", depth + 1);
       for(size_t i = 0; i < generic_params.size(); ++i) {
         Class* generic_param = generic_params[i];
         Type* bound = generic_param->GetGenericInterface();
+        // 'T : A & B': every bound after the first
+        const std::vector<Type*> all_bounds = generic_param->GetAllGenericInterfaces();
+        std::vector<std::wstring> more_bounds;
+        for(size_t j = 1; j < all_bounds.size(); ++j) {
+          more_bounds.push_back(all_bounds[j]->GetName());
+        }
+        // nor has it a variance (a method is not a type), and a name stands once
+        if(generic_param->GetVariance() != GENERIC_INVARIANT) {
+          ProcessError(L"'out' and 'in' are for a class's type parameters: '" + generic_param->GetName() + L"' is a method's");
+        }
+        if(method_generic_bounds.find(generic_param->GetName()) != method_generic_bounds.end()) {
+          ProcessError(L"Type parameter '" + generic_param->GetName() + L"' is declared twice");
+        }
         method_generic_bounds[generic_param->GetName()] = bound ? bound->GetName() : L"System.Base";
+        method_generic_more_bounds[generic_param->GetName()] = more_bounds;
+        // (each with the parameter it bounds: 'F<T : Compare<U>, U>' passed for the F-bounded form)
+        for(size_t j = 0; j < generic_param->GetBoundArguments().size(); ++j) {
+          method_bound_arguments.push_back(std::make_pair(generic_param->GetName() + L":" + generic_param->GetBoundArguments()[j].first,
+                                                          generic_param->GetBoundArguments()[j].second));
+        }
       }
     }
   }
@@ -2492,7 +2515,12 @@ Method* Parser::ParseMethod(bool is_function, bool virtual_requried, int depth)
   Method* method = TreeFactory::Instance()->MakeMethod(file_name, line_num, line_pos, mid_line_num, mid_line_pos, method_name, method_type, is_function, is_native);
   for(std::map<std::wstring, std::wstring>::iterator generic = method_generic_bounds.begin(); generic != method_generic_bounds.end(); ++generic) {
     method->AddGenericName(generic->first);
+    std::vector<std::wstring> all_bounds = method_generic_more_bounds[generic->first];
+    all_bounds.insert(all_bounds.begin(), generic->second);
+    method->SetGenericBounds(generic->first, all_bounds);
   }
+  method->AddBoundArguments(method_bound_arguments);
+  method_bound_arguments.clear();
   current_method = method;
 
   // declarations
@@ -2577,6 +2605,7 @@ Method* Parser::ParseMethod(bool is_function, bool virtual_requried, int depth)
   symbol_table->PreviousParseScope(method->GetParsedName());
   current_method = nullptr;
   method_generic_bounds.clear();
+  method_generic_more_bounds.clear();
 
   return method;
 }
@@ -4344,12 +4373,26 @@ Variable* Parser::ParseVariable(IdentifierContext& context, int depth)
 /****************************
  * Parses generic types
  ****************************/
+/****************************
+ * '<Int>' or '<Int, ..' after a call: type arguments that name a basic type.
+ * Nothing else starts so (a comparison has a value after '<'), and read as
+ * one it ended in "Expected ';'" with no word about type arguments.
+ ****************************/
+bool Parser::PrimitiveTypeArgumentAhead()
+{
+  return Match(TOKEN_LES) &&
+    (Match(TOKEN_INT_ID, SECOND_INDEX) || Match(TOKEN_FLOAT_ID, SECOND_INDEX) || Match(TOKEN_BYTE_ID, SECOND_INDEX) ||
+     Match(TOKEN_CHAR_ID, SECOND_INDEX) || Match(TOKEN_BOOLEAN_ID, SECOND_INDEX)) &&
+    (Match(TOKEN_GTR, THIRD_INDEX) || Match(TOKEN_COMMA, THIRD_INDEX));
+}
+
 std::vector<Type*> Parser::ParseGenericTypes(int depth)
 {
   CheckDepth(depth);
   std::vector<Type*> generic_types;
 
   if(Match(TOKEN_LES)) {
+    OpenGenericList open_list(generic_open_lists);
     NextToken();
 
     while(!Match(TOKEN_GTR) && !Match(TOKEN_END_OF_STREAM)) {
@@ -4387,13 +4430,20 @@ std::vector<Type*> Parser::ParseGenericTypes(int depth)
         if(pending_generic_closes > 0) {
           pending_generic_closes--;
         }
-        else if(Match(TOKEN_SHR)) {
+        else if(Match(TOKEN_SHR) && generic_open_lists >= 2) {
           pending_generic_closes = 1;
           NextToken();
         }
-        else if(Match(TOKEN_SHR_UNSIGNED)) {
+        else if(Match(TOKEN_SHR_UNSIGNED) && generic_open_lists >= 3) {
           // three generics closed by one token, so two '>' remain owed
           pending_generic_closes = 2;
+          NextToken();
+        }
+        else if(Match(TOKEN_SHR) || Match(TOKEN_SHR_UNSIGNED)) {
+          // (more '>' than type argument lists are open: 'c : Cell<Dog>> := x'
+          // was read as 'Cell<Dog>', and the '>' left over forgotten)
+          pending_generic_closes = 0;
+          ProcessError(L"Unbalanced '>' after type arguments");
           NextToken();
         }
         else {
@@ -4424,6 +4474,7 @@ std::vector<Class*> Parser::ParseGenericClasses(const std::wstring &bundle_name,
   std::vector<Class*> generic_classes;
 
   if(Match(TOKEN_LES)) {
+    OpenGenericList open_list(generic_open_lists);
     NextToken();
 
     while(!Match(TOKEN_GTR) && !Match(TOKEN_END_OF_STREAM)) {
@@ -4471,8 +4522,9 @@ std::vector<Class*> Parser::ParseGenericClasses(const std::wstring &bundle_name,
         // type arguments. They are intentionally NOT retained — the constraint is
         // enforced against the bound's raw interface (consistent with erasure), and
         // keeping a self-referential argument would recurse during type resolution.
+        // (they are kept beside it, to be checked: 'T : Compare<NoSuchType>')
         if(Match(TOKEN_LES)) {
-          ParseGenericTypes(depth + 1);
+          klass->AddBoundArguments(interface_name, ParseGenericTypes(depth + 1));
         }
 
         // additional bounds for compound constraints: T : A & B & ...
@@ -4485,7 +4537,7 @@ std::vector<Class*> Parser::ParseGenericClasses(const std::wstring &bundle_name,
           klass->AddGenericInterface(extra_interface_name);
           NextToken();
           if(Match(TOKEN_LES)) {
-            ParseGenericTypes(depth + 1);  // F-bounded extra: consume, do not retain
+            klass->AddBoundArguments(extra_interface_name, ParseGenericTypes(depth + 1));  // F-bounded extra: kept to be checked
           }
         }
 
@@ -4513,13 +4565,20 @@ std::vector<Class*> Parser::ParseGenericClasses(const std::wstring &bundle_name,
         if(pending_generic_closes > 0) {
           pending_generic_closes--;
         }
-        else if(Match(TOKEN_SHR)) {
+        else if(Match(TOKEN_SHR) && generic_open_lists >= 2) {
           pending_generic_closes = 1;
           NextToken();
         }
-        else if(Match(TOKEN_SHR_UNSIGNED)) {
+        else if(Match(TOKEN_SHR_UNSIGNED) && generic_open_lists >= 3) {
           // three generics closed by one token, so two '>' remain owed
           pending_generic_closes = 2;
+          NextToken();
+        }
+        else if(Match(TOKEN_SHR) || Match(TOKEN_SHR_UNSIGNED)) {
+          // (more '>' than type argument lists are open: 'c : Cell<Dog>> := x'
+          // was read as 'Cell<Dog>', and the '>' left over forgotten)
+          pending_generic_closes = 0;
+          ProcessError(L"Unbalanced '>' after type arguments");
           NextToken();
         }
         else {
@@ -6097,9 +6156,9 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
           method_call->SetFunctionalReturn(func_rtrn);
         }
         // anonymous class
-        else if(Match(TOKEN_LES) && Match(TOKEN_IDENT, SECOND_INDEX) &&
+        else if(Match(TOKEN_LES) && ((Match(TOKEN_IDENT, SECOND_INDEX) &&
                 (Match(TOKEN_LES, THIRD_INDEX) || Match(TOKEN_GTR, THIRD_INDEX) ||
-                 Match(TOKEN_COMMA, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX))) {
+                 Match(TOKEN_COMMA, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX))) || PrimitiveTypeArgumentAhead())) {
           std::vector<Type*> generic_dclrs = ParseGenericTypes(depth);
           method_call->SetConcreteTypes(generic_dclrs);
         }
@@ -6126,6 +6185,9 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
         const std::wstring array_ident = method_generic != method_generic_bounds.end() ? method_generic->second : ident;
         method_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos,
                                                               GetLineNumber(), end_pos, NEW_ARRAY_CALL, array_ident, expressions);
+        if(method_generic != method_generic_bounds.end()) {
+          method_call->SetArrayTypeParameter(ident);
+        }
         method_call->SetMidLinePosition(new_mid_line_num, new_mid_line_pos);
         // array of generics
         if(Match(TOKEN_LES)) {
@@ -6241,9 +6303,9 @@ MethodCall* Parser::ParseMethodCall(IdentifierContext& context, int depth)
   }
 
   // generics
-  if(Match(TOKEN_LES) && Match(TOKEN_IDENT, SECOND_INDEX) &&
+  if(Match(TOKEN_LES) && ((Match(TOKEN_IDENT, SECOND_INDEX) &&
      (Match(TOKEN_LES, THIRD_INDEX) || Match(TOKEN_GTR, THIRD_INDEX) ||
-      Match(TOKEN_COMMA, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX))) {
+      Match(TOKEN_COMMA, THIRD_INDEX) || Match(TOKEN_PERIOD, THIRD_INDEX))) || PrimitiveTypeArgumentAhead())) {
     std::vector<Type*> generic_dclrs = ParseGenericTypes(depth);
     if(method_call) {
       method_call->SetConcreteTypes(generic_dclrs);
@@ -8689,6 +8751,7 @@ Type* Parser::ParseType(int depth)
     if(method_generic != method_generic_bounds.end()) {
       type = TypeFactory::Instance()->MakeType(CLASS_TYPE, method_generic->second, file_name, line_num, line_pos);
       type->SetMethodGeneric(ident);
+      type->SetMethodGenericBounds(method_generic_more_bounds[ident]);
     }
     else {
       type = TypeFactory::Instance()->MakeType(CLASS_TYPE, ident, file_name, line_num, line_pos);

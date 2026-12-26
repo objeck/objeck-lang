@@ -181,16 +181,22 @@ static bool h3_valid_header_name(const std::string& n)
 // Write a wide string to a Windows handle. Uses WriteConsoleW for live
 // console handles so surrogate pairs arrive intact; falls back to wcout/wcerr
 // for pipes and file redirection (where _O_U8TEXT produces correct UTF-8).
-static inline void WinWriteWide(HANDLE h, std::wostream& fallback, const wchar_t* str, size_t len) {
+// false when the text was not all written
+static inline bool WinWriteWide(HANDLE h, std::wostream& fallback, const wchar_t* str, size_t len) {
   DWORD consoleMode;
   if(GetConsoleMode(h, &consoleMode)) {
-    DWORD written;
-    if(len > MAXDWORD) return;
-    WriteConsoleW(h, str, (DWORD)len, &written, nullptr);
+    if(len > MAXDWORD) return false;
+    while(len > 0) {
+      DWORD written = 0;
+      if(!WriteConsoleW(h, str, (DWORD)len, &written, nullptr) || written == 0 || written > len) return false;
+      str += written;
+      len -= written;
+    }
+    return true;
   }
-  else {
-    fallback.write(str, len);
-  }
+
+  fallback.write(str, len);
+  return fallback.good();
 }
 #endif
 
@@ -1077,6 +1083,46 @@ const std::wstring StackMethod::ParseName(const std::wstring& name) const
 /********************************
  * ObjectSerializer struct
  ********************************/
+// A Char[] element holds a character everywhere but Windows, where one above U+FFFF takes
+// two. A saved String's capacity and length count characters, so that they mean the same
+// on the platform that reads them.
+static size_t CharacterWidth(const wchar_t* text, size_t size, size_t at) {
+#ifdef _WIN32
+  // a pair is a high half and then a low one; either alone is a character
+  return (text[at] >= 0xD800 && text[at] <= 0xDBFF && at + 1 < size &&
+          text[at + 1] >= 0xDC00 && text[at + 1] <= 0xDFFF) ? 2 : 1;
+#else
+  return 1;
+#endif
+}
+
+static size_t CountCharacters(const wchar_t* text, size_t size, size_t elements) {
+  size_t count = 0;
+  for(size_t at = 0; at < elements && at < size; at += CharacterWidth(text, size, at)) {
+    ++count;
+  }
+  return count;
+}
+
+static size_t CountElements(const wchar_t* text, size_t size, size_t characters) {
+  size_t at = 0;
+  for(size_t count = 0; count < characters && at < size; ++count) {
+    at += CharacterWidth(text, size, at);
+  }
+  return at;
+}
+
+// String or a class made from it, whose first three fields are String's
+static bool IsStringClass(StackClass* cls) {
+  for(; cls; cls = cls->GetParent()) {
+    if(cls->GetName() == L"System.String") {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 void ObjectSerializer::CheckObject(size_t* mem, bool is_obj, long depth) {
   if(mem) {
     SerializeByte(1);
@@ -1093,7 +1139,23 @@ void ObjectSerializer::CheckObject(size_t* mem, bool is_obj, long depth) {
         std::wcout << L"\t----- SERIALIZING object: cls_id=" << cls->GetId() << L", name='" << cls->GetName() << L"', mem_id="
           << cur_id << L" -----" << std::endl;
 #endif
-        CheckMemory(mem, cls->GetInstanceDeclarations(), cls->GetNumberInstanceDeclarations(), depth);
+        StackDclr** dclrs = cls->GetInstanceDeclarations();
+        const long dclr_count = cls->GetNumberInstanceDeclarations();
+        if(dclr_count >= 3 && mem[0] && IsStringClass(cls)) {
+          // a String's array, capacity and length, the last two counted in characters
+          const size_t* chars = (size_t*)mem[0];
+          const wchar_t* text = (const wchar_t*)(chars + 3);
+          size_t counted[3];
+          counted[0] = mem[0];
+          counted[1] = CountCharacters(text, chars[0], chars[0]);
+          counted[2] = CountCharacters(text, chars[0], mem[2]);
+          CheckMemory(counted, dclrs, 3, depth);
+          // and what a subclass adds, as it is
+          CheckMemory(mem + 3, dclrs + 3, dclr_count - 3, depth);
+        }
+        else {
+          CheckMemory(mem, dclrs, dclr_count, depth);
+        }
       }
     }
     else {
@@ -1253,8 +1315,10 @@ void ObjectSerializer::CheckMemory(size_t* mem, StackDclr** dclrs, const long dc
               break;
             }
 
-            // convert
-            const std::string buffer = UnicodeToBytes((wchar_t*)(array + 3));
+            // convert: every element, past a zero too. A String holds one, and one
+            // with room to spare has to come back with that room
+            std::string buffer;
+            UnicodeToBytesWithNul(std::wstring((wchar_t*)(array + 3), array[0]), buffer);
             const INT_VALUE array_size = (INT_VALUE)buffer.size();
 #ifdef _DEBUG
             std::wcout << L"\t" << i << L": ----- serializing char array: value='" << ((wchar_t*)(array + 3)) << L", mem_id=" << cur_id << L", size=" << array_size << L" byte(s) -----" << std::endl;
@@ -1563,7 +1627,8 @@ size_t* ObjectDeserializer::DeserializeObject() {
             memcpy(in, buffer + buffer_offset, char_array_size);
             buffer_offset += char_array_size;
             in[char_array_size] = '\0';
-            const std::wstring out = BytesToUnicode(in);
+            std::wstring out;
+            BytesToUnicodeWithNul(std::string(in, (size_t)char_array_size), out);
             // clean up
             delete[] in;
             in = nullptr;
@@ -1770,6 +1835,28 @@ size_t* ObjectDeserializer::DeserializeObject() {
 
       default:
         break;
+    }
+  }
+
+  // A String's saved capacity and length count characters; here they count elements.
+  // Releases up to 2026.12.0 counted the writer's elements and cut the array at its first
+  // zero. Their data does not say which platform wrote it, so its length is kept as it
+  // is. Neither is trusted past the array that was read.
+  if(!read_error && instance_pos >= 3 && IsStringClass(cls)) {
+    const size_t* saved = (size_t*)instance[0];
+    if(saved) {
+      const size_t size = saved[0];
+      const wchar_t* text = (const wchar_t*)(saved + 3);
+      // an array saved whole holds as many characters as the capacity says
+      const bool whole = CountCharacters(text, size, size) == (size_t)instance[1];
+      const INT_VALUE saved_length = (INT_VALUE)instance[2];
+      size_t length = saved_length < 0 ? 0 : (size_t)saved_length;
+      length = whole ? CountElements(text, size, length) : (length < size ? length : size);
+
+      // The capacity is the array that was read, never the saved number, which could be
+      // anything. The array is left where it is: something else saved with it may hold it too.
+      instance[1] = size;
+      instance[2] = length;
     }
   }
 
@@ -4881,16 +4968,28 @@ bool TrapProcessor::StdOutCharAryLen(StackProgram* program, size_t* inst, size_t
 {
   size_t* array = (size_t*)PopInt(op_stack, stack_pos);
   const INT64_VALUE num = (INT64_VALUE)PopInt(op_stack, stack_pos);
-  const INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
+  INT64_VALUE offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
 
 #ifdef _DEBUG
   std::wcout << L"  STD_OUT_STRING: addr=" << array << L"(" << (size_t)array << L")" << std::endl;
 #endif
 
+  // String->Print passes -1 for a string it has to print by its length: from the start,
+  // and padded by a pending Console->SetWidth, which a raw buffer write is not
+  const bool padded = offset == -1;
+  if(padded) {
+    offset = 0;
+  }
+
   if(array && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
     const wchar_t* chars = (wchar_t*)(array + 3) + offset;
 #ifdef _MODULE_STDIO
-    program->output_buffer.write(chars, num);
+    if(padded) {
+      program->output_buffer << std::wstring_view(chars, (size_t)num);
+    }
+    else {
+      program->output_buffer.write(chars, num);
+    }
     PushInt(num, op_stack, stack_pos);
 #else
     // stdout is in a wide CRT mode -- _O_U8TEXT by default, or whatever
@@ -4901,8 +5000,19 @@ bool TrapProcessor::StdOutCharAryLen(StackProgram* program, size_t* inst, size_t
     // write, so one call corrupted the rest of the program's output. It also
     // ignored num and stopped at a NUL instead. Hand wcout the wide characters
     // and let the stream's own mode decide the encoding, as the rest of the VM does.
-    std::wcout.write(chars, num);
-    PushInt(std::wcout.good() ? num : -1, op_stack, stack_pos);
+#ifdef _WIN32
+    // (to a console as a string is written there, or Unicode is lost)
+    const bool written = WinWriteWide(GetStdHandle(STD_OUTPUT_HANDLE), std::wcout, chars, (size_t)num);
+#else
+    if(padded) {
+      std::wcout << std::wstring_view(chars, (size_t)num);
+    }
+    else {
+      std::wcout.write(chars, num);
+    }
+    const bool written = std::wcout.good();
+#endif
+    PushInt(written ? num : -1, op_stack, stack_pos);
 #endif
   }
   else {
@@ -5058,10 +5168,15 @@ bool TrapProcessor::StdErrCharAry(StackProgram* program, size_t* inst, size_t*& 
   std::wcout << L"  STD_ERR_BYTE_ARY: addr=" << array << L"(" << (size_t)array << L")" << std::endl;
 #endif
 
-  if(array && offset > -1 && offset + num <= (long)array[2]) {
+  if(array && offset > -1 && num > -1 && num <= (INT64_VALUE)array[2] - offset) {
     const wchar_t* buffer = (wchar_t*)(array + 3);
+#ifdef _WIN32
+    const bool written = WinWriteWide(GetStdHandle(STD_ERROR_HANDLE), std::wcerr, buffer + offset, (size_t)num);
+#else
     std::wcerr.write(buffer + offset, num);
-    PushInt(1, op_stack, stack_pos);
+    const bool written = std::wcerr.good();
+#endif
+    PushInt(written ? 1 : 0, op_stack, stack_pos);
   }
   else {
     std::wcerr << L"Nil";
@@ -5081,7 +5196,7 @@ bool TrapProcessor::StdErrByteAry(StackProgram* program, size_t* inst, size_t* &
   std::wcout << L"  STD_ERR_BYTE_ARY: addr=" << array << L"(" << (size_t)array << L")" << std::endl;
 #endif
 
-  if(array && offset > -1 && offset + num <= (long)array[2]) {
+  if(array && offset > -1 && num > -1 && num <= (INT64_VALUE)array[2] - offset) {
     const char* buffer = (char*)(array + 3);
     std::cerr.write(buffer + offset, num);
     PushInt(1, op_stack, stack_pos);
@@ -6613,7 +6728,7 @@ bool TrapProcessor::SockTcpOutString(StackProgram* program, size_t* inst, size_t
     std::wcout << L"# socket write std::string: instance=" << instance << L"(" << (size_t)instance << L")"
       << L"; array=" << array << L"(" << (size_t)array << L")" << std::endl;
 #endif
-    const std::string data = UnicodeToBytes((wchar_t*)(array + 3));
+    const std::string data = CharArrayBytes(array);
     // send() can block on a full buffer; park (data is C heap, safe across a park)
     int error;
     MemoryManager::BeginBlocking();
@@ -7475,7 +7590,7 @@ bool TrapProcessor::SockTcpSslOutString(StackProgram* program, size_t* inst, siz
     SecureSocketCtx* sctx = use.Get();
     if(use.IsOpen() && sctx) {
       ClearTlsError();
-      const std::string out = UnicodeToBytes((wchar_t*)(array + 3));
+      const std::string out = CharArrayBytes(array);
       // a TLS write can block on a full send buffer; park (out is C heap)
       MemoryManager::BeginBlocking();
       IPSecureSocket::WriteBytes(out.c_str(), (int)out.size(), sctx);
@@ -9756,7 +9871,7 @@ bool TrapProcessor::SockUdpOutString(StackProgram* program, size_t* inst, size_t
 #ifdef _DEBUG
     std::wcout << L"# udp write std::string: instance=" << instance << L"(" << (size_t)instance << L")" << L"; array=" << array << L"(" << (size_t)array << L")" << std::endl;
 #endif
-    const std::string data = UnicodeToBytes((wchar_t*)(array + 3));
+    const std::string data = CharArrayBytes(array);
     // data is C heap. WriteString returns Nil, so nothing is pushed, as in
     // SockTcpOutString.
     int error;
@@ -11580,9 +11695,10 @@ bool TrapProcessor::FileOutString(StackProgram* program, size_t* inst, size_t* &
   if(array && instance) {
     const FileUse use(instance);
     FILE* file = use.Get();
-    const wchar_t* data = (wchar_t*)(array + 3);
     if(file) {
-      if(fputs(UnicodeToBytes(data).c_str(), file) == EOF) {
+      // fwrite, by length: the text may hold a zero
+      const std::string bytes = CharArrayBytes(array);
+      if(fwrite(bytes.data(), 1, bytes.size(), file) != bytes.size()) {
         SetFileError(instance, errno);
       }
     }
@@ -11935,11 +12051,8 @@ bool TrapProcessor::PipeOutCharAry(StackProgram* program, size_t* inst, size_t*&
 #else
     int pipe = (int)native;
 #endif
-    const wchar_t* buffer = (wchar_t*)(array + 3);
-    // copy sub buffer
-    const std::wstring sub_buffer(buffer + offset, num);
-    // convert to bytes and write out
-    std::string buffer_out = UnicodeToBytes(sub_buffer);
+    // the characters of the range up to the first zero, as the socket writes send them
+    std::string buffer_out = UnicodeToBytes(CharArrayRangeText(array, (size_t)offset, (size_t)num));
     // a write blocks while the pipe is full; park (buffer_out is C heap)
     MemoryManager::BeginBlocking();
     const size_t written = Pipe::WriteByteArray(buffer_out.c_str(), 0, buffer_out.size(), pipe);
@@ -12011,7 +12124,7 @@ bool TrapProcessor::PipeOutString(StackProgram* program, size_t* inst, size_t*& 
   const size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
   size_t native;
   if(array && instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native)) {
-    const std::string output = UnicodeToBytes((wchar_t*)(array + 3));
+    const std::string output = CharArrayBytes(array);
 #ifdef _WIN32
     HANDLE pipe = (HANDLE)native;
 #else
@@ -12449,11 +12562,8 @@ bool TrapProcessor::SockTcpSslOutCharAry(StackProgram* program, size_t* inst, si
   SecureSocketCtx* sctx = use.Get();
   if(array && sctx && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
     ClearTlsError();
-    const wchar_t* buffer = (wchar_t*)(array + 3);
-    // copy sub buffer
-    const std::wstring sub_buffer(buffer + offset, num);
-    // convert to bytes and write out
-    std::string buffer_out = UnicodeToBytes(sub_buffer);
+    // the characters of the range up to the first zero, as the socket writes send them
+    std::string buffer_out = UnicodeToBytes(CharArrayRangeText(array, (size_t)offset, (size_t)num));
     // a TLS write can block on a full send buffer; park (buffer_out is C heap)
     MemoryManager::BeginBlocking();
     const int sent = IPSecureSocket::WriteBytes(buffer_out.c_str(), (int)buffer_out.size(), sctx);
@@ -13872,7 +13982,7 @@ bool TrapProcessor::SockDtlsOutString(StackProgram* program, size_t* inst, size_
     DtlsSocketCtx* sctx = use.Get();
     if(use.IsOpen() && sctx) {
       ClearDtlsError();
-      const std::string out = UnicodeToBytes((wchar_t*)(array + 3));
+      const std::string out = CharArrayBytes(array);
       // a DTLS write can block; park (out is C heap)
       MemoryManager::BeginBlocking();
       IPDtlsSocket::WriteBytes(out.c_str(), (int)out.size(), sctx);
@@ -14502,11 +14612,8 @@ bool TrapProcessor::SockDtlsOutCharAry(StackProgram* program, size_t* inst, size
   DtlsSocketCtx* sctx = use.Get();
   if(array && sctx && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
     ClearDtlsError();
-    const wchar_t* buffer = (wchar_t*)(array + 3);
-    // copy sub buffer
-    const std::wstring sub_buffer(buffer + offset, num);
-    // convert to bytes and write out
-    std::string buffer_out = UnicodeToBytes(sub_buffer);
+    // the characters of the range up to the first zero, as the socket writes send them
+    std::string buffer_out = UnicodeToBytes(CharArrayRangeText(array, (size_t)offset, (size_t)num));
     // a DTLS write can block; park (buffer_out is C heap)
     MemoryManager::BeginBlocking();
     const int sent = IPDtlsSocket::WriteBytes(buffer_out.c_str(), (int)buffer_out.size(), sctx);
@@ -14752,11 +14859,8 @@ bool TrapProcessor::FileOutCharAry(StackProgram* program, size_t* inst, size_t* 
   const FileUse use(instance);
   if(array && instance && use.Get() && offset >= 0 && num >= 0 && offset <= (INT64_VALUE)array[0] && num <= (INT64_VALUE)array[0] - offset) {
     FILE* file = use.Get();
-    const wchar_t* buffer = (wchar_t*)(array + 3);
-    // copy sub buffer
-    const std::wstring sub_buffer(buffer + offset, num);
-    // convert to bytes and write out
-    std::string buffer_out = UnicodeToBytes(sub_buffer);
+    // the characters of the range up to the first zero, as the socket writes send them
+    std::string buffer_out = UnicodeToBytes(CharArrayRangeText(array, (size_t)offset, (size_t)num));
     const size_t written = fwrite(buffer_out.c_str(), 1, buffer_out.size(), file);
     if(written != buffer_out.size()) {
       SetFileError(instance, errno);
@@ -16232,7 +16336,8 @@ void TrapProcessor::SerializeArray(const size_t* array, ParamType type, size_t* 
     case CHAR_ARY_PARM: {
       // convert
       wchar_t* array_ptr = (wchar_t*)(array + 3);
-      const std::string buffer = UnicodeToBytes(array_ptr);
+      std::string buffer;
+      UnicodeToBytesWithNul(std::wstring(array_ptr, array[0]), buffer);
       // write metadata
       SerializeInt((INT_VALUE)buffer.size(), inst, op_stack, stack_pos);
       SerializeInt((INT_VALUE)array[1], inst, op_stack, stack_pos);
@@ -16329,7 +16434,8 @@ void TrapProcessor::ReadSerializedBytes(size_t* dest_array, const size_t* src_ar
       case CHAR_ARY_PARM: {
         // convert
         const std::string in((const char*)src_array_ptr + dest_pos, dest_array_size);
-        const std::wstring out = BytesToUnicode(in);
+        std::wstring out;
+        BytesToUnicodeWithNul(in, out);
         // copy
         dest_array[0] = out.size();
         dest_array[2] = out.size();

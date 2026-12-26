@@ -1,0 +1,15 @@
+# EXPECT_COMPILE_ERROR: (12,24): The value of a JSON member is a String, Int, Float, Bool, Nil, JsonElement, or a nested { } or [ ]; this one is Char
+# EXPECT_ERROR_COUNT: 1
+#~
+An element read out of a Char[] is a Char, and no more a JSON value than any other.
+~#
+use Collection;
+use Data.JSON;
+
+class BadJsonLiteralCharIndexed {
+	function : Main(args : String[]) ~ Nil {
+		chars := ['q'];
+		request := json{"x": chars[0]};
+		request->ToString()->PrintLine();
+	}
+}

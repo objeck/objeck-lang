@@ -250,13 +250,28 @@ void Loader::LoadImage()
   for(i = 0; i < num_char_strings; ++i) {
     const std::wstring value = ReadString();
     verify.char_lengths.push_back((long)value.size());
+    // A character past U+FFFF is a surrogate pair where wchar_t has 16 bits and
+    // one character where it has 32. The compiler sized the literal's array in
+    // its own characters, and the file may come from the other kind of machine.
+    long other_length = (long)value.size();
+    for(size_t j = 0; j < value.size(); ++j) {
+      const unsigned long unit = (unsigned long)value[j];
+      if(sizeof(wchar_t) == 2) {
+        if(unit >= 0xD800 && unit <= 0xDBFF && j + 1 < value.size() &&
+           (unsigned long)value[j + 1] >= 0xDC00 && (unsigned long)value[j + 1] <= 0xDFFF) {
+          --other_length;
+          ++j;
+        }
+      }
+      else if(unit > 0xFFFF) {
+        ++other_length;
+      }
+    }
+    verify.char_other_lengths.push_back(other_length);
     wchar_t* char_string = char_strings[i] = new wchar_t[value.size() + 1];
-    // copy string
-#ifdef _WIN32
-    wcscpy_s(char_string, value.size() + 1, value.c_str());
-#else
-    wcscpy(char_string, value.c_str());
-#endif
+    // the whole literal, past any NUL in it: its length is what a copy of it is
+    // checked against
+    std::copy(value.c_str(), value.c_str() + value.size() + 1, char_string);
 
 #ifdef _DEBUG
     std::wcout << L"Loaded static character string[" << i << L"]: '" << char_string << L"'" << std::endl;
@@ -1417,6 +1432,15 @@ void Loader::LoadStatements(StackMethod* method, bool is_debug)
         verify.called_where[cls_id] = std::make_pair(method, ip);
       }
       mthd_instrs[i] = StackInstr(line_num, MTHD_CALL, cls_id, mthd_id, is_native);
+      // A literal with a NUL in it is made by String->New(chars, 0, length), the
+      // length a literal as well: the one the array had (CheckLiteralCopy), right
+      // after the copy and ahead of the String's allocation.
+      if(cls_id == string_cls_id && i >= 4 && verify.resized_instrs == mthd_instrs && verify.resized_ip == i - 4 &&
+         mthd_instrs[i - 3].GetType() == LOAD_INT_LIT && mthd_instrs[i - 3].GetInt64Operand() == 0 &&
+         mthd_instrs[i - 2].GetType() == LOAD_INT_LIT && mthd_instrs[i - 2].GetInt64Operand() == verify.resized_from &&
+         mthd_instrs[i - 1].GetType() == NEW_OBJ_INST && mthd_instrs[i - 1].GetOperand() == string_cls_id) {
+        mthd_instrs[i - 2] = StackInstr(mthd_instrs[i - 2].GetLineNumber(), verify.resized_to);
+      }
     }
       break;
 
@@ -1806,6 +1830,23 @@ void Loader::CheckLiteralCopy(StackMethod* mthd, StackInstr* instrs, long ip, IN
   const long dimensions = instrs[at].GetOperand();
   if(dimensions < 1 || dimensions > at) {
     VerifyFailed(nullptr, mthd, ip, L"literal copy without its array dimensions");
+  }
+  // A string literal's array was sized by the compiler in its own characters. In
+  // a file from a machine of the other character width a literal with a character
+  // past U+FFFF asks for that machine's length: one too many for each such
+  // character (the load was refused), or one too few (the text lost its end).
+  // Exactly that length, and no other, is replaced by the length the literal has
+  // here; any other size is judged as before.
+  if(trap_id == instructions::CPY_CHAR_STR_ARY && dimensions == 1 && instrs[at - 1].GetType() == LOAD_INT_LIT) {
+    const INT64_VALUE length = verify.char_lengths[(size_t)index];
+    const INT64_VALUE asked = instrs[at - 1].GetInt64Operand();
+    if(asked != length && asked == verify.char_other_lengths[(size_t)index]) {
+      instrs[at - 1] = StackInstr(instrs[at - 1].GetLineNumber(), length);
+      verify.resized_instrs = instrs;
+      verify.resized_ip = ip;
+      verify.resized_from = asked;
+      verify.resized_to = length;
+    }
   }
   // the elements the array holds: the product of its dimensions
   INT64_VALUE elements = 1;

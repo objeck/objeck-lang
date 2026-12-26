@@ -71,7 +71,7 @@ class AoC {
 
 		first_elf_key_values := first_elf_set->GetKeyValues()<Pair<IntRef, IntRef>>;
 		each(i : first_elf_key_values) {
-			first_elf_key_value := first_elf_key_values->Get(i)<Pair<IntRef, IntRef>>;
+			first_elf_key_value := first_elf_key_values->Get(i)<IntRef, IntRef>;
 			first_elf_key := first_elf_key_value->GetFirst();
 			first_elf_value := first_elf_key_value->GetSecond();
 

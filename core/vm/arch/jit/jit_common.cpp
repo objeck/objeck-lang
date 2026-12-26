@@ -1388,10 +1388,10 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
 
     // ---------------- memory copy ----------------
   case CPY_BYTE_ARY: {
-    long length = (long)PopInt(op_stack, stack_pos);
-    const long src_offset = (long)PopInt(op_stack, stack_pos);
+    INT64_VALUE length = (INT64_VALUE)PopInt(op_stack, stack_pos);
+    const INT64_VALUE src_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
     size_t* src_array = (size_t*)PopInt(op_stack, stack_pos);
-    const long dest_offset = (long)PopInt(op_stack, stack_pos);
+    const INT64_VALUE dest_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
     size_t* dest_array = (size_t*)PopInt(op_stack, stack_pos);
 
     if(!src_array || !dest_array) {
@@ -1403,9 +1403,9 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
       VmExit(1);
     }
 
-    const long src_array_len = (long)src_array[2];
-    const long dest_array_len = (long)dest_array[2];
-    if(length > 0 && src_offset >= 0 && dest_offset >= 0 && src_offset + length <= src_array_len && dest_offset + length <= dest_array_len) {
+    const INT64_VALUE src_array_len = (INT64_VALUE)src_array[2];
+    const INT64_VALUE dest_array_len = (INT64_VALUE)dest_array[2];
+    if(length > 0 && src_offset >= 0 && dest_offset >= 0 && length <= src_array_len - src_offset && length <= dest_array_len - dest_offset) {
       char* src_array_ptr = (char*)(src_array + 3);
       char* dest_array_ptr = (char*)(dest_array + 3);
       if(src_array_ptr == dest_array_ptr) {
@@ -1423,10 +1423,10 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
     break;
 
   case CPY_CHAR_ARY: {
-    long length = (long)PopInt(op_stack, stack_pos);
-    const long src_offset = (long)PopInt(op_stack, stack_pos);
+    INT64_VALUE length = (INT64_VALUE)PopInt(op_stack, stack_pos);
+    const INT64_VALUE src_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
     size_t* src_array = (size_t*)PopInt(op_stack, stack_pos);
-    const long dest_offset = (long)PopInt(op_stack, stack_pos);
+    const INT64_VALUE dest_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
     size_t* dest_array = (size_t*)PopInt(op_stack, stack_pos);
 
     if(!src_array || !dest_array) {
@@ -1438,10 +1438,10 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
       VmExit(1);
     }
 
-    const long src_array_len = (long)src_array[2];
-    const long dest_array_len = (long)dest_array[2];
+    const INT64_VALUE src_array_len = (INT64_VALUE)src_array[2];
+    const INT64_VALUE dest_array_len = (INT64_VALUE)dest_array[2];
 
-    if(length > 0 && src_offset >= 0 && dest_offset >= 0 && src_offset + length <= src_array_len && dest_offset + length <= dest_array_len) {
+    if(length > 0 && src_offset >= 0 && dest_offset >= 0 && length <= src_array_len - src_offset && length <= dest_array_len - dest_offset) {
       const wchar_t* src_array_ptr = (wchar_t*)(src_array + 3);
       wchar_t* dest_array_ptr = (wchar_t*)(dest_array + 3);
       if(src_array_ptr == dest_array_ptr) {
@@ -1459,10 +1459,10 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
     break;
 
   case CPY_INT_ARY: {
-    long length = (long)PopInt(op_stack, stack_pos);
-    const long src_offset = (long)PopInt(op_stack, stack_pos);
+    INT64_VALUE length = (INT64_VALUE)PopInt(op_stack, stack_pos);
+    const INT64_VALUE src_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
     size_t* src_array = (size_t*)PopInt(op_stack, stack_pos);
-    const long dest_offset = (long)PopInt(op_stack, stack_pos);
+    const INT64_VALUE dest_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
     size_t* dest_array = (size_t*)PopInt(op_stack, stack_pos);
 
     if(!src_array || !dest_array) {
@@ -1474,9 +1474,9 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
       VmExit(1);
     }
 
-    const long src_array_len = (long)src_array[0];
-    const long dest_array_len = (long)dest_array[0];
-    if(length > 0 && src_offset >= 0 && dest_offset >= 0 && src_offset + length <= src_array_len && dest_offset + length <= dest_array_len) {
+    const INT64_VALUE src_array_len = (INT64_VALUE)src_array[0];
+    const INT64_VALUE dest_array_len = (INT64_VALUE)dest_array[0];
+    if(length > 0 && src_offset >= 0 && dest_offset >= 0 && length <= src_array_len - src_offset && length <= dest_array_len - dest_offset) {
       size_t* src_array_ptr = src_array + 3;
       size_t* dest_array_ptr = dest_array + 3;
       if(src_array_ptr == dest_array_ptr) {
@@ -1504,10 +1504,10 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
     break;
 
   case CPY_FLOAT_ARY: {
-    long length = (long)PopInt(op_stack, stack_pos);
-    const long src_offset = (long)PopInt(op_stack, stack_pos);
+    INT64_VALUE length = (INT64_VALUE)PopInt(op_stack, stack_pos);
+    const INT64_VALUE src_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
     size_t* src_array = (size_t*)PopInt(op_stack, stack_pos);
-    const long dest_offset = (long)PopInt(op_stack, stack_pos);
+    const INT64_VALUE dest_offset = (INT64_VALUE)PopInt(op_stack, stack_pos);
     size_t* dest_array = (size_t*)PopInt(op_stack, stack_pos);
 
     if(!src_array || !dest_array) {
@@ -1519,9 +1519,9 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
       VmExit(1);
     }
 
-    const long src_array_len = (long)src_array[0];
-    const long dest_array_len = (long)dest_array[0];
-    if(length > 0 && src_offset >= 0 && dest_offset >= 0 && src_offset + length <= src_array_len && dest_offset + length <= dest_array_len) {
+    const INT64_VALUE src_array_len = (INT64_VALUE)src_array[0];
+    const INT64_VALUE dest_array_len = (INT64_VALUE)dest_array[0];
+    if(length > 0 && src_offset >= 0 && dest_offset >= 0 && length <= src_array_len - src_offset && length <= dest_array_len - dest_offset) {
       size_t* src_array_ptr = src_array + 3;
       size_t* dest_array_ptr = dest_array + 3;
       if(src_array_ptr == dest_array_ptr) {

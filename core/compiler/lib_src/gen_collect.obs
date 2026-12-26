@@ -2150,8 +2150,8 @@ hash := Collection.Hash->Dict(pairs)<String, IntRef>;
 hash->Find("a")->PrintLine(); # 1
 ```
 		~#
-		function : Dict(pairs : Vector<Collection.Tuple.Pair<K, V>>) ~ Hash<K, V> {
-			dict := Hash->New()<K, V>;
+		function : Dict<P : Compare, Q>(pairs : Vector<Collection.Tuple.Pair<P, Q>>) ~ Hash<P, Q> {
+			dict := Hash->New()<P, Q>;
 
 			each(pair in pairs) {
 				k := pair->GetFirst();
@@ -5192,21 +5192,21 @@ a := Collection.Vector->New()<String>;
 a->AddBack("x"); a->AddBack("y");
 b := Collection.Vector->New()<String>;
 b->AddBack("1"); b->AddBack("2");
-zipped := Collection.Vector->Zip(a, b)<String>;
+zipped := Collection.Vector->Zip(a, b);
 zipped->Get(0)->GetFirst()->PrintLine(); # x
 ```
 		~#
-		function : Zip(a : Vector<H>, b : Vector<H>) ~ Vector<Collection.Tuple.Pair<H,H>> {
+		function : Zip<E>(a : Vector<E>, b : Vector<E>) ~ Vector<Collection.Tuple.Pair<E,E>> {
 			max := a->Size();
 			if(b->Size() < max) {
 				max := b->Size();
 			};
 
-			zipped := Vector->New()<Collection.Tuple.Pair<H,H>>;
+			zipped := Vector->New()<Collection.Tuple.Pair<E,E>>;
 			zipped->Reserve(max);
 			each(i : max) {
-				tuple := Collection.Tuple.Pair->New(a->Get(i), b->Get(i))<H, H>;
-				zipped->AddBack(tuple)<Collection.Tuple.Pair<H,H>>;
+				tuple := Collection.Tuple.Pair->New(a->Get(i), b->Get(i))<E, E>;
+				zipped->AddBack(tuple);
 			};
 
 			return zipped;
@@ -5223,11 +5223,11 @@ b := Collection.Vector->New()<String>;
 b->AddBack("y");
 c := Collection.Vector->New()<String>;
 c->AddBack("z");
-zipped := Collection.Vector->Zip(a, b, c)<String>;
+zipped := Collection.Vector->Zip(a, b, c);
 zipped->Size()->PrintLine(); # 1
 ```
 		~#
-		function : Zip(a : Vector<H>, b : Vector<H>, c : Vector<H>) ~ Vector<Collection.Tuple.Triplet<H,H,H>> {
+		function : Zip<E>(a : Vector<E>, b : Vector<E>, c : Vector<E>) ~ Vector<Collection.Tuple.Triplet<E,E,E>> {
 			max := a->Size();
 			if(b->Size() < max) {
 				max := b->Size();
@@ -5236,11 +5236,11 @@ zipped->Size()->PrintLine(); # 1
 				max := c->Size();
 			};
 
-			zipped := Vector->New()<Collection.Tuple.Triplet<H,H,H>>;
+			zipped := Vector->New()<Collection.Tuple.Triplet<E,E,E>>;
 			zipped->Reserve(max);
 			each(i : max) {
-				tuple := Collection.Tuple.Triplet->New(a->Get(i), b->Get(i), c->Get(i))<H,H,H>;
-				zipped->AddBack(tuple)<Collection.Tuple.Triplet<H,H,H>>;
+				tuple := Collection.Tuple.Triplet->New(a->Get(i), b->Get(i), c->Get(i))<E,E,E>;
+				zipped->AddBack(tuple);
 			};
 
 			return zipped;
@@ -5259,11 +5259,11 @@ c := Collection.Vector->New()<String>;
 c->AddBack("r");
 d := Collection.Vector->New()<String>;
 d->AddBack("s");
-zipped := Collection.Vector->Zip(a, b, c, d)<String>;
+zipped := Collection.Vector->Zip(a, b, c, d);
 zipped->Size()->PrintLine(); # 1
 ```
 		~#
-		function : Zip(a : Vector<H>, b : Vector<H>, c : Vector<H>, d : Vector<H>) ~ Vector<Collection.Tuple.Quartet<H,H,H,H>> {
+		function : Zip<E>(a : Vector<E>, b : Vector<E>, c : Vector<E>, d : Vector<E>) ~ Vector<Collection.Tuple.Quartet<E,E,E,E>> {
 			max := a->Size();
 			if(b->Size() < max) {
 				max := b->Size();
@@ -5275,11 +5275,11 @@ zipped->Size()->PrintLine(); # 1
 				max := d->Size();
 			};
 
-			zipped := Vector->New()<Collection.Tuple.Quartet<H,H,H,H>>;
+			zipped := Vector->New()<Collection.Tuple.Quartet<E,E,E,E>>;
 			zipped->Reserve(max);
 			each(i : max) {
-				tuple := Collection.Tuple.Quartet->New(a->Get(i), b->Get(i), c->Get(i), d->Get(i))<H,H,H,H>;
-				zipped->AddBack(tuple)<Collection.Tuple.Quartet<H,H,H,H>>;
+				tuple := Collection.Tuple.Quartet->New(a->Get(i), b->Get(i), c->Get(i), d->Get(i))<E,E,E,E>;
+				zipped->AddBack(tuple);
 			};
 
 			return zipped;
@@ -6982,8 +6982,8 @@ map := Collection.Map->Dict(pairs)<String, IntRef>;
 map->Find("one")->PrintLine(); # 1
 ```
 		~#
-		function : Dict(pairs : Vector<Collection.Tuple.Pair<K, V>>) ~ Map<K, V> {
-			dict := Map->New()<K, V>;
+		function : Dict<P : Compare, Q>(pairs : Vector<Collection.Tuple.Pair<P, Q>>) ~ Map<P, Q> {
+			dict := Map->New()<P, Q>;
 
 			each(pair in pairs) {
 				k := pair->GetFirst();
@@ -8778,7 +8778,7 @@ mmap->TotalSize()->PrintLine(); # 3
 			total := 0;
 			values := @map->GetValues()<Vector<V> >;
 			each(i : values) {
-				inner := values->Get(i)<Vector<V> >;
+				inner := values->Get(i)<V>;
 				total += inner->Size();
 			};
 			return total;
@@ -9120,7 +9120,7 @@ mmap->TotalSize()->PrintLine(); # 3
 			total := 0;
 			values := @map->GetValues()<Vector<V> >;
 			each(i : values) {
-				inner := values->Get(i)<Vector<V> >;
+				inner := values->Get(i)<V>;
 				total += inner->Size();
 			};
 			return total;

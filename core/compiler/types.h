@@ -239,6 +239,15 @@ namespace frontend {
     // and not what the method called is declared to return: a declaration that
     // records them would say more than is known (IntermediateEmitter::DeclaredObject).
     bool is_asserted = false;
+    // The type parameter of the method or class being analyzed that this type
+    // stands for, when its own name no longer says so: a callee's 'H' mapped
+    // to the receiver's type argument, or a method type parameter's binding.
+    // Both read as the parameter's bound from there on, and a value of one
+    // type parameter then passed for any other with the same bound.
+    std::wstring scope_generic;
+    // the bounds after the first of the method type parameter this stands for,
+    // 'T : Named & Aged' (the first is the type's name)
+    std::vector<std::wstring> method_generic_bounds;
 
     Type(Type* t) {
 #ifdef _DEBUG
@@ -260,6 +269,8 @@ namespace frontend {
         method_generic = t->method_generic;
         class_generic = t->class_generic;
         is_asserted = t->is_asserted;
+        scope_generic = t->scope_generic;
+        method_generic_bounds = t->method_generic_bounds;
       }
     }
 
@@ -326,6 +337,14 @@ namespace frontend {
       class_generic = g;
     }
 
+    const std::wstring &GetScopeGeneric() const {
+      return scope_generic;
+    }
+
+    void SetScopeGeneric(const std::wstring &g) {
+      scope_generic = g;
+    }
+
     bool IsAsserted() const {
       return is_asserted;
     }
@@ -357,9 +376,22 @@ namespace frontend {
     // type itself, '.g<i>' a generic argument, '.f<i>' a function parameter and
     // '.r' a function's return (#1242). A library's .obl keeps these, because
     // its signatures carry the bound a parameter was erased to, not the mark.
+    const std::vector<std::wstring> &GetMethodGenericBounds() const {
+      return method_generic_bounds;
+    }
+
+    void SetMethodGenericBounds(const std::vector<std::wstring> &b) {
+      method_generic_bounds = b;
+    }
+
     void GetMethodGenericMarks(const std::wstring &path, std::vector<std::pair<std::wstring, std::wstring> > &marks) const {
       if(!method_generic.empty()) {
-        marks.push_back(std::make_pair(path, method_generic));
+        // 'T', or 'T&Lib.Aged' with the bounds after its first
+        std::wstring mark = method_generic;
+        for(size_t i = 0; i < method_generic_bounds.size(); ++i) {
+          mark += L'&' + method_generic_bounds[i];
+        }
+        marks.push_back(std::make_pair(path, mark));
       }
       for(size_t i = 0; i < generic_types.size(); ++i) {
         if(generic_types[i]) {
@@ -379,7 +411,17 @@ namespace frontend {
     // sets a mark at a path GetMethodGenericMarks produced; false if the type has no such part
     bool SetMethodGenericAt(const std::wstring &path, const std::wstring &mark) {
       if(path.empty()) {
-        method_generic = mark;
+        method_generic_bounds.clear();
+        size_t start = mark.find(L'&');
+        method_generic = mark.substr(0, start);
+        while(start != std::wstring::npos) {
+          const size_t end = mark.find(L'&', start + 1);
+          const std::wstring bound = mark.substr(start + 1, end == std::wstring::npos ? end : end - start - 1);
+          if(!bound.empty()) {
+            method_generic_bounds.push_back(bound);
+          }
+          start = end;
+        }
         return true;
       }
       if(path.size() < 2 || path[0] != L'.') {

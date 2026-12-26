@@ -9,8 +9,10 @@ usually zero, so only ARM64 (Apple Silicon, Windows ARM64) showed it, as the fir
 block's header ("doc0.txt8").
 
 The same shape is run here as in rag_index_test: strings are serialized, read back with ReadByteArray
-and turned into Strings, many times over, with the allocations that surround it in between. A zero byte
-INSIDE the array still ends the string (a padded read buffer), as it always did.
+and turned into Strings, many times over, with the allocations that surround it in between.
+
+Every byte of the array is part of the string, zeros too. Releases up to 2026.12.0 ended the string
+at the first zero byte; a program reading into a larger buffer now passes the length it read.
 ~#
 class BytesToStringLength {
   @failures : static : Int;
@@ -56,16 +58,48 @@ class BytesToStringLength {
       };
     };
 
-    # a zero byte inside the array ends the string (a padded buffer), as before
+    # zeros are kept, at the end, inside and alone
     padded := Byte->New[8];
     padded[0] := 'a'->As(Byte); padded[1] := 'b'->As(Byte); padded[2] := 'c'->As(Byte);
     text := String->New(padded);
-    Check("a zero byte inside the array ends the string", text <> Nil & text->Equals("abc"));
+    Check("padding is kept", text->Size() = 8 & text->StartsWith("abc") & text->Get(3)->As(Int) = 0);
+    Check("the range read is the string", String->New(padded, 0, 3)->Equals("abc"));
 
-    # an all-zero array is the empty string
     zeros := Byte->New[4];
     empty := String->New(zeros);
-    Check("an all-zero array decodes to the empty string", empty <> Nil & empty->Size() = 0);
+    Check("an all-zero array is four characters", empty->Size() = 4 & empty->Get(3)->As(Int) = 0);
+    Check("no bytes, no characters", String->New(Byte->New[0])->Size() = 0);
+
+    # what follows a zero survives, decoded, and the text goes to bytes and back
+    source := String->New("hé");
+    source->Append(0->As(Char));
+    source->Append("€!");
+    back := String->New(source->ToByteArray());
+    Check("text after a zero", back->Size() = source->Size() & back->Equals(source));
+
+    # offset and length count bytes, of a line in a larger buffer: h, e-acute (two bytes), !
+    # a two-byte character before the offset: counted in characters, the range would start late
+    buffer := Byte->New[16];
+    line := "hé!"->ToByteArray();
+    before := "é"->ToByteArray();
+    Runtime->Copy(buffer, 0, before, 0, before->Size());
+    Runtime->Copy(buffer, 2, line, 0, line->Size());
+    part := String->New(buffer, 2, line->Size());
+    Check("a byte range of non-ASCII text", part->Equals("hé!") & part->Size() = 3);
+    # the whole array keeps a zero in the middle, built directly
+    inner := Byte->New[3];
+    inner[0] := 'A'->As(Byte); inner[2] := 'B'->As(Byte);
+    all := String->New(inner);
+    Check("a zero inside the array", all->Size() = 3 & all->Get(0) = 'A' & all->Get(1)->As(Int) = 0 & all->Get(2) = 'B');
+
+    # a range keeps the zeros inside it
+    mixed := Byte->New[5];
+    mixed[0] := 'X'->As(Byte); mixed[1] := 'A'->As(Byte); mixed[3] := 'B'->As(Byte); mixed[4] := 'Y'->As(Byte);
+    slice := String->New(mixed, 1, 3);
+    Check("a range holding a zero", slice->Size() = 3 & slice->Get(0) = 'A' & slice->Get(1)->As(Int) = 0 & slice->Get(2) = 'B');
+    Check("a range past the end", String->New(buffer, 10, 7)->Size() = 0);
+    Check("a range before the start", String->New(buffer, -1, 4)->Size() = 0);
+    Check("an empty range", String->New(buffer, 2, 0)->Size() = 0);
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();

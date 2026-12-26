@@ -585,6 +585,38 @@ IntermediateBlock* ItermediateOptimizer::CleanJumps(IntermediateBlock* inputs)
   return outputs;
 }
 
+/****************************
+ * Whether the call an instruction was made for is on a value whose type is a
+ * type parameter, of the method or of its class (read as its bound)
+ ****************************/
+bool ItermediateOptimizer::ReceiverIsTypeParameter(IntermediateInstruction* instr)
+{
+  frontend::Expression* expression = instr->GetExpression();
+  if(!expression || expression->GetExpressionType() != frontend::METHOD_CALL_EXPR) {
+    return false;
+  }
+
+  frontend::MethodCall* method_call = static_cast<frontend::MethodCall*>(expression);
+  // A value of a type parameter may be held as its bound ('a : Animal := v'
+  // for a 'T : Animal'): the verifier follows the value, and a field read
+  // through 'a' is then one through a 'T'.
+  if(method_call->IsOnParameterBound()) {
+    return true;
+  }
+  frontend::Type* receiver = nullptr;
+  if(method_call->GetEntry()) {
+    receiver = method_call->GetEntry()->GetType();
+  }
+  else if(method_call->GetVariable()) {
+    receiver = method_call->GetVariable()->GetEvalType();
+  }
+  else if(method_call->GetPreviousExpression()) {
+    receiver = method_call->GetPreviousExpression()->GetEvalType();
+  }
+
+  return receiver && (!receiver->GetMethodGeneric().empty() || !receiver->GetClassGeneric().empty() || !receiver->GetScopeGeneric().empty());
+}
+
 IntermediateBlock* ItermediateOptimizer::InlineSettersGetters(IntermediateBlock* inputs)
 {
   IntermediateBlock* outputs = new IntermediateBlock;
@@ -599,6 +631,17 @@ IntermediateBlock* ItermediateOptimizer::InlineSettersGetters(IntermediateBlock*
       IntermediateClass* klass_called = program->GetClass(static_cast<int>(instr->GetOperand()));
       IntermediateMethod* mthd_called = klass_called ? klass_called->GetMethod(static_cast<int>(instr->GetOperand2())) : nullptr;
       int status = CanInlineSetterGetter(mthd_called);
+      // A getter or setter put in place of its call reads the receiver's
+      // variable where the call was. A receiver typed by a type parameter
+      // ('x->K()' with 'x : T' of 'T : Pl', '@v->Name()' of a 'Box<T : Animal>')
+      // is no class's instance to the load-time verifier, which holds that no
+      // code reads a variable through one: the program compiled at -opt s1 and
+      // above and was refused as "a variable the object's class does not
+      // declare". The call stays a call, which the verifier checks against
+      // the bound.
+      if((status == 0 || status == 3) && ReceiverIsTypeParameter(instr)) {
+        status = -1;
+      }
       // The inlined instructions must belong to the call's statement, not the
       // callee's: DeadStoreEdit finds the start of a dead assignment by walking
       // back over instructions of the same statement. A foreign statement
@@ -757,6 +800,15 @@ bool ItermediateOptimizer::CanInlineMethod(IntermediateMethod* mthd_called, [[ma
 
   // don't inline recursive calls
   if(mthd_called == current_method) {
+    return false;
+  }
+
+  // A cast to a type parameter, 'value->As(T)', is no instruction: called,
+  // the method returns its 'T', which the caller reads as its type argument.
+  // Inlined, the caller holds the value that was cast, an Animal where it has
+  // a Dog, and the verifier refused the method called on it ("a method
+  // called on an object of another class").
+  if(mthd_called->HasParameterCast()) {
     return false;
   }
 
