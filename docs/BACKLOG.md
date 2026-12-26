@@ -20,6 +20,8 @@ goes on. Remove an entry in the change that fixes it.
 | Named arguments stay ambiguous between overloads that differ only in the class of an array (`Dog[]`, `Cat[]`) | Compile error | Pass them by position |
 | Probing a library parent's overloads leaks small records inside the compiler | Nothing visible | |
 | A map literal's error for an indexed element names the array instead | Confusing message | |
+| A written type such as `Pick(1)<Dog>` does not choose between overloads that return `Cell[]` | Compile error | Write the argument's exact type |
+| A named call that fits no overload says it is ambiguous | Confusing message | |
 
 ## Characters and saved data
 

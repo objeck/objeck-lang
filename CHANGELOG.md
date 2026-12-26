@@ -128,6 +128,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **Compiler:** a cast of a type-parameter value (`@v->As(Cat)`) is checked while the program runs (it was
   dropped, so a `Dog` could be read as a `Cat`); a library generic class calling its bound's getter on a field
   of type `T` loads; and a `Char` or `Byte` read from an indexed call is refused in a JSON literal like any other.
+- **Compiler:** an array element passed directly (`Pick(0, dogs[0])`) is ranked like the same value in a
+  local, and a method may return a function of its class's bounded type parameter as a function of the bound.
 - **Compiler:** an override returning its own type parameter under a different class than the virtual method's
   is refused (it compiled and failed to load), and a wrong number of type arguments written after a library
   method's call is an error instead of a compiler crash.

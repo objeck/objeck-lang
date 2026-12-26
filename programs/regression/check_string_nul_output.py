@@ -200,7 +200,11 @@ class NulSecure {
     client := TCPSecureSocket->New("localhost", server->GetPort(), cert);
     client->WriteString(Text());
     # a Char array is a C buffer: only what is before its zero goes out
-    client->WriteBuffer(0, 3, Buffer());
+    count := client->WriteBuffer(0, 3, Buffer());
+    if(count <> 1) {
+      "WriteBuffer over TLS returned {$count}, not 1"->PrintLine();
+      Runtime->Exit(1);
+    };
     client->Close();
     reader->Join();
     server->Close();
@@ -215,7 +219,11 @@ class NulSecure {
       receiver->Execute(Nil);
       sender := DTLSSocket->New("127.0.0.1", datagrams->GetPort(), cert, true);
       sender->WriteString(Text());
-      sender->WriteBuffer(0, 3, Buffer());
+      count := sender->WriteBuffer(0, 3, Buffer());
+      if(count <> 1) {
+        "WriteBuffer over DTLS returned {$count}, not 1"->PrintLine();
+        Runtime->Exit(1);
+      };
       receiver->Join();
       sender->Close();
       datagrams->Close();

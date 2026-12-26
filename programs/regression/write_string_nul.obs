@@ -215,7 +215,11 @@ class WriteStringNul {
 			return;
 		};
 
-		client->WriteBuffer(0, 5, Padded());
+		sent := client->WriteBuffer(0, 5, Padded());
+		if(sent <> 2) {
+			"  FAIL: Pipe WriteBuffer returned {$sent}, not 2"->PrintLine();
+			@failed += 1;
+		};
 		# closing the writer ends the read after what was written
 		client->Close();
 

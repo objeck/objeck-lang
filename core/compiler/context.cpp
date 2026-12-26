@@ -17542,15 +17542,22 @@ bool ContextAnalyzer::TypeParametersAgree(Type* target, Type* source, int inner,
     if(target_params.size() != source_params.size()) {
       return true;
     }
-    // (a function is its type and no other, so a type parameter in it is
-    // that one and not its bound: a '() ~ Animal' was returned as the '() ~
-    // T' of a 'T : Animal', and gave the caller's Dog a Cat)
+    // A function gives what it returns and takes what it is passed, so its
+    // result may be the narrower in the source and a parameter the narrower
+    // in the target: the '() ~ T' of a 'T : Animal' is a '() ~ Animal', and
+    // an '(Animal) ~ Nil' a '(T) ~ Nil'. The other way a '() ~ Animal' was
+    // returned as the '() ~ T', and gave the caller's Dog a Cat. All of it was
+    // held to the same type, and the first refused too. (Under a type
+    // argument that must be the same, 1, it stays that; under 'in' the two
+    // change places.)
+    const int result_inner = inner == 1 ? 1 : (inner == 3 ? 3 : 2);
+    const int parameter_inner = inner == 1 ? 1 : (inner == 3 ? 2 : 3);
     for(size_t i = 0; i < target_params.size(); ++i) {
-      if(!TypeParametersAgree(target_params[i], source_params[i], 1, declared_here)) {
+      if(!TypeParametersAgree(target_params[i], source_params[i], parameter_inner, declared_here)) {
         return false;
       }
     }
-    return TypeParametersAgree(target->GetFunctionReturn(), source->GetFunctionReturn(), 1, declared_here);
+    return TypeParametersAgree(target->GetFunctionReturn(), source->GetFunctionReturn(), result_inner, declared_here);
   }
 
   if(target->GetType() != CLASS_TYPE || source->GetType() != CLASS_TYPE) {
@@ -19141,6 +19148,21 @@ Type* ContextAnalyzer::GetExpressionType(Expression* expression, int depth)
     }
   }
 
+  // An element, 'dogs[0]', 'Dogs()[0]' or '[a, b][0]', is one value. The type
+  // on the node is the array's, dimension and all, and every reader that did
+  // not ask IsScalar took the element for an array: an overload was ranked or
+  // refused as for an array, a type parameter bound as to one.
+  if(type && type->GetDimension() > 0) {
+    Expression* last = expression;
+    while(last->GetMethodCall()) {
+      last = last->GetMethodCall();
+    }
+    if(type == last->GetEvalType() && IsScalar(last, false)) {
+      type = TypeFactory::Instance()->MakeType(type);
+      type->SetDimension(0);
+    }
+  }
+
   return type;
 }
 
@@ -20667,6 +20689,11 @@ bool ContextAnalyzer::FunctionPartFits(Type* to, Type* from)
     return FunctionArgumentsFit(to, from);
   }
 
+  // a value of a type parameter is a Base, whatever its bounds
+  if(to->GetDimension() == 0 && to->GetName() == L"System.Base" && !TypeParameterName(from).empty()) {
+    return true;
+  }
+
   Class* to_klass = nullptr; LibraryClass* to_lib_klass = nullptr;
   Class* from_klass = nullptr; LibraryClass* from_lib_klass = nullptr;
   if(!GetProgramOrLibraryClass(to->GetName(), to_klass, to_lib_klass) || !GetProgramOrLibraryClass(from->GetName(), from_klass, from_lib_klass)) {
@@ -20679,7 +20706,9 @@ bool ContextAnalyzer::FunctionPartFits(Type* to, Type* from)
     return true;
   }
 
-  return ValidDownCast(to->GetName(), from_klass, from_lib_klass);
+  // (a type parameter reads as its first bound: it is its other bounds too,
+  // and the '() ~ T' of a 'T : Animal & Named' was no '() ~ Named')
+  return ValidDownCast(to->GetName(), from_klass, from_lib_klass) || (to->GetDimension() == 0 && OtherBoundMeets(from, to->GetName()));
 }
 
 bool ContextAnalyzer::FunctionTypesFit(Type* to, Type* from)
