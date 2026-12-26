@@ -16,6 +16,10 @@ goes on. Remove an entry in the change that fixes it.
 | A lambda returning `T` in a class `G<T : Dog>` is refused with "Mismatch function return types" | Compile error | Return the bound type |
 | A generic class cannot be a type bound | Compile error | Bound by a plain class or interface |
 | `As(T)` for a method's own type parameter is not checked while the program runs | A wrong cast is found later than it should be | |
+| `Pick<T : Named>(Int) ~ T` wins `Pick(1)<Cat>` over `Pick(Float) ~ Cell<Cat>` though `Cat` is not `Named` | Compile error | `Pick(1.0)<Cat>` |
+| Named arguments stay ambiguous between overloads that differ only in the class of an array (`Dog[]`, `Cat[]`) | Compile error | Pass them by position |
+| Probing a library parent's overloads leaks small records inside the compiler | Nothing visible | |
+| A map literal's error for an indexed element names the array instead | Confusing message | |
 
 ## Characters and saved data
 
@@ -26,3 +30,4 @@ goes on. Remove an entry in the change that fixes it.
 | `Char[]` to `String` and back stops at the first zero with `String->New(Char[])` | Shorter `String` (documented) | `String->New(array, offset, length)` |
 | Data saved by 2026.12.0 or earlier does not say which platform wrote it | Old Linux data with a character past U+FFFF reads one character short on Windows | Save it again |
 | Bytes that are not UTF-8 convert differently per platform | Linux and macOS drop the stretch; Windows substitutes a character | Keep binary data in `Byte[]` |
+| A `String` over half a surrogate pair, its other half in spare room, saved on Windows and read elsewhere | The `String` gains the whole character | None needed in practice |

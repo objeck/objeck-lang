@@ -196,7 +196,8 @@ class SerializeStringNul {
 		four->Write(14);
 		arrays := Deserializer->New(four->Serialize());
 		chars := arrays->ReadCharArray();
-		Check("a Char array keeps its size past half a pair", chars->Size() = 5 & chars[0] = 'a');
+		Check("a Char array keeps its size past half a pair", chars->Size() = 5 & chars[0] = 'a'
+			& chars[1]->As(Int) = 0 & chars[2]->As(Int) = 0xFFFD & chars[3]->As(Int) = 0 & chars[4]->As(Int) = 0);
 		Check("the Int after the array", arrays->ReadInt() = 14);
 
 		# text and half a pair in the spare room with no zero between them
@@ -226,8 +227,15 @@ class SerializeStringNul {
 		six->Write(16);
 		cuts := Deserializer->New(six->Serialize());
 		uncut := cuts->ReadObject()->As(String);
+		# saved whole where a Char is a UTF-16 unit, and as U+FFFD elsewhere
+		unit := Char->New[1];
+		unit[0] := 0x10000->As(Char);
+		first := 0xFFFD;
+		if(unit[0]->As(Int) <> 0x10000) {
+			first := 0xD800;
+		};
 		Check("half a pair at the end stays one Char (got {$(uncut->Size())})",
-			uncut->Size() = 1 & uncut->Capacity() = 2);
+			uncut->Size() = 1 & uncut->Capacity() = 2 & uncut->Get(0)->As(Int) = first);
 		Check("the Int after the cut", cuts->ReadInt() = 16);
 
 		if(@failed > 0) {

@@ -1026,9 +1026,11 @@ Expression* ContextAnalyzer::JsonLiteralNumberValue(MethodCall* method_call, std
   if(!type || (type->GetType() != CHAR_TYPE && type->GetType() != BYTE_TYPE)) {
     return nullptr;
   }
-  // (an element, 'chars[0]': the variable's type is the array's)
+  // (an element, 'chars[0]' or 'name->ToCharArray()[0]': the type of the
+  // variable, or of the call, is the array's. Only an indexed variable was
+  // taken for one, and an indexed call's Char went in as its number.)
   if(type->GetDimension() > 0) {
-    if(last->GetCastType() || last->GetExpressionType() != VAR_EXPR || !static_cast<Variable*>(last)->GetIndices()) {
+    if(last->GetCastType() || !IsScalar(last, false)) {
       return nullptr;
     }
     type = TypeFactory::Instance()->MakeType(type->GetType());
@@ -1052,11 +1054,18 @@ bool ContextAnalyzer::ReportJsonLiteralValue(MethodCall* method_call)
   }
 
   // the type at the end of a call chain is the value's
-  auto value_type = [](Expression* expression) {
+  // (an element, 'names[0]' or 'Names()[0]', is one value: the type of the
+  // variable, or of the call, is the array's)
+  auto value_type = [this](Expression* expression) {
     while(expression->GetMethodCall()) {
       expression = expression->GetMethodCall();
     }
-    return expression->GetCastType() ? expression->GetCastType() : expression->GetEvalType();
+    Type* type = expression->GetCastType() ? expression->GetCastType() : expression->GetEvalType();
+    if(type && type->GetDimension() > 0 && !expression->GetCastType() && IsScalar(expression, false)) {
+      type = TypeFactory::Instance()->MakeType(type);
+      type->SetDimension(0);
+    }
+    return type;
   };
 
   alt_error_method_names.clear();

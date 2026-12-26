@@ -125,6 +125,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   overload; the receiver's type arguments count when a written type picks among overloads; named arguments are
   ambiguous only when more than one overload can take them; and a call on a value bounded by a library class and
   an interface no longer fails when the program loads.
+- **Compiler:** a cast of a type-parameter value (`@v->As(Cat)`) is checked while the program runs (it was
+  dropped, so a `Dog` could be read as a `Cat`); a library generic class calling its bound's getter on a field
+  of type `T` loads; and a `Char` or `Byte` read from an indexed call is refused in a JSON literal like any other.
 - **Compiler:** an override returning its own type parameter under a different class than the virtual method's
   is refused (it compiled and failed to load), and a wrong number of type arguments written after a library
   method's call is an error instead of a compiler crash.
