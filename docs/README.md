@@ -64,6 +64,7 @@ How the code is organised and what must not be done to it.
 | [optimization_pipeline.md](optimization_pipeline.md) | What the optimizer and the JIT do, and in what order |
 | [SECURITY_MODEL.md](SECURITY_MODEL.md) | What the VM trusts: an `.obe` is native code; what the loader and verifier check |
 | [ERROR_CONVENTIONS.md](ERROR_CONVENTIONS.md) | How the libraries report failure today, and a proposed single rule (**proposed**) |
+| [BACKLOG.md](BACKLOG.md) | Known issues that do not block a release, with workarounds |
 | [OTAB_FORMAT.md](OTAB_FORMAT.md) | The `.otab` table file format, byte by byte |
 | [INSTRUCTION_SET.md](INSTRUCTION_SET.md) | The bytecode instruction table |
 | [syntax/](syntax/README.md) | Editor syntax definitions and how to install them |

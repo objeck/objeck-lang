@@ -7915,6 +7915,29 @@ void IntermediateEmitter::EmitCallIndices(MethodCall* method_call, size_t* subsc
   imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, instr, 1, LOCL));
 }
 
+/****************************
+ * Whether a call's receiver is a value of a type parameter (as
+ * ItermediateOptimizer::ReceiverIsTypeParameter has it)
+ ****************************/
+bool IntermediateEmitter::ReceiverIsTypeParameter(MethodCall* method_call)
+{
+  if(method_call->IsOnParameterBound()) {
+    return true;
+  }
+  frontend::Type* receiver = nullptr;
+  if(method_call->GetEntry()) {
+    receiver = method_call->GetEntry()->GetType();
+  }
+  else if(method_call->GetVariable()) {
+    receiver = method_call->GetVariable()->GetEvalType();
+  }
+  else if(method_call->GetPreviousExpression()) {
+    receiver = method_call->GetPreviousExpression()->GetEvalType();
+  }
+
+  return receiver && (!receiver->GetMethodGeneric().empty() || !receiver->GetClassGeneric().empty() || !receiver->GetScopeGeneric().empty());
+}
+
 void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested)
 {
   cur_line_num = static_cast<Statement*>(method_call)->GetLineNumber();
@@ -8305,6 +8328,50 @@ void IntermediateEmitter::EmitMethodCall(MethodCall* method_call, bool is_nested
                current_method->GetMethodType() == NEW_PUBLIC_METHOD || current_method->GetMethodType() == NEW_PRIVATE_METHOD) &&
               (lib_method->GetMethodType() == NEW_PUBLIC_METHOD || lib_method->GetMethodType() == NEW_PRIVATE_METHOD) && !is_new_inst) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LOAD_INST_MEM));
+      }
+    }
+
+    // a call found in another bound of a type parameter than its first: the value is
+    // of the first as far as the image says, so it is cast to the bound the method is of
+    // (the receiver is the word on top, under no argument)
+    if(ReceiverIsFirstParameter(method_call)) {
+    }
+    else if(method_call->GetBoundReceiverClass()) {
+      if(is_lib) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_OBJ_INST_CAST, method_call->GetBoundReceiverClass()->GetName()));
+      }
+      else {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, OBJ_INST_CAST, (long)method_call->GetBoundReceiverClass()->GetId()));
+      }
+    }
+    else if(method_call->GetBoundReceiverLibraryClass()) {
+      if(is_lib) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_OBJ_INST_CAST, method_call->GetBoundReceiverLibraryClass()->GetName()));
+      }
+      else {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, OBJ_INST_CAST, (long)method_call->GetBoundReceiverLibraryClass()->GetId()));
+      }
+    }
+    // In a library, a method of a class called on a value of a type parameter,
+    // '@v->Name()' in a 'Box<T : Animal>': where the program that links the
+    // library puts a getter in place of its call, the value is read as an
+    // Animal, and as far as the image says it is a 'T' ("a variable the
+    // object's class does not declare", when the program is loaded). A
+    // program's own call is kept a call (ItermediateOptimizer::
+    // ReceiverIsTypeParameter); a library's cannot say so to the program that
+    // links it, so the value is cast to the method's class, which it is.
+    else if(is_lib && ReceiverIsTypeParameter(method_call)) {
+      if(method_call->GetMethod() && !method_call->GetMethod()->IsStatic() && !method_call->GetMethod()->IsVirtual() &&
+         method_call->GetMethod()->GetMethodType() != NEW_PUBLIC_METHOD && method_call->GetMethod()->GetMethodType() != NEW_PRIVATE_METHOD &&
+         !method_call->GetMethod()->GetClass()->IsInterface()) {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_OBJ_INST_CAST, method_call->GetMethod()->GetClass()->GetName()));
+      }
+      else if(!method_call->GetMethod() && method_call->GetLibraryMethod() && !method_call->GetLibraryMethod()->IsStatic() &&
+              !method_call->GetLibraryMethod()->IsVirtual() && method_call->GetLibraryMethod()->GetMethodType() != NEW_PUBLIC_METHOD &&
+              method_call->GetLibraryMethod()->GetMethodType() != NEW_PRIVATE_METHOD &&
+              !method_call->GetLibraryMethod()->GetLibraryClass()->IsInterface() &&
+              method_call->GetLibraryMethod()->GetLibraryClass()->GetName() != L"System.Base") {
+        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_OBJ_INST_CAST, method_call->GetLibraryMethod()->GetLibraryClass()->GetName()));
       }
     }
 

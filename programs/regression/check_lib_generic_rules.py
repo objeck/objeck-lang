@@ -661,6 +661,151 @@ class PPal {
   function : Fn() ~ (Int) ~ Int { return \(Int) ~ Int : (a) => a; }
   function : One() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
 }
+class PWp {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+interface PFp { method : virtual : public : Pick(x : Float) ~ String; }
+class PIpa { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class PIch from PIpa { New() { Parent(); } }
+class PBoth from PIch implements PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class PMk { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class PMu {
+  function : Call(m : PMk) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : PMk) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : PMk) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : PMk) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+}
+interface PNm { method : virtual : public : Label() ~ String; }
+interface PQRk { method : virtual : public : Rank() ~ Int; method : virtual : public : Self() ~ PQRk; }
+class PTri from PIch implements PFp, PNm, PQRk { @n : Int; New(n : Int) { Parent(); @n := n; }
+  method : public : Pick(x : Float) ~ String { return "tri_float"; }
+  method : public : Label() ~ String { return "tri{$@n}"; }
+  method : public : Rank() ~ Int { return @n; }
+  method : public : Self() ~ PQRk { return @self; }
+  method : public : Own() ~ Int { return @n * 2; }
+}
+class PGet { @n : Int; New(n : Int) { @n := n; } method : public : GetN() ~ Int { return @n; } method : public : SetN(n : Int) ~ Nil { @n := n; } }
+class PGetNm from PGet implements PNm { New(n : Int) { Parent(n); } method : public : Label() ~ String { return "getnm"; } }
+class PQBx<T : PIch & PFp & PNm> { @v : T; New(v : T) { @v := v; }
+  method : public : A() ~ String { return @v->Pick(1.5); }
+  method : public : B() ~ String { return @v->Label(); }
+  method : public : C() ~ String { return @v->Pick(1); }
+  method : public : Get() ~ T { return @v; }
+  method : public : D() ~ String { return Get()->Label(); }
+}
+class PQFn {
+  function : A<T : PIch & PFp>(v : T) ~ String { return v->Pick(1.5); }
+  function : B<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : C<T : PIch & PFp & PNm>(v : T) ~ String { return v->Label() + v->Pick(2.5) + v->Pick(2); }
+  function : D<T : PNm & PGet>(v : T) ~ Int { v->SetN(v->GetN() + 1); return v->GetN(); }
+  function : E<T : PIch & PQRk>(v : T) ~ Int { return v->Self()->Rank() + v->Rank(); }
+}
+
+class P6a {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}
+class P6b {
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+}
+class P6m { New() {}
+  method : public : Pick<T>(n : Int, x : T) ~ T { return x; }
+  method : public : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}
+class P6k<T> { New() {}
+  method : public : Pick(n : Int, x : T) ~ T { return x; }
+  method : public : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}
+class P6p<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : P6p<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}
+class P6q<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+}
+class P6d<A, B> { @a : A; @b : B; New(a : A, b : B) { @a := a; @b := b; }
+  method : public : Pick(n : Int) ~ Duo<B, A> { return Duo->New(@b, @a)<B, A>; }
+  method : public : Pick(n : Float) ~ Duo<A, A> { return Duo->New(@a, @a)<A, A>; }
+}
+class P6n { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}
+class P6h {
+  function : Of(d : Dog) ~ P6p<Dog> { return P6p->New(d)<Dog>; }
+}
+
+class P7p<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : P7p<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : P7p<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : P7p<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : P7p<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : P7p<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : P7p<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : P7p<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : P7p<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : P7p<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : P7p<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : P7p<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : P7p<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : P7p<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : P7p<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : P7p<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : P7p<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : P7p<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class P7b<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}
 }
 '''
 
@@ -1277,6 +1422,151 @@ class PPal {
   function : Str() ~ String { return "s"; }
   function : Fn() ~ (Int) ~ Int { return \(Int) ~ Int : (a) => a; }
   function : One() ~ Cell<Dog> { return Cell->New(Dog->New("d"))<Dog>; }
+}
+class PWp {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+interface PFp { method : virtual : public : Pick(x : Float) ~ String; }
+class PIpa { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class PIch from PIpa { New() { Parent(); } }
+class PBoth from PIch implements PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class PMk { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class PMu {
+  function : Call(m : PMk) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : PMk) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : PMk) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : PMk) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+}
+interface PNm { method : virtual : public : Label() ~ String; }
+interface PQRk { method : virtual : public : Rank() ~ Int; method : virtual : public : Self() ~ PQRk; }
+class PTri from PIch implements PFp, PNm, PQRk { @n : Int; New(n : Int) { Parent(); @n := n; }
+  method : public : Pick(x : Float) ~ String { return "tri_float"; }
+  method : public : Label() ~ String { return "tri{$@n}"; }
+  method : public : Rank() ~ Int { return @n; }
+  method : public : Self() ~ PQRk { return @self; }
+  method : public : Own() ~ Int { return @n * 2; }
+}
+class PGet { @n : Int; New(n : Int) { @n := n; } method : public : GetN() ~ Int { return @n; } method : public : SetN(n : Int) ~ Nil { @n := n; } }
+class PGetNm from PGet implements PNm { New(n : Int) { Parent(n); } method : public : Label() ~ String { return "getnm"; } }
+class PQBx<T : PIch & PFp & PNm> { @v : T; New(v : T) { @v := v; }
+  method : public : A() ~ String { return @v->Pick(1.5); }
+  method : public : B() ~ String { return @v->Label(); }
+  method : public : C() ~ String { return @v->Pick(1); }
+  method : public : Get() ~ T { return @v; }
+  method : public : D() ~ String { return Get()->Label(); }
+}
+class PQFn {
+  function : A<T : PIch & PFp>(v : T) ~ String { return v->Pick(1.5); }
+  function : B<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : C<T : PIch & PFp & PNm>(v : T) ~ String { return v->Label() + v->Pick(2.5) + v->Pick(2); }
+  function : D<T : PNm & PGet>(v : T) ~ Int { v->SetN(v->GetN() + 1); return v->GetN(); }
+  function : E<T : PIch & PQRk>(v : T) ~ Int { return v->Self()->Rank() + v->Rank(); }
+}
+
+class P6a {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}
+class P6b {
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+}
+class P6m { New() {}
+  method : public : Pick<T>(n : Int, x : T) ~ T { return x; }
+  method : public : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}
+class P6k<T> { New() {}
+  method : public : Pick(n : Int, x : T) ~ T { return x; }
+  method : public : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}
+class P6p<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : P6p<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}
+class P6q<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+}
+class P6d<A, B> { @a : A; @b : B; New(a : A, b : B) { @a := a; @b := b; }
+  method : public : Pick(n : Int) ~ Duo<B, A> { return Duo->New(@b, @a)<B, A>; }
+  method : public : Pick(n : Float) ~ Duo<A, A> { return Duo->New(@a, @a)<A, A>; }
+}
+class P6n { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}
+class P6h {
+  function : Of(d : Dog) ~ P6p<Dog> { return P6p->New(d)<Dog>; }
+}
+
+class P7p<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : P7p<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : P7p<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : P7p<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : P7p<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : P7p<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : P7p<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : P7p<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : P7p<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : P7p<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : P7p<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : P7p<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : P7p<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : P7p<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : P7p<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : P7p<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : P7p<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : P7p<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class P7b<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
 }
 '''
 
@@ -32970,6 +33260,2875 @@ class OV22361 from OV12361 { New() { Parent(); }
 }''',
      r'''    "x"->PrintLine();''',
      'x', False),
+    ('r23_wr_PWp_written_dog',
+     r'''class OWp2363 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2363 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2363 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    PWp->Pick(Dog->New("d"))<Dog>->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_PWp_written_cat',
+     r'''class OWp2364 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2364 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2364 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    PWp->Pick(Dog->New("d"))<Cat>->Get()->Name()->PrintLine();''',
+     'cat_cell', False),
+    ('r23_wr_PWp_unwritten',
+     r'''class OWp2365 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2365 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2365 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    PWp->Pick(Dog->New("d"))->Get()->Name()->PrintLine();''',
+     'cat_cell', False),
+    ('r23_wr_PWp_assigned',
+     r'''class OWp2368 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2368 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2368 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    x : Cell<Dog> := PWp->Pick(Dog->New("d"))<Dog>; x->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_OWp_written_dog',
+     r'''class OWp2369 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2369 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2369 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWp2369->Pick(Dog->New("d"))<Dog>->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_OWp_written_cat',
+     r'''class OWp2370 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2370 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2370 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWp2370->Pick(Dog->New("d"))<Cat>->Get()->Name()->PrintLine();''',
+     'cat_cell', False),
+    ('r23_wr_OWp_unwritten',
+     r'''class OWp2371 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2371 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2371 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWp2371->Pick(Dog->New("d"))->Get()->Name()->PrintLine();''',
+     'cat_cell', False),
+    ('r23_wr_OWp_assigned',
+     r'''class OWp2374 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2374 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2374 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    x : Cell<Dog> := OWp2374->Pick(Dog->New("d"))<Dog>; x->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_OWr_written_dog',
+     r'''class OWp2375 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2375 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2375 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWr2375->Pick(Dog->New("d"))<Dog>->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_OWr_written_cat',
+     r'''class OWp2376 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2376 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2376 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWr2376->Pick(Dog->New("d"))<Cat>->Get()->Name()->PrintLine();''',
+     'cat_cell', False),
+    ('r23_wr_OWr_unwritten',
+     r'''class OWp2377 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2377 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2377 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWr2377->Pick(Dog->New("d"))->Get()->Name()->PrintLine();''',
+     'cat_cell', False),
+    ('r23_wr_OWr_assigned',
+     r'''class OWp2380 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2380 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2380 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    x : Cell<Dog> := OWr2380->Pick(Dog->New("d"))<Dog>; x->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_PWp_method_written_dog',
+     r'''class OWp2381 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2381 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2381 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    PWp->New()->Take(Dog->New("d"))<Dog>->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_PWp_method_written_cat',
+     r'''class OWp2382 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2382 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2382 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    PWp->New()->Take(Dog->New("d"))<Cat>->Get()->Name()->PrintLine();''',
+     'cat_cell', False),
+    ('r23_wr_OWp_method_written_dog',
+     r'''class OWp2383 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2383 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2383 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWp2383->New()->Take(Dog->New("d"))<Dog>->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_OWp_method_written_cat',
+     r'''class OWp2384 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2384 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2384 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWp2384->New()->Take(Dog->New("d"))<Cat>->Get()->Name()->PrintLine();''',
+     'cat_cell', False),
+    ('r23_wr_int_or_cell',
+     r'''class OWp2385 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2385 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2385 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWr2385->Num(Dog->New("d"))<Dog>->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_int_unwritten',
+     r'''class OWp2386 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2386 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2386 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWr2386->Num(Dog->New("d"))->PrintLine();''',
+     '1', False),
+    ('r23_wr_count_differs',
+     r'''class OWp2387 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2387 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2387 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWr2387->Duo(Dog->New("d"))<Dog>->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_count_two',
+     r'''class OWp2388 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2388 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2388 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWr2388->Duo(Dog->New("d"))<Dog, Cat>->Second()->Name()->PrintLine();''',
+     'c', False),
+    ('r23_wr_generic_beside',
+     r'''class OWp2389 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2389 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2389 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWr2389->Gen(Dog->New("d"))<Dog>->Get()->Name()->PrintLine();''',
+     'd', False),
+    ('r23_wr_generic_beside_animal',
+     r'''class OWp2390 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2390 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2390 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWr2390->Gen(Dog->New("d"))<Animal>->Get()->Name()->PrintLine();''',
+     'animal_cell', False),
+    ('r23_wr_mixed_parent_dog',
+     r'''class OWp2391 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2391 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2391 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWc2391->New()->Take(Dog->New("d"))<Dog>->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_wr_mixed_parent_cat',
+     r'''class OWp2392 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2392 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2392 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWc2392->New()->Take(Dog->New("d"))<Cat>->Get()->Name()->PrintLine();''',
+     'cat_cell', False),
+    ('r23_wr_mixed_child',
+     r'''class OWp2393 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2393 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2393 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWc2393->New()->Take(Pup->New("p"))<Pup>->Get()->Name()->PrintLine();''',
+     'p', False),
+    ('r23_wr_mixed_child_asks_dog',
+     r'''class OWp2394 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2394 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2394 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''    OWc2394->New()->Take(Pup->New("p"))<Dog>->Get()->Name()->PrintLine();''',
+     'dog_cell', False),
+    ('r23_ih_Lib',
+     r'''interface OFp2395 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2395 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2395 from OPar2395 { New() { Parent(); } }
+class OBoth2395 from OChi2395 implements OFp2395, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2395 from PIpa { New() { Parent(); } }
+class OLboth2395 from OLch2395 implements OFp2395, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2395 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2395 & OChi2395>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2395 & OFp2395>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2395 & OChi2395>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2395 & OLch2395>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2395 & OFp2395>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2395 & OFp2395>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2395>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2395<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIr2395->Lib(PBoth->New())->PrintLine();''',
+     'parent_int', False),
+    ('r23_ih_LibR',
+     r'''interface OFp2396 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2396 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2396 from OPar2396 { New() { Parent(); } }
+class OBoth2396 from OChi2396 implements OFp2396, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2396 from PIpa { New() { Parent(); } }
+class OLboth2396 from OLch2396 implements OFp2396, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2396 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2396 & OChi2396>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2396 & OFp2396>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2396 & OChi2396>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2396 & OLch2396>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2396 & OFp2396>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2396 & OFp2396>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2396>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2396<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIr2396->LibR(PBoth->New())->PrintLine();''',
+     'parent_int', False),
+    ('r23_ih_LibF',
+     r'''interface OFp2397 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2397 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2397 from OPar2397 { New() { Parent(); } }
+class OBoth2397 from OChi2397 implements OFp2397, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2397 from PIpa { New() { Parent(); } }
+class OLboth2397 from OLch2397 implements OFp2397, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2397 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2397 & OChi2397>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2397 & OFp2397>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2397 & OChi2397>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2397 & OLch2397>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2397 & OFp2397>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2397 & OFp2397>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2397>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2397<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIr2397->LibF(PBoth->New())->PrintLine();''',
+     'float', False),
+    ('r23_ih_Own',
+     r'''interface OFp2398 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2398 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2398 from OPar2398 { New() { Parent(); } }
+class OBoth2398 from OChi2398 implements OFp2398, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2398 from PIpa { New() { Parent(); } }
+class OLboth2398 from OLch2398 implements OFp2398, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2398 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2398 & OChi2398>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2398 & OFp2398>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2398 & OChi2398>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2398 & OLch2398>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2398 & OFp2398>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2398 & OFp2398>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2398>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2398<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIr2398->Own(OBoth2398->New())->PrintLine();''',
+     'parent_int', False),
+    ('r23_ih_OwnR',
+     r'''interface OFp2399 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2399 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2399 from OPar2399 { New() { Parent(); } }
+class OBoth2399 from OChi2399 implements OFp2399, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2399 from PIpa { New() { Parent(); } }
+class OLboth2399 from OLch2399 implements OFp2399, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2399 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2399 & OChi2399>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2399 & OFp2399>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2399 & OChi2399>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2399 & OLch2399>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2399 & OFp2399>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2399 & OFp2399>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2399>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2399<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIr2399->OwnR(OBoth2399->New())->PrintLine();''',
+     'parent_int', False),
+    ('r23_ih_OwnF',
+     r'''interface OFp2400 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2400 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2400 from OPar2400 { New() { Parent(); } }
+class OBoth2400 from OChi2400 implements OFp2400, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2400 from PIpa { New() { Parent(); } }
+class OLboth2400 from OLch2400 implements OFp2400, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2400 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2400 & OChi2400>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2400 & OFp2400>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2400 & OChi2400>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2400 & OLch2400>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2400 & OFp2400>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2400 & OFp2400>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2400>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2400<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIr2400->OwnF(OBoth2400->New())->PrintLine();''',
+     'float', False),
+    ('r23_ih_Mix',
+     r'''interface OFp2401 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2401 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2401 from OPar2401 { New() { Parent(); } }
+class OBoth2401 from OChi2401 implements OFp2401, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2401 from PIpa { New() { Parent(); } }
+class OLboth2401 from OLch2401 implements OFp2401, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2401 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2401 & OChi2401>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2401 & OFp2401>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2401 & OChi2401>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2401 & OLch2401>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2401 & OFp2401>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2401 & OFp2401>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2401>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2401<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIr2401->Mix(OLboth2401->New())->PrintLine();''',
+     'parent_int', False),
+    ('r23_ih_MixR',
+     r'''interface OFp2402 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2402 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2402 from OPar2402 { New() { Parent(); } }
+class OBoth2402 from OChi2402 implements OFp2402, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2402 from PIpa { New() { Parent(); } }
+class OLboth2402 from OLch2402 implements OFp2402, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2402 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2402 & OChi2402>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2402 & OFp2402>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2402 & OChi2402>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2402 & OLch2402>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2402 & OFp2402>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2402 & OFp2402>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2402>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2402<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIr2402->MixR(OLboth2402->New())->PrintLine();''',
+     'parent_int', False),
+    ('r23_ih_MixF',
+     r'''interface OFp2403 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2403 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2403 from OPar2403 { New() { Parent(); } }
+class OBoth2403 from OChi2403 implements OFp2403, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2403 from PIpa { New() { Parent(); } }
+class OLboth2403 from OLch2403 implements OFp2403, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2403 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2403 & OChi2403>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2403 & OFp2403>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2403 & OChi2403>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2403 & OLch2403>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2403 & OFp2403>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2403 & OFp2403>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2403>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2403<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIr2403->MixF(OLboth2403->New())->PrintLine();''',
+     'float', False),
+    ('r23_ih_MixP',
+     r'''interface OFp2404 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2404 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2404 from OPar2404 { New() { Parent(); } }
+class OBoth2404 from OChi2404 implements OFp2404, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2404 from PIpa { New() { Parent(); } }
+class OLboth2404 from OLch2404 implements OFp2404, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2404 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2404 & OChi2404>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2404 & OFp2404>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2404 & OChi2404>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2404 & OLch2404>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2404 & OFp2404>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2404 & OFp2404>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2404>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2404<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIr2404->MixP(OLboth2404->New())->PrintLine();''',
+     'parent_int', False),
+    ('r23_ih_class_param',
+     r'''interface OFp2405 { method : virtual : public : Pick(x : Float) ~ String; }
+class OPar2405 { New() {} method : public : Pick(x : Int) ~ String { return "parent_int"; } }
+class OChi2405 from OPar2405 { New() { Parent(); } }
+class OBoth2405 from OChi2405 implements OFp2405, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OLch2405 from PIpa { New() { Parent(); } }
+class OLboth2405 from OLch2405 implements OFp2405, PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class OIr2405 {
+  function : Lib<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); }
+  function : LibR<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); }
+  function : LibF<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); }
+  function : Own<T : OFp2405 & OChi2405>(v : T) ~ String { return v->Pick(1); }
+  function : OwnR<T : OChi2405 & OFp2405>(v : T) ~ String { return v->Pick(1); }
+  function : OwnF<T : OFp2405 & OChi2405>(v : T) ~ String { return v->Pick(1.5); }
+  function : Mix<T : OFp2405 & OLch2405>(v : T) ~ String { return v->Pick(1); }
+  function : MixR<T : OLch2405 & OFp2405>(v : T) ~ String { return v->Pick(1); }
+  function : MixF<T : OLch2405 & OFp2405>(v : T) ~ String { return v->Pick(1.5); }
+  function : MixP<T : PFp & OLch2405>(v : T) ~ String { return v->Pick(1); }
+}
+class OIk2405<T : PFp & PIch> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Pick(1); } }''',
+     r'''    OIk2405->New(PBoth->New())<PBoth>->Run()->PrintLine();''',
+     'parent_int', False),
+    ('r23_cv_o_fn_return_class',
+     r'''class OMk2406 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2406 {
+  function : Call(m : OMk2406) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2406) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2406) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2406) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2406 from OMk2406 { New() { Parent(); }
+  method : public : Make() ~ () ~ Dog { return OMu2406->MkDog() ~ Dog; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    OMu2406->Call(OCh2406->New())->PrintLine();''',
+     'made_dog', False),
+    ('r23_cv_o_fn_param_class',
+     r'''class OMk2407 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2407 {
+  function : Call(m : OMk2407) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2407) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2407) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2407) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2407 from OMk2407 { New() { Parent(); }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Animal) ~ String { return OMu2407->TkAnimal(Animal) ~ String; }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    OMu2407->CallTake(OCh2407->New())->PrintLine();''',
+     'took_arg', False),
+    ('r23_cv_o_fn_return_src',
+     r'''class OMk2408 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2408 {
+  function : Call(m : OMk2408) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2408) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2408) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2408) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2408 from OMk2408 { New() { Parent(); }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Dog> { return OMu2408->MkSrc() ~ Src<Dog>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    OMu2408->CallSrc(OCh2408->New())->PrintLine();''',
+     'src_dog', False),
+    ('r23_cv_o_generic_fn_return_class',
+     r'''class OMk2409 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2409 {
+  function : Call(m : OMk2409) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2409) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2409) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2409) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2409 from OMk2409 { New() { Parent(); }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Dog { return \(U) ~ Dog : (u) => Dog->New("gen_dog"); }
+}''',
+     r'''    OMu2409->CallGen(OCh2409->New())->PrintLine();''',
+     'gen_dog', False),
+    ('r23_cp_o_fn_return_bound',
+     r'''class OMk2412 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2412 {
+  function : Call(m : OMk2412) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2412) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2412) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2412) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2412<T : Dog> from OMk2412 { @f : () ~ T; New(f : () ~ T) { Parent(); @f := f; }
+  method : public : Make() ~ () ~ T { return @f; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    OMu2412->Call(OGc2412->New(OMu2412->MkDog() ~ Dog)<Dog>)->PrintLine();''',
+     'made_dog', False),
+    ('r23_cp_o_fn_return_bound_declared',
+     r'''class OMk2413 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2413 {
+  function : Call(m : OMk2413) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2413) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2413) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2413) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2413<T : Dog> from OMk2413 { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ T { r : () ~ T; return r; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    "x"->PrintLine();''',
+     'x', False),
+    ('r23_cp_o_fn_return_src_bound',
+     r'''class OMk2417 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2417 {
+  function : Call(m : OMk2417) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2417) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2417) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2417) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2417<T : Dog> from OMk2417 { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<T> { r : () ~ Src<T>; return r; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    "x"->PrintLine();''',
+     'x', False),
+    ('r23_cv_p_fn_return_class',
+     r'''class OMk2420 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2420 {
+  function : Call(m : OMk2420) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2420) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2420) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2420) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2420 from PMk { New() { Parent(); }
+  method : public : Make() ~ () ~ Dog { return OMu2420->MkDog() ~ Dog; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    PMu->Call(OCh2420->New())->PrintLine();''',
+     'made_dog', False),
+    ('r23_cv_p_fn_param_class',
+     r'''class OMk2421 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2421 {
+  function : Call(m : OMk2421) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2421) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2421) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2421) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2421 from PMk { New() { Parent(); }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Animal) ~ String { return OMu2421->TkAnimal(Animal) ~ String; }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    PMu->CallTake(OCh2421->New())->PrintLine();''',
+     'took_arg', False),
+    ('r23_cv_p_fn_return_src',
+     r'''class OMk2422 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2422 {
+  function : Call(m : OMk2422) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2422) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2422) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2422) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2422 from PMk { New() { Parent(); }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Dog> { return OMu2422->MkSrc() ~ Src<Dog>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    PMu->CallSrc(OCh2422->New())->PrintLine();''',
+     'src_dog', False),
+    ('r23_cv_p_generic_fn_return_class',
+     r'''class OMk2423 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2423 {
+  function : Call(m : OMk2423) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2423) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2423) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2423) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2423 from PMk { New() { Parent(); }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Dog { return \(U) ~ Dog : (u) => Dog->New("gen_dog"); }
+}''',
+     r'''    PMu->CallGen(OCh2423->New())->PrintLine();''',
+     'gen_dog', False),
+    ('r23_cp_p_fn_return_bound',
+     r'''class OMk2426 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2426 {
+  function : Call(m : OMk2426) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2426) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2426) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2426) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2426<T : Dog> from PMk { @f : () ~ T; New(f : () ~ T) { Parent(); @f := f; }
+  method : public : Make() ~ () ~ T { return @f; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    PMu->Call(OGc2426->New(OMu2426->MkDog() ~ Dog)<Dog>)->PrintLine();''',
+     'made_dog', False),
+    ('r23_cp_p_fn_return_bound_declared',
+     r'''class OMk2427 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2427 {
+  function : Call(m : OMk2427) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2427) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2427) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2427) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2427<T : Dog> from PMk { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ T { r : () ~ T; return r; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    "x"->PrintLine();''',
+     'x', False),
+    ('r23_cp_p_fn_return_src_bound',
+     r'''class OMk2431 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2431 {
+  function : Call(m : OMk2431) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2431) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2431) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2431) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2431<T : Dog> from PMk { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<T> { r : () ~ Src<T>; return r; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''    "x"->PrintLine();''',
+     'x', False),
+    ('r23_nm_lambda_in_method',
+     r'''class OTok2443 { function : Value<A>(a : A) ~ Int { f := \(A) ~ Int : (x) => 1; return f(a); } }''',
+     r'''    "x"->PrintLine();''',
+     'x', False),
+    ('r23_nm_other_name_ok',
+     r'''class OTok2444 { New() {} method : public : Value<OTo>() ~ Int { return 1; } }''',
+     r'''    "x"->PrintLine();''',
+     'x', False),
+    ('r23_ih_class_first_interface_method',
+     r'''class OIz2445 { function : F<T : PIch & PFp>(v : T) ~ String { return v->Pick(1.5); } }''',
+     r'''    OIz2445->F(PBoth->New())->PrintLine();''',
+     'float', False),
+    ('r23_cv_generic_pair_through_base',
+     r'''class OPv2446 { New() {}
+  method : virtual : public : Make<T>(x : T) ~ () ~ PPair<T, Animal>;
+  method : virtual : public : Deep() ~ () ~ () ~ Animal;
+  method : virtual : public : Sink() ~ (Sink<Animal>) ~ String;
+  method : virtual : public : Plain() ~ Src<Animal>;
+}
+class OPi2446 from OPv2446 { New() { Parent(); }
+  method : public : Make<U>(x : U) ~ () ~ PPair<U, Dog> { return \() ~ PPair<U, Dog> : () => PPair->New(Nil, Dog->New("pair_dog"))<U, Dog>; }
+  method : public : Deep() ~ () ~ () ~ Dog { return OPu2446->MkMk() ~ () ~ Dog; }
+  method : public : Sink() ~ (Sink<Dog>) ~ String { return OPu2446->TkSink(Sink<Dog>) ~ String; }
+  method : public : Plain() ~ Src<Dog> { return Src->New(Dog->New("plain_dog"))<Dog>; }
+}
+class OPu2446 {
+  function : MkDog() ~ Dog { return Dog->New("deep_dog"); }
+  function : MkMk() ~ () ~ Dog { return OPu2446->MkDog() ~ Dog; }
+  function : TkSink(s : Sink<Dog>) ~ String { s->Put(Dog->New("d")); return "sink_taken"; }
+  function : CallMake(m : OPv2446) ~ String { f := m->Make("s"); return f()->Second()->Name(); }
+  function : CallDeep(m : OPv2446) ~ String { f := m->Deep(); g := f(); return g()->Name(); }
+  function : CallSink(m : OPv2446) ~ String { f := m->Sink(); return f(Sink->New()<Animal>); }
+  function : CallPlain(m : OPv2446) ~ String { return m->Plain()->Get()->Name(); }
+}''',
+     r'''    OPu2446->CallMake(OPi2446->New())->PrintLine();''',
+     'pair_dog', False),
+    ('r23_cv_fn_fn_return_through_base',
+     r'''class OPv2447 { New() {}
+  method : virtual : public : Make<T>(x : T) ~ () ~ PPair<T, Animal>;
+  method : virtual : public : Deep() ~ () ~ () ~ Animal;
+  method : virtual : public : Sink() ~ (Sink<Animal>) ~ String;
+  method : virtual : public : Plain() ~ Src<Animal>;
+}
+class OPi2447 from OPv2447 { New() { Parent(); }
+  method : public : Make<U>(x : U) ~ () ~ PPair<U, Dog> { return \() ~ PPair<U, Dog> : () => PPair->New(Nil, Dog->New("pair_dog"))<U, Dog>; }
+  method : public : Deep() ~ () ~ () ~ Dog { return OPu2447->MkMk() ~ () ~ Dog; }
+  method : public : Sink() ~ (Sink<Dog>) ~ String { return OPu2447->TkSink(Sink<Dog>) ~ String; }
+  method : public : Plain() ~ Src<Dog> { return Src->New(Dog->New("plain_dog"))<Dog>; }
+}
+class OPu2447 {
+  function : MkDog() ~ Dog { return Dog->New("deep_dog"); }
+  function : MkMk() ~ () ~ Dog { return OPu2447->MkDog() ~ Dog; }
+  function : TkSink(s : Sink<Dog>) ~ String { s->Put(Dog->New("d")); return "sink_taken"; }
+  function : CallMake(m : OPv2447) ~ String { f := m->Make("s"); return f()->Second()->Name(); }
+  function : CallDeep(m : OPv2447) ~ String { f := m->Deep(); g := f(); return g()->Name(); }
+  function : CallSink(m : OPv2447) ~ String { f := m->Sink(); return f(Sink->New()<Animal>); }
+  function : CallPlain(m : OPv2447) ~ String { return m->Plain()->Get()->Name(); }
+}''',
+     r'''    OPu2447->CallDeep(OPi2447->New())->PrintLine();''',
+     'deep_dog', False),
+    ('r23_cv_fn_param_sink_through_base',
+     r'''class OPv2448 { New() {}
+  method : virtual : public : Make<T>(x : T) ~ () ~ PPair<T, Animal>;
+  method : virtual : public : Deep() ~ () ~ () ~ Animal;
+  method : virtual : public : Sink() ~ (Sink<Animal>) ~ String;
+  method : virtual : public : Plain() ~ Src<Animal>;
+}
+class OPi2448 from OPv2448 { New() { Parent(); }
+  method : public : Make<U>(x : U) ~ () ~ PPair<U, Dog> { return \() ~ PPair<U, Dog> : () => PPair->New(Nil, Dog->New("pair_dog"))<U, Dog>; }
+  method : public : Deep() ~ () ~ () ~ Dog { return OPu2448->MkMk() ~ () ~ Dog; }
+  method : public : Sink() ~ (Sink<Dog>) ~ String { return OPu2448->TkSink(Sink<Dog>) ~ String; }
+  method : public : Plain() ~ Src<Dog> { return Src->New(Dog->New("plain_dog"))<Dog>; }
+}
+class OPu2448 {
+  function : MkDog() ~ Dog { return Dog->New("deep_dog"); }
+  function : MkMk() ~ () ~ Dog { return OPu2448->MkDog() ~ Dog; }
+  function : TkSink(s : Sink<Dog>) ~ String { s->Put(Dog->New("d")); return "sink_taken"; }
+  function : CallMake(m : OPv2448) ~ String { f := m->Make("s"); return f()->Second()->Name(); }
+  function : CallDeep(m : OPv2448) ~ String { f := m->Deep(); g := f(); return g()->Name(); }
+  function : CallSink(m : OPv2448) ~ String { f := m->Sink(); return f(Sink->New()<Animal>); }
+  function : CallPlain(m : OPv2448) ~ String { return m->Plain()->Get()->Name(); }
+}''',
+     r'''    OPu2448->CallSink(OPi2448->New())->PrintLine();''',
+     'sink_taken', False),
+    ('r23_cv_plain_src_through_base',
+     r'''class OPv2449 { New() {}
+  method : virtual : public : Make<T>(x : T) ~ () ~ PPair<T, Animal>;
+  method : virtual : public : Deep() ~ () ~ () ~ Animal;
+  method : virtual : public : Sink() ~ (Sink<Animal>) ~ String;
+  method : virtual : public : Plain() ~ Src<Animal>;
+}
+class OPi2449 from OPv2449 { New() { Parent(); }
+  method : public : Make<U>(x : U) ~ () ~ PPair<U, Dog> { return \() ~ PPair<U, Dog> : () => PPair->New(Nil, Dog->New("pair_dog"))<U, Dog>; }
+  method : public : Deep() ~ () ~ () ~ Dog { return OPu2449->MkMk() ~ () ~ Dog; }
+  method : public : Sink() ~ (Sink<Dog>) ~ String { return OPu2449->TkSink(Sink<Dog>) ~ String; }
+  method : public : Plain() ~ Src<Dog> { return Src->New(Dog->New("plain_dog"))<Dog>; }
+}
+class OPu2449 {
+  function : MkDog() ~ Dog { return Dog->New("deep_dog"); }
+  function : MkMk() ~ () ~ Dog { return OPu2449->MkDog() ~ Dog; }
+  function : TkSink(s : Sink<Dog>) ~ String { s->Put(Dog->New("d")); return "sink_taken"; }
+  function : CallMake(m : OPv2449) ~ String { f := m->Make("s"); return f()->Second()->Name(); }
+  function : CallDeep(m : OPv2449) ~ String { f := m->Deep(); g := f(); return g()->Name(); }
+  function : CallSink(m : OPv2449) ~ String { f := m->Sink(); return f(Sink->New()<Animal>); }
+  function : CallPlain(m : OPv2449) ~ String { return m->Plain()->Get()->Name(); }
+}''',
+     r'''    OPu2449->CallPlain(OPi2449->New())->PrintLine();''',
+     'plain_dog', False),
+    ('r24_m_class_first_iface_method',
+     r'''class Q5a2450 { function : F<T : PIch & PFp>(v : T) ~ String { return v->Pick(1.5); } }''',
+     r'''    Q5a2450->F(PBoth->New())->PrintLine();''',
+     'float', False),
+    ('r24_m_iface_first_iface_method',
+     r'''class Q5a2451 { function : F<T : PFp & PIch>(v : T) ~ String { return v->Pick(1.5); } }''',
+     r'''    Q5a2451->F(PBoth->New())->PrintLine();''',
+     'float', False),
+    ('r24_m_class_first_class_method',
+     r'''class Q5a2452 { function : F<T : PIch & PFp>(v : T) ~ String { return v->Pick(1); } }''',
+     r'''    Q5a2452->F(PBoth->New())->PrintLine();''',
+     'parent_int', False),
+    ('r24_m_iface_first_class_method',
+     r'''class Q5a2453 { function : F<T : PFp & PIch>(v : T) ~ String { return v->Pick(1); } }''',
+     r'''    Q5a2453->F(PBoth->New())->PrintLine();''',
+     'parent_int', False),
+    ('r24_m_iface_first_class_getter',
+     r'''class Q5a2454 { function : F<T : PNm & PGet>(v : T) ~ Int { v->SetN(41); v->SetN(v->GetN() + 1); return v->GetN(); } }''',
+     r'''    Q5a2454->F(PGetNm->New(4))->PrintLine();''',
+     '42', False),
+    ('r24_m_class_first_getter_and_iface',
+     r'''class Q5a2455 { function : F<T : PGet & PNm>(v : T) ~ String { v->SetN(v->GetN() + 1); return v->GetN()->ToString() + v->Label(); } }''',
+     r'''    Q5a2455->F(PGetNm->New(4))->PrintLine();''',
+     '5getnm', False),
+    ('r24_m_lib_class_program_iface',
+     r'''interface Q5i2456 { method : virtual : public : Own() ~ String; }
+class Q5c2456 from PIch implements Q5i2456 { New() { Parent(); } method : public : Own() ~ String { return "own"; } }
+class Q5a2456 { function : F<T : PIch & Q5i2456>(v : T) ~ String { return v->Own(); } }''',
+     r'''    Q5a2456->F(Q5c2456->New())->PrintLine();''',
+     'own', False),
+    ('r24_m_program_iface_lib_class',
+     r'''interface Q5i2457 { method : virtual : public : Own() ~ String; }
+class Q5c2457 from PIch implements Q5i2457 { New() { Parent(); } method : public : Own() ~ String { return "own"; } }
+class Q5a2457 { function : F<T : Q5i2457 & PIch>(v : T) ~ String { return v->Own() + v->Pick(1); } }''',
+     r'''    Q5a2457->F(Q5c2457->New())->PrintLine();''',
+     'ownparent_int', False),
+    ('r24_m_program_class_lib_iface',
+     r'''class Q5p2458 { New() {} }
+class Q5c2458 from Q5p2458 implements PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class Q5a2458 { function : F<T : Q5p2458 & PFp>(v : T) ~ String { return v->Pick(1.5); } }''',
+     r'''    Q5a2458->F(Q5c2458->New())->PrintLine();''',
+     'float', False),
+    ('r24_m_program_child_of_lib_class',
+     r'''class Q5p2459 from PIch { New() { Parent(); } }
+class Q5c2459 from Q5p2459 implements PFp { New() { Parent(); } method : public : Pick(x : Float) ~ String { return "float"; } }
+class Q5a2459 { function : F<T : Q5p2459 & PFp>(v : T) ~ String { return v->Pick(1.5) + v->Pick(1); } }''',
+     r'''    Q5a2459->F(Q5c2459->New())->PrintLine();''',
+     'floatparent_int', False),
+    ('r24_m_three_bounds_0',
+     r'''class Q5a2460 { function : F<T : PIch & PFp & PNm>(v : T) ~ String { return v->Label() + v->Pick(2.5) + v->Pick(2); } }''',
+     r'''    Q5a2460->F(PTri->New(3))->PrintLine();''',
+     'tri3tri_floatparent_int', False),
+    ('r24_m_three_bounds_1',
+     r'''class Q5a2461 { function : F<T : PIch & PNm & PFp>(v : T) ~ String { return v->Label() + v->Pick(2.5) + v->Pick(2); } }''',
+     r'''    Q5a2461->F(PTri->New(3))->PrintLine();''',
+     'tri3tri_floatparent_int', False),
+    ('r24_m_three_bounds_2',
+     r'''class Q5a2462 { function : F<T : PFp & PIch & PNm>(v : T) ~ String { return v->Label() + v->Pick(2.5) + v->Pick(2); } }''',
+     r'''    Q5a2462->F(PTri->New(3))->PrintLine();''',
+     'tri3tri_floatparent_int', False),
+    ('r24_m_three_bounds_3',
+     r'''class Q5a2463 { function : F<T : PFp & PNm & PIch>(v : T) ~ String { return v->Label() + v->Pick(2.5) + v->Pick(2); } }''',
+     r'''    Q5a2463->F(PTri->New(3))->PrintLine();''',
+     'tri3tri_floatparent_int', False),
+    ('r24_m_three_bounds_4',
+     r'''class Q5a2464 { function : F<T : PNm & PIch & PFp>(v : T) ~ String { return v->Label() + v->Pick(2.5) + v->Pick(2); } }''',
+     r'''    Q5a2464->F(PTri->New(3))->PrintLine();''',
+     'tri3tri_floatparent_int', False),
+    ('r24_m_three_bounds_5',
+     r'''class Q5a2465 { function : F<T : PNm & PFp & PIch>(v : T) ~ String { return v->Label() + v->Pick(2.5) + v->Pick(2); } }''',
+     r'''    Q5a2465->F(PTri->New(3))->PrintLine();''',
+     'tri3tri_floatparent_int', False),
+    ('r24_k_class_level_0',
+     r'''class Q5k2466<T : PIch & PFp & PNm> { @v : T; @h : Cell<T>; New(v : T) { @v := v; @h := Cell->New(v)<T>; }
+  method : public : A() ~ String { return @v->Pick(1.5); }
+  method : public : B() ~ String { return @v->Label(); }
+  method : public : C() ~ String { return @h->Get()->Label() + @h->Get()->Pick(0.5) + @h->Get()->Pick(7); }
+  method : public : D() ~ Int { return @v->Label()->Size(); }
+  method : public : Get() ~ T { return @v; }
+  method : public : E() ~ String { return Get()->Label(); }
+  method : public : G(o : Q5k2466<T>) ~ String { return o->Get()->Label() + o->Get()->Pick(1.5); }
+  method : public : L() ~ String { w := @v; f := \() ~ String : () => w->Label(); return f(); }
+  method : public : M<U : PIch & PFp>(u : U) ~ String { return "x" + u->Pick(0.5); }
+  method : public : N<U : PIch & PFp>(u : U) ~ String { return @v->Label() + u->Pick(0.5); }
+}''',
+     r'''    k := Q5k2466->New(PTri->New(3))<PTri>; k->A()->Print(); " "->Print(); k->B()->Print(); " "->Print(); k->C()->Print(); " "->Print(); k->D()->PrintLine();''',
+     'tri_float tri3 tri3tri_floatparent_int 4', False),
+    ('r24_k_class_level_0_more',
+     r'''class Q5k2467<T : PIch & PFp & PNm> { @v : T; @h : Cell<T>; New(v : T) { @v := v; @h := Cell->New(v)<T>; }
+  method : public : A() ~ String { return @v->Pick(1.5); }
+  method : public : B() ~ String { return @v->Label(); }
+  method : public : C() ~ String { return @h->Get()->Label() + @h->Get()->Pick(0.5) + @h->Get()->Pick(7); }
+  method : public : D() ~ Int { return @v->Label()->Size(); }
+  method : public : Get() ~ T { return @v; }
+  method : public : E() ~ String { return Get()->Label(); }
+  method : public : G(o : Q5k2467<T>) ~ String { return o->Get()->Label() + o->Get()->Pick(1.5); }
+  method : public : L() ~ String { w := @v; f := \() ~ String : () => w->Label(); return f(); }
+  method : public : M<U : PIch & PFp>(u : U) ~ String { return "x" + u->Pick(0.5); }
+  method : public : N<U : PIch & PFp>(u : U) ~ String { return @v->Label() + u->Pick(0.5); }
+}''',
+     r'''    k := Q5k2467->New(PTri->New(3))<PTri>; k->E()->Print(); " "->Print(); k->G(k)->Print(); " "->Print(); k->L()->Print(); " "->Print(); k->M(PTri->New(1))->PrintLine();''',
+     'tri3 tri3tri_float tri3 xtri_float', False),
+    ('r24_k_class_level_3',
+     r'''class Q5k2468<T : PFp & PNm & PIch> { @v : T; @h : Cell<T>; New(v : T) { @v := v; @h := Cell->New(v)<T>; }
+  method : public : A() ~ String { return @v->Pick(1.5); }
+  method : public : B() ~ String { return @v->Label(); }
+  method : public : C() ~ String { return @h->Get()->Label() + @h->Get()->Pick(0.5) + @h->Get()->Pick(7); }
+  method : public : D() ~ Int { return @v->Label()->Size(); }
+  method : public : Get() ~ T { return @v; }
+  method : public : E() ~ String { return Get()->Label(); }
+  method : public : G(o : Q5k2468<T>) ~ String { return o->Get()->Label() + o->Get()->Pick(1.5); }
+  method : public : L() ~ String { w := @v; f := \() ~ String : () => w->Label(); return f(); }
+  method : public : M<U : PIch & PFp>(u : U) ~ String { return "x" + u->Pick(0.5); }
+  method : public : N<U : PIch & PFp>(u : U) ~ String { return @v->Label() + u->Pick(0.5); }
+}''',
+     r'''    k := Q5k2468->New(PTri->New(3))<PTri>; k->A()->Print(); " "->Print(); k->B()->Print(); " "->Print(); k->C()->Print(); " "->Print(); k->D()->PrintLine();''',
+     'tri_float tri3 tri3tri_floatparent_int 4', False),
+    ('r24_k_class_level_3_more',
+     r'''class Q5k2469<T : PFp & PNm & PIch> { @v : T; @h : Cell<T>; New(v : T) { @v := v; @h := Cell->New(v)<T>; }
+  method : public : A() ~ String { return @v->Pick(1.5); }
+  method : public : B() ~ String { return @v->Label(); }
+  method : public : C() ~ String { return @h->Get()->Label() + @h->Get()->Pick(0.5) + @h->Get()->Pick(7); }
+  method : public : D() ~ Int { return @v->Label()->Size(); }
+  method : public : Get() ~ T { return @v; }
+  method : public : E() ~ String { return Get()->Label(); }
+  method : public : G(o : Q5k2469<T>) ~ String { return o->Get()->Label() + o->Get()->Pick(1.5); }
+  method : public : L() ~ String { w := @v; f := \() ~ String : () => w->Label(); return f(); }
+  method : public : M<U : PIch & PFp>(u : U) ~ String { return "x" + u->Pick(0.5); }
+  method : public : N<U : PIch & PFp>(u : U) ~ String { return @v->Label() + u->Pick(0.5); }
+}''',
+     r'''    k := Q5k2469->New(PTri->New(3))<PTri>; k->E()->Print(); " "->Print(); k->G(k)->Print(); " "->Print(); k->L()->Print(); " "->Print(); k->M(PTri->New(1))->PrintLine();''',
+     'tri3 tri3tri_float tri3 xtri_float', False),
+    ('r24_k_class_level_4',
+     r'''class Q5k2470<T : PNm & PIch & PFp> { @v : T; @h : Cell<T>; New(v : T) { @v := v; @h := Cell->New(v)<T>; }
+  method : public : A() ~ String { return @v->Pick(1.5); }
+  method : public : B() ~ String { return @v->Label(); }
+  method : public : C() ~ String { return @h->Get()->Label() + @h->Get()->Pick(0.5) + @h->Get()->Pick(7); }
+  method : public : D() ~ Int { return @v->Label()->Size(); }
+  method : public : Get() ~ T { return @v; }
+  method : public : E() ~ String { return Get()->Label(); }
+  method : public : G(o : Q5k2470<T>) ~ String { return o->Get()->Label() + o->Get()->Pick(1.5); }
+  method : public : L() ~ String { w := @v; f := \() ~ String : () => w->Label(); return f(); }
+  method : public : M<U : PIch & PFp>(u : U) ~ String { return "x" + u->Pick(0.5); }
+  method : public : N<U : PIch & PFp>(u : U) ~ String { return @v->Label() + u->Pick(0.5); }
+}''',
+     r'''    k := Q5k2470->New(PTri->New(3))<PTri>; k->A()->Print(); " "->Print(); k->B()->Print(); " "->Print(); k->C()->Print(); " "->Print(); k->D()->PrintLine();''',
+     'tri_float tri3 tri3tri_floatparent_int 4', False),
+    ('r24_k_class_level_4_more',
+     r'''class Q5k2471<T : PNm & PIch & PFp> { @v : T; @h : Cell<T>; New(v : T) { @v := v; @h := Cell->New(v)<T>; }
+  method : public : A() ~ String { return @v->Pick(1.5); }
+  method : public : B() ~ String { return @v->Label(); }
+  method : public : C() ~ String { return @h->Get()->Label() + @h->Get()->Pick(0.5) + @h->Get()->Pick(7); }
+  method : public : D() ~ Int { return @v->Label()->Size(); }
+  method : public : Get() ~ T { return @v; }
+  method : public : E() ~ String { return Get()->Label(); }
+  method : public : G(o : Q5k2471<T>) ~ String { return o->Get()->Label() + o->Get()->Pick(1.5); }
+  method : public : L() ~ String { w := @v; f := \() ~ String : () => w->Label(); return f(); }
+  method : public : M<U : PIch & PFp>(u : U) ~ String { return "x" + u->Pick(0.5); }
+  method : public : N<U : PIch & PFp>(u : U) ~ String { return @v->Label() + u->Pick(0.5); }
+}''',
+     r'''    k := Q5k2471->New(PTri->New(3))<PTri>; k->E()->Print(); " "->Print(); k->G(k)->Print(); " "->Print(); k->L()->Print(); " "->Print(); k->M(PTri->New(1))->PrintLine();''',
+     'tri3 tri3tri_float tri3 xtri_float', False),
+    ('r24_k_library_generic_class',
+     r'''''',
+     r'''    b := PQBx->New(PTri->New(3))<PTri>; b->A()->Print(); " "->Print(); b->B()->Print(); " "->Print(); b->C()->Print(); " "->Print(); b->D()->PrintLine();''',
+     'tri_float tri3 parent_int tri3', False),
+    ('r24_m_library_generic_functions',
+     r'''''',
+     r'''    PQFn->A(PTri->New(3))->Print(); " "->Print(); PQFn->B(PTri->New(3))->Print(); " "->Print(); PQFn->C(PTri->New(3))->Print(); " "->Print(); PQFn->D(PGetNm->New(7))->Print(); " "->Print(); PQFn->E(PTri->New(3))->PrintLine();''',
+     'tri_float parent_int tri3tri_floatparent_int 8 6', False),
+    ('r24_r_chained_from_holder',
+     r'''class Q5a2474 { function : F<T : PIch & PNm>(h : Cell<T>) ~ String { return h->Get()->Label(); } }''',
+     r'''    Q5a2474->F(Cell->New(PTri->New(3))<PTri>)->PrintLine();''',
+     'tri3', False),
+    ('r24_r_vector_each_and_get',
+     r'''class Q5a2475 { function : F<T : PIch & PNm>(vs : Vector<T>) ~ String { s := ""; each(v in vs) { s += v->Label(); }; return s + vs->Get(0)->Label(); } }''',
+     r'''    vs := Vector->New()<PTri>; vs->AddBack(PTri->New(3)); Q5a2475->F(vs)->PrintLine();''',
+     'tri3tri3', False),
+    ('r24_r_array_element',
+     r'''class Q5a2476 { function : F<T : PIch & PNm>(vs : T[]) ~ String { return vs[0]->Label(); } }''',
+     r'''    ar := PTri->New[1]; ar[0] := PTri->New(3); Q5a2476->F(ar)->PrintLine();''',
+     'tri3', False),
+    ('r24_r_lambda_capture',
+     r'''class Q5a2477 { function : F<T : PIch & PNm>(v : T) ~ String { f := \() ~ String : () => v->Label(); return f(); } }''',
+     r'''    Q5a2477->F(PTri->New(3))->PrintLine();''',
+     'tri3', False),
+    ('r24_r_local_copy',
+     r'''class Q5a2478 { function : F<T : PIch & PNm>(v : T) ~ String { w := v; return w->Label(); } }''',
+     r'''    Q5a2478->F(PTri->New(3))->PrintLine();''',
+     'tri3', False),
+    ('r24_r_result_flows_on',
+     r'''class Q5a2479 { function : F<T : PIch & PNm>(v : T) ~ Int { return v->Label()->Size(); }
+ function : G<T : PIch & PNm>(v : T) ~ String { return v->Label()->SubString(1); }
+ function : H<T : PIch & PNm>(v : T) ~ String { return "{$v->Label()}!"; } }''',
+     r'''    Q5a2479->F(PTri->New(3))->Print(); " "->Print(); Q5a2479->G(PTri->New(3))->Print(); " "->Print(); Q5a2479->H(PTri->New(3))->PrintLine();''',
+     '4 t tri3!', False),
+    ('r24_r_result_is_interface_chain',
+     r'''class Q5a2480 { function : F<T : PIch & PQRk>(v : T) ~ Int { return v->Self()->Rank() + v->Rank(); } }''',
+     r'''    Q5a2480->F(PTri->New(3))->PrintLine();''',
+     '6', False),
+    ('r24_r_argument_of_own_call',
+     r'''class Q5a2481 { function : F<T : PIch & PNm>(v : T) ~ String { return v->Pick(v->Label()->Size()) + v->Label(); } }''',
+     r'''    Q5a2481->F(PTri->New(3))->PrintLine();''',
+     'parent_inttri3', False),
+    ('r24_r_loop_conditions',
+     r'''class Q5a2482 { function : F<T : PIch & PNm>(v : T) ~ String { s := ""; for(i := 0; i < v->Label()->Size(); i += 1;) { s += "x"; }; while(v->Label()->Size() > 90) { s += "y"; }; return s; } }''',
+     r'''    Q5a2482->F(PTri->New(3))->PrintLine();''',
+     'xxxx', False),
+    ('r24_r_optional_call',
+     r'''class Q5a2483 { function : F<T : PIch & PNm>(v : T) ~ String { r := v?->Label(); if(r = Nil) { return "nil"; }; return r; } }''',
+     r'''    n : PTri; Q5a2483->F(PTri->New(3))->Print(); " "->Print(); Q5a2483->F(n)->PrintLine();''',
+     'tri3 nil', False),
+    ('r24_r_statement_call',
+     r'''class Q5a2484 { function : F<T : PNm & PGet>(v : T) ~ Nil { v->SetN(9); } }''',
+     r'''    g := PGetNm->New(1); Q5a2484->F(g); g->GetN()->PrintLine();''',
+     '9', False),
+    ('r24_r_two_parameters',
+     r'''class Q5a2485 { function : G<T : PIch & PNm>(v : T) ~ String { return v->Label(); }
+ function : F<T : PIch & PNm, U : PIch & PFp>(v : T, u : U) ~ String { return v->Label() + u->Pick(1.0) + G(v); } }''',
+     r'''    Q5a2485->F(PTri->New(3), PTri->New(3))->PrintLine();''',
+     'tri3tri_floattri3', False),
+    ('r24_r_field_of_method_class',
+     r'''class Q5a2486 { @v : PTri; New() { @v := PTri->New(3); } method : public : F<T : PIch & PNm>(v : T) ~ String { return v->Label(); } method : public : Go() ~ String { return F(@v); } }''',
+     r'''    Q5a2486->New()->Go()->PrintLine();''',
+     'tri3', False),
+    ('r24_r_cast_then_call',
+     r'''class Q5a2487 { function : F<T : PIch & PNm>(v : T) ~ String { return v->As(PNm)->Label(); } }''',
+     r'''    Q5a2487->F(PTri->New(3))->PrintLine();''',
+     'tri3', False),
+    ('r24_f_assign_argument_return',
+     r'''class Q5a2488 { function : Take(n : PNm) ~ String { return n->Label(); }
+  function : A<T : PIch & PNm>(v : T) ~ String { p : PNm := v; return p->Label(); }
+  function : B<T : PIch & PNm>(v : T) ~ String { return Take(v); }
+  function : C<T : PIch & PNm>(v : T) ~ PNm { return v; }
+  function : E<T : PIch & PNm>(v : T) ~ String { vs := Vector->New()<PNm>; vs->AddBack(v); return vs->Get(0)->Label(); }
+  function : F<T : PIch & PNm>(v : T) ~ String { ar := PNm->New[1]; ar[0] := v; return ar[0]->Label(); } }''',
+     r'''    Q5a2488->A(PTri->New(3))->Print(); " "->Print(); Q5a2488->B(PTri->New(3))->Print(); " "->Print(); Q5a2488->C(PTri->New(3))->Label()->Print(); " "->Print(); Q5a2488->E(PTri->New(3))->Print(); " "->Print(); Q5a2488->F(PTri->New(3))->PrintLine();''',
+     'tri3 tri3 tri3 tri3 tri3', False),
+    ('r24_s_single_bound_unchanged',
+     r'''class Q5a2489 { function : F<T : PIch>(v : T) ~ String { return v->Pick(1); } function : G<T : PNm>(v : T) ~ String { return v->Label(); } }''',
+     r'''    Q5a2489->F(PTri->New(3))->Print(); " "->Print(); Q5a2489->G(PTri->New(3))->PrintLine();''',
+     'parent_int tri3', False),
+    ('r24_k_class_level_mixed_method',
+     r'''class Q5k2494<T : PIch & PNm> { @v : T; New(v : T) { @v := v; }
+  method : public : N<U : PIch & PFp>(u : U) ~ String { return @v->Label() + u->Pick(0.5); }
+}''',
+     r'''    k := Q5k2494->New(PTri->New(3))<PTri>; k->N(PTri->New(1))->PrintLine();''',
+     'tri3tri_float', False),
+    ('r25_a_fn_generic_first_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); P6a->Pick(1, d)<Dog>->Name()->Print(); " "->Print(); P6a->Pick(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_fn_generic_first_own',
+     r'''class Q6a2496 {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''    d := Dog->New("generic"); Q6a2496->Pick(1, d)<Dog>->Name()->Print(); " "->Print(); Q6a2496->Pick(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_fn_generic_second_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); P6b->Pick(1, d)<Dog>->Name()->Print(); " "->Print(); P6b->Pick(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_fn_generic_second_own',
+     r'''class Q6b2498 {
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+}''',
+     r'''    d := Dog->New("generic"); Q6b2498->Pick(1, d)<Dog>->Name()->Print(); " "->Print(); Q6b2498->Pick(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_fn_no_written_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); P6a->Pick(1, d)->Name()->Print(); " "->Print(); P6a->Pick(1.5, d)->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_fn_no_written_own',
+     r'''class Q6a2500 {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''    d := Dog->New("generic"); Q6a2500->Pick(1, d)->Name()->Print(); " "->Print(); Q6a2500->Pick(1.5, d)->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_method_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); m := P6m->New(); m->Pick(1, d)<Dog>->Name()->Print(); " "->Print(); m->Pick(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_method_own',
+     r'''class Q6m2502 { New() {}
+  method : public : Pick<T>(n : Int, x : T) ~ T { return x; }
+  method : public : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''    d := Dog->New("generic"); m := Q6m2502->New(); m->Pick(1, d)<Dog>->Name()->Print(); " "->Print(); m->Pick(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_bounded_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); P6a->PickB(1, d)<Dog>->Name()->Print(); " "->Print(); P6a->PickB(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_bounded_own',
+     r'''class Q6a2504 {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''    d := Dog->New("generic"); Q6a2504->PickB(1, d)<Dog>->Name()->Print(); " "->Print(); Q6a2504->PickB(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_array_return_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); r := P6a->PickA(1, d)<Dog>; r[0]->Name()->Print(); " "->Print(); P6a->PickA(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_array_return_own',
+     r'''class Q6a2506 {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''    d := Dog->New("generic"); r := Q6a2506->PickA(1, d)<Dog>; r[0]->Name()->Print(); " "->Print(); Q6a2506->PickA(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_cell_return_dog_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); P6a->PickC(1, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic', False),
+    ('r25_a_cell_return_dog_own',
+     r'''class Q6a2508 {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''    d := Dog->New("generic"); Q6a2508->PickC(1, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic', False),
+    ('r25_a_cell_return_cat_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); P6a->PickC(1, d)<Cat>->Get()->Name()->Print(); " "->Print(); P6b->PickC(1, d)<Cat>->Get()->Name()->PrintLine();''',
+     'float_cat float_cat', False),
+    ('r25_a_cell_return_cat_own',
+     r'''class Q6a2510 {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}
+class Q6b2510 {
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+}''',
+     r'''    d := Dog->New("generic"); Q6a2510->PickC(1, d)<Cat>->Get()->Name()->Print(); " "->Print(); Q6b2510->PickC(1, d)<Cat>->Get()->Name()->PrintLine();''',
+     'float_cat float_cat', False),
+    ('r25_a_cell_return_dog_second_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); P6b->PickC(1, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic', False),
+    ('r25_a_cell_return_dog_second_own',
+     r'''class Q6b2512 {
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+}''',
+     r'''    d := Dog->New("generic"); Q6b2512->PickC(1, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic', False),
+    ('r25_a_written_fixes_parameter_lib',
+     r'''''',
+     r'''    x := P6a->Make(1)<Dog>; (x = Nil)->Print(); " "->Print(); P6a->Make(1.5)<Dog>->Get()->Name()->PrintLine();''',
+     'true float_cell', False),
+    ('r25_a_written_fixes_parameter_own',
+     r'''class Q6a2514 {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''    x := Q6a2514->Make(1)<Dog>; (x = Nil)->Print(); " "->Print(); Q6a2514->Make(1.5)<Dog>->Get()->Name()->PrintLine();''',
+     'true float_cell', False),
+    ('r25_a_class_level_whole_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); k := P6k->New()<Dog>; k->Pick(1, d)<Dog>->Name()->Print(); " "->Print(); k->Pick(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_class_level_whole_own',
+     r'''class Q6k2522<T> { New() {}
+  method : public : Pick(n : Int, x : T) ~ T { return x; }
+  method : public : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''    d := Dog->New("generic"); k := Q6k2522->New()<Dog>; k->Pick(1, d)<Dog>->Name()->Print(); " "->Print(); k->Pick(1.5, d)<Dog>->Get()->Name()->PrintLine();''',
+     'generic float_cell', False),
+    ('r25_a_class_level_arguments_lib',
+     r'''''',
+     r'''    d := Dog->New("generic"); k := P6k->New()<Cell<Dog>>; k->Pick(1, Cell->New(d)<Dog>)<Dog>->Get()->Name()->PrintLine();''',
+     'generic', False),
+    ('r25_a_class_level_arguments_own',
+     r'''class Q6k2524<T> { New() {}
+  method : public : Pick(n : Int, x : T) ~ T { return x; }
+  method : public : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''    d := Dog->New("generic"); k := Q6k2524->New()<Cell<Dog>>; k->Pick(1, Cell->New(d)<Dog>)<Dog>->Get()->Name()->PrintLine();''',
+     'generic', False),
+    ('r25_b_receiver_says_cat_lib',
+     r'''''',
+     r'''    p := P6p->New(Dog->New("int_dog"))<Dog>; p->Pick(1)<Cat>->Get()->Name()->PrintLine();''',
+     'float_cat', False),
+    ('r25_b_receiver_says_cat_own',
+     r'''class Q6p2528<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2528<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    p := Q6p2528->New(Dog->New("int_dog"))<Dog>; p->Pick(1)<Cat>->Get()->Name()->PrintLine();''',
+     'float_cat', False),
+    ('r25_b_receiver_says_dog_lib',
+     r'''''',
+     r'''    p := P6p->New(Dog->New("int_dog"))<Dog>; p->Pick(1)<Dog>->Get()->Name()->Print(); " "->Print(); p->Pick(1)->Get()->Name()->Print(); " "->Print(); p->Pick(1.5)->Get()->Name()->PrintLine();''',
+     'int_dog int_dog float_cat', False),
+    ('r25_b_receiver_says_dog_own',
+     r'''class Q6p2530<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2530<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    p := Q6p2530->New(Dog->New("int_dog"))<Dog>; p->Pick(1)<Dog>->Get()->Name()->Print(); " "->Print(); p->Pick(1)->Get()->Name()->Print(); " "->Print(); p->Pick(1.5)->Get()->Name()->PrintLine();''',
+     'int_dog int_dog float_cat', False),
+    ('r25_b_declared_second_lib',
+     r'''''',
+     r'''    q := P6q->New(Dog->New("int_dog"))<Dog>; q->Pick(1)<Cat>->Get()->Name()->Print(); " "->Print(); q->Pick(1)<Dog>->Get()->Name()->PrintLine();''',
+     'float_cat int_dog', False),
+    ('r25_b_declared_second_own',
+     r'''class Q6q2532<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+}''',
+     r'''    q := Q6q2532->New(Dog->New("int_dog"))<Dog>; q->Pick(1)<Cat>->Get()->Name()->Print(); " "->Print(); q->Pick(1)<Dog>->Get()->Name()->PrintLine();''',
+     'float_cat int_dog', False),
+    ('r25_b_receiver_of_cat_lib',
+     r'''''',
+     r'''    p := P6p->New(Cat->New("int_cat"))<Cat>; p->Pick(1)<Cat>->Get()->Name()->PrintLine();''',
+     'int_cat', False),
+    ('r25_b_receiver_of_cat_own',
+     r'''class Q6p2534<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2534<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    p := Q6p2534->New(Cat->New("int_cat"))<Cat>; p->Pick(1)<Cat>->Get()->Name()->PrintLine();''',
+     'int_cat', False),
+    ('r25_b_declared_variable_lib',
+     r'''''',
+     r'''    p : P6p<Dog> := P6p->New(Dog->New("int_dog"))<Dog>; c := p->Pick(1)<Cat>; c->Get()->Name()->Print(); " "->Print(); e : Cell<Dog> := p->Pick(1)<Dog>; e->Get()->Name()->PrintLine();''',
+     'float_cat int_dog', False),
+    ('r25_b_declared_variable_own',
+     r'''class Q6p2536<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2536<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    p : Q6p2536<Dog> := Q6p2536->New(Dog->New("int_dog"))<Dog>; c := p->Pick(1)<Cat>; c->Get()->Name()->Print(); " "->Print(); e : Cell<Dog> := p->Pick(1)<Dog>; e->Get()->Name()->PrintLine();''',
+     'float_cat int_dog', False),
+    ('r25_b_chained_receiver_lib',
+     r'''''',
+     r'''    P6h->Of(Dog->New("int_dog"))->Pick(1)<Cat>->Get()->Name()->Print(); " "->Print(); P6h->Of(Dog->New("int_dog"))->Pick(1)<Dog>->Get()->Name()->PrintLine();''',
+     'float_cat int_dog', False),
+    ('r25_b_chained_receiver_own',
+     r'''class Q6p2538<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2538<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}
+class Q6h2538 {
+  function : Of(d : Dog) ~ Q6p2538<Dog> { return Q6p2538->New(d)<Dog>; }
+}''',
+     r'''    Q6h2538->Of(Dog->New("int_dog"))->Pick(1)<Cat>->Get()->Name()->Print(); " "->Print(); Q6h2538->Of(Dog->New("int_dog"))->Pick(1)<Dog>->Get()->Name()->PrintLine();''',
+     'float_cat int_dog', False),
+    ('r25_b_new_receiver_lib',
+     r'''''',
+     r'''    P6p->New(Dog->New("int_dog"))<Dog>->Pick(1)<Cat>->Get()->Name()->PrintLine();''',
+     'float_cat', False),
+    ('r25_b_new_receiver_own',
+     r'''class Q6p2540<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2540<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    Q6p2540->New(Dog->New("int_dog"))<Dog>->Pick(1)<Cat>->Get()->Name()->PrintLine();''',
+     'float_cat', False),
+    ('r25_b_cast_receiver_lib',
+     r'''''',
+     r'''    b : Base := P6p->New(Dog->New("int_dog"))<Dog>; b->As(P6p<Dog>)->Pick(1)<Cat>->Get()->Name()->PrintLine();''',
+     'float_cat', False),
+    ('r25_b_cast_receiver_own',
+     r'''class Q6p2542<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2542<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    b : Base := Q6p2542->New(Dog->New("int_dog"))<Dog>; b->As(Q6p2542<Dog>)->Pick(1)<Cat>->Get()->Name()->PrintLine();''',
+     'float_cat', False),
+    ('r25_b_in_holder_lib',
+     r'''''',
+     r'''    h := Cell->New(P6p->New(Dog->New("int_dog"))<Dog>)<P6p<Dog>>; h->Get()->Pick(1)<Cat>->Get()->Name()->Print(); " "->Print(); h->Get()->Pick(1)<Dog>->Get()->Name()->PrintLine();''',
+     'float_cat int_dog', False),
+    ('r25_b_in_holder_own',
+     r'''class Q6p2544<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2544<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    h := Cell->New(Q6p2544->New(Dog->New("int_dog"))<Dog>)<Q6p2544<Dog>>; h->Get()->Pick(1)<Cat>->Get()->Name()->Print(); " "->Print(); h->Get()->Pick(1)<Dog>->Get()->Name()->PrintLine();''',
+     'float_cat int_dog', False),
+    ('r25_b_own_parameter_stands_lib',
+     r'''''',
+     r'''    p := P6p->New(Dog->New("int_dog"))<Dog>; p->Other(p)->PrintLine();''',
+     'int_dog', False),
+    ('r25_b_own_parameter_stands_own',
+     r'''class Q6p2546<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2546<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    p := Q6p2546->New(Dog->New("int_dog"))<Dog>; p->Other(p)->PrintLine();''',
+     'int_dog', False),
+    ('r25_b_returns_parameter_whole_lib',
+     r'''''',
+     r'''    p := P6p->New(Dog->New("int_dog"))<Dog>; p->Get(1)<Dog>->Name()->Print(); " "->Print(); p->Get(1)<Cat>->Get()->Name()->PrintLine();''',
+     'int_dog float_cat', False),
+    ('r25_b_returns_parameter_whole_own',
+     r'''class Q6p2548<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2548<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    p := Q6p2548->New(Dog->New("int_dog"))<Dog>; p->Get(1)<Dog>->Name()->Print(); " "->Print(); p->Get(1)<Cat>->Get()->Name()->PrintLine();''',
+     'int_dog float_cat', False),
+    ('r25_b_returns_parameter_arguments_lib',
+     r'''''',
+     r'''    p := P6p->New(Cell->New(Dog->New("inner"))<Dog>)<Cell<Dog>>; p->Get(1)<Dog>->Get()->Name()->PrintLine();''',
+     'inner', False),
+    ('r25_b_returns_parameter_arguments_own',
+     r'''class Q6p2550<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2550<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    p := Q6p2550->New(Cell->New(Dog->New("inner"))<Dog>)<Cell<Dog>>; p->Get(1)<Dog>->Get()->Name()->PrintLine();''',
+     'inner', False),
+    ('r25_b_nested_lib',
+     r'''''',
+     r'''    p := P6p->New(Dog->New("int_dog"))<Dog>; p->Deep(1)<Cell<Cat>>->Get()->Get()->Name()->Print(); " "->Print(); p->Deep(1)<Cell<Dog>>->Get()->Get()->Name()->PrintLine();''',
+     'float_cat int_dog', False),
+    ('r25_b_nested_own',
+     r'''class Q6p2552<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2552<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''    p := Q6p2552->New(Dog->New("int_dog"))<Dog>; p->Deep(1)<Cell<Cat>>->Get()->Get()->Name()->Print(); " "->Print(); p->Deep(1)<Cell<Dog>>->Get()->Get()->Name()->PrintLine();''',
+     'float_cat int_dog', False),
+    ('r25_b_two_parameters_lib',
+     r'''''',
+     r'''    x := P6d->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>; a := x->Pick(1)<Cat, Dog>; a->First()->Name()->Print(); " "->Print(); a->Second()->Name()->Print(); " "->Print(); b := x->Pick(1)<Dog, Dog>; b->First()->Name()->Print(); " "->Print(); b->Second()->Name()->PrintLine();''',
+     'c d d d', False),
+    ('r25_b_two_parameters_own',
+     r'''class Q6d2554<A, B> { @a : A; @b : B; New(a : A, b : B) { @a := a; @b := b; }
+  method : public : Pick(n : Int) ~ Duo<B, A> { return Duo->New(@b, @a)<B, A>; }
+  method : public : Pick(n : Float) ~ Duo<A, A> { return Duo->New(@a, @a)<A, A>; }
+}''',
+     r'''    x := Q6d2554->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>; a := x->Pick(1)<Cat, Dog>; a->First()->Name()->Print(); " "->Print(); a->Second()->Name()->Print(); " "->Print(); b := x->Pick(1)<Dog, Dog>; b->First()->Name()->Print(); " "->Print(); b->Second()->Name()->PrintLine();''',
+     'c d d d', False),
+    ('r25_c_types_say_which_lib',
+     r'''''',
+     r'''    P6n->Pick(first : 1, second : "x")->Print(); " "->Print(); P6n->Pick(first : 1.5, second : 2.5)->Print(); " "->Print(); P6n->Pick(second : 2, first : 1)->PrintLine();''',
+     'int_string float_float float_float', False),
+    ('r25_c_types_say_which_own',
+     r'''class Q6n2562 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''    Q6n2562->Pick(first : 1, second : "x")->Print(); " "->Print(); Q6n2562->Pick(first : 1.5, second : 2.5)->Print(); " "->Print(); Q6n2562->Pick(second : 2, first : 1)->PrintLine();''',
+     'int_string float_float float_float', False),
+    ('r25_c_types_say_which_second_lib',
+     r'''''',
+     r'''    P6n->Rev(first : 1, second : "x")->Print(); " "->Print(); P6n->Rev(second : "x", first : 1)->Print(); " "->Print(); P6n->Rev(first : 1.5, second : 2.5)->PrintLine();''',
+     'int_string int_string float_float', False),
+    ('r25_c_types_say_which_second_own',
+     r'''class Q6n2564 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''    Q6n2564->Rev(first : 1, second : "x")->Print(); " "->Print(); Q6n2564->Rev(second : "x", first : 1)->Print(); " "->Print(); Q6n2564->Rev(first : 1.5, second : 2.5)->PrintLine();''',
+     'int_string int_string float_float', False),
+    ('r25_c_methods_lib',
+     r'''''',
+     r'''    n := P6n->New(1, "a"); n->Inst(second : "x", first : 1)->Print(); " "->Print(); n->Inst(first : 1.5, second : 2.5)->PrintLine();''',
+     'm_int_string m_float_float', False),
+    ('r25_c_methods_own',
+     r'''class Q6n2566 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''    n := Q6n2566->New(1, "a"); n->Inst(second : "x", first : 1)->Print(); " "->Print(); n->Inst(first : 1.5, second : 2.5)->PrintLine();''',
+     'm_int_string m_float_float', False),
+    ('r25_c_constructors_lib',
+     r'''''',
+     r'''    P6n->New(second : "x", first : 1)->Said()->Print(); " "->Print(); P6n->New(first : 1.5, second : 2.5)->Said()->PrintLine();''',
+     'new_int_string new_float_float', False),
+    ('r25_c_constructors_own',
+     r'''class Q6n2568 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''    Q6n2568->New(second : "x", first : 1)->Said()->Print(); " "->Print(); Q6n2568->New(first : 1.5, second : 2.5)->Said()->PrintLine();''',
+     'new_int_string new_float_float', False),
+    ('r25_c_objects_lib',
+     r'''''',
+     r'''    d := Dog->New("d"); k := Cat->New("c"); P6n->Pet(a : d, b : k)->Print(); " "->Print(); P6n->Pet(b : d, a : d)->PrintLine();''',
+     'dog_cat dog_dog', False),
+    ('r25_c_objects_own',
+     r'''class Q6n2570 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''    d := Dog->New("d"); k := Cat->New("c"); Q6n2570->Pet(a : d, b : k)->Print(); " "->Print(); Q6n2570->Pet(b : d, a : d)->PrintLine();''',
+     'dog_cat dog_dog', False),
+    ('r25_c_default_skipped_lib',
+     r'''''',
+     r'''    P6n->Dflt(second : "x", first : 1)->Print(); " "->Print(); P6n->Dflt(third : 9, second : "x", first : 1)->Print(); " "->Print(); P6n->Dflt(first : 1.5, second : 2.5)->PrintLine();''',
+     'int_string_7 int_string_9 float_float', False),
+    ('r25_c_default_skipped_own',
+     r'''class Q6n2572 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''    Q6n2572->Dflt(second : "x", first : 1)->Print(); " "->Print(); Q6n2572->Dflt(third : 9, second : "x", first : 1)->Print(); " "->Print(); Q6n2572->Dflt(first : 1.5, second : 2.5)->PrintLine();''',
+     'int_string_7 int_string_9 float_float', False),
+    ('r25_c_positional_then_named_lib',
+     r'''''',
+     r'''    P6n->Pick(1, second : "x")->PrintLine();''',
+     'int_string', False),
+    ('r25_c_positional_then_named_own',
+     r'''class Q6n2574 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''    Q6n2574->Pick(1, second : "x")->PrintLine();''',
+     'int_string', False),
+    ('r25_cast_A_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->A(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_A_right_object_own',
+     r'''class Q7p2584<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2584<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2584<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2584<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2584<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2584<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2584<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2584<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2584<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2584<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2584<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2584<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2584<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2584<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2584<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2584<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2584<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2584<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2584<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2584->New(k)<Cat>; q->A(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_B_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->B(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_B_right_object_own',
+     r'''class Q7p2588<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2588<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2588<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2588<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2588<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2588<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2588<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2588<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2588<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2588<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2588<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2588<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2588<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2588<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2588<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2588<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2588<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2588<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2588<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2588->New(k)<Cat>; q->B(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_C_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->C(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_C_right_object_own',
+     r'''class Q7p2592<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2592<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2592<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2592<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2592<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2592<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2592<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2592<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2592<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2592<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2592<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2592<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2592<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2592<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2592<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2592<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2592<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2592<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2592<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2592->New(k)<Cat>; q->C(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_D_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->D(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_D_right_object_own',
+     r'''class Q7p2596<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2596<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2596<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2596<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2596<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2596<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2596<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2596<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2596<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2596<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2596<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2596<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2596<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2596<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2596<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2596<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2596<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2596<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2596<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2596->New(k)<Cat>; q->D(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_E_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->E(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_E_right_object_own',
+     r'''class Q7p2600<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2600<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2600<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2600<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2600<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2600<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2600<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2600<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2600<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2600<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2600<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2600<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2600<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2600<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2600<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2600<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2600<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2600<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2600<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2600->New(k)<Cat>; q->E(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_F_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->F(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_F_right_object_own',
+     r'''class Q7p2604<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2604<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2604<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2604<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2604<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2604<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2604<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2604<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2604<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2604<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2604<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2604<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2604<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2604<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2604<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2604<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2604<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2604<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2604<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2604->New(k)<Cat>; q->F(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_G_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->G(Cell->New(k)<Cat>)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_G_right_object_own',
+     r'''class Q7p2608<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2608<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2608<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2608<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2608<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2608<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2608<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2608<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2608<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2608<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2608<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2608<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2608<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2608<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2608<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2608<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2608<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2608<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2608<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2608->New(k)<Cat>; q->G(Cell->New(k)<Cat>)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_H_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->H(Cell->New(Cell->New(k)<Cat>)<Cell<Cat>>)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_H_right_object_own',
+     r'''class Q7p2612<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2612<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2612<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2612<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2612<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2612<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2612<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2612<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2612<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2612<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2612<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2612<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2612<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2612<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2612<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2612<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2612<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2612<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2612<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2612->New(k)<Cat>; q->H(Cell->New(Cell->New(k)<Cat>)<Cell<Cat>>)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_K_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->K(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_K_right_object_own',
+     r'''class Q7p2616<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2616<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2616<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2616<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2616<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2616<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2616<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2616<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2616<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2616<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2616<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2616<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2616<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2616<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2616<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2616<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2616<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2616<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2616<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2616->New(k)<Cat>; q->K(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_L_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->L(k)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_L_right_object_own',
+     r'''class Q7p2620<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2620<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2620<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2620<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2620<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2620<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2620<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2620<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2620<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2620<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2620<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2620<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2620<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2620<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2620<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2620<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2620<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2620<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2620<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2620->New(k)<Cat>; q->L(k)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_M_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->M(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_M_right_object_own',
+     r'''class Q7p2624<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2624<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2624<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2624<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2624<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2624<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2624<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2624<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2624<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2624<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2624<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2624<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2624<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2624<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2624<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2624<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2624<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2624<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2624<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2624->New(k)<Cat>; q->M(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_N_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->N(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_N_right_object_own',
+     r'''class Q7p2628<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2628<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2628<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2628<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2628<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2628<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2628<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2628<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2628<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2628<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2628<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2628<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2628<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2628<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2628<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2628<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2628<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2628<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2628<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2628->New(k)<Cat>; q->N(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_O_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->O(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_O_right_object_own',
+     r'''class Q7p2632<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2632<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2632<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2632<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2632<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2632<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2632<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2632<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2632<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2632<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2632<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2632<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2632<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2632<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2632<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2632<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2632<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2632<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2632<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2632->New(k)<Cat>; q->O(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_P_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->P(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_P_right_object_own',
+     r'''class Q7p2636<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2636<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2636<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2636<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2636<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2636<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2636<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2636<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2636<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2636<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2636<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2636<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2636<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2636<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2636<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2636<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2636<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2636<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2636<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2636->New(k)<Cat>; q->P(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_Q_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->Q(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_Q_right_object_own',
+     r'''class Q7p2640<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2640<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2640<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2640<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2640<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2640<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2640<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2640<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2640<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2640<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2640<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2640<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2640<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2640<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2640<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2640<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2640<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2640<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2640<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2640->New(k)<Cat>; q->Q(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_U_right_object_lib',
+     r'''''',
+     r'''    k := Cat->New("k"); q := P7p->New(k)<Cat>; q->U(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_U_right_object_own',
+     r'''class Q7p2644<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2644<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2644<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2644<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2644<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2644<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2644<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2644<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2644<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2644<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2644<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2644<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2644<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2644<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2644<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2644<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2644<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2644<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2644<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    k := Cat->New("k"); q := Q7p2644->New(k)<Cat>; q->U(q)->PrintLine();''',
+     'purr', False),
+    ('r25_cast_up_to_parent_lib',
+     r'''''',
+     r'''    d := Dog->New("d"); p := P7p->New(d)<Dog>; p->R(p)->Print(); " "->Print(); p->S(p)->PrintLine();''',
+     'd d', False),
+    ('r25_cast_up_to_parent_own',
+     r'''class Q7p2648<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2648<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2648<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2648<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2648<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2648<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2648<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2648<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2648<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2648<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2648<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2648<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2648<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2648<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2648<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2648<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2648<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2648<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2648<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    d := Dog->New("d"); p := Q7p2648->New(d)<Dog>; p->R(p)->Print(); " "->Print(); p->S(p)->PrintLine();''',
+     'd d', False),
+    ('r25_cast_to_library_class_right_lib',
+     r'''''',
+     r'''    p := P7p->New("abc")<String>; p->V(p)->PrintLine();''',
+     '3', False),
+    ('r25_cast_to_library_class_right_own',
+     r'''class Q7p2652<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2652<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2652<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2652<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2652<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2652<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2652<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2652<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2652<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2652<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2652<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2652<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2652<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2652<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2652<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2652<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2652<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2652<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2652<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    p := Q7p2652->New("abc")<String>; p->V(p)->PrintLine();''',
+     '3', False),
+    ('r25_cast_to_interface_right_lib',
+     r'''''',
+     r'''    p := P7p->New(Person->New())<Person>; p->W(p)->PrintLine();''',
+     'pp', False),
+    ('r25_cast_to_interface_right_own',
+     r'''class Q7p2654<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2654<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2654<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2654<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2654<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2654<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2654<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2654<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2654<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2654<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2654<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2654<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2654<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2654<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2654<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2654<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2654<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2654<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2654<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    p := Q7p2654->New(Person->New())<Person>; p->W(p)->PrintLine();''',
+     'pp', False),
+    ('r25_cast_bounded_right_lib',
+     r'''''',
+     r'''    b := P7b->New(Cat->New("k"))<Cat>; b->F()->Print(); " "->Print(); b->K()->Print(); " "->Print(); b->R()->PrintLine();''',
+     'purr purr k', False),
+    ('r25_cast_bounded_right_own',
+     r'''class Q7p2658<T> { @v : T; @vs : T[]; New(v : T) { @v := v; @vs := T->New[1]; @vs[0] := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Mine() ~ T { return @v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : A(o : Q7p2658<T>) ~ String { return o->Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : B(o : Q7p2658<T>) ~ String { return o->Mine()->As(Cat)->Purr(); }
+  method : public : C(o : Q7p2658<T>) ~ String { return Pick(1)->Get()->As(Cat)->Purr(); }
+  method : public : D(o : Q7p2658<T>) ~ String { c := o->Pick(1); return c->Get()->As(Cat)->Purr(); }
+  method : public : E(o : Q7p2658<T>) ~ String { x := o->Pick(1)->Get()->As(Cat); return x->Purr(); }
+  method : public : F(o : Q7p2658<T>) ~ String { return @v->As(Cat)->Purr(); }
+  method : public : G(o : Cell<T>) ~ String { return o->Get()->As(Cat)->Purr(); }
+  method : public : H(o : Cell<Cell<T>>) ~ String { return o->Get()->Get()->As(Cat)->Purr(); }
+  method : public : K(o : Q7p2658<T>) ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : L(t : T) ~ String { return t->As(Cat)->Purr(); }
+  method : public : M(o : Q7p2658<T>) ~ String { w := @v; return w->As(Cat)->Purr(); }
+  method : public : N(o : Q7p2658<T>) ~ String { return @vs[0]->As(Cat)->Purr(); }
+  method : public : O(o : Q7p2658<T>) ~ String { x : Cat := @v->As(Cat); return x->Purr(); }
+  method : public : P(o : Q7p2658<T>) ~ String { return Take(@v->As(Cat)); }
+  method : public : Q(o : Q7p2658<T>) ~ String { return Mine()->As(Cat)->Purr(); }
+  method : public : R(o : Q7p2658<T>) ~ String { return @v->As(Animal)->Name(); }
+  method : public : S(o : Q7p2658<T>) ~ String { return o->Pick(1)->Get()->As(Animal)->Name(); }
+  method : public : U(o : Q7p2658<T>) ~ String { return @v?->As(Cat)->Purr(); }
+  method : public : V(o : Q7p2658<T>) ~ Int { x := @v->As(String); return x->Size(); }
+  method : public : W(o : Q7p2658<T>) ~ String { return @v->As(Named)->Label(); }
+}
+class Q7b2658<T : Animal> { @v : T; New(v : T) { @v := v; }
+  method : public : F() ~ String { return @v->As(Cat)->Purr(); }
+  method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
+  method : public : R() ~ String { return @v->Name(); }
+}''',
+     r'''    b := Q7b2658->New(Cat->New("k"))<Cat>; b->F()->Print(); " "->Print(); b->K()->Print(); " "->Print(); b->R()->PrintLine();''',
+     'purr purr k', False),
 ]
 
 # (name, classes of its own, statements, the error from source, the error with the classes of the library --
@@ -47320,6 +50479,826 @@ class OV22362 from OV12362 { New() { Parent(); }
      r'''"x"->PrintLine();''',
      "A method returns what the virtual method it implements does: 'method : public : OV22362->Make() ~ PShade' implements 'method : public : OV12362->Make() ~ PColor'",
      "A method returns what the virtual method it implements does: 'method : public : OV22362->Make() ~ PShade' implements 'method : public : OV12362->Make() ~ PColor'"),
+    ('r23_wr_PWp_written_neither',
+     r'''class OWp2366 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2366 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2366 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''PWp->Pick(Dog->New("d"))<Pup>->Get()->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Pup' to 'Cat'",
+     "Invalid generic to concrete type mismatch 'Pup' to 'Cat'"),
+    ('r23_wr_PWp_written_cat_for_cat_arg',
+     r'''class OWp2367 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2367 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2367 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''PWp->Pick(Cat->New("c"))<Cat>->Get()->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog'",
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog'"),
+    ('r23_wr_OWp_written_neither',
+     r'''class OWp2372 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2372 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2372 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''OWp2372->Pick(Dog->New("d"))<Pup>->Get()->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Pup' to 'Cat'",
+     "Invalid generic to concrete type mismatch 'Pup' to 'Cat'"),
+    ('r23_wr_OWp_written_cat_for_cat_arg',
+     r'''class OWp2373 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2373 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2373 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''OWp2373->Pick(Cat->New("c"))<Cat>->Get()->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog'",
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog'"),
+    ('r23_wr_OWr_written_neither',
+     r'''class OWp2378 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2378 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2378 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''OWr2378->Pick(Dog->New("d"))<Pup>->Get()->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Pup' to 'Cat'",
+     "Invalid generic to concrete type mismatch 'Pup' to 'Cat'"),
+    ('r23_wr_OWr_written_cat_for_cat_arg',
+     r'''class OWp2379 {
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  New() {}
+  method : public : Take(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  method : public : Take(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWr2379 {
+  function : Pick(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Pick(d : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("cat_cell"))<Cat>; }
+  function : Num(d : Dog) ~ Int { return 1; }
+  function : Num(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+  function : Gen<T>(d : T) ~ Cell<T> { return Cell->New(d)<T>; }
+  function : Gen(a : Animal) ~ Cell<Animal> { return Cell->New(Animal->New("animal_cell"))<Animal>; }
+  function : Duo(d : Dog) ~ Duo<Dog, Cat> { return Duo->New(d, Cat->New("c"))<Dog, Cat>; }
+  function : Duo(a : Animal) ~ Cell<Dog> { return Cell->New(Dog->New("dog_cell"))<Dog>; }
+}
+class OWc2379 from PWp { New() { Parent(); }
+  method : public : Take(p : Pup) ~ Cell<Pup> { return Cell->New(p)<Pup>; }
+}''',
+     r'''OWr2379->Pick(Cat->New("c"))<Cat>->Get()->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog'",
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog'"),
+    ('r23_cv_o_fn_return_wider',
+     r'''class OMk2410 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2410 {
+  function : Call(m : OMk2410) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2410) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2410) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2410) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2410 from OMk2410 { New() { Parent(); }
+  method : public : Make() ~ () ~ Base { return \() ~ Base : () => "s"; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''OMu2410->Call(OCh2410->New())->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OCh2410->Make() ~ () ~ System.Base' implements 'method : public : OMk2410->Make() ~ () ~ Animal'",
+     "A method returns what the virtual method it implements does: 'method : public : OCh2410->Make() ~ () ~ System.Base' implements 'method : public : OMk2410->Make() ~ () ~ Animal'"),
+    ('r23_cv_o_fn_param_narrower',
+     r'''class OMk2411 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2411 {
+  function : Call(m : OMk2411) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2411) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2411) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2411) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2411 from OMk2411 { New() { Parent(); }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Pup) ~ String { return \(Pup) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''OMu2411->CallTake(OCh2411->New())->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OCh2411->Take() ~ (Pup) ~ System.String' implements 'method : public : OMk2411->Take() ~ (Dog) ~ System.String'",
+     "A method returns what the virtual method it implements does: 'method : public : OCh2411->Take() ~ (Pup) ~ System.String' implements 'method : public : OMk2411->Take() ~ (Dog) ~ System.String'"),
+    ('r23_cp_o_fn_return_unbounded',
+     r'''class OMk2414 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2414 {
+  function : Call(m : OMk2414) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2414) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2414) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2414) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2414<T> from OMk2414 { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ T { r : () ~ T; return r; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OGc2414->Make() ~ () ~ T' implements 'method : public : OMk2414->Make() ~ () ~ Animal'",
+     "A method returns what the virtual method it implements does: 'method : public : OGc2414->Make() ~ () ~ T' implements 'method : public : OMk2414->Make() ~ () ~ Animal'"),
+    ('r23_cp_o_fn_return_other_bound',
+     r'''class OMk2415 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2415 {
+  function : Call(m : OMk2415) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2415) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2415) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2415) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2415<T : Named> from OMk2415 { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ T { r : () ~ T; return r; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OGc2415->Make() ~ () ~ Named' implements 'method : public : OMk2415->Make() ~ () ~ Animal'",
+     "A method returns what the virtual method it implements does: 'method : public : OGc2415->Make() ~ () ~ Named' implements 'method : public : OMk2415->Make() ~ () ~ Animal'"),
+    ('r23_cp_o_fn_param_bound',
+     r'''class OMk2416 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2416 {
+  function : Call(m : OMk2416) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2416) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2416) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2416) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2416<T : Dog> from OMk2416 { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (T) ~ String { r : (T) ~ String; return r; }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OGc2416->Take() ~ (Dog) ~ System.String' implements 'method : public : OMk2416->Take() ~ (Dog) ~ System.String'",
+     "A method returns what the virtual method it implements does: 'method : public : OGc2416->Take() ~ (Dog) ~ System.String' implements 'method : public : OMk2416->Take() ~ (Dog) ~ System.String'"),
+    ('r23_cp_o_fn_return_cell_bound',
+     r'''class OMk2418 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2418 {
+  function : Call(m : OMk2418) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2418) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2418) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2418) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2418<T : Dog> from OMk2418 { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Cell<T> { r : () ~ Cell<T>; return r; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OGc2418->Src() ~ () ~ Cell<Dog>' implements 'method : public : OMk2418->Src() ~ () ~ Src<Animal>'",
+     "A method returns what the virtual method it implements does: 'method : public : OGc2418->Src() ~ () ~ Cell<Dog>' implements 'method : public : OMk2418->Src() ~ () ~ Src<Animal>'"),
+    ('r23_cp_o_fn_return_bound_array',
+     r'''class OMk2419 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2419 {
+  function : Call(m : OMk2419) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2419) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2419) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2419) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2419<T : Dog> from OMk2419 { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ T[] { r : () ~ T[]; return r; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OGc2419->Make() ~ () ~ Dog[]' implements 'method : public : OMk2419->Make() ~ () ~ Animal'",
+     "A method returns what the virtual method it implements does: 'method : public : OGc2419->Make() ~ () ~ Dog[]' implements 'method : public : OMk2419->Make() ~ () ~ Animal'"),
+    ('r23_cv_p_fn_return_wider',
+     r'''class OMk2424 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2424 {
+  function : Call(m : OMk2424) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2424) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2424) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2424) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2424 from PMk { New() { Parent(); }
+  method : public : Make() ~ () ~ Base { return \() ~ Base : () => "s"; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''PMu->Call(OCh2424->New())->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OCh2424->Make() ~ () ~ System.Base' implements 'method : public : PMk->Make() ~ () ~ Animal'",
+     "A method returns what the virtual method it implements does: 'method : public : OCh2424->Make() ~ () ~ System.Base' implements 'method : public : PMk->Make() ~ () ~ Animal'"),
+    ('r23_cv_p_fn_param_narrower',
+     r'''class OMk2425 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2425 {
+  function : Call(m : OMk2425) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2425) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2425) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2425) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OCh2425 from PMk { New() { Parent(); }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Pup) ~ String { return \(Pup) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''PMu->CallTake(OCh2425->New())->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OCh2425->Take() ~ (Pup) ~ System.String' implements 'method : public : PMk->Take() ~ (Dog) ~ System.String'",
+     "A method returns what the virtual method it implements does: 'method : public : OCh2425->Take() ~ (Pup) ~ System.String' implements 'method : public : PMk->Take() ~ (Dog) ~ System.String'"),
+    ('r23_cp_p_fn_return_unbounded',
+     r'''class OMk2428 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2428 {
+  function : Call(m : OMk2428) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2428) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2428) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2428) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2428<T> from PMk { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ T { r : () ~ T; return r; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OGc2428->Make() ~ () ~ T' implements 'method : public : PMk->Make() ~ () ~ Animal'",
+     "A method returns what the virtual method it implements does: 'method : public : OGc2428->Make() ~ () ~ T' implements 'method : public : PMk->Make() ~ () ~ Animal'"),
+    ('r23_cp_p_fn_return_other_bound',
+     r'''class OMk2429 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2429 {
+  function : Call(m : OMk2429) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2429) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2429) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2429) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2429<T : Named> from PMk { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ T { r : () ~ T; return r; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OGc2429->Make() ~ () ~ Named' implements 'method : public : PMk->Make() ~ () ~ Animal'",
+     "A method returns what the virtual method it implements does: 'method : public : OGc2429->Make() ~ () ~ Named' implements 'method : public : PMk->Make() ~ () ~ Animal'"),
+    ('r23_cp_p_fn_param_bound',
+     r'''class OMk2430 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2430 {
+  function : Call(m : OMk2430) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2430) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2430) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2430) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2430<T : Dog> from PMk { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (T) ~ String { r : (T) ~ String; return r; }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OGc2430->Take() ~ (Dog) ~ System.String' implements 'method : public : PMk->Take() ~ (Dog) ~ System.String'",
+     "A method returns what the virtual method it implements does: 'method : public : OGc2430->Take() ~ (Dog) ~ System.String' implements 'method : public : PMk->Take() ~ (Dog) ~ System.String'"),
+    ('r23_cp_p_fn_return_cell_bound',
+     r'''class OMk2432 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2432 {
+  function : Call(m : OMk2432) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2432) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2432) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2432) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2432<T : Dog> from PMk { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ Animal { return \() ~ Animal : () => Animal->New("a"); }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Cell<T> { r : () ~ Cell<T>; return r; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OGc2432->Src() ~ () ~ Cell<Dog>' implements 'method : public : PMk->Src() ~ () ~ Src<Animal>'",
+     "A method returns what the virtual method it implements does: 'method : public : OGc2432->Src() ~ () ~ Cell<Dog>' implements 'method : public : PMk->Src() ~ () ~ Src<Animal>'"),
+    ('r23_cp_p_fn_return_bound_array',
+     r'''class OMk2433 { New() {}
+  method : virtual : public : Make() ~ () ~ Animal;
+  method : virtual : public : Take() ~ (Dog) ~ String;
+  method : virtual : public : Src() ~ () ~ Src<Animal>;
+  method : virtual : public : Gen<T>(x : T) ~ (T) ~ Animal;
+}
+class OMu2433 {
+  function : Call(m : OMk2433) ~ String { f := m->Make(); return f()->Name(); }
+  function : CallTake(m : OMk2433) ~ String { f := m->Take(); return f(Dog->New("arg")); }
+  function : CallSrc(m : OMk2433) ~ String { f := m->Src(); return f()->Get()->Name(); }
+  function : CallGen(m : OMk2433) ~ String { f := m->Gen("s"); return f("t")->Name(); }
+  function : MkDog() ~ Dog { return Dog->New("made_dog"); }
+  function : TkAnimal(a : Animal) ~ String { return "took_" + a->Name(); }
+  function : MkSrc() ~ Src<Dog> { return Src->New(Dog->New("src_dog"))<Dog>; }
+}
+class OGc2433<T : Dog> from PMk { @v : T; New(v : T) { Parent(); @v := v; }
+  method : public : Make() ~ () ~ T[] { r : () ~ T[]; return r; }
+  method : public : Take() ~ (Dog) ~ String { return \(Dog) ~ String : (d) => d->Name(); }
+  method : public : Src() ~ () ~ Src<Animal> { return \() ~ Src<Animal> : () => Src->New(Animal->New("a"))<Animal>; }
+  method : public : Gen<U>(x : U) ~ (U) ~ Animal { return \(U) ~ Animal : (u) => Animal->New("a"); }
+}''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : OGc2433->Make() ~ () ~ Dog[]' implements 'method : public : PMk->Make() ~ () ~ Animal'",
+     "A method returns what the virtual method it implements does: 'method : public : OGc2433->Make() ~ () ~ Dog[]' implements 'method : public : PMk->Make() ~ () ~ Animal'"),
+    ('r23_nm_method',
+     r'''class OTok2434 { New() {} method : public : Value<OTok2434>() ~ Int { return 1; } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'OTok2434' of 'method : public : OTok2434->Value() ~ Int' has the name of its class 'OTok2434': in the method the name would mean both. Rename the type parameter",
+     "Type parameter 'OTok2434' of 'method : public : OTok2434->Value() ~ Int' has the name of its class 'OTok2434': in the method the name would mean both. Rename the type parameter"),
+    ('r23_nm_method_used',
+     r'''class OTok2435 { New() {} method : public : Value<OTok2435>(x : OTok2435) ~ OTok2435 { return x; } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'OTok2435' of 'method : public : OTok2435->Value(System.Base) ~ System.Base' has the name of its class 'OTok2435': in the method the name would mean both. Rename the type parameter",
+     "Type parameter 'OTok2435' of 'method : public : OTok2435->Value(System.Base) ~ System.Base' has the name of its class 'OTok2435': in the method the name would mean both. Rename the type parameter"),
+    ('r23_nm_function',
+     r'''class OTok2436 { function : Value<OTok2436>() ~ Int { return 1; } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'OTok2436' of 'function : OTok2436->Value() ~ Int' has the name of its class 'OTok2436': in the method the name would mean both. Rename the type parameter",
+     "Type parameter 'OTok2436' of 'function : OTok2436->Value() ~ Int' has the name of its class 'OTok2436': in the method the name would mean both. Rename the type parameter"),
+    ('r23_nm_function_bounded',
+     r'''class OTok2437 { function : Value<OTok2437 : Named>(x : OTok2437) ~ Int { return 1; } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'OTok2437' of 'function : OTok2437->Value(Named) ~ Int' has the name of its class 'OTok2437': in the method the name would mean both. Rename the type parameter",
+     "Type parameter 'OTok2437' of 'function : OTok2437->Value(Named) ~ Int' has the name of its class 'OTok2437': in the method the name would mean both. Rename the type parameter"),
+    ('r23_nm_constructor',
+     r'''class OTok2438 { New<OTok2438>(x : OTok2438) { } }''',
+     r'''"x"->PrintLine();''',
+     "Expected '(', found '<'",
+     "Expected '(', found '<'"),
+    ('r23_nm_interface',
+     r'''interface OTok2439 { method : virtual : public : Value<OTok2439>() ~ Int; }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'OTok2439' of 'method : public : OTok2439->Value() ~ Int' has the name of its class 'OTok2439': in the method the name would mean both. Rename the type parameter",
+     "Type parameter 'OTok2439' of 'method : public : OTok2439->Value() ~ Int' has the name of its class 'OTok2439': in the method the name would mean both. Rename the type parameter"),
+    ('r23_nm_virtual',
+     r'''class OTok2440 { New() {} method : virtual : public : Value<OTok2440>() ~ Int; }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'OTok2440' of 'method : public : OTok2440->Value() ~ Int' has the name of its class 'OTok2440': in the method the name would mean both. Rename the type parameter",
+     "Type parameter 'OTok2440' of 'method : public : OTok2440->Value() ~ Int' has the name of its class 'OTok2440': in the method the name would mean both. Rename the type parameter"),
+    ('r23_nm_second_parameter',
+     r'''class OTok2441 { function : Value<A, OTok2441>(a : A) ~ Int { return 1; } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'OTok2441' of 'function : OTok2441->Value(System.Base) ~ Int' has the name of its class 'OTok2441': in the method the name would mean both. Rename the type parameter",
+     "Type parameter 'OTok2441' of 'function : OTok2441->Value(System.Base) ~ Int' has the name of its class 'OTok2441': in the method the name would mean both. Rename the type parameter"),
+    ('r23_nm_generic_class',
+     r'''class OTok2442<V> { New() {} method : public : Value<OTok2442>() ~ Int { return 1; } }''',
+     r'''"x"->PrintLine();''',
+     "Type parameter 'OTok2442' of 'method : public : OTok2442->Value() ~ Int' has the name of its class 'OTok2442': in the method the name would mean both. Rename the type parameter",
+     "Type parameter 'OTok2442' of 'method : public : OTok2442->Value() ~ Int' has the name of its class 'OTok2442': in the method the name would mean both. Rename the type parameter"),
+    ('r24_x_method_of_no_bound',
+     r'''class Q5a2490 { function : F<T : PIch & PNm>(v : T) ~ Int { return v->Rank(); } }''',
+     r'''Q5a2490->F(PTri->New(3))->PrintLine();''',
+     "Undefined function/method call: 'Rank(..)'",
+     "Undefined function/method call: 'Rank(..)'"),
+    ('r24_x_argument_lacks_second_bound',
+     r'''class Q5a2491 { function : F<T : PIch & PNm>(v : T) ~ String { return v->Label(); } }''',
+     r'''Q5a2491->F(PBoth->New())->PrintLine();''',
+     "Type parameter 'T': 'PBoth' does not meet its bound 'PNm'",
+     "Type parameter 'T': 'PBoth' does not meet its bound 'PNm'"),
+    ('r24_x_argument_lacks_first_bound',
+     r'''class Q5a2492 { function : F<T : PIch & PNm>(v : T) ~ String { return v->Label(); } }''',
+     r'''Q5a2492->F(PGetNm->New(1))->PrintLine();''',
+     "Type parameter 'T': 'PGetNm' does not meet its bound 'PIch'",
+     "Type parameter 'T': 'PGetNm' does not meet its bound 'PIch'"),
+    ('r24_x_class_level_argument_lacks_bound',
+     r'''class Q5k2493<T : PIch & PNm> { @v : T; New(v : T) { @v := v; } method : public : B() ~ String { return @v->Label(); } }''',
+     r'''k := Q5k2493->New(PBoth->New())<PBoth>; k->B()->PrintLine();''',
+     "Concrete class: 'PBoth' is incompatible with backing class/interface 'PNm'",
+     "Concrete class: 'PBoth' is incompatible with backing class/interface 'PNm'"),
+    ('r25_a_other_type_refused_lib',
+     r'''''',
+     r'''d := Dog->New("generic"); P6a->Pick(1, d)<Cat>->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog': 'Pick' returns 'Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog': 'Pick' returns 'Dog', as its arguments say"),
+    ('r25_a_other_type_refused_own',
+     r'''class Q6a2516 {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''d := Dog->New("generic"); Q6a2516->Pick(1, d)<Cat>->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog': 'Pick' returns 'Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog': 'Pick' returns 'Dog', as its arguments say"),
+    ('r25_a_wider_type_refused_lib',
+     r'''''',
+     r'''d := Dog->New("generic"); P6a->Pick(1, d)<Animal>->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Animal' to 'Dog': 'Pick' returns 'Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'Animal' to 'Dog': 'Pick' returns 'Dog', as its arguments say"),
+    ('r25_a_wider_type_refused_own',
+     r'''class Q6a2518 {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''d := Dog->New("generic"); Q6a2518->Pick(1, d)<Animal>->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Animal' to 'Dog': 'Pick' returns 'Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'Animal' to 'Dog': 'Pick' returns 'Dog', as its arguments say"),
+    ('r25_a_two_types_refused_lib',
+     r'''''',
+     r'''d := Dog->New("generic"); P6a->Pick(1, d)<Dog, Dog>->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Dog, Dog' to 'Dog': 'Pick' returns 'Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'Dog, Dog' to 'Dog': 'Pick' returns 'Dog', as its arguments say"),
+    ('r25_a_two_types_refused_own',
+     r'''class Q6a2520 {
+  function : Pick<T>(n : Int, x : T) ~ T { return x; }
+  function : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickB<T : Animal>(n : Int, x : T) ~ T { return x; }
+  function : PickB(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickA<T>(n : Int, x : T) ~ T[] { r := T->New[1]; r[0] := x; return r; }
+  function : PickA(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+  function : PickC<T>(n : Int, x : T) ~ Cell<T> { return Cell->New(x)<T>; }
+  function : PickC(n : Float, x : Dog) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  function : Make<T>(n : Int) ~ T { return Nil; }
+  function : Make(n : Float) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''d := Dog->New("generic"); Q6a2520->Pick(1, d)<Dog, Dog>->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Dog, Dog' to 'Dog': 'Pick' returns 'Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'Dog, Dog' to 'Dog': 'Pick' returns 'Dog', as its arguments say"),
+    ('r25_a_class_level_other_refused_lib',
+     r'''''',
+     r'''d := Dog->New("generic"); k := P6k->New()<Dog>; k->Pick(1, d)<Cat>->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog': 'Pick' returns 'Dog'",
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog': 'Pick' returns 'Dog'"),
+    ('r25_a_class_level_other_refused_own',
+     r'''class Q6k2526<T> { New() {}
+  method : public : Pick(n : Int, x : T) ~ T { return x; }
+  method : public : Pick(n : Float, x : Dog) ~ Cell<Dog> { return Cell->New(Dog->New("float_cell"))<Dog>; }
+}''',
+     r'''d := Dog->New("generic"); k := Q6k2526->New()<Dog>; k->Pick(1, d)<Cat>->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog': 'Pick' returns 'Dog'",
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog': 'Pick' returns 'Dog'"),
+    ('r25_b_neither_refused_lib',
+     r'''''',
+     r'''p := P6p->New(Dog->New("int_dog"))<Dog>; p->Pick(1)<Animal>->Get()->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Animal' to 'Dog'",
+     "Invalid generic to concrete type mismatch 'Animal' to 'Dog'"),
+    ('r25_b_neither_refused_own',
+     r'''class Q6p2556<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2556<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''p := Q6p2556->New(Dog->New("int_dog"))<Dog>; p->Pick(1)<Animal>->Get()->Name()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'Animal' to 'Dog'",
+     "Invalid generic to concrete type mismatch 'Animal' to 'Dog'"),
+    ('r25_b_size_refused_lib',
+     r'''''',
+     r'''p := P6p->New(Dog->New("int_dog"))<Dog>; p->Pick(1)<Dog, Dog>->Get()->Name()->PrintLine();''',
+     'Generic to concrete size mismatch',
+     'Generic to concrete size mismatch'),
+    ('r25_b_size_refused_own',
+     r'''class Q6p2558<T> { @v : T; New(v : T) { @v := v; }
+  method : public : Pick(n : Int) ~ Cell<T> { return Cell->New(@v)<T>; }
+  method : public : Pick(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Get(n : Int) ~ T { return @v; }
+  method : public : Get(n : Float) ~ Cell<Cat> { return Cell->New(Cat->New("float_cat"))<Cat>; }
+  method : public : Deep(n : Int) ~ Cell<Cell<T>> { return Cell->New(Cell->New(@v)<T>)<Cell<T>>; }
+  method : public : Deep(n : Float) ~ Cell<Cell<Cat>> { return Cell->New(Cell->New(Cat->New("float_cat"))<Cat>)<Cell<Cat>>; }
+  method : public : Other(o : Q6p2558<T>) ~ String { return o->Pick(1)<T>->Get()->As(Animal)->Name(); }
+}''',
+     r'''p := Q6p2558->New(Dog->New("int_dog"))<Dog>; p->Pick(1)<Dog, Dog>->Get()->Name()->PrintLine();''',
+     'Generic to concrete size mismatch',
+     'Generic to concrete size mismatch'),
+    ('r25_b_two_parameters_neither_refused_lib',
+     r'''''',
+     r'''x := P6d->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>; a := x->Pick(1)<Cat, Cat>;''',
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog'",
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog'"),
+    ('r25_b_two_parameters_neither_refused_own',
+     r'''class Q6d2560<A, B> { @a : A; @b : B; New(a : A, b : B) { @a := a; @b := b; }
+  method : public : Pick(n : Int) ~ Duo<B, A> { return Duo->New(@b, @a)<B, A>; }
+  method : public : Pick(n : Float) ~ Duo<A, A> { return Duo->New(@a, @a)<A, A>; }
+}''',
+     r'''x := Q6d2560->New(Dog->New("d"), Cat->New("c"))<Dog, Cat>; a := x->Pick(1)<Cat, Cat>;''',
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog'",
+     "Invalid generic to concrete type mismatch 'Cat' to 'Dog'"),
+    ('r25_c_both_fit_refused_lib',
+     r'''''',
+     r'''P6n->Both(a : 1, b : 2)->PrintLine();''',
+     "Named arguments match more than one overload of 'Both'; pass the ambiguous ones by position",
+     "Named arguments match more than one overload of 'Both'; pass the ambiguous ones by position"),
+    ('r25_c_both_fit_refused_own',
+     r'''class Q6n2576 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''Q6n2576->Both(a : 1, b : 2)->PrintLine();''',
+     "Named arguments match more than one overload of 'Both'; pass the ambiguous ones by position",
+     "Named arguments match more than one overload of 'Both'; pass the ambiguous ones by position"),
+    ('r25_c_both_fit_objects_refused_lib',
+     r'''''',
+     r'''d := Dog->New("d"); P6n->Wide(a : d, b : d)->PrintLine();''',
+     "Named arguments match more than one overload of 'Wide'; pass the ambiguous ones by position",
+     "Named arguments match more than one overload of 'Wide'; pass the ambiguous ones by position"),
+    ('r25_c_both_fit_objects_refused_own',
+     r'''class Q6n2578 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''d := Dog->New("d"); Q6n2578->Wide(a : d, b : d)->PrintLine();''',
+     "Named arguments match more than one overload of 'Wide'; pass the ambiguous ones by position",
+     "Named arguments match more than one overload of 'Wide'; pass the ambiguous ones by position"),
+    ('r25_c_neither_fits_refused_lib',
+     r'''''',
+     r'''P6n->Pick(first : "x", second : "y")->PrintLine();''',
+     "Named arguments match more than one overload of 'Pick'; pass the ambiguous ones by position",
+     "Named arguments match more than one overload of 'Pick'; pass the ambiguous ones by position"),
+    ('r25_c_neither_fits_refused_own',
+     r'''class Q6n2580 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''Q6n2580->Pick(first : "x", second : "y")->PrintLine();''',
+     "Named arguments match more than one overload of 'Pick'; pass the ambiguous ones by position",
+     "Named arguments match more than one overload of 'Pick'; pass the ambiguous ones by position"),
+    ('r25_c_unknown_name_refused_lib',
+     r'''''',
+     r'''P6n->Pick(first : 1, third : "x")->PrintLine();''',
+     "No parameter named 'third'; the parameters are: first, second",
+     "No parameter named 'third'; the parameters are: first, second"),
+    ('r25_c_unknown_name_refused_own',
+     r'''class Q6n2582 { @s : String;
+  New(first : Int, second : String) { @s := "new_int_string"; }
+  New(second : Float, first : Float) { @s := "new_float_float"; }
+  method : public : Said() ~ String { return @s; }
+  function : Pick(first : Int, second : String) ~ String { return "int_string"; }
+  function : Pick(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(second : Float, first : Float) ~ String { return "float_float"; }
+  function : Rev(first : Int, second : String) ~ String { return "int_string"; }
+  function : Both(a : Int, b : Int) ~ String { return "int_int"; }
+  function : Both(b : Float, a : Float) ~ String { return "float_float"; }
+  function : Pet(a : Dog, b : Cat) ~ String { return "dog_cat"; }
+  function : Pet(b : Dog, a : Dog) ~ String { return "dog_dog"; }
+  function : Wide(a : Animal, b : Dog) ~ String { return "animal_dog"; }
+  function : Wide(b : Dog, a : Animal) ~ String { return "dog_animal"; }
+  function : Dflt(first : Int, second : String, third : Int := 7) ~ String { return "int_string_{$third}"; }
+  function : Dflt(second : Float, first : Float) ~ String { return "float_float"; }
+  method : public : Inst(first : Int, second : String) ~ String { return "m_int_string"; }
+  method : public : Inst(second : Float, first : Float) ~ String { return "m_float_float"; }
+}''',
+     r'''Q6n2582->Pick(first : 1, third : "x")->PrintLine();''',
+     "No parameter named 'third'; the parameters are: first, second",
+     "No parameter named 'third'; the parameters are: first, second"),
+    ('r25_cast_implicit_assign_refused',
+     r'''class Q7x2663<T, U> { @v : T; New(v : T) { @v := v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : Go() ~ String { x : Cat := @v; return x->Purr(); }
+}''',
+     r'''Q7x2663->New(Cat->New("k"))<Cat, Dog>->Go()->PrintLine();''',
+     "Invalid cast between classes: 'Cat' and 'T'",
+     "Invalid cast between classes: 'Cat' and 'T'"),
+    ('r25_cast_implicit_argument_refused',
+     r'''class Q7x2664<T, U> { @v : T; New(v : T) { @v := v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : Go() ~ String { return Take(@v); }
+}''',
+     r'''Q7x2664->New(Cat->New("k"))<Cat, Dog>->Go()->PrintLine();''',
+     "Undefined function/method call: 'Take(..)'",
+     "Undefined function/method call: 'Take(..)'"),
+    ('r25_cast_other_parameter_refused',
+     r'''class Q7x2665<T, U> { @v : T; New(v : T) { @v := v; }
+  function : Take(c : Cat) ~ String { return c->Purr(); }
+  method : public : Go() ~ String { x := @v->As(U); return "x"; }
+}''',
+     r'''Q7x2665->New(Cat->New("k"))<Cat, Dog>->Go()->PrintLine();''',
+     "Invalid cast between generics: 'U' and 'T'",
+     "Invalid cast between generics: 'U' and 'T'"),
 ]
 
 PASS = "PASS: generic types keep their rules, from source and from a library (%d valid cases at four optimization levels in three modes, %d refusals)" % (len(VALID), len(REFUSED))

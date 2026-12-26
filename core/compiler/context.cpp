@@ -2084,6 +2084,35 @@ void ContextAnalyzer::GenerateNamedForwarders(ParsedBundle* bundle, Class* klass
  * reported, when no overload
  * takes it.
  ****************************/
+/****************************
+ * Whether the arguments of a call with names, each at the parameter it was
+ * mapped to, may be those the parameters take (their types where they are
+ * known: a lambda's, or a method's own type parameter, may)
+ ****************************/
+bool ContextAnalyzer::NamedArgumentsMayFit(const std::vector<Type*> &params, const std::vector<size_t> &order,
+                                           const std::vector<Expression*> &written, Class* klass)
+{
+  for(size_t k = 0; k < order.size() && k < written.size(); ++k) {
+    if(order[k] >= params.size() || !written[k] || written[k]->GetExpressionType() == LAMBDA_EXPR) {
+      continue;
+    }
+    Expression* last = written[k];
+    while(last->GetMethodCall()) {
+      last = last->GetMethodCall();
+    }
+    Type* argument = last->GetCastType() ? last->GetCastType() : last->GetEvalType();
+    Type* param = params[order[k]];
+    if(!argument || !param || param->HasMethodGeneric()) {
+      continue;
+    }
+    if(!ArgumentMayFit(param, argument, IsScalar(written[k]) ? 0 : argument->GetDimension(), written[k], klass)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 bool ContextAnalyzer::BindNamedArguments(Class* klass, MethodCall* method_call)
 {
   ExpressionList* call_params = method_call->GetCallingParameters();
@@ -2091,6 +2120,9 @@ bool ContextAnalyzer::BindNamedArguments(Class* klass, MethodCall* method_call)
   const std::wstring name = method_call->GetMethodName();
 
   std::set<std::wstring> forwarders;
+  // (those whose parameters may take the arguments, by their types)
+  std::set<std::wstring> fitting;
+  const std::vector<Expression*> written = call_params->GetExpressions();
   std::wstring first_error;
   bool virtual_target = false;
   std::vector<Method*> candidates = klass->GetAllUnqualifiedMethods(name);
@@ -2114,6 +2146,14 @@ bool ContextAnalyzer::BindNamedArguments(Class* klass, MethodCall* method_call)
       }
       else {
         forwarders.insert(NamedForwarderName(name, order));
+        std::vector<Type*> params;
+        const std::vector<Declaration*> declarations = candidate->GetDeclarations()->GetDeclarations();
+        for(size_t j = 0; j < declarations.size(); ++j) {
+          params.push_back(declarations[j]->GetEntry() ? declarations[j]->GetEntry()->GetType() : nullptr);
+        }
+        if(NamedArgumentsMayFit(params, order, written, klass)) {
+          fitting.insert(NamedForwarderName(name, order));
+        }
       }
     }
     else if(first_error.empty()) {
@@ -2133,6 +2173,14 @@ bool ContextAnalyzer::BindNamedArguments(Class* klass, MethodCall* method_call)
       ProcessError(static_cast<Expression*>(method_call), L"Undefined function/method call: '" + name + L"(..)'");
     }
     return false;
+  }
+
+  // More than one only where more than one may take the arguments: with
+  // 'Pick(first : Int, second : String)' beside 'Pick(second : Float, first :
+  // Float)', 'Pick(first : 1, second : "x")' names the parameters of both and
+  // was refused, though the second takes no String.
+  if(forwarders.size() > 1 && fitting.size() == 1) {
+    forwarders = fitting;
   }
 
   if(forwarders.size() > 1) {
@@ -2922,8 +2970,13 @@ void ContextAnalyzer::CheckOverrideReturn(Class* impl_class, Method* impl_method
     // A function is returned as the one type the virtual method names, all
     // of it: '(String) ~ String' implemented '(Int) ~ Int', a '(Cell<Cat>) ~
     // Int' a '(Cell<Dog>) ~ Int', and in a 'Sub<T>' a '() ~ T' a '() ~ Dog'.
+    // (With a type parameter of the implementing class in it, it is the
+    // function a caller of the virtual method is given where the parameter's
+    // bounds and the place it stands in let it be: in a 'Child<T : Dog>' a
+    // '() ~ T' for a '() ~ Animal', and not a '(T) ~ Int' for a '(Dog) ~ Int'.
+    // Every one was refused as soon as the parameter was found.)
     if(NamesTypeParameter(impl_return, impl_class)) {
-      differs = true;
+      differs = !OverrideReturnShape(virtual_return, impl_return, virtual_class, impl_class, 1);
     }
     else {
       Type* impl_type = ResolvedSignatureType(impl_return, impl_class);
@@ -3411,6 +3464,21 @@ void ContextAnalyzer::AnalyzeMethod(Method* method, const int depth)
     // read as one, so in a 'Box<T>' a 'Pick<T>(x : T) ~ T' returned the
     // class's '@value' and a Box<Cat> gave a caller its Dog. (A function has
     // no instance, and the class's are not in it.)
+    // Nor the name of the class itself, in a method or a function: in a
+    // 'Token' a 'Value<Token>(x : Token)' takes anything where it reads as
+    // taking a Token, and the class cannot be named in it.
+    {
+      const std::wstring class_name = current_class->GetName();
+      const size_t class_start = class_name.find_last_of(L'.');
+      const std::wstring short_name = class_start == std::wstring::npos ? class_name : class_name.substr(class_start + 1);
+      const std::map<std::wstring, std::vector<std::wstring> > own = method->GetGenericBounds();
+      for(std::map<std::wstring, std::vector<std::wstring> >::const_iterator iter = own.begin(); iter != own.end(); ++iter) {
+        if(iter->first == class_name || iter->first == short_name) {
+          ProcessError(method, L"Type parameter '" + iter->first + L"' of '" + method->GetUserName() + L"' has the name of its class '" +
+                       FormatTypeString(class_name) + L"': in the method the name would mean both. Rename the type parameter");
+        }
+      }
+    }
     if(!method->IsStatic()) {
       const std::map<std::wstring, std::vector<std::wstring> > own = method->GetGenericBounds();
       for(std::map<std::wstring, std::vector<std::wstring> >::const_iterator iter = own.begin(); iter != own.end(); ++iter) {
@@ -5193,6 +5261,35 @@ void ContextAnalyzer::AnalyzeLinkCast(MethodCall* method_call, const int depth)
     AnalyzeClassCast(link_cast, link_type, method_call, false, depth + 1);
     method_call->SetMethodCall(chain);
   }
+  // A link that returns a type parameter of this class, 'o->Pick(1)->Get()->
+  // As(Cat)->Lives()' in a Pp<T>: no class to compare with, so the cast was
+  // not checked at all, and Lives() read a Dog as a Cat.
+  else if(link_cast && link_type) {
+    CheckParameterCast(link_cast, link_type, method_call);
+  }
+}
+
+/****************************
+ * A value of a type parameter of this class cast to a class, '@v->As(Cat)' in
+ * a Cell<T>: the parameter is no class the cast can be compared with, so it
+ * was typed by the cast and the cast compared with itself, and no check was
+ * written. Whatever the value was, its use as a Cat read it as one: another
+ * object's fields, or memory past its end. The object is checked at run time,
+ * as a cast of a Base is.
+ ****************************/
+void ContextAnalyzer::CheckParameterCast(Type* cast_type, Type* from_type, Expression* expression)
+{
+  if(!cast_type || !from_type || cast_type->GetType() != CLASS_TYPE || from_type->GetType() != CLASS_TYPE ||
+     cast_type->GetDimension() != 0 || !expression->GetCastType() || expression->GetToClass() || expression->GetToLibraryClass() ||
+     TypeParameterName(from_type).empty() || !TypeParameterName(cast_type).empty() || !IsScalar(expression, false)) {
+    return;
+  }
+
+  Type* to_type = TypeFactory::Instance()->MakeType(cast_type);
+  if(!ResolveClassEnumType(to_type) || HasProgramOrLibraryEnum(to_type->GetName())) {
+    return;
+  }
+  AnalyzeVariableCast(to_type, expression);
 }
 
 /****************************
@@ -7476,9 +7573,31 @@ bool ContextAnalyzer::OtherBoundMeets(Type* from, const std::wstring &to_name, C
  * known a parameter it may be passed as (ArgumentMayFit).
  * 'named' is set when it has one of the name at all.
  ****************************/
+std::vector<LibraryMethod*> ContextAnalyzer::BoundLibraryMethods(Class* klass, LibraryClass* lib_klass, const std::wstring &method_name)
+{
+  if(klass) {
+    Class* top = klass;
+    for(int levels = 0; top->GetParent() && levels < 256; ++levels) {
+      top = top->GetParent();
+    }
+    lib_klass = top->GetLibraryParent();
+  }
+
+  return lib_klass ? InheritedLibraryMethods(lib_klass, method_name) : std::vector<LibraryMethod*>();
+}
+
 bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, MethodCall* method_call, bool &named)
 {
   std::vector<std::vector<Type*> > candidates;
+  // (with the methods a library class inherits, and those of the library
+  // class a program's derives from: a 'Child' whose 'Pick(Int)' is its
+  // parent's had none of the name, and the call went to another bound)
+  {
+    const std::vector<LibraryMethod*> methods = BoundLibraryMethods(klass, klass ? nullptr : lib_klass, method_call->GetMethodName());
+    for(size_t i = 0; i < methods.size(); ++i) {
+      candidates.push_back(methods[i]->GetDeclarationTypes());
+    }
+  }
   if(klass) {
     const std::vector<Method*> methods = klass->GetAllUnqualifiedMethods(method_call->GetMethodName());
     for(size_t i = 0; i < methods.size(); ++i) {
@@ -7488,12 +7607,6 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
         params.push_back(declarations[j]->GetEntry() ? declarations[j]->GetEntry()->GetType() : nullptr);
       }
       candidates.push_back(params);
-    }
-  }
-  else if(lib_klass) {
-    const std::vector<LibraryMethod*> methods = lib_klass->GetUnqualifiedMethods(method_call->GetMethodName());
-    for(size_t i = 0; i < methods.size(); ++i) {
-      candidates.push_back(methods[i]->GetDeclarationTypes());
     }
   }
   named = !candidates.empty();
@@ -7535,7 +7648,29 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
  * 'F(Int)' in the other, 'v->F(1)' is the other's. Where none has, it is the
  * first that has a method of the call's name, which is then what is reported.
  ****************************/
+/****************************
+ * The value itself is of the first bound as far as the program's image says
+ * (the method's name spells that one), so a call found in another bound was a
+ * method called on an object of a class that does not have it: the image was
+ * refused when it was loaded wherever the first bound's name is a qualified
+ * one ('T : Lib.Shape & Named', 'v->Name()'). The call says which bound it
+ * is of, and the value is cast to it before the call
+ * (IntermediateEmitter::EmitMethodCall).
+ ****************************/
 void ContextAnalyzer::SelectBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass)
+{
+  Class* first_klass = klass;
+  LibraryClass* first_lib_klass = klass ? nullptr : lib_klass;
+  ChooseBoundClass(type, method_call, klass, lib_klass);
+  if(klass != first_klass || (klass ? nullptr : lib_klass) != first_lib_klass) {
+    method_call->SetBoundReceiver(klass, lib_klass);
+  }
+  else if(method_call->GetBoundReceiverClass() || method_call->GetBoundReceiverLibraryClass()) {
+    method_call->SetBoundReceiver(nullptr, nullptr);
+  }
+}
+
+void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Class* &klass, LibraryClass* &lib_klass)
 {
   if(!type || type->GetType() != CLASS_TYPE || !current_class || (!klass && !lib_klass) || !method_call->GetCallingParameters()) {
     return;
@@ -7560,11 +7695,13 @@ void ContextAnalyzer::SelectBoundClass(Type* type, MethodCall* method_call, Clas
   // which: their types are needed now, before the call is analyzed. (A
   // lambda's may wait for the method it is passed to.)
   const std::wstring method_name = method_call->GetMethodName();
-  int bounds_named = (klass ? !klass->GetAllUnqualifiedMethods(method_name).empty() : !lib_klass->GetUnqualifiedMethods(method_name).empty()) ? 1 : 0;
+  int bounds_named = ((klass && !klass->GetAllUnqualifiedMethods(method_name).empty()) ||
+                      !BoundLibraryMethods(klass, klass ? nullptr : lib_klass, method_name).empty()) ? 1 : 0;
   for(size_t i = 0; i < others.size(); ++i) {
     Class* bound_klass = nullptr; LibraryClass* bound_lib_klass = nullptr;
     if(GetProgramOrLibraryClass(others[i], bound_klass, bound_lib_klass) &&
-       (bound_klass ? !bound_klass->GetAllUnqualifiedMethods(method_name).empty() : !bound_lib_klass->GetUnqualifiedMethods(method_name).empty())) {
+       ((bound_klass && !bound_klass->GetAllUnqualifiedMethods(method_name).empty()) ||
+        !BoundLibraryMethods(bound_klass, bound_klass ? nullptr : bound_lib_klass, method_name).empty())) {
       ++bounds_named;
     }
   }
@@ -10047,6 +10184,151 @@ std::wstring ContextAnalyzer::UnknownWrittenType(Type* type)
 }
 
 /****************************
+ * Whether the type arguments written after a call cannot be those of what a
+ * method returns: it returns no class with type arguments, another number
+ * of them, or other classes than the ones written. Nothing is reported. A
+ * return that names a type parameter, the method's or its class's, is left
+ * to the call (MarkAssertedArguments).
+ ****************************/
+bool ContextAnalyzer::WrittenResultRefuses(MethodCall* method_call, Type* rtrn, Class* klass, LibraryClass* lib_klass,
+                                           const std::map<std::wstring, Type*> &bindings)
+{
+  if(!method_call->HasConcreteTypes() || method_call->GetCallType() != METHOD_CALL || !rtrn) {
+    return false;
+  }
+
+  const std::vector<Type*> all_written = method_call->GetConcreteTypes();
+
+  // A method that returns its own type parameter, 'Pick<T>(n : Int, x : T) ~
+  // T': what is written after the call is that whole type, 'Pick(1, dog)<Dog>',
+  // and not its type arguments (BindWrittenMethodGenerics). Read as the
+  // arguments of a Dog, which takes none, the method was refused here and
+  // the 'Pick(Float, Dog) ~ Cell<Dog>' beside it ran for an Int. Refused only
+  // for what that check refuses: more than one type, or another type than
+  // the arguments make of the parameter.
+  if(!rtrn->GetMethodGeneric().empty()) {
+    Type* bound = bindings.empty() ? nullptr : SubstituteMethodGenerics(rtrn, bindings);
+    if(!bound || !OpenMethodGeneric(bound).empty()) {
+      return false;
+    }
+    if(all_written.size() != 1) {
+      return true;
+    }
+    Type* bound_to = TypeFactory::Instance()->MakeType(bound);
+    Type* written_type = TypeFactory::Instance()->MakeType(all_written[0]);
+    if(!ResolveGenericArguments(written_type) || !ResolveGenericArguments(bound_to)) {
+      return false;
+    }
+    if(rtrn->GetDimension() > 0 && bound_to->GetDimension() >= rtrn->GetDimension()) {
+      bound_to->SetDimension(bound_to->GetDimension() - rtrn->GetDimension());
+    }
+    return FormatGenericType(written_type) != FormatGenericType(bound_to) || written_type->GetDimension() != bound_to->GetDimension();
+  }
+
+  // (with what the arguments make of the method's own type parameters: a
+  // 'Gen<T>(x : T) ~ Cell<T>' called with a Dog returns a Cell<Dog>)
+  if(rtrn->HasMethodGeneric() && !bindings.empty()) {
+    rtrn = SubstituteMethodGenerics(rtrn, bindings);
+    if(!rtrn) {
+      return false;
+    }
+  }
+
+  // With what the receiver makes of its class's type parameters, as the check
+  // after the call has it (MarkAssertedArguments): on a Picker<Dog>, 'Pick(Int)
+  // ~ Cell<T>' returns a Cell<Dog>, so 'p->Pick(1)<Cat>' is the 'Pick(Float) ~
+  // Cell<Cat>' beside it. The parameter was passed over, the first was chosen
+  // and the call refused for the Dog. (Not where the receiver is the class's
+  // own 'Picker<T>': the parameter stands.)
+  const std::vector<Type*> receiver = CastReceiverType(method_call) ? CastReceiverType(method_call)->GetGenerics() :
+    (method_call->GetEntry() && method_call->GetEntry()->GetType() ?
+     method_call->GetEntry()->GetType()->GetGenerics() : method_call->GetReceiverGenerics());
+  const size_t class_parameters = klass ? klass->GetGenericClasses().size() : (lib_klass ? lib_klass->GetGenericClasses().size() : 0);
+  const bool receiver_says = class_parameters > 0 && receiver.size() == class_parameters;
+  if(rtrn->GetType() == CLASS_TYPE && receiver_says) {
+    const std::wstring parameter = rtrn->GetClassGeneric().empty() ? rtrn->GetName() : rtrn->GetClassGeneric();
+    if((klass ? klass->GenericIndex(parameter) : lib_klass->GenericIndex(parameter)) > -1) {
+      // the method returns the parameter itself, 'Get() ~ T': what is written
+      // is the type arguments of what the receiver says it is, or that whole
+      // type where it takes none ('c->Get()<Dog>' on a Cell<Dog>)
+      Type* expected = SubstituteClassGenerics(rtrn, klass, lib_klass, receiver);
+      if(!expected || expected->GetType() != CLASS_TYPE || expected->GetDimension() < rtrn->GetDimension() ||
+         !IsDeclaredTypeKnown(expected, klass, lib_klass)) {
+        return false;
+      }
+      Type* expected_whole = TypeFactory::Instance()->MakeType(expected);
+      expected_whole->SetDimension(expected->GetDimension() - rtrn->GetDimension());
+      if(!ResolveGenericArguments(expected_whole)) {
+        return false;
+      }
+      std::vector<Type*> written_resolved;
+      for(size_t i = 0; i < all_written.size(); ++i) {
+        written_resolved.push_back(TypeFactory::Instance()->MakeType(all_written[i]));
+        if(!ResolveGenericArguments(written_resolved.back())) {
+          return false;
+        }
+      }
+      const std::vector<Type*> expected_args = expected_whole->GetGenerics();
+      if(expected_args.empty()) {
+        return !(written_resolved.size() == 1 && FormatGenericType(expected_whole) == FormatGenericType(written_resolved[0]));
+      }
+      bool agrees = written_resolved.size() == expected_args.size();
+      for(size_t i = 0; agrees && i < expected_args.size(); ++i) {
+        agrees = FormatGenericType(expected_args[i]) == FormatGenericType(written_resolved[i]);
+      }
+      return !agrees;
+    }
+    if(rtrn->HasGenerics()) {
+      rtrn = SubstituteClassGenerics(rtrn, klass, lib_klass, receiver);
+    }
+  }
+
+  if(rtrn->GetType() != CLASS_TYPE) {
+    return rtrn->GetType() != VAR_TYPE && rtrn->GetType() != ALIAS_TYPE;
+  }
+
+  if(rtrn->HasMethodGeneric() || !rtrn->GetClassGeneric().empty() || rtrn->GetDimension() > 0 || IsRowTypeName(rtrn->GetName()) ||
+     (klass && (klass->GetGenericClass(rtrn->GetName()) || NamesTypeParameter(rtrn, klass))) ||
+     (lib_klass && lib_klass->GenericIndex(rtrn->GetName()) > -1)) {
+    return false;
+  }
+
+  const std::vector<Type*> written = method_call->GetConcreteTypes();
+  const std::vector<Type*> declared = rtrn->GetGenerics();
+  if(declared.empty()) {
+    // (an enum, or a class that takes none)
+    Type* plain = TypeFactory::Instance()->MakeType(CLASS_TYPE, rtrn->GetName());
+    Class* plain_klass = nullptr; LibraryClass* plain_lib_klass = nullptr;
+    if(!(klass ? ResolveClassEnumType(plain, klass) : ResolveClassEnumType(plain))) {
+      return false;
+    }
+    return !GetProgramOrLibraryClass(plain, plain_klass, plain_lib_klass) || !(plain_klass ? plain_klass->HasGenerics() : plain_lib_klass->HasGenerics());
+  }
+
+  if(declared.size() != written.size()) {
+    return true;
+  }
+
+  for(size_t i = 0; i < declared.size(); ++i) {
+    if(!IsDeclaredTypeKnown(declared[i], klass, lib_klass)) {
+      continue;
+    }
+    Type* declared_arg = TypeFactory::Instance()->MakeType(declared[i]);
+    Type* written_arg = TypeFactory::Instance()->MakeType(written[i]);
+    bool both = false;
+    {
+      OtherClassScope other_scope(skip_use_check, bundle, klass ? OtherClassBundle(klass) : nullptr);
+      both = ResolveGenericArguments(declared_arg);
+    }
+    if(both && ResolveGenericArguments(written_arg) && FormatGenericType(declared_arg) != FormatGenericType(written_arg)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/****************************
  * Type arguments written after a call, 'map->GetValues()<Foo>', are taken as the
  * result's whether or not they are what the method returns. Where they are not
  * what its declaration and the receiver give, the result's type says so.
@@ -10939,8 +11221,13 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
   {
     bool reachable = false;
     for(size_t i = 0; i < matches.size(); ++i) {
+      // (nor one that does not return what is written after the call, where
+      // another does: 'Pick(dog)<Dog>' took the 'Pick(Dog) ~ Cell<Cat>' before
+      // the 'Pick(Animal) ~ Cell<Dog>' and was refused for the Cat)
       reaches.push_back(CanReachMethod(matches[i]->GetMethod()) && (resolve_is_expr || !InvalidStatic(method_call, matches[i]->GetMethod())) &&
-                        !SelfOnlyRefuses(method_call, matches[i]->GetMethod()));
+                        !SelfOnlyRefuses(method_call, matches[i]->GetMethod()) &&
+                        !WrittenResultRefuses(method_call, matches[i]->GetMethod()->GetReturn(), matches[i]->GetMethod()->GetClass(), nullptr,
+                                              candidate_bindings[matches[i]->GetMethod()]));
       reachable = reachable || (reaches[i] && matches[i]->IsValid());
     }
     for(size_t i = 0; reachable && i < matches.size(); ++i) {
@@ -10966,6 +11253,35 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
       delete matches[i];
     }
     calling_params->SetExpressions(expr_params);
+    // (and those of the library class it derives from, but for the ones a
+    // program class declares again)
+    Class* probe_top = klass;
+    for(int levels = 0; probe_top->GetParent() && levels < 256; ++levels) {
+      probe_top = probe_top->GetParent();
+    }
+    if(!receiver && probe_top->GetLibraryParent() && !InheritedLibraryMethods(probe_top->GetLibraryParent(), method_name).empty()) {
+      std::set<std::wstring> own_names;
+      for(size_t i = 0; i < candidates.size(); ++i) {
+        const std::wstring name = candidates[i]->GetEncodedName();
+        const size_t start = name.find(L':');
+        own_names.insert(start == std::wstring::npos ? name : name.substr(start));
+      }
+      const std::vector<ProbeCandidate> own_candidates = probe_candidates;
+      probe_candidates.clear();
+      resolve_probe = true;
+      ResolveMethodCall(probe_top->GetLibraryParent(), method_call, depth, receiver);
+      resolve_probe = false;
+      RestoreArgumentTypes(written_types);
+      calling_params->SetExpressions(expr_params);
+      std::vector<ProbeCandidate> all_candidates = own_candidates;
+      for(size_t i = 0; i < probe_candidates.size(); ++i) {
+        const size_t start = probe_candidates[i].name.find(L':');
+        if(own_names.find(start == std::wstring::npos ? probe_candidates[i].name : probe_candidates[i].name.substr(start)) == own_names.end()) {
+          all_candidates.push_back(probe_candidates[i]);
+        }
+      }
+      probe_candidates = all_candidates;
+    }
     return nullptr;
   }
 
@@ -11545,6 +11861,17 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
         expr_type = klass->HasGenerics() ? SubstituteAlong(method->GetReturn(), expr_type, method_call->GetMethodGenericBindings()) :
           SubstituteMethodGenerics(method->GetReturn(), method_call->GetMethodGenericBindings());
       }
+      // 'p->Pick(1)<Dog>->Get()' on a Picker<Dog> with 'Pick(Int) ~ Cell<T>': with
+      // its type arguments written the return was not mapped, and the next call
+      // was on a Cell<T>, "Undefined class reference: 'T'". What is written was
+      // checked against the declaration (MarkAssertedArguments) and is on this
+      // call's type, as it is for a library's method.
+      if(!is_new && method_call->GetCallType() == METHOD_CALL && !method_call->GetConcreteTypes().empty() && klass->HasGenerics() &&
+         rtrn_type->GetType() == CLASS_TYPE && rtrn_type->HasGenerics() && !rtrn_type->HasMethodGeneric() &&
+         method_call->GetEvalType() && method_call->GetEvalType()->GetType() == CLASS_TYPE && method_call->GetEvalType()->HasGenerics() &&
+         method_call->GetEvalType()->GetDimension() == rtrn_type->GetDimension()) {
+        expr_type = method_call->GetEvalType();
+      }
       method_call->GetMethodCall()->SetEvalType(expr_type, false);
       // kept apart from the eval type, which SetMethod replaces (#1182). A
       // constructor's, or a same-class return's, type arguments are on this
@@ -11703,7 +12030,9 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
   {
     bool reachable = false;
     for(size_t i = 0; i < matches.size(); ++i) {
-      reaches.push_back(!IsPrivateLibraryMethod(matches[i]->GetLibraryMethod()) && !InvalidStatic(method_call, matches[i]->GetLibraryMethod()));
+      reaches.push_back(!IsPrivateLibraryMethod(matches[i]->GetLibraryMethod()) && !InvalidStatic(method_call, matches[i]->GetLibraryMethod()) &&
+                        !WrittenResultRefuses(method_call, matches[i]->GetLibraryMethod()->GetReturn(), nullptr, matches[i]->GetLibraryMethod()->GetLibraryClass(),
+                                              candidate_bindings[matches[i]->GetLibraryMethod()]));
       reachable = reachable || (reaches[i] && matches[i]->IsValid());
     }
     for(size_t i = 0; reachable && i < matches.size(); ++i) {
@@ -11959,6 +12288,22 @@ bool ContextAnalyzer::BindNamedLibraryArguments(LibraryClass* klass, MethodCall*
   if(plans.empty()) {
     ProcessError(static_cast<Expression*>(method_call), first_error.empty() ? L"Undefined function/method call: '" + name + L"(..)'" : first_error);
     return false;
+  }
+
+  // Only those whose parameters may take the arguments, where some do and
+  // some do not (see the program-class path): the names alone matched
+  // 'Pick(first : Int, second : String)' and 'Pick(second : Float, first :
+  // Float)' for 'Pick(first : 1, second : "x")'.
+  if(plans.size() > 1) {
+    std::vector<Plan> fitting;
+    for(size_t p = 0; p < plans.size(); ++p) {
+      if(NamedArgumentsMayFit(plans[p].method->GetDeclarationTypes(), plans[p].order, written, nullptr)) {
+        fitting.push_back(plans[p]);
+      }
+    }
+    if(!fitting.empty() && fitting.size() < plans.size()) {
+      plans = fitting;
+    }
   }
 
   // a plan that skips nothing calls the method itself (or a default alternate);
@@ -13310,6 +13655,8 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
     else {
       AnalyzeRightCast(cast_type, root_type, expression, IsScalar(expression), depth + 1);
     }
+    // (a value of one of this class's type parameters: checked at run time)
+    CheckParameterCast(cast_type, root_type, expression);
   }
   // 'TypeOf(..)' check
   else if(expression->GetTypeOf()) {
@@ -17395,6 +17742,32 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Expression* expression, const
   AnalyzeClassCast(left, right, expression, false, depth);
 }
 
+/****************************
+ * Whether 'expression' is a value of one of this class's type parameters
+ * (one with no bound: a bound stands for its parameter before this is asked)
+ * with a cast to the class 'left' written on it
+ ****************************/
+bool ContextAnalyzer::IsWrittenParameterCast(Type* left, Type* right, Expression* expression)
+{
+  if(!left || !right || !expression || !current_class || left->GetDimension() != 0 || right->GetDimension() != 0 ||
+     SearchProgramClasses(right->GetName()) || !current_class->GetGenericClass(right->GetName())) {
+    return false;
+  }
+
+  Expression* last = expression;
+  while(last->GetMethodCall()) {
+    last = last->GetMethodCall();
+  }
+  Type* cast_type = last->GetCastType();
+  if(!cast_type || cast_type->GetType() != CLASS_TYPE || cast_type->GetDimension() != 0) {
+    return false;
+  }
+
+  Type* named = TypeFactory::Instance()->MakeType(cast_type);
+  Type* wanted = TypeFactory::Instance()->MakeType(left);
+  return ResolveClassEnumType(named) && ResolveClassEnumType(wanted) && named->GetName() == wanted->GetName();
+}
+
 void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expression, bool generic_check, const int depth)
 {
   // this will be cause upstream
@@ -17489,6 +17862,15 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
         expression->SetToClass(left_class);
         left_class->SetCalled(true);
         right_class->SetCalled(true);
+        return;
+      }
+      // A value of one of this class's type parameters, written as a cast:
+      // 'x := @v->As(Cat)' in a Cell<T>. The parameter is no class, so the
+      // cast was "between classes 'Cat' and 'T'", though '@v->As(Cat)->Lives()'
+      // was taken. Checked at run time, as a cast of a Base is.
+      else if(IsWrittenParameterCast(left, right, expression)) {
+        expression->SetToClass(left_class);
+        left_class->SetCalled(true);
         return;
       }
       // invalid cast
@@ -17598,6 +17980,12 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
         expression->SetToLibraryClass(left_lib_class);
         left_lib_class->SetCalled(true);
         right_class->SetCalled(true);
+        return;
+      }
+      // (a value of one of this class's type parameters, written as a cast: see above)
+      else if(IsWrittenParameterCast(left, right, expression)) {
+        expression->SetToLibraryClass(left_lib_class);
+        left_lib_class->SetCalled(true);
         return;
       }
       // invalid cast

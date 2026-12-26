@@ -3634,6 +3634,10 @@ namespace frontend {
   class MethodCall : public Statement, public Expression {
     friend class TreeFactory;
     bool is_map_literal = false;
+    // the bound a call on a value of a type parameter was found in, where it is not
+    // the first: the value is cast to it before the call (ContextAnalyzer::SelectBoundClass)
+    Class* bound_receiver_klass = nullptr;
+    LibraryClass* bound_receiver_lib_klass = nullptr;
     EnumItem* enum_item;
     Class* original_klass;
     Class* anonymous_klass;
@@ -4078,6 +4082,20 @@ namespace frontend {
 
     void SetOriginalLibraryClass(LibraryClass* c) {
       original_lib_klass = c;
+    }
+
+  public:
+    void SetBoundReceiver(Class* c, LibraryClass* l) {
+      bound_receiver_klass = c;
+      bound_receiver_lib_klass = c ? nullptr : l;
+    }
+
+    Class* GetBoundReceiverClass() {
+      return bound_receiver_klass;
+    }
+
+    LibraryClass* GetBoundReceiverLibraryClass() {
+      return bound_receiver_lib_klass;
     }
 
   };

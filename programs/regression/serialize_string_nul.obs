@@ -170,18 +170,65 @@ class SerializeStringNul {
 		two->Write(12);
 		halves := Deserializer->New(two->Serialize());
 		back := halves->ReadObject()->As(String);
-		# where a Char is a UTF-16 unit, as on Windows, a lone half is replaced and the rest
-		# stays; elsewhere text cannot hold it and the whole stretch is dropped
-		probe := Char->New[1];
-		probe[0] := 0x10000->As(Char);
-		if(probe[0]->As(Int) <> 0x10000) {
-			Check("half a pair keeps what follows",
-				back->Size() = 4 & back->Get(1) = 'X' & back->Get(3) = 'Z');
-		}
-		else {
-			Check("half a pair is dropped whole", back->Size() = 0);
-		};
+		# a lone half has no byte form: it is saved as U+FFFD on every platform, and what
+		# follows it stays
+		Check("half a pair keeps what follows",
+			back->Size() = 4 & back->Get(0)->As(Int) = 0xFFFD & back->Get(1) = 'X' & back->Get(3) = 'Z');
 		Check("the Int after the half", halves->ReadInt() = 12);
+
+		# half a pair in the room a String has to spare costs neither the text nor the room
+		spare := Char->New[5];
+		spare[0] := 'a';
+		spare[2] := 0xD800->As(Char);
+		roomy := String->New(spare, false);
+		three := Serializer->New();
+		three->Write(roomy->As(Base));
+		three->Write(13);
+		rooms := Deserializer->New(three->Serialize());
+		again := rooms->ReadObject()->As(String);
+		Check("half a pair in the spare room keeps the text", again->Equals("a"));
+		Check("half a pair in the spare room keeps the room", again->Capacity() = 5);
+		Check("the Int after the spare room", rooms->ReadInt() = 13);
+
+		# and in a Char array saved as it is
+		four := Serializer->New();
+		four->Write(spare);
+		four->Write(14);
+		arrays := Deserializer->New(four->Serialize());
+		chars := arrays->ReadCharArray();
+		Check("a Char array keeps its size past half a pair", chars->Size() = 5 & chars[0] = 'a');
+		Check("the Int after the array", arrays->ReadInt() = 14);
+
+		# text and half a pair in the spare room with no zero between them
+		mixed := Char->New[5];
+		mixed[0] := 'a';
+		mixed[2] := 'b';
+		mixed[3] := 0xD800->As(Char);
+		mixture := String->New(mixed, false);
+		mixture->Append('\0');
+		mixture->Append('b');
+		five := Serializer->New();
+		five->Write(mixture->As(Base));
+		five->Write(15);
+		mixtures := Deserializer->New(five->Serialize());
+		unmixed := mixtures->ReadObject()->As(String);
+		Check("text before half a pair in the spare room is kept",
+			unmixed->Size() = 3 & unmixed->Get(0) = 'a' & unmixed->Get(2) = 'b' & unmixed->Capacity() = 5);
+		Check("the Int after the mixture", mixtures->ReadInt() = 15);
+
+		# a text that ends between the halves of a pair does not grow into its spare room
+		halved := Char->New[2];
+		halved[0] := 0xD800->As(Char);
+		cut := String->New(halved, false);
+		halved[1] := 0xDC00->As(Char);
+		six := Serializer->New();
+		six->Write(cut->As(Base));
+		six->Write(16);
+		cuts := Deserializer->New(six->Serialize());
+		uncut := cuts->ReadObject()->As(String);
+		Check("half a pair at the end stays one Char (got {$(uncut->Size())})",
+			uncut->Size() = 1 & uncut->Capacity() = 2);
+		Check("the Int after the cut", cuts->ReadInt() = 16);
 
 		if(@failed > 0) {
 			"FAIL: serialize_string_nul"->PrintLine();

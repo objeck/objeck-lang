@@ -1112,6 +1112,22 @@ static size_t CountElements(const wchar_t* text, size_t size, size_t characters)
   return at;
 }
 
+// The elements of a Char array as bytes to be saved. Half a surrogate pair has no byte
+// form on Linux and macOS: it is saved as U+FFFD, as Windows does, so that nothing around
+// it is lost and the array comes back the size it was.
+static void CharsToSavedBytes(const wchar_t* chars, size_t size, std::string &out) {
+  std::wstring text(chars, size);
+#ifndef _WIN32
+  for(wchar_t &element : text) {
+    const unsigned long value = (unsigned long)element;
+    if((value >= 0xD800 && value <= 0xDFFF) || value > 0x10FFFF) {
+      element = 0xFFFD;
+    }
+  }
+#endif
+  UnicodeToBytesWithNul(text, out);
+}
+
 // String or a class made from it, whose first three fields are String's
 static bool IsStringClass(StackClass* cls) {
   for(; cls; cls = cls->GetParent()) {
@@ -1149,6 +1165,13 @@ void ObjectSerializer::CheckObject(size_t* mem, bool is_obj, long depth) {
           counted[0] = mem[0];
           counted[1] = CountCharacters(text, chars[0], chars[0]);
           counted[2] = CountCharacters(text, chars[0], mem[2]);
+          // A text that ends between the halves of a pair cannot be counted in characters.
+          // Both counts are then of elements, which the reader takes as they are for an
+          // array whose characters do not add up to the capacity.
+          if(mem[2] && mem[2] < chars[0] && CharacterWidth(text, chars[0], mem[2] - 1) == 2) {
+            counted[1] = chars[0];
+            counted[2] = mem[2];
+          }
           CheckMemory(counted, dclrs, 3, depth);
           // and what a subclass adds, as it is
           CheckMemory(mem + 3, dclrs + 3, dclr_count - 3, depth);
@@ -1318,7 +1341,7 @@ void ObjectSerializer::CheckMemory(size_t* mem, StackDclr** dclrs, const long dc
             // convert: every element, past a zero too. A String holds one, and one
             // with room to spare has to come back with that room
             std::string buffer;
-            UnicodeToBytesWithNul(std::wstring((wchar_t*)(array + 3), array[0]), buffer);
+            CharsToSavedBytes((wchar_t*)(array + 3), array[0], buffer);
             const INT_VALUE array_size = (INT_VALUE)buffer.size();
 #ifdef _DEBUG
             std::wcout << L"\t" << i << L": ----- serializing char array: value='" << ((wchar_t*)(array + 3)) << L", mem_id=" << cur_id << L", size=" << array_size << L" byte(s) -----" << std::endl;
@@ -16337,7 +16360,7 @@ void TrapProcessor::SerializeArray(const size_t* array, ParamType type, size_t* 
       // convert
       wchar_t* array_ptr = (wchar_t*)(array + 3);
       std::string buffer;
-      UnicodeToBytesWithNul(std::wstring(array_ptr, array[0]), buffer);
+      CharsToSavedBytes(array_ptr, array[0], buffer);
       // write metadata
       SerializeInt((INT_VALUE)buffer.size(), inst, op_stack, stack_pos);
       SerializeInt((INT_VALUE)array[1], inst, op_stack, stack_pos);

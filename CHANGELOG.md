@@ -114,6 +114,17 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   method of its library parent from outside; a reference to a library function whose type parameter is in
   neither its parameters nor its return is refused; and type arguments after a call that returns an enum are
   refused (with a library enum this crashed the compiler).
+- **Compiler:** type arguments written after a call help choose the overload (one that cannot return what is
+  written is passed over when another can); several bounds reach methods a library bound inherits; an override
+  may return a function naming its class's bounded type parameter; and a method's type parameter may not have
+  the name of its class.
+- **Runtime:** saving on Linux or macOS writes half a surrogate pair as U+FFFD, as Windows does, instead of
+  dropping the text around it or the spare room of a `String`; and a `String` on Windows that ends between the
+  halves of a pair no longer grows by one when saved and restored.
+- **Compiler:** a call whose written type matches a method returning its type parameter keeps the closest
+  overload; the receiver's type arguments count when a written type picks among overloads; named arguments are
+  ambiguous only when more than one overload can take them; and a call on a value bounded by a library class and
+  an interface no longer fails when the program loads.
 - **Compiler:** an override returning its own type parameter under a different class than the virtual method's
   is refused (it compiled and failed to load), and a wrong number of type arguments written after a library
   method's call is an error instead of a compiler crash.

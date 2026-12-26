@@ -29,6 +29,8 @@ class StringLiteralNul {
 
 		chars := ['a', '\0', 'b'];
 		Same("Char array literal size", chars->Size(), 3);
+		Same("Char array literal first", chars[0]->As(Int), 97);
+		Same("Char array literal middle", chars[1]->As(Int), 0);
 		Same("Char array literal last", chars[2]->As(Int), 98);
 		Same("ToCharArray size", "a\0b"->ToCharArray()->Size(), 3);
 
