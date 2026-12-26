@@ -1,9 +1,8 @@
 # EXPECT_COMPILE_ERROR: Cannot use an array of 'Base2' as an array of 'Kid'
 #~
-An array of a class serves as an array of its parent or an interface it
-implements (core_array_interface_widening.obs), but not the other way: an
-object array records no element type, so nothing at run time could check that
-each element of a Base2[] is a Kid. The narrowing needs an explicit As(Kid[]).
+An array of a class is an array of that class alone, whichever way the two
+classes are related (bad_array_widening.obs): a Base2[] is no Kid[], as its
+elements need not be Kids. An explicit As(Kid[]) is the programmer's to write.
 ~#
 class Base2 {
 	New() {}

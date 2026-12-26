@@ -94,6 +94,7 @@ class WriteStringNul {
 		CheckPipe();
 		CheckTcp();
 		CheckUdp();
+		CheckReadFile();
 		CheckFileBuffer();
 		CheckPipeBuffer();
 
@@ -159,6 +160,28 @@ class WriteStringNul {
 		chars := Char->New[5];
 		chars[0] := 'a'; chars[1] := 'b'; chars[3] := 'c'; chars[4] := 'd';
 		return chars;
+	}
+
+	# a whole file read back keeps what follows a zero
+	function : CheckReadFile() ~ Nil {
+		path := "write_string_nul_read.tmp";
+		text := "a\0b\0é€\0";
+		writer := FileWriter->New(path);
+		writer->WriteString(text);
+		writer->Close();
+
+		back := FileReader->ReadFile(path);
+		same := back <> Nil & back->Equals(text);
+		both := FileReaderWriter->ReadFile(path);
+		same_both := both <> Nil & both->Equals(text);
+		File->Delete(path);
+		if(same & same_both) {
+			"  ok: ReadFile"->PrintLine();
+		}
+		else {
+			"  FAIL: ReadFile lost what follows a zero"->PrintLine();
+			@failed += 1;
+		};
 	}
 
 	function : CheckFileBuffer() ~ Nil {

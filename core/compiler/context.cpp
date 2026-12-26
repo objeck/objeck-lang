@@ -5428,7 +5428,14 @@ void ContextAnalyzer::AnalyzeConditional(Cond* conditional, const int depth)
       ProcessError(conditional, L"'?' invalid type mismatch");
     }
     else if(if_type->GetType() == CLASS_TYPE && else_type->GetType() == CLASS_TYPE) {
-      AnalyzeClassCast(if_type, else_conditional, depth + 1);
+      // two arrays are of one class: the result is the first's, and an
+      // Animal[] was taken for a Dog[] ('t ? dogs : animals')
+      if(if_dimension > 0) {
+        AnalyzeArrayClassCast(TypeFactory::Instance()->MakeType(if_type), else_type, else_conditional, depth + 1);
+      }
+      else {
+        AnalyzeClassCast(if_type, else_conditional, depth + 1);
+      }
     }
     // two functions: what the calls through the value pass and take
     else if(if_type->GetType() == FUNC_TYPE && else_type->GetType() == FUNC_TYPE && !FunctionTypesFit(if_type, else_type)) {
@@ -8700,6 +8707,20 @@ int ContextAnalyzer::MatchCallingParameter(Expression* calling_param, Type* meth
     // processing an array
     if(!IsScalar(calling_param)) {
       if(calling_type->GetType() == method_type->GetType()) {
+        // An array of a type parameter is the array of no class: the 'H[]'
+        // of a 'Vector<H>' was an exact match for a 'Compare[]' or a 'Base[]'
+        // parameter, taken before a method with a 'T[]' of its own, and by
+        // name it is the method meant only where no other takes the call.
+        if(calling_type->GetType() == CLASS_TYPE && calling_type->GetDimension() == method_type->GetDimension() &&
+           !TypeParameterName(calling_type).empty() && !method_type->HasMethodGeneric() && method_type->GetClassGeneric().empty() &&
+           method_type->GetScopeGeneric().empty()) {
+          Type* to_type = TypeFactory::Instance()->MakeType(CLASS_TYPE, method_type->GetName());
+          Class* to_klass = nullptr; LibraryClass* to_lib_klass = nullptr;
+          if(!IsRowTypeName(method_type->GetName()) && ResolveClassEnumType(to_type) && GetProgramOrLibraryClass(to_type, to_klass, to_lib_klass) &&
+             !(to_klass && to_klass->IsGeneric() && current_class->GetGenericClass(method_type->GetName()))) {
+            return klass || lib_klass ? MATCH_ARGUMENTS_DIFFER : -1;
+          }
+        }
         // class/enum arrays
         if(calling_type->GetType() == CLASS_TYPE &&
            IsClassEnumParameterMatch(calling_type, method_type) &&
@@ -8741,9 +8762,15 @@ int ContextAnalyzer::MatchCallingParameter(Expression* calling_param, Type* meth
                 // meant only where no other takes the call: it was an exact
                 // match, and of 'Pick(Dog[])' and 'Pick(Cat[])' the first
                 // declared took the Cat[] and the call was refused)
-                if(!ValidDownCast(to_type->GetName(), from_klass, from_lib_klass)) {
-                  return by_name ? MATCH_ARGUMENTS_DIFFER : -1;
+                //
+                // An array of a class derived from the parameter's is not
+                // taken either: through the parameter another class could be
+                // stored into it. An array literal is taken where each of its
+                // elements is the parameter's class: nothing else holds it.
+                if(ArrayLiteralFits(calling_param, to_type->GetName(), depth + 1)) {
+                  return 1;
                 }
+                return by_name ? MATCH_ARGUMENTS_DIFFER : -1;
               }
               else if(calling_type->HasGenerics() && method_type->HasGenerics() &&
                       !CheckGenericEqualTypes(calling_type, method_type, calling_param, true, false)) {
@@ -12967,6 +12994,8 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
   }
   const std::wstring call_params_str = EncodeMethodCall(boxed_resolved_params, depth);
   bool params_match = !has_type_args && dyn_func_params_str == call_params_str;
+  std::wstring array_message;
+  Expression* array_argument = nullptr;
   if(!params_match) {
     params_match = true;
     const std::vector<Expression*> resolved_params = boxed_resolved_params->GetExpressions();
@@ -12975,10 +13004,20 @@ void ContextAnalyzer::AnalyzeFunctionValueCall(MethodCall* method_call, SymbolEn
       const int compare = MatchCallingParameter(resolved_params[i], func_params[i], nullptr, nullptr, depth);
       if(compare < 0 || compare > 1) {
         params_match = false;
+        // an array of another class: said as it is of a call by name
+        Type* given = GetExpressionType(resolved_params[i], depth + 1);
+        if(array_message.empty() && given && given->GetType() == CLASS_TYPE && func_params[i]->GetType() == CLASS_TYPE &&
+           func_params[i]->GetDimension() > 0 && given->GetDimension() == func_params[i]->GetDimension()) {
+          array_message = ArrayElementMessage(given->GetName(), func_params[i]->GetName());
+          array_argument = resolved_params[i];
+        }
       }
     }
   }
-  if(!params_match) {
+  if(!params_match && array_argument) {
+    ProcessError(array_argument, array_message);
+  }
+  else if(!params_match) {
     ProcessError(static_cast<Expression*>(method_call), L"Undefined function/method call: '" + call_name +
                  L"(..)'\n\tEnsure calling parameters are properly casted\n\tConsider first class and static use function calls");
   }
@@ -17375,25 +17414,59 @@ void ContextAnalyzer::AnalyzeArrayClassCast(Type* left, Type* right, Expression*
 {
   Class* to_class = expression->GetToClass();
   LibraryClass* to_lib_class = expression->GetToLibraryClass();
+  const size_t errors_before = diagnostics.ErrorCount();
   AnalyzeClassCast(left, expression, depth);
-  const bool needs_check = expression->GetToClass() != to_class || expression->GetToLibraryClass() != to_lib_class;
   expression->SetToClass(to_class);
   expression->SetToLibraryClass(to_lib_class);
-  if(!needs_check) {
+  // (two classes that are nothing to each other: said already)
+  if(diagnostics.ErrorCount() != errors_before) {
     return;
   }
 
-  // explicit: 'a->As(Kid[])'
-  Type* cast_type = expression->GetCastType();
-  if(cast_type && cast_type->GetDimension() > 0) {
-    return;
-  }
-
-  // a widening to an interface sets a check too, which an element never needs
+  // what is given: what an explicit 'a->As(Kid[])' says it is, where one is written
   Type* from_type = GetExpressionType(expression, depth + 1);
   if(!from_type) {
     from_type = right;
   }
+  // A new array of Base, 'Base->New[n]', given as it is made: nothing else
+  // holds it and it holds nothing, and an array has no element class when
+  // the program runs, so it is the array of whatever class it is given as.
+  // It is the one way to make the array of a type parameter that cannot be
+  // constructed ('array : R[] := Base->New[n]'); a new array of the
+  // parameter's bound is the other.
+  if(expression->GetExpressionType() == METHOD_CALL_EXPR && !expression->GetMethodCall() && !expression->GetCastType() &&
+     static_cast<MethodCall*>(expression)->GetCallType() == NEW_ARRAY_CALL) {
+    Type* made = TypeFactory::Instance()->MakeType(CLASS_TYPE, from_type->GetName());
+    if(ResolveClassEnumType(made)) {
+      if(made->GetName() == L"System.Base") {
+        return;
+      }
+      Type* bound = TypeFactory::Instance()->MakeType(CLASS_TYPE, left->GetName());
+      if(!TypeParameterName(left).empty() && !current_class->GetGenericClass(left->GetName()) && ResolveClassEnumType(bound) &&
+         made->GetName() == bound->GetName()) {
+        return;
+      }
+    }
+  }
+
+  // An array of a type parameter is an array of that parameter alone: a
+  // 'T[]' of a 'T : Animal' is a Dog[] in a 'Box<Dog>', and was taken for an
+  // Animal[].
+  // (said already, of a type parameter and a class)
+  if(primary_error_lines.find(expression->GetFileName() + L':' + std::to_wstring(expression->GetLineNumber())) != primary_error_lines.end()) {
+    return;
+  }
+
+  const std::wstring from_parameter = TypeParameterName(from_type);
+  const std::wstring to_parameter = TypeParameterName(left);
+  if(!from_parameter.empty() || !to_parameter.empty()) {
+    if(from_parameter != to_parameter) {
+      ProcessError(expression, ArrayElementMessage(from_parameter.empty() ? from_type->GetName() : from_parameter,
+                                                   to_parameter.empty() ? left->GetName() : to_parameter));
+    }
+    return;
+  }
+
   ResolveClassEnumType(left);
   ResolveClassEnumType(from_type);
   Class* from_class = SearchProgramClasses(from_type->GetName());
@@ -17405,12 +17478,85 @@ void ContextAnalyzer::AnalyzeArrayClassCast(Type* left, Type* right, Expression*
 
   Class* to_klass = SearchProgramClasses(left->GetName());
   LibraryClass* to_lib_klass = to_klass ? nullptr : SearchLibraryClasses(left->GetName(), program->GetLibUses(current_class->GetFileName()));
-  const std::wstring to_name = to_klass ? to_klass->GetName() : (to_lib_klass ? to_lib_klass->GetName() : left->GetName());
-  if(!ValidDownCast(to_name, from_class, from_lib_class)) {
-    ProcessError(expression, L"Cannot use an array of '" + FormatTypeString(from_type->GetName()) + L"' as an array of '" +
-                 FormatTypeString(left->GetName()) + L"': array elements are not checked at run time; use As(" +
-                 FormatTypeString(left->GetName()) + L"[])");
+  if(!to_klass && !to_lib_klass) {
+    return;
   }
+
+  if(from_class == to_klass && from_lib_class == to_lib_klass) {
+    return;
+  }
+
+  const std::wstring to_name = to_klass ? to_klass->GetName() : to_lib_klass->GetName();
+  if(ArrayLiteralFits(expression, to_name, depth + 1)) {
+    return;
+  }
+
+  ProcessError(expression, ArrayElementMessage(from_type->GetName(), left->GetName()));
+}
+
+/****************************
+ * What is said of an array of one class given where an array of another is
+ * wanted
+ ****************************/
+std::wstring ContextAnalyzer::ArrayElementMessage(const std::wstring& from_name, const std::wstring& to_name)
+{
+  return L"Cannot use an array of '" + FormatTypeString(from_name) + L"' as an array of '" + FormatTypeString(to_name) +
+    L"': an array holds the elements of one class, and through an array of '" + FormatTypeString(to_name) +
+    L"' another could be stored; copy the elements into an array of '" + FormatTypeString(to_name) + L"'";
+}
+
+/****************************
+ * Whether an expression is an array literal, '[Dog->New(), Cat->New()]',
+ * each element of which is a value of the class named (or Nil). The literal
+ * is an array of its own that nothing else holds, so it may be the array of
+ * any class its elements are.
+ ****************************/
+bool ContextAnalyzer::ArrayLiteralFits(Expression* expression, const std::wstring& to_name, const int depth)
+{
+  if(!expression || expression->GetExpressionType() != STAT_ARY_EXPR || expression->GetCastType() || expression->GetMethodCall()) {
+    return false;
+  }
+
+  StaticArray* array = static_cast<StaticArray*>(expression);
+  if(array->GetIndices()) {
+    return false;
+  }
+
+  Type* array_type = array->GetEvalType();
+  ExpressionList* all = array->GetAllElements();
+  if(!all) {
+    return false;
+  }
+
+  const std::vector<Expression*> elements = all->GetExpressions();
+  for(size_t i = 0; i < elements.size(); ++i) {
+    Type* element_type = elements[i]->GetExpressionType() == STAT_ARY_EXPR ? nullptr : GetExpressionType(elements[i], depth + 1);
+    if(element_type && element_type->GetType() == NIL_TYPE) {
+      continue;
+    }
+    // (the literals of a constant array are typed by the array)
+    if(!element_type || element_type->GetType() != CLASS_TYPE) {
+      element_type = array_type;
+    }
+    if(!element_type || element_type->GetType() != CLASS_TYPE) {
+      return false;
+    }
+    if(elements[i]->GetExpressionType() != STAT_ARY_EXPR && !IsScalar(elements[i])) {
+      return false;
+    }
+
+    Type* resolved = TypeFactory::Instance()->MakeType(CLASS_TYPE, element_type->GetName());
+    Class* klass = nullptr; LibraryClass* lib_klass = nullptr;
+    if(!ResolveClassEnumType(resolved) || !GetProgramOrLibraryClass(resolved, klass, lib_klass)) {
+      return false;
+    }
+    const std::wstring name = klass ? klass->GetName() : lib_klass->GetName();
+    if(name != to_name && !ValidDownCast(to_name, klass, lib_klass)) {
+      return false;
+    }
+  }
+
+  return !elements.empty();
 }
 
 /****************************
@@ -20704,6 +20850,11 @@ bool ContextAnalyzer::FunctionPartFits(Type* to, Type* from)
   // a class's type parameter stands for any class
   if((to_klass && to_klass->IsGeneric()) || (from_klass && from_klass->IsGeneric())) {
     return true;
+  }
+
+  // an array of a class is an array of no other (AnalyzeArrayClassCast)
+  if(to->GetDimension() > 0) {
+    return false;
   }
 
   // (a type parameter reads as its first bound: it is its other bounds too,

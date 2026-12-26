@@ -130,6 +130,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   of type `T` loads; and a `Char` or `Byte` read from an indexed call is refused in a JSON literal like any other.
 - **Compiler:** an array element passed directly (`Pick(0, dogs[0])`) is ranked like the same value in a
   local, and a method may return a function of its class's bounded type parameter as a function of the bound.
+- **Libraries:** `FileReader->ReadFile` and `FileReaderWriter->ReadFile` return the whole file, zero bytes
+  included, instead of stopping at the first one.
+- **Breaking:** an array of a class is an array of that class alone: a `Dog[]` is no longer taken for an
+  `Animal[]`, a `String[]` for a `Compare[]` or a `T[]` for its bound's array (a `Cat` could be stored into a
+  `Dog[]`). Use an array literal, a new `Base->New[n]`, a copy, or an explicit `As`, which stays unchecked.
+  `Runtime->Copy` for object arrays is one generic method, so both arrays must be of one class.
+- **Compiler:** an indexed value (`dogs[0]`, `Dogs()[0]`) is checked as one value everywhere (returning or
+  storing an element as an array is refused), and a function type follows its result and parameters.
 - **Compiler:** an override returning its own type parameter under a different class than the virtual method's
   is refused (it compiled and failed to load), and a wrong number of type arguments written after a library
   method's call is an error instead of a compiler crash.

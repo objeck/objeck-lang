@@ -1,16 +1,19 @@
 #~
-Regression: an array of a class where an array of an interface it implements
-is wanted.
+Regression: what an array of a class may be given as.
 
-A String[] was accepted for a Compare[] parameter, and then an array literal
-argument, 'F(["a", "b", "c"])', failed at run time with "Invalid object cast:
-'?' to 'System.Compare'": the compiler emitted an element's class check on the
-array itself. A variable or a call result skipped that check, so the same
-conversion worked or failed by the argument's shape. An object array holds bare
-references and a read dispatches on each element's own class, so an array of a
-class serves as an array of a parent or an interface it implements, and no
-check is emitted for any shape. A narrowing ('Base2[]' for 'Kid[]') cannot be
-checked per element and is refused; see bad_array_narrowing.obs.
+An array of a class is an array of that class alone: a String[] is no
+Compare[] and a Kid[] no Base2[], since through the wider array an element of
+another class could be stored, and the narrower one then read it as its own
+(bad_array_widening.obs, bad_array_narrowing.obs). What stays:
+
+ - an array literal is the array of any class each of its elements is, as an
+   argument, a declaration or a result: nothing else holds it. (It once
+   failed at run time, "Invalid object cast: '?' to 'System.Compare'": the
+   compiler emitted an element's class check on the array itself.)
+ - a new 'Base->New[n]', given as it is made, is the array of any class
+ - the elements are copied into an array of the class wanted, by a loop or by
+   Runtime->Copy between two arrays of one class
+ - 'As(Kid[])' is the programmer's to write, and is not checked
 ~#
 
 class Base2 {
@@ -46,9 +49,6 @@ class Holder {
 		return Test->Ranked(a);
 	}
 
-	method : public : Mine() ~ Int {
-		return Test->Ranked(@s);
-	}
 }
 
 class Test {
@@ -90,36 +90,54 @@ class Test {
 	}
 
 	function : Main(args : String[]) ~ Nil {
-		x := ["a", "b"];
-		Check("variable", Ranked(x), 2);
 		Check("literal", Ranked(["a", "b", "c"]), 3);
-		Check("call", Ranked(Strings()), 3);
-		h := Holder->New();
-		Check("method result", Ranked(h->Get()), 2);
-		Check("through a method", h->Count(x), 2);
-		Check("field", h->Mine(), 2);
 		y : Compare[] := ["u", "v", "w", "z"];
 		Check("declared from a literal", Ranked(y), 4);
+		h := Holder->New();
+		Check("through a method", h->Count(y), 4);
 
-		kids := Kid->New[2];
-		kids[0] := Kid->New();
-		kids[1] := Kid->New();
-		if(<>Names(kids)->Equals("base+base+")) {
-			"FAIL: a subclass array"->PrintLine();
-			@failed += 1;
+		# the elements of a String[], copied into a Compare[]
+		x := Strings();
+		wide := Compare->New[x->Size()];
+		each(i : x) {
+			wide[i] := x[i];
 		};
+		Check("copied", Ranked(wide), 3);
+
+		# arrays of one class
+		more := String->New[3];
+		Runtime->Copy(more, 0, x, 0, 3);
+		Check("Runtime->Copy", more[2]->Size(), 1);
+		Check("the same class", h->Get()->Size(), 2);
+
 		if(<>Names([Kid->New(), Kid->New()])->Equals("base+base+")) {
 			"FAIL: a subclass array literal"->PrintLine();
 			@failed += 1;
 		};
 
-		# an explicit narrowing is the programmer's to make
-		back : Base2[] := kids;
+		# a new array of Base is the array of the class it is given as
+		made : Base2[] := Base->New[2];
+		made[0] := Kid->New();
+		made[1] := Base2->New();
+		if(<>Names(made)->Equals("base+base")) {
+			"FAIL: a new array of Base"->PrintLine();
+			@failed += 1;
+		};
+
+		# an explicit cast is the programmer's to make
+		kids := Kid->New[2];
+		kids[0] := Kid->New();
+		kids[1] := Kid->New();
+		back := kids->As(Base2[]);
 		Check("explicit As", back->As(Kid[])->Size(), 2);
+		if(<>Names(kids->As(Base2[]))->Equals("base+base+")) {
+			"FAIL: an explicit cast"->PrintLine();
+			@failed += 1;
+		};
 
 		if(@failed > 0) {
 			Runtime->Exit(1);
 		};
-		"PASS: an array of a class serves as an array of its interface or parent"->PrintLine();
+		"PASS: an array literal, a new Base array and a copy serve as an array of an interface or a parent"->PrintLine();
 	}
 }

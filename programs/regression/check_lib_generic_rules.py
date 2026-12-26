@@ -806,6 +806,9 @@ class P7b<T : Animal> { @v : T; New(v : T) { @v := v; }
   method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
   method : public : R() ~ String { return @v->Name(); }
 }
+class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
+class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
+class P9Src { function : Dogs() ~ P9Dog[] { d := P9Dog->New[2]; d[0] := P9Dog->New("r"); d[1] := P9Dog->New("s"); return d; } function : Ints() ~ Int[] { a := Int->New[2]; a[0] := 7; a[1] := 8; return a; } function : Refs() ~ IntRef[] { a := IntRef->New[2]; a[0] := IntRef->New(5); return a; } function : Strs() ~ String[] { return ["x", "y"]; } function : Floats() ~ Float[] { a := Float->New[1]; a[0] := 2.5; return a; } }
 }
 '''
 
@@ -1568,6 +1571,9 @@ class P7b<T : Animal> { @v : T; New(v : T) { @v := v; }
   method : public : K() ~ String { x := @v->As(Cat); return x->Purr(); }
   method : public : R() ~ String { return @v->Name(); }
 }
+class P9Mam from Animal { New(n : String) { Parent(n); } method : public : Milk() ~ String { return "milk"; } }
+class P9Dog from P9Mam { New(n : String) { Parent(n); } method : public : Fetch() ~ String { return "fetch"; } }
+class P9Src { function : Dogs() ~ P9Dog[] { d := P9Dog->New[2]; d[0] := P9Dog->New("r"); d[1] := P9Dog->New("s"); return d; } function : Ints() ~ Int[] { a := Int->New[2]; a[0] := 7; a[1] := 8; return a; } function : Refs() ~ IntRef[] { a := IntRef->New[2]; a[0] := IntRef->New(5); return a; } function : Strs() ~ String[] { return ["x", "y"]; } function : Floats() ~ Float[] { a := Float->New[1]; a[0] := 2.5; return a; } }
 '''
 
 # (name, classes of its own, statements, the line it prints, source form only)
@@ -1939,10 +1945,6 @@ class Two170<T : Compare & Aged> { @v : T; New(v : T) { @v := v; } method : publ
      r'''''',
      r'''    d : Duo<Src<Dog>, Sink<Animal>> := Duo->New(Src->New(Dog->New("d"))<Dog>, Sink->New()<Animal>)<Src<Dog>, Sink<Animal>>; "ok"->PrintLine();''',
      'ok', False),
-    ('ar_plain_value_call_up',
-     r'''''',
-     r'''    f : (Animal[]) ~ Int := \(Animal[]) ~ Int : (a) => a->Size(); f(Dog->New[1])->PrintLine();''',
-     '1', False),
     ('er_fill_ok',
      r'''class Mk383 { function : Fill<A, B>(v : Vector<A>, a : A, b : B) ~ Nil { v->AddBack(a); } }''',
      r'''    v := Vector->New()<Dog>; Mk383->Fill(v, Dog->New("d"), Cat->New("c")); v->Get(0)->Bark()->PrintLine();''',
@@ -2900,6 +2902,10 @@ class GvI834 implements Gv834 { New() {} method : public : Get() ~ Src<Dog> { re
   function : Arr<T>(a : T[]) ~ (T[]) ~ T { return \(T[]) ~ T : (x) => x[0]; } }''',
      r'''    f := Lm902->Same(Dog->New("q")); g := Lm902->Two(Dog->New("a"), Cat->New("b")); h := Lm902->Arr(PArr->Dogs()); (f(Dog->New("z"))->Bark() + g(Cat->New("c"))->Bark() + h(PArr->Dogs())->Bark())->PrintLine();''',
      'woofwoofwoof', False),
+    ('lm_own_method_parameter_as_bound',
+     r'''class Lm904 { function : Same<T>(a : T) ~ (T) ~ T { return \(Base) ~ T : (x) => a; } }''',
+     r'''    f := Lm904->Same(Dog->New("d")); f(Dog->New("e"))->Name()->PrintLine();''',
+     'd', False),
     ('ov_generic_or_class_ok',
      r'''''',
      r'''    (POv->G(Dog->New("d")) + " " + POv->G(Cat->New("c")))->PrintLine();''',
@@ -3100,10 +3106,6 @@ class MkI957 from Mk957 { New() { Parent(); } method : public : Make<U>(x : U) ~
      r'''''',
      r'''    (PAr->Pick(PAr->Cats()) + " " + PAr->Pick(PAr->Dogs()) + " " + PAr->Kcip(PAr->Cats()) + " " + PAr->Kcip(PAr->Dogs()))->PrintLine();''',
      'cats dogs cats dogs', False),
-    ('ar_child_array_for_parent_ok',
-     r'''''',
-     r'''    PAr->Up(PAr->Dogs())->PrintLine();''',
-     'animals', False),
     ('ar_sibling_method_array_ok',
      r'''class Ar983 { New() {} method : public : Pick(a : Dog[]) ~ String { return "dogs"; } method : public : Pick(a : Cat[]) ~ String { return "cats"; } }''',
      r'''    Ar983->New()->Pick(PAr->Cats())->PrintLine();''',
@@ -36129,6 +36131,730 @@ class Q7b2658<T : Animal> { @v : T; New(v : T) { @v := v; }
 }''',
      r'''    b := Q7b2658->New(Cat->New("k"))<Cat>; b->F()->Print(); " "->Print(); b->K()->Print(); " "->Print(); b->R()->PrintLine();''',
      'purr purr k', False),
+    ('r26_overload_not_picked',
+     r'''class Q8a2688 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''    dogs := Dog->New[1]; Q8a2688->Over(dogs, 1)->PrintLine();''',
+     'dogs', False),
+    ('r26_full_name_same_class_ok',
+     r'''class Q8a2696 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''    dogs := Dog->New[1]; a : Dog[] := dogs; a->Size()->PrintLine();''',
+     '1', True),
+    ('r26_same_class',
+     r'''class Q8a2697 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''    as := Animal->New[1]; Q8a2697->Count(as)->Print(); " "->Print(); b : Animal[] := as; b->Size()->Print(); " "->Print(); Q8a2697->Dogs()->Size()->PrintLine();''',
+     '1 1 2', False),
+    ('r26_nil',
+     r'''class Q8a2698 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}
+class Q8n2698 { function : N(a : Animal[]) ~ Bool { return a = Nil; } }''',
+     r'''    a : Animal[] := Nil; Q8n2698->N(Nil)->Print(); " "->Print(); 0->PrintLine();''',
+     'true 0', False),
+    ('r26_element_store_wide',
+     r'''class Q8a2699 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''    as := Animal->New[2]; as[0] := Dog->New("d"); as[1] := Cat->New("c"); as[0]->Name()->Print(); " "->Print(); as[1]->Name()->PrintLine();''',
+     'd c', False),
+    ('r26_literal_takes_target',
+     r'''class Q8a2700 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''    a : Animal[] := [Dog->New("d"), Cat->New("c")]; a->Size()->Print(); " "->Print(); a[0]->Name()->Print(); " "->Print(); a[1]->Name()->PrintLine();''',
+     '2 d c', False),
+    ('r26_literal_argument',
+     r'''class Q8a2701 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''    Q8a2701->Count([Dog->New("d"), Cat->New("c")])->Print(); " "->Print(); Q8a2701->Names([Person->New()])->PrintLine();''',
+     '2 1', False),
+    ('r26_literal_same_class_argument',
+     r'''class Q8a2702 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''    Q8a2702->Count([Dog->New("d"), Dog->New("e")])->PrintLine();''',
+     '2', False),
+    ('r26_generic_method_same',
+     r'''class Q8a2704 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''    dogs := Dog->New[1]; Q8a2704->Gen(dogs, Dog->New("d"))->Print(); " "->Print(); Q8a2704->GenB(dogs)->PrintLine();''',
+     '1 1', False),
+    ('r26_generic_class_same',
+     r'''class Q8g2705<T> { New() {} method : public : Take(a : T[]) ~ Int { return a->Size(); } }''',
+     r'''    g := Q8g2705->New()<Dog>; g->Take(Dog->New[1])->PrintLine();''',
+     '1', False),
+    ('r26_copy_into_wanted',
+     r'''class Q8a2706 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''    dogs := Dog->New[1]; dogs[0] := Dog->New("d"); as := Animal->New[dogs->Size()]; each(i : dogs) { as[i] := dogs[i]; }; Q8a2706->Count(as); as[0]->Name()->PrintLine();''',
+     'd', False),
+    ('r26_ternary_same',
+     r'''class Q9a2714 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''    dogs := Dog->New[1]; ds := Dog->New[3]; d := dogs->Size() > 0 ? dogs : ds; d->Size()->PrintLine();''',
+     '1', False),
+    ('r26_ternary_nil',
+     r'''class Q9a2715 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''    dogs := Dog->New[1]; d := dogs->Size() > 0 ? dogs : Nil; d->Size()->PrintLine();''',
+     '1', False),
+    ('r26_ternary_element_wide',
+     r'''class Q9a2716 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''    dogs := Dog->New[1]; dogs[0] := Dog->New("d"); a : Animal := dogs->Size() > 0 ? dogs[0] : Cat->New("c")->As(Animal); a->Name()->PrintLine();''',
+     'd', False),
+    ('r26_element_read_wide',
+     r'''class Q9a2717 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''    dogs := Dog->New[1]; dogs[0] := Dog->New("d"); a : Animal := dogs[0]; a->Name()->PrintLine();''',
+     'd', False),
+    ('r26_string_literal_for_compare',
+     r'''class Q9a2720 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''    Q9a2720->Cmp(["a", "b"])->Print(); " "->Print(); Q9a2720->Bs(["a", "b"])->Print(); " "->Print(); Q9a2720->Strs(["a", "b"])->PrintLine();''',
+     '2 2 2', False),
+    ('r26_literal_boxed_for_base',
+     r'''class Q9a2721 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''    Q9a2721->Bs([1, "a", 2.5])->PrintLine();''',
+     '3', False),
+    ('r26_literal_variable_elements',
+     r'''class Q9a2722 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''    d := Dog->New("d"); k := Cat->New("c"); Q9a2722->Count([d, k])->PrintLine();''',
+     '2', False),
+    ('r26_literal_interface',
+     r'''class Q9a2725 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''    n : Named[] := [Person->New(), Person->New()]; n->Size()->PrintLine();''',
+     '2', False),
+    ('r26_literal_with_nil',
+     r'''class Q9a2726 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''    a : Animal[] := [Dog->New("d"), Nil]; a->Size()->PrintLine();''',
+     '2', False),
+    ('r26_literal_return',
+     r'''class Q9r2728 { function : R() ~ Animal[] { return [Dog->New("d"), Cat->New("c")]; } }''',
+     r'''    Q9r2728->R()->Size()->PrintLine();''',
+     '2', False),
+    ('r26_literal_stored_then_read',
+     r'''class Q9s2729 { function : F(a : Animal[]) ~ Nil { a[0] := Cat->New("c"); } }''',
+     r'''    x : Animal[] := [Dog->New("d")]; Q9s2729->F(x); x[0]->Name()->PrintLine();''',
+     'c', False),
+    ('r26_param_T_array_same',
+     r'''class Q9t2732<T : Animal> { @a : T[]; New(a : T[]) { @a := a; } method : public : Get() ~ T[] { return @a; } }''',
+     r'''    d : Dog[] := Q9t2732->New(Dog->New[1])<Dog>->Get(); d->Size()->PrintLine();''',
+     '1', False),
+    ('r26_method_T_bound_array_given',
+     r'''class Q9m2736 { function : W<T : Animal>(a : T[]) ~ Int { return a->Size(); } }''',
+     r'''    Q9m2736->W(Dog->New[1])->PrintLine();''',
+     '1', False),
+    ('r26_full_and_short_names',
+     r'''class Q9n2742 { function : A(a : System.String[]) ~ Int { return a->Size(); } function : B(a : String[]) ~ Int { return a->Size(); } }''',
+     r'''    s : String[] := String->New[2]; t : System.String[] := s; Q9n2742->A(s)->Print(); " "->Print(); Q9n2742->B(t)->PrintLine();''',
+     '2 2', True),
+    ('r26_enum_array_same',
+     r'''enum Q9e2743 { A, B }
+class Q9f2743 { function : E(a : Q9e2743[]) ~ Int { return a->Size(); } }''',
+     r'''    e := Q9e2743->New[2]; Q9f2743->E(e)->PrintLine();''',
+     '2', False),
+    ('r26_function_type_return_same',
+     r'''class Q9a2744 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''    f : () ~ Dog[] := Q9a2744->Dogs() ~ Dog[]; f()->Size()->PrintLine();''',
+     '2', False),
+    ('r26_tp_method_passes_on',
+     r'''class Q9p2748 { function : In<T>(a : T[]) ~ Int { return a->Size(); } function : Out<T>(a : T[]) ~ Int { return In(a); } function : Out2<U>(a : U[]) ~ Int { return In(a); } }''',
+     r'''    Q9p2748->Out(Dog->New[1])->Print(); " "->Print(); Q9p2748->Out2(Dog->New[1])->PrintLine();''',
+     '1 1', False),
+    ('r26_tp_class_passes_on',
+     r'''class Q9q2749<T> { @a : T[]; New(a : T[]) { @a := a; } method : Keep(a : T[]) ~ Int { return a->Size(); } method : public : Go() ~ Int { b : T[] := @a; return Keep(b) + Q9h2749->In(@a) - 1; } method : public : Mk() ~ Q9q2749<T> { return Q9q2749->New(@a)<T>; } }
+class Q9h2749 { function : In<U>(a : U[]) ~ Int { return a->Size(); } }''',
+     r'''    q := Q9q2749->New(Dog->New[1])<Dog>; q->Go()->Print(); " "->Print(); q->Mk()->Go()->Print(); " "->Print(); Q9h2749->In(Dog->New[1])->PrintLine();''',
+     '1 1 1', False),
+    ('r26_tp_new_T_array',
+     r'''class Q9k2753<T> { @a : T[]; New() { @a := T->New[2]; } method : public : N() ~ Int { return @a->Size(); } }''',
+     r'''    Q9k2753->New()<Dog>->N()->PrintLine();''',
+     '2', False),
+    ('r26_tp_literal_of_T',
+     r'''class Q9l2754<T> { New() {} method : public : N(x : T, y : T) ~ Int { a : T[] := [x, y]; return a->Size(); } }''',
+     r'''    Q9l2754->New()<Dog>->N(Dog->New("a"), Dog->New("b"))->PrintLine();''',
+     '2', False),
+    ('r26_tp_lib_vector_array',
+     r'''''',
+     r'''    v := Vector->New()<Dog>; v->AddBack(Dog->New("a")); v->AddBack(Dog->New("b")); d : Dog[] := v->ToArray(); d->Size()->PrintLine();''',
+     '2', False),
+    ('r26_fix_copy_explicit_cast',
+     r'''class Q9g2757<H> { @v : H[]; New(x : H) { @v := H->New[2]; @v[0] := x; } method : public : Grow() ~ Int { t := H->New[4]; Runtime->Copy(t->As(Base[]), 0, @v->As(Base[]), 0, 2); @v := t; return @v->Size(); } method : public : At() ~ H { return @v[0]; } }''',
+     r'''    g := Q9g2757->New(Dog->New("d"))<Dog>; g->Grow()->Print(); " "->Print(); g->At()->Name()->PrintLine();''',
+     '4 d', False),
+    ('r26_copy_typed_arrays',
+     r'''class Q9g2758<H> { @v : H[]; New(x : H) { @v := H->New[2]; } method : public : Grow() ~ Int { t := H->New[4]; Runtime->Copy(t, 0, @v, 0, 2); return 1; } }''',
+     r'''    "x"->PrintLine();''',
+     'x', False),
+    ('r26_fix_copy_generic_helper',
+     r'''class Q9c2759 { function : Copy<T>(dest : T[], src : T[], len : Int) ~ Nil { Runtime->Copy(dest->As(Base[]), 0, src->As(Base[]), 0, len); } }
+class Q9g2759<H> { @v : H[]; New(x : H) { @v := H->New[2]; @v[0] := x; } method : public : Grow() ~ Int { t := H->New[4]; Q9c2759->Copy(t, @v, 2); @v := t; return @v->Size(); } method : public : At() ~ H { return @v[0]; } }''',
+     r'''    g := Q9g2759->New(Dog->New("d"))<Dog>; g->Grow()->Print(); " "->Print(); g->At()->Name()->PrintLine();''',
+     '4 d', False),
+    ('r26_fix_method_R_new_array',
+     r'''class Q9g2760<H> { New() {} method : public : Mk<R>(n : Int, r : R) ~ R[] { a : R[] := R->New[n]; a[0] := r; return a; } }''',
+     r'''    Q9g2760->New()<Dog>->Mk(2, Cat->New("c"))->Size()->PrintLine();''',
+     '2', False),
+    ('r26_fix_method_R_base_cast',
+     r'''class Q9g2761<H> { New() {} method : public : Mk<R>(n : Int, r : R) ~ R[] { a : R[] := Base->New[n]->As(R[]); a[0] := r; return a; } }''',
+     r'''    Q9g2761->New()<Dog>->Mk(2, Cat->New("c"))->Size()->PrintLine();''',
+     '2', False),
+    ('r26_fix_strings_copy_for_compare',
+     r'''class Q9s2762 { function : Cmp(c : Compare[]) ~ Int { return c->Size(); } }''',
+     r'''    s := String->New[2]; c := Compare->New[2]; each(i : s) { c[i] := s[i]; }; Q9s2762->Cmp(c)->PrintLine();''',
+     '2', False),
+    ('r26_copy_dogs',
+     r'''''',
+     r'''    src := P9Src->Dogs(); dst := P9Dog->New[3]; Runtime->Copy(dst, 0, src, 0, 2)->Print(); " "->Print(); dst[0]->Name()->Print(); " "->Print(); dst[1]->Name()->Print(); " "->Print(); (dst[2] = Nil ? "Nil" : "set")->PrintLine();''',
+     'true r s Nil', False),
+    ('r26_copy_base',
+     r'''''',
+     r'''    src := Base->New[2]; src[0] := "x"; dst := Base->New[2]; Runtime->Copy(dst, 0, src, 0, 2)->Print(); " "->Print(); (dst[1] = Nil)->Print(); " "->Print(); dst[0]->As(String)->PrintLine();''',
+     'true true x', False),
+    ('r26_copy_compare',
+     r'''''',
+     r'''    src := Compare->New[2]; src[1] := "y"; dst := Compare->New[2]; Runtime->Copy(dst, 0, src, 0, 2)->Print(); " "->Print(); dst[1]->As(String)->PrintLine();''',
+     'true y', False),
+    ('r26_copy_strings',
+     r'''''',
+     r'''    src := ["x", "y"]; dst := String->New[2]; Runtime->Copy(dst, 0, src, 0, 2)->Print(); " "->Print(); dst[1]->PrintLine();''',
+     'true y', False),
+    ('r26_copy_offsets',
+     r'''''',
+     r'''    src := P9Src->Dogs(); dst := P9Dog->New[4]; Runtime->Copy(dst, 2, src, 0, 2)->Print(); " "->Print(); Runtime->Copy(dst, 0, src, 1, 1); dst[0]->Name()->Print(); " "->Print(); dst[2]->Name()->PrintLine();''',
+     'true s r', False),
+    ('r26_copy_bounds',
+     r'''''',
+     r'''    src := P9Src->Dogs(); dst := P9Dog->New[2]; Runtime->Copy(dst, 0, src, 0, 3)->Print(); " "->Print(); Runtime->Copy(dst, 1, src, 0, 2)->Print(); " "->Print(); Runtime->Copy(dst, 0, src, 1, 2)->Print(); " "->Print(); Runtime->Copy(dst, 0, src, 0, -1)->Print(); " "->Print(); Runtime->Copy(dst, 0, src, 0, 0)->PrintLine();''',
+     'false false false false false', False),
+    ('r26_copy_bounds_base_compare',
+     r'''''',
+     r'''    b := Base->New[2]; d := Base->New[1]; Runtime->Copy(d, 0, b, 0, 2)->Print(); " "->Print(); c := Compare->New[2]; e := Compare->New[1]; Runtime->Copy(e, 0, c, 0, 2)->PrintLine();''',
+     'false false', False),
+    ('r26_copy_primitives_unchanged',
+     r'''''',
+     r'''    a := P9Src->Ints(); b := Int->New[2]; Runtime->Copy(b, 0, a, 0, 2)->Print(); " "->Print(); b[1]->Print(); " "->Print(); f := Float->New[1]; Runtime->Copy(f, 0, P9Src->Floats(), 0, 1)->Print(); " "->Print(); f[0]->Print(); " "->Print(); cs := "ab"->ToCharArray(); ds := Char->New[2]; Runtime->Copy(ds, 0, cs, 0, 2)->Print(); " "->Print(); ds[1]->PrintLine();''',
+     'true 8 true 2.5 true b', False),
+    ('r26_copy_in_generic_class',
+     r'''class Q9g2773<H> { @v : H[]; New(v : H[]) { @v := v; } method : public : Grow() ~ Int { t := H->New[4]; Runtime->Copy(t, 0, @v, 0, 2); @v := t; return @v->Size(); } method : public : At() ~ H { return @v[0]; } }''',
+     r'''    g := Q9g2773->New(P9Src->Dogs())<P9Dog>; g->Grow()->Print(); " "->Print(); g->At()->Name()->PrintLine();''',
+     '4 r', False),
+    ('r26_copy_in_bounded_generic_class',
+     r'''class Q9g2774<H : Compare> { @v : H[]; New(v : H[]) { @v := v; } method : public : Grow() ~ Int { t := H->New[4]; Runtime->Copy(t, 0, @v, 0, 2); @v := t; return @v->Size(); } method : public : At() ~ H { return @v[0]; } }''',
+     r'''    g := Q9g2774->New(["r", "s"])<String>; g->Grow()->Print(); " "->Print(); g->At()->PrintLine();''',
+     '4 r', False),
+    ('r26_fresh_base_for_class_array',
+     r'''''',
+     r'''    d : P9Dog[] := Base->New[2]; d[0] := P9Src->Dogs()[0]; d->Size()->Print(); " "->Print(); d[0]->Name()->PrintLine();''',
+     '2 r', False),
+    ('r26_fresh_base_argument',
+     r'''class Q9b2777 { function : N(a : Animal[]) ~ Int { return a->Size(); } }''',
+     r'''    Q9b2777->N(Base->New[3])->PrintLine();''',
+     '3', False),
+    ('r26_fresh_base_for_T_array',
+     r'''class Q9k2778 { function : G<T>(x : T) ~ T[] { a : T[] := Base->New[1]; a[0] := x; return a; } }
+class Q9j2778<T : Animal> { @a : T[]; New(x : T) { @a := Animal->New[1]; @a[0] := x; } method : public : N() ~ Int { return @a->Size(); } }''',
+     r'''    Q9k2778->G(Dog->New("d"))[0]->Bark()->Print(); " "->Print(); Q9j2778->New(Dog->New("d"))<Dog>->N()->PrintLine();''',
+     'woof 1', False),
+    ('r26_fresh_base_return',
+     r'''class Q9b2779 { function : R() ~ P9Dog[] { return Base->New[2]; } }''',
+     r'''    Q9b2779->R()->Size()->PrintLine();''',
+     '2', False),
+    ('r26_fresh_base_two_dimensions',
+     r'''''',
+     r'''    d : P9Dog[,] := Base->New[2,2]; d[1,1] := P9Src->Dogs()[0]; "x"->PrintLine();''',
+     'x', False),
+    ('r26_function_value_literal_ok',
+     r'''''',
+     r'''    f : (Animal[]) ~ Int := \(Animal[]) ~ Int : (a) => a->Size(); f([Dog->New("a"), Cat->New("b")])->PrintLine();''',
+     '2', False),
+    ('r27_pick_ab_var',
+     r'''class Q7a2785 { function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2785->Pick(0, dogs[0])->Print(); " "->Print(); Q7a2785->Solo(dogs[0])->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_pick_ab_call',
+     r'''class Q7a2786 { function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2786->Pick(0, P9Src->Dogs()[0])->Print(); " "->Print(); Q7a2786->Solo(P9Src->Dogs()[0])->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_pick_ab_lit',
+     r'''class Q7a2787 { function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2787->Pick(0, [one, one][1])->Print(); " "->Print(); Q7a2787->Solo([one, one][1])->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_pick_ab_grid',
+     r'''class Q7a2788 { function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2788->Pick(0, g[1,0])->Print(); " "->Print(); Q7a2788->Solo(g[1,0])->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_pick_ab_local',
+     r'''class Q7a2789 { function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2789->Pick(0, one)->Print(); " "->Print(); Q7a2789->Solo(one)->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_pick_ba_var',
+     r'''class Q7a2790 { function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2790->Pick(0, dogs[0])->Print(); " "->Print(); Q7a2790->Solo(dogs[0])->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_pick_ba_call',
+     r'''class Q7a2791 { function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2791->Pick(0, P9Src->Dogs()[0])->Print(); " "->Print(); Q7a2791->Solo(P9Src->Dogs()[0])->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_pick_ba_lit',
+     r'''class Q7a2792 { function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2792->Pick(0, [one, one][1])->Print(); " "->Print(); Q7a2792->Solo([one, one][1])->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_pick_ba_grid',
+     r'''class Q7a2793 { function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2793->Pick(0, g[1,0])->Print(); " "->Print(); Q7a2793->Solo(g[1,0])->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_pick_ba_local',
+     r'''class Q7a2794 { function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2794->Pick(0, one)->Print(); " "->Print(); Q7a2794->Solo(one)->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_array_or_one_var',
+     r'''class Q7b2795 { function : F(a : Animal[]) ~ String { return "array"; } function : F(a : Animal) ~ String { return "one"; } function : G(a : P9Dog[]) ~ String { return "array"; } function : G(a : P9Dog) ~ String { return "one"; } function : I(a : Int[]) ~ String { return "array"; } function : I(a : Int) ~ String { return "one"; } function : I(a : Float) ~ String { return "float"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7b2795->F(dogs[0])->Print(); " "->Print(); Q7b2795->G(dogs[0])->PrintLine();''',
+     'one one', False),
+    ('r27_array_or_one_call',
+     r'''class Q7b2796 { function : F(a : Animal[]) ~ String { return "array"; } function : F(a : Animal) ~ String { return "one"; } function : G(a : P9Dog[]) ~ String { return "array"; } function : G(a : P9Dog) ~ String { return "one"; } function : I(a : Int[]) ~ String { return "array"; } function : I(a : Int) ~ String { return "one"; } function : I(a : Float) ~ String { return "float"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7b2796->F(P9Src->Dogs()[0])->Print(); " "->Print(); Q7b2796->G(P9Src->Dogs()[0])->PrintLine();''',
+     'one one', False),
+    ('r27_array_or_one_lit',
+     r'''class Q7b2797 { function : F(a : Animal[]) ~ String { return "array"; } function : F(a : Animal) ~ String { return "one"; } function : G(a : P9Dog[]) ~ String { return "array"; } function : G(a : P9Dog) ~ String { return "one"; } function : I(a : Int[]) ~ String { return "array"; } function : I(a : Int) ~ String { return "one"; } function : I(a : Float) ~ String { return "float"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7b2797->F([one, one][1])->Print(); " "->Print(); Q7b2797->G([one, one][1])->PrintLine();''',
+     'one one', False),
+    ('r27_array_or_one_grid',
+     r'''class Q7b2798 { function : F(a : Animal[]) ~ String { return "array"; } function : F(a : Animal) ~ String { return "one"; } function : G(a : P9Dog[]) ~ String { return "array"; } function : G(a : P9Dog) ~ String { return "one"; } function : I(a : Int[]) ~ String { return "array"; } function : I(a : Int) ~ String { return "one"; } function : I(a : Float) ~ String { return "float"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7b2798->F(g[1,0])->Print(); " "->Print(); Q7b2798->G(g[1,0])->PrintLine();''',
+     'one one', False),
+    ('r27_array_or_one_whole',
+     r'''class Q7b2799 { function : F(a : Animal[]) ~ String { return "array"; } function : F(a : Animal) ~ String { return "one"; } function : G(a : P9Dog[]) ~ String { return "array"; } function : G(a : P9Dog) ~ String { return "one"; } function : I(a : Int[]) ~ String { return "array"; } function : I(a : Int) ~ String { return "one"; } function : I(a : Float) ~ String { return "float"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7b2799->G(dogs)->PrintLine();''',
+     'array', False),
+    ('r27_int_array_or_one',
+     r'''class Q7b2800 { function : F(a : Animal[]) ~ String { return "array"; } function : F(a : Animal) ~ String { return "one"; } function : G(a : P9Dog[]) ~ String { return "array"; } function : G(a : P9Dog) ~ String { return "one"; } function : I(a : Int[]) ~ String { return "array"; } function : I(a : Int) ~ String { return "one"; } function : I(a : Float) ~ String { return "float"; } }''',
+     r'''    a := P9Src->Ints(); Q7b2800->I(a[0])->Print(); " "->Print(); Q7b2800->I(P9Src->Ints()[1])->Print(); " "->Print(); Q7b2800->I(a)->Print(); " "->Print(); Q7b2800->I([1, 2][0])->Print(); " "->Print(); Q7b2800->I(P9Src->Floats()[0])->PrintLine();''',
+     'one one array one float', False),
+    ('r27_box_int_element',
+     r'''class Q7c2801 { function : R(r : IntRef) ~ String { return "ref{$r->Get()}"; } function : N(n : Int) ~ String { return "int{$n}"; } function : O(n : Int) ~ String { return "int"; } function : O(n : IntRef) ~ String { return "ref"; } function : O(s : String) ~ String { return "str"; } function : O(f : Float) ~ String { return "flt"; } }''',
+     r'''    a := P9Src->Ints(); Q7c2801->R(a[0])->Print(); " "->Print(); Q7c2801->R(P9Src->Ints()[1])->Print(); " "->Print(); Q7c2801->R([1, 2][1])->PrintLine();''',
+     'ref7 ref8 ref2', False),
+    ('r27_unbox_ref_element',
+     r'''class Q7c2802 { function : R(r : IntRef) ~ String { return "ref{$r->Get()}"; } function : N(n : Int) ~ String { return "int{$n}"; } function : O(n : Int) ~ String { return "int"; } function : O(n : IntRef) ~ String { return "ref"; } function : O(s : String) ~ String { return "str"; } function : O(f : Float) ~ String { return "flt"; } }''',
+     r'''    r := P9Src->Refs(); Q7c2802->N(r[0])->Print(); " "->Print(); Q7c2802->N(P9Src->Refs()[0])->PrintLine();''',
+     'int5 int5', False),
+    ('r27_overload_by_element_kind',
+     r'''class Q7c2803 { function : R(r : IntRef) ~ String { return "ref{$r->Get()}"; } function : N(n : Int) ~ String { return "int{$n}"; } function : O(n : Int) ~ String { return "int"; } function : O(n : IntRef) ~ String { return "ref"; } function : O(s : String) ~ String { return "str"; } function : O(f : Float) ~ String { return "flt"; } }''',
+     r'''    a := P9Src->Ints(); r := P9Src->Refs(); s := P9Src->Strs(); Q7c2803->O(a[0])->Print(); " "->Print(); Q7c2803->O(P9Src->Ints()[0])->Print(); " "->Print(); Q7c2803->O(r[0])->Print(); " "->Print(); Q7c2803->O(P9Src->Refs()[0])->Print(); " "->Print(); Q7c2803->O(s[0])->Print(); " "->Print(); Q7c2803->O(P9Src->Strs()[1])->Print(); " "->Print(); Q7c2803->O(P9Src->Floats()[0])->PrintLine();''',
+     'int int ref ref str str flt', False),
+    ('r27_infer_T_var',
+     r'''class Q7d2804 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2804->Id(dogs[0])->Fetch()->Print(); " "->Print(); Q7d2804->Two(one, dogs[0])->Fetch()->Print(); " "->Print(); Q7d2804->B(dogs[0])->PrintLine();''',
+     'fetch fetch milk', False),
+    ('r27_written_T_var',
+     r'''class Q7d2805 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2805->Id(dogs[0])<P9Dog>->Fetch()->PrintLine();''',
+     'fetch', False),
+    ('r27_infer_T_call',
+     r'''class Q7d2807 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2807->Id(P9Src->Dogs()[0])->Fetch()->Print(); " "->Print(); Q7d2807->Two(one, P9Src->Dogs()[0])->Fetch()->Print(); " "->Print(); Q7d2807->B(P9Src->Dogs()[0])->PrintLine();''',
+     'fetch fetch milk', False),
+    ('r27_written_T_call',
+     r'''class Q7d2808 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2808->Id(P9Src->Dogs()[0])<P9Dog>->Fetch()->PrintLine();''',
+     'fetch', False),
+    ('r27_infer_T_lit',
+     r'''class Q7d2810 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2810->Id([one, one][1])->Fetch()->Print(); " "->Print(); Q7d2810->Two(one, [one, one][1])->Fetch()->Print(); " "->Print(); Q7d2810->B([one, one][1])->PrintLine();''',
+     'fetch fetch milk', False),
+    ('r27_written_T_lit',
+     r'''class Q7d2811 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2811->Id([one, one][1])<P9Dog>->Fetch()->PrintLine();''',
+     'fetch', False),
+    ('r27_infer_T_grid',
+     r'''class Q7d2813 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2813->Id(g[1,0])->Fetch()->Print(); " "->Print(); Q7d2813->Two(one, g[1,0])->Fetch()->Print(); " "->Print(); Q7d2813->B(g[1,0])->PrintLine();''',
+     'fetch fetch milk', False),
+    ('r27_written_T_grid',
+     r'''class Q7d2814 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2814->Id(g[1,0])<P9Dog>->Fetch()->PrintLine();''',
+     'fetch', False),
+    ('r27_infer_T_array_still',
+     r'''class Q7d2816 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2816->Arr(dogs)->Print(); " "->Print(); Q7d2816->Arr(P9Src->Dogs())->PrintLine();''',
+     '2 2', False),
+    ('r27_infer_T_cell',
+     r'''class Q7d2818 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; c := Cell->New(dogs[0])<P9Dog>; c->Get()->Fetch()->Print(); " "->Print(); d := Cell->New(P9Src->Dogs()[1])<P9Dog>; d->Get()->Fetch()->PrintLine();''',
+     'fetch fetch', False),
+    ('r27_vector_add_element',
+     r'''class Q7d2819 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; v := Vector->New()<P9Mam>; v->AddBack(dogs[0]); v->AddBack(P9Src->Dogs()[0]); v->AddBack([one][0]); v->Size()->Print(); " "->Print(); w := Vector->New()<P9Dog>; w->AddBack(P9Src->Dogs()[0]); w->Get(0)->Fetch()->PrintLine();''',
+     '3 fetch', False),
+    ('r27_constructor_var',
+     r'''class Q7e2820 { @w : String; New(a : Animal) { @w := "animal"; } New(m : P9Mam) { @w := "mammal"; } method : public : W() ~ String { return @w; } function : Nm(first : Int, second : Animal) ~ String { return "animal"; } function : Nm(first : Int, second : P9Mam) ~ String { return "mammal"; } function : RetM() ~ P9Mam { return P9Src->Dogs()[0]; } function : RetV() ~ P9Mam { d := P9Src->Dogs(); return d[1]; } function : RetI() ~ Int { return P9Src->Ints()[1]; } function : RetR() ~ IntRef { return P9Src->Ints()[0]; } function : RetF() ~ Float { return P9Src->Ints()[0]; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7e2820->New(dogs[0])->W()->PrintLine();''',
+     'mammal', False),
+    ('r27_named_var',
+     r'''class Q7e2821 { @w : String; New(a : Animal) { @w := "animal"; } New(m : P9Mam) { @w := "mammal"; } method : public : W() ~ String { return @w; } function : Nm(first : Int, second : Animal) ~ String { return "animal"; } function : Nm(first : Int, second : P9Mam) ~ String { return "mammal"; } function : RetM() ~ P9Mam { return P9Src->Dogs()[0]; } function : RetV() ~ P9Mam { d := P9Src->Dogs(); return d[1]; } function : RetI() ~ Int { return P9Src->Ints()[1]; } function : RetR() ~ IntRef { return P9Src->Ints()[0]; } function : RetF() ~ Float { return P9Src->Ints()[0]; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7e2821->Nm(first : 1, second : dogs[0])->Print(); " "->Print(); Q7e2821->Nm(second : dogs[0], first : 1)->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_constructor_call',
+     r'''class Q7e2822 { @w : String; New(a : Animal) { @w := "animal"; } New(m : P9Mam) { @w := "mammal"; } method : public : W() ~ String { return @w; } function : Nm(first : Int, second : Animal) ~ String { return "animal"; } function : Nm(first : Int, second : P9Mam) ~ String { return "mammal"; } function : RetM() ~ P9Mam { return P9Src->Dogs()[0]; } function : RetV() ~ P9Mam { d := P9Src->Dogs(); return d[1]; } function : RetI() ~ Int { return P9Src->Ints()[1]; } function : RetR() ~ IntRef { return P9Src->Ints()[0]; } function : RetF() ~ Float { return P9Src->Ints()[0]; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7e2822->New(P9Src->Dogs()[0])->W()->PrintLine();''',
+     'mammal', False),
+    ('r27_named_call',
+     r'''class Q7e2823 { @w : String; New(a : Animal) { @w := "animal"; } New(m : P9Mam) { @w := "mammal"; } method : public : W() ~ String { return @w; } function : Nm(first : Int, second : Animal) ~ String { return "animal"; } function : Nm(first : Int, second : P9Mam) ~ String { return "mammal"; } function : RetM() ~ P9Mam { return P9Src->Dogs()[0]; } function : RetV() ~ P9Mam { d := P9Src->Dogs(); return d[1]; } function : RetI() ~ Int { return P9Src->Ints()[1]; } function : RetR() ~ IntRef { return P9Src->Ints()[0]; } function : RetF() ~ Float { return P9Src->Ints()[0]; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7e2823->Nm(first : 1, second : P9Src->Dogs()[0])->Print(); " "->Print(); Q7e2823->Nm(second : P9Src->Dogs()[0], first : 1)->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_constructor_lit',
+     r'''class Q7e2824 { @w : String; New(a : Animal) { @w := "animal"; } New(m : P9Mam) { @w := "mammal"; } method : public : W() ~ String { return @w; } function : Nm(first : Int, second : Animal) ~ String { return "animal"; } function : Nm(first : Int, second : P9Mam) ~ String { return "mammal"; } function : RetM() ~ P9Mam { return P9Src->Dogs()[0]; } function : RetV() ~ P9Mam { d := P9Src->Dogs(); return d[1]; } function : RetI() ~ Int { return P9Src->Ints()[1]; } function : RetR() ~ IntRef { return P9Src->Ints()[0]; } function : RetF() ~ Float { return P9Src->Ints()[0]; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7e2824->New([one, one][1])->W()->PrintLine();''',
+     'mammal', False),
+    ('r27_named_lit',
+     r'''class Q7e2825 { @w : String; New(a : Animal) { @w := "animal"; } New(m : P9Mam) { @w := "mammal"; } method : public : W() ~ String { return @w; } function : Nm(first : Int, second : Animal) ~ String { return "animal"; } function : Nm(first : Int, second : P9Mam) ~ String { return "mammal"; } function : RetM() ~ P9Mam { return P9Src->Dogs()[0]; } function : RetV() ~ P9Mam { d := P9Src->Dogs(); return d[1]; } function : RetI() ~ Int { return P9Src->Ints()[1]; } function : RetR() ~ IntRef { return P9Src->Ints()[0]; } function : RetF() ~ Float { return P9Src->Ints()[0]; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7e2825->Nm(first : 1, second : [one, one][1])->Print(); " "->Print(); Q7e2825->Nm(second : [one, one][1], first : 1)->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_constructor_grid',
+     r'''class Q7e2826 { @w : String; New(a : Animal) { @w := "animal"; } New(m : P9Mam) { @w := "mammal"; } method : public : W() ~ String { return @w; } function : Nm(first : Int, second : Animal) ~ String { return "animal"; } function : Nm(first : Int, second : P9Mam) ~ String { return "mammal"; } function : RetM() ~ P9Mam { return P9Src->Dogs()[0]; } function : RetV() ~ P9Mam { d := P9Src->Dogs(); return d[1]; } function : RetI() ~ Int { return P9Src->Ints()[1]; } function : RetR() ~ IntRef { return P9Src->Ints()[0]; } function : RetF() ~ Float { return P9Src->Ints()[0]; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7e2826->New(g[1,0])->W()->PrintLine();''',
+     'mammal', False),
+    ('r27_named_grid',
+     r'''class Q7e2827 { @w : String; New(a : Animal) { @w := "animal"; } New(m : P9Mam) { @w := "mammal"; } method : public : W() ~ String { return @w; } function : Nm(first : Int, second : Animal) ~ String { return "animal"; } function : Nm(first : Int, second : P9Mam) ~ String { return "mammal"; } function : RetM() ~ P9Mam { return P9Src->Dogs()[0]; } function : RetV() ~ P9Mam { d := P9Src->Dogs(); return d[1]; } function : RetI() ~ Int { return P9Src->Ints()[1]; } function : RetR() ~ IntRef { return P9Src->Ints()[0]; } function : RetF() ~ Float { return P9Src->Ints()[0]; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7e2827->Nm(first : 1, second : g[1,0])->Print(); " "->Print(); Q7e2827->Nm(second : g[1,0], first : 1)->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_returns',
+     r'''class Q7e2828 { @w : String; New(a : Animal) { @w := "animal"; } New(m : P9Mam) { @w := "mammal"; } method : public : W() ~ String { return @w; } function : Nm(first : Int, second : Animal) ~ String { return "animal"; } function : Nm(first : Int, second : P9Mam) ~ String { return "mammal"; } function : RetM() ~ P9Mam { return P9Src->Dogs()[0]; } function : RetV() ~ P9Mam { d := P9Src->Dogs(); return d[1]; } function : RetI() ~ Int { return P9Src->Ints()[1]; } function : RetR() ~ IntRef { return P9Src->Ints()[0]; } function : RetF() ~ Float { return P9Src->Ints()[0]; } }''',
+     r'''    Q7e2828->RetM()->Name()->Print(); " "->Print(); Q7e2828->RetV()->Name()->Print(); " "->Print(); Q7e2828->RetI()->Print(); " "->Print(); Q7e2828->RetR()->Get()->Print(); " "->Print(); Q7e2828->RetF()->As(Int)->PrintLine();''',
+     'r s 8 7 7', False),
+    ('r27_select_on_element',
+     r'''''',
+     r'''    a := P9Src->Ints(); s := ""; select(a[0]) { label 7 { s += "seven"; } other { s += "no"; } }; select(P9Src->Ints()[0]) { label 7 { s += " seven"; } other { s += "no"; } }; s->PrintLine();''',
+     'seven seven', False),
+    ('r27_ternary_elements',
+     r'''class Q7a2832 { function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2832->Solo(true ? dogs[0] : dogs[1])->Print(); " "->Print(); m : P9Mam := true ? P9Src->Dogs()[0] : P9Src->Dogs()[1]; m->Name()->PrintLine();''',
+     'mammal r', False),
+    ('r27_assign_and_compare',
+     r'''class Q7a2833 { function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; m : P9Mam := P9Src->Dogs()[0]; a : Animal := dogs[0]; m->Name()->Equals(a->Name())->Print(); " "->Print(); (P9Src->Ints()[0] + P9Src->Ints()[1])->Print(); " "->Print(); f : Float := P9Src->Ints()[0] + 0.5; f->Print(); " "->Print(); r : IntRef := P9Src->Ints()[0]; P9Src->Dogs()[0]->Name()->PrintLine();''',
+     'true 15 7.5 r', False),
+    ('r27_function_value_argument',
+     r'''class Q7g2834 { function : M(m : P9Mam) ~ String { return "mammal"; } }''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; f : (P9Mam) ~ String := Q7g2834->M(P9Mam) ~ String; f(dogs[0])->Print(); " "->Print(); f(P9Src->Dogs()[0])->PrintLine();''',
+     'mammal mammal', False),
+    ('r27_string_format_and_methods',
+     r'''''',
+     r'''    dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; "{$dogs[0]->Name()}"->Print(); " "->Print(); P9Src->Strs()[0]->Size()->Print(); " "->Print(); n := P9Src->Dogs()[0]->Name(); n->PrintLine();''',
+     'r 1 r', False),
+    ('r27_char_element',
+     r'''class Q7h2838 { function : C(c : Char) ~ String { return "c"; } function : C(c : Char[]) ~ String { return "a"; } function : C(s : String) ~ String { return "s"; } }''',
+     r'''    cs := "ab"->ToCharArray(); Q7h2838->C(cs[0])->Print(); " "->Print(); Q7h2838->C("ab")->Print(); " "->Print(); Q7h2838->C("ab"->ToCharArray()[1])->PrintLine();''',
+     'c s c', False),
+    ('r27_m_typeof_and_cast',
+     r'''''',
+     r'''    P9Src->Dogs()[0]->TypeOf(P9Mam)->Print(); " "->Print(); a : Animal := P9Src->Dogs()[0]; a->As(P9Dog)->Fetch()->Print(); " "->Print(); (P9Src->Dogs()[0] <> Nil)->PrintLine();''',
+     'true fetch true', False),
+    ('r27_m_arithmetic',
+     r'''''',
+     r'''    a := P9Src->Ints(); (P9Src->Ints()[0] + a[1])->Print(); " "->Print(); (P9Src->Ints()[0] * P9Src->Ints()[1])->Print(); " "->Print(); (P9Src->Ints()[0] + P9Src->Floats()[0])->Print(); " "->Print(); (P9Src->Ints()[0] < P9Src->Ints()[1])->Print(); " "->Print(); n := P9Src->Ints()[0]; n += 1; n->PrintLine();''',
+     '15 56 9.5 true 8', False),
+    ('r27_m_element_stores',
+     r'''''',
+     r'''    d := P9Dog->New[2]; d[0] := P9Src->Dogs()[1]; d[0]->Name()->Print(); " "->Print(); a := Int->New[2]; a[0] := P9Src->Ints()[1]; a[0]->Print(); " "->Print(); a[1] := a[0]; a[1]->PrintLine();''',
+     's 8 8', False),
+    ('r27_m_interpolate',
+     r'''''',
+     r'''    a := P9Src->Ints(); s := P9Src->Strs(); "{$P9Src->Dogs()[0]->Name()}{$a[0]}{$s[0]}"->Print(); " "->Print(); "{$P9Src->Ints()[0]}"->PrintLine();''',
+     'r7x 7', False),
+    ('r27_m_each_and_size',
+     r'''''',
+     r'''    P9Src->Strs()[0]->Size()->Print(); " "->Print(); P9Src->Strs()->Size()->PrintLine();''',
+     '1 2', False),
+    ('r27_m_condition',
+     r'''''',
+     r'''    s := ""; if(P9Src->Ints()[0] = 7) { s += "yes"; }; b := Bool->New[1]; b[0] := true; if(b[0]) { s += " yes"; }; s->PrintLine();''',
+     'yes yes', False),
+    ('r27_m_vector_of_elements',
+     r'''''',
+     r'''    v := Vector->New()<IntRef>; v->AddBack(P9Src->Ints()[0]); v->AddBack(P9Src->Refs()[0]); v->Size()->Print(); " "->Print(); v->Get(0)->Get()->PrintLine();''',
+     '2 7', False),
+    ('r27_m_map_element_key',
+     r'''''',
+     r'''    m := Map->New()<String, P9Mam>; m->Insert(P9Src->Strs()[0], P9Src->Dogs()[0]); m->Find("x")->Name()->PrintLine();''',
+     'r', False),
+    ('r27_m_lambda_argument',
+     r'''''',
+     r'''    f := \(Int) ~ Int : (n) => n + 1; f(P9Src->Ints()[0])->PrintLine();''',
+     '8', False),
+    ('r27_m_index_by_element',
+     r'''''',
+     r'''    i := Int->New[1]; i[0] := 1; d := P9Src->Dogs(); d[i[0]]->Name()->PrintLine();''',
+     's', False),
+    ('r27_m_static_field_element',
+     r'''class Q7s2860 { @sd : static : P9Dog[]; @fd : P9Dog[]; New() { @fd := P9Src->Dogs(); @sd := P9Src->Dogs(); } function : Solo(a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } method : public : Go() ~ String { return Solo(@sd[0]) + " " + @fd[0]->Name(); } method : public : Go2() ~ String { return Solo(@fd[1]); } }''',
+     r'''    q := Q7s2860->New(); q->Go()->PrintLine();''',
+     'mammal r', False),
+    ('r27_m_generic_class_elements',
+     r'''class Q7t2861<T : P9Mam> { @a : T[]; New(a : T[]) { @a := a; } function : Solo(a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } method : public : Go() ~ String { return Solo(@a[0]); } }''',
+     r'''    Q7t2861->New(P9Src->Dogs())<P9Dog>->Go()->PrintLine();''',
+     'mammal', False),
+    ('r27_m_jagged_row_is_array',
+     r'''class Q7j2862 { function : F(a : Int[]) ~ String { return "array"; } function : F(a : Int) ~ String { return "one"; } }''',
+     r'''    rows := [[1], [2, 3]]; Q7j2862->F(rows[1])->Print(); " "->Print(); Q7j2862->F(rows[1][0])->PrintLine();''',
+     'array one', False),
+    ('r28_widen_result',
+     r'''class Q8h2863 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2863<T : Animal> { New() {} method : public : Widen(f : () ~ T) ~ () ~ Animal { return f; } }''',
+     r'''    g := Q8g2863->New()<Dog>; w := g->Widen(Q8h2863->MkDog() ~ Dog); w()->Name()->PrintLine();''',
+     'd', False),
+    ('r28_widen_result_local',
+     r'''class Q8h2864 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2864<T : Animal> { New() {} method : public : Widen(f : () ~ T) ~ String { w : () ~ Animal := f; return w()->Name(); } }''',
+     r'''    Q8g2864->New()<Dog>->Widen(Q8h2864->MkDog() ~ Dog)->PrintLine();''',
+     'd', False),
+    ('r28_widen_result_argument',
+     r'''class Q8h2865 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2865<T : Animal> { New() {} method : Use(w : () ~ Animal) ~ String { return w()->Name(); } method : public : Widen(f : () ~ T) ~ String { return Use(f); } }''',
+     r'''    Q8g2865->New()<Dog>->Widen(Q8h2865->MkDog() ~ Dog)->PrintLine();''',
+     'd', False),
+    ('r28_widen_result_field',
+     r'''class Q8h2866 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2866<T : Animal> { New() {} @w : () ~ Animal; method : Call() ~ Animal { w := @w; return w(); } method : public : Widen(f : () ~ T) ~ String { @w := f; return Call()->Name(); } }''',
+     r'''    Q8g2866->New()<Dog>->Widen(Q8h2866->MkDog() ~ Dog)->PrintLine();''',
+     'd', False),
+    ('r28_parameter_narrows',
+     r'''class Q8h2869 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2869<T : Animal> { New() {} method : public : Take(f : (Animal) ~ Nil) ~ (T) ~ Nil { return f; } }''',
+     r'''    g := Q8g2869->New()<Dog>; w := g->Take(Q8h2869->Eat(Animal) ~ Nil); w(Dog->New("d"));''',
+     'd', False),
+    ('r28_both_parts',
+     r'''class Q8h2871 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2871<T : Animal> { New() {} method : public : Both(f : (Animal) ~ T) ~ (T) ~ Animal { return f; } }''',
+     r'''    "d"->PrintLine();''',
+     'd', False),
+    ('r28_nested_result',
+     r'''class Q8h2873 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2873<T : Animal> { New() {} method : public : N(f : () ~ () ~ T) ~ () ~ () ~ Animal { return f; } }''',
+     r'''    "d"->PrintLine();''',
+     'd', False),
+    ('r28_nested_parameter_twice',
+     r'''class Q8h2875 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2875<T : Animal> { New() {} method : public : N(f : ((T) ~ Nil) ~ Nil) ~ ((Animal) ~ Nil) ~ Nil { return f; } }''',
+     r'''    "d"->PrintLine();''',
+     'd', False),
+    ('r28_nested_parameter_result',
+     r'''class Q8h2877 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2877<T : Animal> { New() {} method : public : N(f : (() ~ Animal) ~ Nil) ~ (() ~ T) ~ Nil { return f; } }''',
+     r'''    "d"->PrintLine();''',
+     'd', False),
+    ('r28_same_parameter',
+     r'''class Q8h2879 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2879<T : Animal> { New() {} method : public : S(f : (T) ~ T) ~ (T) ~ T { return f; } }''',
+     r'''    "d"->PrintLine();''',
+     'd', False),
+    ('r28_second_bound',
+     r'''class Q8k2883 from Animal implements Named { New() { Parent("k"); } method : public : Label() ~ String { return "lab"; } function : Mk() ~ Q8k2883 { return Q8k2883->New(); } }
+class Q8h2883 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2883<T : Animal & Named> { New() {} method : public : Widen(f : () ~ T) ~ () ~ Named { return f; } method : public : W2(f : () ~ T) ~ () ~ Animal { return f; } }''',
+     r'''    g := Q8g2883->New()<Q8k2883>; n := g->Widen(Q8k2883->Mk() ~ Q8k2883); n()->Label()->Print(); " "->Print(); a := g->W2(Q8k2883->Mk() ~ Q8k2883); a()->Name()->PrintLine();''',
+     'lab k', True),
+    ('r28_bound_parent',
+     r'''class Q8h2884 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2884<T : Dog> { New() {} method : public : Widen(f : () ~ T) ~ () ~ Animal { return f; } }''',
+     r'''    "d"->PrintLine();''',
+     'd', False),
+    ('r28_method_T',
+     r'''class Q8h2889 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8m2889 { function : Widen<T : Animal>(f : () ~ T) ~ () ~ Animal { return f; } function : Narrow<T : Animal>(f : (Animal) ~ Nil) ~ (T) ~ Nil { return f; } }''',
+     r'''    w := Q8m2889->Widen(Q8h2889->MkDog() ~ Dog); w()->Name()->PrintLine();''',
+     'd', False),
+    ('r28_soundness_run',
+     r'''class Q8h2891 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2891<T : Animal> { New() {} @f : () ~ T; method : public : Set(f : () ~ T) ~ Nil { @f := f; } method : public : AsAnimal() ~ () ~ Animal { return @f; } method : public : Get() ~ T { f := @f; return f(); } }''',
+     r'''    g := Q8g2891->New()<Dog>; g->Set(Q8h2891->MkDog() ~ Dog); a := g->AsAnimal(); a()->Name()->Print(); " "->Print(); g->Get()->Bark()->PrintLine();''',
+     'd woof', False),
+    ('r28_second_bound_parameter',
+     r'''class Q8k2892 from Animal implements Named { New() { Parent("k"); } method : public : Label() ~ String { return "lab"; } function : Mk() ~ Q8k2892 { return Q8k2892->New(); } function : Lab(n : Named) ~ Nil { n->Label()->PrintLine(); } }
+class Q8g2892<T : Animal & Named> { New() {} method : public : P(f : (Named) ~ Nil) ~ (T) ~ Nil { return f; } }''',
+     r'''    g := Q8g2892->New()<Q8k2892>; p := g->P(Q8k2892->Lab(Named) ~ Nil); p(Q8k2892->New());''',
+     'lab', True),
+    ('r28_unbounded_base_run',
+     r'''class Q8h2894 { function : MkDog() ~ Dog { return Dog->New("d"); } }
+class Q8g2894<T> { New() {} method : public : Widen(f : () ~ T) ~ () ~ Base { return f; } }''',
+     r'''    g := Q8g2894->New()<Dog>; b := g->Widen(Q8h2894->MkDog() ~ Dog); b()->As(Dog)->Name()->PrintLine();''',
+     'd', False),
 ]
 
 # (name, classes of its own, statements, the error from source, the error with the classes of the library --
@@ -37274,7 +38000,7 @@ class Mk166 { function : Fill(b : BadOut166<Animal>) ~ Nil { b->Put(Cat->New("c"
     ('h4_method_array_to_concrete',
      r'''class Mk322 { function : Pick<A>(a : A[]) ~ Dog[] { return a; } }''',
      r'''"x"->PrintLine();''',
-     "Cannot use an array of 'System.Base' as an array of 'Dog': array elements are not checked at run time; use As(Dog[])",
+     "Cannot use an array of 'A' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'",
      None),
     ('h4_method_array_elem',
      r'''class Mk323 { function : Pick<A, B>(a : A[], b : B[]) ~ Nil { a[0] := b[0]; } }''',
@@ -37424,8 +38150,8 @@ class Mk166 { function : Fill(b : BadOut166<Animal>) ~ Nil { b->Put(Cat->New("c"
     ('ar_generic_value_call_variance',
      r'''''',
      r'''f : (Src[]<Animal>) ~ Int := \(Src[]<Animal>) ~ Int : (a) => a->Size(); f(Mkr->DogSrcs())->PrintLine();''',
-     "Undefined function/method call: 'f(..)'",
-     "Undefined function/method call: 'f(..)'"),
+     "Cannot use an array of 'Src' as an array of 'Src': an array holds the elements of one class, and through an array of 'Src' another could be stored; copy the elements into an array of 'Src'",
+     "Cannot use an array of 'Src' as an array of 'Src': an array holds the elements of one class, and through an array of 'Src' another could be stored; copy the elements into an array of 'Src'"),
     ('ar_generic_fn_param',
      r'''''',
      r'''f : (Src[]<Animal>) ~ Int := \(Src[]<Dog>) ~ Int : (a) => a->Size();''',
@@ -37444,8 +38170,8 @@ class Mk166 { function : Fill(b : BadOut166<Animal>) ~ Nil { b->Put(Cat->New("c"
     ('ar_plain_value_call',
      r'''''',
      r'''f : (Dog[]) ~ Int := \(Dog[]) ~ Int : (a) => a->Size(); f(Cat->New[1])->PrintLine();''',
-     "Undefined function/method call: 'f(..)'",
-     "Undefined function/method call: 'f(..)'"),
+     "Cannot use an array of 'Cat' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'",
+     "Cannot use an array of 'Cat' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'"),
     ('dd_fn_in_generic_arg',
      r'''''',
      r'''v : Vector<FuncRef<Cell<Dog>>> := Vector->New()<FuncRef<Cell<Cat>>>;''',
@@ -37486,11 +38212,16 @@ class Mk166 { function : Fill(b : BadOut166<Animal>) ~ Nil { b->Put(Cat->New("c"
      r'''d : Duo<Src<Animal>, Sink<Dog>> := Duo->New(Src->New(Dog->New("d"))<Dog>, Sink->New()<Animal>)<Src<Dog>, Sink<Animal>>;''',
      "Incompatible generic type arguments: 'Duo<Src<Animal>, Sink<Dog>>' and 'Duo<Src<Dog>, Sink<Animal>>'",
      "Incompatible generic type arguments: 'Duo<Src<Animal>, Sink<Dog>>' and 'Duo<Src<Dog>, Sink<Animal>>'"),
+    ('ar_plain_value_call_up',
+     r'''''',
+     r'''f : (Animal[]) ~ Int := \(Animal[]) ~ Int : (a) => a->Size(); f(Dog->New[1])->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
     ('ar_plain_value_call_lib',
      r'''''',
      r'''f : (String[]) ~ Int := \(String[]) ~ Int : (a) => a->Size(); f(IntRef->New[1])->PrintLine();''',
-     "Undefined function/method call: 'f(..)'",
-     "Undefined function/method call: 'f(..)'"),
+     "Cannot use an array of 'System.IntRef' as an array of 'System.String': an array holds the elements of one class, and through an array of 'System.String' another could be stored; copy the elements into an array of 'System.String'",
+     "Cannot use an array of 'System.IntRef' as an array of 'System.String': an array holds the elements of one class, and through an array of 'System.String' another could be stored; copy the elements into an array of 'System.String'"),
     ('er_fill',
      r'''class Mk382 { function : Fill<A, B>(v : Vector<A>, b : B) ~ Nil { v->AddBack(b); } }''',
      r'''v := Vector->New()<Dog>; Mk382->Fill(v, Cat->New("c")); v->Get(0)->Bark()->PrintLine();''',
@@ -38189,8 +38920,8 @@ class W6623<T : Aged & Named> { @v : T; New(v : T) { @v := v; } function : Take(
     ('sc_second_bound_array_not_array',
      r'''class M6625 { function : Take(a : Aged[]) ~ Int { return a->Size(); } function : Go<T : Named & Aged>(v : T[]) ~ Int { return Take(v); } }''',
      r'''"x"->PrintLine();''',
-     "Cannot use an array of 'Named' as an array of 'Aged': array elements are not checked at run time; use As(Aged[])",
-     "Cannot use an array of 'Named' as an array of 'Aged': array elements are not checked at run time; use As(Aged[])"),
+     "Cannot use an array of 'T' as an array of 'Aged': an array holds the elements of one class, and through an array of 'Aged' another could be stored; copy the elements into an array of 'Aged'",
+     "Cannot use an array of 'T' as an array of 'Aged': an array holds the elements of one class, and through an array of 'Aged' another could be stored; copy the elements into an array of 'Aged'"),
     ('sc_second_bound_generic_arg_invariant',
      r'''class M6626 { function : Take(c : Cell<Aged>) ~ Int { return 1; } function : Go<T : Named & Aged>(c : Cell<T>) ~ Int { return Take(c); } }''',
      r'''"x"->PrintLine();''',
@@ -39230,8 +39961,13 @@ class MkI956 from Mk956 { New() { Parent(); } method : public : Make<U>(x : U) ~
     ('ar_parent_array_for_child',
      r'''''',
      r'''PAr->One(PAr->Animals())->PrintLine();''',
-     "Cannot use an array of 'Animal' as an array of 'Dog': array elements are not checked at run time; use As(Dog[])",
-     "Cannot use an array of 'Animal' as an array of 'Dog': array elements are not checked at run time; use As(Dog[])"),
+     "Cannot use an array of 'Animal' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'",
+     "Cannot use an array of 'Animal' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'"),
+    ('ar_child_array_for_parent_ok',
+     r'''''',
+     r'''PAr->Up(PAr->Dogs())->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
     ('bv_bounded_param_under_out_narrower',
      r'''class Bs986 { New() {} method : virtual : public : Give() ~ Src<Dog>; }
 class Ch986<T : Animal> from Bs986 { @v : T; New(v : T) { Parent(); @v := v; } method : public : Give() ~ Src<T> { return Src->New(@v)<T>; } }''',
@@ -51294,6 +52030,895 @@ class OGc2433<T : Dog> from PMk { @v : T; New(v : T) { Parent(); @v := v; }
      r'''Q7x2665->New(Cat->New("k"))<Cat, Dog>->Go()->PrintLine();''',
      "Invalid cast between generics: 'U' and 'T'",
      "Invalid cast between generics: 'U' and 'T'"),
+    ('r26_repro_fill_through_parameter',
+     r'''class Q8a2666 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; Q8a2666->Fill(dogs); dogs[0]->Bark()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_parameter_class',
+     r'''class Q8a2667 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; Q8a2667->Count(dogs)->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_parameter_interface',
+     r'''class Q8a2668 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''ps := Person->New[1]; Q8a2668->Names(ps)->PrintLine();''',
+     "Cannot use an array of 'Person' as an array of 'Named': an array holds the elements of one class, and through an array of 'Named' another could be stored; copy the elements into an array of 'Named'",
+     "Cannot use an array of 'Person' as an array of 'Named': an array holds the elements of one class, and through an array of 'Named' another could be stored; copy the elements into an array of 'Named'"),
+    ('r26_parameter_base',
+     r'''class Q8a2669 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; Q8a2669->Bases(dogs)->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'System.Base': an array holds the elements of one class, and through an array of 'System.Base' another could be stored; copy the elements into an array of 'System.Base'",
+     "Cannot use an array of 'Dog' as an array of 'System.Base': an array holds the elements of one class, and through an array of 'System.Base' another could be stored; copy the elements into an array of 'System.Base'"),
+    ('r26_parameter_two_dimensions',
+     r'''class Q8a2670 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[2, 2]; Q8a2670->Grid(dogs)->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_parameter_new_inline',
+     r'''class Q8a2671 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''Q8a2671->Count(Dog->New[1])->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_parameter_call_result',
+     r'''class Q8a2672 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''Q8a2672->Count(Q8a2672->Dogs())->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_assign_declared',
+     r'''class Q8a2673 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; a : Animal[] := dogs; a->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_assign_later',
+     r'''class Q8a2674 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; a : Animal[]; a := dogs; a->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_assign_new_other_class',
+     r'''class Q8a2675 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''a : Animal[] := Dog->New[1]; a->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_assign_interface',
+     r'''class Q8a2676 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''ps := Person->New[1]; n : Named[] := ps; n->Size()->PrintLine();''',
+     "Cannot use an array of 'Person' as an array of 'Named': an array holds the elements of one class, and through an array of 'Named' another could be stored; copy the elements into an array of 'Named'",
+     "Cannot use an array of 'Person' as an array of 'Named': an array holds the elements of one class, and through an array of 'Named' another could be stored; copy the elements into an array of 'Named'"),
+    ('r26_assign_base',
+     r'''class Q8a2677 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; b : Base[] := dogs; b->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'System.Base': an array holds the elements of one class, and through an array of 'System.Base' another could be stored; copy the elements into an array of 'System.Base'",
+     "Cannot use an array of 'Dog' as an array of 'System.Base': an array holds the elements of one class, and through an array of 'System.Base' another could be stored; copy the elements into an array of 'System.Base'"),
+    ('r26_assign_two_dimensions',
+     r'''class Q8a2678 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[2, 2]; a : Animal[,] := dogs; "x"->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_assign_narrowing',
+     r'''class Q8a2679 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''as := Animal->New[1]; d : Dog[] := as; d->Size()->PrintLine();''',
+     "Cannot use an array of 'Animal' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'",
+     "Cannot use an array of 'Animal' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'"),
+    ('r26_field',
+     r'''class Q8a2680 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+  method : public : SetField(d : Dog[]) ~ Nil { @fa := d; }
+}''',
+     r'''Q8a2680->New()->SetField(Dog->New[1]); "x"->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_static_field',
+     r'''class Q8a2681 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+  method : public : SetStatic(d : Dog[]) ~ Nil { @sa := d; }
+}''',
+     r'''Q8a2681->New()->SetStatic(Dog->New[1]); "x"->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_field_interface',
+     r'''class Q8a2682 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+  method : public : SetNamed(p : Person[]) ~ Nil { @fn := p; }
+}''',
+     r'''Q8a2682->New()->SetNamed(Person->New[1]); "x"->PrintLine();''',
+     "Cannot use an array of 'Person' as an array of 'Named': an array holds the elements of one class, and through an array of 'Named' another could be stored; copy the elements into an array of 'Named'",
+     "Cannot use an array of 'Person' as an array of 'Named': an array holds the elements of one class, and through an array of 'Named' another could be stored; copy the elements into an array of 'Named'"),
+    ('r26_return_variable',
+     r'''class Q8a2683 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : RetWide() ~ Animal[] { d := Dog->New[2]; return d; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''Q8a2683->RetWide()->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_return_call',
+     r'''class Q8a2684 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : RetWideCall() ~ Animal[] { return Dogs(); }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''Q8a2684->RetWideCall()->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_return_interface',
+     r'''class Q8a2685 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : RetNamed() ~ Named[] { p := Person->New[1]; return p; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''Q8a2685->RetNamed()->Size()->PrintLine();''',
+     "Cannot use an array of 'Person' as an array of 'Named': an array holds the elements of one class, and through an array of 'Named' another could be stored; copy the elements into an array of 'Named'",
+     "Cannot use an array of 'Person' as an array of 'Named': an array holds the elements of one class, and through an array of 'Named' another could be stored; copy the elements into an array of 'Named'"),
+    ('r26_ternary_result',
+     r'''class Q8a2686 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; as := Animal->New[1]; a : Animal[] := dogs->Size() > 0 ? dogs : as; a->Size()->PrintLine();''',
+     "Cannot use an array of 'Animal' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'",
+     "Cannot use an array of 'Animal' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'"),
+    ('r26_ternary_both_narrow',
+     r'''class Q8a2687 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; a : Animal[] := dogs->Size() > 0 ? dogs : dogs; a->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_generic_method_mixed',
+     r'''class Q8a2689 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; Q8a2689->Gen(dogs, Cat->New("c"))->PrintLine();''',
+     "Type parameter 'T' is bound to both 'Dog' and 'Cat'",
+     "Type parameter 'T' is bound to both 'Dog' and 'Cat'"),
+    ('r26_generic_class_substituted',
+     r'''class Q8g2690<T> { New() {} method : public : Take(a : T[]) ~ Int { return a->Size(); } }''',
+     r'''g := Q8g2690->New()<Animal>; g->Take(Dog->New[1])->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_generic_class_bounded_substituted',
+     r'''class Q8g2691<T : Animal> { New() {} method : public : Take(a : T[]) ~ Int { return a->Size(); } }''',
+     r'''g := Q8g2691->New()<Animal>; g->Take(Dog->New[1])->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_generic_argument_array',
+     r'''class Q8a2692 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''c := Cell->New(Dog->New[1])<Animal[]>; "x"->PrintLine();''',
+     "A type argument cannot be an array type ('Animal[]'); hold the array in a class, or use a jagged array",
+     "A type argument cannot be an array type ('Animal[]'); hold the array in a class, or use a jagged array"),
+    ('r26_function_type_parameter',
+     r'''class Q8a2693 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}
+class Q8f2693 { function : Run(f : (Animal[]) ~ Int, a : Animal[]) ~ Int { return f(a); } function : D(d : Dog[]) ~ Int { return d->Size(); } }''',
+     r'''f : (Animal[]) ~ Int := Q8f2693->D(Dog[]) ~ Int; "x"->PrintLine();''',
+     'Invalid function type: expected (Animal[]) ~ Int, found (Dog[]) ~ Int',
+     'Invalid function type: expected (Animal[]) ~ Int, found (Dog[]) ~ Int'),
+    ('r26_function_type_return',
+     r'''class Q8a2694 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''f : () ~ Animal[] := Q8a2694->Dogs() ~ Dog[]; "x"->PrintLine();''',
+     'Invalid function type: expected () ~ Animal[], found () ~ Dog[]',
+     'Invalid function type: expected () ~ Animal[], found () ~ Dog[]'),
+    ('r26_override_return_array',
+     r'''class Q8v2695 { New() {} method : virtual : public : Get() ~ Animal[]; }
+class Q8w2695 from Q8v2695 { New() { Parent(); } method : public : Get() ~ Dog[] { return Dog->New[1]; } }''',
+     r'''"x"->PrintLine();''',
+     "A method returns what the virtual method it implements does: 'method : public : Q8w2695->Get() ~ Dog[]' implements 'method : public : Q8v2695->Get() ~ Animal[]'",
+     "A method returns what the virtual method it implements does: 'method : public : Q8w2695->Get() ~ Dog[]' implements 'method : public : Q8v2695->Get() ~ Animal[]'"),
+    ('r26_literal_element_does_not_fit',
+     r'''class Q8a2703 { @fa : Animal[]; @sa : static : Animal[]; @fn : Named[];
+  New() {}
+  function : Fill(animals : Animal[]) ~ Nil { animals[0] := Cat->New("cat"); }
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Bases(bs : Base[]) ~ Int { return bs->Size(); }
+  function : Grid(g : Animal[,]) ~ Int { return 2; }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Over(a : Animal[], n : Int) ~ String { return "animals"; }
+  function : Over(d : Dog[], n : Float) ~ String { return "dogs"; }
+  function : Gen<T>(a : T[], b : T) ~ Int { return a->Size(); }
+  function : GenB<T : Animal>(a : T[]) ~ Int { return a->Size(); }
+}''',
+     r'''a : Dog[] := [Dog->New("d"), Cat->New("c")]; a->Size()->PrintLine();''',
+     "Cannot use an array of 'System.Base' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'",
+     "Cannot use an array of 'System.Base' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'"),
+    ('r26_ternary_narrow',
+     r'''class Q9a2712 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; as := Animal->New[1]; d : Dog[] := dogs->Size() > 0 ? dogs : as; d->Size()->PrintLine();''',
+     "Cannot use an array of 'Animal' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'",
+     "Cannot use an array of 'Animal' as an array of 'Dog': an array holds the elements of one class, and through an array of 'Dog' another could be stored; copy the elements into an array of 'Dog'"),
+    ('r26_ternary_wide_first',
+     r'''class Q9a2713 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; as := Animal->New[1]; d := dogs->Size() > 0 ? as : dogs; d->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_strings_for_compare',
+     r'''class Q9a2718 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''s := String->New[2]; Q9a2718->Cmp(s)->PrintLine();''',
+     "Cannot use an array of 'System.String' as an array of 'System.Compare': an array holds the elements of one class, and through an array of 'System.Compare' another could be stored; copy the elements into an array of 'System.Compare'",
+     "Cannot use an array of 'System.String' as an array of 'System.Compare': an array holds the elements of one class, and through an array of 'System.Compare' another could be stored; copy the elements into an array of 'System.Compare'"),
+    ('r26_strings_for_base',
+     r'''class Q9a2719 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''s := String->New[2]; Q9a2719->Bs(s)->PrintLine();''',
+     "Cannot use an array of 'System.String' as an array of 'System.Base': an array holds the elements of one class, and through an array of 'System.Base' another could be stored; copy the elements into an array of 'System.Base'",
+     "Cannot use an array of 'System.String' as an array of 'System.Base': an array holds the elements of one class, and through an array of 'System.Base' another could be stored; copy the elements into an array of 'System.Base'"),
+    ('r26_literal_held_first_then_passed',
+     r'''class Q9a2723 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''x := [Dog->New("d"), Dog->New("e")]; Q9a2723->Count(x)->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_literal_of_arrays_element',
+     r'''class Q9a2724 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; a : Animal[] := [dogs][0]; a->Size()->PrintLine();''',
+     'Dimension size mismatch',
+     'Dimension size mismatch'),
+    ('r26_literal_wrong_element_argument',
+     r'''class Q9a2727 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''Q9a2727->Count([Dog->New("d"), "s"])->PrintLine();''',
+     "Cannot use an array of 'System.Base' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'System.Base' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_param_T_array_from_bound',
+     r'''class Q9t2730<T : Animal> { @a : T[]; New(a : T[]) { @a := a; } method : public : Wide() ~ Animal[] { return @a; } }''',
+     r'''Q9t2730->New(Dog->New[1])<Dog>->Wide()->Size()->PrintLine();''',
+     "Cannot use an array of 'T' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'T' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_param_T_array_to_T',
+     r'''class Q9t2731<T : Animal> { @a : T[]; New() {} method : public : Set(a : Animal[]) ~ Nil { @a := a; } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generic: 'T[]' and class/enum 'Animal[]'",
+     "Invalid cast between generic: 'T[]' and class/enum 'Animal[]'"),
+    ('r26_param_T_array_result_wide',
+     r'''class Q9t2733<T : Animal> { @a : T[]; New(a : T[]) { @a := a; } method : public : Get() ~ T[] { return @a; } }''',
+     r'''d : Animal[] := Q9t2733->New(Dog->New[1])<Dog>->Get(); d->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_param_unbounded_T_array_to_base',
+     r'''class Q9u2734<T> { @a : T[]; New(a : T[]) { @a := a; } method : public : Wide() ~ Base[] { return @a; } }''',
+     r'''"x"->PrintLine();''',
+     "Cannot use an array of 'T' as an array of 'System.Base': an array holds the elements of one class, and through an array of 'System.Base' another could be stored; copy the elements into an array of 'System.Base'",
+     "Cannot use an array of 'T' as an array of 'System.Base': an array holds the elements of one class, and through an array of 'System.Base' another could be stored; copy the elements into an array of 'System.Base'"),
+    ('r26_method_T_array_wide',
+     r'''class Q9m2735 { function : W<T : Animal>(a : T[]) ~ Animal[] { return a; } }''',
+     r'''Q9m2735->W(Dog->New[1])->Size()->PrintLine();''',
+     "Cannot use an array of 'T' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'T' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_select_assign',
+     r'''class Q9a2738 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''dogs := Dog->New[1]; a : Animal[]; n := 1; select(n) { label 1 { a := dogs; } }; a->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_named_argument',
+     r'''class Q9a2739 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''Q9a2739->Count(animals : Dog->New[1])->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_optional_default_path',
+     r'''class Q9o2740 { function : C(a : Animal[], n : Int := 2) ~ Int { return n; } }''',
+     r'''Q9o2740->C(Dog->New[1])->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_constructor_argument',
+     r'''class Q9c2741 { @a : Animal[]; New(a : Animal[]) { @a := a; } }''',
+     r'''Q9c2741->New(Dog->New[1]); "x"->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_function_value_argument',
+     r'''class Q9a2745 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''f : (Animal[]) ~ Int := Q9a2745->Count(Animal[]) ~ Int; f(Dog->New[1])->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_explicit_cast_assigned_other',
+     r'''class Q9a2747 {
+  function : Count(animals : Animal[]) ~ Int { return animals->Size(); }
+  function : Names(ns : Named[]) ~ Int { return ns->Size(); }
+  function : Dogs() ~ Dog[] { return Dog->New[2]; }
+  function : Cmp(c : Compare[]) ~ Int { return c->Size(); }
+  function : Bs(c : Base[]) ~ Int { return c->Size(); }
+  function : Strs(c : String[]) ~ Int { return c->Size(); }
+}''',
+     r'''as := Animal->New[1]; d : Dog[] := as->As(Cat[]); d->Size()->PrintLine();''',
+     "Invalid cast between classes: 'Dog' and 'Cat'",
+     "Invalid cast between classes: 'Dog' and 'Cat'"),
+    ('r26_tp_two_parameters_mixed',
+     r'''class Q9w2750<A, B> { @a : A[]; @b : B[]; New() {} method : public : Mix() ~ Nil { @a := @b; } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generics: 'A' and 'B'",
+     "Invalid cast between generics: 'A' and 'B'"),
+    ('r26_tp_method_to_class_parameter',
+     r'''class Q9y2751<T> { @a : T[]; New() {} method : public : Put<U>(u : U[]) ~ Nil { @a := u; } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generics: 'T' and 'U'",
+     "Invalid cast between generics: 'T' and 'U'"),
+    ('r26_tp_bound_array_into_T',
+     r'''class Q9z2752<T : Animal> { @a : T[]; New() {} method : public : Put() ~ Nil { @a := Dog->New[1]; } }''',
+     r'''"x"->PrintLine();''',
+     "Invalid cast between generic: 'T[]' and class/enum 'Dog[]'",
+     "Invalid cast between generic: 'T[]' and class/enum 'Dog[]'"),
+    ('r26_tp_lib_vector_array_wide',
+     r'''''',
+     r'''v := Vector->New()<Dog>; v->AddBack(Dog->New("a")); d : Animal[] := v->ToArray(); d->Size()->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r26_copy_mixed_classes',
+     r'''''',
+     r'''src := P9Src->Dogs(); dst := Animal->New[2]; Runtime->Copy(dst, 0, src, 0, 2)->PrintLine();''',
+     "Undefined function/method call: 'Copy(..)'",
+     "Undefined function/method call: 'Copy(..)'"),
+    ('r26_copy_into_base_from_strings',
+     r'''''',
+     r'''src := ["x", "y"]; dst := Base->New[2]; Runtime->Copy(dst, 0, src, 0, 2)->PrintLine();''',
+     "Undefined function/method call: 'Copy(..)'",
+     "Undefined function/method call: 'Copy(..)'"),
+    ('r26_held_base_not_fresh',
+     r'''''',
+     r'''b := Base->New[2]; d : P9Dog[] := b; d->Size()->PrintLine();''',
+     "Cannot use an array of 'System.Base' as an array of 'P9Dog': an array holds the elements of one class, and through an array of 'P9Dog' another could be stored; copy the elements into an array of 'P9Dog'",
+     "Cannot use an array of 'System.Base' as an array of 'P9Dog': an array holds the elements of one class, and through an array of 'P9Dog' another could be stored; copy the elements into an array of 'P9Dog'"),
+    ('r26_fresh_other_class_not_base',
+     r'''''',
+     r'''d : P9Mam[] := P9Dog->New[2]; d->Size()->PrintLine();''',
+     "Cannot use an array of 'P9Dog' as an array of 'P9Mam': an array holds the elements of one class, and through an array of 'P9Mam' another could be stored; copy the elements into an array of 'P9Mam'",
+     "Cannot use an array of 'P9Dog' as an array of 'P9Mam': an array holds the elements of one class, and through an array of 'P9Mam' another could be stored; copy the elements into an array of 'P9Mam'"),
+    ('r26_function_value_array_message',
+     r'''''',
+     r'''f : (Animal[]) ~ Int := \(Animal[]) ~ Int : (a) => a->Size(); f(Dog->New[1])->PrintLine();''',
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'",
+     "Cannot use an array of 'Dog' as an array of 'Animal': an array holds the elements of one class, and through an array of 'Animal' another could be stored; copy the elements into an array of 'Animal'"),
+    ('r27_written_T_other_var',
+     r'''class Q7d2806 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2806->Id(dogs[0])<P9Mam>->Milk()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'P9Mam' to 'P9Dog': 'Id' returns 'P9Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'P9Mam' to 'P9Dog': 'Id' returns 'P9Dog', as its arguments say"),
+    ('r27_written_T_other_call',
+     r'''class Q7d2809 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2809->Id(P9Src->Dogs()[0])<P9Mam>->Milk()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'P9Mam' to 'P9Dog': 'Id' returns 'P9Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'P9Mam' to 'P9Dog': 'Id' returns 'P9Dog', as its arguments say"),
+    ('r27_written_T_other_lit',
+     r'''class Q7d2812 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2812->Id([one, one][1])<P9Mam>->Milk()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'P9Mam' to 'P9Dog': 'Id' returns 'P9Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'P9Mam' to 'P9Dog': 'Id' returns 'P9Dog', as its arguments say"),
+    ('r27_written_T_other_grid',
+     r'''class Q7d2815 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2815->Id(g[1,0])<P9Mam>->Milk()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'P9Mam' to 'P9Dog': 'Id' returns 'P9Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'P9Mam' to 'P9Dog': 'Id' returns 'P9Dog', as its arguments say"),
+    ('r27_infer_T_element_for_array',
+     r'''class Q7d2817 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2817->Arr(dogs[0])->PrintLine();''',
+     "Type parameter 'T': the argument has fewer array dimensions than the parameter",
+     "Type parameter 'T': the argument has fewer array dimensions than the parameter"),
+    ('r27_return_element_for_array',
+     r'''class Q7f2829 { function : R() ~ P9Dog[] { return P9Src->Dogs()[0]; } }''',
+     r'''"x"->PrintLine();''',
+     'Dimension size mismatch',
+     'Dimension size mismatch'),
+    ('r27_return_array_for_element',
+     r'''class Q7f2830 { function : R() ~ P9Dog { return P9Src->Dogs(); } }''',
+     r'''"x"->PrintLine();''',
+     'Dimension size mismatch',
+     'Dimension size mismatch'),
+    ('r27_element_where_array_wanted',
+     r'''class Q7b2836 { function : F(a : Animal[]) ~ String { return "array"; } function : G(a : P9Dog[]) ~ String { return "array"; } function : I(a : Int[]) ~ String { return "array"; } function : I(a : Int) ~ String { return "one"; } function : I(a : Float) ~ String { return "float"; } }''',
+     r'''dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7b2836->G(dogs[0])->PrintLine();''',
+     "Undefined function/method call: 'G(..)'",
+     "Undefined function/method call: 'G(..)'"),
+    ('r27_array_where_element_wanted',
+     r'''class Q7a2837 { function : Pick(n : Int, a : Animal) ~ String { return "animal"; } function : Pick(n : Int, m : P9Mam) ~ String { return "mammal"; } function : Solo(a : Animal) ~ String { return "animal"; } function : Solo(m : P9Mam) ~ String { return "mammal"; } }''',
+     r'''dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7a2837->Solo(dogs)->PrintLine();''',
+     "Undefined function/method call: 'Solo(..)'",
+     "Undefined function/method call: 'Solo(..)'"),
+    ('r27_written_T_other_local',
+     r'''class Q7d2839 { function : Id<T>(x : T) ~ T { return x; } function : Two<T>(x : T, y : T) ~ T { return y; } function : B<T : P9Mam>(x : T) ~ String { return x->Milk(); } function : Arr<T>(x : T[]) ~ Int { return x->Size(); } }''',
+     r'''dogs := P9Src->Dogs(); one := dogs[0]; g := P9Dog->New[2,2]; g[1,0] := one; Q7d2839->Id(one)<P9Mam>->Milk()->PrintLine();''',
+     "Invalid generic to concrete type mismatch 'P9Mam' to 'P9Dog': 'Id' returns 'P9Dog', as its arguments say",
+     "Invalid generic to concrete type mismatch 'P9Mam' to 'P9Dog': 'Id' returns 'P9Dog', as its arguments say"),
+    ('r27_m_store_array_in_element',
+     r'''''',
+     r'''d := P9Dog->New[2]; d[0] := P9Src->Dogs(); "x"->PrintLine();''',
+     'Dimension size mismatch',
+     'Dimension size mismatch'),
+    ('r27_m_store_element_in_array_var',
+     r'''''',
+     r'''d : P9Dog[] := P9Src->Dogs()[0]; "x"->PrintLine();''',
+     'Dimension size mismatch',
+     'Dimension size mismatch'),
+    ('r27_m_store_int_element_in_array_var',
+     r'''''',
+     r'''d : Int[] := P9Src->Ints()[0]; "x"->PrintLine();''',
+     'Dimension size mismatch',
+     'Dimension size mismatch'),
+    ('r27_m_store_int_array_in_int',
+     r'''''',
+     r'''d : Int := P9Src->Ints(); "x"->PrintLine();''',
+     'Dimension size mismatch',
+     'Dimension size mismatch'),
+    ('r27_m_var_element_in_array_var',
+     r'''''',
+     r'''a := P9Src->Ints(); d : Int[] := a[0]; "x"->PrintLine();''',
+     'Dimension size mismatch',
+     'Dimension size mismatch'),
+    ('r27_m_condition_array',
+     r'''''',
+     r'''b := Bool->New[1]; if(b) { "yes"->PrintLine(); };''',
+     'Expected Bool expression',
+     'Expected Bool expression'),
+    ('r27_m_ternary_array_and_element',
+     r'''''',
+     r'''d := P9Src->Dogs(); x := true ? d : d[0]; "x"->PrintLine();''',
+     "'?' invalid type mismatch",
+     "'?' invalid type mismatch"),
+    ('r27_m_index_by_array',
+     r'''''',
+     r'''i := Int->New[1]; d := P9Src->Dogs(); d[i]->Name()->PrintLine();''',
+     'An array is not an index: expected a Byte, Char, Int or Enum value',
+     'An array is not an index: expected a Byte, Char, Int or Enum value'),
+    ('r27_m_return_int_element_for_array',
+     r'''class Q7r2858 { function : R() ~ Int[] { return P9Src->Ints()[0]; } }''',
+     r'''"x"->PrintLine();''',
+     'Dimension size mismatch',
+     'Dimension size mismatch'),
+    ('r27_m_return_var_element_for_array',
+     r'''class Q7r2859 { function : R() ~ P9Dog[] { d := P9Src->Dogs(); return d[0]; } }''',
+     r'''"x"->PrintLine();''',
+     'Dimension size mismatch',
+     'Dimension size mismatch'),
+    ('r28_narrow_result',
+     r'''class Q8h2867 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2867<T : Animal> { New() {} method : public : Narrow(f : () ~ Animal) ~ () ~ T { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '() ~ T' and '() ~ Animal'",
+     "Incompatible generic type arguments: '() ~ T' and '() ~ Animal'"),
+    ('r28_narrow_result_local',
+     r'''class Q8h2868 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2868<T : Animal> { New() {} method : public : Narrow(f : () ~ Animal) ~ Nil { w : () ~ T := f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '() ~ T' and '() ~ Animal'",
+     "Incompatible generic type arguments: '() ~ T' and '() ~ Animal'"),
+    ('r28_parameter_widens',
+     r'''class Q8h2870 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2870<T : Animal> { New() {} method : public : Take(f : (T) ~ Nil) ~ (Animal) ~ Nil { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '(Animal) ~ Nil' and '(T) ~ Nil'",
+     "Incompatible generic type arguments: '(Animal) ~ Nil' and '(T) ~ Nil'"),
+    ('r28_both_parts_wrong',
+     r'''class Q8h2872 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2872<T : Animal> { New() {} method : public : Both(f : (T) ~ T) ~ (Animal) ~ Animal { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '(Animal) ~ Animal' and '(T) ~ T'",
+     "Incompatible generic type arguments: '(Animal) ~ Animal' and '(T) ~ T'"),
+    ('r28_nested_result_wrong',
+     r'''class Q8h2874 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2874<T : Animal> { New() {} method : public : N(f : () ~ () ~ Animal) ~ () ~ () ~ T { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '() ~ () ~ T' and '() ~ () ~ Animal'",
+     "Incompatible generic type arguments: '() ~ () ~ T' and '() ~ () ~ Animal'"),
+    ('r28_nested_parameter_twice_wrong',
+     r'''class Q8h2876 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2876<T : Animal> { New() {} method : public : N(f : ((Animal) ~ Nil) ~ Nil) ~ ((T) ~ Nil) ~ Nil { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '((T) ~ Nil) ~ Nil' and '((Animal) ~ Nil) ~ Nil'",
+     "Incompatible generic type arguments: '((T) ~ Nil) ~ Nil' and '((Animal) ~ Nil) ~ Nil'"),
+    ('r28_nested_parameter_result_wrong',
+     r'''class Q8h2878 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2878<T : Animal> { New() {} method : public : N(f : (() ~ T) ~ Nil) ~ (() ~ Animal) ~ Nil { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '(() ~ Animal) ~ Nil' and '(() ~ T) ~ Nil'",
+     "Incompatible generic type arguments: '(() ~ Animal) ~ Nil' and '(() ~ T) ~ Nil'"),
+    ('r28_unbounded',
+     r'''class Q8h2880 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2880<T> { New() {} method : public : Widen(f : () ~ T) ~ () ~ Animal { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '() ~ Animal' and '() ~ T'",
+     "Incompatible generic type arguments: '() ~ Animal' and '() ~ T'"),
+    ('r28_unrelated_bound',
+     r'''class Q8h2882 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2882<T : Named> { New() {} method : public : Widen(f : () ~ T) ~ () ~ Animal { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '() ~ Animal' and '() ~ T'",
+     "Incompatible generic type arguments: '() ~ Animal' and '() ~ T'"),
+    ('r28_bound_child_wrong',
+     r'''class Q8h2885 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2885<T : Animal> { New() {} method : public : Widen(f : () ~ T) ~ () ~ Dog { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '() ~ Dog' and '() ~ T'",
+     "Incompatible generic type arguments: '() ~ Dog' and '() ~ T'"),
+    ('r28_two_parameters',
+     r'''class Q8h2886 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2886<A : Animal, B : Animal> { New() {} method : public : W(f : () ~ A) ~ () ~ B { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '() ~ B' and '() ~ A'",
+     "Incompatible generic type arguments: '() ~ B' and '() ~ A'"),
+    ('r28_array_result',
+     r'''class Q8h2887 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2887<T : Animal> { New() {} method : public : Widen(f : () ~ T[]) ~ () ~ Animal[] { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '() ~ Animal[]' and '() ~ T[]'",
+     "Incompatible generic type arguments: '() ~ Animal[]' and '() ~ T[]'"),
+    ('r28_inside_generic_argument',
+     r'''class Q8h2888 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8g2888<T : Animal> { New() {} method : public : Widen(f : Cell<() ~ T>) ~ Cell<() ~ Animal> { return f; } }''',
+     r'''"x"->PrintLine();''',
+     'Generic cannot be a basic type',
+     'Generic cannot be a basic type'),
+    ('r28_method_T_wrong',
+     r'''class Q8h2890 { function : MkDog() ~ Dog { return Dog->New("d"); } function : Eat(a : Animal) ~ Nil { a->Name()->PrintLine(); } function : EatDog(d : Dog) ~ Nil { d->Bark()->PrintLine(); } function : MkAnimal() ~ Animal { return Cat->New("c"); } }
+class Q8m2890 { function : Narrow<T : Animal>(f : () ~ Animal) ~ () ~ T { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '() ~ T' and '() ~ Animal'",
+     "Incompatible generic type arguments: '() ~ T' and '() ~ Animal'"),
+    ('r28_second_bound_parameter_wrong',
+     r'''class Q8k2893 from Animal implements Named { New() { Parent("k"); } method : public : Label() ~ String { return "lab"; } function : Mk() ~ Q8k2893 { return Q8k2893->New(); } function : Lab(n : Named) ~ Nil { n->Label()->PrintLine(); } }
+class Q8g2893<T : Animal & Named> { New() {} method : public : P(f : (T) ~ Nil) ~ (Named) ~ Nil { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '(Named) ~ Nil' and '(T) ~ Nil'",
+     "Incompatible generic type arguments: '(Named) ~ Nil' and '(T) ~ Nil'"),
+    ('r28_unbounded_base_wrong',
+     r'''class Q8g2895<T> { New() {} method : public : Narrow(f : () ~ Base) ~ () ~ T { return f; } }''',
+     r'''"x"->PrintLine();''',
+     "Incompatible generic type arguments: '() ~ T' and '() ~ System.Base'",
+     "Incompatible generic type arguments: '() ~ T' and '() ~ System.Base'"),
 ]
 
 PASS = "PASS: generic types keep their rules, from source and from a library (%d valid cases at four optimization levels in three modes, %d refusals)" % (len(VALID), len(REFUSED))

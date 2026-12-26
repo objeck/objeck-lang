@@ -8722,7 +8722,7 @@ Runtime->Raise(ParseError->New("row 12: expected a number"));
 		}
 
 		#~
-		Copies data between two Base arrays
+		Copies data between two arrays of one class
 		@param dest destination array
 		@param dest_offset destination array copy offset
 		@param src source array
@@ -8730,20 +8730,7 @@ Runtime->Raise(ParseError->New("row 12: expected a number"));
 		@param len number of values to copy
 		@return true if successful, false otherwise
 		~#
-		function : Copy(dest : Base[], dest_offset : Int, src : Base[], src_offset : Int, len : Int) ~ Bool {
-			CPY_INT_ARY;
-		}
-
-		#~
-		Copies data between two Compare arrays
-		@param dest destination array
-		@param dest_offset destination array copy offset
-		@param src source array
-		@param src_offset source array copy offset
-		@param len number of values to copy
-		@return true if successful, false otherwise
-		~#
-		function : Copy(dest : Compare[], dest_offset : Int, src : Compare[], src_offset : Int, len : Int) ~ Bool {
+		function : Copy<T>(dest : T[], dest_offset : Int, src : T[], src_offset : Int, len : Int) ~ Bool {
 			CPY_INT_ARY;
 		}
 
@@ -11783,7 +11770,8 @@ bundle System.IO.Filesystem {
 				buffer := Char->New[len + 1];
 				input := FileReader->New(name);
 				if(input->IsOpen()) {
-					input->ReadBuffer(0, len, buffer);
+					# the count read, not the first zero, says where the text ends
+					count := input->ReadBuffer(0, len, buffer);
 					# part of a file is not the file
 					read_all := input->IsOK();
 					input->Close();
@@ -11791,7 +11779,11 @@ bundle System.IO.Filesystem {
 						return Nil;
 					};
 
-					return String->New(buffer);
+					if(count < 0) {
+						return Nil;
+					};
+
+					return String->New(buffer, 0, count);
 				};
 			};
 
@@ -12120,7 +12112,8 @@ bundle System.IO.Filesystem {
 				buffer := Char->New[len + 1];
 				input := FileReader->New(name);
 				if(input->IsOpen()) {
-					input->ReadBuffer(0, len, buffer);
+					# the count read, not the first zero, says where the text ends
+					count := input->ReadBuffer(0, len, buffer);
 					# part of a file is not the file
 					read_all := input->IsOK();
 					input->Close();
@@ -12128,7 +12121,11 @@ bundle System.IO.Filesystem {
 						return Nil;
 					};
 
-					return String->New(buffer);
+					if(count < 0) {
+						return Nil;
+					};
+
+					return String->New(buffer, 0, count);
 				};
 			};
 

@@ -1758,16 +1758,21 @@ class AiHubClient {
 		# --- a write that stores only part of the text does not replace a file ---
 		whole := "{$root}/whole.txt";
 		Write(whole, "good");
-		# a file write stops at a NUL, as a full disk stops one, and reports nothing
+		# half of a surrogate pair cannot be stored as written, so the file written does
+		# not read back as the text, as after a write a full disk cut short
 		part := "0123";
-		part->Append('\0');
+		part->Append(0xD800->As(Char));
 		part->Append("456");
-		Check("whole: a write that stores part is reported", <>HubClient->WriteText(whole, part));
+		Check("whole: a write that does not read back whole is reported", <>HubClient->WriteText(whole, part));
 		nothing := "";
-		nothing->Append('\0');
-		nothing->Append('x');
-		Check("whole: so is one that stores nothing", <>HubClient->WriteText(whole, nothing));
+		nothing->Append(0xD800->As(Char));
+		Check("whole: so is one of nothing that can be stored", <>HubClient->WriteText(whole, nothing));
 		Check("whole: the file keeps what it had", Holds(whole, "good"));
+		# a zero is text like any other
+		zero := "n";
+		zero->Append('\0');
+		zero->Append("w");
+		Check("whole: a text that holds a zero is stored whole", HubClient->WriteText(whole, zero) & Holds(whole, zero));
 		Check("whole: a whole write replaces it", HubClient->WriteText(whole, "new") & Holds(whole, "new"));
 	}
 

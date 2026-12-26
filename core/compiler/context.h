@@ -1206,6 +1206,8 @@ std::vector<std::wstring> alt_error_method_names;
   std::wstring ParameterNames(Method* method);
   bool BindNamedArguments(Class* klass, MethodCall* method_call);
   void AnalyzeArrayClassCast(Type* left, Type* right, Expression* expression, const int depth);
+  std::wstring ArrayElementMessage(const std::wstring& from_name, const std::wstring& to_name);
+  bool ArrayLiteralFits(Expression* expression, const std::wstring& to_name, const int depth);
   void AnalyzeMethods(Class* klass, const int depth);
   bool AnalyzeVirtualMethods(Class* impl_class, Class* lib_parent, const int depth);
   bool AnalyzeVirtualMethods(Class* impl_class, LibraryClass* lib_parent, const int depth);

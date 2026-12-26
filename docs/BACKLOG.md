@@ -8,7 +8,6 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | What a user sees | Workaround |
 |---|---|---|
-| **Severe. Decided: this becomes a compile error.** A `Dog[]` can be passed as an `Animal[]` and a `Cat` stored in it | The `Cat` is then used as a `Dog`: it runs `Dog` methods and its memory is read as a `Dog`'s, with no error | Copy into an `Animal[]` first |
 | Types are identified by name in parts of the generics code | Look-alike names are refused (a class named like another class's type parameter) | Rename one |
 | Two candidates from different type bounds, neither closer, are picked by bound order | The other method than expected may run | Write the argument's type with `->As(...)` |
 | A lambda without a written type on a value with several bounds uses the first bound | A compile error for a method of another bound | Write the lambda's type |
@@ -22,6 +21,17 @@ goes on. Remove an entry in the change that fixes it.
 | A map literal's error for an indexed element names the array instead | Confusing message | |
 | A written type such as `Pick(1)<Dog>` does not choose between overloads that return `Cell[]` | Compile error | Write the argument's exact type |
 | A named call that fits no overload says it is ambiguous | Confusing message | |
+| `Pick<T>(T, T)` wins over `Pick(Animal, Animal)` for two type parameters with the same bound, then fails "Invalid cast between generics" | Compile error | Cast the arguments to the bound |
+| Two child overloads that tie, beside a library parent's, can run the parent's less specific method | Wrong overload, in a contrived hierarchy | Cast an argument |
+| A written type does not choose between named calls whose argument orders differ | Compile error | Pass the arguments by position |
+| An explicit cast of a generic object is not checked for its type arguments: a `Cell<Dog>` passes as a `Cell<Cat>` | A `Dog` is later used as a `Cat`. A run-time check is being built for this release | Do not cast to a different type argument |
+| `Runtime->Copy` between arrays of different classes reports "Undefined function/method call" | Unclear message | Copy arrays of one class |
+| An array that fits no overload reports "Undefined function/method call" from source, but the array message from a library | Unclear message | |
+| A new `Base->New[n]` is refused where a `Dog[]` is wanted when passed through a function value, or to `Runtime->Copy` | Compile error | Write `Dog->New[n]` |
+| `box->Items()[0]->Age()` fails when `Age` comes from the second bound of `T` | Compile error | Store the element in a `T` local first |
+| With a `T : Dog` argument, `Pick(Mammal)` and `Pick(Animal)` are not ranked | Compile error | Cast the argument |
+| A named call counts an overload that its generic bound rules out | Compile error, "more than one overload" | Pass the arguments by position |
+| An override `Pick<T>(x : T, y : T)` of `Pick(Base, Base)` is accepted, though a virtual call can pass two different classes | The method cannot rely on both being one class | |
 
 ## Characters and saved data
 
@@ -33,3 +43,8 @@ goes on. Remove an entry in the change that fixes it.
 | Data saved by 2026.12.0 or earlier does not say which platform wrote it | Old Linux data with a character past U+FFFF reads one character short on Windows | Save it again |
 | Bytes that are not UTF-8 convert differently per platform | Linux and macOS drop the stretch; Windows substitutes a character | Keep binary data in `Byte[]` |
 | A `String` over half a surrogate pair, its other half in spare room, saved on Windows and read elsewhere | The `String` gains the whole character | None needed in practice |
+| `ReadLine` on files, sockets and pipes stops at a zero byte (`ReadFile` does not) | The rest of that line is lost | Read bytes with `ReadBuffer` |
+| On Linux and macOS, a `String` built from surrogate halves can match a `select` label it does not equal | Wrong arm, needs halves appended by hand | |
+| The console test captures output through pipes, so the Windows terminal path is not checked | Nothing visible | |
+| A `String` saved by an older release comes back with its text but not its spare capacity | Slightly slower appends | |
+| The test of copying between object arrays checks only one copied element | Nothing visible | |
