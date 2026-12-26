@@ -518,7 +518,7 @@ namespace Runtime {
     void ProcessJumpTable(StackInstr* instr);
     void EmitJitSafePoint();
     void EmitWriteBarrier(Register holder);
-    long EmitNewObjectInline(StackClass* cls, RegisterHolder* result = nullptr);
+    long EmitNewObjectInline(StackClass* cls, RegisterHolder* result, StackInstr* instr);
     void ProcessFloatToInt(StackInstr* instr);
     void ProcessIntToFloat(StackInstr* instr);
 

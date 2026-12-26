@@ -1,0 +1,223 @@
+#~
+An instance of a generic class holds its type arguments in a word of its own.
+
+A 'Cell<Dog>' and a 'Cell<Cat>' are instances of one class. Each instance of a
+generic class has one more word than its fields, the last of the class's own,
+where NEW_OBJ_INST leaves the id of the type it was made as
+(core/vm/arch/type_desc.h, docs/DESIGN_GENERIC_CAST_CHECK.md). The program
+cannot name the word and nothing here reads it directly. What this test holds:
+
+  - the fields beside the word keep their values: an Int, a Float, a function
+    reference (two words) and a reference before it, in classes of one and two
+    type parameters, in the nursery and after promotion (the collector walks an
+    instance by its declarations, and the word is one of them);
+  - an instance is still what it was made as: a type test with the same type
+    arguments answers true for an instance made in a function ('Cell<Dog>'),
+    in a method of a generic class from its own type parameter ('Cell<T>',
+    read from the instance the method runs on, in the interpreter and in
+    compiled code), in a constructor, and by a library's method
+    ('Map->GetKeys()' makes a 'Vector<K>');
+  - serialized, a generic instance is the bytes it was before it had the word,
+    and reads back with its fields.
+
+A type test that names OTHER type arguments is not checked here: until the
+cast check lands it answers true, and then false.
+~#
+use Collection;
+
+class Animal {
+  New() {}
+  method : public : virtual : Kind() ~ String;
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+  method : public : Kind() ~ String { return "dog"; }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+  method : public : Kind() ~ String { return "cat"; }
+}
+
+class Cell<T : Animal> {
+  @v : T;
+  @n : Int;
+  @f : Float;
+
+  New(v : T, n : Int) {
+    @v := v;
+    @n := n;
+    @f := n->As(Float) + 0.5;
+  }
+
+  method : public : Get() ~ T { return @v; }
+
+  method : public : Ok(n : Int, kind : String) ~ Bool {
+    return @n = n & @f = n->As(Float) + 0.5 & @v <> Nil & @v->Kind()->Equals(kind);
+  }
+
+  # a type that names this class's type parameter
+  method : public : Twin(n : Int) ~ Cell<T> { return Cell->New(@v, n)<T>; }
+
+  method : public : Inner() ~ Vector<T> {
+    inner := Vector->New()<T>;
+    inner->AddBack(@v);
+    return inner;
+  }
+
+  method : public : Nest() ~ Vector<Cell<T>> {
+    nest := Vector->New()<Cell<T>>;
+    nest->AddBack(@self);
+    return nest;
+  }
+
+  function : Make(n : Int) ~ Cell<Dog> { return Cell->New(Dog->New(), n)<Dog>; }
+}
+
+class Pack<A : Animal, B : Animal> {
+  @a : Cell<A>;
+  @scale : (Int) ~ Int;
+  @b : Cell<B>;
+  @id : Int;
+
+  New(a : A, b : B, id : Int) {
+    @a := Cell->New(a, id)<A>;
+    @b := Cell->New(b, id + 1)<B>;
+    @scale := Pack->Twice(Int) ~ Int;
+    @id := id;
+  }
+
+  function : Twice(i : Int) ~ Int { return i * 2; }
+
+  method : public : First() ~ Cell<A> { return @a; }
+  method : public : Second() ~ Cell<B> { return @b; }
+  method : public : Swap() ~ Pack<B, A> { return Pack->New(@b->Get(), @a->Get(), @id)<B, A>; }
+
+  method : public : Ok(id : Int, first : String, second : String) ~ Bool {
+    return @id = id & @scale(id) = id * 2 & @a->Ok(id, first) & @b->Ok(id + 1, second);
+  }
+}
+
+class GenericInstanceTypeWord {
+  @failures : static : Int;
+
+  function : Check(what : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      if(@failures < 20) {
+        "FAIL: {$what}"->PrintLine();
+      };
+      @failures += 1;
+    };
+  }
+
+  function : Round(i : Int) ~ Nil {
+    c := Cell->New(Dog->New(), i)<Dog>;
+    b : Base := c;
+    Check("a Cell<Dog> is a Cell<Dog>", b->TypeOf(Cell<Dog>) & b->As(Cell<Dog>)->Ok(i, "dog"));
+
+    t : Base := c->Twin(i + 1);
+    Check("made from the instance's type parameter", t->TypeOf(Cell<Dog>) & t->As(Cell<Dog>)->Ok(i + 1, "dog"));
+
+    inner : Base := c->Inner();
+    Check("a library class from the instance's type parameter", inner->TypeOf(Vector<Dog>) & inner->As(Vector<Dog>)->Get(0)->Kind()->Equals("dog"));
+
+    nest : Base := c->Nest();
+    Check("nested type arguments", nest->TypeOf(Vector<Cell<Dog>>) & nest->As(Vector<Cell<Dog>>)->Get(0)->Ok(i, "dog"));
+
+    made : Base := Cell->Make(i);
+    Check("made in a function", made->TypeOf(Cell<Dog>) & made->As(Cell<Dog>)->Ok(i, "dog"));
+
+    p := Pack->New(Dog->New(), Cat->New(), i)<Dog, Cat>;
+    pb : Base := p;
+    Check("two type parameters", pb->TypeOf(Pack<Dog, Cat>) & p->Ok(i, "dog", "cat"));
+    s := p->Swap();
+    sb : Base := s;
+    Check("two type parameters, exchanged", sb->TypeOf(Pack<Cat, Dog>) & s->Ok(i, "cat", "dog"));
+    first : Base := p->First();
+    second : Base := p->Second();
+    Check("made in a constructor", first->TypeOf(Cell<Dog>) & second->TypeOf(Cell<Cat>));
+
+    names := Map->New()<String, Vector<String>>;
+    words := Vector->New()<String>;
+    words->AddBack("word");
+    names->Insert("key", words);
+    nb : Base := names;
+    Check("a library's classes", nb->TypeOf(Map<String, Vector<String>>) & names->Find("key")->Get(0)->Equals("word"));
+    keys : Base := names->GetKeys();
+    Check("made by a library's method", keys->TypeOf(Vector<String>) & keys->As(Vector<String>)->Get(0)->Equals("key"));
+  }
+
+  function : PromotedCount() ~ Int {
+    return Runtime->GetProperty("runtime.gc.promoted.total")->ToInt();
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    # enough rounds for the methods to be compiled
+    each(i : 2000) {
+      Round(i);
+    };
+
+    # held while the nursery turns over, so that they are promoted
+    promoted_start := PromotedCount();
+    count := 3000;
+    kept := Base->New[count];
+    dogs := Cell->New(Dog->New(), -1)<Dog>;
+    cats := Cell->New(Cat->New(), -1)<Cat>;
+    packs := Vector->New()<Pack<Dog, Cat>>;
+    churned := 0;
+    i := 0;
+    while(i < count | (PromotedCount() = promoted_start & i < 4000000)) {
+      if(i < count) {
+        select(i % 4) {
+          label 0 { kept[i] := Cell->New(Dog->New(), i)<Dog>; }
+          label 1 { kept[i] := Cell->New(Cat->New(), i)<Cat>; }
+          label 2 { kept[i] := dogs->Twin(i); }
+          label 3 { kept[i] := cats->Twin(i); }
+        };
+        if(i % 100 = 0) {
+          packs->AddBack(Pack->New(Dog->New(), Cat->New(), i)<Dog, Cat>);
+        };
+      };
+      churned += Cell->New(Dog->New(), i)<Dog>->Twin(i)->Inner()->Size();
+      i += 1;
+    };
+    Check("the instances made meanwhile", churned = i);
+
+    each(j : count) {
+      if(j % 2 = 0) {
+        Check("a held Cell<Dog>", kept[j]->TypeOf(Cell<Dog>) & kept[j]->As(Cell<Dog>)->Ok(j, "dog"));
+      }
+      else {
+        Check("a held Cell<Cat>", kept[j]->TypeOf(Cell<Cat>) & kept[j]->As(Cell<Cat>)->Ok(j, "cat"));
+      };
+    };
+    each(j : packs->Size()) {
+      pack := packs->Get(j);
+      pb : Base := pack;
+      Check("a held Pack<Dog, Cat>", pb->TypeOf(Pack<Dog, Cat>) & pack->Ok(j * 100, "dog", "cat") & pack->Swap()->Ok(j * 100, "cat", "dog"));
+    };
+    if(PromotedCount() = promoted_start) {
+      "FAIL: nothing was promoted in {$i} iterations; the held instances were not exercised"->PrintLine();
+      Runtime->Exit(1);
+    };
+
+    # The word is not serialized: these are the 39 bytes a Cell and its Dog took
+    # before a Cell had it (two class names, the marks and ids of two objects, an
+    # Int and a Float). With the word written there would be 8 more.
+    cell := Cell->New(Dog->New(), 7)<Dog>;
+    writer := System.IO.Serializer->New();
+    writer->Write(cell->As(Base));
+    bytes := writer->Serialize();
+    Check("serialized bytes of a generic instance", bytes->Size() = 39);
+    reader := System.IO.Deserializer->New(bytes);
+    back := reader->ReadObject();
+    Check("read back", back <> Nil & back->TypeOf(Cell<Dog>) & back->As(Cell<Dog>)->Ok(7, "dog"));
+
+    if(@failures > 0) {
+      "FAIL: {$@failures} check(s) failed"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS: generic instances keep their fields and their types"->PrintLine();
+  }
+}

@@ -35,10 +35,12 @@ OBJK_ROW(JMP_TABLE, IMM, COUNT, LABEL, NONE, 1, 0, IFLAG_JUMP | IFLAG_TERMINATOR
 * **op1, op2, op3** are the roles of `operand`, `operand2` and `operand3` (`StackInstr::GetOperand`,
   `GetOperand2`, `GetOperand3`): `IMM`, `CHAR`, `LABEL` (a reference), `LABEL_DEF` (`LBL`), `SLOT`, `CTX` (the
   memory context of a slot: `CLS`, `INST`, `LOCL`), `CLASS`, `METHOD`, `COUNT`, `FLAG`, `COND`, `TYPE`, `SIZE`,
+  `TERM` (the type arguments a generic class is given: one of the program's listed types plus one, 0 for none),
   `NONE`, and `RUNTIME` (set by the VM after load, never in a file). `JMP_TABLE` keeps its label in
   **operand3**; the role says so, and the checker holds the label passes to it.
 * **wide** is the field that does not fit those three: `I64` (`operand7`, the Int literal), `F64` (`operand4`),
-  `STR` (`operand5`) or `STR2` (`operand5` and `operand6`).
+  `STR` (`operand5`) or `STR2` (`operand5` and `operand6`: a class and a method, or a class and the type it is
+  given, which the linker keeps in `operand6` when it resolves the class).
 * **pops, pushes** are operand-stack *words*: a Float is one, a function value is two. `STACK_VAR` means the count
   depends on something other than the opcode (a call's callee, a trap's id, an array's dimension count); the note
   says what. `IFLAG_CTX_ADDR` means one more word, the base address, is popped unless operand2 is `LOCL`.

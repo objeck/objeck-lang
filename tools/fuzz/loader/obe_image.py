@@ -50,10 +50,12 @@ OP = opcodes()
 NAMES = {v: k for k, v in OP.items()}
 
 # operand layout per opcode, as LoadStatements reads it
-_ONE_INT = ["TRAP", "TRAP_RTRN", "OBJ_INST_CAST", "NEW_FLOAT_ARY", "NEW_INT_ARY", "NEW_BYTE_ARY",
-            "NEW_CHAR_ARY", "NEW_OBJ_ARY", "NEW_OBJ_INST", "NEW_FUNC_INST", "LBL", "OBJ_TYPE_OF",
+_ONE_INT = ["TRAP", "TRAP_RTRN", "NEW_FLOAT_ARY", "NEW_INT_ARY", "NEW_BYTE_ARY",
+            "NEW_CHAR_ARY", "NEW_OBJ_ARY", "NEW_FUNC_INST", "LBL",
             "JMP_TABLE_SLOT"]
-_TWO_INTS = ["LOAD_INT_VAR", "LOAD_FUNC_VAR", "LOAD_FLOAT_VAR", "STOR_INT_VAR", "STOR_FUNC_VAR",
+# (NEW_OBJ_INST, OBJ_INST_CAST and OBJ_TYPE_OF: the class id, then the type arguments named,
+# one of the types listed after the classes plus one or 0, since MAGIC_NUM_EXE 0xffc5)
+_TWO_INTS = ["NEW_OBJ_INST", "OBJ_INST_CAST", "OBJ_TYPE_OF", "LOAD_INT_VAR", "LOAD_FUNC_VAR", "LOAD_FLOAT_VAR", "STOR_INT_VAR", "STOR_FUNC_VAR",
              "STOR_FLOAT_VAR", "COPY_INT_VAR", "COPY_FLOAT_VAR", "LOAD_BYTE_ARY_ELM", "LOAD_CHAR_ARY_ELM",
              "LOAD_INT_ARY_ELM", "LOAD_FLOAT_ARY_ELM", "STOR_BYTE_ARY_ELM", "STOR_CHAR_ARY_ELM",
              "STOR_INT_ARY_ELM", "STOR_FLOAT_ARY_ELM", "DYN_MTHD_CALL", "JMP", "TRY_START"]
@@ -251,6 +253,11 @@ def read_class(r):
         r.string()
     r.int()
     r.int()
+    # since MAGIC_NUM_EXE 0xffc5: the word of an instance that holds its type arguments
+    # (-1 for none), then one byte for each of the class's type parameters
+    types_slot_at = r.pos
+    r.int()
+    r.skip(max(r.int(), 0))
     read_dclrs(r, debug)
     read_dclrs(r, debug)
     for _ in range(r.int()):  # closures
@@ -259,7 +266,7 @@ def read_class(r):
     methods_at = r.pos
     methods = [read_method(r, debug) for _ in range(r.int())]
     return {"name": name, "start": start, "methods_at": methods_at, "methods": methods, "end": r.pos,
-            "debug": debug}
+            "debug": debug, "types_slot_at": types_slot_at}
 
 
 def parse(data):

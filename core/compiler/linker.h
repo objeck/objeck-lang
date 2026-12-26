@@ -615,6 +615,7 @@ class LibraryClass {
   frontend::Type* generic_interface;                       // primary/erasure bound
   std::vector<frontend::Type*> extra_generic_interfaces;   // additional bounds (A & B)
   frontend::GenericVariance generic_variance = frontend::GENERIC_INVARIANT;  // out/in variance
+  int types_slot = -1;  // the word of an instance that holds its own type arguments, -1 for none
 
   std::map<backend::IntermediateDeclarations*, std::pair<std::wstring, int>> CopyClosureEntries();
 
@@ -818,6 +819,14 @@ class LibraryClass {
 
   int GetInstanceSpace() {
     return inst_space;
+  }
+
+  int GetTypesSlot() const {
+    return types_slot;
+  }
+
+  void SetTypesSlot(int s) {
+    types_slot = s;
   }
 
   backend::IntermediateDeclarations* GetClassEntries() {

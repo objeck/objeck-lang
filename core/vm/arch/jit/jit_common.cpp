@@ -971,7 +971,13 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
     StackClass* klass = program->GetClass(instr->GetOperand());
     std::wcout << L"jit oper: NEW_OBJ_INST: class=" << klass->GetName() << std::endl;
 #endif
+    // the type arguments the instruction names, found before the allocation: it may
+    // move the instance this method runs on ('inst' is the frame's own at this call)
+    const uint32_t types = program->GetInstructionTypes(instr, inst, program->GetClass(cls_id));
     size_t* mem = MemoryManager::AllocateObject(instr->GetOperand(), op_stack, *stack_pos);
+    if(types) {
+      program->SetNewInstanceTypes(mem, instr, types);
+    }
     PushInt(op_stack, stack_pos, (size_t)mem);
   }
     break;

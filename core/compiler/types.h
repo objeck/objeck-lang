@@ -943,6 +943,20 @@ namespace backend {
       std::unordered_map<std::wstring, int>::const_iterator found = ids.find(name);
       return found == ids.end() ? instructions::DCLR_CLASS_ABSENT : found->second;
     }
+
+    // what an instruction that makes, casts or tests an object says of the type
+    // arguments it names ('Cell<o.Dog,>'): the type's place in the list plus one, 0
+    // when it names none
+    int TermOf(const std::wstring &name) {
+      if(name.empty()) {
+        return 0;
+      }
+      const std::pair<std::unordered_map<std::wstring, int>::iterator, bool> added = type_ids.insert(std::make_pair(name, (int)types.size()));
+      if(added.second) {
+        types.push_back(L"o." + name);
+      }
+      return added.first->second + 1;
+    }
   };
 
   /****************************

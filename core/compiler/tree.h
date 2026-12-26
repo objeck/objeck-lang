@@ -557,6 +557,9 @@ namespace frontend {
     Expression* prev_expr;
     Class* to_class;
     LibraryClass* to_lib_class;
+    // the whole type a cast to 'to_class' or 'to_lib_class' names, with the type
+    // arguments a generic class is given: what the run-time check compares
+    Type* to_type = nullptr;
 
     Expression(const std::wstring& file_name, const int line_num, const int line_pos) : ParseNode(file_name, line_num, line_pos) {
       base_type = eval_type = cast_type = type_of = nullptr;
@@ -603,6 +606,14 @@ namespace frontend {
 
     LibraryClass* GetToLibraryClass() {
       return to_lib_class;
+    }
+
+    void SetToType(Type* t) {
+      to_type = t;
+    }
+
+    Type* GetToType() {
+      return to_type;
     }
 
     void SetMethodCall(MethodCall* call);

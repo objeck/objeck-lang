@@ -1413,6 +1413,13 @@ void Library::LoadClasses()
     }
     const int cls_space = ReadInt();
     const int inst_space = ReadInt();
+    // the word of an instance that holds its own type arguments, and the variance of
+    // each type parameter, which the names above say too
+    const int types_slot = ReadInt();
+    const int num_variance = ReadInt();
+    for(int i = 0; i < num_variance; ++i) {
+      ReadByte();
+    }
 
     // read class and instance entries
     backend::IntermediateDeclarations* cls_entries = LoadEntries(is_debug);
@@ -1439,6 +1446,7 @@ void Library::LoadClasses()
 
     LibraryClass* cls = new LibraryClass(name, parent_name, interface_names, is_interface, is_public, generic_names, is_virtual,
                                          cls_space, inst_space, cls_entries, inst_entries, closure_entries, this, file_name, is_debug);
+    cls->SetTypesSlot(types_slot);
     // load method
     LoadMethods(cls, is_debug);
     // add class
@@ -1485,6 +1493,12 @@ void Library::LoadMethods(LibraryClass* cls, bool is_debug)
 
     LibraryMethod* mthd = new LibraryMethod(id, name, rtrn_name, type, is_virtual, has_and_or,
                                             is_native, is_static, is_lambda, params, mem_size, cls, entries);
+    // A return type that is no type ('x', or nothing) left the method with none, and
+    // the first call of it read through a null pointer (a damaged library; found when
+    // a new field moved the offsets check_obl_truncated.py damages).
+    if(!mthd->GetReturn()) {
+      Corrupt(L"a method whose return type is not a type");
+    }
     mthd->SetAndOrTempType(LibraryMethod::DecodeAndOrTempType(and_or));
     mthd->SetMcpEntry(is_mcp_entry);
     mthd->SetReturnTypeName(rtrn_type_name);
@@ -1660,7 +1674,9 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
 
     case NEW_OBJ_INST: {
       const int obj_id = ReadInt();
-      emit(line_num, NEW_OBJ_INST, obj_id);
+      // (the type arguments: a library names them in its LIB_ form only)
+      const int term = ReadInt();
+      emit(line_num, NEW_OBJ_INST, obj_id, term);
     }
       break;
 
@@ -1700,31 +1716,40 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
 
     case LIB_OBJ_INST_CAST: {
       const std::wstring &cls_name = operand_string();
+      // the type it is given there ('Cell<o.Dog,>'), kept in operand6 through the
+      // linker's resolution of the class
+      const std::wstring &type_term = operand_string();
 #ifdef _DEBUG
       const std::wstring &msg = L"LIB_OBJ_INST_CAST: class=" + cls_name;
       Linker::Debug(msg, 0, 3);
 #endif
-      emit(line_num, LIB_OBJ_INST_CAST, cls_name);
+      emit(line_num, LIB_OBJ_INST_CAST, 0, cls_name, type_term);
     }
       break;
 
     case LIB_NEW_OBJ_INST: {
       const std::wstring &cls_name = operand_string();
+      // the type it is given there ('Cell<o.Dog,>'), kept in operand6 through the
+      // linker's resolution of the class
+      const std::wstring &type_term = operand_string();
 #ifdef _DEBUG
       const std::wstring &msg = L"LIB_NEW_OBJ_INST: class=" + cls_name;
       Linker::Debug(msg, 0, 3);
 #endif
-      emit(line_num, LIB_NEW_OBJ_INST, cls_name);
+      emit(line_num, LIB_NEW_OBJ_INST, 0, cls_name, type_term);
     }
       break;
 
     case LIB_OBJ_TYPE_OF: {
       const std::wstring &cls_name = operand_string();
+      // the type it is given there ('Cell<o.Dog,>'), kept in operand6 through the
+      // linker's resolution of the class
+      const std::wstring &type_term = operand_string();
 #ifdef _DEBUG
       const std::wstring &msg = L"LIB_OBJ_TYPE_OF: class=" + cls_name;
       Linker::Debug(msg, 0, 3);
 #endif
-      emit(line_num, LIB_OBJ_TYPE_OF, cls_name);
+      emit(line_num, LIB_OBJ_TYPE_OF, 0, cls_name, type_term);
     }
       break;
 
@@ -1753,13 +1778,15 @@ void Library::LoadStatements(LibraryMethod* method, bool is_debug)
 
     case OBJ_INST_CAST: {
       const int to_id = ReadInt();
-      emit(line_num, OBJ_INST_CAST, to_id);
+      const int term = ReadInt();
+      emit(line_num, OBJ_INST_CAST, to_id, term);
     }
       break;
 
     case OBJ_TYPE_OF: {
       const int check_id = ReadInt();
-      emit(line_num, OBJ_TYPE_OF, check_id);
+      const int term = ReadInt();
+      emit(line_num, OBJ_TYPE_OF, check_id, term);
     }
       break;
 

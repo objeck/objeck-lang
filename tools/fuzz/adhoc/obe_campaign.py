@@ -346,11 +346,14 @@ def structured(rng, seed):
             return "return %s %s -> %s" % (where, of, new), bytes(b)
     # class
     parent_at, cls_size_at, inst_size_at = seed.class_fields(method[0])
-    at = rng.choice([parent_at, cls_size_at, inst_size_at])
+    # the word of an instance that holds its type arguments, and how many there are
+    types_slot_at = seed.classes[method[0]]["types_slot_at"]
+    at = rng.choice([parent_at, cls_size_at, inst_size_at, types_slot_at, types_slot_at + 4])
     old = get_int(b, at)
     new = near(rng, old)
     put_int(b, at, new)
-    label = {parent_at: "parent", cls_size_at: "class size", inst_size_at: "instance size"}[at]
+    label = {parent_at: "parent", cls_size_at: "class size", inst_size_at: "instance size",
+             types_slot_at: "type argument slot", types_slot_at + 4: "type parameter count"}[at]
     return "class %s %s %d -> %d" % (seed.classes[method[0]]["name"], label, old, new), bytes(b)
 
 
@@ -372,6 +375,9 @@ def closure_layout(image):
         info = {"name": cls["name"], "start": cls["start"], "methods_at": cls["methods_at"], "debug": debug,
                 "sizes_at": r.pos, "lists": [], "closures": [], "methods": cls["methods"]}
         r.skip(8)
+        # the word of an instance that holds its type arguments, and a byte a type parameter
+        r.int()
+        r.skip(max(r.int(), 0))
 
         def dclrs():
             count_at = r.pos

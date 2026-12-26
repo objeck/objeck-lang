@@ -222,6 +222,27 @@ void IntermediateProgram::Write(bool emit_lib, bool is_debug, OutputStream& out_
   for(size_t i = 0; i < classes.size(); ++i) {
     class_ids.Add(classes[i]->GetName(), classes[i]->GetId());
   }
+  // The type arguments an instruction names become the type's place in the program's
+  // list. A library has no list: its LIB_ forms carry the type itself, and the plain
+  // forms, which no library is written with, say none.
+  for(size_t i = 0; i < classes.size(); ++i) {
+    for(IntermediateMethod* method : classes[i]->GetMethods()) {
+      for(IntermediateBlock* block : method->GetBlocks()) {
+        for(IntermediateInstruction* instr : block->GetInstructions()) {
+          switch(instr->GetType()) {
+          case NEW_OBJ_INST:
+          case OBJ_INST_CAST:
+          case OBJ_TYPE_OF:
+            instr->SetOperand2(emit_lib ? 0 : class_ids.TermOf(instr->GetOperand6()));
+            break;
+
+          default:
+            break;
+          }
+        }
+      }
+    }
+  }
   WriteInt((int)classes.size(), out_stream);
   for(size_t i = 0; i < classes.size(); ++i) {
     if(classes[i]->IsLibrary()) {
@@ -295,6 +316,14 @@ void IntermediateClass::Write(bool emit_lib, ClassIds* class_ids, OutputStream& 
   // write local space size
   WriteInt(cls_space, out_stream);
   WriteInt(inst_space, out_stream);
+  // the word of an instance that holds its own type arguments (-1 for none), and
+  // for each of the class's type parameters whether it is declared 'out' or 'in'
+  // (a frontend::GenericVariance)
+  WriteInt(types_slot, out_stream);
+  WriteInt((int)generic_variance.size(), out_stream);
+  for(size_t i = 0; i < generic_variance.size(); ++i) {
+    WriteByte(generic_variance[i], out_stream);
+  }
 
   // write class and instance declarations
   cls_entries->Write(is_debug, class_ids, out_stream);
@@ -451,13 +480,19 @@ void IntermediateInstruction::Write(bool is_debug, OutputStream& out_stream) {
   case NEW_OBJ_ARY:
   case NEW_BYTE_ARY:
   case NEW_CHAR_ARY:
-  case NEW_OBJ_INST:
   case NEW_FUNC_INST:
-  case OBJ_INST_CAST:
-  case OBJ_TYPE_OF:
   case TRAP:
   case TRAP_RTRN:
     WriteInt(static_cast<int32_t>(operand), out_stream);
+    break;
+
+  // the class, and the type arguments it is given there: one of the program's listed
+  // types plus one, 0 for none (IntermediateProgram::Write numbers them)
+  case NEW_OBJ_INST:
+  case OBJ_INST_CAST:
+  case OBJ_TYPE_OF:
+    WriteInt(static_cast<int32_t>(operand), out_stream);
+    WriteInt(static_cast<int32_t>(operand2), out_stream);
     break;
 
   case LOAD_CHAR_LIT:
@@ -496,10 +531,12 @@ void IntermediateInstruction::Write(bool is_debug, OutputStream& out_stream) {
     WriteInt(static_cast<int32_t>(operand3), out_stream);
     break;
 
+  // the class's name, and the type it is given there ('Cell<o.Dog,>'), empty for none
   case LIB_NEW_OBJ_INST:
   case LIB_OBJ_INST_CAST:
   case LIB_OBJ_TYPE_OF:
     WriteString(operand5, out_stream);
+    WriteString(operand6, out_stream);
     break;
 
   case LIB_MTHD_CALL:
@@ -1067,15 +1104,15 @@ void IntermediateInstruction::Debug(size_t i) {
     break;
 
   case LIB_NEW_OBJ_INST:
-    GetLogger() << L"  " << std::left << std::setw(6) << i << L"LIB_NEW_OBJ_INST: class='" << operand5 << L"'" << std::endl;
+    GetLogger() << L"  " << std::left << std::setw(6) << i << L"LIB_NEW_OBJ_INST: class='" << operand5 << L"'" << (operand6.empty() ? std::wstring() : L", types='" + operand6 + L"'") << std::endl;
     break;
 
   case LIB_OBJ_TYPE_OF:
-    GetLogger() << L"  " << std::left << std::setw(6) << i << L"LIB_OBJ_TYPE_OF: class='" << operand5 << L"'" << std::endl;
+    GetLogger() << L"  " << std::left << std::setw(6) << i << L"LIB_OBJ_TYPE_OF: class='" << operand5 << L"'" << (operand6.empty() ? std::wstring() : L", types='" + operand6 + L"'") << std::endl;
     break;
 
   case LIB_OBJ_INST_CAST:
-    GetLogger() << L"  " << std::left << std::setw(6) << i << L"LIB_OBJ_INST_CAST: to_class='" << operand5 << L"'" << std::endl;
+    GetLogger() << L"  " << std::left << std::setw(6) << i << L"LIB_OBJ_INST_CAST: to_class='" << operand5 << L"'" << (operand6.empty() ? std::wstring() : L", types='" + operand6 + L"'") << std::endl;
     break;
 
   case LIB_MTHD_CALL:
@@ -1109,13 +1146,13 @@ void IntermediateInstruction::Debug(size_t i) {
 
   case OBJ_INST_CAST: {
     IntermediateClass* klass = IntermediateProgram::Instance()->GetClass(static_cast<int>(operand));
-    GetLogger() << L"  " << std::left << std::setw(6) << i << L"OBJ_INST_CAST: to='" << (klass ? klass->GetName() : L"<unresolved id " + std::to_wstring(operand) + L">") << L"', id=" << operand << std::endl;
+    GetLogger() << L"  " << std::left << std::setw(6) << i << L"OBJ_INST_CAST: to='" << (klass ? klass->GetName() : L"<unresolved id " + std::to_wstring(operand) + L">") << L"', id=" << operand << (operand6.empty() ? std::wstring() : L", types='" + operand6 + L"'") << std::endl;
   }
     break;
 
   case OBJ_TYPE_OF: {
     IntermediateClass* klass = IntermediateProgram::Instance()->GetClass(static_cast<int>(operand));
-    GetLogger() << L"  " << std::left << std::setw(6) << i << L"OBJ_TYPE_OF: check='" << (klass ? klass->GetName() : L"<unresolved id " + std::to_wstring(operand) + L">") << L"', id=" << operand << std::endl;
+    GetLogger() << L"  " << std::left << std::setw(6) << i << L"OBJ_TYPE_OF: check='" << (klass ? klass->GetName() : L"<unresolved id " + std::to_wstring(operand) + L">") << L"', id=" << operand << (operand6.empty() ? std::wstring() : L", types='" + operand6 + L"'") << std::endl;
   }
     break;
 
@@ -1141,7 +1178,7 @@ void IntermediateInstruction::Debug(size_t i) {
 
   case NEW_OBJ_INST: {
     IntermediateClass* klass = IntermediateProgram::Instance()->GetClass(static_cast<int>(operand));
-    GetLogger() << L"  " << std::left << std::setw(6) << i << L"NEW_OBJ_INST: class='" << (klass ? klass->GetName() : L"<unresolved id " + std::to_wstring(operand) + L">") << L"'" << std::endl;
+    GetLogger() << L"  " << std::left << std::setw(6) << i << L"NEW_OBJ_INST: class='" << (klass ? klass->GetName() : L"<unresolved id " + std::to_wstring(operand) + L">") << L"'" << (operand6.empty() ? std::wstring() : L", types='" + operand6 + L"'") << std::endl;
   }
     break;
 

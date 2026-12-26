@@ -979,7 +979,7 @@ void JitAmd64::ProcessInstructions() {
       if(JitAllocResultInRegister() && aval_regs.size() >= 2) {
         result = GetRegister();
       }
-      const long inline_done = EmitNewObjectInline(new_klass, result);
+      const long inline_done = EmitNewObjectInline(new_klass, result, instr);
       ProcessStackCallback(NEW_OBJ_INST, instr, instr_index, 0);
       if(result) {
         // callback exit: the value comes off the operand stack into `result`;
@@ -1569,7 +1569,16 @@ void JitAmd64::ProcessLoad(StackInstr* instr) {
 // local cache was flushed above, and it writes through to the frame anyway),
 // and `result` itself is about to be overwritten. Without `result` the
 // sequence is the one emitted before v2026.11.4, byte for byte.
-long JitAmd64::EmitNewObjectInline(StackClass* cls, RegisterHolder* result) {
+//
+// A generic instance is given its type arguments (StackProgram::SetNewInstanceTypes):
+// an id known when the program loaded is one more store; a type that names a type
+// parameter of this method's class is found from the instance the method runs on,
+// which the callback does (-1).
+long JitAmd64::EmitNewObjectInline(StackClass* cls, RegisterHolder* result, StackInstr* instr) {
+  if(instr->GetOperand2()) {
+    return -1;
+  }
+  const long types = cls->GetTypesSlot() > -1 ? instr->GetOperand3() : 0;
   const long size = cls->GetInstanceMemorySize();
   // same block size as AllocateObject: a zero-field class gets one pad word
   const size_t alloc_size = MemoryManager::ObjectBlockSize((size_t)size);
@@ -1631,6 +1640,10 @@ long JitAmd64::EmitNewObjectInline(StackClass* cls, RegisterHolder* result) {
   move_imm_reg(nil_type, RAX);            move_reg_mem(RAX, (long)sizeof(size_t), RDX);
   move_imm_reg((int64_t)(size_t)cls, RAX); move_reg_mem(RAX, (long)(sizeof(size_t) * 2), RDX);
   add_imm_reg((int64_t)(sizeof(size_t) * (EXTRA_BUF_SIZE + 1)), RDX);  // RDX = result ptr
+  if(types) {
+    move_imm_reg((int64_t)types, RAX);
+    move_reg_mem(RAX, (long)(cls->GetTypesSlot() * (long)sizeof(size_t)), RDX);   // its type arguments
+  }
 
   if(!result) {
     move_mem_reg(OP_STACK, RBP, RAX);                   // RAX = op_stack base

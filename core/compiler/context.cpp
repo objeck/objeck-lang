@@ -8644,6 +8644,7 @@ std::vector<ContextAnalyzer::ArgumentTypes> ContextAnalyzer::SaveArgumentTypes(c
       last->GetTypeState(types.base_type, types.eval_type, types.cast_type);
       types.to_class = last->GetToClass();
       types.to_lib_class = last->GetToLibraryClass();
+      types.to_type = last->GetToType();
       saved.push_back(types);
     }
   }
@@ -8657,6 +8658,7 @@ void ContextAnalyzer::RestoreArgumentTypes(const std::vector<ArgumentTypes> &sav
     saved[i].expression->SetTypeState(saved[i].base_type, saved[i].eval_type, saved[i].cast_type);
     saved[i].expression->SetToClass(saved[i].to_class);
     saved[i].expression->SetToLibraryClass(saved[i].to_lib_class);
+    saved[i].expression->SetToType(saved[i].to_type);
   }
 }
 
@@ -17438,10 +17440,12 @@ void ContextAnalyzer::AnalyzeArrayClassCast(Type* left, Type* right, Expression*
 {
   Class* to_class = expression->GetToClass();
   LibraryClass* to_lib_class = expression->GetToLibraryClass();
+  Type* to_type = expression->GetToType();
   const size_t errors_before = diagnostics.ErrorCount();
   AnalyzeClassCast(left, expression, depth);
   expression->SetToClass(to_class);
   expression->SetToLibraryClass(to_lib_class);
+  expression->SetToType(to_type);
   // (two classes that are nothing to each other: said already)
   if(diagnostics.ErrorCount() != errors_before) {
     return;
@@ -18021,6 +18025,10 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
   Class* left_class = nullptr;
   LibraryEnum* left_lib_enum = nullptr;
   LibraryClass* left_lib_class = nullptr;
+  // the type the cast names, before a type parameter is taken as its bound: the
+  // emitter records the type arguments it gives a generic class beside the cast
+  // (IntermediateEmitter::CastTypeTerm)
+  Type* const whole_left = left;
 
   if(left && right) {
     if(current_class->HasGenerics() || left->HasGenerics() || right->HasGenerics()) {
@@ -18083,12 +18091,14 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
         right_class->SetCalled(true);
         if(left_class->IsInterface() && !generic_check) {
           expression->SetToClass(left_class);
+          expression->SetToType(whole_left);
         }
         return;
       }
       // upcast
       else if(right_class->IsInterface() || ValidUpCast(left_class->GetName(), right_class)) {
         expression->SetToClass(left_class);
+        expression->SetToType(whole_left);
         left_class->SetCalled(true);
         right_class->SetCalled(true);
         return;
@@ -18099,12 +18109,14 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       // was taken. Checked at run time, as a cast of a Base is.
       else if(IsWrittenParameterCast(left, right, expression)) {
         expression->SetToClass(left_class);
+        expression->SetToType(whole_left);
         left_class->SetCalled(true);
         return;
       }
       // invalid cast
       else {
         expression->SetToClass(left_class);
+        expression->SetToType(whole_left);
         ProcessError(expression, L"Invalid cast between classes: '" +
                      FormatTypeString(left->GetName()) + L"' and '" +
                      FormatTypeString(right->GetName()) + L"'");
@@ -18117,17 +18129,20 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       if(ValidDownCast(left_class->GetName(), nullptr, right_lib_class)) {
         if(left_class->IsInterface() && !generic_check) {
           expression->SetToClass(left_class);
+          expression->SetToType(whole_left);
         }
         return;
       }
       // upcast
       else if(right_lib_class && (right_lib_class->IsInterface() || ValidUpCast(left_class->GetName(), right_lib_class))) {
         expression->SetToClass(left_class);
+        expression->SetToType(whole_left);
         return;
       }
       // invalid cast
       else {
         expression->SetToClass(left_class);
+        expression->SetToType(whole_left);
         ProcessError(expression, L"Invalid cast between classes: '" +
                      FormatTypeString(left->GetName()) + L"' and '" +
                      FormatTypeString(right->GetName()) + L"'");
@@ -18201,12 +18216,14 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
         right_class->SetCalled(true);
         if(left_lib_class->IsInterface() && !generic_check) {
           expression->SetToLibraryClass(left_lib_class);
+          expression->SetToType(whole_left);
         }
         return;
       }
       // upcast
       else if(right_class->IsInterface() || ValidUpCast(left_lib_class->GetName(), right_class)) {
         expression->SetToLibraryClass(left_lib_class);
+        expression->SetToType(whole_left);
         left_lib_class->SetCalled(true);
         right_class->SetCalled(true);
         return;
@@ -18214,6 +18231,7 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
       // (a value of one of this class's type parameters, written as a cast: see above)
       else if(IsWrittenParameterCast(left, right, expression)) {
         expression->SetToLibraryClass(left_lib_class);
+        expression->SetToType(whole_left);
         left_lib_class->SetCalled(true);
         return;
       }
@@ -18232,12 +18250,14 @@ void ContextAnalyzer::AnalyzeClassCast(Type* left, Type* right, Expression* expr
         right_lib_class->SetCalled(true);
         if(left_lib_class->IsInterface() && !generic_check) {
           expression->SetToLibraryClass(left_lib_class);
+          expression->SetToType(whole_left);
         }
         return;
       }
       // upcast
       else if(right_lib_class && (right_lib_class->IsInterface() || ValidUpCast(left_lib_class->GetName(), right_lib_class))) {
         expression->SetToLibraryClass(left_lib_class);
+        expression->SetToType(whole_left);
         left_lib_class->SetCalled(true);
         right_lib_class->SetCalled(true);
         return;
@@ -20729,11 +20749,13 @@ void ContextAnalyzer::AnalyzeVariableCast(Type* to_type, Expression* expression)
     Class* to_class = SearchProgramClasses(to_class_name);
     if(to_class) {
       expression->SetToClass(to_class);
+      expression->SetToType(to_type);
     }
     else {
       LibraryClass* to_lib_class = SearchLibraryClasses(to_class_name, program->GetLibUses());
       if(to_lib_class) {
         expression->SetToLibraryClass(to_lib_class);
+        expression->SetToType(to_type);
       }
       else {
         ProcessError(expression, L"Undefined class: '" + to_class_name + L"'" + BundleSuggestion(to_class_name));

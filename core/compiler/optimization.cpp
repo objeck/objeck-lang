@@ -907,8 +907,21 @@ bool ItermediateOptimizer::CanInlineMethod(IntermediateMethod* mthd_called, [[ma
     case instructions::LIB_NEW_OBJ_INST:
     case instructions::LIB_MTHD_CALL:
     case instructions::LIB_OBJ_INST_CAST:
+    case instructions::LIB_OBJ_TYPE_OF:
     case instructions::LIB_FUNC_DEF:
       return false;
+
+      // A type that names a type parameter of the method's class ('Cell<o.$0,>') is
+      // read from the instance the method runs on. Inlined, the instruction would run
+      // on the caller's instance, of another class or of the same class with other
+      // type arguments.
+    case instructions::NEW_OBJ_INST:
+    case instructions::OBJ_INST_CAST:
+    case instructions::OBJ_TYPE_OF:
+      if(mthd_called_instr->GetOperand6().find(L"o.$") != std::wstring::npos) {
+        return false;
+      }
+      break;
 
     case instructions::LOAD_CLS_MEM:
       if(mthd_called->GetClass() != current_method->GetClass()) {

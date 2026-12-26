@@ -938,6 +938,19 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_obl_truncated.py "$BIN"
 
+    # An instance of a generic class keeps its type arguments in a word no program can
+    # name, and instructions name the types they make, cast to and test. The loader must
+    # refuse an image that reads or writes the word, puts it on a reference or outside
+    # the instance, or names a type that is not the instruction's class's.
+    - name: obr refuses an image that touches a generic instance's type word (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_generic_types_word.py "$BIN"
+
     # A function value packs the class and method ids into 16-bit fields. A method id >=
     # 32768 used to sign-extend into the class and tag bits; ids past 65535 now fail the build.
     - name: a function reference to a high method id works; past 65535 is refused (POSIX)
@@ -1628,6 +1641,17 @@ jobs:
       run: |
         g++ -O2 -std=c++23 -Wall -Wextra -o /tmp/size_class_test core/vm/arch/size_class_test.cpp
         /tmp/size_class_test
+
+    # A generic instance's type arguments are held as an id into a table of
+    # descriptors (type_desc.h) that every thread interns into and reads with no
+    # lock. Covers interning, the templates an instruction names, what fits what
+    # under each variance, the limits that turn a type into "not known", and
+    # threads interning the same types at once.
+    - name: Type descriptor unit tests
+      if: runner.os != 'Windows'
+      run: |
+        g++ -O2 -std=c++23 -Wall -Wextra -pthread -o /tmp/type_desc_test core/vm/arch/type_desc_test.cpp
+        /tmp/type_desc_test
 
     # Both JIT backends divide by a constant with a multiply by a "magic" pair
     # (magic_div.h). A wrong pair is a wrong quotient in compiled code only, so

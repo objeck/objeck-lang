@@ -20,6 +20,11 @@ import make_corpus  # noqa: E402
 import obe_image  # noqa: E402
 
 MAX_INT = 0x7FFFFFFF
+KEPT_METHODS = 3
+# the instructions that name a class or a method by id
+NAMES_OTHERS = {obe_image.OP[name] for name in (
+    "MTHD_CALL", "ASYNC_MTHD_CALL", "NEW_OBJ_INST", "OBJ_INST_CAST", "OBJ_TYPE_OF", "NEW_FUNC_INST")
+    if name in obe_image.OP}
 
 
 def put_int(data, at, value):
@@ -92,10 +97,18 @@ def main():
     with open(sys.argv[1], "rb") as f:
         image = make_corpus.decode(f.read())
     _, classes, _ = obe_image.parse(image)
-    # two classes with at least two methods, the second carrying code
+    # Two classes with at least two methods, the first method carrying code, and
+    # nothing in the methods kept that names a class or a method: the slice has two
+    # classes of three methods, so an instruction that named another would be refused
+    # for that ("class id out of range") before the field a case changed is read.
     pick = [i for i, c in enumerate(classes)
-            if len(c["methods"]) >= 2 and c["methods"][0][2] - c["methods"][0][1] > 40][:2]
-    sliced = obe_image.slice_image(image, pick, 3)
+            if len(c["methods"]) >= 2 and c["methods"][0][2] - c["methods"][0][1] > 40 and
+            not any(code[0] in NAMES_OTHERS for m in c["methods"][:KEPT_METHODS]
+                    for code in obe_image.method_code(image, m[1], c["debug"])[1])][:2]
+    if len(pick) < 2:
+        print("no two classes whose first methods stand alone")
+        return 1
+    sliced = obe_image.slice_image(image, pick, KEPT_METHODS)
     os.makedirs(sys.argv[2], exist_ok=True)
     for name, data in cases(sliced).items():
         with open(os.path.join(sys.argv[2], name), "wb") as f:

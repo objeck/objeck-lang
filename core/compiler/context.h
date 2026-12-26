@@ -1309,6 +1309,7 @@ std::vector<std::wstring> alt_error_method_names;
     Type* cast_type;
     Class* to_class;
     LibraryClass* to_lib_class;
+    Type* to_type;
   };
   std::vector<ArgumentTypes> SaveArgumentTypes(const std::vector<Expression*> &arguments);
   void RestoreArgumentTypes(const std::vector<ArgumentTypes> &saved);

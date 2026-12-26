@@ -3298,6 +3298,13 @@
                 return Fail(receivers[i].ip, L"an instance variable read as another kind than its class declares");
               }
             }
+            // The word a generic instance holds its type arguments in is the VM's: no
+            // program can name it, so no code the compiler writes reads or writes it.
+            // (A class below the one that declares it has it at the same index.)
+            const long types_slot = known->GetTypesSlot();
+            if(types_slot > -1 && types_slot >= index && types_slot < receivers[i].end) {
+              return Fail(receivers[i].ip, L"the word an instance holds its type arguments in read or written");
+            }
           }
           else if(CLASS_RULES && context && cls != CLOSURE) {
             // any other reference whose static class is spelled: no field past the
@@ -3305,6 +3312,13 @@
             const long claimed = StaticClass(receivers[i].value);
             if(claimed >= 0 && !IsInterface(claimed) && receivers[i].end * (INT64_VALUE)sizeof(size_t) > FamilySize(claimed)) {
               return Fail(receivers[i].ip, L"an instance variable beyond every class the object can be");
+            }
+            // nor the word that class's instances, and those of every class below it,
+            // hold their type arguments in
+            StackClass* spelled = claimed >= 0 && !IsInterface(claimed) ? prgm->GetClass(claimed) : nullptr;
+            const long types_slot = spelled ? spelled->GetTypesSlot() : -1;
+            if(types_slot > -1 && types_slot >= instrs[receivers[i].ip].GetOperand() && types_slot < receivers[i].end) {
+              return Fail(receivers[i].ip, L"the word an instance holds its type arguments in read or written");
             }
           }
         }

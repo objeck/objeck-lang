@@ -127,6 +127,9 @@ namespace instructions {
   // from here down, the types a program lists after its classes: a generic class with
   // its type arguments, or a type parameter
   const int DCLR_TYPE_FIRST = -16;
+
+  // the most type parameters a class record may say a class has
+  const int MAX_TYPE_PARAMETERS = 64;
 }
 
 /**

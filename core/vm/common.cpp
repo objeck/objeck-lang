@@ -1174,10 +1174,10 @@ void ObjectSerializer::CheckObject(size_t* mem, bool is_obj, long depth) {
           }
           CheckMemory(counted, dclrs, 3, depth);
           // and what a subclass adds, as it is
-          CheckMemory(mem + 3, dclrs + 3, dclr_count - 3, depth);
+          CheckMemory(mem + 3, dclrs + 3, dclr_count - 3, depth, cls->GetTypesDeclaration() - 3);
         }
         else {
-          CheckMemory(mem, dclrs, dclr_count, depth);
+          CheckMemory(mem, dclrs, dclr_count, depth, cls->GetTypesDeclaration());
         }
       }
     }
@@ -1222,9 +1222,17 @@ void ObjectSerializer::CheckObject(size_t* mem, bool is_obj, long depth) {
   }
 }
 
-void ObjectSerializer::CheckMemory(size_t* mem, StackDclr** dclrs, const long dcls_size, long depth) {
+void ObjectSerializer::CheckMemory(size_t* mem, StackDclr** dclrs, const long dcls_size, long depth, const long types_dclr) {
   // check method
   for(long i = 0; i < dcls_size; i++) {
+    // The word a generic instance holds its type arguments in is an id of this run's
+    // table (arch/type_desc.h): it means nothing to another run and is not written,
+    // so the bytes are what they were before the word existed.
+    if(i == types_dclr) {
+      mem++;
+      continue;
+    }
+
 #ifdef _DEBUG
     for(long j = 0; j < depth; j++) {
       std::wcout << L"\t";
@@ -1519,7 +1527,14 @@ size_t* ObjectDeserializer::DeserializeObject() {
   long dclr_pos = 0;
   StackDclr** dclrs = cls->GetInstanceDeclarations();
   const long dclr_num = cls->GetNumberInstanceDeclarations();
+  // (the word for the instance's type arguments is not in the bytes: it stays 0, not known)
+  const long types_dclr = cls->GetTypesDeclaration();
   while(dclr_pos < dclr_num && buffer_offset < buffer_array_size) {
+    if(dclr_pos == types_dclr) {
+      instance[instance_pos++] = 0;
+      dclr_pos++;
+      continue;
+    }
     ParamType type = dclrs[dclr_pos++]->type;
 
     switch(type) {

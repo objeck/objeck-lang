@@ -704,6 +704,7 @@ IntermediateClass* IntermediateEmitter::EmitClass(Class* klass)
   imm_klass = new IntermediateClass(current_class->GetId(), current_class->GetName(),  pid, parent_name, interface_ids, interface_names,
                                     current_class->IsInterface(), current_class->IsPublic(), current_class->GetGenericStrings(),  current_class->IsVirtual(),
                                     cls_space, inst_space, cls_entries, inst_entries, short_file_name, is_debug);
+  imm_klass->SetTypesSlot(current_types_slot);
   // block
   NewBlock();
 
@@ -4230,8 +4231,9 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
     assert(type_of->GetType() == frontend::CLASS_TYPE);
 #endif
     // a class has no id in a library until the program that uses it is linked
+    IntermediateInstruction* type_of_instr;
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LIB_OBJ_TYPE_OF, type_of->GetName()));
+      type_of_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LIB_OBJ_TYPE_OF, type_of->GetName());
     }
     else {
       long id;
@@ -4241,8 +4243,10 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
       else {
         id = parsed_program->GetLinker()->SearchClassLibraries(type_of->GetName(), parsed_program->GetLibUses())->GetId();
       }
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_TYPE_OF, id));
+      type_of_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_TYPE_OF, id);
     }
+    type_of_instr->SetOperand6(TypeOfTerm(type_of, type_of->GetName()));
+    imm_block->AddInstruction(type_of_instr);
   }
 
   // note: all nested method calls of type METHOD_CALL_EXPR
@@ -6644,25 +6648,28 @@ void IntermediateEmitter::EmitCast(Expression* expression)
 #ifdef _DEBUG
     assert(type_of->GetType() == frontend::CLASS_TYPE);
 #endif
+    IntermediateInstruction* type_of_instr;
     if(SearchProgramClasses(type_of->GetName())) {
       if(is_lib) {
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LIB_OBJ_TYPE_OF, type_of->GetName()));
+        type_of_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LIB_OBJ_TYPE_OF, type_of->GetName());
       }
       else {
         long id = SearchProgramClasses(type_of->GetName())->GetId();
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_TYPE_OF, id));
+        type_of_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_TYPE_OF, id);
       }
     }
     else {
       if(is_lib) {
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LIB_OBJ_TYPE_OF, type_of->GetName()));
+        type_of_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LIB_OBJ_TYPE_OF, type_of->GetName());
       }
       else {
         long id = parsed_program->GetLinker()->SearchClassLibraries(type_of->GetName(), parsed_program->GetLibUses())->GetId();
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_TYPE_OF, id));
+        type_of_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, OBJ_TYPE_OF, id);
         expression->GetTypeOf()->SetResolved(true);
       }
     }
+    type_of_instr->SetOperand6(TypeOfTerm(type_of, type_of->GetName()));
+    imm_block->AddInstruction(type_of_instr);
 
     // `s->ToUpper()->TypeOf(String)->ToString()`: the next call is a static
     // '$Bool' helper, which takes the Bool as parameter 0 and still needs the
@@ -7748,27 +7755,33 @@ void IntermediateEmitter::EmitMethodCallParameters(MethodCall* method_call)
     }
 
     // new object instance
+    // (with the type arguments a generic class is given: NewTypeTerm)
     Method* method = method_call->GetMethod();
+    IntermediateInstruction* new_instr;
+    std::wstring new_class_name;
     if(method) {
+      new_class_name = method->GetClass()->GetName();
       if(is_lib) {
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_NEW_OBJ_INST, method->GetClass()->GetName()));
+        new_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_NEW_OBJ_INST, new_class_name);
       }
       else {
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, NEW_OBJ_INST, (long)method->GetClass()->GetId()));
+        new_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, NEW_OBJ_INST, (long)method->GetClass()->GetId());
       }
     }
     else {
       LibraryMethod* lib_method = method_call->GetLibraryMethod();
+      new_class_name = lib_method->GetLibraryClass()->GetName();
 
       if(is_lib) {
-        const std::wstring &klass_name = lib_method->GetLibraryClass()->GetName();
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_NEW_OBJ_INST, klass_name));
+        new_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, LIB_NEW_OBJ_INST, new_class_name);
       }
       else {
         long klass_id = lib_method->GetLibraryClass()->GetId();
-        imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, NEW_OBJ_INST, klass_id));
+        new_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, NEW_OBJ_INST, klass_id);
       }
     }
+    new_instr->SetOperand6(NewTypeTerm(method_call, new_class_name));
+    imm_block->AddInstruction(new_instr);
     is_new_inst = true;
   }
   // method call
@@ -8600,7 +8613,7 @@ std::wstring IntermediateEmitter::DeclaredFunction(Type* type, Class* owner)
  * is, '$0' for a class's first and '%T' for a method's own T. True for an enum, and
  * no name when nothing is known (DeclaredClass).
  ****************************/
-bool IntermediateEmitter::DeclaredObject(Type* type, Class* owner, std::wstring &type_name)
+bool IntermediateEmitter::DeclaredObject(Type* type, Class* owner, std::wstring &type_name, bool exact)
 {
   if(DeclaredClass(type, owner, type_name)) {
     return true;
@@ -8625,8 +8638,11 @@ bool IntermediateEmitter::DeclaredObject(Type* type, Class* owner, std::wstring 
     const std::vector<bool> varies = VaryingParameters(type_name.substr(0, type_name.size() - 1));
     for(size_t i = 0; i < arguments.size(); ++i) {
       std::wstring argument;
+      // (an instruction's type says an 'out' or 'in' argument too: the run-time check
+      // knows the parameter's variance, where the loader's comparison does not)
       if(!arguments[i] || arguments[i]->GetType() != frontend::CLASS_TYPE || arguments[i]->GetDimension() > 0 ||
-         DeclaredObject(arguments[i], owner, argument) || argument.empty() || type->IsAsserted() || (i < varies.size() && varies[i])) {
+         DeclaredObject(arguments[i], owner, argument, exact) || argument.empty() || type->IsAsserted() ||
+         (!exact && i < varies.size() && varies[i])) {
         argument = L"?";
       }
       type_name += L"o." + argument + L',';
@@ -8635,6 +8651,86 @@ bool IntermediateEmitter::DeclaredObject(Type* type, Class* owner, std::wstring 
   }
 
   return false;
+}
+
+/****************************
+ * The type arguments an instruction names for a generic class, as it records them:
+ * 'Cell<o.Dog,>', 'Collection.Vector<o.$0,>' in a method of a class whose first type
+ * parameter is given, 'o.%T' for a method's own T and 'o.?' for what is not known.
+ * Empty when the class takes none or is not given one each. The VM keeps the type an
+ * instance is made with in the instance and holds a cast and a type test to it
+ * (docs/DESIGN_GENERIC_CAST_CHECK.md).
+ *
+ * A function and a lambda have no instance to read the class's type parameters
+ * from, so each is '?' there.
+ ****************************/
+std::wstring IntermediateEmitter::TypeTerm(const std::wstring &class_name, const std::vector<Type*> &arguments)
+{
+  if(arguments.empty() || !current_class || arguments.size() != VaryingParameters(class_name).size()) {
+    return L"";
+  }
+
+  std::wstring term = class_name + L'<';
+  for(Type* argument : arguments) {
+    std::wstring name;
+    if(!argument || argument->GetType() != frontend::CLASS_TYPE || argument->GetDimension() > 0 ||
+       DeclaredObject(argument, current_class, name, true) || name.empty()) {
+      name = L"?";
+    }
+    term += L"o." + name + L',';
+  }
+  term += L'>';
+
+  if(!current_method || current_method->IsStatic() || current_method->IsLambda()) {
+    term = IntermediateDeclaration::MapTypeParameters(term, [](const std::wstring &parameter) {
+      return parameter[0] == L'$' || parameter[0] == L'&' ? std::wstring(L"?") : parameter;
+    });
+  }
+
+  return term;
+}
+
+// the type a cast names, when the class it casts to is that type's
+std::wstring IntermediateEmitter::CastTypeTerm(Expression* expression, const std::wstring &class_name)
+{
+  Type* type = expression->GetToType();
+  if(!type || type->GetType() != frontend::CLASS_TYPE || type->GetDimension() > 0 || !type->HasGenerics() || type->IsAsserted()) {
+    return L"";
+  }
+  std::wstring named;
+  if(DeclaredClass(type, current_class, named) || named != class_name) {
+    return L"";
+  }
+
+  return TypeTerm(class_name, type->GetGenerics());
+}
+
+// the type a 'new' makes an instance of: the arguments written at the call, or the
+// ones its type was resolved to
+std::wstring IntermediateEmitter::NewTypeTerm(MethodCall* method_call, const std::wstring &class_name)
+{
+  if(method_call->HasConcreteTypes()) {
+    return TypeTerm(class_name, method_call->GetConcreteTypes());
+  }
+
+  Type* type = method_call->GetEvalType();
+  std::wstring named;
+  if(!type || type->GetType() != frontend::CLASS_TYPE || type->GetDimension() > 0 || !type->HasGenerics() || type->IsAsserted() ||
+     DeclaredClass(type, current_class, named) || named != class_name) {
+    return L"";
+  }
+
+  return TypeTerm(class_name, type->GetGenerics());
+}
+
+// the type a 'TypeOf' names
+std::wstring IntermediateEmitter::TypeOfTerm(Type* type_of, const std::wstring &class_name)
+{
+  if(!type_of || type_of->GetDimension() > 0 || !type_of->HasGenerics()) {
+    return L"";
+  }
+
+  return TypeTerm(class_name, type_of->GetGenerics());
 }
 
 /****************************
@@ -8703,6 +8799,29 @@ bool IntermediateEmitter::DeclaredClass(Type* type, Class* owner, std::wstring &
 }
 
 /****************************
+ * The word an instance of a generic class holds its type arguments in: the id of
+ * a descriptor the VM keeps (vm/arch/type_desc.h), 0 while they are not known.
+ * It is the last field the first generic class of a line of parents declares,
+ * and the classes below it inherit it, so it sits at one index in all of them.
+ * Last, because a native library and the debugger find the fields of a library's
+ * class by number. No program can name it ('#'), the loader refuses bytecode
+ * that reads or writes it, and it is not serialized.
+ *
+ * Returns the bytes added; 'types_slot' is the word's index, -1 for none so far.
+ ****************************/
+int IntermediateEmitter::AddTypesSlot(Class* klass, int &index, IntermediateDeclarations* declarations, int &types_slot)
+{
+  if(types_slot > -1 || !klass->HasGenerics() || klass->IsInterface()) {
+    return 0;
+  }
+
+  declarations->AddParameter(new IntermediateDeclaration(klass->GetName() + L":#types", INT_PARM));
+  types_slot = index++;
+
+  return sizeof(INT64_VALUE);
+}
+
+/****************************
  * Calculates the memory space
  * needed for a method or class
  ****************************/
@@ -8710,6 +8829,7 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
 {
   int size = 0;
   int index = 0;
+  int types_slot = -1;
 
   // class
   if(!current_method) {
@@ -8748,6 +8868,8 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
         for(size_t i = 0; i < lib_inst_dclrs.size(); ++i) {
           declarations->AddParameter(lib_inst_dclrs[i]->CopyForChild());
         }
+        // (the word a generic class above holds its type arguments in is among them)
+        types_slot = lib_parent->GetTypesSlot();
       }
       index = size / sizeof(INT64_VALUE);
     }
@@ -8766,10 +8888,17 @@ int IntermediateEmitter::CalculateEntrySpace(IntermediateDeclarations* declarati
         }
       }
       size += CalculateEntrySpace(table, index, declarations, parent, is_static);
+      if(!is_static) {
+        size += AddTypesSlot(parent, index, declarations, types_slot);
+      }
     }
 
     // emit current class
     size += CalculateEntrySpace(current_table, index, declarations, current_class, is_static);
+    if(!is_static) {
+      size += AddTypesSlot(current_class, index, declarations, types_slot);
+      current_types_slot = types_slot;
+    }
   }
   // method
   else {
@@ -8905,22 +9034,28 @@ void IntermediateEmitter::EmitClassCast(Expression* expression, bool whole_expre
   // class cast
   if(expression->GetToClass() && !(expression->GetExpressionType() == METHOD_CALL_EXPR &&
      static_cast<MethodCall*>(expression)->GetCallType() == NEW_ARRAY_CALL)) {
+    IntermediateInstruction* cast_instr;
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression,cur_line_num, LIB_OBJ_INST_CAST, expression->GetToClass()->GetName()));
+      cast_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression,cur_line_num, LIB_OBJ_INST_CAST, expression->GetToClass()->GetName());
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression,cur_line_num, OBJ_INST_CAST, (long)expression->GetToClass()->GetId()));
+      cast_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression,cur_line_num, OBJ_INST_CAST, (long)expression->GetToClass()->GetId());
     }
+    cast_instr->SetOperand6(CastTypeTerm(expression, expression->GetToClass()->GetName()));
+    imm_block->AddInstruction(cast_instr);
   }
   // class library cast
   else if(expression->GetToLibraryClass() && !(expression->GetExpressionType() == METHOD_CALL_EXPR &&
           static_cast<MethodCall*>(expression)->GetCallType() == NEW_ARRAY_CALL)) {
+    IntermediateInstruction* cast_instr;
     if(is_lib) {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression,cur_line_num, LIB_OBJ_INST_CAST, expression->GetToLibraryClass()->GetName()));
+      cast_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression,cur_line_num, LIB_OBJ_INST_CAST, expression->GetToLibraryClass()->GetName());
     }
     else {
-      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression,cur_line_num, OBJ_INST_CAST, (long)expression->GetToLibraryClass()->GetId()));
+      cast_instr = IntermediateFactory::Instance()->MakeInstruction(current_statement, expression,cur_line_num, OBJ_INST_CAST, (long)expression->GetToLibraryClass()->GetId());
     }
+    cast_instr->SetOperand6(CastTypeTerm(expression, expression->GetToLibraryClass()->GetName()));
+    imm_block->AddInstruction(cast_instr);
   }
 }
 

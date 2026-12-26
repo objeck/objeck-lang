@@ -2171,8 +2171,14 @@ void StackInterpreter::ProcessNewObjectInstance(StackInstr* instr, size_t* &op_s
   std::wcout << L"stack oper: NEW_OBJ_INST: id=" << instr->GetOperand() << std::endl;
 #endif
 
-  size_t inst_mem = (size_t)MemoryManager::AllocateObject(instr->GetOperand(), op_stack, *stack_pos);
-  PushInt(inst_mem, op_stack, stack_pos);
+  // the type arguments the instruction names (a 'Cell<Dog>', or the 'Cell<T>' of the
+  // instance this method runs on), found before the allocation: it may move that instance
+  const uint32_t types = program->GetInstructionTypes(instr, (size_t*)(*stack_frame)->mem[0], (*stack_frame)->method->GetClass());
+  size_t* inst_mem = MemoryManager::AllocateObject(instr->GetOperand(), op_stack, *stack_pos);
+  if(types) {
+    program->SetNewInstanceTypes(inst_mem, instr, types);
+  }
+  PushInt((size_t)inst_mem, op_stack, stack_pos);
 }
 
 /********************************

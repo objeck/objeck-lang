@@ -96,6 +96,7 @@ namespace instructions {
       R_COND,       // a jump's condition: < 0 unconditional, else the value popped
       R_TYPE,       // a return type code (NIL_TYPE, INT_TYPE, ...)
       R_SIZE,       // a size in bytes
+      R_TERM,       // the type arguments a generic class is given: one of the program's listed types plus one, 0 for none
     };
 
     // The field beyond operand, operand2 and operand3.
@@ -104,7 +105,7 @@ namespace instructions {
       W_I64,   // operand7: an Int literal (operand mirrors its low bits)
       W_F64,   // operand4: a Float literal
       W_STR,   // operand5: a class name
-      W_STR2,  // operand5 and operand6: a class name and a method name
+      W_STR2,  // operand5 and operand6: a class name and a method name, or a class name and the type it is given
     };
 
     // Words popped or pushed that the opcode alone does not decide.
@@ -279,7 +280,7 @@ namespace instructions {
       OBJK_ROW(NEW_CHAR_ARY,          COUNT, NONE, NONE, NONE, STACK_VAR, 1, IFLAG_ALLOCATES | IFLAG_MAY_TRAP, "pops operand dimension sizes, pushes the array"),
       OBJK_ROW(NEW_INT_ARY,           COUNT, NONE, NONE, NONE, STACK_VAR, 1, IFLAG_ALLOCATES | IFLAG_MAY_TRAP, "an Int[]: never scanned by the collector"),
       OBJK_ROW(NEW_FLOAT_ARY,         COUNT, NONE, NONE, NONE, STACK_VAR, 1, IFLAG_ALLOCATES | IFLAG_MAY_TRAP, "pops operand dimension sizes, pushes the array"),
-      OBJK_ROW(NEW_OBJ_INST,          CLASS, NONE, NONE, NONE, 0, 1, IFLAG_ALLOCATES, "pushes a new instance of the class"),
+      OBJK_ROW(NEW_OBJ_INST,          CLASS, TERM, NONE, NONE, 0, 1, IFLAG_ALLOCATES, "pushes a new instance of the class; operand2 says which type arguments a generic class is given"),
       OBJK_ROW(NEW_FUNC_INST,         SIZE, NONE, NONE, NONE, 0, 1, IFLAG_ALLOCATES, "allocates operand bytes for a function value's closure memory"),
       OBJK_ROW(CPY_BYTE_ARY,          NONE, NONE, NONE, NONE, 5, 1, IFLAG_MAY_TRAP | IFLAG_SIDE_EFFECT, "length, source offset, source, destination offset, destination -> a success flag"),
       OBJK_ROW(CPY_CHAR_ARY,          NONE, NONE, NONE, NONE, 5, 1, IFLAG_MAY_TRAP | IFLAG_SIDE_EFFECT, "length, source offset, source, destination offset, destination -> a success flag"),
@@ -290,8 +291,8 @@ namespace instructions {
       OBJK_ROW(ZERO_INT_ARY,          NONE, NONE, NONE, NONE, 1, 0, IFLAG_MAY_TRAP | IFLAG_SIDE_EFFECT, "array reference"),
       OBJK_ROW(ZERO_FLOAT_ARY,        NONE, NONE, NONE, NONE, 1, 0, IFLAG_MAY_TRAP | IFLAG_SIDE_EFFECT, "array reference"),
       // ---- casts and type checks ----
-      OBJK_ROW(OBJ_INST_CAST,         CLASS, NONE, NONE, NONE, 1, 1, IFLAG_MAY_TRAP, "an invalid cast raises; Nil passes through"),
-      OBJK_ROW(OBJ_TYPE_OF,           CLASS, NONE, NONE, NONE, 1, 1, IFLAG_MAY_TRAP, "a Nil operand raises"),
+      OBJK_ROW(OBJ_INST_CAST,         CLASS, TERM, NONE, NONE, 1, 1, IFLAG_MAY_TRAP, "an invalid cast raises; Nil passes through; operand2 is the type arguments the cast names"),
+      OBJK_ROW(OBJ_TYPE_OF,           CLASS, TERM, NONE, NONE, 1, 1, IFLAG_MAY_TRAP, "a Nil operand raises; operand2 is the type arguments the test names"),
       // ---- traps ----
       OBJK_ROW(TRAP,                  COUNT, NONE, NONE, NONE, STACK_VAR, STACK_VAR, IFLAG_MAY_TRAP | IFLAG_SIDE_EFFECT | IFLAG_ALLOCATES, "operand words incl. the trap id (a LOAD_INT_LIT just ahead, which the loader verifies) are popped; the results depend on the trap id"),
       OBJK_ROW(TRAP_RTRN,             COUNT, NONE, NONE, NONE, STACK_VAR, STACK_VAR, IFLAG_MAY_TRAP | IFLAG_SIDE_EFFECT | IFLAG_ALLOCATES, "a TRAP whose trap returns a value; the results depend on the trap id"),
@@ -313,10 +314,10 @@ namespace instructions {
       OBJK_ROW(CRITICAL_START,        NONE, NONE, NONE, NONE, 1, 0, IFLAG_MAY_TRAP | IFLAG_SIDE_EFFECT, "locks the instance's mutex"),
       OBJK_ROW(CRITICAL_END,          NONE, NONE, NONE, NONE, 1, 0, IFLAG_MAY_TRAP | IFLAG_SIDE_EFFECT, "unlocks the instance's mutex"),
       // ---- library directives: only in a .obl; the linker rewrites each ----
-      OBJK_ROW(LIB_OBJ_TYPE_OF,       NONE, NONE, NONE, STR, 1, 1, IFLAG_LIB_ONLY | IFLAG_MAY_TRAP, "resolved to OBJ_TYPE_OF"),
-      OBJK_ROW(LIB_NEW_OBJ_INST,      NONE, NONE, NONE, STR, 0, 1, IFLAG_LIB_ONLY | IFLAG_ALLOCATES, "resolved to NEW_OBJ_INST"),
+      OBJK_ROW(LIB_OBJ_TYPE_OF,       NONE, NONE, NONE, STR2, 1, 1, IFLAG_LIB_ONLY | IFLAG_MAY_TRAP, "resolved to OBJ_TYPE_OF; operand6 is the type the test names, empty for none"),
+      OBJK_ROW(LIB_NEW_OBJ_INST,      NONE, NONE, NONE, STR2, 0, 1, IFLAG_LIB_ONLY | IFLAG_ALLOCATES, "resolved to NEW_OBJ_INST; operand6 is the type the instance is of, empty for none"),
       OBJK_ROW(LIB_MTHD_CALL,         NONE, NONE, FLAG, STR2, STACK_VAR, STACK_VAR, IFLAG_LIB_ONLY | IFLAG_CALL | IFLAG_MAY_TRAP | IFLAG_SIDE_EFFECT | IFLAG_ALLOCATES, "resolved to MTHD_CALL; operand3 is is_native"),
-      OBJK_ROW(LIB_OBJ_INST_CAST,     NONE, NONE, NONE, STR, 1, 1, IFLAG_LIB_ONLY | IFLAG_MAY_TRAP, "resolved to OBJ_INST_CAST"),
+      OBJK_ROW(LIB_OBJ_INST_CAST,     NONE, NONE, NONE, STR2, 1, 1, IFLAG_LIB_ONLY | IFLAG_MAY_TRAP, "resolved to OBJ_INST_CAST; operand6 is the type the cast names, empty for none"),
       OBJK_ROW(LIB_FUNC_DEF,          NONE, NONE, NONE, STR2, 0, 1, IFLAG_LIB_ONLY, "resolved to LOAD_INT_LIT of the function value"),
       // ---- try ----
       OBJK_ROW(TRY_START,             LABEL, FLAG, NONE, NONE, 0, 0, IFLAG_JUMP | IFLAG_SIDE_EFFECT, "pushes an error handler at the label; operand2 is written and read but the VM ignores it"),

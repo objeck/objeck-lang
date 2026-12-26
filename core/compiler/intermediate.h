@@ -243,10 +243,17 @@ class IntermediateEmitter {
   instructions::ParamType DeclaredKind(Type* type, Class* owner, std::wstring &type_name);
   std::vector<bool> VaryingParameters(const std::wstring &class_name);
   bool DeclaredClass(Type* type, Class* owner, std::wstring &class_name);
-  bool DeclaredObject(Type* type, Class* owner, std::wstring &type_name);
+  bool DeclaredObject(Type* type, Class* owner, std::wstring &type_name, bool exact = false);
+  std::wstring TypeTerm(const std::wstring &class_name, const std::vector<Type*> &arguments);
+  std::wstring CastTypeTerm(Expression* expression, const std::wstring &class_name);
+  std::wstring NewTypeTerm(MethodCall* method_call, const std::wstring &class_name);
+  std::wstring TypeOfTerm(Type* type_of, const std::wstring &class_name);
   bool IsEnumArray(Type* type);
   std::wstring DeclaredFunction(Type* type, Class* owner);
   int CalculateEntrySpace(IntermediateDeclarations* parameters, bool is_static);
+  int AddTypesSlot(Class* klass, int &index, IntermediateDeclarations* declarations, int &types_slot);
+  // the index of the word the class being emitted holds its type arguments in, -1 for none
+  int current_types_slot = -1;
 
   // emits class cast checks
   // whole_expression: the expression, call chain included, has already been emitted

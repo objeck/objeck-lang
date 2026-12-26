@@ -70,6 +70,13 @@ class Loader {
     std::map<long, std::pair<StackMethod*, long> > closure_spaces;
     StackMethod* inst_where;
     long inst_ip;
+    // the highest of the program's listed types an instruction names for its type
+    // arguments, plus one, and where (CheckTypeTerm)
+    long max_type_term = 0;
+    StackMethod* type_term_where = nullptr;
+    long type_term_ip = -1;
+    // every instruction that names one (ResolveTypeTerms)
+    std::vector<std::pair<StackMethod*, long> > type_terms;
     // the element count of each literal in the five constant tables, for the
     // traps that copy one into a new array (CheckLiteralCopy)
     std::vector<long> float_lengths;
@@ -112,6 +119,9 @@ class Loader {
   void CheckContext(StackMethod* mthd, long ip, long context);
   long CheckDimension(StackMethod* mthd, long ip, long dimension);
   long CheckClassId(StackMethod* mthd, long ip, long id);
+  long CheckTypeTerm(StackMethod* mthd, long ip, long term);
+  long TypesDeclaration(const std::wstring& name, long types_slot, StackDclr** dclrs, long num_dclrs);
+  void ResolveTypeTerms(StackClass** classes, const int num_classes);
   long CheckTarget(StackMethod* mthd, long ip, long target, long count);
   void CheckLiteralCopy(StackMethod* mthd, StackInstr* instrs, long ip, INT64_VALUE trap_id, long num_args);
   void CheckParameterStores(StackMethod* mthd, StackInstr* instrs, long count);

@@ -494,6 +494,10 @@ void Loader::LoadClasses()
   verify.closure_spaces.clear();
   verify.inst_where = nullptr;
   verify.inst_ip = -1;
+  verify.max_type_term = 0;
+  verify.type_term_where = nullptr;
+  verify.type_term_ip = -1;
+  verify.type_terms.clear();
 
 #ifdef _DEBUG
   std::wcout << L"Reading " << num_classes << L" classe(s)..." << std::endl;
@@ -544,6 +548,27 @@ void Loader::LoadClasses()
     const int cls_space = static_cast<int>(ReadInt());
     const int inst_space = static_cast<int>(ReadInt());
     class_spaces[id] = cls_space;
+    // the word of an instance that holds its own type arguments (-1 for none), and
+    // for each of the class's type parameters whether it is 'out' or 'in'
+    const int types_slot = static_cast<int>(ReadInt());
+    const int num_type_params = static_cast<int>(ReadInt());
+    if(num_type_params < 0 || num_type_params > MAX_TYPE_PARAMETERS || (buffer_end && num_type_params > buffer_end - buffer)) {
+      error << L">>> Corrupt bytecode: invalid type parameter count <<<" << std::endl;
+      LoadFailed();
+    }
+    std::vector<unsigned char> variance;
+    for(int j = 0; j < num_type_params; ++j) {
+      const int varies = ReadByte();
+      if(varies < 0 || varies > 2) {
+        error << L">>> Corrupt bytecode: invalid type parameter variance <<<" << std::endl;
+        LoadFailed();
+      }
+      variance.push_back((unsigned char)varies);
+    }
+    if(types_slot < -1 || (types_slot > -1 && (inst_space < 0 || types_slot >= inst_space / (int)sizeof(INT64_VALUE)))) {
+      error << L">>> Corrupt bytecode: invalid type argument slot <<<" << std::endl;
+      LoadFailed();
+    }
 
     PartialClassDeclarations dclrs;
 
@@ -571,6 +596,13 @@ void Loader::LoadClasses()
       dclrs.closures[closure_mthd_id] = std::pair<int, StackDclr**>(closure_num_dclrs, closure_dclrs);
     }
 
+    const long types_dclr = TypesDeclaration(name, types_slot, dclrs.inst_dclrs, dclrs.inst_num_dclrs);
+    // (a library's declarations have no names: this one is given the compiler's, which
+    // every surface of the debugger hides)
+    if(types_dclr > -1 && dclrs.inst_dclrs[types_dclr]->name.empty()) {
+      dclrs.inst_dclrs[types_dclr]->name = L"#types";
+    }
+
     cls_hierarchy[id] = pid;
     StackClass* cls = new StackClass(id, name, file_name, pid, is_virtual, dclrs.cls_dclrs, dclrs.cls_num_dclrs,
                                      dclrs.inst_dclrs, dclrs.closures, dclrs.inst_num_dclrs, cls_space, inst_space,
@@ -578,6 +610,7 @@ void Loader::LoadClasses()
     // the class owns the declarations now
     dclrs.cls_dclrs = dclrs.inst_dclrs = nullptr;
     dclrs.closures.clear();
+    cls->SetTypeArguments(types_slot, types_dclr, variance);
     // stored before its methods load, so a failure there frees it too
     classes[id] = cls;
 
@@ -604,7 +637,126 @@ void Loader::LoadClasses()
   for(int i = 0; i < num_types; ++i) {
     declared_types.push_back(ReadString());
   }
+  if(verify.max_type_term > num_types) {
+    VerifyFailed(nullptr, verify.type_term_where, verify.type_term_ip, L"type arguments out of range");
+  }
   ResolveDeclaredTypes(classes, num_classes);
+  ResolveTypeTerms(classes, num_classes);
+}
+
+// Which of a class's instance declarations is the word its instances hold their type
+// arguments in, -1 for a class with none. The word is an Int the class declares: the
+// collector and the verifier read an instance by its declarations, so one that fell on
+// a reference would be followed, and one on half of a function value would split it.
+long Loader::TypesDeclaration(const std::wstring& name, long types_slot, StackDclr** dclrs, long num_dclrs)
+{
+  if(types_slot < 0) {
+    return -1;
+  }
+
+  long word = 0;
+  for(long i = 0; i < num_dclrs && word <= types_slot; ++i) {
+    if(word == types_slot && dclrs[i]->type == INT_PARM && !dclrs[i]->is_bool) {
+      return i;
+    }
+    word += dclrs[i]->type == FUNC_PARM ? 2 : 1;
+  }
+  error << L">>> Invalid bytecode: " << name << L": type argument slot that is not an Int the class declares <<<" << std::endl;
+  LoadFailed();
+
+  return -1;
+}
+
+// The types that instructions name for the classes they make, cast to and test
+// (NEW_OBJ_INST, OBJ_INST_CAST, OBJ_TYPE_OF), once the classes and the list of types
+// are read. Each is parsed into the program's table of type descriptors
+// (arch/type_desc.h) and the instruction is left with what it needs when it runs:
+//   operand3  the type's id, when it is the same wherever the instruction runs
+//   operand2  the template plus one, when the type names a type parameter of the
+//             method's class and so depends on the instance the method runs on
+// and with neither when the type is not known (StackProgram::GetInstructionTypes).
+void Loader::ResolveTypeTerms(StackClass** classes, const int num_classes)
+{
+  // A class below one that holds its type arguments holds them in the same word, and
+  // a class that adds the word adds it after its parent's fields: the word is then
+  // one index in every class an instance of the declaring class can be.
+  long* const hierarchy = program->GetHierarchy();
+  for(int i = 0; i < num_classes; ++i) {
+    StackClass* cls = classes[i];
+    StackClass* parent = cls && hierarchy ? program->GetClass(hierarchy[i]) : nullptr;
+    if(!parent || parent == cls) {
+      continue;
+    }
+    const long slot = cls->GetTypesSlot();
+    const long above = parent->GetTypesSlot();
+    if(above > -1 ? slot != above : (slot > -1 && slot * (long)sizeof(size_t) < parent->GetInstanceMemorySize())) {
+      VerifyFailed(cls, nullptr, -1, L"type argument slot that is not its parent's");
+    }
+  }
+
+  TypeDescTable& table = program->GetTypeDescriptors();
+  TypeClasses known;
+  known.variance.resize(num_classes);
+  for(int i = 0; i < num_classes; ++i) {
+    if(classes[i]) {
+      known.variance[i] = classes[i]->GetTypeVariance();
+    }
+  }
+  StackProgram* const prgm = program;
+  known.class_id = [prgm](const std::wstring& name) {
+    StackClass* named = prgm->GetClass(name);
+    return named ? named->GetId() : -1L;
+  };
+  known.is_a = [prgm](long cls, long ancestor) {
+    return prgm->IsClassA(cls, ancestor);
+  };
+  table.SetClasses(known);
+
+  for(size_t i = 0; i < verify.type_terms.size(); ++i) {
+    StackMethod* mthd = verify.type_terms[i].first;
+    const long ip = verify.type_terms[i].second;
+    StackInstr* instr = mthd->GetInstruction(ip);
+    const long term = instr->GetOperand2();
+    instr->SetOperand2(0);
+    instr->SetOperand3(0);
+    if(term < 1 || term > (long)declared_types.size()) {
+      continue;
+    }
+
+    // the type is of the class the instruction names: 'o.Cell<...>' beside Cell's id
+    const std::wstring& text = declared_types[term - 1];
+    StackClass* named = program->GetClass(instr->GetOperand());
+    if(!named) {
+      VerifyFailed(nullptr, mthd, ip, L"type arguments for an unknown class");
+    }
+    const std::wstring& name = named->GetName();
+    if(text.size() < name.size() + 3 || text.compare(0, 2, L"o.") || text.compare(2, name.size(), name) || text[name.size() + 2] != L'<') {
+      VerifyFailed(nullptr, mthd, ip, L"type arguments of another class than the instruction's");
+    }
+
+    const int made = table.ParseTemplate(text);
+    if(table.IsOpen(made)) {
+      // A type parameter of the method's class is read from the instance the method
+      // runs on. A function has none and a lambda runs on its closure.
+      if(mthd->IsFunction() || mthd->IsLambda()) {
+        VerifyFailed(nullptr, mthd, ip, L"a type parameter of the class named where there is no instance");
+      }
+      // (a class whose instances hold no type arguments: not known)
+      if(mthd->GetClass()->GetTypesSlot() > -1) {
+        instr->SetOperand2(made + 1);
+      }
+    }
+    else {
+      instr->SetOperand3(table.GroundId(made));
+    }
+    // (nothing to give an instance of a class that holds none)
+    if(instr->GetType() == NEW_OBJ_INST && named->GetTypesSlot() < 0) {
+      instr->SetOperand2(0);
+      instr->SetOperand3(0);
+    }
+  }
+  verify.type_terms.clear();
+  verify.type_terms.shrink_to_fit();
 }
 
 // What a declaration was given a number for below the class ids: the class it is of
@@ -1133,7 +1285,7 @@ void Loader::LoadInitializationCode(StackMethod* method)
     instrs.push_back(StackInstr(-1, (long)instructions::CPY_CHAR_STR_ARY));
     instrs.push_back(StackInstr(-1, TRAP_RTRN, 3L));
 
-    instrs.push_back(StackInstr(-1, NEW_OBJ_INST, (long)string_cls_id));
+    instrs.push_back(StackInstr(-1, NEW_OBJ_INST, (long)string_cls_id, 0L));
     // note: method ID is position dependent
     instrs.push_back(StackInstr(-1, MTHD_CALL, (long)string_cls_id, 2L, 0L));
 
@@ -1222,8 +1374,12 @@ void Loader::LoadStatements(StackMethod* method, bool is_debug)
     }
       break;
 
-    case OBJ_INST_CAST:
-      mthd_instrs[i] = StackInstr(line_num, OBJ_INST_CAST, CheckClassId(method, ip, ReadInt()));
+    // the class, and the type arguments it is given there: one of the program's
+    // listed types plus one, 0 for none
+    case OBJ_INST_CAST: {
+      const long to_id = CheckClassId(method, ip, ReadInt());
+      mthd_instrs[i] = StackInstr(line_num, OBJ_INST_CAST, to_id, CheckTypeTerm(method, ip, ReadInt()));
+    }
       break;
 
     case LOAD_FLOAT_LIT:
@@ -1250,8 +1406,10 @@ void Loader::LoadStatements(StackMethod* method, bool is_debug)
       mthd_instrs[i] = StackInstr(line_num, NEW_CHAR_ARY, CheckDimension(method, ip, ReadInt()));
       break;
 
-    case NEW_OBJ_INST:
-      mthd_instrs[i] = StackInstr(line_num, NEW_OBJ_INST, CheckClassId(method, ip, ReadInt()));
+    case NEW_OBJ_INST: {
+      const long new_id = CheckClassId(method, ip, ReadInt());
+      mthd_instrs[i] = StackInstr(line_num, NEW_OBJ_INST, new_id, CheckTypeTerm(method, ip, ReadInt()));
+    }
       break;
 
     case NEW_FUNC_INST: {
@@ -1265,8 +1423,10 @@ void Loader::LoadStatements(StackMethod* method, bool is_debug)
       mthd_instrs[i] = StackInstr(line_num, LBL, ReadInt());
       break;
 
-    case OBJ_TYPE_OF:
-      mthd_instrs[i] = StackInstr(line_num, OBJ_TYPE_OF, CheckClassId(method, ip, ReadInt()));
+    case OBJ_TYPE_OF: {
+      const long check_id = CheckClassId(method, ip, ReadInt());
+      mthd_instrs[i] = StackInstr(line_num, OBJ_TYPE_OF, check_id, CheckTypeTerm(method, ip, ReadInt()));
+    }
       break;
 
     case LOAD_INT_VAR: {
@@ -1760,6 +1920,25 @@ long Loader::CheckClassId(StackMethod* mthd, long ip, long id)
     VerifyFailed(nullptr, mthd, ip, L"class id out of range");
   }
   return id;
+}
+
+// The type arguments an instruction names for the class it makes, casts to or
+// tests: one of the program's listed types plus one, 0 for none. The list is read
+// after the classes, so the highest one named is checked there (LoadClasses).
+long Loader::CheckTypeTerm(StackMethod* mthd, long ip, long term)
+{
+  if(term < 0) {
+    VerifyFailed(nullptr, mthd, ip, L"type arguments out of range");
+  }
+  if(term > verify.max_type_term) {
+    verify.max_type_term = term;
+    verify.type_term_where = mthd;
+    verify.type_term_ip = ip;
+  }
+  if(term > 0) {
+    verify.type_terms.push_back(std::make_pair(mthd, ip));
+  }
+  return term;
 }
 
 // A literal array is a new array filled from one of the constant tables by a

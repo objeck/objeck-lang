@@ -73,6 +73,7 @@
 #include "../shared/int_ops.h"
 #include "../shared/num_parse.h"
 #include "../shared/handle_table.h"
+#include "arch/type_desc.h"
 #include <mbedtls/ssl.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/entropy.h>
@@ -1377,6 +1378,11 @@ class StackInstr
     operand3 = o3;
   }
 
+  // (the loader's, for the type an instruction names: Loader::ResolveTypeTerms)
+  inline void SetOperand2(long o2) {
+    alt_operand.operand2 = o2;
+  }
+
   inline void SetOffset(long o) {
     native_offset = o;
   }
@@ -1853,6 +1859,12 @@ class StackClass {
   long inst_num_dclrs;
   size_t* cls_mem;
   bool is_debug;
+  // The word of an instance that holds the id of its type arguments (arch/type_desc.h),
+  // -1 for a class with none; the declaration that word is; and how each of the class's
+  // type parameters varies. A class below a generic class has the word at the same index.
+  long types_slot = -1;
+  long types_dclr = -1;
+  std::vector<unsigned char> type_variance;
   // which of the argument classes of a native library this is (lib_api.h), -1 until asked
   std::atomic<int> native_kind{-1};
 
@@ -2125,6 +2137,45 @@ class StackClass {
     return inst_space;
   }
 
+  // what the class's record says of its type arguments (Loader::LoadClasses)
+  void SetTypeArguments(long slot, long dclr, const std::vector<unsigned char>& variance) {
+    types_slot = slot;
+    types_dclr = dclr;
+    type_variance = variance;
+  }
+
+  // the word of an instance its type arguments are in, -1 for none
+  inline long GetTypesSlot() const {
+    return types_slot;
+  }
+
+  // which of the instance declarations that word is, -1 for none
+  inline long GetTypesDeclaration() const {
+    return types_dclr;
+  }
+
+  inline const std::vector<unsigned char>& GetTypeVariance() const {
+    return type_variance;
+  }
+
+  // The id of an instance's type arguments, 0 when they are not known. Every read
+  // and write of the word goes through these two. An instance made by reflection,
+  // by native code or by the deserializer was never given one, and a number the
+  // table did not give out is not known either (TypeDescTable::Get).
+  inline uint32_t GetInstanceTypes(const size_t* inst) const {
+    if(types_slot < 0 || !inst) {
+      return TypeDescTable::UNKNOWN;
+    }
+    const size_t held = inst[types_slot];
+    return held > 0xffffffffULL ? TypeDescTable::UNKNOWN : (uint32_t)held;
+  }
+
+  inline void SetInstanceTypes(size_t* inst, uint32_t id) const {
+    if(types_slot > -1 && inst) {
+      inst[types_slot] = id;
+    }
+  }
+
   void SetMethods(StackMethod** mthds, const int num) {
     methods = mthds;
     method_num = num;
@@ -2360,6 +2411,9 @@ class StackProgram {
 
   wchar_t** char_strings;
   int num_char_strings;
+
+  // the type arguments of the program's generic instances
+  TypeDescTable type_descs;
 
 #ifdef _WIN32
   static CRITICAL_SECTION program_cs;
@@ -2786,6 +2840,62 @@ class StackProgram {
     return class_num;
   }
 
+  inline TypeDescTable& GetTypeDescriptors() {
+    return type_descs;
+  }
+
+  // Whether an instance of class 'cls' is one of class 'ancestor': the same class,
+  // a class below it, or one that implements it (MemoryManager::ValidObjectCast)
+  bool IsClassA(long cls, long ancestor) const {
+    if(cls < 0 || cls >= class_num || ancestor < 0 || ancestor >= class_num || !cls_hierarchy) {
+      return false;
+    }
+    long at = cls;
+    for(long depth = 0; at > -1 && at < class_num && depth <= class_num; ++depth) {
+      if(at == ancestor) {
+        return true;
+      }
+      if(cls_interfaces && cls_interfaces[at]) {
+        for(long* inf = cls_interfaces[at]; *inf > INF_ENDING; ++inf) {
+          if(*inf == ancestor) {
+            return true;
+          }
+        }
+      }
+      at = cls_hierarchy[at];
+    }
+
+    return false;
+  }
+
+  // The id of the type a NEW_OBJ_INST, OBJ_INST_CAST or OBJ_TYPE_OF names beside its
+  // class, 0 when it names none or it is not known. The loader left the id itself in
+  // operand3 when the type is the same wherever the instruction runs ('Cell<Dog>'),
+  // and in operand2 the template, plus one, of a type that names a type parameter of
+  // the method's class ('Cell<T>'): that one is read from the instance the method
+  // runs on, 'self', an instance of 'owner' or of a class below it.
+  inline uint32_t GetInstructionTypes(const StackInstr* instr, const size_t* self, const StackClass* owner) {
+    if(instr->GetOperand3()) {
+      return (uint32_t)instr->GetOperand3();
+    }
+    const long open = instr->GetOperand2();
+    if(open < 1 || !self || !owner) {
+      return TypeDescTable::UNKNOWN;
+    }
+
+    return type_descs.Resolve((int)(open - 1), owner->GetInstanceTypes(self), owner->GetId());
+  }
+
+  // Gives the instance a NEW_OBJ_INST just made its type arguments: what
+  // GetInstructionTypes answered for the instruction before the allocation, which
+  // may collect and move the instance the method runs on.
+  inline void SetNewInstanceTypes(size_t* inst, const StackInstr* instr, uint32_t types) {
+    const StackClass* made = GetClass(instr->GetOperand());
+    if(made) {
+      made->SetInstanceTypes(inst, types);
+    }
+  }
+
 
   public:
 		//
@@ -2840,7 +2950,7 @@ class ObjectSerializer
   long cur_id;
 
   void CheckObject(size_t* mem, bool is_obj, long depth);
-  void CheckMemory(size_t* mem, StackDclr** dclrs, const long dcls_size, long depth);
+  void CheckMemory(size_t* mem, StackDclr** dclrs, const long dcls_size, long depth, const long types_dclr = -1);
   void Serialize(size_t* inst);
 
   bool WasSerialized(size_t* mem) {

@@ -72,9 +72,17 @@
 // given ('Collection.Vector<o.System.String,>') and which type parameter a variable is
 // of; a program holds these once each, in a table after its classes. (0xffc2 is not a
 // program's: a number has only ever meant one of the two.)
+// Since 0xffc5 (program) and 0xffc4 (library) the instructions that make an object,
+// cast one and test one's type (NEW_OBJ_INST, OBJ_INST_CAST, OBJ_TYPE_OF and a
+// library's LIB_ forms of them) also say which type arguments a generic class is
+// given there: a second operand, one of the program's listed types plus one or 0 for
+// none (a library writes the type itself, after the class's name). A class record
+// says, after its instance size, which word of an instance holds the instance's own
+// type arguments (-1 for none), how many type parameters the class has, and for each
+// whether it is declared 'out' or 'in' (docs/DESIGN_GENERIC_CAST_CHECK.md).
 // The record layouts are in docs/ARCHITECTURE_MAP.md.
-#define MAGIC_NUM_EXE 0xffc3
-#define MAGIC_NUM_LIB 0xffc2
+#define MAGIC_NUM_EXE 0xffc5
+#define MAGIC_NUM_LIB 0xffc4
 // Every layout a program or a library has had since the magics above began is
 // 0xffXX. A file that carries this toolchain's VER_NUM and such a magic, but not
 // one of the two current ones, was written by another build of the same version

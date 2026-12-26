@@ -244,8 +244,17 @@ namespace backend {
       operand = o1;
     }
 
+    void SetOperand2(long o2) {
+      operand2 = o2;
+    }
+
     void SetOperand3(long o3) {
       operand3 = o3;
+    }
+
+    // the type arguments a 'new', a cast or a type test names ('Cell<o.Dog,>'), empty for none
+    void SetOperand6(const std::wstring &o6) {
+      operand6 = o6;
     }
 
     void Debug(size_t i);
@@ -768,6 +777,10 @@ namespace backend {
     std::vector<std::wstring> generic_classes;
     // for each type parameter, whether it is declared 'out' or 'in'
     std::vector<bool> generic_varies;
+    // ... and which: a frontend::GenericVariance each
+    std::vector<unsigned char> generic_variance;
+    // the word of an instance that holds the instance's own type arguments, -1 for none
+    int types_slot = -1;
     int cls_space;
     int inst_space;
     std::vector<IntermediateBlock*> blocks;
@@ -798,6 +811,7 @@ namespace backend {
         const size_t last = generic.rfind(L'|');
         const std::wstring variance = last == std::wstring::npos ? L"" : generic.substr(last + 1);
         generic_varies.push_back(variance == L"out" || variance == L"in");
+        generic_variance.push_back(variance == L"out" ? frontend::GENERIC_COVARIANT : variance == L"in" ? frontend::GENERIC_CONTRAVARIANT : frontend::GENERIC_INVARIANT);
       }
       is_interface = is_inf;
       is_public = is_pub;
@@ -821,7 +835,9 @@ namespace backend {
       interface_names = lib_klass->GetInterfaceNames();
       for(LibraryClass* generic : lib_klass->GetGenericClasses()) {
         generic_varies.push_back(generic->GetVariance() != frontend::GENERIC_INVARIANT);
+        generic_variance.push_back((unsigned char)generic->GetVariance());
       }
+      types_slot = lib_klass->GetTypesSlot();
       is_interface = lib_klass->IsInterface();
       is_public = lib_klass->IsPublic();
       is_virtual = lib_klass->IsVirtual();
@@ -922,6 +938,15 @@ namespace backend {
 
     int GetClassSpace() {
       return cls_space;
+    }
+
+    // the word of an instance that holds the instance's own type arguments, -1 for none
+    int GetTypesSlot() const {
+      return types_slot;
+    }
+
+    void SetTypesSlot(int s) {
+      types_slot = s;
     }
 
     void AddMethod(IntermediateMethod* m) {

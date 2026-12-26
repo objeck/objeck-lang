@@ -942,6 +942,14 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python check_obl_truncated.py "%BIN%"
 
+    - name: obr refuses an image that touches a generic instance's type word (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_generic_types_word.py "%BIN%"
+
     - name: a function reference to a high method id works; past 65535 is refused (Windows)
       working-directory: ./programs/regression
       shell: cmd
