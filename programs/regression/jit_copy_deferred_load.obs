@@ -52,6 +52,7 @@ class JitCopyDeferredLoad {
       if(<>Guarded(nobody, Pair->New("y", 2, 2.5))->Equals("none|y")) { pass := false; "  FAIL: '?->' with a Nil first"->PrintLine(); };
       if(Ints(Pair->New("x", 3, 1.5), Pair->New("y", 4, 2.5)) <> 34) { pass := false; "  FAIL: two Int '?->'"->PrintLine(); };
       if(Floats(Pair->New("x", 3, 1.5), Pair->New("y", 4, 2.5)) <> 17.5) { pass := false; "  FAIL: two Float '?->'"->PrintLine(); };
+      if(FloatCopy(1.5) <> 17.5) { pass := false; "  FAIL: a Float copied over a pending load"->PrintLine(); };
       if(<>Ternaries(r, "a", "b")->Equals("a|b")) { pass := false; "  FAIL: two ternaries"->PrintLine(); };
       if(Logic(r, 5) <> 1) { pass := false; "  FAIL: and/or arguments"->PrintLine(); };
       if(LogicOperands(3, 5) <> 2) { pass := false; "  FAIL: and/or operands"->PrintLine(); };
@@ -123,6 +124,14 @@ class JitCopyDeferredLoad {
 
   function : Floats(a : Pair, b : Pair) ~ Float {
     return Weigh(a?->GetWeight() ?? -1.0, b?->GetWeight() ?? -1.0);
+  }
+
+  # Floats without the TRY of '?->', which the JIT leaves to the interpreter. The
+  # branch empties the register cache, so the first load of x is still pending when
+  # the prefix update, one COPY_FLOAT_VAR at s3, writes it
+  function : FloatCopy(x : Float) ~ Float {
+    if(x < 0.0) { return 0.0; };
+    return Weigh(x, ++x);
   }
 
   function : Ternaries(r : Int, a : String, b : String) ~ String {
