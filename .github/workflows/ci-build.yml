@@ -1042,6 +1042,18 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 agent_decl_diag_test.py "$BIN"
 
+    # A key from the environment or a key file goes to the provider's own host and to no other address. Dummy
+    # keys in the child's environment; TLS checking is off there, so a key that is found is refused before
+    # anything is sent, and nothing is contacted.
+    - name: an API key the program did not pass goes to the provider's own host only (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_ai_ambient_key.py "$BIN"
+
     # 'obr --mcp' and 'obr --mcp-http' (docs/design/MCP_FIRST_CLASS.md, Stage 3): a program's tools, resources and prompts
     # served with no server code; stdio in three execution modes, hostile input, HTTP, the refusals.
     - name: obr --mcp serves a program's tools (POSIX)

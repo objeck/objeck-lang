@@ -37,7 +37,7 @@
 			"description": "Where a model's requests go and how they are sent: the address, the key, the certificate, extra headers, the timeout and the retries. Each model has its own, so a program can ask two servers of one provider side by side. The address may be http or https for every provider. Over http a key is sent only when one was given to the model or the endpoint (the environment and key files are not read), and only to this machine (localhost, 127.x.x.x or ::1) unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1.",
 			"functions": {
 				"AddHeader": {
-					"descriptions": ["**Adds a header sent with every request, after the provider's own. A header whose name says it holds a credential (see IsCredentialName) is treated as a key: its value is registered for redaction and taken out of what the server answers, it is sent over http only to this machine unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, and it is left out of a model's settings and so of a recording. Over https it also stands for the provider's key when there is none, as a gateway that takes its own credential needs. A header named as one the model would send (Authorization, x-api-key, x-goog-api-key, in any case) is sent in its place. Any other header is part of the settings, with its value: it may choose a model or a deployment, and a replay through another value stops.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiEndpoint```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiEndpoint"]
+					"descriptions": ["**Adds a header sent with every request, after the provider's own. A header whose name says it holds a credential (see IsCredentialName) is treated as a key: its value is registered for redaction and taken out of what the server answers, it is sent over http only to this machine unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, and it is left out of a model's settings and so of a recording. Over https, at an address that is not the provider's own, it also stands for the key when there is none, as a gateway that takes its own credential needs; at the provider's own address only Authorization, x-api-key, x-goog-api-key or api-key does, and only one of those stops a key being read from the environment or a key file. A header named as one the model would send (Authorization, x-api-key, x-goog-api-key, in any case) is sent in its place. Any other header is part of the settings, with its value: it may choose a model or a deployment, and a replay through another value stops.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiEndpoint```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiEndpoint"]
 				},
 				"Anthropic": {
 					"descriptions": ["**The Anthropic API**\n\n```function : Anthropic() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
@@ -313,7 +313,7 @@
 			}
 		},
 		"API.AI.AnthropicModel": {
-			"description": "The Anthropic Messages API. The conversation becomes messages with content blocks: a model's tool calls are tool_use blocks, and the results of one reply's calls go back together in one user message as tool_result blocks that name the call's id. The key is the argument, else ANTHROPIC_API_KEY, else the first line of anthropic_api_key.dat in the working directory.",
+			"description": "The Anthropic Messages API. The conversation becomes messages with content blocks: a model's tool calls are tool_use blocks, and the results of one reply's calls go back together in one user message as tool_result blocks that name the call's id. The key is the argument, else ANTHROPIC_API_KEY, else the first line of anthropic_api_key.dat in the working directory; those two are used only for https://api.anthropic.com, so for any other address pass the key or set it on the endpoint.",
 			"functions": {
 				"Assistant": {
 					"descriptions": ["**Builds an assistant message of text and tool_use blocks**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
@@ -351,7 +351,7 @@
 			}
 		},
 		"API.AI.GeminiModel": {
-			"description": "The Google Gemini API (generateContent). Tool calls are functionCall parts and results go back as functionResponse parts in one user turn. A tool schema is trimmed to the keywords Gemini's Schema knows (for one, additionalProperties is dropped) and a tool with no arguments is sent without parameters. The model's own parts are kept and sent back unchanged, which Gemini needs for its thought signatures. The key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory.",
+			"description": "The Google Gemini API (generateContent). Tool calls are functionCall parts and results go back as functionResponse parts in one user turn. A tool schema is trimmed to the keywords Gemini's Schema knows (for one, additionalProperties is dropped) and a tool with no arguments is sent without parameters. The model's own parts are kept and sent back unchanged, which Gemini needs for its thought signatures. The key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory; those are used only for https://generativelanguage.googleapis.com, so for any other address pass the key or set it on the endpoint.",
 			"functions": {
 				"Allowed": {
 					"descriptions": ["**Tests whether Gemini's Schema keeps a keyword**\n\n```function : Allowed(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
@@ -442,7 +442,7 @@
 			}
 		},
 		"API.AI.OpenAIChatModel": {
-			"description": "The OpenAI Chat Completions API (POST /chat/completions), which many compatible servers also speak: set the base URL to use one. Tools are function tools; a model's calls arrive with string arguments that are parsed here, and each result goes back as a tool message that carries the call's id. The key is the argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory.",
+			"description": "The OpenAI Chat Completions API (POST /chat/completions), which many compatible servers also speak: set the base URL to use one. Tools are function tools; a model's calls arrive with string arguments that are parsed here, and each result goes back as a tool message that carries the call's id. The key is the argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory; those two are used only for https://api.openai.com, so for a compatible server pass the key or set it on the endpoint.",
 			"functions": {
 				"Assistant": {
 					"descriptions": ["**Builds an assistant message, with the tool calls as function calls whose arguments are JSON text**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
@@ -565,6 +565,9 @@
 				"Add": {
 					"descriptions": ["**Adds a reply to the end of the script**\n\n```method : public : Add(reply:AiReply) ~ ScriptedModel```\n\n\n\nreply: AiReply\n\nreturn: ScriptedModel"]
 				},
+				"Authenticated": {
+					"descriptions": ["**Says whether a request with no key is authenticated by the program's own headers. At the provider's own address only a header that carries its authentication counts; at another address, a gateway's, any header that is a credential does (X-Auth-Token and the like).**\n\n```function : Authenticated(endpoint:AiEndpoint, home:String) ~ Bool```\n\n\n\nendpoint: AiEndpoint\n\nhome: String\n\nreturn: Bool"]
+				},
 				"Body": {
 					"descriptions": ["**Reads a response body as a JSON object**\n\n```function : Body(text:String) ~ AiOutcome```\n\n\n\ntext: String\n\nreturn: AiOutcome"]
 				},
@@ -581,7 +584,7 @@
 					"descriptions": ["**Makes the reply of a request that failed**\n\n```method : public : Failure() ~ AiReply```\n\n\n\nreturn: AiReply"]
 				},
 				"Find": {
-					"descriptions": ["**Finds the API key a request goes out with and registers it for redaction**\n\n```function : Find(endpoint:AiEndpoint, given:String, env_one:String, env_two:String, file:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\ngiven: String\n\nenv_one: String\n\nenv_two: String\n\nfile: String\n\nreturn: String"]
+					"descriptions": ["**Finds the API key a request goes out with and registers it for redaction**\n\n```function : Find(endpoint:AiEndpoint, given:String, env_one:String, env_two:String, file:String, home:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\ngiven: String\n\nenv_one: String\n\nenv_two: String\n\nfile: String\n\nhome: String\n\nreturn: String"]
 				},
 				"FromEnvironment": {
 					"descriptions": ["**Reads an environment variable**\n\n```function : FromEnvironment(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
@@ -616,11 +619,20 @@
 				"GetSettings": {
 					"descriptions": ["**Says what a request is made with: a script has no settings**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
+				"HasAuthHeader": {
+					"descriptions": ["**Says whether the program gave the endpoint a header that carries the provider's authentication: Authorization, x-api-key, x-goog-api-key or api-key, in any case. A header that only sounds like a credential (Idempotency-Key, X-Session-Token) is masked and kept from a redirect, and authenticates nothing.**\n\n```function : HasAuthHeader(endpoint:AiEndpoint) ~ Bool```\n\n\n\nendpoint: AiEndpoint\n\nreturn: Bool"]
+				},
 				"Headers": {
 					"descriptions": ["**Adds an endpoint's extra headers to a model's settings, since a header may choose a model or a deployment: each name in lower case with its value. A credential's header is left out, name and value. Nothing is added for an endpoint with no other header, so the settings of one are what they were.**\n\n```function : Headers(settings:JsonElement, endpoint:AiEndpoint) ~ Nil```\n\n\n\nsettings: JsonElement\n\nendpoint: AiEndpoint\n\nreturn: Nil"]
 				},
+				"IsHome": {
+					"descriptions": ["**Says whether an address is the provider's own: https, the provider's host exactly (in any case) and the default port, written or not. A host that only starts or ends as the provider's does (api.openai.com.example, xapi.openai.com), one that stands as a user name before another host, and another port are other servers.**\n\n```function : IsHome(url:String, home:String) ~ Bool```\n\n\n\nurl: String\n\nhome: String\n\nreturn: Bool"]
+				},
 				"IsOk": {
 					"descriptions": ["**Tests whether the request worked**\n\n```method : public : IsOk() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Missing": {
+					"descriptions": ["**The failure text for a call that has no key**\n\n```function : Missing(endpoint:AiEndpoint, home:String, variable:String, file:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\nhome: String\n\nvariable: String\n\nfile: String\n\nreturn: String"]
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(script:Vector&lt;AiReply&gt;)```\n\n\n\nscript: Vector&lt;AiReply&gt;", "**Constructor for a body that was read**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement", "**Constructor for a failure**\n\n```New(kind:AiStatus-&gt;Kind, error:String)```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String"]

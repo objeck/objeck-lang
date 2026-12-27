@@ -2870,6 +2870,7 @@ scope->GetStepsUsed()->PrintLine();
 		@finished : Bool;
 		@text : String;
 		@failure : String;
+		@refused : Bool;
 		@reply : AiReply;
 		@retries : Int;
 		#~
@@ -2906,6 +2907,15 @@ scope->GetStepsUsed()->PrintLine();
 
 		method : public : GetRetries() ~ Int {
 			return @retries;
+		}
+
+		# whether the provider refused the model call; set before Complete, and read after the slot is done
+		method : public : SetRefused(refused : Bool) ~ Nil {
+			@refused := refused;
+		}
+
+		method : public : IsRefused() ~ Bool {
+			return @refused;
 		}
 
 		# true once the worker has handed in (or dropped) its result: its thread is at its last statement and
@@ -3113,6 +3123,7 @@ scope->GetStepsUsed()->PrintLine();
 				else if(@kind = 1) {
 					reply := @backend->Generate(AgentTool->Request(@conversation, @tools));
 					@slot->SetRetries(reply->GetAttempts() - 1);
+					@slot->SetRefused(reply->GetKind() = AiStatus->Kind->REFUSED);
 					if(AgentJs->NoReply(reply)) {
 						failure := reply->GetError();
 						failure := failure ?? "the backend returned no reply";
@@ -3379,6 +3390,7 @@ result->GetText()->PrintLine();
 		@bounded_model : Bool;
 		@retries : Int;
 		@http_retries : Int;             # requests the backend sent again, in this run
+		@replayed_refused : Bool;         # whether the recorded call being replayed was refused by the provider
 		@replayed_http_retries : Int;    # those of the recorded call being replayed
 		@retry_delay_ms : Int;
 		@trace : AgentTraceSink;
@@ -4277,6 +4289,7 @@ result->GetText()->PrintLine();
 				reply := Nil;
 				@last_error := Nil;
 				http_retries := 0;
+				refused := false;
 				if(<>@replaying) {
 					@backend->SetDeadlineMs(limit);
 				};
@@ -4301,6 +4314,7 @@ result->GetText()->PrintLine();
 				if(@replaying) {
 					reply := ReplayModel(tools, step_number);
 					http_retries := @replayed_http_retries;
+					refused := @replayed_refused;
 				}
 				else if(@bounded_model) {
 					slot := AgentSlot->New();
@@ -4335,6 +4349,7 @@ result->GetText()->PrintLine();
 					};
 					if(how->Equals("done")) {
 						http_retries := slot->GetRetries();
+						refused := slot->IsRefused();
 						reply := slot->GetReply();
 						@last_error := Redactor->Scrub(slot->GetFailure());
 					}
@@ -4345,6 +4360,7 @@ result->GetText()->PrintLine();
 				else {
 					reply := @backend->Generate(AgentTool->Request(@conversation, tools));
 					http_retries := reply->GetAttempts() - 1;
+					refused := reply->GetKind() = AiStatus->Kind->REFUSED;
 					if(AgentJs->NoReply(reply)) {
 						@last_error := Redactor->Scrub(reply->GetError());
 						reply := Nil;
@@ -4369,7 +4385,8 @@ result->GetText()->PrintLine();
 					if(Checkpoint() <> Nil) {
 						finished := true;
 					}
-					else if(attempt < @retries) {
+					# what the provider refused it refuses again: a blocked prompt is not asked a second time
+					else if(attempt < @retries & <>refused) {
 						if(@budget <> Nil & @budget->GetMaxModelCalls() > 0 & @model_calls >= @budget->GetMaxModelCalls()) {
 							@halt := "budget_model_calls";
 							EmitHalt(@halt, step_number);
@@ -4385,7 +4402,7 @@ result->GetText()->PrintLine();
 				};
 
 				if(@tape <> Nil & <>@replaying) {
-					@tape->RecordModel(reply, @backend->GetName(), @last_error, @halt, CancelReason(), http_retries);
+					@tape->RecordModel(reply, @backend->GetName(), @last_error, @halt, CancelReason(), http_retries, refused & reply = Nil);
 				};
 
 				if(@tracing) {
@@ -5260,6 +5277,7 @@ result->GetText()->PrintLine();
 		# the recorded answer of a model call, in place of asking the backend
 		method : ReplayModel(tools : Vector<AgentTool>, step_number : Int) ~ AiReply {
 			@replayed_http_retries := 0;
+			@replayed_refused := false;
 			event := @tape->NextModel(@conversation, tools);
 			if(event = Nil) {
 				@halt := "replay_mismatch";
@@ -5269,6 +5287,10 @@ result->GetText()->PrintLine();
 			};
 			ReplayHalt(AgentJs->Text(event, "halt"), AgentJs->Text(event, "why"), step_number);
 			@replayed_http_retries := AgentJs->IntOf(event, "http_retries");
+			# a call the provider refused was not asked again; a tape from before that has no such member, and
+			# replays the calls it holds
+			was_refused := AgentJs->Child(event, "refused");
+			@replayed_refused := was_refused <> Nil & was_refused->GetType() = JsonElement->JsonType->TRUE;
 
 			failure := AgentJs->Text(event, "failure");
 			if(failure <> Nil) {
@@ -8250,6 +8272,13 @@ if(tape->GetMismatch() <> Nil) {
 		@hidden
 		~#
 		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int) ~ Nil {
+			RecordModel(reply, provider, failure, halt, why, http_retries, false);
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int, refused : Bool) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -8317,6 +8346,10 @@ if(tape->GetMismatch() <> Nil) {
 			else {
 				failure := failure ?? "the backend returned no reply";
 				event->Insert("failure", failure);
+				# written only for a call the provider refused, so every other event is what it was
+				if(refused) {
+					event->Insert("refused", true);
+				};
 			};
 
 			# left out when there were none, as in a tape from before they were counted
@@ -8587,6 +8620,8 @@ if(tape->GetMismatch() <> Nil) {
 				now := @settings ?? "none";
 				unnamed := @settings_alone & <>event->Has("settings");
 				if(<>unnamed & <>SameSettings(recorded, now)) {
+					# a tape of an earlier build may hold an address as it was given
+					recorded := Web.HTTP.WebCommon->MaskedUrls(recorded, Nil);
 					Fail("model call {$call}: the model or its settings differ from the recording; recorded {$recorded}, now {$now}");
 					return Nil;
 				};
@@ -8629,8 +8664,10 @@ if(tape->GetMismatch() <> Nil) {
 			if(recorded->Equals(now)) {
 				return true;
 			};
-			# a tape of an earlier build holds the address as it was given; now it is written with its secrets struck
-			if(Web.HTTP.WebCommon->MaskedUrls(recorded, Nil)->Equals(now)) {
+			# a tape of an earlier build holds the address as it was given; now it is written with its secrets struck.
+			# What follows goes by the struck one, so a tape that is early in both ways replays
+			recorded := Web.HTTP.WebCommon->MaskedUrls(recorded, Nil);
+			if(recorded->Equals(now)) {
 				return true;
 			};
 

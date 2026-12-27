@@ -19,6 +19,16 @@ use Data.JSON;
 use Collection, System.IO.Net, System.IO.Filesystem, System.Concurrency;
 
 # a model of the program's own: Exchange is not public
+# a model whose provider refuses every prompt
+class Blocker from AiModel {
+  New() { Parent(); }
+  method : public : GetName() ~ String { return "blocker"; }
+  method : public : GetSettings() ~ String { return Nil; }
+  method : Exchange(request : AiRequest) ~ AiReply {
+    return AiReply->Failed(AiStatus->Kind->REFUSED, "the prompt was blocked: SAFETY");
+  }
+}
+
 class Echo from AiModel {
   @mode : String;
   @asked : Int;
@@ -221,6 +231,9 @@ class Mock from Thread {
         left := auth->SubString(half);
         right := auth->SubString(half, auth->Size() - half);
         body := "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"auth={$left}\"},{\"type\":\"text\",\"text\":\"{$right} end\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}";
+      }
+      else if(path->Has("/block/")) {
+        body := "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}";
       }
       else if(path->Has("/split/") & path->EndsWith(":generateContent")) {
         half := auth->Size() / 2;
@@ -614,6 +627,7 @@ class AiModelTest {
     TestUrlSecrets(base);
     TestHeaderCredentials(base);
     TestRefused(base);
+    TestBlocked(base);
     TestSnakeCase();
     TestWhichRetried(base);
     TestTape(base);
@@ -709,6 +723,50 @@ class AiModelTest {
     agent->SetTape(tape);
     result := agent->Run("hi");
     Check("nor does a tape, or a run's error", <>Has(tape->ToString(), "url-secret-0003") & (result->GetError() = Nil | <>Has(result->GetError(), "url-secret-0003")));
+
+    # an address with a secret in it is a key: it does not go over http to another machine
+    Mock->Refuse(0);
+    far := OllamaModel->New("m");
+    far->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:11434/x?token=url-secret-0005")->SetRetries(0)->SetTimeoutMs(2000));
+    reply := far->Generate("hi");
+    Check("a token in the address is not sent over http to another machine", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "over http") & reply->GetAttempts() = 0 & <>Has(reply->GetError(), "url-secret-0005"));
+    far := OllamaModel->New("m");
+    far->SetEndpoint(AiEndpoint->New("http://userx:url-secret-0006@gateway.example.invalid:11434")->SetRetries(0)->SetTimeoutMs(2000));
+    reply := far->Generate("hi");
+    Check("nor a user and a password", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "over http") & reply->GetAttempts() = 0);
+
+    # a tape of an earlier build: the address as it was given, and no reasoning effort among OpenAI's settings
+    recorder := OpenAIChatModel->New("m", Nil);
+    recorder->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=url-secret-0007"));
+    made := AgentTape->New();
+    agent := Agent->New(recorder, ToolRegistry->New());
+    agent->SetTape(made);
+    first := agent->Run("hi");
+    written := made->ToString();
+    early := written->ReplaceAll("api_key=[redacted]", "api_key=tape-only-9999")->ReplaceAll(",\\\"reasoning_effort\\\":null", "");
+    Check("the tape was written with the address struck and an effort", first->IsCompleted() & Has(written, "api_key=[redacted]") & Has(written, "reasoning_effort") & Has(early, "tape-only-9999") & <>Has(early, "reasoning_effort"));
+    old_tape := AgentTape->Parse(Sealed(early));
+    if(old_tape = Nil) {
+      Check("the earlier tape is read", false);
+    }
+    else {
+      again := OpenAIChatModel->New("m", Nil);
+      again->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=url-secret-0007"));
+      agent := Agent->New(again, ToolRegistry->New());
+      agent->SetTape(old_tape);
+      result := agent->Run("hi");
+      Check("a tape with the address unstruck and no reasoning effort replays", result->IsCompleted() & result->GetModelCalls() = 1 & Has(result->GetText(), "path="));
+      if(<>result->IsCompleted()) {
+        "    {$(result->GetError())}"->PrintLine();
+      };
+
+      differs := OpenAIChatModel->New("another", Nil);
+      differs->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=url-secret-0007"));
+      agent := Agent->New(differs, ToolRegistry->New());
+      agent->SetTape(AgentTape->Parse(Sealed(early)));
+      result := agent->Run("hi");
+      Check("another model does not, and the error does not show the address's secret", <>result->IsCompleted() & Has(result->GetError(), "differ") & Has(result->GetError(), "api_key=") & <>Has(result->GetError(), "tape-only-9999"));
+    };
 
     plain := OpenAIChatModel->New("m", Nil);
     plain->SetEndpoint(AiEndpoint->New("{$base}/v1?region=eu"));
@@ -816,6 +874,88 @@ class AiModelTest {
     script := ScriptedModel->New(Nil)->Add(AiReply->New("scripted half", Nil, "filtered", 0, 0))->Add(AiReply->Say("never asked"));
     result := Agent->New(script, ToolRegistry->New())->SetModelRetries(2, 0)->Run("hi");
     Check("and so for a scripted one", Same(result->GetStatus(), "error") & Has(result->GetError(), "content filter") & Same(result->GetText(), "scripted half") & script->GetAskedCount() = 1);
+  }
+
+  function : TestBlocked(base : String) ~ Nil {
+    "-- a prompt the provider blocks"->PrintLine();
+    Mock->Refuse(0);
+    gemini := GeminiModel->New("g", "local-block-key-01");
+    gemini->SetEndpoint(AiEndpoint->New("{$base}/block/v1beta"));
+    reply := gemini->Generate("hi");
+    Check("a blocked prompt is REFUSED", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->REFUSED & Has(reply->GetError(), "SAFETY"));
+    before := Mock->GetHits();
+    agent := Agent->New(gemini, ToolRegistry->New());
+    agent->SetModelRetries(2, 1);
+    result := agent->Run("hi");
+    asked := Mock->GetHits() - before;
+    Check("an agent does not ask again: one request with two retries allowed", asked = 1 & Same(result->GetStatus(), "error") & Has(result->GetError(), "SAFETY"));
+    if(asked <> 1) {
+      "    {$asked} requests"->PrintLine();
+    };
+    threaded := Agent->New(gemini, ToolRegistry->New());
+    threaded->SetModelRetries(2, 1);
+    threaded->SetBoundedModelCalls(true);
+    threaded->SetBudget(AgentBudget->New()->SetModelCallMs(20000));
+    before := Mock->GetHits();
+    result := threaded->Run("hi");
+    asked := Mock->GetHits() - before;
+    Check("nor one whose model calls have a time limit", asked = 1 & Same(result->GetStatus(), "error"));
+
+    # recorded and replayed, the run is the same: one call, the provider's refusal, in both ways of calling
+    modes := [false, true];
+    each(i : modes) {
+      how := modes[i] ? "bounded" : "direct";
+      tape := AgentTape->New();
+      recorded := Agent->New(gemini, ToolRegistry->New());
+      recorded->SetModelRetries(2, 1);
+      if(modes[i]) {
+        recorded->SetBoundedModelCalls(true);
+        recorded->SetBudget(AgentBudget->New()->SetModelCallMs(20000));
+      };
+      recorded->SetTape(tape);
+      live := recorded->Run("hi");
+      loaded := AgentTape->Parse(tape->ToString());
+      if(loaded = Nil) {
+        Check("{$how}: the tape of a refused call is read", false);
+      }
+      else {
+        again := Agent->New(gemini, ToolRegistry->New());
+        again->SetModelRetries(2, 1);
+        if(modes[i]) {
+          again->SetBoundedModelCalls(true);
+          again->SetBudget(AgentBudget->New()->SetModelCallMs(20000));
+        };
+        again->SetTape(loaded);
+        before := Mock->GetHits();
+        replayed := again->Run("hi");
+        Check("{$how}: a refused call replays as it ran: one call, the same status, the provider's reason",
+          Same(live->GetStatus(), "error") & live->GetModelCalls() = 1 & Same(replayed->GetStatus(), "error") & replayed->GetModelCalls() = 1
+          & Has(replayed->GetError(), "SAFETY") & Same(replayed->GetError(), live->GetError()) & Mock->GetHits() = before);
+        if(<>Same(replayed->GetError(), live->GetError())) {
+          "    live: {$(live->GetError())}; replayed: {$(replayed->GetStopReason())}: {$(replayed->GetError())}"->PrintLine();
+        };
+      };
+    };
+
+    # a tape of an earlier build, when a refused call was asked again: three calls, and it replays as three
+    text := FileReader->ReadFile("data/agent_tapes_v2/refused_retried.tape");
+    early : AgentTape;
+    if(text <> Nil) {
+      early := AgentTape->Parse(text->ReplaceAll("\r\n", "\n"));
+    };
+    if(early = Nil) {
+      Check("the earlier tape of a refused call is read", false);
+    }
+    else {
+      old_agent := Agent->New(Blocker->New(), ToolRegistry->New());
+      old_agent->SetModelRetries(2, 1);
+      old_agent->SetTape(early);
+      result := old_agent->Run("hi");
+      Check("a tape from when a refused call was retried replays its three calls", Same(result->GetStatus(), "error") & result->GetModelCalls() = 3 & Has(result->GetError(), "SAFETY") & <>Has(result->GetError(), "differ"));
+      if(result->GetModelCalls() <> 3) {
+        "    {$(result->GetStopReason())}: {$(result->GetError())}"->PrintLine();
+      };
+    };
   }
 
   function : TestSnakeCase() ~ Nil {

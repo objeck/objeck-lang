@@ -49,6 +49,20 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     `implements ChatBackend` no longer compiles.
   - **`SetEndpoint` returns the model as an `AiModel`,** so in a chain a model's own setters
     (`SetMaxTokens`, `SetTemperature`, `SetReasoningEffort`) come before it.
+  - **A key from the environment or a key file goes to the provider's own host only.** `ANTHROPIC_API_KEY`,
+    `OPENAI_API_KEY`, `GOOGLE_API_KEY`, `GEMINI_API_KEY`, `OLLAMA_API_KEY` and the `*_api_key.dat` files are
+    read only when the address is `https://api.anthropic.com`, `https://api.openai.com`,
+    `https://generativelanguage.googleapis.com` or `https://ollama.com`: that host exactly, in any case, on
+    the default port. For any other address (a gateway, a compatible server, a proxy, another port) pass the
+    key to the model or set it with `AiEndpoint->SetKey`; with none, and no credential header of the
+    program's, `AnthropicModel`, `OpenAIChatModel` and `GeminiModel` fail with kind `CONFIG`, nothing is
+    sent, and the message says so. `OllamaModel` is the exception: an Ollama server may want no key, so
+    with none it still sends the request, without one, to whatever address it was given. At the provider's
+    own address no key is looked up when the endpoint has a header of the program's that carries the
+    provider's authentication (`Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`); any other header,
+    `Idempotency-Key` among them, leaves the lookup as it is and does not stand for a key there. A program that pointed `OpenAIChatModel` at
+    a compatible server and relied on `OPENAI_API_KEY` must now pass the key. The older `API.OpenAI`,
+    `API.Anthropic` and `API.Google.Gemini` libraries are unchanged for now.
   - **Every provider model accepts an `http://` address,** not only Ollama's. Over `http` no key is looked up
     in the environment or a key file, none is required, and a key the program gives is sent only to this
     machine (`localhost`, an address of `127.0.0.0/8` written in full, `::1`; a name that only starts with
@@ -78,8 +92,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     taken out of answers, and sent over `http` only to this machine unless
     `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`. It is left out of a model's settings; every other extra header
     is in them with its value, so a recording made through one deployment header does not replay through
-    another. Over `https` such a header stands for the provider's key when there is none (a gateway that
-    takes its own credential no longer fails with "no API key"), and a header named as one the model would
+    another. Over `https`, at an address that is not the provider's own, such a header stands for the
+    key when there is none (a gateway that takes its own credential no longer fails with "no API key"), and a header named as one the model would
     send (`Authorization`, `x-api-key`, `x-goog-api-key`) is sent in its place.
   - **A header whose name says it is a credential does not follow a redirect to another origin,** in
     `HttpClient` and `HttpsClient` and so in every library on them: besides `Authorization`,
@@ -89,7 +103,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   - **A secret in an endpoint's address is not shown or recorded.** The user and password before the host
     and the value of a query parameter named for a secret (`token`, `api_key`, `signature` and the like)
     are written `[redacted]` in a model's settings, in a tape and in an error, and are taken out of what the
-    server answers. A tape recorded before this with such an address still replays.
+    server answers. A tape recorded before this with such an address still replays, and a replay's
+    mismatch error does not quote it. Such an address is held to the rule for a key: over `http` it goes
+    only to this machine unless `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`.
+  - **An agent does not retry a call the provider refused.** A reply of kind `REFUSED` that is not a
+    filtered answer (a Gemini prompt block) used the model retries of `SetModelRetries`; it ends the run
+    at once now. A tape records the refusal (`"refused":true` on the model event) and replays it as one
+    call; a tape from before, with the retried calls in it, replays those.
   - **A Gemini `function_call` part (snake case) is a tool call,** as `functionCall` is; it was dropped and
     the text beside it returned as a whole answer. A part with both spellings is a `PROTOCOL` failure.
   - **Every model is told the agent's time limit** (`SetDeadlineMs`) before a call, not only one that

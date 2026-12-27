@@ -1251,7 +1251,7 @@ To use a real model, swap the backend. Each looks for its key in the argument, t
 | Backend | Constructor | Key |
 |---|---|---|
 | `AnthropicModel` | `New(model, key)` | `ANTHROPIC_API_KEY`, `anthropic_api_key.dat` |
-| `OpenAIChatModel` | `New(model, key)` | `OPENAI_API_KEY`, `openai_api_key.dat` (Chat Completions; `SetEndpoint(AiEndpoint->New(url))` points it at a compatible server) |
+| `OpenAIChatModel` | `New(model, key)` | `OPENAI_API_KEY`, `openai_api_key.dat` (Chat Completions; `SetEndpoint(AiEndpoint->New(url))` points it at a compatible server, which gets only a key you pass: the variable and the file are read for `https://api.openai.com` alone) |
 | `GeminiModel` | `New(model, key)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY`, `gemini_api_key.dat` |
 | `OllamaModel` | `New(model)` | none; `http://localhost:11434`, `SetHost` to change; the model must support tools |
 | `ScriptedModel` | `New(script)` | none |

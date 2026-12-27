@@ -33,6 +33,11 @@ class AgentMock from HttpsRequestHandler {
     return @keys <> Nil & @keys->Find(part) > -1;
   }
 
+  # whether the last request came with exactly this credential header and neither of the other two
+  function : SawOnly(name : String, value : String) ~ Bool {
+    return @keys <> Nil & @keys->Equals("{$name}={$value}\n");
+  }
+
   # the next 'times' requests answer 'code'
   function : Refuse(code : Int, times : Int) ~ Nil {
     Refuse(code, times, 1, false);
@@ -78,7 +83,7 @@ class AgentMock from HttpsRequestHandler {
     each(i : names) {
       value := request->GetHeader(names[i]);
       if(value <> Nil) {
-        sent += "{$value}\n";
+        sent += "{$(names[i]->ToLower())}={$value}\n";
       };
     };
     @keys := sent;
@@ -382,6 +387,7 @@ class AgentHttpTest {
     result := Agent->New(backend, Registry())->Run("What is 6 * 7?");
     Check("the run completes", result->IsCompleted());
     Check("the key went in x-api-key and the version header was sent", AgentMock->Saw("test-key-aaaa1111") & Has(result->GetText(), "version=2023-06-01"));
+    Check("x-api-key is the key itself, and no Authorization or x-goog-api-key went with it", AgentMock->SawOnly("x-api-key", "test-key-aaaa1111"));
     Check("the key the server wrote into its answer is not in the text", Has(result->GetText(), "key=") & <>Has(result->GetText(), "test-key-aaaa1111"));
     Check("the tool ran and its result reached the server", Has(result->GetText(), "result42=true"));
     Check("one tool call, two steps", result->GetToolCallCount() = 1 & result->GetSteps()->Size() = 2);
@@ -413,17 +419,17 @@ class AgentHttpTest {
     openai := OpenAIChatModel->New("gpt-5", Nil);
     openai->SetEndpoint(AiEndpoint->New(address)->SetCertificate(cert)->AddHeader("Authorization", "Bearer plain-gateway-0001"));
     reply := openai->Generate("hello");
-    Check("OpenAI: a credential header stands for the key", reply->IsOk() & AgentMock->Saw("Bearer plain-gateway-0001") & Same(reply->GetText(), "openai plain"));
+    Check("OpenAI: a credential header stands for the key", reply->IsOk() & AgentMock->SawOnly("authorization", "Bearer plain-gateway-0001") & Same(reply->GetText(), "openai plain"));
 
     keyed := OpenAIChatModel->New("gpt-5", "plain-model-key-0009");
     keyed->SetEndpoint(AiEndpoint->New(address)->SetCertificate(cert)->AddHeader("authorization", "Bearer plain-gateway-0002"));
     reply := keyed->Generate("hello");
-    Check("the program's header is the one sent, not one made from the model's key", reply->IsOk() & AgentMock->Saw("Bearer plain-gateway-0002") & <>AgentMock->Saw("plain-model-key-0009"));
+    Check("the program's header is the one sent, not one made from the model's key", reply->IsOk() & AgentMock->SawOnly("authorization", "Bearer plain-gateway-0002") & <>AgentMock->Saw("plain-model-key-0009"));
 
     anthropic := AnthropicModel->New("claude-sonnet-5-5", Nil);
     anthropic->SetEndpoint(AiEndpoint->New(address)->SetCertificate(cert)->AddHeader("X-Api-Key", "plain-gateway-0003"));
     reply := anthropic->Generate("hello");
-    Check("Anthropic: so does x-api-key", reply->IsOk() & AgentMock->Saw("plain-gateway-0003") & Same(reply->GetText(), "anthropic plain"));
+    Check("Anthropic: so does x-api-key", reply->IsOk() & AgentMock->SawOnly("x-api-key", "plain-gateway-0003") & Same(reply->GetText(), "anthropic plain"));
 
     none := OpenAIChatModel->New("gpt-5", Nil);
     none->SetEndpoint(AiEndpoint->New(address)->SetCertificate(cert)->AddHeader("X-Extra", "no-credential"));
@@ -437,6 +443,7 @@ class AgentHttpTest {
     result := Agent->New(backend, Registry())->Run("What is 6 * 7?");
     Check("the run completes", result->IsCompleted());
     Check("the key went in a Bearer header", AgentMock->Saw("Bearer test-key-cccc3333"));
+    Check("Authorization is Bearer and the key, and no x-api-key or x-goog-api-key went with it", AgentMock->SawOnly("authorization", "Bearer test-key-cccc3333"));
     Check("the key the server wrote into its answer is not in the text", Has(result->GetText(), "auth=") & <>Has(result->GetText(), "test-key-cccc3333"));
     Check("the tool result came back as a tool message with the call id", Has(result->GetText(), "tool_call_id_ok=true"));
     Check("one tool call, two steps", result->GetToolCallCount() = 1 & result->GetSteps()->Size() = 2);
@@ -461,6 +468,7 @@ class AgentHttpTest {
     result := Agent->New(backend, Registry())->Run("What is 6 * 7?");
     Check("the run completes", result->IsCompleted());
     Check("the key went in x-goog-api-key", AgentMock->Saw("test-key-eeee5555"));
+    Check("x-goog-api-key is the key itself, and no Authorization or x-api-key went with it", AgentMock->SawOnly("x-goog-api-key", "test-key-eeee5555"));
     Check("the key the server wrote into its answer is not in the text", Has(result->GetText(), "key=") & <>Has(result->GetText(), "test-key-eeee5555"));
     Check("the tool result went back as a functionResponse", Has(result->GetText(), "response42=true"));
     Check("one tool call, two steps", result->GetToolCallCount() = 1 & result->GetSteps()->Size() = 2);

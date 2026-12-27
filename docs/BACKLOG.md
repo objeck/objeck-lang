@@ -62,6 +62,20 @@ goes on. Remove an entry in the change that fixes it.
 | No test feeds the speech calls malformed or repeated-member JSON that only `IsJsonObject` would catch | Nothing visible | |
 | The repeated-member transcript test does not inspect the reply body for the short key | Nothing visible | |
 
+## AI models (`API.AI`)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| A short gateway key that is also a word of the protocol, such as `filter`, is struck from the answer before it is parsed | A field of the reply (a stop reason, a type) can read `[redacted]`, and the reply fails or loses a value | Use a key that is no protocol word |
+| `ParseBody`, which is public, does not take keys out of what it reads; only a reply that came through `Generate` is cleaned | A key in a body a program parses itself stays in the text | Pass the text through `Redactor->Scrub` |
+| A query on an endpoint's base address lands before the path the model adds (`.../v1?x=1/chat/completions`) | The server gets a wrong path | Put nothing after the path of a base address; use `AddHeader` |
+| A credential in the fragment of an endpoint's address (`#token=...`) is not held to the rule for a key over `http`, and is not struck from what the server answers | It can be sent in clear and can show in a reply | Give the credential with `SetKey` or `AddHeader` |
+| A quote character inside a secret of an address can leave part of it in a replay's mismatch message | Part of the secret in an error text | Percent-encode it, or give the credential with `AddHeader` |
+| An endpoint written `user:pass@host`, or `[::1]:port`, is not understood by the `Url` class | The request goes nowhere or to a wrong host | Use a header for the credential; use `127.0.0.1` or `localhost` |
+| A tape made before 2026.12.1 with a key in the endpoint URL fails strict replay | The run stops with `replay_mismatch` | Record the tape again |
+| A provider header value with a stray space, such as `Bearer key `, stops the environment key and is then dropped | The call goes out without a key and is refused | Trim the value |
+| `HTTPS://` in capitals passes the key check but is not sent | The call fails | Write `https://` in lower case |
+
 ## Generic cast check tests
 
 | Issue | Effect | Workaround |

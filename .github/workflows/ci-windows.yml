@@ -1014,6 +1014,14 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python agent_decl_diag_test.py "%BIN%"
 
+    - name: an API key the program did not pass goes to the provider's own host only (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_ai_ambient_key.py "%BIN%"
+
     - name: obr --mcp serves a program's tools (Windows)
       working-directory: ./programs/regression
       shell: cmd

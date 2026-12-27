@@ -969,7 +969,7 @@ answer: It is 18C and sunny in Paris.</pre>
      </thead>
      <tbody>
       <tr><td data-label="Backend"><code>AnthropicModel</code></td><td data-label="Constructor"><code>New(model, key)</code></td><td data-label="Key"><code>ANTHROPIC_API_KEY</code>, <code>anthropic_api_key.dat</code></td></tr>
-      <tr><td data-label="Backend"><code>OpenAIChatModel</code></td><td data-label="Constructor"><code>New(model, key)</code></td><td data-label="Key"><code>OPENAI_API_KEY</code>, <code>openai_api_key.dat</code> (Chat Completions; <code>SetEndpoint(AiEndpoint-&gt;New(url))</code> points it at a compatible server)</td></tr>
+      <tr><td data-label="Backend"><code>OpenAIChatModel</code></td><td data-label="Constructor"><code>New(model, key)</code></td><td data-label="Key"><code>OPENAI_API_KEY</code>, <code>openai_api_key.dat</code> (Chat Completions; <code>SetEndpoint(AiEndpoint-&gt;New(url))</code> points it at a compatible server, which gets only a key you pass: the variable and the file are read for <code>https://api.openai.com</code> alone)</td></tr>
       <tr><td data-label="Backend"><code>GeminiModel</code></td><td data-label="Constructor"><code>New(model, key)</code></td><td data-label="Key"><code>GOOGLE_API_KEY</code> or <code>GEMINI_API_KEY</code>, <code>gemini_api_key.dat</code></td></tr>
       <tr><td data-label="Backend"><code>OllamaModel</code></td><td data-label="Constructor"><code>New(model)</code></td><td data-label="Key">none; <code>http://localhost:11434</code>, <code>SetHost</code> to change; the model must support tools</td></tr>
       <tr><td data-label="Backend"><code>ScriptedModel</code></td><td data-label="Constructor"><code>New(script)</code></td><td data-label="Key">none</td></tr>

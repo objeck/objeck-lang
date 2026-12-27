@@ -56,7 +56,7 @@ Swap the backend. Each one looks for its key in this order: the argument, an env
 | Backend | Constructor | Key | Wire format |
 |---|---|---|---|
 | `AnthropicModel` | `New(model, key)` | `ANTHROPIC_API_KEY`, `anthropic_api_key.dat` | Messages API: `tool_use` blocks, results as `tool_result` blocks in one user message |
-| `OpenAIChatModel` | `New(model, key)` | `OPENAI_API_KEY`, `openai_api_key.dat` | Chat Completions (`/chat/completions`): `tool_calls` with string arguments, one `tool` message per result. `SetEndpoint(AiEndpoint->New(url))` points it at a compatible server |
+| `OpenAIChatModel` | `New(model, key)` | `OPENAI_API_KEY`, `openai_api_key.dat` | Chat Completions (`/chat/completions`): `tool_calls` with string arguments, one `tool` message per result. `SetEndpoint(AiEndpoint->New(url))` points it at a compatible server, which gets only a key you pass: the variable and the file are read for `https://api.openai.com` alone |
 | `GeminiModel` | `New(model, key)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY`, `gemini_api_key.dat` | `generateContent`: `functionCall` and `functionResponse` parts; the key goes in the `x-goog-api-key` header, not the URL |
 | `OllamaModel` | `New(model)` | none | `/api/chat` on `http://localhost:11434` (`SetHost` to change); the model must support tools |
 | `ScriptedModel` | `New(script)` | none | a fake for tests and offline demos |
