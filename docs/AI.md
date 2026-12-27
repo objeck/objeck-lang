@@ -1653,7 +1653,11 @@ What a log covers, and what it does not:
   whole value, a number too, of a JSON member whose name says it holds a credential: those header names,
   and a name whose last word is `token`, `secret`, `password`, `passwd`, `bearer`, `apikey` or starts with
   `credential`, or is `key` after `api`, `secret`, `private` or `access` (`access_token`, `clientSecret`,
-  `x-api-key`; not `max_tokens` or `token_type`).
+  `x-api-key`; not `max_tokens` or `token_type`). Four names of a paging cursor are saved as written:
+  `page_token`, `next_page_token`, `sync_token` and `continuation_token`, whatever their case, `_` and `-`
+  (`pageToken` too), though a registered key or key-shaped text under one is still taken out. So is the
+  `token` of a log probability. A reply that held a value taken out for its name, or a key under a cursor's
+  name, can't be replayed; the same in what you send does not stop a replay.
 - A key of 4 to 7 characters is four or five characters of base64, which a long base64 text (an image,
   say) can hold by chance; that stretch of base64 is then masked too. Register the longest form of a key
   you have. A key with characters outside ASCII is not looked for in percent-encoding.

@@ -3305,9 +3305,25 @@ class AgentReplayTest {
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     replay->SetLog(tape);
+    # the model sent that token, so a replay could only hand back a mark in its place
+    Check("and that recording does not replay, and says why", replay->Run("go")->GetStopReason()->Equals("replay_mismatch")
+      & tape->GetMismatch()->Has("a name that says it holds a credential"));
+
+    # a token that the program writes there itself is not the model's: the same run replays
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "strip", "{\"Authorization\":{}}"));
+    script->AddBack(AiReply->Say("done"));
+    tape := AiLog->New();
+    agent := Agent->New(ScriptedModel->New(script), registry);
+    agent->SetLog(tape);
+    agent->Run("go");
+    Check("a token that a tool writes under the header's name is struck", tape->ToString()->Find("removed") < 0);
+    tape->Rewind();
+    replay := Agent->New(Silent(), registry);
+    replay->SetLog(tape);
     Check("and that recording replays", replay->Run("go")->GetStopReason()->Equals("completed"));
 
-    before := "{\"payload\":\"{\\\"Authorization\\\":\\\"Bearer abcdefghijk\\\",\\\"note\\\":\\\"";
+    before :="{\"payload\":\"{\\\"Authorization\\\":\\\"Bearer abcdefghijk\\\",\\\"note\\\":\\\"";
     after := "\\\",\\\"Authorization\\\":\\\"Bearer qrstuvwxyz\\\"}\"}";
     escaped := "{$before}\\u0041{$after}";
     plain := "{$before}A{$after}";

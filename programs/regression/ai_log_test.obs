@@ -332,6 +332,17 @@ class Teller implements AgentToolHandler {
   }
 }
 
+# a tool that writes the next page's cursor over the one it was given
+class Turner implements AgentToolHandler {
+  New() {
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    arguments->Insert("page_token", JsonElement->New("cur-0087"));
+    return "a page";
+  }
+}
+
 # an embedder that fails, in the words it was given
 class Breaker from AiEmbedder {
   @said : String;
@@ -590,6 +601,10 @@ class AiLogTest {
     TestLinkNames();
     TestLinksEmbedded();
     TestNumbersMasked();
+    TestMaskedWire();
+    TestNamedValues();
+    TestLogprobTokens();
+    TestCursors();
     TestSaveOnHeldFile();
 
     if(@failures = 0) {
@@ -1714,6 +1729,10 @@ class AiLogTest {
 
   # records the reply, and says whether the log is without 'held' and a replay says why it can't give it
   function : Refused(reply : AiReply, held : String) ~ Bool {
+    return Refused(reply, held, "credential in a link");
+  }
+
+  function : Refused(reply : AiReply, held : String, why : String) ~ Bool {
     model := ScriptedModel->New(Nil)->Add(reply);
     log := AiLog->New();
     model->SetLog(log);
@@ -1734,8 +1753,8 @@ class AiLogTest {
       model->SetLog(loaded);
       again := model->Generate("where is it");
       error := again->GetError();
-      if(again->IsOk() | again->GetKind() <> AiStatus->Kind->CONFIG | <>Has(error, "credential in a link") | Has(error, held)
-          | Has(again->GetText(), "REDACTED") | <>Has(loaded->GetMismatch(), "credential in a link")) {
+      if(again->IsOk() | again->GetKind() <> AiStatus->Kind->CONFIG | <>Has(error, why) | Has(error, held)
+          | Has(again->GetText(), "REDACTED") | <>Has(loaded->GetMismatch(), why)) {
         "    replayed: {$error}"->PrintLine();
         return false;
       };
@@ -1951,6 +1970,303 @@ class AiLogTest {
     made := glued->Embed(["a"]);
     Check("a short one glued to other digits is not struck, and replays exactly", made->IsOk() & made->GetVector(0)[0] = 0.173519
       & made->GetVector(0)[1] = 0.5 & made->GetInputTokens() = 3);
+  }
+
+  # all a program can read of a reply that a log could have changed
+  function : Shown(reply : AiReply) ~ String {
+    out := String->New();
+    if(<>reply->IsOk()) {
+      out->Append("failed: ");
+      out->Append(reply->GetError() ?? "");
+    };
+    out->Append(" text=");
+    out->Append(reply->GetText() ?? "");
+    calls := reply->GetToolCalls();
+    each(i : calls) {
+      arguments := calls->Get(i)->GetArguments();
+      if(arguments <> Nil) {
+        out->Append(" args=");
+        out->Append(arguments->ToString());
+      };
+    };
+    if(reply->GetRaw() <> Nil) {
+      out->Append(" raw=");
+      out->Append(reply->GetRaw()->ToString());
+    };
+    logprobs := reply->GetLogprobs();
+    each(i : logprobs) {
+      logprob := logprobs->Get(i);
+      out->Append(" logprob=");
+      out->Append(logprob->GetToken());
+      alternatives := logprob->GetAlternatives();
+      each(j : alternatives) {
+        out->Append(" or=");
+        out->Append(alternatives->Get(j)->GetToken());
+      };
+    };
+    others := reply->GetCandidates();
+    each(i : others) {
+      out->Append(" candidate=(");
+      out->Append(Shown(others->Get(i)));
+      out->Append(")");
+    };
+    out->Append(" body=");
+    out->Append(reply->GetResponseBody() ?? "");
+    out->Append(" id=");
+    out->Append(reply->GetId() ?? "");
+    out->Append(" served=");
+    out->Append(reply->GetModel() ?? "");
+    out->Append(" fingerprint=");
+    out->Append(reply->GetFingerprint() ?? "");
+    return out;
+  }
+
+  # records the reply, and says whether a replay gives back all of it as the live call did
+  function : Whole(reply : AiReply) ~ Bool {
+    model := ScriptedModel->New(Nil)->Add(reply);
+    log := AiLog->New();
+    model->SetLog(log);
+    live := Shown(model->Generate("where is it"));
+    text := log->ToString();
+    unordered := [false, true];
+    each(i : unordered) {
+      loaded := AiLog->Parse(text);
+      if(loaded = Nil) {
+        return false;
+      };
+      loaded->SetUnordered(unordered[i]);
+      model->SetLog(loaded);
+      again := Shown(model->Generate("where is it"));
+      if(<>again->Equals(live) | loaded->GetMismatch() <> Nil) {
+        "    live     {$live}"->PrintLine();
+        "    replayed {$again}"->PrintLine();
+        return false;
+      };
+    };
+    return true;
+  }
+
+  # a reply with what went over the wire, as a model of the program's own says it
+  function : Wired(request : String, response : String) ~ AiReply {
+    reply := AiReply->Say("wired");
+    reply->SetWire("http://parrot.example/v1", "parrot", request, response);
+    return reply;
+  }
+
+  function : TestMaskedWire() ~ Nil {
+    "-- what is masked only in the reply's wire body, or in who answered"->PrintLine();
+    body := "{\"at\":\"{$Link(\"lnk-0050\")}\"}";
+    Check("a link in the response body", Refused(Wired("{}", body), "lnk-0050"));
+    Check("in one that is not JSON", Refused(Wired("{}", "moved to {$Link(\"lnk-0051\")}"), "lnk-0051"));
+    failed := AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 400");
+    failed->SetWire("http://parrot.example/v1", "parrot", "{}", "cannot read {$Link(\"lnk-0052\")}");
+    Check("in the response body of a failed call", Refused(failed, "lnk-0052"));
+    named := AiReply->Say("x");
+    named->SetServed("parrot", Link("lnk-0053"), Nil);
+    Check("in the reply's id", Refused(named, "lnk-0053"));
+    named := AiReply->Say("x");
+    named->SetServed(Link("lnk-0054"), "id-1", Nil);
+    Check("in the model that answered", Refused(named, "lnk-0054"));
+    named := AiReply->Say("x");
+    named->SetServed("parrot", "id-1", Link("lnk-0055"));
+    Check("in its fingerprint", Refused(named, "lnk-0055"));
+
+    Check("a response body with an ordinary link replays whole", Whole(Wired("{}", "{\"at\":\"https://h.example/a?page=2\"}")));
+    Check("and one whose link was struck before the log saw it", Whole(Wired("{}", "see https://h.example/a?token=[redacted]")));
+    # what was sent is the program's own, and is not the model's answer
+    Check("a link in the request body alone does not stop the replay", AnswersAgain(Wired("{\"url\":\"{$Link(\"lnk-0056\")}\"}", "{\"ok\":true}"), "lnk-0056"));
+    Check("nor a value under a credential's name in it", AnswersAgain(Wired("{\"token\":\"nxt-0057\"}", "{\"ok\":true}"), "nxt-0057"));
+  }
+
+  # records a reply whose request held 'held', and says whether it replays without it in the log
+  function : AnswersAgain(reply : AiReply, held : String) ~ Bool {
+    model := ScriptedModel->New(Nil)->Add(reply);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("where is it");
+    text := log->ToString();
+    log->Rewind();
+    again := model->Generate("where is it");
+    return <>Has(text, held) & again->IsOk() & Same(again->GetText(), "wired") & log->GetMismatch() = Nil;
+  }
+
+  function : TestNamedValues() ~ Nil {
+    "-- a value of a reply under a name that says it holds a credential"->PrintLine();
+    why := "a name that says it holds a credential";
+    held := ["nxt-0060", "nxt-0061", "lnk-0062", "900000063", "nxt-0064", "nxt-0065"];
+    arguments := ["{\"token\":\"nxt-0060\"}", "{\"session_token\":\"nxt-0061\",\"q\":\"a\"}",
+      "{\"authorization\":\"https://h.example/x?sig=lnk-0062\"}", "{\"token\":900000063}", "{\"a\":{\"password\":[\"nxt-0064\"]}}",
+      "{\"body\":\"{\\\"api_key\\\":\\\"nxt-0065\\\"}\"}"];
+    each(i : arguments) {
+      text := arguments[i];
+      Check("a tool call's argument: {$text}", Refused(AiReply->Ask("c1", "fetch", text), held[i], why));
+      raw := AiReply->Say("x");
+      raw->SetRaw(JsonParser->TextToElement(text));
+      Check("in the provider's own form: {$text}", Refused(raw, held[i], why));
+      several := AiReply->Say("one");
+      several->AddCandidate(AiReply->Ask("c2", "fetch", text));
+      Check("in another of its answers: {$text}", Refused(several, held[i], why));
+      Check("in the response body: {$text}", Refused(Wired("{}", text), held[i], why));
+    };
+    Check("in the error of a call that failed", Refused(AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 400: {\"token\":\"nxt-0066\"}"), "nxt-0066", why));
+
+    # a name that says no such thing, or a value there is nothing of to take out
+    harmless := ["{\"key\":\"color\"}", "{\"sort_key\":\"name\",\"max_tokens\":5,\"tokenizer\":\"bpe\"}", "{\"token\":true}",
+      "{\"password\":\"\"}", "{\"token\":\"[REDACTED]\"}"];
+    each(i : harmless) {
+      text := harmless[i];
+      raw := AiReply->Ask("c1", "fetch", text);
+      Check("replays whole: {$text}", Whole(raw) & Whole(Wired("{}", text)));
+    };
+
+    # an agent's run: its reply is not given back changed
+    teller := Teller->New("fetched");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("fetch", "Fetches a page", Nil, teller));
+    model := ScriptedModel->New(Nil)->Add(AiReply->Ask("c1", "fetch", "{\"token\":\"nxt-0067\"}"))->Add(AiReply->Say("done"));
+    log := AiLog->New();
+    agent := Agent->New(model, registry);
+    agent->SetLog(log);
+    result := agent->Run("go");
+    log->Rewind();
+    replay := Agent->New(ScriptedModel->New(Nil), registry);
+    replay->SetLog(log);
+    result := replay->Run("go");
+    Check("an agent's run whose reply held one does not replay, and says why", <>result->IsCompleted() & Has(log->GetMismatch(), why)
+      & <>Has(log->GetMismatch(), "nxt-0067") & teller->GetRuns() = 1);
+
+    # what the program sent is compared, not given back
+    Check("a prompt that holds one replays", Kept("{\"token\":\"nxt-0068\"}", "nxt-0068"));
+
+    breaker := Breaker->New("bad input {\"token\":\"nxt-0069\"}");
+    log := AiLog->New();
+    breaker->SetLog(log);
+    breaker->Embed(["a"]);
+    text := log->ToString();
+    unordered := [false, true];
+    each(i : unordered) {
+      how := unordered[i] ? "in any order" : "in order";
+      log->Rewind();
+      log->SetUnordered(unordered[i]);
+      made := breaker->Embed(["a"]);
+      Check("{$how}, an embedder's error that held one does not replay", <>Has(text, "nxt-0069") & <>made->IsOk() & made->GetKindName()->Equals("CONFIG")
+        & Has(made->GetError(), why) & <>Has(made->GetError(), "nxt-0069"));
+    };
+  }
+
+  # a log probability's "token" is a piece of the model's answer, not a credential
+  function : TestLogprobTokens() ~ Nil {
+    "-- the tokens of log probabilities"->PrintLine();
+    reply := AiReply->Say("It is");
+    reply->AddLogprob(AiLogprob->New("It", -0.1)->AddAlternative(AiLogprob->New("The", -2.0)));
+    reply->AddLogprob(AiLogprob->New(" is", -0.2));
+    Check("a reply's replay with their tokens", Whole(reply));
+    body := "{\"logprobs\":{\"content\":[{\"token\":\"It\",\"logprob\":-0.1,\"bytes\":[73,116],\"top_logprobs\":[{\"token\":\"The\",\"logprob\":-2.0}]}]}}";
+    Check("in an OpenAI response body", Whole(Wired("{}", body)));
+    Check("after the number, and in Gemini's form", Whole(Wired("{}", "{\"chosenCandidates\":[{\"logProbability\":-0.5,\"token\":\"It\",\"tokenId\":7}]}")));
+    raw := AiReply->Say("x");
+    raw->SetRaw(JsonParser->TextToElement(body));
+    Check("in the provider's own form", Whole(raw));
+
+    why := "a name that says it holds a credential";
+    Check("a token beside no log probability is still one", Refused(Wired("{}", "{\"token\":\"nxt-0070\",\"logprobs\":{\"logprob\":-1}}"), "nxt-0070", why));
+    Check("and so is one beside a word for it", Refused(Wired("{}", "{\"token\":\"nxt-0071\",\"logprob\":\"none\"}"), "nxt-0071", why));
+    Check("and one that sits under a credential's name", Refused(Wired("{}", "{\"password\":{\"token\":\"nxt-0072\",\"logprob\":-1}}"), "nxt-0072", why));
+    Check("and another name beside a log probability", Refused(Wired("{}", "{\"access_token\":\"nxt-0073\",\"logprob\":-1}"), "nxt-0073", why));
+  }
+
+  # whether the log of a reply holds this as it is written
+  function : Saved(reply : AiReply, part : String) ~ Bool {
+    model := ScriptedModel->New(Nil)->Add(reply);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("where is it");
+    return Has(log->ToString(), part);
+  }
+
+  # the names of a paging cursor are no credential's: its value is saved as written, and the call replays
+  function : TestCursors() ~ Nil {
+    "-- paging cursors"->PrintLine();
+    names := ["page_token", "next_page_token", "sync_token", "continuation_token", "pageToken", "nextPageToken", "syncToken",
+      "ContinuationToken", "Page-Token", "NEXT_PAGE_TOKEN"];
+    each(i : names) {
+      name := names[i];
+      value := "cur-{$i}-0080";
+      text := "{\"{$name}\":\"{$value}\",\"q\":\"a\"}";
+      raw := AiReply->Say("x");
+      raw->SetRaw(JsonParser->TextToElement(text));
+      several := AiReply->Say("one");
+      several->AddCandidate(AiReply->Ask("c2", "fetch", text));
+      Check("{$name} replays as written", Whole(AiReply->Ask("c1", "fetch", text)) & Whole(raw) & Whole(several) & Whole(Wired("{}", text)));
+      Check("{$name} is saved as written", Saved(AiReply->Ask("c1", "fetch", text), value) & Saved(Wired("{}", text), value));
+    };
+    Check("a cursor that is a number, or more than one", Whole(AiReply->Ask("c1", "fetch", "{\"page_token\":42,\"sync_token\":[\"a\",{\"b\":\"c\"}]}"))
+      & Whole(Wired("{}", "{\"page_token\":42,\"body\":\"{\\\"nextPageToken\\\":\\\"cur-0081\\\"}\"}")));
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("noted"));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("{\"page_token\":\"cur-0082\"}");
+    text := log->ToString();
+    log->Rewind();
+    Check("in what was sent", Has(text, "cur-0082") & model->Generate("{\"page_token\":\"cur-0082\"}")->IsOk() & log->GetMismatch() = Nil);
+
+    # only those four names
+    why := "a name that says it holds a credential";
+    others := ["token", "access_token", "session_token", "page_token_secret", "next_token", "my_page_token", "page token", "page.token"];
+    each(i : others) {
+      name := others[i];
+      value := "oth-{$i}-0083";
+      text := "{\"{$name}\":\"{$value}\"}";
+      Check("{$name} is still a credential", Refused(AiReply->Ask("c1", "fetch", text), value, why) & Refused(Wired("{}", text), value, why));
+    };
+    Check("a cursor under a credential's name is one too", Refused(AiReply->Ask("c1", "fetch", "{\"password\":{\"page_token\":\"cur-0084\"}}"), "cur-0084", why));
+
+    # a secret that is known as one, or looks like one, is struck under a cursor's name as anywhere
+    Redactor->Add("registered-cursor-0085");
+    Redactor->Add("86420975");
+    held := ["registered-cursor-0085", "sk-cccccccccccccccc", "86420975", "registered-cursor-0085", "sk-cccccccccccccccc"];
+    secrets := ["{\"page_token\":\"registered-cursor-0085\"}", "{\"nextPageToken\":\"sk-cccccccccccccccc\"}", "{\"sync_token\":86420975}",
+      "{\"continuation_token\":[\"a\",{\"b\":\"registered-cursor-0085\"}]}", "{\"body\":\"{\\\"page_token\\\":\\\"sk-cccccccccccccccc\\\"}\"}"];
+    each(i : secrets) {
+      text := secrets[i];
+      raw := AiReply->Say("x");
+      raw->SetRaw(JsonParser->TextToElement(text));
+      several := AiReply->Say("one");
+      several->AddCandidate(AiReply->Ask("c2", "fetch", text));
+      Check("a secret under a cursor's name: {$text}", Refused(AiReply->Ask("c1", "fetch", text), held[i], why) & Refused(raw, held[i], why)
+        & Refused(several, held[i], why) & Refused(Wired("{}", text), held[i], why));
+    };
+    failed := AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 400");
+    failed->SetWire("http://parrot.example/v1", "parrot", "{}", "{\"page_token\":\"sk-cccccccccccccccc\"}");
+    Check("and in the response body of a call that failed", Refused(failed, "sk-cccccccccccccccc", why));
+    Check("a secret in what was sent does not stop the replay", AnswersAgain(Wired("{\"page_token\":\"sk-cccccccccccccccc\"}", "{\"ok\":true}"),
+      "sk-cccccccccccccccc"));
+
+    # an agent's run that pages: the cursor is in its reply, and the tool writes another over it
+    teller := Turner->New();
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("fetch", "Fetches a page", Nil, teller));
+    model := ScriptedModel->New(Nil)->Add(AiReply->Ask("c1", "fetch", "{\"page_token\":\"cur-0086\"}"))->Add(AiReply->Say("done"));
+    log := AiLog->New();
+    agent := Agent->New(model, registry);
+    agent->SetLog(log);
+    result := agent->Run("go");
+    text := log->ToString();
+    log->Rewind();
+    replay := Agent->New(ScriptedModel->New(Nil), registry);
+    replay->SetLog(log);
+    result := replay->Run("go");
+    mismatch := log->GetMismatch();
+    Check("an agent's run with a cursor replays, both cursors saved as written ({$mismatch})", result->IsCompleted() & mismatch = Nil
+      & Has(text, "cur-0086") & Has(text, "cur-0087"));
+
+    breaker := Breaker->New("bad input {\"page_token\":\"cur-0088\"}");
+    log := AiLog->New();
+    breaker->SetLog(log);
+    breaker->Embed(["a"]);
+    log->Rewind();
+    made := breaker->Embed(["a"]);
+    Check("an embedder's error with a cursor replays as it was", <>made->IsOk() & made->GetKindName()->Equals("HTTP") & Has(made->GetError(), "cur-0088"));
   }
 
   # a header may choose a model or a deployment: a log tells two values apart and holds neither

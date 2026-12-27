@@ -102,8 +102,8 @@ goes on. Remove an entry in the change that fixes it.
 | A registered secret with non-ASCII characters is not found inside reply media | The secret is in the log file | Use ASCII keys |
 | A short numeric registered key that equals a model call's token count makes the recorded event read as damaged (`'input_tokens' is not a whole number`) | That call can't be replayed, and the message does not say why | Do not register short numbers |
 | Agent replay does not apply the unsupported-field check a live call applies | A recorded success replays on a model that would refuse | None needed for a true replay |
-| A link credential only in a reply's wire body (`SetWire`) is masked but the call is not flagged, so it replays | `GetResponseBody` returns the mark | Do not rely on the raw body of a replay |
-| A tool call argument under a credential name holding a link is masked whole and not flagged | The replayed argument is the mark | Name the argument otherwise |
+| A value of a reply under a name such as `token` or `next_token` counts as a credential, also when it is a cursor; only `page_token`, `next_page_token`, `sync_token` and `continuation_token` are kept | That call can't be replayed; the live call is not changed | Give the argument another name, such as `page_token` |
+| A log made before the paging cursor names were kept, with one in what the program sends (a prompt, a tool's schema), no longer replays | The replay stops with `replay_mismatch` | Record again |
 | A credential object whose `type` is a schema type name, such as `string`, is read as a schema | Its value is not registered, so an echo can be logged | Register it with `Redactor->Add` |
 | A citation or image address is read as prose, so trailing punctuation of a token is left out | Part or all of an odd token stays in the log | None needed for usual tokens |
 | A log made by an earlier 2026.12.1 build with a link credential in a prompt no longer replays, and the mismatch shows the recorded text | The replay stops; the credential was already in that log | Record again |

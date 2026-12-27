@@ -10700,6 +10700,8 @@ if(log->GetMismatch() <> Nil) {
 		@next : Int;
 		@gave_up : Int;                  # how often masking could not keep two texts apart
 		@links : Int;                    # how often a credential in a link was taken out
+		@named : Int;                    # how often a value was taken out because of the name it sits under
+		@marks : Int;                    # how often a mark was put in place of a value
 		@plain_links : Bool;             # a kept value is being masked, whose links stay as they are
 		@settings : String;              # what the model says it asks with, masked
 		@settings_alone : Bool;          # the model names no settings: @settings is its provider alone
@@ -11728,7 +11730,7 @@ if(log->GetMismatch() <> Nil) {
 			if(kind->Equals("model")) {
 				wrong := Wrong(event, "", ["head=s", "settings=s", "from=n", "added=a", "text=s", "provider=s", "calls=a", "stop=s",
 					"input_tokens=n", "output_tokens=n", "raw=j", "failure=s", "halt=s", "why=s", "time=s", "endpoint=s", "model=s",
-					"served=s", "id=s", "fingerprint=s", "http_status=n", "attempts=n", "ms=n", "kind=s", "error=s", "request=s", "response=s", "deep=t", "link=t",
+					"served=s", "id=s", "fingerprint=s", "http_status=n", "attempts=n", "ms=n", "kind=s", "error=s", "request=s", "response=s", "deep=t", "link=t", "named=t",
 					"parts=a", "citations=a", "logprobs=a", "candidates=a", "cache_read_tokens=n", "cache_write_tokens=n",
 					"reasoning_tokens=n", "raw_stop=s", "dropped=a"]);
 				if(wrong <> Nil) {
@@ -11793,7 +11795,7 @@ if(log->GetMismatch() <> Nil) {
 			}
 			else if(kind->Equals("embed")) {
 				wrong := Wrong(event, "", ["settings=s", "asked=s", "vectors=a", "input_tokens=n", "served=s", "id=s", "failure=s",
-					"kind=s", "http_status=n", "attempts=n", "ms=n", "time=s", "deep=t", "link=t", "number=t"]);
+					"kind=s", "http_status=n", "attempts=n", "ms=n", "time=s", "deep=t", "link=t", "named=t", "number=t"]);
 				if(wrong <> Nil) {
 					return wrong;
 				};
@@ -11946,6 +11948,124 @@ if(log->GetMismatch() <> Nil) {
 			return false;
 		}
 
+		# whether this member of this object is one: the "token" beside a log probability is a piece of the
+		# model's answer, which a replay gives back, and a key in it is found as in any text
+		function : private : Credential(name : String, holder : JsonElement) ~ Bool {
+			if(name->Equals("token") & (IsNumber(holder, "logprob") | IsNumber(holder, "logProbability"))) {
+				return false;
+			};
+			return Hides(name);
+		}
+
+		# whether a log takes the whole value out from under this name. A paging cursor's name ends in "token"
+		# and holds no credential, so its value is saved as written, and a key in it is found as in any text.
+		# Only those of the log: what is registered as a secret goes by IsHeaderName
+		function : private : Hides(name : String) ~ Bool {
+			return IsHeaderName(name) & <>IsCursor(name);
+		}
+
+		# page_token, next_page_token, sync_token and continuation_token, whatever their case, '_' and '-'
+		function : private : IsCursor(name : String) ~ Bool {
+			bare := name->ToLower()->ReplaceAll("_", "")->ReplaceAll("-", "");
+			return bare->Equals("pagetoken") | bare->Equals("nextpagetoken") | bare->Equals("synctoken") | bare->Equals("continuationtoken");
+		}
+
+		# where the value that starts at 'at' ends: a string, what a bracket holds, or a number or word
+		function : private : ValueEnd(text : String, at : Int) ~ Int {
+			depth := 0;
+			size := text->Size();
+			i := at;
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '"') {
+					i += 1;
+					while(i < size & text->Get(i) <> '"') {
+						i += text->Get(i) = '\\' ? 2 : 1;
+					};
+					if(i >= size) {
+						return size;
+					};
+					if(depth = 0) {
+						return i + 1;
+					};
+				}
+				else if(c = '{' | c = '[') {
+					depth += 1;
+				}
+				else if(c = '}' | c = ']') {
+					if(depth < 2) {
+						return depth = 0 ? i : i + 1;
+					};
+					depth -= 1;
+				}
+				else if(c = ',' & depth = 0) {
+					return i;
+				};
+				i += 1;
+			};
+			return size;
+		}
+
+		function : private : IsNumber(holder : JsonElement, name : String) ~ Bool {
+			elem := holder->Get(name);
+			return elem <> Nil & elem->GetType() = JsonElement->JsonType->NUMBER;
+		}
+
+		# the same of a text: whether the object that opens at 'at' has a log probability among its own
+		# members, as a number
+		function : private : IsLogprob(text : String, at : Int) ~ Bool {
+			depth := 0;
+			size := text->Size();
+			i := at + 1;
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '"') {
+					end := i + 1;
+					while(end < size & text->Get(end) <> '"') {
+						end += text->Get(end) = '\\' ? 2 : 1;
+					};
+					if(end >= size) {
+						return false;
+					};
+					if(depth = 0) {
+						value := Literal(text->SubString(i, end - i + 1));
+						if(value <> Nil & (value->Equals("logprob") | value->Equals("logProbability"))) {
+							after := Spaced(text, end + 1);
+							if(after < size & text->Get(after) = ':') {
+								after := Spaced(text, after + 1);
+								if(after < size & (text->Get(after) = '-' | (text->Get(after) >= '0' & text->Get(after) <= '9'))) {
+									return true;
+								};
+							};
+						};
+					};
+					i := end + 1;
+				}
+				else {
+					if(c = '{' | c = '[') {
+						depth += 1;
+					}
+					else if(c = '}' | c = ']') {
+						if(depth = 0) {
+							return false;
+						};
+						depth -= 1;
+					};
+					i += 1;
+				};
+			};
+			return false;
+		}
+
+		# the first character from 'at' on that is no blank
+		function : private : Spaced(text : String, at : Int) ~ Int {
+			i := at;
+			while(i < text->Size() & (text->Get(i) = ' ' | text->Get(i) = '\t' | text->Get(i) = '\r' | text->Get(i) = '\n')) {
+				i += 1;
+			};
+			return i;
+		}
+
 		# whether a text can hold a member of such a name at all
 		function : private : MayName(text : String) ~ Bool {
 			lower := text->ToLower();
@@ -11985,6 +12105,7 @@ if(log->GetMismatch() <> Nil) {
 			out := String->New();
 			# for each object or array still open, whether it sits under the header's name
 			open := Vector->New()<BoolRef>;
+			starts := Vector->New()<IntRef>;  # and where each of them opened
 			pending := false;  # a name has been read and its value has not
 			header := false;
 			size := text->Size();
@@ -12010,7 +12131,19 @@ if(log->GetMismatch() <> Nil) {
 
 					value := Literal(token);
 					if(after < size & text->Get(after) = ':') {
-						pending := value <> Nil & IsHeaderName(value);
+						pending := value <> Nil & Hides(value);
+						# a secret under a cursor's name is struck with the rest of the text, later. The call is
+						# then not the one the model sent, which has to be known now
+						if(value <> Nil & IsCursor(value)) {
+							start := Spaced(text, after + 1);
+							held := text->SubString(start, ValueEnd(text, start) - start);
+							if(<>MaskedString(held)->Equals(held)) {
+								@named += 1;
+							};
+						};
+						if(pending & value->Equals("token") & starts->Size() > 0) {
+							pending := <>IsLogprob(text, starts->Get(starts->Size() - 1)->Get());
+						};
 					}
 					else {
 						if(pending) {
@@ -12069,11 +12202,13 @@ if(log->GetMismatch() <> Nil) {
 					if(c = '{' | c = '[') {
 						below := under | pending | (open->Size() > 0 & open->Get(open->Size() - 1)->Get());
 						open->AddBack(BoolRef->New(below));
+						starts->AddBack(IntRef->New(i));
 						pending := false;
 					}
 					else if(c = '}' | c = ']') {
 						if(open->Size() > 0) {
 							open->RemoveBack();
+							starts->RemoveBack();
 						};
 						pending := false;
 					}
@@ -12096,6 +12231,7 @@ if(log->GetMismatch() <> Nil) {
 							out->Append(digits);
 						}
 						else {
+							@named += 1;
 							all := Bool->New[digits->Size() + 1];
 							for(k := 0; k < digits->Size(); k += 1;) {
 								all[k] := true;
@@ -12319,6 +12455,7 @@ if(log->GetMismatch() <> Nil) {
 			while(at < value->Size()) {
 				size := Redactor->MarkSize(value, at);
 				if(size = 0) {
+					@named += 1;
 					return Mark(value);
 				};
 				at += size;
@@ -12336,6 +12473,7 @@ if(log->GetMismatch() <> Nil) {
 		# can be found from a log by trying candidates, 2,049 hashes each: a log is to be kept
 		# as private as the prompts in it
 		method : private : Mark(run : String) ~ String {
+			@marks += 1;
 			known := @tags->Find(run);
 			if(known <> Nil) {
 				return known;
@@ -12478,7 +12616,7 @@ if(log->GetMismatch() <> Nil) {
 					each(i : names) {
 						name := names->Get(i);
 						if(held->Has(name)) {
-							copy->Insert(name, Masked(elem->Get(name), header | IsHeaderName(name), handed));
+							copy->Insert(name, Member(elem, name, header, handed));
 						};
 					};
 				};
@@ -12507,7 +12645,7 @@ if(log->GetMismatch() <> Nil) {
 							numbered->Remove(masked);
 							numbered->Insert(masked, IntRef->New(count + 1));
 						};
-						copy->Insert(unique, Masked(elem->Get(name), header | IsHeaderName(name), handed));
+						copy->Insert(unique, Member(elem, name, header, handed));
 					};
 				};
 				return copy;
@@ -12533,6 +12671,7 @@ if(log->GetMismatch() <> Nil) {
 				spans := Taken(written);
 				# under a name that says it holds a credential, all of it
 				if(header & Handed(elem, handed) < 0 & <>written->StartsWith("-0e-15")) {
+					@named += 1;
 					each(i : spans) {
 						spans[i] := true;
 					};
@@ -12557,6 +12696,17 @@ if(log->GetMismatch() <> Nil) {
 				};
 			};
 			return elem;
+		}
+
+		# a member of an object, masked. A secret struck from under a cursor's name counts as a value taken
+		# out for its name does: the call can't be replayed
+		method : private : Member(holder : JsonElement, name : String, header : Bool, handed : Vector<JsonElement>) ~ JsonElement {
+			before := @marks;
+			masked := Masked(holder->Get(name), header | Credential(name, holder), handed);
+			if(@marks <> before & IsCursor(name)) {
+				@named += 1;
+			};
+			return masked;
 		}
 
 		#~
@@ -13336,6 +13486,7 @@ if(log->GetMismatch() <> Nil) {
 		method : private : ModelEvent(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int, refused : Bool, answered : AiReply) ~ JsonElement {
 			withheld := false;
 			links := @links;
+			named := @named;
 			event := AiJs->Object();
 			event->Insert("event", "model");
 			if(@head = Nil | <>@sent_head->Equals(@head)) {
@@ -13445,8 +13596,8 @@ if(log->GetMismatch() <> Nil) {
 				event->Insert("why", why);
 			};
 			# a replay hands back all of the event but what was asked. A credential struck from a link in any of
-			# that would be handed back changed, so such a call is not one to replay. What was asked holds marks
-			# already and is compared, not handed back
+			# that, or a value taken out because of its name, would be handed back changed, so such a call is not
+			# one to replay. What was asked holds marks already and is compared, not handed back
 			answer := AiJs->Object();
 			members := event->GetNames();
 			each(i : members) {
@@ -13461,23 +13612,36 @@ if(log->GetMismatch() <> Nil) {
 					answer->Insert("error", answered->GetError());
 				};
 			};
+			# who answered and the answer as it went over the wire are handed back too. The request, the address
+			# and the model asked for are the program's own
+			detail := Detail(answered, reply <> Nil);
+			back := ["served", "id", "fingerprint", "response"];
+			each(i : back) {
+				if(detail->Has(back[i])) {
+					answer->Insert(back[i], detail->Get(back[i]));
+				};
+			};
 			gave_up := @gave_up;
 			Masked(answer);
 			@gave_up := gave_up;
 			linked := @links <> links;
+			renamed := @named <> named;
 
 			masked := Masked(event);
-			if(withheld | linked) {
+			if(withheld | linked | renamed) {
 				masked->Insert("deep", true);
 			};
 			if(linked) {
 				masked->Insert("link", true);
 			};
+			if(renamed) {
+				masked->Insert("named", true);
+			};
 
 			# what a log adds to a tape's event. None of it is compared by a replay, so text here that masking
 			# cannot keep apart from another does not make the call one that can't be replayed
 			gave_up := @gave_up;
-			more := Masked(Detail(answered, reply <> Nil));
+			more := Masked(detail);
 			@gave_up := gave_up;
 			names := more->GetNames();
 			each(i : names) {
@@ -14300,7 +14464,7 @@ if(log->GetMismatch() <> Nil) {
 					event := Unordered(request);
 					why := event = Nil ? "no model call of the recording that is not used yet asked this, with these settings" : Nil;
 					if(event <> Nil) {
-						if(event->Has("link")) {
+						if(Withheld(event) <> Nil) {
 							refused := Withheld(event);
 							why := "{$refused}, so it can't be replayed";
 							event := Nil;
@@ -14421,8 +14585,10 @@ if(log->GetMismatch() <> Nil) {
 						};
 					};
 					links := @links;
+					named := @named;
 					kept := Masked(answer);
 					linked := @links <> links;
+					renamed := @named <> named;
 					changed := false;
 					if(made->IsOk()) {
 						changed := <>kept->Get("vectors")->ToString()->Equals(event->Get("vectors")->ToString())
@@ -14447,11 +14613,14 @@ if(log->GetMismatch() <> Nil) {
 
 					# the asked and the settings are masked already: masking them again leaves them
 					masked := Masked(event);
-					if(asked->Get(0)->Size() > 0 | linked | changed) {
+					if(asked->Get(0)->Size() > 0 | linked | renamed | changed) {
 						masked->Insert("deep", true);
 					};
 					if(linked) {
 						masked->Insert("link", true);
+					};
+					if(renamed) {
+						masked->Insert("named", true);
 					};
 					if(changed) {
 						masked->Insert("number", true);
@@ -14522,6 +14691,9 @@ if(log->GetMismatch() <> Nil) {
 		function : private : Withheld(event : JsonElement) ~ String {
 			if(event->Has("link")) {
 				return "the reply held a credential in a link, which a log does not keep";
+			};
+			if(event->Has("named")) {
+				return "the reply held a value under a name that says it holds a credential, such as 'token' or 'authorization', or a secret under a paging cursor's, which a log does not keep";
 			};
 			if(event->Has("number")) {
 				return "a registered secret is in a number of the reply, which a log does not keep";
@@ -14598,7 +14770,7 @@ if(log->GetMismatch() <> Nil) {
 					if(@matched->Get(i)->Equals(asked) & (@loose | SameSettings(@matched_settings->Get(i), now))) {
 						event := JsonParser->TextToElement(@events->Get(i));
 						# one whose answer was not kept is found too, to say so: another call's answer is not given for it
-						if(Flaw(event) = Nil & WellFormed(event) & (<>event->Has("deep") | event->Has("link"))) {
+						if(Flaw(event) = Nil & WellFormed(event) & (<>event->Has("deep") | Withheld(event) <> Nil)) {
 							@taken[i] := true;
 							return event;
 						};
@@ -15254,7 +15426,7 @@ if(log->GetMismatch() <> Nil) {
 				step := steps->Get(i)->GetString();
 				# an item of an array keeps the name the array has
 				if(<>IsIndex(step)) {
-					header := header | IsHeaderName(step);
+					header := header | Hides(step);
 				};
 				names->Add(MaskedName(step));
 			};

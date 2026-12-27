@@ -509,6 +509,16 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   servers in a request are judged by the same names, both for what is struck and for what is registered as a
   secret, so `?keyword=dog` there no longer takes "dog" out of later replies; a model's own address is struck
   as before. Test: `ai_log_test`, `ai_request_test`.
+- **A replay does not hand back a reply that the log changed** (`AiLog`). A value the reply held under a
+  name that says it is a credential (`token`, `session_token`, `password`, `authorization` and the like), and a
+  link's credential that was only in the reply's wire body, id, serving model or fingerprint, replayed as a
+  `[REDACTED:...]` mark. Such a call now fails to replay and says why. The same value in what was sent does
+  not stop a replay. The `token` of a log probability is no credential: it was recorded as a mark, and is
+  now kept. Nor is a paging cursor: the value of `page_token`, `next_page_token`, `sync_token` or
+  `continuation_token`, in any case and with or without `_` and `-`, is saved as written, unless it is a
+  registered key or shaped like one, and then the call can't be replayed. A recording made before this
+  change with one of these names in what the program sends (a prompt, a tool's schema) no longer replays: record it again.
+  Test: `ai_log_test`, `agent_replay_test`.
 - **A credential given as an object with a `type` member is registered** (`{"type":"...","value":"..."}` under
   `authorization` or another name of a credential), so an echo of it is masked too. It was masked in the
   request alone, since any `type` made the object read as a JSON Schema; now a schema's type name does.
