@@ -1,0 +1,1330 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# Text generation with a model that runs on this machine: TextGenerator, its options, its
+# reply and its stream. The model folder says what the graph does not; the forward passes,
+# the KV cache and the sampling are native (API.Onnx.TokenGenerator), and the stop tokens,
+# stop strings and streaming are here.
+~~#
+
+use Collection;
+use API.Onnx;
+use API.Models;
+use Data.JSON;
+use System.IO.Filesystem;
+
+bundle API.LocalModels {
+	#~
+	How a TextGenerator writes a reply. A new one is greedy with no limit but the context:
+	temperature 0, no top-k, no top-p, no repetition penalty, no stop strings.
+	TextGenerator's GetDefaultOptions gives what the model's folder asks for.
+
+	A temperature of 0 is greedy: the likeliest token, and top-k and top-p do nothing. The
+	repetition penalty applies either way. A value no model takes is kept and fails the call
+	that uses it, naming it.
+
+	```
+options := generator->GetDefaultOptions();
+options->SetMaxTokens(128)->SetTemperature(0.8)->SetTopP(0.95)->SetSeed(7);
+	```
+	~#
+	class TextOptions {
+		@max_tokens : Int;
+		@has_max_tokens : Bool;
+		@temperature : Float;
+		@top_k : Int;
+		@top_p : Float;
+		@repetition_penalty : Float;
+		@seed : Int;
+		@has_seed : Bool;
+		@stop : String[];
+		@has_stop : Bool;
+
+		New() {
+			@top_p := 1.0;
+			@repetition_penalty := 1.0;
+		}
+
+		#~
+		Sets the most tokens the reply may have, the stop token included. Without it, the reply
+		may run until the model's context is full.
+		@param max_tokens 1 or more
+		@return self
+		~#
+		method : public : SetMaxTokens(max_tokens : Int) ~ TextOptions {
+			@max_tokens := max_tokens;
+			@has_max_tokens := true;
+			return @self;
+		}
+
+		#~
+		Sets the sampling temperature
+		@param temperature 0 for greedy, above 0 to draw
+		@return self
+		~#
+		method : public : SetTemperature(temperature : Float) ~ TextOptions {
+			@temperature := temperature;
+			return @self;
+		}
+
+		#~
+		Sets how many of the likeliest tokens a draw is made from
+		@param top_k 0 for no limit
+		@return self
+		~#
+		method : public : SetTopK(top_k : Int) ~ TextOptions {
+			@top_k := top_k;
+			return @self;
+		}
+
+		#~
+		Sets nucleus sampling: a draw is made from the likeliest tokens that together have this
+		share of the probability
+		@param top_p from 0 to 1, 1 for no limit
+		@return self
+		~#
+		method : public : SetTopP(top_p : Float) ~ TextOptions {
+			@top_p := top_p;
+			return @self;
+		}
+
+		#~
+		Sets the repetition penalty: the score of a token already in the prompt or the reply is
+		divided by it (a negative score is multiplied)
+		@param penalty above 0, 1 for none
+		@return self
+		~#
+		method : public : SetRepetitionPenalty(penalty : Float) ~ TextOptions {
+			@repetition_penalty := penalty;
+			return @self;
+		}
+
+		#~
+		Sets the seed of the draws. The same seed, model, provider and prompt give the same reply.
+		Without it, each call draws its own, which TextReply gives.
+		@param seed any number
+		@return self
+		~#
+		method : public : SetSeed(seed : Int) ~ TextOptions {
+			@seed := seed;
+			@has_seed := true;
+			return @self;
+		}
+
+		#~
+		Sets strings at which the reply ends. The one reached is not part of the text.
+		@param stop one or more strings, none of them empty
+		@return self
+		~#
+		method : public : SetStop(stop : String[]) ~ TextOptions {
+			@stop := stop;
+			@has_stop := true;
+			return @self;
+		}
+
+		#~
+		@return the most tokens of a reply, or 0 when only the context limits it
+		~#
+		method : public : GetMaxTokens() ~ Int {
+			return @has_max_tokens ? @max_tokens : 0;
+		}
+
+		#~
+		@return the temperature, 0 for greedy
+		~#
+		method : public : GetTemperature() ~ Float {
+			return @temperature;
+		}
+
+		#~
+		@return the top-k, 0 for no limit
+		~#
+		method : public : GetTopK() ~ Int {
+			return @top_k;
+		}
+
+		#~
+		@return the top-p, 1 for no limit
+		~#
+		method : public : GetTopP() ~ Float {
+			return @top_p;
+		}
+
+		#~
+		@return the repetition penalty, 1 for none
+		~#
+		method : public : GetRepetitionPenalty() ~ Float {
+			return @repetition_penalty;
+		}
+
+		#~
+		@return whether a seed is set
+		~#
+		method : public : HasSeed() ~ Bool {
+			return @has_seed;
+		}
+
+		#~
+		@return the seed set, or 0
+		~#
+		method : public : GetSeed() ~ Int {
+			return @seed;
+		}
+
+		#~
+		@return the stop strings, or Nil
+		~#
+		method : public : GetStop() ~ String[] {
+			return @stop;
+		}
+
+		#~
+		A copy, so that one set of options can be the start of several.
+		@return the copy
+		~#
+		method : public : Copy() ~ TextOptions {
+			copy := TextOptions->New();
+			if(@has_max_tokens) {
+				copy->SetMaxTokens(@max_tokens);
+			};
+			copy->SetTemperature(@temperature);
+			copy->SetTopK(@top_k);
+			copy->SetTopP(@top_p);
+			copy->SetRepetitionPenalty(@repetition_penalty);
+			if(@has_seed) {
+				copy->SetSeed(@seed);
+			};
+			if(@has_stop) {
+				stop : String[];
+				if(@stop <> Nil) {
+					stop := String->New[@stop->Size()];
+					each(i : @stop) {
+						stop[i] := @stop[i];
+					};
+				};
+				copy->SetStop(stop);
+			};
+			return copy;
+		}
+
+		#~
+		@hidden
+		~#
+		# Nil when the options can be used, else what is wrong with them
+		method : public : Problem() ~ String {
+			if(@has_max_tokens & @max_tokens < 1) {
+				return "max_tokens must be 1 or more, not {$@max_tokens}";
+			};
+			if(<>(@temperature >= 0.0 & @temperature <= 1.0e308)) {
+				return "temperature must be 0 or more, not {$@temperature}";
+			};
+			if(@top_k < 0) {
+				return "top_k must be 0 (no limit) or more, not {$@top_k}";
+			};
+			if(<>(@top_p >= 0.0 & @top_p <= 1.0)) {
+				return "top_p must be from 0 to 1, not {$@top_p}";
+			};
+			if(<>(@repetition_penalty > 0.0 & @repetition_penalty <= 1.0e308)) {
+				return "the repetition penalty must be above 0, not {$@repetition_penalty}";
+			};
+			if(@has_stop) {
+				if(@stop = Nil) {
+					return "stop needs at least one string";
+				};
+				if(@stop->Size() = 0) {
+					return "stop needs at least one string";
+				};
+				each(i : @stop) {
+					if(@stop[i] = Nil) {
+						return "a stop string is Nil";
+					};
+					if(@stop[i]->Size() = 0) {
+						return "a stop string is empty";
+					};
+				};
+			};
+			return Nil;
+		}
+	}
+
+	#~
+	What a TextGenerator wrote, and what it took to write it: everything needed to report a
+	result or to repeat it.
+	~#
+	class TextReply {
+		@text : String;
+		@prompt : String;
+		@token_ids : Int[];
+		@input_tokens : Int;
+		@stop_reason : String;
+		@stop_string : String;
+		@seed : Int;
+		@kv_cache : Bool;
+
+		#~
+		@hidden
+		~#
+		New(text : String, prompt : String, token_ids : Int[], input_tokens : Int, stop_reason : String,
+				stop_string : String, seed : Int, kv_cache : Bool) {
+			@text := text;
+			@prompt := prompt;
+			@token_ids := token_ids;
+			@input_tokens := input_tokens;
+			@stop_reason := stop_reason;
+			@stop_string := stop_string;
+			@seed := seed;
+			@kv_cache := kv_cache;
+		}
+
+		#~
+		The reply's text, without the stop token or the stop string.
+		@return the text
+		~#
+		method : public : GetText() ~ String {
+			return @text;
+		}
+
+		#~
+		What the model was given, as text: a chat as its template wrote it, or the text of a
+		Complete.
+		@return the prompt
+		~#
+		method : public : GetPrompt() ~ String {
+			return @prompt;
+		}
+
+		#~
+		The ids the model wrote, the stop token included when one ended the reply.
+		@return the ids
+		~#
+		method : public : GetTokenIds() ~ Int[] {
+			return @token_ids;
+		}
+
+		#~
+		@return how many tokens the prompt was
+		~#
+		method : public : GetInputTokens() ~ Int {
+			return @input_tokens;
+		}
+
+		#~
+		@return how many tokens the model wrote, the stop token included
+		~#
+		method : public : GetOutputTokens() ~ Int {
+			return @token_ids->Size();
+		}
+
+		#~
+		Why the reply ended.
+		@return "end" for a stop token or a stop string, "length" for max_tokens or a full context
+		~#
+		method : public : GetStopReason() ~ String {
+			return @stop_reason;
+		}
+
+		#~
+		The stop string that ended the reply.
+		@return the string, or Nil when none did
+		~#
+		method : public : GetStopString() ~ String {
+			return @stop_string;
+		}
+
+		#~
+		The seed of the draws: the one set, or the one drawn for this call. A greedy reply did
+		not use it.
+		@return the seed
+		~#
+		method : public : GetSeed() ~ Int {
+			return @seed;
+		}
+
+		#~
+		Whether the KV cache was used. Without one, the graph ran the whole sequence for every
+		token.
+		@return true with a KV cache
+		~#
+		method : public : IsKvCacheUsed() ~ Bool {
+			return @kv_cache;
+		}
+	}
+
+	#~
+	A reply a piece at a time. Each call to HasNext runs the model until there is text to give,
+	so a piece is given as soon as it is certain: not before a character split over several
+	tokens is whole, and not while it may be the start of a stop string.
+
+	```
+stream := generator->Stream(chat, options);
+if(stream <> Nil) {
+  while(stream->HasNext()) {
+    stream->Next()->Print();
+  };
+  if(stream->GetError() <> Nil) {
+    stream->GetError()->ErrorLine();
+  };
+  stream->Close();
+};
+	```
+	~#
+	class TextStream {
+		@generator : TokenGenerator;
+		@tokenizer : TextTokenizer;
+		@prompt : String;
+		@input_tokens : Int;
+		@limit : Int;
+		@stop_ids : Int[];
+		@stop : String[];
+
+		@ids : IntVector;
+		# the ids decoded together: the last piece's, for context, and those not yet given
+		@window : IntVector;
+		@read : Int;
+		@pending : String;
+		@text : String;
+		@piece : String;
+		@done : Bool;
+		@closed : Bool;
+		@reply : TextReply;
+		@error : String;
+
+		#~
+		@hidden
+		~#
+		New(generator : TokenGenerator, tokenizer : TextTokenizer, prompt : String, input_tokens : Int, limit : Int,
+				stop_ids : Int[], stop : String[]) {
+			@generator := generator;
+			@tokenizer := tokenizer;
+			@prompt := prompt;
+			@input_tokens := input_tokens;
+			@limit := limit;
+			@stop_ids := stop_ids;
+			@stop := stop;
+			@ids := IntVector->New();
+			@window := IntVector->New();
+			@pending := String->New();
+			@text := String->New();
+		}
+
+		#~
+		Runs the model until there is a piece of text, or the reply is over.
+		@return true when Next has a piece
+		~#
+		method : public : HasNext() ~ Bool {
+			if(@closed) {
+				return false;
+			};
+			while(@piece = Nil & <>@done) {
+				Step();
+			};
+			return @piece <> Nil;
+		}
+
+		#~
+		The next piece of the reply's text.
+		@return the piece, or Nil when there is none
+		~#
+		method : public : Next() ~ String {
+			if(<>HasNext()) {
+				return Nil;
+			};
+			piece := @piece;
+			@piece := Nil;
+			return piece;
+		}
+
+		#~
+		The whole reply, once the stream has reached its end.
+		@return the reply; Nil while there is more to come, after a failure, and for a stream
+		closed before its end
+		~#
+		method : public : GetReply() ~ TextReply {
+			return @reply;
+		}
+
+		#~
+		Why the stream ended early.
+		@return the reason, or Nil when nothing failed
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Stops the stream and frees its KV cache.
+		~#
+		method : public : Close() ~ Nil {
+			@closed := true;
+			@piece := Nil;
+			@generator->Close();
+		}
+
+		# one token from the model
+		method : Step() ~ Nil {
+			if(@ids->Size() >= @limit) {
+				Finish("length", Nil);
+				return;
+			};
+
+			id := @generator->Next();
+			if(id < 0) {
+				@error := @generator->GetError();
+				@error := @error = Nil ? "the model gave no token" : @error;
+				@done := true;
+				@generator->Close();
+				return;
+			};
+			@ids->AddBack(id);
+
+			each(i : @stop_ids) {
+				if(@stop_ids[i] = id) {
+					Finish("end", Nil);
+					return;
+				};
+			};
+
+			@window->AddBack(id);
+			Accept(Decoded(false));
+		}
+
+		# The text the newest tokens add. The tokens of the last piece are decoded with them, as
+		# a decoder can write a token otherwise at the start of a text than inside it; and a
+		# text ending in U+FFFD may be a character whose other bytes are still to come.
+		method : Decoded(last : Bool) ~ String {
+			size := @window->Size();
+			before_ids := Int->New[@read];
+			all_ids := Int->New[size];
+			for(i := 0; i < size; i += 1;) {
+				all_ids[i] := @window->Get(i);
+				if(i < @read) {
+					before_ids[i] := all_ids[i];
+				};
+			};
+			before := @tokenizer->Decode(before_ids);
+			all := @tokenizer->Decode(all_ids);
+			if(before = Nil | all = Nil) {
+				return "";
+			};
+			if(all->Size() <= before->Size()) {
+				return "";
+			};
+			if(<>last & all->EndsWith(0xFFFD->As(Char))) {
+				return "";
+			};
+
+			added := all->SubString(before->Size(), all->Size() - before->Size());
+			next := IntVector->New();
+			for(j := @read; j < size; j += 1;) {
+				next->AddBack(@window->Get(j));
+			};
+			@window := next;
+			@read := next->Size();
+			return added;
+		}
+
+		# takes text the model wrote: ends the reply at a stop string, and holds back what may be
+		# the start of one
+		method : Accept(added : String) ~ Nil {
+			@pending->Append(added);
+			if(@stop = Nil) {
+				Give(@pending->Size());
+				return;
+			};
+
+			at := -1;
+			found : String;
+			each(i : @stop) {
+				position := @pending->Find(@stop[i]);
+				if(position >= 0 & (at < 0 | position < at)) {
+					at := position;
+					found := @stop[i];
+				};
+			};
+			if(at >= 0) {
+				Give(at);
+				@pending := String->New();
+				Complete("end", found);
+				return;
+			};
+
+			# the longest end of the text that begins a stop string
+			size := @pending->Size();
+			held := 0;
+			each(j : @stop) {
+				stop := @stop[j];
+				length := stop->Size() - 1;
+				if(length > size) {
+					length := size;
+				};
+				while(length > held) {
+					if(Begins(stop, size - length)) {
+						held := length;
+					}
+					else {
+						length -= 1;
+					};
+				};
+			};
+			Give(size - held);
+		}
+
+		# whether the held text from 'start' to its end begins 'stop'
+		method : Begins(stop : String, start : Int) ~ Bool {
+			size := @pending->Size();
+			for(i := start; i < size; i += 1;) {
+				if(@pending->Get(i) <> stop->Get(i - start)) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# gives the first 'count' characters of the held text
+		method : Give(count : Int) ~ Nil {
+			if(count <= 0) {
+				return;
+			};
+			size := @pending->Size();
+			given := @pending;
+			if(count < size) {
+				given := @pending->SubString(0, count);
+				@pending := @pending->SubString(count, size - count);
+			}
+			else {
+				@pending := String->New();
+			};
+			@text->Append(given);
+			if(@piece = Nil) {
+				@piece := given;
+			}
+			else {
+				@piece->Append(given);
+			};
+		}
+
+		# the model is done: what was held back is text too, unless a stop string turns up in it
+		method : Finish(reason : String, found : String) ~ Nil {
+			Accept(Decoded(true));
+			if(@done) {
+				return;
+			};
+			Give(@pending->Size());
+			Complete(reason, found);
+		}
+
+		method : Complete(reason : String, found : String) ~ Nil {
+			@done := true;
+			ids := Int->New[@ids->Size()];
+			each(i : ids) {
+				ids[i] := @ids->Get(i);
+			};
+			@reply := TextReply->New(@text, @prompt, ids, @input_tokens, reason, found, @generator->GetSeed(),
+				@generator->UsesKvCache());
+			@generator->Close();
+		}
+	}
+
+	#~
+	A text model in a folder: chat with it, or have it continue a text. It runs on this machine
+	through ONNX Runtime, on the CPU or a GPU, and reads from the folder what it needs:
+
+	| what | from |
+	|---|---|
+	| the graph | the "model" option, else model.onnx, else onnx/model.onnx, else genai_config.json's |
+	| the tokenizer | tokenizer.json (and tokenizer_config.json) |
+	| the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json |
+	| context length | config.json, else genai_config.json |
+	| stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token |
+	| sampling defaults | generation_config.json, else genai_config.json's search, else greedy |
+
+	A missing or bad fact fails the open, naming it. The graph is a decoder with inputs
+	input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and
+	past_key_values.* (the KV cache, FP32 or FP16).
+
+	The KV cache of a reply is freed when the reply is done, or when its stream is closed. A
+	tokenizer caches what it has merged, so one generator is not to be used by two threads at
+	once.
+
+	```
+generator := TextGenerator->New(folder);
+if(<>generator->IsOpen()) {
+  generator->GetError()->ErrorLine();
+  return;
+};
+leaving { generator->Close(); };
+
+chat := ChatPrompt->New();
+chat->AddSystem("Answer in one sentence.");
+chat->AddUser("What is 17 times 23?");
+
+options := generator->GetDefaultOptions();
+options->SetMaxTokens(128);
+reply := generator->Chat(chat, options);
+if(reply = Nil) {
+  generator->GetError()->ErrorLine();
+  return;
+};
+reply->GetText()->PrintLine();
+	```
+	~#
+	class TextGenerator {
+		@folder : String;
+		@error : String;
+		@open : Bool;
+		@session : Session;
+		@tokenizer : TextTokenizer;
+		@template : ChatTemplate;
+		@context : Int;
+		@kv_heads : Int;
+		@head_size : Int;
+		@stop_ids : Int[];
+		@defaults : TextOptions;
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it.
+		@param folder the model folder
+		~#
+		New(folder : String) {
+			Open(folder, Nil);
+		}
+
+		#~
+		Opens the model of a folder with settings. "model" names the graph, relative to the
+		folder; every other entry is a session option, such as "ep" for the execution provider
+		(see API.Onnx.OnnxRuntime).
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Open(folder, config);
+		}
+
+		method : Open(folder : String, config : Map<String, String>) ~ Nil {
+			if(folder = Nil) {
+				@error := "no model folder";
+				return;
+			};
+			# an empty name would be the current directory
+			if(folder->Size() = 0) {
+				@error := "no model folder";
+				return;
+			};
+			@folder := folder->Clone();
+			if(<>@folder->EndsWith('/') & <>@folder->EndsWith('\\')) {
+				@folder->Append('/');
+			};
+
+			# the files of the folder that describe the model; each may be absent, none may be bad
+			names := ["config.json", "generation_config.json", "genai_config.json"];
+			files := JsonElement->New[3];
+			each(i : names) {
+				path := "{$@folder}{$names[i]}";
+				if(File->Exists(path)) {
+					files[i] := ReadObject(path);
+					if(files[i] = Nil) {
+						return;
+					};
+				};
+			};
+			model_config := files[0];
+			generation := files[1];
+			genai := files[2];
+			genai_model := Member(genai, "model");
+			genai_decoder := Member(genai_model, "decoder");
+
+			# the graph
+			graph := GraphPath(config, genai_decoder);
+			if(graph = Nil) {
+				return;
+			};
+
+			# A graph made for a KV cache written in place (GroupQueryAttention, as
+			# onnxruntime-genai runs it) is given a cache that grows instead. The CPU takes
+			# that; DirectML fails, or writes text that is wrong without saying so.
+			shared := Member(Member(genai, "search"), "past_present_share_buffer");
+			if(shared <> Nil) {
+				if(shared->GetType() = JsonElement->JsonType->TRUE & OnDirectML(config)) {
+					@error := "'{$@folder}' is built for a KV buffer written in place (genai_config.json's past_present_share_buffer), which is not supported on DirectML: open it with the \"ep\" setting \"cpu\"";
+					return;
+				};
+			};
+
+			@tokenizer := TextTokenizer->New(@folder);
+			if(<>@tokenizer->IsOpen()) {
+				@error := @tokenizer->GetError();
+				return;
+			};
+
+			# the context length
+			@context := Whole(model_config, "config.json", "max_position_embeddings");
+			if(@error <> Nil) {
+				return;
+			};
+			if(@context < 0) {
+				@context := Whole(genai_model, "genai_config.json", "context_length");
+				if(@error <> Nil) {
+					return;
+				};
+			};
+			if(@context < 1) {
+				@error := "'{$@folder}' does not say the context length: config.json's max_position_embeddings, or genai_config.json's model.context_length";
+				return;
+			};
+
+			# the stop tokens
+			stops := IntVector->New();
+			if(<>AddStops(stops, generation, "generation_config.json") | <>AddStops(stops, genai_model, "genai_config.json")) {
+				return;
+			};
+			if(@tokenizer->GetEndId() >= 0) {
+				AddStop(stops, @tokenizer->GetEndId());
+			};
+			if(stops->Size() = 0) {
+				@error := "'{$@folder}' names no stop token: eos_token_id of generation_config.json or genai_config.json, or tokenizer_config.json's eos_token";
+				return;
+			};
+			@stop_ids := Int->New[stops->Size()];
+			each(j : @stop_ids) {
+				@stop_ids[j] := stops->Get(j);
+			};
+
+			# the sampling the model asks for
+			if(generation <> Nil) {
+				@defaults := Defaults(generation, "generation_config.json");
+			}
+			else {
+				@defaults := Defaults(Member(genai, "search"), "genai_config.json");
+			};
+			if(@defaults = Nil) {
+				return;
+			};
+
+			# the KV cache's dimensions, for a graph that leaves them open
+			heads := Whole(model_config, "config.json", "num_attention_heads");
+			@kv_heads := Whole(model_config, "config.json", "num_key_value_heads");
+			if(@kv_heads < 0) {
+				@kv_heads := heads;
+			};
+			@head_size := Whole(model_config, "config.json", "head_dim");
+			if(@head_size < 0) {
+				hidden := Whole(model_config, "config.json", "hidden_size");
+				if(hidden > 0 & heads > 0) {
+					@head_size := hidden / heads;
+				};
+			};
+			if(@error = Nil) {
+				if(@kv_heads < 0) {
+					@kv_heads := Whole(genai_decoder, "genai_config.json", "num_key_value_heads");
+				};
+				if(@head_size < 0) {
+					@head_size := Whole(genai_decoder, "genai_config.json", "head_size");
+				};
+			};
+			if(@error <> Nil) {
+				return;
+			};
+			@kv_heads := @kv_heads < 0 ? 0 : @kv_heads;
+			@head_size := @head_size < 0 ? 0 : @head_size;
+
+			# the session
+			options := Map->New()<String, String>;
+			if(config <> Nil) {
+				pairs := config->GetKeyValues()<Pair<String, String>>;
+				each(pair in pairs) {
+					if(<>pair->GetFirst()->Equals("model")) {
+						options->Insert(pair->GetFirst(), pair->GetSecond());
+					};
+				};
+			};
+			@session := Session->New(graph, options);
+			if(<>@session->IsOpen()) {
+				@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
+				return;
+			};
+
+			# whether the graph can be run at all, found now and not at the first call
+			probe := TokenGenerator->New(@session, @kv_heads, @head_size, 0.0, 0, 1.0, 1.0);
+			if(<>probe->IsOpen()) {
+				reason := probe->GetError();
+				@error := "the graph '{$graph}' cannot be run: {$reason}";
+				@session->Close();
+				return;
+			};
+			probe->Close();
+
+			# a folder with no template can still Complete
+			@template := ChatTemplate->Load(@folder);
+			@open := true;
+		}
+
+		#~
+		Whether the model opened.
+		@return true when it can generate
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @open;
+		}
+
+		#~
+		Why the model did not open, or why the last call returned Nil.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		The options the model's folder asks for, a copy to change. With do_sample false, or no
+		such file, they are greedy.
+		@return the options; Nil when the model is not open
+		~#
+		method : public : GetDefaultOptions() ~ TextOptions {
+			return @open ? @defaults->Copy() : Nil;
+		}
+
+		#~
+		@return the most tokens of a prompt and its reply together
+		~#
+		method : public : GetContextLength() ~ Int {
+			return @context;
+		}
+
+		#~
+		@return the token ids that end a reply, or Nil when the model is not open
+		~#
+		method : public : GetStopTokenIds() ~ Int[] {
+			if(<>@open) {
+				return Nil;
+			};
+			ids := Int->New[@stop_ids->Size()];
+			Runtime->Copy(ids, 0, @stop_ids, 0, ids->Size());
+			return ids;
+		}
+
+		#~
+		@return the model's tokenizer, or Nil when the model is not open
+		~#
+		method : public : GetTokenizer() ~ TextTokenizer {
+			return @open ? @tokenizer : Nil;
+		}
+
+		#~
+		Uses a chat template of the caller's in place of the folder's, for a model whose template
+		is missing or cannot be run. The folder's special tokens are given to it.
+		@param source the Jinja source
+		@return false when the template is refused (see GetError); the one before is kept
+		~#
+		method : public : SetChatTemplate(source : String) ~ Bool {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return false;
+			};
+			template := ChatTemplate->New(source);
+			if(<>template->IsOpen()) {
+				@error := template->GetError();
+				return false;
+			};
+			if(<>template->LoadSpecialTokens(@folder)) {
+				@error := "the folder's special tokens cannot be read";
+				return false;
+			};
+			@template := template;
+			return true;
+		}
+
+		#~
+		Answers a conversation, written out by the model's chat template.
+		@param chat the messages
+		@param options how to write the reply; Nil for the model's defaults
+		@return the reply; Nil on failure (see GetError)
+		~#
+		method : public : Chat(chat : ChatPrompt, options : TextOptions) ~ TextReply {
+			return Drain(Stream(chat, options));
+		}
+
+		#~
+		Continues a text, as it is written: no chat template.
+		@param prompt the text
+		@param options how to write the reply; Nil for the model's defaults
+		@return the reply; Nil on failure (see GetError)
+		~#
+		method : public : Complete(prompt : String, options : TextOptions) ~ TextReply {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			if(prompt = Nil) {
+				@error := "no prompt";
+				return Nil;
+			};
+			ids := @tokenizer->Encode(prompt);
+			if(ids = Nil) {
+				@error := @tokenizer->GetError();
+				return Nil;
+			};
+			return Drain(Start(prompt, ids, options));
+		}
+
+		#~
+		Answers a conversation a piece at a time. Chat gives the same text.
+		@param chat the messages
+		@param options how to write the reply; Nil for the model's defaults
+		@return the stream, to be closed; Nil on failure (see GetError)
+		~#
+		method : public : Stream(chat : ChatPrompt, options : TextOptions) ~ TextStream {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			if(chat = Nil) {
+				@error := "no conversation";
+				return Nil;
+			};
+			if(chat->Size() = 0) {
+				@error := "the conversation has no messages";
+				return Nil;
+			};
+			if(<>@template->IsOpen()) {
+				@error := @template->GetError();
+				return Nil;
+			};
+			prompt := @template->Render(chat, true);
+			if(prompt = Nil) {
+				@error := @template->GetError();
+				return Nil;
+			};
+			# the template wrote the special tokens itself
+			ids := @tokenizer->Encode(prompt, false);
+			if(ids = Nil) {
+				@error := @tokenizer->GetError();
+				return Nil;
+			};
+			return Start(prompt, ids, options);
+		}
+
+		#~
+		Closes the model. A stream still open can be read to its end.
+		~#
+		method : public : Close() ~ Nil {
+			if(@session <> Nil) {
+				@session->Close();
+			};
+			@open := false;
+		}
+
+		# a stream over a prompt's ids, its first token not yet run
+		method : Start(prompt : String, ids : Int[], options : TextOptions) ~ TextStream {
+			settings := options;
+			settings := settings ?? @defaults;
+			problem := settings->Problem();
+			if(problem <> Nil) {
+				@error := problem;
+				return Nil;
+			};
+
+			count := ids->Size();
+			context := @context;
+			if(count = 0) {
+				@error := "the prompt has no tokens";
+				return Nil;
+			};
+			if(count >= context) {
+				@error := "the prompt is {$count} tokens and the model's context is {$context}";
+				return Nil;
+			};
+			limit := context - count;
+			max_tokens := settings->GetMaxTokens();
+			if(max_tokens > 0 & max_tokens < limit) {
+				limit := max_tokens;
+			};
+
+			generator : TokenGenerator;
+			if(settings->HasSeed()) {
+				generator := TokenGenerator->New(@session, @kv_heads, @head_size, settings->GetTemperature(),
+					settings->GetTopK(), settings->GetTopP(), settings->GetRepetitionPenalty(), settings->GetSeed());
+			}
+			else {
+				generator := TokenGenerator->New(@session, @kv_heads, @head_size, settings->GetTemperature(),
+					settings->GetTopK(), settings->GetTopP(), settings->GetRepetitionPenalty());
+			};
+			if(<>generator->IsOpen()) {
+				@error := generator->GetError();
+				return Nil;
+			};
+			if(<>generator->Start(ids)) {
+				@error := generator->GetError();
+				generator->Close();
+				return Nil;
+			};
+
+			stop : String[];
+			source := settings->GetStop();
+			if(source <> Nil) {
+				stop := String->New[source->Size()];
+				each(i : source) {
+					stop[i] := source[i]->Clone();
+				};
+			};
+			return TextStream->New(generator, @tokenizer, prompt, count, limit, @stop_ids, stop);
+		}
+
+		# runs a stream to its end
+		method : Drain(stream : TextStream) ~ TextReply {
+			if(stream = Nil) {
+				return Nil;
+			};
+			while(stream->HasNext()) {
+				stream->Next();
+			};
+			reply := stream->GetReply();
+			if(reply = Nil) {
+				@error := stream->GetError();
+			};
+			stream->Close();
+			return reply;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# reading the folder
+		# ------------------------------------------------------------------------------------
+		method : GraphPath(config : Map<String, String>, genai_decoder : JsonElement) ~ String {
+			if(config <> Nil) {
+				given := config->Find("model");
+				if(given <> Nil) {
+					path := IsRooted(given) ? given : "{$@folder}{$given}";
+					if(<>File->Exists(path)) {
+						@error := "the \"model\" option names '{$path}', which is not there";
+						return Nil;
+					};
+					return path;
+				};
+			};
+
+			names := ["model.onnx", "onnx/model.onnx"];
+			each(i : names) {
+				path := "{$@folder}{$names[i]}";
+				if(File->Exists(path)) {
+					return path;
+				};
+			};
+
+			# the folder's own word for its decoder; it may not point outside the folder
+			filename := Text(genai_decoder, "filename");
+			if(filename <> Nil) {
+				if(filename->Has("..") | IsRooted(filename)) {
+					@error := "genai_config.json's decoder filename '{$filename}' is not a file of the folder";
+					return Nil;
+				};
+				path := "{$@folder}{$filename}";
+				if(File->Exists(path)) {
+					return path;
+				};
+			};
+
+			@error := "'{$@folder}' has no model.onnx or onnx/model.onnx; name the graph with the \"model\" option";
+			return Nil;
+		}
+
+		# whether the session would run on DirectML: the "ep" setting, else the library's default
+		function : private : OnDirectML(config : Map<String, String>) ~ Bool {
+			provider : String;
+			if(config <> Nil) {
+				keys := config->GetKeys()<String>;
+				each(key in keys) {
+					if(key->ToLower()->Equals("ep")) {
+						provider := config->Find(key);
+					};
+				};
+			};
+			if(provider = Nil) {
+				provider := OnnxRuntime->GetDefaultProvider();
+			};
+			if(provider = Nil) {
+				return false;
+			};
+			provider := provider->ToLower();
+			return provider->Has("dml") | provider->Has("directml");
+		}
+
+		function : private : IsRooted(path : String) ~ Bool {
+			return path->StartsWith('/') | path->StartsWith('\\') | path->Has(':');
+		}
+
+		# a JSON object, or Nil with the reason in @error
+		method : ReadObject(path : String) ~ JsonElement {
+			if(File->Size(path) > 16 * 1024 * 1024) {
+				@error := "'{$path}' is larger than 16 MiB";
+				return Nil;
+			};
+			text := JsonParser->FileToText(path);
+			if(text = Nil) {
+				@error := "'{$path}' cannot be read as UTF-8 text";
+				return Nil;
+			};
+			parser := JsonParser->New(text);
+			if(<>parser->Parse() | parser->GetRoot() = Nil) {
+				@error := "'{$path}' is not JSON";
+				return Nil;
+			};
+			if(parser->GetRoot()->GetType() <> JsonElement->JsonType->OBJECT) {
+				@error := "'{$path}' is not a JSON object";
+				return Nil;
+			};
+			return parser->GetRoot();
+		}
+
+		# a member of an object; Nil when it is absent or null
+		function : private : Member(element : JsonElement, name : String) ~ JsonElement {
+			if(element = Nil) {
+				return Nil;
+			};
+			if(element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			value := element->Get(name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() = JsonElement->JsonType->NULL) {
+				return Nil;
+			};
+			return value;
+		}
+
+		function : private : Text(element : JsonElement, name : String) ~ String {
+			value := Member(element, name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+			return value->GetString();
+		}
+
+		# a number written as digits, from 0 to 999999999, or -1
+		function : private : Digits(value : JsonElement) ~ Int {
+			if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+				return -1;
+			};
+			text := value->GetString();
+			if(text = Nil) {
+				return -1;
+			};
+			if(text->Size() = 0 | text->Size() > 9) {
+				return -1;
+			};
+			each(i : text) {
+				c := text->Get(i);
+				if(c < '0' | c > '9') {
+					return -1;
+				};
+			};
+			return text->ToInt();
+		}
+
+		# a whole number, or -1 when the member is absent; a member of another kind is an error
+		method : Whole(element : JsonElement, file : String, name : String) ~ Int {
+			value := Member(element, name);
+			if(value = Nil) {
+				return -1;
+			};
+			number := Digits(value);
+			if(number < 0) {
+				@error := "{$file}: {$name} is not a whole number";
+			};
+			return number;
+		}
+
+		function : private : AddStop(stops : IntVector, id : Int) ~ Nil {
+			each(i : stops) {
+				if(stops->Get(i) = id) {
+					return;
+				};
+			};
+			stops->AddBack(id);
+		}
+
+		# eos_token_id, a number or a list of numbers
+		method : AddStops(stops : IntVector, element : JsonElement, file : String) ~ Bool {
+			value := Member(element, "eos_token_id");
+			if(value = Nil) {
+				return true;
+			};
+			if(value->GetType() = JsonElement->JsonType->ARRAY) {
+				if(value->Size() <= 1000) {
+					for(i := 0; i < value->Size(); i += 1;) {
+						id := Digits(value->Get(i));
+						if(id < 0) {
+							@error := "{$file}: eos_token_id has a value that is not a token id";
+							return false;
+						};
+						AddStop(stops, id);
+					};
+					return true;
+				};
+			}
+			else {
+				id := Digits(value);
+				if(id >= 0) {
+					AddStop(stops, id);
+					return true;
+				};
+			};
+			@error := "{$file}: eos_token_id is not a token id or a list of them";
+			return false;
+		}
+
+		method : Real(element : JsonElement, file : String, name : String, otherwise : Float) ~ Float {
+			value := Member(element, name);
+			if(value = Nil) {
+				return otherwise;
+			};
+			if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+				@error := "{$file}: {$name} is not a number";
+				return otherwise;
+			};
+			return value->GetFloat();
+		}
+
+		# the sampling a folder's file asks for; Nil with the reason in @error
+		method : Defaults(element : JsonElement, file : String) ~ TextOptions {
+			options := TextOptions->New();
+			if(element = Nil) {
+				return options;
+			};
+
+			penalty := Real(element, file, "repetition_penalty", 1.0);
+			options->SetRepetitionPenalty(penalty);
+			max_new := Whole(element, file, "max_new_tokens");
+			if(max_new > 0) {
+				options->SetMaxTokens(max_new);
+			};
+
+			sample := Member(element, "do_sample");
+			if(sample <> Nil) {
+				if(sample->GetType() = JsonElement->JsonType->TRUE) {
+					options->SetTemperature(Real(element, file, "temperature", 1.0));
+					options->SetTopP(Real(element, file, "top_p", 1.0));
+					top_k := Whole(element, file, "top_k");
+					if(top_k > 0) {
+						options->SetTopK(top_k);
+					};
+				};
+			};
+
+			if(@error <> Nil) {
+				return Nil;
+			};
+			problem := options->Problem();
+			if(problem <> Nil) {
+				@error := "{$file}: {$problem}";
+				return Nil;
+			};
+			return options;
+		}
+	}
+}

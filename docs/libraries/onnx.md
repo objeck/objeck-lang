@@ -140,7 +140,8 @@ For common kinds of model there is no need to build tensors: the session class d
 | `DeepLabSession` | DeepLabV3 | a label for every pixel |
 | `OpenPoseSession` | OpenPose | where the joints of a body are |
 | `FaceSession` | SCRFD and ArcFace | [faces, and whose they are](face_recognition.md) |
-| `Phi3Session` | Phi-3 Mini | [text from a small language model](phi3.md) |
+| `TokenGenerator` | any text decoder with a KV cache | token ids, one at a time; `TextGenerator` of [`local_models`](local_models.md#text-generation) does the text |
+| `Phi3Session` | Phi-3 Mini | deprecated: use [`TextGenerator`](phi3.md) |
 | `Phi3VisionSession` | Phi-3 Vision | a description of a picture |
 
 Object detection looks like this:

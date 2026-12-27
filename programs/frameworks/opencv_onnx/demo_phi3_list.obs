@@ -1,4 +1,16 @@
-use API.Onnx, Collection;
+#~
+# Phi-3 Mini text generation demo
+#
+# Model required: Phi-3 Mini 4K Instruct (INT4, ~2 GB)
+#   huggingface-cli download microsoft/Phi-3-mini-4k-instruct-onnx \
+#     --include "directml/directml-int4-awq-block-128/*" \
+#     --local-dir data/models/phi3
+#
+# Compile: obc -src demo_phi3_list.obs -lib @local_models
+# Usage:   obr demo_phi3_list data/models/phi3/directml/directml-int4-awq-block-128
+# Guide:   https://github.com/objeck/objeck-lang/blob/master/docs/MODELS.md#onnx-models
+~#
+use API.LocalModels, Collection;
 
 class Demo {
 	function : Main(args : String[]) ~ Nil {
@@ -7,44 +19,40 @@ class Demo {
 			return;
 		};
 
-		model_dir := args[0];
-		if(model_dir->EndsWith('/') | model_dir->EndsWith('\\')) {
-			model_dir->Pop();
-		};
-
-		tokenizer := Phi3Tokenizer->New(model_dir + "/tokenizer.json");
-		if(tokenizer->IsLoaded() = false) {
-			">>> Failed to load tokenizer <<<"->PrintLine();
-			return;
-		};
-
-		model := model_dir + "/model.onnx";
-
 		config := Map->New()<String, String>;
 		config->Insert("ep", "cpu");
-		session := Phi3Session->New(model, config);
-		if(session = Nil) {
-			">>> Failed to create session <<<"->PrintLine();
+		generator := TextGenerator->New(args[0], config);
+		if(<>generator->IsOpen()) {
+			generator->GetError()->ErrorLine();
 			return;
 		};
+		leaving { generator->Close(); };
 
-		prompt := "<|user|>\nList 3 colors of the rainbow.<|end|>\n<|assistant|>\n";
-		token_ids := tokenizer->Encode(prompt);
-		eos_tokens := [32000, 32001, 32007];
+		question := "List 3 colors of the rainbow.";
+		chat := ChatPrompt->New();
+		chat->AddUser(question);
 
 		"--- Phi-3 List Generation ---"->PrintLine();
-		"Prompt: List 3 colors of the rainbow."->PrintLine();
-		"Generating..."->PrintLine();
+		"Prompt: {$question}"->PrintLine();
+		"\nResponse: "->Print();
 
-		result := session->Generate(token_ids, 256, 0.0, eos_tokens);
-		session->Close();
+		options := generator->GetDefaultOptions();
+		options->SetMaxTokens(256);
 
-		if(result = Nil) {
-			">>> Generation failed <<<"->PrintLine();
+		# the reply a piece at a time, as the model writes it
+		stream := generator->Stream(chat, options);
+		if(stream = Nil) {
+			generator->GetError()->ErrorLine();
 			return;
 		};
+		while(stream->HasNext()) {
+			stream->Next()->Print();
+		};
+		""->PrintLine();
+		stream->Close();
 
-		text := tokenizer->Decode(result->GetTokens());
-		"\nResponse: {$text}"->PrintLine();
+		if(stream->GetError() <> Nil) {
+			stream->GetError()->ErrorLine();
+		};
 	}
 }

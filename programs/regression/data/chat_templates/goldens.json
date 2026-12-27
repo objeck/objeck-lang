@@ -1365,6 +1365,20 @@
    "source": "{% for x in [1, 2, 3, 4, 5] if x % 2 %}{{ loop.index }}:{{ x }}/{{ loop.length }} {% else %}no{% endfor %}{% for k, v in d.items() %}{{ k }}={{ v }};{% endfor %}{% for (k, v) in d | items %}{{ k }}{% endfor %}{% for a, b in [[1, 2], (3, 4)] %}{{ a + b }}{% endfor %}"
   },
   {
+   "name": "own/for_filter_lazy",
+   "template": "",
+   "context": "{}",
+   "expected": "1|12L|1L|132333|132231|122|132333",
+   "source": "{% set ns = namespace(go=true) %}{% for x in [1, 2] if ns.go %}{{ x }}{% set ns.go = false %}{% endfor %}|{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{{ x }}{% if loop.last %}L{% endif %}{% set ns.go = false %}{% endfor %}|{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{% set ns.go = false %}{{ x }}{% if loop.last %}L{% endif %}{% endfor %}|{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{{ x }}{{ loop.length }}{% set ns.go = false %}{% endfor %}|{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{{ x }}{{ loop.revindex }}{% set ns.go = false %}{% endfor %}|{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{{ x }}{{ loop.nextitem }}{% set ns.go = false %}{% endfor %}|{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{{ x }}{{ loop | length }}{% set ns.go = false %}{% endfor %}"
+  },
+  {
+   "name": "own/for_filter_state",
+   "template": "",
+   "context": "{}",
+   "expected": "12|12|1|none",
+   "source": "{% set ns = namespace(n=0) %}{% for x in [1, 2, 3, 4] if ns.n < 2 %}{{ x }}{% set ns.n = ns.n + 1 %}{% endfor %}|{% set ns.n = 0 %}{% for x in [1, 2, 3, 4] if ns.n < 2 %}{% set ns.n = ns.n + 1 %}{{ x }}{% continue %}{% endfor %}|{% set ns.n = 0 %}{% for x in [1, 0, 3] if 6 // x > ns.n %}{{ x }}{% break %}{% endfor %}|{% set ns.n = 9 %}{% for x in [1, 2] if x > ns.n %}{{ x }}{% else %}none{% endfor %}"
+  },
+  {
    "name": "own/break_continue",
    "template": "",
    "context": "{}",
@@ -1547,6 +1561,13 @@
    "source": "{% for x in [1] %}[{{ s }}{{ t }}{{ u }}]{% endfor %}{% macro m() %}({{ s }}{{ u }}){% endmacro %}{{ m() }}{% set s = 'set' %}{{ m() }}{% if true %}{% set t = 'if' %}{% endif %}{{ t }}{% for x in [1] %}{{ u }}{% set u = 'in' %}{{ u }}{% endfor %}{{ u }}{% set v %}{{ w }}{% set w = 1 %}{{ w }}{% endset %}{{ v }}{{ w }}"
   },
   {
+   "name": "own/loop_names",
+   "template": "",
+   "context": "{}",
+   "expected": "15172527",
+   "source": "{% for a in [1, 2] %}{% macro m() %}{% for b in [] %}{% else %}{{ a }}{% endfor %}{% set a = 5 %}{{ a }}{% endmacro %}{{ m() }}{% for i in [0] %}{% for j in [0] %}{{ a }}{% endfor %}{% set a = 7 %}{{ a }}{% endfor %}{% endfor %}"
+  },
+  {
    "name": "own/generation_scope",
    "template": "",
    "context": "{\"b\": \"B\"}",
@@ -1636,6 +1657,20 @@
    "context": "{}",
    "fails": "TypeError",
    "source": "{% for x in 5 %}{% endfor %}"
+  },
+  {
+   "name": "fails/filter_later_item",
+   "template": "",
+   "context": "{}",
+   "fails": "ZeroDivisionError",
+   "source": "{% for x in [1, 0] if 6 // x > 0 %}{{ x }}{% endfor %}"
+  },
+  {
+   "name": "fails/filter_reads_its_loop",
+   "template": "",
+   "context": "{}",
+   "fails": "ValueError",
+   "source": "{% set ns = namespace(l=none) %}{% for x in [1, 2] if ns.l is none or ns.l.length %}{{ x }}{% set ns.l = loop %}{% endfor %}"
   },
   {
    "name": "fails/unclosed",

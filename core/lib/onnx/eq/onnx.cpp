@@ -18,6 +18,9 @@ namespace fs = std::filesystem;
 // Session options, the CUDA and TensorRT option sets
 #include "session_options.h"
 
+// The generic generator: a text decoder run one token at a time
+#include "token_generator.h"
+
 //
 // Execution provider selection. Every provider this library can request, as the
 // short name a program passes in "ep" and as ONNX Runtime spells it in
@@ -681,6 +684,35 @@ extern "C" {
 #endif
    void onnx_openpose_image_inf(VMContext& context) {
       openpose_image_inf(context);
+   }
+
+   // The generic generator (token_generator.h)
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_new(VMContext& context) {
+      generator_new(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_start(VMContext& context) {
+      generator_start(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_next(VMContext& context) {
+      generator_next(context);
+   }
+
+#ifdef _WIN32
+   __declspec(dllexport)
+#endif
+   void onnx_generator_close(VMContext& context) {
+      generator_close(context);
    }
 
    // Phi-3 text inference

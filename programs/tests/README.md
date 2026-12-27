@@ -12,7 +12,7 @@ Older test programs, benchmarks and a few standalone reproductions. The suite CI
 | `perf/` | twelve `bench_*.obs` micro-benchmarks (array loops, GC churn, method dispatch, tail calls, CSE and the like) |
 | `aoc_2022/`, `aow/` | Advent of Code solutions |
 | `agent_ui/`, `checkers/`, `draughts/` | headless tests of those programs in [../examples](../examples/README.md), each with `make_regression_test.py`, which joins the program and its tests into one file of `../regression` |
-| `local_models/` | `model_parity.obs` compares a downloaded model folder's tokenizer and chat template, as `local_models` runs them, with what `transformers` gives (`model_parity_reference.py`) |
+| `local_models/` | `model_parity.obs` compares a downloaded model folder's tokenizer and chat template, as `local_models` runs them, with what `transformers` gives (`model_parity_reference.py`); `generator_parity.obs` compares `TextGenerator`'s greedy replies with a loop over ONNX Runtime in Python (`generator_parity_reference.py`) |
 | `let_cord/` | the headless tests of Let Cord; `test.sh` runs them and then compiles the game |
 | `onnx_vision/` | checks of the ONNX and OpenCV libraries that need model files ([notes](onnx_vision/AB_GENERIC_RUN.md)) |
 | `data/`, `*.json`, `lorem*.txt` | inputs some programs read; run them from this directory |

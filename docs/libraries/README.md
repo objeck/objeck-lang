@@ -29,7 +29,7 @@ Some libraries are documented by a guide rather than a page here; the table link
 | [Actor](actor.md) | Workers that send each other messages and are restarted if they fail | `gen_collect,concurrent,actor` |
 | [Telemetry](telemetry.md) | Time your code and see how slow the slowest calls are | `telemetry,gen_collect,json` |
 | [Model downloads](ai_hub.md) | Download a trained model from Hugging Face by name | `gen_collect,cipher,json,net,ai_hub` |
-| [Local models](local_models.md) | Embed and classify text on your own computer, run a model's own tokenizer and chat template, and pin the model files a project uses | `@local_models` |
+| [Local models](local_models.md) | Chat with a text model, embed and classify text on your own computer, run a model's own tokenizer and chat template, and pin the model files a project uses | `@local_models` |
 | [Model servers](inference.md) | Use a model that is running on another computer | `models,net,json,cipher,gen_collect,inference` |
 | [LLM evaluation](../../tools/llm_eval/README.md) | Test how well a language model writes Objeck | &mdash; |
 
@@ -46,7 +46,7 @@ Some libraries are documented by a guide rather than a page here; the table link
 | [OpenCV](opencv.md) | Read, change and save pictures and video | `opencv,cipher,json` |
 | [ONNX Runtime](onnx.md) | Run a trained model, for example to find objects in a photo | `models,opencv,cipher,json,onnx` |
 | [Face recognition](face_recognition.md) | Find faces in photos and tell whether two show the same person | `models,opencv,cipher,json,onnx` |
-| [Phi-3 and Phi-3 Vision](phi3.md) | Run a small chat model on your own computer | `models,opencv,cipher,json,onnx` |
+| [Phi-3 and Phi-3 Vision](phi3.md) | Run a small chat model on your own computer | `@local_models` (text), `models,opencv,cipher,json,onnx` (Vision) |
 
 ## Web and networking
 

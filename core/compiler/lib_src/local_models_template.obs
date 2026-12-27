@@ -243,6 +243,37 @@ if(text <> Nil) {
 			return template;
 		}
 
+		#~
+		Gives the template the special tokens a model folder names (bos_token, eos_token and
+		the rest), from tokenizer_config.json and special_tokens_map.json, as Load does. For a
+		template of the caller's that is to run on a model's folder.
+		@param folder the model folder
+		@return false when one of the two files is there and is not a JSON object
+		~#
+		method : public : LoadSpecialTokens(folder : String) ~ Bool {
+			if(folder = Nil) {
+				return false;
+			};
+			base := folder->Clone();
+			if(base->Size() > 0 & <>base->EndsWith('/') & <>base->EndsWith('\\')) {
+				base->Append('/');
+			};
+
+			files := ["tokenizer_config.json", "special_tokens_map.json"];
+			objects := JsonElement->New[2];
+			each(i : files) {
+				object_path := "{$base}{$files[i]}";
+				if(File->Exists(object_path)) {
+					objects[i] := ReadObject(object_path);
+					if(objects[i] = Nil) {
+						return false;
+					};
+				};
+			};
+			LoadSpecials(objects[0], objects[1]);
+			return true;
+		}
+
 		method : Failed(reason : String) ~ ChatTemplate {
 			@root := Nil;
 			@error := reason;

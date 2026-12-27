@@ -37,6 +37,7 @@ bundle API.LocalModels {
 
 		@kind : TemplateValue->Kind;
 		@number : Int;
+		@filter : TemplateFilter;
 		@real : Float;
 		@text : String;
 		@items : Vector<TemplateValue>;
@@ -212,9 +213,51 @@ bundle API.LocalModels {
 			@depth := depth;
 		}
 
+		# a filtered loop's state reads its items as they are needed
+		method : public : GetFilter() ~ TemplateFilter { return @filter; }
+		method : public : SetFilter(filter : TemplateFilter) ~ Nil { @filter := filter; }
+
 		method : public : IsMap() ~ Bool {
 			return @kind = TemplateValue->Kind->MAP;
 		}
+	}
+
+	# a loop with an if, as Jinja runs it: the test is run for an item when the loop, or
+	# loop.last, loop.length and the like, first needs it, not for all of them beforehand
+	class : private : TemplateFilter {
+		@source : Vector<TemplateValue>;
+		@kept : Vector<TemplateValue>;
+		@names : Vector<String>;
+		@tuple : Bool;
+		@condition : TemplateNode;
+		@outer : TemplateScope;
+		@next : Int;
+		@busy : Bool;
+
+		New(source : Vector<TemplateValue>, node : TemplateNode, outer : TemplateScope) {
+			@source := source;
+			@kept := Vector->New()<TemplateValue>;
+			@names := node->GetNames();
+			@tuple := node->GetFlag();
+			@condition := node->B();
+			@outer := outer;
+		}
+
+		method : public : GetKept() ~ Vector<TemplateValue> { return @kept; }
+		method : public : GetNames() ~ Vector<String> { return @names; }
+		method : public : IsTuple() ~ Bool { return @tuple; }
+		method : public : GetCondition() ~ TemplateNode { return @condition; }
+		method : public : GetOuter() ~ TemplateScope { return @outer; }
+		method : public : HasMore() ~ Bool { return @next < @source->Size(); }
+
+		method : public : Take() ~ TemplateValue {
+			item := @source->Get(@next);
+			@next += 1;
+			return item;
+		}
+
+		method : public : IsBusy() ~ Bool { return @busy; }
+		method : public : SetBusy(busy : Bool) ~ Nil { @busy := busy; }
 	}
 
 	class : private : TemplateScope {
@@ -567,33 +610,24 @@ bundle API.LocalModels {
 
 			outer := @scope;
 			names := node->GetNames();
-			condition := node->B();
-			if(condition <> Nil) {
-				kept := Vector->New()<TemplateValue>;
-				for(i := 0; i < items->Size() & <>@failed; i += 1;) {
-					@scope := TemplateScope->New(outer);
-					Assign(names, node->GetFlag(), items->Get(i));
-					if(<>@failed) {
-						test := Eval(condition);
-						if(<>@failed & Truth(test)) {
-							kept->AddBack(items->Get(i));
-						};
-					};
-					@scope := outer;
-				};
-				items := kept;
-			};
-
 			signal := 0;
-			count := items->Size();
 			depth := 1;
 			each(item in items) {
 				if(item->GetDepth() >= depth) {
 					depth := item->GetDepth() + 1;
 				};
 			};
-			Charge(count * 8);
-			for(i := 0; i < count & <>@failed; i += 1;) {
+			Charge(items->Size() * 8);
+
+			# a filtered loop's items are those the test has kept so far
+			filter : TemplateFilter;
+			if(node->B() <> Nil) {
+				filter := TemplateFilter->New(items, node, outer);
+				items := filter->GetKept();
+				Pull(filter, 1);
+			};
+
+			for(i := 0; i < items->Size() & <>@failed; i += 1;) {
 				@iterations += 1;
 				if(@iterations > 100000) {
 					Fail("the loops ran more than 100,000 times, the iteration limit");
@@ -604,15 +638,19 @@ bundle API.LocalModels {
 				Assign(names, node->GetFlag(), items->Get(i));
 				loop := TemplateValue->New(TemplateValue->Kind->LOOP);
 				loop->SetLoop(items, i, depth);
+				loop->SetFilter(filter);
 				@scope->Set("loop", loop);
 				signal := Execute(node->C());
 				@scope := outer;
 				if(signal = 1) {
 					break;
 				};
+				if(filter <> Nil) {
+					Pull(filter, i + 2);
+				};
 			};
 
-			if(count = 0 & node->D() <> Nil & <>@failed) {
+			if(items->Size() = 0 & node->D() <> Nil & <>@failed) {
 				@scope := TemplateScope->New(outer);
 				Hide(node->D(), @scope);
 				signal := Execute(node->D());
@@ -621,6 +659,46 @@ bundle API.LocalModels {
 			};
 			# break and continue do not leave the loop
 			return 0;
+		}
+
+		# runs a filtered loop's test until it has kept count items or has seen them all
+		method : Pull(filter : TemplateFilter, count : Int) ~ Nil {
+			kept := filter->GetKept();
+			if(kept->Size() >= count) {
+				return;
+			};
+			# as Python refuses a generator that is read while it runs
+			if(filter->IsBusy()) {
+				Fail("a loop's test reads what only the rest of the loop can give");
+				return;
+			};
+			if(<>filter->HasMore()) {
+				return;
+			};
+			filter->SetBusy(true);
+			scope := @scope;
+			while(kept->Size() < count & filter->HasMore() & <>@failed) {
+				item := filter->Take();
+				@scope := TemplateScope->New(filter->GetOuter());
+				Assign(filter->GetNames(), filter->IsTuple(), item);
+				if(<>@failed) {
+					test := Eval(filter->GetCondition());
+					if(<>@failed & Truth(test)) {
+						kept->AddBack(item);
+					};
+				};
+			};
+			@scope := scope;
+			filter->SetBusy(false);
+		}
+
+		# all the items a loop's state has, the rest of a filtered loop's test run for them
+		method : LoopItems(loop : TemplateValue) ~ Vector<TemplateValue> {
+			filter := loop->GetFilter();
+			if(filter <> Nil) {
+				Pull(filter, 100000000);
+			};
+			return loop->GetItems();
 		}
 
 		# ------------------------------------------------------------------------------------
@@ -1225,7 +1303,15 @@ bundle API.LocalModels {
 
 		method : LoopAttribute(loop : TemplateValue, name : String) ~ TemplateValue {
 			index := loop->GetInt();
+			# as Jinja: last and nextitem look one item ahead, the lengths at all of them
+			filter := loop->GetFilter();
+			if(filter <> Nil & (name->Equals("last") | name->Equals("nextitem"))) {
+				Pull(filter, index + 2);
+			};
 			items := loop->GetItems();
+			if(name->Equals("length") | name->Equals("revindex") | name->Equals("revindex0")) {
+				items := LoopItems(loop);
+			};
 			size := items->Size();
 			if(name->Equals("index")) {
 				return TemplateValue->NewInt(index + 1);
@@ -2477,7 +2563,7 @@ bundle API.LocalModels {
 				label TemplateValue->Kind->LIST
 				label TemplateValue->Kind->TUPLE
 				label TemplateValue->Kind->VIEW
-				label TemplateValue->Kind->LOOP { return TemplateValue->NewInt(value->GetItems()->Size()); }
+				label TemplateValue->Kind->LOOP { return TemplateValue->NewInt(LoopItems(value)->Size()); }
 				label TemplateValue->Kind->MAP { return TemplateValue->NewInt(value->GetKeys()->Size()); }
 				label TemplateValue->Kind->UNDEFINED { return TemplateValue->NewInt(0); }
 				other {

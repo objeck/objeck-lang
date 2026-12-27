@@ -75,6 +75,6 @@ Run them from this folder. The first lines of each file say how to compile and r
 | [`opencv.obs`](opencv.obs) | Draw, find and save edges and outlines. | `opencv,cipher,json` | nothing | [opencv](../../../docs/libraries/opencv.md) |
 | [`onnx.obs`](onnx.obs) | Open and run an ONNX model. | `models,opencv,cipher,json,onnx` | nothing | [onnx](../../../docs/libraries/onnx.md) |
 | [`face_recognition.obs`](face_recognition.obs) | Say whether two photos show one person. | `models,opencv,cipher,json,onnx` | two models and two photos | [face_recognition](../../../docs/libraries/face_recognition.md) |
-| [`phi3.obs`](phi3.obs) | Ask a small language model on your machine. | `models,opencv,cipher,json,onnx` | a Phi-3 model | [phi3](../../../docs/libraries/phi3.md) |
+| [`phi3.obs`](phi3.obs) | Ask a small language model on your machine. | `@local_models` | a Phi-3 model | [phi3](../../../docs/libraries/phi3.md) |
 | [`sdl.obs`](sdl.obs) | A window, text and mouse input. | `sdl2,sdl_game,json,gen_collect` | a display | [sdl](../../../docs/libraries/sdl.md) |
 | [`lame.obs`](lame.obs) | Encode sound to MP3. | `lame` | nothing | [lame](../../../docs/libraries/lame.md) |

@@ -1,0 +1,687 @@
+# SKIP_ALLOWED: libobjk_onnx is not deployed
+#~
+# TextGenerator and API.Onnx.TokenGenerator on a tiny decoder whose next token can be
+# worked out by hand (data/decoder, made by gen_tiny_decoder.py there, which says what each
+# first byte makes the model write).
+#
+# The graph says '!' when the positions, the mask, the KV cache's length or the
+# use_cache_branch flag are wrong, and writes digits from the sum of every cached id, so a
+# feed that is wrong anywhere shows up in the text. Covered: with and without position_ids,
+# use_cache_branch, FP16, a graph with no KV cache and one with open dimensions; stop
+# tokens, stop strings and streaming over characters split across tokens; max_tokens and
+# the context; greedy, the repetition penalty, seeded draws, top-k and top-p; and the
+# refusals for bad options, bad folders and graphs that cannot be run.
+#
+# Every session is on the CPU provider: the numbers are the graph's, and a CI machine has
+# no display adapter for DirectML.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use API.Onnx;
+use Collection;
+use System.IO.Filesystem;
+
+class LocalModelsTextGenerator {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(name : String, got : String, want : String) ~ Nil {
+		same := false;
+		if(got <> Nil) {
+			same := got->Equals(want);
+		};
+		if(<>same) {
+			"got '{$got}', wanted '{$want}'"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : Cpu(model : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		if(model <> Nil) {
+			config->Insert("model", model);
+		};
+		return config;
+	}
+
+	function : LibraryPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		base := "{$dir}native/libobjk_onnx";
+		return File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibraryPresent()) {
+			"SKIP: libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/decoder/model.onnx")) {
+			"FAIL: data/decoder/model.onnx not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		generator := TextGenerator->New("data/decoder", Cpu(Nil));
+		if(<>generator->IsOpen()) {
+			error := generator->GetError();
+			"FAIL: the tiny decoder did not open: {$error}"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Basics(generator);
+		Graphs();
+		Chats(generator);
+		StopStrings(generator);
+		Streaming(generator);
+		Sampling(generator);
+		Options(generator);
+		Lifetime();
+		LowLevel();
+		BadGraphs();
+		BadFolders();
+		generator->Close();
+
+		"{$@passed} passed, {$@failed} failed"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Greedy(generator : TextGenerator) ~ TextOptions {
+		options := generator->GetDefaultOptions();
+		return options;
+	}
+
+	function : Basics(generator : TextGenerator) ~ Nil {
+		Report("the context comes from config.json", generator->GetContextLength() = 64);
+		stops := generator->GetStopTokenIds();
+		Report("the stop tokens are generation_config.json's and the tokenizer's, once",
+			stops->Size() = 1 & stops[0] = 258);
+		defaults := generator->GetDefaultOptions();
+		Report("do_sample false is greedy", defaults->GetTemperature() = 0.0 & defaults->GetTopK() = 0 &
+			defaults->GetTopP() = 1.0 & defaults->GetRepetitionPenalty() = 1.0 & <>defaults->HasSeed() &
+			defaults->GetMaxTokens() = 0);
+
+		reply := generator->Complete("H", Nil);
+		if(reply = Nil) {
+			error := generator->GetError();
+			Report("H completes: {$error}", false);
+			return;
+		};
+		Same("H writes its script", reply->GetText(), "ello, world!");
+		Same("a stop token ends it", reply->GetStopReason(), "end");
+		Report("with no stop string", reply->GetStopString() = Nil);
+		Same("the prompt is what was given", reply->GetPrompt(), "H");
+		Report("one token in", reply->GetInputTokens() = 1);
+		ids := reply->GetTokenIds();
+		Report("the tokens out count the stop token", reply->GetOutputTokens() = 13 & ids->Size() = 13);
+		Report("the ids end with the stop token", ids[0] = 101 & ids[12] = 258);
+		Report("the KV cache was used", reply->IsKvCacheUsed());
+		Report("no error after a reply", generator->GetError() = Nil);
+
+		# a prompt of several tokens: the prefill and the positions after it
+		reply := generator->Complete("Habc", Nil);
+		Same("a longer prompt continues at its position", reply->GetText(), "o, world!");
+		Report("four tokens in", reply->GetInputTokens() = 4);
+
+		# the sum of every cached id, mod 10, at each step
+		options := Greedy(generator)->SetMaxTokens(8);
+		reply := generator->Complete("S12", options);
+		Same("the whole cache reaches the graph at every step", reply->GetText(), Digits(83 + 49 + 50, 8));
+		Same("max_tokens ends a reply", reply->GetStopReason(), "length");
+		Report("at exactly max_tokens", reply->GetOutputTokens() = 8);
+
+		reply := generator->Complete("L", Nil);
+		Report("without max_tokens the context ends a reply", reply->GetOutputTokens() = 63);
+		Same("as length", reply->GetStopReason(), "length");
+		reply := generator->Complete("L", Greedy(generator)->SetMaxTokens(1000));
+		Report("max_tokens past the context is cut to it", reply->GetOutputTokens() = 63);
+	}
+
+	# the digits the sum script writes after a prompt whose ids add to 'sum'
+	function : Digits(sum : Int, count : Int) ~ String {
+		out := String->New();
+		for(i := 0; i < count; i += 1;) {
+			digit := '0' + (sum % 10);
+			out->Append(digit->As(Char));
+			sum += digit;
+		};
+		return out;
+	}
+
+	function : Graphs() ~ Nil {
+		names := ["model", "no_positions", "branch", "half", "no_cache", "open_shape"];
+		each(i : names) {
+			name := names[i];
+			generator := TextGenerator->New("data/decoder", Cpu("{$name}.onnx"));
+			if(<>generator->IsOpen()) {
+				error := generator->GetError();
+				Report("{$name} opens: {$error}", false);
+			}
+			else {
+				reply := generator->Complete("H", Nil);
+				if(reply = Nil) {
+					error := generator->GetError();
+					Report("{$name} completes: {$error}", false);
+				}
+				else {
+					Same("{$name} writes the script", reply->GetText(), "ello, world!");
+					cached := <>name->Equals("no_cache");
+					Report("{$name} reports its cache", reply->IsKvCacheUsed() = cached);
+				};
+				reply := generator->Complete("Sab", generator->GetDefaultOptions()->SetMaxTokens(6));
+				if(reply <> Nil) {
+					Same("{$name} keeps every id", reply->GetText(), Digits(83 + 97 + 98, 6));
+				}
+				else {
+					Report("{$name} sums", false);
+				};
+				generator->Close();
+			};
+		};
+	}
+
+	function : Chats(generator : TextGenerator) ~ Nil {
+		chat := ChatPrompt->New();
+		chat->AddUser("hi");
+		reply := generator->Chat(chat, generator->GetDefaultOptions()->SetMaxTokens(5));
+		if(reply = Nil) {
+			error := generator->GetError();
+			Report("a chat answers: {$error}", false);
+			return;
+		};
+		Same("the template writes the prompt", reply->GetPrompt(),
+			"<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n");
+		Report("its special tokens are single tokens", reply->GetInputTokens() = 21);
+		sum := 257 + 258 + 10 + 257;
+		text := "user\nhiassistant\n";
+		each(i : text) {
+			sum += text->Get(i)->As(Int);
+		};
+		Same("the ids are the template's text", reply->GetText(), Digits(sum, 5));
+
+		Report("a template of the caller's is taken", generator->SetChatTemplate("{{ messages[0].content }}"));
+		chat := ChatPrompt->New();
+		chat->AddUser("H");
+		reply := generator->Chat(chat, Nil);
+		Same("and writes the prompt", reply->GetText(), "ello, world!");
+		Report("a bad template is refused", <>generator->SetChatTemplate("{% include 'x' %}"));
+		Says("by name", generator->GetError(), "include");
+		reply := generator->Chat(chat, Nil);
+		Same("and the one before is kept", reply->GetText(), "ello, world!");
+		generator->SetChatTemplate("{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}");
+
+		Report("an empty conversation is refused", generator->Chat(ChatPrompt->New(), Nil) = Nil);
+		Says("saying so", generator->GetError(), "no messages");
+		Report("no conversation is refused", generator->Chat(Nil, Nil) = Nil);
+		Report("no prompt is refused", generator->Complete(Nil, Nil) = Nil);
+		Report("an empty prompt is refused", generator->Complete("", Nil) = Nil);
+		Says("saying why", generator->GetError(), "no tokens");
+
+		long := String->New();
+		for(i := 0; i < 64; i += 1;) {
+			long->Append('L');
+		};
+		Report("a prompt that fills the context is refused", generator->Complete(long, Nil) = Nil);
+		Says("with both numbers", generator->GetError(), "64 tokens and the model's context is 64");
+		reply := generator->Complete(long->SubString(0, 63), Nil);
+		Report("a prompt one short of it leaves one token", reply->GetOutputTokens() = 1);
+	}
+
+	function : Stopped(generator : TextGenerator, prompt : String, stop : String[], text : String, found : String,
+			tokens : Int, name : String) ~ Nil {
+		reply := generator->Complete(prompt, generator->GetDefaultOptions()->SetStop(stop));
+		if(reply = Nil) {
+			error := generator->GetError();
+			Report("{$name}: {$error}", false);
+			return;
+		};
+		Same("{$name}: text", reply->GetText(), text);
+		if(found = Nil) {
+			Report("{$name}: no stop string", reply->GetStopString() = Nil);
+		}
+		else {
+			Same("{$name}: stop string", reply->GetStopString(), found);
+		};
+		Report("{$name}: tokens", reply->GetOutputTokens() = tokens);
+		Same("{$name}: reason", reply->GetStopReason(), "end");
+	}
+
+	function : StopStrings(generator : TextGenerator) ~ Nil {
+		# "ello, world!" then the end token
+		Stopped(generator, "H", ["wor"], "ello, ", "wor", 9, "a stop string over three tokens");
+		Stopped(generator, "H", ["ello"], "", "ello", 4, "a stop string at the start");
+		Stopped(generator, "H", ["world", "o, "], "ell", "o, ", 6, "of two stop strings the first reached");
+		Stopped(generator, "H", ["world?"], "ello, world!", Nil, 13, "a stop string begun and not finished");
+		Stopped(generator, "H", ["!!", "zz"], "ello, world!", Nil, 13, "a stop string begun at the end");
+		Stopped(generator, "H", ["!"], "ello, world", "!", 12, "a stop string of one character");
+		Stopped(generator, "H", ["llo, world!"], "e", "llo, world!", 12, "a stop string of most of the text");
+
+		# the stop string wins over a later stop token, and max_tokens ends a partial match
+		reply := generator->Complete("H", generator->GetDefaultOptions()->SetStop(["world"])->SetMaxTokens(8));
+		Same("text held for a stop string is given when the reply ends", reply->GetText(), "ello, wo");
+		Same("as length", reply->GetStopReason(), "length");
+	}
+
+	function : Pieces(stream : TextStream) ~ Vector<String> {
+		pieces := Vector->New()<String>;
+		while(stream->HasNext()) {
+			pieces->AddBack(stream->Next());
+		};
+		return pieces;
+	}
+
+	function : Join(pieces : Vector<String>) ~ String {
+		text := String->New();
+		each(piece in pieces) {
+			text->Append(piece);
+		};
+		return text;
+	}
+
+	function : Streaming(generator : TextGenerator) ~ Nil {
+		tokenizer := generator->GetTokenizer();
+		# e, a combining accent (2 bytes), a space, U+4E16 (3 bytes), an emoji (4 bytes), " ok"
+		bytes := [101, 204, 129, 32, 228, 184, 150, 240, 159, 152, 128, 32, 111, 107];
+		want := tokenizer->Decode(bytes);
+		chat := ChatPrompt->New();
+		chat->AddUser("U");
+		generator->SetChatTemplate("{{ messages[0].content }}");
+
+		stream := generator->Stream(chat, Nil);
+		Report("a stream opens", stream <> Nil);
+		Report("with no reply yet", stream->GetReply() = Nil);
+		pieces := Pieces(stream);
+		Same("the pieces make the text", Join(pieces), want);
+		Report("one piece for each character", pieces->Size() = 8);
+		broken := false;
+		each(piece in pieces) {
+			if(piece->Has(0xFFFD->As(Char))) {
+				broken := true;
+			};
+		};
+		Report("no piece holds part of a character", <>broken);
+		reply := stream->GetReply();
+		Same("the reply is the same text", reply->GetText(), want);
+		Report("with every id", reply->GetOutputTokens() = bytes->Size() + 1);
+		Report("after the end there is no piece", <>stream->HasNext() & stream->Next() = Nil);
+		Report("and no error", stream->GetError() = Nil);
+		stream->Close();
+		stream->Close();
+
+		whole := generator->Chat(chat, Nil);
+		Same("Chat gives what Stream gives", whole->GetText(), want);
+
+		# cut inside a character: the rest of it never comes, and the reply says so
+		reply := generator->Complete("U", generator->GetDefaultOptions()->SetMaxTokens(5));
+		cut := tokenizer->Decode([101, 204, 129, 32, 228]);
+		Same("a reply cut inside a character is what the tokenizer decodes", reply->GetText(), cut);
+
+		# a stop string of one multi-byte character, reached when its last byte comes
+		world := tokenizer->Decode([228, 184, 150]);
+		reply := generator->Complete("U", generator->GetDefaultOptions()->SetStop([world]));
+		Same("a stop string made of several tokens", reply->GetText(), tokenizer->Decode([101, 204, 129, 32]));
+		Report("ends at the token that completes it", reply->GetOutputTokens() = 7);
+
+		stream := generator->Stream(chat, Nil);
+		stream->HasNext();
+		stream->Close();
+		Report("a stream closed early has no more pieces", <>stream->HasNext() & stream->Next() = Nil);
+		Report("and no reply", stream->GetReply() = Nil);
+		generator->SetChatTemplate("{% for m in messages %}{{ m.content }}{% endfor %}");
+	}
+
+	function : Draw(generator : TextGenerator, options : TextOptions) ~ String {
+		reply := generator->Complete("R", options);
+		if(reply = Nil) {
+			error := generator->GetError();
+			error->PrintLine();
+			return Nil;
+		};
+		return reply->GetText();
+	}
+
+	function : Sampling(generator : TextGenerator) ~ Nil {
+		# 'a' scores 10 and 'b' 9; with a penalty of 1.5 a written 'a' scores 6.67 and 'b' 6
+		reply := generator->Complete("P", generator->GetDefaultOptions()->SetMaxTokens(5));
+		Same("greedy takes the likeliest", reply->GetText(), "aaaaa");
+		reply := generator->Complete("P", generator->GetDefaultOptions()->SetMaxTokens(5)->SetRepetitionPenalty(1.5));
+		Same("the repetition penalty lowers what was written", reply->GetText(), "abaaa");
+		# the prompt's tokens count as written too
+		reply := generator->Complete("Pa", generator->GetDefaultOptions()->SetMaxTokens(1)->SetRepetitionPenalty(1.5));
+		Same("the prompt is penalized too", reply->GetText(), "b");
+
+		greedy := generator->GetDefaultOptions()->SetMaxTokens(40);
+		x := String->New();
+		for(i := 0; i < 40; i += 1;) {
+			x->Append('x');
+		};
+		Same("top-k 1 draws the likeliest",
+			Draw(generator, greedy->Copy()->SetTemperature(1.0)->SetTopK(1)), x);
+		Same("top-p 0.5 keeps the likeliest, which has 0.73",
+			Draw(generator, greedy->Copy()->SetTemperature(1.0)->SetTopP(0.5)), x);
+		Same("top-p 0 keeps one", Draw(generator, greedy->Copy()->SetTemperature(1.0)->SetTopP(0.0)), x);
+		Same("a low temperature draws the likeliest", Draw(generator, greedy->Copy()->SetTemperature(0.05)->SetTopK(2)), x);
+
+		two := greedy->Copy()->SetTemperature(1.0)->SetTopK(2)->SetSeed(1);
+		first := Draw(generator, two);
+		# the draws come from std::mt19937_64 and no std:: distribution, so this is the
+		# same on every platform
+		Same("a seed gives its draws", first, "xxxxxyxxxxxxyxxxxyxxxyxxxxxxxxyxxxxxyxxx");
+		Same("and gives them again", Draw(generator, two), first);
+		second := Draw(generator, two->Copy()->SetSeed(2));
+		Report("another seed gives others", <>first->Equals(second));
+		only := true;
+		each(i : second) {
+			c := second->Get(i);
+			if(c <> 'x' & c <> 'y') {
+				only := false;
+			};
+		};
+		Report("of the two kept", only);
+
+		reply := generator->Complete("R", two);
+		Report("the reply gives the seed", reply->GetSeed() = 1);
+		drawn := generator->Complete("R", greedy->Copy()->SetTemperature(1.0)->SetTopK(2));
+		again := generator->Complete("R", greedy->Copy()->SetTemperature(1.0)->SetTopK(2)->SetSeed(drawn->GetSeed()));
+		Same("a drawn seed repeats the reply", again->GetText(), drawn->GetText());
+
+		# a negative seed is a seed like another
+		below := greedy->Copy()->SetTemperature(1.0)->SetTopK(2)->SetSeed(-7);
+		Same("a negative seed repeats too", Draw(generator, below), Draw(generator, below));
+
+		Report("logits that are not numbers fail the call", generator->Complete("N", Nil) = Nil);
+		Says("saying so", generator->GetError(), "no logit that is a number");
+		sampled := generator->GetDefaultOptions()->SetTemperature(1.0);
+		Report("when drawing too", generator->Complete("N", sampled) = Nil);
+		chat := ChatPrompt->New();
+		chat->AddUser("N");
+		stream := generator->Stream(chat, Nil);
+		Report("and in a stream", stream <> Nil & <>stream->HasNext());
+		Says("which gives the reason", stream->GetError(), "no logit that is a number");
+		Report("and no reply", stream->GetReply() = Nil);
+		stream->Close();
+		Report("Chat returns Nil", generator->Chat(chat, Nil) = Nil);
+		Says("with the reason", generator->GetError(), "no logit that is a number");
+	}
+
+	function : Refused(generator : TextGenerator, options : TextOptions, part : String) ~ Nil {
+		Report("refused: {$part}", generator->Complete("H", options) = Nil);
+		Says("naming it: {$part}", generator->GetError(), part);
+	}
+
+	function : Options(generator : TextGenerator) ~ Nil {
+		base := generator->GetDefaultOptions();
+		Refused(generator, base->Copy()->SetTemperature(-0.5), "temperature");
+		Refused(generator, base->Copy()->SetTopK(-1), "top_k");
+		Refused(generator, base->Copy()->SetTopP(1.5), "top_p");
+		Refused(generator, base->Copy()->SetTopP(-0.1), "top_p");
+		Refused(generator, base->Copy()->SetRepetitionPenalty(0.0), "repetition penalty");
+		Refused(generator, base->Copy()->SetMaxTokens(0), "max_tokens");
+		Refused(generator, base->Copy()->SetStop(String->New[0]), "stop");
+		Refused(generator, base->Copy()->SetStop([""]), "stop");
+		Refused(generator, base->Copy()->SetStop(Nil), "stop");
+		changed := generator->GetDefaultOptions()->SetTemperature(0.5)->SetStop(["a"]);
+		Report("the defaults are a copy", generator->GetDefaultOptions()->GetTemperature() = 0.0 &
+			generator->GetDefaultOptions()->GetStop() = Nil);
+		copy := changed->Copy();
+		Report("a copy has what was set", copy->GetTemperature() = 0.5 & copy->GetStop()->Size() = 1);
+	}
+
+	function : Lifetime() ~ Nil {
+		generator := TextGenerator->New("data/decoder", Cpu(Nil));
+		chat := ChatPrompt->New();
+		chat->AddUser("hi");
+		generator->SetChatTemplate("H");
+		first := generator->Stream(chat, Nil);
+		second := generator->Stream(chat, Nil);
+		first->HasNext();
+		second->HasNext();
+		generator->Close();
+		Report("a closed generator says so", <>generator->IsOpen());
+		Report("and answers nothing", generator->Chat(chat, Nil) = Nil);
+		Says("saying why", generator->GetError(), "not open");
+		Report("nor completes", generator->Complete("H", Nil) = Nil);
+		Report("nor gives defaults", generator->GetDefaultOptions() = Nil);
+		Same("two streams keep their own caches past the close", Join(Pieces(first)), "ello, world!");
+		Same("both of them", Join(Pieces(second)), "ello, world!");
+		first->Close();
+		second->Close();
+		generator->Close();
+
+		# many replies from one generator: each frees its cache
+		generator := TextGenerator->New("data/decoder", Cpu(Nil));
+		good := 0;
+		for(i := 0; i < 200; i += 1;) {
+			reply := generator->Complete("H", Nil);
+			if(reply <> Nil) {
+				if(reply->GetOutputTokens() = 13) {
+					good += 1;
+				};
+			};
+		};
+		Report("two hundred replies", good = 200);
+		generator->Close();
+	}
+
+	function : LowLevel() ~ Nil {
+		session := Session->New("data/decoder/model.onnx", Cpu(Nil));
+		generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Report("a token generator opens on a session", generator->IsOpen());
+		Report("with its cache", generator->UsesKvCache());
+		Report("Next before Start fails", generator->Next() = -1);
+		Says("saying why", generator->GetError(), "not started");
+		Report("a negative id is refused", <>generator->Start([72, -1]));
+		Says("naming it", generator->GetError(), "-1");
+		Report("an id past the vocabulary is refused", <>generator->Start([259]));
+		Says("naming that too", generator->GetError(), "259");
+		Report("no ids are refused", <>generator->Start(Int->New[0]));
+		Report("Nil ids are refused", <>generator->Start(Nil));
+		Report("Start takes a prompt", generator->Start([72]));
+		Report("and Next gives ids", generator->Next() = 101 & generator->Next() = 108);
+		Report("Start begins again", generator->Start([72]) & generator->Next() = 101);
+		generator->Close();
+		Report("a closed generator gives nothing", generator->Next() = -1 & <>generator->IsOpen());
+		generator->Close();
+
+		bad := TokenGenerator->New(session, 0, 0, -1.0, 0, 1.0, 1.0);
+		Report("bad settings make no generator", <>bad->IsOpen());
+		Says("naming them", bad->GetError(), "temperature");
+		bad := TokenGenerator->New(session, 0, 0, 0.0, 0, 2.0, 1.0);
+		Says("top-p too", bad->GetError(), "top_p");
+		session->Close();
+		bad := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+		Says("a closed session makes none", bad->GetError(), "not open");
+		bad := TokenGenerator->New(Nil, 0, 0, 0.0, 0, 1.0, 1.0);
+		Says("nor does no session", bad->GetError(), "no session");
+	}
+
+	function : NotOpened(folder : String, model : String, part : String, name : String) ~ Nil {
+		generator := TextGenerator->New(folder, Cpu(model));
+		Report("{$name}: does not open", <>generator->IsOpen());
+		Says("{$name}: says why", generator->GetError(), part);
+		Report("{$name}: gives nothing", generator->Complete("H", Nil) = Nil);
+		generator->Close();
+	}
+
+	function : BadGraphs() ~ Nil {
+		NotOpened("data/decoder", "bad_input.onnx", "num_logits_to_keep", "an input the generator cannot feed");
+		NotOpened("data/decoder", "bad_no_present.onnx", "present.1.value", "a cache that does not come out");
+		NotOpened("data/decoder", "bad_no_logits.onnx", "logits", "no logits");
+		NotOpened("data/decoder", "bad_fixed_past.onnx", "fixed length", "a cache of fixed length");
+		NotOpened("data/decoder", "tokenizer.json", "did not open", "a graph that is no graph");
+		NotOpened("data/decoder", "nothing.onnx", "is not there", "a graph that is not there");
+
+		# wrong outputs, found when the graph runs
+		generator := TextGenerator->New("data/decoder", Cpu("bad_short_present.onnx"));
+		Report("a cache that does not grow is found", generator->Complete("H", Nil) = Nil);
+		Says("saying which", generator->GetError(), "does not hold the cache");
+		generator->Close();
+		generator := TextGenerator->New("data/decoder", Cpu("bad_short_logits.onnx"));
+		Report("logits of the wrong shape are found", generator->Complete("Ha", Nil) = Nil);
+		Says("saying which", generator->GetError(), "logits");
+		generator->Close();
+	}
+
+	function : Write(path : String, text : String) ~ Nil {
+		File->Delete(path);
+		writer := FileWriter->New(path);
+		if(writer->IsOpen()) {
+			writer->WriteString(text);
+			writer->Close();
+		};
+	}
+
+	function : BadFolders() ~ Nil {
+		NotOpened("data/no_such_folder", Nil, "no model.onnx", "a folder that is not there");
+		none := TextGenerator->New(Nil);
+		Report("no folder does not open", <>none->IsOpen());
+		none := TextGenerator->New("");
+		Says("an empty name is not the current directory", none->GetError(), "no model folder");
+
+		folder := "tg_folder";
+		Directory->Create(folder);
+		all := ["tokenizer.json", "tokenizer_config.json", "config.json", "generation_config.json",
+			"chat_template.jinja", "genai_config.json", "model.onnx", "open_shape.onnx"];
+		each(i : all) {
+			File->Delete("{$folder}/{$all[i]}");
+		};
+		NotOpened(folder, Nil, "no model.onnx", "an empty folder");
+
+		File->Copy("data/decoder/model.onnx", "{$folder}/model.onnx");
+		NotOpened(folder, Nil, "tokenizer.json", "no tokenizer");
+		File->Copy("data/decoder/tokenizer.json", "{$folder}/tokenizer.json");
+		NotOpened(folder, Nil, "context length", "no context length");
+
+		Write("{$folder}/config.json", "{\"max_position_embeddings\": \"64\"}");
+		NotOpened(folder, Nil, "max_position_embeddings is not a whole number", "a context that is no number");
+		Write("{$folder}/config.json", "{\"max_position_embeddings\": 64");
+		NotOpened(folder, Nil, "is not JSON", "a config that is cut off");
+		Write("{$folder}/config.json", "[1, 2]");
+		NotOpened(folder, Nil, "is not a JSON object", "a config that is a list");
+		deep := String->New();
+		for(i := 0; i < 5000; i += 1;) {
+			deep->Append('[');
+		};
+		Write("{$folder}/config.json", "{\"a\": {$deep}");
+		NotOpened(folder, Nil, "is not JSON", "a config nested without end");
+
+		Write("{$folder}/config.json", "{\"max_position_embeddings\": 32}");
+		NotOpened(folder, Nil, "no stop token", "no stop token");
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": \"258\"}");
+		NotOpened(folder, Nil, "eos_token_id", "a stop token that is no id");
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": [258, -1]}");
+		NotOpened(folder, Nil, "eos_token_id", "a stop token below 0");
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, \"do_sample\": true, \"top_p\": 7}");
+		NotOpened(folder, Nil, "top_p", "a default no model takes");
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, \"repetition_penalty\": \"x\"}");
+		NotOpened(folder, Nil, "repetition_penalty is not a number", "a default that is no number");
+
+		# genai_config.json: the context, the stop tokens and the defaults when nothing else
+		File->Delete("{$folder}/generation_config.json");
+		File->Delete("{$folder}/config.json");
+		genai := "{\"model\": {\"context_length\": 48, \"eos_token_id\": [258, 33]}, \"search\": {\"do_sample\": false, \"temperature\": 1.0, \"top_k\": 1, \"max_length\": 48}}";
+		Write("{$folder}/genai_config.json", genai);
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("genai_config.json is enough", generator->IsOpen());
+		if(generator->IsOpen()) {
+			Report("its context", generator->GetContextLength() = 48);
+			Report("its stop tokens", generator->GetStopTokenIds()->Size() = 2);
+			defaults := generator->GetDefaultOptions();
+			Report("do_sample false leaves the draws' settings out",
+				defaults->GetTemperature() = 0.0 & defaults->GetTopK() = 0 & defaults->GetMaxTokens() = 0);
+			reply := generator->Complete("H", Nil);
+			Same("its stop token ends the reply", reply->GetText(), "ello, world");
+			chat := ChatPrompt->New();
+			chat->AddUser("H");
+			Report("a folder with no template has no Chat", generator->Chat(chat, Nil) = Nil);
+			Says("saying so", generator->GetError(), "no chat template");
+			Report("no Stream either", generator->Stream(chat, Nil) = Nil);
+			Report("until one is given", generator->SetChatTemplate("{{ messages[0].content }}"));
+			Same("which then runs", generator->Chat(chat, Nil)->GetText(), "ello, world");
+			generator->Close();
+		};
+
+		Write("{$folder}/genai_config.json",
+			"{\"model\": {\"context_length\": 48, \"eos_token_id\": 258}, \"search\": {\"do_sample\": true, \"temperature\": 0.5, \"top_k\": 20, \"top_p\": 0.8, \"repetition_penalty\": 1.1}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		if(generator->IsOpen()) {
+			defaults := generator->GetDefaultOptions();
+			Report("do_sample true gives the draws' settings", defaults->GetTemperature() = 0.5 &
+				defaults->GetTopK() = 20 & defaults->GetTopP() = 0.8 & defaults->GetRepetitionPenalty() = 1.1);
+			generator->Close();
+		}
+		else {
+			Report("sampling defaults open", false);
+		};
+
+		# the KV cache's dimensions, for a graph that leaves them open
+		File->Copy("data/decoder/open_shape.onnx", "{$folder}/open_shape.onnx");
+		Write("{$folder}/genai_config.json", "{\"model\": {\"context_length\": 48, \"eos_token_id\": 258}}");
+		NotOpened(folder, "open_shape.onnx", "head count", "open dimensions and no config");
+		Write("{$folder}/genai_config.json",
+			"{\"model\": {\"context_length\": 48, \"eos_token_id\": 258, \"decoder\": {\"num_key_value_heads\": 2, \"head_size\": 4}}}");
+		generator := TextGenerator->New(folder, Cpu("open_shape.onnx"));
+		Report("genai_config.json's head count and size fill them", generator->IsOpen());
+		generator->Close();
+		File->Delete("{$folder}/genai_config.json");
+		Write("{$folder}/config.json",
+			"{\"max_position_embeddings\": 48, \"eos_token_id\": 258, \"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"head_dim\": 4}");
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258}");
+		generator := TextGenerator->New(folder, Cpu("open_shape.onnx"));
+		Report("so do config.json's", generator->IsOpen());
+		generator->Close();
+
+		# a graph made for a KV buffer written in place is refused on DirectML, before a
+		# session is made, so on every platform
+		Write("{$folder}/genai_config.json", "{\"search\": {\"past_present_share_buffer\": true}}");
+		config := Map->New()<String, String>;
+		config->Insert("ep", "DirectML");
+		generator := TextGenerator->New(folder, config);
+		Report("an in-place KV buffer is refused on DirectML", <>generator->IsOpen());
+		Says("saying what to do", generator->GetError(), "\"cpu\"");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("and opens on the CPU", generator->IsOpen());
+		generator->Close();
+
+		# the decoder genai_config.json names, inside the folder only
+		File->Delete("{$folder}/model.onnx");
+		Write("{$folder}/genai_config.json", "{\"model\": {\"decoder\": {\"filename\": \"open_shape.onnx\"}}}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		Report("genai_config.json names the graph", generator->IsOpen());
+		generator->Close();
+		Write("{$folder}/genai_config.json", "{\"model\": {\"decoder\": {\"filename\": \"../data/decoder/model.onnx\"}}}");
+		NotOpened(folder, Nil, "is not a file of the folder", "a decoder outside the folder");
+
+		each(i : all) {
+			File->Delete("{$folder}/{$all[i]}");
+		};
+		Directory->Delete(folder);
+	}
+}

@@ -176,6 +176,18 @@ prompt and whether the KV cache was used.
 | stop token ids | union of `eos_token_id` in `generation_config.json` and `genai_config.json`, and the tokenizer's `eos_token` |
 | sampling defaults | `generation_config.json`, else `genai_config.json`, else greedy |
 
+Built (stage 6), in `local_models_text.obs` and
+`core/lib/onnx/eq/token_generator.h`. Beyond the plan above:
+`SetRepetitionPenalty`; `TextReply` also gives the token ids and the stop
+string; `genai_config.json`'s decoder filename is the last place a graph is
+looked for, and its `context_length` the second for the context; a top-k that
+no file gives is off, not a library's 50; and a folder whose
+`genai_config.json` says `past_present_share_buffer` is refused on DirectML.
+The generator grows its KV cache, and Microsoft's Phi-3 graphs
+(`GroupQueryAttention`) then fail or write wrong text on DirectML, as
+`Phi3Session` does with them; writing the cache in place needs device buffers
+and I/O binding, which is not built.
+
 **Tokenizers** (built: stage 3). A `TextTokenizer` class (`Encode(text)`, `Decode(ids)`) with
 byte-level BPE (Qwen, Llama 3, SmolVLM) and metaspace BPE (Phi-3; a fixed
 rewrite of `Phi3Tokenizer`), built from `tokenizer.json` alone. Normalizers and

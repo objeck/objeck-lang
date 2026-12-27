@@ -260,6 +260,17 @@
    "reason": "libobjk_onnx is not deployed"
   },
   {
+   "test": "local_models_text_generator",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_onnx is not deployed"
+  },
+  {
    "test": "odbc_prepared_reuse",
    "class": "skip_allowed",
    "platforms": [

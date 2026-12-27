@@ -1442,6 +1442,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' TextTokenizer, which reads a model folder's tokenizer.json
+	and gives Hugging Face's ids. This class is removed in the release after 2026.12.1.
+
 	Phi-3 tokenizer for encoding text to token IDs and decoding token IDs back to text.
 	Loads a HuggingFace tokenizer.json file and supports BPE encoding/decoding.
 
@@ -1961,6 +1964,10 @@ ids := tokenizer->Encode("What is 2+2?");
 	}
 
 	#~
+	Deprecated: use API.LocalModels' TextGenerator, which reads the tokenizer, chat template,
+	stop tokens and sampling defaults from the model folder. This class is removed in the
+	release after 2026.12.1.
+
 	Phi-3 / SLM inference session for text generation.
 	Supports autoregressive generation with KV-cache management,
 	temperature-based sampling, and configurable EOS tokens.
@@ -2114,6 +2121,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' TextReply, what TextGenerator returns. This class is
+	removed with Phi3Session, except that Phi3VisionSession returns it until it is removed.
+
 	Phi-3 / SLM generation result containing output token IDs
 	~#
 	class Phi3Result {
@@ -3373,6 +3383,223 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 			return array_args[0]->As(API.Onnx.RunResult);
 		}
 	}
+	#~
+	A text decoder run one token at a time, with the KV cache kept in the native library:
+	the low level of API.LocalModels' TextGenerator, which is what a program should use.
+	It takes token ids and gives token ids. Tokenizing, stop tokens, stop strings and the
+	context length are the caller's.
+
+	The graph says what it is fed: input_ids, and where it declares them attention_mask,
+	position_ids, use_cache_branch and past_key_values.* (FP32 or FP16), each answered by a
+	present.* output. A graph with any other input is refused, with the input's name.
+
+	```
+session := Session->New("model.onnx");
+# greedy: temperature 0, no top-k, no top-p, no penalty
+generator := TokenGenerator->New(session, 0, 0, 0.0, 0, 1.0, 1.0);
+if(<>generator->IsOpen()) {
+  generator->GetError()->ErrorLine();
+  return;
+};
+if(generator->Start(prompt_ids)) {
+  for(i := 0; i < 16; i += 1;) {
+    token := generator->Next();
+    if(token < 0) {
+      generator->GetError()->ErrorLine();
+      break;
+    };
+    token->PrintLine();
+  };
+};
+generator->Close();
+session->Close();
+	```
+	~#
+	class TokenGenerator {
+		@fn_onnx_generator_new : static : String;
+		@fn_onnx_generator_start : static : String;
+		@fn_onnx_generator_next : static : String;
+		@fn_onnx_generator_close : static : String;
+		@generator : Int;
+		@error : String;
+		@seed : Int;
+		@uses_cache : Bool;
+
+		#~
+		Constructor, drawing a seed. Test IsOpen before using it.
+		@param session an open session on the decoder
+		@param kv_heads the KV cache's head count, used where the graph leaves it open; 0 when unknown
+		@param head_size the KV cache's head size, used where the graph leaves it open; 0 when unknown
+		@param temperature 0 takes the likeliest token; above 0 draws from the distribution
+		@param top_k how many of the likeliest tokens are drawn from; 0 for no limit
+		@param top_p the share of the probability drawn from, from 0 to 1; 1 for no limit
+		@param repetition_penalty above 1, makes a token already in the sequence less likely; 1 for none
+		~#
+		New(session : Session, kv_heads : Int, head_size : Int, temperature : Float, top_k : Int, top_p : Float,
+				repetition_penalty : Float) {
+			Init(session, kv_heads, head_size, temperature, top_k, top_p, repetition_penalty, 0, false);
+		}
+
+		#~
+		Constructor with a seed: the same seed, prompt and model give the same tokens.
+		@param session an open session on the decoder
+		@param kv_heads the KV cache's head count, used where the graph leaves it open; 0 when unknown
+		@param head_size the KV cache's head size, used where the graph leaves it open; 0 when unknown
+		@param temperature 0 takes the likeliest token; above 0 draws from the distribution
+		@param top_k how many of the likeliest tokens are drawn from; 0 for no limit
+		@param top_p the share of the probability drawn from, from 0 to 1; 1 for no limit
+		@param repetition_penalty above 1, makes a token already in the sequence less likely; 1 for none
+		@param seed the seed of the draws
+		~#
+		New(session : Session, kv_heads : Int, head_size : Int, temperature : Float, top_k : Int, top_p : Float,
+				repetition_penalty : Float, seed : Int) {
+			Init(session, kv_heads, head_size, temperature, top_k, top_p, repetition_penalty, seed, true);
+		}
+
+		method : Init(session : Session, kv_heads : Int, head_size : Int, temperature : Float, top_k : Int, top_p : Float,
+				repetition_penalty : Float, seed : Int, has_seed : Bool) ~ Nil {
+			if(session = Nil) {
+				@error := "no session";
+				return;
+			};
+			if(<>session->IsOpen()) {
+				@error := "the session is not open";
+				return;
+			};
+
+			array_args := Base->New[13];
+			array_args[0] := IntRef->New(0);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(session->GetHandle());
+			array_args[3] := IntRef->New(kv_heads);
+			array_args[4] := IntRef->New(head_size);
+			array_args[5] := FloatRef->New(temperature);
+			array_args[6] := IntRef->New(top_k);
+			array_args[7] := FloatRef->New(top_p);
+			array_args[8] := FloatRef->New(repetition_penalty);
+			array_args[9] := IntRef->New(seed);
+			array_args[10] := IntRef->New(has_seed ? 1 : 0);
+			array_args[11] := IntRef->New(0);
+			array_args[12] := IntRef->New(0);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_generator_new = Nil) { @fn_onnx_generator_new := "onnx_generator_new"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_new, array_args);
+
+			@generator := array_args[0]->As(IntRef)->Get();
+			@error := array_args[1]->As(String);
+			@seed := array_args[11]->As(IntRef)->Get();
+			@uses_cache := array_args[12]->As(IntRef)->Get() <> 0;
+		}
+
+		#~
+		Whether the generator was made.
+		@return true when Start can be called
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @generator <> 0;
+		}
+
+		#~
+		Why the generator was not made, or why the last call failed.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		The seed of the draws: the one given, or the one drawn.
+		@return the seed
+		~#
+		method : public : GetSeed() ~ Int {
+			return @seed;
+		}
+
+		#~
+		Whether the graph has a KV cache, so that each token is run by itself. Without one the
+		whole sequence is run again for every token.
+		@return true with a KV cache
+		~#
+		method : public : UsesKvCache() ~ Bool {
+			return @uses_cache;
+		}
+
+		#~
+		Starts a sequence: the prompt's token ids. The KV cache is emptied and the draws
+		start again from the seed.
+		@param ids the prompt, at least one id
+		@return true when Next can be called
+		~#
+		method : public : Start(ids : Int[]) ~ Bool {
+			if(@generator = 0) {
+				@error := "the generator is not open";
+				return false;
+			};
+			if(ids = Nil) {
+				@error := "no prompt";
+				return false;
+			};
+
+			array_args := Base->New[4];
+			array_args[0] := IntRef->New(0);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(@generator);
+			array_args[3] := IntArrayRef->New(ids);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_generator_start = Nil) { @fn_onnx_generator_start := "onnx_generator_start"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_start, array_args);
+
+			@error := array_args[1]->As(String);
+			return array_args[0]->As(IntRef)->Get() <> 0;
+		}
+
+		#~
+		Runs the model and chooses the next token.
+		@return its id; -1 on failure (see GetError), after which only Start continues
+		~#
+		method : public : Next() ~ Int {
+			if(@generator = 0) {
+				@error := "the generator is not open";
+				return -1;
+			};
+
+			array_args := Base->New[3];
+			array_args[0] := IntRef->New(-1);
+			array_args[1] := Nil;
+			array_args[2] := IntRef->New(@generator);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_generator_next = Nil) { @fn_onnx_generator_next := "onnx_generator_next"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_next, array_args);
+
+			@error := array_args[1]->As(String);
+			return array_args[0]->As(IntRef)->Get();
+		}
+
+		#~
+		Frees the KV cache. The session it was made on stays open.
+		~#
+		method : public : Close() ~ Nil {
+			if(@generator = 0) {
+				return;
+			};
+
+			array_args := Base->New[1];
+			array_args[0] := IntRef->New(@generator);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_generator_close = Nil) { @fn_onnx_generator_close := "onnx_generator_close"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_generator_close, array_args);
+			@generator := 0;
+		}
+	}
+
 	# Calls the native converter for Half and BFloat16
 	class : private : FloatBits {
 		@fn_onnx_convert_float16 : static : String;

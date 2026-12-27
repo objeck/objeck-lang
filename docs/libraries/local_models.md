@@ -1,8 +1,8 @@
 # Local models and model management
 
-**In plain words:** run trained models on your own computer, turn text into the tokens and chat prompts they expect, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
+**In plain words:** run trained models on your own computer, chat with them or have them continue a text, turn text into the tokens and chat prompts they expect, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
 
-Three things live here. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. A model folder's own tokenizer and chat template are run as the model was trained with them. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
+Four things live here. `TextGenerator` runs a text model from its folder. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. A model folder's own tokenizer and chat template are run as the model was trained with them. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
 
 | | |
 |---|---|
@@ -182,6 +182,7 @@ It runs BPE with byte fallback: the byte-level tokenizers of Qwen, Llama 3, Smol
 - **A special token written in the input is read as that token**, as Hugging Face reads it. Do not paste untrusted text into a prompt and expect its `<|im_end|>` to stay text.
 - **One thread per object.** A tokenizer caches the pieces it has merged.
 - **Load it once.** A large `tokenizer.json` takes a few seconds.
+- **No padding or truncation.** The `padding` and `truncation` settings saved in `tokenizer.json` are ignored: `Encode` gives every id of the text and adds no pad tokens. `transformers` ignores them too unless a call asks for them; the `tokenizers` library on its own applies them.
 - **It follows `tokenizer.json`.** Some `transformers` tokenizer classes rebuild a tokenizer instead of reading that file, and can differ from it: transformers 5.23 does for SmolLM2, where digits are split differently.
 
 ## Chat templates
@@ -239,12 +240,138 @@ Anything else is refused when the template is loaded, with its name and line. No
 | characters in the output, or in any one string | 8,000,000 |
 | characters of text built during a render | 32,000,000 |
 
+## Text generation
+
+`TextGenerator` chats with a text model in a folder, such as Phi-3 Mini or Qwen2.5 in ONNX form. It runs on this machine through ONNX Runtime.
+
+```ruby
+use API.LocalModels;
+
+class Ask {
+  function : Main(args : String[]) ~ Nil {
+    generator := TextGenerator->New(args[0]);   # the model folder
+    if(<>generator->IsOpen()) {
+      generator->GetError()->ErrorLine();
+      return;
+    };
+    leaving { generator->Close(); };
+
+    chat := ChatPrompt->New();
+    chat->AddSystem("Answer in one sentence.");
+    chat->AddUser("Why is the sky blue?");
+
+    options := generator->GetDefaultOptions();
+    options->SetMaxTokens(128);
+    reply := generator->Chat(chat, options);
+    if(reply = Nil) {
+      generator->GetError()->ErrorLine();
+      return;
+    };
+    reply->GetText()->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src ask.obs -lib @local_models
+$ obr ask.obe models/qwen2.5-0.5b-instruct
+```
+
+A folder whose graph has another name is opened with the `model` setting; the other settings are the [session's](onnx.md), such as `ep`:
+
+```ruby
+config := Map->New()<String, String>;
+config->Insert("model", "onnx/model_q4.onnx");
+config->Insert("ep", "cpu");
+generator := TextGenerator->New(folder, config);
+```
+
+| Call | What it does |
+|---|---|
+| `Chat(chat, options)` | answers a conversation, written out by the model's chat template |
+| `Complete(text, options)` | continues a text as it is, without the template |
+| `Stream(chat, options)` | the same as `Chat`, a piece at a time |
+| `GetDefaultOptions()` | the options the folder asks for, a copy to change |
+| `SetChatTemplate(source)` | a template of your own, for a folder that has none or one that cannot run |
+| `GetContextLength()`, `GetStopTokenIds()`, `GetTokenizer()` | what was read from the folder |
+| `GetError()` | why the model did not open, or the last call returned `Nil` |
+
+`options` may be `Nil` for the folder's defaults.
+
+### Options
+
+| Setter | Meaning | A new `TextOptions` |
+|---|---|---|
+| `SetMaxTokens(n)` | the most tokens of the reply, the stop token included | until the context is full |
+| `SetTemperature(t)` | 0 is greedy: always the likeliest token | 0 |
+| `SetTopK(k)` | draw from the `k` likeliest; 0 is no limit | 0 |
+| `SetTopP(p)` | draw from the likeliest that together have probability `p` | 1 |
+| `SetRepetitionPenalty(r)` | the score of a token already in the prompt or reply is divided by `r` | 1 |
+| `SetSeed(n)` | the same seed gives the same draws | drawn for each call |
+| `SetStop(strings)` | the reply ends before any of them | none |
+
+The setters return the options, so they chain. A new `TextOptions` is greedy; `GetDefaultOptions` gives what the folder asks for, which for many chat models is sampling (Qwen2.5 asks for temperature 0.7, top-k 20, top-p 0.8 and a penalty of 1.1). For a result you can repeat, set the temperature to 0 or set a seed.
+
+The order of the sampling steps is that of Hugging Face's `transformers`: repetition penalty, temperature, top-k, top-p. A folder's other sampling settings, such as `min_p` or `no_repeat_ngram_size`, are not applied.
+
+### The reply, and what to report
+
+| `TextReply` | |
+|---|---|
+| `GetText()` | the text, without the stop token or stop string |
+| `GetPrompt()` | what the model was given, as the template wrote it |
+| `GetInputTokens()`, `GetOutputTokens()`, `GetTokenIds()` | the counts and the ids written |
+| `GetStopReason()` | `end` (a stop token or stop string) or `length` (max tokens or a full context) |
+| `GetStopString()` | the stop string that ended it, or `Nil` |
+| `GetSeed()` | the seed of the draws, set or drawn |
+| `IsKvCacheUsed()` | false when the graph has no KV cache and ran the whole sequence for each token |
+
+For an experiment, record the model's commit (`ModelStore`), the prompt, the options, the seed and the execution provider. A reply is repeated by the same model, prompt, options and seed on the same ONNX Runtime and provider. Another runtime version, provider or machine can differ in the last bits of a score, and so take the other of two nearly equal tokens.
+
+### Streaming
+
+```ruby
+stream := generator->Stream(chat, options);
+if(stream <> Nil) {
+  while(stream->HasNext()) {
+    stream->Next()->Print();
+  };
+  if(stream->GetError() <> Nil) {
+    stream->GetError()->ErrorLine();
+  };
+  stream->Close();
+};
+```
+
+The pieces joined are the text `Chat` gives. A character made of several tokens is given whole, and text that may be the start of a stop string is held until it is certain. `GetReply()` gives the `TextReply` once the stream has ended.
+
+### What is read from the folder
+
+| What | From |
+|---|---|
+| the graph | the `model` setting, else `model.onnx`, else `onnx/model.onnx`, else the file `genai_config.json` names |
+| the tokenizer | `tokenizer.json`, with `tokenizer_config.json` |
+| the chat template | as [`ChatTemplate->Load`](#chat-templates) |
+| the context length | `config.json`, else `genai_config.json` |
+| stop tokens | `eos_token_id` of `generation_config.json` and `genai_config.json`, and the tokenizer's end token |
+| default options | `generation_config.json`, else the `search` part of `genai_config.json`, else greedy |
+
+A fact that is needed and missing, or a file that is damaged, fails the open with the reason. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids and other cache types. Images are not read yet.
+
+- **On the CPU with a DirectML build (the Windows release),** set `intra_op_threads` to the number of physical cores, as `config->Insert("intra_op_threads", "16")`. The default uses every logical processor, which was three times slower on a 16-core machine with Phi-3 Mini.
+- **DirectML and in-place KV buffers.** A folder whose `genai_config.json` says `past_present_share_buffer`, as Microsoft's Phi-3 ONNX folders do, is refused on DirectML: the generator does not write its KV cache in place, and without that those graphs fail or write wrong text there. Open them with `ep` set to `cpu`.
+- **One thread per generator.** Its tokenizer caches what it has merged.
+- **One reply or many.** Each call has its own KV cache, freed when the reply is done or the stream is closed.
+- **It replaces `Phi3Session`,** `Phi3Result` and `Phi3Tokenizer` of `API.Onnx`, which still work in 2026.12.1 and are removed in the release after.
+
 ## Main classes
 
 | Class | What you do with it |
 |---|---|
 | `ModelStore` | `Add`, `Fetch`, `Update` a project's models; `GetNames`, `GetCommit`, `GetLicense`, `GetVariant`, `GetDescription`, `GetError` |
 | `ModelCache`, `CachedModel` | `List`, `Verify`, `Remove`; `GetCacheDir`, `GetError` |
+| `TextGenerator`, `TextOptions` | chat with a text model or have it continue a text |
+| `TextReply`, `TextStream` | what it wrote, at once or a piece at a time |
 | `TextClassifier`, `Prediction` | classify text with a fine-tuned BERT-family model |
 | `BertEmbedder` | turn text into vectors |
 | `TextTokenizer` | a model folder's tokenizer: `Encode`, `Decode` |
@@ -255,4 +382,4 @@ Anything else is refused when the template is loaded, with its name and line. No
 - [Model downloads (`HubClient`)](ai_hub.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference](https://www.objeck.org/api/latest/)
-- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs)

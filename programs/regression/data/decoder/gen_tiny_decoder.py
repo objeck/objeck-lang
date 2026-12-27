@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Writes the tiny decoder folder that local_models_text_generator.obs runs.
+
+A real decoder is hundreds of megabytes and the regression tree ships none. What the test
+needs is a decoder's SIGNATURE -- input_ids, attention_mask, position_ids, a KV cache in
+and out, logits -- with a next token that can be worked out by hand and that is wrong when
+the generator feeds the graph wrongly.
+
+The KV cache holds each token's id. The FIRST cached id picks a row of a script, and the
+next token is read from that row at the position of the last token:
+
+    first byte   the next tokens
+    H            the bytes of "ello, world!", then the end token
+    U            the bytes of "e\u0301 \u4e16\U0001F600 ok", one token each, then the end token
+    P            'a' with 'b' just behind it (10 against 9), for the repetition penalty
+    R            'x' with 'y' just behind it, for sampling
+    S, and       '0' + (sum of every cached id) mod 10, so a cache with a lost, doubled or
+    <|im_start|> changed entry gives another digit
+    L            'z' for ever
+    N            logits that are not numbers
+    other        the end token
+
+The position is the last position_id where the graph has that input, else the length of the
+attention mask; it must agree with the length of the cache, and use_cache_branch with
+whether a cache came in. When either does not, the model says '!'.
+
+The tokenizer is byte-level with no merges: a byte's id is the byte, then <|endoftext|>
+256, <|im_start|> 257 and <|im_end|> 258, the end token.
+
+    python gen_tiny_decoder.py      # needs the onnx package (and numpy)
+"""
+
+import json
+import os
+
+import numpy as np
+import onnx
+from onnx import TensorProto, helper, numpy_helper
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+SPECIALS = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
+VOCABULARY = 256 + len(SPECIALS)
+END = 258
+HEADS = 2
+SIZE = 4
+LAYERS = 2
+CONTEXT = 64
+WRONG = ord("!")
+
+SUM = -2
+NOT_A_NUMBER = -3
+
+
+def script():
+    """rows[row][position] = the likeliest next token; second[row][position] the one behind it."""
+    end_row = [END] * CONTEXT
+
+    def text(value):
+        data = list(value.encode("utf-8"))
+        return data + [END] * (CONTEXT - len(data))
+
+    rows = [end_row, text("ello, world!"), text("e\u0301 \u4e16\U0001F600 ok"), [ord("a")] * CONTEXT,
+            [ord("x")] * CONTEXT, [SUM] * CONTEXT, [ord("z")] * CONTEXT, [NOT_A_NUMBER] * CONTEXT]
+    second = [[-1] * CONTEXT for _ in rows]
+    second[3] = [ord("b")] * CONTEXT
+    second[4] = [ord("y")] * CONTEXT
+
+    of_token = [0] * VOCABULARY
+    for letter, row in [("H", 1), ("U", 2), ("P", 3), ("R", 4), ("S", 5), ("L", 6), ("N", 7)]:
+        of_token[ord(letter)] = row
+    of_token[257] = 5
+    return np.array(rows, np.int64), np.array(second, np.int64), np.array(of_token, np.int64)
+
+
+def constant(name, value, kind=np.int64):
+    return numpy_helper.from_array(np.array(value, kind), name)
+
+
+def graph(positions=True, branch=False, half=False, cache=True, open_shape=False, extra_input=None,
+          drop_present=False, logits_name="logits", fixed_past=False, short_present=False, short_logits=False):
+    rows, second, of_token = script()
+    element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
+    names = [f"{layer}.{part}" for layer in range(LAYERS) for part in ("key", "value")] if cache else []
+    heads = "heads" if open_shape else HEADS
+    size = "size" if open_shape else SIZE
+
+    inputs = [helper.make_tensor_value_info("input_ids", TensorProto.INT64, [1, "n"]),
+              helper.make_tensor_value_info("attention_mask", TensorProto.INT64, [1, "total"])]
+    if positions:
+        inputs.append(helper.make_tensor_value_info("position_ids", TensorProto.INT64, [1, "n"]))
+    if branch:
+        inputs.append(helper.make_tensor_value_info("use_cache_branch", TensorProto.BOOL, [1]))
+    for name in names:
+        past = 8 if fixed_past else "past"
+        inputs.append(helper.make_tensor_value_info(f"past_key_values.{name}", element, [1, heads, past, size]))
+    if extra_input:
+        inputs.append(helper.make_tensor_value_info(extra_input, TensorProto.INT64, [1]))
+
+    nodes = []
+
+    def node(op, args, output, **attributes):
+        nodes.append(helper.make_node(op, args, [output], **attributes))
+        return output
+
+    values = [constant("zero", 0), constant("one", 1), constant("zero1", [0]), constant("one1", [1]),
+              constant("two1", [2]), constant("axes13", [1, 3]), constant("axis0", [0]),
+              constant("starts", [0, 0, 0, 0]), constant("firsts", [1, 1, 1, 1]), constant("alls", [1, 1, CONTEXT * 4, 1]),
+              constant("expand", [1, HEADS, 1, SIZE]), constant("scalar", np.zeros(0, np.int64)),
+              constant("last", CONTEXT - 1), constant("rows", rows), constant("second", second),
+              constant("of_token", of_token), constant("vocabulary", VOCABULARY), constant("vocabulary1", [VOCABULARY]),
+              constant("ten", 10, np.float32), constant("nine", 9, np.float32), constant("digits", 10),
+              constant("digit0", ord("0")), constant("sum_mode", SUM), constant("nan_mode", NOT_A_NUMBER),
+              constant("nan", float("nan"), np.float32), constant("wrong", WRONG), constant("none", -1)]
+
+    node("Cast", ["input_ids"], "ids_float", to=element)
+    node("Unsqueeze", ["ids_float", "axes13"], "new_entries")
+    node("Expand", ["new_entries", "expand"], "new_cache")
+    if cache:
+        for name in names:
+            node("Concat", [f"past_key_values.{name}", "new_cache"], f"all.{name}", axis=2)
+        held = f"all.{names[0]}"
+    else:
+        held = "new_cache"
+
+    node("Cast", [held], "held_float", to=TensorProto.FLOAT)
+    node("Slice", ["held_float", "starts", "firsts"], "first_part")
+    node("Reshape", ["first_part", "scalar"], "first_float")
+    node("Cast", ["first_float"], "first", to=TensorProto.INT64)
+    node("Gather", ["of_token", "first"], "row", axis=0)
+
+    if positions:
+        node("ReduceMax", ["position_ids"], "position", keepdims=0)
+    else:
+        node("ReduceSum", ["attention_mask"], "mask_length", keepdims=0)
+        node("Sub", ["mask_length", "one"], "position")
+
+    # what must agree with the position: the cache's length, and the branch flag
+    node("Shape", [held], "held_shape")
+    node("Gather", ["held_shape", "two1"], "held_length", axis=0)
+    node("Add", ["position", "one"], "expected_length")
+    node("Equal", ["held_length", "expected_length"], "length_right1")
+    right = "length_right1"
+    if branch:
+        node("Shape", [f"past_key_values.{names[0]}"], "past_shape")
+        node("Gather", ["past_shape", "two1"], "past_length", axis=0)
+        node("Greater", ["past_length", "zero1"], "has_past")
+        node("Equal", ["use_cache_branch", "has_past"], "branch_right")
+        node("And", [right, "branch_right"], "both_right")
+        right = "both_right"
+
+    node("Min", ["position", "last"], "index")
+    node("Gather", ["rows", "row"], "row_values", axis=0)
+    node("Gather", ["row_values", "index"], "scripted", axis=0)
+    node("Gather", ["second", "row"], "second_values", axis=0)
+    node("Gather", ["second_values", "index"], "behind", axis=0)
+
+    node("Slice", ["held_float", "starts", "alls"], "column")
+    node("ReduceSum", ["column"], "sum_float", keepdims=0)
+    node("Cast", ["sum_float"], "sum", to=TensorProto.INT64)
+    node("Mod", ["sum", "digits"], "digit")
+    node("Add", ["digit", "digit0"], "digit_token")
+    node("Equal", ["scripted", "sum_mode"], "is_sum")
+    node("Where", ["is_sum", "digit_token", "scripted"], "chosen")
+    node("Where", [right, "chosen", "wrong"], "token")
+    node("Where", [right, "behind", "none"], "token_behind")
+
+    node("Range", ["zero", "vocabulary", "one"], "all_ids")
+    node("Equal", ["all_ids", "token"], "is_token")
+    node("Cast", ["is_token"], "token_hot", to=TensorProto.FLOAT)
+    node("Mul", ["token_hot", "ten"], "token_logits")
+    node("Equal", ["all_ids", "token_behind"], "is_behind")
+    node("Cast", ["is_behind"], "behind_hot", to=TensorProto.FLOAT)
+    node("Mul", ["behind_hot", "nine"], "behind_logits")
+    node("Add", ["token_logits", "behind_logits"], "scored")
+    node("Equal", ["token", "nan_mode"], "is_nan")
+    node("Where", ["is_nan", "nan", "scored"], "row_logits")
+
+    node("Unsqueeze", ["row_logits", "axis0"], "logits_2")
+    node("Unsqueeze", ["logits_2", "axis0"], "logits_3")
+    node("Shape", ["input_ids"], "ids_shape")
+    node("Gather", ["ids_shape", "one1"], "fed", axis=0)
+    node("Concat", ["one1", "one1" if short_logits else "fed", "vocabulary1"], "logits_shape", axis=0)
+    node("Expand", ["logits_3", "logits_shape"], "logits_float")
+    node("Cast", ["logits_float"], logits_name, to=element)
+
+    outputs = [helper.make_tensor_value_info(logits_name, element, [1, "n", VOCABULARY])]
+    for index, name in enumerate(names):
+        if drop_present and index == len(names) - 1:
+            continue
+        if short_present:
+            node("Identity", ["new_cache"], f"present.{name}")
+        else:
+            node("Identity", [f"all.{name}"], f"present.{name}")
+        outputs.append(helper.make_tensor_value_info(f"present.{name}", element, [1, heads, "total", size]))
+
+    used = {name for item in nodes for name in item.input}
+    values = [value for value in values if value.name in used]
+    model = helper.make_model(helper.make_graph(nodes, "tiny_decoder", inputs, outputs, values),
+                              producer_name="gen_tiny_decoder", opset_imports=[helper.make_opsetid("", 14)])
+    model.ir_version = 7
+    onnx.checker.check_model(model)
+    return model
+
+
+def byte_characters():
+    """GPT-2's printable character for each byte."""
+    printable = list(range(0x21, 0x7F)) + list(range(0xA1, 0xAD)) + list(range(0xAE, 0x100))
+    characters, extra = [], 0
+    for byte in range(256):
+        if byte in printable:
+            characters.append(chr(byte))
+        else:
+            characters.append(chr(256 + extra))
+            extra += 1
+    return characters
+
+
+def write(name, value):
+    with open(os.path.join(HERE, name), "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(value)
+
+
+def main():
+    vocabulary = {character: byte for byte, character in enumerate(byte_characters())}
+    added = []
+    for index, content in enumerate(SPECIALS):
+        vocabulary[content] = 256 + index
+        added.append({"id": 256 + index, "content": content, "single_word": False, "lstrip": False, "rstrip": False,
+                      "normalized": False, "special": True})
+    byte_level = {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": False, "use_regex": False}
+    tokenizer = {"version": "1.0", "truncation": None, "padding": None, "added_tokens": added, "normalizer": None,
+                 "pre_tokenizer": byte_level, "post_processor": None, "decoder": byte_level,
+                 "model": {"type": "BPE", "dropout": None, "unk_token": None, "continuing_subword_prefix": None,
+                           "end_of_word_suffix": None, "fuse_unk": False, "byte_fallback": False, "vocab": vocabulary,
+                           "merges": []}}
+    write("tokenizer.json", json.dumps(tokenizer, ensure_ascii=True, separators=(",", ":")) + "\n")
+    write("tokenizer_config.json", json.dumps({"eos_token": "<|im_end|>"}) + "\n")
+    write("chat_template.jinja",
+          "{% for message in messages %}<|im_start|>{{ message.role }}\n{{ message.content }}<|im_end|>\n"
+          "{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}")
+    write("config.json", json.dumps({"max_position_embeddings": CONTEXT, "num_attention_heads": HEADS,
+                                     "hidden_size": HEADS * SIZE}, indent=1) + "\n")
+    write("generation_config.json", json.dumps({"do_sample": False, "eos_token_id": [END]}, indent=1) + "\n")
+
+    variants = {
+        "model": {},
+        "no_positions": {"positions": False},
+        "branch": {"branch": True},
+        "half": {"half": True},
+        "no_cache": {"cache": False},
+        "open_shape": {"open_shape": True},
+        "bad_input": {"extra_input": "num_logits_to_keep"},
+        "bad_no_present": {"drop_present": True},
+        "bad_no_logits": {"logits_name": "scores"},
+        "bad_fixed_past": {"fixed_past": True},
+        "bad_short_present": {"short_present": True},
+        "bad_short_logits": {"short_logits": True},
+    }
+    for name, settings in variants.items():
+        onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))
+        print(name, os.path.getsize(os.path.join(HERE, name + ".onnx")), "bytes")
+
+
+if __name__ == "__main__":
+    main()

@@ -120,6 +120,18 @@ OWN = [
                    "{% else %}no{% endfor %}{% for k, v in d.items() %}{{ k }}={{ v }};{% endfor %}"
                    "{% for (k, v) in d | items %}{{ k }}{% endfor %}{% for a, b in [[1, 2], (3, 4)] %}{{ a + b }}{% endfor %}",
      {"d": {"z": 1, "a": 2}}),
+    # a loop's filter is run as the loop goes, one item ahead only when the body looks there
+    ("for_filter_lazy", "{% set ns = namespace(go=true) %}{% for x in [1, 2] if ns.go %}{{ x }}{% set ns.go = false %}{% endfor %}|"
+                        "{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{{ x }}{% if loop.last %}L{% endif %}{% set ns.go = false %}{% endfor %}|"
+                        "{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{% set ns.go = false %}{{ x }}{% if loop.last %}L{% endif %}{% endfor %}|"
+                        "{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{{ x }}{{ loop.length }}{% set ns.go = false %}{% endfor %}|"
+                        "{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{{ x }}{{ loop.revindex }}{% set ns.go = false %}{% endfor %}|"
+                        "{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{{ x }}{{ loop.nextitem }}{% set ns.go = false %}{% endfor %}|"
+                        "{% set ns.go = true %}{% for x in [1, 2, 3] if ns.go %}{{ x }}{{ loop | length }}{% set ns.go = false %}{% endfor %}", {}),
+    ("for_filter_state", "{% set ns = namespace(n=0) %}{% for x in [1, 2, 3, 4] if ns.n < 2 %}{{ x }}{% set ns.n = ns.n + 1 %}{% endfor %}|"
+                         "{% set ns.n = 0 %}{% for x in [1, 2, 3, 4] if ns.n < 2 %}{% set ns.n = ns.n + 1 %}{{ x }}{% continue %}{% endfor %}|"
+                         "{% set ns.n = 0 %}{% for x in [1, 0, 3] if 6 // x > ns.n %}{{ x }}{% break %}{% endfor %}|"
+                         "{% set ns.n = 9 %}{% for x in [1, 2] if x > ns.n %}{{ x }}{% else %}none{% endfor %}", {}),
     ("break_continue", "{% for x in range(10) %}{% if x == 2 %}{% continue %}{% endif %}{% if x == 5 %}{% break %}{% endif %}"
                        "{{ x }}{% endfor %}|{% for i in range(3) %}{% for j in range(3) %}{% if j > i %}{% break %}{% endif %}"
                        "{{ i }}{{ j }} {% endfor %}{% endfor %}", {}),
@@ -222,6 +234,9 @@ FAILS = [
     ("append", "{% set l = [] %}{{ l.append(1) }}", {}),
     ("dunder", "{{ ''.__class__ }}{{ ''.__class__.__mro__ }}", {}),
     ("not_iterable", "{% for x in 5 %}{% endfor %}", {}),
+    ("filter_later_item", "{% for x in [1, 0] if 6 // x > 0 %}{{ x }}{% endfor %}", {}),
+    ("filter_reads_its_loop", "{% set ns = namespace(l=none) %}{% for x in [1, 2] if ns.l is none or ns.l.length %}{{ x }}"
+                              "{% set ns.l = loop %}{% endfor %}", {}),
     ("unclosed", "{% if true %}", {}),
     ("unclosed_tag", "{{ 1 ", {}),
     ("unclosed_string", "{{ 'a }}", {}),

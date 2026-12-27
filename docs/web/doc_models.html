@@ -103,7 +103,7 @@ response<span class="t-op">-&gt;</span>PrintLine();
       <tr><th>Session Class</th><th>Task</th><th>Model</th><th>Source</th></tr>
      </thead>
      <tbody>
-      <tr><td data-label="Session Class"><code>Phi3Session</code></td><td data-label="Task">Text generation (SLM)</td><td data-label="Model">Phi-3 Mini 4K INT4</td><td data-label="Source"><a href="https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx" target="_blank" rel="noopener">Hugging Face</a></td></tr>
+      <tr><td data-label="Session Class"><a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/local_models.md#text-generation" target="_blank" rel="noopener"><code>TextGenerator</code></a></td><td data-label="Task">Text generation</td><td data-label="Model">Phi-3 Mini, Qwen2.5 and other decoders in ONNX form</td><td data-label="Source"><a href="https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx" target="_blank" rel="noopener">Hugging Face</a></td></tr>
       <tr><td data-label="Session Class"><code>Phi3VisionSession</code></td><td data-label="Task">Multimodal image+text</td><td data-label="Model">Phi-3 Vision 128K INT4</td><td data-label="Source"><a href="https://huggingface.co/microsoft/Phi-3-vision-128k-instruct-onnx-directml" target="_blank" rel="noopener">Hugging Face</a></td></tr>
       <tr><td data-label="Session Class"><code>YoloSession</code></td><td data-label="Task">Object detection</td><td data-label="Model">YOLOv11n</td><td data-label="Source"><a href="https://docs.ultralytics.com/models/yolo11/" target="_blank" rel="noopener">Ultralytics</a></td></tr>
       <tr><td data-label="Session Class"><code>ResNetSession</code></td><td data-label="Task">Image classification</td><td data-label="Model">ResNet-34</td><td data-label="Source"><a href="https://github.com/onnx/models/tree/main/validated/vision/classification/resnet" target="_blank" rel="noopener">ONNX Model Zoo</a></td></tr>
@@ -187,13 +187,13 @@ yolo export model=yolo11n.pt format=onnx
 </code></pre>
     <p>Other keys in the same map are provider options and go to the provider (<code>device_id</code>, and for CUDA <code>gpu_mem_limit</code>, <code>cudnn_conv_algo_search</code>, ...). An option the provider does not know is an error, not ignored.</p>
     <h3 id="use-in-objeck">Use in Objeck</h3>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Onnx, Collection;
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.LocalModels, Collection;
 
 config <span class="t-op">:=</span> <span class="t-cls">Map</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;;
-config<span class="t-op">-&gt;</span>Insert(<span class="t-str">"ep"</span>, <span class="t-str">"dml"</span>);   <span class="t-com"># Windows x64; "qnn" or "coreml" on those builds, "cuda" with a CUDA runtime, "cpu" anywhere</span>
-session <span class="t-op">:=</span> <span class="t-cls">Phi3Session</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"data/models/phi3/directml/directml-int4-awq-block-128/model.onnx"</span>, config);
+config<span class="t-op">-&gt;</span>Insert(<span class="t-str">"ep"</span>, <span class="t-str">"cpu"</span>);   <span class="t-com"># "dml", "cuda", "coreml" or "qnn" choose an accelerator</span>
+generator <span class="t-op">:=</span> <span class="t-cls">TextGenerator</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"data/models/phi3/directml/directml-int4-awq-block-128"</span>, config);
 </code></pre>
-    <p>Compile with: <code>obc -src your.obs -lib models,net,json,cipher,opencv,onnx</code></p>
+    <p>Compile with: <code>obc -src your.obs -lib @local_models</code>. Microsoft's Phi-3 folders are refused on DirectML (see <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/local_models.md#text-generation" target="_blank" rel="noopener">local models</a>); run them on the CPU.</p>
     <p>See the <a href="https://github.com/objeck/objeck-lang/tree/master/programs/frameworks/opencv_onnx" target="_blank" rel="noopener">ONNX examples</a>, the <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/onnx/MODELS.md" target="_blank" rel="noopener">detailed model reference</a>, and the <a href="https://www.objeck.org/ai_guide.html">AI Developer Guide</a>.</p>
 <!-- content:end -->
    </div>

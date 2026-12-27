@@ -4501,6 +4501,9 @@
 				"Load": {
 					"descriptions": ["**Loads a model folder's own template: chat_template.jinja, else the chat_template of tokenizer_config.json (a string, or the template named \"default\" of a list), else chat_template.json. The special tokens tokenizer_config.json and special_tokens_map.json name (bos_token, eos_token and the rest) are given to the template, as transformers gives them.**\n\n```function : Load(folder:String) ~ ChatTemplate```\n\n\n\nfolder: String\n\nreturn: ChatTemplate"]
 				},
+				"LoadSpecialTokens": {
+					"descriptions": ["**Gives the template the special tokens a model folder names (bos_token, eos_token and the rest), from tokenizer_config.json and special_tokens_map.json, as Load does. For a template of the caller's that is to run on a model's folder.**\n\n```method : public : LoadSpecialTokens(folder:String) ~ Bool```\n\n\n\nfolder: String\n\nreturn: Bool"]
+				},
 				"New": {
 					"descriptions": ["**Reads a template of the caller's: parses it, and refuses what cannot be run. Test IsOpen before using it.**\n\n```New(source:String)```\n\n\n\nsource: String"]
 				},
@@ -4661,6 +4664,152 @@
 				},
 				"SetMaxLength": {
 					"descriptions": ["**Sets the length, in tokens, a text is truncated to, e.g. the MAX_SEQ_LENGTH a model was fine-tuned with. A model with a fixed sequence axis keeps its own.**\n\n```method : public : SetMaxLength(max_len:Int) ~ Bool```\n\n\n\nmax_len: Int\n\nreturn: Bool"]
+				}
+			}
+		},
+		"API.LocalModels.TextGenerator": {
+			"description": "A text model in a folder: chat with it, or have it continue a text. It runs on this machine through ONNX Runtime, on the CPU or a GPU, and reads from the folder what it needs:\n\n| what | from | |---|---| | the graph | the \"model\" option, else model.onnx, else onnx/model.onnx, else genai_config.json's | | the tokenizer | tokenizer.json (and tokenizer_config.json) | | the chat template | chat_template.jinja, tokenizer_config.json or chat_template.json | | context length | config.json, else genai_config.json | | stop tokens | generation_config.json and genai_config.json's eos_token_id, and the tokenizer's end token | | sampling defaults | generation_config.json, else genai_config.json's search, else greedy |\n\nA missing or bad fact fails the open, naming it. The graph is a decoder with inputs input_ids and, where it declares them, attention_mask, position_ids, use_cache_branch and past_key_values.* (the KV cache, FP32 or FP16).\n\nThe KV cache of a reply is freed when the reply is done, or when its stream is closed. A tokenizer caches what it has merged, so one generator is not to be used by two threads at once.",
+			"functions": {
+				"Chat": {
+					"descriptions": ["**Answers a conversation, written out by the model's chat template.**\n\n```method : public : Chat(chat:ChatPrompt, options:TextOptions) ~ TextReply```\n\n\n\nchat: ChatPrompt\n\noptions: TextOptions\n\nreturn: TextReply"]
+				},
+				"Close": {
+					"descriptions": ["**Closes the model. A stream still open can be read to its end.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Complete": {
+					"descriptions": ["**Continues a text, as it is written: no chat template.**\n\n```method : public : Complete(prompt:String, options:TextOptions) ~ TextReply```\n\n\n\nprompt: String\n\noptions: TextOptions\n\nreturn: TextReply"]
+				},
+				"GetContextLength": {
+					"descriptions": ["****\n\n```method : public : GetContextLength() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetDefaultOptions": {
+					"descriptions": ["**The options the model's folder asks for, a copy to change. With do_sample false, or no such file, they are greedy.**\n\n```method : public : GetDefaultOptions() ~ TextOptions```\n\n\n\nreturn: TextOptions"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the model did not open, or why the last call returned Nil.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetStopTokenIds": {
+					"descriptions": ["****\n\n```method : public : GetStopTokenIds() ~ Int[]```\n\n\n\nreturn: Int[]"]
+				},
+				"GetTokenizer": {
+					"descriptions": ["****\n\n```method : public : GetTokenizer() ~ TextTokenizer```\n\n\n\nreturn: TextTokenizer"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the model opened.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with settings. \"model\" names the graph, relative to the folder; every other entry is a session option, such as \"ep\" for the execution provider (see API.Onnx.OnnxRuntime).**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+				},
+				"SetChatTemplate": {
+					"descriptions": ["**Uses a chat template of the caller's in place of the folder's, for a model whose template is missing or cannot be run. The folder's special tokens are given to it.**\n\n```method : public : SetChatTemplate(source:String) ~ Bool```\n\n\n\nsource: String\n\nreturn: Bool"]
+				},
+				"Stream": {
+					"descriptions": ["**Answers a conversation a piece at a time. Chat gives the same text.**\n\n```method : public : Stream(chat:ChatPrompt, options:TextOptions) ~ TextStream```\n\n\n\nchat: ChatPrompt\n\noptions: TextOptions\n\nreturn: TextStream"]
+				}
+			}
+		},
+		"API.LocalModels.TextOptions": {
+			"description": "How a TextGenerator writes a reply. A new one is greedy with no limit but the context: temperature 0, no top-k, no top-p, no repetition penalty, no stop strings. TextGenerator's GetDefaultOptions gives what the model's folder asks for.\n\nA temperature of 0 is greedy: the likeliest token, and top-k and top-p do nothing. The repetition penalty applies either way. A value no model takes is kept and fails the call that uses it, naming it.",
+			"functions": {
+				"Copy": {
+					"descriptions": ["**A copy, so that one set of options can be the start of several.**\n\n```method : public : Copy() ~ TextOptions```\n\n\n\nreturn: TextOptions"]
+				},
+				"GetMaxTokens": {
+					"descriptions": ["****\n\n```method : public : GetMaxTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetRepetitionPenalty": {
+					"descriptions": ["****\n\n```method : public : GetRepetitionPenalty() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetSeed": {
+					"descriptions": ["****\n\n```method : public : GetSeed() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetStop": {
+					"descriptions": ["****\n\n```method : public : GetStop() ~ String[]```\n\n\n\nreturn: String[]"]
+				},
+				"GetTemperature": {
+					"descriptions": ["****\n\n```method : public : GetTemperature() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetTopK": {
+					"descriptions": ["****\n\n```method : public : GetTopK() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetTopP": {
+					"descriptions": ["****\n\n```method : public : GetTopP() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"HasSeed": {
+					"descriptions": ["****\n\n```method : public : HasSeed() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"SetMaxTokens": {
+					"descriptions": ["**Sets the most tokens the reply may have, the stop token included. Without it, the reply may run until the model's context is full.**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ TextOptions```\n\n\n\nmax_tokens: Int\n\nreturn: TextOptions"]
+				},
+				"SetRepetitionPenalty": {
+					"descriptions": ["**Sets the repetition penalty: the score of a token already in the prompt or the reply is divided by it (a negative score is multiplied)**\n\n```method : public : SetRepetitionPenalty(penalty:Float) ~ TextOptions```\n\n\n\npenalty: Float\n\nreturn: TextOptions"]
+				},
+				"SetSeed": {
+					"descriptions": ["**Sets the seed of the draws. The same seed, model, provider and prompt give the same reply. Without it, each call draws its own, which TextReply gives.**\n\n```method : public : SetSeed(seed:Int) ~ TextOptions```\n\n\n\nseed: Int\n\nreturn: TextOptions"]
+				},
+				"SetStop": {
+					"descriptions": ["**Sets strings at which the reply ends. The one reached is not part of the text.**\n\n```method : public : SetStop(stop:String[]) ~ TextOptions```\n\n\n\nstop: String[]\n\nreturn: TextOptions"]
+				},
+				"SetTemperature": {
+					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ TextOptions```\n\n\n\ntemperature: Float\n\nreturn: TextOptions"]
+				},
+				"SetTopK": {
+					"descriptions": ["**Sets how many of the likeliest tokens a draw is made from**\n\n```method : public : SetTopK(top_k:Int) ~ TextOptions```\n\n\n\ntop_k: Int\n\nreturn: TextOptions"]
+				},
+				"SetTopP": {
+					"descriptions": ["**Sets nucleus sampling: a draw is made from the likeliest tokens that together have this share of the probability**\n\n```method : public : SetTopP(top_p:Float) ~ TextOptions```\n\n\n\ntop_p: Float\n\nreturn: TextOptions"]
+				}
+			}
+		},
+		"API.LocalModels.TextReply": {
+			"description": "What a TextGenerator wrote, and what it took to write it: everything needed to report a result or to repeat it.",
+			"functions": {
+				"GetInputTokens": {
+					"descriptions": ["****\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetOutputTokens": {
+					"descriptions": ["****\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetPrompt": {
+					"descriptions": ["**What the model was given, as text: a chat as its template wrote it, or the text of a Complete.**\n\n```method : public : GetPrompt() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSeed": {
+					"descriptions": ["**The seed of the draws: the one set, or the one drawn for this call. A greedy reply did not use it.**\n\n```method : public : GetSeed() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetStopReason": {
+					"descriptions": ["**Why the reply ended.**\n\n```method : public : GetStopReason() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetStopString": {
+					"descriptions": ["**The stop string that ended the reply.**\n\n```method : public : GetStopString() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetText": {
+					"descriptions": ["**The reply's text, without the stop token or the stop string.**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetTokenIds": {
+					"descriptions": ["**The ids the model wrote, the stop token included when one ended the reply.**\n\n```method : public : GetTokenIds() ~ Int[]```\n\n\n\nreturn: Int[]"]
+				},
+				"IsKvCacheUsed": {
+					"descriptions": ["**Whether the KV cache was used. Without one, the graph ran the whole sequence for every token.**\n\n```method : public : IsKvCacheUsed() ~ Bool```\n\n\n\nreturn: Bool"]
+				}
+			}
+		},
+		"API.LocalModels.TextStream": {
+			"description": "A reply a piece at a time. Each call to HasNext runs the model until there is text to give, so a piece is given as soon as it is certain: not before a character split over several tokens is whole, and not while it may be the start of a stop string.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Stops the stream and frees its KV cache.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the stream ended early.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetReply": {
+					"descriptions": ["**The whole reply, once the stream has reached its end.**\n\n```method : public : GetReply() ~ TextReply```\n\n\n\nreturn: TextReply"]
+				},
+				"HasNext": {
+					"descriptions": ["**Runs the model until there is a piece of text, or the reply is over.**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Next": {
+					"descriptions": ["**The next piece of the reply's text.**\n\n```method : public : Next() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
@@ -7029,7 +7178,7 @@
 			}
 		},
 		"API.Onnx.Phi3Result": {
-			"description": "Phi-3 / SLM generation result containing output token IDs",
+			"description": "Deprecated: use API.LocalModels' TextReply, what TextGenerator returns. This class is removed with Phi3Session, except that Phi3VisionSession returns it until it is removed.\n\nPhi-3 / SLM generation result containing output token IDs",
 			"functions": {
 				"GetTokenCount": {
 					"descriptions": ["**Gets the number of generated tokens**\n\n```method : public : GetTokenCount() ~ Int```\n\n\n\nreturn: Int"]
@@ -7043,7 +7192,7 @@
 			}
 		},
 		"API.Onnx.Phi3Session": {
-			"description": "Phi-3 / SLM inference session for text generation. Supports autoregressive generation with KV-cache management, temperature-based sampling, and configurable EOS tokens.",
+			"description": "Deprecated: use API.LocalModels' TextGenerator, which reads the tokenizer, chat template, stop tokens and sampling defaults from the model folder. This class is removed in the release after 2026.12.1.\n\nPhi-3 / SLM inference session for text generation. Supports autoregressive generation with KV-cache management, temperature-based sampling, and configurable EOS tokens.",
 			"functions": {
 				"Generate": {
 					"descriptions": ["**Generate text tokens from input token IDs**\n\n```method : public : Generate(token_ids:Int[], max_tokens:Int, temperature:Float, eos_tokens:Int[]) ~ API.Onnx.Phi3Result```\n\n\n\ntoken_ids: Int[]\n\nmax_tokens: Int\n\ntemperature: Float\n\neos_tokens: Int[]\n\nreturn: API.Onnx.Phi3Result\n\n```\nsession := Phi3Session->New(\"phi3-mini/model.onnx\");\ntokenizer := Phi3Tokenizer->New(\"phi3-mini/tokenizer.json\");\nids := tokenizer->Encode(\"<|user|>\\nWhat is 2+2?<|end|>\");\neos := [32007, 32000];\nresult := session->Generate(ids, 128, 0.0, eos);\ntokenizer->Decode(result->GetTokens())->PrintLine();\nsession->Close();\n```"]
@@ -7057,7 +7206,7 @@
 			}
 		},
 		"API.Onnx.Phi3Tokenizer": {
-			"description": "Phi-3 tokenizer for encoding text to token IDs and decoding token IDs back to text. Loads a HuggingFace tokenizer.json file and supports BPE encoding/decoding.",
+			"description": "Deprecated: use API.LocalModels' TextTokenizer, which reads a model folder's tokenizer.json and gives Hugging Face's ids. This class is removed in the release after 2026.12.1.\n\nPhi-3 tokenizer for encoding text to token IDs and decoding token IDs back to text. Loads a HuggingFace tokenizer.json file and supports BPE encoding/decoding.",
 			"functions": {
 				"Decode": {
 					"descriptions": ["**Decode token IDs to human-readable text. Byte tokens (<0xHH>) that follow one another are read together as UTF-8; when a run of them is not UTF-8, each of its bytes becomes U+FFFD, as Hugging Face decodes it. A NUL byte is a character like another and is in the text returned, with what follows it.**\n\n```method : public : Decode(token_ids:Int[]) ~ String```\n\n\n\ntoken_ids: Int[]\n\nreturn: String\n\n```\ntokenizer := Phi3Tokenizer->New(\"phi3-mini/tokenizer.json\");\nids := [1, 3148, 1001, 29901];\ntext := tokenizer->Decode(ids);\ntext->PrintLine();\n```"]
@@ -7184,6 +7333,35 @@
 				},
 				"RunTensors": {
 					"descriptions": ["**Runs the model and returns the result before it is split into tensors, for a caller reading one output out of many.**\n\n```method : public : RunTensors(inputs:Vector&lt;Tensor&gt;, output_names:String[]) ~ RunResult```\n\n\n\ninputs: Vector&lt;Tensor&gt;\n\noutput_names: String[]\n\nreturn: RunResult"]
+				}
+			}
+		},
+		"API.Onnx.TokenGenerator": {
+			"description": "A text decoder run one token at a time, with the KV cache kept in the native library: the low level of API.LocalModels' TextGenerator, which is what a program should use. It takes token ids and gives token ids. Tokenizing, stop tokens, stop strings and the context length are the caller's.\n\nThe graph says what it is fed: input_ids, and where it declares them attention_mask, position_ids, use_cache_branch and past_key_values.* (FP32 or FP16), each answered by a present.* output. A graph with any other input is refused, with the input's name.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Frees the KV cache. The session it was made on stays open.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the generator was not made, or why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSeed": {
+					"descriptions": ["**The seed of the draws: the one given, or the one drawn.**\n\n```method : public : GetSeed() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the generator was made.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, drawing a seed. Test IsOpen before using it.**\n\n```New(session:Session, kv_heads:Int, head_size:Int, temperature:Float, top_k:Int, top_p:Float, repetition_penalty:Float)```\n\n\n\nsession: Session\n\nkv_heads: Int\n\nhead_size: Int\n\ntemperature: Float\n\ntop_k: Int\n\ntop_p: Float\n\nrepetition_penalty: Float", "**Constructor with a seed: the same seed, prompt and model give the same tokens.**\n\n```New(session:Session, kv_heads:Int, head_size:Int, temperature:Float, top_k:Int, top_p:Float, repetition_penalty:Float, seed:Int)```\n\n\n\nsession: Session\n\nkv_heads: Int\n\nhead_size: Int\n\ntemperature: Float\n\ntop_k: Int\n\ntop_p: Float\n\nrepetition_penalty: Float\n\nseed: Int"]
+				},
+				"Next": {
+					"descriptions": ["**Runs the model and chooses the next token.**\n\n```method : public : Next() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Start": {
+					"descriptions": ["**Starts a sequence: the prompt's token ids. The KV cache is emptied and the draws start again from the seed.**\n\n```method : public : Start(ids:Int[]) ~ Bool```\n\n\n\nids: Int[]\n\nreturn: Bool"]
+				},
+				"UsesKvCache": {
+					"descriptions": ["**Whether the graph has a KV cache, so that each token is run by itself. Without one the whole sequence is run again for every token.**\n\n```method : public : UsesKvCache() ~ Bool```\n\n\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -31690,6 +31868,30 @@
 				"file": "local_models.obl"
 			}
 		],
+		"TextGenerator": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"TextOptions": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"TextReply": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"TextStream": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
 		"TextTokenizer": [
 			{
 				"bundle": "API.LocalModels",
@@ -32175,6 +32377,12 @@
 			}
 		],
 		"Session": [
+			{
+				"bundle": "API.Onnx",
+				"file": "onnx.obl"
+			}
+		],
+		"TokenGenerator": [
 			{
 				"bundle": "API.Onnx",
 				"file": "onnx.obl"
@@ -38614,7 +38822,7 @@
 		"MessageTable": ["API.AI.AnthropicModel"],
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.AI.AiLog"],
-		"New": ["API.AI.AiStream", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
+		"New": ["API.AI.AiStream", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.LocalModels.TextReply", "API.LocalModels.TextStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
 		"NewArray": ["API.Google.Gemini.EndPoint"],
 		"NewObject": ["API.Google.Gemini.EndPoint"],
 		"NewSession": ["API.MCP.McpService"],
@@ -38655,7 +38863,7 @@
 		"Place": ["API.AI.AiLog"],
 		"PostJson": ["API.Google.Gemini.EndPoint"],
 		"PostOperationJson": ["API.Google.Gemini.EndPoint"],
-		"Problem": ["API.AI.AiMessage"],
+		"Problem": ["API.AI.AiMessage", "API.LocalModels.TextOptions"],
 		"Problems": ["API.AI.AiOptions"],
 		"ProviderAlone": ["API.AI.AiLog"],
 		"RatedBlocked": ["API.Google.Gemini.Candidate"],

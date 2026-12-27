@@ -30,6 +30,7 @@ class Test {
 
 		Recorded();
 		Surface();
+		Accepted();
 		Refusals();
 
 		if(<>@ok) {
@@ -149,6 +150,91 @@ class Test {
 		qwen := TextTokenizer->New("data/tokenizers/qwen");
 		end := qwen->GetEndId();
 		Check("a folder with no start token", end = qwen->GetId("<|im_end|>") & end > 0 & qwen->GetBosId() = -1);
+	}
+
+	# --- options the four folders do not have; each id list is what tokenizers gives ---
+
+	# the ids of the sample, separated by spaces
+	function : Gives(tokenizer : TextTokenizer, what : String, sample : String, want : String) ~ Nil {
+		got := String->New();
+		ids := tokenizer->Encode(sample, false);
+		if(ids <> Nil) {
+			each(i : ids) {
+				if(i > 0) {
+					got->Append(' ');
+				};
+				got->Append(ids[i]);
+			};
+		};
+		passed := ids <> Nil & got->Equals(want);
+		if(<>passed) {
+			"{$what}: ids '{$got}', not '{$want}'"->PrintLine();
+		};
+		Check(what, passed);
+	}
+
+	function : Open(text : String) ~ TextTokenizer {
+		WriteFile("{$@folder}/tokenizer.json", text);
+		tokenizer := TextTokenizer->New(@folder);
+		if(<>tokenizer->IsOpen()) {
+			error := tokenizer->GetError();
+			Check("did not open: {$error}", false);
+		};
+		return tokenizer;
+	}
+
+	# ignore_merges: a word that is in the vocabulary is that one token, merges or not
+	function : IgnoreMerges() ~ Nil {
+		byte_level := "{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":false,\"use_regex\":true}";
+		vocab := "{\"h\":0,\"e\":1,\"l\":2,\"o\":3,\"he\":4,\"ll\":5,\"hello\":6,\"Ġ\":7,\"Ġh\":8,\"Ġhello\":9,\"Ã\":10,\"©\":11,\"Ã©l\":12,\"w\":13}";
+		model := "{\"type\":\"BPE\",\"ignore_merges\":true,\"vocab\":{$vocab},\"merges\":[\"h e\",\"l l\",\"Ġ h\"]}";
+		tokenizer := Open("{\"pre_tokenizer\":{$byte_level},\"model\":{$model}}");
+		Gives(tokenizer, "ignore_merges: a whole word", "hello", "6");
+		Gives(tokenizer, "ignore_merges: with its space", " hello", "9");
+		Gives(tokenizer, "ignore_merges: not a whole word, merged", "hell", "4 5");
+		Gives(tokenizer, "ignore_merges: not a whole word, after a space", " hell", "7 4 5");
+		Gives(tokenizer, "ignore_merges: longer than a word", "helloo", "4 5 3 3");
+		Gives(tokenizer, "ignore_merges: the word as its bytes' characters", "él", "12");
+		Gives(tokenizer, "ignore_merges: two words", "hello hello", "6 9");
+
+		vocab := "{\"h\":0,\"e\":1,\"l\":2,\"o\":3,\"he\":4,\"ll\":5,\"hello\":6}";
+		model := "{\"type\":\"BPE\",\"ignore_merges\":true,\"vocab\":{$vocab},\"merges\":[\"h e\",\"l l\"]}";
+		tokenizer := Open("{\"model\":{$model}}");
+		Gives(tokenizer, "ignore_merges without ByteLevel: a whole word", "hello", "6");
+		Gives(tokenizer, "ignore_merges without ByteLevel: merged", "helloo", "4 5 3 3");
+	}
+
+	# add_prefix_space: a space goes before any text that does not start with one, a tab or a
+	# line break included
+	function : PrefixSpace() ~ Nil {
+		vocab := "{\"a\":0,\"Ġ\":1,\"ĉ\":2,\"Ċ\":3,\"č\":4,\"Â\":5,\"ł\":6,\"Ġa\":7,\"Ġĉ\":8,\"x\":9}";
+		model := "{\"type\":\"BPE\",\"vocab\":{$vocab},\"merges\":[\"Ġ a\"]}";
+		regex := ["false", "true"];
+		each(i : regex) {
+			use_regex := regex[i];
+			byte_level := "{\"type\":\"ByteLevel\",\"add_prefix_space\":true,\"trim_offsets\":false,\"use_regex\":{$use_regex}}";
+			tokenizer := Open("{\"pre_tokenizer\":{$byte_level},\"model\":{$model}}");
+			what := "add_prefix_space, use_regex {$use_regex}";
+			Gives(tokenizer, "{$what}: a letter", "a", "7");
+			Gives(tokenizer, "{$what}: a space", " a", "7");
+			Gives(tokenizer, "{$what}: a tab", "\ta", "1 2 0");
+			Gives(tokenizer, "{$what}: a line feed", "\na", "1 3 0");
+			Gives(tokenizer, "{$what}: a carriage return", "\r\na", "1 4 3 0");
+			no_break := String->New();
+			no_break->Append(160->As(Char));
+			no_break->Append('a');
+			Gives(tokenizer, "{$what}: a no-break space", no_break, "1 5 6 0");
+			Gives(tokenizer, "{$what}: only a tab", "\t", "1 2");
+			Gives(tokenizer, "{$what}: nothing", "", "");
+		};
+	}
+
+	function : Accepted() ~ Nil {
+		Directory->Create(@folder);
+		IgnoreMerges();
+		PrefixSpace();
+		File->Delete("{$@folder}/tokenizer.json");
+		Directory->Delete(@folder);
 	}
 
 	# --- hostile and unsupported files ---

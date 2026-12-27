@@ -651,6 +651,19 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
   example `ai_api.obs`; test `ai_request_test`.
 
+- **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
+  chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as
+  Phi-3 Mini or Qwen2.5, reading the tokenizer, chat template, context length, stop tokens and sampling
+  defaults from the folder. `TextOptions` sets max tokens, temperature, top-k, top-p, repetition penalty,
+  seed and stop strings; `TextReply` gives the text, the rendered prompt, token ids and counts, why it
+  stopped and the seed. A stream never splits a character or a stop string. It replaces `Phi3Session`,
+  `Phi3Result` and `Phi3Tokenizer`, which are **deprecated**: they work in this release and are removed in
+  the next; the `phi3` examples use the new classes. Below it, `API.Onnx.TokenGenerator` runs a decoder one
+  token at a time over an `API.Onnx.Session`, the KV cache kept in the native library. Not supported: an
+  encoder-decoder, images, and, on DirectML, a graph built for a KV buffer written in place
+  (`past_present_share_buffer`), which is refused with the reason. Guide: docs/libraries/local_models.md;
+  test `local_models_text_generator`.
+
 - **A model folder's own tokenizer and chat template** (`API.LocalModels`, library `local_models`).
   `TextTokenizer` reads `tokenizer.json` and gives the ids Hugging Face's `tokenizers` gives, for the BPE
   tokenizers of Phi-3, Qwen, Llama 3, SmolLM and SmolVLM; any other kind is refused by name. `ChatTemplate`

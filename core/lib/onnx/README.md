@@ -34,7 +34,8 @@ The [ONNX library page](../../../docs/libraries/onnx.md) goes on from here: runn
 | `ResNetSession` | ResNet-34 | Image classification |
 | `DeepLabSession` | DeepLabV3 | Semantic segmentation |
 | `OpenPoseSession` | OpenPose | Human pose estimation |
-| `Phi3Session` | Phi-3 Mini 4K | Text generation (SLM) |
+| `TokenGenerator` | Any text decoder (Phi-3, Qwen, ...) | Text generation, a token at a time; `API.LocalModels.TextGenerator` uses it |
+| `Phi3Session` | Phi-3 Mini 4K | Deprecated: use `TextGenerator` |
 | `Phi3VisionSession` | Phi-3 Vision 128K | Multimodal image understanding |
 | `FaceSession` | SCRFD + ArcFace R50 | Face detection + recognition |
 
@@ -158,7 +159,7 @@ Located in `programs/frameworks/opencv_onnx/`:
 | `demo_yolo.obs` | Object detection with bounding boxes |
 | `demo_resnet.obs` | ImageNet classification |
 | `demo_openpose.obs` | Human pose keypoints |
-| `demo_phi3_*.obs` | Text generation examples |
+| `demo_phi3_*.obs` | Text generation examples (compile with `-lib @local_models`) |
 | `demo_phi3v_*.obs` | Vision + language examples |
 | `demo_face.obs` | Face detection + recognition accuracy test |
 

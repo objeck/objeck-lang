@@ -1,0 +1,5 @@
+{
+ "max_position_embeddings": 64,
+ "num_attention_heads": 2,
+ "hidden_size": 8
+}

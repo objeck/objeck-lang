@@ -1,0 +1,151 @@
+#~
+TextGenerator against a greedy loop over ONNX Runtime in Python on a downloaded model
+folder. Not part of the regression suite, which needs no download:
+
+  python -I -X utf8 generator_parity_reference.py <model folder> cases.json
+  obc -src generator_parity.obs -lib cipher,collect,xml,json,@local_models -dest generator_parity.obe
+  obr generator_parity.obe <model folder> cases.json [cpu|cuda|dml]
+
+The reply's ids, its text and the text of its stream must all be the reference's. It exits
+with 1 when one differs.
+~#
+
+use API.LocalModels;
+use Collection;
+use Data.JSON;
+
+class GeneratorParity {
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 2) {
+			"usage: generator_parity <model folder> <cases.json> [cpu|cuda|dml]"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		parser := JsonParser->New(JsonParser->FileToText(args[1]));
+		if(<>parser->Parse()) {
+			"the cases did not parse"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		root := parser->GetRoot();
+		graph := root->Get("graph")->GetString();
+		penalty := root->Get("penalty")->GetFloat();
+		limit := root->Get("tokens")->GetInt();
+		cases := root->Get("cases");
+
+		config := Map->New()<String, String>;
+		config->Insert("model", graph);
+		if(args->Size() > 2) {
+			config->Insert("ep", args[2]);
+		};
+		timer := System.Time.Timer->New(true);
+		generator := TextGenerator->New(args[0], config);
+		timer->End();
+		if(<>generator->IsOpen()) {
+			generator->GetError()->ErrorLine();
+			Runtime->Exit(1);
+		};
+		leaving { generator->Close(); };
+		seconds := timer->GetElapsedTime();
+		context := generator->GetContextLength();
+		defaults := generator->GetDefaultOptions();
+		temperature := defaults->GetTemperature();
+		top_k := defaults->GetTopK();
+		top_p := defaults->GetTopP();
+		folder_penalty := defaults->GetRepetitionPenalty();
+		"opened in {$seconds} s; context {$context}; folder defaults: temperature {$temperature}, top_k {$top_k}, top_p {$top_p}, penalty {$folder_penalty}"->PrintLine();
+
+		options := defaults->SetTemperature(0.0)->SetRepetitionPenalty(penalty)->SetMaxTokens(limit);
+		bad := 0;
+		written := 0;
+		timer := System.Time.Timer->New(true);
+		count := cases->Size();
+		for(i := 0; i < count; i += 1;) {
+			one := cases->Get(i);
+			chat : ChatPrompt;
+			if(one->Has("messages")) {
+				chat := ChatPrompt->New();
+				messages := one->Get("messages");
+				for(j := 0; j < messages->Size(); j += 1;) {
+					message := messages->Get(j);
+					chat->AddMessage(message->Get("role")->GetString(), message->Get("content")->GetString());
+				};
+			};
+			prompt := one->Get("prompt")->GetString();
+			reply : TextReply;
+			if(chat <> Nil) {
+				reply := generator->Chat(chat, options);
+			}
+			else {
+				reply := generator->Complete(prompt, options);
+			};
+			if(reply = Nil) {
+				error := generator->GetError();
+				"case {$i}: {$error}"->PrintLine();
+				bad += 1;
+				continue;
+			};
+			written += reply->GetOutputTokens();
+
+			differs := String->New();
+			if(<>reply->GetPrompt()->Equals(prompt)) {
+				differs->Append(" prompt");
+			};
+			if(reply->GetInputTokens() <> one->Get("ids")->Size()) {
+				differs->Append(" input-tokens");
+			};
+			ids := reply->GetTokenIds();
+			expected := one->Get("written");
+			same := ids->Size() = expected->Size();
+			first := -1;
+			each(k : ids) {
+				if(k < expected->Size()) {
+					if(first < 0 & ids[k] <> expected->Get(k)->GetInt()) {
+						first := k;
+					};
+				};
+			};
+			if(<>same | first >= 0) {
+				size := ids->Size();
+				want := expected->Size();
+				differs->Append(" ids (first difference at {$first}; {$size} of {$want})");
+			};
+			text := one->Get("text")->GetString();
+			if(<>reply->GetText()->Equals(text)) {
+				differs->Append(" text");
+			};
+			if(<>reply->GetStopReason()->Equals(one->Get("reason")->GetString())) {
+				differs->Append(" reason");
+			};
+
+			# the same as a stream
+			if(chat <> Nil) {
+				stream := generator->Stream(chat, options);
+				streamed := String->New();
+				pieces := 0;
+				if(stream <> Nil) {
+					while(stream->HasNext()) {
+						streamed->Append(stream->Next());
+						pieces += 1;
+					};
+					stream->Close();
+				};
+				written += reply->GetOutputTokens();
+				if(<>streamed->Equals(reply->GetText()) | pieces < 1) {
+					differs->Append(" stream");
+				};
+			};
+
+			if(differs->Size() > 0) {
+				bad += 1;
+				"case {$i} differs:{$differs}"->PrintLine();
+			};
+		};
+		timer->End();
+		seconds := timer->GetElapsedTime();
+		rate := written->As(Float) / seconds;
+		"{$count} cases, {$written} tokens in {$seconds} s ({$rate} tokens/s, prompts included)"->PrintLine();
+		"differences: {$bad}"->PrintLine();
+		if(bad > 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

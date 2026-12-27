@@ -135,7 +135,7 @@
   "local_models": {
    "deps": ["gen_collect", "models", "opencv", "cipher", "json", "onnx", "net", "nlp", "ai_hub"],
    "bundles": {
-    "API.LocalModels": ["BertEmbedder", "CachedModel", "ChatPrompt", "ChatTemplate", "ModelCache", "ModelStore", "Prediction", "TextClassifier", "TextTokenizer"]
+    "API.LocalModels": ["BertEmbedder", "CachedModel", "ChatPrompt", "ChatTemplate", "ModelCache", "ModelStore", "Prediction", "TextClassifier", "TextGenerator", "TextOptions", "TextReply", "TextStream", "TextTokenizer"]
    }
   },
   "math": {
@@ -276,7 +276,7 @@
   "onnx": {
    "deps": ["models", "opencv", "cipher", "json"],
    "bundles": {
-    "API.Onnx": ["BFloat16", "BoundSession", "DeepLabClassification", "DeepLabResult", "DeepLabSession", "DeviceTensor", "FaceDetection", "FaceDetectionResult", "FaceRecognitionResult", "FaceResult", "FaceSession", "Half", "ModelInfo", "OnnxEngine", "OnnxRuntime", "OpenPoseClassification", "OpenPoseResult", "OpenPoseSession", "Phi3Result", "Phi3Session", "Phi3Tokenizer", "Phi3VisionSession", "Quantization", "ResNetResult", "ResNetSession", "RunResult", "Session", "YoloClassification", "YoloResult", "YoloSession"]
+    "API.Onnx": ["BFloat16", "BoundSession", "DeepLabClassification", "DeepLabResult", "DeepLabSession", "DeviceTensor", "FaceDetection", "FaceDetectionResult", "FaceRecognitionResult", "FaceResult", "FaceSession", "Half", "ModelInfo", "OnnxEngine", "OnnxRuntime", "OpenPoseClassification", "OpenPoseResult", "OpenPoseSession", "Phi3Result", "Phi3Session", "Phi3Tokenizer", "Phi3VisionSession", "Quantization", "ResNetResult", "ResNetSession", "RunResult", "Session", "TokenGenerator", "YoloClassification", "YoloResult", "YoloSession"]
    }
   },
   "openai": {

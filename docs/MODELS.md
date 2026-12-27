@@ -63,7 +63,7 @@ ONNX models run fully on-device, on the accelerator the platform's build was com
 
 | Session Class | Task | Model | Source |
 |---------------|------|-------|--------|
-| `Phi3Session` | Text generation (SLM) | Phi-3 Mini 4K INT4 | [Hugging Face](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx) |
+| [`TextGenerator`](libraries/local_models.md#text-generation) | Text generation | Phi-3 Mini, Qwen2.5 and other decoders in ONNX form | [Hugging Face](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx) |
 | `Phi3VisionSession` | Multimodal image+text | Phi-3 Vision 128K INT4 | [Hugging Face](https://huggingface.co/microsoft/Phi-3-vision-128k-instruct-onnx-directml) |
 | `YoloSession` | Object detection | YOLOv11n | [Ultralytics](https://docs.ultralytics.com/models/yolo11/) |
 | `ResNetSession` | Image classification | ResNet-34 | [ONNX Model Zoo](https://github.com/onnx/models/tree/main/validated/vision/classification/resnet) |
@@ -181,13 +181,13 @@ Other keys in the same map are provider options and go to the provider (`device_
 ### Use in Objeck
 
 ```objeck
-use API.Onnx, Collection;
+use API.LocalModels, Collection;
 
 config := Map->New()<String, String>;
-config->Insert("ep", "dml");   # Windows x64; "qnn" or "coreml" on those builds, "cuda" with a CUDA runtime, "cpu" anywhere
-session := Phi3Session->New("data/models/phi3/directml/directml-int4-awq-block-128/model.onnx", config);
+config->Insert("ep", "cpu");   # "dml", "cuda", "coreml" or "qnn" choose an accelerator
+generator := TextGenerator->New("data/models/phi3/directml/directml-int4-awq-block-128", config);
 ```
 
-Compile with: `obc -src your.obs -lib models,net,json,cipher,opencv,onnx`
+Compile with: `obc -src your.obs -lib @local_models`. Microsoft's Phi-3 folders are refused on DirectML (see [local models](libraries/local_models.md#text-generation)); run them on the CPU.
 
 See the [ONNX examples](../programs/frameworks/opencv_onnx/), the [detailed model reference](../core/lib/onnx/MODELS.md), and the [AI Developer Guide](https://www.objeck.org/ai_guide.html).

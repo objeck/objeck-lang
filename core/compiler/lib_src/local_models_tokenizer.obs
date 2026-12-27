@@ -63,6 +63,10 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		@fuse_unk : Bool;
 		@byte_fallback : Bool;
 		@byte_level : Bool;
+		# a word that is in the model's vocabulary is that token, merged or not
+		@ignore_merges : Bool;
+		# one past the model vocabulary's ids; added tokens that are not in it come after
+		@model_ids : Int;
 
 		@normalizers : Vector<TokenizerStep>;
 		@splitters : Vector<TokenizerStep>;
@@ -81,6 +85,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		# byte-level: the character of each byte, its id, and the byte of each character
 		@byte_ids : Int[];
 		@char_bytes : Int[];
+		@byte_points : Int[];
 
 		@cache : Hash<String, TokenizerIds>;
 		@cached : Int;
@@ -423,7 +428,8 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 
 			if(kind = TokenizerStep->Kind->BYTE_LEVEL) {
 				text := points;
-				if(step->IsPrefixSpace() & size > 0 & <>TextUnicode->IsWhiteSpace(points[0])) {
+				# only a space counts as having one: a tab or a line break gets one before it
+				if(step->IsPrefixSpace() & size > 0 & points[0] <> ' ') {
 					text := Int->New[size + 1];
 					text[0] := ' ';
 					Runtime->Copy(text, 1, points, 0, size);
@@ -466,8 +472,17 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				};
 			};
 
-			symbols := @byte_level ? ByteSymbols(word) : CharSymbols(word);
-			ids := Merge(symbols);
+			ids : Int[];
+			if(@ignore_merges) {
+				whole := WholeWord(word);
+				if(whole >= 0) {
+					ids := [whole];
+				};
+			};
+			if(ids = Nil) {
+				symbols := @byte_level ? ByteSymbols(word) : CharSymbols(word);
+				ids := Merge(symbols);
+			};
 			each(j : ids) {
 				out->AddBack(ids[j]);
 			};
@@ -475,6 +490,27 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				@cache->Insert(key, TokenizerIds->New(ids));
 				@cached += 1;
 			};
+		}
+
+		# the word's own id in the model's vocabulary, -1 when it is not there
+		method : WholeWord(word : Int[]) ~ Int {
+			text : String;
+			if(@byte_level) {
+				bytes := TextUnicode->Utf8(word);
+				points := Int->New[bytes->Size()];
+				each(i : bytes) {
+					points[i] := @byte_points[bytes[i]];
+				};
+				text := TextUnicode->Text(points);
+			}
+			else {
+				text := TextUnicode->Text(word);
+			};
+			id := @ids->Find(text);
+			if(id = Nil) {
+				return -1;
+			};
+			return id->Get() < @model_ids ? id->Get() : -1;
 		}
 
 		# the unknown token, one for a run of them when the model fuses them
@@ -786,9 +822,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			if(<>Blank(model, "continuing_subword_prefix") | <>Blank(model, "end_of_word_suffix")) {
 				return Fail("tokenizer.json's model has a subword prefix or suffix, which is not run");
 			};
-			if(Flag(model, "ignore_merges")) {
-				return Fail("tokenizer.json's model has 'ignore_merges', which is not run");
-			};
+			@ignore_merges := Flag(model, "ignore_merges");
 			@fuse_unk := Flag(model, "fuse_unk");
 			@byte_fallback := Flag(model, "byte_fallback");
 
@@ -932,6 +966,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					top := id + 1;
 				};
 			};
+			@model_ids := top;
 			added := Member(root, "added_tokens");
 			if(added <> Nil & added->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < added->Size(); i += 1;) {
@@ -1329,6 +1364,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		method : InitBytes() ~ Nil {
 			@byte_ids := Int->New[256];
 			@char_bytes := Int->New[324];
+			@byte_points := Int->New[256];
 			for(i := 0; i < 324; i += 1;) {
 				@char_bytes[i] := -1;
 			};
@@ -1340,6 +1376,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					next += 1;
 				};
 				@char_bytes[cp] := b;
+				@byte_points[b] := cp;
 				character := String->New();
 				character->Append(cp->As(Char));
 				id := @ids->Find(character);

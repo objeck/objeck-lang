@@ -889,27 +889,38 @@ session->Close();
 
 ### Phi-3 / Phi-3 Vision
 
-Run Microsoft's Phi-3 SLM locally for text or vision tasks.
+Run Microsoft's Phi-3 SLM locally for text or vision tasks. Text goes through
+[`TextGenerator`](libraries/local_models.md#text-generation) (`-lib @local_models`), which also runs other
+decoders such as Qwen2.5:
 
 ```ruby
-use API.Onnx, System.IO.Filesystem;
+use API.LocalModels, Collection;
 
-tokenizer := Phi3Tokenizer->New("tokenizer.json");
-session   := Phi3Session->New("phi3-mini-4k-instruct.onnx");
+config := Map->New()<String, String>;
+config->Insert("ep", "cpu");
+generator := TextGenerator->New("phi3-mini", config);   # the model folder
+if(<>generator->IsOpen()) {
+  generator->GetError()->ErrorLine();
+  return;
+};
 
-prompt     := "<|user|>\nWhat is the capital of France?<|end|>\n<|assistant|>\n";
-token_ids  := tokenizer->Encode(prompt);
-eos_tokens := Int->New[1]; eos_tokens[0] := 32007;
-
-result  := session->Generate(token_ids, 200, 0.7, eos_tokens);
-decoded := tokenizer->Decode(result->GetTokens());
-decoded->PrintLine();
-
-session->Close();
+chat := ChatPrompt->New();
+chat->AddUser("What is the capital of France?");
+options := generator->GetDefaultOptions()->SetMaxTokens(200)->SetTemperature(0.7);
+reply := generator->Chat(chat, options);
+if(reply <> Nil) {
+  reply->GetText()->PrintLine();
+};
+generator->Close();
 ```
+
+`Phi3Session`, `Phi3Result` and `Phi3Tokenizer` are deprecated: they work in 2026.12.1 and are removed in
+the release after.
 
 ```ruby
 # Phi-3 Vision (image + text): the image goes between the prefix and suffix tokens
+tokenizer := Phi3Tokenizer->New("tokenizer.json");
+eos_tokens := [32000, 32007];
 vision := Phi3VisionSession->New(
     "phi3v-vision.onnx",
     "phi3v-embed.onnx",
@@ -4011,7 +4022,7 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 | Local embeddings | `Model::Embeddings` | `ollama` | None |
 | Face recognition | `FaceSession` | `onnx` | None |
 | Object detection | `YoloSession` | `onnx` | None |
-| Local SLM | `Phi3Session` | `onnx` | None |
+| Local SLM | `TextGenerator` | `local_models` | None |
 | Image classification | `ResNetSession` | `onnx` | None |
 | Pose estimation | `OpenPoseSession` | `onnx` | None |
 | Segmentation | `DeepLabSession` | `onnx` | None |
