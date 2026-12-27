@@ -457,6 +457,10 @@ void InitUtf8Console()
   std::locale lollocale = ConsoleLocale(have_locale ? locale_name.c_str() : nullptr);
   setlocale(LC_ALL, have_locale ? locale_name.c_str() : nullptr);
   std::wcout.imbue(lollocale);
+#ifdef __APPLE__
+  // the facet lollocale carries stops the stream for good at a NUL, and wcerr's does too
+  ImbueConsole(lollocale);
+#endif
 #else
   setlocale(LC_ALL, "en_US.utf8");
 #endif

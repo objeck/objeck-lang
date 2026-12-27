@@ -259,5 +259,8 @@ void SetEnv()
 #else
   setlocale(LC_ALL, "en_US.utf8");
 #endif
+#ifdef __APPLE__
+  ImbueConsole(std::wcout.getloc());
+#endif
 #endif
 }

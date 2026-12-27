@@ -40,6 +40,10 @@
 #include "interpreter.h"
 #include <clocale>
 #include <locale>
+#ifdef __APPLE__
+#include <codecvt>
+#include <iostream>
+#endif
 
 extern "C"
 {
@@ -66,4 +70,42 @@ std::locale ConsoleLocale(const char* name);
 // debugger), calls it first: with LANG unset the locale is "C", where a
 // program's non-ASCII literal can neither be decoded nor printed.
 void InitUtf8Console();
+#ifdef __APPLE__
+// libc++'s wide console streams convert one character at a time and stay failed, writing
+// nothing more, when that fails. The locale's converter takes nothing from a NUL, and
+// codecvt_utf8 refuses what UTF-8 cannot hold: this writes a NUL as it is, and U+FFFD for a
+// lone surrogate or a value past U+10FFFF
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+class ConsoleCodecvt : public std::codecvt_utf8<wchar_t> {
+protected:
+  result do_out(state_type& state, const wchar_t* from, const wchar_t* from_end, const wchar_t*& from_next,
+                char* to, char* to_end, char*& to_next) const override {
+    from_next = from;
+    to_next = to;
+    while(from_next < from_end) {
+      const uint32_t code = static_cast<uint32_t>(*from_next);
+      const wchar_t next = (code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) ? L'\xFFFD' : *from_next;
+      const wchar_t* used = nullptr;
+      char* end = nullptr;
+      const result status = std::codecvt_utf8<wchar_t>::do_out(state, &next, &next + 1, used, to_next, to_end, end);
+      if(status != ok) {
+        return status;
+      }
+      to_next = end;
+      ++from_next;
+    }
+    return ok;
+  }
+};
+#pragma GCC diagnostic pop
+
+// std::wcout, in the locale given, and std::wcerr get the converter above. In this header
+// because obi needs it too and cannot link vm.cpp, which has a SetEnv of its own
+inline void ImbueConsole(const std::locale& out)
+{
+  std::wcout.imbue(std::locale(out, new ConsoleCodecvt));
+  std::wcerr.imbue(std::locale(std::wcerr.getloc(), new ConsoleCodecvt));
+}
+#endif
 #endif
