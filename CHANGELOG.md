@@ -43,7 +43,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     that repeats it is recorded masked also when the call is refused before anything is sent.
   - **A model event holds more:** the time, the endpoint (secrets masked), the model asked for and the model
     that answered, the provider's ids and fingerprint, the HTTP status, the attempts, the latency, the kind
-    of an error, and the request and reply texts with keys taken out. Headers are never written. A log file
+    of an error, and the request and reply texts with keys taken out. No header value is written: a header
+    that is no credential is named among the model's settings with a salted hash of its value, and a
+    credential's header not at all. A recording of an earlier build holds those values as given; it replays
+    unchanged, and saved again holds the hashes. A log file
     is larger for it, and holds the provider's answers word for word: keep it as private as before. The
     same are on the reply (`AiReply->GetEndpoint`, `GetRequestedModel`, `GetModel`, `GetId`,
     `GetFingerprint`, `GetRequestBody`, `GetResponseBody`); the two texts are kept only while a log records.
@@ -532,6 +535,17 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **`API.AI`: five faults of endpoints and logs.** A percent-encoded secret of an address that the server
+  sends back decoded (`a%2Fb` as `a/b`) is taken out of the reply and the log. An address that starts
+  `HTTPS://` or `HTTP://` is sent (it passed the key check and then failed). A header given with a blank or a
+  line end around its name or value (`Bearer key `) is sent without it, where it was dropped and, for a
+  provider's authentication header, the call went out with no key at all. `AiLog->Save` called while an
+  auto-save writes the same file can no longer leave the older of the two. A log records a header's value
+  as a salted hash. Tests: `ai_model_test`, `ai_log_test`.
+- **`API.AI`: a key with a blank or a line end around it is sent.** A key read from a file and passed to a
+  model's constructor or to `AiEndpoint->SetKey` usually ends in a line end; the call went out without it.
+  Both now drop what is around the key, as a key from the environment or a key file already had it dropped,
+  and a blank key counts as none. Test: `ai_model_test`.
 - **macOS: console output survives a zero character, and non-ASCII text on standard error is no longer
   garbled.** Output of `obr`, `obd` and `obi` after a zero character was lost. Apple builds only.
 - **`HubClient` creates a cache folder given with backslashes.** On Windows, an `OBJECK_HUB_CACHE` (or a

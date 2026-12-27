@@ -61,6 +61,8 @@ goes on. Remove an entry in the change that fixes it.
 | The key-echo test does not check that a short key inside a longer word is left alone | Nothing visible | |
 | No test feeds the speech calls malformed or repeated-member JSON that only `IsJsonObject` would catch | Nothing visible | |
 | The repeated-member transcript test does not inspect the reply body for the short key | Nothing visible | |
+| The older `openai`, `anthropic`, `gemini` and `ollama` libraries, the RAG adapters and `HubClient->SetToken` likely drop a key or token with a trailing space or newline (read from code, not tested) | The call goes out without it and is refused | Trim the value |
+| The save race test, the old-header replay checks and the `HTTPS://` test accept more than they should (stale file, any reply text, a connection with no request) | Nothing visible | |
 
 ## AI models (`API.AI`)
 
@@ -74,14 +76,15 @@ goes on. Remove an entry in the change that fixes it.
 | One `AiLog` serves one agent run at a time: a model call made directly on the log from another thread while the run is on, or still out when a run starts, is refused, not queued | That call fails with a CONFIG error; one that was already out has been sent, and its answer is dropped | Give the model a log of its own, or wait for the run |
 | With `SetUnordered(true)` an agent's run still takes the next unused events in recorded order | A run replayed before a direct call that was recorded before it stops with `replay_mismatch` | Replay the earlier direct calls first, or give the agent a log of its own |
 | A secret in a URL that is part of a prompt or a reply's text is logged as written; only a model's own address is struck | The secret is in the log file | Register it with `Redactor->Add` before the call |
-| A percent-decoded echo of a secret of an address (`a%2Fb` sent back as `a/b`) is not struck | The decoded secret can stay in a reply or a log | Register the decoded form with `Redactor->Add` |
 | A version 2 tape whose address secret ends in punctuation (`.`, `,`, `)`, `]` and the like) fails strict replay | The run stops with `replay_mismatch` | Record again, or `SetCheckSettings(false)` |
-| A provider header value with a stray space, such as `Bearer key `, stops the environment key and is then dropped | The call goes out without a key and is refused | Trim the value |
-| `HTTPS://` in capitals passes the key check but is not sent | The call fails | Write `https://` in lower case |
 | A version 2 tape whose address secret was already recorded as `[redacted]]` fails strict replay | The run stops with `replay_mismatch` | Record the tape again |
-| A `Save` by hand at the same moment as an auto-save to the same file can write the older of the two | The last event can be missing from the file | Save again, or use one of the two |
-| Endpoint headers that are not credentials are recorded in a log's settings, though the design says headers are never written | A secret in a header with an ordinary name is in the log | Name the header so it reads as a credential, such as `X-Tenant-Token` |
 | The test that re-saves an old tape accepts any reply text | Nothing visible | |
+| A decoded address secret that is a word of the protocol (`%6Dessage`) or a short number is struck from the answer before it is parsed | The call fails as a protocol error | Give the credential with `AddHeader` |
+| Two endpoint header values that differ only in a secret inside a URL are recorded the same | A replay can return the other route's reply | Keep the two in separate logs |
+| A secret of one character, or a decoded one glued to other letters, is not struck | It can stay in a reply or a log | Register it with `Redactor->Add` |
+| A header value the server echoes back is stored in the reply's text | The value is in the log file | Do not send secrets in headers with ordinary names |
+| Replay compares a header value as given, not as trimmed for sending | A value that differs only in surrounding spaces stops with `replay_mismatch` | Give it the same way both times |
+| A header value shaped like a log's own mark, or a custom model naming `headers` with an escaped letter, is recorded as written | The value is in the log file | None needed in ordinary use |
 
 ## Generic cast check tests
 

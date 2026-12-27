@@ -1551,12 +1551,14 @@ time (UTC), the endpoint with its secrets masked, the model asked for and the mo
 provider's ids and fingerprint where it gives them, the HTTP status, the number of attempts, the latency,
 the kind of an error, and the request and reply texts with keys taken out. The same are on the reply:
 `GetEndpoint()`, `GetRequestedModel()`, `GetModel()`, `GetId()`, `GetFingerprint()`, `GetRequestBody()`,
-`GetResponseBody()`. Headers are never written. The request and reply texts are kept only while a log
+`GetResponseBody()`. No header value is written. A header that is no credential is named among the model's
+settings with a salted hash of its value, so a replay through another value stops; a credential's header is
+left out. The request and reply texts are kept only while a log
 records. These members describe a call; a replay does not compare them.
 
 A tape written by `AgentTape` (version 2, 2026.12.1 before this change) loads and replays unchanged; saved
-again, it is written as version 3, and a key that an early tape holds in a model's address is struck as a
-log strikes it.
+again, it is written as version 3, a key that an early tape holds in a model's address is struck as a
+log strikes it, and header values it holds as given are written as their hashes.
 
 What a log covers, and what it does not:
 

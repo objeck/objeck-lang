@@ -253,7 +253,9 @@ adds time, endpoint, requested and served model, ids, fingerprint, HTTP status,
 attempts, latency, error kind, and the **request and reply text**.
 
 **Keys removed.** `Redactor`'s salted marks, as on a tape, over every string.
-Headers are never written; the URL is masked. A streamed reply is stored
+Header values are never written: a header that is no credential is named in
+the settings with a salted hash of its value, so a replay still tells two values
+apart; the URL is masked. A streamed reply is stored
 assembled and masked whole, because a key split across deltas cannot be found in
 the raw events.
 

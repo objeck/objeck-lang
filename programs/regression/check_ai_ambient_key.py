@@ -151,6 +151,12 @@ def main():
                     check("the message says why and how to pass a key",
                           variable in parts[3] and host in parts[3] and "SetKey" in parts[3], text)
 
+            # blanks and a line end around the variable's value are no part of the key
+            padded = dict(base)
+            padded[variable] = "  %s \r\n" % DUMMY
+            parts, text = probe(which, "default", padded, empty)
+            check("%s: found with blanks and a line end around it" % label, found(parts), text)
+
             # a header of the program's that carries the provider's authentication: no key is looked up
             for name in ["Authorization", "x-api-key", "X-Goog-Api-Key", "api-key"]:
                 parts, text = probe(which, "https://%s%s" % (host, path), env, empty, (name, "gateway-credential-0001"))
@@ -176,6 +182,11 @@ def main():
                 handle.write(DUMMY + "\n")
             parts, text = probe(which, "default", base, held)
             check("%s: the key file is read for the provider's own host" % which, found(parts), text)
+            # as some editors write it: a byte order mark, blanks, CR LF and a second line
+            with open(os.path.join(held, key_file), "wb") as handle:
+                handle.write(b"\xef\xbb\xbf  " + DUMMY.encode() + b" \r\nanother line\r\n")
+            parts, text = probe(which, "default", base, held)
+            check("%s: the key is read without the mark, the blanks and the line end around it" % which, found(parts), text)
             parts, text = probe(which, "https://gateway.example.invalid%s" % path, base, held)
             check("%s: the key file is not read for another host" % which, none(parts), text)
             parts, text = probe(which, "https://%s.example.invalid%s" % (host, path), base, held)

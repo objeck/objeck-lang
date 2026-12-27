@@ -200,6 +200,30 @@ class Saver from Thread {
   }
 }
 
+# saves a log by hand a few times over, fewer when it is told to stop. The few: a thread that saved without
+# end would keep the log's lock from the thread that records
+class Hammer from Thread {
+  @log : AiLog;
+  @path : String;
+  @stop : Bool;
+
+  New(log : AiLog, path : String) {
+    Parent("ai_log_hammer");
+    @log := log;
+    @path := path;
+  }
+
+  method : public : Stop() ~ Nil {
+    @stop := true;
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    for(i := 0; i < 8 & <>@stop; i += 1;) {
+      @log->Save(@path);
+    };
+  }
+}
+
 # direct calls from a thread of its own
 class Caller from Thread {
   @model : AiModel;
@@ -411,6 +435,8 @@ class AiLogTest {
     TestOvertaken();
     TestMixedUnordered();
     TestSaveWhileRecording();
+    TestSaveBesideAutoSave();
+    TestHeaderValues();
 
     if(@failures = 0) {
       "ALL PASSED"->PrintLine();
@@ -1236,6 +1262,103 @@ class AiLogTest {
     kept := AiLog->Load(path);
     Check("a log that saves itself from several threads leaves a file that loads, with every call", auto->GetSaveError() = Nil & reader->GetBad() = 0 & kept <> Nil & kept->Size() = 160);
     File->Delete(path);
+  }
+
+  # by chance: with the two saves in each other's way about one round in ten left the older file
+  function : TestSaveBesideAutoSave() ~ Nil {
+    "-- a save by hand while the log saves itself"->PrintLine();
+    path := "ai_log_test_race.log";
+    File->Delete(path);
+    model := Parrot->New(Nil);
+    stale := 0;
+    for(round := 0; round < 100; round += 1;) {
+      log := AiLog->New();
+      model->SetLog(log);
+      model->Generate("first");
+      log->SetAutoSave(path, 1);
+      savers := Vector->New()<Hammer>;
+      for(i := 0; i < 4; i += 1;) {
+        saver := Hammer->New(log, path);
+        savers->AddBack(saver);
+        saver->Execute(Nil);
+      };
+      Thread->Sleep(2 + round % 9);
+      model->Generate("last");
+      each(i : savers) {
+        savers->Get(i)->Stop();
+      };
+      each(i : savers) {
+        savers->Get(i)->Join();
+      };
+      kept := AiLog->Load(path);
+      if(kept = Nil) {
+        stale += 1;
+      }
+      else if(kept->Size() <> 2) {
+        stale += 1;
+      };
+    };
+    Check("the file holds the last event after every one of 100 rounds ({$stale} did not)", stale = 0);
+    File->Delete(path);
+  }
+
+  # a header may choose a model or a deployment: a log tells two values apart and holds neither
+  function : TestHeaderValues() ~ Nil {
+    "-- the values of headers among the settings"->PrintLine();
+    blue := Parrot->New("{\"headers\":{\"x-deployment\":\"blue-0023\"},\"provider\":\"parrot\"}");
+    green := Parrot->New("{\"headers\":{\"x-deployment\":\"green-0023\"},\"provider\":\"parrot\"}");
+    log := AiLog->New();
+    blue->SetLog(log);
+    green->SetLog(log);
+    blue->Generate("hello");
+    text := log->ToString();
+    Check("a log names the header and does not hold its value", Has(text, "x-deployment") & <>Has(text, "blue-0023"));
+    unordered := [false, true];
+    each(i : unordered) {
+      how := unordered[i] ? "in any order" : "in order";
+      log->Rewind();
+      log->SetUnordered(unordered[i]);
+      Check("{$how}, another value does not replay, and neither value is shown", <>green->Generate("hello")->IsOk() & Has(log->GetMismatch(), "settings")
+        & <>Has(log->GetMismatch(), "blue-0023") & <>Has(log->GetMismatch(), "green-0023"));
+      log->Rewind();
+      Check("{$how}, the same value does", blue->Generate("hello")->IsOk() & log->GetMismatch() = Nil & blue->GetAsked() = 1);
+    };
+
+    # as an earlier build wrote it, with the value as given: a log, and a tape of version 2
+    plain := Parrot->New("{\"provider\":\"parrot\"}");
+    made := AiLog->New();
+    plain->SetLog(made);
+    plain->Generate("hello");
+    early := made->ToString()->ReplaceAll("\\\"provider\\\":\\\"parrot\\\"", "\\\"headers\\\":{\\\"x-deployment\\\":\\\"blue-0023\\\"},\\\"provider\\\":\\\"parrot\\\"");
+    tape := early->ReplaceAll("\"event\":\"log\"", "\"event\":\"tape\"")->ReplaceAll("\"version\":3", "\"version\":2");
+    Check("the setup: both hold the value", Has(early, "blue-0023") & Has(tape, "blue-0023") & Has(tape, "\"version\":2"));
+    texts := [early, tape];
+    each(i : texts) {
+      what := i = 0 ? "a log" : "a tape";
+      old := AiLog->Parse(Sealed(texts[i]));
+      if(old = Nil) {
+        Check("{$what} of an earlier build is read", false);
+      }
+      else {
+        blue->SetLog(old);
+        green->SetLog(old);
+        asked := blue->GetAsked();
+        Check("{$what} of an earlier build replays on the same value", blue->Generate("hello")->IsOk() & old->GetMismatch() = Nil & blue->GetAsked() = asked);
+        old->Rewind();
+        Check("{$what} of an earlier build does not on another, and shows neither", <>green->Generate("hello")->IsOk() & Has(old->GetMismatch(), "settings")
+          & <>Has(old->GetMismatch(), "blue-0023") & <>Has(old->GetMismatch(), "green-0023"));
+        saved := old->ToString();
+        Check("{$what} of an earlier build is saved again without the value", Has(saved, "x-deployment") & <>Has(saved, "blue-0023"));
+        again := AiLog->Parse(saved);
+        if(again = Nil) {
+          Check("{$what} saved again is read", false);
+        }
+        else {
+          blue->SetLog(again);
+          Check("{$what} saved again replays on the same value", blue->Generate("hello")->IsOk() & again->GetMismatch() = Nil & blue->GetAsked() = asked);
+        };
+      };
+    };
   }
 
   function : TestAutoSave() ~ Nil {

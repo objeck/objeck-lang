@@ -91,6 +91,32 @@ class Caller from Thread {
   }
 }
 
+# takes a connection, counts it and hangs up: it speaks no TLS, so a client that asks over TLS gets no answer
+class Knock from Thread {
+  @server : TCPSocketServer;
+  @count : static : Int;
+
+  New(server : TCPSocketServer) {
+    Parent();
+    @server := server;
+  }
+
+  function : Count() ~ Int {
+    return @count;
+  }
+
+  method : public : Run(arg : System.Base) ~ Nil {
+    while(true) {
+      client := @server->Accept();
+      if(client = Nil) {
+        return;
+      };
+      @count += 1;
+      client->Close();
+    };
+  }
+}
+
 # A plain HTTP server in the shapes of an OpenAI-compatible server (/v1/chat/completions) and a local Ollama
 # (/api/chat). The answer's text reports the path and the headers the request came with
 class Mock from Thread {
@@ -621,6 +647,8 @@ class AiModelTest {
     reply := gone->Generate("hi");
     Check("a server that is not there is a TRANSPORT failure with no status", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT & reply->GetHttpStatus() = 0 & reply->GetAttempts() = 1);
 
+    TestSchemeCase(server->GetPort());
+    TestPaddedKeys(base);
     TestEcho(base);
     TestSplit(base);
     TestRedirect(base);
@@ -632,6 +660,63 @@ class AiModelTest {
     TestWhichRetried(base);
     TestTape(base);
     TestTimeout(base);
+  }
+
+  function : TestSchemeCase(port : Int) ~ Nil {
+    "-- a scheme written in capitals"->PrintLine();
+    Mock->Refuse(0);
+    plain := OpenAIChatModel->New("m", "local-key-1");
+    plain->SetEndpoint(AiEndpoint->New("HTTP://127.0.0.1:{$port}/v1")->SetRetries(0));
+    reply := plain->Generate("hi");
+    Check("an address that starts HTTP:// is asked", reply->IsOk() & Has(reply->GetText(), "path=/v1/chat/completions") & Mock->Saw("Bearer local-key-1"));
+
+    server := TCPSocketServer->New("127.0.0.1", 0);
+    if(<>server->Listen(8)) {
+      Check("the listener for TLS listens", false);
+      return;
+    };
+    Knock->New(server)->Execute(Nil);
+    secure := OllamaModel->New("m");
+    secure->SetEndpoint(AiEndpoint->New("HTTPS://127.0.0.1:{$server->GetPort()}")->SetRetries(0)->SetTimeoutMs(5000));
+    reply := secure->Generate("hi");
+    Check("an address that starts HTTPS:// is connected to", <>reply->IsOk() & Knock->Count() = 1);
+  }
+
+  function : TestPaddedKeys(base : String) ~ Nil {
+    "-- a key with blanks or a line end around it, as one read from a file has"->PrintLine();
+    Mock->Refuse(0);
+    given := OpenAIChatModel->New("m", "  padded-key-0030 \r\n");
+    given->SetEndpoint(AiEndpoint->New("{$base}/v1"));
+    log := AiLog->New();
+    given->SetLog(log);
+    reply := given->Generate("my key is padded-key-0030");
+    Check("given to the model, it is sent without them", reply->IsOk() & Mock->Saw("Bearer padded-key-0030"));
+    Check("and is in neither the reply nor the log", Has(reply->GetText(), "auth=Bearer") & <>Has(reply->GetText(), "padded-key-0030") & <>Has(log->ToString(), "padded-key-0030"));
+
+    endpoint := AiEndpoint->New("{$base}/v1")->SetKey("\tpadded-key-0032\n");
+    Check("set on an endpoint, it is held without them and struck from the first", Same(endpoint->GetKey(), "padded-key-0032")
+      & <>Has(Redactor->Scrub("it was padded-key-0032"), "padded-key-0032"));
+
+    models := AiModel->New[4];
+    models[0] := AnthropicModel->New("c", Nil)->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetKey("padded-key-0033\n"));
+    models[1] := GeminiModel->New("g", Nil)->SetEndpoint(AiEndpoint->New("{$base}/v1beta")->SetKey(" padded-key-0033 "));
+    models[2] := OllamaModel->New("o")->SetEndpoint(AiEndpoint->New(base)->SetKey("padded-key-0033\r\n"));
+    models[3] := AnthropicModel->New("c", "padded-key-0033\n")->SetEndpoint(AiEndpoint->New("{$base}/v1"));
+    how := ["Anthropic, the endpoint's", "Gemini, the endpoint's", "Ollama, the endpoint's", "Anthropic, the model's"];
+    each(i : models) {
+      reply := models[i]->Generate("hi");
+      Check("{$(how[i])}: sent, and not in the reply", reply->IsOk() & Mock->Saw("padded-key-0033") & Has(reply->GetText(), "auth=") & <>Has(reply->GetText(), "padded-key-0033"));
+    };
+    gemini := GeminiModel->New("g", "padded-key-0036\n");
+    gemini->SetEndpoint(AiEndpoint->New("{$base}/v1beta"));
+    reply := gemini->Generate("hi");
+    Check("Gemini, the model's: sent, and not in the reply", reply->IsOk() & Mock->Saw("padded-key-0036") & <>Has(reply->GetText(), "padded-key-0036"));
+
+    blank := OpenAIChatModel->New("m", "padded-key-0034");
+    blank->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetKey(" \n"));
+    reply := blank->Generate("hi");
+    Check("a blank key on an endpoint is none: the model's is sent", reply->IsOk() & Mock->Saw("Bearer padded-key-0034"));
+    Check("and takes no blank out of a text", Same(Redactor->Scrub("a \n b"), "a \n b"));
   }
 
   function : TestEcho(base : String) ~ Nil {
@@ -767,6 +852,25 @@ class AiModelTest {
     reply := open->Generate("hi");
     Check("what a fragment holds that is no credential is left in the answer", reply->IsOk() & Has(reply->GetText(), "extra=intro-0011"));
 
+    # the server may hand a percent-encoded secret back decoded
+    coded := OpenAIChatModel->New("m", Nil);
+    coded->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=url%2Fsecret-0020")->AddHeader("X-Extra", "url/secret-0020"));
+    coded_log := AiLog->New();
+    coded->SetLog(coded_log);
+    reply := coded->Generate("hi");
+    Check("a percent-encoded secret of the address sent back decoded is not in the reply or the log", reply->IsOk() & Mock->Saw("url/secret-0020")
+      & Has(reply->GetText(), "extra=") & <>Has(reply->GetText(), "url/secret-0020") & <>Has(coded_log->ToString(), "url/secret-0020"));
+    brief := OpenAIChatModel->New("m", Nil);
+    brief->SetEndpoint(AiEndpoint->New("{$base}/v1#token=j%2Fk")->AddHeader("X-Extra", "j/k"));
+    reply := brief->Generate("hi");
+    Check("nor is a short one", reply->IsOk() & Mock->Saw("j/k") & Has(reply->GetText(), "extra=") & <>Has(reply->GetText(), "j/k"));
+    AiEndpoint->New("http://userx:url%40pass-0021@127.0.0.1:1/x?sig=url%2Fsig+more-0022");
+    Check("the decoded forms of a password and of a signature are registered, with a plus read either way",
+      <>Has(Redactor->Scrub("it was url@pass-0021"), "url@pass-0021") & <>Has(Redactor->Scrub("it was url/sig+more-0022"), "url/sig")
+      & <>Has(Redactor->Scrub("it was url/sig more-0022"), "url/sig"));
+    AiEndpoint->New("http://127.0.0.1:1/x?token=%20%20%20");
+    Check("a secret that decodes to blanks takes no blanks out", Same(Redactor->Scrub("a   b . c"), "a   b . c"));
+
     # a tape of an earlier build: the address as it was given, and no reasoning effort among OpenAI's settings
     recorder := OpenAIChatModel->New("m", Nil);
     recorder->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=url-secret-0007"));
@@ -873,6 +977,14 @@ class AiModelTest {
     reply := model->Generate("hi");
     Check("to this machine it is sent", reply->IsOk() & Mock->Saw("Bearer header-secret-0002"));
     Check("and what the server wrote of it is not in the reply", Has(reply->GetText(), "auth=") & <>Has(reply->GetText(), "header-secret-0002"));
+
+    # a stray space or line end around a value or a name, as a value read from a file has
+    spaced := OpenAIChatModel->New("m", Nil);
+    spaced->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("Authorization", "Bearer header-secret-0024 \n")->AddHeader(" X-Extra ", "\tspaced-0024 "));
+    reply := spaced->Generate("hi");
+    Check("a header with a stray space around its value is sent, without it", reply->IsOk() & Mock->Saw("Bearer header-secret-0024"));
+    Check("so is one with a stray space around its name", Has(reply->GetText(), "extra=spaced-0024"));
+    Check("and the credential is still struck from the answer", Has(reply->GetText(), "auth=") & <>Has(reply->GetText(), "header-secret-0024"));
   }
 
   function : TestRefused(base : String) ~ Nil {
@@ -1098,6 +1210,7 @@ class AiModelTest {
     result := agent->Run("hi");
     text := tape->ToString();
     Check("a run through the headers is recorded, and the credential is not on the tape", result->IsCompleted() & Mock->Saw("Bearer header-secret-0003") & <>Has(text, "header-secret-0003"));
+    Check("the tape names the other header and does not hold its value", Has(text, "x-deployment") & <>Has(text, "blue"));
 
     green := OpenAIChatModel->New("m", Nil);
     green->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("X-Deployment", "green")->AddHeader("Authorization", "Bearer header-secret-0003"));

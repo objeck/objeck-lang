@@ -956,12 +956,15 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		#~
 		Sets the API key, which is registered for redaction. An endpoint's key is used before the one
 		given to the model's constructor.
-		@param key the key, or Nil for none
+		@param key the key, or Nil for none; blanks and line ends around it, as a line of a file has, are
+		not part of it
 		@return self for chaining
 		~#
 		method : public : SetKey(key : String) ~ AiEndpoint {
-			@key := key;
-			if(key <> Nil & key->Size() > 0) {
+			@key := AiKeys->Bare(key);
+			if(@key <> Nil) {
+				Redactor->Add(@key);
+				# as it was given too: a text that holds it so is masked as one mark, as a recording has it
 				Redactor->Add(key);
 			};
 			return @self;
@@ -987,7 +990,9 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		Authorization, x-api-key, x-goog-api-key or api-key does, and only one of those stops a key being read
 		from the environment or a key file. A header named as one the model would send (Authorization, x-api-key,
 		x-goog-api-key, in any case) is sent in its place. Any other header is part of the settings, with its
-		value: it may choose a model or a deployment, and a replay through another value stops.
+		value: it may choose a model or a deployment, and a replay through another value stops. A log holds its
+		name and, for the value, a salted hash written as its marks are (see AiLog). Blanks and line ends around
+		a name or a value are not sent.
 		@param name header name
 		@param value header value
 		@return self for chaining
@@ -2748,7 +2753,9 @@ model := ScriptedModel->New(script);
 			response : Response;
 			written := body->ToString();
 			data := written->ToByteArray();
-			address := Url->New(url);
+			# the HTTP clients know a scheme only in small letters, and an address may write it in any case
+			scheme := plain ? "http" : "https";
+			address := Url->New(scheme + url->SubString(scheme->Size(), url->Size() - scheme->Size()));
 			most := endpoint->GetRetries();
 			timeout_ms := endpoint->GetTimeoutMs();
 			extra := endpoint->GetHeaders();
@@ -2771,7 +2778,8 @@ model := ScriptedModel->New(script);
 				};
 				i := 0;
 				while(i + 1 < extra->Size()) {
-					client->AddHeader(extra->Get(i), extra->Get(i + 1));
+					# the clients drop a header with a blank or a line end around its name or value, which are no part of it
+					client->AddHeader(extra->Get(i)->Trim(), extra->Get(i + 1)->Trim());
 					i += 2;
 				};
 				response := client->Post(address, data, "application/json");
@@ -2802,7 +2810,8 @@ model := ScriptedModel->New(script);
 				};
 				i := 0;
 				while(i + 1 < extra->Size()) {
-					client->AddHeader(extra->Get(i), extra->Get(i + 1));
+					# the clients drop a header with a blank or a line end around its name or value, which are no part of it
+					client->AddHeader(extra->Get(i)->Trim(), extra->Get(i + 1)->Trim());
 					i += 2;
 				};
 				pem := endpoint->GetCertificate();
@@ -2958,7 +2967,27 @@ model := ScriptedModel->New(script);
 					Held(rest, found);
 				};
 			};
+			Decoded(found);
 			return found;
+		}
+
+		# a server may hand a secret of the address back with its percent escapes undone, so what each one decodes
+		# to is secret too, with a '+' read as itself and as a space. One that leaves less than two characters
+		# between its blanks is not taken: it would strike blanks and single letters out of every text
+		function : private : Decoded(found : Vector<String>) ~ Nil {
+			count := found->Size();
+			for(i := 0; i < count; i += 1;) {
+				held := found->Get(i);
+				if(held->Has('%')) {
+					forms := [Url->DecodePath(held), Url->Decode(held)];
+					each(j : forms) {
+						form := forms[j];
+						if(form <> Nil & form->Trim()->Size() > 1 & <>form->Equals(held)) {
+							found->AddBack(form);
+						};
+					};
+				};
+			};
 		}
 
 		# adds the value of each parameter (name=value, parted by '&' or ';') that MaskedUrl strikes
@@ -3117,10 +3146,13 @@ model := ScriptedModel->New(script);
 		# authentication (HasAuthHeader); any other header leaves the lookup as it is
 		function : Find(endpoint : AiEndpoint, given : String, env_one : String, env_two : String, file : String, home : String) ~ String {
 			explicit := endpoint->GetKey();
-			if(explicit = Nil | explicit->Size() = 0) {
-				explicit := given;
+			if(explicit = Nil) {
+				explicit := Bare(given);
+				if(explicit <> Nil) {
+					Redactor->Add(given);
+				};
 			};
-			if(explicit <> Nil & explicit->Size() > 0) {
+			if(explicit <> Nil) {
 				Redactor->Add(explicit);
 				return explicit;
 			};
@@ -3254,14 +3286,21 @@ model := ScriptedModel->New(script);
 		@return its trimmed value, or Nil when it is unset or empty
 		~#
 		function : FromEnvironment(name : String) ~ String {
-			value := System.Runtime->GetEnvironmentVariable(name);
-			if(value <> Nil) {
-				value := value->Trim();
-				if(value->Size() > 0) {
-					return value;
-				};
+			return Bare(System.Runtime->GetEnvironmentVariable(name));
+		}
+
+		#~
+		A key as it is sent: without the blanks and line ends around it, which the HTTP clients would not take
+		in a header
+		@param key the key as it was given, or Nil
+		@return the key, or Nil when nothing is left
+		~#
+		function : Bare(key : String) ~ String {
+			if(key = Nil) {
+				return Nil;
 			};
-			return Nil;
+			bare := key->Trim();
+			return bare->Size() > 0 ? bare : Nil;
 		}
 	}
 
@@ -4978,8 +5017,9 @@ model := ScriptedModel->New(script);
 
 	Each model call is kept with the time, the address, the model asked for and the one that answered,
 	the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the
-	text of the request and of the answer as they went over the wire. No header is written, an address is
-	written without its secrets, and keys and key-shaped text are taken out of every string before it is
+	text of the request and of the answer as they went over the wire. No header value is written: a header
+	that is no credential is named among the settings with a salted hash of its value, a credential's header
+	not at all. An address is written without its secrets, and keys and key-shaped text are taken out of every string before it is
 	recorded (see Redactor): each is replaced with a mark of its own, "[REDACTED:" and sixteen digits of a
 	hash of the key and of a random salt the log keeps. So a request with another key, or with the text
 	"[REDACTED]" where the key was, is another request and does not replay, and a secret added with
@@ -5457,23 +5497,25 @@ if(log->GetMismatch() <> Nil) {
 		@return true when it was written; GetSaveError() says why not
 		~#
 		method : public : Save(path : String) ~ Bool {
-			@save_error := Nil;
-			if(path = Nil) {
-				@save_error := "no file is named";
-				return false;
+			saved := false;
+			# the log's lock is held from the text to the file, as an auto-save holds it: two saves of this log
+			# can't pass each other and leave the older text in the file
+			critical(@lock) {
+				@save_error := Nil;
+				if(path = Nil) {
+					@save_error := "no file is named";
+				}
+				else if(SymbolicLink->Exists(path)) {
+					@save_error := "the path is a symbolic link";
+				}
+				else if(Directory->Exists(path)) {
+					@save_error := "the path is a directory";
+				}
+				else {
+					saved := SaveText(path, Text());
+				};
 			};
-			if(SymbolicLink->Exists(path)) {
-				@save_error := "the path is a symbolic link";
-				return false;
-			};
-			if(Directory->Exists(path)) {
-				@save_error := "the path is a directory";
-				return false;
-			};
-
-			# the events as they are at one moment, whatever other threads record meanwhile
-			text := ToString();
-			return SaveText(path, text);
+			return saved;
 		}
 
 		# writes a text of the log to a file, as Save says
@@ -5565,10 +5607,11 @@ if(log->GetMismatch() <> Nil) {
 		}
 
 		# An event of a log that was read, as it is written again. A tape of an earlier build holds the address
-		# a model asked at as it was given, a key in its query and all: it is written with that struck, as a
-		# log records it. The event in memory stays as it was read, so the replay is what it was
+		# a model asked at as it was given, a key in its query and all, and the values of its headers: it is
+		# written with those struck and marked, as a log records them. The event in memory stays as it was read,
+		# so the replay is what it was
 		method : private : Struck(line : String) ~ String {
-			if(line->Find("://") < 0 | line->Find("\"settings\"") < 0) {
+			if(line->Find("\"settings\"") < 0 | (line->Find("://") < 0 & line->Find("headers") < 0)) {
 				return line;
 			};
 			event := JsonParser->TextToElement(line);
@@ -5579,7 +5622,7 @@ if(log->GetMismatch() <> Nil) {
 			if(settings = Nil) {
 				return line;
 			};
-			struck := Web.HTTP.WebCommon->MaskedUrls(settings, Nil);
+			struck := HeadersMarked(Web.HTTP.WebCommon->MaskedUrls(settings, Nil));
 			if(struck->Equals(settings)) {
 				return line;
 			};
@@ -5632,7 +5675,9 @@ if(log->GetMismatch() <> Nil) {
 		method : public : Settings(settings : String) ~ Nil {
 			if(Thread->GetCurrentId() = @owner) {
 				# a model of the program's own may write its address as it is: what is secret in one is struck here too
-				@settings := settings = Nil ? Nil : MaskedString(Web.HTTP.WebCommon->MaskedUrls(settings, Nil));
+				critical(@lock) {
+					@settings := settings = Nil ? Nil : Recorded(settings);
+				};
 				@settings_alone := false;
 			};
 		}
@@ -5640,7 +5685,7 @@ if(log->GetMismatch() <> Nil) {
 		# what a model asks with, for a direct call: its settings, or its provider alone when it names none
 		method : private : SettingsOf(name : String, settings : String) ~ Nil {
 			if(settings <> Nil) {
-				@settings := MaskedString(Web.HTTP.WebCommon->MaskedUrls(settings, Nil));
+				@settings := Recorded(settings);
 				@settings_alone := false;
 			}
 			else {
@@ -5649,6 +5694,61 @@ if(log->GetMismatch() <> Nil) {
 				@settings := MaskedString(provider->ToString());
 				@settings_alone := true;
 			};
+		}
+
+		# a model's settings as a log holds and compares them: what is secret in an address struck, each header's
+		# value marked, and the keys masked
+		method : private : Recorded(settings : String) ~ String {
+			return MaskedString(HeadersMarked(Web.HTTP.WebCommon->MaskedUrls(settings, Nil)));
+		}
+
+		# the settings with each value of their "headers" replaced by the mark of it: a salted hash, which still
+		# tells one value from another. A value that is a mark already stays, so settings that were recorded so
+		# come through as they are, and ones an earlier build recorded with the values as given come to the same
+		method : private : HeadersMarked(settings : String) ~ String {
+			if(settings->Find("\"headers\"") < 0) {
+				return settings;
+			};
+			json := JsonParser->TextToElement(settings);
+			if(<>AiJs->IsObject(json)) {
+				return settings;
+			};
+			headers := AiJs->Child(json, "headers");
+			if(<>AiJs->IsObject(headers)) {
+				return settings;
+			};
+
+			marked := AiJs->Object();
+			changed := false;
+			names := headers->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				value := headers->Get(name);
+				text := value->GetType() = JsonElement->JsonType->STRING ? value->GetString() : value->ToString();
+				if(text->Size() = 27 & Redactor->MarkSize(text, 0) = 27) {
+					marked->Insert(name, text);
+				}
+				else {
+					marked->Insert(name, Mark(MaskedString(text)));
+					changed := true;
+				};
+			};
+			if(<>changed) {
+				return settings;
+			};
+
+			again := AiJs->Object();
+			members := json->GetNames();
+			each(i : members) {
+				name := members->Get(i);
+				if(name->Equals("headers")) {
+					again->Insert(name, marked);
+				}
+				else {
+					again->Insert(name, json->Get(name));
+				};
+			};
+			return again->ToString();
 		}
 
 		# the settings of a model that names none: its provider alone. An earlier release wrote no settings
@@ -8066,8 +8166,8 @@ if(log->GetMismatch() <> Nil) {
 				now := @settings ?? "none";
 				unnamed := @settings_alone & <>event->Has("settings");
 				if(<>unnamed & <>SameSettings(recorded, now)) {
-					# a log of an earlier build may hold an address as it was given
-					recorded := Web.HTTP.WebCommon->MaskedUrls(recorded, Nil);
+					# a log of an earlier build may hold an address and header values as they were given
+					recorded := HeadersMarked(Web.HTTP.WebCommon->MaskedUrls(recorded, Nil));
 					Fail("model call {$call}: the model or its settings differ from the recording; recorded {$recorded}, now {$now}");
 					return Nil;
 				};
@@ -8128,7 +8228,7 @@ if(log->GetMismatch() <> Nil) {
 				now := @settings ?? "none";
 				unnamed := @settings_alone & <>event->Has("settings");
 				if(<>unnamed & <>SameSettings(recorded, now)) {
-					recorded := Web.HTTP.WebCommon->MaskedUrls(recorded, Nil);
+					recorded := HeadersMarked(Web.HTTP.WebCommon->MaskedUrls(recorded, Nil));
 					Fail("model call {$call}: the model or its settings differ from the recording; recorded {$recorded}, now {$now}");
 					return Nil;
 				};
@@ -8144,9 +8244,10 @@ if(log->GetMismatch() <> Nil) {
 			if(recorded->Equals(now)) {
 				return true;
 			};
-			# a log of an earlier build holds the address as it was given; now it is written with its secrets struck.
-			# What follows goes by the struck one, so a log that is early in both ways replays
-			recorded := Web.HTTP.WebCommon->MaskedUrls(recorded, Nil);
+			# a log of an earlier build holds the address and the header values as they were given; now the address is
+			# written with its secrets struck and each value as its mark. What follows goes by those, so a log that is
+			# early in several ways replays
+			recorded := HeadersMarked(Web.HTTP.WebCommon->MaskedUrls(recorded, Nil));
 			if(recorded->Equals(now)) {
 				return true;
 			};
