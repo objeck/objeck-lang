@@ -696,7 +696,7 @@ class Session {
     return @live;
   }
 
-  method : public : GetBackendName() ~ String {
+  method : public : GetModelName() ~ String {
     if(@live) {
       return "{$@provider} / {$@model}";
     };

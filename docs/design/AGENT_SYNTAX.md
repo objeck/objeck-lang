@@ -12,7 +12,7 @@ a program that does not use a feature compiles to a byte-identical `.obe`.
   `AgentCancel`, `AgentTraceBuffer`, `ScriptedModel`, `AgentSchema`) and `lib_src/llm_util.obs`
   (`JsonSchema`, `StructuredCall`, `PromptTemplate`, `PromptVars`, `PromptBuilder`, `TokenEstimator`,
   `JsonRepair`). `StructuredCall->New(chat : ChatFn, schema : JsonElement)` validates and repairs; there is
-  no Agent-level `Ask`, so lowering targets `StructuredCall` over a `ChatFn` adapter for the backend.
+  no Agent-level `Ask`, so lowering targets `StructuredCall` over a `ChatFn` adapter for the model.
 * Reflection cannot list record fields, enum values, parameter names or doc comments
   (MCP_FIRST_CLASS.md 3(b)); schema derivation therefore must happen in the compiler.
 * `{$ expr }` string interpolation is already in `parser.cpp` (~1725-1760); `PromptTemplate` uses `{{name}}`.
@@ -33,7 +33,7 @@ the same. After the class body the parser writes, as source text parsed by the s
 * `Weather->FromJson(json) ~ Weather`: validates with `API.LlmUtil.JsonSchema->Check`, raises an `Error` naming the
   field, then `New()` and `JsonFill`;
 * `Weather->Ask(agent, prompt) ~ Weather` when the file has `use API.AgentJson;`: `API.AgentJson.AgentAsk->Value`
-  (StructuredCall over the agent's backend, repair on, two retries, `Error` on failure) then `FromJson`.
+  (StructuredCall over the agent's model, repair on, two retries, `Error` on failure) then `FromJson`.
 
 The derivation is the one `@tool` parameters use (`McpAnalyze`, one new kind `MK_JSONCLS`, and the record-field walk
 factored into `McpAnalyzeFields`), so a json class is also a valid `@tool` parameter and the schemas cannot drift.
@@ -42,7 +42,7 @@ Decisions: no call-site type argument (`)<Weather>` collides with class type arg
 declared above or below it, or in another file (the members are derived once every file is read, as `@tool`
 functions are; a class that holds itself is refused by name); an optional field is
 `anyOf [T, null]` because models write null for what they do not know; the class needs a `New()` with no parameters
-(or none declared); `Ask` goes straight to the backend, so an `AgentScope` does not count it (a limitation).
+(or none declared); `Ask` goes straight to the model, so an `AgentScope` does not count it (a limitation).
 A class without `: json` is not touched (byte-identical `.obe`, checked over the regression and deploy corpus).
 
 Superseded notes of the first draft: the `class : json Name` position and the `Ask`-as-`)<T>` form.
@@ -142,7 +142,7 @@ model is visible at the hole; format specifiers; a hole for a list (use `{$...}`
 
 ```
 agent Helper(script : Vector<AiReply>, remote : McpClient) {
-  backend : ScriptedModel->New(script);
+  model : ScriptedModel->New(script);
   instructions : "Answer in one sentence.";
   tools : Tools, AgentTools->Calculator();
   mcp : remote;
@@ -163,7 +163,7 @@ are written.
 
 | Setting | Value | Lowers to |
 |---|---|---|
-| `backend : e;` (required) | a `AiModel`: `AnthropicModel->New(model, Nil)`, `OpenAIChatModel`, `GeminiModel`, `OllamaModel`, `ScriptedModel` | `Agent->New(e, registry)` |
+| `model : e;` (required) | a `AiModel`: `AnthropicModel->New(model, Nil)`, `OpenAIChatModel`, `GeminiModel`, `OllamaModel`, `ScriptedModel` | `Agent->New(e, registry)` |
 | `instructions : e;` | a `String` (the system prompt) | `SetSystem(e)` |
 | `tools : a, b, ...;` | each entry is a class name (every `@tool` function of the class, with the schema the MCP stack derives) or an expression of type `AgentTool` | `Class->McpTools(service)` + `McpAgentTools->AddAll`, or `registry->Add(e)` |
 | `mcp : c, ...;` | `McpClient` expressions: every tool of each server | `McpAgentTools->AddAll(registry, c)` |
@@ -175,7 +175,7 @@ are written.
 
 * **A factory, not a subclass.** `Helper->Build(...)` returns a plain `Agent`, so everything that takes an
   `Agent` (`AgentScope`, `X->Ask` of a `class X : json`, `SetApprover`, ...) works with it and nothing about
-  `Agent` had to change. A subclass would need `Parent(backend, registry)` as the first statement of `New`,
+  `Agent` had to change. A subclass would need `Parent(model, registry)` as the first statement of `New`,
   before the settings written above it could be evaluated in order.
 * **Every setting is an expression, no magic words.** The first draft had `trace : buffer` and
   `budget : steps 8`. A bare word that is sometimes a keyword and sometimes a parameter name cannot be told
@@ -195,11 +195,11 @@ are written.
   limited by both its `budget` and the scope; the smaller limit wins (tested).
 
 **Compile-time checks, each at the line and column of the setting or entry:** an unknown setting or limit name
-(the valid ones are listed), a setting given twice, no `backend`, an empty list, a missing `;` or `:`, an
+(the valid ones are listed), a setting given twice, no `model`, an empty list, a missing `;` or `:`, an
 empty budget, `Class->Function` as a tool, a class of the program with no
 `@tool` function (checked when every file has been parsed, so the class may be declared later or in another
 file), and, from the analyzer at the position of the user's own text, a value of the wrong type
-(`backend : "text"`), an undefined name or class, a parameter of an unknown type. At run time `Build` raises an
+(`model : "text"`), an undefined name or class, a parameter of an unknown type. At run time `Build` raises an
 error for a tool or MCP server that is `Nil`, and for a server whose tools cannot be listed.
 
 **Lowering** (parser, `ParseAgent`). The declaration is skimmed once for its shape, then written as the class
@@ -226,14 +226,14 @@ read by a second scanner over the original characters, started at the piece's ow
 (`Parser::agent_splices`, null except while a declaration is being parsed: one pointer test each in
 `ParseSimpleExpression`, `ParseStatement` and `ParseDecelerationList`). The names the compiler declares for the
 values (`agent$b`, ...; a `$` inside a name, which no program can write, so a parameter of the agent called `agent__b` is an ordinary name, and which a string interpolation cannot read either) and the class names of `tools` are placed the same way, at the value they belong to.
-So an error inside `backend : ...` is reported exactly where the user wrote it, and the expression is parsed
+So an error inside `model : ...` is reported exactly where the user wrote it, and the expression is parsed
 inside `Build`, where lambdas and parameters mean what they should. `class` and `agent` have the same length,
 so the class name also keeps its column.
 The library classes the written code calls are marked as classes, so an agent's parameter may have the name of one (`Runtime`, `Error`).
 
 **Contextual keywords.** `agent` is special only as the first word of a declaration at class level, followed
 by a name and `(` or `{`; an identifier there was a syntax error before. The setting and limit names
-(`backend`, `budget`, `steps`, ...) are compared as text inside the block only and are reserved nowhere.
+(`model`, `budget`, `steps`, ...) are compared as text inside the block only and are reserved nowhere.
 `agent`, `budget`, `tools`, `trace` ... as variables, parameters, methods and classes compile as before (tested).
 
 **Needs** `-lib agent,ai_api,json,net,cipher,misc` (+ `gen_collect`), and `mcp,net_server,mcp_agent` when `tools`
@@ -241,7 +241,7 @@ names a class or `mcp` is used. The declaration's own file needs no `use` for it
 library classes in full); the user's expressions resolve names with the file's `use` lines as anywhere else.
 
 **Not done, on purpose:** one function as a tool (above); `model : "..."` shorthand choosing a provider from a
-model name (the mapping would live in the compiler and age badly; `backend` names the model in one expression);
+model name (the mapping would live in the compiler and age badly; `model` names the model in one expression);
 approval rules, cancel tokens and observers as settings (they are set on the `Agent` that `Build` returns).
 
 ## 4. Scoped limits (IMPLEMENTED as a library, no syntax)

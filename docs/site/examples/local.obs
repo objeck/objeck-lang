@@ -5,19 +5,19 @@ class Local {
     registry := ToolRegistry->New();
     registry->Add(AgentTools->Calculator());
 
-    backend : AiModel;
+    model : AiModel;
     if(args->Size() > 0 & args[0]->Equals("ollama")) {
       # a local model: http://localhost:11434, no key, nothing leaves the machine
-      backend := OllamaModel->New("llama3.2");
+      model := OllamaModel->New("llama3.2");
     }
     else {
       script := Vector->New()<AiReply>;
       script->AddBack(AiReply->Ask("c1", "calculator", "{\"expression\":\"17 * 23\"}"));
       script->AddBack(AiReply->Say("17 * 23 is 391."));
-      backend := ScriptedModel->New(script);
+      model := ScriptedModel->New(script);
     };
 
-    agent := Agent->New(backend, registry);
+    agent := Agent->New(model, registry);
     agent->SetBudget(AgentBudget->New()->SetMaxSteps(4));
     result := agent->Run("What is 17 * 23?");
     "{$result->GetText()} ({$result->GetStopReason()}, {$result->GetToolCallCount()} tool call)"->PrintLine();

@@ -706,6 +706,10 @@ class AgentControlTest {
     agent->Run("go");
     Check("a plain run's events, in order", Same(buffer->Kinds(), "run_start,model_start,model_end,tool_start,tool_end,model_start,model_end,run_end"));
 
+    started := buffer->First("run_start");
+    Check("run_start names the provider, under that name and no longer as 'backend'", started <> Nil & started->Get("provider") <> Nil
+      & started->Get("provider")->Size() > 0 & started->Get("backend") = Nil & <>started->ToJson()->ToString()->Has("backend"));
+
     first := buffer->First("tool_start");
     Check("tool_start names the tool and its mode", Same(first->Get("tool"), "fast") & Same(first->Get("mode"), "in_thread") & first->GetStep() = 0);
     done := buffer->First("tool_end");

@@ -17,7 +17,7 @@
   "agent": {
    "deps": ["net", "json", "cipher", "misc", "ai_api"],
    "bundles": {
-    "API.Agent": ["Agent", "AgentApprover", "AgentBudget", "AgentCancel", "AgentCancelableHandler", "AgentEvent", "AgentObserver", "AgentPrices", "AgentResult", "AgentSchema", "AgentScope", "AgentStep", "AgentTape", "AgentTool", "AgentToolHandler", "AgentToolResult", "AgentTools", "AgentTraceBuffer", "AgentTraceSink", "ToolRegistry"]
+    "API.Agent": ["Agent", "AgentApprover", "AgentBudget", "AgentCancel", "AgentCancelableHandler", "AgentEvent", "AgentObserver", "AgentPrices", "AgentResult", "AgentSchema", "AgentScope", "AgentStep", "AgentTool", "AgentToolHandler", "AgentToolResult", "AgentTools", "AgentTraceBuffer", "AgentTraceSink", "ToolRegistry"]
    }
   },
   "agent_json": {
@@ -35,7 +35,7 @@
   "ai_api": {
    "deps": ["net", "json", "cipher", "misc"],
    "bundles": {
-    "API.AI": ["AiConversation", "AiEndpoint", "AiMessage", "AiModel", "AiReply", "AiRequest", "AiResult", "AiStatus", "AiToolCall", "AiToolSpec", "AnthropicModel", "GeminiModel", "OllamaModel", "OpenAIChatModel", "Redactor", "ScriptedModel"]
+    "API.AI": ["AiConversation", "AiEndpoint", "AiLog", "AiMessage", "AiModel", "AiReply", "AiRequest", "AiResult", "AiStatus", "AiToolCall", "AiToolSpec", "AnthropicModel", "GeminiModel", "OllamaModel", "OpenAIChatModel", "Redactor", "ScriptedModel"]
    }
   },
   "ai_hub": {

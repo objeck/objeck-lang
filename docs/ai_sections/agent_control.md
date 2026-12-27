@@ -40,12 +40,12 @@ tool := AgentTool->New("crawl", "Crawls", schema, Crawl->New());
 
 ### What a blocked model call does
 
-A cancel is seen between model calls. To also cut a call that is blocked inside the backend there are two routes.
+A cancel is seen between model calls. To also cut a call that is blocked inside the model there are two routes.
 
-1. **A deadline-aware backend.** Every `AiModel` has `SetDeadlineMs` and `GetDeadlineMs`. Before every model call the loop tells the backend how long it may take, the smaller of the budget's per-call limit and the time left to the run's deadline, and a backend that reads it returns by itself (a failed reply of kind `TIMEOUT`) when the time passes. The loop then reports `deadline`, not `error`. `ScriptedModel` does, with `SetDelayMs` to make a call slow for tests. The four provider backends do not read it yet: the HTTP clients have only a per-read timeout (`AiEndpoint->SetTimeoutMs`), and a total-deadline setter for them is being added separately. When it lands, each adapter passes the milliseconds to that setter; until then a provider call can be interrupted only by the second route.
-2. **`agent->SetBoundedModelCalls(true)`.** The call runs on a worker thread and the loop waits for it at most the budget's limit, and returns at a cancellation or the run's deadline. The call is then abandoned (see below) and its late reply is dropped. A reply that is already there when the loop looks is dropped as well if the token was cancelled or the deadline passed meanwhile, however quick the call was: after a cancel this route hands back no reply. It works with any backend.
+1. **A deadline-aware model.** Every `AiModel` has `SetDeadlineMs` and `GetDeadlineMs`. Before every model call the loop tells the model how long it may take, the smaller of the budget's per-call limit and the time left to the run's deadline, and a model that reads it returns by itself (a failed reply of kind `TIMEOUT`) when the time passes. The loop then reports `deadline`, not `error`. `ScriptedModel` does, with `SetDelayMs` to make a call slow for tests. The four provider models do not read it yet: the HTTP clients have only a per-read timeout (`AiEndpoint->SetTimeoutMs`), and a total-deadline setter for them is being added separately. When it lands, each adapter passes the milliseconds to that setter; until then a provider call can be interrupted only by the second route.
+2. **`agent->SetBoundedModelCalls(true)`.** The call runs on a worker thread and the loop waits for it at most the budget's limit, and returns at a cancellation or the run's deadline. The call is then abandoned (see below) and its late reply is dropped. A reply that is already there when the loop looks is dropped as well if the token was cancelled or the deadline passed meanwhile, however quick the call was: after a cancel this route hands back no reply. It works with any model.
 
-With neither route the loop is inside the backend until the call returns, and what happens next depends on the reply. A reply that asks for tools is not acted on: the cancel or the deadline is seen before the first call, the calls are answered as `skipped` and the run ends `cancelled` or `deadline`. A final answer is kept and the run ends `completed`, even though the cancel or the deadline arrived while the model was writing it: the work is done and paid for, the same rule as for the token and cost limits below. A program that must not get an answer after its cancel uses one of the two routes; both hand back no reply at all.
+With neither route the loop is inside the model until the call returns, and what happens next depends on the reply. A reply that asks for tools is not acted on: the cancel or the deadline is seen before the first call, the calls are answered as `skipped` and the run ends `cancelled` or `deadline`. A final answer is kept and the run ends `completed`, even though the cancel or the deadline arrived while the model was writing it: the work is done and paid for, the same rule as for the token and cost limits below. A program that must not get an answer after its cancel uses one of the two routes; both hand back no reply at all.
 
 ### Budgets
 
@@ -56,7 +56,7 @@ With neither route the loop is inside the backend until the call returns, and wh
 | `SetMaxSteps(n)` | `budget_steps` | before a model call, when `n` replies have been had |
 | `SetMaxModelCalls(n)` | `budget_model_calls` | before a model call (retries count) |
 | `SetMaxToolCalls(n)` | `budget_tool_calls` | before each tool call; the call over the limit is `skipped`. A skipped call is in the transcript (`GetToolCallCount` counts it) but is not a tool call for this limit |
-| `SetMaxTokens(n)` | `budget_tokens` | after each reply, from the tokens the backend reports |
+| `SetMaxTokens(n)` | `budget_tokens` | after each reply, from the tokens the model reports |
 | `SetMaxCost(x)` with `SetPrice(in, out)` or `SetPrices(table, model)` | `budget_cost` | after each reply; prices are currency per million tokens |
 | `SetMaxWallMs(ms)` | `deadline` | everywhere the loop waits: before steps and tool calls, during a model call, during a tool in a worker or a child |
 | `SetModelCallMs(ms)` | an `error` (or a retry) | one model call's own limit |
@@ -67,7 +67,7 @@ budget := AgentBudget->New()->SetMaxWallMs(60000)->SetMaxToolCalls(20)->SetMaxCo
 agent->SetBudget(budget);
 ```
 
-Budgets compose with the cancel token: whichever fires first decides the stop reason. Tokens and cost count only what the backend reports; a backend that reports none never trips them. A reply that pushes the run over its token or cost limit and asks for tools ends the run before those tools run; a final answer is kept (`completed`), because the work is done and discarding it would waste what was paid for. `SetModelRetries(n, delay_ms)` retries a failed model call; each retry is a model call for the budget, and a cancellation cuts the wait short.
+Budgets compose with the cancel token: whichever fires first decides the stop reason. Tokens and cost count only what the model reports; a model that reports none never trips them. A reply that pushes the run over its token or cost limit and asks for tools ends the run before those tools run; a final answer is kept (`completed`), because the work is done and discarding it would waste what was paid for. `SetModelRetries(n, delay_ms)` retries a failed model call; each retry is a model call for the budget, and a cancellation cuts the wait short.
 
 ### Stop reasons
 
@@ -80,7 +80,7 @@ Budgets compose with the cancel token: whichever fires first decides the stop re
 | `deadline` | the wall-clock budget passed |
 | `budget_steps` | the step limit: the budget's, or `SetMaxSteps` (whose `GetStatus()` is still `max_steps`) |
 | `budget_model_calls`, `budget_tool_calls`, `budget_tokens`, `budget_cost` | the matching budget |
-| `error` | the backend failed (retries included), or the reply was cut off or filtered |
+| `error` | the model failed (retries included), or the reply was cut off or filtered |
 
 `GetStatus()` returns the same word for the new reasons, so `IsCompleted()` is true only for `completed`. `GetModelCalls()`, `GetElapsedMs()`, `GetTotalTokens()` and `GetCost()` say what the run used, and `ToJson()` carries `stop_reason`.
 
@@ -93,7 +93,7 @@ Budgets compose with the cancel token: whichever fires first decides the stop re
 
 Set the default with `agent->SetToolMode(mode)` and a tool's own with `tool->SetMode(mode)`. The limit is the tool's `SetTimeout` or the agent's `SetToolTimeout`.
 
-**An abandoned worker is a leak.** A thread cannot be killed. A `BOUNDED_THREAD` handler that never returns keeps its thread, and whatever it holds, until the process exits. A worker that does return is joined, so it leaves nothing behind: at once when the loop was still waiting for it, and for an abandoned worker that finishes later, within about a tenth of a second of finishing, whether or not an agent ever runs again: the workers still running are kept by the library, not by the agent that started them, and the library has a small thread of its own that joins each one when it has finished and ends when none is left (the agents also join what has finished when they start a worker or end a run). That thread runs none of your code, and it does not hold a program open: when `Main` returns while a worker is still running, the program ends when the worker's thread does, as before, and at most a tenth of a second later. One finished thread, the reaper's own last one, stays until the next worker is abandoned. That holds too when the wait ends in an error, a trace sink or an observer that raises on the `halt` event of a cancel: the error goes on to the caller and the worker is kept to be joined like any other. A worker whose thread only starts after the loop gave up on the call does not run the handler at all: it claims the call's result slot first, and a slot that was abandoned is not claimed. One that had begun still enters the scope the run was under, with the limits and the cancel token that scope had when the worker was made, even when the scope has been left since. What the mode guarantees is that the run does not wait for it and that nothing it does later reaches the transcript: each call has its own result slot, and an abandoned worker's write to it is dropped. A handler that touches shared state still touches it; hand such a tool a token (`AgentCancelableHandler`). The model-call worker gets a copy of the conversation, so a late backend cannot read a conversation the caller has moved on with.
+**An abandoned worker is a leak.** A thread cannot be killed. A `BOUNDED_THREAD` handler that never returns keeps its thread, and whatever it holds, until the process exits. A worker that does return is joined, so it leaves nothing behind: at once when the loop was still waiting for it, and for an abandoned worker that finishes later, within about a tenth of a second of finishing, whether or not an agent ever runs again: the workers still running are kept by the library, not by the agent that started them, and the library has a small thread of its own that joins each one when it has finished and ends when none is left (the agents also join what has finished when they start a worker or end a run). That thread runs none of your code, and it does not hold a program open: when `Main` returns while a worker is still running, the program ends when the worker's thread does, as before, and at most a tenth of a second later. One finished thread, the reaper's own last one, stays until the next worker is abandoned. That holds too when the wait ends in an error, a trace sink or an observer that raises on the `halt` event of a cancel: the error goes on to the caller and the worker is kept to be joined like any other. A worker whose thread only starts after the loop gave up on the call does not run the handler at all: it claims the call's result slot first, and a slot that was abandoned is not claimed. One that had begun still enters the scope the run was under, with the limits and the cancel token that scope had when the worker was made, even when the scope has been left since. What the mode guarantees is that the run does not wait for it and that nothing it does later reaches the transcript: each call has its own result slot, and an abandoned worker's write to it is dropped. A handler that touches shared state still touches it; hand such a tool a token (`AgentCancelableHandler`). The model-call worker gets a copy of the conversation, so a late model cannot read a conversation the caller has moved on with.
 
 ### Trace
 
@@ -101,7 +101,7 @@ Set the default with `agent->SetToolMode(mode)` and a tool's own with `tool->Set
 
 | Event | Fields |
 |---|---|
-| `run_start` | backend, max_steps, tool_mode |
+| `run_start` | provider, max_steps, tool_mode |
 | `budget_check` (only with a budget) | steps, model_calls, tool_calls, tokens, cost, elapsed_ms, exhausted |
 | `model_start` | attempt, limit_ms, bounded |
 | `model_end` | ok, ms, input_tokens, output_tokens, tool_calls, or error |
@@ -122,7 +122,7 @@ agent->SetTrace(AgentTraceBuffer->New());
 A bounded, cancellable, traced agent:
 
 ```ruby
-agent := Agent->New(backend, registry);
+agent := Agent->New(model, registry);
 agent->SetCancel(cancel);
 agent->SetBudget(AgentBudget->New()->SetMaxWallMs(120000)->SetMaxToolCalls(30)->SetMaxTokens(200000));
 agent->SetToolMode(AgentTool->Mode->BOUNDED_THREAD);
@@ -170,4 +170,4 @@ outside the block: no scope (true)
 
 The behavior is tested in `programs/regression/agent_control_test.obs` on a scripted model, with no key and no network: cancellation before the first step, between steps and calls, and during a slow model call; each budget and its stop reason; a hung tool in `BOUNDED_THREAD` with a bounded wait and an abandoned worker that finishes later without touching the transcript; the trace events and key redaction; retries; a final answer that arrives after a cancel or the deadline; a cancel while an approver is deciding; an observer and an approver that raise; and bounded calls whose workers are joined. `agent_scope_test.obs` covers the scope, including a child on its parent's thread, a run inside a run, skipped calls, a parent entered inside its child, a child inside a scope that is not its parent and a child whose parent is not entered. `agent_scope_threads_test.obs` runs eight threads under children of one parent and checks that its step and tool call limits are never passed, and registers keys with `Redactor` from eight threads at once.
 
-What is not covered: the provider backends' own deadline (pending the HTTP total-deadline setter, see above), and a fault that kills a thread outside any `try`, which still ends the whole process. There is no process-isolated tool mode yet (`AgentTool->Mode` is only `IN_THREAD` or `BOUNDED_THREAD`), so a program that must survive such a fault can run with `--thread-faults=isolate`, or put the tool behind its own process.
+What is not covered: the provider models' own deadline (pending the HTTP total-deadline setter, see above), and a fault that kills a thread outside any `try`, which still ends the whole process. There is no process-isolated tool mode yet (`AgentTool->Mode` is only `IN_THREAD` or `BOUNDED_THREAD`), so a program that must survive such a fault can run with `--thread-faults=isolate`, or put the tool behind its own process.

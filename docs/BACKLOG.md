@@ -69,12 +69,19 @@ goes on. Remove an entry in the change that fixes it.
 | A short gateway key that is also a word of the protocol, such as `filter`, is struck from the answer before it is parsed | A field of the reply (a stop reason, a type) can read `[redacted]`, and the reply fails or loses a value | Use a key that is no protocol word |
 | `ParseBody`, which is public, does not take keys out of what it reads; only a reply that came through `Generate` is cleaned | A key in a body a program parses itself stays in the text | Pass the text through `Redactor->Scrub` |
 | A query on an endpoint's base address lands before the path the model adds (`.../v1?x=1/chat/completions`) | The server gets a wrong path | Put nothing after the path of a base address; use `AddHeader` |
-| A credential in the fragment of an endpoint's address (`#token=...`) is not held to the rule for a key over `http`, and is not struck from what the server answers | It can be sent in clear and can show in a reply | Give the credential with `SetKey` or `AddHeader` |
 | A quote character inside a secret of an address can leave part of it in a replay's mismatch message | Part of the secret in an error text | Percent-encode it, or give the credential with `AddHeader` |
 | An endpoint written `user:pass@host`, or `[::1]:port`, is not understood by the `Url` class | The request goes nowhere or to a wrong host | Use a header for the credential; use `127.0.0.1` or `localhost` |
-| A tape made before 2026.12.1 with a key in the endpoint URL fails strict replay | The run stops with `replay_mismatch` | Record the tape again |
+| One `AiLog` serves one agent run at a time: a model call made directly on the log from another thread while the run is on, or still out when a run starts, is refused, not queued | That call fails with a CONFIG error; one that was already out has been sent, and its answer is dropped | Give the model a log of its own, or wait for the run |
+| With `SetUnordered(true)` an agent's run still takes the next unused events in recorded order | A run replayed before a direct call that was recorded before it stops with `replay_mismatch` | Replay the earlier direct calls first, or give the agent a log of its own |
+| A secret in a URL that is part of a prompt or a reply's text is logged as written; only a model's own address is struck | The secret is in the log file | Register it with `Redactor->Add` before the call |
+| A percent-decoded echo of a secret of an address (`a%2Fb` sent back as `a/b`) is not struck | The decoded secret can stay in a reply or a log | Register the decoded form with `Redactor->Add` |
+| A version 2 tape whose address secret ends in punctuation (`.`, `,`, `)`, `]` and the like) fails strict replay | The run stops with `replay_mismatch` | Record again, or `SetCheckSettings(false)` |
 | A provider header value with a stray space, such as `Bearer key `, stops the environment key and is then dropped | The call goes out without a key and is refused | Trim the value |
 | `HTTPS://` in capitals passes the key check but is not sent | The call fails | Write `https://` in lower case |
+| A version 2 tape whose address secret was already recorded as `[redacted]]` fails strict replay | The run stops with `replay_mismatch` | Record the tape again |
+| A `Save` by hand at the same moment as an auto-save to the same file can write the older of the two | The last event can be missing from the file | Save again, or use one of the two |
+| Endpoint headers that are not credentials are recorded in a log's settings, though the design says headers are never written | A secret in a header with an ordinary name is in the log | Name the header so it reads as a credential, such as `X-Tenant-Token` |
+| The test that re-saves an old tape accepts any reply text | Nothing visible | |
 
 ## Generic cast check tests
 
@@ -87,10 +94,14 @@ goes on. Remove an entry in the change that fixes it.
 
 | Issue | Effect | Workaround |
 |---|---|---|
-| `ModelStore` does not hold external weights with unusual names (say `weights.bin`) to the lock | A changed file in the cache could change answers | Lock every weight file |
 | A junction at a cached repository's `snapshots` folder is followed by repair | Repairs the cache where the link points |  |
 | `ModelCache.Remove` can stop halfway on a read-only subfolder | Returns false with the model partly removed | Make the folder writable, remove again |
-| `ModelCache.Remove` checks file names, not contents, and not which commit the manifest names | A hand-edited cached file is removed with the model | Keep edits outside the cache |
+| `ModelCache.Remove` checks file names, not contents | A hand-edited cached file is removed with the model | Keep edits outside the cache |
+| `ModelStore` finds a graph's external weights only where the graph writes the key `location` before its value | Weights of a graph that writes the value first are not checked against the lock | Lock the weight files in the same variant as the graph |
+| Graph metadata with the key `location` is read as an external weight file | A valid graph is refused, naming a file that is not there | Rename the metadata key |
+| External weight file names are matched ignoring case on every platform | On Linux a file that differs only in case counts as the graph's | Keep one spelling |
+| An ORT-format graph (`.ort`) is not read for external weight files | Such weights are not checked against the lock | Lock them in the same variant as the graph |
 | A lock entry with the right hash but a wrong size leaves the download cached | Only after editing the lock by hand | Correct the size |
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
+| `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |

@@ -277,6 +277,13 @@ bundle API.AI {
 		@output_tokens : Int;
 		@raw : JsonElement;
 		@elapsed_ms : Int;
+		@served : String;
+		@id : String;
+		@fingerprint : String;
+		@endpoint : String;
+		@requested : String;
+		@request_body : String;
+		@response_body : String;
 
 		#~
 		Constructor
@@ -407,6 +414,15 @@ bundle API.AI {
 			each(i : secrets) {
 				secret := secrets->Get(i);
 				@text := Web.HTTP.WebCommon->Without(@text, secret);
+				if(@served <> Nil) {
+					@served := Web.HTTP.WebCommon->Without(@served, secret);
+				};
+				if(@id <> Nil) {
+					@id := Web.HTTP.WebCommon->Without(@id, secret);
+				};
+				if(@fingerprint <> Nil) {
+					@fingerprint := Web.HTTP.WebCommon->Without(@fingerprint, secret);
+				};
 				each(j : @calls) {
 					call := @calls->Get(j);
 					arguments := call->GetArguments();
@@ -422,7 +438,7 @@ bundle API.AI {
 		}
 
 		#~
-		The provider's own form of the reply, kept so a backend can send it back exactly (Gemini needs
+		The provider's own form of the reply, kept so a model can send it back exactly (Gemini needs
 		its thought signatures returned)
 		@param raw provider payload
 		~#
@@ -451,6 +467,92 @@ bundle API.AI {
 		~#
 		method : public : SetElapsedMs(elapsed_ms : Int) ~ Nil {
 			@elapsed_ms := elapsed_ms < 0 ? 0 : elapsed_ms;
+		}
+
+		#~
+		Gets the model that answered, as the provider names it in the reply: often a dated version of the
+		one that was asked for
+		@return the name, or Nil when the provider gave none or the call failed before an answer was read
+		~#
+		method : public : GetModel() ~ String {
+			return @served;
+		}
+
+		#~
+		Gets the id the provider gave the reply
+		@return the id, or Nil when the provider gives none (Ollama)
+		~#
+		method : public : GetId() ~ String {
+			return @id;
+		}
+
+		#~
+		Gets the fingerprint of the configuration that answered (OpenAI's system_fingerprint)
+		@return the fingerprint, or Nil when the provider gives none
+		~#
+		method : public : GetFingerprint() ~ String {
+			return @fingerprint;
+		}
+
+		#~
+		Gets the model that was asked for
+		@return the name the request went out with, or Nil for a reply that did not come from one of this library's models
+		~#
+		method : public : GetRequestedModel() ~ String {
+			return @requested;
+		}
+
+		#~
+		Gets the address the request went to, without its secrets (the user and password before the host
+		and the value of a parameter that holds a key)
+		@return the address, or Nil for a reply that did not come from one of this library's models
+		~#
+		method : public : GetEndpoint() ~ String {
+			return @endpoint;
+		}
+
+		#~
+		Gets the request as it went over the wire. It is kept only for a call that is recorded: the model
+		has a log (AiModel->SetLog) or an agent with one made the call. No header is part of it.
+		@return the JSON text of the request body, or Nil when it was not kept
+		~#
+		method : public : GetRequestBody() ~ String {
+			return @request_body;
+		}
+
+		#~
+		Gets the answer as it came over the wire, with the key the request went out with taken out. It is
+		kept only for a call that is recorded, like the request.
+		@return the text of the answer's body, or Nil when it was not kept or no answer came
+		~#
+		method : public : GetResponseBody() ~ String {
+			return @response_body;
+		}
+
+		#~
+		Says which model answered. A model written outside this library may call it on the reply it returns.
+		@param model the model the provider names in the reply, or Nil
+		@param id the reply's id, or Nil
+		@param fingerprint the fingerprint of the configuration that answered, or Nil
+		~#
+		method : public : SetServed(model : String, id : String, fingerprint : String) ~ Nil {
+			@served := model;
+			@id := id;
+			@fingerprint := fingerprint;
+		}
+
+		#~
+		Says what went over the wire. A model written outside this library may call it on the reply it returns.
+		@param endpoint the address asked, which is kept without its secrets; or Nil
+		@param model the model asked for, or Nil
+		@param request the request body, or Nil to keep none
+		@param response the answer's body, or Nil to keep none
+		~#
+		method : public : SetWire(endpoint : String, model : String, request : String, response : String) ~ Nil {
+			@endpoint := endpoint = Nil ? Nil : Web.HTTP.WebCommon->MaskedUrl(endpoint, Nil);
+			@requested := model;
+			@request_body := request;
+			@response_body := response;
 		}
 	}
 
@@ -563,7 +665,7 @@ bundle API.AI {
 	}
 
 	#~
-	The conversation a backend turns into a request: an optional system prompt and the entries so far
+	The conversation a model turns into a request: an optional system prompt and the entries so far
 	~#
 	class AiConversation {
 		@system : String;
@@ -603,7 +705,7 @@ bundle API.AI {
 		#~
 		Adds the model's reply, with its tool calls
 		@param reply the reply
-		@param provider the backend that made it
+		@param provider the provider whose model made it
 		~#
 		method : public : AddAssistant(reply : AiReply, provider : String) ~ Nil {
 			entry := AiMessage->New("assistant", reply->GetText());
@@ -707,6 +809,7 @@ reply := model->Generate(request);
 	class AiRequest {
 		@conversation : AiConversation;
 		@tools : Vector<AiToolSpec>;
+		@recorder : AiLog;
 
 		#~
 		Constructor
@@ -755,6 +858,23 @@ reply := model->Generate(request);
 		method : public : GetTools() ~ Vector<AiToolSpec> {
 			return @tools;
 		}
+
+		#~
+		@hidden
+		~#
+		# the log the caller writes this call to itself (an agent's): the model then keeps what went over the wire
+		# on the reply, and does not write the call a second time
+		method : public : SetRecorder(recorder : AiLog) ~ AiRequest {
+			@recorder := recorder;
+			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetRecorder() ~ AiLog {
+			return @recorder;
+		}
 	}
 
 	#~
@@ -787,6 +907,9 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 			@url := url;
 			@headers := Vector->New()<String>;
 			@secrets := Vector->New()<String>;
+			# what the address holds that is secret is masked from here on: in a prompt that is recorded
+			# before the call goes out, and when the call is refused and never goes out
+			AiWire->Hold(url);
 			@retries := 3;
 		}
 
@@ -1072,6 +1195,7 @@ class Echo from AiModel {
 	class AiModel {
 		@endpoint : AiEndpoint;
 		@deadline_ms : Int;
+		@log : AiLog;
 
 		#~
 		Constructor
@@ -1110,11 +1234,77 @@ class Echo from AiModel {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "there is no request to send");
 			};
 
+			# a call of the program's own goes through the model's log. One an agent makes is written by the agent,
+			# to its log, with the tool calls around it
+			log := @log;
+			direct := false;
+			if(log <> Nil & request->GetRecorder() <> log) {
+				# 0: the call is part of an agent's run on this log, which writes it or stands for it;
+				# 1: a call of the program's own; 2: an agent's run has the log, on another thread
+				place := log->Place();
+				if(place = 2) {
+					return AiReply->Failed(AiStatus->Kind->CONFIG, "the model's log is in use by an agent's run on another thread, so this call can be neither replayed nor recorded and is not sent: give the model a log of its own, or wait for the run");
+				};
+				direct := place = 1;
+			};
+			asked : Vector<String>;
+			name : String;
+			settings : String;
+			if(direct) {
+				# what the model asks with is read before the call, which may change it
+				name := GetName();
+				settings := GetSettings();
+				if(log->IsReplaying()) {
+					return log->Replay(name, settings, request);
+				};
+				asked := log->Ask(request);
+			};
+
 			started := AiJs->Now();
 			reply := Exchange(request);
 			reply := reply ?? AiReply->Failed(AiStatus->Kind->PROTOCOL, "the model returned no reply");
 			reply->SetElapsedMs(AiJs->Now() - started);
+			if(direct) {
+				if(<>log->Answer(asked, name, settings, reply)) {
+					# the call went out, and an agent's run took the log before its answer came: the run's events
+					# are one sequence, which this call has no place in, and a call that is not recorded is not
+					# handed back as if it were
+					return AiReply->Failed(AiStatus->Kind->CONFIG, "the call was sent and answered, but an agent's run used the model's log on another thread meanwhile, so the call could not be recorded and its answer is not given: give the model a log of its own, or wait for the run");
+				};
+			};
 			return reply;
+		}
+
+		#~
+		Records the calls that follow in a log, or replays them from it (a log from AiLog->Load or one that
+		was rewound). A replay sends nothing and needs no key: Generate hands back the recorded reply, or a
+		failure of the kind CONFIG when the call is not the one recorded (AiLog->GetMismatch says where).
+		A recorded reply also keeps what went over the wire (AiReply->GetRequestBody, GetResponseBody).
+		Calls an agent makes on this model are written by the agent, to the log given to Agent->SetLog.
+		@param log the log, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetLog(log : AiLog) ~ AiModel {
+			@log := log;
+			return @self;
+		}
+
+		#~
+		Gets the log
+		@return the log set with SetLog, or Nil
+		~#
+		method : public : GetLog() ~ AiLog {
+			return @log;
+		}
+
+		#~
+		Says whether a call's request and answer are to be kept on its reply as they went over the wire:
+		the call is being recorded. A model written outside this library may ask, and call AiReply->SetWire.
+		@param request the request of the call
+		@return true when the model has a log or the caller records the call
+		~#
+		method : public : KeepsWire(request : AiRequest) ~ Bool {
+			return @log <> Nil | request->GetRecorder() <> Nil;
 		}
 
 		#~
@@ -1166,9 +1356,9 @@ class Echo from AiModel {
 
 	#~
 	Removes API keys from text before it is logged, shown or kept in an error. Keys are found by value
-	(every key a backend has used is registered, see Add for what is found of one) and by shape: sk-...,
+	(every key a model has used is registered, see Add for what is found of one) and by shape: sk-...,
 	AIza..., the token after Bearer, and the whole value of a header line named Authorization,
-	Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key or Api-Key, whatever its scheme. A tape (AgentTape)
+	Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key or Api-Key, whatever its scheme. A log (AiLog)
 	also takes out the whole value of a JSON member whose name says it holds a credential.
 	Add and Scrub may be called from any thread: the list of keys is never changed in place (Add puts a new
 	list in its place under a lock), so Scrub always reads a complete one. The lock is made on first use;
@@ -1419,7 +1609,7 @@ class Echo from AiModel {
 			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9');
 		}
 
-		# how long the mark is that starts here, or 0: "[REDACTED]", or the mark a tape writes,
+		# how long the mark is that starts here, or 0: "[REDACTED]", or the mark a log writes,
 		# "[REDACTED:" and 16 hexadecimal digits and "]"
 		#~
 		@hidden
@@ -2325,6 +2515,8 @@ model := ScriptedModel->New(script);
 		@kind : AiStatus->Kind;
 		@http_status : Int;
 		@attempts : Int;
+		@request_text : String;
+		@response_text : String;
 
 		#~
 		Constructor for a body that was read
@@ -2379,6 +2571,34 @@ model := ScriptedModel->New(script);
 			@http_status := http_status;
 			@attempts := attempts;
 			return @self;
+		}
+
+		#~
+		Keeps what went over the wire, for a call that is recorded
+		@param request the request body
+		@param response the answer's body, or Nil for none
+		@return self
+		~#
+		method : public : Wire(request : String, response : String) ~ AiOutcome {
+			@request_text := request;
+			@response_text := response;
+			return @self;
+		}
+
+		#~
+		Gets the request body that was kept
+		@return the text, or Nil
+		~#
+		method : public : GetRequestText() ~ String {
+			return @request_text;
+		}
+
+		#~
+		Gets the answer's body that was kept
+		@return the text, or Nil
+		~#
+		method : public : GetResponseText() ~ String {
+			return @response_text;
 		}
 
 		#~
@@ -2502,13 +2722,14 @@ model := ScriptedModel->New(script);
 		@param body the request body
 		@param who the server's name for error messages
 		@param key the key the request goes out with, or Nil; it is taken out of the answer, as are the endpoint's header credentials
+		@param keep true to keep the request and the answer as they went over the wire, for a call that is recorded
 		@return the outcome: the body of a successful answer, else an error for no response, a time limit, a failure status or a body that is not JSON
 		~#
 		# POST a JSON body; headers holds name, value, name, value, ...
 		# A 429 or a 503 that is not about billing is retried as often as the endpoint says (three times unless
 		# it is told otherwise), after 1, 2 and 4 seconds, as the HTTP clients do on their own. It is done here,
 		# with their retries off, so that it can be counted
-		function : Post(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String) ~ AiOutcome {
+		function : Post(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool) ~ AiOutcome {
 			plain := endpoint->IsPlain();
 			if(<>plain & <>endpoint->IsSecure()) {
 				return AiOutcome->New(AiStatus->Kind->CONFIG, "the address of {$who} must start with http:// or https://");
@@ -2525,7 +2746,8 @@ model := ScriptedModel->New(script);
 			limit : String;
 
 			response : Response;
-			data := body->ToString()->ToByteArray();
+			written := body->ToString();
+			data := written->ToByteArray();
 			address := Url->New(url);
 			most := endpoint->GetRetries();
 			timeout_ms := endpoint->GetTimeoutMs();
@@ -2598,10 +2820,69 @@ model := ScriptedModel->New(script);
 
 			status := response <> Nil ? response->GetCode() : 0;
 			# the transport gave up waiting: the connect, a read, or its deadline
+			outcome : AiOutcome;
 			if(status = 0 & limit <> Nil) {
-				return AiOutcome->New(AiStatus->Kind->TIMEOUT, "no response from {$who}: {$limit}")->Sent(0, retries + 1);
+				outcome := AiOutcome->New(AiStatus->Kind->TIMEOUT, "no response from {$who}: {$limit}")->Sent(0, retries + 1);
+			}
+			else {
+				outcome := Answer(response, who, sent)->Sent(status, retries + 1);
 			};
-			return Answer(response, who, sent)->Sent(status, retries + 1);
+			if(keep) {
+				each(i : sent) {
+					written := Web.HTTP.WebCommon->Without(written, sent->Get(i));
+				};
+				outcome->Wire(written, AnswerText(response, sent));
+			};
+			return outcome;
+		}
+
+		# the body of an answer as it is kept for a recording: its text with what the request went out with taken
+		# out, also where it is spelled with JSON's escapes. Nil for no answer and for bytes that are no text
+		function : private : AnswerText(response : Response, sent : Vector<String>) ~ String {
+			if(response = Nil) {
+				return Nil;
+			};
+			content := response->GetContent();
+			if(content = Nil) {
+				return Nil;
+			};
+			text := JsonParser->BytesToReplyText(content);
+			if(text = Nil) {
+				return Nil;
+			};
+			each(i : sent) {
+				text := Web.HTTP.WebCommon->Without(text, sent->Get(i));
+			};
+			return text;
+		}
+
+		#~
+		Notes on a reply which model answered and what went over the wire
+		@param reply the reply
+		@param outcome the outcome of the request
+		@param endpoint where the request went
+		@param model the model asked for
+		@param served the member of the answer that names the model that answered, or Nil
+		@param id the member that holds the answer's id, or Nil
+		@param fingerprint the member that holds the fingerprint, or Nil
+		@return the reply
+		~#
+		function : Stamp(reply : AiReply, outcome : AiOutcome, endpoint : AiEndpoint, model : String, served : String, id : String, fingerprint : String) ~ AiReply {
+			json := outcome->GetJson();
+			if(json <> Nil) {
+				reply->SetServed(Named(json, served), Named(json, id), Named(json, fingerprint));
+			};
+			reply->SetWire(endpoint->GetUrl(), model, outcome->GetRequestText(), outcome->GetResponseText());
+			return reply;
+		}
+
+		# a member that is a string that says something, or Nil
+		function : private : Named(json : JsonElement, name : String) ~ String {
+			if(name = Nil) {
+				return Nil;
+			};
+			elem := AiJs->Child(json, name);
+			return AiJs->IsName(elem) ? elem->GetString() : Nil;
 		}
 
 		# what a request goes out with that the answer must not hand back: the key and the endpoint's header credentials
@@ -2623,8 +2904,19 @@ model := ScriptedModel->New(script);
 			return sent;
 		}
 
+		#~
+		@hidden
+		~#
+		# registers what an address holds that is secret, so that it is masked wherever it is written
+		function : Hold(url : String) ~ Nil {
+			held := UrlSecrets(url);
+			each(i : held) {
+				Redactor->Add(held->Get(i));
+			};
+		}
+
 		# what an address holds that is secret, as Web.HTTP.WebCommon->MaskedUrl judges it: the user and password
-		# before the host, and the value of each parameter of the query that it strikes
+		# before the host, and the value of each parameter of the query or of the fragment that it strikes
 		function : private : UrlSecrets(url : String) ~ Vector<String> {
 			found := Vector->New()<String>;
 			if(url = Nil) {
@@ -2650,27 +2942,41 @@ model := ScriptedModel->New(script);
 				};
 			};
 
+			# the query ends where the fragment starts; a '?' after the '#' is part of the fragment
+			fragment := url->Find('#');
+			if(fragment < 0) {
+				fragment := url->Size();
+			};
 			query := url->Find('?');
-			if(query > -1) {
-				begin := query + 1;
-				for(i := begin; i <= url->Size(); i += 1;) {
-					if(i = url->Size() | url->Get(i) = '&' | url->Get(i) = ';' | url->Get(i) = '#') {
-						piece := url->SubString(begin, i - begin);
-						equals := piece->Find('=');
-						if(equals > -1 & equals + 1 < piece->Size()) {
-							shown := Web.HTTP.WebCommon->MaskedUrl("http://h/?{$piece}", Nil);
-							if(<>shown->EndsWith(piece)) {
-								found->AddBack(piece->SubString(equals + 1, piece->Size() - equals - 1));
-							};
-						};
-						begin := i + 1;
-						if(i < url->Size() & url->Get(i) = '#') {
-							break;
-						};
-					};
+			if(query > -1 & query < fragment) {
+				Held(url->SubString(query + 1, fragment - query - 1), found);
+			};
+			# a fragment is read as parameters when it has a '=', as MaskedUrl reads it (#token=...)
+			if(fragment + 1 < url->Size()) {
+				rest := url->SubString(fragment + 1, url->Size() - fragment - 1);
+				if(rest->Find('=') > -1) {
+					Held(rest, found);
 				};
 			};
 			return found;
+		}
+
+		# adds the value of each parameter (name=value, parted by '&' or ';') that MaskedUrl strikes
+		function : private : Held(parameters : String, found : Vector<String>) ~ Nil {
+			begin := 0;
+			for(i := 0; i <= parameters->Size(); i += 1;) {
+				if(i = parameters->Size() | parameters->Get(i) = '&' | parameters->Get(i) = ';') {
+					piece := parameters->SubString(begin, i - begin);
+					equals := piece->Find('=');
+					if(equals > -1 & equals + 1 < piece->Size()) {
+						shown := Web.HTTP.WebCommon->MaskedUrl("http://h/?{$piece}", Nil);
+						if(<>shown->EndsWith(piece)) {
+							found->AddBack(piece->SubString(equals + 1, piece->Size() - equals - 1));
+						};
+					};
+					begin := i + 1;
+				};
+			};
 		}
 
 		#~
@@ -3009,7 +3315,7 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
-		Gets the backend name
+		Gets the provider name
 		@return anthropic
 		~#
 		method : public : GetName() ~ String {
@@ -3230,9 +3536,9 @@ model := ScriptedModel->New(script);
 				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held two tool calls with one id");
 			};
 			raw := AiJs->Text(json, "stop_reason");
-			# a paused turn is a piece of an answer, to be sent back and continued, which this backend does not do
+			# a paused turn is a piece of an answer, to be sent back and continued, which this model does not do
 			if(AiJs->Same(raw, "pause_turn")) {
-				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the model paused its turn before finishing, and this backend does not continue a paused turn");
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the model paused its turn before finishing, and this model does not continue a paused turn");
 			};
 			if(calls->Size() = 0 & AiJs->Same(raw, "tool_use")) {
 				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response said it called a tool, and held no call");
@@ -3292,12 +3598,12 @@ model := ScriptedModel->New(script);
 			headers->AddBack("anthropic-version");
 			headers->AddBack("2023-06-01");
 
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/messages", headers, BuildBody(request), "the Anthropic API", key);
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/messages", headers, BuildBody(request), "the Anthropic API", key, KeepsWire(request));
 			if(<>outcome->IsOk()) {
-				return outcome->Failure();
+				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
 
-			reply := AiWire->Clean(ParseBody(outcome->GetJson()->ToString()), endpoint, key);
+			reply := AiWire->Clean(AiWire->Stamp(ParseBody(outcome->GetJson()->ToString()), outcome, endpoint, @model, "model", "id", Nil), endpoint, key);
 			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
 			return reply;
 		}
@@ -3371,7 +3677,7 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
-		Gets the backend name
+		Gets the provider name
 		@return openai
 		~#
 		method : public : GetName() ~ String {
@@ -3394,7 +3700,7 @@ model := ScriptedModel->New(script);
 			if(@has_temperature) {
 				settings->Insert("temperature", JsonElement->New(@temperature));
 			};
-			# always there, null when unset: a tape without it is from before it was recorded
+			# always there, null when unset: a log without it is from before it was recorded
 			if(@reasoning_effort <> Nil) {
 				settings->Insert("reasoning_effort", @reasoning_effort);
 			}
@@ -3667,12 +3973,12 @@ model := ScriptedModel->New(script);
 				headers->AddBack("Bearer {$key}");
 			};
 
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/chat/completions", headers, BuildBody(request), "the OpenAI API", key);
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/chat/completions", headers, BuildBody(request), "the OpenAI API", key, KeepsWire(request));
 			if(<>outcome->IsOk()) {
-				return outcome->Failure();
+				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
 
-			reply := AiWire->Clean(ParseBody(outcome->GetJson()->ToString()), endpoint, key);
+			reply := AiWire->Clean(AiWire->Stamp(ParseBody(outcome->GetJson()->ToString()), outcome, endpoint, @model, "model", "id", "system_fingerprint"), endpoint, key);
 			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
 			return reply;
 		}
@@ -3740,7 +4046,7 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
-		Gets the backend name
+		Gets the provider name
 		@return gemini
 		~#
 		method : public : GetName() ~ String {
@@ -4011,7 +4317,7 @@ model := ScriptedModel->New(script);
 		}
 
 		# whether the call under this id goes to Gemini with it. A kept reply goes back as it came, so the ids it gives are
-		# Gemini's and it knows no others. A turn rebuilt from another backend's reply has only the conversation's ids
+		# Gemini's and it knows no others. A turn rebuilt from another provider's reply has only the conversation's ids
 		method : Knows(asked : AiMessage, id : String) ~ Bool {
 			if(asked = Nil) {
 				return true;
@@ -4098,7 +4404,7 @@ model := ScriptedModel->New(script);
 						};
 						id := AiJs->Text(function_json, "id");
 						if(id = Nil | id->Size() = 0) {
-							# the provider numbers no calls: this backend does, so that what one agent
+							# the provider numbers no calls: this model does, so that what one agent
 							# is handed does not depend on what another one asked
 							do {
 								@made_ids += 1;
@@ -4214,12 +4520,12 @@ model := ScriptedModel->New(script);
 				headers->AddBack(key);
 			};
 
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/models/{$@model}:generateContent", headers, BuildBody(request), "the Gemini API", key);
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/models/{$@model}:generateContent", headers, BuildBody(request), "the Gemini API", key, KeepsWire(request));
 			if(<>outcome->IsOk()) {
-				return outcome->Failure();
+				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
 
-			reply := AiWire->Clean(ParseBody(outcome->GetJson()->ToString()), endpoint, key);
+			reply := AiWire->Clean(AiWire->Stamp(ParseBody(outcome->GetJson()->ToString()), outcome, endpoint, @model, "modelVersion", "responseId", Nil), endpoint, key);
 			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
 			return reply;
 		}
@@ -4385,7 +4691,7 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
-		Gets the backend name
+		Gets the provider name
 		@return ollama
 		~#
 		method : public : GetName() ~ String {
@@ -4575,7 +4881,7 @@ model := ScriptedModel->New(script);
 					if(<>AiJs->IsName(AiJs->Child(function_json, "name"))) {
 						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call whose name is missing or not text");
 					};
-					# this backend numbers the calls itself; an id or a type the server gives is still held to its kind
+					# this model numbers the calls itself; an id or a type the server gives is still held to its kind
 					if(<>AiJs->IsTextOrNone(AiJs->Child(made->Get(i), "id")) | <>AiJs->IsTextOrNone(AiJs->Child(function_json, "id"))
 							| <>AiJs->IsFunctionType(AiJs->Child(made->Get(i), "type"))) {
 						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call whose id or type is not what the protocol says");
@@ -4635,12 +4941,12 @@ model := ScriptedModel->New(script);
 				headers->AddBack("Bearer {$key}");
 			};
 
-			outcome := AiWire->Post(endpoint, "{$url}/api/chat", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key);
+			outcome := AiWire->Post(endpoint, "{$url}/api/chat", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key, KeepsWire(request));
 			if(<>outcome->IsOk()) {
-				return outcome->Failure();
+				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
 
-			reply := AiWire->Clean(ParseBody(outcome->GetJson()->ToString()), endpoint, key);
+			reply := AiWire->Clean(AiWire->Stamp(ParseBody(outcome->GetJson()->ToString()), outcome, endpoint, @model, "model", Nil, Nil), endpoint, key);
 			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
 			return reply;
 		}
@@ -4652,4 +4958,3494 @@ model := ScriptedModel->New(script);
 		}
 	}
 
+	#~
+	One log that records and replays. It holds each call of a model (the request, the reply, and what
+	was asked with), and for an agent's run each tool result and each value the program asks it to keep.
+	Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole
+	runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set
+	it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver;
+	the recorded answers are handed back in order, so the program comes out the same, with no network, no
+	key, no cost and no side effects. A call is written once, also when a model and the agent that runs
+	on it share the log: the agent writes it.
+
+	Before each recorded answer is used, the replay checks that the same thing is asked: the system
+	prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not,
+	an agent's run ends with the stop reason "replay_mismatch", a direct call fails with the kind CONFIG,
+	and GetMismatch() says where. The model's name and settings are compared too, as the model gives them
+	(see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded;
+	SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program
+	that calls from several threads.
+
+	Each model call is kept with the time, the address, the model asked for and the one that answered,
+	the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the
+	text of the request and of the answer as they went over the wire. No header is written, an address is
+	written without its secrets, and keys and key-shaped text are taken out of every string before it is
+	recorded (see Redactor): each is replaced with a mark of its own, "[REDACTED:" and sixteen digits of a
+	hash of the key and of a random salt the log keeps. So a request with another key, or with the text
+	"[REDACTED]" where the key was, is another request and does not replay, and a secret added with
+	Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the
+	log can try candidates for a short or guessable key against them. A log also holds prompts, replies
+	and tool results in full. Keep the file as private as those; Save() makes it readable by its owner
+	alone.
+
+	Only what goes through the log repeats. A clock, a random number or a file that your own code reads
+	outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the
+	clock. A log serves one agent at a time, direct calls may come from several threads but not while an
+	agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs
+	share nothing. Save() writes the whole file, so what was not saved is lost in a crash:
+	SetAutoSave(path, every) saves as the log grows.
+
+	A saved log ends with a line that counts its events and gives their checksum, and Load() and Parse()
+	return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more
+	than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a
+	symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2,
+	which an AgentTape of an earlier build wrote, loads and replays as it is.
+
+```
+# record direct calls
+log := AiLog->New();
+model->SetLog(log);
+reply := model->Generate("Name one prime above 100.");
+log->Save("run-01.jsonl");
+
+# replay them: the same program, no network and no key
+log := AiLog->Load("run-01.jsonl");
+model->SetLog(log);
+reply := model->Generate("Name one prime above 100.");
+
+# an agent's whole run: model calls, tool results and how it ended
+log := AiLog->New();
+agent->SetLog(log);
+result := agent->Run("What is on my calendar?");
+log->Save("calendar.jsonl");
+
+log := AiLog->Load("calendar.jsonl");
+agent->Reset();
+agent->SetLog(log);
+result := agent->Run("What is on my calendar?");
+if(log->GetMismatch() <> Nil) {
+  log->GetMismatch()->PrintLine();
+};
+```
+	~#
+	class AiLog {
+		@events : Vector<String>;
+		@sent : Vector<String>;
+		@sent_same : Int[];
+		@sent_head : String;
+		@replaying : Bool;
+		@next : Int;
+		@gave_up : Int;                  # how often masking could not keep two texts apart
+		@settings : String;              # what the model says it asks with, masked
+		@settings_alone : Bool;          # the model names no settings: @settings is its provider alone
+		@loose : Bool;                   # a replay does not compare it
+		@salt : String;                  # what this log's marks are made with, see Mark
+		@tags : Hash<String, String>;    # the mark made for each text taken out
+		@mismatch : String;
+		@save_error : String;
+		@seen : Vector<String>;
+		@head : String;
+		@held : Bool;
+		@asked : Int;
+		@owner : Int;
+		@handed : Vector<JsonElement>;    # the numbers a replay handed back that read as a masked one
+		@version : Int;                  # 3, or 2 for a tape that was loaded
+		@lock : ThreadMutex;             # direct calls come from any thread
+		@running : Bool;                 # an agent's run is on: it writes the model calls
+		@run_thread : Int;               # the thread that run is on
+		@runs : Int;                     # the runs that have started on this log
+		@took : Int;                     # the place of the event Take gave last
+		@run_workers : Vector<IntRef>;   # the threads that work for a run: its tools and model calls
+		@loaded : Bool;                  # read from a text, which may be of an earlier build
+		@kinds : Vector<String>;         # for an unordered replay: the kind of each event
+		@unordered : Bool;
+		@matched : Vector<String>;       # for an unordered replay: what each model event asked, "" for another event
+		@matched_settings : Vector<String>;
+		@taken : Bool[];
+		@auto_path : String;
+		@auto_every : Int;
+
+		#~
+		Constructor: an empty log, which records
+		~#
+		New() {
+			@version := 3;
+			@lock := ThreadMutex->New("ai_log");
+			@run_workers := Vector->New()<IntRef>;
+			@handed := Vector->New()<JsonElement>;
+			@tags := Hash->New()<String, String>;
+			@salt := NewSalt();
+			@events := Vector->New()<String>;
+			@seen := Vector->New()<String>;
+			@owner := Thread->GetCurrentId();
+		}
+
+		#~
+		Reads a saved log, to replay it. A file larger than MaxBytes(), or one that is a symbolic link, is not read
+		@param path the file Save wrote
+		@return the log, or Nil when the file cannot be read or is not a whole log; LoadProblem(path) says why. Check before SetLog, which takes Nil for no log: the agent would then run live
+		~#
+		function : Load(path : String) ~ AiLog {
+			return Load(path, MaxBytes(), false);
+		}
+
+		#~
+		Reads a saved log, to replay it, with limits of your own
+		@param path the file Save wrote
+		@param max_bytes the largest file to read; the size is checked before anything is read, and no more than that is read from a file that grows
+		@param follow_links true to read through a symbolic link, which Load(path) refuses
+		@return the log, or Nil when the file cannot be read, is too large or is not a whole log
+		~#
+		function : Load(path : String, max_bytes : Int, follow_links : Bool) ~ AiLog {
+			return Read(FileText(path, max_bytes, follow_links, Nil), Nil);
+		}
+
+		#~
+		Says why Load(path) would not read a file
+		@param path the file
+		@return the reason, or Nil for a log that loads
+		~#
+		function : LoadProblem(path : String) ~ String {
+			why := String->New();
+			text := FileText(path, MaxBytes(), false, why);
+			if(text <> Nil) {
+				Read(text, why);
+			};
+			return why->Size() = 0 ? Nil : Redactor->Scrub(why);
+		}
+
+		#~
+		The largest log file Load(path) reads
+		@return 268,435,456 bytes (256 MiB); Load(path, max_bytes, follow_links) takes another limit
+		~#
+		function : MaxBytes() ~ Int {
+			return 268435456;
+		}
+
+		#~
+		The most events a log may hold
+		@return 1,000,000
+		~#
+		function : MaxEvents() ~ Int {
+			return 1000000;
+		}
+
+		# the text of a log file, or Nil with the reason added to 'why' when there is one to add to
+		function : private : FileText(path : String, max_bytes : Int, follow_links : Bool, why : String) ~ String {
+			if(path = Nil) {
+				Because(why, "no file is named");
+				return Nil;
+			};
+			if(<>follow_links & SymbolicLink->Exists(path)) {
+				Because(why, "the file is a symbolic link, which is read only when asked to be");
+				return Nil;
+			};
+			if(Directory->Exists(path) | <>File->Exists(path)) {
+				Because(why, "there is no such file");
+				return Nil;
+			};
+			# the size first: nothing is set aside for a file that is too large, and no more than
+			# this is read from one that grows meanwhile
+			size := File->Size(path);
+			if(size < 0 | size > max_bytes) {
+				Because(why, "the file has {$size} bytes, more than the {$max_bytes} a log may have");
+				return Nil;
+			};
+			if(size = 0) {
+				return String->New();
+			};
+			buffer := Byte->New[size];
+			input := FileReader->New(path);
+			if(<>input->IsOpen()) {
+				Because(why, "the file cannot be opened");
+				return Nil;
+			};
+			input->ReadBuffer(0, size, buffer);
+			input->Close();
+			# strict: bytes that are not UTF-8, or a zero byte, are no text
+			text := JsonParser->BytesToText(buffer);
+			if(text = Nil) {
+				Because(why, "the file is not UTF-8 text");
+			};
+			return text;
+		}
+
+		function : private : Because(why : String, reason : String) ~ Nil {
+			if(why <> Nil) {
+				if(why->Size() = 0) {
+					why->Append(reason);
+				};
+			};
+		}
+
+		#~
+		Reads a log from text, to replay it
+		@param text what ToString() returned
+		@return the log, or Nil when the text is not a whole log; Problem(text) says why
+		~#
+		function : Parse(text : String) ~ AiLog {
+			return Read(text, Nil);
+		}
+
+		#~
+		Says why Parse(text) would not read a text
+		@param text the text
+		@return the reason, or Nil for a log that parses
+		~#
+		function : Problem(text : String) ~ String {
+			why := String->New();
+			Read(text, why);
+			return why->Size() = 0 ? Nil : Redactor->Scrub(why);
+		}
+
+		# a log is a first line that says so and gives the salt its marks were made with, one
+		# line for each event, and a last line that counts the events and gives the SHA-256 of all
+		# the lines before it. A log cut short, at the end of a run too, has no such last line or
+		# one that does not agree, and is not read. No member may be given twice anywhere: the
+		# parser keeps the last one, so a line that says "text" twice would replay the second
+		function : private : Read(text : String, why : String) ~ AiLog {
+			if(text = Nil) {
+				Because(why, "there is no text");
+				return Nil;
+			};
+
+			log := AiLog->New();
+			lines := text->Split("\n");
+			# one line with no line end is not split
+			if(lines->Size() = 0 & text->Trim()->Size() > 0) {
+				lines := String->New[1];
+				lines[0] := text;
+			};
+			kept := Vector->New()<String>;
+			each(i : lines) {
+				line := lines[i]->Trim();
+				if(line->Size() > 0) {
+					kept->AddBack(line);
+				};
+			};
+			if(kept->Size() < 2) {
+				Because(why, "it is not a log: a log has a first line and a last line of its own");
+				return Nil;
+			};
+			if(kept->Size() - 2 > MaxEvents()) {
+				count := kept->Size() - 2;
+				limit := MaxEvents();
+				Because(why, "it has {$count} events, more than the {$limit} a log may have");
+				return Nil;
+			};
+
+			sealed := String->New();
+			each(i : kept) {
+				line := kept->Get(i);
+				number := i + 1;
+				twice := Doubled(line);
+				if(twice <> Nil) {
+					Because(why, "line {$number}: {$twice}");
+					return Nil;
+				};
+				json := JsonParser->TextToElement(line);
+				if(<>AiJs->IsObject(json)) {
+					Because(why, "line {$number} is not a JSON object");
+					return Nil;
+				};
+
+				kind := AiJs->Text(json, "event");
+				if(i = 0) {
+					# a log of version 3, or a tape of version 2, whose events are some of a log's
+					version := 0;
+					if(AiJs->Same(kind, "log")) {
+						version := 3;
+					}
+					else if(AiJs->Same(kind, "tape")) {
+						version := 2;
+					};
+					if(version = 0) {
+						Because(why, "it is not a log: the first line does not say so");
+						return Nil;
+					};
+					if(<>IsWhole(AiJs->Child(json, "version")) | AiJs->IntOf(json, "version") <> version) {
+						Because(why, "it is not a log of version 3 or a tape of version 2, the ones this library reads");
+						return Nil;
+					};
+					log->Versioned(version);
+					salt := AiJs->Child(json, "salt");
+					if(<>IsString(salt)) {
+						Because(why, "the first line has no salt");
+						return Nil;
+					};
+					if(salt->GetString()->Size() <> 32) {
+						Because(why, "the first line's salt is not 32 characters");
+						return Nil;
+					};
+					log->Salted(salt->GetString());
+				}
+				else if(i = kept->Size() - 1) {
+					count := kept->Size() - 2;
+					if(<>AiJs->Same(kind, "sealed") | <>IsWhole(AiJs->Child(json, "events")) | <>IsString(AiJs->Child(json, "check"))) {
+						Because(why, "the log is cut short: its last line does not close it");
+						return Nil;
+					};
+					if(AiJs->IntOf(json, "events") <> count) {
+						said := AiJs->IntOf(json, "events");
+						Because(why, "the log is cut short or added to: it holds {$count} events and its last line says {$said}");
+						return Nil;
+					};
+					if(<>Check(sealed)->Equals(AiJs->Text(json, "check"))) {
+						Because(why, "the log was changed after it was written: its lines do not have the checksum its last line gives");
+						return Nil;
+					};
+				}
+				else {
+					if(AiJs->Same(kind, "log") | AiJs->Same(kind, "tape") | AiJs->Same(kind, "sealed")) {
+						Because(why, "line {$number} starts or closes a log in the middle of one");
+						return Nil;
+					};
+					log->Append(line);
+				};
+				sealed->Append(line);
+				sealed->Append('\n');
+			};
+			log->Rewind();
+			return log;
+		}
+
+		# the checksum of a log's lines
+		function : private : Check(lines : String) ~ String {
+			return Cipher.Hash->SHA256(lines->ToByteArray())->ToHexString()->ToLower();
+		}
+
+		# why a line of JSON cannot be trusted to mean one thing: the name of a member given twice
+		# in one object, however the two are spelled, or objects and lists more than 64 deep. Nil
+		# when neither. Whether it is JSON at all is the parser's to say
+		function : private : Doubled(text : String) ~ String {
+			names := Vector->New()<Hash<String, String>>;
+			# for each object or list that is open: 0 a list, 1 an object that a name comes next in,
+			# 2 an object whose value comes next
+			states := Vector->New()<IntRef>;
+			size := text->Size();
+			i := 0;
+			while(i < size) {
+				c := text->Get(i);
+				if(c = '{' | c = '[') {
+					if(states->Size() >= 64) {
+						return "it is nested more than 64 deep";
+					};
+					states->AddBack(IntRef->New(c = '{' ? 1 : 0));
+					names->AddBack(Hash->New()<String, String>);
+					i += 1;
+				}
+				else if(c = '}' | c = ']') {
+					if(states->Size() > 0) {
+						states->RemoveBack();
+						names->RemoveBack();
+					};
+					i += 1;
+				}
+				else if(c = ',') {
+					if(states->Size() > 0) {
+						top := states->Get(states->Size() - 1);
+						if(top->Get() = 2) {
+							top->Set(1);
+						};
+					};
+					i += 1;
+				}
+				else if(c = ':') {
+					i += 1;
+				}
+				else if(c = '"') {
+					end := i + 1;
+					escaped := false;
+					while(end < size & text->Get(end) <> '"') {
+						if(text->Get(end) = '\\') {
+							escaped := true;
+							end += 1;
+						};
+						end += 1;
+					};
+					if(end >= size) {
+						return Nil;
+					};
+					if(states->Size() > 0) {
+						top := states->Get(states->Size() - 1);
+						if(top->Get() = 1) {
+							name := text->SubString(i + 1, end - i - 1);
+							if(escaped) {
+								name := Literal(text->SubString(i, end - i + 1));
+							};
+							if(name <> Nil) {
+								seen := names->Get(names->Size() - 1);
+								if(seen->Has(name)) {
+									return "the member '{$name}' is given twice";
+								};
+								seen->Insert(name, name);
+							};
+							top->Set(2);
+						};
+					};
+					i := end + 1;
+				}
+				else {
+					i += 1;
+				};
+			};
+			return Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Append(line : String) ~ Nil {
+			@events->AddBack(line);
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Salted(salt : String) ~ Nil {
+			@salt := salt;
+			@tags := Hash->New()<String, String>;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Versioned(version : Int) ~ Nil {
+			@version := version;
+			@loaded := true;
+		}
+
+		#~
+		The version of the format the log was read from
+		@return 3 for a log, 2 for a tape of an earlier build that was loaded; ToString() and Save() always write version 3
+		~#
+		method : public : GetVersion() ~ Int {
+			return @version;
+		}
+
+		#~
+		Says how a replay matches direct calls (AiModel->Generate with this log set). In order, the default:
+		each call must be the next one recorded. Unordered: a call is given the first recorded model call
+		not used yet that asked the same (the system prompt, the tools, the messages, and the settings
+		unless SetCheckSettings(false)), which is what a program that calls from several threads needs.
+		An agent's run is always matched in order.
+		@param unordered true to match direct calls in any order
+		@return this log
+		~#
+		method : public : SetUnordered(unordered : Bool) ~ AiLog {
+			@unordered := unordered;
+			return @self;
+		}
+
+		#~
+		Saves the log as it grows: Save(path) is called each time another 'every' events have been
+		recorded. Each save writes the whole file, sealed, in place of the last one. Call Save yourself at
+		the end for the events since. GetSaveError() says why a save failed.
+		@param path the file, or Nil to stop
+		@param every how many events between saves; less than 1 is 1
+		@return this log
+		~#
+		method : public : SetAutoSave(path : String, every : Int) ~ AiLog {
+			@auto_path := path;
+			@auto_every := every < 1 ? 1 : every;
+			return @self;
+		}
+
+		#~
+		Writes the log to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. Save deletes nothing: when the finished file cannot take the place of the one named, it is left beside it, holding the log, and GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a log is not saved there, and there is no setting that saves it anyway
+		@param path the file, replaced when it exists
+		@return true when it was written; GetSaveError() says why not
+		~#
+		method : public : Save(path : String) ~ Bool {
+			@save_error := Nil;
+			if(path = Nil) {
+				@save_error := "no file is named";
+				return false;
+			};
+			if(SymbolicLink->Exists(path)) {
+				@save_error := "the path is a symbolic link";
+				return false;
+			};
+			if(Directory->Exists(path)) {
+				@save_error := "the path is a directory";
+				return false;
+			};
+
+			# the events as they are at one moment, whatever other threads record meanwhile
+			text := ToString();
+			return SaveText(path, text);
+		}
+
+		# writes a text of the log to a file, as Save says
+		method : private : SaveText(path : String, text : String) ~ Bool {
+			@save_error := Nil;
+			bytes := text->ToByteArray();
+			# a file of its own beside the one named, made so that no one else can open it and
+			# never through a link. What is left to someone who can write the directory: the
+			# name of the finished file can be swapped before the move, and then it is their
+			# file that takes the place of the one named. That costs the log, not its secrecy:
+			# the text is only ever in the file made here, and whoever can do that can replace
+			# the file named at any time anyway.
+			temp : String;
+			left := "";
+			id := Runtime->GetProcessId();
+			for(i := 0; temp = Nil & left->Size() = 0 & i < 16; i += 1;) {
+				spin := (Float->Random() * 1000000000.0)->As(Int);
+				name := "{$path}.{$id}.{$spin}.tmp";
+				# made, checked and written through one open file: the name is never opened a
+				# second time to write, so the text can't go to whatever another user put there.
+				# A name that is taken is refused there, and the next one is tried. Nothing is
+				# deleted here: a file found under the name after a failure may be someone else's. One
+				# that the call made and could not take away (empty on Linux and macOS) is named below
+				status := File->WritePrivateStatus(name, bytes);
+				if(status = 1) {
+					temp := name;
+				}
+				else if(status < 0) {
+					left := "; the unfinished file '{$name}' was not removed and may still be there";
+				};
+			};
+			if(temp = Nil) {
+				@save_error := "a file that only its owner can read can't be written beside the one named: the directory can't be written, its file system keeps no permissions or access lists, or the log could not be written in full{$left}";
+				return false;
+			};
+			# again, now that the text is safe: nothing is moved onto a link made meanwhile
+			if(SymbolicLink->Exists(path) | Directory->Exists(path)) {
+				left := LeftAt(temp);
+				@save_error := "the path is a symbolic link or a directory{$left}";
+				return false;
+			};
+			if(<>File->Rename(temp, path)) {
+				left := LeftAt(temp);
+				@save_error := "the new file could not take the place of the one named{$left}";
+				return false;
+			};
+			return true;
+		}
+
+		# A finished file that could not be moved into place is left where it is. Deleting it would be by
+		# name, and by then the name may be another file's: someone who can write the directory can put
+		# one there, and a file this save did not make is not its to delete
+		method : LeftAt(name : String) ~ String {
+			return "; the log was written to '{$name}', which is left there";
+		}
+
+		#~
+		Says why the last Save returned false
+		@return the reason, or Nil after a save that worked
+		~#
+		method : public : GetSaveError() ~ String {
+			return @save_error;
+		}
+
+		#~
+		The log as text
+		@return one JSON object per line: a first line with the version and the salt of the log's marks, the events, and a last line with their count and a checksum
+		~#
+		method : public : ToString() ~ String {
+			text : String;
+			critical(@lock) {
+				text := Text();
+			};
+			return text;
+		}
+
+		# the log as text; the caller has the log's lock, so no event is added while it is read
+		method : private : Text() ~ String {
+			text := String->New();
+			text->Append("{\"event\":\"log\",\"salt\":\"{$@salt}\",\"version\":3}\n");
+			each(i : @events) {
+				text->Append(@loaded ? Struck(@events->Get(i)) : @events->Get(i));
+				text->Append('\n');
+			};
+			count := @events->Size();
+			check := Check(text);
+			text->Append("{\"check\":\"{$check}\",\"event\":\"sealed\",\"events\":{$count}}\n");
+			return text;
+		}
+
+		# An event of a log that was read, as it is written again. A tape of an earlier build holds the address
+		# a model asked at as it was given, a key in its query and all: it is written with that struck, as a
+		# log records it. The event in memory stays as it was read, so the replay is what it was
+		method : private : Struck(line : String) ~ String {
+			if(line->Find("://") < 0 | line->Find("\"settings\"") < 0) {
+				return line;
+			};
+			event := JsonParser->TextToElement(line);
+			if(<>AiJs->IsObject(event)) {
+				return line;
+			};
+			settings := AiJs->Text(event, "settings");
+			if(settings = Nil) {
+				return line;
+			};
+			struck := Web.HTTP.WebCommon->MaskedUrls(settings, Nil);
+			if(struck->Equals(settings)) {
+				return line;
+			};
+			again := AiJs->Object();
+			names := event->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(name->Equals("settings")) {
+					again->Insert(name, struck);
+				}
+				else {
+					again->Insert(name, event->Get(name));
+				};
+			};
+			return again->ToString();
+		}
+
+		#~
+		Starts replaying from the first event
+		~#
+		method : public : Rewind() ~ Nil {
+			@replaying := true;
+			@next := 0;
+			@asked := 0;
+			@mismatch := Nil;
+			@head := Nil;
+			@held := false;
+			@owner := Thread->GetCurrentId();
+			@seen := Vector->New()<String>;
+			@running := false;
+			@matched := Nil;
+			@matched_settings := Nil;
+			@taken := Nil;
+			@kinds := Nil;
+		}
+
+		#~
+		Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the model's GetSettings() gives them (see AiModel->GetSettings). A log recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a log that is to be replayed with another model or a stand-in model
+		@param check false to replay whatever the model is
+		@return this log
+		~#
+		method : public : SetCheckSettings(check : Bool) ~ AiLog {
+			@loose := <>check;
+			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Settings(settings : String) ~ Nil {
+			if(Thread->GetCurrentId() = @owner) {
+				# a model of the program's own may write its address as it is: what is secret in one is struck here too
+				@settings := settings = Nil ? Nil : MaskedString(Web.HTTP.WebCommon->MaskedUrls(settings, Nil));
+				@settings_alone := false;
+			};
+		}
+
+		# what a model asks with, for a direct call: its settings, or its provider alone when it names none
+		method : private : SettingsOf(name : String, settings : String) ~ Nil {
+			if(settings <> Nil) {
+				@settings := MaskedString(Web.HTTP.WebCommon->MaskedUrls(settings, Nil));
+				@settings_alone := false;
+			}
+			else {
+				provider := JsonElement->New(JsonElement->JsonType->OBJECT);
+				provider->Insert("provider", name);
+				@settings := MaskedString(provider->ToString());
+				@settings_alone := true;
+			};
+		}
+
+		# the settings of a model that names none: its provider alone. An earlier release wrote no settings
+		# at all for a model whose settings were Nil, and such a recording still replays on one
+		#~
+		@hidden
+		~#
+		method : public : ProviderAlone(settings : String) ~ Nil {
+			if(Thread->GetCurrentId() = @owner) {
+				@settings := MaskedString(settings);
+				@settings_alone := true;
+			};
+		}
+
+		#~
+		Says whether the log hands answers back rather than recording them
+		@return true after Load, Parse or Rewind
+		~#
+		method : public : IsReplaying() ~ Bool {
+			return @replaying;
+		}
+
+		#~
+		Says whether a replay has used every event
+		@return true when replaying and nothing is left
+		~#
+		method : public : IsDone() ~ Bool {
+			done := false;
+			critical(@lock) {
+				if(@replaying & @unordered) {
+					if(@matched = Nil) {
+						Resolve();
+					};
+					# every model call and every kept value, in whatever order they were used
+					done := true;
+					each(i : @kinds) {
+						kind := @kinds->Get(i);
+						if((kind->Equals("model") | kind->Equals("value")) & <>@taken[i]) {
+							done := false;
+						};
+					};
+				}
+				else {
+					done := @replaying & @next >= @events->Size();
+				};
+			};
+			return done;
+		}
+
+		#~
+		The number of recorded events: model calls, tool calls, kept values and run ends
+		@return the count
+		~#
+		method : public : Size() ~ Int {
+			return @events->Size();
+		}
+
+		#~
+		Says where a replay stopped agreeing with the recording
+		@return what differs, or Nil while the replay agrees
+		~#
+		method : public : GetMismatch() ~ String {
+			return @mismatch;
+		}
+
+		#~
+		Records a value your own code got from outside the program, such as the time or a random number,
+		or gives the recorded one back on replay. Call it from your own code around and between tool calls,
+		not inside a tool: a replay does not run tools, so a value kept inside one is not recorded.
+		@param name what the value is; a replay expects the same names in the same order
+		@param value the value got this time; ignored on replay
+		@return the value to use
+		~#
+		method : public : Keep(name : String, value : String) ~ String {
+			# only the thread that runs the agent records: a tool left running on its own thread
+			# after its time limit is not part of the run
+			if(name = Nil | Thread->GetCurrentId() <> @owner) {
+				return value;
+			};
+
+			if(@held) {
+				# nothing is recorded during a tool call, so a replay can not give this value back
+				if(@replaying) {
+					Fail("the value '{$name}' is kept during a tool call or an event, where nothing is recorded");
+				};
+				return value;
+			};
+
+			if(<>@replaying) {
+				event := AiJs->Object();
+				event->Insert("event", "value");
+				event->Insert("name", name);
+				if(value <> Nil) {
+					event->Insert("value", value);
+				};
+				before := @gave_up;
+				Add(event);
+				if(@gave_up <> before) {
+					RecordUnreplayable("deep");
+				};
+				return value;
+			};
+
+			event : JsonElement;
+			if(@unordered) {
+				# the calls are matched by what they ask, in any order, and so are the values: by their names
+				critical(@lock) {
+					event := UnorderedValue(name);
+				};
+			}
+			else {
+				event := Take("value", "the program asks for the kept value '{$name}'");
+			};
+			if(event = Nil) {
+				return value;
+			};
+
+			if(event->Has("deep")) {
+				Fail("the value '{$name}' was escaped too many times over to mask, so it can't be replayed");
+				return value;
+			};
+
+			recorded := AiJs->Text(event, "name");
+			if(<>AiJs->Same(recorded, MaskedString(Embedded(name, false)))) {
+				Fail("the program asks for the kept value '{$name}' where the recording has '{$recorded}'");
+				return value;
+			};
+			kept := AiJs->Child(event, "value");
+			if(kept <> Nil & <>IsString(kept)) {
+				Fail("the recording of the kept value '{$name}' is damaged");
+				return value;
+			};
+			return AiJs->Text(event, "value");
+		}
+
+		# the thread that runs the agent is the one whose values are recorded
+		#~
+		@hidden
+		~#
+		method : public : Own() ~ Nil {
+			if(<>@held) {
+				@owner := Thread->GetCurrentId();
+			};
+		}
+
+		# every event is masked whole as it is added, names of members and lone strings included
+		method : Add(event : JsonElement) ~ Nil {
+			critical(@lock) {
+				Push(Masked(event)->ToString());
+			};
+		}
+
+		# an event as it is written, and the file when it is due. The caller has the log's lock: events are
+		# added one at a time, and a file that is due is written from them before the next is added, so
+		# the saves of several threads follow one another and each holds a whole log
+		method : private : Push(line : String) ~ Nil {
+			@events->AddBack(line);
+			if(@auto_path <> Nil & <>@replaying) {
+				if(@events->Size() % @auto_every = 0) {
+					SaveText(@auto_path, Text());
+				};
+			};
+		}
+
+		# a tool, an approver or an event callback is running: nothing they keep is recorded
+		#~
+		@hidden
+		~#
+		method : public : Hold(held : Bool) ~ Nil {
+			@held := held;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : IsHeld() ~ Bool {
+			return @held;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Fail(why : String) ~ Nil {
+			if(@mismatch = Nil) {
+				# what differs is said with the texts themselves: a key in one of them is taken out here,
+				# the one place a mismatch is set
+				@mismatch := Redactor->Scrub(why);
+			};
+		}
+
+		# the kind of the next event of a replay, or Nil at the end
+		#~
+		@hidden
+		~#
+		method : public : PeekKind() ~ String {
+			Skip();
+			if(@next >= @events->Size()) {
+				return Nil;
+			};
+			return AiJs->Text(JsonParser->TextToElement(@events->Get(@next)), "event");
+		}
+
+		# the stop reason of the next event when it ends a run
+		#~
+		@hidden
+		~#
+		method : public : PeekStop() ~ String {
+			if(<>AiJs->Same(PeekKind(), "end")) {
+				return Nil;
+			};
+			return AiJs->Text(JsonParser->TextToElement(@events->Get(@next)), "stop");
+		}
+
+		# In a replay that matches direct calls in any order, an event one of them used is not the next of
+		# those taken in order (an agent's run): what is used is kept in one place, so that no recorded
+		# answer is given twice
+		method : private : Skip() ~ Nil {
+			if(@replaying & @unordered) {
+				critical(@lock) {
+					if(@matched = Nil) {
+						Resolve();
+					};
+					while(@next < @events->Size() & @taken[@next]) {
+						@next += 1;
+					};
+				};
+			};
+		}
+
+		# the next event, which has to be of this kind
+		method : Take(kind : String, doing : String) ~ JsonElement {
+			if(@mismatch <> Nil) {
+				return Nil;
+			};
+			Skip();
+
+			# an event that was edited is said to be, before anything is read from it
+			if(@next < @events->Size()) {
+				flaw := Flaw(JsonParser->TextToElement(@events->Get(@next)));
+				if(flaw <> Nil) {
+					number := @next + 1;
+					Fail("{$doing} where event {$number} of the recording is damaged: {$flaw}");
+					return Nil;
+				};
+			};
+
+			found := PeekKind();
+			if(found = Nil) {
+				Fail("{$doing} where the recording has ended");
+				return Nil;
+			};
+
+			if(<>found->Equals(kind)) {
+				Fail("{$doing} where the recording has a '{$found}' event");
+				return Nil;
+			};
+
+			event := JsonParser->TextToElement(@events->Get(@next));
+			@took := @next;
+			if(@replaying & @unordered) {
+				critical(@lock) {
+					@taken[@next] := true;
+				};
+			};
+			@next += 1;
+			return event;
+		}
+
+		# what is wrong with an event of a recording, or Nil. The recorder writes no null anywhere,
+		# and each member it writes is of one kind, so an event that has a null, or a member of
+		# another kind, was edited. Members the recorder does not write are left alone
+		function : private : Flaw(event : JsonElement) ~ String {
+			if(<>AiJs->IsObject(event)) {
+				return "it is not an object";
+			};
+			empty := NullAt(event, "");
+			if(empty <> Nil) {
+				return "'{$empty}' is null";
+			};
+			if(<>IsString(event->Get("event"))) {
+				return event->Has("event") ? "'event' is not a string" : "it has no 'event'";
+			};
+
+			kind := event->Get("event")->GetString();
+			if(kind->Equals("model")) {
+				wrong := Wrong(event, "", ["head=s", "settings=s", "from=n", "added=a", "text=s", "provider=s", "calls=a", "stop=s",
+					"input_tokens=n", "output_tokens=n", "raw=j", "failure=s", "halt=s", "why=s", "time=s", "endpoint=s", "model=s",
+					"served=s", "id=s", "fingerprint=s", "http_status=n", "attempts=n", "ms=n", "kind=s", "error=s", "request=s", "response=s", "deep=t"]);
+				if(wrong <> Nil) {
+					return wrong;
+				};
+				added := event->Get("added");
+				if(added <> Nil) {
+					for(i := 0; i < added->Size(); i += 1;) {
+						if(<>IsString(added->Get(i))) {
+							return "'added[{$i}]' is not a string";
+						};
+					};
+				};
+				calls := event->Get("calls");
+				if(calls <> Nil) {
+					for(i := 0; i < calls->Size(); i += 1;) {
+						if(<>AiJs->IsObject(calls->Get(i))) {
+							return "'calls[{$i}]' is not an object";
+						};
+						wrong := Wrong(calls->Get(i), "calls[{$i}].", ["id=s", "name=s", "arguments=j", "raw_node=n", "same_as=n"]);
+						if(wrong <> Nil) {
+							return wrong;
+						};
+					};
+				};
+			}
+			else if(kind->Equals("tool")) {
+				wrong := Wrong(event, "", ["name=s", "arguments=s", "changed=s", "left=j", "swapped=a", "content=s", "status=s",
+					"millis=n", "ran=t", "halted=t", "replaced=t", "halt_before=s", "halt=s", "why=s"]);
+				if(wrong <> Nil) {
+					return wrong;
+				};
+				swapped := event->Get("swapped");
+				if(swapped <> Nil) {
+					for(i := 0; i < swapped->Size(); i += 1;) {
+						if(<>AiJs->IsObject(swapped->Get(i))) {
+							return "'swapped[{$i}]' is not an object";
+						};
+						wrong := Wrong(swapped->Get(i), "swapped[{$i}].", ["at=a", "was=j"]);
+						if(wrong <> Nil) {
+							return wrong;
+						};
+						steps := swapped->Get(i)->Get("at");
+						if(steps <> Nil) {
+							for(j := 0; j < steps->Size(); j += 1;) {
+								if(<>IsString(steps->Get(j))) {
+									return "'swapped[{$i}].at[{$j}]' is not a string";
+								};
+							};
+						};
+					};
+				};
+			}
+			else if(kind->Equals("value")) {
+				return Wrong(event, "", ["name=s", "value=s", "deep=t"]);
+			}
+			else if(kind->Equals("end")) {
+				return Wrong(event, "", ["stop=s", "why=s", "model_calls=n", "tool_calls=n", "edited=t", "deep=t", "elsewhere=t"]);
+			}
+			else if(kind->Equals("refused")) {
+				return Wrong(event, "", ["stop=s"]);
+			};
+			return Nil;
+		}
+
+		# the first of these members that is there and is not of its kind: s for a string, n for a
+		# whole number, t for true, a for an array, j for a string that holds JSON
+		function : private : Wrong(json : JsonElement, at : String, members : String[]) ~ String {
+			each(i : members) {
+				member := members[i];
+				name := member->SubString(0, member->Size() - 2);
+				kind := member->Get(member->Size() - 1);
+				elem := json->Get(name);
+				if(elem <> Nil) {
+					what := "a string";
+					fits := IsString(elem);
+					if(kind = 'n') {
+						what := "a whole number";
+						fits := IsWhole(elem);
+					}
+					else if(kind = 't') {
+						what := "true";
+						fits := elem->GetType() = JsonElement->JsonType->TRUE;
+					}
+					else if(kind = 'a') {
+						what := "a list";
+						fits := AiJs->IsArray(elem);
+					}
+					else if(kind = 'j') {
+						what := "a string that holds JSON";
+						fits := IsJson(elem);
+					};
+					if(<>fits) {
+						return "'{$at}{$name}' is not {$what}";
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# where in a value the first null is, or Nil for none
+		function : private : NullAt(elem : JsonElement, at : String) ~ String {
+			if(AiJs->IsObject(elem)) {
+				names := elem->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					under := at->Size() = 0 ? name : "{$at}.{$name}";
+					child := elem->Get(name);
+					if(child = Nil | child->GetType() = JsonElement->JsonType->NULL) {
+						return under;
+					};
+					found := NullAt(child, under);
+					if(found <> Nil) {
+						return found;
+					};
+				};
+			}
+			else if(AiJs->IsArray(elem)) {
+				for(i := 0; i < elem->Size(); i += 1;) {
+					under := "{$at}[{$i}]";
+					child := elem->Get(i);
+					if(child = Nil | child->GetType() = JsonElement->JsonType->NULL) {
+						return under;
+					};
+					found := NullAt(child, under);
+					if(found <> Nil) {
+						return found;
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# a copy with keys masked in every string. Masking the written JSON instead would miss a key
+		# that starts a line, which is written after the two characters of an escape
+		# whether a member of this name holds a credential, so that its whole value is taken out:
+		# the headers Authorization, Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key and Api-Key,
+		# and names whose last word is token, secret, password, passwd, bearer, apikey or starts
+		# with credential, or is key after api, secret, private or access (access_token,
+		# clientSecret, "refresh token", x-api-key). A word is what a case change or anything but
+		# a letter sets apart, so max_tokens, tokenCount and token_type are not such names
+		function : private : IsHeaderName(name : String) ~ Bool {
+			lower := name->ToLower();
+			if(lower->Has("authorization") | lower->Has("cookie")) {
+				return true;
+			};
+			words := Vector->New()<String>;
+			word := String->New();
+			each(i : name) {
+				c := name->Get(i);
+				small := c >= 'a' & c <= 'z';
+				capital := c >= 'A' & c <= 'Z';
+				# a capital after a small letter starts a word
+				if(capital & word->Size() > 0) {
+					last := name->Get(i - 1);
+					if(last >= 'a' & last <= 'z') {
+						words->AddBack(word);
+						word := String->New();
+					};
+				};
+				if(small | capital) {
+					word->Append(c);
+				}
+				else if(word->Size() > 0) {
+					words->AddBack(word);
+					word := String->New();
+				};
+			};
+			if(word->Size() > 0) {
+				words->AddBack(word);
+			};
+			# the last word says what the member is: tokenCount and token_type are not tokens
+			if(words->Size() = 0) {
+				return false;
+			};
+			one := words->Get(words->Size() - 1)->ToLower();
+			if(one->Equals("token") | one->Equals("secret") | one->Equals("password") | one->Equals("passwd") |
+					one->Equals("bearer") | one->Equals("apikey") | one->StartsWith("credential")) {
+				return true;
+			};
+			if(one->Equals("key") & words->Size() > 1) {
+				kind := words->Get(words->Size() - 2)->ToLower();
+				return kind->Equals("api") | kind->Equals("secret") | kind->Equals("private") | kind->Equals("access");
+			};
+			return false;
+		}
+
+		# whether a text can hold a member of such a name at all
+		function : private : MayName(text : String) ~ Bool {
+			lower := text->ToLower();
+			return lower->Has("authorization") | lower->Has("cookie") | lower->Has("token") | lower->Has("secret") |
+				lower->Has("passw") | lower->Has("bearer") | lower->Has("credential") | lower->Has("key");
+		}
+
+		function : private : IsIndex(step : String) ~ Bool {
+			each(i : step) {
+				digit := step->Get(i);
+				if(digit < '0' | digit > '9') {
+					return false;
+				};
+			};
+			return step->Size() > 0;
+		}
+
+		# a string that is itself JSON, with a header's name somewhere in it, has the strings under
+		# that name masked where they are written, however its brackets and spaces are laid out.
+		# Nothing else of it changes: writing it again from what it parses to would drop a name given
+		# twice, and two texts that differ there would then read as one
+		method : private : Embedded(text : String, under : Bool) ~ String {
+			if(<>(under | MayName(text) | text->Has("\\u"))) {
+				return text;
+			};
+			return Embedded(text, under, Bool->New[text->Size() + 1], Bool->New[1]);
+		}
+
+		# 'struck' is set for each character of the text that is taken out, and 'unknown' when which
+		# ones were could not be told for some string in it
+		method : private : Embedded(text : String, under : Bool, struck : Bool[], unknown : Bool[]) ~ String {
+			# under the header's name already, JSON a string carries is under it too
+			if(<>(under | MayName(text) | text->Has("\\u"))) {
+				return text;
+			};
+
+			out := String->New();
+			# for each object or array still open, whether it sits under the header's name
+			open := Vector->New()<BoolRef>;
+			pending := false;  # a name has been read and its value has not
+			header := false;
+			size := text->Size();
+			i := 0;
+			while(i < size) {
+				c := text->Get(i);
+				# outside every bracket a quote is one of prose's, and starts no string
+				if(c = '"' & (under | open->Size() > 0)) {
+					end := i + 1;
+					while(end < size & text->Get(end) <> '"') {
+						end += text->Get(end) = '\\' ? 2 : 1;
+					};
+					if(end >= size) {
+						out->Append(text->SubString(i, size - i));
+						return out;
+					};
+
+					token := text->SubString(i, end - i + 1);
+					after := end + 1;
+					while(after < size & (text->Get(after) = ' ' | text->Get(after) = '\t' | text->Get(after) = '\r' | text->Get(after) = '\n')) {
+						after += 1;
+					};
+
+					value := Literal(token);
+					if(after < size & text->Get(after) = ':') {
+						pending := value <> Nil & IsHeaderName(value);
+					}
+					else {
+						if(pending) {
+							header := true;
+						}
+						else {
+							header := open->Size() > 0 & open->Get(open->Size() - 1)->Get();
+						};
+						header := header | under;
+						pending := false;
+						if(header) {
+							# under such a name the whole value goes, as it is spelled: the mark is of the
+							# characters between the quotes, so another spelling is another mark. One
+							# that is marks already, as a replay hands back, stays
+							raw := token->SubString(1, token->Size() - 2);
+							whole := Authorized(raw);
+							if(<>whole->Equals(raw)) {
+								for(k := i + 1; k < end; k += 1;) {
+									struck[k] := true;
+								};
+								token := "\"{$whole}\"";
+							};
+						}
+						else if(value <> Nil) {
+							# the string may carry JSON of its own. Which characters of the value are taken
+							# out, there and then by the header, is kept, so that every other one can be
+							# written as the token spelled it
+							taken := Bool->New[value->Size() + 1];
+							lost := Bool->New[1];
+							inner := Embedded(value, header, taken, lost);
+							masked := inner;
+							if(<>masked->Equals(value)) {
+								spelled : String;
+								if(<>lost[0]) {
+									spelled := Kept(token, value, masked, taken, struck, i);
+								};
+								if(spelled = Nil) {
+									# which characters were taken out is not known, so how the rest was
+									# spelled can not be kept for certain, and another text could be
+									# written the same: the run is not one to replay
+									lost[0] := true;
+									@gave_up += 1;
+									spelled := Respelled(token, value, masked);
+								};
+								token := spelled;
+							};
+							if(lost[0]) {
+								unknown[0] := true;
+							};
+						};
+					};
+					out->Append(token);
+					i := end + 1;
+				}
+				else {
+					if(c = '{' | c = '[') {
+						below := under | pending | (open->Size() > 0 & open->Get(open->Size() - 1)->Get());
+						open->AddBack(BoolRef->New(below));
+						pending := false;
+					}
+					else if(c = '}' | c = ']') {
+						if(open->Size() > 0) {
+							open->RemoveBack();
+						};
+						pending := false;
+					}
+					else if(c = ',') {
+						pending := false;
+					};
+					# a number under such a name goes whole too
+					numbered := under | pending;
+					if(open->Size() > 0) {
+						numbered := numbered | open->Get(open->Size() - 1)->Get();
+					};
+					if(numbered & open->Size() > 0 & (c = '-' | (c >= '0' & c <= '9'))) {
+						end := i;
+						while(end < size & (text->Get(end) = '-' | text->Get(end) = '+' | text->Get(end) = '.' | text->Get(end) = 'e' |
+								text->Get(end) = 'E' | (text->Get(end) >= '0' & text->Get(end) <= '9'))) {
+							end += 1;
+						};
+						digits := text->SubString(i, end - i);
+						if(digits->StartsWith("-0e-15")) {
+							out->Append(digits);
+						}
+						else {
+							all := Bool->New[digits->Size() + 1];
+							for(k := 0; k < digits->Size(); k += 1;) {
+								all[k] := true;
+								struck[i + k] := true;
+							};
+							out->Append(MaskedNumber(digits, all));
+						};
+						pending := false;
+						i := end;
+					}
+					else {
+						out->Append(c);
+						i += 1;
+					};
+				};
+			};
+			return out;
+		}
+
+		# where in a quoted token each character of its value is written, and after the last one where
+		# the token's closing quote is: an escape is several characters for one. -1 for a character
+		# that has no place of its own, and Nil for a token that does not read as the value
+		function : private : Written(token : String, value : String) ~ Int[] {
+			written := Int->New[value->Size() + 1];
+			each(k : written) {
+				written[k] := -1;
+			};
+			last := token->Size() - 1;
+			decoded := 0;
+			i := 1;
+			while(i < last) {
+				size := 1;
+				if(token->Get(i) = '\\' & i + 1 < last) {
+					size := token->Get(i + 1) = 'u' & i + 5 < last ? 6 : 2;
+				};
+				unit := Literal("\"{$token->SubString(i, size)}\"");
+				# half of a surrogate pair reads only with its other half
+				if((unit = Nil | unit->Size() = 0) & i + size + 6 <= last) {
+					size += 6;
+					unit := Literal("\"{$token->SubString(i, size)}\"");
+				};
+				if(unit = Nil | decoded >= value->Size()) {
+					return Nil;
+				};
+				written[decoded] := i;
+				decoded += unit->Size();
+				i += size;
+			};
+			if(decoded <> value->Size()) {
+				return Nil;
+			};
+			written[decoded] := last;
+			return written;
+		}
+
+		# for each character of a masked value, where in the value it was kept from, or -1 for a
+		# character of a mark. The masked value is the value with each run of taken characters
+		# replaced by one mark or by several; Nil when it is not that
+		function : private : Aligned(value : String, taken : Bool[], masked : String) ~ Int[] {
+			origin := Int->New[masked->Size() + 1];
+			size := value->Size();
+			i := 0;
+			j := 0;
+			while(i < size) {
+				if(<>taken[i]) {
+					if(j >= masked->Size()) {
+						return Nil;
+					};
+					if(masked->Get(j) <> value->Get(i)) {
+						return Nil;
+					};
+					origin[j] := i;
+					i += 1;
+					j += 1;
+				}
+				else {
+					end := i;
+					while(end < size & taken[end]) {
+						end += 1;
+					};
+					# what was kept after the run says where its marks end
+					next := end;
+					while(next < size & <>taken[next]) {
+						next += 1;
+					};
+					kept := value->SubString(end, next - end);
+					after := j;
+					found := false;
+					while(<>found) {
+						width := Redactor->MarkSize(masked, after);
+						if(width = 0) {
+							return Nil;
+						};
+						after += width;
+						if(next = size) {
+							# the last stretch runs to the end
+							found := after + kept->Size() = masked->Size();
+						}
+						else {
+							found := after + kept->Size() <= masked->Size();
+						};
+						if(found & kept->Size() > 0) {
+							found := masked->SubString(after, kept->Size())->Equals(kept);
+						};
+					};
+					for(k := j; k < after; k += 1;) {
+						origin[k] := -1;
+					};
+					j := after;
+					i := end;
+				};
+			};
+			if(j <> masked->Size()) {
+				return Nil;
+			};
+			return origin;
+		}
+
+		# the quoted token for 'masked' where it is known which characters of the value were taken
+		# out: a mark is written as it is, and every other character as the old token spelled it, so
+		# that two texts which differ in how one is written still differ, also beside the text of a
+		# mark that the value itself held. 'struck' is set, from 'base' on, for the characters of the
+		# old token that were taken out. Nil when the token and the masked value do not line up.
+		# Where the token spelled what was taken out with escapes, the mark is made again, of
+		# those characters as they were spelled: two spellings of one key are two texts
+		method : private : Kept(token : String, value : String, masked : String, taken : Bool[], struck : Bool[], base : Int) ~ String {
+			written := Written(token, value);
+			if(written = Nil) {
+				return Nil;
+			};
+			origin := Aligned(value, taken, masked);
+			if(origin = Nil) {
+				return Nil;
+			};
+
+			out := String->New();
+			out->Append('"');
+			k := 0;
+			while(k < masked->Size()) {
+				if(origin[k] < 0) {
+					stop := k;
+					while(stop < masked->Size() & origin[stop] < 0) {
+						stop += 1;
+					};
+					from_value := k = 0 ? 0 : origin[k - 1] + 1;
+					to_value := stop = masked->Size() ? value->Size() : origin[stop];
+					start := written[from_value];
+					after := written[to_value];
+					if(start < 0 | after < start | to_value < from_value) {
+						return Nil;
+					};
+					spelled := token->SubString(start, after - start);
+					if(spelled->Equals(value->SubString(from_value, to_value - from_value))) {
+						out->Append(masked->SubString(k, stop - k));
+					}
+					else {
+						out->Append(Mark(spelled));
+					};
+					k := stop;
+				}
+				else {
+					first := origin[k];
+					last := first;
+					while(k < masked->Size() & origin[k] = last) {
+						last += 1;
+						k += 1;
+					};
+					start := written[first];
+					stop := written[last];
+					if(start < 0 | stop < start) {
+						return Nil;
+					};
+					out->Append(token->SubString(start, stop - start));
+				};
+			};
+			out->Append('"');
+
+			for(v := 0; v < value->Size(); v += 1;) {
+				if(taken[v] & written[v] > -1) {
+					stop := v + 1;
+					while(written[stop] < 0) {
+						stop += 1;
+					};
+					for(at := written[v]; at < written[stop]; at += 1;) {
+						struck[base + at] := true;
+					};
+				};
+			};
+			return out;
+		}
+
+		# the quoted token for 'masked' where which characters were taken out is not known: it is
+		# written afresh. How the old token spelled the rest is lost, so the run is not one to replay
+		function : private : Respelled(token : String, value : String, masked : String) ~ String {
+			return JsonElement->New(masked)->ToString();
+		}
+
+		# the string a quoted JSON token stands for, or Nil when it is not one
+		function : private : Literal(token : String) ~ String {
+			list := JsonParser->TextToElement("[{$token}]");
+			if(list = Nil) {
+				return Nil;
+			};
+			if(<>AiJs->IsArray(list)) {
+				return Nil;
+			};
+			if(list->Size() <> 1) {
+				return Nil;
+			};
+			value := list->Get(0);
+			return value->GetType() = JsonElement->JsonType->STRING ? value->GetString() : Nil;
+		}
+
+		# the value of a member whose name says it holds a credential: all of it is one mark. One
+		# that is marks already, as a replay hands back, stays
+		method : private : Authorized(value : String) ~ String {
+			if(value->Size() = 0) {
+				return value;
+			};
+			at := 0;
+			while(at < value->Size()) {
+				size := Redactor->MarkSize(value, at);
+				if(size = 0) {
+					return Mark(value);
+				};
+				at += size;
+			};
+			return value;
+		}
+
+		# the mark that stands for a text taken out: "[REDACTED:" and 16 hexadecimal digits and
+		# "]". The digits are the first 64 bits of SHA-256 run 2,049 times over this log's salt and
+		# the text, so on one log a text always has the same mark and two texts have different
+		# ones, and a replay, which masks with the log's salt, makes the same marks as the
+		# recording did. That is what a replay compares: what was not taken out, as it is, and
+		# for what was, its mark. The text "[REDACTED]" that a prompt writes out is neither.
+		# The salt is in the log and the mark is of the secret, so a short or guessable secret
+		# can be found from a log by trying candidates, 2,049 hashes each: a log is to be kept
+		# as private as the prompts in it
+		method : private : Mark(run : String) ~ String {
+			known := @tags->Find(run);
+			if(known <> Nil) {
+				return known;
+			};
+			digest := Cipher.Hash->SHA256("{$@salt}:{$run}"->ToByteArray());
+			for(i := 0; i < 2048; i += 1;) {
+				digest := Cipher.Hash->SHA256(digest);
+			};
+			hex := digest->ToHexString()->ToLower()->SubString(0, 16);
+			mark := "[REDACTED:{$hex}]";
+			@tags->Insert(run, mark);
+			return mark;
+		}
+
+		function : private : NewSalt() ~ String {
+			seed := String->New();
+			for(i := 0; i < 8; i += 1;) {
+				seed->Append(Float->Random()->ToString());
+				seed->Append(' ');
+			};
+			seed->Append(System.Time.Date->New()->ToString());
+			seed->Append(System.Time.Timer->New(true)->GetElapsedTime()->ToString());
+			seed->Append(Thread->GetCurrentId()->ToString());
+			seed->Append(Runtime->GetProcessId()->ToString());
+			return Cipher.Hash->SHA256(seed->ToByteArray())->ToHexString()->ToLower()->SubString(0, 32);
+		}
+
+		# which characters of a text are taken out. A mark, "[REDACTED]" or one of a log's, is
+		# never taken apart: it holds the constant and digits of a hash, nothing of a key, and a
+		# replay must find what the log handed it as it was. A stretch that reaches past a mark
+		# on either side takes the mark with it
+		function : private : Taken(text : String) ~ Bool[] {
+			spans := Redactor->Spans(text);
+			size := text->Size();
+			at := text->Find(0, "[REDACTED");
+			while(at > -1) {
+				width := Redactor->MarkSize(text, at);
+				if(width > 0) {
+					before := at > 0 ? spans[at - 1] : false;
+					after := at + width < size ? spans[at + width] : false;
+					whole := true;
+					for(i := at; i < at + width; i += 1;) {
+						whole := whole & spans[i];
+					};
+					if(<>(whole & (before | after))) {
+						# what is taken inside it starts and ends inside it, or it is the whole
+						# mark alone: left
+						if(<>(before & spans[at]) & <>(after & spans[at + width - 1])) {
+							for(i := at; i < at + width; i += 1;) {
+								spans[i] := false;
+							};
+						};
+					};
+					at := text->Find(at + width, "[REDACTED");
+				}
+				else {
+					at := text->Find(at + 1, "[REDACTED");
+				};
+			};
+			return spans;
+		}
+
+		# a text with each stretch that is taken out replaced by its mark
+		method : private : Struck(text : String, taken : Bool[]) ~ String {
+			out := String->New();
+			size := text->Size();
+			i := 0;
+			while(i < size) {
+				if(taken[i]) {
+					end := i;
+					while(end < size & taken[end]) {
+						end += 1;
+					};
+					out->Append(Mark(text->SubString(i, end - i)));
+					i := end;
+				}
+				else {
+					out->Append(text->Get(i));
+					i += 1;
+				};
+			};
+			return out;
+		}
+
+		method : public : Masked(elem : JsonElement) ~ JsonElement {
+			return Masked(elem, false, Nil);
+		}
+
+		# 'header' says the value sits under a member named for the Authorization header
+		# and 'handed' holds the numbers a replay handed back, which are left as they are
+		method : private : Masked(elem : JsonElement, header : Bool, handed : Vector<JsonElement>) ~ JsonElement {
+			if(elem = Nil) {
+				return Nil;
+			};
+
+			if(AiJs->IsObject(elem)) {
+				copy := AiJs->Object();
+				names := elem->GetNames();
+				# an object a replay handed back has the names the log holds for it, and they stay.
+				# They go in first, so that no other name takes the place of one
+				held := HandedNames(elem, handed);
+				if(held <> Nil) {
+					each(i : names) {
+						name := names->Get(i);
+						if(held->Has(name)) {
+							copy->Insert(name, Masked(elem->Get(name), header | IsHeaderName(name), handed));
+						};
+					};
+				};
+				# for a name that has been taken, the next number to try
+				numbered := Hash->New()<String, IntRef>;
+				each(i : names) {
+					name := names->Get(i);
+					if(held = Nil | <>held->Has(name)) {
+						# two names can mask alike, and the second must not take the place of the first
+						masked := MaskedName(name);
+						unique := masked;
+						if(copy->Has(unique)) {
+							# two names of the program's that mask alike both hold a key, so both have a
+							# mark to number. A name without one has met a name the log handed back,
+							# and nothing tells the two apart: the run is not one to replay
+							if(<>masked->Has("[REDACTED]")) {
+								@gave_up += 1;
+							};
+							next := numbered->Find(masked);
+							count := next = Nil ? 2 : next->Get();
+							unique := Numbered(masked, count);
+							while(copy->Has(unique)) {
+								count += 1;
+								unique := Numbered(masked, count);
+							};
+							numbered->Remove(masked);
+							numbered->Insert(masked, IntRef->New(count + 1));
+						};
+						copy->Insert(unique, Masked(elem->Get(name), header | IsHeaderName(name), handed));
+					};
+				};
+				return copy;
+			};
+
+			if(AiJs->IsArray(elem)) {
+				copy := AiJs->Array();
+				for(i := 0; i < elem->Size(); i += 1;) {
+					copy->Add(Masked(elem->Get(i), header, handed));
+				};
+				return copy;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->STRING) {
+				if(header) {
+					return JsonElement->New(Authorized(elem->GetString()));
+				};
+				return JsonElement->New(MaskedString(Embedded(elem->GetString(), false)));
+			};
+			# a key made of digits would be masked in the written text, which would then not read
+			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
+				written := elem->ToString();
+				spans := Taken(written);
+				# under a name that says it holds a credential, all of it
+				if(header & Handed(elem, handed) < 0 & <>written->StartsWith("-0e-15")) {
+					each(i : spans) {
+						spans[i] := true;
+					};
+				};
+				some := false;
+				each(i : spans) {
+					some := some | spans[i];
+				};
+				if(some) {
+					return JsonElement->New(JsonElement->JsonType->NUMBER, MaskedNumber(written, spans));
+				};
+				# a number that is written as a masked one is, and holds no key: one of the program's
+				# own, or one the model sent. It is recorded with 16 put in, which no masked number
+				# starts with, so that it compares equal to none. The very number a replay handed
+				# back is the recorded one, and stays
+				if(written->StartsWith("-0e-")) {
+					if(Handed(elem, handed) > -1) {
+						return elem;
+					};
+					rest := written->SubString(4, written->Size() - 4);
+					return JsonElement->New(JsonElement->JsonType->NUMBER, "-0e-16{$rest}");
+				};
+			};
+			return elem;
+		}
+
+		#~
+		@hidden
+		~#
+		# a value read from the log, to hand to the program. Its numbers that read as masked ones
+		# are remembered, so that masking them again leaves them as they were recorded
+		method : public : Restored(text : String) ~ JsonElement {
+			elem := JsonParser->TextToElement(text);
+			nodes := Vector->New()<JsonElement>;
+			Nodes(elem, nodes);
+			each(i : nodes) {
+				node := nodes->Get(i);
+				if(node->GetType() = JsonElement->JsonType->NUMBER) {
+					if(node->ToString()->StartsWith("-0e-")) {
+						@handed->AddBack(node);
+					};
+				}
+				else if(AiJs->IsObject(node)) {
+					# an object with a name that masking would write another way: a numbered name, or
+					# one written for a name that looked like one. The names it has now are kept beside
+					# it, as a list that follows it, so that a name the program adds later is masked
+					names := node->GetNames();
+					marked := false;
+					each(j : names) {
+						marked := marked | names->Get(j)->Has("[REDACTED#");
+					};
+					if(marked) {
+						list := AiJs->Array();
+						each(j : names) {
+							list->Add(names->Get(j));
+						};
+						@handed->AddBack(node);
+						@handed->AddBack(list);
+					};
+				};
+			};
+			return elem;
+		}
+
+		# where in the values a replay handed back this very one is, or -1
+		function : private : Handed(elem : JsonElement, handed : Vector<JsonElement>) ~ Int {
+			if(handed <> Nil) {
+				each(i : handed) {
+					if(handed->Get(i) = elem) {
+						return i;
+					};
+				};
+			};
+			return -1;
+		}
+
+		# the names an object had when a replay handed it back, or Nil for an object that is not one
+		function : private : HandedNames(elem : JsonElement, handed : Vector<JsonElement>) ~ Hash<String, String> {
+			at := Handed(elem, handed);
+			if(at < 0 | at + 1 >= handed->Size()) {
+				return Nil;
+			};
+			list := handed->Get(at + 1);
+			if(<>AiJs->IsArray(list)) {
+				return Nil;
+			};
+			held := Hash->New()<String, String>;
+			for(i := 0; i < list->Size(); i += 1;) {
+				name := list->Get(i)->GetString();
+				held->Insert(name, name);
+			};
+			return held;
+		}
+
+		# a member's name with keys masked. The only names masking writes with "[REDACTED#" in them
+		# are its own: "[REDACTED#n]" with n from 2 up, for the n-th of the names that mask alike,
+		# and "[REDACTED#0#" for a name that held "[REDACTED#" itself. So a name is read back in
+		# one way only: "[REDACTED#0#" was "[REDACTED#" in the name, "[REDACTED#n]" is a mark and
+		# says which of the alike names this is, and the rest is as the name had it. Two names that
+		# differ outside a key are so never recorded as one, whatever they spell
+		method : private : MaskedName(name : String) ~ String {
+			return MaskedString(name)->ReplaceAll("[REDACTED#", "[REDACTED#0#");
+		}
+
+		# the name recorded for a member whose masked name another member has taken. The number goes
+		# into each mark, which leaves the name without one. No other name is masked to this one: a
+		# name that spells a numbered mark itself is written with "#0#" in it, see MaskedName
+		function : private : Numbered(masked : String, count : Int) ~ String {
+			if(masked->Has("[REDACTED]")) {
+				return masked->ReplaceAll("[REDACTED]", "[REDACTED#{$count}]");
+			};
+			return "{$masked}#{$count}";
+		}
+
+		# a number that held a key, as the number that is recorded in its place. It stays a number,
+		# so that it never compares equal to a string, whatever the string says; a string that stood
+		# for it would be the same as that string written out. It is a zero no one writes, "-0e-"
+		# and then two digits for each character of the masked number: 15 for a key, 00 to 09 for a
+		# digit left beside one, 10 to 14 for - + . e E. A whole number that is a key is "-0e-15",
+		# shorter than any key, so masking it again leaves it alone, as a replay needs
+		method : private : MaskedNumber(written : String, taken : Bool[]) ~ String {
+			out := String->New();
+			out->Append("-0e-");
+			i := 0;
+			while(i < written->Size()) {
+				c := written->Get(i);
+				if(taken[i]) {
+					# 15, and then the sixteen digits of the mark, each as two: 20 to 35
+					end := i;
+					while(end < written->Size() & taken[end]) {
+						end += 1;
+					};
+					mark := Mark(written->SubString(i, end - i));
+					out->Append("15");
+					for(k := 10; k < 26; k += 1;) {
+						digit := mark->Get(k);
+						value := digit >= 'a' ? digit->As(Int) - 'a'->As(Int) + 10 : digit->As(Int) - '0'->As(Int);
+						out->Append((20 + value)->ToString());
+					};
+					i := end;
+				}
+				else {
+					if(c >= '0' & c <= '9') {
+						out->Append('0');
+						out->Append(c);
+					}
+					else if(c = '-') {
+						out->Append("10");
+					}
+					else if(c = '+') {
+						out->Append("11");
+					}
+					else if(c = '.') {
+						out->Append("12");
+					}
+					else if(c = 'e') {
+						out->Append("13");
+					}
+					else if(c = 'E') {
+						out->Append("14");
+					}
+					else {
+						# no number has one, but a program can make a number of any text: the character
+						# is written out in full, so that two such texts still differ
+						out->Append("19");
+						code := c->As(Int)->ToString();
+						for(pad := code->Size(); pad < 7; pad += 1;) {
+							out->Append('0');
+						};
+						out->Append(code);
+					};
+					i += 1;
+				};
+			};
+			return out;
+		}
+
+		# a string with keys masked. A key can be spelled with JSON escapes that the text does not
+		# show, in a document or in part of one, so each level of escapes is undone in turn and
+		# every key found is marked where it was written. Only those characters change: the rest
+		# stays as it was, so two texts that differ outside a key still differ
+		method : public : MaskedString(text : String) ~ String {
+			return MaskedString(text, false, Nil, Nil);
+		}
+
+		# with 'want', 'struck' is set for each character of the text that is taken out, and
+		# 'unknown' when the text was too deep to say
+		method : private : MaskedString(text : String, want : Bool, struck : Bool[], unknown : Bool[]) ~ String {
+			size := text->Size();
+			if(size = 0 | <>text->Has("\\")) {
+				spans := Taken(text);
+				if(want) {
+					for(i := 0; i < size; i += 1;) {
+						struck[i] := spans[i];
+					};
+				};
+				return Struck(text, spans);
+			};
+
+			# where in the text each character of the current level was written
+			begins := Int->New[size];
+			ends := Int->New[size];
+			for(i := 0; i < size; i += 1;) {
+				begins[i] := i;
+				ends[i] := i + 1;
+			};
+
+			# the text as written first: a key may be spelled here and run into one that needs decoding
+			marked := Taken(text);
+			found := false;
+			for(i := 0; i < size; i += 1;) {
+				found := found | marked[i];
+			};
+			plain := text;
+			work := 0;
+			while(plain->Has("\\")) {
+				next_begins := Int->New[plain->Size()];
+				next_ends := Int->New[plain->Size()];
+				next := Unescaped(plain, begins, ends, next_begins, next_ends);
+				if(next->Size() = plain->Size()) {
+					break;
+				};
+				# looking through every level costs up to the square of the length. Text far past anything
+				# real is masked whole, with its hash so that two such texts still compare as different
+				work += plain->Size();
+				if(work > 33554432) {
+					@gave_up += 1;
+					length := text->Size();
+					hash := text->HashID();
+					if(want) {
+						unknown[0] := true;
+					};
+					return "[REDACTED] {$length} {$hash}";
+				};
+				plain := next;
+				begins := next_begins;
+				ends := next_ends;
+
+				hits := Taken(plain);
+				for(i := 0; i < plain->Size(); i += 1;) {
+					if(hits[i]) {
+						found := true;
+						for(j := begins[i]; j < ends[i]; j += 1;) {
+							marked[j] := true;
+						};
+					};
+				};
+			};
+
+			if(<>found) {
+				if(want) {
+					for(i := 0; i < size; i += 1;) {
+						struck[i] := marked[i];
+					};
+				};
+				return Struck(text, marked);
+			};
+
+			# what a deeper level found may cut into a mark that the text holds: such a mark goes whole
+			at := text->Find(0, "[REDACTED");
+			while(at > -1) {
+				width := Redactor->MarkSize(text, at);
+				some := false;
+				for(i := at; i < at + width; i += 1;) {
+					some := some | marked[i];
+				};
+				if(some) {
+					for(i := at; i < at + width; i += 1;) {
+						marked[i] := true;
+					};
+				};
+				at := text->Find(at + (width > 0 ? width : 1), "[REDACTED");
+			};
+
+			out := Struck(text, marked);
+			# what a last pass takes out of the text that is left counts too. Where each
+			# character that was kept is in the new text follows from the marks' lengths
+			again := Taken(out);
+			if(want) {
+				at := 0;
+				i := 0;
+				while(i < size) {
+					if(marked[i]) {
+						while(i < size & marked[i]) {
+							struck[i] := true;
+							i += 1;
+						};
+						at += 27;
+					}
+					else {
+						struck[i] := again[at];
+						at += 1;
+						i += 1;
+					};
+				};
+			};
+			return Struck(out, again);
+		}
+
+		# text with one level of JSON's escapes undone, and for each character left, where it was
+		# written
+		function : private : Unescaped(text : String, begins : Int[], ends : Int[], out_begins : Int[], out_ends : Int[]) ~ String {
+			out := String->New();
+			size := text->Size();
+			for(i := 0; i < size; i += 1;) {
+				written := i;
+				c := text->Get(i);
+				next := i + 1 < size ? text->Get(i + 1) : ' ';
+				had := out->Size();
+				if(c <> '\\') {
+					out->Append(c);
+				}
+				else if(next = '"' | next = '\\' | next = '/') {
+					out->Append(next);
+					i += 1;
+				}
+				else if(next = 'n' | next = 'r' | next = 't' | next = 'b' | next = 'f') {
+					out->Append(Control(next));
+					i += 1;
+				}
+				else {
+					code := next = 'u' & i + 5 < size ? Hex(text->SubString(i + 2, 4)) : -1;
+					if(code < 0) {
+						out->Append(c);
+					}
+					else {
+						i += 5;
+						# a pair of escapes can spell one character past U+FFFF
+						if(code >= 0xD800 & code <= 0xDBFF & i + 6 < size) {
+							if(text->Get(i + 1) = '\\' & text->Get(i + 2) = 'u') {
+								low := Hex(text->SubString(i + 3, 4));
+								if(low >= 0xDC00 & low <= 0xDFFF) {
+									code := 0x10000 + ((code - 0xD800) * 0x400) + (low - 0xDC00);
+									i += 6;
+								};
+							};
+						};
+						if(code >= 0xD800 & code <= 0xDFFF) {
+							code := 0xFFFD;
+						};
+						out->Append(code->As(Char));
+					};
+				};
+				for(j := had; j < out->Size(); j += 1;) {
+					out_begins[j] := begins[written];
+					out_ends[j] := ends[i];
+				};
+			};
+			return out;
+		}
+
+		# the character a one-letter escape stands for
+		function : private : Control(letter : Char) ~ Char {
+			if(letter = 'n') {
+				return '\n';
+			};
+			if(letter = 'r') {
+				return '\r';
+			};
+			if(letter = 't') {
+				return '\t';
+			};
+			return letter = 'b' ? 8->As(Char) : 12->As(Char);
+		}
+
+		# the value of hexadecimal digits, or -1
+		function : private : Hex(digits : String) ~ Int {
+			value := 0;
+			for(i := 0; i < digits->Size(); i += 1;) {
+				d := digits->Get(i);
+				if(d >= '0' & d <= '9') {
+					value := value * 16 + (d->As(Int) - '0'->As(Int));
+				}
+				else if(d >= 'a' & d <= 'f') {
+					value := value * 16 + (d->As(Int) - 'a'->As(Int) + 10);
+				}
+				else if(d >= 'A' & d <= 'F') {
+					value := value * 16 + (d->As(Int) - 'A'->As(Int) + 10);
+				}
+				else {
+					return -1;
+				};
+			};
+			return value;
+		}
+
+		# the text of a value with keys masked, or Nil for none
+		method : public : MaskedText(elem : JsonElement) ~ String {
+			return elem = Nil ? Nil : Masked(elem)->ToString();
+		}
+
+		# the same, of a value that may hold numbers this log handed back
+		method : Told(elem : JsonElement) ~ String {
+			return elem = Nil ? Nil : Scrubbed(Masked(elem, false, @handed)->ToString());
+		}
+
+		# the system prompt and the tools of a request, as one string to compare
+		# masked text, looked through once more for a key that only shows in it as a whole. Every
+		# string, name and number in it is masked already, so a key found now reaches across them,
+		# or is one that spells what masking itself writes: what it takes out could make two
+		# different texts one, so the run is not one to replay
+		method : private : Scrubbed(text : String) ~ String {
+			scrubbed := Struck(text, Taken(text));
+			if(<>scrubbed->Equals(text)) {
+				@gave_up += 1;
+			};
+			return scrubbed;
+		}
+
+		method : Head(conversation : AiConversation, tools : Vector<AiToolSpec>) ~ String {
+			head := AiJs->Object();
+			# left out when unset: a provider is sent an empty system prompt, and no unset one
+			system := conversation->GetSystem();
+			if(system <> Nil) {
+				head->Insert("system", system);
+			};
+
+			list := AiJs->Array();
+			if(tools <> Nil) {
+				each(i : tools) {
+					tool := tools->Get(i);
+					item := AiJs->Object();
+					item->Insert("name", tool->GetName());
+					description := tool->GetDescription();
+					if(description <> Nil) {
+						item->Insert("description", description);
+					};
+					if(tool->GetSchema() <> Nil) {
+						item->Insert("schema", Told(tool->GetSchema()));
+					};
+					list->Add(item);
+				};
+			};
+			head->Insert("tools", list);
+			return Scrubbed(Masked(head)->ToString());
+		}
+
+		# one message of the conversation, as one string to compare
+		method : Describe(entry : AiMessage) ~ String {
+			item := AiJs->Object();
+			item->Insert("role", entry->GetRole());
+			item->Insert("text", entry->GetText());
+
+			calls := entry->GetToolCalls();
+			if(calls <> Nil & calls->Size() > 0) {
+				list := AiJs->Array();
+				each(i : calls) {
+					call := calls->Get(i);
+					one := AiJs->Object();
+					if(call->GetId() <> Nil) {
+						one->Insert("id", call->GetId());
+					};
+					if(call->GetName() <> Nil) {
+						one->Insert("name", call->GetName());
+					};
+					if(call->GetArguments() <> Nil) {
+						one->Insert("arguments", Told(call->GetArguments()));
+					};
+					list->Add(one);
+				};
+				item->Insert("calls", list);
+			};
+
+			if(entry->GetCallId() <> Nil) {
+				item->Insert("call_id", entry->GetCallId());
+			};
+			if(entry->GetToolName() <> Nil) {
+				item->Insert("tool", entry->GetToolName());
+			};
+			if(entry->IsError()) {
+				item->Insert("error", true);
+			};
+			# the provider's own form of a reply is sent back to it, so it is part of the request
+			if(entry->GetRaw() <> Nil) {
+				item->Insert("raw", Told(entry->GetRaw()));
+				# whose form it is decides whether it is sent
+				if(entry->GetProvider() <> Nil) {
+					item->Insert("provider", entry->GetProvider());
+				};
+			};
+			return Scrubbed(Masked(item)->ToString());
+		}
+
+		# the conversation now, and how many of its messages the last model call already had
+		method : Messages(conversation : AiConversation, same : Int[]) ~ Vector<String> {
+			entries := conversation->GetEntries();
+			messages := Vector->New()<String>;
+			same[0] := 0;
+			agreeing := true;
+			each(i : entries) {
+				message := Describe(entries->Get(i));
+				messages->AddBack(message);
+				if(agreeing & i < @seen->Size() & message->Equals(@seen->Get(i))) {
+					same[0] += 1;
+				}
+				else {
+					agreeing := false;
+				};
+			};
+			return messages;
+		}
+
+		# the request as it is about to be sent. The model is handed the conversation and the tools
+		# themselves, so they are read before it can change them
+		#~
+		@hidden
+		~#
+		method : public : Sent(request : AiRequest) ~ Nil {
+			if(@held | Thread->GetCurrentId() <> @owner) {
+				return;
+			};
+			Asked(request);
+		}
+
+		# reads the request that is about to go out, whichever thread asks
+		method : private : Asked(request : AiRequest) ~ Nil {
+			@sent_same := Int->New[1];
+			@sent := Messages(request->GetConversation(), @sent_same);
+			@sent_head := Head(request->GetConversation(), request->GetTools());
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String) ~ Nil {
+			RecordModel(reply, provider, failure, halt, why, 0);
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int) ~ Nil {
+			RecordModel(reply, provider, failure, halt, why, http_retries, false);
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int, refused : Bool) ~ Nil {
+			RecordModel(reply, provider, failure, halt, why, http_retries, refused, reply);
+		}
+
+		#~
+		@hidden
+		~#
+		# 'answered' is what the model's Generate returned, also for a call that failed, where 'reply' is Nil: the
+		# status, the ids and the text that went over the wire are read from it
+		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int, refused : Bool, answered : AiReply) ~ Nil {
+			if(@held | Thread->GetCurrentId() <> @owner) {
+				return;
+			};
+			critical(@lock) {
+				Push(ModelEvent(reply, provider, failure, halt, why, http_retries, refused, answered)->ToString());
+			};
+		}
+
+		# a model call as it is written: masked whole
+		method : private : ModelEvent(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int, refused : Bool, answered : AiReply) ~ JsonElement {
+			event := AiJs->Object();
+			event->Insert("event", "model");
+			if(@head = Nil | <>@sent_head->Equals(@head)) {
+				event->Insert("head", @sent_head);
+				@head := @sent_head;
+			};
+			if(@settings <> Nil) {
+				event->Insert("settings", @settings);
+			};
+			event->Insert("from", @sent_same[0]);
+			added := AiJs->Array();
+			for(i := @sent_same[0]; i < @sent->Size(); i += 1;) {
+				added->Add(@sent->Get(i));
+			};
+			event->Insert("added", added);
+			@seen := @sent;
+
+			if(reply <> Nil) {
+				event->Insert("text", reply->GetText());
+				# the replayed turn is tagged as this one was, whatever model replays it
+				event->Insert("provider", provider);
+				if(reply->HasToolCalls()) {
+					list := AiJs->Array();
+					calls := reply->GetToolCalls();
+					each(i : calls) {
+						call := calls->Get(i);
+						one := AiJs->Object();
+						if(call->GetId() <> Nil) {
+							one->Insert("id", call->GetId());
+						};
+						if(call->GetName() <> Nil) {
+							one->Insert("name", call->GetName());
+						};
+						if(call->GetArguments() <> Nil) {
+							one->Insert("arguments", Told(call->GetArguments()));
+							# Gemini and Anthropic hand out a piece of the raw reply as the arguments
+							node := NodeIndex(reply->GetRaw(), call->GetArguments());
+							if(node > -1) {
+								one->Insert("raw_node", node);
+							};
+							for(j := 0; j < i; j += 1;) {
+								if(calls->Get(j)->GetArguments() = call->GetArguments()) {
+									one->Insert("same_as", j);
+									j := i;
+								};
+							};
+						};
+						list->Add(one);
+					};
+					event->Insert("calls", list);
+				};
+				if(reply->GetStopReason() <> Nil) {
+					event->Insert("stop", reply->GetStopReason());
+				};
+				event->Insert("input_tokens", reply->GetInputTokens());
+				event->Insert("output_tokens", reply->GetOutputTokens());
+				if(reply->GetRaw() <> Nil) {
+					event->Insert("raw", Told(reply->GetRaw()));
+				};
+			}
+			else {
+				failure := failure ?? "the model returned no reply";
+				event->Insert("failure", failure);
+				# written only for a call the provider refused, so every other event is what it was
+				if(refused) {
+					event->Insert("refused", true);
+				};
+			};
+
+			# left out when there were none, as in a log from before they were counted
+			if(http_retries > 0) {
+				event->Insert("http_retries", http_retries);
+			};
+			if(halt <> Nil) {
+				event->Insert("halt", halt);
+			};
+			if(why <> Nil) {
+				event->Insert("why", why);
+			};
+			masked := Masked(event);
+
+			# what a log adds to a tape's event. None of it is compared by a replay, so text here that masking
+			# cannot keep apart from another does not make the call one that can't be replayed
+			gave_up := @gave_up;
+			more := Masked(Detail(answered, reply <> Nil));
+			@gave_up := gave_up;
+			names := more->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(<>masked->Has(name)) {
+					masked->Insert(name, more->Get(name));
+				};
+			};
+			return masked;
+		}
+
+		# the members of a model event that say how the call went, for the report of a run: when, where, which
+		# model was asked and which answered, the provider's ids, the HTTP status, the requests sent, how long it
+		# took, the kind of failure, and the request and the answer as they went over the wire. Each is left out
+		# when there is nothing to say
+		function : private : Detail(answered : AiReply, said : Bool) ~ JsonElement {
+			more := AiJs->Object();
+			more->Insert("time", Stamp());
+			if(answered = Nil) {
+				return more;
+			};
+
+			Note(more, "endpoint", answered->GetEndpoint());
+			Note(more, "model", answered->GetRequestedModel());
+			Note(more, "served", answered->GetModel());
+			Note(more, "id", answered->GetId());
+			Note(more, "fingerprint", answered->GetFingerprint());
+			if(answered->GetHttpStatus() > 0) {
+				more->Insert("http_status", answered->GetHttpStatus());
+			};
+			if(answered->GetAttempts() > 0) {
+				more->Insert("attempts", answered->GetAttempts());
+			};
+			more->Insert("ms", answered->GetElapsedMs());
+			if(<>answered->IsOk()) {
+				more->Insert("kind", answered->GetKindName());
+				# why, in the model's own words: an answer that was withheld is written with its text, and
+				# has no "failure" to say it
+				if(said) {
+					Note(more, "error", answered->GetError());
+				};
+			};
+			Note(more, "request", answered->GetRequestBody());
+			Note(more, "response", answered->GetResponseBody());
+			return more;
+		}
+
+		function : private : Note(more : JsonElement, name : String, value : String) ~ Nil {
+			if(value <> Nil) {
+				more->Insert(name, value);
+			};
+		}
+
+		# the time now, in UTC: 2026-12-27T08:15:02Z
+		function : private : Stamp() ~ String {
+			now := System.Time.Date->New(true);
+			out := String->New();
+			out->Append(now->GetYear());
+			out->Append('-');
+			Two(out, now->GetMonth());
+			out->Append('-');
+			Two(out, now->GetDay());
+			out->Append('T');
+			Two(out, now->GetHours());
+			out->Append(':');
+			Two(out, now->GetMinutes());
+			out->Append(':');
+			Two(out, now->GetSeconds());
+			out->Append('Z');
+			return out;
+		}
+
+		function : private : Two(out : String, value : Int) ~ Nil {
+			if(value < 10) {
+				out->Append('0');
+			};
+			out->Append(value);
+		}
+
+		#~
+		@hidden
+		~#
+		# the reply a model event holds, as the model gave it when the call was recorded: for a call that failed,
+		# a failed reply of the recorded kind
+		method : public : ReplyOf(event : JsonElement) ~ AiReply {
+			reply : AiReply;
+			failure := AiJs->Text(event, "failure");
+			if(failure <> Nil) {
+				kind := KindOf(AiJs->Text(event, "kind"));
+				if(kind = AiStatus->Kind->NONE) {
+					kind := event->Has("refused") ? AiStatus->Kind->REFUSED : AiStatus->Kind->PROTOCOL;
+				};
+				reply := AiReply->Failed(kind, failure);
+			}
+			else {
+				parsed : JsonElement;
+				raw := AiJs->Text(event, "raw");
+				if(raw <> Nil) {
+					parsed := Restored(raw);
+				};
+				nodes := Vector->New()<JsonElement>;
+				Nodes(parsed, nodes);
+
+				calls := Vector->New()<AiToolCall>;
+				list := AiJs->Child(event, "calls");
+				node_texts := String->New[nodes->Size()];
+				call_texts := Hash->New()<IntRef, String>;
+				if(AiJs->IsArray(list)) {
+					for(i := 0; i < list->Size(); i += 1;) {
+						one := list->Get(i);
+						arguments : JsonElement := Nil;
+						text := AiJs->Text(one, "arguments");
+						if(text <> Nil) {
+							arguments := Restored(text);
+						};
+						node := AiJs->Child(one, "raw_node");
+						if(node <> Nil & arguments <> Nil) {
+							at := AiJs->IntOf(one, "raw_node");
+							if(at > -1 & at < nodes->Size()) {
+								part := nodes->Get(at);
+								if(node_texts[at] = Nil) {
+									node_texts[at] := part->ToString();
+								};
+								if(node_texts[at]->Equals(arguments->ToString())) {
+									arguments := part;
+								};
+							};
+						};
+						earlier := AiJs->Child(one, "same_as");
+						if(earlier <> Nil & arguments <> Nil) {
+							at := AiJs->IntOf(one, "same_as");
+							if(at > -1 & at < calls->Size()) {
+								shared := calls->Get(at)->GetArguments();
+								if(shared <> Nil) {
+									written := call_texts->Find(at);
+									if(written = Nil) {
+										written := shared->ToString();
+										call_texts->Insert(at, written);
+									};
+									if(written->Equals(arguments->ToString())) {
+										arguments := shared;
+									};
+								};
+							};
+						};
+						calls->AddBack(AiToolCall->New(AiJs->Text(one, "id"), AiJs->Text(one, "name"), arguments));
+					};
+				};
+
+				reply := AiReply->New(AiJs->Text(event, "text"), calls, AiJs->Text(event, "stop"),
+					AiJs->IntOf(event, "input_tokens"), AiJs->IntOf(event, "output_tokens"));
+				if(raw <> Nil) {
+					reply->SetRaw(parsed);
+				};
+				# an answer that was withheld says why as it did when it was recorded
+				said := AiJs->Text(event, "error");
+				if(<>reply->IsOk() & said <> Nil) {
+					kind := KindOf(AiJs->Text(event, "kind"));
+					reply->SetFailure(kind = AiStatus->Kind->NONE ? reply->GetKind() : kind, said);
+				};
+			};
+
+			# a tape has the retries alone; a log the requests sent
+			attempts := AiJs->IntOf(event, "attempts");
+			if(attempts = 0 & event->Has("http_retries")) {
+				attempts := AiJs->IntOf(event, "http_retries") + 1;
+			};
+			reply->SetTransport(AiJs->IntOf(event, "http_status"), attempts);
+			reply->SetElapsedMs(AiJs->IntOf(event, "ms"));
+			reply->SetServed(AiJs->Text(event, "served"), AiJs->Text(event, "id"), AiJs->Text(event, "fingerprint"));
+			reply->SetWire(AiJs->Text(event, "endpoint"), AiJs->Text(event, "model"), AiJs->Text(event, "request"), AiJs->Text(event, "response"));
+			return reply;
+		}
+
+		# the kind of failure a name stands for, NONE for no name or one that is not a kind
+		function : private : KindOf(name : String) ~ AiStatus->Kind {
+			if(name = Nil) {
+				return AiStatus->Kind->NONE;
+			};
+			if(name->Equals("CONFIG")) {
+				return AiStatus->Kind->CONFIG;
+			};
+			if(name->Equals("TRANSPORT")) {
+				return AiStatus->Kind->TRANSPORT;
+			};
+			if(name->Equals("TIMEOUT")) {
+				return AiStatus->Kind->TIMEOUT;
+			};
+			if(name->Equals("HTTP")) {
+				return AiStatus->Kind->HTTP;
+			};
+			if(name->Equals("PROTOCOL")) {
+				return AiStatus->Kind->PROTOCOL;
+			};
+			if(name->Equals("REFUSED")) {
+				return AiStatus->Kind->REFUSED;
+			};
+			if(name->Equals("UNSUPPORTED")) {
+				return AiStatus->Kind->UNSUPPORTED;
+			};
+			return AiStatus->Kind->NONE;
+		}
+
+		#~
+		@hidden
+		~#
+		# an agent's run starts or ends on this log: while one is on, the agent writes the model calls, and a call
+		# a model is asked for directly (inside a tool, or by a thread the run left behind) is not recorded
+		method : public : Running(running : Bool) ~ Nil {
+			critical(@lock) {
+				@running := running;
+				@run_thread := Thread->GetCurrentId();
+				if(running) {
+					@runs += 1;
+				};
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		# a thread starts or stops working for an agent's run on this log (a tool or a model call with a time
+		# limit runs on one of its own). What it asks a model directly is part of the run, also when the run
+		# has gone on without it
+		method : public : Joined(joined : Bool) ~ Nil {
+			critical(@lock) {
+				id := Thread->GetCurrentId();
+				if(joined) {
+					@run_workers->AddBack(IntRef->New(id));
+				}
+				else {
+					found := -1;
+					each(i : @run_workers) {
+						if(found < 0 & @run_workers->Get(i)->Get() = id) {
+							found := i;
+						};
+					};
+					if(found > -1) {
+						@run_workers->Remove(found);
+					};
+				};
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		# where a call that a model is asked for directly stands. 0: on a thread of an agent's run on this log,
+		# so the run's own events stand for it and it goes to the model as it is. 1: no run is on, and the call
+		# goes through this log. 2: a run is on, on another thread: the log is one sequence of events, which a
+		# call from outside the run has no place in
+		method : public : Place() ~ Int {
+			place := 1;
+			critical(@lock) {
+				id := Thread->GetCurrentId();
+				each(i : @run_workers) {
+					if(@run_workers->Get(i)->Get() = id) {
+						place := 0;
+					};
+				};
+				if(place = 1 & @running) {
+					place := id = @run_thread ? 0 : 2;
+				};
+			};
+			return place;
+		}
+
+
+		#~
+		@hidden
+		~#
+		# a direct call that is about to go out: the system prompt and the tools, then each message, as a replay
+		# compares them. Read before the model is asked, which is handed the conversation itself
+		method : public : Ask(request : AiRequest) ~ Vector<String> {
+			asked := Vector->New()<String>;
+			critical(@lock) {
+				gave_up := @gave_up;
+				head := Head(request->GetConversation(), request->GetTools());
+				entries := request->GetConversation()->GetEntries();
+				messages := Vector->New()<String>;
+				each(i : entries) {
+					messages->AddBack(Describe(entries->Get(i)));
+				};
+				# first, whether a text of the request could not be kept apart from another by masking
+				asked->AddBack(@gave_up <> gave_up ? "deep" : "");
+				asked->AddBack(head);
+				# and the runs of an agent the log has seen: one that starts while the call is out is in its way
+				asked->AddBack(@runs->ToString());
+				each(i : messages) {
+					asked->AddBack(messages->Get(i));
+				};
+			};
+			return asked;
+		}
+
+		#~
+		@hidden
+		~#
+		# a direct call that came back: written as one model event. False when it could not be: an agent's run
+		# has the log, or had it since the call went out, and the run's events are one sequence
+		method : public : Answer(asked : Vector<String>, name : String, settings : String, reply : AiReply) ~ Bool {
+			written := true;
+			critical(@lock) {
+				if(@replaying) {
+					# rewound while the call was out: there is nothing to record
+					written := true;
+				}
+				else if(@running | <>asked->Get(2)->Equals(@runs->ToString())) {
+					written := false;
+				}
+				else {
+					SettingsOf(name, settings);
+					@sent_head := asked->Get(1);
+					@sent := Vector->New()<String>;
+					@sent_same := Int->New[1];
+					agreeing := true;
+					for(i := 3; i < asked->Size(); i += 1;) {
+						message := asked->Get(i);
+						@sent->AddBack(message);
+						if(agreeing & i - 3 < @seen->Size() & message->Equals(@seen->Get(i - 3))) {
+							@sent_same[0] += 1;
+						}
+						else {
+							agreeing := false;
+						};
+					};
+
+					# an answer the provider withheld is a reply all the same, with its text; any other failure has none
+					stop := reply->GetStopReason();
+					said := reply->IsOk() | (reply->GetKind() = AiStatus->Kind->REFUSED & stop <> Nil & stop->Equals("filtered"));
+					retries := reply->GetAttempts() - 1;
+					if(retries < 0) {
+						retries := 0;
+					}
+					else if(retries > MostRetries()) {
+						retries := MostRetries();
+					};
+					event := ModelEvent(said ? reply : Nil, name, reply->GetError(), Nil, Nil, retries,
+						reply->GetKind() = AiStatus->Kind->REFUSED & <>said, reply);
+					# a text of the request that masking could not keep apart from another: not a call to replay
+					if(asked->Get(0)->Size() > 0) {
+						event->Insert("deep", true);
+					};
+					Push(event->ToString());
+				};
+			};
+			return written;
+		}
+
+		#~
+		@hidden
+		~#
+		# the recorded answer to a direct call, never Nil: a failure of the kind CONFIG when the call is not
+		# the one the recording has
+		method : public : Replay(name : String, settings : String, request : AiRequest) ~ AiReply {
+			reply : AiReply;
+			critical(@lock) {
+				SettingsOf(name, settings);
+				event : JsonElement;
+				why : String;
+				if(@unordered) {
+					event := Unordered(request);
+					why := event = Nil ? "no model call of the recording that is not used yet asked this, with these settings" : Nil;
+					if(why <> Nil) {
+						Fail(why);
+					};
+				}
+				else {
+					event := NextModel(request);
+					if(event <> Nil) {
+						if(event->Has("deep")) {
+							Fail("a text of this call was escaped too many times over to mask, or masks to what another text does, so it can't be replayed");
+							event := Nil;
+						};
+					};
+					why := @mismatch;
+				};
+
+				if(event = Nil) {
+					why := Redactor->Scrub(why ?? "the call is not the one recorded");
+					reply := AiReply->Failed(AiStatus->Kind->CONFIG, "the replay stopped: {$why}");
+				}
+				else {
+					reply := ReplyOf(event);
+				};
+			};
+			return reply;
+		}
+
+		# for an unordered replay: the first model event not used yet that asked this, or Nil
+		method : private : Unordered(request : AiRequest) ~ JsonElement {
+			if(@matched = Nil) {
+				Resolve();
+			};
+
+			asked := String->New();
+			asked->Append(Head(request->GetConversation(), request->GetTools()));
+			entries := request->GetConversation()->GetEntries();
+			each(i : entries) {
+				asked->Append('\n');
+				asked->Append(Describe(entries->Get(i)));
+			};
+			now := @settings ?? "none";
+
+			each(i : @matched) {
+				if(<>@taken[i] & @matched->Get(i)->Size() > 0) {
+					if(@matched->Get(i)->Equals(asked) & (@loose | SameSettings(@matched_settings->Get(i), now))) {
+						event := JsonParser->TextToElement(@events->Get(i));
+						if(Flaw(event) = Nil & WellFormed(event) & <>event->Has("deep")) {
+							@taken[i] := true;
+							return event;
+						};
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# for an unordered replay: the first kept value of this name that is not used yet, or Nil with the
+		# mismatch set
+		method : private : UnorderedValue(name : String) ~ JsonElement {
+			if(@mismatch <> Nil) {
+				return Nil;
+			};
+			if(@matched = Nil) {
+				Resolve();
+			};
+			wanted := MaskedString(Embedded(name, false));
+			each(i : @kinds) {
+				if(<>@taken[i] & @kinds->Get(i)->Equals("value")) {
+					event := JsonParser->TextToElement(@events->Get(i));
+					if(Flaw(event) = Nil & AiJs->Same(AiJs->Text(event, "name"), wanted)) {
+						@taken[i] := true;
+						return event;
+					};
+				};
+			};
+			Fail("the program asks for the kept value '{$name}', and the recording has none of that name that is not used yet");
+			return Nil;
+		}
+
+		# what each model event of the recording asked, in full: an event holds only the messages its call added
+		# to the one before
+		method : private : Resolve() ~ Nil {
+			@matched := Vector->New()<String>;
+			@matched_settings := Vector->New()<String>;
+			@kinds := Vector->New()<String>;
+			@taken := Bool->New[@events->Size() + 1];
+			# what was taken in order before now is used
+			for(i := 0; i < @next & i < @events->Size(); i += 1;) {
+				@taken[i] := true;
+			};
+			head := "";
+			seen := Vector->New()<String>;
+			each(i : @events) {
+				key := "";
+				settings := "none";
+				event := JsonParser->TextToElement(@events->Get(i));
+				if(AiJs->Same(AiJs->Text(event, "event"), "model") & Flaw(event) = Nil) {
+					said := AiJs->Text(event, "head");
+					if(said <> Nil) {
+						head := said;
+					};
+					same := AiJs->IntOf(event, "from");
+					added := AiJs->Child(event, "added");
+					if(AiJs->IsArray(added) & same > -1 & same <= seen->Size()) {
+						now := Vector->New()<String>;
+						for(j := 0; j < same; j += 1;) {
+							now->AddBack(seen->Get(j));
+						};
+						for(j := 0; j < added->Size(); j += 1;) {
+							now->AddBack(AiJs->Text(added->Get(j)) ?? "");
+						};
+						seen := now;
+						text := String->New();
+						text->Append(head);
+						each(j : seen) {
+							text->Append('\n');
+							text->Append(seen->Get(j));
+						};
+						key := text;
+						settings := AiJs->Text(event, "settings") ?? "none";
+					};
+				};
+				@matched->AddBack(key);
+				@matched_settings->AddBack(settings);
+				@kinds->AddBack(AiJs->Text(event, "event") ?? "");
+			};
+		}
+
+		# the parts of a JSON value, itself first, in an order a reparse keeps
+		function : Nodes(elem : JsonElement, nodes : Vector<JsonElement>) ~ Nil {
+			if(elem = Nil) {
+				return;
+			};
+
+			nodes->AddBack(elem);
+			if(AiJs->IsObject(elem)) {
+				names := elem->GetNames();
+				each(i : names) {
+					Nodes(elem->Get(names->Get(i)), nodes);
+				};
+			}
+			else if(AiJs->IsArray(elem)) {
+				for(i := 0; i < elem->Size(); i += 1;) {
+					Nodes(elem->Get(i), nodes);
+				};
+			};
+		}
+
+		# where in a value one of its parts is, or -1 when it is no part of it
+		function : private : NodeIndex(elem : JsonElement, part : JsonElement) ~ Int {
+			nodes := Vector->New()<JsonElement>;
+			Nodes(elem, nodes);
+			each(i : nodes) {
+				if(nodes->Get(i) = part) {
+					return i;
+				};
+			};
+			return -1;
+		}
+
+		# whether text is one of the ways a tool call can end
+		function : private : IsStatus(status : String) ~ Bool {
+			if(status = Nil) {
+				return false;
+			};
+
+			known := ["ok", "error", "unknown", "denied", "invalid", "refused", "skipped", "timeout", "cancelled"];
+			each(i : known) {
+				if(status->Equals(known[i])) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# whether a model event holds what a replay reads from it, so that a damaged one is not filled in
+		method : WellFormed(event : JsonElement) ~ Bool {
+			added := AiJs->Child(event, "added");
+			for(i := 0; i < added->Size(); i += 1;) {
+				if(<>IsString(added->Get(i))) {
+					return false;
+				};
+			};
+
+			if(<>IsWhole(AiJs->Child(event, "from")) | <>IsOptional(event, "halt") | <>IsOptional(event, "why")) {
+				return false;
+			};
+
+			http_retries := AiJs->Child(event, "http_retries");
+			if(http_retries <> Nil) {
+				if(<>IsWhole(http_retries)) {
+					return false;
+				};
+				if(http_retries->GetInt() < 0 | http_retries->GetInt() > MostRetries()) {
+					return false;
+				};
+			};
+
+			failure := AiJs->Child(event, "failure");
+			if(failure <> Nil) {
+				return IsString(failure);
+			};
+
+			if(<>IsString(AiJs->Child(event, "text")) | <>IsString(AiJs->Child(event, "provider")) |
+					<>IsCount(AiJs->Child(event, "input_tokens")) | <>IsCount(AiJs->Child(event, "output_tokens"))) {
+				return false;
+			};
+
+			stop := AiJs->Child(event, "stop");
+			if(stop <> Nil & <>IsString(stop)) {
+				return false;
+			};
+
+			raw := AiJs->Child(event, "raw");
+			if(raw <> Nil & <>IsJson(raw)) {
+				return false;
+			};
+
+			calls := AiJs->Child(event, "calls");
+			if(calls <> Nil) {
+				if(<>AiJs->IsArray(calls)) {
+					return false;
+				};
+				nodes : Vector<JsonElement>;
+				for(i := 0; i < calls->Size(); i += 1;) {
+					one := calls->Get(i);
+					id := AiJs->Child(one, "id");
+					name := AiJs->Child(one, "name");
+					if((id <> Nil & <>IsString(id)) | (name <> Nil & <>IsString(name))) {
+						return false;
+					};
+
+					arguments := AiJs->Child(one, "arguments");
+					if(arguments <> Nil & <>IsJson(arguments)) {
+						return false;
+					};
+
+					shares := ["raw_node", "same_as"];
+					each(j : shares) {
+						part := AiJs->Child(one, shares[j]);
+						if(part <> Nil) {
+							if(part->GetType() <> JsonElement->JsonType->NUMBER) {
+								return false;
+							};
+							if(<>IsCount(part)) {
+								return false;
+							};
+							# a shared call is an earlier one, a raw part one the raw reply has
+							limit := i;
+							if(j = 0) {
+								if(nodes = Nil) {
+									nodes := Vector->New()<JsonElement>;
+									if(raw <> Nil) {
+										Nodes(JsonParser->TextToElement(raw->GetString()), nodes);
+									};
+								};
+								limit := nodes->Size();
+							};
+							if(part->GetInt() >= limit) {
+								return false;
+							};
+						};
+					};
+				};
+			};
+			return true;
+		}
+
+		# a number with no fraction or exponent, as the recorder writes every count
+		function : IsWhole(elem : JsonElement) ~ Bool {
+			if(elem = Nil | elem->GetType() <> JsonElement->JsonType->NUMBER) {
+				return false;
+			};
+
+			# written back as an Int it is the same text: no fraction, no exponent, and in range
+			number := elem->GetInt();
+			return number->ToString()->Equals(elem->ToString());
+		}
+
+		function : IsCount(elem : JsonElement) ~ Bool {
+			return IsWhole(elem) & elem->GetInt() >= 0;
+		}
+
+		# a member that may be left out, and is a string when it is there
+		function : IsPaths(paths : JsonElement) ~ Bool {
+			if(paths = Nil) {
+				return true;
+			};
+			if(paths->GetType() <> JsonElement->JsonType->ARRAY) {
+				return false;
+			};
+			for(i := 0; i < paths->Size(); i += 1;) {
+				entry := paths->Get(i);
+				if(entry->GetType() <> JsonElement->JsonType->OBJECT) {
+					return false;
+				};
+				if(<>entry->Has("at") | <>entry->Has("was")) {
+					return false;
+				};
+				if(<>IsJson(entry->Get("was"))) {
+					return false;
+				};
+				steps := entry->Get("at");
+				if(steps->GetType() <> JsonElement->JsonType->ARRAY) {
+					return false;
+				};
+				for(j := 0; j < steps->Size(); j += 1;) {
+					if(steps->Get(j)->GetType() <> JsonElement->JsonType->STRING) {
+						return false;
+					};
+				};
+			};
+			return true;
+		}
+
+		function : IsOptional(event : JsonElement, name : String) ~ Bool {
+			elem := AiJs->Child(event, name);
+			return elem = Nil | IsString(elem);
+		}
+
+		# recorded arguments: a string that holds JSON, or an empty one for none
+		function : IsArguments(elem : JsonElement) ~ Bool {
+			if(IsString(elem) & elem->GetString()->Size() = 0) {
+				return true;
+			};
+			return IsJson(elem);
+		}
+
+		# a member that is left out, or is true
+		function : IsFlag(event : JsonElement, name : String) ~ Bool {
+			elem := AiJs->Child(event, name);
+			return elem = Nil | elem->GetType() = JsonElement->JsonType->TRUE;
+		}
+
+		# a string that holds JSON
+		function : IsJson(elem : JsonElement) ~ Bool {
+			return IsString(elem) & JsonParser->TextToElement(elem->GetString()) <> Nil;
+		}
+
+		function : IsString(elem : JsonElement) ~ Bool {
+			return elem <> Nil & elem->GetType() = JsonElement->JsonType->STRING;
+		}
+
+		# the recorded answer to this request: the event, or Nil with the mismatch set
+		#~
+		Gets the most HTTP retries one model call is taken to have made: the models here make three at most
+		@hidden
+		~#
+		function : MostRetries() ~ Int {
+			return 1000000;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : NextModel(request : AiRequest) ~ JsonElement {
+			conversation := request->GetConversation();
+			tools := request->GetTools();
+			@asked += 1;
+			call := @asked;
+			event := Take("model", "the model is asked (call {$call})");
+			if(event = Nil) {
+				return Nil;
+			};
+
+			if(@unordered) {
+				return NextOfAny(event, call, request);
+			};
+
+			head := AiJs->Text(event, "head");
+			if(head <> Nil) {
+				@head := head;
+			};
+			if(@head = Nil | <>Head(conversation, tools)->Equals(@head)) {
+				Fail("model call {$call}: the system prompt or the tools differ from the recording");
+				return Nil;
+			};
+
+			same := AiJs->IntOf(event, "from");
+			added := AiJs->Child(event, "added");
+			if(<>AiJs->IsArray(added) | same < 0 | same > @seen->Size() | <>WellFormed(event)) {
+				Fail("model call {$call}: the recording is damaged");
+				return Nil;
+			};
+			if(<>@loose) {
+				recorded := AiJs->Text(event, "settings") ?? "none";
+				now := @settings ?? "none";
+				unnamed := @settings_alone & <>event->Has("settings");
+				if(<>unnamed & <>SameSettings(recorded, now)) {
+					# a log of an earlier build may hold an address as it was given
+					recorded := Web.HTTP.WebCommon->MaskedUrls(recorded, Nil);
+					Fail("model call {$call}: the model or its settings differ from the recording; recorded {$recorded}, now {$now}");
+					return Nil;
+				};
+			};
+
+			expected := Vector->New()<String>;
+			for(i := 0; i < same; i += 1;) {
+				expected->AddBack(@seen->Get(i));
+			};
+			for(i := 0; i < added->Size(); i += 1;) {
+				expected->AddBack(AiJs->Text(added->Get(i)));
+			};
+
+			unused := Int->New[1];
+			messages := Messages(conversation, unused);
+			count := messages->Size();
+			recorded := expected->Size();
+			for(i := 0; i < count & i < recorded; i += 1;) {
+				if(<>messages->Get(i)->Equals(expected->Get(i))) {
+					number := i + 1;
+					now := messages->Get(i)->Truncate(300, "...");
+					was := expected->Get(i)->Truncate(300, "...");
+					Fail("model call {$call}: message {$number} differs; recorded {$was}, now {$now}");
+					return Nil;
+				};
+			};
+
+			if(count <> recorded) {
+				Fail("model call {$call}: the conversation has {$count} messages, the recording {$recorded}");
+				return Nil;
+			};
+			@seen := messages;
+			return event;
+		}
+
+		# A model event taken in order, in a replay that matches direct calls in any order. An event holds what
+		# its call added to the one recorded before it, and the calls before it may be replayed after it or
+		# not at all: it is compared with what it asked in full, as a direct call is
+		method : private : NextOfAny(event : JsonElement, call : Int, request : AiRequest) ~ JsonElement {
+			if(<>WellFormed(event) | @matched->Get(@took)->Size() = 0) {
+				Fail("model call {$call}: the recording is damaged");
+				return Nil;
+			};
+			asked := String->New();
+			asked->Append(Head(request->GetConversation(), request->GetTools()));
+			unused := Int->New[1];
+			messages := Messages(request->GetConversation(), unused);
+			each(i : messages) {
+				asked->Append('\n');
+				asked->Append(messages->Get(i));
+			};
+			if(<>@matched->Get(@took)->Equals(asked)) {
+				Fail("model call {$call}: the system prompt, the tools or the messages differ from the recording");
+				return Nil;
+			};
+			if(<>@loose) {
+				recorded := @matched_settings->Get(@took);
+				now := @settings ?? "none";
+				unnamed := @settings_alone & <>event->Has("settings");
+				if(<>unnamed & <>SameSettings(recorded, now)) {
+					recorded := Web.HTTP.WebCommon->MaskedUrls(recorded, Nil);
+					Fail("model call {$call}: the model or its settings differ from the recording; recorded {$recorded}, now {$now}");
+					return Nil;
+				};
+			};
+			@seen := messages;
+			return event;
+		}
+
+		# whether the model asks as it did. A log from before the OpenAI model said its reasoning effort
+		# has no such member, and no record of what the effort was: it replays whatever the effort is now.
+		# A log recorded since always has the member, null for no effort
+		method : SameSettings(recorded : String, now : String) ~ Bool {
+			if(recorded->Equals(now)) {
+				return true;
+			};
+			# a log of an earlier build holds the address as it was given; now it is written with its secrets struck.
+			# What follows goes by the struck one, so a log that is early in both ways replays
+			recorded := Web.HTTP.WebCommon->MaskedUrls(recorded, Nil);
+			if(recorded->Equals(now)) {
+				return true;
+			};
+
+			was := JsonParser->TextToElement(recorded);
+			current := JsonParser->TextToElement(now);
+			if(<>AiJs->IsObject(was) | <>AiJs->IsObject(current)) {
+				return false;
+			};
+			if(<>AiJs->Same(AiJs->Text(was, "provider"), "openai") | was->Has("reasoning_effort")) {
+				return false;
+			};
+
+			rest := AiJs->Object();
+			names := current->GetNames();
+			each(i : names) {
+				name := names->Get(i);
+				if(<>name->Equals("reasoning_effort")) {
+					rest->Insert(name, current->Get(name));
+				};
+			};
+			return rest->ToString()->Equals(was->ToString());
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordTool(name : String, given : String, arguments : JsonElement, content : String, status : String, millis : Int, before : String, after : String, why : String, ran : Bool, halted : Bool, replaced : Bool, swapped : JsonElement, first : JsonElement) ~ Nil {
+			if(@held | Thread->GetCurrentId() <> @owner) {
+				return;
+			};
+
+			event := AiJs->Object();
+			event->Insert("event", "tool");
+			if(name <> Nil) {
+				event->Insert("name", name);
+			};
+			asked := given->Size() = 0 ? "" : MaskedArguments(JsonParser->TextToElement(given));
+			event->Insert("arguments", asked);
+			# what the tool or its approver made of them, which the conversation then holds
+			now := MaskedArguments(arguments);
+			swaps := 0;
+			if(swapped <> Nil) {
+				swaps := swapped->Size();
+			};
+			# a swap may leave the arguments reading as they did, and code holding the old one not
+			if(<>now->Equals(asked) | swaps > 0) {
+				event->Insert("changed", now);
+			};
+			if(swaps > 0) {
+				entries := AiJs->Array();
+				for(i := 0; i < swaps; i += 1;) {
+					entries->Add(MaskedSwap(swapped->Get(i)));
+				};
+				event->Insert("swapped", entries);
+			};
+			event->Insert("content", content ?? "");
+			event->Insert("status", status);
+			event->Insert("millis", millis);
+			if(ran) {
+				event->Insert("ran", true);
+			};
+			if(halted) {
+				event->Insert("halted", true);
+			};
+			if(replaced) {
+				event->Insert("replaced", true);
+				# the object the call had first may be part of the reply's raw JSON, and whoever
+				# gave the call another may have written into it before: how it was left
+				if(first <> Nil) {
+					stood := MaskedArguments(first);
+					if(<>stood->Equals(asked)) {
+						event->Insert("left", stood);
+					};
+				};
+			};
+			if(before <> Nil) {
+				event->Insert("halt_before", before);
+			};
+			if(after <> Nil) {
+				event->Insert("halt", after);
+			};
+			if(why <> Nil) {
+				event->Insert("why", why);
+			};
+			Add(event);
+		}
+
+		# the recorded result of this call: the event, or Nil with the mismatch set
+		#~
+		@hidden
+		~#
+		method : public : NextTool(name : String, arguments : JsonElement) ~ JsonElement {
+			event := Take("tool", "the agent calls the tool '{$name}'");
+			if(event = Nil) {
+				return Nil;
+			};
+
+			changed := AiJs->Child(event, "changed");
+			if(<>IsPaths(AiJs->Child(event, "swapped"))) {
+				Fail("the recording of the tool '{$name}' is damaged");
+				return Nil;
+			};
+			named := AiJs->Child(event, "name");
+			if((named <> Nil & <>IsString(named)) | <>IsString(AiJs->Child(event, "arguments")) |
+					<>IsString(AiJs->Child(event, "content")) | <>IsString(AiJs->Child(event, "status")) |
+					<>IsWhole(AiJs->Child(event, "millis")) | (changed <> Nil & <>IsArguments(changed)) |
+					(event->Has("left") & (<>IsJson(event->Get("left")) | <>event->Has("replaced"))) |
+					<>IsOptional(event, "halt_before") | <>IsOptional(event, "halt") | <>IsOptional(event, "why") |
+					<>IsFlag(event, "ran") | <>IsFlag(event, "halted") | <>IsFlag(event, "replaced") |
+					<>IsStatus(AiJs->Text(event, "status"))) {
+				Fail("the recording of the tool '{$name}' is damaged");
+				return Nil;
+			};
+
+			recorded := AiJs->Text(event, "name");
+			same := recorded = Nil & name = Nil;
+			if(<>same & name <> Nil) {
+				same := AiJs->Same(recorded, MaskedString(Embedded(name, false)));
+			};
+			if(<>same) {
+				Fail("the agent calls the tool '{$name}' where the recording calls '{$recorded}'");
+				return Nil;
+			};
+
+			given := AiJs->Text(event, "arguments");
+			now := MaskedArguments(arguments);
+			if(<>AiJs->Same(given, now)) {
+				Fail("the tool '{$name}' is called with {$now}, recorded {$given}");
+				return Nil;
+			};
+			return event;
+		}
+
+		# a call that ended otherwise than recorded, such as one a step limit now skips
+		#~
+		@hidden
+		~#
+		method : public : CheckOutcome(event : JsonElement, name : String, status : String, content : String) ~ Nil {
+			recorded := AiJs->Text(event, "status");
+			if(<>AiJs->Same(recorded, status)) {
+				Fail("the call of '{$name}' ends as '{$status}', recorded '{$recorded}'");
+			}
+			else if(<>AiJs->Same(AiJs->Text(event, "content"), MaskedString(Embedded(content ?? "", false)))) {
+				Fail("the result of '{$name}' differs from the recording");
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordEnd(stop : String, why : String, model_calls : Int, tool_calls : Int) ~ Nil {
+			if(@held | Thread->GetCurrentId() <> @owner) {
+				return;
+			};
+
+			event := AiJs->Object();
+			event->Insert("event", "end");
+			event->Insert("stop", stop);
+			if(why <> Nil) {
+				event->Insert("why", why);
+			};
+			event->Insert("model_calls", model_calls);
+			event->Insert("tool_calls", tool_calls);
+			Add(event);
+		}
+
+		#~
+		@hidden
+		~#
+		# a swap as the log holds it: the names on the way masked as they are in the arguments, and the
+		# old value masked knowing whether it sat under a header's name
+		method : private : MaskedSwap(swap : JsonElement) ~ JsonElement {
+			steps := swap->Get("at");
+			names := AiJs->Array();
+			header := false;
+			for(i := 0; i < steps->Size(); i += 1;) {
+				step := steps->Get(i)->GetString();
+				# an item of an array keeps the name the array has
+				if(<>IsIndex(step)) {
+					header := header | IsHeaderName(step);
+				};
+				names->Add(MaskedName(step));
+			};
+
+			entry := AiJs->Object();
+			entry->Insert("at", names);
+			entry->Insert("was", MaskedString(Scrubbed(Masked(swap->Get("was"), header, @handed)->ToString())));
+			return entry;
+		}
+
+		method : public : MaskedArguments(arguments : JsonElement) ~ String {
+			if(arguments = Nil) {
+				return "";
+			};
+			return MaskedString(Told(arguments) ?? "null");
+		}
+
+		# how often a text was too deeply escaped to mask
+		#~
+		@hidden
+		~#
+		method : public : GaveUp() ~ Int {
+			return @gave_up;
+		}
+
+		# marks the run's end with why it cannot be replayed
+		#~
+		@hidden
+		~#
+		method : public : RecordUnreplayable(why : String) ~ Nil {
+			if(@held | Thread->GetCurrentId() <> @owner | @events->Size() = 0) {
+				return;
+			};
+
+			event := JsonParser->TextToElement(@events->Get(@events->Size() - 1));
+			kind := AiJs->Text(event, "event");
+			if(AiJs->Same(kind, "end") | AiJs->Same(kind, "value")) {
+				event->Insert(why, true);
+				@events->RemoveBack();
+				@events->AddBack(event->ToString());
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : RecordRefused(reason : String) ~ Nil {
+			event := AiJs->Object();
+			event->Insert("event", "refused");
+			event->Insert("stop", reason);
+			Add(event);
+		}
+
+		# the stop reason of a refused run, or Nil with the mismatch set
+		#~
+		@hidden
+		~#
+		method : public : NextRefused() ~ String {
+			event := Take("refused", "a run is refused");
+			if(event = Nil) {
+				return Nil;
+			};
+
+			reason := AiJs->Text(event, "stop");
+			if(reason <> Nil) {
+				known := ["cancelled", "deadline", "budget_steps", "budget_tokens", "budget_tool_calls"];
+				each(i : known) {
+					if(reason->Equals(known[i])) {
+						return reason;
+					};
+				};
+			};
+
+			Fail("the recording of a refused run is damaged");
+			return Nil;
+		}
+
+		# why the run that ends next was cancelled
+		#~
+		@hidden
+		~#
+		method : public : PeekWhy() ~ String {
+			if(<>AiJs->Same(PeekKind(), "end")) {
+				return Nil;
+			};
+			return AiJs->Text(JsonParser->TextToElement(@events->Get(@next)), "why");
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : NextEnd(stop : String, model_calls : Int, tool_calls : Int) ~ Nil {
+			event := Take("end", "the run ends ({$stop})");
+			if(event <> Nil) {
+				recorded := AiJs->Text(event, "stop");
+				if(<>IsString(AiJs->Child(event, "stop")) | <>IsOptional(event, "why") |
+						<>IsWhole(AiJs->Child(event, "model_calls")) | <>IsWhole(AiJs->Child(event, "tool_calls")) |
+						<>IsFlag(event, "edited") | <>IsFlag(event, "deep") | <>IsFlag(event, "elsewhere")) {
+					Fail("the recording of the run's end is damaged");
+				}
+				else if(event->Has("deep")) {
+					Fail("a text of this run was escaped too many times over to mask, or masks to what another text does, so it can't be replayed");
+				}
+				else if(event->Has("elsewhere")) {
+					Fail("a tool or an approver changed the arguments of another call when this run was recorded, so it can't be replayed");
+				}
+				else if(event->Has("edited")) {
+					Fail("a trace sink changed a tool call's arguments when this run was recorded, so it can't be replayed");
+				}
+				else if(<>AiJs->Same(recorded, stop)) {
+					Fail("the run ends with '{$stop}', recorded '{$recorded}'");
+				}
+				else if(AiJs->IntOf(event, "model_calls") <> model_calls | AiJs->IntOf(event, "tool_calls") <> tool_calls) {
+					models := AiJs->IntOf(event, "model_calls");
+					tools := AiJs->IntOf(event, "tool_calls");
+					Fail("the run made {$model_calls} model and {$tool_calls} tool calls, recorded {$models} and {$tools}");
+				};
+			};
+		}
+	}
 }

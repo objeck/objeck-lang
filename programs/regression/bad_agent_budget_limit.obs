@@ -8,7 +8,7 @@ limits there are (docs/design/AGENT_SYNTAX.md).
 use API.Agent, API.AI;
 
 agent Helper {
-	backend : ScriptedModel->New(Nil);
+	model : ScriptedModel->New(Nil);
 	budget {
 		steps : 4;
 		turns : 9;

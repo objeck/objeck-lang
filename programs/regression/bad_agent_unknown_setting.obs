@@ -1,5 +1,5 @@
 # EXTRA_LIBS: agent,ai_api,net,cipher,misc
-# EXPECT_COMPILE_ERROR: (12,2): Unknown setting 'model' in the agent 'Helper'
+# EXPECT_COMPILE_ERROR: (12,2): Unknown setting 'engine' in the agent 'Helper'
 # EXPECT_ERROR_COUNT: 1
 #~
 A setting an agent declaration does not have is a compile error at the setting, and the
@@ -8,8 +8,8 @@ message lists the settings there are (docs/design/AGENT_SYNTAX.md).
 use API.Agent, API.AI;
 
 agent Helper {
-	backend : ScriptedModel->New(Nil);
-	model : "claude";
+	model : ScriptedModel->New(Nil);
+	engine : "claude";
 }
 
 class BadAgentUnknownSetting {

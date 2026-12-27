@@ -258,7 +258,7 @@ class AgentUiTests {
     Check("lane B completes", end_b <> Nil & end_b->GetStatus()->Equals("completed"));
     Check("each lane ran its own three tools", Count(events_a, "tool_done") = 3 & Count(events_b, "tool_done") = 3);
     Check("each lane made its own two model calls", Count(events_a, "model_start") = 2 & Count(events_b, "model_start") = 2);
-    Check("the lanes are told apart", a->GetBackendName()->Equals("a") & b->GetBackendName()->Equals("b"));
+    Check("the lanes are told apart", a->GetModelName()->Equals("a") & b->GetModelName()->Equals("b"));
   }
 
   # a live model gets the question it was given, or the chosen story's question when it was given none

@@ -232,7 +232,7 @@
 			]
 		},
 		"agent-declarations": {
-			"comment": "agent Name(...) { backend : ...; ... }: 'agent' is a word only at the start of a declaration; the setting names are words only inside its braces (docs/design/AGENT_SYNTAX.md)",
+			"comment": "agent Name(...) { model : ...; ... }: 'agent' is a word only at the start of a declaration; the setting names are words only inside its braces (docs/design/AGENT_SYNTAX.md)",
 			"begin": "^\\s*(agent)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*[({])",
 			"beginCaptures": {
 				"1": {
@@ -258,7 +258,7 @@
 			"patterns": [
 				{
 					"name": "keyword.other.agent-setting.objeck",
-					"match": "\\b(backend|instructions|tools|mcp|allow|deny|trace)(?=\\s*:(?!=))"
+					"match": "\\b(model|instructions|tools|mcp|allow|deny|trace)(?=\\s*:(?!=))"
 				},
 				{
 					"name": "keyword.other.agent-setting.objeck",

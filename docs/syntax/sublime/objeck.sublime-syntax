@@ -27,7 +27,7 @@ contexts:
     - match: \'(.|{{escaped_char}})\'
       scope: constant.character.escape.objeck-obs
 
-    # agent Name(...) { backend : ...; ... }: 'agent' is a word only at the start of a declaration,
+    # agent Name(...) { model : ...; ... }: 'agent' is a word only at the start of a declaration,
     # and the setting names are words only inside its braces (docs/design/AGENT_SYNTAX.md)
     - match: '^\s*(agent)\s+({{identifier}})(?=\s*[({])'
       captures:
@@ -214,7 +214,7 @@ contexts:
   agent_body:
     - match: '\}'
       pop: true
-    - match: '\b(backend|instructions|tools|mcp|allow|deny|trace)(?=\s*:(?!=))'
+    - match: '\b(model|instructions|tools|mcp|allow|deny|trace)(?=\s*:(?!=))'
       scope: keyword.other.objeck-obs
     - match: '\b(budget)(?=\s*\{)'
       scope: keyword.other.objeck-obs

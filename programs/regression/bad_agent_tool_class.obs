@@ -9,7 +9,7 @@ class is declared after the agent here: the check waits until the file has been 
 use API.MCP, API.Agent, API.AI;
 
 agent Helper {
-	backend : ScriptedModel->New(Nil);
+	model : ScriptedModel->New(Nil);
 	tools : Tagged, Plain;
 }
 

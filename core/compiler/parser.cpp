@@ -10690,7 +10690,7 @@ PARSER_NO_INLINE Expression* Parser::ParsePromptLiteral(int depth)
  * Agent declarations (docs/design/AGENT_SYNTAX.md, section 3).
  *
  *   agent Helper(script : Vector<AiReply>) {
- *     backend : ScriptedModel->New(script);
+ *     model : ScriptedModel->New(script);
  *     instructions : "Answer in one sentence.";
  *     tools : Tools, AgentTools->Calculator();
  *     budget { steps : 8; }
@@ -10704,13 +10704,13 @@ PARSER_NO_INLINE Expression* Parser::ParsePromptLiteral(int depth)
  * The user's own text (the parameter list, each expression) is not copied into that source. The written class
  * has a placeholder name where a piece belongs, and when the parser meets one it reads the piece with a second
  * scanner over the original characters, started at the piece's own line and column (Scanner::StartAt). An error
- * in 'backend : ...' is therefore reported exactly where it was written, and the expression is parsed inside
+ * in 'model : ...' is therefore reported exactly where it was written, and the expression is parsed inside
  * 'Build', where its parameters and lambdas mean what they should.
  ****************************************************************************/
 namespace {
   // one setting or list entry of a declaration, as the first pass found it
   struct AgentItem {
-    std::wstring key;           // backend, instructions, trace, tools, mcp, allow, deny, or a budget limit
+    std::wstring key;           // model, instructions, trace, tools, mcp, allow, deny, or a budget limit
     bool is_limit = false;      // a limit of the 'budget' block
     bool is_class = false;      // a 'tools' entry that names a class of '@tool' functions
     std::wstring class_name;
@@ -11184,7 +11184,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
   NextToken();
 
   // the settings
-  const std::wstring settings = L"backend, instructions, tools, mcp, allow, deny, budget and trace";
+  const std::wstring settings = L"model, instructions, tools, mcp, allow, deny, budget and trace";
   std::vector<std::wstring> seen;
   while(!Match(TOKEN_CLOSED_BRACE) && !Match(TOKEN_END_OF_STREAM) && !at_declaration()) {
     const int key_line = GetLineNumber();
@@ -11199,9 +11199,13 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
     NextToken();
 
     const bool is_list = key == L"tools" || key == L"mcp" || key == L"allow" || key == L"deny";
-    const bool is_single = key == L"backend" || key == L"instructions" || key == L"trace";
+    const bool is_single = key == L"model" || key == L"instructions" || key == L"trace";
     const bool is_budget = key == L"budget";
-    if(!is_list && !is_single && !is_budget) {
+    if(key == L"backend") {
+      // the name the setting had before 2026.12.1
+      fail(key_line, key_pos, L"The setting 'backend' of an agent is now 'model': write 'model : ...;' in the agent '" + name + L"'");
+    }
+    else if(!is_list && !is_single && !is_budget) {
       fail(key_line, key_pos, L"Unknown setting '" + key + L"' in the agent '" + name + L"': an agent has " + settings);
     }
     else if(std::find(seen.begin(), seen.end(), key) != seen.end()) {
@@ -11326,7 +11330,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
         }
         if(is_list || is_single) {
           if(!item.is_class) {
-            const std::wstring declared_name = key == L"backend" ? L"agent$b" : key == L"instructions" ? L"agent$i" : key == L"trace" ? L"agent$t" :
+            const std::wstring declared_name = key == L"model" ? L"agent$b" : key == L"instructions" ? L"agent$i" : key == L"trace" ? L"agent$t" :
               (key == L"tools" ? L"agent$t" : key == L"mcp" ? L"agent$m" : L"agent$n") + std::to_wstring(items.size());
             item.name_splice = declared(declared_name, first_line, first_pos);
           }
@@ -11359,8 +11363,8 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
   }
   NextToken();
 
-  if(std::find(seen.begin(), seen.end(), std::wstring(L"backend")) == seen.end()) {
-    fail(name_line, name_pos, L"The agent '" + name + L"' has no backend: say which model it talks to, as in 'backend : AnthropicModel->New(model, Nil);'");
+  if(std::find(seen.begin(), seen.end(), std::wstring(L"model")) == seen.end() && std::find(seen.begin(), seen.end(), std::wstring(L"backend")) == seen.end()) {
+    fail(name_line, name_pos, L"The agent '" + name + L"' has no model: say which model it talks to, as in 'model : AnthropicModel->New(name, Nil);'");
   }
   if(!ok) {
     return nullptr;
@@ -11406,7 +11410,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
     if(item.is_limit) {
       code.Add(placed + (item.key == L"cost" ? L" : Float := " : L" : Int := ") + value + L"; agent$g->" + AgentLimitSetter(item.key) + L"(agent$l" + n + L");");
     }
-    else if(item.key == L"backend") {
+    else if(item.key == L"model") {
       code.Add(placed + L" : API.AI.AiModel := " + value + L";");
     }
     else if(item.key == L"instructions") {

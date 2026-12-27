@@ -641,7 +641,7 @@ class AgentStudio {
       return;
     };
 
-    backend := Lead()->GetSession()->GetBackendName();
+    backend := Lead()->GetSession()->GetModelName();
     @paint->Text(Face->SMALL, "{$backend}   -   API.Agent loop on a background thread", 94, 54, Pal->INK_SOFT, 1.0);
 
     # status pill, right
@@ -742,7 +742,7 @@ class AgentStudio {
     @paint->Glow(x, y, w, h, 12, Pal->BLUE, 0.7);
     @paint->Card(x, y, w, h, 12, Pal->CARD_HI, Pal->BLUE, 1.0);
     @paint->Text(Face->BODY, "Live model", x + 18, y + 14, Pal->INK, 1.0);
-    @paint->Text(Face->SMALL, session->GetBackendName(), x + 18, y + 40, Pal->BLUE, 1.0);
+    @paint->Text(Face->SMALL, session->GetModelName(), x + 18, y + 40, Pal->BLUE, 1.0);
     each(l : lines) {
       if(l < 12) {
         @paint->Text(Face->SMALL, lines->Get(l), x + 18, y + 70 + l * 17, Pal->INK_SOFT, 1.0);

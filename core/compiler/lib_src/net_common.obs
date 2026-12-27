@@ -1344,7 +1344,7 @@ bundle Web.HTTP {
 						to += 1;
 					};
 					kept := to;
-					while(kept > at + 3 & IsUrlTail(rest->Get(kept - 1))) {
+					while(kept > at + 3 & IsUrlTail(rest->Get(kept - 1)) & <>ClosesBracket(rest, at + 3, kept)) {
 						kept -= 1;
 					};
 					out->Append(rest->SubString(0, begin));
@@ -1356,6 +1356,25 @@ bundle Web.HTTP {
 			out->Append(rest);
 
 			return out->ToString();
+		}
+
+		# whether the ']' that ends text before 'to' closes a '[' of the address, which starts at 'from': the
+		# mark of a value that was struck ("key=[redacted]") or the brackets of an IPv6 host. It is then part
+		# of the address and not punctuation after it, so an address that was masked masks to itself
+		function : private : ClosesBracket(text : String, first : Int, to : Int) ~ Bool {
+			if(text->Get(to - 1) <> ']') {
+				return false;
+			};
+			for(i := to - 2; i >= first; i -= 1;) {
+				c := text->Get(i);
+				if(c = ']') {
+					return false;
+				};
+				if(c = '[') {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		function : private : IsSchemeChar(c : Char) ~ Bool {

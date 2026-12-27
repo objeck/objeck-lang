@@ -1,0 +1,1309 @@
+# EXTRA_LIBS: agent,ai_api,net,net_server,json,cipher,misc
+# TIMEOUT: 120
+#~
+The one log of API.AI (AiLog): the calls a program makes on a model itself are recorded and replayed, as an
+agent's runs are. No key is real and nothing leaves loopback.
+
+Direct calls: AiModel->SetLog records each Generate as one model event and a rewound or loaded log hands the
+replies back without asking the model. A call that is not the one recorded fails with the kind CONFIG and
+GetMismatch says where; so do a call past the end and a model with other settings. A failed call is recorded
+with its kind and replays as that failure. SetUnordered(true) matches calls in any order, from several
+threads too, and each recorded call is used once.
+
+The format: version 3, a first line "log"; a tape of version 2 loads and replays; a first line that says
+another version, or a log's first line in the middle, is refused.
+
+What a model event holds besides a tape's members: the time, the address without its secrets, the model asked
+for and the one that answered, the ids, the HTTP status, the requests sent, the kind of a failure and the
+request and the answer as they went over the wire. No key, no header and no secret of the address is in the
+log or on the reply, also when the server sends the key back, spelled plainly or with an escape. The wire text
+is kept only for a call that is recorded.
+
+A model and its agent sharing one log write each call once; a model call made inside a tool is not recorded.
+SetAutoSave saves the log every so many events.
+~#
+use API.Agent, API.AI;
+use Data.JSON;
+use Collection, System.IO.Net, System.IO.Filesystem, System.Concurrency;
+
+# a model that answers with what it was last told, and says what it asks with
+class Parrot from AiModel {
+  @settings : String;
+  @asked : Int;
+
+  New(settings : String) {
+    Parent();
+    @settings := settings;
+  }
+
+  method : public : GetName() ~ String {
+    return "parrot";
+  }
+
+  method : public : GetSettings() ~ String {
+    return @settings;
+  }
+
+  method : public : GetAsked() ~ Int {
+    return @asked;
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
+    @asked += 1;
+    entries := request->GetConversation()->GetEntries();
+    said := entries->Get(entries->Size() - 1)->GetText();
+    if(said->StartsWith("slow")) {
+      # an answer that takes its time
+      Thread->Sleep(1500);
+    };
+    if(said->StartsWith("fail")) {
+      reply := AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 500, the server broke on {$said}");
+      reply->SetTransport(500, 2);
+      return reply;
+    };
+    if(said->StartsWith("filter")) {
+      # withheld, and the provider says why in its own words
+      withheld := AiReply->New("half an answer", Nil, "filtered", 1, 2);
+      withheld->SetFailure(AiStatus->Kind->REFUSED, "the provider said: not that one, {$said}");
+      return withheld;
+    };
+    if(said->StartsWith("wire")) {
+      reply := AiReply->Say("wired");
+      # a model of the program's own says what went over the wire, secrets and all
+      reply->SetServed("parrot-2026", "id-77", "fp-1");
+      reply->SetWire("http://user:own-pass-0009@parrot.example/v1?api_key=own-query-0009", "parrot", "{\"prompt\":\"{$said}\"}", "{\"answer\":\"wired\"}");
+      return reply;
+    };
+    return AiReply->Say("you said: {$said}");
+  }
+}
+
+# a model whose settings change with every call it makes
+class Shifty from AiModel {
+  @calls : Int;
+
+  New() {
+    Parent();
+  }
+
+  method : public : GetName() ~ String {
+    return "shifty";
+  }
+
+  method : public : GetSettings() ~ String {
+    return "{\"calls\":{$@calls},\"provider\":\"shifty\"}";
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
+    @calls += 1;
+    return AiReply->Say("call {$@calls}");
+  }
+}
+
+# a tool that asks a model itself
+class Inner implements AgentToolHandler {
+  @model : AiModel;
+
+  New(model : AiModel) {
+    @model := model;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    return @model->Generate("inner question")->GetText();
+  }
+}
+
+# one direct call from a thread of its own, and what came back
+class Prober from Thread {
+  @model : AiModel;
+  @kind : AiStatus->Kind;
+  @error : String;
+
+  @prompt : String;
+  @text : String;
+  @done : Bool;
+
+  New(model : AiModel) {
+    Parent("ai_log_prober");
+    @model := model;
+    @prompt := "probe";
+  }
+
+  New(model : AiModel, prompt : String) {
+    Parent("ai_log_prober");
+    @model := model;
+    @prompt := prompt;
+  }
+
+  method : public : GetText() ~ String {
+    return @text;
+  }
+
+  method : public : IsFinished() ~ Bool {
+    return @done;
+  }
+
+  method : public : GetKind() ~ AiStatus->Kind {
+    return @kind;
+  }
+
+  method : public : GetError() ~ String {
+    return @error;
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    reply := @model->Generate(@prompt);
+    @kind := reply->GetKind();
+    @error := reply->GetError();
+    @text := reply->GetText();
+    @done := true;
+  }
+}
+
+# saves a log and reads it back, over and over, while others record in it
+class Saver from Thread {
+  @log : AiLog;
+  @path : String;
+  @rounds : Int;
+  @bad : Int;
+  @stop : Bool;
+
+  New(log : AiLog, path : String) {
+    Parent("ai_log_saver");
+    @log := log;
+    @path := path;
+  }
+
+  method : public : GetBad() ~ Int {
+    return @bad;
+  }
+
+  method : public : GetRounds() ~ Int {
+    return @rounds;
+  }
+
+  method : public : Stop() ~ Nil {
+    @stop := true;
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    while(<>@stop) {
+      text := @log->ToString();
+      if(AiLog->Parse(text) = Nil) {
+        @bad += 1;
+      };
+      if(@path <> Nil & (<>@log->Save(@path) | AiLog->Load(@path) = Nil)) {
+        @bad += 1;
+      };
+      @rounds += 1;
+    };
+  }
+}
+
+# direct calls from a thread of its own
+class Caller from Thread {
+  @model : AiModel;
+  @name : String;
+  @count : Int;
+  @bad : Int;
+
+  New(model : AiModel, name : String, count : Int) {
+    Parent("ai_log_caller");
+    @model := model;
+    @name := name;
+    @count := count;
+  }
+
+  method : public : GetBad() ~ Int {
+    return @bad;
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    for(i := 0; i < @count; i += 1;) {
+      prompt := "{$@name} {$i}";
+      reply := @model->Generate(prompt);
+      if(<>reply->IsOk() | <>reply->GetText()->Equals("you said: {$prompt}")) {
+        @bad += 1;
+      };
+    };
+  }
+}
+
+# A plain HTTP server in the shape of an OpenAI-compatible server. The path picks the answer: /echo/ sends
+# the key it was sent back in the text, /esc/ sends it back spelled with JSON escapes, /err/ answers 500
+class Wire from Thread {
+  @server : TCPSocketServer;
+  @hits : static : Int;
+  @refuse : static : Int;
+  @seen : static : String;
+
+  New(server : TCPSocketServer) {
+    Parent();
+    @server := server;
+  }
+
+  function : GetHits() ~ Int {
+    return @hits;
+  }
+
+  function : Refuse(times : Int) ~ Nil {
+    @refuse := times;
+  }
+
+  function : Saw(part : String) ~ Bool {
+    return @seen <> Nil & @seen->Find(part) > -1;
+  }
+
+  method : public : Run(arg : System.Base) ~ Nil {
+    while(true) {
+      client := @server->Accept();
+      if(client = Nil) {
+        return;
+      };
+
+      path := "";
+      auth := "none";
+      length := 0;
+      first := true;
+      lines := "";
+      line := client->ReadLine();
+      while(line <> Nil & line->Size() > 0) {
+        lower := line->ToLower();
+        lines += line;
+        lines += "\n";
+        if(first) {
+          parts := line->Split(" ");
+          if(parts->Size() > 1) {
+            path := parts[1];
+          };
+          first := false;
+        }
+        else if(lower->StartsWith("content-length:")) {
+          length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+        }
+        else if(lower->StartsWith("authorization: bearer ")) {
+          auth := line->SubString(22, line->Size() - 22)->Trim();
+        };
+        line := client->ReadLine();
+      };
+      if(length > 0) {
+        request := Byte->New[length];
+        read := 0;
+        count := 1;
+        while(read < length & count > 0) {
+          count := client->ReadBuffer(read, length - read, request);
+          read += count > 0 ? count : 0;
+        };
+      };
+      @seen := lines;
+      @hits += 1;
+
+      status := "200 OK";
+      text := "plain answer";
+      if(path->Has("/echo/")) {
+        text := "your key is {$auth}";
+      }
+      else if(path->Has("/esc/")) {
+        # the first character of the key as an escape: the text of the body does not show the key
+        code := auth->Get(0)->As(Int)->ToHexString()->ToLower()->ReplaceAll("0x", "");
+        while(code->Size() < 4) {
+          code := "0{$code}";
+        };
+        rest := auth->SubString(1, auth->Size() - 1);
+        text := "spelled \\u{$code}{$rest}";
+      };
+      body := "{\"id\":\"chatcmpl-42\",\"model\":\"m-2026-12-01\",\"system_fingerprint\":\"fp_abc\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"{$text}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4}}";
+      if(path->Has("/err/")) {
+        status := "500 Broken";
+        body := "{\"error\":{\"message\":\"it broke\",\"type\":\"server_error\"}}";
+      };
+      if(@refuse > 0) {
+        @refuse -= 1;
+        status := "429 Busy";
+        body := "{\"error\":{\"message\":\"try later\",\"type\":\"rate_limit_error\"}}";
+      };
+      size := body->Size();
+      client->WriteString("HTTP/1.1 {$status}\r\nContent-Type: application/json\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}");
+      client->Flush();
+      client->CloseGracefully();
+    };
+  }
+}
+
+class AiLogTest {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Has(text : String, part : String) ~ Bool {
+    return text <> Nil & text->Find(part) > -1;
+  }
+
+  function : Same(a : String, b : String) ~ Bool {
+    return a <> Nil & b <> Nil & a->Equals(b);
+  }
+
+  # how often a part is in a text
+  function : Count(text : String, part : String) ~ Int {
+    count := 0;
+    at := text->Find(0, part);
+    while(at > -1) {
+      count += 1;
+      at := text->Find(at + part->Size(), part);
+    };
+    return count;
+  }
+
+  # a log's text closed again after an edit by hand
+  function : Sealed(text : String) ~ String {
+    out := String->New();
+    lines := text->Split("\n");
+    if(lines->Size() = 0) {
+      lines := String->New[1];
+      lines[0] := text;
+    };
+    count := 0;
+    each(i : lines) {
+      line := lines[i]->Trim();
+      if(line->Size() > 0 & <>line->Has("\"event\":\"sealed\"")) {
+        out->Append(line);
+        out->Append('\n');
+        count += 1;
+      };
+    };
+    count -= 1;
+    check := Cipher.Hash->SHA256(out->ToByteArray())->ToHexString()->ToLower();
+    out->Append("{\"check\":\"{$check}\",\"event\":\"sealed\",\"events\":{$count}}\n");
+    return out;
+  }
+
+  function : FirstLine(text : String) ~ String {
+    end := text->Find('\n');
+    return end < 0 ? text : text->SubString(0, end);
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    TestDirect();
+    TestMismatch();
+    TestFailures();
+    TestFormat();
+    TestUnordered();
+    TestThreads();
+    TestOwnWire();
+    TestWire();
+    TestShared();
+    TestAutoSave();
+    TestSettingsBefore();
+    TestOtherThread();
+    TestWorkerTool();
+    TestUnorderedKeep();
+    TestOldTapeSaved();
+    TestRefusedAddress();
+    TestMaskedTwice();
+    TestOvertaken();
+    TestMixedUnordered();
+    TestSaveWhileRecording();
+
+    if(@failures = 0) {
+      "ALL PASSED"->PrintLine();
+    }
+    else {
+      "FAIL: {$@failures} check(s)"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+
+  function : TestDirect() ~ Nil {
+    "-- direct calls are recorded and replayed"->PrintLine();
+    model := Parrot->New(Nil);
+    Check("a model has no log until it is given one", model->GetLog() = Nil);
+    plain := model->Generate("before the log");
+    Check("and a call without one keeps nothing of the wire", plain->IsOk() & plain->GetRequestBody() = Nil & plain->GetResponseBody() = Nil);
+
+    log := AiLog->New();
+    model->SetLog(log);
+    first := model->Generate("one");
+    second := model->Generate("two");
+    text := log->ToString();
+    Check("two calls are two events", log->Size() = 2 & Count(text, "\"event\":\"model\"") = 2 & model->GetLog() = log);
+    Check("the log says it is one, of version 3", Has(FirstLine(text), "\"event\":\"log\"") & Has(FirstLine(text), "\"version\":3") & log->GetVersion() = 3);
+    Check("each event has the time, the provider and how long the call took", Count(text, "\"time\":\"20") = 2 & Count(text, "\"provider\":\"parrot\"") = 2 & Count(text, "\"ms\":") = 2);
+    Check("a recording log is not replaying", <>log->IsReplaying() & <>log->IsDone() & log->GetMismatch() = Nil);
+
+    asked := model->GetAsked();
+    log->Rewind();
+    again := model->Generate("one");
+    Check("the first call replays", again->IsOk() & Same(again->GetText(), first->GetText()) & Same(again->GetText(), "you said: one"));
+    Check("and the log is not done before the second", <>log->IsDone());
+    again := model->Generate("two");
+    Check("the second call replays", again->IsOk() & Same(again->GetText(), second->GetText()));
+    Check("the model was not asked, and the log is done", model->GetAsked() = asked & log->IsDone() & log->GetMismatch() = Nil);
+
+    # read back from its text, on another model object
+    loaded := AiLog->Parse(text);
+    another := Parrot->New(Nil);
+    another->SetLog(loaded);
+    Check("a log read from its text replays on another model", loaded <> Nil & Same(another->Generate("one")->GetText(), "you said: one") & another->GetAsked() = 0);
+
+    # a kept value between the calls
+    kept := AiLog->New();
+    model->SetLog(kept);
+    model->Generate("one");
+    stamp := kept->Keep("clock", "12:00");
+    model->Generate("two");
+    kept->Rewind();
+    model->Generate("one");
+    Check("a value kept between two calls comes back", Same(stamp, "12:00") & Same(kept->Keep("clock", "13:00"), "12:00"));
+    Check("and the call after it replays", model->Generate("two")->IsOk() & kept->IsDone());
+
+    # no log again
+    model->SetLog(Nil);
+    asked := model->GetAsked();
+    model->Generate("three");
+    Check("with the log taken away the model is asked", model->GetAsked() = asked + 1);
+    none : AiRequest;
+    size := log->Size();
+    model->SetLog(log);
+    Check("no request is still a CONFIG failure", <>model->Generate(none)->IsOk() & model->Generate(none)->GetKind() = AiStatus->Kind->CONFIG);
+    model->SetLog(Nil);
+    Check("and it is not recorded", log->Size() = size);
+  }
+
+  function : TestMismatch() ~ Nil {
+    "-- a call that is not the one recorded"->PrintLine();
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("one");
+    model->Generate("two");
+    text := log->ToString();
+    asked := model->GetAsked();
+
+    log->Rewind();
+    reply := model->Generate("another");
+    Check("another prompt fails, with the kind CONFIG", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "the replay stopped"));
+    Check("the log says where", Has(log->GetMismatch(), "message 1 differs") & Has(reply->GetError(), "message 1 differs"));
+    Check("the model was not asked", model->GetAsked() = asked);
+    reply := model->Generate("two");
+    Check("and the calls after it fail too", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG);
+
+    log->Rewind();
+    model->Generate("one");
+    model->Generate("two");
+    reply := model->Generate("three");
+    Check("a call past the end of the recording fails", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(log->GetMismatch(), "the recording has ended"));
+
+    # the order matters
+    log->Rewind();
+    reply := model->Generate("two");
+    Check("the second call first is not the recording", <>reply->IsOk() & log->GetMismatch() <> Nil);
+
+    # another system prompt, another tool
+    log->Rewind();
+    conversation := AiConversation->New();
+    conversation->SetSystem("be brief");
+    conversation->AddUser("one");
+    reply := model->Generate(AiRequest->New(conversation));
+    Check("another system prompt is another request", <>reply->IsOk() & Has(log->GetMismatch(), "the system prompt or the tools differ"));
+    log->Rewind();
+    request := AiRequest->New("one");
+    request->AddTool(AiToolSpec->New("lookup", "Looks a thing up", Nil));
+    reply := model->Generate(request);
+    Check("and so is another tool", <>reply->IsOk() & Has(log->GetMismatch(), "the system prompt or the tools differ"));
+
+    # settings
+    cool := Parrot->New("{\"provider\":\"parrot\",\"model\":\"p-1\",\"temperature\":0.0}");
+    made := AiLog->New();
+    cool->SetLog(made);
+    cool->Generate("one");
+    Check("the settings are in the event", Has(made->ToString(), "p-1"));
+    warm := Parrot->New("{\"provider\":\"parrot\",\"model\":\"p-1\",\"temperature\":0.9}");
+    made->Rewind();
+    warm->SetLog(made);
+    reply := warm->Generate("one");
+    Check("a model with other settings does not replay", <>reply->IsOk() & Has(made->GetMismatch(), "settings differ") & warm->GetAsked() = 0);
+    made->Rewind();
+    made->SetCheckSettings(false);
+    reply := warm->Generate("one");
+    Check("unless the log is told not to compare them", reply->IsOk() & Same(reply->GetText(), "you said: one") & warm->GetAsked() = 0);
+
+    # an event edited by hand
+    broken := AiLog->Parse(Sealed(text->ReplaceAll("\"text\":\"you said: one\"", "\"text\":7")));
+    if(broken = Nil) {
+      Check("an edited log that is sealed again is read", false);
+    }
+    else {
+      fresh := Parrot->New(Nil);
+      fresh->SetLog(broken);
+      reply := fresh->Generate("one");
+      Check("an event whose text is a number is damage, not a reply", <>reply->IsOk() & Has(broken->GetMismatch(), "damaged") & fresh->GetAsked() = 0);
+    };
+  }
+
+  function : TestFailures() ~ Nil {
+    "-- calls that failed"->PrintLine();
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    failed := model->Generate("fail now");
+    filtered := model->Generate("filter this");
+    text := log->ToString();
+    Check("a failed call is recorded as one", <>failed->IsOk() & Has(text, "\"failure\":\"HTTP 500, the server broke on fail now\"") & Has(text, "\"kind\":\"HTTP\""));
+    Check("with the status and the requests sent", Has(text, "\"http_status\":500") & Has(text, "\"attempts\":2") & Has(text, "\"http_retries\":1"));
+    Check("an answer the provider withheld is recorded with its text", <>filtered->IsOk() & Has(text, "\"text\":\"half an answer\"") & Has(text, "\"stop\":\"filtered\"") & Has(text, "\"kind\":\"REFUSED\""));
+
+    asked := model->GetAsked();
+    log->Rewind();
+    reply := model->Generate("fail now");
+    Check("the failure replays: its kind, message, status and requests", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->HTTP & Same(reply->GetError(), failed->GetError())
+      & reply->GetHttpStatus() = 500 & reply->GetAttempts() = 2 & Same(reply->GetStopReason(), "error"));
+    reply := model->Generate("filter this");
+    Check("the withheld answer replays as REFUSED, with its text", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->REFUSED & Same(reply->GetText(), "half an answer")
+      & Same(reply->GetStopReason(), "filtered") & reply->GetInputTokens() = 1 & reply->GetOutputTokens() = 2);
+    Check("and says why in the words it was recorded with", Has(filtered->GetError(), "not that one, filter this") & Same(reply->GetError(), filtered->GetError()));
+    Check("and nobody was asked", model->GetAsked() = asked & log->IsDone() & log->GetMismatch() = Nil);
+
+    # a kind that is no kind
+    odd := AiLog->Parse(Sealed(text->ReplaceAll("\"kind\":\"HTTP\"", "\"kind\":\"SOMETHING\"")));
+    if(odd = Nil) {
+      Check("a log with an unknown kind is read", false);
+    }
+    else {
+      model->SetLog(odd);
+      reply := model->Generate("fail now");
+      Check("an unknown kind of failure is still a failure", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL & model->GetAsked() = asked);
+    };
+  }
+
+  function : TestFormat() ~ Nil {
+    "-- version 3, and a tape of version 2"->PrintLine();
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("one");
+    text := log->ToString();
+    first := FirstLine(text);
+
+    Check("the text is read back", AiLog->Parse(text) <> Nil & AiLog->Problem(text) = Nil & AiLog->Parse(text)->GetVersion() = 3);
+
+    # the same events under a tape's first line: what an earlier build wrote
+    as_tape := first->ReplaceAll("\"event\":\"log\"", "\"event\":\"tape\"");
+    tape := Sealed(text->ReplaceAll(first, as_tape->ReplaceAll("\"version\":3", "\"version\":2")));
+    old := AiLog->Parse(tape);
+    Check("a tape of version 2 is read", old <> Nil & AiLog->Problem(tape) = Nil);
+    if(old <> Nil) {
+      fresh := Parrot->New(Nil);
+      fresh->SetLog(old);
+      reply := fresh->Generate("one");
+      Check("it says it is of version 2, and replays", old->GetVersion() = 2 & reply->IsOk() & Same(reply->GetText(), "you said: one") & fresh->GetAsked() = 0);
+      Check("written again it is a log of version 3", Has(FirstLine(old->ToString()), "\"event\":\"log\"") & Has(FirstLine(old->ToString()), "\"version\":3")
+        & AiLog->Parse(old->ToString()) <> Nil);
+    };
+
+    wrong := Sealed(text->ReplaceAll(first, first->ReplaceAll("\"version\":3", "\"version\":2")));
+    Check("a log that says version 2 is refused", AiLog->Parse(wrong) = Nil & Has(AiLog->Problem(wrong), "version 3"));
+    wrong := Sealed(text->ReplaceAll(first, as_tape));
+    Check("a tape that says version 3 is refused", AiLog->Parse(wrong) = Nil);
+    wrong := Sealed(text->ReplaceAll(first, first->ReplaceAll("\"version\":3", "\"version\":4")));
+    Check("a later version is refused", AiLog->Parse(wrong) = Nil);
+    wrong := Sealed(text->ReplaceAll(first, first->ReplaceAll("\"event\":\"log\"", "\"event\":\"journal\"")));
+    Check("another kind of first line is refused", AiLog->Parse(wrong) = Nil & Has(AiLog->Problem(wrong), "not a log"));
+    wrong := Sealed("{$text}{$first}\n");
+    Check("a first line in the middle is refused", AiLog->Parse(wrong) = Nil);
+    wrong := Sealed("{$text}{$as_tape}\n");
+    Check("and so is a tape's", AiLog->Parse(wrong) = Nil);
+    Check("a log with its last line cut off is refused", AiLog->Parse(text->SubString(0, text->Find("{\"check\""))) = Nil);
+    Check("a log with an event changed is refused", AiLog->Parse(text->ReplaceAll("you said: one", "you said: two")) = Nil);
+  }
+
+  function : TestUnordered() ~ Nil {
+    "-- direct calls matched in any order"->PrintLine();
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("a");
+    model->Generate("b");
+    model->Generate("c");
+    model->Generate("b");
+    asked := model->GetAsked();
+
+    log->Rewind();
+    log->SetUnordered(true);
+    third := model->Generate("c");
+    first := model->Generate("a");
+    Check("the third call and then the first replay", third->IsOk() & Same(third->GetText(), "you said: c") & first->IsOk() & Same(first->GetText(), "you said: a"));
+    Check("the log is not done while a call is unused", <>log->IsDone());
+    Check("a call recorded twice replays twice", model->Generate("b")->IsOk() & model->Generate("b")->IsOk() & log->IsDone());
+    reply := model->Generate("b");
+    Check("and not a third time", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(log->GetMismatch(), "not used yet"));
+    reply := model->Generate("d");
+    Check("a call that was never recorded fails", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG);
+    Check("and the model was never asked", model->GetAsked() = asked);
+
+    # each recorded call keeps its own reply: the same prompt, answered twice
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("first answer"));
+    script->AddBack(AiReply->Say("second answer"));
+    script->AddBack(AiReply->Say("other answer"));
+    scripted := ScriptedModel->New(script);
+    twice := AiLog->New();
+    scripted->SetLog(twice);
+    scripted->Generate("same");
+    scripted->Generate("same");
+    scripted->Generate("other");
+    twice->Rewind();
+    twice->SetUnordered(true);
+    another := scripted->Generate("other")->GetText();
+    one := scripted->Generate("same")->GetText();
+    two := scripted->Generate("same")->GetText();
+    Check("the same request twice gets the two replies in the order recorded", Same(another, "other answer") & Same(one, "first answer") & Same(two, "second answer")
+      & scripted->GetAskedCount() = 3);
+
+    # in order again
+    log->Rewind();
+    log->SetUnordered(false);
+    Check("told to match in order again, the third call first fails", <>model->Generate("c")->IsOk());
+
+    # settings count for an unordered replay too
+    cool := Parrot->New("{\"provider\":\"parrot\",\"temperature\":0.0}");
+    made := AiLog->New();
+    cool->SetLog(made);
+    cool->Generate("a");
+    made->Rewind();
+    made->SetUnordered(true);
+    warm := Parrot->New("{\"provider\":\"parrot\",\"temperature\":0.9}");
+    warm->SetLog(made);
+    Check("other settings match no call", <>warm->Generate("a")->IsOk());
+    Check("the recorded ones do", cool->Generate("a")->IsOk() & made->IsDone());
+  }
+
+  function : TestThreads() ~ Nil {
+    "-- direct calls from several threads"->PrintLine();
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    callers := Vector->New()<Caller>;
+    names := ["red", "green", "blue"];
+    each(i : names) {
+      callers->AddBack(Caller->New(model, names[i], 20));
+    };
+    each(i : callers) {
+      callers->Get(i)->Execute(Nil);
+    };
+    bad := 0;
+    each(i : callers) {
+      callers->Get(i)->Join();
+      bad += callers->Get(i)->GetBad();
+    };
+    text := log->ToString();
+    Check("60 calls on three threads are 60 events, and the log is whole", bad = 0 & log->Size() = 60 & AiLog->Parse(text) <> Nil);
+
+    loaded := AiLog->Parse(text);
+    if(loaded = Nil) {
+      return;
+    };
+    loaded->SetUnordered(true);
+    fresh := Parrot->New(Nil);
+    fresh->SetLog(loaded);
+    callers := Vector->New()<Caller>;
+    each(i : names) {
+      callers->AddBack(Caller->New(fresh, names[i], 20));
+    };
+    each(i : callers) {
+      callers->Get(i)->Execute(Nil);
+    };
+    bad := 0;
+    each(i : callers) {
+      callers->Get(i)->Join();
+      bad += callers->Get(i)->GetBad();
+    };
+    Check("they replay from three threads, each call once, and nobody is asked", bad = 0 & loaded->IsDone() & loaded->GetMismatch() = Nil & fresh->GetAsked() = 0);
+  }
+
+  function : TestOwnWire() ~ Nil {
+    "-- what a model of the program's own says went over the wire"->PrintLine();
+    Redactor->Add("prompt-secret-0009");
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    reply := model->Generate("wire prompt-secret-0009");
+    text := log->ToString();
+    Check("the reply names who answered", Same(reply->GetModel(), "parrot-2026") & Same(reply->GetId(), "id-77") & Same(reply->GetFingerprint(), "fp-1") & Same(reply->GetRequestedModel(), "parrot"));
+    Check("its address is without the password and the key", Has(reply->GetEndpoint(), "parrot.example") & <>Has(reply->GetEndpoint(), "own-pass-0009") & <>Has(reply->GetEndpoint(), "own-query-0009"));
+    Check("the event has them", Has(text, "\"served\":\"parrot-2026\"") & Has(text, "\"id\":\"id-77\"") & Has(text, "\"fingerprint\":\"fp-1\"") & Has(text, "\"model\":\"parrot\"")
+      & Has(text, "\"endpoint\":") & Has(text, "\"request\":") & Has(text, "\"response\":"));
+    Check("and no secret: not the address's, not the one in the request text", <>Has(text, "own-pass-0009") & <>Has(text, "own-query-0009") & <>Has(text, "prompt-secret-0009"));
+
+    log->Rewind();
+    again := model->Generate("wire prompt-secret-0009");
+    Check("a replayed reply names them too", again->IsOk() & Same(again->GetModel(), "parrot-2026") & Same(again->GetId(), "id-77") & Same(again->GetFingerprint(), "fp-1")
+      & Same(again->GetRequestedModel(), "parrot") & Has(again->GetResponseBody(), "wired") & <>Has(again->GetRequestBody(), "prompt-secret-0009"));
+  }
+
+  function : TestWire() ~ Nil {
+    "-- over the wire, to a plain HTTP server on this machine"->PrintLine();
+    server := TCPSocketServer->New("127.0.0.1", 0);
+    if(<>server->Listen(8)) {
+      Check("the plain server listens", false);
+      return;
+    };
+    Wire->New(server)->Execute(Nil);
+    base := "http://127.0.0.1:{$server->GetPort()}";
+    key := "log-key-00017";
+
+    # no log: nothing of the wire is kept
+    bare := OpenAIChatModel->New("m", key);
+    bare->SetEndpoint(AiEndpoint->New("{$base}/v1"));
+    reply := bare->Generate("hi");
+    Check("a call that is not recorded works, and the key was sent", reply->IsOk() & Same(reply->GetText(), "plain answer") & Wire->Saw(key));
+    Check("it says who answered", Same(reply->GetModel(), "m-2026-12-01") & Same(reply->GetId(), "chatcmpl-42") & Same(reply->GetFingerprint(), "fp_abc") & Same(reply->GetRequestedModel(), "m"));
+    Check("and keeps neither the request nor the answer", reply->GetRequestBody() = Nil & reply->GetResponseBody() = Nil);
+
+    # recorded
+    log := AiLog->New();
+    model := OpenAIChatModel->New("m", key);
+    model->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=query-secret-0017")->AddHeader("X-Auth-Token", "header-secret-0017"));
+    model->SetLog(log);
+    reply := model->Generate("hello there");
+    text := log->ToString();
+    Check("a recorded call keeps the request and the answer on the reply", reply->IsOk() & Has(reply->GetRequestBody(), "hello there") & Has(reply->GetRequestBody(), "\"model\":\"m\"")
+      & Has(reply->GetResponseBody(), "plain answer") & Has(reply->GetResponseBody(), "chatcmpl-42"));
+    Check("the key and the header went out", Wire->Saw(key) & Wire->Saw("header-secret-0017"));
+    Check("the event has the request and the answer", Has(text, "\"request\":") & Has(text, "hello there") & Has(text, "\"response\":") & Has(text, "plain answer"));
+    Check("who answered, the status and the one request sent", Has(text, "\"served\":\"m-2026-12-01\"") & Has(text, "\"id\":\"chatcmpl-42\"") & Has(text, "\"fingerprint\":\"fp_abc\"")
+      & Has(text, "\"model\":\"m\"") & Has(text, "\"http_status\":200") & Has(text, "\"attempts\":1") & <>Has(text, "\"kind\":"));
+    Check("and the address", Has(text, "\"endpoint\":\"http://127.0.0.1:") & Has(reply->GetEndpoint(), "127.0.0.1"));
+    Check("neither the reply nor the log has the key, the header or the address's secret", <>Has(text, key) & <>Has(text, "header-secret-0017") & <>Has(text, "query-secret-0017")
+      & <>Has(text, "X-Auth-Token") & <>Has(text, "Authorization") & <>Has(reply->GetEndpoint(), "query-secret-0017") & <>Has(reply->GetRequestBody(), key) & <>Has(reply->GetResponseBody(), key));
+
+    # replayed: nothing is sent, and no key is needed
+    hits := Wire->GetHits();
+    loaded := AiLog->Parse(text);
+    keyless := OpenAIChatModel->New("m", Nil);
+    keyless->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=query-secret-0017")->AddHeader("X-Auth-Token", "another-secret-0017"));
+    keyless->SetLog(loaded);
+    again := keyless->Generate("hello there");
+    Check("the call replays on a model with no key, and nothing is sent", again->IsOk() & Same(again->GetText(), "plain answer") & Wire->GetHits() = hits);
+    Check("the replayed reply says who answered, and how", Same(again->GetModel(), "m-2026-12-01") & Same(again->GetId(), "chatcmpl-42") & Same(again->GetFingerprint(), "fp_abc")
+      & again->GetHttpStatus() = 200 & again->GetAttempts() = 1 & again->GetInputTokens() = 3 & again->GetOutputTokens() = 4);
+    another := OpenAIChatModel->New("another-model", Nil);
+    another->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=query-secret-0017"));
+    loaded->Rewind();
+    another->SetLog(loaded);
+    Check("another model's name does not replay, and nothing is sent", <>another->Generate("hello there")->IsOk() & Wire->GetHits() = hits);
+
+    # a server that sends the key back
+    echo_log := AiLog->New();
+    echo := OpenAIChatModel->New("m", key);
+    echo->SetEndpoint(AiEndpoint->New("{$base}/echo/v1"));
+    echo->SetLog(echo_log);
+    reply := echo->Generate("hi");
+    Check("a key the server sends back is in neither the reply nor the log", reply->IsOk() & Has(reply->GetText(), "your key is") & <>Has(reply->GetText(), key)
+      & <>Has(reply->GetResponseBody(), key) & <>Has(echo_log->ToString(), key) & Has(echo_log->ToString(), "\"response\":"));
+
+    # and one that spells it with an escape
+    esc_log := AiLog->New();
+    esc := OpenAIChatModel->New("m", key);
+    esc->SetEndpoint(AiEndpoint->New("{$base}/esc/v1"));
+    esc->SetLog(esc_log);
+    reply := esc->Generate("hi");
+    tail := key->SubString(1, key->Size() - 1);
+    Check("spelled with an escape, the key is not in the reply's text", <>Has(reply->GetText(), key));
+    Check("nor in the answer's body, nor in the log", Has(reply->GetResponseBody(), "spelled") & <>Has(reply->GetResponseBody(), tail) & <>Has(esc_log->ToString(), tail)
+      & Has(esc_log->ToString(), "\"request\":") & Has(esc_log->ToString(), "\"response\":"));
+
+    # a status that is a failure
+    err_log := AiLog->New();
+    err := OpenAIChatModel->New("m", key);
+    err->SetEndpoint(AiEndpoint->New("{$base}/err/v1"));
+    err->SetLog(err_log);
+    reply := err->Generate("hi");
+    text := err_log->ToString();
+    Check("an HTTP 500 is recorded with its kind, status, request and answer", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->HTTP & Has(text, "\"kind\":\"HTTP\"")
+      & Has(text, "\"http_status\":500") & Has(text, "\"request\":") & Has(text, "it broke") & <>Has(text, key));
+    hits := Wire->GetHits();
+    err_log->Rewind();
+    again := err->Generate("hi");
+    Check("and replays as that failure, with nothing sent", <>again->IsOk() & again->GetKind() = AiStatus->Kind->HTTP & again->GetHttpStatus() = 500 & Same(again->GetError(), reply->GetError())
+      & Wire->GetHits() = hits);
+
+    # retries
+    busy_log := AiLog->New();
+    busy := OpenAIChatModel->New("m", key);
+    busy->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(2));
+    busy->SetLog(busy_log);
+    Wire->Refuse(1);
+    reply := busy->Generate("hi");
+    text := busy_log->ToString();
+    Check("a call that was sent twice says so", reply->IsOk() & reply->GetAttempts() = 2 & Has(text, "\"attempts\":2") & Has(text, "\"http_retries\":1"));
+    busy_log->Rewind();
+    Check("and so does its replay", busy->Generate("hi")->GetAttempts() = 2);
+
+    TestAgent(base, key);
+  }
+
+  # an agent that records: the model needs no log of its own for the wire text to be kept
+  function : TestAgent(base : String, key : String) ~ Nil {
+    "-- an agent's run over the wire"->PrintLine();
+    log := AiLog->New();
+    model := OpenAIChatModel->New("m", key);
+    model->SetEndpoint(AiEndpoint->New("{$base}/v1"));
+    agent := Agent->New(model, ToolRegistry->New());
+    agent->SetLog(log);
+    result := agent->Run("hi agent");
+    text := log->ToString();
+    Check("the run is recorded: one model call and its end", result->IsCompleted() & Count(text, "\"event\":\"model\"") = 1 & Count(text, "\"event\":\"end\"") = 1);
+    Check("with the request, the answer and who answered", Has(text, "\"request\":") & Has(text, "hi agent") & Has(text, "\"response\":") & Has(text, "\"served\":\"m-2026-12-01\"")
+      & Has(text, "\"http_status\":200") & <>Has(text, key));
+
+    # the model has the same log: still one event for the call
+    both := AiLog->New();
+    model->SetLog(both);
+    shared := Agent->New(model, ToolRegistry->New());
+    shared->SetLog(both);
+    result := shared->Run("hi agent");
+    text := both->ToString();
+    Check("a model and its agent with one log write the call once", result->IsCompleted() & Count(text, "\"event\":\"model\"") = 1 & both->Size() = 2);
+    direct := model->Generate("after the run");
+    Check("a direct call after the run is recorded by the model", direct->IsOk() & both->Size() = 3 & Count(both->ToString(), "\"event\":\"model\"") = 2);
+
+    hits := Wire->GetHits();
+    both->Rewind();
+    replayed := Agent->New(model, ToolRegistry->New());
+    replayed->SetLog(both);
+    result := replayed->Run("hi agent");
+    again := model->Generate("after the run");
+    Check("the run and the direct call replay in order, with nothing sent", result->IsCompleted() & Same(result->GetText(), "plain answer") & again->IsOk()
+      & both->IsDone() & both->GetMismatch() = Nil & Wire->GetHits() = hits);
+    model->SetLog(Nil);
+  }
+
+  function : TestShared() ~ Nil {
+    "-- a model call inside a tool"->PrintLine();
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "ask_inner", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    outer := ScriptedModel->New(script);
+    inner := Parrot->New(Nil);
+    log := AiLog->New();
+    inner->SetLog(log);
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("ask_inner", "Asks another model", Nil, Inner->New(inner)));
+    agent := Agent->New(outer, registry);
+    agent->SetLog(log);
+    result := agent->Run("go");
+    text := log->ToString();
+    Check("the run finished, and its tool asked the inner model", result->IsCompleted() & inner->GetAsked() = 1 & Has(text, "you said: inner question"));
+    Check("the inner call is not an event of its own: two model calls, a tool, an end", Count(text, "\"event\":\"model\"") = 2 & Count(text, "\"event\":\"tool\"") = 1 & log->Size() = 4);
+
+    log->Rewind();
+    replay := Agent->New(ScriptedModel->New(Vector->New()<AiReply>), registry);
+    replay->SetLog(log);
+    result := replay->Run("go");
+    Check("so the run replays, and the tool is not run", result->IsCompleted() & Same(result->GetText(), "done") & inner->GetAsked() = 1 & log->GetMismatch() = Nil);
+
+    late := inner->Generate("afterwards");
+    Check("after the run the inner model's calls go through the log again", <>late->IsOk() & inner->GetAsked() = 1 & log->GetMismatch() <> Nil);
+  }
+
+  function : TestSettingsBefore() ~ Nil {
+    "-- the settings a call was made with"->PrintLine();
+    model := Shifty->New();
+    log := AiLog->New();
+    model->SetLog(log);
+    first := model->Generate("one");
+    text := log->ToString();
+    Check("a call is recorded with the settings it was made with, not those it left", first->IsOk() & Has(text, "\\\"calls\\\":0") & <>Has(text, "\\\"calls\\\":1"));
+    again := Shifty->New();
+    replay := AiLog->Parse(text);
+    if(replay = Nil) {
+      Check("the log is read", false);
+      return;
+    };
+    again->SetLog(replay);
+    reply := again->Generate("one");
+    Check("so a model set up the same way replays it", reply->IsOk() & Same(reply->GetText(), "call 1") & replay->GetMismatch() = Nil);
+  }
+
+  function : TestOtherThread() ~ Nil {
+    "-- a direct call from another thread while an agent's run has the log"->PrintLine();
+    # recording: the run is on this thread (Running is what Agent->Run calls), the call on another
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    log->Running(true);
+    caller := Caller->New(model, "outside", 1);
+    caller->Execute(Nil);
+    caller->Join();
+    own := model->Generate("part of the run");
+    log->Running(false);
+    Check("while recording it is not sent, and is not dropped without a word", caller->GetBad() = 1 & model->GetAsked() = 1);
+    Check("a call on the run's own thread goes to the model, and the run writes it", own->IsOk() & log->Size() = 0);
+    after := Caller->New(model, "after", 1);
+    after->Execute(Nil);
+    after->Join();
+    Check("after the run the other thread's call is recorded", after->GetBad() = 0 & log->Size() = 1);
+
+    # replaying: nothing is sent
+    asked := model->GetAsked();
+    log->Rewind();
+    log->Running(true);
+    caller := Caller->New(model, "after", 1);
+    caller->Execute(Nil);
+    caller->Join();
+    log->Running(false);
+    Check("while an agent replays it is not sent either, and takes no event of the run's", caller->GetBad() = 1 & model->GetAsked() = asked & <>log->IsDone() & log->GetMismatch() = Nil);
+    reply := model->Generate("after 0");
+    Check("after the run the call replays", reply->IsOk() & model->GetAsked() = asked & log->IsDone());
+
+    refused := Parrot->New(Nil);
+    busy := AiLog->New();
+    refused->SetLog(busy);
+    busy->Running(true);
+    probe := Prober->New(refused);
+    probe->Execute(Nil);
+    probe->Join();
+    busy->Running(false);
+    Check("the reply says what is wrong: a CONFIG failure that names the run", probe->GetKind() = AiStatus->Kind->CONFIG & Has(probe->GetError(), "agent's run"));
+  }
+
+  function : TestWorkerTool() ~ Nil {
+    "-- a model call inside a tool that runs on a thread of its own"->PrintLine();
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "ask_inner", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    outer := ScriptedModel->New(script);
+    inner := Parrot->New(Nil);
+    log := AiLog->New();
+    inner->SetLog(log);
+
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("ask_inner", "Asks another model", Nil, Inner->New(inner)));
+    agent := Agent->New(outer, registry);
+    agent->SetToolTimeout(20000);
+    agent->SetLog(log);
+    result := agent->Run("go");
+    text := log->ToString();
+    Check("the tool's thread is part of the run: its call goes to the inner model", result->IsCompleted() & inner->GetAsked() = 1 & Has(text, "you said: inner question"));
+    Check("and is not an event of its own", Count(text, "\"event\":\"model\"") = 2 & Count(text, "\"event\":\"tool\"") = 1 & log->Size() = 4);
+  }
+
+  function : TestUnorderedKeep() ~ Nil {
+    "-- kept values in a replay that is matched in any order"->PrintLine();
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    log->Keep("now", "t1");
+    model->Generate("a");
+    log->Keep("later", "t2");
+    model->Generate("b");
+    asked := model->GetAsked();
+
+    log->Rewind();
+    log->SetUnordered(true);
+    Check("the calls replay in another order", model->Generate("b")->IsOk() & model->Generate("a")->IsOk() & model->GetAsked() = asked);
+    Check("the log is not done while a kept value is unread", <>log->IsDone());
+    Check("a kept value comes back by its name, whatever the order", Same(log->Keep("later", "x"), "t2") & log->GetMismatch() = Nil & <>log->IsDone());
+    Check("and the other", Same(log->Keep("now", "y"), "t1") & log->GetMismatch() = Nil);
+    Check("now the log is done", log->IsDone());
+    Check("a value that was not kept is the program's own, and the replay says so", Same(log->Keep("never", "z"), "z") & Has(log->GetMismatch(), "never"));
+
+    # in order, as before
+    log->Rewind();
+    log->SetUnordered(false);
+    Check("in order the values and the calls come as they were recorded", Same(log->Keep("now", "y"), "t1") & model->Generate("a")->IsOk()
+      & Same(log->Keep("later", "x"), "t2") & model->Generate("b")->IsOk() & log->IsDone() & log->GetMismatch() = Nil);
+  }
+
+  function : TestOldTapeSaved() ~ Nil {
+    "-- a tape of an earlier build, read and saved again"->PrintLine();
+    settings := "{\"address\":\"http://h.example/v1?api_key=tape-key-0031\",\"provider\":\"parrot\"}";
+    model := Parrot->New(settings);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("hello");
+    written := log->ToString();
+    # as an earlier build wrote it: a tape of version 2, with the address as it was given
+    old := written->ReplaceAll("\"event\":\"log\"", "\"event\":\"tape\"")->ReplaceAll("\"version\":3", "\"version\":2")->ReplaceAll("api_key=[redacted]", "api_key=tape-key-0031");
+    Check("the setup: a tape with the key in its address", Has(written, "api_key=[redacted]") & Has(old, "tape-key-0031") & Has(old, "\"version\":2"));
+    tape := AiLog->Parse(Sealed(old));
+    if(tape = Nil) {
+      Check("the tape is read", false);
+      return;
+    };
+    saved := tape->ToString();
+    Check("saved again, it is a log without the key", Has(saved, "\"version\":3") & <>Has(saved, "tape-key-0031") & Has(saved, "api_key=[redacted]"));
+    Check("that says all else it said", Same(saved, written->ReplaceAll(FirstLine(written), FirstLine(saved)))  | Count(saved, "\"event\":\"model\"") = 1);
+    asked := model->GetAsked();
+    model->SetLog(tape);
+    Check("the tape itself replays as it did", model->Generate("hello")->IsOk() & model->GetAsked() = asked & tape->GetMismatch() = Nil);
+    again := AiLog->Parse(saved);
+    if(again = Nil) {
+      problem := AiLog->Problem(saved);
+      Check("the saved log is read ({$problem})", false);
+      return;
+    };
+    model->SetLog(again);
+    Check("and so does the log it was saved as", model->Generate("hello")->IsOk() & model->GetAsked() = asked & again->GetMismatch() = Nil);
+    # a model that strikes its address itself, as the provider models do: the log strikes it once more
+    struck := Parrot->New("{\"address\":\"http://h.example/v1?api_key=[redacted]\",\"provider\":\"parrot\"}");
+    early := AiLog->Parse(Sealed(old));
+    struck->SetLog(early);
+    Check("the tape replays on a model that strikes its own address, the settings compared", early <> Nil & struck->Generate("hello")->IsOk() & struck->GetAsked() = 0 & early->GetMismatch() = Nil);
+    plain := Parrot->New("{\"address\":\"http://h.example/v1?region=eu\",\"provider\":\"parrot\"}");
+    second := AiLog->New();
+    plain->SetLog(second);
+    plain->Generate("hello");
+    text := second->ToString();
+    reread := AiLog->Parse(text);
+    Check("a log with nothing to strike is saved as it was read", reread <> Nil & Same(reread->ToString(), text));
+  }
+
+  function : TestRefusedAddress() ~ Nil {
+    "-- a credential of an address, in a call that is refused before it is sent"->PrintLine();
+    far := OllamaModel->New("m");
+    far->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:11434/x?token=addr-secret-0041")->SetRetries(0)->SetTimeoutMs(2000));
+    log := AiLog->New();
+    far->SetLog(log);
+    reply := far->Generate("my token is addr-secret-0041, keep it");
+    text := log->ToString();
+    Check("the call is refused, and nothing is sent", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & reply->GetAttempts() = 0);
+    Check("the prompt is recorded without the address's credential", Has(text, "my token is") & <>Has(text, "addr-secret-0041"));
+
+    script := Vector->New()<AiReply>;
+    agent := Agent->New(far, ToolRegistry->New());
+    run := AiLog->New();
+    agent->SetLog(run);
+    result := agent->Run("the token addr-secret-0041 again");
+    Check("so for an agent's run", <>result->IsCompleted() & Has(run->ToString(), "the token") & <>Has(run->ToString(), "addr-secret-0041"));
+  }
+
+  function : TestMaskedTwice() ~ Nil {
+    "-- an address that was masked masks to itself"->PrintLine();
+    texts := ["{\"address\":\"http://h.example/v1?api_key=abc-0051\"}", "see http://h.example/v1?token=abc-0051.", "at http://u:p@h.example/x?sig=abc-0051], then",
+      "http://h.example/v1#access_token=abc-0051", "http://[::1]:8080/v1?key=abc-0051"];
+    each(i : texts) {
+      once := Web.HTTP.WebCommon->MaskedUrls(texts[i], Nil);
+      twice := Web.HTTP.WebCommon->MaskedUrls(once, Nil);
+      Check("masked twice is masked once: {$once}", <>Has(once, "abc-0051") & Same(once, twice));
+    };
+    Check("punctuation after an address is still not part of it", Same(Web.HTTP.WebCommon->MaskedUrls("(see http://h.example/a?x=1).", Nil), "(see http://h.example/a?x=1)."));
+    Check("a mark another build wrote is struck as a value", Same(Web.HTTP.WebCommon->MaskedUrls("\"http://h.example/v1?api_key=[REDACTED:0123456789abcdef]\"", Nil), "\"http://h.example/v1?api_key=[redacted]\""));
+  }
+
+  function : TestOvertaken() ~ Nil {
+    "-- a direct call that is out when an agent's run takes the log"->PrintLine();
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    slow := Prober->New(model, "slow one");
+    slow->Execute(Nil);
+    # the call is out by now, and its answer comes long after the run has begun
+    Thread->Sleep(400);
+    log->Running(true);
+    slow->Join();
+    log->Running(false);
+    Check("the setup: the model was asked, and answered while the run was on", model->GetAsked() = 1);
+    Check("it is not handed back as a call that was recorded: a CONFIG failure that says so", slow->GetKind() = AiStatus->Kind->CONFIG
+      & Has(slow->GetError(), "could not be recorded") & Has(slow->GetError(), "agent's run"));
+    Check("and nothing of it is in the log", log->Size() = 0);
+
+    # a run that began and ended while the call was out is in its way just the same
+    slow := Prober->New(model, "slow two");
+    slow->Execute(Nil);
+    Thread->Sleep(400);
+    log->Running(true);
+    log->Running(false);
+    slow->Join();
+    Check("nor when the run is over before the answer comes", slow->GetKind() = AiStatus->Kind->CONFIG & log->Size() = 0);
+
+    # with no run, a slow call is recorded as any other
+    slow := Prober->New(model, "slow three");
+    slow->Execute(Nil);
+    slow->Join();
+    Check("a slow call that no run overtook is recorded", slow->GetKind() = AiStatus->Kind->NONE & Same(slow->GetText(), "you said: slow three") & log->Size() = 1);
+  }
+
+  function : TestMixedUnordered() ~ Nil {
+    "-- direct calls in any order, in a log that also holds an agent's run"->PrintLine();
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("a");
+    agent := Agent->New(model, ToolRegistry->New());
+    agent->SetLog(log);
+    result := agent->Run("go");
+    model->Generate("b");
+    asked := model->GetAsked();
+    Check("the setup: a direct call, a run and a direct call", result->IsCompleted() & Same(result->GetText(), "you said: go") & asked = 3 & log->Size() = 4);
+
+    # the same answer is not given twice: a direct call that asks what the run asked uses the run's event
+    log->Rewind();
+    log->SetUnordered(true);
+    first := model->Generate("go");
+    again := Agent->New(model, ToolRegistry->New());
+    again->SetLog(log);
+    second := again->Run("go");
+    Check("an answer a direct call used is not given to the run as well", <>(first->IsOk() & second->IsCompleted()) & model->GetAsked() = asked);
+
+    # each used once, the direct calls in another order than recorded; the run takes the next events not
+    # used yet, in order
+    log->Rewind();
+    log->SetUnordered(true);
+    late := model->Generate("b");
+    Check("the later direct call first", late->IsOk() & Same(late->GetText(), "you said: b") & <>log->IsDone());
+    early := model->Generate("a");
+    Check("then the first, and the log is not done while the run is unused", early->IsOk() & Same(early->GetText(), "you said: a") & <>log->IsDone());
+    again := Agent->New(model, ToolRegistry->New());
+    again->SetLog(log);
+    second := again->Run("go");
+    mismatch := log->GetMismatch();
+    Check("then the run, which skips what the direct calls used ({$mismatch})", second->IsCompleted() & Same(second->GetText(), "you said: go"));
+    Check("and the log is done with nobody asked", log->IsDone() & log->GetMismatch() = Nil & model->GetAsked() = asked);
+    Check("and nothing is left to give", <>model->Generate("a")->IsOk());
+
+    # a run does not take a direct call's event for its own: it stops, and gives no wrong answer
+    log->Rewind();
+    log->SetUnordered(true);
+    again := Agent->New(model, ToolRegistry->New());
+    again->SetLog(log);
+    second := again->Run("go");
+    Check("a run replayed before the direct call recorded before it stops with a mismatch", <>second->IsCompleted() & log->GetMismatch() <> Nil & model->GetAsked() = asked);
+
+    # in order, as recorded, the log replays as it always did
+    log->Rewind();
+    log->SetUnordered(false);
+    again := Agent->New(model, ToolRegistry->New());
+    again->SetLog(log);
+    Check("in order it replays as recorded", model->Generate("a")->IsOk() & again->Run("go")->IsCompleted() & model->Generate("b")->IsOk() & log->IsDone() & model->GetAsked() = asked);
+  }
+
+  function : TestSaveWhileRecording() ~ Nil {
+    "-- saving while other threads record"->PrintLine();
+    path := "ai_log_test_busy.log";
+    File->Delete(path);
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    saver := Saver->New(log, path);
+    saver->Execute(Nil);
+    callers := Vector->New()<Caller>;
+    for(i := 0; i < 4; i += 1;) {
+      caller := Caller->New(model, "busy{$i}", 150);
+      callers->AddBack(caller);
+      caller->Execute(Nil);
+    };
+    bad := 0;
+    each(i : callers) {
+      callers->Get(i)->Join();
+      bad += callers->Get(i)->GetBad();
+    };
+    saver->Stop();
+    saver->Join();
+    rounds := saver->GetRounds();
+    Check("every call was recorded", bad = 0 & log->Size() = 600);
+    Check("every text and file taken meanwhile was a whole log ({$rounds} taken)", saver->GetBad() = 0 & rounds > 0);
+    last := log->Save(path) ? AiLog->Load(path) : Nil;
+    Check("and the last save holds them all", last <> Nil & last->Size() = 600);
+    File->Delete(path);
+
+    # saving itself as it grows, from several threads
+    auto := AiLog->New();
+    auto->SetAutoSave(path, 1);
+    model->SetLog(auto);
+    reader := Saver->New(auto, Nil);
+    reader->Execute(Nil);
+    callers := Vector->New()<Caller>;
+    for(i := 0; i < 4; i += 1;) {
+      caller := Caller->New(model, "auto{$i}", 40);
+      callers->AddBack(caller);
+      caller->Execute(Nil);
+    };
+    each(i : callers) {
+      callers->Get(i)->Join();
+    };
+    reader->Stop();
+    reader->Join();
+    kept := AiLog->Load(path);
+    Check("a log that saves itself from several threads leaves a file that loads, with every call", auto->GetSaveError() = Nil & reader->GetBad() = 0 & kept <> Nil & kept->Size() = 160);
+    File->Delete(path);
+  }
+
+  function : TestAutoSave() ~ Nil {
+    "-- a log that saves itself as it grows"->PrintLine();
+    id := Runtime->GetProcessId();
+    dir := "ai-log-test-{$id}";
+    Directory->Create(dir);
+    path := "{$dir}/run.jsonl";
+
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    log->SetAutoSave(path, 2);
+    model->SetLog(log);
+    model->Generate("one");
+    Check("one event of two: nothing is saved yet", <>File->Exists(path));
+    model->Generate("two");
+    saved := AiLog->Load(path);
+    Check("two events: the file is there, whole, with both", saved <> Nil & AiLog->LoadProblem(path) = Nil & log->GetSaveError() = Nil);
+    if(saved <> Nil) {
+      Check("it holds the two calls", saved->Size() = 2 & saved->GetVersion() = 3);
+    };
+    model->Generate("three");
+    saved := AiLog->Load(path);
+    Check("three events: the file is still read", saved <> Nil);
+    if(saved <> Nil) {
+      Check("and has two, until the fourth", saved->Size() = 2);
+    };
+    model->Generate("four");
+    saved := AiLog->Load(path);
+    if(saved <> Nil) {
+      Check("which saves all four", saved->Size() = 4);
+      fresh := Parrot->New(Nil);
+      fresh->SetLog(saved);
+      Check("and the saved file replays", fresh->Generate("one")->IsOk() & fresh->Generate("two")->IsOk() & fresh->GetAsked() = 0);
+    }
+    else {
+      Check("the file of four events is read", false);
+    };
+
+    # a replay saves nothing
+    File->Delete(path);
+    log->Rewind();
+    model->Generate("one");
+    model->Generate("two");
+    Check("a replay does not save", <>File->Exists(path));
+
+    # every event, and off again
+    each_path := "{$dir}/each.jsonl";
+    every := AiLog->New();
+    every->SetAutoSave(each_path, 0);
+    model->SetLog(every);
+    model->Generate("one");
+    Check("less than one event between saves is one", File->Exists(each_path) & AiLog->Load(each_path) <> Nil);
+    every->SetAutoSave(Nil, 1);
+    File->Delete(each_path);
+    model->Generate("two");
+    Check("no path stops it", <>File->Exists(each_path) & every->Size() = 2);
+
+    # a path that cannot be written
+    nowhere := AiLog->New();
+    nowhere->SetAutoSave("{$dir}/missing/run.jsonl", 1);
+    model->SetLog(nowhere);
+    reply := model->Generate("one");
+    Check("a save that fails leaves the call as it was, and says why", reply->IsOk() & nowhere->Size() = 1 & nowhere->GetSaveError() <> Nil);
+
+    File->Delete(path);
+    File->Delete(each_path);
+    Directory->Delete(dir);
+    Check("the test leaves no file behind", <>Directory->Exists(dir));
+  }
+}

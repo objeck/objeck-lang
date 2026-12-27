@@ -13,27 +13,27 @@ class Demo {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("t1", "clock", "{}"));
     script->AddBack(AiReply->Say("It is noon."));
-    tape := AgentTape->New();
+    log := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(log);
     result := agent->Run("What time is it?");
     "recorded: {$result->GetStopReason()}, the tool ran {$@runs} time"->PrintLine();
 
     # replay: no model is asked and the tool does not run
-    replay := AgentTape->Parse(tape->ToString());
+    replay := AiLog->Parse(log->ToString());
     if(replay = Nil) {
       "the recording cannot be read"->PrintLine();
       return;
     };
     agent := Agent->New(ScriptedModel->New(Vector->New()<AiReply>), registry);
-    agent->SetTape(replay);
+    agent->SetLog(replay);
     result := agent->Run("What time is it?");
     "replayed: {$result->GetStopReason()}, the tool ran {$@runs} time"->PrintLine();
 
     # a run that differs from the recording is stopped, and says where
     replay->Rewind();
     agent->Reset();
-    agent->SetTape(replay);
+    agent->SetLog(replay);
     result := agent->Run("What day is it?");
     "changed: {$result->GetStopReason()}"->PrintLine();
     replay->GetMismatch()->PrintLine();

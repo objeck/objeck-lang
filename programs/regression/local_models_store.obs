@@ -97,7 +97,50 @@ class Repo {
 		if(name->Equals("cpu/nohash.bin")) {
 			return "no hash";
 		};
+		# a graph that keeps its weights in files of other names, as an ONNX graph may
+		if(name->Equals("ext/model.onnx")) {
+			return ExtGraph();
+		};
+		if(name->Equals("ext/weights.bin")) {
+			return "ext weights v1";
+		};
+		if(name->Equals("ext/tensors/block.raw")) {
+			return "ext block v1";
+		};
 		return Nil;
+	}
+
+	# The bytes of an ONNX model whose graph keeps two tensors outside it, as the protobuf encoding writes
+	# them: ModelProto { ir_version: 8, graph { initializer { name: "w", external_data { key: "location",
+	# value: "weights.bin" }, external_data { key: "offset", value: "0" }, data_location: EXTERNAL },
+	# initializer { name: "b", external_data { key: "location", value: "Tensors/Block.RAW" },
+	# data_location: EXTERNAL }, doc_string: "see README.md" } }. A doc string is a comment: the file
+	# it speaks of is none of the graph's
+	function : ExtGraph() ~ String {
+		first := Field(0x42, "w") + External("location", "weights.bin") + External("offset", "0") + Field(0x70, Nil);
+		second := Field(0x42, "b") + External("location", "Tensors/Block.RAW") + Field(0x70, Nil);
+		graph := Field(0x2A, first) + Field(0x2A, second) + Field(0x52, "see README.md");
+		return Field(0x08, Nil) + Field(0x3A, graph);
+	}
+
+	# one entry of a tensor's external data: field 13, a message of a key (field 1) and a value (field 2)
+	function : External(key : String, value : String) ~ String {
+		return Field(0x6A, Field(0x0A, key) + Field(0x12, value));
+	}
+
+	# a field: its tag, then for a string or a message the length and the bytes (all under 128 here), and
+	# for the two numbers written here, ir_version 8 and data_location 1, the number
+	function : Field(tag : Int, body : String) ~ String {
+		out := String->New();
+		out->Append(tag->As(Char));
+		if(body = Nil) {
+			out->Append(tag = 0x08 ? 0x08->As(Char) : 0x01->As(Char));
+		}
+		else {
+			out->Append(body->Size()->As(Char));
+			out->Append(body);
+		};
+		return out;
 	}
 
 	# the Hub's answer for a commit: graphs and weights as large (LFS) files, the rest by
@@ -122,6 +165,9 @@ class Repo {
 		json += "{\"rfilename\": \"onnx/model.onnx\", \"size\": 13, \"blobId\": \"9aff263ab6d777247135ef9309ae0cb16904f272\"}, ";
 		json += "{\"rfilename\": \"vocab.txt\", \"size\": 8, \"blobId\": \"efefb43de544b93bbdf09547eab2dc390393c1f6\"}, ";
 		json += "{\"rfilename\": \"tokenizer.json\", \"size\": 12, \"blobId\": \"467f22288a6debb37465b5a5f0400920b962962a\"}, ";
+		json += "{\"rfilename\": \"ext/model.onnx\", \"size\": 102, \"blobId\": \"5a9d28b1be7c3aed0fe70f114d61c26d7da5620b\"}, ";
+		json += "{\"rfilename\": \"ext/tensors/block.raw\", \"size\": 12, \"blobId\": \"bc7e0153cede3fb418ad3cd6693b3346d461d03a\"}, ";
+		json += "{\"rfilename\": \"ext/weights.bin\", \"size\": 14, \"blobId\": \"1b3cf2747f1631f11170a61a941751a23fadc250\"}, ";
 		json += "{\"rfilename\": \"cpu/nohash.bin\", \"size\": 7}";
 		json += "]}";
 		return json;
@@ -298,6 +344,7 @@ class LocalModelsStore {
 			Shares();
 			Conflicts();
 			Readers();
+			Weights();
 			Ways();
 			Held();
 			Updates();
@@ -676,6 +723,19 @@ class LocalModelsStore {
 		Check("manifest paths: and nothing outside is removed", <>cache->Remove("lock-org/model", Repo->First()) & Holds("{$@root}/outside", "cpu graph v1"));
 		Write(manifest, good);
 
+		# a manifest that is another snapshot's, put under this one's name
+		Check("manifest names: the manifest says whose it is", good->Has("\"commit\": \"{$Repo->First()}\"") & good->Has("\"repo\": \"lock-org/model\""));
+		Write(manifest, good->ReplaceAll(Repo->First(), Repo->Second()));
+		Check("manifest names: another commit's is not this snapshot's", <>cache->Remove("lock-org/model", Repo->First()) & Says(cache->GetError(), "names")
+			& Says(cache->GetError(), Repo->Second()) & Holds("{$snapshot}/cpu/model.onnx", "cpu graph v1") & File->Exists(manifest));
+		Write(manifest, good->ReplaceAll("lock-org/model", "lock-org/other"));
+		Check("manifest names: nor another repository's", <>cache->Remove("lock-org/model", Repo->First()) & Says(cache->GetError(), "lock-org/other")
+			& Holds("{$snapshot}/cpu/model.onnx", "cpu graph v1") & File->Exists(manifest));
+		Write(manifest, good->ReplaceAll("\"commit\"", "\"comit\""));
+		Check("manifest names: nor one that names no commit", <>cache->Remove("lock-org/model", Repo->First()) & Says(cache->GetError(), "names")
+			& Holds("{$snapshot}/cpu/model.onnx", "cpu graph v1"));
+		Write(manifest, good);
+
 		# a link in the snapshot that leads out of it
 		Link("{$snapshot}/aside", "{$@root}/sentinel");
 		Check("link: the setup", Holds("{$snapshot}/aside/keep", "keep"));
@@ -928,6 +988,118 @@ class LocalModelsStore {
 		@served->SetLie(false);
 		Check("conflict: from the Hub itself the file is put right", store->Add("n", "lock-org/model", "main", "cpu", "cpu", files) <> Nil
 			& Holds(Graph("conflict"), "cpu graph v1"));
+	}
+
+	# weights a graph keeps in files of other names (weights.bin): the runtime reads them with the graph
+	method : Weights() ~ Nil {
+		all := ["model.onnx", "weights.bin", "tensors/block.raw"];
+		others := ["weights.bin", "tensors/block.raw"];
+
+		# the graph alone: its weights are not there, so it cannot run as locked
+		bare := ModelStore->New("{$@root}/project/weights_bare.lock.json", Hub("weights_bare"));
+		Check("weights: a graph is not locked without the files it keeps its weights in", bare->Add("m", "lock-org/model", "main", "cpu", "ext", ["model.onnx"]) = Nil
+			& Says(bare->GetError(), "ext/weights.bin") & Says(bare->GetError(), "not there"));
+
+		# the weights locked by another entry of the lock file
+		store := ModelStore->New("{$@root}/project/weights.lock.json", Hub("weights"));
+		snapshot := Snapshot("weights");
+		folder := "{$snapshot}/ext";
+		Check("weights: locked by another entry", store->Add("w", "lock-org/model", "main", "cpu", "ext", others) <> Nil
+			& Holds("{$folder}/weights.bin", "ext weights v1") & Holds("{$folder}/tensors/block.raw", "ext block v1"));
+		Check("weights: the graph is locked beside them, and served", store->Add("m", "lock-org/model", "main", "cpu", "ext", ["model.onnx"]) <> Nil & store->Fetch("m") <> Nil);
+
+		# what the graph does not keep weights in is no weight file, whatever it says in a comment
+		Write("{$folder}/README.md", "named in the graph's doc string");
+		Write("{$folder}/other.bin", "named by no graph");
+		Write("{$folder}/weights.bin.bak", "nor is this");
+		Write("{$folder}/tensors/notes.txt", "mine");
+		Check("weights: a file the graph only speaks of, or does not name, is no matter", store->Fetch("m") <> Nil);
+
+		Write("{$folder}/weights.bin", "ext weights vX");
+		Check("weights: they are held to what was locked", store->Fetch("m") = Nil & Says(store->GetError(), "ext/weights.bin"));
+		Write("{$folder}/weights.bin", "ext weights v1");
+		# in a folder below, and whatever the case of the letters: Windows opens Tensors/Block.RAW as tensors/block.raw
+		Write("{$folder}/tensors/block.raw", "ext block vX");
+		Check("weights: one in a folder below, in other letters", store->Fetch("m") = Nil & Says(store->GetError(), "ext/tensors/block.raw"));
+		Write("{$folder}/tensors/block.raw", "ext block v1");
+		Check("weights: put right, it is served", store->Fetch("m") <> Nil);
+		File->Delete("{$folder}/weights.bin");
+		Check("weights: a file the graph keeps weights in that is gone", store->Fetch("m") = Nil & Says(store->GetError(), "ext/weights.bin") & Says(store->GetError(), "not there"));
+		Write("{$folder}/weights.bin", "ext weights v1");
+		Check("weights: back, it is served", store->Fetch("m") <> Nil);
+
+		# there, and in no entry of the lock file
+		loose := ModelStore->New("{$@root}/project/weights_loose.lock.json", Hub("weights"));
+		Check("weights: nor does Add lock a graph over weights that are in no entry", loose->Add("m", "lock-org/model", "main", "cpu", "ext", ["model.onnx"]) = Nil
+			& Says(loose->GetError(), "ext/weights.bin") & Says(loose->GetError(), "lock"));
+
+		# a variant that locks its weights itself
+		both := Locked("weights_own", "weights_own", "ext", all);
+		Check("weights: a variant that locks them", both->Fetch("m") <> Nil);
+		own := Snapshot("weights_own");
+		Write("{$own}/ext/weights.bin", "ext weights vX");
+		Check("weights: has them put right from the Hub, as any locked file", both->Fetch("m") <> Nil & Holds("{$own}/ext/weights.bin", "ext weights v1"));
+
+		# the same snapshot read as Python's cache, by a client whose own holds nothing
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "{$@root}/weights_py");
+		python := "{$@root}/weights_py/models--lock-org--model/snapshots/{$Repo->First()}/ext";
+		Directory->CreatePath("{$python}/tensors");
+		Write("{$python}/model.onnx", Repo->ExtGraph());
+		Write("{$python}/README.md", "read by nothing");
+		Write("{$python}/tensors/block.raw", "ext block v1");
+		Write("{$@root}/project/weights_py.lock.json", FileReader->ReadFile("{$@root}/project/weights.lock.json"));
+		offline := ModelStore->New("{$@root}/project/weights_py.lock.json", Offline("weights_none"));
+		Check("python weights: a snapshot of Python's without the weights does not serve", offline->Fetch("m") = Nil & Says(offline->GetError(), "ext/weights.bin"));
+		Write("{$python}/weights.bin", "ext weights v1");
+		handed := offline->Fetch("m");
+		Check("python weights: one with the locked files serves, a README the graph speaks of and all", handed <> Nil & handed->Has("/weights_py/"));
+		Write("{$python}/weights.bin", "anything");
+		Check("python weights: one with weights that are not as locked does not", offline->Fetch("m") = Nil & Says(offline->GetError(), "ext/weights.bin"));
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "{$@root}/python");
+
+		# reading a graph for the files it keeps weights in
+		scratch := "{$@root}/graphs";
+		Directory->CreatePath(scratch);
+		Write("{$scratch}/ext.onnx", Repo->ExtGraph());
+		found := ModelStore->Locations("{$scratch}/ext.onnx");
+		Check("locations: the two files of the graph, and not the README of its doc string", found <> Nil & found->Size() = 2
+			& found->Get(0)->Equals("weights.bin") & found->Get(1)->Equals("Tensors/Block.RAW"));
+		Write("{$scratch}/plain.onnx", Repo->Field(0x08, Nil) + Repo->Field(0x3A, Repo->Field(0x52, "the location weights.bin is spoken of, and README.md")));
+		found := ModelStore->Locations("{$scratch}/plain.onnx");
+		Check("locations: a graph that keeps nothing outside, whatever its comments say", found <> Nil & found->Size() = 0);
+		Write("{$scratch}/cut.onnx", Repo->ExtGraph()->SubString(30));
+		found := ModelStore->Locations("{$scratch}/cut.onnx");
+		Check("locations: an entry that is cut short is none", found <> Nil & found->Size() = 0);
+		# an entry across the edge of what is read at a time, and one after megabytes of other bytes
+		pad := String->New();
+		for(i := 0; i < 4096; i += 1;) {
+			pad->Append("0123456789abcdef");
+		};
+		big := FileWriter->New("{$scratch}/big.onnx");
+		for(i := 0; i < 15; i += 1;) {
+			big->WriteString(pad);
+		};
+		big->WriteString(pad->SubString(pad->Size() - 14));
+		big->WriteString(Repo->External("location", "edge.bin"));
+		for(i := 0; i < 20; i += 1;) {
+			big->WriteString(pad);
+		};
+		big->WriteString(Repo->External("location", "last.bin"));
+		big->Close();
+		found := ModelStore->Locations("{$scratch}/big.onnx");
+		Check("locations: found across the edge of a read, and at the end of a large graph", found <> Nil & found->Size() = 2
+			& found->Get(0)->Equals("edge.bin") & found->Get(1)->Equals("last.bin"));
+		Check("locations: a graph that is not there cannot be read", ModelStore->Locations("{$scratch}/none.onnx") = Nil);
+
+		Check("beside: a file by the graph", Same(ModelStore->Beside("ext", "weights.bin"), "ext/weights.bin") & Same(ModelStore->Beside("", "weights.bin"), "weights.bin"));
+		Check("beside: in a folder below, however it is written", Same(ModelStore->Beside("ext", "./data/w.bin"), "ext/data/w.bin") & Same(ModelStore->Beside("ext", "data\\w.bin"), "ext/data/w.bin"));
+		Check("beside: up and down again, inside the folder", Same(ModelStore->Beside("ext", "../shared/w.bin"), "shared/w.bin"));
+		Check("beside: not out of the folder, from a root or from a drive", ModelStore->Beside("ext", "../../w.bin") = Nil & ModelStore->Beside("", "../w.bin") = Nil
+			& ModelStore->Beside("ext", "/etc/w.bin") = Nil & ModelStore->Beside("ext", "C:\\w.bin") = Nil & ModelStore->Beside("ext", "..") = Nil);
+	}
+
+	function : Same(a : String, b : String) ~ Bool {
+		return a <> Nil & b <> Nil & a->Equals(b);
 	}
 
 	# what the task classes read besides graphs

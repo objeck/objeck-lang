@@ -1246,9 +1246,9 @@ result: completed
 answer: It is 18C and sunny in Paris.
 ```
 
-To use a real model, swap the backend. Each looks for its key in the argument, then an environment variable, then a key file in the working directory:
+To use a real model, swap the model. Each looks for its key in the argument, then an environment variable, then a key file in the working directory:
 
-| Backend | Constructor | Key |
+| Model | Constructor | Key |
 |---|---|---|
 | `AnthropicModel` | `New(model, key)` | `ANTHROPIC_API_KEY`, `anthropic_api_key.dat` |
 | `OpenAIChatModel` | `New(model, key)` | `OPENAI_API_KEY`, `openai_api_key.dat` (Chat Completions; `SetEndpoint(AiEndpoint->New(url))` points it at a compatible server, which gets only a key you pass: the variable and the file are read for `https://api.openai.com` alone) |
@@ -1266,13 +1266,13 @@ class Live {
     registry->Add(AgentTools->CurrentTime());
 
     # pick one; each looks for its key in the environment or a key file
-    backend : AiModel;
-    backend := AnthropicModel->New("claude-sonnet-5-5", Nil);
-    # backend := OpenAIChatModel->New("gpt-6.2-sol", Nil);
-    # backend := GeminiModel->New("gemini-3.8-flash", Nil);
-    # backend := OllamaModel->New("llama3.2");
+    model : AiModel;
+    model := AnthropicModel->New("claude-sonnet-5-5", Nil);
+    # model := OpenAIChatModel->New("gpt-6.2-sol", Nil);
+    # model := GeminiModel->New("gemini-3.8-flash", Nil);
+    # model := OllamaModel->New("llama3.2");
 
-    agent := Agent->New(backend, registry);
+    agent := Agent->New(model, registry);
     agent->SetSystem("Use the tools for any arithmetic or date question.");
     result := agent->Run("What is 17 * 23, and what is today's date in UTC?");
     if(result->IsCompleted()) {
@@ -1307,7 +1307,7 @@ class Live {
 
 `programs/examples/agent_demo.obs` takes a provider, a model and a question and runs against the scripted model when it gets none.
 
-**Declaring an agent.** `agent Name(parameters) { backend : ...; instructions : ...; tools : ...; mcp : ...; allow : ...; deny : ...; budget { steps : 8; tokens : 5000; } trace : ...; }` stands where a class does and states the model, the instructions, the tools and the limits in one place. It declares a class with one function: `Name->Build(arguments)` makes a new `Agent` each time, with the settings evaluated in the order written. An entry of `tools` is a class (every `@tool` function of it, with the derived schema) or an `AgentTool` value; `mcp` takes initialized `McpClient`s; `budget` sets an `AgentBudget`; only `backend` is required. Each value is an ordinary expression that may use the parameters and is checked by the compiler where it is written; an unknown setting or limit, a setting twice, no backend and a class with no `@tool` function are compile errors with the line and column. `agent` is a keyword only at the start of a declaration. Section "Declaring an agent" of [ai_sections/agent.md](ai_sections/agent.md) has a program with its output; `programs/deploy/agent_decl_48.obs` is a runnable example.
+**Declaring an agent.** `agent Name(parameters) { model : ...; instructions : ...; tools : ...; mcp : ...; allow : ...; deny : ...; budget { steps : 8; tokens : 5000; } trace : ...; }` stands where a class does and states the model, the instructions, the tools and the limits in one place. It declares a class with one function: `Name->Build(arguments)` makes a new `Agent` each time, with the settings evaluated in the order written. An entry of `tools` is a class (every `@tool` function of it, with the derived schema) or an `AgentTool` value; `mcp` takes initialized `McpClient`s; `budget` sets an `AgentBudget`; only `model` is required. Each value is an ordinary expression that may use the parameters and is checked by the compiler where it is written; an unknown setting or limit, a setting twice, no model and a class with no `@tool` function are compile errors with the line and column. `agent` is a keyword only at the start of a declaration. Section "Declaring an agent" of [ai_sections/agent.md](ai_sections/agent.md) has a program with its output; `programs/deploy/agent_decl_48.obs` is a runnable example.
 
 **Run control (cancel, budgets, isolated tools, trace).** By default a run cannot be stopped from outside, a tool's time limit is reported only after the handler returns, and nothing bounds a run in time, tokens or money. Four opt-in pieces add that; an agent that sets none of them behaves as before. The full reference is the "Agent run control" section of `docs/ai_sections/agent_control.md`.
 
@@ -1320,10 +1320,10 @@ class Live {
 | one set of limits, a cancel and a trace for every run inside a block of code | `AgentScope->Run(scope, Work() ~ Nil)` |
 
 - **Cancel.** `AgentCancel` is a thread-safe token; any thread calls `Cancel("reason")`. The loop checks it before every step and between tool calls; a cancelled run ends with the stop reason `cancelled`, the calls that did not run are answered `skipped`, and the same agent can run again with a fresh token. A cancel that arrives while an approver is deciding stops the call before its handler starts. `AgentCancel->New(parent)` links a token to a parent, so one cancel stops a group. A handler that implements `AgentCancelableHandler` (`Run(arguments, cancel)`) is handed the token, which also becomes cancelled when the run's deadline passes, so it can poll `IsCancelled()` and stop early.
-- **Budgets.** `AgentBudget` limits one `Run`; every limit is off (0) until set and the first one reached ends the run: `SetMaxSteps` (`budget_steps`), `SetMaxModelCalls` (`budget_model_calls`, retries count), `SetMaxToolCalls` (`budget_tool_calls`; the call over the limit is `skipped`), `SetMaxTokens` (`budget_tokens`), `SetMaxCost` with `SetPrice(in, out)` or `SetPrices(table, model)` (`budget_cost`; prices are currency per million tokens) and `SetMaxWallMs` (`deadline`, enforced everywhere the loop waits). Tokens and cost count only what the backend reports; a backend that reports none never trips them. A reply that crosses a token or cost limit and asks for tools ends the run before those tools run; a final answer is kept as `completed`.
-- **Stop reasons.** `result->GetStopReason()` is one of `completed`, `cancelled`, `deadline`, `budget_steps`, `budget_model_calls`, `budget_tool_calls`, `budget_tokens`, `budget_cost` or `error` (the backend failed after its retries, or the reply was cut off or filtered). `GetStatus()` returns the same word, so `IsCompleted()` is true only for `completed`. `GetModelCalls()`, `GetElapsedMs()`, `GetTotalTokens()` and `GetCost()` say what the run used.
+- **Budgets.** `AgentBudget` limits one `Run`; every limit is off (0) until set and the first one reached ends the run: `SetMaxSteps` (`budget_steps`), `SetMaxModelCalls` (`budget_model_calls`, retries count), `SetMaxToolCalls` (`budget_tool_calls`; the call over the limit is `skipped`), `SetMaxTokens` (`budget_tokens`), `SetMaxCost` with `SetPrice(in, out)` or `SetPrices(table, model)` (`budget_cost`; prices are currency per million tokens) and `SetMaxWallMs` (`deadline`, enforced everywhere the loop waits). Tokens and cost count only what the model reports; a model that reports none never trips them. A reply that crosses a token or cost limit and asks for tools ends the run before those tools run; a final answer is kept as `completed`.
+- **Stop reasons.** `result->GetStopReason()` is one of `completed`, `cancelled`, `deadline`, `budget_steps`, `budget_model_calls`, `budget_tool_calls`, `budget_tokens`, `budget_cost` or `error` (the model failed after its retries, or the reply was cut off or filtered). `GetStatus()` returns the same word, so `IsCompleted()` is true only for `completed`. `GetModelCalls()`, `GetElapsedMs()`, `GetTotalTokens()` and `GetCost()` say what the run used.
 - **Tool modes.** `IN_THREAD` (the default) runs the handler on the loop's thread, so a limit or a cancel is seen only after it returns. `BOUNDED_THREAD` runs it on a worker and the loop stops waiting at the tool's limit (`SetTimeout`, else `SetToolTimeout`), the deadline or the cancel. Set the default with `agent->SetToolMode(mode)` and one tool's with `tool->SetMode(mode)`. An abandoned worker is a leak: a thread cannot be killed, so a handler that never returns keeps its thread until the process exits; a worker that returns is joined and leaves nothing behind. What the mode guarantees is that the run does not wait for it and that its late result never reaches the transcript. There is no separate process-isolated mode: `IN_THREAD` and `BOUNDED_THREAD` are the only two, and a fault that kills a thread outside any `try` still ends the whole process.
-- **A blocked model call.** A cancel is seen between model calls. To cut a call that is blocked inside the backend, `agent->SetBoundedModelCalls(true)` runs it on a worker and abandons it at the budget's per-call limit (`SetModelCallMs`), the deadline or a cancel. Every model is told its time limit before each call (`AiModel->SetDeadlineMs`), and one that reads it returns by itself; `ScriptedModel` does (`SetDelayMs` makes a call slow), the four provider models do not yet. With neither, a final answer that arrives after the cancel or the deadline is kept (`completed`), as it is for the token and cost limits; a late reply that asks for tools is not acted on.
+- **A blocked model call.** A cancel is seen between model calls. To cut a call that is blocked inside the model, `agent->SetBoundedModelCalls(true)` runs it on a worker and abandons it at the budget's per-call limit (`SetModelCallMs`), the deadline or a cancel. Every model is told its time limit before each call (`AiModel->SetDeadlineMs`), and one that reads it returns by itself; `ScriptedModel` does (`SetDelayMs` makes a call slow), the four provider models do not yet. With neither, a final answer that arrives after the cancel or the deadline is kept (`completed`), as it is for the token and cost limits; a late reply that asks for tools is not acted on.
 - **Trace.** `agent->SetTrace(sink)` delivers one `AgentEvent` per step to an `AgentTraceSink` (an `AgentObserver` may implement it too). The events, in order: `run_start`, `budget_check` (only with a budget), `model_start`, `model_end`, `model_retry`, `tool_start`, `tool_end`, `halt` (a cancel, deadline or budget was noticed) and `run_end`; each has `seq` (from 1), `ms` and `step`. `AgentTraceBuffer` keeps them in memory (`GetEvents()`, `Kinds()`, `Count(kind)`, `First(kind)`), and `AgentEvent->ToString()` is one JSON object, so a custom sink can write its own file. Every event goes through the library's key redaction before delivery, like the transcript: registered keys and key-shaped tokens become `[REDACTED]`, and a tool's arguments are cut at 500 characters.
 
 A scripted model shows all three controls with no key and no network. Compile with `-lib agent,ai_api,net,json,cipher,misc`:
@@ -1422,11 +1422,11 @@ trace: run_start,model_start,model_end,tool_start,tool_end,model_start,model_end
 cancel: cancelled after 231 ms
 ```
 
-Compiled and run with the current toolchain; the elapsed time varies. `agent_control_test` in the regression suite covers each budget and stop reason, the cancel cases, a hung tool with an abandoned worker, the trace and its key redaction, and retries, all on a scripted model. The provider backends' own total deadline is not covered.
+Compiled and run with the current toolchain; the elapsed time varies. `agent_control_test` in the regression suite covers each budget and stop reason, the cancel cases, a hung tool with an abandoned worker, the trace and its key redaction, and retries, all on a scripted model. The provider models' own total deadline is not covered.
 
 ### Record and replay
 
-A model answers differently each time, and so can a tool. `AgentTape` makes a run repeatable: it records
+A model answers differently each time, and so can a tool. `AiLog` (in `API.AI`, library `ai_api`) makes a run repeatable: it records
 each model reply and tool result, and a replay hands them back in order. The replayed agent asks no model,
 runs no tool handler and asks no approver, so a replay costs nothing and needs no key. Observers and trace
 sinks still run, so whatever they do happens again. A replay's trace has no `tool_start` events, as no
@@ -1434,7 +1434,7 @@ tool starts.
 
 Before each answer is used, the replay checks that the agent asks for the same thing (system prompt,
 messages, tools and schemas, tool name and arguments). If it does not, the run ends with the stop reason
-`replay_mismatch` and `GetMismatch()` says where. So a tape also catches a change to the program that
+`replay_mismatch` and `GetMismatch()` says where. So a log also catches a change to the program that
 alters what the model sees; testing such a change needs a new recording.
 
 A trace sink only reads: it must not change a tool call's arguments. A recording in which one did, and a
@@ -1456,29 +1456,29 @@ class Demo {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("c1", "roll", "{}"));
     script->AddBack(AiReply->Say("You rolled it."));
-    tape := AgentTape->New();
+    log := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(log);
     Show("recorded", agent->Run("Roll the die"));
-    tape->Save("die.tape");
+    log->Save("die.log");
 
     # replay: no model is asked and the die is not rolled again
-    tape := AgentTape->Load("die.tape");
-    if(tape = Nil) {
+    log := AiLog->Load("die.log");
+    if(log = Nil) {
       "no recording, so nothing to replay"->PrintLine();
       return;
     };
     agent := Agent->New(ScriptedModel->New(Vector->New()<AiReply>), registry);
-    agent->SetTape(tape);
+    agent->SetLog(log);
     Show("replayed", agent->Run("Roll the die"));
 
     # a run that differs is stopped, and says where
-    tape->Rewind();
+    log->Rewind();
     agent->Reset();
-    agent->SetTape(tape);
+    agent->SetLog(log);
     result := agent->Run("Roll two dice");
     result->GetStopReason()->PrintLine();
-    tape->GetMismatch()->PrintLine();
+    log->GetMismatch()->PrintLine();
   }
 
   function : Show(when : String, result : AgentResult) ~ Nil {
@@ -1503,25 +1503,80 @@ model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"},
 The die lands differently on each run of the program; the replay repeats whatever was recorded. Compile
 with `-lib agent,ai_api,net,json,cipher,misc`.
 
-What a tape covers, and what it does not:
+**A model with no agent.** The same log records calls made straight to a model. `model->SetLog(log)` on
+any `AiModel` records each `Generate` in a new log and answers each from a loaded one, with no key and no
+network; `SetLog(Nil)` takes the log away again.
+
+```ruby
+log := AiLog->New();
+model := OllamaModel->New("qwen3:8b")->SetLog(log);
+reply := model->Generate(AiRequest->New(conversation));
+log->Save("calls.log");
+
+# later, or on a machine with no model at all
+replay := AiLog->Load("calls.log");
+if(replay <> Nil) {
+  again := OllamaModel->New("qwen3:8b")->SetLog(replay);
+  again->Generate(AiRequest->New(conversation))->GetText()->PrintLine();
+};
+```
+
+- A replayed call is checked like an agent's: the system prompt, the messages, the tools and the model's
+  settings have to be the recorded ones, in the recorded order. A call that differs gets a failed reply
+  (`AiStatus->Kind->CONFIG`, `the replay stopped: ...`) and `log->GetMismatch()` says where; nothing is
+  sent.
+- Calls made from several threads have no fixed order. `log->SetUnordered(true)` answers each direct call
+  from the first recorded call not yet used that asked the same thing, and each `Keep` from the first
+  kept value of that name not yet used; `IsDone()` is true when every call and every kept value was used.
+  An agent's run is always replayed in order: it takes the next events that no direct call has used, so
+  replay the direct calls recorded before a run before that run. No recorded answer is given twice.
+- A failed call is recorded too and replays as the same failure, with its kind (`GetKind()`). A call that
+  was refused is not retried, live or on replay.
+- When a model with a log is also an agent's model and the agent has the same log, each call is written
+  once. A direct call made while that agent runs, on the run's thread or on a thread the run started for a
+  tool, is not written: the tool's recorded result stands for it. A direct call from any other thread
+  while the run is on has no place in the run's sequence: it fails (`CONFIG`, `the model's log is in use by
+  an agent's run on another thread`) and is not sent, recording or replaying. A direct call that is still
+  out when a run starts on its log has been sent already: it also comes back as a `CONFIG` failure and is
+  not recorded. Give such a model a log of its own.
+- `Save`, `ToString` and `SetAutoSave` may be used while other threads record: each writes the events as
+  they were at one moment.
+- The settings written for a direct call are those the model had when it was asked. An answer the provider
+  withheld (`filtered`) replays with its text and with the error it gave.
+- `log->SetAutoSave(path, every)` saves the log after every `every` events while recording, so a long run
+  that is killed leaves what it had; a failed save is reported by `GetSaveError()` and does not stop the run.
+
+**What a model event holds.** A log is format version 3 (`log->GetVersion()`); each model call has the
+time (UTC), the endpoint with its secrets masked, the model asked for and the model that answered, the
+provider's ids and fingerprint where it gives them, the HTTP status, the number of attempts, the latency,
+the kind of an error, and the request and reply texts with keys taken out. The same are on the reply:
+`GetEndpoint()`, `GetRequestedModel()`, `GetModel()`, `GetId()`, `GetFingerprint()`, `GetRequestBody()`,
+`GetResponseBody()`. Headers are never written. The request and reply texts are kept only while a log
+records. These members describe a call; a replay does not compare them.
+
+A tape written by `AgentTape` (version 2, 2026.12.1 before this change) loads and replays unchanged; saved
+again, it is written as version 3, and a key that an early tape holds in a model's address is struck as a
+log strikes it.
+
+What a log covers, and what it does not:
 
 - A clock, a random number or a file that your own code reads **outside a tool** goes through
-  `tape->Keep("name", value)`, which records the value and gives it back on replay.
-- A cancel or a passed deadline is replayed at the same step, taken from the tape and not from the clock.
+  `log->Keep("name", value)`, which records the value and gives it back on replay.
+- A cancel or a passed deadline is replayed at the same step, taken from the log and not from the clock.
   A live cancel, or an `AgentScope` with nothing left, does not keep a replay from starting. Step, call and
   token budgets are counted again. A run that a scope refused while recording, for want of a
-  limit or after a cancel, is on the tape too, and replays as refused.
+  limit or after a cancel, is on the log too, and replays as refused.
 - The model and its settings are compared: the provider, the model's name, the address asked, the token
   limit and the temperature, as the model's `GetSettings()` gives them (a method of `AiModel`; a
   model of your own that returns `Nil` from it is known by its `GetName()` alone). A replay with another
-  model or setting stops with `replay_mismatch` and says both. `tape->SetCheckSettings(false)` turns the
-  comparison off, for a tape that is replayed with a stand-in backend.
+  model or setting stops with `replay_mismatch` and says both. `log->SetCheckSettings(false)` turns the
+  comparison off, for a log that is replayed with a stand-in model.
 - Keys and key-shaped text are taken out before they are recorded. Each is replaced with a mark of its
-  own: `[REDACTED:` and sixteen digits of a hash of the key and of a random salt the tape keeps, so the
-  same key has the same mark all through one tape, and another key, or another tape, has another.
-- The marks are made of the keys, and the salt is in the tape. Someone who has the tape can try
+  own: `[REDACTED:` and sixteen digits of a hash of the key and of a random salt the log keeps, so the
+  same key has the same mark all through one log, and another key, or another log, has another.
+- The marks are made of the keys, and the salt is in the log. Someone who has the log can try
   candidates for a key against a mark (2,049 SHA-256 steps a try), which finds a short or guessable key.
-  A tape also holds your prompts and tool results. Keep the file as private as those: `Save` makes it
+  A log also holds your prompts and tool results. Keep the file as private as those: `Save` makes it
   readable by its owner alone.
 - What is taken out: a registered key wherever it is written, also in base64 (either alphabet, at any
   place in a longer base64 text such as the `user:password` of a `Basic` header), percent-encoded once or
@@ -1540,7 +1595,7 @@ What a tape covers, and what it does not:
   argument and half in another), or changed in a way of the server's own (reversed, encrypted, hashed).
   Nothing in such text says a key is there, so it can't be refused either.
 - A registered key of one to three characters is masked like any short key, where it stands alone. One
-  that is a single letter of a JSON escape (`n`, `t`) is met in every line end the tape writes, which
+  that is a single letter of a JSON escape (`n`, `t`) is met in every line end the log writes, which
   leaves the run recorded but not replayed, as described below.
 - `Save` writes the text to a new file beside the one named, which only its owner can read (mode 0600;
   on Windows an access list for the owner and SYSTEM, inheriting nothing), and that file then takes the
@@ -1551,40 +1606,40 @@ What a tape covers, and what it does not:
 - The text is written with `File->WritePrivate`, through the file that was made and checked and never by
   opening its name again, so it cannot be steered into a link or another file that someone put under
   the name. In a directory that other users can write, one of them can still swap the finished file's
-  name before it is moved, and then their file takes the place of the one named: the tape is lost but
-  not read, and they could have replaced the file named at any time. Keep tapes in a directory that
+  name before it is moved, and then their file takes the place of the one named: the log is lost but
+  not read, and they could have replaced the file named at any time. Keep logs in a directory that
   only you can write.
-- A tape can't be saved where a file can't be kept to its owner: on FAT32 or exFAT, on a Windows drive
+- A log can't be saved where a file can't be kept to its owner: on FAT32 or exFAT, on a Windows drive
   seen from WSL without metadata, on some network shares and FUSE mounts, or in a directory whose new
   files inherit an access list entry for another user. `File->WritePrivate` reads the
   new file's protection back and fails when it is not there, so `Save` returns false with the reason and
-  the old tape stays; on Linux and macOS an empty file is left beside it, and the message names it. There is no setting to save anyway: save to a disk that keeps permissions.
-- `Load` reads a file only when it is no symbolic link and no larger than `AgentTape->MaxBytes()` (256
+  the old log stays; on Linux and macOS an empty file is left beside it, and the message names it. There is no setting to save anyway: save to a disk that keeps permissions.
+- `Load` reads a file only when it is no symbolic link and no larger than `AiLog->MaxBytes()` (256
   MiB), which is checked before anything is read; `Load(path, max_bytes, follow_links)` takes a limit of
   your own and can be told to read through a link.
-- A tape ends with a line that counts its events and gives the SHA-256 of all lines before it. A tape
+- A log ends with a line that counts its events and gives the SHA-256 of all lines before it. A log
   that is cut short, also exactly at the end of a run, that has an event added, removed, moved or
   changed, that gives a member twice anywhere (however the name is spelled), that is nested more than 64
-  deep or holds more than `AgentTape->MaxEvents()` events (1,000,000) is not read: `Load` and `Parse`
+  deep or holds more than `AiLog->MaxEvents()` events (1,000,000) is not read: `Load` and `Parse`
   return `Nil`, and `LoadProblem(path)` and `Problem(text)` say why. The checksum catches damage, not
   forgery: it is not keyed.
-- A backend's own changes to the conversation, such as rewriting the system prompt as it answers, are
-  not on the tape, so a replay keeps what it had.
+- A model's own changes to the conversation, such as rewriting the system prompt as it answers, are
+  not on the log, so a replay keeps what it had.
 - A tool or approver that changes the arguments of a call other than its own can't be replayed: the
   replay ends as `replay_mismatch` and says so.
 - What a tool or approver did to a call's arguments comes back as their values. Which objects inside
   them are the same ones is restored only for a member written or replaced in place; code that holds a
   nested object across a tool call, after it was moved or shared, may read something else in a replay.
-- A tape that was edited by hand so that a member is `null`, or of another kind than the recorder writes,
+- A log that was edited by hand so that a member is `null`, or of another kind than the recorder writes,
   stops the replay with `replay_mismatch`, and `GetMismatch()` names the event and the member
   (`event 3 of the recording is damaged: 'calls[1]' is null`).
-- `Load` and `Parse` return `Nil` for a tape that can't be read. Check for it: `SetTape(Nil)` removes
-  the tape, so the agent would call the real model and run real tools.
+- `Load` and `Parse` return `Nil` for a log that can't be read. Check for it: `SetLog(Nil)` removes
+  the log, so the agent would call the real model and run real tools.
 - `Keep` records nothing during a tool call or from a trace sink; a replay that reaches such a call
   ends as `replay_mismatch`.
 - The check compares what was not taken out as it is written, and each key by its mark. So a request
   with another key where a key was does not replay, and neither does one with the text `[REDACTED]` or a
-  made-up mark there. The one text that replays in a key's place is that key's own mark from that tape:
+  made-up mark there. The one text that replays in a key's place is that key's own mark from that log:
   a replay hands your program the mark where the recording handed it the key, and what the program builds
   from it (the next prompt, a schema) has to compare as it did. A key spelled another way (with a JSON
   escape, say) has another mark. A secret you register with `Redactor->Add` has to be registered for the
@@ -1610,14 +1665,13 @@ What a tape covers, and what it does not:
   and a registered key that spells what masking itself writes (`#0#2]...`, `-0e-0915`) or that reaches across
   a name and its value.
 - Text beside a mask is compared as it is written, escapes included (`\u0021` is not `!`).
-- One tape serves one agent at a time, and records only on the thread that runs it. An agent run from
-  inside a tool is replaced by that tool's recorded result. Two tapes share nothing: what one of them
+- One log serves one agent at a time, and records that agent only on the thread that runs it. An agent run from
+  inside a tool is replaced by that tool's recorded result. Two logs share nothing: what one of them
   could not mask leaves the other's runs as they are.
 - What a replay says differs (`GetMismatch()`, the result's error) has registered keys taken out, as
-  every error of a backend has.
-- Only `API.Agent` records. Calls made straight to the provider libraries are not recorded.
+  every error of a model has.
 
-`agent_replay_test` and `agent_tape_safety_test` in the regression suite cover these cases.
+`agent_replay_test`, `agent_tape_safety_test` and `ai_log_test` in the regression suite cover these cases.
 
 ### Local models with Ollama
 

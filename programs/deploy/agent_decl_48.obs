@@ -9,7 +9,7 @@
 # place:
 #
 #   agent Name(parameters) {
-#     backend : the model;                 required
+#     model : the model;                 required
 #     instructions : the system prompt;
 #     tools : classes of @tool functions, or AgentTool values;
 #     mcp : MCP clients, for the tools of a server;
@@ -28,7 +28,7 @@
 # steps: enough for the first task, and the second is cut short.
 #
 # The model is a ScriptedModel (fixed replies, no key, no network). For a
-# real one, change one line: backend : AnthropicModel->New("claude-sonnet-5-5", Nil);
+# real one, change one line: model : AnthropicModel->New("claude-sonnet-5-5", Nil);
 #
 # output:
 #   instructions: You are a clerk at the front desk. Be brief.
@@ -77,7 +77,7 @@ class Desk {
 }
 
 agent Clerk(script : Vector<AiReply>, place : String) {
-	backend : ScriptedModel->New(script);
+	model : ScriptedModel->New(script);
 	instructions : "You are a clerk at {$place}. Be brief.";
 	tools : Desk;
 	deny : "close_account";

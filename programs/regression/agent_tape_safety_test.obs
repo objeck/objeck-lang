@@ -136,7 +136,7 @@ class Recorder from Thread {
 
 class TapeSafety {
   @failures : static : Int;
-  @told : static : AgentTape;
+  @told : static : AiLog;
 
   function : Main(args : String[]) ~ Nil {
     TestMarks();
@@ -183,21 +183,21 @@ class TapeSafety {
 
   # one run recorded with one prompt and replayed with another
   function : Prompted(recorded : String, replayed : String) ~ String {
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(Saying("done"), ToolRegistry->New());
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run(recorded);
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     return replay->Run(replayed)->GetStopReason();
   }
 
   # a tape with one run of one prompt
-  function : Taped(prompt : String) ~ AgentTape {
-    tape := AgentTape->New();
+  function : Taped(prompt : String) ~ AiLog {
+    tape := AiLog->New();
     live := Agent->New(Saying("done"), ToolRegistry->New());
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run(prompt);
     return tape;
   }
@@ -206,20 +206,20 @@ class TapeSafety {
   function : Unkept() ~ String {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement("{\"[REDACTED#2]zq-tail\":1}"), Echo->New()));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(Saying("done"), registry);
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     return replay->Run("go")->GetStopReason();
   }
 
   # arguments as one tape records them
   function : Told(arguments : String) ~ String {
     if(@told = Nil) {
-      @told := AgentTape->New();
+      @told := AiLog->New();
     };
     return @told->MaskedArguments(JsonParser->TextToElement(arguments));
   }
@@ -364,11 +364,11 @@ class TapeSafety {
     # what a replay hands back in a key's place is that mark, and it has to replay
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("only the key's own mark from that tape replays in its place", replay->Run("Use {$mark}")->GetStopReason()->Equals("completed"));
-    loaded := AgentTape->Parse(first);
+    loaded := AiLog->Parse(first);
     replay := Agent->New(Silent(), ToolRegistry->New());
-    replay->SetTape(loaded);
+    replay->SetLog(loaded);
     Check("a tape read back makes the marks it was written with", loaded <> Nil & replay->Run("Use {$one}")->GetStopReason()->Equals("completed"));
   }
 
@@ -381,14 +381,14 @@ class TapeSafety {
     Redactor->Add(secret);
     Redactor->Add("q7w8");
 
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("clock", "12:00");
     tape->Rewind();
     tape->Keep(secret, "13:00");
     why := tape->GetMismatch();
     Check("a kept value of another name", why <> Nil & <>why->Has(secret));
 
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("clock", "12:00");
     tape->Rewind();
     tape->Keep("the q7w8 name", "13:00");
@@ -405,7 +405,7 @@ class TapeSafety {
         old := turn = 0 ? secret : "plain";
         new := turn = 0 ? "plain" : "{$secret} dXNlcjpleGFtcGxlY3JlZGVudGlhbA==";
         result : AgentResult;
-        tape := AgentTape->New();
+        tape := AiLog->New();
         agent : Agent;
         each(pass : 2) {
           put := pass = 0 ? old : new;
@@ -422,7 +422,7 @@ class TapeSafety {
           if(pass = 1) {
             tape->Rewind();
           };
-          agent->SetTape(tape);
+          agent->SetLog(tape);
           if(place->Equals("kept")) {
             tape->Keep(put, "v");
           };
@@ -472,16 +472,16 @@ class TapeSafety {
     call := AiToolCall->New("id", "tool_{$secret}", JsonParser->TextToElement("{\"k\":\"{$secret}\"}"));
     Check("nor does a call written out", call->ToString()->Has("tool_") & <>call->ToString()->Has(secret));
 
-    Check("why a file is not loaded names no key", <>(AgentTape->LoadProblem("no-such-{$secret}.tape") ?? "none")->Has(secret)
-      & AgentTape->LoadProblem("no-such-file.tape") <> Nil);
-    Check("nor why a text is not a tape", <>(AgentTape->Problem("{\"{$secret}\":1,\"{$secret}\":2}\n{}\n") ?? "none")->Has(secret));
+    Check("why a file is not loaded names no key", <>(AiLog->LoadProblem("no-such-{$secret}.tape") ?? "none")->Has(secret)
+      & AiLog->LoadProblem("no-such-file.tape") <> Nil);
+    Check("nor why a text is not a tape", <>(AiLog->Problem("{\"{$secret}\":1,\"{$secret}\":2}\n{}\n") ?? "none")->Has(secret));
   }
 
   # whether a tape that is given this text in every place keeps any of these
   function : Held(text : String, gone : String[]) ~ String {
     holder := "{\"whole\":\"{$text}\",\"pre\":\"{$text} tail\",\"suf\":\"head {$text}\",\"mid\":\"a {$text} b\",\"list\":[\"{$text}\",1],\"deep\":{\"x\":{\"y\":[\"{$text}\"]}}}";
     inner := JsonElement->New(holder)->ToString();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("bare", text);
     tape->Keep("prose", "it says {$text} here");
     tape->Keep("json", holder);
@@ -493,7 +493,7 @@ class TapeSafety {
     script->AddBack(AiReply->Say("it was {$text}"));
     agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetSystem("System {$text}");
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("prompt {$text}\nand {$holder}");
     out := "{$tape->ToString()}\n{$tape->MaskedArguments(JsonParser->TextToElement(holder))}";
     # a text that is not JSON is looked through as it is written, with no escape read
@@ -593,7 +593,7 @@ class TapeSafety {
     Check("and left inside a longer word", Redactor->Scrub("xzqx123 zqx1234 9zqx123z")->Equals("xzqx123 zqx1234 9zqx123z"));
     Redactor->Add("q7");
     Check("down to two characters", Redactor->Scrub("q7 aq7 q7b (q7)")->Equals("[REDACTED] aq7 q7b ([REDACTED])"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("credential", "zqx123");
     tape->Keep("header", "{\"Authorization\":\"Basic dXNlcjpwYXNzd29yZA==\"}");
     text := tape->ToString();
@@ -617,7 +617,7 @@ class TapeSafety {
         tell[0] := tells[v];
         member := "{\"host\":\"example.org\",\"{$name}\":\"{$value}\",\"after\":\"kept-after\"}";
         inner := JsonElement->New(member)->ToString();
-        tape := AgentTape->New();
+        tape := AiLog->New();
         tape->Keep("json", member);
         tape->Keep("nested", "{\"request\":{\"headers\":[{$member}]}}");
         tape->Keep("string", "{\"body\":{$inner}}");
@@ -639,7 +639,7 @@ class TapeSafety {
     each(n : lines) {
       each(v : values) {
         request := "POST /v1 HTTP/1.1\r\nHost: example.org\r\n{$lines[n]}: {$values[v]}\r\nAccept: kept-after\r\n\r\nbody";
-        tape := AgentTape->New();
+        tape := AiLog->New();
         tape->Keep("request", request);
         tape->Keep("one line", "{$lines[n]}: {$values[v]}");
         out := "{$tape->ToString()}\n{$Redactor->Scrub(request)}";
@@ -656,7 +656,7 @@ class TapeSafety {
 
     Check("a number under such a name goes too", <>Told("{\"token\":4815162342,\"port\":8080}")->Has("4815162342")
       & Told("{\"token\":4815162342,\"port\":8080}")->Has("8080"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("json", "{\"password\":4815162342,\"port\":8080}");
     Check("in JSON that a string holds too", <>tape->ToString()->Has("4815162342") & tape->ToString()->Has("8080"));
     plain := "{\"max_tokens\":4096,\"input_tokens\":12,\"tokenCount\":7,\"token_type\":\"word\",\"keyboard\":\"qwerty\",\"secretary\":\"Ada\",\"author\":\"Bo\",\"monkey\":\"see\",\"passwordless\":\"yes\"}";
@@ -692,7 +692,7 @@ class TapeSafety {
     first := Taped("the first prompt");
     Check("saves", first->Save(path) & first->GetSaveError() = Nil);
     saved := FileReader->ReadFile(path);
-    Check("what is saved is the tape", saved <> Nil & saved->Equals(first->ToString()) & AgentTape->Load(path) <> Nil);
+    Check("what is saved is the tape", saved <> Nil & saved->Equals(first->ToString()) & AiLog->Load(path) <> Nil);
     Check("and nothing else is left beside it", Names(dir)->Equals("run.tape;"));
     if(windows) {
       output := Runtime->CommandOutput("icacls \"{$dir}\\run.tape\"");
@@ -732,12 +732,12 @@ class TapeSafety {
       dangling := "{$dir}/dangling.tape";
       SymbolicLink->Create(dangling, "nowhere.txt");
       Check("nor is a link that names nothing followed", <>first->Save(dangling) & <>File->Exists("{$dir}/nowhere.txt"));
-      Check("a link is not loaded", AgentTape->Load(link) = Nil & AgentTape->LoadProblem(link)->Has("link"));
+      Check("a link is not loaded", AiLog->Load(link) = Nil & AiLog->LoadProblem(link)->Has("link"));
       SymbolicLink->Delete(link);
       SymbolicLink->Delete(dangling);
-      Check("a link to a tape is not loaded either", SymbolicLink->Create(link, "run.tape") & AgentTape->Load(link) = Nil
-        & AgentTape->LoadProblem(link)->Has("symbolic link"));
-      Check("unless it is asked for", AgentTape->Load(link, AgentTape->MaxBytes(), true) <> Nil);
+      Check("a link to a tape is not loaded either", SymbolicLink->Create(link, "run.tape") & AiLog->Load(link) = Nil
+        & AiLog->LoadProblem(link)->Has("symbolic link"));
+      Check("unless it is asked for", AiLog->Load(link, AiLog->MaxBytes(), true) <> Nil);
       SymbolicLink->Delete(link);
     }
     else {
@@ -775,12 +775,12 @@ class TapeSafety {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("c1", "t", "{\"a\":{\"b\":1}}"));
     script->AddBack(AiReply->Say("approved"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     text := tape->ToString();
-    Check("the tape itself is read", AgentTape->Parse(text) <> Nil & AgentTape->Problem(text) = Nil & text->Has("\"text\":\"approved\""));
+    Check("the tape itself is read", AiLog->Parse(text) <> Nil & AiLog->Problem(text) = Nil & text->Has("\"text\":\"approved\""));
 
     edits := Vector->New()<String>;
     edits->AddBack("\"text\":\"approved\"|\"text\":\"approved\",\"text\":\"rejected\"");
@@ -791,7 +791,7 @@ class TapeSafety {
     edits->AddBack("\"id\":\"c1\"|\"id\":\"c1\",\"id\":\"c2\"");
     edits->AddBack("\"name\":\"t\"|\"name\":\"t\",\"n\\u0061me\":\"u\"");
     edits->AddBack("\"event\":\"tool\"|\"event\":\"tool\",\"event\":\"model\"");
-    edits->AddBack("\"version\":2|\"version\":2,\"version\":2");
+    edits->AddBack("\"version\":3|\"version\":3,\"version\":3");
     edits->AddBack("\"event\":\"end\"|\"event\":\"end\",\"deep\":{\"a\":[{\"b\":{\"c\":1,\"d\":[2],\"c\":3}}]}");
     wrong := 0;
     each(i : edits) {
@@ -802,8 +802,8 @@ class TapeSafety {
       }
       else {
         edited := Sealed(text->ReplaceAll(parts[0], parts[1]));
-        why := AgentTape->Problem(edited);
-        if(AgentTape->Parse(edited) <> Nil | why = Nil) {
+        why := AiLog->Problem(edited);
+        if(AiLog->Parse(edited) <> Nil | why = Nil) {
           wrong += 1;
           "    read: {$parts[1]}"->PrintLine();
         }
@@ -816,23 +816,23 @@ class TapeSafety {
     Check("at any depth and however the name is spelled", wrong = 0);
     seal := Lines(text)->Get(Lines(text)->Size() - 1);
     twice := text->ReplaceAll(seal, seal->ReplaceAll("\"event\":\"sealed\"", "\"event\":\"sealed\",\"event\":\"sealed\""));
-    Check("in the last line too", AgentTape->Parse(twice) = Nil & AgentTape->Problem(twice)->Has("given twice"));
+    Check("in the last line too", AiLog->Parse(twice) = Nil & AiLog->Problem(twice)->Has("given twice"));
 
     # a name twice in a string is the string's own, and the same name in two objects is two names
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("json", "{\"a\":1,\"a\":2}");
     tape->Keep("again", "{\"a\":{\"a\":{\"a\":[{\"a\":1},{\"a\":2}]}}}");
-    Check("a name given twice inside a string is not the tape's", AgentTape->Parse(tape->ToString()) <> Nil);
+    Check("a name given twice inside a string is not the tape's", AiLog->Parse(tape->ToString()) <> Nil);
 
     # a large tape is looked through in good time
-    tape := AgentTape->New();
+    tape := AiLog->New();
     for(i := 0; i < 20000; i += 1;) {
       tape->Keep("name {$i}", "{\"value\":[{$i},{\"at\":\"a \\\"quoted\\\" text\"}]}");
     };
     large := tape->ToString();
     timer := System.Time.Timer->New();
     timer->Start();
-    loaded := AgentTape->Parse(large);
+    loaded := AiLog->Parse(large);
     timer->End();
     millis := (timer->GetElapsedTime() * 1000.0)->As(Int);
     bytes := large->Size();
@@ -850,23 +850,23 @@ class TapeSafety {
     tape := Taped("a prompt");
     tape->Save(path);
     size := File->Size(path);
-    Check("a file of exactly the limit is read", size > 0 & AgentTape->Load(path, size, false) <> Nil);
-    Check("one byte over is not", AgentTape->Load(path, size - 1, false) = Nil & AgentTape->Load(path, 0, false) = Nil);
-    Check("the limit is 256 MiB unless another is given", AgentTape->MaxBytes() = 268435456 & AgentTape->Load(path) <> Nil);
+    Check("a file of exactly the limit is read", size > 0 & AiLog->Load(path, size, false) <> Nil);
+    Check("one byte over is not", AiLog->Load(path, size - 1, false) = Nil & AiLog->Load(path, 0, false) = Nil);
+    Check("the limit is 256 MiB unless another is given", AiLog->MaxBytes() = 268435456 & AiLog->Load(path) <> Nil);
 
     # a file that says it is larger than the limit: nothing of it is read
     writer := FileWriter->New(path);
     made := writer->IsOpen();
     if(made) {
-      made := writer->Seek(AgentTape->MaxBytes());
+      made := writer->Seek(AiLog->MaxBytes());
       writer->WriteString("x");
       writer->Close();
     };
-    if(made & File->Size(path) > AgentTape->MaxBytes()) {
+    if(made & File->Size(path) > AiLog->MaxBytes()) {
       timer := System.Time.Timer->New();
       timer->Start();
-      loaded := AgentTape->Load(path);
-      why := AgentTape->LoadProblem(path);
+      loaded := AiLog->Load(path);
+      why := AiLog->LoadProblem(path);
       timer->End();
       millis := (timer->GetElapsedTime() * 1000.0)->As(Int);
       Check("a file larger than the limit is refused before it is read ({$millis} ms)", loaded = Nil & why <> Nil & why->Has("more than") & millis < 5000);
@@ -885,16 +885,16 @@ class TapeSafety {
       deep->Append(']');
     };
     text := Sealed(tape->ToString()->ReplaceAll("\"event\":\"end\"", "\"event\":\"end\",\"extra\":{$deep}"));
-    Check("65 levels deep is refused", AgentTape->Parse(text) = Nil & AgentTape->Problem(text)->Has("nested"));
+    Check("65 levels deep is refused", AiLog->Parse(text) = Nil & AiLog->Problem(text)->Has("nested"));
     text := Sealed(tape->ToString()->ReplaceAll("\"event\":\"end\"", "\"event\":\"end\",\"extra\":{$deep->SubString(1, 126)}"));
-    Check("64 levels is read", AgentTape->Parse(text) <> Nil);
+    Check("64 levels is read", AiLog->Parse(text) <> Nil);
 
     # more events than a tape may have: counted before any is looked at
     lines := Lines(tape->ToString());
     many := String->New();
     many->Append(lines->Get(0));
     many->Append('\n');
-    limit := AgentTape->MaxEvents();
+    limit := AiLog->MaxEvents();
     for(i := 0; i <= limit; i += 1;) {
       many->Append("{}\n");
     };
@@ -902,7 +902,7 @@ class TapeSafety {
     many->Append('\n');
     timer := System.Time.Timer->New();
     timer->Start();
-    why := AgentTape->Problem(many);
+    why := AiLog->Problem(many);
     timer->End();
     millis := (timer->GetElapsedTime() * 1000.0)->As(Int);
     Check("one event more than {$limit} is refused ({$millis} ms)", why <> Nil & why->Has("events, more than"));
@@ -913,28 +913,28 @@ class TapeSafety {
   #
   function : TestSeal() ~ Nil {
     "-- a tape that is cut short or added to is not read"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(Saying("one"), ToolRegistry->New());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("first");
     agent := Agent->New(Saying("two"), ToolRegistry->New());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("second");
     text := tape->ToString();
     lines := Lines(text);
     count := lines->Size();
-    Check("two runs: a first line, four events and a last line", count = 6 & lines->Get(0)->Has("\"salt\":\"") & lines->Get(0)->Has("\"version\":2")
+    Check("two runs: a first line, four events and a last line", count = 6 & lines->Get(0)->Has("\"salt\":\"") & lines->Get(0)->Has("\"version\":3")
       & lines->Get(5)->Has("\"event\":\"sealed\"") & lines->Get(5)->Has("\"events\":4") & lines->Get(2)->Has("\"event\":\"end\""));
-    Check("it is read", AgentTape->Parse(text) <> Nil & AgentTape->Problem(text) = Nil);
+    Check("it is read", AiLog->Parse(text) <> Nil & AiLog->Problem(text) = Nil);
 
     # after the first run, where the old tape was a whole tape of one run
     first_run := Joined(lines, 0, 3);
-    Check("cut after the first run", AgentTape->Parse(first_run) = Nil & AgentTape->Problem(first_run)->Has("cut short"));
-    Check("the same with the old last line", AgentTape->Parse("{$first_run}{$lines->Get(5)}\n") = Nil
-      & AgentTape->Problem("{$first_run}{$lines->Get(5)}\n")->Has("cut short"));
+    Check("cut after the first run", AiLog->Parse(first_run) = Nil & AiLog->Problem(first_run)->Has("cut short"));
+    Check("the same with the old last line", AiLog->Parse("{$first_run}{$lines->Get(5)}\n") = Nil
+      & AiLog->Problem("{$first_run}{$lines->Get(5)}\n")->Has("cut short"));
     wrong := 0;
     for(cut := 1; cut < text->Size(); cut += 1;) {
-      if(AgentTape->Parse(text->SubString(0, cut)) <> Nil) {
+      if(AiLog->Parse(text->SubString(0, cut)) <> Nil) {
         # only the line end after the last line may go
         if(cut < text->Size() - 1) {
           wrong += 1;
@@ -942,18 +942,18 @@ class TapeSafety {
       };
     };
     Check("cut at any character", wrong = 0);
-    Check("the first line alone, and no text", AgentTape->Parse("{$lines->Get(0)}\n") = Nil & AgentTape->Parse("") = Nil & AgentTape->Parse("\n\n") = Nil);
-    Check("an event after the last line", AgentTape->Parse("{$text}{$lines->Get(2)}\n") = Nil);
-    Check("an event put in", AgentTape->Parse("{$Joined(lines, 0, 3)}{$lines->Get(2)}\n{$Joined(lines, 3, 3)}") = Nil);
-    Check("two events the other way round", AgentTape->Parse("{$lines->Get(0)}\n{$Joined(lines, 3, 2)}{$Joined(lines, 1, 2)}{$lines->Get(5)}\n") = Nil);
+    Check("the first line alone, and no text", AiLog->Parse("{$lines->Get(0)}\n") = Nil & AiLog->Parse("") = Nil & AiLog->Parse("\n\n") = Nil);
+    Check("an event after the last line", AiLog->Parse("{$text}{$lines->Get(2)}\n") = Nil);
+    Check("an event put in", AiLog->Parse("{$Joined(lines, 0, 3)}{$lines->Get(2)}\n{$Joined(lines, 3, 3)}") = Nil);
+    Check("two events the other way round", AiLog->Parse("{$lines->Get(0)}\n{$Joined(lines, 3, 2)}{$Joined(lines, 1, 2)}{$lines->Get(5)}\n") = Nil);
     changed := text->ReplaceAll("\"text\":\"one\"", "\"text\":\"won\"");
-    Check("a changed character", <>changed->Equals(text) & AgentTape->Parse(changed) = Nil & AgentTape->Problem(changed)->Has("checksum"));
-    Check("another salt", AgentTape->Parse(text->ReplaceAll(lines->Get(0), "{\"event\":\"tape\",\"salt\":\"00000000000000000000000000000000\",\"version\":2}")) = Nil);
-    Check("a tape of the first version", AgentTape->Parse(Sealed("{\"event\":\"tape\",\"version\":1}\n")) = Nil
-      & AgentTape->Problem(Sealed("{\"event\":\"tape\",\"version\":1}\n"))->Has("version 2"));
-    Check("a tape in the middle of a tape", AgentTape->Parse(Sealed("{$Joined(lines, 0, 3)}{$lines->Get(0)}\n{$Joined(lines, 3, 2)}")) = Nil);
-    empty := AgentTape->New()->ToString();
-    Check("a tape of no events is a tape", AgentTape->Parse(empty) <> Nil & AgentTape->Parse(empty)->Size() = 0);
+    Check("a changed character", <>changed->Equals(text) & AiLog->Parse(changed) = Nil & AiLog->Problem(changed)->Has("checksum"));
+    Check("another salt", AiLog->Parse(text->ReplaceAll(lines->Get(0), "{\"event\":\"tape\",\"salt\":\"00000000000000000000000000000000\",\"version\":2}")) = Nil);
+    Check("a tape of the first version", AiLog->Parse(Sealed("{\"event\":\"tape\",\"version\":1}\n")) = Nil
+      & AiLog->Problem(Sealed("{\"event\":\"tape\",\"version\":1}\n"))->Has("version 2"));
+    Check("a tape in the middle of a tape", AiLog->Parse(Sealed("{$Joined(lines, 0, 3)}{$lines->Get(0)}\n{$Joined(lines, 3, 2)}")) = Nil);
+    empty := AiLog->New()->ToString();
+    Check("a tape of no events is a tape", AiLog->Parse(empty) <> Nil & AiLog->Parse(empty)->Size() = 0);
   }
 
   # what the file tool gives for a path
@@ -992,14 +992,14 @@ class TapeSafety {
 
   # one run recorded with one model and replayed with another
   function : Modelled(recorded : Model, replayed : AiModel, check : Bool, why : String) ~ String {
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(recorded, ToolRegistry->New());
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
-    loaded := AgentTape->Parse(tape->ToString());
+    loaded := AiLog->Parse(tape->ToString());
     loaded->SetCheckSettings(check);
     replay := Agent->New(replayed, ToolRegistry->New());
-    replay->SetTape(loaded);
+    replay->SetLog(loaded);
     stop := replay->Run("go")->GetStopReason();
     if(why <> Nil & loaded->GetMismatch() <> Nil) {
       why->Append(loaded->GetMismatch());
@@ -1046,21 +1046,21 @@ class TapeSafety {
   }
 
   function : Recorded(backend : AiModel) ~ String {
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(backend, ToolRegistry->New());
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     return tape->ToString();
   }
 
   # what a replay says differs, "" when it agrees, "unread" when the tape does not load
   function : Differs(text : String, backend : AiModel) ~ String {
-    tape := AgentTape->Parse(text);
+    tape := AiLog->Parse(text);
     if(tape = Nil) {
       return "unread";
     };
     replay := Agent->New(backend, ToolRegistry->New());
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     replay->Run("go");
     return tape->GetMismatch() ?? "";
   }
@@ -1104,9 +1104,9 @@ class TapeSafety {
 
   function : TestRecordedRetries() ~ Nil {
     "-- the HTTP retries a tape holds"->PrintLine();
-    tape := AgentTape->Parse(WithRetries("2"));
+    tape := AiLog->Parse(WithRetries("2"));
     replay := Agent->New(Silent(), ToolRegistry->New());
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     result := replay->Run("go");
     Check("a replay reports the retries of the recording", result->IsCompleted() & result->GetHttpRetries() = 2);
     Check("a count that is text is damage", Differs(WithRetries("\"2\""), Silent())->Has("damaged"));
@@ -1186,13 +1186,13 @@ class TapeSafety {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("c1", "nested", "{}"));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), registry);
-    live->SetTape(tape);
+    live->SetLog(tape);
     first := live->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     second := replay->Run("go");
     Check("a run during which another tape gave up replays", first->GetStopReason()->Equals("completed") & second->GetStopReason()->Equals("completed")
       & tape->GetMismatch() = Nil);

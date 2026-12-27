@@ -509,9 +509,9 @@ class AgentHttpTest {
     AgentMock->Refuse(429, 2);
     backend := Anthropic(cert);
     trace := AgentTraceBuffer->New();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(backend, Registry())->SetTrace(trace);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     result := agent->Run("hello");
     Check("two 429s, then the reply", result->IsCompleted() & AgentMock->GetHits() = 3);
     Check("one model call, as before", result->GetModelCalls() = 1);
@@ -524,7 +524,7 @@ class AgentHttpTest {
     tape->Rewind();
     trace := AgentTraceBuffer->New();
     agent := Agent->New(Anthropic(cert), Registry())->SetTrace(trace);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     replayed := agent->Run("hello");
     Check("a replay asks the server nothing", replayed->IsCompleted() & AgentMock->GetHits() = 0);
     Check("and reports the same retries", replayed->GetHttpRetries() = 2 & Traced(trace) = 2);
@@ -551,9 +551,9 @@ class AgentHttpTest {
 
     AgentMock->Refuse(503, 100);
     backend := Anthropic(cert);
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(backend, Registry());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     timer := System.Time.Timer->New(true);
     result := agent->Run("hello");
     elapsed := timer->GetElapsedTime();
@@ -562,7 +562,7 @@ class AgentHttpTest {
     Check("and the three retries of the failed call are counted", result->GetHttpRetries() = 3 & tape->ToString()->Has("\"http_retries\":3"));
     tape->Rewind();
     agent := Agent->New(Anthropic(cert), Registry());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     Check("a replayed failure reports them too", agent->Run("hello")->GetHttpRetries() = 3 & tape->GetMismatch() = Nil);
 
     AgentMock->Refuse(429, 100, 1, true);
@@ -578,11 +578,11 @@ class AgentHttpTest {
     Check("another thread's call leaves this call's count alone", reply->IsOk() & AgentMock->GetHits() = 4 & reply->GetAttempts() = 3);
 
     AgentMock->Refuse(429, 2);
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(Interleaved->New(Anthropic(cert)), Registry());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     result := agent->Run("hello");
-    Check("a shared backend: the run counts its own call", result->IsCompleted() & result->GetHttpRetries() = 2 & tape->ToString()->Has("\"http_retries\":2"));
+    Check("a shared model: the run counts its own call", result->IsCompleted() & result->GetHttpRetries() = 2 & tape->ToString()->Has("\"http_retries\":2"));
 
     AgentMock->Refuse(429, 2);
     bounded := Agent->New(Interleaved->New(Anthropic(cert)), Registry())->SetBoundedModelCalls(true);

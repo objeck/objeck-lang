@@ -25,8 +25,8 @@ the loop's own thread (IN_THREAD) or on a worker the loop can stop waiting for (
 (AgentTraceSink; AgentTraceBuffer keeps the events) receives an event when the run starts and ends and for each
 model call, tool call, budget check and halt, with secrets scrubbed. AgentResult's stop reason says why a run ended.
 
-AgentTape records what a run got from outside (model replies, tool results, values the program keeps) and replays
-it, so a run can be repeated exactly without the model or the tools.
+A log (API.AI's AiLog, given to Agent->SetLog) records what a run got from outside (model replies, tool results,
+values the program keeps) and replays it, so a run can be repeated exactly without the model or the tools.
 ~#
 bundle API.Agent {
 	#~
@@ -710,7 +710,7 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		#~
 		Gets why the run stopped, in one vocabulary: completed, cancelled, deadline, budget_steps (the step
 		limit, SetMaxSteps or the budget's), budget_model_calls, budget_tool_calls, budget_tokens,
-		budget_cost, replay_mismatch (an AgentTape replay found the run different from the recording)
+		budget_cost, replay_mismatch (a replay of an AiLog found the run different from the recording)
 		or error. GetStatus gives the same word, except max_steps for the SetMaxSteps limit.
 		@return the stop reason
 		~#
@@ -727,7 +727,7 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		}
 
 		#~
-		Counts the requests the run's model calls made again after a 429 or a 503, as the backend says (see
+		Counts the requests the run's model calls made again after a 429 or a 503, as the model says (see
 		AiReply->GetAttempts). They are not model calls: a budget's model call limit does not count them. Those of a
 		bounded model call that was abandoned (its time limit, a cancel or the deadline) are not known and are
 		not counted
@@ -1397,7 +1397,7 @@ agent->SetCancel(cancel);
 	What one Run may use. Every limit is off (0) until it is set; the first one reached ends the run with a
 	matching stop reason: budget_steps, budget_model_calls, budget_tool_calls, budget_tokens, budget_cost or
 	deadline (the wall-clock limit). The counters start at zero on every Run. Tokens count only what the
-	backend reports, so a backend that reports none never trips the token or cost limit.
+	model reports, so a model that reports none never trips the token or cost limit.
 
 ```
 budget := AgentBudget->New()->SetMaxWallMs(30000)->SetMaxToolCalls(20)->SetMaxTokens(50000);
@@ -1433,7 +1433,7 @@ agent->SetBudget(budget);
 
 		#~
 		Limits the whole Run's wall-clock time: the total deadline. It also bounds every model call (for a
-		backend that is deadline aware) and every tool wait.
+		model that is deadline aware) and every tool wait.
 		@param millis limit in milliseconds, 0 for none
 		@return self for chaining
 		~#
@@ -2872,6 +2872,7 @@ scope->GetStepsUsed()->PrintLine();
 		@failure : String;
 		@refused : Bool;
 		@reply : AiReply;
+		@answered : AiReply;
 		@retries : Int;
 		#~
 		Constructor; the slot starts empty, not done and not abandoned
@@ -2916,6 +2917,15 @@ scope->GetStepsUsed()->PrintLine();
 
 		method : public : IsRefused() ~ Bool {
 			return @refused;
+		}
+
+		# what the model's Generate returned, a failure too; set before Complete, and read after the slot is done
+		method : public : SetAnswered(answered : AiReply) ~ Nil {
+			@answered := answered;
+		}
+
+		method : public : GetAnswered() ~ AiReply {
+			return @answered;
 		}
 
 		# true once the worker has handed in (or dropped) its result: its thread is at its last statement and
@@ -3004,9 +3014,10 @@ scope->GetStepsUsed()->PrintLine();
 		@tool : AgentTool;
 		@arguments : JsonElement;
 		@cancel : AgentCancel;
-		@backend : AiModel;
+		@model : AiModel;
 		@conversation : AiConversation;
 		@tools : Vector<AgentTool>;
+		@recorder : AiLog;
 		@scope : AgentScope;
 		@thread_id : Int;
 		@late_start_ms : static : Int;
@@ -3029,7 +3040,7 @@ scope->GetStepsUsed()->PrintLine();
 
 		#~
 		Puts the worker under the scope of the run it works for. A thread does not inherit a scope, so the
-		worker enters a Child() of it around the call: an agent the tool (or the backend) runs is then
+		worker enters a Child() of it around the call: an agent the tool (or the model) runs is then
 		limited and charged as it is when the call is made on the loop's own thread
 		@param scope the run's scope, or Nil for none
 		@return self for chaining
@@ -3058,16 +3069,22 @@ scope->GetStepsUsed()->PrintLine();
 
 		#~
 		Sets the worker up to make a model call
-		@param backend the model
+		@param model the model
 		@param conversation a copy of the conversation to send
 		@param tools the tools to offer
 		@return self for chaining
 		~#
-		method : public : ForModel(backend : AiModel, conversation : AiConversation, tools : Vector<AgentTool>) ~ AgentWorker {
+		method : public : ForModel(model : AiModel, conversation : AiConversation, tools : Vector<AgentTool>) ~ AgentWorker {
 			@kind := 1;
-			@backend := backend;
+			@model := model;
 			@conversation := conversation;
 			@tools := tools;
+			return @self;
+		}
+
+		# the log the agent writes this model call to, or Nil
+		method : public : Recorded(recorder : AiLog) ~ AgentWorker {
+			@recorder := recorder;
 			return @self;
 		}
 
@@ -3111,6 +3128,10 @@ scope->GetStepsUsed()->PrintLine();
 			if(@late_scope_ms > 0) {
 				Thread->Sleep(@late_scope_ms);
 			};
+			# what this thread asks a model directly is part of the run, and stays so if the run goes on without it
+			if(@recorder <> Nil) {
+				@recorder->Joined(true);
+			};
 			try {
 				if(@scope <> Nil) {
 					@scope->EnterWorker();
@@ -3121,12 +3142,13 @@ scope->GetStepsUsed()->PrintLine();
 					text := @tool->InvokeWith(@arguments, @cancel);
 				}
 				else if(@kind = 1) {
-					reply := @backend->Generate(AgentTool->Request(@conversation, @tools));
+					reply := @model->Generate(AgentTool->Request(@conversation, @tools)->SetRecorder(@recorder));
+					@slot->SetAnswered(reply);
 					@slot->SetRetries(reply->GetAttempts() - 1);
 					@slot->SetRefused(reply->GetKind() = AiStatus->Kind->REFUSED);
 					if(AgentJs->NoReply(reply)) {
 						failure := reply->GetError();
-						failure := failure ?? "the backend returned no reply";
+						failure := failure ?? "the model returned no reply";
 						reply := Nil;
 					};
 				};
@@ -3144,6 +3166,9 @@ scope->GetStepsUsed()->PrintLine();
 				on(e : Error) {
 					failure := failure ?? e->GetMessage();
 				};
+			};
+			if(@recorder <> Nil) {
+				@recorder->Joined(false);
 			};
 			@slot->Complete(text, failure, reply);
 		}
@@ -3355,7 +3380,7 @@ scope->GetStepsUsed()->PrintLine();
 
 	#~
 	The loop. Run sends the prompt, runs the tool calls the model asks for and sends the results back,
-	until the model answers without a tool call, the step limit is reached or the backend fails. The
+	until the model answers without a tool call, the step limit is reached or the model fails. The
 	conversation is kept, so Run can be called again to carry on; Reset starts over.
 
 	Every call goes through the same gates, in order: the tool must exist (unknown otherwise), the
@@ -3374,7 +3399,7 @@ result->GetText()->PrintLine();
 ```
 	~#
 	class Agent {
-		@backend : AiModel;
+		@model : AiModel;
 		@registry : ToolRegistry;
 		@conversation : AiConversation;
 		@max_steps : Int;
@@ -3389,7 +3414,7 @@ result->GetText()->PrintLine();
 		@tool_mode : AgentTool->Mode;
 		@bounded_model : Bool;
 		@retries : Int;
-		@http_retries : Int;             # requests the backend sent again, in this run
+		@http_retries : Int;             # requests the model sent again, in this run
 		@replayed_refused : Bool;         # whether the recorded call being replayed was refused by the provider
 		@replayed_http_retries : Int;    # those of the recorded call being replayed
 		@retry_delay_ms : Int;
@@ -3410,7 +3435,7 @@ result->GetText()->PrintLine();
 		@scope_spent : Bool;
 		@wall_charged : Int;
 
-		@tape : AgentTape;
+		@tape : AiLog;
 		# the recorded event of the tool call being replayed
 		@replayed : JsonElement;
 		@invoked : Bool;    # whether the call reached its tool, and so was traced
@@ -3419,18 +3444,18 @@ result->GetText()->PrintLine();
 		@sink_edited : Bool;
 		@edited_elsewhere : Bool;  # a tool or an approver changed the arguments of a call not its own
 		@asked_text : String;    # a replayed call's arguments, before the recorded change
-		@gave_up_before : Int;    # see AgentTape->GaveUp, at the start of the run
-		# the backend name the replayed reply was recorded under
+		@gave_up_before : Int;    # see AiLog->GaveUp, at the start of the run
+		# the model name the replayed reply was recorded under
 		@replayed_provider : String;
 		# set for a run whose tape hands answers back
 		@replaying : Bool;
 		#~
 		Constructor
-		@param backend the model
+		@param model the model
 		@param registry the tools
 		~#
-		New(backend : AiModel, registry : ToolRegistry) {
-			@backend := backend;
+		New(model : AiModel, registry : ToolRegistry) {
+			@model := model;
 			@registry := registry;
 			@registry := @registry ?? ToolRegistry->New();
 			@conversation := AiConversation->New();
@@ -3544,13 +3569,14 @@ result->GetText()->PrintLine();
 		}
 
 		#~
-		Records the runs that follow on a tape, or replays them from it (a tape from AgentTape->Load or
-		one that was rewound)
-		@param tape the tape, or Nil for none
+		Records the runs that follow in a log, or replays them from it (a log from AiLog->Load or one that
+		was rewound): each model call, each tool result and how each run ended. The model needs no log of
+		its own for that; when it has this one too, each call is still written once.
+		@param log the log, or Nil for none
 		@return self for chaining
 		~#
-		method : public : SetTape(tape : AgentTape) ~ Agent {
-			@tape := tape;
+		method : public : SetLog(log : AiLog) ~ Agent {
+			@tape := log;
 			return @self;
 		}
 
@@ -3601,10 +3627,10 @@ result->GetText()->PrintLine();
 
 		#~
 		Gets the model the agent talks to
-		@return the backend
+		@return the model
 		~#
-		method : public : GetBackend() ~ AiModel {
-			return @backend;
+		method : public : GetModel() ~ AiModel {
+			return @model;
 		}
 
 		#~
@@ -3645,8 +3671,8 @@ result->GetText()->PrintLine();
 
 		#~
 		Runs every model call on a worker thread, so the loop can return at a cancellation or the run's
-		deadline even when the backend cannot be interrupted (the call is then abandoned, with the leak
-		BOUNDED_THREAD describes, and its late reply is dropped). A backend that is deadline aware does not
+		deadline even when the model cannot be interrupted (the call is then abandoned, with the leak
+		BOUNDED_THREAD describes, and its late reply is dropped). A model that is deadline aware does not
 		need it. Default off.
 		@param bounded true to run model calls on a worker thread
 		@return self for chaining
@@ -3793,6 +3819,24 @@ result->GetText()->PrintLine();
 		}
 
 		method : RunLoop(prompt : String) ~ AgentResult {
+			log := @tape;
+			if(log = Nil) {
+				return RunBody(prompt);
+			};
+
+			# while the run is on, the model calls are this agent's to write: a model that has the same log writes none
+			result : AgentResult;
+			log->Running(true);
+			try {
+				result := RunBody(prompt);
+			}
+			finally {
+				log->Running(false);
+			};
+			return result;
+		}
+
+		method : RunBody(prompt : String) ~ AgentResult {
 			result := AgentResult->New();
 			@conversation->AddUser(prompt);
 
@@ -3829,7 +3873,7 @@ result->GetText()->PrintLine();
 			@tracing := @trace <> Nil | (@observer <> Nil & @observer->TypeOf(AgentTraceSink));
 			if(@tracing) {
 				data := AgentJs->Object();
-				data->Insert("backend", @backend->GetName());
+				data->Insert("provider", @model->GetName());
 				data->Insert("max_steps", @max_steps);
 				data->Insert("tool_mode", ModeName(@tool_mode));
 				Emit("run_start", 0, data);
@@ -3878,7 +3922,7 @@ result->GetText()->PrintLine();
 						}
 						else {
 							message := @last_error;
-							message := message ?? "the backend returned no reply";
+							message := message ?? "the model returned no reply";
 							result->Finish("", "error", message);
 						};
 						running := false;
@@ -3899,7 +3943,7 @@ result->GetText()->PrintLine();
 							ChargeWall(@clock->Ms());
 						};
 
-						provider := @backend->GetName();
+						provider := @model->GetName();
 						if(@replaying & @replayed_provider <> Nil) {
 							provider := @replayed_provider;
 						};
@@ -3916,7 +3960,7 @@ result->GetText()->PrintLine();
 								@observer->OnReply(step_number, reply);
 							};
 
-							# the calls of a reply that was stopped are not run, whichever backend handed them on
+							# the calls of a reply that was stopped are not run, whichever model handed them on
 							cut : String := Nil;
 							if(reply->HasToolCalls()) {
 								cut := CutOff(reply->GetStopReason());
@@ -3952,7 +3996,7 @@ result->GetText()->PrintLine();
 								# A final answer is kept even when a cancel or the deadline arrived while the model
 								# was writing it: the work is done, as for the token and cost limits. A call that
 								# must not outlive a cancel runs on a worker (SetBoundedModelCalls) or on a
-								# deadline-aware backend, and those hand back no reply at all.
+								# deadline-aware model, and those hand back no reply at all.
 								if(cut <> Nil) {
 									AnswerCalls(step, reply, cut);
 								};
@@ -4266,9 +4310,9 @@ result->GetText()->PrintLine();
 		Makes one model call and retries it up to the retry limit, pausing between attempts. Each attempt counts as a model call
 		@param tools the tools to offer
 		@param step_number number of the step, for the trace
-		@return the reply, or Nil when the run was halted or the backend failed, in which case the last error says why
+		@return the reply, or Nil when the run was halted or the model failed, in which case the last error says why
 		~#
-		# one model call, with retries; Nil when the run was halted (@halt) or the backend failed (@last_error)
+		# one model call, with retries; Nil when the run was halted (@halt) or the model failed (@last_error)
 		method : ModelCall(tools : Vector<AgentTool>, step_number : Int) ~ AiReply {
 			reply : AiReply;
 			attempt := 0;
@@ -4287,28 +4331,29 @@ result->GetText()->PrintLine();
 				};
 
 				reply := Nil;
+				answered : AiReply;
 				@last_error := Nil;
 				http_retries := 0;
 				refused := false;
 				if(<>@replaying) {
-					@backend->SetDeadlineMs(limit);
+					@model->SetDeadlineMs(limit);
 				};
 
 				# read before every attempt and after the trace has seen it start, which is where a
-				# replay compares it: a sink, or a backend that fails, may have changed the request
+				# replay compares it: a sink, or a model that fails, may have changed the request
 				if(@tape <> Nil) {
-					settings := @backend->GetSettings();
+					settings := @model->GetSettings();
 					if(settings <> Nil) {
 						@tape->Settings(settings);
 					}
 					else {
 						provider := JsonElement->New(JsonElement->JsonType->OBJECT);
-						provider->Insert("provider", @backend->GetName());
+						provider->Insert("provider", @model->GetName());
 						@tape->ProviderAlone(provider->ToString());
 					};
 				};
 				if(@tape <> Nil & <>@replaying) {
-					@tape->Sent(@conversation, tools);
+					@tape->Sent(AgentTool->Request(@conversation, tools));
 				};
 
 				if(@replaying) {
@@ -4319,7 +4364,7 @@ result->GetText()->PrintLine();
 				else if(@bounded_model) {
 					slot := AgentSlot->New();
 					Reap();
-					worker := AgentWorker->New(slot)->ForModel(@backend, Snapshot(), tools)->Under(@scope);
+					worker := AgentWorker->New(slot)->ForModel(@model, Snapshot(), tools)->Recorded(@tape)->Under(@scope);
 					worker->Execute(Nil);
 					how : String;
 					try {
@@ -4351,6 +4396,7 @@ result->GetText()->PrintLine();
 						http_retries := slot->GetRetries();
 						refused := slot->IsRefused();
 						reply := slot->GetReply();
+						answered := slot->GetAnswered();
 						@last_error := Redactor->Scrub(slot->GetFailure());
 					}
 					else if(how->Equals("timeout")) {
@@ -4358,7 +4404,8 @@ result->GetText()->PrintLine();
 					};
 				}
 				else {
-					reply := @backend->Generate(AgentTool->Request(@conversation, tools));
+					reply := @model->Generate(AgentTool->Request(@conversation, tools)->SetRecorder(@tape));
+					answered := reply;
 					http_retries := reply->GetAttempts() - 1;
 					refused := reply->GetKind() = AiStatus->Kind->REFUSED;
 					if(AgentJs->NoReply(reply)) {
@@ -4366,12 +4413,12 @@ result->GetText()->PrintLine();
 						reply := Nil;
 					};
 				};
-				# what a backend or a tape reports is held to a count a call can have, so the run's total cannot wrap
+				# what a model or a tape reports is held to a count a call can have, so the run's total cannot wrap
 				if(http_retries < 0) {
 					http_retries := 0;
 				}
-				else if(http_retries > AgentTape->MostRetries()) {
-					http_retries := AgentTape->MostRetries();
+				else if(http_retries > AiLog->MostRetries()) {
+					http_retries := AiLog->MostRetries();
 				};
 				@http_retries += http_retries;
 
@@ -4379,7 +4426,7 @@ result->GetText()->PrintLine();
 					finished := true;
 				}
 				else {
-					@last_error := Redactor->Scrub(@last_error ?? "the backend returned no reply");
+					@last_error := Redactor->Scrub(@last_error ?? "the model returned no reply");
 
 					NearDeadline();
 					if(Checkpoint() <> Nil) {
@@ -4402,7 +4449,7 @@ result->GetText()->PrintLine();
 				};
 
 				if(@tape <> Nil & <>@replaying) {
-					@tape->RecordModel(reply, @backend->GetName(), @last_error, @halt, CancelReason(), http_retries, refused & reply = Nil);
+					@tape->RecordModel(reply, @model->GetName(), @last_error, @halt, CancelReason(), http_retries, refused & reply = Nil, answered);
 				};
 
 				if(@tracing) {
@@ -4448,9 +4495,9 @@ result->GetText()->PrintLine();
 		}
 
 		#~
-		Halts the run when the deadline is less than 25 ms away, because a deadline-aware backend gives up that much before the loop's own clock does
+		Halts the run when the deadline is less than 25 ms away, because a deadline-aware model gives up that much before the loop's own clock does
 		~#
-		# a deadline-aware backend gives up a moment before the loop's own clock says the deadline passed
+		# a deadline-aware model gives up a moment before the loop's own clock says the deadline passed
 		method : NearDeadline() ~ Nil {
 			if(<>@replaying & @halt = Nil & @budget <> Nil & @budget->GetMaxWallMs() > 0 & @clock->Ms() + 25 >= @budget->GetMaxWallMs()) {
 				@halt := "deadline";
@@ -4690,7 +4737,7 @@ result->GetText()->PrintLine();
 				calls := entries->Get(i)->GetToolCalls();
 				if(calls <> Nil) {
 					each(j : calls) {
-						AgentTape->Nodes(calls->Get(j)->GetArguments(), objects);
+						AiLog->Nodes(calls->Get(j)->GetArguments(), objects);
 					};
 				};
 			};
@@ -4895,10 +4942,10 @@ result->GetText()->PrintLine();
 							Swaps(original, "", Vector->New()<String>, held, swapped);
 						};
 					};
-					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome, before, @halt, CancelReason(), @invoked, @halted_in_call, original <> Nil & call->GetArguments() <> original, swapped, original);
+					@tape->RecordTool(call->GetName(), asked_for, call->GetArguments(), outcome->GetContent(), outcome->GetStatus(), outcome->GetMillis(), before, @halt, CancelReason(), @invoked, @halted_in_call, original <> Nil & call->GetArguments() <> original, swapped, original);
 				}
 				else if(recorded <> Nil) {
-					@tape->CheckOutcome(recorded, outcome);
+					@tape->CheckOutcome(recorded, outcome->GetToolName(), outcome->GetStatus(), outcome->GetContent());
 					ReplayHalt(AgentJs->Text(recorded, "halt"), AgentJs->Text(recorded, "why"), step->GetIndex());
 					if(@tape->GetMismatch() <> Nil & @halt = Nil) {
 						@halt := "replay_mismatch";
@@ -5274,11 +5321,11 @@ result->GetText()->PrintLine();
 			};
 		}
 
-		# the recorded answer of a model call, in place of asking the backend
+		# the recorded answer of a model call, in place of asking the model
 		method : ReplayModel(tools : Vector<AgentTool>, step_number : Int) ~ AiReply {
 			@replayed_http_retries := 0;
 			@replayed_refused := false;
-			event := @tape->NextModel(@conversation, tools);
+			event := @tape->NextModel(AgentTool->Request(@conversation, tools));
 			if(event = Nil) {
 				@halt := "replay_mismatch";
 				@last_error := Redactor->Scrub(@tape->GetMismatch());
@@ -5298,67 +5345,8 @@ result->GetText()->PrintLine();
 				return Nil;
 			};
 
-			parsed : JsonElement;
-			raw := AgentJs->Text(event, "raw");
-			if(raw <> Nil) {
-				parsed := @tape->Restored(raw);
-			};
-			nodes := Vector->New()<JsonElement>;
-			AgentTape->Nodes(parsed, nodes);
-
-			calls := Vector->New()<AiToolCall>;
-			list := AgentJs->Child(event, "calls");
-			node_texts := String->New[nodes->Size()];
-			call_texts := Hash->New()<IntRef, String>;
-			if(AgentJs->IsArray(list)) {
-				for(i := 0; i < list->Size(); i += 1;) {
-					one := list->Get(i);
-					arguments : JsonElement := Nil;
-					text := AgentJs->Text(one, "arguments");
-					if(text <> Nil) {
-						arguments := @tape->Restored(text);
-					};
-					node := AgentJs->Child(one, "raw_node");
-					if(node <> Nil & arguments <> Nil) {
-						at := AgentJs->IntOf(one, "raw_node");
-						if(at > -1 & at < nodes->Size()) {
-							part := nodes->Get(at);
-							if(node_texts[at] = Nil) {
-								node_texts[at] := part->ToString();
-							};
-							if(node_texts[at]->Equals(arguments->ToString())) {
-								arguments := part;
-							};
-						};
-					};
-					earlier := AgentJs->Child(one, "same_as");
-					if(earlier <> Nil & arguments <> Nil) {
-						at := AgentJs->IntOf(one, "same_as");
-						if(at > -1 & at < calls->Size()) {
-							shared := calls->Get(at)->GetArguments();
-							if(shared <> Nil) {
-								written := call_texts->Find(at);
-								if(written = Nil) {
-									written := shared->ToString();
-									call_texts->Insert(at, written);
-								};
-								if(written->Equals(arguments->ToString())) {
-									arguments := shared;
-								};
-							};
-						};
-					};
-					calls->AddBack(AiToolCall->New(AgentJs->Text(one, "id"), AgentJs->Text(one, "name"), arguments));
-				};
-			};
-
 			@replayed_provider := AgentJs->Text(event, "provider");
-			reply := AiReply->New(AgentJs->Text(event, "text"), calls, AgentJs->Text(event, "stop"),
-				AgentJs->IntOf(event, "input_tokens"), AgentJs->IntOf(event, "output_tokens"));
-			if(raw <> Nil) {
-				reply->SetRaw(parsed);
-			};
-			return reply;
+			return @tape->ReplyOf(event);
 		}
 
 		# the recorded result of the tool call, in place of asking for approval and running it
@@ -5492,7 +5480,7 @@ result->GetText()->PrintLine();
 				slot := AgentSlot->New();
 				Reap();
 				worker := AgentWorker->New(slot);
-				worker->ForTool(tool, call->GetArguments(), @token)->Under(@scope);
+				worker->ForTool(tool, call->GetArguments(), @token)->Recorded(@tape)->Under(@scope);
 				worker->Execute(Nil);
 				waited := false;
 				try {
@@ -6030,125 +6018,6 @@ result->GetText()->PrintLine();
 		}
 
 		#~
-		Tests for a JSON string
-		@param elem the element, may be Nil
-		@return true when it is a string
-		~#
-		function : IsString(elem : JsonElement) ~ Bool {
-			return elem <> Nil & elem->GetType() = JsonElement->JsonType->STRING;
-		}
-
-		#~
-		Tests for a string that says something: what a tool call's id and name, and a reason for ending, must be
-		@param elem the element, may be Nil
-		@return true when it is a string that is not empty
-		~#
-		function : IsName(elem : JsonElement) ~ Bool {
-			return IsString(elem) & elem->GetString()->Size() > 0;
-		}
-
-		#~
-		Tests the type a tool call may give: the protocol has one kind a tool loop runs
-		@param elem the member, may be Nil
-		@return true when it is absent, null or "function"
-		~#
-		function : IsFunctionType(elem : JsonElement) ~ Bool {
-			return elem = Nil | elem->IsNull() | (IsString(elem) & elem->GetString()->Equals("function"));
-		}
-
-		#~
-		@hidden
-		~#
-		# whether a reply's message is the model's (under the name the provider gives it), or says nothing of whose it is: a
-		# call in another's message is not one the model made
-		function : IsFrom(message : JsonElement, name : String) ~ Bool {
-			role := Child(message, "role");
-			if(role = Nil | role->IsNull()) {
-				return true;
-			};
-			if(<>IsString(role)) {
-				return false;
-			};
-			spoken := role->GetString();
-			return spoken->Size() = 0 | spoken->Equals(name);
-		}
-
-		#~
-		@hidden
-		~#
-		# the calls a reply may hand out, given why it says it stopped. All of them when it stopped for them; none when it was
-		# filtered, refused, blocked or cut off, though the call looks whole ('{}' is what is left of many); and Nil when the
-		# reason says neither, for the reply to be refused: it would otherwise read as a finished one with nothing to do
-		function : Runnable(calls : Vector<AiToolCall>, stop : String) ~ Vector<AiToolCall> {
-			if(calls->Size() = 0 | stop->Equals("tool_calls")) {
-				return calls;
-			};
-			if(stop->Equals("other")) {
-				return Nil;
-			};
-			return Vector->New()<AiToolCall>;
-		}
-
-		#~
-		Tests whether two calls of a reply have one id: their results could not be told apart, and one call would run twice
-		@param calls the calls of a reply
-		@return true when an id is there twice
-		~#
-		function : SharesId(calls : Vector<AiToolCall>) ~ Bool {
-			seen := Vector->New()<String>;
-			each(i : calls) {
-				id := calls->Get(i)->GetId();
-				if(<>Hold(seen, id)) {
-					return true;
-				};
-			};
-			return false;
-		}
-
-		#~
-		Adds an id to the ids seen
-		@param seen the ids seen
-		@param id the id, may be Nil or empty, which is no id
-		@return false when it was there already
-		~#
-		function : Hold(seen : Vector<String>, id : String) ~ Bool {
-			if(id = Nil) {
-				return true;
-			};
-			if(id->Size() = 0) {
-				return true;
-			};
-			each(i : seen) {
-				held := seen->Get(i);
-				if(held->Equals(id)) {
-					return false;
-				};
-			};
-			seen->AddBack(id);
-			return true;
-		}
-
-		#~
-		Tests that a member of a reply that holds text holds that or nothing
-		@param elem the member, may be Nil
-		@return true when it is a string, null or absent
-		~#
-		function : IsTextOrNone(elem : JsonElement) ~ Bool {
-			return elem = Nil | elem->IsNull() | elem->GetType() = JsonElement->JsonType->STRING;
-		}
-
-		#~
-		Gets the arguments of a tool call that a provider sends as an object. One that always sends it, empty
-		for a function with no parameters, has lost it when it is missing (Gemini's is optional)
-		@param elem the member that holds them, may be Nil
-		@return the object, or Nil when the member is null, absent or anything else: the loop then refuses
-		the call rather than running the tool with no arguments
-		~#
-		function : ArgumentObject(elem : JsonElement) ~ JsonElement {
-			return IsObject(elem) ? elem : Nil;
-		}
-
-		#~
 		Tests two strings for equality, where Nil equals nothing
 		@param a first string
 		@param b second string
@@ -6163,7 +6032,6 @@ result->GetText()->PrintLine();
 		@param elem the element, may be Nil
 		@return the decoded string value, the JSON text of another kind of value, or Nil when absent or null
 		~#
-		# decoded string value, or Nil when absent or null
 		function : Text(elem : JsonElement) ~ String {
 			if(elem = Nil | elem->IsNull()) {
 				return Nil;
@@ -6220,7 +6088,6 @@ result->GetText()->PrintLine();
 		@param text JSON text, Nil or empty for no arguments
 		@return the object, the empty object for empty text, or Nil when the text is not a JSON object
 		~#
-		# a parsed JSON object, or Nil when the text is not one; empty text is the empty object
 		function : Arguments(text : String) ~ JsonElement {
 			if(text = Nil | text->Trim()->Size() = 0) {
 				return Object();
@@ -6232,2742 +6099,6 @@ result->GetText()->PrintLine();
 				return json;
 			};
 			return Nil;
-		}
-
-		#~
-		Makes a chat message
-		@param role message role
-		@param content message text
-		@return an object with role and content
-		~#
-		function : RoleText(role : String, content : String) ~ JsonElement {
-			item := Object();
-			item->Insert("role", role);
-			item->Insert("content", content);
-			return item;
-		}
-
-		#~
-		Makes an independent copy of an element by writing and parsing it again
-		@param elem the element
-		@return the copy, or Nil when elem is Nil
-		~#
-		# the schema with no keyword a provider's validator would reject for being unknown to it
-		function : Copy(elem : JsonElement) ~ JsonElement {
-			if(elem = Nil) {
-				return Nil;
-			};
-			return JsonParser->TextToElement(elem->ToString());
-		}
-	}
-
-	#~
-	A recording of what reaches an agent from outside: each model reply, each tool result and each value
-	the program asks it to keep. Give a new tape to Agent->SetTape and run: the tape records. Save it, and
-	later Load it (or call Rewind() on the one just recorded) and give it to an agent again: the run is
-	replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are
-	handed back in order, so the run comes out the same, with no network, no cost and no side effects.
-
-	Before each recorded answer is used, the replay checks that the agent asks for the same thing: the
-	system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it does
-	not, the run ends with the stop reason "replay_mismatch" and GetMismatch() says where. The model's
-	name and settings are compared too, as the backend gives them (see AiModel->GetSettings and SetCheckSettings).
-
-	Only what goes through the tape repeats. A clock, a random number or a file that your own code reads
-	outside a tool goes through Keep(). Keys and key-shaped text are taken out before they are recorded
-	(see Redactor), and each is replaced with a mark of its own, "[REDACTED:" and sixteen digits of a hash
-	of the key and of a random salt the tape keeps. So a request with another key, or with the text
-	"[REDACTED]" where the key was, is another request and does not replay, and a secret added with
-	Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the
-	tape can try candidates for a short or guessable key against them. A tape also holds prompts and tool
-	results. Keep the file as private as those; Save() makes it readable by its owner alone. A replay takes
-	a cancel and a deadline from the tape, not from the clock. A tape serves one agent at a time, and two
-	tapes share nothing.
-
-	A saved tape ends with a line that counts its events and gives their checksum, and Load() and Parse()
-	return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more
-	than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a
-	symbolic link. LoadProblem() and Problem() say which.
-
-```
-# record
-tape := AgentTape->New();
-agent->SetTape(tape);
-result := agent->Run("What is on my calendar?");
-tape->Save("calendar.tape");
-
-# replay: the same program, no model and no tools
-tape := AgentTape->Load("calendar.tape");
-agent->Reset();
-agent->SetTape(tape);
-result := agent->Run("What is on my calendar?");
-if(tape->GetMismatch() <> Nil) {
-  tape->GetMismatch()->PrintLine();
-};
-```
-	~#
-	class AgentTape {
-		@events : Vector<String>;
-		@sent : Vector<String>;
-		@sent_same : Int[];
-		@sent_head : String;
-		@replaying : Bool;
-		@next : Int;
-		@gave_up : Int;                  # how often masking could not keep two texts apart
-		@settings : String;              # what the backend says it asks with, masked
-		@settings_alone : Bool;          # the backend names no settings: @settings is its provider alone
-		@loose : Bool;                   # a replay does not compare it
-		@salt : String;                  # what this tape's marks are made with, see Mark
-		@tags : Hash<String, String>;    # the mark made for each text taken out
-		@mismatch : String;
-		@save_error : String;
-		@seen : Vector<String>;
-		@head : String;
-		@held : Bool;
-		@asked : Int;
-		@owner : Int;
-		@handed : Vector<JsonElement>;    # the numbers a replay handed back that read as a masked one
-
-		#~
-		Constructor: an empty tape, which records
-		~#
-		New() {
-			@handed := Vector->New()<JsonElement>;
-			@tags := Hash->New()<String, String>;
-			@salt := NewSalt();
-			@events := Vector->New()<String>;
-			@seen := Vector->New()<String>;
-			@owner := Thread->GetCurrentId();
-		}
-
-		#~
-		Reads a saved tape, to replay it. A file larger than MaxBytes(), or one that is a symbolic link, is not read
-		@param path the file Save wrote
-		@return the tape, or Nil when the file cannot be read or is not a whole tape; LoadProblem(path) says why. Check before SetTape, which takes Nil for no tape: the agent would then run live
-		~#
-		function : Load(path : String) ~ AgentTape {
-			return Load(path, MaxBytes(), false);
-		}
-
-		#~
-		Reads a saved tape, to replay it, with limits of your own
-		@param path the file Save wrote
-		@param max_bytes the largest file to read; the size is checked before anything is read, and no more than that is read from a file that grows
-		@param follow_links true to read through a symbolic link, which Load(path) refuses
-		@return the tape, or Nil when the file cannot be read, is too large or is not a whole tape
-		~#
-		function : Load(path : String, max_bytes : Int, follow_links : Bool) ~ AgentTape {
-			return Read(FileText(path, max_bytes, follow_links, Nil), Nil);
-		}
-
-		#~
-		Says why Load(path) would not read a file
-		@param path the file
-		@return the reason, or Nil for a tape that loads
-		~#
-		function : LoadProblem(path : String) ~ String {
-			why := String->New();
-			text := FileText(path, MaxBytes(), false, why);
-			if(text <> Nil) {
-				Read(text, why);
-			};
-			return why->Size() = 0 ? Nil : Redactor->Scrub(why);
-		}
-
-		#~
-		The largest tape file Load(path) reads
-		@return 268,435,456 bytes (256 MiB); Load(path, max_bytes, follow_links) takes another limit
-		~#
-		function : MaxBytes() ~ Int {
-			return 268435456;
-		}
-
-		#~
-		The most events a tape may hold
-		@return 1,000,000
-		~#
-		function : MaxEvents() ~ Int {
-			return 1000000;
-		}
-
-		# the text of a tape file, or Nil with the reason added to 'why' when there is one to add to
-		function : private : FileText(path : String, max_bytes : Int, follow_links : Bool, why : String) ~ String {
-			if(path = Nil) {
-				Because(why, "no file is named");
-				return Nil;
-			};
-			if(<>follow_links & SymbolicLink->Exists(path)) {
-				Because(why, "the file is a symbolic link, which is read only when asked to be");
-				return Nil;
-			};
-			if(Directory->Exists(path) | <>File->Exists(path)) {
-				Because(why, "there is no such file");
-				return Nil;
-			};
-			# the size first: nothing is set aside for a file that is too large, and no more than
-			# this is read from one that grows meanwhile
-			size := File->Size(path);
-			if(size < 0 | size > max_bytes) {
-				Because(why, "the file has {$size} bytes, more than the {$max_bytes} a tape may have");
-				return Nil;
-			};
-			if(size = 0) {
-				return String->New();
-			};
-			buffer := Byte->New[size];
-			input := FileReader->New(path);
-			if(<>input->IsOpen()) {
-				Because(why, "the file cannot be opened");
-				return Nil;
-			};
-			input->ReadBuffer(0, size, buffer);
-			input->Close();
-			# strict: bytes that are not UTF-8, or a zero byte, are no text
-			text := JsonParser->BytesToText(buffer);
-			if(text = Nil) {
-				Because(why, "the file is not UTF-8 text");
-			};
-			return text;
-		}
-
-		function : private : Because(why : String, reason : String) ~ Nil {
-			if(why <> Nil) {
-				if(why->Size() = 0) {
-					why->Append(reason);
-				};
-			};
-		}
-
-		#~
-		Reads a tape from text, to replay it
-		@param text what ToString() returned
-		@return the tape, or Nil when the text is not a whole tape; Problem(text) says why
-		~#
-		function : Parse(text : String) ~ AgentTape {
-			return Read(text, Nil);
-		}
-
-		#~
-		Says why Parse(text) would not read a text
-		@param text the text
-		@return the reason, or Nil for a tape that parses
-		~#
-		function : Problem(text : String) ~ String {
-			why := String->New();
-			Read(text, why);
-			return why->Size() = 0 ? Nil : Redactor->Scrub(why);
-		}
-
-		# a tape is a first line that says so and gives the salt its marks were made with, one
-		# line for each event, and a last line that counts the events and gives the SHA-256 of all
-		# the lines before it. A tape cut short, at the end of a run too, has no such last line or
-		# one that does not agree, and is not read. No member may be given twice anywhere: the
-		# parser keeps the last one, so a line that says "text" twice would replay the second
-		function : private : Read(text : String, why : String) ~ AgentTape {
-			if(text = Nil) {
-				Because(why, "there is no text");
-				return Nil;
-			};
-
-			tape := AgentTape->New();
-			lines := text->Split("\n");
-			# one line with no line end is not split
-			if(lines->Size() = 0 & text->Trim()->Size() > 0) {
-				lines := String->New[1];
-				lines[0] := text;
-			};
-			kept := Vector->New()<String>;
-			each(i : lines) {
-				line := lines[i]->Trim();
-				if(line->Size() > 0) {
-					kept->AddBack(line);
-				};
-			};
-			if(kept->Size() < 2) {
-				Because(why, "it is not a tape: a tape has a first line and a last line of its own");
-				return Nil;
-			};
-			if(kept->Size() - 2 > MaxEvents()) {
-				count := kept->Size() - 2;
-				limit := MaxEvents();
-				Because(why, "it has {$count} events, more than the {$limit} a tape may have");
-				return Nil;
-			};
-
-			sealed := String->New();
-			each(i : kept) {
-				line := kept->Get(i);
-				number := i + 1;
-				twice := Doubled(line);
-				if(twice <> Nil) {
-					Because(why, "line {$number}: {$twice}");
-					return Nil;
-				};
-				json := JsonParser->TextToElement(line);
-				if(<>AgentJs->IsObject(json)) {
-					Because(why, "line {$number} is not a JSON object");
-					return Nil;
-				};
-
-				kind := AgentJs->Text(json, "event");
-				if(i = 0) {
-					if(<>AgentJs->Same(kind, "tape")) {
-						Because(why, "it is not a tape: the first line does not say so");
-						return Nil;
-					};
-					if(<>IsWhole(AgentJs->Child(json, "version")) | AgentJs->IntOf(json, "version") <> 2) {
-						Because(why, "the tape is not of version 2, the one this library reads");
-						return Nil;
-					};
-					salt := AgentJs->Child(json, "salt");
-					if(<>IsString(salt)) {
-						Because(why, "the first line has no salt");
-						return Nil;
-					};
-					if(salt->GetString()->Size() <> 32) {
-						Because(why, "the first line's salt is not 32 characters");
-						return Nil;
-					};
-					tape->Salted(salt->GetString());
-				}
-				else if(i = kept->Size() - 1) {
-					count := kept->Size() - 2;
-					if(<>AgentJs->Same(kind, "sealed") | <>IsWhole(AgentJs->Child(json, "events")) | <>IsString(AgentJs->Child(json, "check"))) {
-						Because(why, "the tape is cut short: its last line does not close it");
-						return Nil;
-					};
-					if(AgentJs->IntOf(json, "events") <> count) {
-						said := AgentJs->IntOf(json, "events");
-						Because(why, "the tape is cut short or added to: it holds {$count} events and its last line says {$said}");
-						return Nil;
-					};
-					if(<>Check(sealed)->Equals(AgentJs->Text(json, "check"))) {
-						Because(why, "the tape was changed after it was written: its lines do not have the checksum its last line gives");
-						return Nil;
-					};
-				}
-				else {
-					if(AgentJs->Same(kind, "tape") | AgentJs->Same(kind, "sealed")) {
-						Because(why, "line {$number} starts or closes a tape in the middle of one");
-						return Nil;
-					};
-					tape->Append(line);
-				};
-				sealed->Append(line);
-				sealed->Append('\n');
-			};
-			tape->Rewind();
-			return tape;
-		}
-
-		# the checksum of a tape's lines
-		function : private : Check(lines : String) ~ String {
-			return Cipher.Hash->SHA256(lines->ToByteArray())->ToHexString()->ToLower();
-		}
-
-		# why a line of JSON cannot be trusted to mean one thing: the name of a member given twice
-		# in one object, however the two are spelled, or objects and lists more than 64 deep. Nil
-		# when neither. Whether it is JSON at all is the parser's to say
-		function : private : Doubled(text : String) ~ String {
-			names := Vector->New()<Hash<String, String>>;
-			# for each object or list that is open: 0 a list, 1 an object that a name comes next in,
-			# 2 an object whose value comes next
-			states := Vector->New()<IntRef>;
-			size := text->Size();
-			i := 0;
-			while(i < size) {
-				c := text->Get(i);
-				if(c = '{' | c = '[') {
-					if(states->Size() >= 64) {
-						return "it is nested more than 64 deep";
-					};
-					states->AddBack(IntRef->New(c = '{' ? 1 : 0));
-					names->AddBack(Hash->New()<String, String>);
-					i += 1;
-				}
-				else if(c = '}' | c = ']') {
-					if(states->Size() > 0) {
-						states->RemoveBack();
-						names->RemoveBack();
-					};
-					i += 1;
-				}
-				else if(c = ',') {
-					if(states->Size() > 0) {
-						top := states->Get(states->Size() - 1);
-						if(top->Get() = 2) {
-							top->Set(1);
-						};
-					};
-					i += 1;
-				}
-				else if(c = ':') {
-					i += 1;
-				}
-				else if(c = '"') {
-					end := i + 1;
-					escaped := false;
-					while(end < size & text->Get(end) <> '"') {
-						if(text->Get(end) = '\\') {
-							escaped := true;
-							end += 1;
-						};
-						end += 1;
-					};
-					if(end >= size) {
-						return Nil;
-					};
-					if(states->Size() > 0) {
-						top := states->Get(states->Size() - 1);
-						if(top->Get() = 1) {
-							name := text->SubString(i + 1, end - i - 1);
-							if(escaped) {
-								name := Literal(text->SubString(i, end - i + 1));
-							};
-							if(name <> Nil) {
-								seen := names->Get(names->Size() - 1);
-								if(seen->Has(name)) {
-									return "the member '{$name}' is given twice";
-								};
-								seen->Insert(name, name);
-							};
-							top->Set(2);
-						};
-					};
-					i := end + 1;
-				}
-				else {
-					i += 1;
-				};
-			};
-			return Nil;
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : Append(line : String) ~ Nil {
-			@events->AddBack(line);
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : Salted(salt : String) ~ Nil {
-			@salt := salt;
-			@tags := Hash->New()<String, String>;
-		}
-
-		#~
-		Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. Save deletes nothing: when the finished file cannot take the place of the one named, it is left beside it, holding the tape, and GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a tape is not saved there, and there is no setting that saves it anyway
-		@param path the file, replaced when it exists
-		@return true when it was written; GetSaveError() says why not
-		~#
-		method : public : Save(path : String) ~ Bool {
-			@save_error := Nil;
-			if(path = Nil) {
-				@save_error := "no file is named";
-				return false;
-			};
-			if(SymbolicLink->Exists(path)) {
-				@save_error := "the path is a symbolic link";
-				return false;
-			};
-			if(Directory->Exists(path)) {
-				@save_error := "the path is a directory";
-				return false;
-			};
-
-			text := ToString();
-			bytes := text->ToByteArray();
-			# a file of its own beside the one named, made so that no one else can open it and
-			# never through a link. What is left to someone who can write the directory: the
-			# name of the finished file can be swapped before the move, and then it is their
-			# file that takes the place of the one named. That costs the tape, not its secrecy:
-			# the text is only ever in the file made here, and whoever can do that can replace
-			# the file named at any time anyway.
-			temp : String;
-			left := "";
-			id := Runtime->GetProcessId();
-			for(i := 0; temp = Nil & left->Size() = 0 & i < 16; i += 1;) {
-				spin := (Float->Random() * 1000000000.0)->As(Int);
-				name := "{$path}.{$id}.{$spin}.tmp";
-				# made, checked and written through one open file: the name is never opened a
-				# second time to write, so the text can't go to whatever another user put there.
-				# A name that is taken is refused there, and the next one is tried. Nothing is
-				# deleted here: a file found under the name after a failure may be someone else's. One
-				# that the call made and could not take away (empty on Linux and macOS) is named below
-				status := File->WritePrivateStatus(name, bytes);
-				if(status = 1) {
-					temp := name;
-				}
-				else if(status < 0) {
-					left := "; the unfinished file '{$name}' was not removed and may still be there";
-				};
-			};
-			if(temp = Nil) {
-				@save_error := "a file that only its owner can read can't be written beside the one named: the directory can't be written, its file system keeps no permissions or access lists, or the tape could not be written in full{$left}";
-				return false;
-			};
-			# again, now that the text is safe: nothing is moved onto a link made meanwhile
-			if(SymbolicLink->Exists(path) | Directory->Exists(path)) {
-				left := LeftAt(temp);
-				@save_error := "the path is a symbolic link or a directory{$left}";
-				return false;
-			};
-			if(<>File->Rename(temp, path)) {
-				left := LeftAt(temp);
-				@save_error := "the new file could not take the place of the one named{$left}";
-				return false;
-			};
-			return true;
-		}
-
-		# A finished file that could not be moved into place is left where it is. Deleting it would be by
-		# name, and by then the name may be another file's: someone who can write the directory can put
-		# one there, and a file this save did not make is not its to delete
-		method : LeftAt(name : String) ~ String {
-			return "; the tape was written to '{$name}', which is left there";
-		}
-
-		#~
-		Says why the last Save returned false
-		@return the reason, or Nil after a save that worked
-		~#
-		method : public : GetSaveError() ~ String {
-			return @save_error;
-		}
-
-		#~
-		The tape as text
-		@return one JSON object per line: a first line with the version and the salt of the tape's marks, the events, and a last line with their count and a checksum
-		~#
-		method : public : ToString() ~ String {
-			text := String->New();
-			text->Append("{\"event\":\"tape\",\"salt\":\"{$@salt}\",\"version\":2}\n");
-			each(i : @events) {
-				text->Append(@events->Get(i));
-				text->Append('\n');
-			};
-			count := @events->Size();
-			check := Check(text);
-			text->Append("{\"check\":\"{$check}\",\"event\":\"sealed\",\"events\":{$count}}\n");
-			return text;
-		}
-
-		#~
-		Starts replaying from the first event
-		~#
-		method : public : Rewind() ~ Nil {
-			@replaying := true;
-			@next := 0;
-			@asked := 0;
-			@mismatch := Nil;
-			@head := Nil;
-			@held := false;
-			@owner := Thread->GetCurrentId();
-			@seen := Vector->New()<String>;
-		}
-
-		#~
-		Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the backend's GetSettings() gives them (see AiModel->GetSettings). A tape recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a tape that is to be replayed with another model or a stand-in backend
-		@param check false to replay whatever the backend is
-		@return this tape
-		~#
-		method : public : SetCheckSettings(check : Bool) ~ AgentTape {
-			@loose := <>check;
-			return @self;
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : Settings(settings : String) ~ Nil {
-			if(Thread->GetCurrentId() = @owner) {
-				# a model of the program's own may write its address as it is: what is secret in one is struck here too
-				@settings := settings = Nil ? Nil : MaskedString(Web.HTTP.WebCommon->MaskedUrls(settings, Nil));
-				@settings_alone := false;
-			};
-		}
-
-		# the settings of a model that names none: its provider alone. An earlier release wrote no settings
-		# at all for a backend whose settings were Nil, and such a recording still replays on one
-		#~
-		@hidden
-		~#
-		method : public : ProviderAlone(settings : String) ~ Nil {
-			if(Thread->GetCurrentId() = @owner) {
-				@settings := MaskedString(settings);
-				@settings_alone := true;
-			};
-		}
-
-		#~
-		Says whether the tape hands answers back rather than recording them
-		@return true after Load, Parse or Rewind
-		~#
-		method : public : IsReplaying() ~ Bool {
-			return @replaying;
-		}
-
-		#~
-		Says whether a replay has used every event
-		@return true when replaying and nothing is left
-		~#
-		method : public : IsDone() ~ Bool {
-			return @replaying & @next >= @events->Size();
-		}
-
-		#~
-		The number of recorded events: model calls, tool calls, kept values and run ends
-		@return the count
-		~#
-		method : public : Size() ~ Int {
-			return @events->Size();
-		}
-
-		#~
-		Says where a replay stopped agreeing with the recording
-		@return what differs, or Nil while the replay agrees
-		~#
-		method : public : GetMismatch() ~ String {
-			return @mismatch;
-		}
-
-		#~
-		Records a value your own code got from outside the program, such as the time or a random number,
-		or gives the recorded one back on replay. Call it from your own code around and between tool calls,
-		not inside a tool: a replay does not run tools, so a value kept inside one is not recorded.
-		@param name what the value is; a replay expects the same names in the same order
-		@param value the value got this time; ignored on replay
-		@return the value to use
-		~#
-		method : public : Keep(name : String, value : String) ~ String {
-			# only the thread that runs the agent records: a tool left running on its own thread
-			# after its time limit is not part of the run
-			if(name = Nil | Thread->GetCurrentId() <> @owner) {
-				return value;
-			};
-
-			if(@held) {
-				# nothing is recorded during a tool call, so a replay can not give this value back
-				if(@replaying) {
-					Fail("the value '{$name}' is kept during a tool call or an event, where nothing is recorded");
-				};
-				return value;
-			};
-
-			if(<>@replaying) {
-				event := AgentJs->Object();
-				event->Insert("event", "value");
-				event->Insert("name", name);
-				if(value <> Nil) {
-					event->Insert("value", value);
-				};
-				before := @gave_up;
-				Add(event);
-				if(@gave_up <> before) {
-					RecordUnreplayable("deep");
-				};
-				return value;
-			};
-
-			event := Take("value", "the program asks for the kept value '{$name}'");
-			if(event = Nil) {
-				return value;
-			};
-
-			if(event->Has("deep")) {
-				Fail("the value '{$name}' was escaped too many times over to mask, so it can't be replayed");
-				return value;
-			};
-
-			recorded := AgentJs->Text(event, "name");
-			if(<>AgentJs->Same(recorded, MaskedString(Embedded(name, false)))) {
-				Fail("the program asks for the kept value '{$name}' where the recording has '{$recorded}'");
-				return value;
-			};
-			kept := AgentJs->Child(event, "value");
-			if(kept <> Nil & <>IsString(kept)) {
-				Fail("the recording of the kept value '{$name}' is damaged");
-				return value;
-			};
-			return AgentJs->Text(event, "value");
-		}
-
-		# the thread that runs the agent is the one whose values are recorded
-		#~
-		@hidden
-		~#
-		method : public : Own() ~ Nil {
-			if(<>@held) {
-				@owner := Thread->GetCurrentId();
-			};
-		}
-
-		# every event is masked whole as it is added, names of members and lone strings included
-		method : Add(event : JsonElement) ~ Nil {
-			@events->AddBack(Masked(event)->ToString());
-		}
-
-		# a tool, an approver or an event callback is running: nothing they keep is recorded
-		#~
-		@hidden
-		~#
-		method : public : Hold(held : Bool) ~ Nil {
-			@held := held;
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : IsHeld() ~ Bool {
-			return @held;
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : Fail(why : String) ~ Nil {
-			if(@mismatch = Nil) {
-				# what differs is said with the texts themselves: a key in one of them is taken out here,
-				# the one place a mismatch is set
-				@mismatch := Redactor->Scrub(why);
-			};
-		}
-
-		# the kind of the next event of a replay, or Nil at the end
-		#~
-		@hidden
-		~#
-		method : public : PeekKind() ~ String {
-			if(@next >= @events->Size()) {
-				return Nil;
-			};
-			return AgentJs->Text(JsonParser->TextToElement(@events->Get(@next)), "event");
-		}
-
-		# the stop reason of the next event when it ends a run
-		#~
-		@hidden
-		~#
-		method : public : PeekStop() ~ String {
-			if(<>AgentJs->Same(PeekKind(), "end")) {
-				return Nil;
-			};
-			return AgentJs->Text(JsonParser->TextToElement(@events->Get(@next)), "stop");
-		}
-
-		# the next event, which has to be of this kind
-		method : Take(kind : String, doing : String) ~ JsonElement {
-			if(@mismatch <> Nil) {
-				return Nil;
-			};
-
-			# an event that was edited is said to be, before anything is read from it
-			if(@next < @events->Size()) {
-				flaw := Flaw(JsonParser->TextToElement(@events->Get(@next)));
-				if(flaw <> Nil) {
-					number := @next + 1;
-					Fail("{$doing} where event {$number} of the recording is damaged: {$flaw}");
-					return Nil;
-				};
-			};
-
-			found := PeekKind();
-			if(found = Nil) {
-				Fail("{$doing} where the recording has ended");
-				return Nil;
-			};
-
-			if(<>found->Equals(kind)) {
-				Fail("{$doing} where the recording has a '{$found}' event");
-				return Nil;
-			};
-
-			event := JsonParser->TextToElement(@events->Get(@next));
-			@next += 1;
-			return event;
-		}
-
-		# what is wrong with an event of a recording, or Nil. The recorder writes no null anywhere,
-		# and each member it writes is of one kind, so an event that has a null, or a member of
-		# another kind, was edited. Members the recorder does not write are left alone
-		function : private : Flaw(event : JsonElement) ~ String {
-			if(<>AgentJs->IsObject(event)) {
-				return "it is not an object";
-			};
-			empty := NullAt(event, "");
-			if(empty <> Nil) {
-				return "'{$empty}' is null";
-			};
-			if(<>IsString(event->Get("event"))) {
-				return event->Has("event") ? "'event' is not a string" : "it has no 'event'";
-			};
-
-			kind := event->Get("event")->GetString();
-			if(kind->Equals("model")) {
-				wrong := Wrong(event, "", ["head=s", "settings=s", "from=n", "added=a", "text=s", "provider=s", "calls=a", "stop=s",
-					"input_tokens=n", "output_tokens=n", "raw=j", "failure=s", "halt=s", "why=s"]);
-				if(wrong <> Nil) {
-					return wrong;
-				};
-				added := event->Get("added");
-				if(added <> Nil) {
-					for(i := 0; i < added->Size(); i += 1;) {
-						if(<>IsString(added->Get(i))) {
-							return "'added[{$i}]' is not a string";
-						};
-					};
-				};
-				calls := event->Get("calls");
-				if(calls <> Nil) {
-					for(i := 0; i < calls->Size(); i += 1;) {
-						if(<>AgentJs->IsObject(calls->Get(i))) {
-							return "'calls[{$i}]' is not an object";
-						};
-						wrong := Wrong(calls->Get(i), "calls[{$i}].", ["id=s", "name=s", "arguments=j", "raw_node=n", "same_as=n"]);
-						if(wrong <> Nil) {
-							return wrong;
-						};
-					};
-				};
-			}
-			else if(kind->Equals("tool")) {
-				wrong := Wrong(event, "", ["name=s", "arguments=s", "changed=s", "left=j", "swapped=a", "content=s", "status=s",
-					"millis=n", "ran=t", "halted=t", "replaced=t", "halt_before=s", "halt=s", "why=s"]);
-				if(wrong <> Nil) {
-					return wrong;
-				};
-				swapped := event->Get("swapped");
-				if(swapped <> Nil) {
-					for(i := 0; i < swapped->Size(); i += 1;) {
-						if(<>AgentJs->IsObject(swapped->Get(i))) {
-							return "'swapped[{$i}]' is not an object";
-						};
-						wrong := Wrong(swapped->Get(i), "swapped[{$i}].", ["at=a", "was=j"]);
-						if(wrong <> Nil) {
-							return wrong;
-						};
-						steps := swapped->Get(i)->Get("at");
-						if(steps <> Nil) {
-							for(j := 0; j < steps->Size(); j += 1;) {
-								if(<>IsString(steps->Get(j))) {
-									return "'swapped[{$i}].at[{$j}]' is not a string";
-								};
-							};
-						};
-					};
-				};
-			}
-			else if(kind->Equals("value")) {
-				return Wrong(event, "", ["name=s", "value=s", "deep=t"]);
-			}
-			else if(kind->Equals("end")) {
-				return Wrong(event, "", ["stop=s", "why=s", "model_calls=n", "tool_calls=n", "edited=t", "deep=t", "elsewhere=t"]);
-			}
-			else if(kind->Equals("refused")) {
-				return Wrong(event, "", ["stop=s"]);
-			};
-			return Nil;
-		}
-
-		# the first of these members that is there and is not of its kind: s for a string, n for a
-		# whole number, t for true, a for an array, j for a string that holds JSON
-		function : private : Wrong(json : JsonElement, at : String, members : String[]) ~ String {
-			each(i : members) {
-				member := members[i];
-				name := member->SubString(0, member->Size() - 2);
-				kind := member->Get(member->Size() - 1);
-				elem := json->Get(name);
-				if(elem <> Nil) {
-					what := "a string";
-					fits := IsString(elem);
-					if(kind = 'n') {
-						what := "a whole number";
-						fits := IsWhole(elem);
-					}
-					else if(kind = 't') {
-						what := "true";
-						fits := elem->GetType() = JsonElement->JsonType->TRUE;
-					}
-					else if(kind = 'a') {
-						what := "a list";
-						fits := AgentJs->IsArray(elem);
-					}
-					else if(kind = 'j') {
-						what := "a string that holds JSON";
-						fits := IsJson(elem);
-					};
-					if(<>fits) {
-						return "'{$at}{$name}' is not {$what}";
-					};
-				};
-			};
-			return Nil;
-		}
-
-		# where in a value the first null is, or Nil for none
-		function : private : NullAt(elem : JsonElement, at : String) ~ String {
-			if(AgentJs->IsObject(elem)) {
-				names := elem->GetNames();
-				each(i : names) {
-					name := names->Get(i);
-					under := at->Size() = 0 ? name : "{$at}.{$name}";
-					child := elem->Get(name);
-					if(child = Nil | child->GetType() = JsonElement->JsonType->NULL) {
-						return under;
-					};
-					found := NullAt(child, under);
-					if(found <> Nil) {
-						return found;
-					};
-				};
-			}
-			else if(AgentJs->IsArray(elem)) {
-				for(i := 0; i < elem->Size(); i += 1;) {
-					under := "{$at}[{$i}]";
-					child := elem->Get(i);
-					if(child = Nil | child->GetType() = JsonElement->JsonType->NULL) {
-						return under;
-					};
-					found := NullAt(child, under);
-					if(found <> Nil) {
-						return found;
-					};
-				};
-			};
-			return Nil;
-		}
-
-		# a copy with keys masked in every string. Masking the written JSON instead would miss a key
-		# that starts a line, which is written after the two characters of an escape
-		# whether a member of this name holds a credential, so that its whole value is taken out:
-		# the headers Authorization, Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key and Api-Key,
-		# and names whose last word is token, secret, password, passwd, bearer, apikey or starts
-		# with credential, or is key after api, secret, private or access (access_token,
-		# clientSecret, "refresh token", x-api-key). A word is what a case change or anything but
-		# a letter sets apart, so max_tokens, tokenCount and token_type are not such names
-		function : private : IsHeaderName(name : String) ~ Bool {
-			lower := name->ToLower();
-			if(lower->Has("authorization") | lower->Has("cookie")) {
-				return true;
-			};
-			words := Vector->New()<String>;
-			word := String->New();
-			each(i : name) {
-				c := name->Get(i);
-				small := c >= 'a' & c <= 'z';
-				capital := c >= 'A' & c <= 'Z';
-				# a capital after a small letter starts a word
-				if(capital & word->Size() > 0) {
-					last := name->Get(i - 1);
-					if(last >= 'a' & last <= 'z') {
-						words->AddBack(word);
-						word := String->New();
-					};
-				};
-				if(small | capital) {
-					word->Append(c);
-				}
-				else if(word->Size() > 0) {
-					words->AddBack(word);
-					word := String->New();
-				};
-			};
-			if(word->Size() > 0) {
-				words->AddBack(word);
-			};
-			# the last word says what the member is: tokenCount and token_type are not tokens
-			if(words->Size() = 0) {
-				return false;
-			};
-			one := words->Get(words->Size() - 1)->ToLower();
-			if(one->Equals("token") | one->Equals("secret") | one->Equals("password") | one->Equals("passwd") |
-					one->Equals("bearer") | one->Equals("apikey") | one->StartsWith("credential")) {
-				return true;
-			};
-			if(one->Equals("key") & words->Size() > 1) {
-				kind := words->Get(words->Size() - 2)->ToLower();
-				return kind->Equals("api") | kind->Equals("secret") | kind->Equals("private") | kind->Equals("access");
-			};
-			return false;
-		}
-
-		# whether a text can hold a member of such a name at all
-		function : private : MayName(text : String) ~ Bool {
-			lower := text->ToLower();
-			return lower->Has("authorization") | lower->Has("cookie") | lower->Has("token") | lower->Has("secret") |
-				lower->Has("passw") | lower->Has("bearer") | lower->Has("credential") | lower->Has("key");
-		}
-
-		function : private : IsIndex(step : String) ~ Bool {
-			each(i : step) {
-				digit := step->Get(i);
-				if(digit < '0' | digit > '9') {
-					return false;
-				};
-			};
-			return step->Size() > 0;
-		}
-
-		# a string that is itself JSON, with a header's name somewhere in it, has the strings under
-		# that name masked where they are written, however its brackets and spaces are laid out.
-		# Nothing else of it changes: writing it again from what it parses to would drop a name given
-		# twice, and two texts that differ there would then read as one
-		method : private : Embedded(text : String, under : Bool) ~ String {
-			if(<>(under | MayName(text) | text->Has("\\u"))) {
-				return text;
-			};
-			return Embedded(text, under, Bool->New[text->Size() + 1], Bool->New[1]);
-		}
-
-		# 'struck' is set for each character of the text that is taken out, and 'unknown' when which
-		# ones were could not be told for some string in it
-		method : private : Embedded(text : String, under : Bool, struck : Bool[], unknown : Bool[]) ~ String {
-			# under the header's name already, JSON a string carries is under it too
-			if(<>(under | MayName(text) | text->Has("\\u"))) {
-				return text;
-			};
-
-			out := String->New();
-			# for each object or array still open, whether it sits under the header's name
-			open := Vector->New()<BoolRef>;
-			pending := false;  # a name has been read and its value has not
-			header := false;
-			size := text->Size();
-			i := 0;
-			while(i < size) {
-				c := text->Get(i);
-				# outside every bracket a quote is one of prose's, and starts no string
-				if(c = '"' & (under | open->Size() > 0)) {
-					end := i + 1;
-					while(end < size & text->Get(end) <> '"') {
-						end += text->Get(end) = '\\' ? 2 : 1;
-					};
-					if(end >= size) {
-						out->Append(text->SubString(i, size - i));
-						return out;
-					};
-
-					token := text->SubString(i, end - i + 1);
-					after := end + 1;
-					while(after < size & (text->Get(after) = ' ' | text->Get(after) = '\t' | text->Get(after) = '\r' | text->Get(after) = '\n')) {
-						after += 1;
-					};
-
-					value := Literal(token);
-					if(after < size & text->Get(after) = ':') {
-						pending := value <> Nil & IsHeaderName(value);
-					}
-					else {
-						if(pending) {
-							header := true;
-						}
-						else {
-							header := open->Size() > 0 & open->Get(open->Size() - 1)->Get();
-						};
-						header := header | under;
-						pending := false;
-						if(header) {
-							# under such a name the whole value goes, as it is spelled: the mark is of the
-							# characters between the quotes, so another spelling is another mark. One
-							# that is marks already, as a replay hands back, stays
-							raw := token->SubString(1, token->Size() - 2);
-							whole := Authorized(raw);
-							if(<>whole->Equals(raw)) {
-								for(k := i + 1; k < end; k += 1;) {
-									struck[k] := true;
-								};
-								token := "\"{$whole}\"";
-							};
-						}
-						else if(value <> Nil) {
-							# the string may carry JSON of its own. Which characters of the value are taken
-							# out, there and then by the header, is kept, so that every other one can be
-							# written as the token spelled it
-							taken := Bool->New[value->Size() + 1];
-							lost := Bool->New[1];
-							inner := Embedded(value, header, taken, lost);
-							masked := inner;
-							if(<>masked->Equals(value)) {
-								spelled : String;
-								if(<>lost[0]) {
-									spelled := Kept(token, value, masked, taken, struck, i);
-								};
-								if(spelled = Nil) {
-									# which characters were taken out is not known, so how the rest was
-									# spelled can not be kept for certain, and another text could be
-									# written the same: the run is not one to replay
-									lost[0] := true;
-									@gave_up += 1;
-									spelled := Respelled(token, value, masked);
-								};
-								token := spelled;
-							};
-							if(lost[0]) {
-								unknown[0] := true;
-							};
-						};
-					};
-					out->Append(token);
-					i := end + 1;
-				}
-				else {
-					if(c = '{' | c = '[') {
-						below := under | pending | (open->Size() > 0 & open->Get(open->Size() - 1)->Get());
-						open->AddBack(BoolRef->New(below));
-						pending := false;
-					}
-					else if(c = '}' | c = ']') {
-						if(open->Size() > 0) {
-							open->RemoveBack();
-						};
-						pending := false;
-					}
-					else if(c = ',') {
-						pending := false;
-					};
-					# a number under such a name goes whole too
-					numbered := under | pending;
-					if(open->Size() > 0) {
-						numbered := numbered | open->Get(open->Size() - 1)->Get();
-					};
-					if(numbered & open->Size() > 0 & (c = '-' | (c >= '0' & c <= '9'))) {
-						end := i;
-						while(end < size & (text->Get(end) = '-' | text->Get(end) = '+' | text->Get(end) = '.' | text->Get(end) = 'e' |
-								text->Get(end) = 'E' | (text->Get(end) >= '0' & text->Get(end) <= '9'))) {
-							end += 1;
-						};
-						digits := text->SubString(i, end - i);
-						if(digits->StartsWith("-0e-15")) {
-							out->Append(digits);
-						}
-						else {
-							all := Bool->New[digits->Size() + 1];
-							for(k := 0; k < digits->Size(); k += 1;) {
-								all[k] := true;
-								struck[i + k] := true;
-							};
-							out->Append(MaskedNumber(digits, all));
-						};
-						pending := false;
-						i := end;
-					}
-					else {
-						out->Append(c);
-						i += 1;
-					};
-				};
-			};
-			return out;
-		}
-
-		# where in a quoted token each character of its value is written, and after the last one where
-		# the token's closing quote is: an escape is several characters for one. -1 for a character
-		# that has no place of its own, and Nil for a token that does not read as the value
-		function : private : Written(token : String, value : String) ~ Int[] {
-			written := Int->New[value->Size() + 1];
-			each(k : written) {
-				written[k] := -1;
-			};
-			last := token->Size() - 1;
-			decoded := 0;
-			i := 1;
-			while(i < last) {
-				size := 1;
-				if(token->Get(i) = '\\' & i + 1 < last) {
-					size := token->Get(i + 1) = 'u' & i + 5 < last ? 6 : 2;
-				};
-				unit := Literal("\"{$token->SubString(i, size)}\"");
-				# half of a surrogate pair reads only with its other half
-				if((unit = Nil | unit->Size() = 0) & i + size + 6 <= last) {
-					size += 6;
-					unit := Literal("\"{$token->SubString(i, size)}\"");
-				};
-				if(unit = Nil | decoded >= value->Size()) {
-					return Nil;
-				};
-				written[decoded] := i;
-				decoded += unit->Size();
-				i += size;
-			};
-			if(decoded <> value->Size()) {
-				return Nil;
-			};
-			written[decoded] := last;
-			return written;
-		}
-
-		# for each character of a masked value, where in the value it was kept from, or -1 for a
-		# character of a mark. The masked value is the value with each run of taken characters
-		# replaced by one mark or by several; Nil when it is not that
-		function : private : Aligned(value : String, taken : Bool[], masked : String) ~ Int[] {
-			origin := Int->New[masked->Size() + 1];
-			size := value->Size();
-			i := 0;
-			j := 0;
-			while(i < size) {
-				if(<>taken[i]) {
-					if(j >= masked->Size()) {
-						return Nil;
-					};
-					if(masked->Get(j) <> value->Get(i)) {
-						return Nil;
-					};
-					origin[j] := i;
-					i += 1;
-					j += 1;
-				}
-				else {
-					end := i;
-					while(end < size & taken[end]) {
-						end += 1;
-					};
-					# what was kept after the run says where its marks end
-					next := end;
-					while(next < size & <>taken[next]) {
-						next += 1;
-					};
-					kept := value->SubString(end, next - end);
-					after := j;
-					found := false;
-					while(<>found) {
-						width := Redactor->MarkSize(masked, after);
-						if(width = 0) {
-							return Nil;
-						};
-						after += width;
-						if(next = size) {
-							# the last stretch runs to the end
-							found := after + kept->Size() = masked->Size();
-						}
-						else {
-							found := after + kept->Size() <= masked->Size();
-						};
-						if(found & kept->Size() > 0) {
-							found := masked->SubString(after, kept->Size())->Equals(kept);
-						};
-					};
-					for(k := j; k < after; k += 1;) {
-						origin[k] := -1;
-					};
-					j := after;
-					i := end;
-				};
-			};
-			if(j <> masked->Size()) {
-				return Nil;
-			};
-			return origin;
-		}
-
-		# the quoted token for 'masked' where it is known which characters of the value were taken
-		# out: a mark is written as it is, and every other character as the old token spelled it, so
-		# that two texts which differ in how one is written still differ, also beside the text of a
-		# mark that the value itself held. 'struck' is set, from 'base' on, for the characters of the
-		# old token that were taken out. Nil when the token and the masked value do not line up.
-		# Where the token spelled what was taken out with escapes, the mark is made again, of
-		# those characters as they were spelled: two spellings of one key are two texts
-		method : private : Kept(token : String, value : String, masked : String, taken : Bool[], struck : Bool[], base : Int) ~ String {
-			written := Written(token, value);
-			if(written = Nil) {
-				return Nil;
-			};
-			origin := Aligned(value, taken, masked);
-			if(origin = Nil) {
-				return Nil;
-			};
-
-			out := String->New();
-			out->Append('"');
-			k := 0;
-			while(k < masked->Size()) {
-				if(origin[k] < 0) {
-					stop := k;
-					while(stop < masked->Size() & origin[stop] < 0) {
-						stop += 1;
-					};
-					from_value := k = 0 ? 0 : origin[k - 1] + 1;
-					to_value := stop = masked->Size() ? value->Size() : origin[stop];
-					start := written[from_value];
-					after := written[to_value];
-					if(start < 0 | after < start | to_value < from_value) {
-						return Nil;
-					};
-					spelled := token->SubString(start, after - start);
-					if(spelled->Equals(value->SubString(from_value, to_value - from_value))) {
-						out->Append(masked->SubString(k, stop - k));
-					}
-					else {
-						out->Append(Mark(spelled));
-					};
-					k := stop;
-				}
-				else {
-					first := origin[k];
-					last := first;
-					while(k < masked->Size() & origin[k] = last) {
-						last += 1;
-						k += 1;
-					};
-					start := written[first];
-					stop := written[last];
-					if(start < 0 | stop < start) {
-						return Nil;
-					};
-					out->Append(token->SubString(start, stop - start));
-				};
-			};
-			out->Append('"');
-
-			for(v := 0; v < value->Size(); v += 1;) {
-				if(taken[v] & written[v] > -1) {
-					stop := v + 1;
-					while(written[stop] < 0) {
-						stop += 1;
-					};
-					for(at := written[v]; at < written[stop]; at += 1;) {
-						struck[base + at] := true;
-					};
-				};
-			};
-			return out;
-		}
-
-		# the quoted token for 'masked' where which characters were taken out is not known: it is
-		# written afresh. How the old token spelled the rest is lost, so the run is not one to replay
-		function : private : Respelled(token : String, value : String, masked : String) ~ String {
-			return JsonElement->New(masked)->ToString();
-		}
-
-		# the string a quoted JSON token stands for, or Nil when it is not one
-		function : private : Literal(token : String) ~ String {
-			list := JsonParser->TextToElement("[{$token}]");
-			if(list = Nil) {
-				return Nil;
-			};
-			if(<>AgentJs->IsArray(list)) {
-				return Nil;
-			};
-			if(list->Size() <> 1) {
-				return Nil;
-			};
-			value := list->Get(0);
-			return value->GetType() = JsonElement->JsonType->STRING ? value->GetString() : Nil;
-		}
-
-		# the value of a member whose name says it holds a credential: all of it is one mark. One
-		# that is marks already, as a replay hands back, stays
-		method : private : Authorized(value : String) ~ String {
-			if(value->Size() = 0) {
-				return value;
-			};
-			at := 0;
-			while(at < value->Size()) {
-				size := Redactor->MarkSize(value, at);
-				if(size = 0) {
-					return Mark(value);
-				};
-				at += size;
-			};
-			return value;
-		}
-
-		# the mark that stands for a text taken out: "[REDACTED:" and 16 hexadecimal digits and
-		# "]". The digits are the first 64 bits of SHA-256 run 2,049 times over this tape's salt and
-		# the text, so on one tape a text always has the same mark and two texts have different
-		# ones, and a replay, which masks with the tape's salt, makes the same marks as the
-		# recording did. That is what a replay compares: what was not taken out, as it is, and
-		# for what was, its mark. The text "[REDACTED]" that a prompt writes out is neither.
-		# The salt is in the tape and the mark is of the secret, so a short or guessable secret
-		# can be found from a tape by trying candidates, 2,049 hashes each: a tape is to be kept
-		# as private as the prompts in it
-		method : private : Mark(run : String) ~ String {
-			known := @tags->Find(run);
-			if(known <> Nil) {
-				return known;
-			};
-			digest := Cipher.Hash->SHA256("{$@salt}:{$run}"->ToByteArray());
-			for(i := 0; i < 2048; i += 1;) {
-				digest := Cipher.Hash->SHA256(digest);
-			};
-			hex := digest->ToHexString()->ToLower()->SubString(0, 16);
-			mark := "[REDACTED:{$hex}]";
-			@tags->Insert(run, mark);
-			return mark;
-		}
-
-		function : private : NewSalt() ~ String {
-			seed := String->New();
-			for(i := 0; i < 8; i += 1;) {
-				seed->Append(Float->Random()->ToString());
-				seed->Append(' ');
-			};
-			seed->Append(System.Time.Date->New()->ToString());
-			seed->Append(System.Time.Timer->New(true)->GetElapsedTime()->ToString());
-			seed->Append(Thread->GetCurrentId()->ToString());
-			seed->Append(Runtime->GetProcessId()->ToString());
-			return Cipher.Hash->SHA256(seed->ToByteArray())->ToHexString()->ToLower()->SubString(0, 32);
-		}
-
-		# which characters of a text are taken out. A mark, "[REDACTED]" or one of a tape's, is
-		# never taken apart: it holds the constant and digits of a hash, nothing of a key, and a
-		# replay must find what the tape handed it as it was. A stretch that reaches past a mark
-		# on either side takes the mark with it
-		function : private : Taken(text : String) ~ Bool[] {
-			spans := Redactor->Spans(text);
-			size := text->Size();
-			at := text->Find(0, "[REDACTED");
-			while(at > -1) {
-				width := Redactor->MarkSize(text, at);
-				if(width > 0) {
-					before := at > 0 ? spans[at - 1] : false;
-					after := at + width < size ? spans[at + width] : false;
-					whole := true;
-					for(i := at; i < at + width; i += 1;) {
-						whole := whole & spans[i];
-					};
-					if(<>(whole & (before | after))) {
-						# what is taken inside it starts and ends inside it, or it is the whole
-						# mark alone: left
-						if(<>(before & spans[at]) & <>(after & spans[at + width - 1])) {
-							for(i := at; i < at + width; i += 1;) {
-								spans[i] := false;
-							};
-						};
-					};
-					at := text->Find(at + width, "[REDACTED");
-				}
-				else {
-					at := text->Find(at + 1, "[REDACTED");
-				};
-			};
-			return spans;
-		}
-
-		# a text with each stretch that is taken out replaced by its mark
-		method : private : Struck(text : String, taken : Bool[]) ~ String {
-			out := String->New();
-			size := text->Size();
-			i := 0;
-			while(i < size) {
-				if(taken[i]) {
-					end := i;
-					while(end < size & taken[end]) {
-						end += 1;
-					};
-					out->Append(Mark(text->SubString(i, end - i)));
-					i := end;
-				}
-				else {
-					out->Append(text->Get(i));
-					i += 1;
-				};
-			};
-			return out;
-		}
-
-		method : public : Masked(elem : JsonElement) ~ JsonElement {
-			return Masked(elem, false, Nil);
-		}
-
-		# 'header' says the value sits under a member named for the Authorization header
-		# and 'handed' holds the numbers a replay handed back, which are left as they are
-		method : private : Masked(elem : JsonElement, header : Bool, handed : Vector<JsonElement>) ~ JsonElement {
-			if(elem = Nil) {
-				return Nil;
-			};
-
-			if(AgentJs->IsObject(elem)) {
-				copy := AgentJs->Object();
-				names := elem->GetNames();
-				# an object a replay handed back has the names the tape holds for it, and they stay.
-				# They go in first, so that no other name takes the place of one
-				held := HandedNames(elem, handed);
-				if(held <> Nil) {
-					each(i : names) {
-						name := names->Get(i);
-						if(held->Has(name)) {
-							copy->Insert(name, Masked(elem->Get(name), header | IsHeaderName(name), handed));
-						};
-					};
-				};
-				# for a name that has been taken, the next number to try
-				numbered := Hash->New()<String, IntRef>;
-				each(i : names) {
-					name := names->Get(i);
-					if(held = Nil | <>held->Has(name)) {
-						# two names can mask alike, and the second must not take the place of the first
-						masked := MaskedName(name);
-						unique := masked;
-						if(copy->Has(unique)) {
-							# two names of the program's that mask alike both hold a key, so both have a
-							# mark to number. A name without one has met a name the tape handed back,
-							# and nothing tells the two apart: the run is not one to replay
-							if(<>masked->Has("[REDACTED]")) {
-								@gave_up += 1;
-							};
-							next := numbered->Find(masked);
-							count := next = Nil ? 2 : next->Get();
-							unique := Numbered(masked, count);
-							while(copy->Has(unique)) {
-								count += 1;
-								unique := Numbered(masked, count);
-							};
-							numbered->Remove(masked);
-							numbered->Insert(masked, IntRef->New(count + 1));
-						};
-						copy->Insert(unique, Masked(elem->Get(name), header | IsHeaderName(name), handed));
-					};
-				};
-				return copy;
-			};
-
-			if(AgentJs->IsArray(elem)) {
-				copy := AgentJs->Array();
-				for(i := 0; i < elem->Size(); i += 1;) {
-					copy->Add(Masked(elem->Get(i), header, handed));
-				};
-				return copy;
-			};
-
-			if(elem->GetType() = JsonElement->JsonType->STRING) {
-				if(header) {
-					return JsonElement->New(Authorized(elem->GetString()));
-				};
-				return JsonElement->New(MaskedString(Embedded(elem->GetString(), false)));
-			};
-			# a key made of digits would be masked in the written text, which would then not read
-			if(elem->GetType() = JsonElement->JsonType->NUMBER) {
-				written := elem->ToString();
-				spans := Taken(written);
-				# under a name that says it holds a credential, all of it
-				if(header & Handed(elem, handed) < 0 & <>written->StartsWith("-0e-15")) {
-					each(i : spans) {
-						spans[i] := true;
-					};
-				};
-				some := false;
-				each(i : spans) {
-					some := some | spans[i];
-				};
-				if(some) {
-					return JsonElement->New(JsonElement->JsonType->NUMBER, MaskedNumber(written, spans));
-				};
-				# a number that is written as a masked one is, and holds no key: one of the program's
-				# own, or one the model sent. It is recorded with 16 put in, which no masked number
-				# starts with, so that it compares equal to none. The very number a replay handed
-				# back is the recorded one, and stays
-				if(written->StartsWith("-0e-")) {
-					if(Handed(elem, handed) > -1) {
-						return elem;
-					};
-					rest := written->SubString(4, written->Size() - 4);
-					return JsonElement->New(JsonElement->JsonType->NUMBER, "-0e-16{$rest}");
-				};
-			};
-			return elem;
-		}
-
-		#~
-		@hidden
-		~#
-		# a value read from the tape, to hand to the program. Its numbers that read as masked ones
-		# are remembered, so that masking them again leaves them as they were recorded
-		method : public : Restored(text : String) ~ JsonElement {
-			elem := JsonParser->TextToElement(text);
-			nodes := Vector->New()<JsonElement>;
-			Nodes(elem, nodes);
-			each(i : nodes) {
-				node := nodes->Get(i);
-				if(node->GetType() = JsonElement->JsonType->NUMBER) {
-					if(node->ToString()->StartsWith("-0e-")) {
-						@handed->AddBack(node);
-					};
-				}
-				else if(AgentJs->IsObject(node)) {
-					# an object with a name that masking would write another way: a numbered name, or
-					# one written for a name that looked like one. The names it has now are kept beside
-					# it, as a list that follows it, so that a name the program adds later is masked
-					names := node->GetNames();
-					marked := false;
-					each(j : names) {
-						marked := marked | names->Get(j)->Has("[REDACTED#");
-					};
-					if(marked) {
-						list := AgentJs->Array();
-						each(j : names) {
-							list->Add(names->Get(j));
-						};
-						@handed->AddBack(node);
-						@handed->AddBack(list);
-					};
-				};
-			};
-			return elem;
-		}
-
-		# where in the values a replay handed back this very one is, or -1
-		function : private : Handed(elem : JsonElement, handed : Vector<JsonElement>) ~ Int {
-			if(handed <> Nil) {
-				each(i : handed) {
-					if(handed->Get(i) = elem) {
-						return i;
-					};
-				};
-			};
-			return -1;
-		}
-
-		# the names an object had when a replay handed it back, or Nil for an object that is not one
-		function : private : HandedNames(elem : JsonElement, handed : Vector<JsonElement>) ~ Hash<String, String> {
-			at := Handed(elem, handed);
-			if(at < 0 | at + 1 >= handed->Size()) {
-				return Nil;
-			};
-			list := handed->Get(at + 1);
-			if(<>AgentJs->IsArray(list)) {
-				return Nil;
-			};
-			held := Hash->New()<String, String>;
-			for(i := 0; i < list->Size(); i += 1;) {
-				name := list->Get(i)->GetString();
-				held->Insert(name, name);
-			};
-			return held;
-		}
-
-		# a member's name with keys masked. The only names masking writes with "[REDACTED#" in them
-		# are its own: "[REDACTED#n]" with n from 2 up, for the n-th of the names that mask alike,
-		# and "[REDACTED#0#" for a name that held "[REDACTED#" itself. So a name is read back in
-		# one way only: "[REDACTED#0#" was "[REDACTED#" in the name, "[REDACTED#n]" is a mark and
-		# says which of the alike names this is, and the rest is as the name had it. Two names that
-		# differ outside a key are so never recorded as one, whatever they spell
-		method : private : MaskedName(name : String) ~ String {
-			return MaskedString(name)->ReplaceAll("[REDACTED#", "[REDACTED#0#");
-		}
-
-		# the name recorded for a member whose masked name another member has taken. The number goes
-		# into each mark, which leaves the name without one. No other name is masked to this one: a
-		# name that spells a numbered mark itself is written with "#0#" in it, see MaskedName
-		function : private : Numbered(masked : String, count : Int) ~ String {
-			if(masked->Has("[REDACTED]")) {
-				return masked->ReplaceAll("[REDACTED]", "[REDACTED#{$count}]");
-			};
-			return "{$masked}#{$count}";
-		}
-
-		# a number that held a key, as the number that is recorded in its place. It stays a number,
-		# so that it never compares equal to a string, whatever the string says; a string that stood
-		# for it would be the same as that string written out. It is a zero no one writes, "-0e-"
-		# and then two digits for each character of the masked number: 15 for a key, 00 to 09 for a
-		# digit left beside one, 10 to 14 for - + . e E. A whole number that is a key is "-0e-15",
-		# shorter than any key, so masking it again leaves it alone, as a replay needs
-		method : private : MaskedNumber(written : String, taken : Bool[]) ~ String {
-			out := String->New();
-			out->Append("-0e-");
-			i := 0;
-			while(i < written->Size()) {
-				c := written->Get(i);
-				if(taken[i]) {
-					# 15, and then the sixteen digits of the mark, each as two: 20 to 35
-					end := i;
-					while(end < written->Size() & taken[end]) {
-						end += 1;
-					};
-					mark := Mark(written->SubString(i, end - i));
-					out->Append("15");
-					for(k := 10; k < 26; k += 1;) {
-						digit := mark->Get(k);
-						value := digit >= 'a' ? digit->As(Int) - 'a'->As(Int) + 10 : digit->As(Int) - '0'->As(Int);
-						out->Append((20 + value)->ToString());
-					};
-					i := end;
-				}
-				else {
-					if(c >= '0' & c <= '9') {
-						out->Append('0');
-						out->Append(c);
-					}
-					else if(c = '-') {
-						out->Append("10");
-					}
-					else if(c = '+') {
-						out->Append("11");
-					}
-					else if(c = '.') {
-						out->Append("12");
-					}
-					else if(c = 'e') {
-						out->Append("13");
-					}
-					else if(c = 'E') {
-						out->Append("14");
-					}
-					else {
-						# no number has one, but a program can make a number of any text: the character
-						# is written out in full, so that two such texts still differ
-						out->Append("19");
-						code := c->As(Int)->ToString();
-						for(pad := code->Size(); pad < 7; pad += 1;) {
-							out->Append('0');
-						};
-						out->Append(code);
-					};
-					i += 1;
-				};
-			};
-			return out;
-		}
-
-		# a string with keys masked. A key can be spelled with JSON escapes that the text does not
-		# show, in a document or in part of one, so each level of escapes is undone in turn and
-		# every key found is marked where it was written. Only those characters change: the rest
-		# stays as it was, so two texts that differ outside a key still differ
-		method : public : MaskedString(text : String) ~ String {
-			return MaskedString(text, false, Nil, Nil);
-		}
-
-		# with 'want', 'struck' is set for each character of the text that is taken out, and
-		# 'unknown' when the text was too deep to say
-		method : private : MaskedString(text : String, want : Bool, struck : Bool[], unknown : Bool[]) ~ String {
-			size := text->Size();
-			if(size = 0 | <>text->Has("\\")) {
-				spans := Taken(text);
-				if(want) {
-					for(i := 0; i < size; i += 1;) {
-						struck[i] := spans[i];
-					};
-				};
-				return Struck(text, spans);
-			};
-
-			# where in the text each character of the current level was written
-			begins := Int->New[size];
-			ends := Int->New[size];
-			for(i := 0; i < size; i += 1;) {
-				begins[i] := i;
-				ends[i] := i + 1;
-			};
-
-			# the text as written first: a key may be spelled here and run into one that needs decoding
-			marked := Taken(text);
-			found := false;
-			for(i := 0; i < size; i += 1;) {
-				found := found | marked[i];
-			};
-			plain := text;
-			work := 0;
-			while(plain->Has("\\")) {
-				next_begins := Int->New[plain->Size()];
-				next_ends := Int->New[plain->Size()];
-				next := Unescaped(plain, begins, ends, next_begins, next_ends);
-				if(next->Size() = plain->Size()) {
-					break;
-				};
-				# looking through every level costs up to the square of the length. Text far past anything
-				# real is masked whole, with its hash so that two such texts still compare as different
-				work += plain->Size();
-				if(work > 33554432) {
-					@gave_up += 1;
-					length := text->Size();
-					hash := text->HashID();
-					if(want) {
-						unknown[0] := true;
-					};
-					return "[REDACTED] {$length} {$hash}";
-				};
-				plain := next;
-				begins := next_begins;
-				ends := next_ends;
-
-				hits := Taken(plain);
-				for(i := 0; i < plain->Size(); i += 1;) {
-					if(hits[i]) {
-						found := true;
-						for(j := begins[i]; j < ends[i]; j += 1;) {
-							marked[j] := true;
-						};
-					};
-				};
-			};
-
-			if(<>found) {
-				if(want) {
-					for(i := 0; i < size; i += 1;) {
-						struck[i] := marked[i];
-					};
-				};
-				return Struck(text, marked);
-			};
-
-			# what a deeper level found may cut into a mark that the text holds: such a mark goes whole
-			at := text->Find(0, "[REDACTED");
-			while(at > -1) {
-				width := Redactor->MarkSize(text, at);
-				some := false;
-				for(i := at; i < at + width; i += 1;) {
-					some := some | marked[i];
-				};
-				if(some) {
-					for(i := at; i < at + width; i += 1;) {
-						marked[i] := true;
-					};
-				};
-				at := text->Find(at + (width > 0 ? width : 1), "[REDACTED");
-			};
-
-			out := Struck(text, marked);
-			# what a last pass takes out of the text that is left counts too. Where each
-			# character that was kept is in the new text follows from the marks' lengths
-			again := Taken(out);
-			if(want) {
-				at := 0;
-				i := 0;
-				while(i < size) {
-					if(marked[i]) {
-						while(i < size & marked[i]) {
-							struck[i] := true;
-							i += 1;
-						};
-						at += 27;
-					}
-					else {
-						struck[i] := again[at];
-						at += 1;
-						i += 1;
-					};
-				};
-			};
-			return Struck(out, again);
-		}
-
-		# text with one level of JSON's escapes undone, and for each character left, where it was
-		# written
-		function : private : Unescaped(text : String, begins : Int[], ends : Int[], out_begins : Int[], out_ends : Int[]) ~ String {
-			out := String->New();
-			size := text->Size();
-			for(i := 0; i < size; i += 1;) {
-				written := i;
-				c := text->Get(i);
-				next := i + 1 < size ? text->Get(i + 1) : ' ';
-				had := out->Size();
-				if(c <> '\\') {
-					out->Append(c);
-				}
-				else if(next = '"' | next = '\\' | next = '/') {
-					out->Append(next);
-					i += 1;
-				}
-				else if(next = 'n' | next = 'r' | next = 't' | next = 'b' | next = 'f') {
-					out->Append(Control(next));
-					i += 1;
-				}
-				else {
-					code := next = 'u' & i + 5 < size ? Hex(text->SubString(i + 2, 4)) : -1;
-					if(code < 0) {
-						out->Append(c);
-					}
-					else {
-						i += 5;
-						# a pair of escapes can spell one character past U+FFFF
-						if(code >= 0xD800 & code <= 0xDBFF & i + 6 < size) {
-							if(text->Get(i + 1) = '\\' & text->Get(i + 2) = 'u') {
-								low := Hex(text->SubString(i + 3, 4));
-								if(low >= 0xDC00 & low <= 0xDFFF) {
-									code := 0x10000 + ((code - 0xD800) * 0x400) + (low - 0xDC00);
-									i += 6;
-								};
-							};
-						};
-						if(code >= 0xD800 & code <= 0xDFFF) {
-							code := 0xFFFD;
-						};
-						out->Append(code->As(Char));
-					};
-				};
-				for(j := had; j < out->Size(); j += 1;) {
-					out_begins[j] := begins[written];
-					out_ends[j] := ends[i];
-				};
-			};
-			return out;
-		}
-
-		# the character a one-letter escape stands for
-		function : private : Control(letter : Char) ~ Char {
-			if(letter = 'n') {
-				return '\n';
-			};
-			if(letter = 'r') {
-				return '\r';
-			};
-			if(letter = 't') {
-				return '\t';
-			};
-			return letter = 'b' ? 8->As(Char) : 12->As(Char);
-		}
-
-		# the value of hexadecimal digits, or -1
-		function : private : Hex(digits : String) ~ Int {
-			value := 0;
-			for(i := 0; i < digits->Size(); i += 1;) {
-				d := digits->Get(i);
-				if(d >= '0' & d <= '9') {
-					value := value * 16 + (d->As(Int) - '0'->As(Int));
-				}
-				else if(d >= 'a' & d <= 'f') {
-					value := value * 16 + (d->As(Int) - 'a'->As(Int) + 10);
-				}
-				else if(d >= 'A' & d <= 'F') {
-					value := value * 16 + (d->As(Int) - 'A'->As(Int) + 10);
-				}
-				else {
-					return -1;
-				};
-			};
-			return value;
-		}
-
-		# the text of a value with keys masked, or Nil for none
-		method : public : MaskedText(elem : JsonElement) ~ String {
-			return elem = Nil ? Nil : Masked(elem)->ToString();
-		}
-
-		# the same, of a value that may hold numbers this tape handed back
-		method : Told(elem : JsonElement) ~ String {
-			return elem = Nil ? Nil : Scrubbed(Masked(elem, false, @handed)->ToString());
-		}
-
-		# the system prompt and the tools of a request, as one string to compare
-		# masked text, looked through once more for a key that only shows in it as a whole. Every
-		# string, name and number in it is masked already, so a key found now reaches across them,
-		# or is one that spells what masking itself writes: what it takes out could make two
-		# different texts one, so the run is not one to replay
-		method : private : Scrubbed(text : String) ~ String {
-			scrubbed := Struck(text, Taken(text));
-			if(<>scrubbed->Equals(text)) {
-				@gave_up += 1;
-			};
-			return scrubbed;
-		}
-
-		method : Head(conversation : AiConversation, tools : Vector<AgentTool>) ~ String {
-			head := AgentJs->Object();
-			# left out when unset: a provider is sent an empty system prompt, and no unset one
-			system := conversation->GetSystem();
-			if(system <> Nil) {
-				head->Insert("system", system);
-			};
-
-			list := AgentJs->Array();
-			if(tools <> Nil) {
-				each(i : tools) {
-					tool := tools->Get(i);
-					item := AgentJs->Object();
-					item->Insert("name", tool->GetName());
-					description := tool->GetDescription();
-					if(description <> Nil) {
-						item->Insert("description", description);
-					};
-					if(tool->GetSchema() <> Nil) {
-						item->Insert("schema", Told(tool->GetSchema()));
-					};
-					list->Add(item);
-				};
-			};
-			head->Insert("tools", list);
-			return Scrubbed(Masked(head)->ToString());
-		}
-
-		# one message of the conversation, as one string to compare
-		method : Describe(entry : AiMessage) ~ String {
-			item := AgentJs->Object();
-			item->Insert("role", entry->GetRole());
-			item->Insert("text", entry->GetText());
-
-			calls := entry->GetToolCalls();
-			if(calls <> Nil & calls->Size() > 0) {
-				list := AgentJs->Array();
-				each(i : calls) {
-					call := calls->Get(i);
-					one := AgentJs->Object();
-					if(call->GetId() <> Nil) {
-						one->Insert("id", call->GetId());
-					};
-					if(call->GetName() <> Nil) {
-						one->Insert("name", call->GetName());
-					};
-					if(call->GetArguments() <> Nil) {
-						one->Insert("arguments", Told(call->GetArguments()));
-					};
-					list->Add(one);
-				};
-				item->Insert("calls", list);
-			};
-
-			if(entry->GetCallId() <> Nil) {
-				item->Insert("call_id", entry->GetCallId());
-			};
-			if(entry->GetToolName() <> Nil) {
-				item->Insert("tool", entry->GetToolName());
-			};
-			if(entry->IsError()) {
-				item->Insert("error", true);
-			};
-			# the provider's own form of a reply is sent back to it, so it is part of the request
-			if(entry->GetRaw() <> Nil) {
-				item->Insert("raw", Told(entry->GetRaw()));
-				# whose form it is decides whether it is sent
-				if(entry->GetProvider() <> Nil) {
-					item->Insert("provider", entry->GetProvider());
-				};
-			};
-			return Scrubbed(Masked(item)->ToString());
-		}
-
-		# the conversation now, and how many of its messages the last model call already had
-		method : Messages(conversation : AiConversation, same : Int[]) ~ Vector<String> {
-			entries := conversation->GetEntries();
-			messages := Vector->New()<String>;
-			same[0] := 0;
-			agreeing := true;
-			each(i : entries) {
-				message := Describe(entries->Get(i));
-				messages->AddBack(message);
-				if(agreeing & i < @seen->Size() & message->Equals(@seen->Get(i))) {
-					same[0] += 1;
-				}
-				else {
-					agreeing := false;
-				};
-			};
-			return messages;
-		}
-
-		# the request as it is about to be sent. The backend is handed the conversation and the tools
-		# themselves, so they are read before it can change them
-		#~
-		@hidden
-		~#
-		method : public : Sent(conversation : AiConversation, tools : Vector<AgentTool>) ~ Nil {
-			if(@held | Thread->GetCurrentId() <> @owner) {
-				return;
-			};
-
-			@sent_same := Int->New[1];
-			@sent := Messages(conversation, @sent_same);
-			@sent_head := Head(conversation, tools);
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String) ~ Nil {
-			RecordModel(reply, provider, failure, halt, why, 0);
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int) ~ Nil {
-			RecordModel(reply, provider, failure, halt, why, http_retries, false);
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int, refused : Bool) ~ Nil {
-			if(@held | Thread->GetCurrentId() <> @owner) {
-				return;
-			};
-
-			event := AgentJs->Object();
-			event->Insert("event", "model");
-			if(@head = Nil | <>@sent_head->Equals(@head)) {
-				event->Insert("head", @sent_head);
-				@head := @sent_head;
-			};
-			if(@settings <> Nil) {
-				event->Insert("settings", @settings);
-			};
-			event->Insert("from", @sent_same[0]);
-			added := AgentJs->Array();
-			for(i := @sent_same[0]; i < @sent->Size(); i += 1;) {
-				added->Add(@sent->Get(i));
-			};
-			event->Insert("added", added);
-			@seen := @sent;
-
-			if(reply <> Nil) {
-				event->Insert("text", reply->GetText());
-				# the replayed turn is tagged as this one was, whatever backend replays it
-				event->Insert("provider", provider);
-				if(reply->HasToolCalls()) {
-					list := AgentJs->Array();
-					calls := reply->GetToolCalls();
-					each(i : calls) {
-						call := calls->Get(i);
-						one := AgentJs->Object();
-						if(call->GetId() <> Nil) {
-							one->Insert("id", call->GetId());
-						};
-						if(call->GetName() <> Nil) {
-							one->Insert("name", call->GetName());
-						};
-						if(call->GetArguments() <> Nil) {
-							one->Insert("arguments", Told(call->GetArguments()));
-							# Gemini and Anthropic hand out a piece of the raw reply as the arguments
-							node := NodeIndex(reply->GetRaw(), call->GetArguments());
-							if(node > -1) {
-								one->Insert("raw_node", node);
-							};
-							for(j := 0; j < i; j += 1;) {
-								if(calls->Get(j)->GetArguments() = call->GetArguments()) {
-									one->Insert("same_as", j);
-									j := i;
-								};
-							};
-						};
-						list->Add(one);
-					};
-					event->Insert("calls", list);
-				};
-				if(reply->GetStopReason() <> Nil) {
-					event->Insert("stop", reply->GetStopReason());
-				};
-				event->Insert("input_tokens", reply->GetInputTokens());
-				event->Insert("output_tokens", reply->GetOutputTokens());
-				if(reply->GetRaw() <> Nil) {
-					event->Insert("raw", Told(reply->GetRaw()));
-				};
-			}
-			else {
-				failure := failure ?? "the backend returned no reply";
-				event->Insert("failure", failure);
-				# written only for a call the provider refused, so every other event is what it was
-				if(refused) {
-					event->Insert("refused", true);
-				};
-			};
-
-			# left out when there were none, as in a tape from before they were counted
-			if(http_retries > 0) {
-				event->Insert("http_retries", http_retries);
-			};
-			if(halt <> Nil) {
-				event->Insert("halt", halt);
-			};
-			if(why <> Nil) {
-				event->Insert("why", why);
-			};
-			Add(event);
-		}
-
-		# the parts of a JSON value, itself first, in an order a reparse keeps
-		function : Nodes(elem : JsonElement, nodes : Vector<JsonElement>) ~ Nil {
-			if(elem = Nil) {
-				return;
-			};
-
-			nodes->AddBack(elem);
-			if(AgentJs->IsObject(elem)) {
-				names := elem->GetNames();
-				each(i : names) {
-					Nodes(elem->Get(names->Get(i)), nodes);
-				};
-			}
-			else if(AgentJs->IsArray(elem)) {
-				for(i := 0; i < elem->Size(); i += 1;) {
-					Nodes(elem->Get(i), nodes);
-				};
-			};
-		}
-
-		# where in a value one of its parts is, or -1 when it is no part of it
-		function : private : NodeIndex(elem : JsonElement, part : JsonElement) ~ Int {
-			nodes := Vector->New()<JsonElement>;
-			Nodes(elem, nodes);
-			each(i : nodes) {
-				if(nodes->Get(i) = part) {
-					return i;
-				};
-			};
-			return -1;
-		}
-
-		# whether text is one of the ways a tool call can end
-		function : private : IsStatus(status : String) ~ Bool {
-			if(status = Nil) {
-				return false;
-			};
-
-			known := ["ok", "error", "unknown", "denied", "invalid", "refused", "skipped", "timeout", "cancelled"];
-			each(i : known) {
-				if(status->Equals(known[i])) {
-					return true;
-				};
-			};
-			return false;
-		}
-
-		# whether a model event holds what a replay reads from it, so that a damaged one is not filled in
-		method : WellFormed(event : JsonElement) ~ Bool {
-			added := AgentJs->Child(event, "added");
-			for(i := 0; i < added->Size(); i += 1;) {
-				if(<>IsString(added->Get(i))) {
-					return false;
-				};
-			};
-
-			if(<>IsWhole(AgentJs->Child(event, "from")) | <>IsOptional(event, "halt") | <>IsOptional(event, "why")) {
-				return false;
-			};
-
-			http_retries := AgentJs->Child(event, "http_retries");
-			if(http_retries <> Nil) {
-				if(<>IsWhole(http_retries)) {
-					return false;
-				};
-				if(http_retries->GetInt() < 0 | http_retries->GetInt() > MostRetries()) {
-					return false;
-				};
-			};
-
-			failure := AgentJs->Child(event, "failure");
-			if(failure <> Nil) {
-				return IsString(failure);
-			};
-
-			if(<>IsString(AgentJs->Child(event, "text")) | <>IsString(AgentJs->Child(event, "provider")) |
-					<>IsCount(AgentJs->Child(event, "input_tokens")) | <>IsCount(AgentJs->Child(event, "output_tokens"))) {
-				return false;
-			};
-
-			stop := AgentJs->Child(event, "stop");
-			if(stop <> Nil & <>IsString(stop)) {
-				return false;
-			};
-
-			raw := AgentJs->Child(event, "raw");
-			if(raw <> Nil & <>IsJson(raw)) {
-				return false;
-			};
-
-			calls := AgentJs->Child(event, "calls");
-			if(calls <> Nil) {
-				if(<>AgentJs->IsArray(calls)) {
-					return false;
-				};
-				nodes : Vector<JsonElement>;
-				for(i := 0; i < calls->Size(); i += 1;) {
-					one := calls->Get(i);
-					id := AgentJs->Child(one, "id");
-					name := AgentJs->Child(one, "name");
-					if((id <> Nil & <>IsString(id)) | (name <> Nil & <>IsString(name))) {
-						return false;
-					};
-
-					arguments := AgentJs->Child(one, "arguments");
-					if(arguments <> Nil & <>IsJson(arguments)) {
-						return false;
-					};
-
-					shares := ["raw_node", "same_as"];
-					each(j : shares) {
-						part := AgentJs->Child(one, shares[j]);
-						if(part <> Nil) {
-							if(part->GetType() <> JsonElement->JsonType->NUMBER) {
-								return false;
-							};
-							if(<>IsCount(part)) {
-								return false;
-							};
-							# a shared call is an earlier one, a raw part one the raw reply has
-							limit := i;
-							if(j = 0) {
-								if(nodes = Nil) {
-									nodes := Vector->New()<JsonElement>;
-									if(raw <> Nil) {
-										Nodes(JsonParser->TextToElement(raw->GetString()), nodes);
-									};
-								};
-								limit := nodes->Size();
-							};
-							if(part->GetInt() >= limit) {
-								return false;
-							};
-						};
-					};
-				};
-			};
-			return true;
-		}
-
-		# a number with no fraction or exponent, as the recorder writes every count
-		function : IsWhole(elem : JsonElement) ~ Bool {
-			if(elem = Nil | elem->GetType() <> JsonElement->JsonType->NUMBER) {
-				return false;
-			};
-
-			# written back as an Int it is the same text: no fraction, no exponent, and in range
-			number := elem->GetInt();
-			return number->ToString()->Equals(elem->ToString());
-		}
-
-		function : IsCount(elem : JsonElement) ~ Bool {
-			return IsWhole(elem) & elem->GetInt() >= 0;
-		}
-
-		# a member that may be left out, and is a string when it is there
-		function : IsPaths(paths : JsonElement) ~ Bool {
-			if(paths = Nil) {
-				return true;
-			};
-			if(paths->GetType() <> JsonElement->JsonType->ARRAY) {
-				return false;
-			};
-			for(i := 0; i < paths->Size(); i += 1;) {
-				entry := paths->Get(i);
-				if(entry->GetType() <> JsonElement->JsonType->OBJECT) {
-					return false;
-				};
-				if(<>entry->Has("at") | <>entry->Has("was")) {
-					return false;
-				};
-				if(<>IsJson(entry->Get("was"))) {
-					return false;
-				};
-				steps := entry->Get("at");
-				if(steps->GetType() <> JsonElement->JsonType->ARRAY) {
-					return false;
-				};
-				for(j := 0; j < steps->Size(); j += 1;) {
-					if(steps->Get(j)->GetType() <> JsonElement->JsonType->STRING) {
-						return false;
-					};
-				};
-			};
-			return true;
-		}
-
-		function : IsOptional(event : JsonElement, name : String) ~ Bool {
-			elem := AgentJs->Child(event, name);
-			return elem = Nil | IsString(elem);
-		}
-
-		# recorded arguments: a string that holds JSON, or an empty one for none
-		function : IsArguments(elem : JsonElement) ~ Bool {
-			if(IsString(elem) & elem->GetString()->Size() = 0) {
-				return true;
-			};
-			return IsJson(elem);
-		}
-
-		# a member that is left out, or is true
-		function : IsFlag(event : JsonElement, name : String) ~ Bool {
-			elem := AgentJs->Child(event, name);
-			return elem = Nil | elem->GetType() = JsonElement->JsonType->TRUE;
-		}
-
-		# a string that holds JSON
-		function : IsJson(elem : JsonElement) ~ Bool {
-			return IsString(elem) & JsonParser->TextToElement(elem->GetString()) <> Nil;
-		}
-
-		function : IsString(elem : JsonElement) ~ Bool {
-			return elem <> Nil & elem->GetType() = JsonElement->JsonType->STRING;
-		}
-
-		# the recorded answer to this request: the event, or Nil with the mismatch set
-		#~
-		Gets the most HTTP retries one model call is taken to have made: the backends here make three at most
-		@hidden
-		~#
-		function : MostRetries() ~ Int {
-			return 1000000;
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : NextModel(conversation : AiConversation, tools : Vector<AgentTool>) ~ JsonElement {
-			@asked += 1;
-			call := @asked;
-			event := Take("model", "the agent asks the model (call {$call})");
-			if(event = Nil) {
-				return Nil;
-			};
-
-			head := AgentJs->Text(event, "head");
-			if(head <> Nil) {
-				@head := head;
-			};
-			if(@head = Nil | <>Head(conversation, tools)->Equals(@head)) {
-				Fail("model call {$call}: the system prompt or the tools differ from the recording");
-				return Nil;
-			};
-
-			same := AgentJs->IntOf(event, "from");
-			added := AgentJs->Child(event, "added");
-			if(<>AgentJs->IsArray(added) | same < 0 | same > @seen->Size() | <>WellFormed(event)) {
-				Fail("model call {$call}: the recording is damaged");
-				return Nil;
-			};
-			if(<>@loose) {
-				recorded := AgentJs->Text(event, "settings") ?? "none";
-				now := @settings ?? "none";
-				unnamed := @settings_alone & <>event->Has("settings");
-				if(<>unnamed & <>SameSettings(recorded, now)) {
-					# a tape of an earlier build may hold an address as it was given
-					recorded := Web.HTTP.WebCommon->MaskedUrls(recorded, Nil);
-					Fail("model call {$call}: the model or its settings differ from the recording; recorded {$recorded}, now {$now}");
-					return Nil;
-				};
-			};
-
-			expected := Vector->New()<String>;
-			for(i := 0; i < same; i += 1;) {
-				expected->AddBack(@seen->Get(i));
-			};
-			for(i := 0; i < added->Size(); i += 1;) {
-				expected->AddBack(AgentJs->Text(added->Get(i)));
-			};
-
-			unused := Int->New[1];
-			messages := Messages(conversation, unused);
-			count := messages->Size();
-			recorded := expected->Size();
-			for(i := 0; i < count & i < recorded; i += 1;) {
-				if(<>messages->Get(i)->Equals(expected->Get(i))) {
-					number := i + 1;
-					now := messages->Get(i)->Truncate(300, "...");
-					was := expected->Get(i)->Truncate(300, "...");
-					Fail("model call {$call}: message {$number} differs; recorded {$was}, now {$now}");
-					return Nil;
-				};
-			};
-
-			if(count <> recorded) {
-				Fail("model call {$call}: the conversation has {$count} messages, the recording {$recorded}");
-				return Nil;
-			};
-			@seen := messages;
-			return event;
-		}
-
-		# whether the backend asks as it did. A tape from before the OpenAI backend said its reasoning effort
-		# has no such member, and no record of what the effort was: it replays whatever the effort is now.
-		# A tape recorded since always has the member, null for no effort
-		method : SameSettings(recorded : String, now : String) ~ Bool {
-			if(recorded->Equals(now)) {
-				return true;
-			};
-			# a tape of an earlier build holds the address as it was given; now it is written with its secrets struck.
-			# What follows goes by the struck one, so a tape that is early in both ways replays
-			recorded := Web.HTTP.WebCommon->MaskedUrls(recorded, Nil);
-			if(recorded->Equals(now)) {
-				return true;
-			};
-
-			was := JsonParser->TextToElement(recorded);
-			current := JsonParser->TextToElement(now);
-			if(<>AgentJs->IsObject(was) | <>AgentJs->IsObject(current)) {
-				return false;
-			};
-			if(<>AgentJs->Same(AgentJs->Text(was, "provider"), "openai") | was->Has("reasoning_effort")) {
-				return false;
-			};
-
-			rest := AgentJs->Object();
-			names := current->GetNames();
-			each(i : names) {
-				name := names->Get(i);
-				if(<>name->Equals("reasoning_effort")) {
-					rest->Insert(name, current->Get(name));
-				};
-			};
-			return rest->ToString()->Equals(was->ToString());
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : RecordTool(name : String, given : String, arguments : JsonElement, outcome : AgentToolResult, before : String, after : String, why : String, ran : Bool, halted : Bool, replaced : Bool, swapped : JsonElement, first : JsonElement) ~ Nil {
-			if(@held | Thread->GetCurrentId() <> @owner) {
-				return;
-			};
-
-			event := AgentJs->Object();
-			event->Insert("event", "tool");
-			if(name <> Nil) {
-				event->Insert("name", name);
-			};
-			asked := given->Size() = 0 ? "" : MaskedArguments(JsonParser->TextToElement(given));
-			event->Insert("arguments", asked);
-			# what the tool or its approver made of them, which the conversation then holds
-			now := MaskedArguments(arguments);
-			swaps := 0;
-			if(swapped <> Nil) {
-				swaps := swapped->Size();
-			};
-			# a swap may leave the arguments reading as they did, and code holding the old one not
-			if(<>now->Equals(asked) | swaps > 0) {
-				event->Insert("changed", now);
-			};
-			if(swaps > 0) {
-				entries := AgentJs->Array();
-				for(i := 0; i < swaps; i += 1;) {
-					entries->Add(MaskedSwap(swapped->Get(i)));
-				};
-				event->Insert("swapped", entries);
-			};
-			event->Insert("content", outcome->GetContent() ?? "");
-			event->Insert("status", outcome->GetStatus());
-			event->Insert("millis", outcome->GetMillis());
-			if(ran) {
-				event->Insert("ran", true);
-			};
-			if(halted) {
-				event->Insert("halted", true);
-			};
-			if(replaced) {
-				event->Insert("replaced", true);
-				# the object the call had first may be part of the reply's raw JSON, and whoever
-				# gave the call another may have written into it before: how it was left
-				if(first <> Nil) {
-					stood := MaskedArguments(first);
-					if(<>stood->Equals(asked)) {
-						event->Insert("left", stood);
-					};
-				};
-			};
-			if(before <> Nil) {
-				event->Insert("halt_before", before);
-			};
-			if(after <> Nil) {
-				event->Insert("halt", after);
-			};
-			if(why <> Nil) {
-				event->Insert("why", why);
-			};
-			Add(event);
-		}
-
-		# the recorded result of this call: the event, or Nil with the mismatch set
-		#~
-		@hidden
-		~#
-		method : public : NextTool(name : String, arguments : JsonElement) ~ JsonElement {
-			event := Take("tool", "the agent calls the tool '{$name}'");
-			if(event = Nil) {
-				return Nil;
-			};
-
-			changed := AgentJs->Child(event, "changed");
-			if(<>IsPaths(AgentJs->Child(event, "swapped"))) {
-				Fail("the recording of the tool '{$name}' is damaged");
-				return Nil;
-			};
-			named := AgentJs->Child(event, "name");
-			if((named <> Nil & <>IsString(named)) | <>IsString(AgentJs->Child(event, "arguments")) |
-					<>IsString(AgentJs->Child(event, "content")) | <>IsString(AgentJs->Child(event, "status")) |
-					<>IsWhole(AgentJs->Child(event, "millis")) | (changed <> Nil & <>IsArguments(changed)) |
-					(event->Has("left") & (<>IsJson(event->Get("left")) | <>event->Has("replaced"))) |
-					<>IsOptional(event, "halt_before") | <>IsOptional(event, "halt") | <>IsOptional(event, "why") |
-					<>IsFlag(event, "ran") | <>IsFlag(event, "halted") | <>IsFlag(event, "replaced") |
-					<>IsStatus(AgentJs->Text(event, "status"))) {
-				Fail("the recording of the tool '{$name}' is damaged");
-				return Nil;
-			};
-
-			recorded := AgentJs->Text(event, "name");
-			same := recorded = Nil & name = Nil;
-			if(<>same & name <> Nil) {
-				same := AgentJs->Same(recorded, MaskedString(Embedded(name, false)));
-			};
-			if(<>same) {
-				Fail("the agent calls the tool '{$name}' where the recording calls '{$recorded}'");
-				return Nil;
-			};
-
-			given := AgentJs->Text(event, "arguments");
-			now := MaskedArguments(arguments);
-			if(<>AgentJs->Same(given, now)) {
-				Fail("the tool '{$name}' is called with {$now}, recorded {$given}");
-				return Nil;
-			};
-			return event;
-		}
-
-		# a call that ended otherwise than recorded, such as one a step limit now skips
-		#~
-		@hidden
-		~#
-		method : public : CheckOutcome(event : JsonElement, outcome : AgentToolResult) ~ Nil {
-			name := outcome->GetToolName();
-			recorded := AgentJs->Text(event, "status");
-			status := outcome->GetStatus();
-			if(<>AgentJs->Same(recorded, status)) {
-				Fail("the call of '{$name}' ends as '{$status}', recorded '{$recorded}'");
-			}
-			else if(<>AgentJs->Same(AgentJs->Text(event, "content"), MaskedString(Embedded(outcome->GetContent() ?? "", false)))) {
-				Fail("the result of '{$name}' differs from the recording");
-			};
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : RecordEnd(stop : String, why : String, model_calls : Int, tool_calls : Int) ~ Nil {
-			if(@held | Thread->GetCurrentId() <> @owner) {
-				return;
-			};
-
-			event := AgentJs->Object();
-			event->Insert("event", "end");
-			event->Insert("stop", stop);
-			if(why <> Nil) {
-				event->Insert("why", why);
-			};
-			event->Insert("model_calls", model_calls);
-			event->Insert("tool_calls", tool_calls);
-			Add(event);
-		}
-
-		#~
-		@hidden
-		~#
-		# a swap as the tape holds it: the names on the way masked as they are in the arguments, and the
-		# old value masked knowing whether it sat under a header's name
-		method : private : MaskedSwap(swap : JsonElement) ~ JsonElement {
-			steps := swap->Get("at");
-			names := AgentJs->Array();
-			header := false;
-			for(i := 0; i < steps->Size(); i += 1;) {
-				step := steps->Get(i)->GetString();
-				# an item of an array keeps the name the array has
-				if(<>IsIndex(step)) {
-					header := header | IsHeaderName(step);
-				};
-				names->Add(MaskedName(step));
-			};
-
-			entry := AgentJs->Object();
-			entry->Insert("at", names);
-			entry->Insert("was", MaskedString(Scrubbed(Masked(swap->Get("was"), header, @handed)->ToString())));
-			return entry;
-		}
-
-		method : public : MaskedArguments(arguments : JsonElement) ~ String {
-			if(arguments = Nil) {
-				return "";
-			};
-			return MaskedString(Told(arguments) ?? "null");
-		}
-
-		# how often a text was too deeply escaped to mask
-		#~
-		@hidden
-		~#
-		method : public : GaveUp() ~ Int {
-			return @gave_up;
-		}
-
-		# marks the run's end with why it cannot be replayed
-		#~
-		@hidden
-		~#
-		method : public : RecordUnreplayable(why : String) ~ Nil {
-			if(@held | Thread->GetCurrentId() <> @owner | @events->Size() = 0) {
-				return;
-			};
-
-			event := JsonParser->TextToElement(@events->Get(@events->Size() - 1));
-			kind := AgentJs->Text(event, "event");
-			if(AgentJs->Same(kind, "end") | AgentJs->Same(kind, "value")) {
-				event->Insert(why, true);
-				@events->RemoveBack();
-				@events->AddBack(event->ToString());
-			};
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : RecordRefused(reason : String) ~ Nil {
-			event := AgentJs->Object();
-			event->Insert("event", "refused");
-			event->Insert("stop", reason);
-			Add(event);
-		}
-
-		# the stop reason of a refused run, or Nil with the mismatch set
-		#~
-		@hidden
-		~#
-		method : public : NextRefused() ~ String {
-			event := Take("refused", "a run is refused");
-			if(event = Nil) {
-				return Nil;
-			};
-
-			reason := AgentJs->Text(event, "stop");
-			if(reason <> Nil) {
-				known := ["cancelled", "deadline", "budget_steps", "budget_tokens", "budget_tool_calls"];
-				each(i : known) {
-					if(reason->Equals(known[i])) {
-						return reason;
-					};
-				};
-			};
-
-			Fail("the recording of a refused run is damaged");
-			return Nil;
-		}
-
-		# why the run that ends next was cancelled
-		#~
-		@hidden
-		~#
-		method : public : PeekWhy() ~ String {
-			if(<>AgentJs->Same(PeekKind(), "end")) {
-				return Nil;
-			};
-			return AgentJs->Text(JsonParser->TextToElement(@events->Get(@next)), "why");
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : NextEnd(stop : String, model_calls : Int, tool_calls : Int) ~ Nil {
-			event := Take("end", "the run ends ({$stop})");
-			if(event <> Nil) {
-				recorded := AgentJs->Text(event, "stop");
-				if(<>IsString(AgentJs->Child(event, "stop")) | <>IsOptional(event, "why") |
-						<>IsWhole(AgentJs->Child(event, "model_calls")) | <>IsWhole(AgentJs->Child(event, "tool_calls")) |
-						<>IsFlag(event, "edited") | <>IsFlag(event, "deep") | <>IsFlag(event, "elsewhere")) {
-					Fail("the recording of the run's end is damaged");
-				}
-				else if(event->Has("deep")) {
-					Fail("a text of this run was escaped too many times over to mask, or masks to what another text does, so it can't be replayed");
-				}
-				else if(event->Has("elsewhere")) {
-					Fail("a tool or an approver changed the arguments of another call when this run was recorded, so it can't be replayed");
-				}
-				else if(event->Has("edited")) {
-					Fail("a trace sink changed a tool call's arguments when this run was recorded, so it can't be replayed");
-				}
-				else if(<>AgentJs->Same(recorded, stop)) {
-					Fail("the run ends with '{$stop}', recorded '{$recorded}'");
-				}
-				else if(AgentJs->IntOf(event, "model_calls") <> model_calls | AgentJs->IntOf(event, "tool_calls") <> tool_calls) {
-					models := AgentJs->IntOf(event, "model_calls");
-					tools := AgentJs->IntOf(event, "tool_calls");
-					Fail("the run made {$model_calls} model and {$tool_calls} tool calls, recorded {$models} and {$tools}");
-				};
-			};
 		}
 	}
 

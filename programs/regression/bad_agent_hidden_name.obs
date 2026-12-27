@@ -9,7 +9,7 @@ use API.Agent, API.AI;
 
 agent Helper {
 	instructions : "Be brief.";
-	backend : ScriptedModel->New(Nil)->Add(AiReply->Say("{$agent$i}"));
+	model : ScriptedModel->New(Nil)->Add(AiReply->Say("{$agent$i}"));
 	deny : "{$agent$i}";
 }
 

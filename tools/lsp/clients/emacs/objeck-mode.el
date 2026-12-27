@@ -111,7 +111,7 @@
       (objeck--prompt-hole-matcher (0 font-lock-variable-name-face t))
       ("^[ \t]*\\(agent\\)[ \t]+\\([A-Za-z_][A-Za-z0-9_]*\\)[ \t]*[({]"
        (1 font-lock-keyword-face) (2 font-lock-type-face))
-      (,(objeck--agent-matcher "\\<\\(backend\\|instructions\\|tools\\|mcp\\|allow\\|deny\\|trace\\)[ \t]*:\\(?:[^=]\\|$\\)")
+      (,(objeck--agent-matcher "\\<\\(model\\|instructions\\|tools\\|mcp\\|allow\\|deny\\|trace\\)[ \t]*:\\(?:[^=]\\|$\\)")
        (1 font-lock-keyword-face))
       (,(objeck--agent-matcher "\\<\\(budget\\)[ \t]*{") (1 font-lock-keyword-face))
       (,(objeck--agent-matcher "\\<\\(steps\\|tokens\\|tool_calls\\|model_calls\\|wall_ms\\|model_call_ms\\|cost\\)[ \t]*:\\(?:[^=]\\|$\\)")

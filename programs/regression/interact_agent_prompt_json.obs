@@ -41,7 +41,7 @@ class Desk {
 }
 
 agent Forecaster(script : Vector<AiReply>, region : String, words : Int) {
-	backend : ScriptedModel->New(script);
+	model : ScriptedModel->New(script);
 	instructions : prompt "You forecast for {region} in at most {words : Int} words."->ToString();
 	tools : Desk;
 	budget { steps : 6; tool_calls : 4; }

@@ -21,9 +21,9 @@ import sys
 
 EXE = ".exe" if os.name == "nt" else ""
 NOISE = ['{', '}', '{{', '}}', '"', "'", ':', ';', ',', '(', ')', '[', ']', '<', '>', '$', '{$', '@', '\\', '\n', '\t', ' ', '~', '->', ':=', '#', '#~', '~#', '.', '?']
-WORDS = ['prompt', 'agent', 'backend', 'instructions', 'tools', 'mcp', 'allow', 'deny', 'budget', 'trace', 'steps', 'tokens', 'cost',
+WORDS = ['prompt', 'agent', 'model', 'instructions', 'tools', 'mcp', 'allow', 'deny', 'budget', 'trace', 'steps', 'tokens', 'cost',
          'class', 'function', 'method', 'return', 'String', 'Int', 'Float', 'Nil', 'use', 'bundle', 'if', 'each', 'New']
-INSERTS = ['prompt "', 'prompt "{', 'prompt "{x : ', '{name}', '{name : Int}', 'agent A {', 'agent A(', 'budget {', 'backend : ', 'tools : A, ', ' : Int}', '";']
+INSERTS = ['prompt "', 'prompt "{', 'prompt "{x : ', '{name}', '{name : Int}', 'agent A {', 'agent A(', 'budget {', 'model : ', 'tools : A, ', ' : Int}', '";']
 
 
 def mutate(text, rng):

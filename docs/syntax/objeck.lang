@@ -128,7 +128,7 @@
                     <match>\bmatch(?=\s+[A-Za-z_@])</match>
                 </context>
 
-                <!-- agent Name(...) { backend : ...; budget { steps : 8; } }: 'agent' only at the start of a declaration, the
+                <!-- agent Name(...) { model : ...; budget { steps : 8; } }: 'agent' only at the start of a declaration, the
                      setting names only inside its braces -->
                 <context id="agent-decl">
                     <start>^\s*(agent)(?=\s+[A-Za-z_][A-Za-z0-9_]*\s*[({])</start>
@@ -140,7 +140,7 @@
                             <end>\}</end>
                             <include>
                                 <context id="agent-setting" style-ref="keyword">
-                                    <match>\b(?:backend|instructions|tools|mcp|allow|deny|trace)\b(?=\s*:(?!=))</match>
+                                    <match>\b(?:model|instructions|tools|mcp|allow|deny|trace)\b(?=\s*:(?!=))</match>
                                 </context>
                                 <context id="agent-budget" style-ref="keyword">
                                     <match>\bbudget\b(?=\s*\{)</match>

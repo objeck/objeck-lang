@@ -129,7 +129,7 @@
         <DetectChar attribute="String" context="Multiline String" char="`"/>
       </context>
 
-      <!-- agent Name(...) { backend : ...; budget { steps : 8; } }: the setting names are words only inside the braces -->
+      <!-- agent Name(...) { model : ...; budget { steps : 8; } }: the setting names are words only inside the braces -->
       <context attribute="Normal Text" lineEndContext="#stay" name="AgentHead">
         <DetectChar attribute="Symbol" context="#pop!AgentBody" char="{" beginRegion="Brace1" />
         <IncludeRules context="normal" />
@@ -137,7 +137,7 @@
       <context attribute="Normal Text" lineEndContext="#stay" name="AgentBody">
         <DetectChar attribute="Symbol" context="AgentBody" char="{" beginRegion="Brace1" />
         <DetectChar attribute="Symbol" context="#pop" char="}" endRegion="Brace1" />
-        <RegExpr attribute="Keyword" context="#stay" String="(?:backend|instructions|tools|mcp|allow|deny|trace)(?=\s*:(?!=))" />
+        <RegExpr attribute="Keyword" context="#stay" String="(?:model|instructions|tools|mcp|allow|deny|trace)(?=\s*:(?!=))" />
         <RegExpr attribute="Keyword" context="#stay" String="budget(?=\s*\{)" />
         <RegExpr attribute="Agent Limit" context="#stay" String="(?:steps|tokens|tool_calls|model_calls|wall_ms|model_call_ms|cost)(?=\s*:(?!=))" />
         <IncludeRules context="normal" />

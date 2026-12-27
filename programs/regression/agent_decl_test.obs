@@ -1,6 +1,6 @@
 # EXTRA_LIBS: mcp,agent,ai_api,mcp_agent,llm_util,regex,net,net_server,cipher,misc
 #~
-Agent declarations (docs/design/AGENT_SYNTAX.md, section 3): 'agent Name(...) { backend : ...; ... }'
+Agent declarations (docs/design/AGENT_SYNTAX.md, section 3): 'agent Name(...) { model : ...; ... }'
 against a scripted model, so no key and no network. Every check compares against what the
 agent built by the declaration must do: which tools the model is offered and in which order,
 what a tool call returns, which calls are denied, what the budget stops, what the trace holds,
@@ -13,7 +13,7 @@ use API.MCP, API.Agent, API.AI, API.LlmUtil, Data.JSON, Collection;
 
 # declared before the classes it names: the order of declarations in a file does not matter
 agent Helper(script : Vector<AiReply>, role : String) {
-  backend : ScriptedModel->New(script);
+  model : ScriptedModel->New(script);
   instructions : "You are {$role}. Answer in one sentence.";
   tools : Arithmetic, AgentTools->CurrentTime(), Files;
   deny : "delete_file";
@@ -23,20 +23,20 @@ agent Helper(script : Vector<AiReply>, role : String) {
 
 # the model is a parameter, so the test can ask it which tools it was offered
 agent Offered(model : ScriptedModel) {
-  backend : model;
+  model : model;
   tools : Files, AgentTools->CurrentTime(), Arithmetic;
   deny : "delete_file";
 }
 
 agent Plain {
-  backend : ScriptedModel->New(Nil)->Add(AiReply->Say("plain answer"));
+  model : ScriptedModel->New(Nil)->Add(AiReply->Say("plain answer"));
 }
 
-agent OneLine { backend : AgentDeclTest->Echo("one"); instructions : "terse"; budget { steps : 1; } }
+agent OneLine { model : AgentDeclTest->Echo("one"); instructions : "terse"; budget { steps : 1; } }
 
 # every limit; values are expressions and may use the parameters
 agent Limited(script : Vector<AiReply>, steps : Int, spend : Float) {
-  backend : ScriptedModel->New(script);
+  model : ScriptedModel->New(script);
   tools : Arithmetic;
   budget {
     steps : steps;
@@ -58,12 +58,12 @@ agent Picky(script : Vector<AiReply>, extra : AgentTool, remote : McpClient) {
   tools : extra, Arithmetic;
   instructions : AgentDeclTest->Text("instructions",
                                      "Use the tools.");
-  backend : AgentDeclTest->Backend("backend", script);
+  model : AgentDeclTest->Model("model", script);
 }
 
 # a prompt literal as the instructions, with a parameter in a hole, and a lambda in a setting
 agent Briefed(script : Vector<AiReply>, audience : String, limit : Int) {
-  backend : ScriptedModel->New(script);
+  model : ScriptedModel->New(script);
   instructions : prompt "Write for {audience} in at most {limit : Int} words."->ToString();
   budget { steps : AgentDeclTest->Apply(\(Int) ~ Int : (n) => n * 2, limit); }
 }
@@ -161,7 +161,7 @@ class AgentDeclTest {
     return text;
   }
 
-  function : Backend(what : String, script : Vector<AiReply>) ~ AiModel {
+  function : Model(what : String, script : Vector<AiReply>) ~ AiModel {
     @order += what + ";";
     return ScriptedModel->New(script);
   }
@@ -246,7 +246,7 @@ class AgentDeclTest {
   function : TestPlain() ~ Nil {
     "-- the smallest declarations"->PrintLine();
     plain := Plain->Build();
-    Same("an agent with only a backend answers", plain->Run("hello")->GetText(), "plain answer");
+    Same("an agent with only a model answers", plain->Run("hello")->GetText(), "plain answer");
     Check("it has no budget, trace or instructions", plain->GetBudget() = Nil & plain->GetTrace() = Nil & plain->GetConversation()->GetSystem() = Nil);
     Same("a declaration on one line", OneLine->Build()->Run("x")->GetText(), "one");
     Check("its budget", OneLine->Build()->GetBudget()->GetMaxSteps() = 1);
@@ -281,7 +281,7 @@ class AgentDeclTest {
                       AiReply->Ask("3", "add", "{\"a\":2,\"b\":3}"), AiReply->Ask("4", "multiply", "{\"a\":2,\"b\":3}"),
                       AiReply->Ask("5", "noon", "{}"), AiReply->Say("done")]);
     picky := Picky->Build(script, extra, remote);
-    Same("the settings are evaluated in the order they are written, once", @order, "trace;allow;instructions;backend;");
+    Same("the settings are evaluated in the order they are written, once", @order, "trace;allow;instructions;model;");
 
     result := picky->Run("try everything");
     Same("tools of an MCP server, of a class and a tool value; 'allow' permits only what it lists", Results(result),
@@ -291,7 +291,7 @@ class AgentDeclTest {
     @order := "";
     Picky->Build(Script([AiReply->Say("x")]), extra, remote);
     Picky->Build(Script([AiReply->Say("y")]), extra, remote);
-    Same("each Build evaluates them again", @order, "trace;allow;instructions;backend;trace;allow;instructions;backend;");
+    Same("each Build evaluates them again", @order, "trace;allow;instructions;model;trace;allow;instructions;model;");
   }
 
   function : Noon(args : JsonElement) ~ String {
@@ -323,9 +323,9 @@ class AgentDeclTest {
   }
 
   function : agent(budget : Int, tools : String) ~ String {
-    backend := budget * 2;
+    model := budget * 2;
     trace := tools + "!";
-    return "{$backend}{$trace}";
+    return "{$model}{$trace}";
   }
 
   function : TestNames() ~ Nil {
@@ -337,11 +337,11 @@ class AgentDeclTest {
     allow := true;
     deny := false;
     instructions := "i";
-    backend := 2.5;
+    model := 2.5;
     trace := 'c';
     steps := 7;
-    Check("variables called agent, budget, tools, mcp, allow, deny, instructions, backend, trace and steps",
-          agent = 3 & budget = 4 & tools->Equals("t") & mcp->Equals("m") & allow & <>deny & instructions->Equals("i") & backend = 2.5 & trace = 'c' & steps = 7);
+    Check("variables called agent, budget, tools, mcp, allow, deny, instructions, model, trace and steps",
+          agent = 3 & budget = 4 & tools->Equals("t") & mcp->Equals("m") & allow & <>deny & instructions->Equals("i") & model = 2.5 & trace = 'c' & steps = 7);
     Same("a function called agent with parameters called budget and tools", AgentDeclTest->agent(budget, tools), "8t!");
     agent += 1;
     Check("assigned again", agent = 4);

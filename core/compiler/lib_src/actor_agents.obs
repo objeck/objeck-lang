@@ -17,7 +17,7 @@ bundle System.Actor {
 	~#
 	interface AgentBuilder {
 		#~
-		Builds the agent: its backend, tools and limits
+		Builds the agent: its model, tools and limits
 		@return a new agent
 		~#
 		method : virtual : public : Build() ~ Agent;

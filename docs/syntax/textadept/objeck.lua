@@ -22,7 +22,7 @@ lex:add_rule('keyword', token(lexer.KEYWORD, word_match{
 -- Contextual words (docs/design/AGENT_SYNTAX.md, docs/design/PROBABILISTIC_SYNTAX.md). Each is a keyword only where a
 -- name cannot follow it, and an ordinary name elsewhere, so none of them is in the word list above: the rule looks
 -- ahead (the # predicate) at what must come next and consumes only the word. 'observe' is left out on purpose, because
--- it is a keyword only at the start of a statement and this rule cannot see that; 'agent' settings (backend, budget,
+-- it is a keyword only at the start of a statement and this rule cannot see that; 'agent' settings (model, budget,
 -- steps...) and the holes of a prompt string are left out for the same reason (they need to know the enclosing braces).
 local word = lexer.word
 local space, opt_space = lexer.space^1, lexer.space^0

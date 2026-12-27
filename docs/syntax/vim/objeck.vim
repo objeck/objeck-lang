@@ -91,13 +91,13 @@ syn region objeckPrompt start=/\%(\<prompt\s*\)\@<="/ skip=/\\./ end=/"/ contain
 syn match objeckPromptBrace /{{\|}}/ contained
 syn match objeckPromptHole /{\s*@\=[A-Za-z_][A-Za-z0-9_]*\s*\%(:\s*\%(String\|Int\|Float\|Bool\|Char\|Byte\)\s*\)\=}/ contained
 syn match objeckPromptInterp /{\$[^}"]*}/ contained
-" 'agent Name(...) { backend : ...; budget { steps : 8; } }': a word only at the start of a declaration;
+" 'agent Name(...) { model : ...; budget { steps : 8; } }': a word only at the start of a declaration;
 " the setting names are words only inside its braces
 syn match objeckDecl /^\s*\zsagent\ze\s\+[A-Za-z_][A-Za-z0-9_]*\s*[({]/ nextgroup=objeckAgentName skipwhite
 syn match objeckAgentName /[A-Za-z_][A-Za-z0-9_]*/ contained nextgroup=objeckAgentHead,objeckAgentBody skipwhite skipempty
 syn region objeckAgentHead start=/(/ end=/)/ contained contains=ALLBUT,objeckAgentName,objeckAgentBody,objeckAgentSetting,objeckAgentLimit,objeckPromptBrace,objeckPromptHole,objeckPromptInterp nextgroup=objeckAgentBody skipwhite skipempty
 syn region objeckAgentBody start=/{/ end=/}/ contained contains=ALLBUT,objeckAgentName,objeckAgentHead,objeckPromptBrace,objeckPromptHole,objeckPromptInterp
-syn match objeckAgentSetting /\<\%(backend\|instructions\|tools\|mcp\|allow\|deny\|trace\)\>\ze\s*:=\@!/ contained
+syn match objeckAgentSetting /\<\%(model\|instructions\|tools\|mcp\|allow\|deny\|trace\)\>\ze\s*:=\@!/ contained
 syn match objeckAgentSetting /\<budget\>\ze\s*{/ contained
 syn match objeckAgentLimit /\<\%(steps\|tokens\|tool_calls\|model_calls\|wall_ms\|model_call_ms\|cost\)\>\ze\s*:=\@!/ contained
 

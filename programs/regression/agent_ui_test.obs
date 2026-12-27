@@ -1642,7 +1642,7 @@ class Session {
     return @live;
   }
 
-  method : public : GetBackendName() ~ String {
+  method : public : GetModelName() ~ String {
     if(@live) {
       return "{$@provider} / {$@model}";
     };
@@ -2104,7 +2104,7 @@ class Pane {
     @paint->Disc(x + 28, y + h / 2, 12, @accent, 0.12 + 0.10 * pulse);
     @paint->Disc(x + 28, y + h / 2, 6, @accent, 1.0);
     @paint->Text(Face->BODY, @name, x + 50, y + 7, Pal->INK, 1.0);
-    detail := @session->GetBackendName();
+    detail := @session->GetModelName();
     @paint->Text(Face->SMALL, detail, x + 50, y + 29, Pal->INK_SOFT, 1.0);
 
     # the status, right
@@ -3562,7 +3562,7 @@ class AgentStudio {
       return;
     };
 
-    backend := Lead()->GetSession()->GetBackendName();
+    backend := Lead()->GetSession()->GetModelName();
     @paint->Text(Face->SMALL, "{$backend}   -   API.Agent loop on a background thread", 94, 54, Pal->INK_SOFT, 1.0);
 
     # status pill, right
@@ -3663,7 +3663,7 @@ class AgentStudio {
     @paint->Glow(x, y, w, h, 12, Pal->BLUE, 0.7);
     @paint->Card(x, y, w, h, 12, Pal->CARD_HI, Pal->BLUE, 1.0);
     @paint->Text(Face->BODY, "Live model", x + 18, y + 14, Pal->INK, 1.0);
-    @paint->Text(Face->SMALL, session->GetBackendName(), x + 18, y + 40, Pal->BLUE, 1.0);
+    @paint->Text(Face->SMALL, session->GetModelName(), x + 18, y + 40, Pal->BLUE, 1.0);
     each(l : lines) {
       if(l < 12) {
         @paint->Text(Face->SMALL, lines->Get(l), x + 18, y + 70 + l * 17, Pal->INK_SOFT, 1.0);
@@ -4100,7 +4100,7 @@ class AgentUiTests {
     Check("lane B completes", end_b <> Nil & end_b->GetStatus()->Equals("completed"));
     Check("each lane ran its own three tools", Count(events_a, "tool_done") = 3 & Count(events_b, "tool_done") = 3);
     Check("each lane made its own two model calls", Count(events_a, "model_start") = 2 & Count(events_b, "model_start") = 2);
-    Check("the lanes are told apart", a->GetBackendName()->Equals("a") & b->GetBackendName()->Equals("b"));
+    Check("the lanes are told apart", a->GetModelName()->Equals("a") & b->GetModelName()->Equals("b"));
   }
 
   # a live model gets the question it was given, or the chosen story's question when it was given none

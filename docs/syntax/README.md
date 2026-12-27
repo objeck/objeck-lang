@@ -17,7 +17,7 @@ where the grammar expects one, and are ordinary names everywhere else
 | word | a keyword only | in the reference grammars |
 |---|---|---|
 | `prompt` | directly before a string literal; `{name}` and `{name : Type}` are holes, `{{` `}}` literal braces | `prompt\s*"` |
-| `agent` | at the start of a declaration, `agent Name(...) {`; `backend`, `instructions`, `tools`, `mcp`, `allow`, `deny`, `trace`, `budget` and the limit names are words only inside its braces | `^\s*agent\s+Name\s*[({]` |
+| `agent` | at the start of a declaration, `agent Name(...) {`; `model`, `instructions`, `tools`, `mcp`, `allow`, `deny`, `trace`, `budget` and the limit names are words only inside its braces | `^\s*agent\s+Name\s*[({]` |
 | `model` | at the start of a declaration, `model Name(`, `model Name ~`, `model Name {` | `^\s*model\s+Name\s*[(~{]` |
 | `infer` | before a model call, `infer Name(...) using importance(...)` (`using` and its method are words there too) | `infer\s+Name\s*\(` |
 | `sample` | before a distribution, `sample Dist(...)` | `sample\s+Name\s*\(` |

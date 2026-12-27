@@ -1,7 +1,7 @@
 # EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 # TIMEOUT: 150
 #~
-Record and replay for API.Agent (AgentTape): a run is recorded against a scripted model and real tool
+Record and replay for API.Agent (AiLog): a run is recorded against a scripted model and real tool
 handlers, saved, loaded and replayed. The replay must give the same answer and transcript without
 asking the model, running a tool or asking the approver, and must say so when the run differs: another
 prompt, system prompt, tool description or call. Errors and retries, kept values, several runs on one
@@ -37,9 +37,9 @@ class Failing implements AgentToolHandler {
 }
 
 class Keeper implements AgentToolHandler {
-  @tape : AgentTape;
+  @tape : AiLog;
 
-  New(tape : AgentTape) {
+  New(tape : AiLog) {
     @tape := tape;
   }
 
@@ -218,10 +218,10 @@ class Pins implements AgentToolHandler {
 }
 
 class Stamper implements AgentTraceSink {
-  @tape : AgentTape;
+  @tape : AiLog;
   @stamp : String;
 
-  New(tape : AgentTape, stamp : String) {
+  New(tape : AiLog, stamp : String) {
     @tape := tape;
     @stamp := stamp;
   }
@@ -250,9 +250,9 @@ class Changer implements AgentTraceSink {
 }
 
 class AtEnd implements AgentTraceSink {
-  @tape : AgentTape;
+  @tape : AiLog;
 
-  New(tape : AgentTape) {
+  New(tape : AiLog) {
     @tape := tape;
   }
 
@@ -694,10 +694,10 @@ class Canceller implements AgentObserver {
 
 # keeps a value under `name` when the model has answered
 class Noter implements AgentObserver {
-  @tape : AgentTape;
+  @tape : AiLog;
   @name : String;
 
-  New(tape : AgentTape, name : String) {
+  New(tape : AiLog, name : String) {
     @tape := tape;
     @name := name;
   }
@@ -714,9 +714,9 @@ class Noter implements AgentObserver {
 
 # outlives its time limit, then tries to keep a value
 class Late implements AgentToolHandler {
-  @tape : AgentTape;
+  @tape : AiLog;
 
-  New(tape : AgentTape) {
+  New(tape : AiLog) {
     @tape := tape;
   }
 
@@ -876,7 +876,7 @@ class AgentReplayTest {
     return out;
   }
 
-  @told : static : AgentTape;
+  @told : static : AiLog;
 
   function : Check(name : String, ok : Bool) ~ Nil {
     if(ok) {
@@ -942,9 +942,9 @@ class AgentReplayTest {
 
   function : TestRoundTrip(path : String) ~ Nil {
     "-- record, save, replay"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := NewAgent(Script("UTC"), "Tells the time");
-    live->SetTape(tape);
+    live->SetLog(tape);
     first := live->Run("What time is it?\nsk-promptkey0123456789abc");
     Check("the recorded run completes", first->GetStopReason()->Equals("completed"));
     Check("records two model calls, three tool calls and the end", tape->Size() = 6);
@@ -955,7 +955,7 @@ class AgentReplayTest {
     Check("nor one that starts a line", saved <> Nil & <>saved->Has("sk-toolresultkey") & <>saved->Has("sk-argumentkey")
       & <>saved->Has("sk-promptkey"));
 
-    loaded := AgentTape->Load(path);
+    loaded := AiLog->Load(path);
     Check("loads", loaded <> Nil & loaded->IsReplaying());
     if(loaded = Nil) {
       return;
@@ -963,7 +963,7 @@ class AgentReplayTest {
 
     silent := Silent();
     replay := NewAgent(silent, "Tells the time");
-    replay->SetTape(loaded);
+    replay->SetLog(loaded);
     second := replay->Run("What time is it?\nsk-promptkey0123456789abc");
     Check("the replay completes", second->GetStopReason()->Equals("completed"));
     mismatch := loaded->GetMismatch();
@@ -981,7 +981,7 @@ class AgentReplayTest {
     # a tape just recorded replays after Rewind()
     tape->Rewind();
     again := NewAgent(Silent(), "Tells the time");
-    again->SetTape(tape);
+    again->SetLog(tape);
     third := again->Run("What time is it?\nsk-promptkey0123456789abc");
     Check("rewound: the same answer", tape->GetMismatch() = Nil & third->GetText()->Equals(second->GetText()));
   }
@@ -991,12 +991,12 @@ class AgentReplayTest {
   }
 
   function : Mismatch(path : String, agent : Agent, prompt : String, name : String, expect : String) ~ Nil {
-    tape := AgentTape->Load(path);
+    tape := AiLog->Load(path);
     if(tape = Nil) {
       Check("{$name}: loads", false);
       return;
     };
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     ran := Clock->GetRan();
     result := agent->Run(prompt);
     why := tape->GetMismatch();
@@ -1014,8 +1014,8 @@ class AgentReplayTest {
     Mismatch(path, NewAgent(Silent(), "Tells the date"), Asked(), "another tool description", "system prompt or the tools differ");
     short := NewAgent(Silent(), "Tells the time");
     short->SetMaxSteps(1);
-    tape := AgentTape->Load(path);
-    short->SetTape(tape);
+    tape := AiLog->Load(path);
+    short->SetLog(tape);
     result := short->Run(Asked());
     Check("a lower step limit: stops", result->GetStopReason()->Equals("replay_mismatch"));
   }
@@ -1025,10 +1025,10 @@ class AgentReplayTest {
     # the script runs out after one reply, so the second run fails
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Say("one"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     live->SetModelRetries(2, 1);
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("a");
     failed := live->Run("b");
     Check("the recorded run fails after its retries", failed->GetStopReason()->Equals("error") & failed->GetModelCalls() = 3);
@@ -1037,7 +1037,7 @@ class AgentReplayTest {
     silent := Silent();
     replay := Agent->New(silent, ToolRegistry->New());
     replay->SetModelRetries(2, 1);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     first := replay->Run("a");
     timer := System.Time.Timer->New(true);
     second := replay->Run("b");
@@ -1049,7 +1049,7 @@ class AgentReplayTest {
 
   function : TestKeptAndRuns() ~ Nil {
     "-- kept values"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     seed := tape->Keep("seed", "41");
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("keep", "Keeps", Schema(), Keeper->New(tape)->As(AgentToolHandler)));
@@ -1057,7 +1057,7 @@ class AgentReplayTest {
     script->AddBack(AiReply->Ask("k", "keep", "{}"));
     script->AddBack(AiReply->Say("kept"));
     live := Agent->New(ScriptedModel->New(script), registry);
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     Check("a value kept by a tool is not recorded", tape->Size() = 5 & seed->Equals("41"));
 
@@ -1065,7 +1065,7 @@ class AgentReplayTest {
     again := tape->Keep("seed", "99");
     Check("replayed: the recorded value", again->Equals("41"));
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     result := replay->Run("go");
     Check("replayed: agrees", result->GetText()->Equals("kept") & tape->GetMismatch() = Nil & tape->IsDone());
 
@@ -1076,12 +1076,12 @@ class AgentReplayTest {
 
   function : TestCancelled() ~ Nil {
     "-- a cancelled run"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     cancel := AgentCancel->New();
     live := NewAgent(Script("UTC"), "Tells the time");
     live->SetCancel(cancel);
     live->SetObserver(Canceller->New(cancel));
-    live->SetTape(tape);
+    live->SetLog(tape);
     first := live->Run("What time is it?");
     Check("the recorded run is cancelled", first->GetStopReason()->Equals("cancelled"));
 
@@ -1089,7 +1089,7 @@ class AgentReplayTest {
     ran := Clock->GetRan();
     replay := NewAgent(Silent(), "Tells the time");
     replay->SetObserver(Canceller->New(Nil));
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     second := replay->Run("What time is it?");
     Check("replayed: cancelled without anyone cancelling", second->GetStopReason()->Equals("cancelled"));
     Check("replayed: the same skipped calls", Contents(second)->Equals(Contents(first)));
@@ -1098,34 +1098,34 @@ class AgentReplayTest {
 
   function : TestCancelledEarly() ~ Nil {
     "-- cancelled before the model was asked"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     cancel := AgentCancel->New();
     cancel->Cancel("stop now");
     live := NewAgent(Script("UTC"), "Tells the time");
     live->SetCancel(cancel);
-    live->SetTape(tape);
+    live->SetLog(tape);
     first := live->Run(Asked());
 
     tape->Rewind();
     replay := NewAgent(Silent(), "Tells the time");
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     second := replay->Run(Asked());
     Check("replayed: cancelled with no model call", second->GetStopReason()->Equals("cancelled") & second->GetModelCalls() = 0);
     Check("replayed: the same reason", second->GetError()->Equals(first->GetError()) & second->GetError()->Has("stop now"));
     Check("replayed: agrees", tape->GetMismatch() = Nil & tape->IsDone());
 
     # a cancelled run replayed under a scope is charged for the calls it made, no more
-    tape := AgentTape->New();
+    tape := AiLog->New();
     cancel := AgentCancel->New();
     live := NewAgent(Script("UTC"), "Tells the time");
     live->SetCancel(cancel);
     live->SetObserver(Canceller->New(cancel));
-    live->SetTape(tape);
+    live->SetLog(tape);
     charged := AgentScope->New();
     charged->RunAgent(live, Asked());
     tape->Rewind();
     replay := NewAgent(Silent(), "Tells the time");
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     again := AgentScope->New();
     again->RunAgent(replay, Asked());
     Check("under a scope: the same tool calls charged", again->GetToolCallsUsed() = charged->GetToolCallsUsed());
@@ -1135,10 +1135,10 @@ class AgentReplayTest {
   # once a replay has mismatched, the tools still do not run
   function : TestNothingRuns(path : String) ~ Nil {
     "-- a mismatch before a tool call"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := NewAgent(Script("UTC"), "Tells the time");
     live->SetObserver(Noter->New(tape, "seed"));
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run(Asked());
 
     tape->Rewind();
@@ -1146,7 +1146,7 @@ class AgentReplayTest {
     asked := Yes->GetAsked();
     replay := NewAgent(Silent(), "Tells the time");
     replay->SetObserver(Noter->New(tape, "another name"));
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     result := replay->Run(Asked());
     Check("stops", result->GetStopReason()->Equals("replay_mismatch"));
     Check("no tool runs and nobody is asked", Clock->GetRan() = ran & Yes->GetAsked() = asked);
@@ -1155,15 +1155,15 @@ class AgentReplayTest {
   # the same stop reason, but a call that ended differently
   function : TestOutcomes() ~ Nil {
     "-- a call that ends differently"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := NewAgent(Script("UTC"), "Tells the time");
     live->SetBudget(AgentBudget->New()->SetMaxSteps(1));
-    live->SetTape(tape);
+    live->SetLog(tape);
     first := live->Run(Asked());
     tape->Rewind();
     replay := NewAgent(Silent(), "Tells the time");
     replay->SetMaxSteps(1);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     result := replay->Run(Asked());
     why := tape->GetMismatch();
     Check("the recorded run spent its step budget", first->GetStopReason()->Equals("budget_steps"));
@@ -1180,10 +1180,10 @@ class AgentReplayTest {
     script->AddBack(AiReply->Ask("sk-callid0123456789abcdef", "use",
       "{\"k\":\"sk-constvalue0123456789\",\"sk-membername0123456789\":1}"));
     script->AddBack(AiReply->Say("used"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("sk-keptname0123456789abcd", "sk-keptvalue0123456789ab");
     live := Agent->New(ScriptedModel->New(script), registry);
-    live->SetTape(tape);
+    live->SetLog(tape);
     first := live->Run("go");
     text := tape->ToString();
     Check("none of them is written", <>text->Has("sk-callid") & <>text->Has("sk-constvalue")
@@ -1193,7 +1193,7 @@ class AgentReplayTest {
     tape->Rewind();
     tape->Keep("sk-keptname0123456789abcd", "another");
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     second := replay->Run("go");
     why := tape->GetMismatch();
     if(why <> Nil) {
@@ -1202,7 +1202,7 @@ class AgentReplayTest {
     Check("replays although a masked argument no longer fits its schema", why = Nil & tape->IsDone() & second->GetText()->Equals("used"));
 
     nothing : String := Nil;
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("maybe", nothing);
     tape->Rewind();
     kept := tape->Keep("maybe", nothing);
@@ -1219,16 +1219,16 @@ class AgentReplayTest {
 
   function : TestRawAndClock() ~ Nil {
     "-- the provider's form of a reply, and the clock"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Say("ok"));
     live := Raw(ScriptedModel->New(script), "{\"signature\":\"a\"}");
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
 
     tape->Rewind();
     changed := Raw(Silent(), "{\"signature\":\"b\"}");
-    changed->SetTape(tape);
+    changed->SetLog(tape);
     result := changed->Run("go");
     Check("another raw reply is a mismatch", result->GetStopReason()->Equals("replay_mismatch"));
 
@@ -1236,21 +1236,21 @@ class AgentReplayTest {
     same := Raw(Silent(), "{\"signature\":\"a\"}");
     same->SetBudget(AgentBudget->New()->SetMaxWallMs(1));
     same->SetArmDelayMs(20);
-    same->SetTape(tape);
+    same->SetLog(tape);
     result := same->Run("go");
     Check("a replay does not run out of time", result->GetStopReason()->Equals("completed") & tape->GetMismatch() = Nil);
   }
 
   function : TestLate() ~ Nil {
     "-- a tool that outlives its time limit"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("late", "Is slow", Schema(), Late->New(tape))->SetTimeout(100)->SetMode(AgentTool->Mode->BOUNDED_THREAD));
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("l", "late", "{}"));
     script->AddBack(AiReply->Say("gave up"));
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     size := tape->Size();
     System.Concurrency.Thread->Sleep(1500);
@@ -1259,13 +1259,13 @@ class AgentReplayTest {
 
   function : Damaged(line : String, name : String, expect : String) ~ Nil {
     text := "{\"event\":\"tape\",\"version\":1}\n{$line}\n";
-    tape := AgentTape->Parse(Sealed(text));
+    tape := AiLog->Parse(Sealed(text));
     if(tape = Nil) {
       Check("{$name}: parses", false);
       return;
     };
     agent := Agent->New(Silent(), ToolRegistry->New());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     result := agent->Run("a");
     why := tape->GetMismatch();
     Check("{$name}: stops", result->GetStopReason()->Equals("replay_mismatch"));
@@ -1284,67 +1284,67 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("n", "notes", "{}"));
     script->AddBack(AiReply->Say("read"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     Check("a JSON tool result is masked", tape->ToString()->Find("abcdefghijklmnop") < 0);
   }
 
   function : TestUnset() ~ Nil {
     "-- unset is not empty"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Say("ok"));
     live := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
 
     tape->Rewind();
     empty := Agent->New(Silent(), ToolRegistry->New());
     empty->SetSystem("");
-    empty->SetTape(tape);
+    empty->SetLog(tape);
     Check("an empty system prompt for none is a mismatch", empty->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
     "-- whose form of a reply it is"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Say("ok"));
     live := Raw(ScriptedModel->New(script), "{\"signature\":\"a\"}");
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     tape->Rewind();
     another := Agent->New(Silent(), ToolRegistry->New());
     reply := AiReply->Say("earlier");
     reply->SetRaw(JsonParser->TextToElement("{\"signature\":\"a\"}"));
     another->GetConversation()->AddAssistant(reply, "gemini");
-    another->SetTape(tape);
+    another->SetLog(tape);
     Check("another provider's tag is a mismatch", another->Run("go")->GetStopReason()->Equals("replay_mismatch"));
   }
 
   function : TestCancelledReplay() ~ Nil {
     "-- a live cancel and a spent scope do not stop a replay"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     cancel := AgentCancel->New();
     live := NewAgent(Script("UTC"), "Tells the time");
     live->SetCancel(cancel);
     live->SetObserver(Canceller->New(cancel));
-    live->SetTape(tape);
+    live->SetLog(tape);
     first := live->Run(Asked());
     tape->Rewind();
     live->Reset();
-    live->SetTape(tape);
+    live->SetLog(tape);
     second := live->Run(Asked());
     Check("the cancelled agent replays its own run", second->GetStopReason()->Equals("cancelled") & tape->GetMismatch() = Nil & tape->IsDone());
 
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := NewAgent(Script("UTC"), "Tells the time");
-    live->SetTape(tape);
+    live->SetLog(tape);
     first := live->Run(Asked());
 
     tape->Rewind();
     replay := NewAgent(Silent(), "Tells the time");
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     stopped := AgentScope->New();
     stopped->Cancel("stop now");
     second := stopped->RunAgent(replay, Asked());
@@ -1352,7 +1352,7 @@ class AgentReplayTest {
 
     tape->Rewind();
     replay := NewAgent(Silent(), "Tells the time");
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     spent := AgentScope->New()->SetMaxWallMs(1);
     slow := NewAgent(Script("UTC"), "Tells the time");
     slow->SetArmDelayMs(20);
@@ -1362,7 +1362,7 @@ class AgentReplayTest {
 
     tape->Rewind();
     replay := NewAgent(Silent(), "Tells the time");
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     one := AgentScope->New()->SetMaxSteps(1);
     one->RunAgent(NewAgent(Script("UTC"), "Tells the time"), Asked());
     second := one->RunAgent(replay, Asked());
@@ -1377,14 +1377,14 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("m", "mark", "{\"zone\":\"a\"}"));
     script->AddBack(AiReply->Say("marked"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), registry);
-    live->SetTape(tape);
+    live->SetLog(tape);
     first := live->Run("go");
 
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     second := replay->Run("go");
     Check("it replays", second->GetText()->Equals(first->GetText()) & tape->GetMismatch() = Nil & tape->IsDone());
     call := second->GetSteps()->Get(0)->GetReply()->GetToolCalls()->Get(0);
@@ -1395,21 +1395,21 @@ class AgentReplayTest {
     "-- two names that mask alike"->PrintLine();
     one := "sk-aaaaaaaaaaaaaaaa";
     two := "sk-bbbbbbbbbbbbbbbb";
-    tape := AgentTape->New();
+    tape := AiLog->New();
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Say("ok"));
     live := Agent->New(ScriptedModel->New(script), Keyed(one, two, "string"));
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
 
     tape->Rewind();
     same := Agent->New(Silent(), Keyed(one, two, "string"));
-    same->SetTape(tape);
+    same->SetLog(tape);
     Check("the same schema replays", same->Run("go")->IsCompleted() & tape->GetMismatch() = Nil);
 
     tape->Rewind();
     changed := Agent->New(Silent(), Keyed(one, two, "integer"));
-    changed->SetTape(tape);
+    changed->SetLog(tape);
     Check("a change under a masked name is a mismatch", changed->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
     # the second of two names that mask alike is recorded under a name no other name is masked to
@@ -1441,9 +1441,9 @@ class AgentReplayTest {
 
   function : TestTampered() ~ Nil {
     "-- a tape with a field lost or altered"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := NewAgent(Script("UTC"), "Tells the time");
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run(Asked());
     text := tape->ToString();
 
@@ -1458,13 +1458,13 @@ class AgentReplayTest {
   function : Tampered(text : String, was : String, now : String, name : String) ~ Nil {
     altered := text->ReplaceAll(was, now);
     Check("{$name}: the tape was altered", <>altered->Equals(text));
-    tape := AgentTape->Parse(Sealed(altered));
+    tape := AiLog->Parse(Sealed(altered));
     if(tape = Nil) {
       Check("{$name}: parses", false);
       return;
     };
     agent := NewAgent(Silent(), "Tells the time");
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     result := agent->Run(Asked());
     why := tape->GetMismatch() ?? "";
     Check("{$name}: refused as damaged", result->GetStopReason()->Equals("replay_mismatch") & why->Has("damaged"));
@@ -1472,39 +1472,39 @@ class AgentReplayTest {
 
   function : TestRewritten() ~ Nil {
     "-- a backend that changes what it is handed"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(Rewriter->New(), ToolRegistry->New());
     live->SetSystem("original");
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
 
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
     replay->SetSystem("replacement");
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("what it left behind is not what was sent", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
     replay->SetSystem("original");
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("what was sent replays", replay->Run("go")->IsCompleted() & tape->GetMismatch() = Nil);
   }
 
   function : TestRetried() ~ Nil {
     "-- a backend that changes its request and then fails"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(Flaky->New(), ToolRegistry->New());
     live->SetSystem("original");
     live->SetModelRetries(2, 1);
-    live->SetTape(tape);
+    live->SetLog(tape);
     Check("the retry answers", live->Run("go")->IsCompleted());
 
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
     replay->SetSystem("original");
     replay->SetModelRetries(2, 1);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("the answered request is the one compared", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
   }
 
@@ -1516,9 +1516,9 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("read"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     text := tape->ToString();
     Check("it is masked", text->Find("xamplepassword") < 0 & text->Has("[REDACTED:"));
@@ -1526,15 +1526,15 @@ class AgentReplayTest {
 
   function : TestKeptInTrace() ~ Nil {
     "-- a value kept while a tool call is traced"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := NewAgent(Script("UTC"), "Tells the time");
     live->SetTrace(Stamper->New(tape, "first"));
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run(Asked());
     tape->Rewind();
     replay := NewAgent(Silent(), "Tells the time");
     replay->SetTrace(Stamper->New(tape, "second"));
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     result := replay->Run(Asked());
     why := tape->GetMismatch() ?? "";
     Check("the replay says it can not give it back", result->GetStopReason()->Equals("replay_mismatch") & why->Has("kept during a tool call or an event"));
@@ -1542,67 +1542,67 @@ class AgentReplayTest {
 
   function : TestKeptTypes() ~ Nil {
     "-- a kept value and a count altered"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("number", "7");
-    altered := AgentTape->Parse(Sealed(tape->ToString()->ReplaceAll("\"value\":\"7\"", "\"value\":42")));
+    altered := AiLog->Parse(Sealed(tape->ToString()->ReplaceAll("\"value\":\"7\"", "\"value\":42")));
     Check("the altered tape parses", altered <> Nil);
     if(altered <> Nil) {
       altered->Keep("number", "0");
       Check("a number for a kept string is damage", altered->GetMismatch() <> Nil);
     };
 
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := NewAgent(Script("UTC"), "Tells the time");
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run(Asked());
     Tampered(tape->ToString(), "\"input_tokens\":0", "\"input_tokens\":999999999999999999999999", "a count too large for an Int");
   }
 
   function : TestSinks() ~ Nil {
     "-- a sink that changes the request, and one that keeps values"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Say("done"));
     live := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     live->SetSystem("A");
     live->SetTrace(Changer->New(live));
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
     replay->SetSystem("A");
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("the request the model was given is the one compared", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := NewAgent(Script("UTC"), "Tells the time");
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run(Asked());
     tape->Rewind();
     replay := NewAgent(Silent(), "Tells the time");
     replay->SetTrace(AtEnd->New(tape));
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("a mismatch in run_end reaches the result", replay->Run(Asked())->GetStopReason()->Equals("replay_mismatch"));
   }
 
   # a run with one tool call, recorded with a sink that marks its arguments, or with none
-  function : Marked(mark : String) ~ AgentTape {
+  function : Marked(mark : String) ~ AiLog {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("read"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     if(mark <> Nil) {
       agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
     };
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     return tape;
   }
 
-  function : Remarked(tape : AgentTape, mark : String) ~ String {
+  function : Remarked(tape : AiLog, mark : String) ~ String {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
     tape->Rewind();
@@ -1610,7 +1610,7 @@ class AgentReplayTest {
     if(mark <> Nil) {
       agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
     };
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     return agent->Run("go")->GetStopReason();
   }
 
@@ -1630,10 +1630,10 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{\"zone\":\"a\"}"));
     script->AddBack(AiReply->Say("read"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTrace(SinkSwap->New(agent));
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     Check("what the tool saw is not lost without it", Remarked(tape, Nil)->Equals("replay_mismatch"));
   }
@@ -1645,18 +1645,18 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("read"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     live := SinkLook->New(agent);
     agent->SetTrace(live);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
 
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     again := SinkLook->New(replay);
     replay->SetTrace(again);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     stop := replay->Run("go")->GetStopReason();
     Check("the sink sees at tool_end what it saw then", stop->Equals("completed") & again->Saw()->Equals(live->Saw()) & live->Saw()->Has("seen"));
 
@@ -1678,14 +1678,14 @@ class AgentReplayTest {
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
 
     # a model that fails, and a sink that cancels at the retry
-    tape := AgentTape->New();
+    tape := AiLog->New();
     token := AgentCancel->New();
     agent := Agent->New(ScriptedModel->New(Vector->New()<AiReply>), registry);
     agent->SetModelRetries(3, 1);
     agent->SetCancel(token);
     live := SinkAt->New("model_retry", token, Nil);
     agent->SetTrace(live);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     stop := agent->Run("go")->GetStopReason();
 
     tape->Rewind();
@@ -1695,7 +1695,7 @@ class AgentReplayTest {
     replay->SetCancel(token);
     again := SinkAt->New("model_retry", token, Nil);
     replay->SetTrace(again);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("a sink that cancels at model_retry is called again", replay->Run("go")->GetStopReason()->Equals(stop) &
       live->Count() = 1 & again->Count() = 1);
 
@@ -1704,17 +1704,17 @@ class AgentReplayTest {
     script->AddBack(AiReply->Ask("u", "nothing_such", "{}"));
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     seen := SinkAt->New("tool_end", Nil, Nil);
     agent->SetTrace(seen);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     seen_again := SinkAt->New("tool_end", Nil, Nil);
     replay->SetTrace(seen_again);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     stop := replay->Run("go")->GetStopReason();
     Check("tool_end only for a call that ran", stop->Equals("completed") & seen->Count() = 1 & seen_again->Count() = 1);
 
@@ -1722,20 +1722,20 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTrace(SinkAt->New("run_end", Nil, agent));
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("a change at run_end that a replay does not make is a mismatch",
       replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     replay->SetTrace(SinkAt->New("run_end", Nil, replay));
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("nor can one that makes the same change", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
     Redactor->Add("password123");
@@ -1751,13 +1751,13 @@ class AgentReplayTest {
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("done"));
 
-    tape := AgentTape->New();
+    tape := AiLog->New();
     token := AgentCancel->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetCancel(token);
     agent->SetObserver(Canceller->New(token));
     agent->SetTrace(SinkAt->New("halt", Nil, agent));
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     stop := agent->Run("go")->GetStopReason();
     tape->Rewind();
     token := AgentCancel->New();
@@ -1765,7 +1765,7 @@ class AgentReplayTest {
     replay->SetCancel(token);
     replay->SetObserver(Canceller->New(token));
     replay->SetTrace(SinkAt->New("halt", Nil, replay));
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     again := replay->Run("go")->GetStopReason();
     why := tape->GetMismatch();
     Check("a sink that changes the pending call at the halt is a mismatch that says why",
@@ -1778,18 +1778,18 @@ class AgentReplayTest {
     one := Vector->New()<AiReply>;
     one->AddBack(AiReply->Ask("e", "escaped", "{}"));
     one->AddBack(AiReply->Say("done"));
-    recording := AgentTape->New();
+    recording := AiLog->New();
     agent := Agent->New(ScriptedModel->New(one), cancels);
     agent->SetCancel(stopping);
     before := AgentTraceBuffer->New();
     agent->SetTrace(before);
-    agent->SetTape(recording);
+    agent->SetLog(recording);
     agent->Run("go");
     recording->Rewind();
     replay := Agent->New(Silent(), cancels);
     after := AgentTraceBuffer->New();
     replay->SetTrace(after);
-    replay->SetTape(recording);
+    replay->SetLog(recording);
     stop := replay->Run("go")->GetStopReason();
     seen := before->Kinds()->ReplaceAll(",tool_start", "");
     Check("a halt during a call is traced where it was", stop->Equals("cancelled") & after->Kinds()->Equals(seen));
@@ -1801,16 +1801,16 @@ class AgentReplayTest {
     two := Vector->New()<AiReply>;
     two->AddBack(AiReply->Ask("e", "escaped", "{}"));
     two->AddBack(AiReply->Say("done"));
-    plain := AgentTape->New();
+    plain := AiLog->New();
     agent := Agent->New(ScriptedModel->New(two), untraced);
     agent->SetCancel(stopping);
-    agent->SetTape(plain);
+    agent->SetLog(plain);
     agent->Run("go");
     plain->Rewind();
     replay := Agent->New(Silent(), untraced);
     later := AgentTraceBuffer->New();
     replay->SetTrace(later);
-    replay->SetTape(plain);
+    replay->SetLog(plain);
     replay->Run("go");
     Check("and where it was when the recording was not traced", later->Kinds()->Equals(seen));
 
@@ -1818,7 +1818,7 @@ class AgentReplayTest {
     dangerous := AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New());
     dangerous->SetDangerous(true);
     asks->Add(dangerous);
-    tape := AgentTape->New();
+    tape := AiLog->New();
     token := AgentCancel->New();
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
@@ -1826,13 +1826,13 @@ class AgentReplayTest {
     agent := Agent->New(ScriptedModel->New(script), asks);
     agent->SetCancel(token);
     agent->SetApprover(Drops->New(token));
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), asks);
     replay->SetCancel(AgentCancel->New());
     replay->SetApprover(Drops->New(AgentCancel->New()));
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     replay->Run("go");
     entries := replay->GetConversation()->GetEntries();
     none := false;
@@ -1846,9 +1846,9 @@ class AgentReplayTest {
     };
     Check("arguments taken away are still none in a replay", tape->GetMismatch() = Nil & none);
 
-    damaged := AgentTape->Parse(Sealed(tape->ToString()->ReplaceAll("\"status\":", "\"ran\":false,\"status\":")));
+    damaged := AiLog->Parse(Sealed(tape->ToString()->ReplaceAll("\"status\":", "\"ran\":false,\"status\":")));
     replay := Agent->New(Silent(), asks);
-    replay->SetTape(damaged);
+    replay->SetLog(damaged);
     Check("a flag that is not true is damage", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
     Redactor->Add("password123");
@@ -1865,21 +1865,21 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     token := AgentCancel->New();
     agent := Agent->New(ScriptedModel->New(script), asks);
     agent->SetCancel(token);
     agent->SetApprover(Adds->New(token));
     live := SinkRead->New("halt", agent);
     agent->SetTrace(live);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), asks);
     replay->SetCancel(AgentCancel->New());
     again := SinkRead->New("halt", replay);
     replay->SetTrace(again);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     replay->Run("go");
     Check("a sink sees an approver's change at the halt that followed it",
       tape->GetMismatch() = Nil & live->Saw()->Has("approved") & again->Saw()->Equals(live->Saw()));
@@ -1889,17 +1889,17 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     seen := Holder->New();
     agent->SetObserver(seen);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     seen_again := Holder->New();
     replay->SetObserver(seen_again);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     replay->Run("go");
     Check("an object held from the reply shows the tool's change",
       tape->GetMismatch() = Nil & seen->Saw()->Has("seen") & seen_again->Saw()->Equals(seen->Saw()));
@@ -1911,13 +1911,13 @@ class AgentReplayTest {
     };
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run(deep);
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     stop := replay->Run(deep)->GetStopReason();
     why := tape->GetMismatch();
     Check("a text too deeply escaped to mask is not replayed", stop->Equals("replay_mismatch") & why <> Nil & why->Has("escaped"));
@@ -1927,15 +1927,15 @@ class AgentReplayTest {
     "-- a reply that names no tool"->PrintLine();
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("c1", Nil, "{}"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     agent->SetMaxSteps(1);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     stop := agent->Run("go")->GetStopReason();
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
     replay->SetMaxSteps(1);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     again := replay->Run("go")->GetStopReason();
     nameless := false;
     entries := replay->GetConversation()->GetEntries();
@@ -1963,17 +1963,17 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(asked);
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     live := Keeps->New();
     agent->SetObserver(live);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     again := Keeps->New();
     replay->SetObserver(again);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     replay->Run("go");
     Check("a result's arguments are the ones asked for",
       tape->GetMismatch() = Nil & live->Arguments()->Equals(again->Arguments()) & <>again->Arguments()->Has("seen"));
@@ -1984,16 +1984,16 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("read"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTrace(SinkMark->New(agent, "new", "tool_end"));
     agent->SetObserver(Undoes->New(agent));
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     replay->SetObserver(Undoes->New(replay));
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("an edit another callback undoes is still an edit", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
     deep := String->New();
@@ -2001,11 +2001,11 @@ class AgentReplayTest {
     for(i := 0; i < 4500; i += 1;) {
       deep->Append("u005c");
     };
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("value", deep);
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     given := tape->Keep("value", "different");
     why := tape->GetMismatch();
     Check("a kept value too deep to mask is not replayed as its mask",
@@ -2070,17 +2070,17 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("s1", "set", asked));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     live := Holds->New();
     agent->SetObserver(live);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     again := Holds->New();
     replay->SetObserver(again);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     replay->Run("go");
     Check("{$name}: the arguments end the same",
       tape->GetMismatch() = Nil & Arguments(agent)->Equals(Arguments(replay)));
@@ -2099,9 +2099,9 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("s1", "set", asked->ToString()));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     return tape->ToString();
   }
@@ -2116,16 +2116,16 @@ class AgentReplayTest {
     script->AddBack(AiReply->Ask("m1", "note", "{\"note\":1}"));
     script->AddBack(AiReply->Ask("m2", "note", "{}"));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetObserver(meddles);
     agent->SetCancel(stopping);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     replay->SetObserver(Meddles->New(Nil));
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     stop := replay->Run("go")->GetStopReason();
     why := tape->GetMismatch();
     if(why = Nil) {
@@ -2140,24 +2140,24 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("s1", "set", asked));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     return tape->ToString();
   }
 
   # a run whose trace sink swapped a call's arguments for a copy that reads the same
-  function : Copied() ~ AgentTape {
+  function : Copied() ~ AiLog {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{\"zone\":\"a\"}"));
     script->AddBack(AiReply->Say("read"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTrace(SinkCopies->New(agent));
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     return tape;
   }
@@ -2185,21 +2185,21 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     token := AgentCancel->New();
     agent := Agent->New(ScriptedModel->New(script), asks);
     agent->SetCancel(token);
     agent->SetApprover(Adds->New(token));
     live := Keeps->New();
     agent->SetObserver(live);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), asks);
     replay->SetCancel(AgentCancel->New());
     again := Keeps->New();
     replay->SetObserver(again);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     replay->Run("go");
     Check("a cancelled approval leaves the result's arguments as asked",
       tape->GetMismatch() = Nil & live->Arguments()->Equals(again->Arguments()) & <>again->Arguments()->Has("approved"));
@@ -2231,13 +2231,13 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->New("", calls, "tool_use", 1, 1));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     replay->Run("go");
     one : JsonElement;
     two : JsonElement;
@@ -2256,13 +2256,13 @@ class AgentReplayTest {
   function : Prompted(recorded : String, replayed : String) ~ String {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run(recorded);
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     return replay->Run(replayed)->GetStopReason();
   }
 
@@ -2272,15 +2272,15 @@ class AgentReplayTest {
     script->AddBack(AiReply->Say("done"));
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(recorded), Spelled->New()));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), registry);
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     tape->Rewind();
     later := ToolRegistry->New();
     later->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(replayed), Spelled->New()));
     replay := Agent->New(Silent(), later);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     return replay->Run("go")->GetStopReason();
   }
 
@@ -2290,23 +2290,23 @@ class AgentReplayTest {
     script->AddBack(AiReply->Say("done"));
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(schema), Spelled->New()));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), registry);
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     return tape->ToString();
   }
 
   # a tape read from its text, replayed with a tool of this schema
   function : Reread(text : String, schema : String) ~ String {
-    tape := AgentTape->Parse(Sealed(text));
+    tape := AiLog->Parse(Sealed(text));
     if(tape = Nil) {
       return "unreadable";
     };
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(schema), Spelled->New()));
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     return replay->Run("go")->GetStopReason();
   }
 
@@ -2318,16 +2318,16 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("c", "t", arguments));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), registry);
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     if(tape->ToString()->Find("123456789012") > -1) {
       return "the key is kept";
     };
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     stop := replay->Run("go")->GetStopReason();
     pin : JsonElement;
     entries := replay->GetConversation()->GetEntries();
@@ -2354,16 +2354,16 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("c", "t", "{\"zone\":\"UTC\"}"));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), registry);
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     if(tape->ToString()->Find("123456789012") > -1) {
       return "the key is kept";
     };
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     stop := replay->Run("go")->GetStopReason();
     kind := "nothing";
     entries := replay->GetConversation()->GetEntries();
@@ -2382,7 +2382,7 @@ class AgentReplayTest {
   # two runs, recorded and replayed: the second is prompted with the first one's answer, and has a
   # tool whose schema holds an argument the model sent in the first. Both hold a key
   function : Carried(written : Bool) ~ String {
-    tape := AgentTape->New();
+    tape := AiLog->New();
     stops := "";
     for(pass := 0; pass < 2; pass += 1;) {
       script := Vector->New()<AiReply>;
@@ -2392,7 +2392,7 @@ class AgentReplayTest {
       registry := ToolRegistry->New();
       registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
       agent := Agent->New(pass = 0 ? ScriptedModel->New(script) : Silent(), registry);
-      agent->SetTape(tape);
+      agent->SetLog(tape);
       first := agent->Run("go");
 
       pin : JsonElement;
@@ -2437,17 +2437,17 @@ class AgentReplayTest {
     script->AddBack(AiReply->Say("done"));
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), registry);
     live->GetConversation()->AddAssistant(AiReply->Ask("s", "t", recorded), "scripted");
     live->GetConversation()->AddToolResult("s", "t", "ok", false);
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
     replay->GetConversation()->AddAssistant(AiReply->Ask("s", "t", replayed), "scripted");
     replay->GetConversation()->AddToolResult("s", "t", "ok", false);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     return replay->Run("go")->GetStopReason();
   }
 
@@ -2455,7 +2455,7 @@ class AgentReplayTest {
   # on one tape: a mark is made with the tape's salt, so only what one tape writes is compared
   function : Told(arguments : String) ~ String {
     if(@told = Nil) {
-      @told := AgentTape->New();
+      @told := AiLog->New();
     };
     return @told->MaskedArguments(JsonParser->TextToElement(arguments));
   }
@@ -2467,13 +2467,13 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("c", "t", arguments));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), registry);
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     return replay->Run("go")->GetStopReason();
   }
 
@@ -2750,7 +2750,7 @@ class AgentReplayTest {
     odd->Insert("pin", JsonElement->New(JsonElement->JsonType->NUMBER, "123456789012x"));
     twin := JsonElement->New(JsonElement->JsonType->OBJECT);
     twin->Insert("pin", JsonElement->New(JsonElement->JsonType->NUMBER, "123456789012y"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     Check("two numbers that are no numbers and hold a key are told apart by the rest",
       <>tape->MaskedArguments(odd)->Equals(tape->MaskedArguments(twin)) & tape->MaskedArguments(odd)->Find("123456789012") < 0);
 
@@ -2785,7 +2785,7 @@ class AgentReplayTest {
     stops := String->New();
     raws := Vector->New()<String>;
     given := Vector->New()<String>;
-    tape := AgentTape->New();
+    tape := AiLog->New();
     for(pass := 0; pass < 2; pass += 1;) {
       raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"swap\",\"args\":{\"zone\":\"UTC\",\"list\":[1]}}}]}");
       calls := Vector->New()<AiToolCall>;
@@ -2799,7 +2799,7 @@ class AgentReplayTest {
       agent->SetApprover(Rewrites->New());
       seen := Keeps->New();
       agent->SetObserver(seen);
-      agent->SetTape(tape);
+      agent->SetLog(tape);
       stop := agent->Run("go")->GetStopReason();
       stops->Append("{$stop} ");
       raws->AddBack(seen->Raw());
@@ -2837,7 +2837,7 @@ class AgentReplayTest {
       touches := (cell / 40) % 2 = 1;
       registry := ToolRegistry->New();
       registry->Add(Asking("swap", Touches->New(touches)));
-      tape := AgentTape->New();
+      tape := AiLog->New();
       seen := Vector->New()<String>;
       for(pass := 0; pass < 2; pass += 1;) {
         raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"swap\",\"args\":{\"zone\":\"UTC\",\"list\":[1]}}}]}");
@@ -2856,7 +2856,7 @@ class AgentReplayTest {
         agent->SetApprover(Shapes->New(writes, gives, approves));
         watch := Keeps->New();
         agent->SetObserver(watch);
-        agent->SetTape(tape);
+        agent->SetLog(tape);
         result := agent->Run("go");
         all := String->New();
         all->Append("{$result->GetStopReason()} {$result->GetModelCalls()} {$result->GetText()}\n{$watch->Arguments()}\n{$watch->Raw()}\n");
@@ -2896,14 +2896,14 @@ class AgentReplayTest {
   # for a run that can be replayed: a kept value, a run a scope refused, a run whose reply has raw
   # JSON and calls whose arguments are written into, swapped, replaced and shared, a run that is
   # cancelled inside a call, and a run whose model fails. Returns what the runs ended as
-  function : Everything(tape : AgentTape, live : Bool) ~ String {
+  function : Everything(tape : AiLog, live : Bool) ~ String {
     out := String->New();
     out->Append(tape->Keep("stamp", "7"));
 
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Say("done"));
     refused := Agent->New(live ? ScriptedModel->New(script) : Silent(), ToolRegistry->New());
-    refused->SetTape(tape);
+    refused->SetLog(tape);
     stop : String;
     if(live) {
       spent := AgentScope->New()->SetMaxSteps(1);
@@ -2937,7 +2937,7 @@ class AgentReplayTest {
     script->AddBack(AiReply->Say("done"));
     agent := Agent->New(live ? ScriptedModel->New(script) : Silent(), registry);
     agent->SetApprover(Rewrites->New());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     stop := agent->Run("go")->GetStopReason();
     out->Append(" {$stop}");
 
@@ -2950,7 +2950,7 @@ class AgentReplayTest {
     halted := Agent->New(live ? ScriptedModel->New(script) : Silent(), asks);
     halted->SetCancel(token);
     halted->SetApprover(Adds->New(token));
-    halted->SetTape(tape);
+    halted->SetLog(tape);
     stop := halted->Run("go")->GetStopReason();
     out->Append(" {$stop}");
 
@@ -2962,12 +2962,12 @@ class AgentReplayTest {
     script->AddBack(AiReply->Say("done"));
     stopped := Agent->New(live ? ScriptedModel->New(script) : Silent(), stopping);
     stopped->SetCancel(inside);
-    stopped->SetTape(tape);
+    stopped->SetLog(tape);
     stop := stopped->Run("go")->GetStopReason();
     out->Append(" {$stop}");
 
     failing := Agent->New(Silent(), ToolRegistry->New());
-    failing->SetTape(tape);
+    failing->SetLog(tape);
     stop := failing->Run("b")->GetStopReason();
     out->Append(" {$stop}");
     return out;
@@ -3042,7 +3042,7 @@ class AgentReplayTest {
 
   function : TestEveryMember() ~ Nil {
     "-- every member of every event of a tape, made null or another kind of value"->PrintLine();
-    tape := AgentTape->New();
+    tape := AiLog->New();
     recorded := Everything(tape, true);
     tape->Rewind();
     replayed := Everything(tape, false);
@@ -3095,7 +3095,7 @@ class AgentReplayTest {
               };
             };
             tried += 1;
-            damaged := AgentTape->Parse(Sealed(edited));
+            damaged := AiLog->Parse(Sealed(edited));
             if(damaged = Nil) {
               silent += 1;
               "    not read: {$line}"->PrintLine();
@@ -3158,25 +3158,25 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->New("", calls, "tool_use", 1, 1));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), asks);
     live->SetApprover(Splits->New());
     live->SetBudget(AgentBudget->New()->SetMaxSteps(1));
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), asks);
     replay->SetApprover(Splits->New());
     replay->SetBudget(AgentBudget->New()->SetMaxSteps(1));
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     stop := replay->Run("go")->GetStopReason();
     Check("a change to shared arguments that a replay cannot make stops it", stop->Equals("replay_mismatch"));
 
-    spaced := AgentTape->New();
+    spaced := AiLog->New();
     spaced->Keep("header", "Response: {\"Authorization\":                              [\"bearer qrstuvwxyz\"]}");
     Check("a header's value far after its name, in prose, is struck", spaced->ToString()->Find("qrstuvwxyz") < 0);
 
-    stored := AgentTape->New();
+    stored := AiLog->New();
     stored->Keep("header", "{\"Authorization\":\"{\\\"very_long_token_description_field\\\":\\\"bearer qwertyuiopas\\\"}\"}");
     Check("a token in JSON stored as text under the header's name is struck", stored->ToString()->Find("qwertyuiopas") < 0);
 
@@ -3284,7 +3284,7 @@ class AgentReplayTest {
       & Prompted("{$head}\\u005bREDACTED]Bearer abc12345\"}", "{$head}\\u005bREDACTED]Bearer abc12345\"}")->Equals("completed")
       & Prompted("{$inner}\\u0021\\\"}\"}", "{$inner}\\u0021\\\"}\"}")->Equals("completed")
       & Prompted("{$inner}\\\\u0021\\\"}\"}", "{$inner}\\\\u0021\\\"}\"}")->Equals("completed"));
-    beside := AgentTape->New();
+    beside := AiLog->New();
     beside->Keep("header", "{$head}[REDACTED]Bearer abc12345\\u0021\"} {$head}\\u005bREDACTED]Bearer qrstuvwxyz\"} {$inner}\\u0021\\\"}\"}");
     Check("and none of the struck values is kept",
       beside->ToString()->Find("abc12345") < 0 & beside->ToString()->Find("qrstuvwxyz") < 0 & beside->ToString()->Find("abcdefghijk") < 0);
@@ -3297,14 +3297,14 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "strip", "{\"Authorization\":{\"token\":\"bearer abcdefghijk\"}}"));
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     Check("a token under the header's name is struck, also when written over", tape->ToString()->Find("abcdefghijk") < 0);
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     Check("and that recording replays", replay->Run("go")->GetStopReason()->Equals("completed"));
 
     before := "{\"payload\":\"{\\\"Authorization\\\":\\\"Bearer abcdefghijk\\\",\\\"note\\\":\\\"";
@@ -3325,14 +3325,14 @@ class AgentReplayTest {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("mark", "Marks", Schema(), Marks->New(token)));
     shared := JsonElement->New(JsonElement->JsonType->OBJECT);
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(Twice(shared)), registry);
     live->SetCancel(token);
-    live->SetTape(tape);
+    live->SetLog(tape);
     live->Run("go");
     tape->Rewind();
     replay := Agent->New(ScriptedModel->New(Vector->New()<AiReply>), registry);
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     return replay->Run("go")->GetStopReason();
   }
 
@@ -3349,7 +3349,7 @@ class AgentReplayTest {
   function : TestDeeperSecrets() ~ Nil {
     "-- a key at two depths of escaping, and text beside one"->PrintLine();
     Redactor->Add("examplepassword");
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("credentials", "{\"a\":\"\\u0065xamplepassword\",\"b\":\"{\\\"key\\\":\\\"\\\\u0065xamplepassword\\\"}\"}");
     text := tape->ToString();
     Check("neither depth is kept", text->Find("xamplepassword") < 0 & text->Has("[REDACTED:"));
@@ -3360,7 +3360,7 @@ class AgentReplayTest {
     Check("the same prompt replays", Prompted(literal, literal)->Equals("completed"));
     Check("text beside a key is compared as written", Prompted(literal, plain)->Equals("replay_mismatch"));
 
-    altered := AgentTape->Parse(Sealed(Marked(Nil)->ToString()->ReplaceAll("\"status\":\"ok\"", "\"status\":\"bogus\"")));
+    altered := AiLog->Parse(Sealed(Marked(Nil)->ToString()->ReplaceAll("\"status\":\"ok\"", "\"status\":\"bogus\"")));
     Check("a status that is none is damage", altered <> Nil & Remarked(altered, Nil)->Equals("replay_mismatch") & (altered->GetMismatch() ?? "")->Has("damaged"));
   }
 
@@ -3369,9 +3369,9 @@ class AgentReplayTest {
     "-- a run a scope refused"->PrintLine();
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Say("done"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     live := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
-    live->SetTape(tape);
+    live->SetLog(tape);
     # its one step goes to another agent
     spent := AgentScope->New()->SetMaxSteps(1);
     unrelated := Vector->New()<AiReply>;
@@ -3383,19 +3383,19 @@ class AgentReplayTest {
 
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     first := replay->Run("go")->GetStopReason();
     second := replay->Run("go")->GetStopReason();
     Check("replayed the same way", first->Equals("budget_steps") & second->Equals("completed") & tape->GetMismatch() = Nil);
 
-    altered := AgentTape->Parse(Sealed(tape->ToString()->ReplaceAll("\"stop\":\"budget_steps\"", "\"stop\":\"fine\"")));
+    altered := AiLog->Parse(Sealed(tape->ToString()->ReplaceAll("\"stop\":\"budget_steps\"", "\"stop\":\"fine\"")));
     replay := Agent->New(Silent(), ToolRegistry->New());
-    replay->SetTape(altered);
+    replay->SetLog(altered);
     Check("a reason that is none is damage", replay->Run("go")->GetStopReason()->Equals("replay_mismatch"));
 
     tape->Rewind();
     replay := Agent->New(Silent(), ToolRegistry->New());
-    replay->SetTape(tape);
+    replay->SetLog(tape);
     through := AgentScope->New();
     first := through->RunAgent(replay, "go")->GetStopReason();
     second := through->RunAgent(replay, "go")->GetStopReason();
@@ -3409,25 +3409,25 @@ class AgentReplayTest {
   }
 
   # as Marked, with a tool that also writes into its arguments
-  function : Changed(mark : String) ~ AgentTape {
+  function : Changed(mark : String) ~ AiLog {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{}"));
     script->AddBack(AiReply->Say("read"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
     if(mark <> Nil) {
       agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
     };
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     return tape;
   }
 
   function : Kept(secret : String, value : String) ~ String {
     Redactor->Add(secret);
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("value", value);
     return tape->ToString();
   }
@@ -3467,7 +3467,7 @@ class AgentReplayTest {
     Check("an unpaired surrogate is what the parser reads", text->Find("secret123") < 0);
 
     Redactor->Add("examplepassword");
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("\\u0065xamplepassword", "v");
     tape->Rewind();
     Check("a kept name compares as it was masked", tape->Keep("\\u0065xamplepassword", "w")->Equals("v") & tape->GetMismatch() = Nil);
@@ -3478,20 +3478,20 @@ class AgentReplayTest {
     script := Vector->New()<AiReply>;
     script->AddBack(AiReply->Ask("e", "escaped", "{\"zone\":\"a\",\"pin\":123456789012}"));
     script->AddBack(AiReply->Say("read"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("go");
     Check("a number that is a key is masked", tape->ToString()->Find("123456789012") < 0);
     Check("and the recording still replays", Remarked(tape, Nil)->Equals("completed"));
 
-    Check("a version with a fraction", AgentTape->Parse("{\"event\":\"tape\",\"version\":1.5}\n") = Nil);
+    Check("a version with a fraction", AiLog->Parse("{\"event\":\"tape\",\"version\":1.5}\n") = Nil);
   }
 
   function : TestQuotedSecret() ~ Nil {
     "-- an escaped key in a bare string, and after other text"->PrintLine();
     Redactor->Add("examplepassword");
-    tape := AgentTape->New();
+    tape := AiLog->New();
     tape->Keep("quoted", "\"\\u0065xamplepassword\"");
     tape->Keep("prose", "it said {\"a\":\"\\u0065xamplepassword\"} twice");
     tape->Keep("plain", "a\\u0041b");
@@ -3502,13 +3502,13 @@ class AgentReplayTest {
 
   function : TestDamaged() ~ Nil {
     "-- files that are not tapes"->PrintLine();
-    Check("no file", AgentTape->Load("no-such-file.tape") = Nil);
-    Check("not a tape", AgentTape->Parse("hello") = Nil & AgentTape->Parse("{\"a\":1}") = Nil);
-    Check("a later version", AgentTape->Parse(Sealed("{\"event\":\"tape\",\"salt\":\"00000000000000000000000000000000\",\"version\":3}\n")) = Nil);
-    empty := AgentTape->Parse(Sealed("{\"event\":\"tape\",\"version\":1}\n"));
+    Check("no file", AiLog->Load("no-such-file.tape") = Nil);
+    Check("not a tape", AiLog->Parse("hello") = Nil & AiLog->Parse("{\"a\":1}") = Nil);
+    Check("a later version", AiLog->Parse(Sealed("{\"event\":\"tape\",\"salt\":\"00000000000000000000000000000000\",\"version\":3}\n")) = Nil);
+    empty := AiLog->Parse(Sealed("{\"event\":\"tape\",\"version\":1}\n"));
     Check("an empty tape", empty <> Nil);
     agent := Agent->New(Silent(), ToolRegistry->New());
-    agent->SetTape(empty);
+    agent->SetLog(empty);
     result := agent->Run("a");
     Check("replaying it stops", result->GetStopReason()->Equals("replay_mismatch"));
 

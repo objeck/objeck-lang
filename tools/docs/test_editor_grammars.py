@@ -4,7 +4,7 @@
 
 'prompt' is a keyword directly before a string and nowhere else, so the grammars must colour 'prompt "..."' and
 its holes and must leave a variable, a parameter or a method called 'prompt' alone. 'agent' is a keyword at the
-start of a declaration, and 'backend', 'budget', 'steps' and the other setting names are words inside one. The rules' regular
+start of a declaration, and 'model', 'budget', 'steps' and the other setting names are words inside one. The rules' regular
 expressions are run here as Python regular expressions, which agree with the editors' engines for these patterns.
 Checked: tools/lsp/clients/vscode/syntaxes/objeck.tmLanguage.json (also the source of the site highlighter's word
 lists) and tools/lsp/clients/sublime/objeck.sublime-syntax; that the copies in docs/syntax are the same files; that
@@ -218,7 +218,7 @@ def agent_checks(label, head, settings, limits, budget):
     check("%s: a variable called agent is left alone" % label, head.search("    agent := 3;") is None and head.search('agent->Run("x");') is None)
     check("%s: a call of a function called agent is left alone" % label, head.search("    agent(budget, tools)->PrintLine();") is None)
     check("%s: 'agent' in the middle of a line is left alone" % label, head.search("x := agent Helper {") is None)
-    check("%s: a setting name before ':'" % label, settings.search("  backend : ScriptedModel->New(script);") is not None and
+    check("%s: a setting name before ':'" % label, settings.search("  model : ScriptedModel->New(script);") is not None and
           settings.search("  tools : Tools;") is not None)
     check("%s: a setting name that is assigned is a variable" % label, settings.search("  tools := 3;") is None)
     check("%s: a limit name before ':'" % label, limits.search("budget { steps : 8; }") is not None and limits.search("tool_calls : 20;") is not None)
@@ -275,7 +275,7 @@ class Foo {
     observe->Add(1);
   }
   agent Helper(script : Vector<AiReply>) {
-    backend : ScriptedModel->New(script);
+    model : ScriptedModel->New(script);
     tools := 3;
     budget { steps : 8; }
     instructions : prompt "Hi {name} {count : Int} {{lit}} {$x}";
@@ -368,7 +368,7 @@ def vim_checks():
             check("%s: sample, observe" % rel, "%s[sample]" % control in lines[3] and "%s[observe]" % control in lines[4] and "%s[observe]" % control in lines[5])
             check("%s: a variable called sample or observe is left alone" % rel, all("[sample]" not in lines[i] and "[observe]" not in lines[i] for i in (6, 7, 8)))
             check("%s: an agent declaration" % rel, lines[10].startswith("%s[agent]" % decl))
-            check("%s: agent setting and limit names inside the braces" % rel, "objeckAgentSetting[backend]" in lines[11] and "objeckAgentSetting[budget]" in lines[13] and "objeckAgentLimit[steps]" in lines[13])
+            check("%s: agent setting and limit names inside the braces" % rel, "objeckAgentSetting[model]" in lines[11] and "objeckAgentSetting[budget]" in lines[13] and "objeckAgentLimit[steps]" in lines[13])
             check("%s: an assigned setting name is left alone" % rel, "[tools]" not in lines[12])
             check("%s: a prompt literal and its holes" % rel, "%s[prompt]" % control in lines[14] and "objeckPromptHole[{name}]" in lines[14] and "objeckPromptHole[{count : Int}]" in lines[14] and "objeckPromptBrace[{{]" in lines[14])
             check("%s: infer and its method" % rel, "%s[infer]" % control in lines[17] and "objeckInferMethod[enumerate]" in lines[17])
@@ -428,7 +428,7 @@ class Main {
 	}
 }
 agent Helper(script : Vector<AiReply>) {
-	backend : ScriptedModel->New(script);
+	model : ScriptedModel->New(script);
 	tools := 3;
 	budget { steps : 8; }
 }
@@ -512,7 +512,7 @@ def textmate_checks():
             check("%s: a hole in a plain string is just text" % label,
                   all("prompt-hole" not in "".join(scopes) for piece, scopes in lines[16]))
             check("%s: an agent declaration and its settings" % label,
-                  "agent" in (scope(20, "Helper") or "") and scope(21, "backend") == "keyword.other.agent-setting.objeck"
+                  "agent" in (scope(20, "Helper") or "") and scope(21, "model") == "keyword.other.agent-setting.objeck"
                   and scope(23, "steps") == "variable.parameter.agent-limit.objeck")
             check("%s: an assigned setting name is left alone" % label, plain(22, "tools"))
 
@@ -574,7 +574,7 @@ def emacs_checks():
             check("%s: a hole in a plain string is just text (and the string does not hang Emacs)" % rel,
                   "variable-name-face" not in lines[16] and "font-lock-string-face[\"Hi {name} {n : Int}\"]" in lines[16])
             check("%s: an agent declaration, its settings and limits" % rel,
-                  "font-lock-keyword-face[agent]" in lines[20] and "font-lock-keyword-face[backend]" in lines[21]
+                  "font-lock-keyword-face[agent]" in lines[20] and "font-lock-keyword-face[model]" in lines[21]
                   and "font-lock-keyword-face[budget]" in lines[23] and "font-lock-variable-name-face[steps]" in lines[23])
             check("%s: an assigned setting name is left alone" % rel, "[tools]" not in lines[22])
 
@@ -779,7 +779,7 @@ def main():
     main_rules = sublime_rules(sublime, "main")
     heads = [r for r in main_rules if "(agent)" in r.pattern]
     body = sublime_rules(sublime, "agent_body")
-    named = [r for r in body if "backend|instructions" in r.pattern]
+    named = [r for r in body if "model|instructions" in r.pattern]
     limited = [r for r in body if "steps|tokens" in r.pattern]
     budgeted = [r for r in body if "(budget)" in r.pattern]
     if heads and named and limited and budgeted:

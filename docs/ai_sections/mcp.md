@@ -461,7 +461,7 @@ The library `mcp_agent` (`-lib ...,mcp,agent,ai_api,mcp_agent`) makes `API.Agent
 registry := ToolRegistry->New();
 registry->Add(McpAgentTools->FromSpec(spec, handler));    # a declared function, run in this process
 McpAgentTools->AddAll(registry, McpClient->Http(url));    # every tool of a server, with its hints
-agent := Agent->New(backend, registry);
+agent := Agent->New(model, registry);
 agent->SetApprover(approver)->SetApproveUnlessReadOnly(true);
 ```
 

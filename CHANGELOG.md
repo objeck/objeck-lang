@@ -13,6 +13,59 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   program that uses them, replace `use System.NLP.Onnx;` with `use API.LocalModels;` and compile with
   `-lib @local_models` (or `@vision`); in an explicit `-lib` list for `rag_adapters`, replace `nlp_onnx` with
   `local_models,ai_hub`.
+- **Record and replay: `AgentTape` is now `AiLog`, in `ai_api` (`API.AI`), and records a model with no agent
+  too.** One log holds the calls made straight to a model and the runs of an agent. Nothing old is kept
+  beside the new names; where an entry below says "tape", read "log".
+
+  | Before | Now |
+  |---|---|
+  | `AgentTape` (`API.Agent`, library `agent`) | `AiLog` (`API.AI`, library `ai_api`), with the same methods: `New`, `Load`, `Parse`, `Save`, `Rewind`, `Keep`, `GetMismatch`, `SetCheckSettings`, `MaxBytes`, `MaxEvents`, ... |
+  | `agent->SetTape(tape)` | `agent->SetLog(log)` |
+  | no recording without an agent | `model->SetLog(log)` on any `AiModel`: each `Generate` is recorded, or answered from a loaded log with no key and no network |
+
+  What behaves differently:
+  - **The format is version 3.** The first line is `{"event":"log",...,"version":3}` (it was
+    `"event":"tape"`, `"version":2`). A version 2 tape still loads and replays unchanged
+    (`GetVersion()` says which was read); saved again it is written as version 3, which a build from
+    before this change does not read, with any key an early tape holds in a model's address struck.
+    A tape whose recorded address ends in a struck value (`...?key=[redacted]`) replays with the settings
+    check on: masking an address twice no longer leaves `[redacted]]`.
+  - **One log, one run at a time.** While an agent's run has a log, a `Generate` made directly on that log
+    from a thread that is not part of the run fails with a `CONFIG` error and is not sent, recording or
+    replaying (in a replay it would otherwise have gone to the provider). A direct call that was already
+    out when a run started on its log has been sent; it too comes back as a `CONFIG` failure (`the call
+    could not be recorded`), where it was returned as a success and silently left out of the log.
+    With `SetUnordered(true)`, what a direct call used is not given again to an agent's run on the same
+    log, and the other way round; the run takes the next unused events in order. `Save` and `ToString`
+    take the events at one moment, so a file saved while other threads record always loads. Calls on the run's own thread, or
+    on a thread the run started for a tool, are part of the run as before.
+  - **A credential in an endpoint's address is masked from the moment the endpoint is made,** so a prompt
+    that repeats it is recorded masked also when the call is refused before anything is sent.
+  - **A model event holds more:** the time, the endpoint (secrets masked), the model asked for and the model
+    that answered, the provider's ids and fingerprint, the HTTP status, the attempts, the latency, the kind
+    of an error, and the request and reply texts with keys taken out. Headers are never written. A log file
+    is larger for it, and holds the provider's answers word for word: keep it as private as before. The
+    same are on the reply (`AiReply->GetEndpoint`, `GetRequestedModel`, `GetModel`, `GetId`,
+    `GetFingerprint`, `GetRequestBody`, `GetResponseBody`); the two texts are kept only while a log records.
+  - **Messages say "log" where they said "tape"** (`GetMismatch()`, `LoadProblem`, `Problem`,
+    `GetSaveError()`), and a mismatch at a model call starts `the model is asked (call N)`.
+  - **New:** `SetUnordered(true)` answers direct calls made from several threads by what they ask, not by
+    their order (an agent's run is always in order); `SetAutoSave(path, every)` saves while recording; a
+    failed direct call is recorded with its kind and replays as the same failure; a replayed direct call
+    that differs gets a failed reply of kind `CONFIG` and sends nothing; a model and an agent that share a
+    log write each call once.
+
+  Tests: `ai_log_test` (new), `agent_replay_test`, `agent_tape_safety_test`, `ai_model_test` (the version 2
+  tapes in `programs/regression/data/agent_tapes_v2/`).
+- **Agent declarations: the setting `backend :` is now `model :`, and `Agent->GetBackend()` is
+  `Agent->GetModel()`.** The old names are removed. `backend : ...;` in an `agent` declaration is a compile
+  error that says what to write (`The setting 'backend' of an agent is now 'model': write 'model : ...;'
+  in the agent 'Name'`), and a declaration with no model says `The agent 'Name' has no model`. Messages of
+  the agent libraries that said "backend" for the model say "model" (`the model returned no reply`,
+  `AgentAsk: the agent has no model`). In the `run_start` trace event the member
+  `backend` (the provider's name) is now `provider`; a program that reads it from an `AgentTraceEvent` reads
+  the new name. The editor grammars (`docs/syntax`, the LSP clients) highlight `model` as the setting.
+  Tests: `agent_decl_test`, `agent_decl_diag_test.py`, `bad_agent_no_model`, `bad_agent_model_type`.
 - **Agents: the models an agent runs on moved to a new library, `ai_api` (`API.AI`), and were renamed.** A
   program that uses `API.Agent` must add `use API.AI;` and `ai_api` to its `-lib` list (`-lib @ml` already
   names it). Nothing old is kept beside the new names.
@@ -32,9 +85,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   | `backend->GetLastError()` | `reply->GetError()` |
   | `backend->GetHttpRetries()` | `reply->GetAttempts() - 1` |
 
-  `Agent`, `AgentTool`, `ToolRegistry`, `AgentResult`, `AgentBudget`, `AgentTape` and the rest of `API.Agent`
-  keep their names, as do `Agent->GetBackend()` and the `backend :` line of an `agent` declaration, whose
-  value must now be an `API.AI.AiModel`. What behaves differently:
+  `Agent`, `AgentTool`, `ToolRegistry`, `AgentResult`, `AgentBudget` and the rest of `API.Agent` keep
+  their names, except those in the next two entries (`AiLog`, `Agent->GetBackend()` and the
+  `backend :` line of an `agent` declaration). What behaves differently:
   - **A failed model call is a reply, never `Nil`.** `Generate` and `ParseBody` always return an `AiReply`:
     `IsOk()` is false, `GetError()` says why (keys masked), `GetKind()` is `CONFIG`, `TRANSPORT`, `TIMEOUT`,
     `HTTP`, `PROTOCOL`, `REFUSED` or `UNSUPPORTED`, with `GetHttpStatus()`, `GetAttempts()` and
@@ -335,6 +388,28 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Security
 
+- **A credential in the fragment of an endpoint's address is a key** (`AiEndpoint->New("http://host/v1#token=...")`,
+  library `ai_api`). The value of a parameter of the fragment that names a credential (`token`,
+  `access_token`, `api_key` and the like, as in a query) was masked in settings and logs but was not held
+  to the rule for a key over `http`, and was not struck from what the server answers. It is now both: such
+  an address is refused over `http` to another machine (`CONFIG`, nothing sent) unless
+  `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`, and the value is taken out of the reply. A fragment that names
+  no credential (`#section=intro`, `#token`) is as before. Test: `ai_model_test`.
+- **A locked model is not served beside weights the lock does not hold, whatever their name**
+  (`ModelStore`, library `local_models`). `Fetch`, `Add` and `Update` held graphs and `x.onnx.data` files in
+  the folder to the lock, but not weights a graph keeps under another name (`weights.bin`): such a file,
+  unlocked or changed, was read with the locked graph. An ONNX graph says which files it keeps tensors in
+  (the `location` entry of each tensor's external data); each of those must now be there and in the lock
+  file as it is, or the folder is refused and the error names the file and the graph. A file the graph
+  only mentions (a `README.md` in a doc string) is not one of them. This can refuse a folder that was
+  served before: a graph locked without its weights, or beside weights that are in no entry, or whose
+  `location` leads out of the folder. Lock the weights too. Files that no graph keeps weights in are still
+  not looked at, and an ORT-format graph (`.ort`) is not read for them (see `docs/BACKLOG.md`). Test:
+  `local_models_store`.
+- **`ModelCache->Remove` removes a snapshot only on its own manifest.** A manifest that names another
+  repository or commit, or none, put under the snapshot's name was taken as the list of what may be
+  deleted. `Remove` now refuses it, with nothing removed, and says what the manifest names. Test:
+  `local_models_store`.
 - **The loader refuses a changed program that uses an object as another class.** A program file that was edited after it was compiled could read or write past the end of an object, through a variable, a captured variable or a parameter whose class the file did not record: all 20 such programs found by the last mutation campaign are refused now, and none of the 9,121 programs that the tree compiles to is. Also refused are a call to a method whose body was taken out and a read or write of a word of the frame that is no variable's; both crashed the VM. A math call (`Pow`, `ATan2`, a Float `%`) on a literal crashed in compiled code when a changed program had one: that method is now interpreted. The type arguments of a generic are recorded too, so what `names->Get(0)` gives is held to what `names` was declared to contain. A hostile file can still say less than it knows, so the rule stands: do not run an `.obe` you do not trust (docs/SECURITY_MODEL.md).
 - **A native handle is no longer an address.** `File`, `Pipe`, the sockets, `Thread`, `ThreadMutex`, `ThreadCondition`, `DllProxy` and the SDL, ODBC, OpenCV, ONNX and diagnostics classes kept the address of what they had opened in an `Int`, and used whatever was there: a changed program could put any number in it, and an ordinary one could use an object after it was freed. They keep a handle now, looked up at every use. One that is closed, made up or of another kind is the runtime error `Invalid native handle`, which `?->` recovers from; it used to end the program or reach into another object.
 - **The agent's file reader can't be led outside its directory by a link swapped in while it runs.** It reads with the new `System.IO.Filesystem.File->ReadWithin(directory, path, max_bytes)`, which judges the file it opened and not the name: on Linux and macOS each step below the directory is opened without following links, and on Windows the opened file must be under the directory's real location.
@@ -343,7 +418,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **A Gemini error that echoes the key or an upload address** is masked before it is printed, stored or handed on, in streaming, batch and operation errors too. A key under 4 characters is not treated as one. The same goes for a finish message that names the key, and a refused upload's error loses every address and path. A stream whose text pieces add up to the key is stopped, a reply that was not streamed has such pieces masked, and a key in a function call's arguments is masked once they are put together. `API.Ollama` strikes each request's own key from the errors a server reports, so a key changed in the meantime is masked too. Both libraries find a key however a server's JSON escapes spell it. An Interactions stream whose function-call arguments arrive incomplete, or whose step or completed interaction is not an object, now fails instead of returning the call without them or stopping the program. So does an Interactions or Anthropic stream whose delta carries no piece, and an OpenAI Responses stream that ends without a response object, or an OpenAI chat stream holding a piece of the wrong kind. Streams also fail, where they used to drop the piece and report a whole reply, on: a tool call with no name, or two sent at one index (OpenAI); a finished response with no output, a Realtime reply with no status or audio that is not base64, and a live event that is not JSON (OpenAI); a candidate, part, tool call or inline file that cannot be read, and an Interactions step or delta that does not fit (Gemini); a content block that is not opened and closed (Anthropic); and a message, tool call or image list of the wrong kind (Ollama). An Interactions stream keeps a step's opening content, its images and audio, and its annotations. `API.OpenAI` and `API.Anthropic` replace the keys their requests went out with in the errors `GetLastError()` returns; the replies themselves are left as the server sent them.
 - **More ways a server can hand back a key are masked, as a best effort:** percent-encoded spellings, response headers, successful upload and transcription replies, and renamed or renewed upload grants. Masking, here and above, keeps a key out of logs and output when a server or gateway echoes it by accident. It is not a defense against a hostile one: that server already has the key and can write it in a form that is not recognised (base64, reversed, split across fields or replies), and a new token it names nowhere cannot be recognised either. Point a client only at a server you trust with its key. A gateway's ordinary words or long host names can show as `[redacted]`.
 - **The Ollama environment key goes only to `https://ollama.com` on port 443.**
-- **A recorded key has a mark of its own, so a changed prompt does not replay** (`AgentTape`). Every key
+- **A recorded key has a mark of its own, so a changed prompt does not replay** (`AiLog`). Every key
   was recorded as `[REDACTED]`, and a replay compared the masked text: a prompt changed from a key to the
   text `[REDACTED]`, or to another key, replayed as if nothing had changed. A key is now recorded as
   `[REDACTED:` and sixteen digits of a hash of the key and of a random salt kept in the tape (SHA-256, 2,049
@@ -368,7 +443,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `password`, `client_secret`, `apiKey`, `credentials` and the like; not `max_tokens`). A key cut into
   pieces that are written in different values can't be found. `Redactor->Scrub("Authorization: Bearer x")`
   now gives `Authorization: [REDACTED]`.
-- **A tape is saved for its owner alone, in one step, and never through a link.** `AgentTape->Save` wrote
+- **A tape is saved for its owner alone, in one step, and never through a link.** `AiLog->Save` wrote
   with the ordinary file writer: readable by other users under the usual umask, written through a
   symbolic link, and an old tape was lost when the write failed. It now writes a new file beside the one
   named, made with `File->WritePrivate` (mode 0600; on Windows a protected access list for the owner and
@@ -391,7 +466,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   of any size was read into memory before it was looked at. A tape now ends with a line that counts its
   events and gives their SHA-256; `Load` and `Parse` return `Nil` for a tape that is cut short, added to or
   changed, that gives a member twice at any depth however the name is spelled, that is nested more than 64
-  deep or holds more than 1,000,000 events, and `Load` for a file over `AgentTape->MaxBytes()` (256 MiB,
+  deep or holds more than 1,000,000 events, and `Load` for a file over `AiLog->MaxBytes()` (256 MiB,
   checked before anything is read; `Load(path, max_bytes, follow_links)` takes another limit) or that is a
   symbolic link. `LoadProblem(path)` and `Problem(text)` say why.
 - **`AgentTools->ReadFile` does not follow a symbolic link out of its directory,** and refuses a file over
@@ -442,11 +517,11 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `File->WritePrivateStatus` and `File->CreatePrivateStatus` return 1 (made), 0 (not made, and nothing of
   the call left) or -1 (made, and still there or possibly there). Move the file into place
   with `File->Rename`. Test: `file_create_private_test`.
-- **A replay compares the model and its settings** (`ChatSettings`, `AgentTape->SetCheckSettings`). The
+- **A replay compares the model and its settings** (`ChatSettings`, `AiLog->SetCheckSettings`). The
   four agent backends say which provider, model, address, token limit and temperature they ask with
   (`GetSettings()`), a tape records it with each model call, and a replay with another model or setting
   stops with `replay_mismatch` and names both. `SetCheckSettings(false)` turns that off.
-- **Record and replay for agents** (`AgentTape`, `Agent->SetTape`): record a run's model replies and tool results, then repeat it with no model, no tool and no cost. A run that differs from the recording stops with `replay_mismatch` and says where.
+- **Record and replay for agents** (`AiLog`, `Agent->SetLog`): record a run's model replies and tool results, then repeat it with no model, no tool and no cost. A run that differs from the recording stops with `replay_mismatch` and says where.
 - **Three games in the release packages,** under `examples/games`: Checkers, Draughts Arena (a new 3D international draughts game) and Lifter One (a new OpenGL helicopter rescue game).
 - **More examples in the source repository** (not in the packages): Agent Studio, which shows an agent at work in an OpenGL window; Let Cord, a tennis game; Rift Arena; a space shooter; and 3D checkers.
 - **Let Cord, the tennis example, chooses a shot by what the ball should do.** Topspin is the attacking ball and goes away from the other player, or passes at an angle or down the line when they are at the net; slice slows the point and buys time to get back; flat goes for the winner, harder and lower over the net, and misses more; a lob goes over a player at the net. The computer chooses the same way, and the in-game guide says what each shot is for. The game also has a knockout tournament of eight, and tessellation shaders for the players and the net on a 4.1 context, with a plain path without them.
@@ -457,6 +532,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **macOS: console output survives a zero character, and non-ASCII text on standard error is no longer
+  garbled.** Output of `obr`, `obd` and `obi` after a zero character was lost. Apple builds only.
 - **`HubClient` creates a cache folder given with backslashes.** On Windows, an `OBJECK_HUB_CACHE` (or a
   folder passed to `HubClient->New`) written with `\` and not there yet failed with "cannot create the cache
   folder". So did a new folder on a share (`\\server\share\...`).

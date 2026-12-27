@@ -219,7 +219,7 @@ class WorkHandler implements AgentToolHandler {
 	}
 }
 
-# Wraps a backend: once the flag is set the next model call is refused (cooperative cancellation)
+# Wraps a model: once the flag is set the next model call is refused (cooperative cancellation)
 class CancellableBackend from AiModel {
 	@inner : AiModel;
 	@flag : CancelFlag;

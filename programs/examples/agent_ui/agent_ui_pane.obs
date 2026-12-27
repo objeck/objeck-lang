@@ -382,7 +382,7 @@ class Pane {
     @paint->Disc(x + 28, y + h / 2, 12, @accent, 0.12 + 0.10 * pulse);
     @paint->Disc(x + 28, y + h / 2, 6, @accent, 1.0);
     @paint->Text(Face->BODY, @name, x + 50, y + 7, Pal->INK, 1.0);
-    detail := @session->GetBackendName();
+    detail := @session->GetModelName();
     @paint->Text(Face->SMALL, detail, x + 50, y + 29, Pal->INK_SOFT, 1.0);
 
     # the status, right

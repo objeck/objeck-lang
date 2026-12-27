@@ -718,9 +718,9 @@ class AiModelTest {
     openai := OpenAIChatModel->New("m", Nil);
     openai->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=url-secret-0003"));
     Check("so for a provider model", <>Has(openai->GetSettings(), "url-secret-0003") & Has(openai->GetSettings(), "{$base}/v1"));
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(openai, ToolRegistry->New());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     result := agent->Run("hi");
     Check("nor does a tape, or a run's error", <>Has(tape->ToString(), "url-secret-0003") & (result->GetError() = Nil | <>Has(result->GetError(), "url-secret-0003")));
 
@@ -735,17 +735,49 @@ class AiModelTest {
     reply := far->Generate("hi");
     Check("nor a user and a password", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "over http") & reply->GetAttempts() = 0);
 
+    # the fragment of an address holds credentials as its query does (#token=...)
+    far := OllamaModel->New("m");
+    far->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:11434/x#token=url-secret-0008")->SetRetries(0)->SetTimeoutMs(2000));
+    reply := far->Generate("hi");
+    Check("a token in the fragment is not sent over http to another machine", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "over http") & reply->GetAttempts() = 0 & <>Has(reply->GetError(), "url-secret-0008"));
+    far := OllamaModel->New("m");
+    far->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:11434/x?region=eu#access_token=url-secret-0009&part=two")->SetRetries(0)->SetTimeoutMs(2000));
+    reply := far->Generate("hi");
+    Check("nor one that follows a query", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "over http") & reply->GetAttempts() = 0);
+    far := OllamaModel->New("m");
+    far->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:11434/x#section=intro")->SetRetries(0)->SetTimeoutMs(2000));
+    reply := far->Generate("hi");
+    Check("a fragment that names no credential is not refused as a key", <>reply->IsOk() & reply->GetKind() <> AiStatus->Kind->CONFIG & <>Has(reply->GetError(), "over http"));
+    far := OllamaModel->New("m");
+    far->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:11434/x#token")->SetRetries(0)->SetTimeoutMs(2000));
+    reply := far->Generate("hi");
+    Check("nor a fragment that is a word with no value", <>reply->IsOk() & reply->GetKind() <> AiStatus->Kind->CONFIG & <>Has(reply->GetError(), "over http"));
+
+    # the server here hands back the header X-Extra, which is no credential: what it holds is struck only
+    # when it is what the address's fragment keeps secret
+    echoed := OpenAIChatModel->New("m", Nil);
+    echoed->SetEndpoint(AiEndpoint->New("{$base}/v1#token=url-secret-0010")->AddHeader("X-Extra", "url-secret-0010"));
+    reply := echoed->Generate("hi");
+    Check("a token in the fragment is struck from what the server answers", reply->IsOk() & Has(reply->GetText(), "extra=") & <>Has(reply->GetText(), "url-secret-0010") & Mock->Saw("url-secret-0010"));
+    shown := OpenAIChatModel->New("m", Nil);
+    shown->SetEndpoint(AiEndpoint->New("{$base}/v1#token=url-secret-0012"));
+    Check("and the settings do not hold it", <>Has(shown->GetSettings(), "url-secret-0012") & Has(shown->GetSettings(), "{$base}/v1#token="));
+    open := OpenAIChatModel->New("m", Nil);
+    open->SetEndpoint(AiEndpoint->New("{$base}/v1#section=intro-0011")->AddHeader("X-Extra", "intro-0011"));
+    reply := open->Generate("hi");
+    Check("what a fragment holds that is no credential is left in the answer", reply->IsOk() & Has(reply->GetText(), "extra=intro-0011"));
+
     # a tape of an earlier build: the address as it was given, and no reasoning effort among OpenAI's settings
     recorder := OpenAIChatModel->New("m", Nil);
     recorder->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=url-secret-0007"));
-    made := AgentTape->New();
+    made := AiLog->New();
     agent := Agent->New(recorder, ToolRegistry->New());
-    agent->SetTape(made);
+    agent->SetLog(made);
     first := agent->Run("hi");
     written := made->ToString();
     early := written->ReplaceAll("api_key=[redacted]", "api_key=tape-only-9999")->ReplaceAll(",\\\"reasoning_effort\\\":null", "");
     Check("the tape was written with the address struck and an effort", first->IsCompleted() & Has(written, "api_key=[redacted]") & Has(written, "reasoning_effort") & Has(early, "tape-only-9999") & <>Has(early, "reasoning_effort"));
-    old_tape := AgentTape->Parse(Sealed(early));
+    old_tape := AiLog->Parse(Sealed(early));
     if(old_tape = Nil) {
       Check("the earlier tape is read", false);
     }
@@ -753,7 +785,7 @@ class AiModelTest {
       again := OpenAIChatModel->New("m", Nil);
       again->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=url-secret-0007"));
       agent := Agent->New(again, ToolRegistry->New());
-      agent->SetTape(old_tape);
+      agent->SetLog(old_tape);
       result := agent->Run("hi");
       Check("a tape with the address unstruck and no reasoning effort replays", result->IsCompleted() & result->GetModelCalls() = 1 & Has(result->GetText(), "path="));
       if(<>result->IsCompleted()) {
@@ -763,7 +795,7 @@ class AiModelTest {
       differs := OpenAIChatModel->New("another", Nil);
       differs->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=url-secret-0007"));
       agent := Agent->New(differs, ToolRegistry->New());
-      agent->SetTape(AgentTape->Parse(Sealed(early)));
+      agent->SetLog(AiLog->Parse(Sealed(early)));
       result := agent->Run("hi");
       Check("another model does not, and the error does not show the address's secret", <>result->IsCompleted() & Has(result->GetError(), "differ") & Has(result->GetError(), "api_key=") & <>Has(result->GetError(), "tape-only-9999"));
     };
@@ -788,9 +820,9 @@ class AiModelTest {
     each(i : names) {
       name := names[i];
       text := FileReader->ReadFile("data/agent_tapes_v2/{$name}.tape");
-      tape : AgentTape;
+      tape : AiLog;
       if(text <> Nil) {
-        tape := AgentTape->Parse(text->ReplaceAll("\r\n", "\n"));
+        tape := AiLog->Parse(text->ReplaceAll("\r\n", "\n"));
       };
       if(tape = Nil) {
         Check("{$name}: the tape of the earlier build is read", false);
@@ -799,7 +831,7 @@ class AiModelTest {
         registry := ToolRegistry->New();
         registry->Add(AgentTools->Calculator());
         agent := Agent->New(models[i], registry);
-        agent->SetTape(tape);
+        agent->SetLog(tape);
         result := agent->Run("What is 6 * 7?");
         Check("{$name}: the tape of the earlier build replays: two model calls, the tool, the answer",
           result->IsCompleted() & result->GetModelCalls() = 2 & result->GetToolCallCount() = 1 & Has(result->GetText(), "{$name} ok"));
@@ -905,16 +937,16 @@ class AiModelTest {
     modes := [false, true];
     each(i : modes) {
       how := modes[i] ? "bounded" : "direct";
-      tape := AgentTape->New();
+      tape := AiLog->New();
       recorded := Agent->New(gemini, ToolRegistry->New());
       recorded->SetModelRetries(2, 1);
       if(modes[i]) {
         recorded->SetBoundedModelCalls(true);
         recorded->SetBudget(AgentBudget->New()->SetModelCallMs(20000));
       };
-      recorded->SetTape(tape);
+      recorded->SetLog(tape);
       live := recorded->Run("hi");
-      loaded := AgentTape->Parse(tape->ToString());
+      loaded := AiLog->Parse(tape->ToString());
       if(loaded = Nil) {
         Check("{$how}: the tape of a refused call is read", false);
       }
@@ -925,7 +957,7 @@ class AiModelTest {
           again->SetBoundedModelCalls(true);
           again->SetBudget(AgentBudget->New()->SetModelCallMs(20000));
         };
-        again->SetTape(loaded);
+        again->SetLog(loaded);
         before := Mock->GetHits();
         replayed := again->Run("hi");
         Check("{$how}: a refused call replays as it ran: one call, the same status, the provider's reason",
@@ -939,9 +971,9 @@ class AiModelTest {
 
     # a tape of an earlier build, when a refused call was asked again: three calls, and it replays as three
     text := FileReader->ReadFile("data/agent_tapes_v2/refused_retried.tape");
-    early : AgentTape;
+    early : AiLog;
     if(text <> Nil) {
-      early := AgentTape->Parse(text->ReplaceAll("\r\n", "\n"));
+      early := AiLog->Parse(text->ReplaceAll("\r\n", "\n"));
     };
     if(early = Nil) {
       Check("the earlier tape of a refused call is read", false);
@@ -949,7 +981,7 @@ class AiModelTest {
     else {
       old_agent := Agent->New(Blocker->New(), ToolRegistry->New());
       old_agent->SetModelRetries(2, 1);
-      old_agent->SetTape(early);
+      old_agent->SetLog(early);
       result := old_agent->Run("hi");
       Check("a tape from when a refused call was retried replays its three calls", Same(result->GetStatus(), "error") & result->GetModelCalls() = 3 & Has(result->GetError(), "SAFETY") & <>Has(result->GetError(), "differ"));
       if(result->GetModelCalls() <> 3) {
@@ -1018,31 +1050,31 @@ class AiModelTest {
     Mock->Refuse(0);
 
     # a model of the program's own that names no settings
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(Echo->New("say"), ToolRegistry->New());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     agent->Run("first");
     text := tape->ToString();
-    loaded := AgentTape->Parse(text);
+    loaded := AiLog->Parse(text);
     again := Agent->New(Echo->New("nil"), ToolRegistry->New());
-    again->SetTape(loaded);
+    again->SetLog(loaded);
     result := again->Run("first");
     Check("a tape of a model with no settings replays", loaded <> Nil & result->IsCompleted() & Same(result->GetText(), "first|0"));
 
     # the same tape as an earlier release wrote it for a backend whose settings were Nil: with no settings at all
     member := "\"settings\":\"{\\\"provider\\\":\\\"echo\\\"}\",";
     earlier := Sealed(text->ReplaceAll(member, ""));
-    loaded := AgentTape->Parse(earlier);
+    loaded := AiLog->Parse(earlier);
     Check("the tape names the provider alone, and the earlier form has no settings", text->Has(member) & <>earlier->Has("settings") & loaded <> Nil);
     if(loaded <> Nil) {
       again := Agent->New(Echo->New("nil"), ToolRegistry->New());
-      again->SetTape(loaded);
+      again->SetLog(loaded);
       result := again->Run("first");
       Check("a tape from before, with no settings, replays on a model with none", result->IsCompleted() & Same(result->GetText(), "first|0"));
 
       loaded->Rewind();
       real := Agent->New(OllamaModel->New("llama-test"), ToolRegistry->New());
-      real->SetTape(loaded);
+      real->SetLog(loaded);
       result := real->Run("first");
       Check("and not on a model that has settings", Same(result->GetStopReason(), "replay_mismatch"));
     };
@@ -1060,18 +1092,18 @@ class AiModelTest {
     bare->SetEndpoint(AiEndpoint->New("{$base}/v1"));
     Check("a model with no extra header has the settings it had", Same(bare->GetSettings(), "{\"address\":\"{$base}/v1\",\"model\":\"m\",\"provider\":\"openai\",\"reasoning_effort\":null}"));
 
-    tape := AgentTape->New();
+    tape := AiLog->New();
     agent := Agent->New(blue, ToolRegistry->New());
-    agent->SetTape(tape);
+    agent->SetLog(tape);
     result := agent->Run("hi");
     text := tape->ToString();
     Check("a run through the headers is recorded, and the credential is not on the tape", result->IsCompleted() & Mock->Saw("Bearer header-secret-0003") & <>Has(text, "header-secret-0003"));
 
     green := OpenAIChatModel->New("m", Nil);
     green->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("X-Deployment", "green")->AddHeader("Authorization", "Bearer header-secret-0003"));
-    loaded := AgentTape->Parse(text);
+    loaded := AiLog->Parse(text);
     second_agent := Agent->New(green, ToolRegistry->New());
-    second_agent->SetTape(loaded);
+    second_agent->SetLog(loaded);
     result := second_agent->Run("hi");
     Check("another deployment does not get the recorded answer", Same(result->GetStopReason(), "replay_mismatch") & Has(result->GetError(), "settings"));
 
@@ -1079,7 +1111,7 @@ class AiModelTest {
     rotated->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("x-deployment", "blue")->AddHeader("Authorization", "Bearer header-secret-0004"));
     loaded->Rewind();
     same := Agent->New(rotated, ToolRegistry->New());
-    same->SetTape(loaded);
+    same->SetLog(loaded);
     hits := Mock->GetHits();
     result := same->Run("hi");
     Check("the same deployment with another credential replays, and asks nobody", result->IsCompleted() & Mock->GetHits() = hits);

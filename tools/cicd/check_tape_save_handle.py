@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""AgentTape->Save must write the tape through the file it made, never by name.
+"""AiLog->Save must write the log through the file it made, never by name.
 
 usage: check_tape_save_handle.py [--test]
 
-A tape holds what a model was sent and what it answered. Save writes it to a new
+A log (AiLog, the AgentTape of before 2026.12.1) holds what a model was sent and
+what it answered. Save writes it to a new
 file beside the one named and moves that file into place. The new file is made
 so that only its owner can open it, and that protection is read back from the
 open file before a byte is written.
 
 That check is worth nothing if the bytes are then written by opening the NAME a
 second time: whoever can write the directory can put another file, or a link to
-one, under that name between the check and the write, and the tape goes there.
+one, under that name between the check and the write, and the log goes there.
 Until 2026.12.1 Save did exactly this (File->CreatePrivate, then
 FileWriter->New on the same name). The race cannot be made to happen on demand
 in a test, so this reads the source instead: the body of Save may make its file
@@ -27,9 +28,12 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-SRC = os.path.join(ROOT, "core", "compiler", "lib_src", "agent.obs")
+SRC = os.path.join(ROOT, "core", "compiler", "lib_src", "ai_api.obs")
 
 HEAD = re.compile(r"method\s*:\s*public\s*:\s*Save\s*\(\s*path\s*:\s*String\s*\)\s*~\s*Bool\s*\{")
+# Save takes the text of the log under the log's lock and hands it to this method, which writes the file:
+# the two bodies are read as one
+WRITER = re.compile(r"method\s*:\s*private\s*:\s*SaveText\s*\(\s*path\s*:\s*String\s*,\s*text\s*:\s*String\s*\)\s*~\s*Bool\s*\{")
 # every way lang.obs has of putting bytes into a file by its name
 BY_NAME = ["FileWriter", "FileReaderWriter", "CreatePrivate", "CreateNew", "File->Copy", "WriteFile", "File->Create"]
 
@@ -40,8 +44,22 @@ def strip_comments(text):
 
 
 def save_body(text):
-    """the text between the braces of AgentTape->Save, or None"""
-    found = HEAD.search(text)
+    """the text between the braces of AiLog->Save, with that of SaveText when Save hands the writing to it, or None"""
+    body = body_of(text, HEAD)
+    if body is None:
+        return None
+    if WRITER.search(text):
+        if "SaveText(" not in body:
+            return body
+        rest = body_of(text, WRITER)
+        if rest is None:
+            return None
+        body = body + "\n" + rest
+    return body
+
+
+def body_of(text, head):
+    found = head.search(text)
     if not found:
         return None
     depth = 1
@@ -67,7 +85,7 @@ def save_body(text):
 def problems(text):
     body = save_body(strip_comments(text))
     if body is None:
-        return ["AgentTape->Save(path : String) ~ Bool was not found: the check is not looking at anything"]
+        return ["AiLog->Save(path : String) ~ Bool was not found: the check is not looking at anything"]
     found = []
     if len(re.findall(r"File->WritePrivate(Status)?\s*\(", body)) != 1:
         found.append("Save does not make its file with exactly one File->WritePrivate call")
@@ -108,6 +126,19 @@ OLD = '''
       return File->Rename(temp, path);
     }
 '''
+SPLIT = '''
+    method : public : Save(path : String) ~ Bool {
+      text := ToString();
+      return SaveText(path, text);
+    }
+    method : private : SaveText(path : String, text : String) ~ Bool {
+      bytes := text->ToByteArray();
+      temp := "{$path}.tmp";
+      if(<>File->WritePrivate(temp, bytes)) { return false; };
+      return File->Rename(temp, path);
+    }
+'''
+SPLIT_OLD = SPLIT.replace("if(<>File->WritePrivate(temp, bytes)) { return false; };", "writer := FileWriter->New(temp); writer->WriteBuffer(bytes); writer->Close();")
 NEW = '''
     method : public : Save(path : String) ~ Bool {
       # not FileWriter: see the check
@@ -127,6 +158,12 @@ def self_test():
     if problems(NEW):
         print("  a correct body was refused: %s" % problems(NEW))
         failed += 1
+    if problems(SPLIT):
+        print("  a correct body in two methods was refused: %s" % problems(SPLIT))
+        failed += 1
+    if not problems(SPLIT_OLD):
+        print("  a writing method that opens the name was passed")
+        failed += 1
     if not problems(GUESS):
         print("  a body that deletes a name after a failed write was passed")
         failed += 1
@@ -134,9 +171,9 @@ def self_test():
         print("  a source with no Save was passed")
         failed += 1
     if failed:
-        print("FAIL: the tape save check cannot tell a save by name from one by handle")
+        print("FAIL: the log save check cannot tell a save by name from one by handle")
         sys.exit(1)
-    print("PASS: the tape save check refuses a save that opens its file by name")
+    print("PASS: the log save check refuses a save that opens its file by name")
 
 
 def main():
@@ -148,9 +185,9 @@ def main():
     if found:
         for line in found:
             print("  " + line)
-        print("FAIL: AgentTape->Save does not write through the file it made")
+        print("FAIL: AiLog->Save does not write through the file it made")
         sys.exit(1)
-    print("PASS: AgentTape->Save writes its file with File->WritePrivate and opens nothing by name")
+    print("PASS: AiLog->Save writes its file with File->WritePrivate and opens nothing by name")
 
 
 if __name__ == "__main__":

@@ -131,7 +131,7 @@ The approver said no, so the function never ran and the model was told the call 
 
 ## Record a run and replay it
 
-A tape keeps every model reply and tool result. A replay needs no model and no key, and stops if the program now asks something different.
+A log (`AiLog`) keeps every model reply and tool result. A replay needs no model and no key, and stops if the program now asks something different.
 
 ```ruby
 use API.Agent, API.AI, Data.JSON, Collection;
@@ -141,27 +141,27 @@ class Replay {
     registry := ToolRegistry->New();
     registry->Add(AgentTools->Calculator());
 
-    # record: every model reply and tool result goes onto the tape
+    # record: every model reply and tool result goes onto the log
     script : Vector<AiReply> := [
       AiReply->Ask("c1", "calculator", "{\"expression\": \"6 * 7\"}"),
       AiReply->Say("6 * 7 is 42.")];
-    tape := AgentTape->New();
+    log := AiLog->New();
     agent := Agent->New(ScriptedModel->New(script), registry);
-    agent->SetTape(tape);
+    agent->SetLog(log);
     agent->Run("What is 6 * 7?")->GetText()->PrintLine();
-    tape->Save("math.tape");
+    log->Save("math.log");
 
     # replay: the model has nothing to say, and is never asked
-    loaded := AgentTape->Load("math.tape");
+    loaded := AiLog->Load("math.log");
     again := Agent->New(ScriptedModel->New(Vector->New()<AiReply>), registry);
-    again->SetTape(loaded);
+    again->SetLog(loaded);
     result := again->Run("What is 6 * 7?");
     "replayed: {$(result->GetText())}"->PrintLine();
 
-    # a different question is not on the tape, so the run stops
+    # a different question is not on the log, so the run stops
     loaded->Rewind();
     again->Reset();
-    again->SetTape(loaded);
+    again->SetLog(loaded);
     changed := again->Run("What is 6 * 8?");
     changed->GetStopReason()->PrintLine();
   }
@@ -176,13 +176,13 @@ replayed: 6 * 7 is 42.
 replay_mismatch
 ```
 
-The program writes `math.tape` beside where it runs. [More on record and replay](../AI.md#record-and-replay).
+The program writes `math.log` beside where it runs. A model with no agent is recorded the same way, with `model->SetLog(log)`. [More on record and replay](../AI.md#record-and-replay).
 
 ## Use a real model
 
-Only the backend passed to `Agent->New` changes:
+Only the model passed to `Agent->New` changes:
 
-| Model | Backend | Needs | Example |
+| Model | Class | Needs | Example |
 |---|---|---|---|
 | Claude | `AnthropicModel->New(model, Nil)` | `ANTHROPIC_API_KEY` | [Anthropic](anthropic.md) |
 | OpenAI | `OpenAIChatModel->New(model, Nil)` | `OPENAI_API_KEY` | [OpenAI](openai.md#let-the-model-call-your-functions) |
@@ -241,13 +241,13 @@ CONFIG: the script has no reply number 2
 
 | Class | What you do with it |
 |---|---|
-| `Agent` | run a question: `Run`, `SetBudget`, `SetApprover`, `SetTape`, `Reset` |
+| `Agent` | run a question: `Run`, `SetBudget`, `SetApprover`, `SetLog`, `Reset` |
 | `AgentTool`, `ToolRegistry` | describe your functions and choose which are allowed (`Allow`, `Deny`) |
 | `AgentTools` | ready-made tools such as `Calculator` |
 | `AgentBudget` | cap steps, tool calls and time |
 | `AgentResult` | read what happened: `GetText`, `GetSteps`, `GetStopReason`, `GetError` |
 | `AiModel`, `AiRequest`, `AiReply`, `AiEndpoint` (`API.AI`) | ask a model directly: `Generate`, `IsOk`, `GetError`, `GetKind`, `SetEndpoint` |
-| `AgentTape` | `Save`, `Load`, `Rewind`, `GetMismatch` |
+| `AiLog` (`API.AI`) | record and replay: `Save`, `Load`, `Rewind`, `GetMismatch`, `SetUnordered`, `SetAutoSave` |
 | `ScriptedModel` | test your agent with fixed replies |
 
 ## More

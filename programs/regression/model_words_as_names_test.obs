@@ -15,7 +15,7 @@ model Coin(infer : Float, model : Bool, agent : Int, prior : Int, importance : I
 }
 
 agent Helper(sample : String, observe : Int, infer : Vector<AiReply>, model : String, agent : Int, backend : Int, steps : Int) {
-	backend : ScriptedModel->New(infer);
+	model : ScriptedModel->New(infer);
 	instructions : "{$sample} {$observe} {$model} {$agent} {$backend}";
 	budget { steps : steps + observe; }
 }

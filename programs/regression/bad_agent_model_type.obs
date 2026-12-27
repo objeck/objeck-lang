@@ -2,19 +2,19 @@
 # EXPECT_COMPILE_ERROR: (13,3): Invalid cast with classes: API.AI.AiModel and Int
 # EXPECT_ERROR_COUNT: 1
 #~
-A value of an agent declaration is checked where it is written: a backend that is not a
+A value of an agent declaration is checked where it is written: a model that is not a
 AiModel is a compile error at the value, here on the line after its setting name
 (docs/design/AGENT_SYNTAX.md).
 ~#
 use API.Agent, API.AI;
 
 agent Helper(retries : Int) {
-	backend :
+	model :
 		retries * 2;
 	instructions : "Answer in one sentence.";
 }
 
-class BadAgentBackendType {
+class BadAgentModelType {
 	function : Main(args : String[]) ~ Nil {
 		Helper->Build(3)->Run("hello")->GetText()->PrintLine();
 	}

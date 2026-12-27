@@ -37,11 +37,11 @@ class Arithmetic {
 
 agent Helper(script : Vector<AiReply>, Runtime : Wrapper, Error : Wrapper, String : Wrapper, Agent : Wrapper, ToolRegistry : Wrapper,
              AgentBudget : Wrapper, McpService : Wrapper, McpAgentTools : Wrapper, McpClient : Wrapper, Helper : Wrapper,
-             backend : Int, tools : Int, budget : Int, trace : Int, instructions : Int) {
-	backend : ScriptedModel->New(script);
+             model : Int, tools : Int, budget : Int, trace : Int, instructions : Int) {
+	model : ScriptedModel->New(script);
 	instructions : prompt "Add."->ToString();
 	tools : Arithmetic;
-	budget { steps : backend + tools + budget + trace + instructions; }
+	budget { steps : model + tools + budget + trace + instructions; }
 	trace : AgentTraceBuffer->New();
 }
 
