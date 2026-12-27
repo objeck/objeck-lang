@@ -1,4 +1,5 @@
 # EXTRA_LIBS: agent,ai_api,llm_util,regex,net,net_server,cipher,misc
+# TIMEOUT: 120
 #~
 The provider-neutral model layer, API.AI (library ai_api), without a provider: no key is real and nothing
 leaves loopback.
@@ -243,6 +244,10 @@ class Mock from Thread {
       # a server that takes its time
       if(path->Has("/slow/")) {
         Thread->Sleep(1500);
+      };
+      # one that thinks for longer than a plain read waits by itself
+      if(path->Has("/think/")) {
+        Thread->Sleep(31000);
       };
       filtered := path->Has("/filter/");
       status := "200 OK";
@@ -614,6 +619,21 @@ class AiModelTest {
     ollama->SetEndpoint(AiEndpoint->New(base)->SetKey("local-key-3"));
     reply := ollama->Generate("hi");
     Check("and with the endpoint's key as a bearer token when it has one", reply->IsOk() & Mock->Saw("Bearer local-key-3") & <>Has(reply->GetText(), "local-key-3"));
+
+    waits := OllamaModel->New("llama-test");
+    unbounded := waits->ReadWaitMs();
+    waits->SetDeadlineMs(1000);
+    short := waits->ReadWaitMs();
+    waits->SetDeadlineMs(90000);
+    between := waits->ReadWaitMs();
+    waits->SetDeadlineMs(900000);
+    long := waits->ReadWaitMs();
+    Check("a reply is waited for 10 minutes, less for a sooner deadline, never under 30 s", unbounded = 600000 & short = 30000 & between = 90000 & long = 600000);
+
+    # a model on this machine may load and then think for longer than a plain read waits by itself
+    ollama->SetEndpoint(AiEndpoint->New("{$base}/think"));
+    reply := ollama->Generate("hi");
+    Check("a reply that takes 31 s is waited for", reply->IsOk() & Has(reply->GetText(), "path=/think/api/chat"));
 
     # retries are the endpoint's, and every request is counted
     Mock->Refuse(1);

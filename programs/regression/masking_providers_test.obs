@@ -31,6 +31,7 @@ class MaskingProvidersTest {
 		Gemini();
 		Ollama();
 		Mcp();
+		Models();
 
 		if(@fails > 0) {
 			"FAIL: {$@fails} check(s) failed"->PrintLine();
@@ -107,6 +108,32 @@ class MaskingProvidersTest {
 		# a reply that is the error object of a refusal
 		struck := API.Ollama.EndPoint->StruckReply(Document(key), "Bearer " + key);
 		Read("Ollama reply", struck, key);
+	}
+
+	# every API.AI model and embedder strikes the address in the text of a failure the provider worded
+	function : Models() ~ Nil {
+		"-- API.AI models and embedders"->PrintLine();
+		body := "{\"error\":{\"type\":\"api_error\",\"message\":\"{$Message()}\"}}";
+		reply := API.AI.OpenAIChatModel->New("m", "abcdefghijkl")->ParseBody(body);
+		Masked("OpenAIChatModel", reply->GetError());
+		reply := API.AI.GeminiModel->New("m", "abcdefghijkl")->ParseBody(body);
+		Masked("GeminiModel", reply->GetError());
+		reply := API.AI.OllamaModel->New("m")->ParseBody("{\"error\":\"{$Message()}\"}");
+		Masked("OllamaModel", reply->GetError());
+		# said by the provider in a body that is not an error document
+		reply := API.AI.GeminiModel->New("m", "abcdefghijkl")->ParseBody("{\"promptFeedback\":{\"blockReason\":\"{$Message()}\"}}");
+		Masked("GeminiModel blocked", reply->GetError());
+
+		made := API.AI.OpenAIEmbedder->New("m", "abcdefghijkl")->ParseBody(body);
+		Masked("OpenAIEmbedder", made->GetError());
+		made := API.AI.GeminiEmbedder->New("m", "abcdefghijkl")->ParseBody(body);
+		Masked("GeminiEmbedder", made->GetError());
+		made := API.AI.OllamaEmbedder->New("m")->ParseBody("{\"error\":\"{$Message()}\"}");
+		Masked("OllamaEmbedder", made->GetError());
+
+		# a reply a program makes is its own: a log, which refuses to replay a struck link, has to see it
+		reply := API.AI.AiReply->Failed(API.AI.AiStatus->Kind->HTTP, Message());
+		Check("a program's own failure is as it was made", reply->GetError()->Has("pw5"));
 	}
 
 	function : Mcp() ~ Nil {

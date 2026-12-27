@@ -68,6 +68,7 @@ class AnthropicParseTest {
     TestSentBack();
     TestStream();
     TestStreamError();
+    TestStreamTail();
     TestStreamMissingPiece();
     TestStreamAgreement();
     TestStreamToolCalls();
@@ -509,8 +510,8 @@ class AnthropicParseTest {
     Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0.5,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "whole number", "a fractional index");
     Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0.5,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}"], "whole number", "a fractional index on a delta");
     Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":\"0\"}"], "whole number", "a text index on a stop");
-    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":5,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":5}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":5,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "earlier number", "a repeated index");
-    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":5,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":5}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "earlier number", "an index that goes back");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "earlier number", "a repeated index");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":1}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "earlier number", "an index that goes back");
     Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"], "no open block", "a stray block stop");
     Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"novel_delta\"}}"], "no open block", "an unknown delta with no block");
     Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":123}}"], "missing its piece", "a numeric delta type");
@@ -568,27 +569,29 @@ class AnthropicParseTest {
     Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":18446744073709551616}"), 10), "token count", "a count of 2 to the 64");
     Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":9223372036854775807}"), "the largest count that fits");
     Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0", "{\"output_tokens\":9223372036854775808}"), 10), "token count", "one more than the largest count that fits");
-    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "1.0", "{\"output_tokens\":9}"), "a block number of 1.0");
-    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "1e2", "{\"output_tokens\":9}"), "a block number of 1e2");
-    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "9007199254740993", "{\"output_tokens\":9}"), "a block number past what a Float holds");
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0.0", "{\"output_tokens\":9}"), "a block number of 0.0");
+    Accepts(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0e2", "{\"output_tokens\":9}"), "a block number of 0e2");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "1", "{\"output_tokens\":9}"), 4), "skips one", "a first block numbered 1");
+    Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "9007199254740993", "{\"output_tokens\":9}"), 4), "skips one", "a first block numbered past what a Float holds");
     Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "9223372036854775808", "{\"output_tokens\":9}"), 4), "whole number", "a block number that does not fit");
     Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "0.5", "{\"output_tokens\":9}"), 4), "whole number", "a block number of 0.5");
     Refuses(Cut(Counted("{\"input_tokens\":7,\"output_tokens\":1}", "-1", "{\"output_tokens\":9}"), 4), "whole number", "a block number below 0");
 
-    # two blocks whose numbers a Float cannot tell apart are two blocks
+
+    # blocks are numbered from 0, one after the other
     events := ["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}",
-      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740992,\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}",
-      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":9007199254740992}",
-      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740993,\"content_block\":{\"type\":\"text\",\"text\":\"b\"}}",
-      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":9007199254740993}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"b\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":1}",
       "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}",
       "message_stop", "{\"type\":\"message_stop\"}"];
-    Accepts(events, "two block numbers that differ in the last digit past 2 to the 53");
+    Accepts(events, "two blocks numbered 0 and 1");
     again := ["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}",
-      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740993,\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}",
-      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":9007199254740993}",
-      "content_block_start", "{\"type\":\"content_block_start\",\"index\":9007199254740992,\"content_block\":{\"type\":\"text\",\"text\":\"b\"}}"];
-    Refuses(again, "earlier number", "a block number that goes back by one past 2 to the 53");
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"a\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"b\"}}"];
+    Refuses(again, "earlier number", "a block number that repeats");
   }
 
   function : TestStreamAccepted() ~ Nil {
@@ -605,7 +608,7 @@ class AnthropicParseTest {
     Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"], "lacks a member", "a block with no number");
     Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}"], "lacks a member", "a delta with no number");
     Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\"}"], "lacks a member", "a stop with no number");
-    Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":2}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "indexes with a gap");
+    Refuses(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":2}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "skips one", "indexes with a gap");
     Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"novel_delta\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "an unknown delta in a block");
     Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "thinking that is not signed");
     Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"a\"}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"a\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "one signature said twice");
@@ -653,11 +656,16 @@ class AnthropicParseTest {
 
   function : TestStreamMissingPiece() ~ Nil {
     "-- a delta without its piece"->PrintLine();
+    # each in the block its kind adds to, so that nothing but the missing member can refuse it
+    text := "{\"type\":\"text\",\"text\":\"a\"}";
+    thought := "{\"type\":\"thinking\",\"thinking\":\"a\"}";
+    tool := "{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}";
+    blocks := [text, text, text, tool, thought, thought];
     deltas := ["null", "{\"text\":\"x\"}", "{\"type\":\"text_delta\"}", "{\"type\":\"input_json_delta\",\"partial_json\":null}",
       "{\"type\":\"thinking_delta\",\"thinking\":1}", "{\"type\":\"signature_delta\"}"];
     each(i : deltas) {
-      reply := Message("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}", [deltas[i]], "tool_use");
-      Check("a lost piece fails the stream: {$i}", <>reply->IsOk() & <>reply->HasToolCalls());
+      reply := Message(blocks[i], [deltas[i]], "end_turn");
+      Check("a lost piece fails the stream: {$i}", <>reply->IsOk() & Has(reply->GetError(), "missing its piece"));
     };
 
     reply := Message("{\"type\":\"text\",\"text\":\"a\"}", ["{\"type\":\"citations_delta\",\"citation\":{}}"], "end_turn");
@@ -770,6 +778,39 @@ class AnthropicParseTest {
     Refuses(["content_block_delta", "not json"], "not JSON", "an event that is not JSON");
     Check("a page in place of a stream is not a reply", <>Model()->ParseStream("<html><body>Bad gateway</body></html>\n")->GetReply()->IsOk());
     Check("nor is an error document", Has(Model()->ParseStream("{\"error\":{\"message\":\"nope\"}}\n")->GetReply()->GetError(), "error"));
+  }
+
+  # a stream given whole is held to what the live one is after message_stop
+  function : TestStreamTail() ~ Nil {
+    "-- what follows message_stop"->PrintLine();
+    whole := Sse(["message_start", Start(),
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"Hi\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}",
+      "message_stop", "{\"type\":\"message_stop\"}"]);
+
+    fine := ["", "\n", ": keep-alive\n\n", "event: ping\ndata: {\"type\":\"ping\"}\n\n", "event: ping\ndata: {\"type\":\"ping\"}"];
+    each(i : fine) {
+      tail := fine[i];
+      reply := Model()->ParseStream("{$whole}{$tail}")->GetReply();
+      Check("after message_stop, accepted: {$i}", reply->IsOk() & Same(reply->GetText(), "Hi"));
+    };
+
+    failed := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}";
+    errors := ["{$failed}\n\n", failed, ": keep-alive\n\n{$failed}\n\n"];
+    each(i : errors) {
+      tail := errors[i];
+      reply := Model()->ParseStream("{$whole}{$tail}")->GetReply();
+      Check("an error after message_stop fails the reply: {$i}", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT
+        & Has(reply->GetError(), "error after the end of the reply") & Same(reply->GetText(), ""));
+    };
+
+    beside := ["<html>Bad gateway</html>\n", "{\"error\":{\"message\":\"nope\"}}\n", "data: not json\n\n"];
+    each(i : beside) {
+      tail := beside[i];
+      reply := Model()->ParseStream("{$whole}{$tail}")->GetReply();
+      Check("nor is a stream with more than events after it: {$i}", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT);
+    };
   }
 
   function : TestStreamReplay() ~ Nil {

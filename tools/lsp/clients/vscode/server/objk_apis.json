@@ -302,7 +302,7 @@
 					"descriptions": ["**Sets how often a request is sent again when the server answers 429 or 503 (not for a billing error), after 1, 2, 4 ... seconds. Any other status, a 500 among them, is the answer at once. The default is 3. The transport's own retries are off, so AiStatus->GetAttempts counts every request it was asked to send; a redirect it follows inside one is not counted.**\n\n```method : public : SetRetries(retries:Int) ~ AiEndpoint```\n\n\n\nretries: Int\n\nreturn: AiEndpoint"]
 				},
 				"SetTimeoutMs": {
-					"descriptions": ["**Sets how long a request may wait to connect and to read the answer**\n\n```method : public : SetTimeoutMs(millis:Int) ~ AiEndpoint```\n\n\n\nmillis: Int\n\nreturn: AiEndpoint"]
+					"descriptions": ["**Sets how long a request may wait to connect and to read the answer. With none set, a model's call that is not streamed waits 10 minutes for the answer, since a model may think that long before its first byte (less when the model has a shorter deadline, but at least 30 seconds); a streamed call waits 30 seconds for each read, an embedder over plain http 30 seconds and over https 300**\n\n```method : public : SetTimeoutMs(millis:Int) ~ AiEndpoint```\n\n\n\nmillis: Int\n\nreturn: AiEndpoint"]
 				}
 			}
 		},
@@ -1517,7 +1517,7 @@
 					"descriptions": ["**POSTs a JSON body and leaves a good answer to be read as it arrives. The checks, the headers, the retries and what an answer that failed says are those of Post**\n\n```function : Open() ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nkeep: Bool\n\nreturn: AiOutcome"]
 				},
 				"Post": {
-					"descriptions": ["**Sends a POST with a JSON body and reads the answer**\n\n```function : Post(endpoint:AiEndpoint, url:String, headers:Vector&lt;String&gt;, body:JsonElement, who:String, key:String, keep:Bool) ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nkeep: Bool\n\nreturn: AiOutcome"]
+					"descriptions": ["**Sends a POST with a JSON body and reads the answer**\n\n```function : Post(endpoint:AiEndpoint, url:String, headers:Vector&lt;String&gt;, body:JsonElement, who:String, key:String, keep:Bool, ) ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nkeep: Bool\n\nwait_ms: Int\n\nreturn: AiOutcome"]
 				},
 				"Refusal": {
 					"descriptions": ["**Why a key must not be sent to an endpoint, or Nil when it may be. Over https: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Over http: the host is not this machine, and there is no such OK. Ask only once there is a key to send.**\n\n```function : Refusal(endpoint:AiEndpoint) ~ String```\n\n\n\nendpoint: AiEndpoint\n\nreturn: String"]
@@ -38556,6 +38556,7 @@
 		"HandleReserved": ["API.MCP.McpService"],
 		"HasDimensions": ["API.AI.AiEmbedRequest"],
 		"HasSession": ["API.MCP.McpService"],
+		"Hidden": ["API.AI.ScriptedModel"],
 		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
 		"HoldLink": ["API.AI.ScriptedModel"],
@@ -38606,7 +38607,6 @@
 		"LockOwner": ["System.AI.Hub.HubClient"],
 		"MakeFolder": ["System.AI.Hub.HubClient"],
 		"MarkSize": ["API.AI.Redactor"],
-		"Masked": ["API.AI.AnthropicModel"],
 		"MaskedLinks": ["Web.HTTP.KeyGuard"],
 		"MaskedSwap": ["API.AI.AiLog"],
 		"MaskedUrl": ["Web.HTTP.KeyGuard"],
@@ -38662,6 +38662,7 @@
 		"Read": ["API.AI.AiPart", "API.AI.AnthropicModel", "API.AI.StructuredOutcome"],
 		"ReadErrorBody": ["Web.HTTP.SSEStream"],
 		"ReadKind": ["API.OpenAI.EndPoint"],
+		"ReadWaitMs": ["API.AI.AiModel"],
 		"ReaperTest": ["API.Agent.Agent"],
 		"Rebuild": ["API.AI.AiReply"],
 		"Recall": ["API.AI.AiPart"],

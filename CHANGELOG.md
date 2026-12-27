@@ -36,6 +36,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   - A budget for thinking is sent as asked: current models refuse it, so use `SetThinking(true)` for them.
   - A paused, refused or cut-off reply hands over no tool call, and an agent ends a paused turn with an error.
   - A tool block of a stream with no input fails the reply.
+  - A stream that skips a content block number, or that reports an error after `message_stop`, fails.
 
   The model also sends what the old library did not: images and documents, hosted tools (web search and fetch,
   code execution, computer use, remote MCP), streaming that hands out each piece as it arrives, and record and
@@ -517,6 +518,10 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Security
 
+- **A password in a URL that an error quotes is masked, for every provider** (library `ai_api`). A model's or
+  an embedder's `GetError()` quotes what the server or the transport said, which may hold an address. Its
+  user and password, and the value of a parameter that names a credential, are now written `[redacted]`. A
+  reply your own program makes (`AiReply->Failed`) is left as it is.
 - **A credential in the fragment of an endpoint's address is a key** (`AiEndpoint->New("http://host/v1#token=...")`,
   library `ai_api`). The value of a parameter of the fragment that names a credential (`token`,
   `access_token`, `api_key` and the like, as in a query) was masked in settings and logs but was not held
@@ -711,6 +716,11 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
+  arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model
+  that loads and then thinks timed out. A deadline given to the model (an agent's `MaxWallMs`) shortens the
+  wait, to no less than 30 seconds, and `AiEndpoint->SetTimeoutMs` sets it as before. Streamed calls still
+  wait 30 seconds for each read, and embedders are unchanged.
 - **Bytes that are not UTF-8 are U+FFFD on every system, and the text around them is kept.** On Linux and
   macOS one such byte made the whole conversion give nothing: `String->New(bytes, 0, size)` and
   `bytes->ToUnicode()` of a Latin-1 `caf`, `E9` were empty, a line of a file with one such byte read as an

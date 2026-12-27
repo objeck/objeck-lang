@@ -124,7 +124,7 @@ class AskClaude {
 - **Cut off, refused, paused.** A reply that was cut off, refused or paused hands you no tool call to run. `GetStopReason()` is `other` for a paused turn (`GetRawStopReason()` is `pause_turn`, a long turn of hosted tools): add the reply with `conversation->AddAssistant(reply, "anthropic")` and send the conversation again for the model to go on.
 - **The whole message.** `GetRaw()` is the message as the API gave it: `stop_details`, `usage`, `container` and the rest.
 - **API version.** Requests name `2023-06-01`. An endpoint header replaces it: `AiEndpoint->Anthropic()->AddHeader("anthropic-version", "2026-10-21")`. Version `2026-10-21` refuses `temperature`, `top_p` and `top_k`.
-- **Long thinking.** A read that waits longer than 30 seconds times out; `AiEndpoint->SetTimeoutMs` raises that.
+- **Long thinking.** A call that is not streamed waits 10 minutes for the answer (less when the model has a shorter deadline, but at least 30 seconds); a streamed one waits 30 seconds for each read, which the server's pings keep alive. `AiEndpoint->SetTimeoutMs` sets both.
 
 ### Moving from the `anthropic` library
 

@@ -4061,8 +4061,11 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		}
 
 		#~
-		Sets how long a request may wait to connect and to read the answer
-		@param millis limit in milliseconds, 0 for the HTTP client's default
+		Sets how long a request may wait to connect and to read the answer. With none set, a model's call
+		that is not streamed waits 10 minutes for the answer, since a model may think that long before its
+		first byte (less when the model has a shorter deadline, but at least 30 seconds); a streamed call
+		waits 30 seconds for each read, an embedder over plain http 30 seconds and over https 300
+		@param millis limit in milliseconds, 0 for those defaults
 		@return self for chaining
 		~#
 		method : public : SetTimeoutMs(millis : Int) ~ AiEndpoint {
@@ -4120,7 +4123,7 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 
 		#~
 		Gets the time limit of a request
-		@return milliseconds, 0 for the HTTP client's default
+		@return milliseconds, 0 when none was set (see SetTimeoutMs)
 		~#
 		method : public : GetTimeoutMs() ~ Int {
 			return @timeout_ms;
@@ -4653,6 +4656,19 @@ class Echo from AiModel {
 		~#
 		method : public : SetDeadlineMs(millis : Int) ~ Nil {
 			@deadline_ms := millis < 0 ? 0 : millis;
+		}
+
+		#~
+		@hidden
+		~#
+		# how long a read of a reply that is not streamed waits when the endpoint names no limit, since nothing
+		# arrives while a model thinks: 10 minutes, or the model's deadline when that is sooner, but not less
+		# than 30 seconds
+		method : public : ReadWaitMs() ~ Int {
+			if(@deadline_ms <= 0 | @deadline_ms >= 600000) {
+				return 600000;
+			};
+			return @deadline_ms < 30000 ? 30000 : @deadline_ms;
 		}
 
 		#~
@@ -7193,7 +7209,8 @@ model := ScriptedModel->New(script);
 		~#
 		New(kind : AiStatus->Kind, error : String) {
 			@kind := kind;
-			@error := error;
+			# every provider's and embedder's failure to send or read goes through here
+			@error := Web.HTTP.WebCommon->MaskedUrls(error, Nil);
 		}
 
 		#~
@@ -7396,7 +7413,7 @@ model := ScriptedModel->New(script);
 		# A 429 or a 503 that is not about billing is retried as often as the endpoint says (three times unless
 		# it is told otherwise), after 1, 2 and 4 seconds, as the HTTP clients do on their own. It is done here,
 		# with their retries off, so that it can be counted
-		function : Post(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool) ~ AiOutcome {
+		function : Post(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String, keep : Bool, wait_ms : Int) ~ AiOutcome {
 			plain := endpoint->IsPlain();
 			if(<>plain & <>endpoint->IsSecure()) {
 				return AiOutcome->New(AiStatus->Kind->CONFIG, "the address of {$who} must start with http:// or https://");
@@ -7420,6 +7437,7 @@ model := ScriptedModel->New(script);
 			address := Url->New(scheme + url->SubString(scheme->Size(), url->Size() - scheme->Size()));
 			most := endpoint->GetRetries();
 			timeout_ms := endpoint->GetTimeoutMs();
+			read_ms := timeout_ms > 0 ? timeout_ms : wait_ms;
 			extra := endpoint->GetHeaders();
 			retries := 0;
 			delay := 1000;
@@ -7428,7 +7446,9 @@ model := ScriptedModel->New(script);
 				client->SetRetry(0, 0);
 				if(timeout_ms > 0) {
 					client->SetConnectTimeout(timeout_ms);
-					client->SetReadTimeout(timeout_ms);
+				};
+				if(read_ms > 0) {
+					client->SetReadTimeout(read_ms);
 				};
 				i := 0;
 				while(headers <> Nil & i + 1 < headers->Size()) {
@@ -7460,7 +7480,9 @@ model := ScriptedModel->New(script);
 				client->SetRetry(0, 0);
 				if(timeout_ms > 0) {
 					client->SetConnectTimeout(timeout_ms);
-					client->SetReadTimeout(timeout_ms);
+				};
+				if(read_ms > 0) {
+					client->SetReadTimeout(read_ms);
 				};
 				i := 0;
 				while(headers <> Nil & i + 1 < headers->Size()) {
@@ -7815,6 +7837,23 @@ model := ScriptedModel->New(script);
 		~#
 		function : Clean(reply : AiReply, endpoint : AiEndpoint, key : String) ~ AiReply {
 			reply->Strike(Sent(endpoint, key));
+			return Hidden(reply);
+		}
+
+		#~
+		@hidden
+		~#
+		# a failed reply with the password and the key parameters of any address its text quotes masked. Only
+		# what a provider's model reads goes through here: a reply a program makes is left as it is, so that a
+		# log sees the link in it and will not replay it
+		function : Hidden(reply : AiReply) ~ AiReply {
+			if(<>reply->IsOk()) {
+				error := reply->GetError();
+				masked := Web.HTTP.WebCommon->MaskedUrls(error, Nil);
+				if(<>masked->Equals(error)) {
+					reply->SetFailure(reply->GetKind(), masked);
+				};
+			};
 			return reply;
 		}
 
@@ -8928,24 +8967,9 @@ reply := stream->GetReply();
 		method : public : ParseBody(body : String) ~ AiReply {
 			outcome := AiWire->Body(body);
 			if(<>outcome->IsOk()) {
-				return Masked(AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError()));
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError());
 			};
-			return Masked(Read(outcome->GetJson()));
-		}
-
-		#~
-		@hidden
-		~#
-		# a failure whose text quotes an address: its password and key parameters are masked
-		function : Masked(reply : AiReply) ~ AiReply {
-			if(<>reply->IsOk()) {
-				error := reply->GetError();
-				masked := Web.HTTP.WebCommon->MaskedUrls(error, Nil);
-				if(<>masked->Equals(error)) {
-					reply->SetFailure(reply->GetKind(), masked);
-				};
-			};
-			return reply;
+			return AiWire->Hidden(Read(outcome->GetJson()));
 		}
 
 		#~
@@ -9229,19 +9253,19 @@ reply := stream->GetReply();
 			if(request->IsStreamed()) {
 				opened := AiWire->Open(endpoint, url, headers, BuildBody(request), "the Anthropic API", key, KeepsWire(request));
 				if(<>opened->IsOk()) {
-					return Masked(AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil));
+					return AiWire->Stamp(opened->Failure(), opened, endpoint, @model, Nil, Nil, Nil);
 				};
 				return AiReply->Streaming(AnthropicSource->New(@self, opened, endpoint, @model, key));
 			};
 
-			outcome := AiWire->Post(endpoint, url, headers, BuildBody(request), "the Anthropic API", key, KeepsWire(request));
+			outcome := AiWire->Post(endpoint, url, headers, BuildBody(request), "the Anthropic API", key, KeepsWire(request), ReadWaitMs());
 			if(<>outcome->IsOk()) {
-				return Masked(AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil));
+				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
 
 			reply := AiWire->Clean(AiWire->Stamp(Read(outcome->GetJson()), outcome, endpoint, @model, "model", "id", Nil), endpoint, key);
 			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
-			return Masked(Unsplit(reply, endpoint, key));
+			return Unsplit(reply, endpoint, key);
 		}
 
 		#~
@@ -9934,6 +9958,30 @@ reply := stream->GetReply();
 		}
 
 		# the body is read, or the stream failed: the reply
+		# why what follows message_stop does not end the body as it should, or Nil. A live body is judged by its
+		# stream; one given whole is held to the same rule here
+		method : private : AfterStop() ~ String {
+			if(@http <> Nil) {
+				return @http->FinishBody() ? Nil : @http->GetError();
+			};
+
+			tail := Web.HTTP.TailCheck->New(Web.HTTP.HttpStream->Limit->FRAMED_TAIL_BYTES->As(Int),
+				System.Utility.TailEvents->New(System.Utility.TailEvents->Mode->PING));
+			line := ReadLine();
+			while(line <> Nil) {
+				tail->Line(line);
+				line := ReadLine();
+			};
+			tail->Finish(true);
+			if(tail->Found()) {
+				return "the server reported an error after the end of the reply";
+			};
+			if(tail->Rejected()) {
+				return "the body held something other than events after the end of the reply";
+			};
+			return Nil;
+		}
+
 		method : private : End() ~ Nil {
 			@over := true;
 			error := @message->GetError();
@@ -9959,11 +10007,14 @@ reply := stream->GetReply();
 						error := "the stream ended before message_stop: {$reason}";
 					};
 				}
-				# message_stop is not the end of the body: one cut after it is not whole
-				else if(@http <> Nil & <>@http->FinishBody()) {
-					reason := @http->GetError();
-					kind := AiStatus->Kind->TRANSPORT;
-					error := "the stream ended after message_stop, before its body did: {$reason}";
+				# message_stop is not the end of the body: one cut after it, or that goes on to report an error,
+				# is not whole
+				else {
+					reason := AfterStop();
+					if(reason <> Nil) {
+						kind := AiStatus->Kind->TRANSPORT;
+						error := "the stream ended after message_stop, before its body did: {$reason}";
+					};
 				};
 			};
 			Close();
@@ -9989,7 +10040,6 @@ reply := stream->GetReply();
 			};
 			AiWire->Clean(@reply, @endpoint, @key);
 			@reader->Unsplit(@reply, @endpoint, @key);
-			AnthropicModel->Masked(@reply);
 
 			# a call is handed out once the reply says it stopped to call it
 			if(@reply->IsOk()) {
@@ -10272,6 +10322,11 @@ reply := stream->GetReply();
 			if(number >= 0) {
 				if(number <= @last_index) {
 					Refuse("a stream block repeats an earlier number, or goes back");
+					return;
+				};
+				# a block's number is its place in the message: one skipped is a block that is missing
+				if(number <> @last_index + 1) {
+					Refuse("a stream block's number skips one");
 					return;
 				};
 				@last_index := number;
@@ -11021,6 +11076,10 @@ reply := stream->GetReply();
 		the reply; a PROTOCOL failure (REFUSED for a request the provider declined) when the body is not a reply
 		~#
 		method : public : ParseBody(body : String) ~ AiReply {
+			return AiWire->Hidden(Parsed(body));
+		}
+
+		method : private : Parsed(body : String) ~ AiReply {
 			outcome := AiWire->Body(body);
 			if(<>outcome->IsOk()) {
 				return AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError());
@@ -11161,7 +11220,7 @@ reply := stream->GetReply();
 				headers->AddBack("Bearer {$key}");
 			};
 
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/chat/completions", headers, BuildBody(request), "the OpenAI API", key, KeepsWire(request));
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/chat/completions", headers, BuildBody(request), "the OpenAI API", key, KeepsWire(request), ReadWaitMs());
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
@@ -11538,6 +11597,10 @@ reply := stream->GetReply();
 		the reply; a PROTOCOL failure (REFUSED for a request the provider declined) when the body is not a reply
 		~#
 		method : public : ParseBody(body : String) ~ AiReply {
+			return AiWire->Hidden(Parsed(body));
+		}
+
+		method : private : Parsed(body : String) ~ AiReply {
 			outcome := AiWire->Body(body);
 			if(<>outcome->IsOk()) {
 				return AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError());
@@ -11724,7 +11787,7 @@ reply := stream->GetReply();
 				headers->AddBack(key);
 			};
 
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/models/{$@model}:generateContent", headers, BuildBody(request), "the Gemini API", key, KeepsWire(request));
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/models/{$@model}:generateContent", headers, BuildBody(request), "the Gemini API", key, KeepsWire(request), ReadWaitMs());
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
@@ -12054,6 +12117,10 @@ reply := stream->GetReply();
 		the reply; a PROTOCOL failure (REFUSED for a request the provider declined) when the body is not a reply
 		~#
 		method : public : ParseBody(body : String) ~ AiReply {
+			return AiWire->Hidden(Parsed(body));
+		}
+
+		method : private : Parsed(body : String) ~ AiReply {
 			outcome := AiWire->Body(body);
 			if(<>outcome->IsOk()) {
 				return AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError());
@@ -12161,7 +12228,7 @@ reply := stream->GetReply();
 				headers->AddBack("Bearer {$key}");
 			};
 
-			outcome := AiWire->Post(endpoint, "{$url}/api/chat", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key, KeepsWire(request));
+			outcome := AiWire->Post(endpoint, "{$url}/api/chat", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key, KeepsWire(request), ReadWaitMs());
 			if(<>outcome->IsOk()) {
 				return AiWire->Stamp(outcome->Failure(), outcome, endpoint, @model, Nil, Nil, Nil);
 			};
@@ -12440,7 +12507,7 @@ made := embedder->Embed(["red apples"]);
 				headers->AddBack("Bearer {$key}");
 			};
 
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/embeddings", headers, BuildBody(request), "the OpenAI API", key, false);
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/embeddings", headers, BuildBody(request), "the OpenAI API", key, false, 0);
 			if(<>outcome->IsOk()) {
 				return AiEmbeds->Failed(outcome);
 			};
@@ -12657,7 +12724,7 @@ made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDim
 				headers->AddBack(key);
 			};
 
-			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/models/{$@model}:batchEmbedContents", headers, BuildBody(request), "the Gemini API", key, false);
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/models/{$@model}:batchEmbedContents", headers, BuildBody(request), "the Gemini API", key, false, 0);
 			if(<>outcome->IsOk()) {
 				return AiEmbeds->Failed(outcome);
 			};
@@ -12821,7 +12888,7 @@ made := embedder->Embed(["red apples", "green pears"]);
 				headers->AddBack("Bearer {$key}");
 			};
 
-			outcome := AiWire->Post(endpoint, "{$url}/api/embed", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key, false);
+			outcome := AiWire->Post(endpoint, "{$url}/api/embed", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key, false, 0);
 			if(<>outcome->IsOk()) {
 				return AiEmbeds->Failed(outcome);
 			};
