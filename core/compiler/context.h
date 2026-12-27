@@ -445,6 +445,7 @@ class LibraryMethodCallSelector {
   std::vector<LibraryMethodCallSelection*> matches;
   std::vector<LibraryMethodCallSelection*> valid_matches;
   bool is_ambiguous;
+  bool is_tied = false;
 
  public:
   LibraryMethodCallSelector(MethodCall* c, std::vector<LibraryMethodCallSelection*> &m) {
@@ -475,6 +476,12 @@ class LibraryMethodCallSelector {
   // two methods fit a boxed or unboxed argument as well as each other
   bool IsAmbiguous() {
     return is_ambiguous;
+  }
+
+  // more than one method takes the call and no other beats them, and none of
+  // them is the one to choose (GetSelection found none): a tie
+  bool IsTied() {
+    return is_tied;
   }
 
   std::vector<std::wstring> GetValidMethodNames() {
@@ -629,6 +636,7 @@ class MethodCallSelector {
   std::vector<MethodCallSelection*> valid_matches;
   MethodCallSelection* chosen = nullptr;
   bool is_ambiguous;
+  bool is_tied = false;
 
  public:
   MethodCallSelector(MethodCall* c, std::vector<MethodCallSelection*> &m) {
@@ -659,6 +667,12 @@ class MethodCallSelector {
   // two methods fit a boxed or unboxed argument as well as each other
   bool IsAmbiguous() {
     return is_ambiguous;
+  }
+
+  // more than one method takes the call and no other beats them, and none of
+  // them is the one to choose (GetSelection found none): a tie
+  bool IsTied() {
+    return is_tied;
   }
 
   std::vector<std::wstring> GetValidMethodNames() {
@@ -1184,6 +1198,8 @@ std::vector<std::wstring> alt_error_method_names;
   Expression* JsonLiteralNumberValue(MethodCall* method_call, std::wstring &error);
   bool ReportMapLiteralEntry(MethodCall* method_call);
   void ProcessAmbiguousCall(MethodCall* method_call, const std::vector<std::wstring> &names);
+  void ProcessTiedCall(MethodCall* method_call, const std::vector<std::pair<Method*, LibraryMethod*> > &methods);
+  void RefuseBeatenByTied(MethodCall* method_call, const std::vector<std::pair<Method*, LibraryMethod*> > &methods, const std::set<std::wstring> &among);
   void ProcessError(const std::wstring &fn, const std::wstring &msg);
   bool CheckErrorsWarnings();
 
@@ -1356,6 +1372,8 @@ std::vector<std::wstring> alt_error_method_names;
   // it fits each argument, by rank, detail and closeness
   struct ProbeCandidate {
     std::wstring name;
+    Method* method = nullptr;
+    LibraryMethod* lib_method = nullptr;
     std::vector<int> ranks;
     std::vector<int> details;
     std::vector<int> closeness;
@@ -1365,6 +1383,16 @@ std::vector<std::wstring> alt_error_method_names;
   // be: the one chosen among all the bounds' (SelectBoundClass)
   MethodCall* bound_choice_call = nullptr;
   std::set<std::wstring> bound_choice_names;
+  // a call that more than one method of the class takes, none of them the one
+  // to choose (ResolveMethodCall), and those methods: the search goes on to
+  // the parent, and a method found there that is none of them is one they
+  // beat (RefuseBeatenByTied)
+  // (the methods are named only where the call is refused: a name once made
+  // is kept as it was made)
+  typedef std::vector<std::pair<Method*, LibraryMethod*> > TiedMethods;
+  MethodCall* tied_call = nullptr;
+  TiedMethods tied_methods;
+  std::set<std::wstring> tied_signatures;
   // the call handed on to the library parent, and how near each method of
   // the program's classes that takes it is: one of the parent's that such a
   // method beats is not chosen there either

@@ -276,6 +276,20 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   library in `lib/` is rebuilt.
 - **Compiler: `TypeOf` with type arguments for a class that takes none** (`b->TypeOf(Cell<Dog<String>>)`) is now
   a compile error, as a cast already was. Such a program ran, or failed to load.
+- **Compiler: a call that two overloads of a class take equally is no longer handed to a parent's less
+  specific method.** With `Pick(Mammal, Animal)` and `Pick(Animal, Mammal)` in a class and
+  `Pick(Animal, Animal)` in its parent, `Pick(pup, pup)` called the parent's: neither of the two is
+  closer, so none was chosen, and the search went on to the parent, where the method both of them beat
+  was the only one. The call is now a compile error ("Ambiguous function/method call") that lists the
+  two; with no such method in a parent it was refused already. Cast an argument to choose
+  (`Pick(pup->As(Mammal), pup->As(Animal))`). The same holds with the parent or the class in a library.
+  A call that ties with one of the parent's own methods still calls the parent's.
+- **Compiler: the order of a type parameter's bounds no longer chooses between two methods.** With
+  `Pick(Mammal, Animal)` in one bound and `Pick(Animal, Mammal)` in the other, `v->Pick(pup, pup)` on a
+  `T : Ba & Bb` called the first bound's, and the other's with the bounds written the other way. The
+  call is now a compile error ("Ambiguous function/method call") that lists the two, as is one that
+  boxes an argument to fit either; cast an argument to choose. A method both bounds declare alike is
+  one method and is called as before.
 - **Compiler: a class has at most 64 type parameters.** A class with more compiled and did not load.
 - **Compiler: generic declarations that were accepted are refused.** An `out` type parameter may only be
   returned, and an `in` one only taken as a parameter (constructors excepted). A function cannot declare `out`

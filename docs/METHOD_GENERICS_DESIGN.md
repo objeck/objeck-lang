@@ -56,6 +56,10 @@ The same model as class generics: one body, and the type parameters are erased.
     with no cast.
 - **At run time** nothing changes: the objects are the concrete ones, and the signature is
   the erased one.
+- **As an override**, a generic method implements a virtual one with the erased signature:
+  `Pick<T>(x : T, y : T)` implements `Pick(Base, Base)`. A call through the virtual method
+  binds `T` to its bound, so the two arguments may be of different classes; the body can
+  rely on the bound and no more.
 
 ### Scope of phase 1
 

@@ -30,8 +30,11 @@ B' on a method's type parameter as on a class's (met at the call, its methods
 callable, the value passable as either, overloads spread over the bounds); a
 cast does not make a value a type parameter's; an implementing method's
 return is the virtual one's through function types and type parameters; type
-arguments only where a class or a result takes them; and that malformed type
-arguments are an error, not a crash.
+arguments only where a class or a result takes them; two overloads of a class
+that take a call equally do not hand it to a parent's method that both beat;
+nor does the order of a type parameter's bounds choose between two of their
+methods that take a call equally;
+and that malformed type arguments are an error, not a crash.
 
 A refused program is one compile, checked by its error's text; a compiler
 that ends any other way than with an error (an assert, a fault) fails the test.
@@ -44,6 +47,8 @@ import tempfile
 
 EXE = ".exe" if os.name == "nt" else ""
 TIMEOUT = 300
+
+TIE = "Ambiguous function/method call: 'Pick(..)': more than one method takes these arguments, and none is closer to them than the rest"
 
 LIBRARY = r'''use Collection;
 
@@ -507,6 +512,23 @@ class PQc from PQp { New() { Parent(); }
   method : public : Far(a : Animal, b : Mammal) ~ String { return "child_animal_mammal"; }
   function : SPick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
   method : public : Via(p : Pup) ~ String { return Pick(p, p); }
+}
+class PTp { New() {}
+  method : public : Pick(a : Animal, b : Animal) ~ String { return "parent_animal_animal"; }
+  method : public : Lead(i : Int, a : Animal, b : Animal) ~ String { return "parent_animal_animal"; }
+}
+class PTc from PTp { New() { Parent(); }
+  method : public : Pick(a : Mammal, b : Animal) ~ String { return "child_mammal_animal"; }
+  method : public : Pick(a : Animal, b : Mammal) ~ String { return "child_animal_mammal"; }
+  method : public : Via(p : Pup) ~ String { return Pick(p->As(Animal), p); }
+}
+class PTg from PTc { New() { Parent(); } }
+interface PTa { method : virtual : public : Pick(a : Mammal, b : Animal) ~ String; }
+interface PTb { method : virtual : public : Pick(a : Animal, b : Mammal) ~ String; }
+class PTq { New() {} method : public : Pick(a : Mammal, b : Animal) ~ String { return "mammal_animal"; } }
+class PTi implements PTa, PTb { New() {}
+  method : public : Pick(a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
+  method : public : Pick(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
 }
 class PVp { New() {}
   method : private : Pick(x : Int) ~ String { return "parent_private_int"; }
@@ -1272,6 +1294,23 @@ class PQc from PQp { New() { Parent(); }
   method : public : Far(a : Animal, b : Mammal) ~ String { return "child_animal_mammal"; }
   function : SPick(a : Mammal, b : Mammal) ~ String { return "child_mammal_mammal"; }
   method : public : Via(p : Pup) ~ String { return Pick(p, p); }
+}
+class PTp { New() {}
+  method : public : Pick(a : Animal, b : Animal) ~ String { return "parent_animal_animal"; }
+  method : public : Lead(i : Int, a : Animal, b : Animal) ~ String { return "parent_animal_animal"; }
+}
+class PTc from PTp { New() { Parent(); }
+  method : public : Pick(a : Mammal, b : Animal) ~ String { return "child_mammal_animal"; }
+  method : public : Pick(a : Animal, b : Mammal) ~ String { return "child_animal_mammal"; }
+  method : public : Via(p : Pup) ~ String { return Pick(p->As(Animal), p); }
+}
+class PTg from PTc { New() { Parent(); } }
+interface PTa { method : virtual : public : Pick(a : Mammal, b : Animal) ~ String; }
+interface PTb { method : virtual : public : Pick(a : Animal, b : Mammal) ~ String; }
+class PTq { New() {} method : public : Pick(a : Mammal, b : Animal) ~ String { return "mammal_animal"; } }
+class PTi implements PTa, PTb { New() {}
+  method : public : Pick(a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
+  method : public : Pick(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
 }
 class PVp { New() {}
   method : private : Pick(x : Int) ~ String { return "parent_private_int"; }
@@ -36855,6 +36894,72 @@ class Q8g2892<T : Animal & Named> { New() {} method : public : P(f : (Named) ~ N
 class Q8g2894<T> { New() {} method : public : Widen(f : () ~ T) ~ () ~ Base { return f; } }''',
      r'''    g := Q8g2894->New()<Dog>; b := g->Widen(Q8h2894->MkDog() ~ Dog); b()->As(Dog)->Name()->PrintLine();''',
      'd', False),
+    # A call that two methods of a class take, neither nearer to the arguments,
+    # was looked for in the parent, where its 'Pick(Animal, Animal)', which both
+    # beat, was the only one left and was called. It is refused (below); a cast
+    # chooses one, and a call that only one of the three takes is that one's.
+    ('r29_tie_cast_first',
+     r'''''',
+     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
+    PTc->New()->Pick(p->As(Mammal), p->As(Animal))->PrintLine();''',
+     'child_mammal_animal', False),
+    ('r29_tie_cast_second',
+     r'''''',
+     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
+    PTc->New()->Pick(p->As(Animal), p)->PrintLine();''',
+     'child_animal_mammal', False),
+    ('r29_tie_parent_alone_takes',
+     r'''''',
+     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
+    PTc->New()->Pick(a, a)->PrintLine();''',
+     'parent_animal_animal', False),
+    ('r29_tie_one_child_takes',
+     r'''''',
+     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
+    PTc->New()->Pick(m, a)->PrintLine();''',
+     'child_mammal_animal', False),
+    ('r29_tie_inside_cast',
+     r'''''',
+     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
+    PTg->New()->Via(p)->PrintLine();''',
+     'child_animal_mammal', False),
+    ('r29_tie_own_child_cast',
+     r'''class Qt2901 from PTp { New() { Parent(); }
+  method : public : Pick(a : Mammal, b : Animal) ~ String { return "own_mammal_animal"; }
+  method : public : Pick(a : Animal, b : Mammal) ~ String { return "own_animal_mammal"; }
+}''',
+     r'''    p := Pup->New("p"); m := Mammal->New("m"); a := Animal->New("a");
+    (Qt2901->New()->Pick(p->As(Mammal), a) + " " + Qt2901->New()->Pick(a, a))->PrintLine();''',
+     'own_mammal_animal parent_animal_animal', False),
+    # (a variable that holds a function is still the one called)
+    ('r29_tie_function_variable',
+     r'''class Qt2903 {
+  function : Pick(a : Mammal, b : Animal) ~ String { return "function_mammal_animal"; }
+  function : Pick(a : Animal, b : Mammal) ~ String { return "function_animal_mammal"; }
+  function : Go() ~ String { Pick : (Pup, Pup) ~ String := \(Pup, Pup) ~ String : (x, y) => "variable"; return Pick(Pup->New("p"), Pup->New("p")); }
+}''',
+     r'''    Qt2903->Go()->PrintLine();''',
+     'variable', False),
+    # Methods of two bounds of a type parameter take the call and neither is
+    # nearer: the bound written first decided. It is refused (below); a cast
+    # chooses one, whichever bound is written first.
+    ('r30_bound_tie_cast_first',
+     r'''class Qb3001 { function : Run<T : PTa & PTb>(v : T, p : Pup) ~ String { return v->Pick(p->As(Mammal), p->As(Animal)); }
+  function : RunR<T : PTb & PTa>(v : T, p : Pup) ~ String { return v->Pick(p->As(Mammal), p->As(Animal)); } }''',
+     r'''    (Qb3001->Run(PTi->New(), Pup->New("p")) + " " + Qb3001->RunR(PTi->New(), Pup->New("p")))->PrintLine();''',
+     'mammal_animal mammal_animal', False),
+    ('r30_bound_tie_cast_second',
+     r'''class Qb3002 { function : Run<T : PTa & PTb>(v : T, p : Pup) ~ String { return v->Pick(p->As(Animal), p); }
+  function : RunR<T : PTb & PTa>(v : T, p : Pup) ~ String { return v->Pick(p->As(Animal), p); } }
+class Qb3003<T : PTa & PTb> { @v : T; New(v : T) { @v := v; } method : public : Run(p : Pup) ~ String { return @v->Pick(p->As(Animal), p); } }''',
+     r'''    (Qb3002->Run(PTi->New(), Pup->New("p")) + " " + Qb3002->RunR(PTi->New(), Pup->New("p")) + " " + Qb3003->New(PTi->New())<PTi>->Run(Pup->New("p")))->PrintLine();''',
+     'animal_mammal animal_mammal animal_mammal', False),
+    ('r30_bound_tie_parent_cast',
+     r'''class Qb3004 from PTq { New() { Parent(); } }
+class Qb3005 from Qb3004 implements PTb { New() { Parent(); } method : public : Pick(a : Animal, b : Mammal) ~ String { return "animal_mammal"; } }
+class Qb3006 { function : Run<T : Qb3004 & PTb>(v : T, p : Pup) ~ String { return v->Pick(p->As(Mammal), p->As(Animal)) + " " + v->Pick(p->As(Animal), p); } }''',
+     r'''    Qb3006->Run(Qb3005->New(), Pup->New("p"))->PrintLine();''',
+     'mammal_animal animal_mammal', False),
 ]
 
 # (name, classes of its own, statements, the error from source, the error with the classes of the library --
@@ -52919,6 +53024,77 @@ class Q8g2893<T : Animal & Named> { New() {} method : public : P(f : (T) ~ Nil) 
      r'''"x"->PrintLine();''',
      "Incompatible generic type arguments: '() ~ T' and '() ~ System.Base'",
      "Incompatible generic type arguments: '() ~ T' and '() ~ System.Base'"),
+    # Two methods of a class take the call and neither is nearer to the
+    # arguments. The search went on to the parent, and its method that both of
+    # them beat was called.
+    ('r29_tie_library_child_refused',
+     r'''''',
+     r'''p := Pup->New("p"); PTc->New()->Pick(p, p)->PrintLine();''',
+     TIE,
+     TIE),
+    ('r29_tie_grandchild_refused',
+     r'''''',
+     r'''p := Pup->New("p"); PTg->New()->Pick(p, p)->PrintLine();''',
+     TIE,
+     TIE),
+    ('r29_tie_own_child_refused',
+     r'''class Qt2911 from PTp { New() { Parent(); }
+  method : public : Pick(a : Mammal, b : Animal) ~ String { return "own_mammal_animal"; }
+  method : public : Pick(a : Animal, b : Mammal) ~ String { return "own_animal_mammal"; }
+}''',
+     r'''p := Pup->New("p"); Qt2911->New()->Pick(p, p)->PrintLine();''',
+     TIE,
+     TIE),
+    ('r29_tie_own_grandchild_refused',
+     r'''class Qt2912 from PTc { New() { Parent(); } }''',
+     r'''p := Pup->New("p"); Qt2912->New()->Pick(p, p)->PrintLine();''',
+     TIE,
+     TIE),
+    ('r29_tie_inside_refused',
+     r'''class Qt2913 from PTp { New() { Parent(); }
+  method : public : Pick(a : Mammal, b : Animal) ~ String { return "own_mammal_animal"; }
+  method : public : Pick(a : Animal, b : Mammal) ~ String { return "own_animal_mammal"; }
+  method : public : Via(p : Pup) ~ String { return Pick(p, p); }
+}''',
+     r'''"x"->PrintLine();''',
+     TIE,
+     TIE),
+    # Methods of two bounds take the call and neither is nearer: the bound
+    # written first decided which was called.
+    ('r30_bound_tie_refused',
+     r'''class Qb3011 { function : Run<T : PTa & PTb>(v : T, p : Pup) ~ String { return v->Pick(p, p); } }''',
+     r'''"x"->PrintLine();''',
+     TIE,
+     TIE),
+    ('r30_bound_tie_reversed_refused',
+     r'''class Qb3012 { function : Run<T : PTb & PTa>(v : T, p : Pup) ~ String { return v->Pick(p, p); } }''',
+     r'''"x"->PrintLine();''',
+     TIE,
+     TIE),
+    ('r30_bound_tie_class_parameter_refused',
+     r'''class Qb3013<T : PTa & PTb> { @v : T; New(v : T) { @v := v; } method : public : Run(p : Pup) ~ String { return @v->Pick(p, p); } }''',
+     r'''"x"->PrintLine();''',
+     TIE,
+     TIE),
+    ('r30_bound_tie_parent_refused',
+     r'''class Qb3014 from PTq { New() { Parent(); } }
+class Qb3015 { function : Run<T : Qb3014 & PTb>(v : T, p : Pup) ~ String { return v->Pick(p, p); } }''',
+     r'''"x"->PrintLine();''',
+     TIE,
+     TIE),
+    ('r30_bound_tie_parent_second_refused',
+     r'''class Qb3016 from PTq { New() { Parent(); } }
+class Qb3017 { function : Run<T : PTb & Qb3016>(v : T, p : Pup) ~ String { return v->Pick(p, p); } }''',
+     r'''"x"->PrintLine();''',
+     TIE,
+     TIE),
+    ('r30_bound_boxing_tie_refused',
+     r'''interface Qb3018 { method : virtual : public : Hold(a : IntRef, b : Int) ~ String; }
+interface Qb3019 { method : virtual : public : Hold(a : Int, b : IntRef) ~ String; }
+class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->Hold(1, 2); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Hold(..)' boxes or unboxes an argument to fit, and more than one method fits as well",
+     "Ambiguous function/method call: 'Hold(..)' boxes or unboxes an argument to fit, and more than one method fits as well"),
 ]
 
 PASS = "PASS: generic types keep their rules, from source and from a library (%d valid cases at four optimization levels in three modes, %d refusals)" % (len(VALID), len(REFUSED))

@@ -1153,6 +1153,61 @@ void ContextAnalyzer::ProcessAmbiguousCall(MethodCall* method_call, const std::v
 }
 
 /****************************
+ * More than one method takes a call's arguments and none of them is nearer
+ * to the arguments than the rest: 'Pick(Mammal, Creature)' and
+ * 'Pick(Creature, Mammal)' for two Dogs. None is chosen, and the call is
+ * looked for in the parent, which has fewer of them. What it finds there may
+ * be one that both of these beat, the parent's 'Pick(Creature, Creature)':
+ * the method farthest from the arguments was called because two nearer ones
+ * were declared. Such a call is refused, as it is in a class with no parent
+ * to look in.
+ ****************************/
+void ContextAnalyzer::ProcessTiedCall(MethodCall* method_call, const std::vector<std::pair<Method*, LibraryMethod*> > &methods)
+{
+  std::wstring message = L"Ambiguous function/method call: '" + method_call->GetMethodName() +
+    L"(..)': more than one method takes these arguments, and none is closer to them than the rest"
+    L"\n\tCast an argument ('->As(..)') to choose one of:\n";
+  for(size_t i = 0; i < methods.size(); ++i) {
+    message += L"\t\t" + (methods[i].first ? methods[i].first->GetUserName() : methods[i].second->GetUserName()) + L'\n';
+  }
+
+  ambiguous_call = method_call;
+  ambiguous_call_error = message;
+  ProcessError(static_cast<Expression*>(method_call), message);
+}
+
+/****************************
+ * A method's parameters as its encoded name spells them, without its class:
+ * what a method of a parent and the one that declares it again have alike
+ ****************************/
+static std::wstring MethodSignature(const std::wstring &encoded_name)
+{
+  const size_t start = encoded_name.find(L':');
+  return start == std::wstring::npos ? encoded_name : encoded_name.substr(start);
+}
+
+/****************************
+ * The search in the parent has ended for a call that more than one method of
+ * the class takes, none of them chosen. A method it found that is not one of
+ * those is one they beat, and the call is refused. (One of them is called as
+ * before; so is a function held by a variable, which is no method.)
+ ****************************/
+void ContextAnalyzer::RefuseBeatenByTied(MethodCall* method_call, const std::vector<std::pair<Method*, LibraryMethod*> > &methods, const std::set<std::wstring> &among)
+{
+  std::wstring found;
+  if(method_call->GetMethod()) {
+    found = method_call->GetMethod()->GetEncodedName();
+  }
+  else if(method_call->GetLibraryMethod()) {
+    found = method_call->GetLibraryMethod()->GetName();
+  }
+
+  if(!found.empty() && among.find(MethodSignature(found)) == among.end()) {
+    ProcessTiedCall(method_call, methods);
+  }
+}
+
+/****************************
  * Emits an error
  ****************************/
 void ContextAnalyzer::ProcessWarning(ParseNode* node, const std::wstring& msg)
@@ -7789,6 +7844,7 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
       std::vector<MethodCallSelection*> matches;
       std::vector<size_t> match_bounds;
       std::vector<std::wstring> match_names;
+      TiedMethods match_methods;
       // (the call is on a value, whatever it is written in: a link of a
       // chain, 'v->Get()->Pick(1)', names none)
       const bool prev_is_expr = resolve_is_expr;
@@ -7811,6 +7867,7 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
                                                     probe_candidates[j].closeness));
           match_bounds.push_back(i);
           match_names.push_back(probe_candidates[j].name);
+          match_methods.push_back(std::make_pair(probe_candidates[j].method, probe_candidates[j].lib_method));
         }
         probe_candidates.clear();
       }
@@ -7829,6 +7886,33 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
       selector.GetSelection();
       calling_params->SetExpressions(expr_params);
       MethodCallSelection* chosen = selector.GetChosen();
+      // None is chosen among them all, and the ones no other beats are not
+      // one method: the bound written first decided, 'Pick(Mammal,
+      // Creature)' for 'T : Ba & Bb' and 'Pick(Creature, Mammal)' for 'T :
+      // Bb & Ba', where one class with both methods refuses the call. It is
+      // refused. (A method that two bounds declare alike is one method of
+      // the value's class, whichever bound it is called through. Where a
+      // lambda still waits for its method it is the first bound, as before.)
+      if(!chosen && !args_typed && (selector.IsTied() || selector.IsAmbiguous())) {
+        std::set<std::wstring> signatures;
+        TiedMethods tied;
+        std::vector<std::wstring> names;
+        for(size_t i = 0; i < listed.size(); ++i) {
+          if(listed[i]->IsValid() && signatures.insert(MethodSignature(match_names[i])).second &&
+             (match_methods[i].first || match_methods[i].second)) {
+            tied.push_back(match_methods[i]);
+          }
+        }
+        if(signatures.size() > 1 && selector.IsAmbiguous()) {
+          for(size_t i = 0; i < tied.size(); ++i) {
+            names.push_back(tied[i].first ? tied[i].first->GetUserName() : tied[i].second->GetUserName());
+          }
+          ProcessAmbiguousCall(method_call, names);
+        }
+        else if(signatures.size() > 1) {
+          ProcessTiedCall(method_call, tied);
+        }
+      }
       size_t chosen_bound = taking.size();
       for(size_t i = 0; i < listed.size(); ++i) {
         if(chosen ? listed[i] == chosen : listed[i]->IsValid()) {
@@ -11179,6 +11263,9 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
   const bool probing = resolve_probe;
   resolve_probe = false;
   defer_to_library_parent = false;
+  if(!probing && tied_call == method_call) {
+    tied_call = nullptr;
+  }
   // a primitive receiver is parameter 0 of a static function (see AnalyzeMethodCall)
   const size_t offset = receiver ? 1 : 0;
   const std::wstring method_name = method_call->GetMethodName();
@@ -11331,6 +11418,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
       if(matches[i]->IsValid() && reaches[i]) {
         ProbeCandidate candidate;
         candidate.name = matches[i]->GetMethod()->GetEncodedName();
+        candidate.method = matches[i]->GetMethod();
         candidate.ranks = matches[i]->GetParameterMatches();
         candidate.details = matches[i]->GetParameterDetails();
         candidate.closeness = matches[i]->GetParameterCloseness();
@@ -11383,6 +11471,8 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
   // 'Pick(Animal, Animal)' though the parent itself would call its 'Pick(Dog,
   // Creature)'. Where one of the parent's is chosen the call is handed on to
   // the library class.
+  // (the library parent's that stand beside this class's own)
+  std::vector<ProbeCandidate> parent_candidates;
   if(!receiver && !bound_chosen && method_call->GetCallType() != NEW_INST_CALL) {
     bool any = false;
     bool exact = false;
@@ -11436,6 +11526,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
         }
         matches.push_back(new MethodCallSelection(expr_params, probe_candidates[i].ranks, probe_candidates[i].details,
                                                   probe_candidates[i].closeness));
+        parent_candidates.push_back(probe_candidates[i]);
       }
       probe_candidates.clear();
       // (one of the parent's takes the call, and it can be reached)
@@ -11526,6 +11617,28 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
     else if(alt_mthds.size()) {
       alt_error_method_names = selector.GetAlternativeMethodNames();
     }
+    // (more than one takes the call and none is chosen: AnalyzeMethodCall)
+    if(selector.IsTied()) {
+      tied_call = method_call;
+      tied_methods.clear();
+      tied_signatures.clear();
+      // (the library parent's stand after the class's own, in their order)
+      for(size_t i = 0, k = 0; i < matches.size(); ++i) {
+        Method* own = matches[i]->GetMethod();
+        const ProbeCandidate* parents = !own && k < parent_candidates.size() ? &parent_candidates[k++] : nullptr;
+        if(!matches[i]->IsValid()) {
+          continue;
+        }
+        if(own) {
+          tied_methods.push_back(std::make_pair(own, static_cast<LibraryMethod*>(nullptr)));
+          tied_signatures.insert(MethodSignature(own->GetEncodedName()));
+        }
+        else if(parents && (parents->method || parents->lib_method)) {
+          tied_methods.push_back(std::make_pair(parents->method, parents->lib_method));
+          tied_signatures.insert(MethodSignature(parents->name));
+        }
+      }
+    }
   }
 
   unbound_generic_errors = generic_errors;
@@ -11596,6 +11709,11 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
   resolve_is_expr = is_expr;
   Method* method = ResolveMethodCall(klass, method_call, depth, receiver);
   resolve_is_expr = prev_is_expr;
+  // (more than one method of the class takes the call, none of them chosen)
+  const bool tied = tied_call == method_call;
+  const TiedMethods tied_with = tied ? tied_methods : TiedMethods();
+  const std::set<std::wstring> tied_among = tied ? tied_signatures : std::set<std::wstring>();
+  tied_call = nullptr;
   const std::map<const void*, std::wstring> generic_errors = unbound_generic_errors;
   if(!method && defer_to_library_parent) {
     // its library parent's method is nearer to the arguments
@@ -11749,6 +11867,9 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
       }
       diag_parent_walk = true;
       AnalyzeMethodCall(parent, method_call, is_expr, encoding, depth + 1);
+      if(tied) {
+        RefuseBeatenByTied(method_call, tied_with, tied_among);
+      }
       return;
     }
     else if(klass->GetLibraryParent()) {
@@ -11766,6 +11887,9 @@ void ContextAnalyzer::AnalyzeMethodCall(Class* klass, MethodCall* method_call, b
       }
       diag_parent_walk = true;
       AnalyzeMethodCall(lib_parent, method_call, is_expr, encoding, true, depth + 1);
+      if(tied) {
+        RefuseBeatenByTied(method_call, tied_with, tied_among);
+      }
       return;
     }
     else {
@@ -12013,6 +12137,9 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
   // question was and reported as undefined)
   const bool probing = resolve_probe;
   resolve_probe = false;
+  if(!probing && tied_call == method_call) {
+    tied_call = nullptr;
+  }
   // a primitive receiver is parameter 0 of a static function (see AnalyzeMethodCall)
   const size_t offset = receiver ? 1 : 0;
   const std::wstring &method_name = method_call->GetMethodName();
@@ -12136,6 +12263,7 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
       if(matches[i]->IsValid() && reaches[i]) {
         ProbeCandidate candidate;
         candidate.name = matches[i]->GetLibraryMethod()->GetName();
+        candidate.lib_method = matches[i]->GetLibraryMethod();
         candidate.ranks = matches[i]->GetParameterMatches();
         candidate.details = matches[i]->GetParameterDetails();
         candidate.closeness = matches[i]->GetParameterCloseness();
@@ -12222,6 +12350,18 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
     }
     else if(!generic_error.empty()) {
       ProcessError(static_cast<Expression*>(method_call), generic_error);
+    }
+    // (more than one takes the call and none is chosen: AnalyzeMethodCall)
+    if(selector.IsTied()) {
+      tied_call = method_call;
+      tied_methods.clear();
+      tied_signatures.clear();
+      for(size_t i = 0; i < matches.size(); ++i) {
+        if(matches[i]->IsValid()) {
+          tied_methods.push_back(std::make_pair(static_cast<Method*>(nullptr), matches[i]->GetLibraryMethod()));
+          tied_signatures.insert(MethodSignature(matches[i]->GetLibraryMethod()->GetName()));
+        }
+      }
     }
   }
 
@@ -12614,6 +12754,13 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_
   Expression* json_value = JsonLiteralNumberValue(method_call, json_error);
   LibraryMethod* lib_method = ResolveMethodCall(klass, method_call, depth, receiver);
   const std::map<const void*, std::wstring> generic_errors = unbound_generic_errors;
+  // (more than one method of the class, its parents' among them, takes the
+  // call and none is chosen: what the parent's alone give is one of them or
+  // is refused, see the program-class path)
+  const bool tied = tied_call == method_call;
+  const TiedMethods tied_with = tied ? tied_methods : TiedMethods();
+  const std::set<std::wstring> tied_among = tied ? tied_signatures : std::set<std::wstring>();
+  tied_call = nullptr;
   if(lib_method && json_value) {
     ProcessError(json_value, json_error);
   }
@@ -12652,6 +12799,11 @@ void ContextAnalyzer::AnalyzeMethodCall(LibraryClass* klass, MethodCall* method_
     while(!lib_method && parent) {
       lib_method = ResolveMethodCall(parent, method_call, depth, receiver);
       parent = SearchLibraryClasses(parent->GetParentName(), program->GetLibUses(current_class->GetFileName()));
+    }
+    tied_call = nullptr;
+    if(lib_method && tied && tied_among.find(MethodSignature(lib_method->GetName())) == tied_among.end()) {
+      ProcessTiedCall(method_call, tied_with);
+      return;
     }
   }
 
@@ -21838,6 +21990,8 @@ LibraryMethod* LibraryMethodCallSelector::GetSelection()
     match_index = SelectClosestMatch(matches);
   }
   if(match_index == -1) {
+    // (more than one takes the call, and none is the one to choose)
+    is_tied = true;
     return nullptr;
   }
 
@@ -21906,6 +22060,8 @@ Method* MethodCallSelector::GetSelection()
     match_index = SelectClosestMatch(matches);
   }
   if(match_index == -1) {
+    // (more than one takes the call, and none is the one to choose)
+    is_tied = true;
     return nullptr;
   }
 
