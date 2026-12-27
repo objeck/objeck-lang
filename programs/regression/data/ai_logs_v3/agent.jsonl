@@ -1,0 +1,8 @@
+{"event":"log","salt":"439e382fd6f00d74e45c0d70c5a76a83","version":3}
+{"added":["{\"role\":\"user\",\"text\":\"Weather in Oslo?\"}"],"calls":[{"arguments":"{\"city\":\"Oslo\"}","id":"c1","name":"weather"}],"event":"model","from":0,"head":"{\"system\":\"Use tools.\",\"tools\":[{\"description\":\"Weather for a city\",\"name\":\"weather\",\"schema\":\"{\\\"properties\\\":{\\\"city\\\":{\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"city\\\"],\\\"type\\\":\\\"object\\\"}\"}]}","input_tokens":0,"ms":0,"output_tokens":0,"provider":"scripted","settings":"{\"provider\":\"scripted\"}","stop":"tool_calls","text":"","time":"2026-12-27T11:31:12Z"}
+{"arguments":"{\"city\":\"Oslo\"}","content":"18C","event":"tool","millis":0,"name":"weather","ran":true,"status":"ok"}
+{"added":["{\"calls\":[{\"arguments\":\"{\\\"city\\\":\\\"Oslo\\\"}\",\"id\":\"c1\",\"name\":\"weather\"}],\"role\":\"assistant\",\"text\":\"\"}","{\"call_id\":\"c1\",\"role\":\"tool\",\"text\":\"18C\",\"tool\":\"weather\"}"],"event":"model","from":1,"input_tokens":0,"ms":0,"output_tokens":0,"provider":"scripted","settings":"{\"provider\":\"scripted\"}","stop":"end","text":"It is 18C.","time":"2026-12-27T11:31:12Z"}
+{"event":"end","model_calls":2,"stop":"completed","tool_calls":1}
+{"added":["{\"role\":\"assistant\",\"text\":\"It is 18C.\"}","{\"role\":\"user\",\"text\":\"And now?\"}"],"event":"model","from":3,"input_tokens":0,"ms":0,"output_tokens":0,"provider":"scripted","settings":"{\"provider\":\"scripted\"}","stop":"end","text":"Still 18C.","time":"2026-12-27T11:31:12Z"}
+{"event":"end","model_calls":1,"stop":"completed","tool_calls":0}
+{"check":"2a307dec8da3c6ef5a52385595af503f406a0c5b8f06b47a42783ad608689de4","event":"sealed","events":6}

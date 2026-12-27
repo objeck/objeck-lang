@@ -36,6 +36,7 @@ All AI and ML capabilities are **standard library** — no third-party packages,
     - [TensorRT and the engine cache](#tensorrt-and-the-engine-cache)
 - [Remote Inference Servers](#remote-inference-servers)
   - [One interface over both](#one-interface-over-both)
+- [Requests and replies (API.AI)](#requests-and-replies-apiai)
 - [Agents (API.Agent)](#agents-apiagent)
 - [Model Context Protocol (API.MCP)](#model-context-protocol-apimcp)
 - [Retrieval-augmented generation (System.ML.Rag)](#retrieval-augmented-generation-systemmlrag)
@@ -1201,6 +1202,50 @@ two backends would describe neither.
 
 ---
 
+## Requests and replies (API.AI)
+
+`API.AI` (library `ai_api`) asks any chat model the same way: `model->Generate(request)` or `Generate(prompt)`
+returns an `AiReply`, which says whether the call worked. Agents run on these models, and a program can use
+them directly. The [library page](libraries/ai_api.md) has runnable examples; this section says what is in
+the API and how far the four provider models go.
+
+| Part of the API | Classes |
+|---|---|
+| The request: messages, parts (text, image, audio, document, file), function tools, the provider's hosted tools, options, server-side state, raw completion | `AiRequest`, `AiConversation`, `AiPart`, `AiToolSpec`, `AiHostedTool`, `AiOptions` |
+| The reply: text, tool calls, stop reason, token counts, and where given parts, thinking, citations, log probabilities and candidates | `AiReply`, `AiCitation`, `AiLogprob` |
+| One conversation kept for you | `AiChat` |
+| A reply in pieces | `AiStream` (`model->Stream`) |
+| Texts as vectors | `AiEmbedder` (a base class), `AiEmbedRequest`, `AiEmbeddings` |
+
+```ruby
+request := AiRequest->New("Name three rivers.");
+request->GetOptions()->SetMaxTokens(200)->SetTemperature(0.0);
+reply := model->Generate(request);
+if(reply->IsOk()) {
+  reply->GetText()->PrintLine();
+}
+else {
+  "{$(reply->GetKindName())}: {$(reply->GetError())}"->PrintLine();
+};
+```
+
+**What the provider models send.** The API is wider than the four provider models are so far.
+`AnthropicModel`, `GeminiModel` and `OllamaModel` send text, function tools, `max_tokens` and `temperature`;
+`OpenAIChatModel` sends those and `effort`. Anything else on a request (parts, hosted tools, other options,
+state, completion, streaming) fails the call with `UNSUPPORTED`, names what was asked and sends nothing. There
+is no provider embedder yet. `ScriptedModel` accepts all of it, so a program can be written and tested against
+the whole surface.
+
+**Options.** A request's own options win over the model's (`model->SetOptions`), which win over the older
+setters of a provider model (`SetMaxTokens`, `SetTemperature`, `SetReasoningEffort`). A value out of range is
+a `CONFIG` failure. `SetLenient(true)` leaves out options a model can't send and names them in
+`reply->GetDropped()`; it never leaves out a part, a tool or server-side state. A request's `SetLenient(false)`
+wins over a model's `true`, and a tool's `SetStrict(false)` is sent as that, not left to the provider.
+
+**One content.** A reply's text and tool calls are its parts read two ways: `GetParts()` has everything in
+order, `GetText()` is the text of its text parts and `GetToolCalls()` the calls the program answers. A call of a
+tool the provider ran is a `hosted_call` part and is not one of them.
+
 ## Agents (API.Agent)
 
 `API.Agent` is a provider-neutral tool-use loop. You give a chat model Objeck functions as tools; the library sends the conversation, runs the tool calls the model asks for, sends the results back, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,ai_api,net,json,cipher,misc`.
@@ -1530,6 +1575,15 @@ if(replay <> Nil) {
   kept value of that name not yet used; `IsDone()` is true when every call and every kept value was used.
   An agent's run is always replayed in order: it takes the next events that no direct call has used, so
   replay the direct calls recorded before a run before that run. No recorded answer is given twice.
+- Every part of a request is compared: options (also the model's own), parts, hosted tools, strict and grammar
+  tools, server-side state and completion fields. A recorded call replays for `Generate` and `Stream` alike,
+  which deliver the same reply. A request the model can't send is refused before the log is looked at.
+- Media in a request is recorded as its size and a salted SHA-256 digest, not as its bytes. Media in a reply
+  is kept, as hexadecimal digits, so it can be handed back; if it holds a registered key it is left out, and
+  that call can't be replayed. The token and header values of a hosted tool are marks, as keys are, so a
+  replay with another token stops.
+- An embedding call is recorded with its inputs and vectors. `AiEmbedder->SetLog` takes the same logs.
+- A log written before requests had these fields replays as it did.
 - A failed call is recorded too and replays as the same failure, with its kind (`GetKind()`). A call that
   was refused is not retried, live or on replay.
 - When a model with a log is also an agent's model and the agent has the same log, each call is written

@@ -3009,6 +3009,16 @@ scope->GetStepsUsed()->PrintLine();
 
 	# runs one tool call or model call off the loop's thread
 	class : private : AgentWorker from Thread {
+		#~
+		@hidden
+		~#
+		# a failure that asking again could not change: the provider refused, or the model does not take
+		# what was asked
+		function : public : Final(reply : AiReply) ~ Bool {
+			kind := reply->GetKind();
+			return kind = AiStatus->Kind->REFUSED | kind = AiStatus->Kind->UNSUPPORTED;
+		}
+
 		@slot : AgentSlot;
 		@kind : Int;
 		@tool : AgentTool;
@@ -3145,7 +3155,7 @@ scope->GetStepsUsed()->PrintLine();
 					reply := @model->Generate(AgentTool->Request(@conversation, @tools)->SetRecorder(@recorder));
 					@slot->SetAnswered(reply);
 					@slot->SetRetries(reply->GetAttempts() - 1);
-					@slot->SetRefused(reply->GetKind() = AiStatus->Kind->REFUSED);
+					@slot->SetRefused(AgentWorker->Final(reply));
 					if(AgentJs->NoReply(reply)) {
 						failure := reply->GetError();
 						failure := failure ?? "the model returned no reply";
@@ -4342,15 +4352,7 @@ result->GetText()->PrintLine();
 				# read before every attempt and after the trace has seen it start, which is where a
 				# replay compares it: a sink, or a model that fails, may have changed the request
 				if(@tape <> Nil) {
-					settings := @model->GetSettings();
-					if(settings <> Nil) {
-						@tape->Settings(settings);
-					}
-					else {
-						provider := JsonElement->New(JsonElement->JsonType->OBJECT);
-						provider->Insert("provider", @model->GetName());
-						@tape->ProviderAlone(provider->ToString());
-					};
+					@tape->Asks(@model->GetName(), @model->GetSettings(), @model->PeekOptions());
 				};
 				if(@tape <> Nil & <>@replaying) {
 					@tape->Sent(AgentTool->Request(@conversation, tools));
@@ -4407,7 +4409,7 @@ result->GetText()->PrintLine();
 					reply := @model->Generate(AgentTool->Request(@conversation, tools)->SetRecorder(@tape));
 					answered := reply;
 					http_retries := reply->GetAttempts() - 1;
-					refused := reply->GetKind() = AiStatus->Kind->REFUSED;
+					refused := AgentWorker->Final(reply);
 					if(AgentJs->NoReply(reply)) {
 						@last_error := Redactor->Scrub(reply->GetError());
 						reply := Nil;
@@ -4432,7 +4434,8 @@ result->GetText()->PrintLine();
 					if(Checkpoint() <> Nil) {
 						finished := true;
 					}
-					# what the provider refused it refuses again: a blocked prompt is not asked a second time
+					# what the provider refused it refuses again, and what the model does not take it never will:
+					# neither is asked a second time
 					else if(attempt < @retries & <>refused) {
 						if(@budget <> Nil & @budget->GetMaxModelCalls() > 0 & @model_calls >= @budget->GetMaxModelCalls()) {
 							@halt := "budget_model_calls";

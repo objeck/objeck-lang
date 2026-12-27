@@ -35,7 +35,7 @@
   "ai_api": {
    "deps": ["net", "json", "cipher", "misc"],
    "bundles": {
-    "API.AI": ["AiConversation", "AiEndpoint", "AiLog", "AiMessage", "AiModel", "AiReply", "AiRequest", "AiResult", "AiStatus", "AiToolCall", "AiToolSpec", "AnthropicModel", "GeminiModel", "OllamaModel", "OpenAIChatModel", "Redactor", "ScriptedModel"]
+    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiResult", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AnthropicModel", "GeminiModel", "OllamaModel", "OpenAIChatModel", "Redactor", "ScriptedModel"]
    }
   },
   "ai_hub": {

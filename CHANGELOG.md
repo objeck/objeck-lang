@@ -479,6 +479,22 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Added
 
+- **The AI layer's requests and replies say more** (`API.AI`, library `ai_api`). Messages can hold parts
+  (text, image, audio, document, file, thinking, tool results with media); a request can carry options
+  (`AiOptions`), the provider's hosted tools (`AiHostedTool`), strict and grammar tools, server-side state
+  and a raw completion; a reply can hold parts, citations, log probabilities, other candidates and cache and
+  reasoning token counts. A reply holds its content once, so `GetText`, `GetToolCalls`, `GetParts` and a
+  stream agree; a call of a tool the provider ran is a `hosted_call` part, apart from the program's own calls.
+  Credentials given with `AiOptions->Set` or to an MCP server are masked like keys.
+  New: `AiChat` (one conversation kept for you), `AiStream` (`model->Stream`),
+  `AiEmbedder` with `AiEmbedRequest` and `AiEmbeddings`, and `AiModel->Supports`. `AiLog` records and compares
+  every new field and records embedding calls; logs written before still replay.
+  The four provider models do not send the new fields yet: they send what they did, plus `max_tokens`,
+  `temperature` and, for OpenAI, `effort` from `AiOptions`, and a request that asks for anything else fails
+  with `UNSUPPORTED` and sends nothing. A model of your own takes only what its constructor names
+  (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
+  example `ai_api.obs`; test `ai_request_test`.
+
 - **Model management: a lock file and the model cache** (`API.LocalModels`, library `local_models`).
   `ModelStore` writes a lock file of each model's repository, commit, files, sizes and SHA-256, one variant
   per execution provider; `Fetch` downloads only what is locked and refuses a file that differs, `Update` is

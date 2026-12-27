@@ -63,6 +63,7 @@ goes on. Remove an entry in the change that fixes it.
 | The repeated-member transcript test does not inspect the reply body for the short key | Nothing visible | |
 | The older `openai`, `anthropic`, `gemini` and `ollama` libraries, the RAG adapters and `HubClient->SetToken` likely drop a key or token with a trailing space or newline (read from code, not tested) | The call goes out without it and is refused | Trim the value |
 | The save race test, the old-header replay checks and the `HTTPS://` test accept more than they should (stale file, any reply text, a connection with no request) | Nothing visible | |
+| The `ai_request_test` credential-echo and strict-tool checks can pass with broken behaviour | Nothing visible | |
 
 ## AI models (`API.AI`)
 
@@ -85,6 +86,15 @@ goes on. Remove an entry in the change that fixes it.
 | A header value the server echoes back is stored in the reply's text | The value is in the log file | Do not send secrets in headers with ordinary names |
 | Replay compares a header value as given, not as trimmed for sending | A value that differs only in surrounding spaces stops with `replay_mismatch` | Give it the same way both times |
 | A header value shaped like a log's own mark, or a custom model naming `headers` with an escaped letter, is recorded as written | The value is in the log file | None needed in ordinary use |
+| Two requests that differ only in a credential inside a URL (an image, document or MCP server address) are recorded the same | A replay can return the other request's reply | Keep the two in separate logs |
+| A recording made with `SetLenient(true)` replays also where the current model would not drop the same options | The replayed reply was made without options the call now says it sends, or the reverse | Compare `GetDropped()`, or record again after changing what a model supports |
+| A tool result part that holds itself, directly or through another, overflows the stack when the request is logged or checked | The program crashes | Do not add a part to itself |
+| A registered secret split across two request parts is recorded as one mark, so two different splits look alike | A replay can return the other request's answer | Keep a secret in one part |
+| A registered secret with non-ASCII characters is not found inside reply media | The secret is in the log file | Use ASCII keys |
+| A credential given as an object with a `type` member is masked in the request but not registered | An echo of it can be logged | Register it with `Redactor->Add` |
+| A registered secret that is a short number can be masked inside an embedding's values | The replayed vector has a zero | Do not register short numbers |
+| Agent replay does not apply the unsupported-field check a live call applies | A recorded success replays on a model that would refuse | None needed for a true replay |
+| Clearing a chat's conversation leaves its pending tool calls | The next send fails | Make a new `AiChat` |
 
 ## Generic cast check tests
 

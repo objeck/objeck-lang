@@ -1,0 +1,1653 @@
+# EXTRA_LIBS: agent,ai_api,net,net_server,json,cipher,misc
+# TIMEOUT: 180
+#~
+The request and reply types of API.AI beyond text and tools: options, parts, hosted tools, strict and
+grammar tools, what the provider keeps, completions, streams, chats and embeddings. Run on ScriptedModel and
+on models of the test's own; the four provider models are only asked for what they refuse, at a loopback
+address nothing listens on, so nothing leaves the machine and no key is real.
+
+What must hold: a value no model takes fails the call with the kind CONFIG, and what a model does not take
+with the kind UNSUPPORTED, both before anything is sent or recorded; a lenient request drops options only and
+says which; a failed chat call leaves the history as it was; a log records and compares every new member of a
+request and hands back every new member of a reply, so a changed request is never given another's answer; a
+log written by the build before these types (data/ai_logs_v3) replays; no credential, no media byte of a
+request and no piece of a split secret is in a log.
+~#
+use API.Agent, API.AI;
+use Data.JSON;
+use Collection, System.IO.Filesystem;
+
+# a model of the program's own that takes nothing but the conversation and the tools
+class Plain from AiModel {
+  @asked : Int;
+
+  New() {
+    Parent();
+  }
+
+  method : public : GetName() ~ String {
+    return "plain";
+  }
+
+  method : public : GetSettings() ~ String {
+    return "{\"provider\":\"plain\",\"model\":\"p-1\"}";
+  }
+
+  method : public : GetAsked() ~ Int {
+    return @asked;
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
+    @asked += 1;
+    return AiReply->Say("plain answer");
+  }
+}
+
+# the model the D2 logs in data/ai_logs_v3 were recorded with
+class Fixture from AiModel {
+  @asked : Int;
+
+  New() {
+    Parent();
+  }
+
+  method : public : GetName() ~ String {
+    return "fixture";
+  }
+
+  method : public : GetSettings() ~ String {
+    return "{\"provider\":\"fixture\",\"model\":\"fx-1\",\"temperature\":0.25}";
+  }
+
+  method : public : GetAsked() ~ Int {
+    return @asked;
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
+    @asked += 1;
+    return AiReply->Say("asked, not replayed");
+  }
+}
+
+# an embedder of the program's own: a vector of the text's length and its first character. It takes what it
+# is told to
+class Lengths from AiEmbedder {
+  @asked : Int;
+  @mode : Int;
+
+  New(takes : String[]) {
+    Parent(takes);
+  }
+
+  method : public : GetName() ~ String {
+    return "lengths";
+  }
+
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : public : GetAsked() ~ Int {
+    return @asked;
+  }
+
+  # 1: a vector short, 2: not a number, 3: the server fails, 4: vectors of two lengths
+  method : public : SetMode(mode : Int) ~ Nil {
+    @mode := mode;
+  }
+
+  method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+    @asked += 1;
+    if(@mode = 3) {
+      failed := AiEmbeddings->Failed(AiStatus->Kind->HTTP, "HTTP 500, broke");
+      failed->SetTransport(500, 2);
+      return failed;
+    };
+    made := AiEmbeddings->New();
+    inputs := request->GetInputs();
+    size := request->GetDimensions() > 0 ? request->GetDimensions() : 3;
+    count := inputs->Size();
+    if(@mode = 1) {
+      count -= 1;
+    };
+    for(i := 0; i < count; i += 1;) {
+      text := inputs->Get(i)->GetText();
+      vector := Float->New[@mode = 4 & i > 0 ? size + 1 : size];
+      if(text <> Nil) {
+        vector[0] := text->Size();
+        vector[1] := text->Get(0)->As(Int) / 7.0;
+      };
+      if(@mode = 2) {
+        vector[2] := (-1.0)->Sqrt();
+      };
+      made->Add(vector);
+    };
+    made->SetUsage(11)->SetServed("lengths-2026", "emb-1");
+    return made;
+  }
+}
+
+class AiRequestTest {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Has(text : String, part : String) ~ Bool {
+    return text <> Nil & text->Find(part) > -1;
+  }
+
+  function : Same(a : String, b : String) ~ Bool {
+    return a <> Nil & b <> Nil & a->Equals(b);
+  }
+
+  function : Script(texts : String[]) ~ ScriptedModel {
+    script := Vector->New()<AiReply>;
+    each(i : texts) {
+      script->AddBack(AiReply->Say(texts[i]));
+    };
+    return ScriptedModel->New(script);
+  }
+
+  function : Empty() ~ ScriptedModel {
+    return ScriptedModel->New(Vector->New()<AiReply>);
+  }
+
+  function : Json(text : String) ~ JsonElement {
+    return JsonParser->TextToElement(text);
+  }
+
+  function : Bytes(text : String) ~ Byte[] {
+    return text->ToByteArray();
+  }
+
+  function : Parts(first : AiPart) ~ Vector<AiPart> {
+    parts := Vector->New()<AiPart>;
+    parts->AddBack(first);
+    return parts;
+  }
+
+  function : Failed(reply : AiReply, kind : AiStatus->Kind, part : String) ~ Bool {
+    return <>reply->IsOk() & reply->GetKind() = kind & Has(reply->GetError(), part);
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    TestOptions();
+    TestBadOptions();
+    TestUnsupported();
+    TestProviders();
+    TestProviderOptions();
+    TestParts();
+    TestToolsAndState();
+    TestReply();
+    TestStream();
+    TestChat();
+    TestEmbeddings();
+    TestEmbeddingLog();
+    TestRequestLog();
+    TestReplyLog();
+    TestModelOptionsLog();
+    TestAgent();
+    TestSecrets();
+    TestOldLogs();
+    TestDamaged();
+    TestOneContent();
+    TestOverrides();
+    TestChatResults();
+    TestGivenSecrets();
+    TestCandidateLog();
+
+    if(@failures = 0) {
+      "ALL PASSED"->PrintLine();
+    }
+    else {
+      "FAIL: {$@failures} check(s)"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+
+  function : TestOptions() ~ Nil {
+    "Options"->PrintLine();
+    options := AiOptions->New();
+    Check("new options are empty", options->IsEmpty() & options->GetNames()->Size() = 0 & options->Problem() = Nil
+      & <>options->IsLenient() & options->GetMaxTokens() = 0 & options->GetEffort() = Nil);
+
+    options->SetTemperature(0.0)->SetSeed(-7)->SetMaxTokens(512)->SetTopP(1.0)->SetTopK(1);
+    options->SetStop(["END", "\n\n"])->SetEffort("low")->SetThinking(true)->SetThinkingBudget(0);
+    options->SetVerbosity("low")->SetFrequencyPenalty(-2.0)->SetPresencePenalty(2.0)->SetLogprobs(0);
+    options->SetCandidateCount(2)->SetServiceTier("flex")->SetToolChoice(AiOptions->ToolChoice->AUTO);
+    options->SetParallelToolCalls(false)->SetSchema("fact", Json("{\"type\":\"object\"}"))->Set("top_a", JsonElement->New(1));
+    Check("every option can be set", options->Problem() = Nil & options->GetNames()->Size() = 19
+      & options->Has("temperature") & options->Has("set:top_a") & options->GetMaxTokens() = 512);
+
+    model := Script(["one", "two"]);
+    model->SetOptions(AiOptions->New()->SetTemperature(0.5)->SetSeed(1));
+    request := AiRequest->New("hello");
+    request->GetOptions()->SetSeed(2)->SetTopK(5);
+    reply := model->Generate(request);
+    seen := model->GetLastRequest()->GetOptions();
+    Check("the request's options are used in place of the model's", reply->IsOk() & seen->Get("seed")->GetInt() = 2
+      & seen->Get("top_k")->GetInt() = 5 & seen->GetTemperature() = 0.5);
+    Check("neither side is changed by the merge", model->GetOptions()->Get("seed")->GetInt() = 1
+      & <>model->GetOptions()->Has("top_k") & <>request->GetOptions()->Has("temperature"));
+    model->Generate("again");
+    Check("the model's options go with every call", model->GetLastRequest()->GetOptions()->Get("seed")->GetInt() = 1);
+  }
+
+  function : Bad(name : String, options : AiOptions, part : String) ~ Nil {
+    model := Script(["never"]);
+    request := AiRequest->New("hello");
+    request->SetOptions(options);
+    reply := model->Generate(request);
+    lenient := model->Generate(request->SetOptions(options->SetLenient(true)));
+    on_model := model->SetOptions(options)->Generate("hello");
+    Check("{$name} is refused, lenient or not, and nothing is asked",
+      Failed(reply, AiStatus->Kind->CONFIG, part) & Failed(lenient, AiStatus->Kind->CONFIG, part)
+      & Failed(on_model, AiStatus->Kind->CONFIG, part) & model->GetAskedCount() = 0 & reply->GetAttempts() = 0);
+  }
+
+  function : TestBadOptions() ~ Nil {
+    "Values no model takes"->PrintLine();
+    nan := (-1.0)->Sqrt();
+    Bad("max_tokens 0", AiOptions->New()->SetMaxTokens(0), "max_tokens");
+    Bad("a negative temperature", AiOptions->New()->SetTemperature(-0.1), "temperature");
+    Bad("a temperature that is not a number", AiOptions->New()->SetTemperature(nan), "temperature");
+    Bad("top_p above 1", AiOptions->New()->SetTopP(1.5), "top_p");
+    Bad("top_p below 0", AiOptions->New()->SetTopP(-0.5), "top_p");
+    Bad("top_k 0", AiOptions->New()->SetTopK(0), "top_k");
+    none : String[] := Nil;
+    Bad("no stop strings", AiOptions->New()->SetStop(none), "stop");
+    Bad("an empty list of stop strings", AiOptions->New()->SetStop(String->New[0]), "stop");
+    Bad("an empty stop string", AiOptions->New()->SetStop(["a", ""]), "stop");
+    Bad("an empty effort", AiOptions->New()->SetEffort(""), "effort");
+    Bad("a negative thinking budget", AiOptions->New()->SetThinkingBudget(-1), "thinking_budget");
+    Bad("a budget with thinking off", AiOptions->New()->SetThinking(false)->SetThinkingBudget(10), "thinking");
+    Bad("an infinite penalty", AiOptions->New()->SetFrequencyPenalty(1.0e308 * 10.0), "frequency_penalty");
+    Bad("negative logprobs", AiOptions->New()->SetLogprobs(-1), "logprobs");
+    Bad("0 candidates", AiOptions->New()->SetCandidateCount(0), "candidate_count");
+    Bad("an unnamed schema", AiOptions->New()->SetSchema("", Json("{}")), "schema");
+    Bad("a schema that is a list", AiOptions->New()->SetSchema("s", Json("[1]")), "schema");
+    Bad("Set with no name", AiOptions->New()->Set("", JsonElement->New(1)), "Set");
+    nothing : JsonElement := Nil;
+    Bad("Set with no value", AiOptions->New()->Set("x", nothing), "Set");
+    Bad("a tool choice with no name", AiOptions->New()->SetToolChoice(""), "tool_choice");
+    Bad("a tool choice that names no offered tool", AiOptions->New()->SetToolChoice("missing"), "missing");
+    Bad("a required tool call with no tools", AiOptions->New()->SetToolChoice(AiOptions->ToolChoice->REQUIRED), "tool");
+
+    model := Script(["ok", "ok"]);
+    options := AiOptions->New()->SetTemperature(-1.0)->SetTemperature(1.0);
+    Check("a value set again replaces the bad one", options->Problem() = Nil & model->SetOptions(options)->Generate("x")->IsOk());
+    request := AiRequest->New("x");
+    request->AddTool(AiToolSpec->New("look", "Look", Json("{\"type\":\"object\"}")));
+    request->GetOptions()->SetToolChoice("look");
+    Check("a tool choice that names an offered tool is taken", model->Generate(request)->IsOk());
+    nil_request : AiRequest := Nil;
+    Check("no request is CONFIG", Failed(model->Generate(nil_request), AiStatus->Kind->CONFIG, "no request"));
+  }
+
+  function : TestUnsupported() ~ Nil {
+    "What a model does not take"->PrintLine();
+    plain := Plain->New();
+    request := AiRequest->New("hello");
+    request->GetOptions()->SetSeed(1)->SetTopK(3);
+    reply := plain->Generate(request);
+    Check("a model that says nothing takes no option, and both are named",
+      Failed(reply, AiStatus->Kind->UNSUPPORTED, "seed") & Has(reply->GetError(), "top_k") & plain->GetAsked() = 0
+      & reply->GetAttempts() = 0 & Has(reply->GetError(), "nothing was sent"));
+    Check("a request with nothing new still works on it", plain->Generate("hello")->IsOk() & plain->GetAsked() = 1);
+
+    request->GetOptions()->SetLenient(true);
+    reply := plain->Generate(request);
+    Check("lenient leaves the options out and says which", reply->IsOk() & reply->GetDropped()->Size() = 2
+      & Same(reply->GetDropped()->Get(0), "seed") & Same(reply->GetDropped()->Get(1), "top_k"));
+
+    model := Script(["ok"]);
+    model->SetUnsupported("top_k");
+    reply := model->Generate(request);
+    seen := model->GetLastRequest()->GetOptions();
+    Check("only what is not taken is dropped", reply->IsOk() & reply->GetDropped()->Size() = 1
+      & <>seen->Has("top_k") & seen->Has("seed") & request->GetOptions()->Has("top_k"));
+
+    lenient := AiRequest->New(AiConversation->New());
+    lenient->GetConversation()->AddUserParts(Parts(AiPart->Text("hi")));
+    lenient->GetOptions()->SetLenient(true);
+    Check("lenient never drops a part", Failed(plain->Generate(lenient), AiStatus->Kind->UNSUPPORTED, "parts"));
+    Check("Set is one option for each name", Failed(plain->SetOptions(AiOptions->New()->Set("x", JsonElement->New(1)))->Generate("a"),
+      AiStatus->Kind->UNSUPPORTED, "set:x"));
+
+    log := AiLog->New();
+    plain := Plain->New();
+    plain->SetLog(log);
+    bad := AiRequest->New("hello");
+    bad->GetOptions()->SetSeed(1);
+    plain->Generate(bad);
+    bad->GetOptions()->SetTemperature(-1.0);
+    plain->Generate(bad);
+    Check("a refused call is not recorded", log->Size() = 0);
+  }
+
+  # a request with one thing no adapter sends yet, and the name it is refused by
+  function : Feature(which : Int, name : String[]) ~ AiRequest {
+    request := AiRequest->New("hello");
+    options := request->GetOptions();
+    schema := Json("{\"type\":\"object\"}");
+    select(which) {
+      label 0 { name[0] := "top_p"; options->SetTopP(0.5); }
+      label 1 { name[0] := "top_k"; options->SetTopK(5); }
+      label 2 { name[0] := "seed"; options->SetSeed(5); }
+      label 3 { name[0] := "stop"; options->SetStop(["x"]); }
+      label 4 { name[0] := "thinking"; options->SetThinking(true); }
+      label 5 { name[0] := "thinking_budget"; options->SetThinkingBudget(100); }
+      label 6 { name[0] := "verbosity"; options->SetVerbosity("low"); }
+      label 7 { name[0] := "frequency_penalty"; options->SetFrequencyPenalty(0.5); }
+      label 8 { name[0] := "presence_penalty"; options->SetPresencePenalty(0.5); }
+      label 9 { name[0] := "logprobs"; options->SetLogprobs(2); }
+      label 10 { name[0] := "candidate_count"; options->SetCandidateCount(2); }
+      label 11 { name[0] := "service_tier"; options->SetServiceTier("flex"); }
+      label 12 { name[0] := "tool_choice"; options->SetToolChoice(AiOptions->ToolChoice->NONE); }
+      label 13 { name[0] := "parallel_tool_calls"; options->SetParallelToolCalls(false); }
+      label 14 { name[0] := "schema"; options->SetSchema("s", schema); }
+      label 15 { name[0] := "set:extra"; options->Set("extra", JsonElement->New(1)); }
+      label 16 { name[0] := "parts"; request->GetConversation()->AddUserParts(Parts(AiPart->Text("x"))); }
+      label 17 { name[0] := "items"; request->GetConversation()->AddItem(Json("{\"type\":\"x\"}")); }
+      label 18 { name[0] := "hosted_tools"; request->AddHostedTool(AiHostedTool->WebSearch()); }
+      label 19 { name[0] := "strict_tools"; request->AddTool(AiToolSpec->New("t", "T", schema)->SetStrict(true)); }
+      label 20 { name[0] := "grammar_tools"; request->AddTool(AiToolSpec->New("t", "T", schema)->SetGrammar("regex", "a+")); }
+      label 21 { name[0] := "previous_reply_id"; request->SetPreviousReplyId("resp_1"); }
+      label 22 { name[0] := "store"; request->SetStore(false); }
+      label 23 { name[0] := "background"; request->SetBackground(true); }
+      label 24 { name[0] := "conversation_id"; request->SetConversationId("conv_1"); }
+      label 25 { name[0] := "cached_content"; request->SetCachedContent("cachedContents/1"); }
+      label 26 { name[0] := "completion"; return AiRequest->Completion("def f(x):"); }
+      label 27 { name[0] := "effort"; options->SetEffort("low"); }
+    };
+    return request;
+  }
+
+  function : Refuses(model : AiModel, takes_effort : Bool) ~ Nil {
+    wrong := 0;
+    for(which := 0; which < 28; which += 1;) {
+      name := String->New[1];
+      request := Feature(which, name);
+      if(<>(takes_effort & which = 27)) {
+        reply := model->Generate(request);
+        if(<>(Failed(reply, AiStatus->Kind->UNSUPPORTED, name[0]) & reply->GetAttempts() = 0 & <>model->Supports(name[0]))) {
+          "    {$(model->GetName())} did not refuse {$(name[0])}: {$(reply->GetKindName())}"->PrintLine();
+          wrong += 1;
+        };
+      };
+    };
+    provider := model->GetName();
+    Check("{$provider} refuses every field it does not send", wrong = 0);
+    stream := model->Stream("hello");
+    Check("{$provider} refuses to stream", Failed(stream->GetReply(), AiStatus->Kind->UNSUPPORTED, "stream") & <>stream->HasNext() & stream->Next() = Nil);
+  }
+
+  function : TestProviders() ~ Nil {
+    "The provider models"->PrintLine();
+    # nothing listens there: a request that got through would fail with another kind
+    endpoint := AiEndpoint->New("http://127.0.0.1:9")->SetRetries(0)->SetTimeoutMs(2000);
+    anthropic := AnthropicModel->New("m", "test-key-not-real");
+    openai := OpenAIChatModel->New("m", "test-key-not-real");
+    gemini := GeminiModel->New("m", "test-key-not-real");
+    ollama := OllamaModel->New("m");
+    anthropic->SetEndpoint(endpoint);
+    openai->SetEndpoint(endpoint);
+    gemini->SetEndpoint(endpoint);
+    ollama->SetEndpoint(endpoint);
+    Refuses(anthropic, false);
+    Refuses(openai, true);
+    Refuses(gemini, false);
+    Refuses(ollama, false);
+  }
+
+  function : TestProviderOptions() ~ Nil {
+    "The options the provider models send"->PrintLine();
+    request := AiRequest->New("hello");
+    request->GetOptions()->SetMaxTokens(33)->SetTemperature(0.25);
+
+    anthropic := AnthropicModel->New("m", "test-key-not-real");
+    anthropic->SetMaxTokens(100)->SetTemperature(0.9);
+    body := anthropic->BuildBody(request);
+    Check("Anthropic sends max_tokens and temperature", body->Get("max_tokens")->GetInt() = 33 & body->Get("temperature")->GetFloat() = 0.25);
+    body := anthropic->BuildBody(AiRequest->New("hello"));
+    Check("without options its own settings are sent", body->Get("max_tokens")->GetInt() = 100 & body->Get("temperature")->GetFloat() = 0.9);
+
+    openai := OpenAIChatModel->New("m", "test-key-not-real");
+    openai->SetReasoningEffort("high");
+    request->GetOptions()->SetEffort("low");
+    body := openai->BuildBody(request);
+    Check("OpenAI sends max_completion_tokens, temperature and reasoning_effort", body->Get("max_completion_tokens")->GetInt() = 33
+      & body->Get("temperature")->GetFloat() = 0.25 & Same(body->Get("reasoning_effort")->GetString(), "low"));
+
+    openai->SetOptions(AiOptions->New()->SetEffort("medium"));
+    body := openai->BuildBody(AiRequest->New("hello"));
+    Check("the model's options are in the body too", Same(body->Get("reasoning_effort")->GetString(), "medium") & <>body->Has("temperature"));
+
+    request := AiRequest->New("hello");
+    request->GetOptions()->SetMaxTokens(33)->SetTemperature(0.25);
+    body := GeminiModel->New("m", "test-key-not-real")->BuildBody(request);
+    config := body->Get("generationConfig");
+    Check("Gemini sends maxOutputTokens and temperature", config->Get("maxOutputTokens")->GetInt() = 33 & config->Get("temperature")->GetFloat() = 0.25);
+    body := OllamaModel->New("m")->BuildBody(request);
+    config := body->Get("options");
+    Check("Ollama sends num_predict and temperature", config->Get("num_predict")->GetInt() = 33 & config->Get("temperature")->GetFloat() = 0.25);
+  }
+
+  function : BadPart(name : String, part : AiPart, want : String) ~ Nil {
+    model := Script(["never"]);
+    conversation := AiConversation->New();
+    conversation->AddUserParts(Parts(part));
+    reply := model->Generate(AiRequest->New(conversation));
+    Check("{$name} is refused", Failed(reply, AiStatus->Kind->CONFIG, want) & model->GetAskedCount() = 0);
+  }
+
+  function : TestParts() ~ Nil {
+    "Parts"->PrintLine();
+    data := Bytes("not really a png");
+    nothing : Byte[] := Nil;
+    none : String := Nil;
+    no_call : AiToolCall := Nil;
+    nil_part : AiPart := Nil;
+    BadPart("a text part with no text", AiPart->Text(none), "no text");
+    BadPart("an image with no bytes", AiPart->Image("image/png", nothing), "no bytes");
+    BadPart("an image of nothing", AiPart->Image("image/png", Byte->New[0]), "no bytes");
+    BadPart("an image with no media type", AiPart->Image(none, data), "media type");
+    BadPart("an image that says it is text", AiPart->Image("text/plain", data), "image/");
+    BadPart("audio that says it is an image", AiPart->Audio("image/png", data), "audio/");
+    BadPart("an address that is not http", AiPart->ImageUrl("file:///etc/passwd"), "http");
+    BadPart("a document with no address", AiPart->DocumentUrl(none), "no bytes and no address");
+    BadPart("a file with no id", AiPart->FileRef(" ", "application/pdf"), "file id");
+    BadPart("thinking in a user message", AiPart->Thinking("hm", none), "thinking");
+    BadPart("a tool call in a user message", AiPart->ToolCall(no_call), "tool_call");
+    BadPart("a part that holds parts", AiPart->Text("a")->AddPart(AiPart->Text("b")), "can't hold");
+    BadPart("a Nil part", nil_part, "Nil");
+
+    model := Script(["never"]);
+    conversation := AiConversation->New();
+    conversation->AddUserParts(Vector->New()<AiPart>);
+    Check("a message of no parts is refused", Failed(model->Generate(AiRequest->New(conversation)), AiStatus->Kind->CONFIG, "has none"));
+    conversation := AiConversation->New();
+    conversation->AddToolResult(AiPart->ToolResult("", "look", "x", false));
+    Check("a tool result with no call id is refused", Failed(model->Generate(AiRequest->New(conversation)), AiStatus->Kind->CONFIG, "call id"));
+    conversation := AiConversation->New();
+    conversation->AddToolResult(AiPart->Text("not a result"));
+    Check("AddToolResult takes a tool result only", Failed(model->Generate(AiRequest->New(conversation)), AiStatus->Kind->CONFIG, "tool"));
+    conversation := AiConversation->New();
+    conversation->AddToolResult(AiPart->ToolResult("c1", "look", "x", false)->AddPart(AiPart->Thinking("t", none)));
+    Check("a tool result can't hold thinking", Failed(model->Generate(AiRequest->New(conversation)), AiStatus->Kind->CONFIG, "thinking"));
+    conversation := AiConversation->New();
+    conversation->AddItem(Json("[1]"));
+    Check("an item that is not an object is refused", Failed(model->Generate(AiRequest->New(conversation)), AiStatus->Kind->CONFIG, "object"));
+
+    model := Script(["seen"]);
+    parts := Parts(AiPart->Text("What is "));
+    parts->AddBack(AiPart->Image("image/png", data));
+    parts->AddBack(AiPart->Text("this?"));
+    parts->AddBack(AiPart->Audio("audio/wav", data));
+    parts->AddBack(AiPart->Document("application/pdf", data)->SetTitle("paper"));
+    parts->AddBack(AiPart->ImageUrl("https://example.com/a.png"));
+    parts->AddBack(AiPart->DocumentUrl("https://example.com/a.pdf"));
+    parts->AddBack(AiPart->FileRef("file-1", none));
+    conversation := AiConversation->New();
+    conversation->AddUserParts(parts);
+    conversation->AddToolResult(AiPart->ToolResult("c1", "shot", none, false)->AddPart(AiPart->Image("image/png", data)));
+    reply := model->Generate(AiRequest->New(conversation));
+    entries := model->GetLastConversation()->GetEntries();
+    first := entries->Get(0);
+    Check("every kind of part arrives, and the text is that of the text parts", reply->IsOk() & first->GetParts()->Size() = 8
+      & Same(first->GetText(), "What is this?") & first->HasParts() & Same(first->GetParts()->Get(4)->GetTitle(), "paper"));
+    second := entries->Get(1);
+    Check("a tool result carries media", second->GetParts()->Size() = 1 & Same(second->GetRole(), "tool") & Same(second->GetText(), "")
+      & Same(second->GetCallId(), "c1"));
+
+    conversation := AiConversation->New();
+    conversation->AddToolResult(AiPart->ToolResult("c1", "look", "18C", true));
+    entry := conversation->GetEntries()->Get(0);
+    Check("a result of text alone is a plain tool message", <>entry->HasParts() & Same(entry->GetText(), "18C") & entry->IsError());
+
+    made := AiReply->Say("here");
+    made->AddPart(AiPart->Thinking("first", "sig-1"));
+    conversation := AiConversation->New();
+    conversation->AddAssistant(made, "scripted");
+    Check("a reply's parts go into the conversation", conversation->GetEntries()->Get(0)->GetParts()->Size() = 2);
+    model := Script(["ok"]);
+    conversation->AddUser("go on");
+    Check("an assistant message may hold thinking", model->Generate(AiRequest->New(conversation))->IsOk());
+  }
+
+  function : BadRequest(name : String, request : AiRequest, want : String) ~ Nil {
+    model := Script(["never"]);
+    reply := model->Generate(request);
+    Check("{$name} is refused", Failed(reply, AiStatus->Kind->CONFIG, want) & model->GetAskedCount() = 0);
+  }
+
+  function : Hosted(tool : AiHostedTool) ~ AiRequest {
+    request := AiRequest->New("x");
+    request->AddHostedTool(tool);
+    return request;
+  }
+
+  function : TestToolsAndState() ~ Nil {
+    "Hosted tools, strict and grammar tools, server state and completion"->PrintLine();
+    none : String := Nil;
+    BadRequest("file search with no store", Hosted(AiHostedTool->FileSearch(String->New[0])), "store");
+    BadRequest("file search with an empty store id", Hosted(AiHostedTool->FileSearch([""])), "store");
+    BadRequest("computer use with no screen", Hosted(AiHostedTool->ComputerUse(0, 600)), "screen");
+    BadRequest("an MCP server with no address", Hosted(AiHostedTool->McpServer("x", none)), "address");
+    BadRequest("an MCP server that is not http", Hosted(AiHostedTool->McpServer("x", "stdio:run")), "http");
+    BadRequest("a token on web search", Hosted(AiHostedTool->WebSearch()->SetAuthorization("tok-1234567890")), "authorization");
+    BadRequest("a header on maps", Hosted(AiHostedTool->Maps()->AddHeader("a", "b")), "headers");
+    BadRequest("a header with no value", Hosted(AiHostedTool->McpServer("x", "https://x.example")->AddHeader("a", none)), "header");
+    BadRequest("an unnamed option of a hosted tool", Hosted(AiHostedTool->WebSearch()->Set("", JsonElement->New(1))), "name");
+
+    grammar := AiRequest->New("x");
+    grammar->AddTool(AiToolSpec->New("g", "G", Json("{}"))->SetGrammar("", "a"));
+    BadRequest("a grammar with no syntax", grammar, "grammar");
+    BadRequest("an empty previous reply id", AiRequest->New("x")->SetPreviousReplyId(""), "not empty");
+    BadRequest("an empty conversation id", AiRequest->New("x")->SetConversationId(""), "not empty");
+    BadRequest("an empty cached content name", AiRequest->New("x")->SetCachedContent(""), "not empty");
+    BadRequest("a suffix on a chat", AiRequest->New("x")->SetSuffix("y"), "completion");
+    BadRequest("raw on a chat", AiRequest->New("x")->SetRaw(true), "completion");
+    BadRequest("a completion with no prompt", AiRequest->Completion(none), "prompt");
+    mixed := AiRequest->Completion("a");
+    mixed->GetConversation()->AddUser("b");
+    BadRequest("a completion with messages", mixed, "completion");
+    tooled := AiRequest->Completion("a");
+    tooled->AddTool(AiToolSpec->New("t", "T", Json("{}")));
+    BadRequest("a completion with tools", tooled, "completion");
+    BadRequest("a completion with hosted tools", AiRequest->Completion("a")->AddHostedTool(AiHostedTool->WebSearch()), "completion");
+
+    model := Script(["a", "b", "c"]);
+    request := AiRequest->New("x");
+    server := AiHostedTool->McpServer("tickets", "https://mcp.example.com/sse");
+    server->SetAuthorization("tok-abcdef123456")->AddHeader("X-Team", "blue")->Set("require_approval", JsonElement->New("never"));
+    request->AddHostedTool(AiHostedTool->WebSearch())->AddHostedTool(AiHostedTool->UrlContext());
+    request->AddHostedTool(AiHostedTool->CodeExecution())->AddHostedTool(AiHostedTool->FileSearch(["vs_1"]));
+    request->AddHostedTool(AiHostedTool->ComputerUse(1280, 720))->AddHostedTool(AiHostedTool->Maps())->AddHostedTool(server);
+    request->SetPreviousReplyId("resp_1")->SetStore(false)->SetBackground(true)->SetConversationId("conv_1")->SetCachedContent("cache/1");
+    request->GetOptions()->SetSeed(3);
+    reply := model->Generate(request);
+    seen := model->GetLastRequest();
+    Check("every hosted tool arrives", reply->IsOk() & seen->GetHostedTools()->Size() = 7
+      & Same(seen->GetHostedTools()->Get(6)->GetKindName(), "mcp_server") & seen->GetHostedTools()->Get(6)->GetHeaders()->Size() = 2);
+    Check("the server state arrives, beside the options", Same(seen->GetPreviousReplyId(), "resp_1") & seen->HasStore() & <>seen->IsStore()
+      & seen->IsBackground() & Same(seen->GetConversationId(), "conv_1") & Same(seen->GetCachedContent(), "cache/1") & seen->GetOptions()->Has("seed"));
+
+    completion := AiRequest->Completion("def f(")->SetSuffix("return x")->SetRaw(true);
+    completion->GetOptions()->SetMaxTokens(9);
+    model->Generate(completion);
+    seen := model->GetLastRequest();
+    Check("a completion arrives", seen->IsCompletion() & Same(seen->GetPrompt(), "def f(") & Same(seen->GetSuffix(), "return x") & seen->IsRaw());
+  }
+
+  function : Full() ~ AiReply {
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("c1", "look", Json("{\"city\":\"Oslo\",\"n\":2}")));
+    reply := AiReply->New("", Nil, "tool_calls", 10, 20);
+    reply->AddPart(AiPart->Thinking("The user wants weather.", "sig-abc"));
+    reply->AddPart(AiPart->Text("It is "));
+    reply->AddPart(AiPart->Text("18C."));
+    reply->AddPart(AiPart->ToolCall(calls->Get(0)));
+    reply->AddPart(AiPart->Image("image/png", Bytes("PNG bytes, not a key")));
+    ran := AiPart->ToolResult("s1", "code_execution", "ran", false);
+    ran->AddPart(AiPart->Text("out"))->AddPart(AiPart->Image("image/png", Bytes("plot"))->SetTitle("chart"));
+    reply->AddPart(ran);
+    reply->AddCitation(AiCitation->New("https://example.com/w", "Weather", "18C in Oslo")->SetSpan(0, 9)->SetSource("doc-1"));
+    reply->AddCitation(AiCitation->New(Nil, "Notes", Nil));
+    first := AiLogprob->New("It", -0.125)->AddAlternative(AiLogprob->New("The", -2.5));
+    reply->AddLogprob(first);
+    reply->AddLogprob(AiLogprob->New(" is", -1.0));
+    alt := AiReply->New("It is cold.", Nil, "end", 10, 5);
+    alt->SetRaw(Json("{\"index\":1}"));
+    alt->AddCitation(AiCitation->New("https://example.com/c", Nil, Nil));
+    reply->AddCandidate(alt);
+    reply->AddCandidate(AiReply->New("withheld", Nil, "filtered", 1, 1));
+    reply->SetTokenDetails(4, 3, 7)->SetRawStopReason("tool_use");
+    return reply;
+  }
+
+  # what is wrong with a reply that should be as Full() made it, or ""
+  function : Differs(reply : AiReply) ~ String {
+    if(<>reply->IsOk() | <>Same(reply->GetText(), "It is 18C.") | <>Same(reply->GetStopReason(), "tool_calls")) {
+      error := reply->GetError();
+      return "the reply itself: {$error}";
+    };
+    parts := reply->GetParts();
+    if(parts->Size() <> 6 | <>Same(reply->GetThinking(), "The user wants weather.")) {
+      return "the parts";
+    };
+    if(<>Same(parts->Get(0)->GetSignature(), "sig-abc") | <>Same(parts->Get(2)->GetText(), "18C.")) {
+      return "the thinking or the text part";
+    };
+    if(parts->Get(3)->GetCall() <> reply->GetToolCalls()->Get(0)) {
+      return "the call of the tool call part";
+    };
+    media := reply->GetMedia();
+    if(media->Size() <> 1) {
+      return "the media";
+    };
+    if(media->Get(0)->GetData() = Nil) {
+      return "the bytes of the media";
+    };
+    if(<>Same(media->Get(0)->GetData()->ToHexString(), Bytes("PNG bytes, not a key")->ToHexString())) {
+      return "the bytes of the media";
+    };
+    if(parts->Get(5)->GetParts()->Size() <> 2 | <>Same(parts->Get(5)->GetCallId(), "s1")) {
+      return "the tool result part";
+    };
+    inner := parts->Get(5)->GetParts()->Get(1);
+    if(<>Same(inner->GetTitle(), "chart") | inner->GetData() = Nil | <>Same(inner->GetMediaType(), "image/png")) {
+      return "the part inside it";
+    };
+    citations := reply->GetCitations();
+    if(citations->Size() <> 2) {
+      return "the citations";
+    };
+    if(<>Same(citations->Get(0)->GetText(), "18C in Oslo") | citations->Get(0)->GetEnd() <> 9 | <>Same(citations->Get(0)->GetSource(), "doc-1")
+        | citations->Get(1)->GetStart() <> -1 | citations->Get(1)->GetUrl() <> Nil) {
+      return "a citation";
+    };
+    logprobs := reply->GetLogprobs();
+    if(logprobs->Size() <> 2) {
+      return "the logprobs";
+    };
+    if(logprobs->Get(0)->GetLogprob() <> -0.125 | logprobs->Get(1)->GetLogprob() <> -1.0
+        | logprobs->Get(0)->GetAlternatives()->Size() <> 1) {
+      return "a logprob";
+    };
+    others := reply->GetCandidates();
+    if(others->Size() <> 2) {
+      return "the candidates";
+    };
+    if(<>Same(others->Get(0)->GetText(), "It is cold.") | others->Get(0)->GetCitations()->Size() <> 1
+        | others->Get(1)->GetKind() <> AiStatus->Kind->REFUSED | others->Get(0)->GetRaw() = Nil) {
+      return "a candidate";
+    };
+    if(reply->GetCacheReadTokens() <> 4 | reply->GetCacheWriteTokens() <> 3 | reply->GetReasoningTokens() <> 7
+        | <>Same(reply->GetRawStopReason(), "tool_use")) {
+      return "the token details";
+    };
+    return "";
+  }
+
+  function : TestReply() ~ Nil {
+    "The reply"->PrintLine();
+    plain := AiReply->Say("x");
+    Check("a plain reply is one text part, with none of the extras", plain->GetParts()->Size() = 1 & plain->GetCitations()->Size() = 0
+      & plain->GetLogprobs()->Size() = 0 & plain->GetCandidates()->Size() = 0 & plain->GetDropped()->Size() = 0
+      & Same(plain->GetThinking(), "") & plain->GetRawStopReason() = Nil & plain->GetMedia()->Size() = 0);
+    Check("the full reply reads back", Same(Differs(Full()), ""));
+
+    reply := AiReply->Say("x");
+    nil_reply : AiReply := Nil;
+    nested := AiReply->Say("y");
+    nested->AddCandidate(AiReply->Say("z"));
+    Check("a candidate that is Nil, the reply itself or has candidates is not added",
+      <>reply->AddCandidate(nil_reply) & <>reply->AddCandidate(reply) & <>reply->AddCandidate(nested) & reply->GetCandidates()->Size() = 0);
+
+    nil_part : AiPart := Nil;
+    reply->AddPart(nil_part);
+    Check("a Nil part is not added", reply->GetParts()->Size() = 1);
+    reply->GetParts()->AddBack(AiPart->Text("y"));
+    Check("the parts handed out are the caller's own", reply->GetParts()->Size() = 1 & Same(reply->GetText(), "x"));
+
+    secret := "secret-value-0123456789";
+    reply := AiReply->Say("x");
+    reply->AddPart(AiPart->Thinking("I saw {$secret}", Nil));
+    reply->AddCitation(AiCitation->New("https://e.example/{$secret}", secret, secret));
+    reply->AddLogprob(AiLogprob->New(secret, -1.0));
+    alt := AiReply->Say(secret);
+    reply->AddCandidate(alt);
+    secrets := Vector->New()<String>;
+    secrets->AddBack(secret);
+    reply->Strike(secrets);
+    Check("an echoed secret is struck from every member", <>Has(reply->GetThinking(), secret)
+      & <>Has(reply->GetCitations()->Get(0)->GetUrl(), secret) & <>Has(reply->GetCitations()->Get(0)->GetTitle(), secret)
+      & <>Has(reply->GetLogprobs()->Get(0)->GetToken(), secret) & <>Has(reply->GetCandidates()->Get(0)->GetText(), secret));
+  }
+
+  function : Read(stream : AiStream, kinds : String) ~ String {
+    text := String->New();
+    while(stream->HasNext()) {
+      piece := stream->Next();
+      kinds->Append(piece->GetKindName());
+      kinds->Append(' ');
+      if(piece->GetKind() = AiPart->Kind->TEXT) {
+        text->Append(piece->GetText());
+      };
+    };
+    return text;
+  }
+
+  function : TestStream() ~ Nil {
+    "Streams"->PrintLine();
+    model := Script(["abcdefg", "xyz", ""]);
+    model->SetChunkSize(3);
+    stream := model->Stream("count");
+    kinds := String->New();
+    text := Read(stream, kinds);
+    Check("the text comes in pieces and adds up", Same(text, "abcdefg") & Same(kinds, "text text text ")
+      & stream->GetReply()->IsOk() & Same(stream->GetReply()->GetText(), "abcdefg"));
+    Check("past the end there is nothing", <>stream->HasNext() & stream->Next() = Nil);
+
+    stream := model->Stream("again");
+    stream->Next();
+    stream->Close();
+    Check("a closed stream gives no more, and keeps its reply", <>stream->HasNext() & stream->Next() = Nil & Same(stream->GetReply()->GetText(), "xyz"));
+    stream := model->Stream("empty");
+    Check("an empty reply has no pieces", <>stream->HasNext() & stream->GetReply()->IsOk());
+
+    script := Vector->New()<AiReply>;
+    script->AddBack(Full());
+    script->AddBack(AiReply->Ask("c9", "look", "{}"));
+    model := ScriptedModel->New(script);
+    stream := model->Stream("all");
+    kinds := String->New();
+    text := Read(stream, kinds);
+    Check("a reply with parts streams them in order", Same(kinds, "thinking text text tool_call image tool_result ") & Same(text, "It is 18C."));
+    stream := model->Stream("tools");
+    kinds := String->New();
+    Read(stream, kinds);
+    Check("tool calls are pieces", Same(kinds, "tool_call "));
+
+    stream := model->Stream("over");
+    Check("a failed call gives a failed stream with no pieces", Failed(stream->GetReply(), AiStatus->Kind->CONFIG, "script") & <>stream->HasNext());
+    plain := Plain->New();
+    stream := plain->Stream("x");
+    Check("a model that does not stream says so", Failed(stream->GetReply(), AiStatus->Kind->UNSUPPORTED, "stream") & plain->GetAsked() = 0);
+
+    log := AiLog->New();
+    model := Script(["recorded stream"]);
+    model->SetLog(log);
+    model->Stream("s");
+    replay := AiLog->Parse(log->ToString());
+    empty := Empty();
+    empty->SetLog(replay);
+    empty->SetChunkSize(8);
+    stream := empty->Stream("s");
+    kinds := String->New();
+    Check("a stream is recorded and replayed as a call", Same(Read(stream, kinds), "recorded stream") & Same(kinds, "text text ")
+      & empty->GetAskedCount() = 0 & replay->IsDone());
+  }
+
+  function : TestChat() ~ Nil {
+    "Chat"->PrintLine();
+    model := Script(["Shakespeare.", "Around 1600."]);
+    chat := AiChat->New(model)->SetSystem("Be brief.");
+    chat->Send("Who wrote Hamlet?");
+    reply := chat->Send("When?");
+    history := chat->GetConversation();
+    Check("a chat keeps its history", reply->IsOk() & history->Size() = 4 & Same(history->GetSystem(), "Be brief.")
+      & Same(history->GetEntries()->Get(1)->GetRole(), "assistant") & Same(history->GetEntries()->Get(3)->GetText(), "Around 1600."));
+    reply := chat->Send("And?");
+    Check("a failed call leaves the history as it was", <>reply->IsOk() & history->Size() = 4);
+    none : String := Nil;
+    Check("nothing to send is CONFIG", Failed(chat->Send(none), AiStatus->Kind->CONFIG, "nothing")
+      & Failed(chat->Send(), AiStatus->Kind->CONFIG, "nothing") & history->Size() = 4);
+    no_model : AiModel := Nil;
+    Check("a chat with no model says so", Failed(AiChat->New(no_model)->Send("x"), AiStatus->Kind->CONFIG, "no model"));
+
+    script := Vector->New()<AiReply>;
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("c1", "look", Json("{}")));
+    calls->AddBack(AiToolCall->New("c2", "look", Json("{}")));
+    script->AddBack(AiReply->New("", calls, "tool_calls", 1, 1));
+    script->AddBack(AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 500"));
+    script->AddBack(AiReply->Say("Both done."));
+    model := ScriptedModel->New(script);
+    chat := AiChat->New(model)->AddTool(AiToolSpec->New("look", "Look", Json("{\"type\":\"object\"}")));
+    reply := chat->Send("Look twice.");
+    Check("tool calls want results", reply->HasToolCalls() & chat->GetPending()->Size() = 2 & Same(model->GetOfferedTools(), "look"));
+    Check("nothing is sent while they do", Failed(chat->Send("hello?"), AiStatus->Kind->CONFIG, "AddToolResult")
+      & Failed(chat->Send(), AiStatus->Kind->CONFIG, "AddToolResult") & model->GetAskedCount() = 1);
+    Check("a result for no call is not taken", <>chat->AddToolResult("c9", "look", "x", false));
+    Check("each call takes one result", chat->AddToolResult("c1", "look", "one", false) & <>chat->AddToolResult("c1", "look", "again", false));
+    Check("a part that is no sound result is not taken", <>chat->AddToolResult(AiPart->Text("x"))
+      & <>chat->AddToolResult(AiPart->ToolResult("c2", "", "x", false)));
+    Check("a result with media is taken", chat->AddToolResult(AiPart->ToolResult("c2", "look", "two", false)->AddPart(AiPart->Image("image/png", Bytes("p")))));
+    reply := chat->Send();
+    size := chat->GetConversation()->Size();
+    Check("a failed continuation keeps the results, to be sent again", <>reply->IsOk() & size = 4);
+    reply := chat->Send();
+    Check("then the model goes on", reply->IsOk() & Same(reply->GetText(), "Both done.") & chat->GetConversation()->Size() = 5);
+
+    model := Script(["seen", "streamed"]);
+    chat := AiChat->New(model)->SetOptions(AiOptions->New()->SetSeed(4))->AddHostedTool(AiHostedTool->WebSearch());
+    chat->SendParts(Parts(AiPart->Text("look")));
+    seen := model->GetLastRequest();
+    Check("a chat sends parts, options and hosted tools", seen->GetOptions()->Has("seed") & seen->GetHostedTools()->Size() = 1
+      & seen->GetConversation()->GetEntries()->Get(0)->HasParts());
+    stream := chat->Stream("tell");
+    Check("a streamed exchange is kept", stream->HasNext() & chat->GetConversation()->Size() = 4);
+    stream := chat->Stream("more");
+    Check("a streamed failure is not", <>stream->GetReply()->IsOk() & chat->GetConversation()->Size() = 4);
+  }
+
+  function : TestEmbeddings() ~ Nil {
+    "Embeddings"->PrintLine();
+    embedder := Lengths->New(["dimensions", "task", "title", "truncate", "media_input"]);
+    made := embedder->Embed(["cat", "horse"]);
+    Check("one vector for each text", made->IsOk() & made->GetSize() = 2 & made->GetDimension() = 3 & made->GetVector(1)[0] = 5.0
+      & made->GetInputTokens() = 11 & Same(made->GetModel(), "lengths-2026") & Same(made->GetId(), "emb-1"));
+    Check("there is no vector outside them", made->GetVector(-1) = Nil & made->GetVector(2) = Nil);
+    texts := Vector->New()<String>;
+    texts->AddBack("a");
+    Check("a vector of texts is taken too", embedder->Embed(texts)->GetSize() = 1);
+
+    asked := embedder->GetAsked();
+    none : String[] := Nil;
+    nil_request : AiEmbedRequest := Nil;
+    empty : AiEmbeddings := embedder->Embed(none);
+    Check("nothing to embed is CONFIG", empty->GetKind() = AiStatus->Kind->CONFIG & empty->GetSize() = 0 & empty->GetDimension() = 0);
+    Check("an empty text is CONFIG", Has(embedder->Embed(["a", ""])->GetError(), "input 2"));
+    Check("no request is CONFIG", embedder->Embed(nil_request)->GetKind() = AiStatus->Kind->CONFIG);
+    request := AiEmbedRequest->New()->AddText("a")->SetDimensions(0);
+    Check("0 dimensions is CONFIG", Has(embedder->Embed(request)->GetError(), "dimensions"));
+    request := AiEmbedRequest->New()->AddInput(AiPart->Thinking("t", Nil));
+    Check("thinking can't be embedded", Has(embedder->Embed(request)->GetError(), "thinking"));
+    Check("none of those was asked", embedder->GetAsked() = asked);
+
+    bare := Lengths->New(String->New[0]);
+    request := AiEmbedRequest->New()->AddText("a", "Title")->SetDimensions(4)->SetTask(AiEmbedRequest->Task->QUERY)->SetTruncate(false);
+    request->AddInput(AiPart->Image("image/png", Bytes("p")));
+    refused := bare->Embed(request);
+    Check("every field a model does not take is named", refused->GetKind() = AiStatus->Kind->UNSUPPORTED & bare->GetAsked() = 0
+      & Has(refused->GetError(), "dimensions") & Has(refused->GetError(), "task") & Has(refused->GetError(), "title")
+      & Has(refused->GetError(), "truncate") & Has(refused->GetError(), "media_input"));
+    made := embedder->Embed(request);
+    Check("a model that takes them gets them", made->IsOk() & made->GetDimension() = 4 & made->GetSize() = 2);
+
+    embedder->SetMode(1);
+    Check("a vector too few is PROTOCOL", embedder->Embed(["a", "b"])->GetKind() = AiStatus->Kind->PROTOCOL);
+    embedder->SetMode(2);
+    Check("a value that is not a number is PROTOCOL", Has(embedder->Embed(["a"])->GetError(), "not a number"));
+    embedder->SetMode(4);
+    Check("vectors of two lengths are PROTOCOL", Has(embedder->Embed(["a", "b"])->GetError(), "different lengths"));
+    embedder->SetMode(3);
+    made := embedder->Embed(["a"]);
+    Check("a model's failure is handed on", made->GetKind() = AiStatus->Kind->HTTP & made->GetHttpStatus() = 500 & made->GetAttempts() = 2);
+  }
+
+  function : Embedding(which : Int, value : Int) ~ AiEmbedRequest {
+    request := AiEmbedRequest->New();
+    alt := value = 1;
+    select(which) {
+      label 0 { request->AddText(alt ? "dog" : "cat"); }
+      label 1 { request->AddText("cat", alt ? "B" : "A"); }
+      label 2 { request->AddText("cat")->SetDimensions(alt ? 5 : 4); }
+      label 3 { request->AddText("cat")->SetTask(alt ? AiEmbedRequest->Task->QUERY : AiEmbedRequest->Task->DOCUMENT); }
+      label 4 { request->AddText("cat")->SetTruncate(alt); }
+      label 5 { request->AddInput(AiPart->Image("image/png", Bytes(alt ? "p2" : "p1"))); }
+    };
+    return request;
+  }
+
+  function : TestEmbeddingLog() ~ Nil {
+    "Embeddings in a log"->PrintLine();
+    takes := ["dimensions", "task", "title", "truncate", "media_input"];
+    wrong := 0;
+    for(which := 0; which < 6; which += 1;) {
+      log := AiLog->New();
+      embedder := Lengths->New(takes);
+      embedder->SetLog(log);
+      made := embedder->Embed(Embedding(which, 0));
+      replay := AiLog->Parse(log->ToString());
+      again := Lengths->New(takes);
+      again->SetLog(replay);
+      back := again->Embed(Embedding(which, 0));
+      same := back->IsOk() & back->GetSize() = made->GetSize() & back->GetDimension() = made->GetDimension() & again->GetAsked() = 0 & replay->IsDone();
+      if(same) {
+        got := back->GetVector(0);
+        want := made->GetVector(0);
+        each(i : got) {
+          same := same & got[i] = want[i];
+        };
+      };
+      replay->Rewind();
+      differs := again->Embed(Embedding(which, 1));
+      if(<>(same & differs->GetKind() = AiStatus->Kind->CONFIG & Has(replay->GetMismatch(), "other than the recording"))) {
+        "    embedding variant {$which}"->PrintLine();
+        wrong += 1;
+      };
+    };
+    Check("each field is recorded, replayed and compared", wrong = 0);
+
+    log := AiLog->New();
+    embedder := Lengths->New(takes);
+    embedder->SetLog(log);
+    embedder->Embed(["cat"]);
+    embedder->Embed(["horse"]);
+    embedder->SetMode(3);
+    embedder->Embed(["ox"]);
+    text := log->ToString();
+
+    replay := AiLog->Parse(text)->SetUnordered(true);
+    again := Lengths->New(takes);
+    again->SetLog(replay);
+    failed := again->Embed(["ox"]);
+    second := again->Embed(["horse"]);
+    Check("out of order, each call finds its own", failed->GetKind() = AiStatus->Kind->HTTP & failed->GetHttpStatus() = 500
+      & second->GetVector(0)[0] = 5.0 & <>replay->IsDone());
+    Check("a recorded call is used once", again->Embed(["horse"])->GetKind() = AiStatus->Kind->CONFIG);
+    Check("and the last one is still there", again->Embed(["cat"])->IsOk() & replay->IsDone() & again->GetAsked() = 0);
+
+    replay := AiLog->Parse(text);
+    model := Empty();
+    model->SetLog(replay);
+    Check("a model call is not given an embedding", Failed(model->Generate("cat"), AiStatus->Kind->CONFIG, "embed"));
+
+    log := AiLog->New();
+    model := Script(["hi"]);
+    model->SetLog(log);
+    model->Generate("cat");
+    replay := AiLog->Parse(log->ToString());
+    again := Lengths->New(takes);
+    again->SetLog(replay);
+    Check("nor an embedding call a model's reply", again->Embed(["cat"])->GetKind() = AiStatus->Kind->CONFIG & Has(replay->GetMismatch(), "model"));
+  }
+
+  # a request with one new member; value 0 and value 1 differ in it, and value 2 does without it
+  function : Variant(which : Int, value : Int) ~ AiRequest {
+    request := AiRequest->New("hello");
+    if(value = 2) {
+      return request;
+    };
+    alt := value = 1;
+    options := request->GetOptions();
+    schema := Json("{\"type\":\"object\"}");
+    select(which) {
+      label 0 { options->SetMaxTokens(alt ? 2 : 1); }
+      label 1 { options->SetTemperature(alt ? 0.30000000000000004 : 0.3); }
+      label 2 { options->SetTopP(alt ? 0.6 : 0.5); }
+      label 3 { options->SetTopK(alt ? 6 : 5); }
+      label 4 { options->SetSeed(alt ? 6 : 5); }
+      label 5 { options->SetStop(alt ? ["a", "b"] : ["ab"]); }
+      label 6 { options->SetEffort(alt ? "high" : "low"); }
+      label 7 { options->SetThinking(alt); }
+      label 8 { options->SetThinkingBudget(alt ? 20 : 10); }
+      label 9 { options->SetVerbosity(alt ? "high" : "low"); }
+      label 10 { options->SetFrequencyPenalty(alt ? 1.0 : 0.5); }
+      label 11 { options->SetPresencePenalty(alt ? 1.0 : 0.5); }
+      label 12 { options->SetLogprobs(alt ? 2 : 1); }
+      label 13 { options->SetCandidateCount(alt ? 3 : 2); }
+      label 14 { options->SetServiceTier(alt ? "auto" : "flex"); }
+      label 15 { options->SetToolChoice(alt ? AiOptions->ToolChoice->AUTO : AiOptions->ToolChoice->NONE); }
+      label 16 { options->SetParallelToolCalls(alt); }
+      label 17 { options->SetSchema(alt ? "b" : "a", schema); }
+      label 18 { options->SetSchema("a", Json(alt ? "{\"type\":\"array\"}" : "{\"type\":\"object\"}")); }
+      label 19 { options->Set("x", JsonElement->New(alt ? 2 : 1)); }
+      label 20 { options->Set(alt ? "y" : "x", JsonElement->New(1)); }
+      label 21 { request->GetConversation()->AddUserParts(Parts(AiPart->Text(alt ? "b" : "a"))); }
+      label 22 { request->GetConversation()->AddUserParts(Parts(AiPart->Image("image/png", Bytes(alt ? "p2" : "p1")))); }
+      label 23 { request->GetConversation()->AddUserParts(Parts(AiPart->Image(alt ? "image/gif" : "image/png", Bytes("p")))); }
+      label 24 { request->GetConversation()->AddUserParts(Parts(AiPart->ImageUrl(alt ? "https://e.example/2" : "https://e.example/1"))); }
+      label 25 { request->GetConversation()->AddUserParts(Parts(AiPart->FileRef(alt ? "f2" : "f1", Nil))); }
+      label 26 { request->GetConversation()->AddUserParts(Parts(AiPart->Document("text/plain", Bytes("d"))->SetTitle(alt ? "B" : "A"))); }
+      label 27 { request->GetConversation()->AddToolResult(AiPart->ToolResult("c", "t", "x", false)->AddPart(AiPart->Image("image/png", Bytes(alt ? "p2" : "p1")))); }
+      label 28 { request->GetConversation()->AddItem(Json(alt ? "{\"n\":2}" : "{\"n\":1}")); }
+      label 29 { request->AddHostedTool(alt ? AiHostedTool->Maps() : AiHostedTool->WebSearch()); }
+      label 30 { request->AddHostedTool(AiHostedTool->FileSearch([alt ? "vs_2" : "vs_1"])); }
+      label 31 { request->AddHostedTool(AiHostedTool->ComputerUse(alt ? 800 : 640, 480)); }
+      label 32 { request->AddHostedTool(AiHostedTool->WebSearch()->Set("max_uses", JsonElement->New(alt ? 2 : 1))); }
+      label 33 { request->AddHostedTool(AiHostedTool->McpServer("s", alt ? "https://two.example" : "https://one.example")); }
+      label 34 { request->AddHostedTool(AiHostedTool->McpServer("s", "https://one.example")->SetAuthorization(alt ? "token-bbbbbbbbbbbb" : "token-aaaaaaaaaaaa")); }
+      label 35 { request->AddHostedTool(AiHostedTool->McpServer("s", "https://one.example")->AddHeader("X-Team", alt ? "red" : "blue")); }
+      label 36 { request->AddTool(AiToolSpec->New("t", "T", schema)->SetStrict(true)); if(alt) { request->AddTool(AiToolSpec->New("u", "U", schema)); }; }
+      label 37 { request->AddTool(AiToolSpec->New("t", "T", schema)->SetGrammar("regex", alt ? "b+" : "a+")); }
+      label 38 { request->SetPreviousReplyId(alt ? "r2" : "r1"); }
+      label 39 { request->SetStore(alt); }
+      label 40 { request->SetBackground(alt); }
+      label 41 { request->SetConversationId(alt ? "c2" : "c1"); }
+      label 42 { request->SetCachedContent(alt ? "cache/2" : "cache/1"); }
+      label 43 { return AiRequest->Completion(alt ? "def g(" : "def f("); }
+      label 44 { return AiRequest->Completion("def f(")->SetSuffix(alt ? "b" : "a"); }
+      label 45 { completion := AiRequest->Completion("def f("); if(alt) { completion->SetRaw(true); }; return completion; }
+    };
+    return request;
+  }
+
+  function : TestRequestLog() ~ Nil {
+    "Every new request member in a log"->PrintLine();
+    wrong := 0;
+    unordered := 0;
+    for(which := 0; which < 46; which += 1;) {
+      log := AiLog->New();
+      model := Script(["answer {$which}"]);
+      model->SetLog(log);
+      made := model->Generate(Variant(which, 0));
+      text := log->ToString();
+
+      replay := AiLog->Parse(text);
+      again := Empty();
+      again->SetLog(replay);
+      same := again->Generate(Variant(which, 0));
+      ok := made->IsOk() & same->IsOk() & Same(same->GetText(), "answer {$which}") & replay->IsDone();
+
+      # another value of it, and a request without it
+      for(value := 1; value < 3; value += 1;) {
+        replay->Rewind();
+        differs := again->Generate(Variant(which, value));
+        ok := ok & Failed(differs, AiStatus->Kind->CONFIG, "replay");
+      };
+      if(<>ok | again->GetAskedCount() <> 0) {
+        error := same->GetError();
+        "    request variant {$which}: {$error}"->PrintLine();
+        wrong += 1;
+      };
+
+      loose := AiLog->Parse(text)->SetUnordered(true);
+      again->SetLog(loose);
+      if(<>(Failed(again->Generate(Variant(which, 1)), AiStatus->Kind->CONFIG, "replay") & again->Generate(Variant(which, 0))->IsOk())) {
+        unordered += 1;
+      };
+    };
+    Check("each is compared: a changed request gets no recorded answer", wrong = 0);
+    Check("also when calls are matched in any order", unordered = 0);
+
+    log := AiLog->New();
+    model := Script(["a"]);
+    model->SetLog(log);
+    request := AiRequest->New("hello");
+    request->GetOptions()->SetTopK(2)->SetLenient(true);
+    model->SetUnsupported("top_k");
+    model->Generate(request);
+    replay := AiLog->Parse(log->ToString());
+    again := Empty();
+    again->SetUnsupported("top_k");
+    again->SetLog(replay);
+    back := again->Generate(request);
+    Check("what was dropped is recorded and handed back", back->IsOk() & back->GetDropped()->Size() = 1 & Same(back->GetDropped()->Get(0), "top_k"));
+    replay->Rewind();
+    Check("a replay refuses what its model does not take before looking",
+      Failed(again->Generate(Variant(3, 0)), AiStatus->Kind->UNSUPPORTED, "top_k") & replay->GetMismatch() = Nil);
+  }
+
+  function : TestReplyLog() ~ Nil {
+    "Every new reply member in a log"->PrintLine();
+    script := Vector->New()<AiReply>;
+    script->AddBack(Full());
+    model := ScriptedModel->New(script);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("full");
+    path := "ai_request_test_log.jsonl";
+    saved := log->Save(path);
+    replay := AiLog->Load(path);
+    again := Empty();
+    again->SetLog(replay);
+    back := again->Generate("full");
+    wrong := Differs(back);
+    if(wrong->Size() > 0) {
+      "    differs in {$wrong}"->PrintLine();
+    };
+    Check("a saved and loaded log hands every member back", saved & wrong->Size() = 0 & replay->IsDone());
+    System.IO.Filesystem.File->Delete(path);
+
+    # the reply goes back to the model in the next turn, and that call replays too
+    script := Vector->New()<AiReply>;
+    script->AddBack(Full());
+    script->AddBack(AiReply->Say("done"));
+    model := ScriptedModel->New(script);
+    log := AiLog->New();
+    model->SetLog(log);
+    chat := AiChat->New(model);
+    chat->Send("full");
+    chat->AddToolResult("c1", "look", "18C", false);
+    chat->Send();
+    replay := AiLog->Parse(log->ToString());
+    again := Empty();
+    again->SetLog(replay);
+    chat := AiChat->New(again);
+    first := chat->Send("full");
+    chat->AddToolResult("c1", "look", "18C", false);
+    second := chat->Send();
+    mismatch := replay->GetMismatch();
+    if(mismatch <> Nil) {
+      "    {$mismatch}"->PrintLine();
+    };
+    Check("a conversation that holds a replayed reply's parts matches the recording", first->IsOk() & Same(second->GetText(), "done") & replay->IsDone());
+  }
+
+  function : TestModelOptionsLog() ~ Nil {
+    "A model's options in a log"->PrintLine();
+    log := AiLog->New();
+    model := Script(["a"]);
+    model->SetLog(log);
+    model->SetOptions(AiOptions->New()->SetSeed(1));
+    model->Generate("hello");
+    text := log->ToString();
+
+    replay := AiLog->Parse(text);
+    again := Empty();
+    again->SetOptions(AiOptions->New()->SetSeed(1));
+    again->SetLog(replay);
+    Check("the same options replay", again->Generate("hello")->IsOk());
+    replay->Rewind();
+    again->SetOptions(AiOptions->New()->SetSeed(2));
+    Check("other options do not", Failed(again->Generate("hello"), AiStatus->Kind->CONFIG, "settings"));
+    replay->Rewind();
+    again->SetOptions(Nil);
+    Check("nor none", Failed(again->Generate("hello"), AiStatus->Kind->CONFIG, "settings"));
+    replay->Rewind();
+    replay->SetCheckSettings(false);
+    Check("unless settings are not compared", again->Generate("hello")->IsOk());
+
+    log := AiLog->New();
+    model := Script(["a"]);
+    model->SetLog(log);
+    model->Generate("hello");
+    replay := AiLog->Parse(log->ToString());
+    again := Empty();
+    again->SetOptions(AiOptions->New()->SetSeed(1));
+    again->SetLog(replay);
+    Check("options added after a recording are a change too", Failed(again->Generate("hello"), AiStatus->Kind->CONFIG, "settings"));
+  }
+
+  function : Lookup(arguments : JsonElement) ~ String {
+    return "18C";
+  }
+
+  function : Registry() ~ ToolRegistry {
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("weather", "Weather for a city",
+      Json("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}"),
+      Func2Ref->New(AiRequestTest->Lookup(JsonElement) ~ String)<JsonElement, String>));
+    return registry;
+  }
+
+  function : TestAgent() ~ Nil {
+    "Agents"->PrintLine();
+    model := Script(["never"]);
+    model->SetOptions(AiOptions->New()->SetSeed(1));
+    model->SetUnsupported("seed");
+    log := AiLog->New();
+    agent := Agent->New(model, Registry());
+    agent->SetModelRetries(3, 0);
+    agent->SetLog(log);
+    result := agent->Run("Weather?");
+    Check("an agent does not ask again for what a model does not take", <>result->IsCompleted() & model->GetAskedCount() = 0
+      & result->GetModelCalls() = 1 & Has(result->GetError(), "seed"));
+
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "weather", "{\"city\":\"Oslo\"}"));
+    script->AddBack(AiReply->Say("It is 18C."));
+    model := ScriptedModel->New(script);
+    model->SetOptions(AiOptions->New()->SetTemperature(0.0)->SetSeed(7));
+    log := AiLog->New();
+    agent := Agent->New(model, Registry());
+    agent->SetLog(log);
+    result := agent->Run("Weather in Oslo?");
+    Check("a model's options go with an agent's calls", result->IsCompleted() & model->GetLastRequest()->GetOptions()->Has("seed"));
+    text := log->ToString();
+
+    again := Empty();
+    again->SetOptions(AiOptions->New()->SetTemperature(0.0)->SetSeed(7));
+    agent := Agent->New(again, Registry());
+    agent->SetLog(AiLog->Parse(text));
+    result := agent->Run("Weather in Oslo?");
+    Check("the run replays with the same options", result->IsCompleted() & Same(result->GetText(), "It is 18C.") & again->GetAskedCount() = 0);
+
+    again->SetOptions(AiOptions->New()->SetTemperature(0.0)->SetSeed(8));
+    replay := AiLog->Parse(text);
+    agent := Agent->New(again, Registry());
+    agent->SetLog(replay);
+    result := agent->Run("Weather in Oslo?");
+    Check("and not with others", <>result->IsCompleted() & Has(replay->GetMismatch(), "settings"));
+
+    # a reply with parts stays in the agent's conversation, also on a call with a time limit, and replays
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("c1", "weather", Json("{\"city\":\"Oslo\"}")));
+    thinking := AiReply->New("", calls, "tool_calls", 1, 1);
+    thinking->AddPart(AiPart->Thinking("look it up", "sig-1"));
+    thinking->AddPart(AiPart->ToolCall(calls->Get(0)));
+    script := Vector->New()<AiReply>;
+    script->AddBack(thinking);
+    script->AddBack(AiReply->Say("Cold."));
+    model := ScriptedModel->New(script);
+    log := AiLog->New();
+    agent := Agent->New(model, Registry());
+    agent->SetBoundedModelCalls(true);
+    agent->SetLog(log);
+    result := agent->Run("Weather?");
+    entries := model->GetLastConversation()->GetEntries();
+    Check("the parts go back to the model", result->IsCompleted() & entries->Size() > 1 & entries->Get(1)->GetParts()->Size() = 2);
+    replay := AiLog->Parse(log->ToString());
+    agent := Agent->New(Empty(), Registry());
+    agent->SetLog(replay);
+    result := agent->Run("Weather?");
+    mismatch := replay->GetMismatch();
+    if(mismatch <> Nil) {
+      "    {$mismatch}"->PrintLine();
+    };
+    Check("and the run replays", result->IsCompleted() & Same(result->GetText(), "Cold.") & replay->IsDone());
+  }
+
+  function : TestSecrets() ~ Nil {
+    "Secrets and media in a log"->PrintLine();
+    token := "mcp-token-9f8e7d6c5b4a";
+    header := "header-value-1a2b3c4d";
+    in_url := "urlkey-0000111122223333";
+    log := AiLog->New();
+    model := Script(["a"]);
+    model->SetLog(log);
+    request := AiRequest->New("hello");
+    server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse?api_key={$in_url}");
+    server->SetAuthorization("Bearer {$token}")->AddHeader("X-Route", header)->AddHeader("Authorization", "Token {$token}-2");
+    request->AddHostedTool(server);
+    request->GetConversation()->AddUserParts(Parts(AiPart->ImageUrl("https://img.example.com/a.png?api_key={$in_url}")));
+    request->GetConversation()->AddUserParts(Parts(AiPart->Document("text/plain", Bytes("the document's own words"))));
+    request->GetOptions()->Set("api_key", JsonElement->New("set-secret-777788889999"));
+    reply := model->Generate(request);
+    text := log->ToString();
+    Check("no token, header value or address key of a hosted tool or a part is in the log", reply->IsOk() & <>Has(text, token)
+      & <>Has(text, header) & <>Has(text, in_url));
+    Check("nor a credential given to Set", <>Has(text, "set-secret-777788889999"));
+    Check("nor the bytes of a request's media", <>Has(text, "the document's own words")
+      & <>Has(text, Bytes("the document's own words")->ToHexString()) & Has(text, "digest"));
+
+    log := AiLog->New();
+    model := Script(["a"]);
+    model->SetLog(log);
+    model->SetOptions(AiOptions->New()->Set("authorization", JsonElement->New("model-secret-123123123123")));
+    model->Generate("hello");
+    Check("nor one among a model's options", <>Has(log->ToString(), "model-secret-123123123123"));
+
+    # a key the reply echoes in pieces
+    key := "splitkey-AAAABBBBCCCCDDDD";
+    Redactor->Add(key);
+    reply := AiReply->Say("here");
+    reply->AddPart(AiPart->Text("here is splitkey-AAAA"));
+    reply->AddPart(AiPart->Text("BBBBCCCC"));
+    reply->AddPart(AiPart->Text("DDDD done"));
+    reply->AddPart(AiPart->Thinking("splitkey-AAAABBBB", Nil));
+    reply->AddPart(AiPart->Thinking("CCCCDDDD", Nil));
+    reply->AddLogprob(AiLogprob->New("splitkey-AAAA", -1.0)->AddAlternative(AiLogprob->New("splitkey-AAAx", -2.0)));
+    reply->AddLogprob(AiLogprob->New("BBBBCCCCDDDD", -1.0)->AddAlternative(AiLogprob->New("BBBBCCCCDDDx", -2.0)));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    model := ScriptedModel->New(script);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("tell me");
+    text := log->ToString();
+    Check("no piece of a split key is in the log", <>Has(text, "AAAA") & <>Has(text, "BBBB") & <>Has(text, "CCCC") & <>Has(text, "DDDD"));
+    Check("the text around it is", Has(text, "here is ") & Has(text, " done"));
+
+    replay := AiLog->Parse(text);
+    again := Empty();
+    again->SetLog(replay);
+    Check("and the call replays", again->Generate("tell me")->IsOk());
+
+    # the pieces go back to the model in the next turn, and are written as marks there too
+    first_turn := AiReply->Say("noted");
+    first_turn->AddPart(AiPart->Text("splitkey-AAAABBBB"));
+    first_turn->AddPart(AiPart->Text("CCCCDDDD"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(first_turn);
+    script->AddBack(AiReply->Say("again"));
+    model := ScriptedModel->New(script);
+    log := AiLog->New();
+    model->SetLog(log);
+    chat := AiChat->New(model);
+    chat->Send("one");
+    chat->Send("two");
+    text := log->ToString();
+    Check("nor in the conversation of the next turn", <>Has(text, "AAAA") & <>Has(text, "CCCC"));
+    again := Empty();
+    again->SetLog(AiLog->Parse(text));
+    chat := AiChat->New(again);
+    chat->Send("one");
+    Check("which replays", Same(chat->Send("two")->GetText(), "again"));
+
+    reply := AiReply->Say("media");
+    reply->AddPart(AiPart->Audio("audio/wav", Bytes("RIFF{$key}")));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    model := ScriptedModel->New(script);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("play");
+    text := log->ToString();
+    Check("media that holds a key is not written", <>Has(text, key) & <>Has(text, Bytes(key)->ToHexString()));
+    replay := AiLog->Parse(text);
+    again := Empty();
+    again->SetLog(replay);
+    Check("and that call is not replayed without it", Failed(again->Generate("play"), AiStatus->Kind->CONFIG, "replay"));
+  }
+
+  # a log written by the build before these types (stage D2) replays as it did
+  function : TestOldLogs() ~ Nil {
+    "Logs of the build before"->PrintLine();
+    log := AiLog->Load("data/ai_logs_v3/direct.jsonl");
+    Check("the log of direct calls loads", log <> Nil);
+    if(log = Nil) {
+      return;
+    };
+    model := Fixture->New();
+    model->SetLog(log);
+    one := model->Generate("one");
+    two := model->Generate("fail two");
+    three := model->Generate("filter three");
+    request := AiRequest->New("with a tool");
+    request->GetConversation()->SetSystem("Be brief.");
+    request->AddTool(AiToolSpec->New("look", "Look up", Json("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}")));
+    four := model->Generate(request);
+    seed := log->Keep("seed", "other");
+    ollama := OllamaModel->New("llama3.2");
+    ollama->SetMaxTokens(64)->SetTemperature(0.5);
+    ollama->SetEndpoint(AiEndpoint->New("http://127.0.0.1:38417"));
+    ollama->SetLog(log);
+    five := ollama->Generate("to ollama");
+    mismatch := log->GetMismatch();
+    if(mismatch <> Nil) {
+      "    {$mismatch}"->PrintLine();
+    };
+    Check("every call replays", Same(one->GetText(), "you said: one") & two->GetKind() = AiStatus->Kind->HTTP
+      & three->GetKind() = AiStatus->Kind->REFUSED & Same(three->GetText(), "half an answer") & Same(four->GetText(), "you said: with a tool")
+      & Same(seed, "12345") & Same(five->GetText(), "from the server") & log->IsDone() & model->GetAsked() = 0);
+
+    log := AiLog->Load("data/ai_logs_v3/agent.jsonl");
+    script := Empty();
+    agent := Agent->New(script, Registry());
+    agent->SetSystem("Use tools.");
+    agent->SetLog(log);
+    first := agent->Run("Weather in Oslo?");
+    second := agent->Run("And now?");
+    mismatch := log->GetMismatch();
+    if(mismatch <> Nil) {
+      "    {$mismatch}"->PrintLine();
+    };
+    Check("an agent's runs replay", Same(first->GetText(), "It is 18C.") & Same(second->GetText(), "Still 18C.") & log->IsDone()
+      & script->GetAskedCount() = 0);
+  }
+
+  # a log's text closed again after an edit by hand
+  function : Sealed(text : String) ~ String {
+    out := String->New();
+    lines := text->Split("\n");
+    count := 0;
+    each(i : lines) {
+      line := lines[i]->Trim();
+      if(line->Size() > 0 & <>line->Has("\"event\":\"sealed\"")) {
+        out->Append(line);
+        out->Append('\n');
+        count += 1;
+      };
+    };
+    count -= 1;
+    check := Cipher.Hash->SHA256(out->ToByteArray())->ToHexString()->ToLower();
+    out->Append("{\"check\":\"{$check}\",\"event\":\"sealed\",\"events\":{$count}}\n");
+    return out;
+  }
+
+  function : Edited(text : String, was : String, now : String) ~ String {
+    if(text->Find(was) < 0) {
+      "    the recording has no {$was}"->PrintLine();
+      @failures += 1;
+    };
+    return Sealed(text->ReplaceAll(was, now));
+  }
+
+  function : Damaged(name : String, text : String) ~ Nil {
+    log := AiLog->Parse(text);
+    model := Empty();
+    model->SetLog(log);
+    reply := model->Generate("full");
+    Check("{$name} is not filled in", Failed(reply, AiStatus->Kind->CONFIG, "replay"));
+  }
+
+  function : TestDamaged() ~ Nil {
+    "Damaged logs"->PrintLine();
+    script := Vector->New()<AiReply>;
+    script->AddBack(Full());
+    model := ScriptedModel->New(script);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("full");
+    text := log->ToString();
+
+    Damaged("parts that are no list", Edited(text, "\"parts\":[{\"signature\":\"sig-abc\"", "\"parts\":7,\"x\":[{\"signature\":\"sig-abc\""));
+    Damaged("a part with no type", Edited(text, "\"type\":\"thinking\"", "\"kind\":\"thinking\""));
+    Damaged("media that is not hexadecimal", Edited(text, "\"data\":\"", "\"data\":\"zz"));
+    Damaged("a call index past the calls", Edited(text, "\"call\":0", "\"call\":9"));
+    Damaged("a logprob that is a string", Edited(text, "\"logprob\":-0.125", "\"logprob\":\"low\""));
+    Damaged("a candidate that is a number", Edited(text, "\"candidates\":[{", "\"candidates\":[1,{"));
+    Damaged("a citation that is a string", Edited(text, "\"citations\":[{\"end\":9", "\"citations\":[\"x\",{\"end\":9"));
+  }
+  # what a reply holds is one thing, however it is read
+  function : TestOneContent() ~ Nil {
+    "One content, however it is read"->PrintLine();
+    reply := AiReply->Say("hello");
+    reply->AddPart(AiPart->Text("world"));
+    Check("text added as a part is part of the text", Same(reply->GetText(), "helloworld"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    stream := ScriptedModel->New(script)->Stream("x");
+    kinds := String->New();
+    Check("and a stream gives the same text", Same(Read(stream, kinds), "helloworld") & Same(kinds, "text text "));
+
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("a", "look", Json("{}")));
+    calls->AddBack(AiToolCall->New("b", "look", Json("{}")));
+    reply := AiReply->New("", calls, "tool_calls", 0, 0);
+    reply->AddPart(AiPart->ToolCall(calls->Get(0)));
+    Check("a call the reply holds is not added again", reply->GetToolCalls()->Size() = 2 & reply->GetParts()->Size() = 2);
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    stream := ScriptedModel->New(script)->Stream("x");
+    kinds := String->New();
+    Read(stream, kinds);
+    Check("a stream drops no call", Same(kinds, "tool_call tool_call "));
+
+    reply := AiReply->New("", Nil, "tool_calls", 0, 0);
+    reply->AddPart(AiPart->Text("on it"));
+    reply->AddPart(AiPart->ToolCall(AiToolCall->New("c", "look", Json("{}"))));
+    Check("a reply built from parts has their text and calls", Same(reply->GetText(), "on it") & reply->HasToolCalls()
+      & reply->GetToolCalls()->Size() = 1);
+
+    # plain text and calls, built from parts, go back to a model that takes no parts
+    said := AiReply->New("", Nil, "end", 0, 0);
+    said->AddPart(AiPart->Text("first"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(said);
+    script->AddBack(AiReply->Say("second"));
+    model := ScriptedModel->New(script);
+    model->SetUnsupported("parts");
+    chat := AiChat->New(model);
+    chat->Send("one");
+    reply := chat->Send("two");
+    Check("plain content needs no support for parts", reply->IsOk() & Same(chat->GetConversation()->GetEntries()->Get(1)->GetText(), "first"));
+
+    # a call of a tool the provider ran is not one the program answers
+    searched := AiReply->New("", Nil, "end", 0, 0);
+    searched->AddPart(AiPart->HostedCall(AiToolCall->New("h1", "web_search", Json("{\"q\":\"oslo\"}"))));
+    searched->AddPart(AiPart->ToolResult("h1", "web_search", "found", false));
+    searched->AddPart(AiPart->Text("It is cold."));
+    Check("a hosted call is not among the tool calls", <>searched->HasToolCalls() & searched->GetToolCalls()->Size() = 0
+      & Same(searched->GetParts()->Get(0)->GetKindName(), "hosted_call") & Same(searched->GetText(), "It is cold."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(searched);
+    script->AddBack(AiReply->Say("yes"));
+    log := AiLog->New();
+    model := ScriptedModel->New(script);
+    model->SetLog(log);
+    chat := AiChat->New(model);
+    reply := chat->Send("search");
+    Check("a chat does not wait for its result", chat->GetPending()->Size() = 0 & chat->Send("sure?")->IsOk());
+    sent := model->GetLastConversation()->GetEntries()->Get(1);
+    Check("and the call goes back to the model", sent->GetParts()->Size() = 3 & sent->GetToolCalls()->Size() = 0);
+    replay := AiLog->Parse(log->ToString());
+    again := Empty();
+    again->SetLog(replay);
+    chat := AiChat->New(again);
+    replayed := chat->Send("search")->GetParts();
+    held := replayed->Size() = 3;
+    if(held) {
+      held := Same(replayed->Get(0)->GetKindName(), "hosted_call") & Same(replayed->Get(0)->GetCall()->GetName(), "web_search");
+    };
+    Check("and replays as one", held & chat->GetPending()->Size() = 0 & chat->Send("sure?")->IsOk());
+    none : AiToolCall := Nil;
+    Check("a hosted call with no call says so", Has(AiPart->HostedCall(none)->Problem(), "no call"));
+
+    # a secret echoed in pieces over two text parts
+    echoed := "pieces-of-0123456789";
+    reply := AiReply->New("", Nil, "end", 0, 0);
+    reply->AddPart(AiPart->Text("got pieces-of-"));
+    reply->AddPart(AiPart->Text("0123456789 seen"));
+    reply->AddPart(AiPart->HostedCall(AiToolCall->New("h2", "fetch", Json("{\"at\":\"{$echoed}\"}"))));
+    secrets := Vector->New()<String>;
+    secrets->AddBack(echoed);
+    reply->Strike(secrets);
+    parts := reply->GetParts();
+    joined := "{$(parts->Get(0)->GetText())}{$(parts->Get(1)->GetText())}";
+    Check("is struck from the parts and from a hosted call", <>Has(reply->GetText(), echoed) & <>Has(joined, echoed)
+      & <>Has(parts->Get(2)->GetCall()->GetArguments()->ToString(), echoed) & Has(reply->GetText(), "seen"));
+  }
+
+  # a request's own choice wins over the model's
+  function : TestOverrides() ~ Nil {
+    "A request's choice over the model's"->PrintLine();
+    model := Script(["never"]);
+    model->SetUnsupported("seed");
+    model->SetOptions(AiOptions->New()->SetLenient(true));
+    request := AiRequest->New("x");
+    request->GetOptions()->SetSeed(1)->SetLenient(false);
+    reply := model->Generate(request);
+    Check("a request that says not lenient is not", Failed(reply, AiStatus->Kind->UNSUPPORTED, "seed") & model->GetAskedCount() = 0);
+    model->SetOptions(AiOptions->New()->SetLenient(true)->SetSeed(2));
+    request := AiRequest->New("x");
+    request->GetOptions()->SetLenient(false);
+    Check("also for the model's own option", Failed(model->Generate(request), AiStatus->Kind->UNSUPPORTED, "seed"));
+    request := AiRequest->New("x");
+    request->GetOptions()->SetTopK(1);
+    reply := model->Generate(request);
+    Check("one that says nothing takes the model's leniency", reply->IsOk() & reply->GetDropped()->Size() = 1);
+
+    model := Script(["never"]);
+    model->SetUnsupported("strict_tools");
+    schema := Json("{\"type\":\"object\"}");
+    request := AiRequest->New("x");
+    request->AddTool(AiToolSpec->New("t", "T", schema)->SetStrict(false));
+    Check("a tool set not strict has to be sent as that", Failed(model->Generate(request), AiStatus->Kind->UNSUPPORTED, "strict_tools"));
+
+    log := AiLog->New();
+    model := Script(["a"]);
+    model->SetLog(log);
+    model->Generate(request);
+    replay := AiLog->Parse(log->ToString());
+    again := Empty();
+    again->SetLog(replay);
+    unset := AiRequest->New("x");
+    unset->AddTool(AiToolSpec->New("t", "T", schema));
+    Check("and a log tells it from one that was not set", <>again->Generate(unset)->IsOk());
+  }
+
+  function : TestChatResults() ~ Nil {
+    "A chat's tool results"->PrintLine();
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "look", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    chat := AiChat->New(ScriptedModel->New(script));
+    chat->Send("look");
+    Check("a result for another tool is not taken", <>chat->AddToolResult("c1", "other", "x", false)
+      & <>chat->AddToolResult(AiPart->ToolResult("c1", "other", "x", false)) & chat->GetPending()->Size() = 1
+      & chat->GetConversation()->Size() = 2);
+    Check("and the right one still is", chat->AddToolResult("c1", "look", "x", false) & chat->GetPending()->Size() = 0);
+    Check("the chat goes on", chat->Send()->IsOk());
+
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "look", "{}"));
+    script->AddBack(AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 500"));
+    script->AddBack(AiReply->Say("streamed on"));
+    model := ScriptedModel->New(script);
+    model->SetChunkSize(4);
+    chat := AiChat->New(model);
+    stream := chat->StreamParts(Parts(AiPart->Text("look")));
+    Check("parts can be sent and streamed", stream->GetReply()->IsOk() & stream->HasNext() & chat->GetPending()->Size() = 1
+      & model->GetLastConversation()->GetEntries()->Get(0)->HasParts());
+    Check("no stream goes on while a call wants a result", Failed(chat->Stream()->GetReply(), AiStatus->Kind->CONFIG, "AddToolResult"));
+    chat->AddToolResult("c1", "look", "x", false);
+    size := chat->GetConversation()->Size();
+    stream := chat->Stream();
+    Check("a failed continuation can be sent again", <>stream->GetReply()->IsOk() & <>stream->HasNext()
+      & chat->GetConversation()->Size() = size);
+    stream := chat->Stream();
+    kinds := String->New();
+    Check("the continuation after tool results streams", Same(Read(stream, kinds), "streamed on") & Same(kinds, "text text text ")
+      & chat->GetConversation()->Size() = size + 1);
+    Check("and then there is nothing to go on from", Failed(chat->Stream()->GetReply(), AiStatus->Kind->CONFIG, "nothing"));
+    none : Vector<AiPart> := Nil;
+    Check("no parts is nothing to send", Failed(chat->StreamParts(none)->GetReply(), AiStatus->Kind->CONFIG, "nothing"));
+  }
+
+  # what a request is given as a credential is kept out of the log, also when it comes back
+  function : TestGivenSecrets() ~ Nil {
+    "Credentials given as options and headers"->PrintLine();
+    by_option := "optsecret-aaaabbbbcccc1111";
+    nested := "nestsecret-ddddeeeeffff2222";
+    by_header := "hdrsecret-gggghhhhiiii3333";
+    by_tool := "toolsecret-jjjjkkkkllll4444";
+    in_error := "errsecret-mmmmnnnnoooo5555";
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("you sent {$by_option}, {$nested}, {$by_header} and {$by_tool}"));
+    script->AddBack(AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 400: no such key {$in_error}"));
+    log := AiLog->New();
+    model := ScriptedModel->New(script);
+    model->SetLog(log);
+    request := AiRequest->New("hello");
+    request->GetOptions()->Set("api_key", JsonElement->New(by_option));
+    request->GetOptions()->Set("auth", Json("{\"user\":\"a\",\"client_secret\":\"{$nested}\"}"));
+    server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse")->AddHeader("X-Route", by_header);
+    server->Set("access_token", JsonElement->New(by_tool));
+    request->AddHostedTool(server);
+    model->Generate(request);
+    request := AiRequest->New("again");
+    request->GetOptions()->Set("password", JsonElement->New(in_error));
+    model->Generate(request);
+    text := log->ToString();
+    Check("none of them is in the log", <>Has(text, by_option) & <>Has(text, nested) & <>Has(text, by_header)
+      & <>Has(text, by_tool) & <>Has(text, in_error));
+
+    # what is no credential stays readable: a usual header, a short one, and the words of a schema
+    log := AiLog->New();
+    model := Script(["text/event-stream, version 7, a string of words"]);
+    model->SetLog(log);
+    request := AiRequest->New("hello");
+    request->AddHostedTool(AiHostedTool->McpServer("s", "https://mcp.example.com/sse")->AddHeader("Accept", "text/event-stream")
+      ->AddHeader("X-Version", "7"));
+    request->GetOptions()->Set("shape", Json("{\"password\":{\"type\":\"string\"}}"));
+    model->Generate(request);
+    Check("words that are no secret are not masked", Has(log->ToString(), "text/event-stream, version 7, a string of words"));
+  }
+
+  function : TestCandidateLog() ~ Nil {
+    "A candidate in a log"->PrintLine();
+    reply := AiReply->Say("one");
+    second := AiReply->Say("two");
+    second->SetServed("model-b", "id-b", "fp-b");
+    second->SetTransport(207, 3);
+    reply->AddCandidate(second);
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    log := AiLog->New();
+    model := ScriptedModel->New(script);
+    model->SetLog(log);
+    model->Generate("x");
+    replay := AiLog->Parse(log->ToString());
+    again := Empty();
+    again->SetLog(replay);
+    others := again->Generate("x")->GetCandidates();
+    Check("says who answered it, as it did", others->Size() = 1 & Same(others->Get(0)->GetModel(), "model-b")
+      & Same(others->Get(0)->GetId(), "id-b") & Same(others->Get(0)->GetFingerprint(), "fp-b")
+      & others->Get(0)->GetHttpStatus() = 207 & others->Get(0)->GetAttempts() = 3);
+  }
+
+}

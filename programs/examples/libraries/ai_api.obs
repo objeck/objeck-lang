@@ -1,0 +1,47 @@
+#~
+# compile: obc -src ai_api.obs -lib ai_api,json,net,cipher,misc
+# run:     obr ai_api.obe
+# needs:   nothing; the model is a script of fixed replies
+~#
+
+use API.AI, Data.JSON, Collection;
+
+class AskAModel {
+  function : Main(args : String[]) ~ Nil {
+    # a stand-in model with fixed replies; a real one is AnthropicModel->New(model, Nil) and so on
+    script : Vector<AiReply> := [
+      AiReply->Say("Paris."),
+      AiReply->Say("About two million people."),
+      AiReply->Say("It is on the Seine.")];
+    model := ScriptedModel->New(script);
+
+    # options go with a request; a reply always comes back, and says whether the call worked
+    request := AiRequest->New("What is the capital of France?");
+    request->GetOptions()->SetMaxTokens(100)->SetTemperature(0.0);
+    reply := model->Generate(request);
+    if(reply->IsOk()) {
+      reply->GetText()->PrintLine();
+    };
+
+    # a chat keeps the history
+    chat := AiChat->New(model);
+    chat->SetSystem("Answer in one sentence.");
+    chat->Send("How many people live in Paris?")->GetText()->PrintLine();
+
+    # the same reply in pieces, as it would be streamed
+    model->SetChunkSize(8);
+    stream := chat->Stream("Which river runs through it?");
+    while(stream->HasNext()) {
+      "[{$(stream->Next()->GetText())}]"->Print();
+    };
+    ""->PrintLine();
+    "messages kept: {$(chat->GetConversation()->Size())}"->PrintLine();
+
+    # an option the model does not take fails the call, and nothing is sent
+    claude := AnthropicModel->New("claude-sonnet-5-5", "not-a-real-key");
+    seeded := AiRequest->New("Hello");
+    seeded->GetOptions()->SetSeed(7);
+    refused := claude->Generate(seeded);
+    "{$(refused->GetKindName())}: {$(refused->GetError())}"->PrintLine();
+  }
+}

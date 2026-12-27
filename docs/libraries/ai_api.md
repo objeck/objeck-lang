@@ -1,0 +1,283 @@
+# AI models
+
+**In plain words:** One way to ask any chat model, whoever makes it, and to get back an answer or a clear reason why there is none. New to Objeck? [Start here](../GETTING_STARTED.md).
+
+`API.AI` asks Claude, OpenAI, Gemini, Ollama or a scripted stand-in through the same classes. A call always returns a reply that says whether it worked, a setting a model can't send makes the call fail instead of being dropped, and a log records calls so they replay with no model and no key. For a model that runs your functions on its own, add an [agent](agent.md).
+
+| | |
+|---|---|
+| `use` | `API.AI` |
+| Compile with | `-lib ai_api,json,net,cipher,misc` |
+| Needs | nothing for the examples; a key or a local server for real models ([below](#what-works-with-which-model)) |
+
+## Example
+
+The program is [`ai_api.obs`](../../programs/examples/libraries/ai_api.obs). A scripted model answers, so it runs anywhere:
+
+```ruby
+use API.AI, Data.JSON, Collection;
+
+class AskAModel {
+  function : Main(args : String[]) ~ Nil {
+    # a stand-in model with fixed replies; a real one is AnthropicModel->New(model, Nil) and so on
+    script : Vector<AiReply> := [
+      AiReply->Say("Paris."),
+      AiReply->Say("About two million people."),
+      AiReply->Say("It is on the Seine.")];
+    model := ScriptedModel->New(script);
+
+    # options go with a request; a reply always comes back, and says whether the call worked
+    request := AiRequest->New("What is the capital of France?");
+    request->GetOptions()->SetMaxTokens(100)->SetTemperature(0.0);
+    reply := model->Generate(request);
+    if(reply->IsOk()) {
+      reply->GetText()->PrintLine();
+    };
+
+    # a chat keeps the history
+    chat := AiChat->New(model);
+    chat->SetSystem("Answer in one sentence.");
+    chat->Send("How many people live in Paris?")->GetText()->PrintLine();
+
+    # the same reply in pieces, as it would be streamed
+    model->SetChunkSize(8);
+    stream := chat->Stream("Which river runs through it?");
+    while(stream->HasNext()) {
+      "[{$(stream->Next()->GetText())}]"->Print();
+    };
+    ""->PrintLine();
+    "messages kept: {$(chat->GetConversation()->Size())}"->PrintLine();
+
+    # an option the model does not take fails the call, and nothing is sent
+    claude := AnthropicModel->New("claude-sonnet-5-5", "not-a-real-key");
+    seeded := AiRequest->New("Hello");
+    seeded->GetOptions()->SetSeed(7);
+    refused := claude->Generate(seeded);
+    "{$(refused->GetKindName())}: {$(refused->GetError())}"->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src ai_api.obs -lib ai_api,json,net,cipher,misc
+$ obr ai_api.obe
+Paris.
+About two million people.
+[It is on][ the Sei][ne.]
+messages kept: 4
+UNSUPPORTED: the anthropic model does not support seed: nothing was sent (AiOptions->SetLenient(true) leaves options out)
+```
+
+## What works with which model
+
+The request has more in it than the four provider models send today. A call that asks for something a model does not send fails with the kind `UNSUPPORTED`, names what it can't send, and sends nothing.
+
+| Model | Class | Needs | Sends |
+|---|---|---|---|
+| Claude | `AnthropicModel->New(model, Nil)` | `ANTHROPIC_API_KEY` | text, function tools, `max_tokens`, `temperature` |
+| OpenAI and compatible servers | `OpenAIChatModel->New(model, Nil)` | `OPENAI_API_KEY` | text, function tools, `max_tokens`, `temperature`, `effort` |
+| Gemini | `GeminiModel->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | text, function tools, `max_tokens`, `temperature` |
+| Ollama | `OllamaModel->New(model)` | a local server | text, function tools, `max_tokens`, `temperature` |
+| Stand-in | `ScriptedModel->New(script)` | nothing | accepts all of it |
+
+Images, audio, documents, hosted tools, the other options and streaming from the provider as it writes are not sent by the four provider models yet. For those, use the provider's own library for now: [Anthropic](anthropic.md), [OpenAI](openai.md), [Gemini](gemini.md), [Ollama](ollama.md).
+
+`model->Supports("seed")` answers for one name before you ask. The names are those of the options (`max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, `effort`, `thinking`, `thinking_budget`, `verbosity`, `frequency_penalty`, `presence_penalty`, `logprobs`, `candidate_count`, `service_tier`, `tool_choice`, `parallel_tool_calls`, `schema`, and `set` for anything given with `Set`), and `parts`, `items` (entries added with `AddItem`), `hosted_tools`, `strict_tools`, `grammar_tools`, `previous_reply_id`, `store`, `background`, `conversation_id`, `cached_content`, `completion` and `stream`.
+
+## Errors
+
+Every call returns a reply, never `Nil`. `IsOk()` says whether it worked; `GetError()` says why not, with keys taken out; `GetKind()` and `GetKindName()` give the kind:
+
+| Kind | Means |
+|---|---|
+| `CONFIG` | the request or the setup is wrong (a value out of range, no key, a tool choice with no tools): nothing was sent |
+| `UNSUPPORTED` | the model does not send something the request asks for: nothing was sent |
+| `TRANSPORT`, `TIMEOUT` | the server was not reached, or did not answer in time |
+| `HTTP` | the server answered with an error status (`GetHttpStatus()`) |
+| `PROTOCOL` | the answer could not be read |
+| `REFUSED` | the provider withheld the answer; what text came with it can still be read |
+
+## Requests
+
+`AiRequest->New(prompt)` asks one question, `AiRequest->New(conversation)` sends a whole conversation, and `AiRequest->Completion(prompt)` asks for raw text to be continued.
+
+| To | Use |
+|---|---|
+| set the usual options | `request->GetOptions()->SetMaxTokens(500)->SetTemperature(0.2)` |
+| set them for every call of a model | `model->SetOptions(options)`; a request's own values win |
+| name a provider's option that has no setter | `options->Set("name", value)` |
+| let a model leave out options it can't send | `options->SetLenient(true)`; `reply->GetDropped()` names what was left out. A request's `SetLenient(false)` wins over a model's `true` |
+| ask for JSON of a given shape | `options->SetSchema("name", schema)` |
+| send images and files | `conversation->AddUserParts(parts)` with `AiPart->Text`, `Image`, `ImageUrl`, `Audio`, `Document`, `DocumentUrl`, `FileRef` |
+| offer your own functions | `request->AddTool(AiToolSpec->New(name, description, schema))`; `SetStrict(true)` or `SetStrict(false)` on the tool says which, and then the model has to support `strict_tools` |
+| offer the provider's tools | `request->AddHostedTool(AiHostedTool->WebSearch())`, `CodeExecution()`, `UrlContext()`, `FileSearch(ids)`, `McpServer(name, url)` and others |
+| continue something the provider keeps | `SetPreviousReplyId`, `SetConversationId`, `SetCachedContent`, `SetStore`, `SetBackground` |
+
+Leniency drops options only. A part, a hosted tool or a conversation id is never left out, because without it the model would be asked something else.
+
+A reply has its text (`GetText`), tool calls (`GetToolCalls`), why it stopped (`GetStopReason`) and token counts. `GetParts()` is the same content in order, and where a model gives them it also holds thinking (`GetThinking`), media (`GetMedia`) and the calls and results of tools the provider ran. Text and calls are never held twice: `GetText()` is the text of the text parts, and `GetToolCalls()` the calls of the `tool_call` parts, the ones your program answers. A call the provider ran itself is a `hosted_call` part (`AiPart->HostedCall`) and is not among them. A reply may also carry citations, log probabilities, other candidates and cache and reasoning token counts.
+
+## Chat and tools
+
+`AiChat` keeps the history of one conversation. A call that fails leaves the history as it was, so it can be sent again. `Send(prompt)` and `SendParts(parts)` send a message. When the model asks for a tool, give each result with `AddToolResult`, which takes it only for the call's own id and tool name, and then call `Send()`:
+
+```ruby
+use API.AI, Data.JSON, Collection;
+
+class ToolRound {
+  function : Main(args : String[]) ~ Nil {
+    script : Vector<AiReply> := [
+      AiReply->Ask("c1", "weather", "{\"city\": \"Paris\"}"),
+      AiReply->Say("It is 18C in Paris.")];
+    chat := AiChat->New(ScriptedModel->New(script));
+    chat->AddTool(AiToolSpec->New("weather", "The weather in a city",
+      json {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}));
+
+    reply := chat->Send("What is the weather in Paris?");
+    calls := reply->GetToolCalls();
+    each(i : calls) {
+      call := calls->Get(i);
+      city := call->GetArgument("city");
+      "asked for {$(call->GetName())} of {$city}"->PrintLine();
+      # your code runs the tool and hands back the result
+      chat->AddToolResult(call->GetId(), call->GetName(), "18C", false);
+    };
+    # the results are in; send them
+    chat->Send()->GetText()->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src tools.obs -lib ai_api,json,net,cipher,misc
+$ obr tools.obe
+asked for weather of Paris
+It is 18C in Paris.
+```
+
+An [agent](agent.md) does this loop for you, with limits and your approval.
+
+## Streaming
+
+`model->Stream(request)` and, in a chat, `Stream(prompt)`, `StreamParts(parts)` and `Stream()` (after tool results) return an `AiStream`: read it with `HasNext()` and `Next()`, which gives one part at a time, and get the whole reply, with its errors and token counts, from `GetReply()`. Today the reply is complete before the first piece is handed out, and of the models here only `ScriptedModel` accepts a stream; the provider models refuse it as `UNSUPPORTED`.
+
+## Embeddings
+
+An embedder turns texts into vectors: `Embed(texts)` returns `AiEmbeddings`, which reports errors as a reply does. No provider embedder is in this library yet (see [OpenAI](openai.md), [Gemini](gemini.md) and [Ollama](ollama.md) for theirs). One of your own derives from `AiEmbedder`, and then has the same checks and the same log:
+
+```ruby
+use API.AI, Collection;
+
+# an embedder of your own: here each text becomes its length and its number of spaces
+class Lengths from AiEmbedder {
+  New() {
+    # the request fields this one takes, besides the texts
+    Parent(["dimensions"]);
+  }
+
+  method : public : GetName() ~ String {
+    return "lengths";
+  }
+
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+    result := AiEmbeddings->New();
+    inputs := request->GetInputs();
+    each(i : inputs) {
+      text := inputs->Get(i)->GetText();
+      spaces := 0;
+      each(j : text) {
+        if(text->Get(j) = ' ') {
+          spaces += 1;
+        };
+      };
+      vector := [text->Size()->As(Float), spaces->As(Float)];
+      result->Add(vector);
+    };
+    return result;
+  }
+}
+
+class Embed {
+  function : Main(args : String[]) ~ Nil {
+    # record the call, then answer it from the log
+    log := AiLog->New();
+    embedder := Lengths->New();
+    embedder->SetLog(log);
+    texts := ["the cat sat", "on the mat"];
+    vectors := embedder->Embed(texts);
+    "{$(vectors->GetSize())} vectors of {$(vectors->GetDimension())} numbers"->PrintLine();
+
+    log->Save("embed.log");
+    loaded := AiLog->Load("embed.log");
+    if(loaded <> Nil) {
+      again := Lengths->New();
+      again->SetLog(loaded);
+      first := again->Embed(texts)->GetVector(0);
+      "replayed: {$(first[0]->As(Int))} characters, {$(first[1]->As(Int))} spaces"->PrintLine();
+    };
+
+    # this embedder takes no task, so the call fails and says so
+    request := AiEmbedRequest->New()->AddText("hello")->SetTask(AiEmbedRequest->Task->QUERY);
+    refused := Lengths->New()->Embed(request);
+    "{$(refused->GetKindName())}: {$(refused->GetError())}"->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src embed.obs -lib ai_api,json,net,cipher,misc
+$ obr embed.obe
+2 vectors of 2 numbers
+replayed: 11 characters, 2 spaces
+UNSUPPORTED: the lengths embedding model does not support task: nothing was sent
+```
+
+An embedding call that asks for something the embedder does not take always fails; there is no leniency for it.
+
+## A model of your own
+
+Derive from `AiModel` and write `GetName()`, `GetSettings()` (may return `Nil`) and `Exchange(request)`. Tell `Parent` what your `Exchange` sends, so that everything else fails instead of being ignored:
+
+```ruby
+class MyModel from AiModel {
+  New() {
+    Parent(["max_tokens", "temperature", "seed"]);
+  }
+
+  # GetName, GetSettings, and Exchange, which reads request->GetOptions()
+}
+```
+
+With `Parent()` the model takes nothing beyond the conversation and the tools. A model that puts parts on its replies has to name `parts`, or the next turn of a conversation that holds them fails.
+
+## Keys, addresses and records
+
+- Where requests go, the key, a certificate, extra headers, timeouts and retries are an `AiEndpoint`: `model->SetEndpoint(AiEndpoint->New(url)->SetKey(key))`. A key from the environment or a key file is used only at the provider's own address. See [asking a model without an agent](agent.md#ask-a-model-without-an-agent).
+- What a request is given under a name that says it holds a credential (`Set("api_key", ...)`, `client_secret` inside a value), an MCP server's token, and an MCP header value of 8 characters or more are masked like keys, also where a server sends them back.
+- `model->SetLog(log)` records each call, and a replay of the saved log answers with no key and no network. Every part of a request is compared, so a changed request does not get another's answer (a credential inside a URL is the [known exception](../BACKLOG.md#ai-models-apiai)). Keys are masked; media you send is recorded as its size and a salted digest, not its bytes, and media a model sends back is kept so it can be replayed. [More on record and replay](../AI.md#record-and-replay).
+- Test your own code with `ScriptedModel`: `GetLastRequest()` shows what was asked, `SetUnsupported(name)` makes it refuse something, and `SetChunkSize(n)` sets the size of its stream pieces.
+
+## Main classes
+
+| Class | What you do with it |
+|---|---|
+| `AiModel` | ask: `Generate`, `Stream`, `Supports`, `SetOptions`, `SetEndpoint`, `SetLog` |
+| `AiRequest`, `AiOptions` | say what to ask and how |
+| `AiReply` | read the answer or the error |
+| `AiConversation`, `AiMessage`, `AiPart` | the messages and replies and what is in them |
+| `AiChat` | keep one conversation going |
+| `AiToolSpec`, `AiHostedTool`, `AiToolCall` | describe tools and read the calls |
+| `AiStream` | read a reply in pieces |
+| `AiEmbedder`, `AiEmbedRequest`, `AiEmbeddings` | turn texts into vectors |
+| `AiEndpoint`, `AiLog`, `Redactor` | addresses and keys, record and replay, masking |
+
+## More
+
+- [AI guide](../AI.md#requests-and-replies-apiai)
+- [Agents](agent.md): a model that calls your functions until the job is done
+- [API reference: `AiModel`](https://www.objeck.org/api/latest/api.ai-aimodel.html)
+- Source: [`ai_api.obs`](../../core/compiler/lib_src/ai_api.obs)

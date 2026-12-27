@@ -1,17 +1,99 @@
 {
 	"version": "2026.12.1",
 	"class-details": {
+		"API.AI.AiChat": {
+			"description": "A conversation with a model that keeps its own history. Each Send adds the message and the model's reply; a call that fails adds nothing, so it can be sent again. When a reply asks for tools, answer every call with AddToolResult and then call Send().",
+			"functions": {
+				"AddHostedTool": {
+					"descriptions": ["**Offers a tool the provider runs on every call**\n\n```method : public : AddHostedTool(tool:AiHostedTool) ~ AiChat```\n\n\n\ntool: AiHostedTool\n\nreturn: AiChat"]
+				},
+				"AddTool": {
+					"descriptions": ["**Offers a tool on every call**\n\n```method : public : AddTool(tool:AiToolSpec) ~ AiChat```\n\n\n\ntool: AiToolSpec\n\nreturn: AiChat"]
+				},
+				"AddToolResult": {
+					"descriptions": ["**Gives the result of one tool call of the last reply**\n\n```method : public : AddToolResult(call_id:String, tool_name:String, content:String, is_error:Bool) ~ Bool```\n\n\n\ncall_id: String\n\ntool_name: String\n\ncontent: String\n\nis_error: Bool\n\nreturn: Bool", "**Gives the result of one tool call with media**\n\n```method : public : AddToolResult(result:AiPart) ~ Bool```\n\n\n\nresult: AiPart\n\nreturn: Bool"]
+				},
+				"GetConversation": {
+					"descriptions": ["**Gets the history, the live object**\n\n```method : public : GetConversation() ~ AiConversation```\n\n\n\nreturn: AiConversation"]
+				},
+				"GetModel": {
+					"descriptions": ["**Gets the model**\n\n```method : public : GetModel() ~ AiModel```\n\n\n\nreturn: AiModel"]
+				},
+				"GetPending": {
+					"descriptions": ["**Gets the tool calls that still want a result**\n\n```method : public : GetPending() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(model:AiModel)```\n\n\n\nmodel: AiModel"]
+				},
+				"Send": {
+					"descriptions": ["**Sends a message and keeps the exchange**\n\n```method : public : Send(prompt:String) ~ AiReply```\n\n\n\nprompt: String\n\nreturn: AiReply", "**Sends the results of the tools the last reply asked for, for the model to go on from**\n\n```method : public : Send() ~ AiReply```\n\n\n\nreturn: AiReply"]
+				},
+				"SendParts": {
+					"descriptions": ["**Sends a message of several parts and keeps the exchange**\n\n```method : public : SendParts(parts:Vector&lt;AiPart&gt;) ~ AiReply```\n\n\n\nparts: Vector&lt;AiPart&gt;\n\nreturn: AiReply"]
+				},
+				"SetOptions": {
+					"descriptions": ["**Sets the options of the calls of this chat, used in place of the model's**\n\n```method : public : SetOptions(options:AiOptions) ~ AiChat```\n\n\n\noptions: AiOptions\n\nreturn: AiChat"]
+				},
+				"SetSystem": {
+					"descriptions": ["**Sets the system prompt**\n\n```method : public : SetSystem(system:String) ~ AiChat```\n\n\n\nsystem: String\n\nreturn: AiChat"]
+				},
+				"Stream": {
+					"descriptions": ["**Sends a message and returns the reply a piece at a time. The exchange is kept as Send keeps it, when the stream is opened.**\n\n```method : public : Stream(prompt:String) ~ AiStream```\n\n\n\nprompt: String\n\nreturn: AiStream", "**Sends the results of the tools the last reply asked for, as Send() does, and returns the reply a piece at a time**\n\n```method : public : Stream() ~ AiStream```\n\n\n\nreturn: AiStream"]
+				},
+				"StreamParts": {
+					"descriptions": ["**Sends a message of several parts and returns the reply a piece at a time. The exchange is kept as SendParts keeps it, when the stream is opened.**\n\n```method : public : StreamParts(parts:Vector&lt;AiPart&gt;) ~ AiStream```\n\n\n\nparts: Vector&lt;AiPart&gt;\n\nreturn: AiStream"]
+				}
+			}
+		},
+		"API.AI.AiCitation": {
+			"description": "A source a reply cites: a web page, a document or a passage, with where in the reply's text it is cited when the provider says so",
+			"functions": {
+				"GetEnd": {
+					"descriptions": ["**Gets where the citation ends in the reply's text**\n\n```method : public : GetEnd() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetSource": {
+					"descriptions": ["**Gets the file or document**\n\n```method : public : GetSource() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetStart": {
+					"descriptions": ["**Gets where the citation starts in the reply's text**\n\n```method : public : GetStart() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetText": {
+					"descriptions": ["**Gets the cited passage**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetTitle": {
+					"descriptions": ["**Gets the title**\n\n```method : public : GetTitle() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetUrl": {
+					"descriptions": ["**Gets the address**\n\n```method : public : GetUrl() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(url:String, title:String, text:String)```\n\n\n\nurl: String\n\ntitle: String\n\ntext: String"]
+				},
+				"SetSource": {
+					"descriptions": ["**Names the source when it is a file or a document with no address**\n\n```method : public : SetSource(source:String) ~ AiCitation```\n\n\n\nsource: String\n\nreturn: AiCitation"]
+				},
+				"SetSpan": {
+					"descriptions": ["**Says which characters of the reply's text the citation is for**\n\n```method : public : SetSpan(start:Int, end:Int) ~ AiCitation```\n\n\n\nstart: Int\n\nend: Int\n\nreturn: AiCitation"]
+				}
+			}
+		},
 		"API.AI.AiConversation": {
 			"description": "The conversation a model turns into a request: an optional system prompt and the entries so far",
 			"functions": {
 				"AddAssistant": {
-					"descriptions": ["**Adds the model's reply, with its tool calls**\n\n```method : public : AddAssistant(reply:AiReply, provider:String) ~ Nil```\n\n\n\nreply: AiReply\n\nprovider: String\n\nreturn: Nil"]
+					"descriptions": ["**Adds the model's reply, with its tool calls and, when it has them, its parts**\n\n```method : public : AddAssistant(reply:AiReply, provider:String) ~ Nil```\n\n\n\nreply: AiReply\n\nprovider: String\n\nreturn: Nil"]
+				},
+				"AddItem": {
+					"descriptions": ["**Adds a provider's own item where the conversation has got to: computer or shell output, an approval of an MCP call and the like. It is sent only by a model that supports \"items\".**\n\n```method : public : AddItem(item:JsonElement) ~ Nil```\n\n\n\nitem: JsonElement\n\nreturn: Nil"]
 				},
 				"AddToolResult": {
-					"descriptions": ["**Adds the result of one tool call**\n\n```method : public : AddToolResult(call_id:String, tool_name:String, content:String, is_error:Bool) ~ Nil```\n\n\n\ncall_id: String\n\ntool_name: String\n\ncontent: String\n\nis_error: Bool\n\nreturn: Nil"]
+					"descriptions": ["**Adds the result of one tool call**\n\n```method : public : AddToolResult(call_id:String, tool_name:String, content:String, is_error:Bool) ~ Nil```\n\n\n\ncall_id: String\n\ntool_name: String\n\ncontent: String\n\nis_error: Bool\n\nreturn: Nil", "**Adds the result of one tool call with media (AiPart->ToolResult, then AddPart). A result that holds media is sent only by a model that supports \"parts\"; one of text alone is the same as the other AddToolResult.**\n\n```method : public : AddToolResult(result:AiPart) ~ Nil```\n\n\n\nresult: AiPart\n\nreturn: Nil"]
 				},
 				"AddUser": {
 					"descriptions": ["**Adds a user message**\n\n```method : public : AddUser(text:String) ~ Nil```\n\n\n\ntext: String\n\nreturn: Nil"]
+				},
+				"AddUserParts": {
+					"descriptions": ["**Adds a user message of several parts: text, images, audio, documents and uploaded files. It is sent only by a model that supports \"parts\".**\n\n```method : public : AddUserParts(parts:Vector&lt;AiPart&gt;) ~ Nil```\n\n\n\nparts: Vector&lt;AiPart&gt;\n\nreturn: Nil"]
 				},
 				"Clear": {
 					"descriptions": ["**Forgets every entry; the system prompt stays**\n\n```method : public : Clear() ~ Nil```\n\n\n\nreturn: Nil"]
@@ -33,11 +115,122 @@
 				}
 			}
 		},
+		"API.AI.AiEmbedRequest": {
+			"description": "What one call asks an embedding model: the texts (or images, audio and documents) to turn into vectors, and how",
+			"functions": {
+				"AddInput": {
+					"descriptions": ["**Adds an input of another kind, which needs a model that supports \"media_input\"**\n\n```method : public : AddInput(input:AiPart) ~ AiEmbedRequest```\n\n\n\ninput: AiPart\n\nreturn: AiEmbedRequest"]
+				},
+				"AddText": {
+					"descriptions": ["**Adds a text**\n\n```method : public : AddText(text:String) ~ AiEmbedRequest```\n\n\n\ntext: String\n\nreturn: AiEmbedRequest", "**Adds a text with its title, which needs a model that supports \"title\"**\n\n```method : public : AddText(text:String, title:String) ~ AiEmbedRequest```\n\n\n\ntext: String\n\ntitle: String\n\nreturn: AiEmbedRequest"]
+				},
+				"GetDimensions": {
+					"descriptions": ["**Gets the length asked for**\n\n```method : public : GetDimensions() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetInputs": {
+					"descriptions": ["**Gets the inputs**\n\n```method : public : GetInputs() ~ Vector&lt;AiPart&gt;```\n\n\n\nreturn: Vector&lt;AiPart&gt;"]
+				},
+				"GetTask": {
+					"descriptions": ["**Gets what the vectors are for**\n\n```method : public : GetTask() ~ AiEmbedRequest-&gt;Task```\n\n\n\nreturn: AiEmbedRequest-&gt;Task"]
+				},
+				"HasTruncate": {
+					"descriptions": ["**Says whether SetTruncate was called**\n\n```method : public : HasTruncate() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsTruncate": {
+					"descriptions": ["**Gets what SetTruncate was given**\n\n```method : public : IsTruncate() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor: nothing to embed yet**\n\n```New()```\n\n"]
+				},
+				"Problem": {
+					"descriptions": ["**Says what is wrong with the request**\n\n```method : public : Problem() ~ String```\n\n\n\nreturn: String"]
+				},
+				"SetDimensions": {
+					"descriptions": ["**Asks for shorter vectors, which needs a model that supports \"dimensions\"**\n\n```method : public : SetDimensions(dimensions:Int) ~ AiEmbedRequest```\n\n\n\ndimensions: Int\n\nreturn: AiEmbedRequest"]
+				},
+				"SetTask": {
+					"descriptions": ["**Says whether the inputs are documents to be found or queries, which needs a model that supports \"task\"**\n\n```method : public : SetTask(task:AiEmbedRequest-&gt;Task) ~ AiEmbedRequest```\n\n\n\ntask: AiEmbedRequest-&gt;Task\n\nreturn: AiEmbedRequest"]
+				},
+				"SetTruncate": {
+					"descriptions": ["**Says whether an input that is too long is cut or refused, which needs a model that supports \"truncate\"**\n\n```method : public : SetTruncate(truncate:Bool) ~ AiEmbedRequest```\n\n\n\ntruncate: Bool\n\nreturn: AiEmbedRequest"]
+				}
+			}
+		},
+		"API.AI.AiEmbedder": {
+			"description": "One embedding model, behind the one call every provider answers, as AiModel is for replies: Embed does what every model shares and calls Exchange, which each model writes. The models of the providers come with a later release; a model of your own is written by deriving from this class.",
+			"functions": {
+				"Embed": {
+					"descriptions": ["**Turns texts into vectors**\n\n```method : public : Embed(texts:String[]) ~ AiEmbeddings```\n\n\n\ntexts: String[]\n\nreturn: AiEmbeddings", "**Turns texts into vectors**\n\n```method : public : Embed(texts:Vector&lt;String&gt;) ~ AiEmbeddings```\n\n\n\ntexts: Vector&lt;String&gt;\n\nreturn: AiEmbeddings", "**Sends a request and returns the vectors**\n\n```method : public : Embed(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
+				},
+				"Exchange": {
+					"descriptions": ["**Makes one call: this is what a model writes, and Embed is what a program calls. It gives one vector for each input, all of one length, or a failure (AiEmbeddings->Failed); never Nil.**\n\n```method : private : virutal : Exchange(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
+				},
+				"GetLog": {
+					"descriptions": ["**Gets the log**\n\n```method : public : GetLog() ~ AiLog```\n\n\n\nreturn: AiLog"]
+				},
+				"GetName": {
+					"descriptions": ["**Names the provider**\n\n```method : public : virutal : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what the vectors are made with besides the inputs: the provider, the model's name and the settings, as one line of JSON, never a key; or Nil for the provider's name alone. A recording keeps it and a replay compares it.**\n\n```method : public : virutal : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, for a model that takes texts alone**\n\n```New()```\n\n", "**Constructor for a model that takes more**\n\n```New(supports:String[])```\n\n\n\nsupports: String[]"]
+				},
+				"SetLog": {
+					"descriptions": ["**Records the calls that follow in a log, or replays them from it, as AiModel->SetLog does**\n\n```method : public : SetLog(log:AiLog) ~ AiEmbedder```\n\n\n\nlog: AiLog\n\nreturn: AiEmbedder"]
+				},
+				"Supports": {
+					"descriptions": ["**Says whether the model takes a thing that only some do: dimensions, task, title, truncate or media_input. A call that asks for one it does not take fails with kind UNSUPPORTED. What a model takes is what its constructor named: none of them unless it did.**\n\n```method : public : Supports(field:String) ~ Bool```\n\n\n\nfield: String\n\nreturn: Bool"]
+				}
+			}
+		},
+		"API.AI.AiEmbeddings": {
+			"description": "The vectors an embedding model made, one for each input in order; or, for a call that failed, why",
+			"functions": {
+				"Add": {
+					"descriptions": ["**Adds the vector of the next input**\n\n```method : public : Add(vector:Float[]) ~ AiEmbeddings```\n\n\n\nvector: Float[]\n\nreturn: AiEmbeddings"]
+				},
+				"Failed": {
+					"descriptions": ["**The result of a call that failed**\n\n```function : Failed(kind:AiStatus-&gt;Kind, error:String) ~ AiEmbeddings```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String\n\nreturn: AiEmbeddings"]
+				},
+				"GetDimension": {
+					"descriptions": ["**Gets the length of the vectors**\n\n```method : public : GetDimension() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetElapsedMs": {
+					"descriptions": ["**Gets how long the call took**\n\n```method : public : GetElapsedMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetId": {
+					"descriptions": ["**Gets the provider's id of the answer**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetInputTokens": {
+					"descriptions": ["**Gets the tokens of the inputs**\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetModel": {
+					"descriptions": ["**Gets the model that answered**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSize": {
+					"descriptions": ["**Gets how many vectors there are**\n\n```method : public : GetSize() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetVector": {
+					"descriptions": ["**Gets one vector**\n\n```method : public : GetVector(index:Int) ~ Float[]```\n\n\n\nindex: Int\n\nreturn: Float[]"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, for a call that worked: add the vectors with Add**\n\n```New()```\n\n"]
+				},
+				"SetServed": {
+					"descriptions": ["**Says which model answered**\n\n```method : public : SetServed(model:String, id:String) ~ AiEmbeddings```\n\n\n\nmodel: String\n\nid: String\n\nreturn: AiEmbeddings"]
+				},
+				"SetUsage": {
+					"descriptions": ["**Says how many tokens the inputs were**\n\n```method : public : SetUsage(input_tokens:Int) ~ AiEmbeddings```\n\n\n\ninput_tokens: Int\n\nreturn: AiEmbeddings"]
+				}
+			}
+		},
 		"API.AI.AiEndpoint": {
 			"description": "Where a model's requests go and how they are sent: the address, the key, the certificate, extra headers, the timeout and the retries. Each model has its own, so a program can ask two servers of one provider side by side. The address may be http or https for every provider. Over http a key is sent only when one was given to the model or the endpoint (the environment and key files are not read), and only to this machine (localhost, 127.x.x.x or ::1) unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1.",
 			"functions": {
 				"AddHeader": {
-					"descriptions": ["**Adds a header sent with every request, after the provider's own. A header whose name says it holds a credential (see IsCredentialName) is treated as a key: its value is registered for redaction and taken out of what the server answers, it is sent over http only to this machine unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, and it is left out of a model's settings and so of a recording. Over https, at an address that is not the provider's own, it also stands for the key when there is none, as a gateway that takes its own credential needs; at the provider's own address only Authorization, x-api-key, x-goog-api-key or api-key does, and only one of those stops a key being read from the environment or a key file. A header named as one the model would send (Authorization, x-api-key, x-goog-api-key, in any case) is sent in its place. Any other header is part of the settings, with its value: it may choose a model or a deployment, and a replay through another value stops.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiEndpoint```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiEndpoint"]
+					"descriptions": ["**Adds a header sent with every request, after the provider's own. A header whose name says it holds a credential (see IsCredentialName) is treated as a key: its value is registered for redaction and taken out of what the server answers, it is sent over http only to this machine unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, and it is left out of a model's settings and so of a recording. Over https, at an address that is not the provider's own, it also stands for the key when there is none, as a gateway that takes its own credential needs; at the provider's own address only Authorization, x-api-key, x-goog-api-key or api-key does, and only one of those stops a key being read from the environment or a key file. A header named as one the model would send (Authorization, x-api-key, x-goog-api-key, in any case) is sent in its place. Any other header is part of the settings, with its value: it may choose a model or a deployment, and a replay through another value stops. A log holds its name and, for the value, a salted hash written as its marks are (see AiLog). Blanks and line ends around a name or a value are not sent.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiEndpoint```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiEndpoint"]
 				},
 				"Anthropic": {
 					"descriptions": ["**The Anthropic API**\n\n```function : Anthropic() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
@@ -101,8 +294,76 @@
 				}
 			}
 		},
+		"API.AI.AiHostedTool": {
+			"description": "A tool the provider runs itself: web search, fetching the addresses of a prompt, code execution, file search, computer use, maps, or a remote MCP server. A request offers them beside the program's own tools (AiRequest->AddHostedTool). They are sent only by a model that supports \"hosted_tools\".",
+			"functions": {
+				"AddHeader": {
+					"descriptions": ["**Adds a header the provider sends to an MCP server. A log holds its name and a salted hash of its value. A value whose name says it holds a credential, or one of 8 characters or more under a name of your own, is also masked wherever else it is written.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiHostedTool```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiHostedTool"]
+				},
+				"CodeExecution": {
+					"descriptions": ["**Running code on the provider's machines**\n\n```function : CodeExecution() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
+				},
+				"ComputerUse": {
+					"descriptions": ["**Using a computer through screenshots, clicks and keys; the program carries the actions out**\n\n```function : ComputerUse(width:Int, height:Int) ~ AiHostedTool```\n\n\n\nwidth: Int\n\nheight: Int\n\nreturn: AiHostedTool"]
+				},
+				"FileSearch": {
+					"descriptions": ["**Searching files uploaded to the provider**\n\n```function : FileSearch(store_ids:String[]) ~ AiHostedTool```\n\n\n\nstore_ids: String[]\n\nreturn: AiHostedTool"]
+				},
+				"Get": {
+					"descriptions": ["**Gets an option set with Set**\n\n```method : public : Get(name:String) ~ JsonElement```\n\n\n\nname: String\n\nreturn: JsonElement"]
+				},
+				"GetAuthorization": {
+					"descriptions": ["**Gets an MCP server's token**\n\n```method : public : GetAuthorization() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetHeaders": {
+					"descriptions": ["**Gets an MCP server's headers**\n\n```method : public : GetHeaders() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetHeight": {
+					"descriptions": ["**Gets the height of the screen for computer use**\n\n```method : public : GetHeight() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetKind": {
+					"descriptions": ["**Gets what the provider is asked to do**\n\n```method : public : GetKind() ~ AiHostedTool-&gt;Kind```\n\n\n\nreturn: AiHostedTool-&gt;Kind"]
+				},
+				"GetKindName": {
+					"descriptions": ["**Gets the kind as text**\n\n```method : public : GetKindName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLabel": {
+					"descriptions": ["**Gets an MCP server's name**\n\n```method : public : GetLabel() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetStoreIds": {
+					"descriptions": ["**Gets the stores a file search looks in**\n\n```method : public : GetStoreIds() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetUrl": {
+					"descriptions": ["**Gets an MCP server's address**\n\n```method : public : GetUrl() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetWidth": {
+					"descriptions": ["**Gets the width of the screen for computer use**\n\n```method : public : GetWidth() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Maps": {
+					"descriptions": ["**Looking places up on maps**\n\n```function : Maps() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
+				},
+				"McpServer": {
+					"descriptions": ["**A remote MCP server the provider connects to**\n\n```function : McpServer(name:String, url:String) ~ AiHostedTool```\n\n\n\nname: String\n\nurl: String\n\nreturn: AiHostedTool"]
+				},
+				"Problem": {
+					"descriptions": ["**Says what is wrong with the tool**\n\n```method : public : Problem() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Set": {
+					"descriptions": ["**Sets an option of the tool that has no setter of its own, by the provider's name for it**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiHostedTool```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiHostedTool"]
+				},
+				"SetAuthorization": {
+					"descriptions": ["**Gives an MCP server its token. It is a credential: it is masked wherever it is written, and a log holds a salted hash of it only.**\n\n```method : public : SetAuthorization(token:String) ~ AiHostedTool```\n\n\n\ntoken: String\n\nreturn: AiHostedTool"]
+				},
+				"UrlContext": {
+					"descriptions": ["**Reading the pages the prompt names**\n\n```function : UrlContext() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
+				},
+				"WebSearch": {
+					"descriptions": ["**Web search**\n\n```function : WebSearch() ~ AiHostedTool```\n\n\n\nreturn: AiHostedTool"]
+				}
+			}
+		},
 		"API.AI.AiLog": {
-			"description": "One log that records and replays. It holds each call of a model (the request, the reply, and what was asked with), and for an agent's run each tool result and each value the program asks it to keep. Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the program comes out the same, with no network, no key, no cost and no side effects. A call is written once, also when a model and the agent that runs on it share the log: the agent writes it.\n\nBefore each recorded answer is used, the replay checks that the same thing is asked: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not, an agent's run ends with the stop reason \"replay_mismatch\", a direct call fails with the kind CONFIG, and GetMismatch() says where. The model's name and settings are compared too, as the model gives them (see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded; SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program that calls from several threads.\n\nEach model call is kept with the time, the address, the model asked for and the one that answered, the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the text of the request and of the answer as they went over the wire. No header is written, an address is written without its secrets, and keys and key-shaped text are taken out of every string before it is recorded (see Redactor): each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the log keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the log can try candidates for a short or guessable key against them. A log also holds prompts, replies and tool results in full. Keep the file as private as those; Save() makes it readable by its owner alone.\n\nOnly what goes through the log repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the clock. A log serves one agent at a time, direct calls may come from several threads but not while an agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs share nothing. Save() writes the whole file, so what was not saved is lost in a crash: SetAutoSave(path, every) saves as the log grows.\n\nA saved log ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2, which an AgentTape of an earlier build wrote, loads and replays as it is.",
+			"description": "One log that records and replays. It holds each call of a model (the request, the reply, and what was asked with), and for an agent's run each tool result and each value the program asks it to keep. Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the program comes out the same, with no network, no key, no cost and no side effects. A call is written once, also when a model and the agent that runs on it share the log: the agent writes it.\n\nBefore each recorded answer is used, the replay checks that the same thing is asked: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not, an agent's run ends with the stop reason \"replay_mismatch\", a direct call fails with the kind CONFIG, and GetMismatch() says where. The model's name and settings are compared too, as the model gives them (see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded; SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program that calls from several threads.\n\nEach model call is kept with the time, the address, the model asked for and the one that answered, the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the text of the request and of the answer as they went over the wire. No header value is written: a header that is no credential is named among the settings with a salted hash of its value, a credential's header not at all. An address is written without its secrets, and keys and key-shaped text are taken out of every string before it is recorded (see Redactor): each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the log keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the log can try candidates for a short or guessable key against them. A log also holds prompts, replies and tool results in full. Keep the file as private as those; Save() makes it readable by its owner alone.\n\nOnly what goes through the log repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the clock. A log serves one agent at a time, direct calls may come from several threads but not while an agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs share nothing. Save() writes the whole file, so what was not saved is lost in a crash: SetAutoSave(path, every) saves as the log grows.\n\nA saved log ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2, which an AgentTape of an earlier build wrote, loads and replays as it is.",
 			"functions": {
 				"GetMismatch": {
 					"descriptions": ["**Says where a replay stopped agreeing with the recording**\n\n```method : public : GetMismatch() ~ String```\n\n\n\nreturn: String"]
@@ -153,24 +414,50 @@
 					"descriptions": ["**Saves the log as it grows: Save(path) is called each time another 'every' events have been recorded. Each save writes the whole file, sealed, in place of the last one. Call Save yourself at the end for the events since. GetSaveError() says why a save failed.**\n\n```method : public : SetAutoSave(path:String, every:Int) ~ AiLog```\n\n\n\npath: String\n\nevery: Int\n\nreturn: AiLog"]
 				},
 				"SetCheckSettings": {
-					"descriptions": ["**Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the model's GetSettings() gives them (see AiModel->GetSettings). A log recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a log that is to be replayed with another model or a stand-in model**\n\n```method : public : SetCheckSettings(check:Bool) ~ AiLog```\n\n\n\ncheck: Bool\n\nreturn: AiLog"]
+					"descriptions": ["**Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the model's GetSettings() gives them (see AiModel->GetSettings), and the model's options (AiModel->SetOptions). A request's own options are part of the request, and always compared. A log recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a log that is to be replayed with another model or a stand-in model**\n\n```method : public : SetCheckSettings(check:Bool) ~ AiLog```\n\n\n\ncheck: Bool\n\nreturn: AiLog"]
 				},
 				"SetUnordered": {
 					"descriptions": ["**Says how a replay matches direct calls (AiModel->Generate with this log set). In order, the default: each call must be the next one recorded. Unordered: a call is given the first recorded model call not used yet that asked the same (the system prompt, the tools, the messages, and the settings unless SetCheckSettings(false)), which is what a program that calls from several threads needs. An agent's run is always matched in order.**\n\n```method : public : SetUnordered(unordered:Bool) ~ AiLog```\n\n\n\nunordered: Bool\n\nreturn: AiLog"]
 				},
 				"Size": {
-					"descriptions": ["**The number of recorded events: model calls, tool calls, kept values and run ends**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
+					"descriptions": ["**The number of recorded events: model calls, embedding calls, tool calls, kept values and run ends**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"ToString": {
 					"descriptions": ["**The log as text**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
+		"API.AI.AiLogprob": {
+			"description": "The log probability of one token of a reply, with the likeliest alternatives when they were asked for (AiOptions->SetLogprobs)",
+			"functions": {
+				"AddAlternative": {
+					"descriptions": ["**Adds a token the model could have written here**\n\n```method : public : AddAlternative(alternative:AiLogprob) ~ AiLogprob```\n\n\n\nalternative: AiLogprob\n\nreturn: AiLogprob"]
+				},
+				"GetAlternatives": {
+					"descriptions": ["**Gets the alternatives**\n\n```method : public : GetAlternatives() ~ Vector&lt;AiLogprob&gt;```\n\n\n\nreturn: Vector&lt;AiLogprob&gt;"]
+				},
+				"GetLogprob": {
+					"descriptions": ["**Gets the log probability**\n\n```method : public : GetLogprob() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetToken": {
+					"descriptions": ["**Gets the token**\n\n```method : public : GetToken() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(token:String, logprob:Float)```\n\n\n\ntoken: String\n\nlogprob: Float"]
+				}
+			}
+		},
 		"API.AI.AiMessage": {
 			"description": "One item of a conversation: what the user said, what the model said (with its tool calls), or what a tool returned",
 			"functions": {
+				"AddPart": {
+					"descriptions": ["**Adds a part to the message. A message with parts is sent only by a model that supports \"parts\". GetText() is not changed by it: AiConversation->AddUserParts gives a message the text of its text parts.**\n\n```method : public : AddPart(part:AiPart) ~ AiMessage```\n\n\n\npart: AiPart\n\nreturn: AiMessage"]
+				},
 				"GetCallId": {
 					"descriptions": ["**Gets the id of the call a tool entry answers**\n\n```method : public : GetCallId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetParts": {
+					"descriptions": ["**Gets the parts**\n\n```method : public : GetParts() ~ Vector&lt;AiPart&gt;```\n\n\n\nreturn: Vector&lt;AiPart&gt;"]
 				},
 				"GetProvider": {
 					"descriptions": ["**Gets the provider that made the raw payload**\n\n```method : public : GetProvider() ~ String```\n\n\n\nreturn: String"]
@@ -190,6 +477,9 @@
 				"GetToolName": {
 					"descriptions": ["**Gets the name of the tool a tool entry answers**\n\n```method : public : GetToolName() ~ String```\n\n\n\nreturn: String"]
 				},
+				"HasParts": {
+					"descriptions": ["**Says whether the message was made of parts**\n\n```method : public : HasParts() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"IsError": {
 					"descriptions": ["**Says whether a tool entry reports a failure**\n\n```method : public : IsError() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
@@ -199,10 +489,10 @@
 			}
 		},
 		"API.AI.AiModel": {
-			"description": "One model, behind the one call every provider answers. A model turns the neutral request into its provider's, sends it and turns the answer back into an AiReply. Generate does what every model shares and calls Exchange, which each model writes. To put a model of your own behind it, derive from AiModel and write GetName, GetSettings and Exchange.",
+			"description": "One model, behind the one call every provider answers. A model turns the neutral request into its provider's, sends it and turns the answer back into an AiReply. Generate does what every model shares and calls Exchange, which each model writes. To put a model of your own behind it, derive from AiModel and write GetName, GetSettings and Exchange; to take options or parts too, name them to the constructor, as in Parent([\"temperature\", \"seed\"]).",
 			"functions": {
 				"Exchange": {
-					"descriptions": ["**Makes one call: this is what a model writes, and Generate is what a program calls. It must not return Nil and it reports a failure with AiReply->Failed.**\n\n```method : private : virutal : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
+					"descriptions": ["**Makes one call: this is what a model writes, and Generate is what a program calls. It must not return Nil and it reports a failure with AiReply->Failed. request->GetOptions() holds the options in effect, the model's with the request's over them; there is nothing in them, or in the request, that Supports says no to.**\n\n```method : private : virutal : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
 				},
 				"Generate": {
 					"descriptions": ["**Sends a request and returns the model's reply**\n\n```method : public : Generate(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply", "**Sends one user message and returns the model's reply**\n\n```method : public : Generate(prompt:String) ~ AiReply```\n\n\n\nprompt: String\n\nreturn: AiReply"]
@@ -219,6 +509,9 @@
 				"GetName": {
 					"descriptions": ["**Names the provider**\n\n```method : public : virutal : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetOptions": {
+					"descriptions": ["**Gets the options of every call**\n\n```method : public : GetOptions() ~ AiOptions```\n\n\n\nreturn: AiOptions"]
+				},
 				"GetSettings": {
 					"descriptions": ["**Says what a request is made with besides the conversation and the tools. A recording keeps it with each model call and a replay compares it.**\n\n```method : public : virutal : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
@@ -226,7 +519,7 @@
 					"descriptions": ["**Says whether a call's request and answer are to be kept on its reply as they went over the wire: the call is being recorded. A model written outside this library may ask, and call AiReply->SetWire.**\n\n```method : public : KeepsWire(request:AiRequest) ~ Bool```\n\n\n\nrequest: AiRequest\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Constructor**\n\n```New()```\n\n"]
+					"descriptions": ["**Constructor, for a model that takes no option, part or hosted tool**\n\n```New()```\n\n", "**Constructor for a model that takes more than a conversation and tools**\n\n```New(supports:String[])```\n\n\n\nsupports: String[]"]
 				},
 				"SetDeadlineMs": {
 					"descriptions": ["**Says how long the next call may take. An agent sets it before each model call; a model that can honor a total deadline returns promptly with a TIMEOUT failure when the time passes, and one that cannot ignores it.**\n\n```method : public : SetDeadlineMs(millis:Int) ~ Nil```\n\n\n\nmillis: Int\n\nreturn: Nil"]
@@ -236,12 +529,223 @@
 				},
 				"SetLog": {
 					"descriptions": ["**Records the calls that follow in a log, or replays them from it (a log from AiLog->Load or one that was rewound). A replay sends nothing and needs no key: Generate hands back the recorded reply, or a failure of the kind CONFIG when the call is not the one recorded (AiLog->GetMismatch says where). A recorded reply also keeps what went over the wire (AiReply->GetRequestBody, GetResponseBody). Calls an agent makes on this model are written by the agent, to the log given to Agent->SetLog.**\n\n```method : public : SetLog(log:AiLog) ~ AiModel```\n\n\n\nlog: AiLog\n\nreturn: AiModel"]
+				},
+				"SetOptions": {
+					"descriptions": ["**Sets how the model answers every call: see AiOptions. What a request sets itself is used in place of these, and these in place of what the model's own setters (SetMaxTokens, SetTemperature) say.**\n\n```method : public : SetOptions(options:AiOptions) ~ AiModel```\n\n\n\noptions: AiOptions\n\nreturn: AiModel"]
+				},
+				"Stream": {
+					"descriptions": ["**Sends a request and returns the reply a piece at a time: see AiStream. It is the call Generate makes, checked, recorded and replayed as that one is; a model that does not support \"stream\" gives a stream that has failed with kind UNSUPPORTED.**\n\n```method : public : Stream(request:AiRequest) ~ AiStream```\n\n\n\nrequest: AiRequest\n\nreturn: AiStream", "**Sends one user message and returns the reply a piece at a time**\n\n```method : public : Stream(prompt:String) ~ AiStream```\n\n\n\nprompt: String\n\nreturn: AiStream"]
+				},
+				"Supports": {
+					"descriptions": ["**Says whether the model takes a thing that only some do. A call that asks for one the model does not take fails with kind UNSUPPORTED before anything is sent, or, for an option on a request that is lenient (AiOptions->SetLenient), is sent without it.\n\nThe names are the options (max_tokens, temperature, top_p, top_k, seed, stop, effort, thinking, thinking_budget, verbosity, frequency_penalty, presence_penalty, logprobs, candidate_count, service_tier, tool_choice, parallel_tool_calls, schema, and set:<name> for AiOptions->Set, which a model that names \"set\" takes all of), and parts, items, hosted_tools, strict_tools, grammar_tools, previous_reply_id, store, background, conversation_id, cached_content, completion and stream. What a model takes is what its constructor named: none of them unless it did.**\n\n```method : public : Supports(field:String) ~ Bool```\n\n\n\nfield: String\n\nreturn: Bool"]
+				}
+			}
+		},
+		"API.AI.AiOptions": {
+			"description": "How a model is to answer: the output limit, sampling, the seed, stop strings, reasoning, tool choice, a schema and the rest. Set them for every call with AiModel->SetOptions, or for one call on AiRequest->GetOptions(); what a request sets is used in place of the model's.\n\nAn option that is not set is not sent. A model that does not support an option that is set fails the call with kind UNSUPPORTED, naming it, and nothing is sent; with SetLenient(true) the option is left out and the reply lists it (AiReply->GetDropped). A value no model could take (a temperature below 0, an empty stop string) fails the call with kind CONFIG, lenient or not.",
+			"functions": {
+				"Get": {
+					"descriptions": ["**Gets the value of an option**\n\n```method : public : Get(name:String) ~ JsonElement```\n\n\n\nname: String\n\nreturn: JsonElement"]
+				},
+				"GetEffort": {
+					"descriptions": ["**Gets the reasoning effort**\n\n```method : public : GetEffort() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetMaxTokens": {
+					"descriptions": ["**Gets the output limit**\n\n```method : public : GetMaxTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetNames": {
+					"descriptions": ["**Gets the names of the options that are set**\n\n```method : public : GetNames() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetTemperature": {
+					"descriptions": ["**Gets the temperature**\n\n```method : public : GetTemperature() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"Has": {
+					"descriptions": ["**Says whether an option is set**\n\n```method : public : Has(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
+				},
+				"HasLenient": {
+					"descriptions": ["**Says whether SetLenient was called**\n\n```method : public : HasLenient() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsEmpty": {
+					"descriptions": ["**Says whether no option is set**\n\n```method : public : IsEmpty() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsLenient": {
+					"descriptions": ["**Says whether unsupported options are left out**\n\n```method : public : IsLenient() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor: nothing set**\n\n```New()```\n\n"]
+				},
+				"Problem": {
+					"descriptions": ["**Says what is wrong with the options**\n\n```method : public : Problem() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Set": {
+					"descriptions": ["**Sets a member of the request that has no setter of its own, by the provider's name for it. A model merges it deeply into the request body. It is the option \"set:<name>\"; a model that supports \"set\" takes every one.**\n\n```method : public : Set(name:String, value:JsonElement) ~ AiOptions```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: AiOptions"]
+				},
+				"SetCandidateCount": {
+					"descriptions": ["**Asks for more than one answer (AiReply->GetCandidates)**\n\n```method : public : SetCandidateCount(count:Int) ~ AiOptions```\n\n\n\ncount: Int\n\nreturn: AiOptions"]
+				},
+				"SetEffort": {
+					"descriptions": ["**Sets how hard a reasoning model works**\n\n```method : public : SetEffort(effort:String) ~ AiOptions```\n\n\n\neffort: String\n\nreturn: AiOptions"]
+				},
+				"SetFrequencyPenalty": {
+					"descriptions": ["**Sets the penalty on tokens by how often they have been written**\n\n```method : public : SetFrequencyPenalty(penalty:Float) ~ AiOptions```\n\n\n\npenalty: Float\n\nreturn: AiOptions"]
+				},
+				"SetLenient": {
+					"descriptions": ["**Leaves out what a model does not support in place of failing the call. Options that are not told either way take the model's choice; a request's own SetLenient(false) wins over a model's true.**\n\n```method : public : SetLenient(lenient:Bool) ~ AiOptions```\n\n\n\nlenient: Bool\n\nreturn: AiOptions"]
+				},
+				"SetLogprobs": {
+					"descriptions": ["**Asks for the log probability of each token**\n\n```method : public : SetLogprobs(top:Int) ~ AiOptions```\n\n\n\ntop: Int\n\nreturn: AiOptions"]
+				},
+				"SetMaxTokens": {
+					"descriptions": ["**Sets the most tokens the reply may use**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ AiOptions```\n\n\n\nmax_tokens: Int\n\nreturn: AiOptions"]
+				},
+				"SetParallelToolCalls": {
+					"descriptions": ["**Says whether the model may call several tools at once**\n\n```method : public : SetParallelToolCalls(parallel:Bool) ~ AiOptions```\n\n\n\nparallel: Bool\n\nreturn: AiOptions"]
+				},
+				"SetPresencePenalty": {
+					"descriptions": ["**Sets the penalty on tokens that have been written at all**\n\n```method : public : SetPresencePenalty(penalty:Float) ~ AiOptions```\n\n\n\npenalty: Float\n\nreturn: AiOptions"]
+				},
+				"SetSchema": {
+					"descriptions": ["**Asks for an answer that is JSON fitting a schema, by the provider's own means**\n\n```method : public : SetSchema(name:String, schema:JsonElement) ~ AiOptions```\n\n\n\nname: String\n\nschema: JsonElement\n\nreturn: AiOptions"]
+				},
+				"SetSeed": {
+					"descriptions": ["**Sets the seed of the sampling**\n\n```method : public : SetSeed(seed:Int) ~ AiOptions```\n\n\n\nseed: Int\n\nreturn: AiOptions"]
+				},
+				"SetServiceTier": {
+					"descriptions": ["**Sets the provider's service tier**\n\n```method : public : SetServiceTier(tier:String) ~ AiOptions```\n\n\n\ntier: String\n\nreturn: AiOptions"]
+				},
+				"SetStop": {
+					"descriptions": ["**Sets the strings at which the model stops writing**\n\n```method : public : SetStop(stop:String[]) ~ AiOptions```\n\n\n\nstop: String[]\n\nreturn: AiOptions"]
+				},
+				"SetTemperature": {
+					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ AiOptions```\n\n\n\ntemperature: Float\n\nreturn: AiOptions"]
+				},
+				"SetThinking": {
+					"descriptions": ["**Turns a model's thinking on or off**\n\n```method : public : SetThinking(thinking:Bool) ~ AiOptions```\n\n\n\nthinking: Bool\n\nreturn: AiOptions"]
+				},
+				"SetThinkingBudget": {
+					"descriptions": ["**Sets the most tokens a model may spend on thinking**\n\n```method : public : SetThinkingBudget(tokens:Int) ~ AiOptions```\n\n\n\ntokens: Int\n\nreturn: AiOptions"]
+				},
+				"SetToolChoice": {
+					"descriptions": ["**Sets how the model chooses among the tools**\n\n```method : public : SetToolChoice(choice:AiOptions-&gt;ToolChoice) ~ AiOptions```\n\n\n\nchoice: AiOptions-&gt;ToolChoice\n\nreturn: AiOptions", "**Makes the model call this tool**\n\n```method : public : SetToolChoice(name:String) ~ AiOptions```\n\n\n\nname: String\n\nreturn: AiOptions"]
+				},
+				"SetTopK": {
+					"descriptions": ["**Sets how many of the likeliest tokens are sampled from**\n\n```method : public : SetTopK(top_k:Int) ~ AiOptions```\n\n\n\ntop_k: Int\n\nreturn: AiOptions"]
+				},
+				"SetTopP": {
+					"descriptions": ["**Sets nucleus sampling**\n\n```method : public : SetTopP(top_p:Float) ~ AiOptions```\n\n\n\ntop_p: Float\n\nreturn: AiOptions"]
+				},
+				"SetVerbosity": {
+					"descriptions": ["**Sets how long the answer is to be**\n\n```method : public : SetVerbosity(verbosity:String) ~ AiOptions```\n\n\n\nverbosity: String\n\nreturn: AiOptions"]
+				}
+			}
+		},
+		"API.AI.AiPart": {
+			"description": "One piece of a message or of a reply that is more than plain text: text, an image, audio, a document, a reference to a file the provider holds, a tool call, the result of a tool (which may hold media), or a model's thinking with the signature the provider gave it. A part is made by one of the functions below; Problem() says what is wrong with one, and a call that holds a part with a problem is not sent.",
+			"functions": {
+				"AddPart": {
+					"descriptions": ["**Adds an image, audio, document, file or text part to a tool result**\n\n```method : public : AddPart(part:AiPart) ~ AiPart```\n\n\n\npart: AiPart\n\nreturn: AiPart"]
+				},
+				"Audio": {
+					"descriptions": ["**A piece of audio given as its bytes**\n\n```function : Audio(media_type:String, data:Byte[]) ~ AiPart```\n\n\n\nmedia_type: String\n\ndata: Byte[]\n\nreturn: AiPart"]
+				},
+				"Document": {
+					"descriptions": ["**A document given as its bytes**\n\n```function : Document(media_type:String, data:Byte[]) ~ AiPart```\n\n\n\nmedia_type: String\n\ndata: Byte[]\n\nreturn: AiPart"]
+				},
+				"DocumentUrl": {
+					"descriptions": ["**A document the provider fetches**\n\n```function : DocumentUrl(url:String) ~ AiPart```\n\n\n\nurl: String\n\nreturn: AiPart"]
+				},
+				"FileRef": {
+					"descriptions": ["**A file already uploaded to the provider**\n\n```function : FileRef(file_id:String, media_type:String) ~ AiPart```\n\n\n\nfile_id: String\n\nmedia_type: String\n\nreturn: AiPart"]
+				},
+				"GetCall": {
+					"descriptions": ["**Gets the call of a tool call part**\n\n```method : public : GetCall() ~ AiToolCall```\n\n\n\nreturn: AiToolCall"]
+				},
+				"GetCallId": {
+					"descriptions": ["**Gets the id of the call a tool result answers**\n\n```method : public : GetCallId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetData": {
+					"descriptions": ["**Gets the bytes of a part that was given them**\n\n```method : public : GetData() ~ Byte[]```\n\n\n\nreturn: Byte[]"]
+				},
+				"GetFileId": {
+					"descriptions": ["**Gets the id of an uploaded file**\n\n```method : public : GetFileId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetKind": {
+					"descriptions": ["**Gets what the part holds**\n\n```method : public : GetKind() ~ AiPart-&gt;Kind```\n\n\n\nreturn: AiPart-&gt;Kind"]
+				},
+				"GetKindName": {
+					"descriptions": ["**Gets the kind as text**\n\n```method : public : GetKindName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetMediaType": {
+					"descriptions": ["**Gets the media type**\n\n```method : public : GetMediaType() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetParts": {
+					"descriptions": ["**Gets the media of a tool result**\n\n```method : public : GetParts() ~ Vector&lt;AiPart&gt;```\n\n\n\nreturn: Vector&lt;AiPart&gt;"]
+				},
+				"GetSignature": {
+					"descriptions": ["**Gets the signature of a thinking part**\n\n```method : public : GetSignature() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetText": {
+					"descriptions": ["**Gets the text: of a text part, of a thinking part, or a tool's result**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetTitle": {
+					"descriptions": ["**Gets the title**\n\n```method : public : GetTitle() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetToolName": {
+					"descriptions": ["**Gets the name of the tool a tool result is from**\n\n```method : public : GetToolName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetUrl": {
+					"descriptions": ["**Gets the address of a part the provider fetches**\n\n```method : public : GetUrl() ~ String```\n\n\n\nreturn: String"]
+				},
+				"HostedCall": {
+					"descriptions": ["**A call of a tool the provider runs itself (AiHostedTool), as one part of a reply. The program does not answer it: it is not among AiReply->GetToolCalls(). Its result, when the provider gives it, is a tool result part.**\n\n```function : HostedCall(call:AiToolCall) ~ AiPart```\n\n\n\ncall: AiToolCall\n\nreturn: AiPart"]
+				},
+				"Image": {
+					"descriptions": ["**An image given as its bytes**\n\n```function : Image(media_type:String, data:Byte[]) ~ AiPart```\n\n\n\nmedia_type: String\n\ndata: Byte[]\n\nreturn: AiPart"]
+				},
+				"ImageUrl": {
+					"descriptions": ["**An image the provider fetches**\n\n```function : ImageUrl(url:String) ~ AiPart```\n\n\n\nurl: String\n\nreturn: AiPart"]
+				},
+				"IsError": {
+					"descriptions": ["**Says whether a tool result reports a failure**\n\n```method : public : IsError() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Print": {
+					"descriptions": ["**Prints the text of a text part, with no line end; other parts print nothing. It is for showing a stream as it arrives (see AiStream).**\n\n```method : public : Print() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"Problem": {
+					"descriptions": ["**Says what is wrong with the part**\n\n```method : public : Problem() ~ String```\n\n\n\nreturn: String"]
+				},
+				"SetTitle": {
+					"descriptions": ["**Names a document, or gives the title of a text to embed**\n\n```method : public : SetTitle(title:String) ~ AiPart```\n\n\n\ntitle: String\n\nreturn: AiPart"]
+				},
+				"Text": {
+					"descriptions": ["**A part of text**\n\n```function : Text(text:String) ~ AiPart```\n\n\n\ntext: String\n\nreturn: AiPart"]
+				},
+				"Thinking": {
+					"descriptions": ["**A model's thinking**\n\n```function : Thinking(text:String, signature:String) ~ AiPart```\n\n\n\ntext: String\n\nsignature: String\n\nreturn: AiPart"]
+				},
+				"ToolCall": {
+					"descriptions": ["**A call of one of the program's tools, as one part of a reply, which says where among the other parts the model made it. It is among AiReply->GetToolCalls(), and the program answers it.**\n\n```function : ToolCall(call:AiToolCall) ~ AiPart```\n\n\n\ncall: AiToolCall\n\nreturn: AiPart"]
+				},
+				"ToolResult": {
+					"descriptions": ["**The result of a tool call, to hand to AiConversation->AddToolResult or AiChat->AddToolResult. Add images, audio or documents to it with AddPart. On a reply it is the result of a hosted call.**\n\n```function : ToolResult(call_id:String, tool_name:String, content:String, is_error:Bool) ~ AiPart```\n\n\n\ncall_id: String\n\ntool_name: String\n\ncontent: String\n\nis_error: Bool\n\nreturn: AiPart"]
 				}
 			}
 		},
 		"API.AI.AiReply": {
-			"description": "What a model sent back: text, tool calls, and why it stopped; or, for a call that failed, why (IsOk, GetError, GetKind and the rest of AiStatus). An answer the provider withheld (a refusal, a content filter) is a failure of kind REFUSED whose stop reason is \"filtered\"; what text came with it can still be read.",
+			"description": "What a model sent back: text, tool calls (or, in order and with what else there is, GetParts), and why it stopped; or, for a call that failed, why (IsOk, GetError, GetKind and the rest of AiStatus). An answer the provider withheld (a refusal, a content filter) is a failure of kind REFUSED whose stop reason is \"filtered\"; what text came with it can still be read.",
 			"functions": {
+				"AddCandidate": {
+					"descriptions": ["**Adds another answer to the same request (AiOptions->SetCandidateCount). The reply itself is the first answer; a candidate holds no candidates of its own.**\n\n```method : public : AddCandidate(candidate:AiReply) ~ Bool```\n\n\n\ncandidate: AiReply\n\nreturn: Bool"]
+				},
+				"AddCitation": {
+					"descriptions": ["**Adds a source the reply cites**\n\n```method : public : AddCitation(citation:AiCitation) ~ AiReply```\n\n\n\ncitation: AiCitation\n\nreturn: AiReply"]
+				},
+				"AddLogprob": {
+					"descriptions": ["**Adds the log probability of the next token of the text**\n\n```method : public : AddLogprob(logprob:AiLogprob) ~ AiReply```\n\n\n\nlogprob: AiLogprob\n\nreturn: AiReply"]
+				},
+				"AddPart": {
+					"descriptions": ["**Adds one part to the reply's content, after what it holds. A text part adds to GetText() and a tool call part to GetToolCalls(); a call the reply already holds (the same object, or the same id) is not added again. A model that has the content in the provider's order makes its reply with no text and no calls, and adds every part.**\n\n```method : public : AddPart(part:AiPart) ~ AiReply```\n\n\n\npart: AiPart\n\nreturn: AiReply"]
+				},
 				"Ask": {
 					"descriptions": ["**A reply that asks for one tool call**\n\n```function : Ask(id:String, name:String, arguments:String) ~ AiReply```\n\n\n\nid: String\n\nname: String\n\narguments: String\n\nreturn: AiReply"]
 				},
@@ -250,6 +754,21 @@
 				},
 				"Failed": {
 					"descriptions": ["**The reply of a call that failed: no text, no tool calls and the stop reason \"error\"**\n\n```function : Failed(kind:AiStatus-&gt;Kind, error:String) ~ AiReply```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String\n\nreturn: AiReply"]
+				},
+				"GetCacheReadTokens": {
+					"descriptions": ["**Gets the input tokens read from the provider's cache**\n\n```method : public : GetCacheReadTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetCacheWriteTokens": {
+					"descriptions": ["**Gets the input tokens written to the provider's cache**\n\n```method : public : GetCacheWriteTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetCandidates": {
+					"descriptions": ["**Gets the other answers to the request**\n\n```method : public : GetCandidates() ~ Vector&lt;AiReply&gt;```\n\n\n\nreturn: Vector&lt;AiReply&gt;"]
+				},
+				"GetCitations": {
+					"descriptions": ["**Gets the sources the reply cites**\n\n```method : public : GetCitations() ~ Vector&lt;AiCitation&gt;```\n\n\n\nreturn: Vector&lt;AiCitation&gt;"]
+				},
+				"GetDropped": {
+					"descriptions": ["**Gets the options that were left out of the request because the model does not support them and the options said SetLenient(true)**\n\n```method : public : GetDropped() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
 				},
 				"GetElapsedMs": {
 					"descriptions": ["**Gets how long the call took, as AiModel->Generate measured it**\n\n```method : public : GetElapsedMs() ~ Int```\n\n\n\nreturn: Int"]
@@ -266,14 +785,29 @@
 				"GetInputTokens": {
 					"descriptions": ["**Gets the tokens read**\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
 				},
+				"GetLogprobs": {
+					"descriptions": ["**Gets the log probabilities of the text's tokens**\n\n```method : public : GetLogprobs() ~ Vector&lt;AiLogprob&gt;```\n\n\n\nreturn: Vector&lt;AiLogprob&gt;"]
+				},
+				"GetMedia": {
+					"descriptions": ["**Gets the images, audio, documents and files the model wrote**\n\n```method : public : GetMedia() ~ Vector&lt;AiPart&gt;```\n\n\n\nreturn: Vector&lt;AiPart&gt;"]
+				},
 				"GetModel": {
 					"descriptions": ["**Gets the model that answered, as the provider names it in the reply: often a dated version of the one that was asked for**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetOutputTokens": {
 					"descriptions": ["**Gets the tokens written**\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]
 				},
+				"GetParts": {
+					"descriptions": ["**Gets the reply's content in order: text, the calls of the program's tools, and, where the model gives them, thinking, media, and the calls and results of tools the provider ran**\n\n```method : public : GetParts() ~ Vector&lt;AiPart&gt;```\n\n\n\nreturn: Vector&lt;AiPart&gt;"]
+				},
 				"GetRaw": {
 					"descriptions": ["**Gets the provider's own form of the reply**\n\n```method : public : GetRaw() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"GetRawStopReason": {
+					"descriptions": ["**Gets the stop reason as the provider wrote it**\n\n```method : public : GetRawStopReason() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetReasoningTokens": {
+					"descriptions": ["**Gets the output tokens spent on thinking**\n\n```method : public : GetReasoningTokens() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetRequestBody": {
 					"descriptions": ["**Gets the request as it went over the wire. It is kept only for a call that is recorded: the model has a log (AiModel->SetLog) or an agent with one made the call. No header is part of it.**\n\n```method : public : GetRequestBody() ~ String```\n\n\n\nreturn: String"]
@@ -288,10 +822,13 @@
 					"descriptions": ["**Gets the stop reason, in one vocabulary for every provider**\n\n```method : public : GetStopReason() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetText": {
-					"descriptions": ["**Gets the text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Gets the text: that of the text parts, in order**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetThinking": {
+					"descriptions": ["**Gets what the model thought, from the thinking parts**\n\n```method : public : GetThinking() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetToolCalls": {
-					"descriptions": ["**Gets the tool calls**\n\n```method : public : GetToolCalls() ~ Vector&lt;AiToolCall&gt;```\n\n\n\nreturn: Vector&lt;AiToolCall&gt;"]
+					"descriptions": ["**Gets the calls of the program's own tools, which it has to answer. A call of a tool the provider ran is not among them: it is a HOSTED_CALL part.**\n\n```method : public : GetToolCalls() ~ Vector&lt;AiToolCall&gt;```\n\n\n\nreturn: Vector&lt;AiToolCall&gt;"]
 				},
 				"HasToolCalls": {
 					"descriptions": ["**Says whether the model asked for tools**\n\n```method : public : HasToolCalls() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -305,8 +842,14 @@
 				"SetRaw": {
 					"descriptions": ["**The provider's own form of the reply, kept so a model can send it back exactly (Gemini needs its thought signatures returned)**\n\n```method : public : SetRaw(raw:JsonElement) ~ Nil```\n\n\n\nraw: JsonElement\n\nreturn: Nil"]
 				},
+				"SetRawStopReason": {
+					"descriptions": ["**Keeps the stop reason in the provider's own word, beside GetStopReason's**\n\n```method : public : SetRawStopReason(raw_stop:String) ~ AiReply```\n\n\n\nraw_stop: String\n\nreturn: AiReply"]
+				},
 				"SetServed": {
 					"descriptions": ["**Says which model answered. A model written outside this library may call it on the reply it returns.**\n\n```method : public : SetServed(model:String, id:String, fingerprint:String) ~ Nil```\n\n\n\nmodel: String\n\nid: String\n\nfingerprint: String\n\nreturn: Nil"]
+				},
+				"SetTokenDetails": {
+					"descriptions": ["**Says what part of the usage was cached or spent on reasoning**\n\n```method : public : SetTokenDetails(cache_read:Int, cache_write:Int, reasoning:Int) ~ AiReply```\n\n\n\ncache_read: Int\n\ncache_write: Int\n\nreasoning: Int\n\nreturn: AiReply"]
 				},
 				"SetWire": {
 					"descriptions": ["**Says what went over the wire. A model written outside this library may call it on the reply it returns.**\n\n```method : public : SetWire(endpoint:String, model:String, request:String, response:String) ~ Nil```\n\n\n\nendpoint: String\n\nmodel: String\n\nrequest: String\n\nresponse: String\n\nreturn: Nil"]
@@ -314,19 +857,91 @@
 			}
 		},
 		"API.AI.AiRequest": {
-			"description": "What one call asks a model: the conversation so far and the tools it may call",
+			"description": "What one call asks a model: the conversation so far and the tools it may call, and, when they are set, options for this call, tools the provider runs, the state the provider keeps for the program, or a plain completion in place of a conversation. What a model does not support makes the call fail with kind UNSUPPORTED (see AiModel->Supports); SetLenient leaves out options only, never these.",
 			"functions": {
+				"AddHostedTool": {
+					"descriptions": ["**Offers the model a tool the provider runs**\n\n```method : public : AddHostedTool(tool:AiHostedTool) ~ AiRequest```\n\n\n\ntool: AiHostedTool\n\nreturn: AiRequest"]
+				},
 				"AddTool": {
 					"descriptions": ["**Offers the model a tool. A vector of a derived class (API.Agent's AgentTool) is not a vector of AiToolSpec, so tools are added one at a time.**\n\n```method : public : AddTool(tool:AiToolSpec) ~ AiRequest```\n\n\n\ntool: AiToolSpec\n\nreturn: AiRequest"]
+				},
+				"Completion": {
+					"descriptions": ["**A request to continue a text, with no conversation and no tools. It is sent only by a model that supports \"completion\". A system prompt may still be set on its conversation.**\n\n```function : Completion(prompt:String) ~ AiRequest```\n\n\n\nprompt: String\n\nreturn: AiRequest"]
+				},
+				"GetCachedContent": {
+					"descriptions": ["**Gets the name of the cached content**\n\n```method : public : GetCachedContent() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetConversation": {
 					"descriptions": ["**Gets the conversation**\n\n```method : public : GetConversation() ~ AiConversation```\n\n\n\nreturn: AiConversation"]
 				},
+				"GetConversationId": {
+					"descriptions": ["**Gets the id of the provider's conversation**\n\n```method : public : GetConversationId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetHostedTools": {
+					"descriptions": ["**Gets the tools the provider runs**\n\n```method : public : GetHostedTools() ~ Vector&lt;AiHostedTool&gt;```\n\n\n\nreturn: Vector&lt;AiHostedTool&gt;"]
+				},
+				"GetOptions": {
+					"descriptions": ["**Gets the options of this request alone, which are used in place of the model's**\n\n```method : public : GetOptions() ~ AiOptions```\n\n\n\nreturn: AiOptions"]
+				},
+				"GetPreviousReplyId": {
+					"descriptions": ["**Gets the id of the reply this continues from**\n\n```method : public : GetPreviousReplyId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetPrompt": {
+					"descriptions": ["**Gets the text a completion continues**\n\n```method : public : GetPrompt() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSuffix": {
+					"descriptions": ["**Gets the text that is to follow**\n\n```method : public : GetSuffix() ~ String```\n\n\n\nreturn: String"]
+				},
 				"GetTools": {
 					"descriptions": ["**Gets the tools offered**\n\n```method : public : GetTools() ~ Vector&lt;AiToolSpec&gt;```\n\n\n\nreturn: Vector&lt;AiToolSpec&gt;"]
 				},
+				"HasBackground": {
+					"descriptions": ["**Says whether SetBackground was called**\n\n```method : public : HasBackground() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"HasStore": {
+					"descriptions": ["**Says whether SetStore was called**\n\n```method : public : HasStore() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsBackground": {
+					"descriptions": ["**Gets what SetBackground was given**\n\n```method : public : IsBackground() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsCompletion": {
+					"descriptions": ["**Says whether this is a completion**\n\n```method : public : IsCompletion() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsRaw": {
+					"descriptions": ["**Says whether the prompt goes as it is**\n\n```method : public : IsRaw() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsStore": {
+					"descriptions": ["**Gets what SetStore was given**\n\n```method : public : IsStore() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(conversation:AiConversation)```\n\n\n\nconversation: AiConversation", "**Constructor for one user message**\n\n```New(prompt:String)```\n\n\n\nprompt: String"]
+				},
+				"Problem": {
+					"descriptions": ["**Says what is wrong with what the request adds to a plain conversation and its tools: an option no model takes, a part with no bytes, a hosted tool with no address. Generate asks and sends nothing when there is something.**\n\n```method : public : Problem() ~ String```\n\n\n\nreturn: String"]
+				},
+				"SetBackground": {
+					"descriptions": ["**Says whether the provider is to work on the request after it has answered the call. Sent only by a model that supports \"background\".**\n\n```method : public : SetBackground(background:Bool) ~ AiRequest```\n\n\n\nbackground: Bool\n\nreturn: AiRequest"]
+				},
+				"SetCachedContent": {
+					"descriptions": ["**Names content the provider has cached. Sent only by a model that supports \"cached_content\".**\n\n```method : public : SetCachedContent(name:String) ~ AiRequest```\n\n\n\nname: String\n\nreturn: AiRequest"]
+				},
+				"SetConversationId": {
+					"descriptions": ["**Names a conversation the provider keeps. Sent only by a model that supports \"conversation_id\".**\n\n```method : public : SetConversationId(id:String) ~ AiRequest```\n\n\n\nid: String\n\nreturn: AiRequest"]
+				},
+				"SetOptions": {
+					"descriptions": ["**Sets the options of this request**\n\n```method : public : SetOptions(options:AiOptions) ~ AiRequest```\n\n\n\noptions: AiOptions\n\nreturn: AiRequest"]
+				},
+				"SetPreviousReplyId": {
+					"descriptions": ["**Continues from a reply the provider kept, by its id (AiReply->GetId). It is sent only by a model that supports \"previous_reply_id\".**\n\n```method : public : SetPreviousReplyId(id:String) ~ AiRequest```\n\n\n\nid: String\n\nreturn: AiRequest"]
+				},
+				"SetRaw": {
+					"descriptions": ["**Sends a completion's prompt as it is, with no template of the model's around it**\n\n```method : public : SetRaw(raw:Bool) ~ AiRequest```\n\n\n\nraw: Bool\n\nreturn: AiRequest"]
+				},
+				"SetStore": {
+					"descriptions": ["**Says whether the provider is to keep the request and the reply. Sent only by a model that supports \"store\"; when it is not set, the provider does as it does by default.**\n\n```method : public : SetStore(store:Bool) ~ AiRequest```\n\n\n\nstore: Bool\n\nreturn: AiRequest"]
+				},
+				"SetSuffix": {
+					"descriptions": ["**Sets the text that is to follow what a completion writes (filling in the middle)**\n\n```method : public : SetSuffix(suffix:String) ~ AiRequest```\n\n\n\nsuffix: String\n\nreturn: AiRequest"]
 				}
 			}
 		},
@@ -373,6 +988,23 @@
 				}
 			}
 		},
+		"API.AI.AiStream": {
+			"description": "A reply a piece at a time: its parts in order (AiReply->GetParts), the text cut into pieces, so pieces of text, the model's thinking, tool calls and so on, each an AiPart. AiModel->Stream gives one. The call is made as Generate makes it, so it is checked, recorded and replayed alike, and GetReply() is the whole reply.\n\nThe models of this library do not stream yet: ScriptedModel does, and hands out a reply that it has in full. A stream from a model without \"stream\" support has no pieces, and its reply says so.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Stops the stream: no more pieces are given**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetReply": {
+					"descriptions": ["**Gets the whole reply**\n\n```method : public : GetReply() ~ AiReply```\n\n\n\nreturn: AiReply"]
+				},
+				"HasNext": {
+					"descriptions": ["**Says whether there is another piece**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Next": {
+					"descriptions": ["**Gets the next piece**\n\n```method : public : Next() ~ AiPart```\n\n\n\nreturn: AiPart"]
+				}
+			}
+		},
 		"API.AI.AiToolCall": {
 			"description": "A tool call the model made",
 			"functions": {
@@ -402,14 +1034,32 @@
 				"GetDescription": {
 					"descriptions": ["**Gets the description**\n\n```method : public : GetDescription() ~ String```\n\n\n\nreturn: String"]
 				},
+				"GetGrammar": {
+					"descriptions": ["**Gets the grammar**\n\n```method : public : GetGrammar() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetGrammarSyntax": {
+					"descriptions": ["**Gets the grammar's language**\n\n```method : public : GetGrammarSyntax() ~ String```\n\n\n\nreturn: String"]
+				},
 				"GetName": {
 					"descriptions": ["**Gets the name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetSchema": {
 					"descriptions": ["**Gets the argument schema**\n\n```method : public : GetSchema() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
+				"HasStrict": {
+					"descriptions": ["**Says whether SetStrict was called**\n\n```method : public : HasStrict() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsStrict": {
+					"descriptions": ["**Says whether the tool is strict**\n\n```method : public : IsStrict() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(name:String, description:String, schema:JsonElement)```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement"]
+				},
+				"SetGrammar": {
+					"descriptions": ["**Makes the tool take text that fits a grammar in place of JSON arguments. It is sent only by a model that supports \"grammar_tools\".**\n\n```method : public : SetGrammar(syntax:String, definition:String) ~ AiToolSpec```\n\n\n\nsyntax: String\n\ndefinition: String\n\nreturn: AiToolSpec"]
+				},
+				"SetStrict": {
+					"descriptions": ["**Asks the provider to hold the model's arguments to the schema exactly, or not to: a provider may do either for a tool that does not say. Told either way, it is sent only by a model that supports \"strict_tools\".**\n\n```method : public : SetStrict(strict:Bool) ~ AiToolSpec```\n\n\n\nstrict: Bool\n\nreturn: AiToolSpec"]
 				}
 			}
 		},
@@ -420,7 +1070,7 @@
 					"descriptions": ["**Builds an assistant message of text and tool_use blocks**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
 				},
 				"BuildBody": {
-					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server. It holds the options the model takes (Supports); what it does not take is not in it, and Generate fails a call that asks for that.**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
 				},
 				"Exchange": {
 					"descriptions": ["**Sends the request and reads the answer**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
@@ -461,7 +1111,7 @@
 					"descriptions": ["**Builds a model turn. Parts kept from a Gemini reply are sent back unchanged, else text and function calls are rebuilt**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
 				},
 				"BuildBody": {
-					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server. It holds the options the model takes (Supports); what it does not take is not in it, and Generate fails a call that asks for that.**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
 				},
 				"Clean": {
 					"descriptions": ["**Trims a schema to the keywords Gemini accepts, descending into properties, items and anyOf. A oneOf becomes anyOf, a const becomes a one-value enum and unknown keywords such as additionalProperties are dropped**\n\n```function : Clean(schema:JsonElement) ~ JsonElement```\n\n\n\nschema: JsonElement\n\nreturn: JsonElement"]
@@ -514,7 +1164,7 @@
 					"descriptions": ["**Builds an assistant message, with the tool calls as functions whose arguments are objects**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
 				},
 				"BuildBody": {
-					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server. It holds the options the model takes (Supports); what it does not take is not in it, and Generate fails a call that asks for that.**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
 				},
 				"Exchange": {
 					"descriptions": ["**Sends the request and reads the answer. A key is sent as a bearer token when there is one: the endpoint's, or OLLAMA_API_KEY for Ollama Cloud (https://ollama.com) alone.**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
@@ -549,7 +1199,7 @@
 					"descriptions": ["**Builds an assistant message, with the tool calls as function calls whose arguments are JSON text**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
 				},
 				"BuildBody": {
-					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server. It holds the options the model takes (Supports); what it does not take is not in it, and Generate fails a call that asks for that.**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
 				},
 				"Exchange": {
 					"descriptions": ["**Sends the request and reads the answer**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
@@ -669,6 +1319,9 @@
 				"Authenticated": {
 					"descriptions": ["**Says whether a request with no key is authenticated by the program's own headers. At the provider's own address only a header that carries its authentication counts; at another address, a gateway's, any header that is a credential does (X-Auth-Token and the like).**\n\n```function : Authenticated(endpoint:AiEndpoint, home:String) ~ Bool```\n\n\n\nendpoint: AiEndpoint\n\nhome: String\n\nreturn: Bool"]
 				},
+				"Bare": {
+					"descriptions": ["**A key as it is sent: without the blanks and line ends around it, which the HTTP clients would not take in a header**\n\n```function : Bare(key:String) ~ String```\n\n\n\nkey: String\n\nreturn: String"]
+				},
 				"Body": {
 					"descriptions": ["**Reads a response body as a JSON object**\n\n```function : Body(text:String) ~ AiOutcome```\n\n\n\ntext: String\n\nreturn: AiOutcome"]
 				},
@@ -710,6 +1363,9 @@
 				},
 				"GetLastConversation": {
 					"descriptions": ["**Gets the conversation as it was the last time the model was asked (the live object, so it keeps growing)**\n\n```method : public : GetLastConversation() ~ AiConversation```\n\n\n\nreturn: AiConversation"]
+				},
+				"GetLastRequest": {
+					"descriptions": ["**Gets the request the model was last asked, with the options in effect**\n\n```method : public : GetLastRequest() ~ AiRequest```\n\n\n\nreturn: AiRequest"]
 				},
 				"GetName": {
 					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
@@ -753,8 +1409,14 @@
 				"Sent": {
 					"descriptions": ["**Says what the transport saw**\n\n```method : public : Sent(http_status:Int, attempts:Int) ~ AiOutcome```\n\n\n\nhttp_status: Int\n\nattempts: Int\n\nreturn: AiOutcome"]
 				},
+				"SetChunkSize": {
+					"descriptions": ["**Says how a stream hands out the text of a reply**\n\n```method : public : SetChunkSize(characters:Int) ~ ScriptedModel```\n\n\n\ncharacters: Int\n\nreturn: ScriptedModel"]
+				},
 				"SetDelayMs": {
 					"descriptions": ["**Makes every call take this long before it answers, to test cancellation and deadlines. The wait is in short slices, and ends early with a TIMEOUT failure when a deadline set with SetDeadlineMs passes.**\n\n```method : public : SetDelayMs(millis:Int) ~ ScriptedModel```\n\n\n\nmillis: Int\n\nreturn: ScriptedModel"]
+				},
+				"SetUnsupported": {
+					"descriptions": ["**A script takes every option, part and hosted tool, so a test can look at what a request carried. This makes it refuse one, as a model without it does, to test what a program does then.**\n\n```method : public : SetUnsupported(field:String) ~ ScriptedModel```\n\n\n\nfield: String\n\nreturn: ScriptedModel"]
 				},
 				"Shown": {
 					"descriptions": ["**An address as a model's settings and an error show it: without the user and password before the host and without the value of a parameter that holds a secret (token, key, signature and the like), see Web.HTTP.WebCommon->MaskedUrl. An address that holds none is written as it is.**\n\n```function : Shown(url:String) ~ String```\n\n\n\nurl: String\n\nreturn: String"]
@@ -30470,7 +31132,37 @@
 		}
 	},
 	"class-bundle-names": {
+		"AiChat": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiCitation": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"AiConversation": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiEmbedRequest": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiEmbedder": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiEmbeddings": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -30482,7 +31174,19 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"AiHostedTool": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"AiLog": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiLogprob": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -30495,6 +31199,18 @@
 			}
 		],
 		"AiModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiOptions": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiPart": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -30519,6 +31235,12 @@
 			}
 		],
 		"AiStatus": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiStream": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -35530,6 +36252,64 @@
 		]
 	},
 	"enum-details": {
+		"API.AI.AiEmbedRequest#Task": {
+			"name": "Task",
+			"bundle": "API.AI",
+			"class": "API.AI.AiEmbedRequest",
+			"kind": "enum",
+			"description": "What the vectors are for, which some models ask",
+			"items": [
+				{ "name": "NONE", "value": "0", "description": "" },
+				{ "name": "DOCUMENT", "value": "1", "description": "" },
+				{ "name": "QUERY", "value": "2", "description": "" }
+			]
+		},
+		"API.AI.AiHostedTool#Kind": {
+			"name": "Kind",
+			"bundle": "API.AI",
+			"class": "API.AI.AiHostedTool",
+			"kind": "enum",
+			"description": "What the provider is asked to do",
+			"items": [
+				{ "name": "WEB_SEARCH", "value": "0", "description": "" },
+				{ "name": "URL_CONTEXT", "value": "1", "description": "" },
+				{ "name": "CODE_EXECUTION", "value": "2", "description": "" },
+				{ "name": "FILE_SEARCH", "value": "3", "description": "" },
+				{ "name": "COMPUTER_USE", "value": "4", "description": "" },
+				{ "name": "MAPS", "value": "5", "description": "" },
+				{ "name": "MCP_SERVER", "value": "6", "description": "" }
+			]
+		},
+		"API.AI.AiOptions#ToolChoice": {
+			"name": "ToolChoice",
+			"bundle": "API.AI",
+			"class": "API.AI.AiOptions",
+			"kind": "enum",
+			"description": "How the model is to choose among the tools: AUTO as it sees fit, NONE none of them, REQUIRED at least one. To name the one it must call, use SetToolChoice(name).",
+			"items": [
+				{ "name": "AUTO", "value": "0", "description": "" },
+				{ "name": "NONE", "value": "1", "description": "" },
+				{ "name": "REQUIRED", "value": "2", "description": "" }
+			]
+		},
+		"API.AI.AiPart#Kind": {
+			"name": "Kind",
+			"bundle": "API.AI",
+			"class": "API.AI.AiPart",
+			"kind": "enum",
+			"description": "What a part holds",
+			"items": [
+				{ "name": "TEXT", "value": "0", "description": "" },
+				{ "name": "IMAGE", "value": "1", "description": "" },
+				{ "name": "AUDIO", "value": "2", "description": "" },
+				{ "name": "DOCUMENT", "value": "3", "description": "" },
+				{ "name": "FILE", "value": "4", "description": "" },
+				{ "name": "TOOL_CALL", "value": "5", "description": "" },
+				{ "name": "TOOL_RESULT", "value": "6", "description": "" },
+				{ "name": "THINKING", "value": "7", "description": "" },
+				{ "name": "HOSTED_CALL", "value": "8", "description": "" }
+			]
+		},
 		"API.AI.AiStatus#Kind": {
 			"name": "Kind",
 			"bundle": "API.AI",
@@ -37922,10 +38702,14 @@
 		"AddPath": ["System.AI.ProbOutcome"],
 		"AddResult": ["API.Agent.AgentStep"],
 		"AddStep": ["API.Agent.AgentResult"],
+		"Adopt": ["API.AI.AiRequest"],
 		"AnnotationTable": ["API.OpenAI.Responses.ResponseStream"],
 		"Answer": ["API.AI.AiLog"],
+		"AnswerEmbed": ["API.AI.AiLog"],
 		"Append": ["API.AI.AiLog"],
 		"Ask": ["API.AI.AiLog"],
+		"AskEmbed": ["API.AI.AiLog"],
+		"Asks": ["API.AI.AiLog"],
 		"Beside": ["API.LocalModels.ModelStore"],
 		"Beyond": ["System.AI.ProbTrace"],
 		"BlockTable": ["API.Anthropic.StreamAssembler"],
@@ -37940,11 +38724,14 @@
 		"CitationFault": ["API.Anthropic.EndPoint"],
 		"Clean": ["API.Google.Gemini.EndPoint"],
 		"Compare": ["System.AI.ProbValue"],
+		"Copy": ["API.AI.AiRequest"],
+		"CopyInto": ["API.AI.AiRequest"],
 		"DebugText": ["API.OpenAI.EndPoint"],
 		"DeletePath": ["API.Google.Gemini.EndPoint"],
 		"DeltaTable": ["API.Anthropic.StreamAssembler"],
 		"Dispatch": ["API.Google.Gemini.Model"],
 		"DropLock": ["System.AI.Hub.HubClient"],
+		"Effective": ["API.AI.AiModel"],
 		"EndSession": ["API.MCP.McpService"],
 		"EnterWorker": ["API.Agent.AgentScope"],
 		"ErrorBody": ["API.OpenAI.EndPoint"],
@@ -37952,7 +38739,9 @@
 		"Errs": ["API.Ollama.EndPoint"],
 		"EventTable": ["API.Anthropic.StreamAssembler", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
 		"Fail": ["API.AI.AiLog"],
+		"Features": ["API.AI.AiEmbedRequest", "API.AI.AiRequest"],
 		"Feed": ["API.OpenAI.Responses.ResponseStream"],
+		"Final": ["API.Agent.AgentScope"],
 		"Finish": ["API.Agent.AgentResult"],
 		"FinishStream": ["API.Anthropic.Chat", "API.Ollama.Chat"],
 		"FromJson": ["API.Anthropic.Reply", "API.Google.Gemini.Candidate"],
@@ -37980,21 +38769,25 @@
 		"Guard": ["API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream"],
 		"Halt": ["API.Agent.AgentResult"],
 		"HandleReserved": ["API.MCP.McpService"],
+		"HasDimensions": ["API.AI.AiEmbedRequest"],
 		"HasSession": ["API.MCP.McpService"],
 		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
 		"IsBeyond": ["System.AI.ProbTrace"],
 		"IsBillingError": ["Web.HTTP.KeyGuard"],
 		"IsBillingResponse": ["Web.HTTP.KeyGuard"],
+		"IsContent": ["API.AI.AiPart"],
 		"IsErrorJson": ["Web.HTTP.KeyGuard"],
 		"IsErrorLine": ["Web.HTTP.KeyGuard"],
 		"IsExpired": ["API.Agent.AgentCancel"],
 		"IsFrom": ["API.AI.Redactor"],
+		"IsHeaderName": ["API.AI.AiLog"],
 		"IsHeld": ["API.AI.AiLog"],
 		"IsLogprobEntry": ["API.OpenAI.Chat.Completion"],
 		"IsMissing": ["System.AI.ProbValue"],
 		"IsOptionalKind": ["API.OpenAI.Responses.Response"],
 		"IsOriginAllowed": ["API.MCP.McpService"],
+		"IsPlain": ["API.AI.AiReply"],
 		"IsReplaying": ["API.Agent.Agent"],
 		"IsText": ["Web.HTTP.KeyGuard"],
 		"IsThought": ["API.Google.Gemini.EndPoint"],
@@ -38004,6 +38797,7 @@
 		"IsWhole": ["API.OpenAI.Responses.TokenUsage"],
 		"IsWholeOutput": ["API.OpenAI.Responses.Response"],
 		"IsWithheld": ["API.Google.Gemini.Candidate"],
+		"Itemized": ["API.AI.AiReply"],
 		"Joined": ["API.AI.AiLog"],
 		"JsonArray": ["API.Google.Gemini.EndPoint"],
 		"JsonInt": ["API.Google.Gemini.EndPoint"],
@@ -38026,7 +38820,7 @@
 		"MessageTable": ["API.Anthropic.StreamAssembler"],
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.AI.AiLog"],
-		"New": ["API.Anthropic.ReplyStream", "API.Anthropic.StreamAssembler", "API.Anthropic.ToolUse", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream"],
+		"New": ["API.AI.AiStream", "API.Anthropic.ReplyStream", "API.Anthropic.StreamAssembler", "API.Anthropic.ToolUse", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream"],
 		"NewArray": ["API.Google.Gemini.EndPoint"],
 		"NewObject": ["API.Google.Gemini.EndPoint"],
 		"NewSession": ["API.MCP.McpService"],
@@ -38059,6 +38853,7 @@
 		"PartTable": ["API.Google.Gemini.ContentStream"],
 		"PatchJson": ["API.Google.Gemini.EndPoint"],
 		"PeekKind": ["API.AI.AiLog"],
+		"PeekOptions": ["API.AI.AiModel", "API.AI.AiRequest"],
 		"PeekStop": ["API.AI.AiLog"],
 		"PeekWhy": ["API.AI.AiLog"],
 		"PieceTail": ["API.Google.Gemini.EndPoint"],
@@ -38066,11 +38861,16 @@
 		"Place": ["API.AI.AiLog"],
 		"PostJson": ["API.Google.Gemini.EndPoint"],
 		"PostOperationJson": ["API.Google.Gemini.EndPoint"],
+		"Problem": ["API.AI.AiMessage"],
+		"Problems": ["API.AI.AiOptions"],
 		"ProviderAlone": ["API.AI.AiLog"],
 		"RatedBlocked": ["API.Google.Gemini.Candidate"],
+		"Read": ["API.AI.AiPart"],
 		"ReadErrorBody": ["Web.HTTP.SSEStream"],
 		"ReadKind": ["API.OpenAI.EndPoint"],
 		"ReaperTest": ["API.Agent.Agent"],
+		"Rebuild": ["API.AI.AiReply"],
+		"Recall": ["API.AI.AiPart"],
 		"RecordEnd": ["API.AI.AiLog"],
 		"RecordModel": ["API.AI.AiLog"],
 		"RecordRefused": ["API.AI.AiLog"],
@@ -38079,7 +38879,9 @@
 		"RecordUnreplayable": ["API.AI.AiLog"],
 		"Refused": ["API.Agent.Agent"],
 		"Release": ["API.MCP.McpService"],
+		"Remove": ["API.AI.AiOptions"],
 		"Replay": ["API.AI.AiLog"],
+		"ReplayEmbed": ["API.AI.AiLog"],
 		"ReplayRefused": ["API.Agent.Agent"],
 		"ReplyOf": ["API.AI.AiLog"],
 		"ReplyTable": ["API.Ollama.EndPoint"],
@@ -38090,6 +38892,7 @@
 		"ResourceTable": ["API.Google.Gemini.EndPoint"],
 		"ResponseTextOf": ["API.OpenAI.EndPoint"],
 		"Restored": ["API.AI.AiLog"],
+		"Retext": ["API.AI.AiPart"],
 		"RetryDelay": ["API.OpenAI.EndPoint"],
 		"RunAgent": ["API.Agent.AgentScope"],
 		"RunScoped": ["API.Agent.Agent"],
@@ -38106,13 +38909,17 @@
 		"SetDeadlineMs": ["API.Agent.AgentCancel"],
 		"SetDeep": ["System.AI.Posterior"],
 		"SetDetails": ["API.Google.Gemini.Candidate"],
-		"SetElapsedMs": ["API.AI.AiReply"],
+		"SetDropped": ["API.AI.AiReply"],
+		"SetElapsedMs": ["API.AI.AiEmbeddings", "API.AI.AiReply"],
 		"SetErrors": ["System.AI.Posterior"],
 		"SetFunction": ["API.OpenAI.Responses.Tool"],
 		"SetHttpRetries": ["API.Agent.AgentResult"],
 		"SetId": ["API.OpenAI.LiveSession"],
+		"SetItem": ["API.AI.AiMessage"],
 		"SetLastReply": ["API.OpenAI.EndPoint"],
 		"SetParent": ["API.Agent.AgentScope"],
+		"SetParts": ["API.AI.AiMessage"],
+		"SetProblem": ["API.AI.AiMessage"],
 		"SetRecorder": ["API.AI.AiRequest"],
 		"SetRelativeError": ["System.AI.ProbOutcome"],
 		"SetResult": ["API.AI.AiMessage"],
@@ -38129,7 +38936,7 @@
 		"SpentTokens": ["API.Agent.AgentScope"],
 		"Stopped": ["API.Google.Gemini.Candidate"],
 		"StreamTable": ["API.Ollama.ReplyStream"],
-		"Strike": ["API.AI.AiReply"],
+		"Strike": ["API.AI.AiCitation", "API.AI.AiLogprob", "API.AI.AiPart", "API.AI.AiReply", "API.AI.AiToolCall"],
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
 		"StrikeKey": ["API.Google.Gemini.EndPoint"],
 		"StrikeMessage": ["API.Google.Gemini.EndPoint"],
@@ -38139,22 +38946,28 @@
 		"StruckHeaders": ["API.OpenAI.EndPoint"],
 		"StruckReply": ["API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
 		"SystemJson": ["API.Google.Gemini.ContentRequest"],
+		"Take": ["API.AI.AiOptions"],
 		"TakeLock": ["System.AI.Hub.HubClient"],
 		"TakeStep": ["API.Agent.AgentScope"],
 		"TakeToolCall": ["API.Agent.AgentScope"],
 		"ToArray": ["API.OpenAI.EndPoint"],
-		"ToJson": ["API.OpenAI.ImageOptions"],
+		"ToJson": ["API.AI.AiHostedTool", "API.AI.AiOptions", "API.OpenAI.ImageOptions"],
 		"ToolsJson": ["API.Google.Gemini.ContentRequest"],
 		"Transmit": ["API.OpenAI.EndPoint"],
 		"TrimIncompleteUtf8": ["Web.HTTP.KeyGuard"],
+		"Truncate": ["API.AI.AiConversation"],
+		"Under": ["API.AI.AiOptions"],
 		"UndoEscapes": ["Web.HTTP.KeyGuard"],
 		"Unspelled": ["Web.HTTP.KeyGuard"],
 		"UploadResumable": ["API.Google.Gemini.EndPoint"],
 		"UsesSessions": ["API.MCP.McpService"],
+		"Values": ["API.AI.AiOptions"],
 		"Versioned": ["API.AI.AiLog"],
 		"Walk": ["API.LocalModels.ModelCache"],
 		"WholeTable": ["API.OpenAI.Chat.Completion"],
 		"WholeValue": ["System.AI.ProbValue"],
+		"With": ["API.AI.AiRequest"],
+		"WithOptions": ["API.AI.AiLog"],
 		"Withhold": ["API.Google.Gemini.Candidate"],
 		"Without": ["Web.HTTP.KeyGuard"],
 		"WorkerChild": ["API.Agent.AgentScope"]

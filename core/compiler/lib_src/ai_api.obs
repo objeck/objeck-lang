@@ -215,6 +215,20 @@ bundle API.AI {
 		}
 
 		#~
+		@hidden
+		~#
+		# takes a secret a server echoed out of the arguments
+		method : public : Strike(secret : String) ~ Nil {
+			if(@arguments <> Nil) {
+				written := @arguments->ToString();
+				struck := Web.HTTP.WebCommon->Without(written, secret);
+				if(<>struck->Equals(written)) {
+					@arguments := JsonParser->TextToElement(struck);
+				};
+			};
+		}
+
+		#~
 		Gets the call id
 		@return id
 		~#
@@ -264,12 +278,823 @@ bundle API.AI {
 	}
 
 	#~
-	What a model sent back: text, tool calls, and why it stopped; or, for a call that failed, why
+	One piece of a message or of a reply that is more than plain text: text, an image, audio, a document, a
+	reference to a file the provider holds, a tool call, the result of a tool (which may hold media), or a
+	model's thinking with the signature the provider gave it. A part is made by one of the functions below;
+	Problem() says what is wrong with one, and a call that holds a part with a problem is not sent.
+
+```
+parts := Vector->New()<AiPart>;
+parts->AddBack(AiPart->Text("What is in this picture?"));
+parts->AddBack(AiPart->Image("image/png", bytes));
+request := AiRequest->New(AiConversation->New());
+request->GetConversation()->AddUserParts(parts);
+```
+	~#
+	class AiPart {
+		@kind : AiPart->Kind;
+		@text : String;
+		@media_type : String;
+		@data : Byte[];
+		@url : String;
+		@file_id : String;
+		@title : String;
+		@call : AiToolCall;
+		@call_id : String;
+		@tool_name : String;
+		@parts : Vector<AiPart>;
+		@is_error : Bool;
+		@signature : String;
+
+		#~
+		What a part holds
+		~#
+		enum Kind {
+			TEXT,
+			IMAGE,
+			AUDIO,
+			DOCUMENT,
+			FILE,
+			TOOL_CALL,
+			TOOL_RESULT,
+			THINKING,
+			HOSTED_CALL
+		}
+
+		New : private(kind : AiPart->Kind) {
+			@kind := kind;
+		}
+
+		#~
+		A part of text
+		@param text the text
+		@return the part
+		~#
+		function : Text(text : String) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->TEXT);
+			part->Holds(text, Nil, Nil);
+			return part;
+		}
+
+		#~
+		An image given as its bytes
+		@param media_type image/png, image/jpeg and the like
+		@param data the bytes of the file
+		@return the part
+		~#
+		function : Image(media_type : String, data : Byte[]) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->IMAGE);
+			part->Holds(Nil, media_type, data);
+			return part;
+		}
+
+		#~
+		An image the provider fetches
+		@param url an http or https address
+		@return the part
+		~#
+		function : ImageUrl(url : String) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->IMAGE);
+			part->At(url);
+			return part;
+		}
+
+		#~
+		A piece of audio given as its bytes
+		@param media_type audio/wav, audio/mpeg and the like
+		@param data the bytes of the file
+		@return the part
+		~#
+		function : Audio(media_type : String, data : Byte[]) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->AUDIO);
+			part->Holds(Nil, media_type, data);
+			return part;
+		}
+
+		#~
+		A document given as its bytes
+		@param media_type application/pdf, text/plain and the like
+		@param data the bytes of the file
+		@return the part
+		~#
+		function : Document(media_type : String, data : Byte[]) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->DOCUMENT);
+			part->Holds(Nil, media_type, data);
+			return part;
+		}
+
+		#~
+		A document the provider fetches
+		@param url an http or https address
+		@return the part
+		~#
+		function : DocumentUrl(url : String) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->DOCUMENT);
+			part->At(url);
+			return part;
+		}
+
+		#~
+		A file already uploaded to the provider
+		@param file_id the id or address the provider gave the file
+		@param media_type its media type, or Nil when the provider knows it
+		@return the part
+		~#
+		function : FileRef(file_id : String, media_type : String) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->FILE);
+			part->Refers(file_id, media_type);
+			return part;
+		}
+
+		#~
+		A call of one of the program's tools, as one part of a reply, which says where among the other parts
+		the model made it. It is among AiReply->GetToolCalls(), and the program answers it.
+		@param call the call
+		@return the part
+		~#
+		function : ToolCall(call : AiToolCall) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->TOOL_CALL);
+			part->Calls(call);
+			return part;
+		}
+
+		#~
+		A call of a tool the provider runs itself (AiHostedTool), as one part of a reply. The program does not
+		answer it: it is not among AiReply->GetToolCalls(). Its result, when the provider gives it, is a tool
+		result part.
+		@param call the call
+		@return the part
+		~#
+		function : HostedCall(call : AiToolCall) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->HOSTED_CALL);
+			part->Calls(call);
+			return part;
+		}
+
+		#~
+		The result of a tool call, to hand to AiConversation->AddToolResult or AiChat->AddToolResult. Add
+		images, audio or documents to it with AddPart. On a reply it is the result of a hosted call.
+		@param call_id id of the call it answers
+		@param tool_name name of the tool
+		@param content the result as text, or the error text; Nil or "" for a result that is only media
+		@param is_error true when the call failed
+		@return the part
+		~#
+		function : ToolResult(call_id : String, tool_name : String, content : String, is_error : Bool) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->TOOL_RESULT);
+			part->Answers(call_id, tool_name, content, is_error);
+			return part;
+		}
+
+		#~
+		A model's thinking
+		@param text what it thought, "" when the provider keeps that to itself
+		@param signature what the provider needs back with it, or Nil
+		@return the part
+		~#
+		function : Thinking(text : String, signature : String) ~ AiPart {
+			part := AiPart->New(AiPart->Kind->THINKING);
+			part->Signed(text, signature);
+			return part;
+		}
+
+		method : Holds(text : String, media_type : String, data : Byte[]) ~ Nil {
+			@text := text;
+			@media_type := media_type;
+			@data := data;
+		}
+
+		method : At(url : String) ~ Nil {
+			@url := url;
+			# what an address holds that is secret is masked from here on
+			AiWire->Hold(url);
+		}
+
+		method : Refers(file_id : String, media_type : String) ~ Nil {
+			@file_id := file_id;
+			@media_type := media_type;
+		}
+
+		method : Calls(call : AiToolCall) ~ Nil {
+			@call := call;
+		}
+
+		method : Answers(call_id : String, tool_name : String, content : String, is_error : Bool) ~ Nil {
+			@call_id := call_id;
+			@tool_name := tool_name;
+			@text := content;
+			@is_error := is_error;
+		}
+
+		method : Signed(text : String, signature : String) ~ Nil {
+			@text := text;
+			@signature := signature;
+		}
+
+		#~
+		Adds an image, audio, document, file or text part to a tool result
+		@param part the part
+		@return self for chaining
+		~#
+		method : public : AddPart(part : AiPart) ~ AiPart {
+			if(@parts = Nil) {
+				@parts := Vector->New()<AiPart>;
+			};
+			@parts->AddBack(part);
+			return @self;
+		}
+
+		#~
+		Names a document, or gives the title of a text to embed
+		@param title the title
+		@return self for chaining
+		~#
+		method : public : SetTitle(title : String) ~ AiPart {
+			@title := title;
+			return @self;
+		}
+
+		#~
+		Gets what the part holds
+		@return the kind
+		~#
+		method : public : GetKind() ~ AiPart->Kind {
+			return @kind;
+		}
+
+		#~
+		Gets the kind as text
+		@return text, image, audio, document, file, tool_call, tool_result, thinking or hosted_call
+		~#
+		method : public : GetKindName() ~ String {
+			select(@kind) {
+				label AiPart->Kind->IMAGE {
+					return "image";
+				}
+
+				label AiPart->Kind->AUDIO {
+					return "audio";
+				}
+
+				label AiPart->Kind->DOCUMENT {
+					return "document";
+				}
+
+				label AiPart->Kind->FILE {
+					return "file";
+				}
+
+				label AiPart->Kind->TOOL_CALL {
+					return "tool_call";
+				}
+
+				label AiPart->Kind->TOOL_RESULT {
+					return "tool_result";
+				}
+
+				label AiPart->Kind->THINKING {
+					return "thinking";
+				}
+
+				label AiPart->Kind->HOSTED_CALL {
+					return "hosted_call";
+				}
+			};
+			return "text";
+		}
+
+		#~
+		Gets the text: of a text part, of a thinking part, or a tool's result
+		@return the text, or Nil
+		~#
+		method : public : GetText() ~ String {
+			return @text;
+		}
+
+		#~
+		Gets the media type
+		@return the type, or Nil
+		~#
+		method : public : GetMediaType() ~ String {
+			return @media_type;
+		}
+
+		#~
+		Gets the bytes of a part that was given them
+		@return the bytes, or Nil
+		~#
+		method : public : GetData() ~ Byte[] {
+			return @data;
+		}
+
+		#~
+		Gets the address of a part the provider fetches
+		@return the address, or Nil
+		~#
+		method : public : GetUrl() ~ String {
+			return @url;
+		}
+
+		#~
+		Gets the id of an uploaded file
+		@return the id, or Nil
+		~#
+		method : public : GetFileId() ~ String {
+			return @file_id;
+		}
+
+		#~
+		Gets the title
+		@return the title, or Nil
+		~#
+		method : public : GetTitle() ~ String {
+			return @title;
+		}
+
+		#~
+		Gets the call of a tool call part
+		@return the call, or Nil
+		~#
+		method : public : GetCall() ~ AiToolCall {
+			return @call;
+		}
+
+		#~
+		Gets the id of the call a tool result answers
+		@return the id, or Nil
+		~#
+		method : public : GetCallId() ~ String {
+			return @call_id;
+		}
+
+		#~
+		Gets the name of the tool a tool result is from
+		@return the name, or Nil
+		~#
+		method : public : GetToolName() ~ String {
+			return @tool_name;
+		}
+
+		#~
+		Gets the media of a tool result
+		@return the parts, empty when there are none
+		~#
+		method : public : GetParts() ~ Vector<AiPart> {
+			if(@parts = Nil) {
+				return Vector->New()<AiPart>;
+			};
+			return @parts;
+		}
+
+		#~
+		Says whether a tool result reports a failure
+		@return true for an error result
+		~#
+		method : public : IsError() ~ Bool {
+			return @is_error;
+		}
+
+		#~
+		Gets the signature of a thinking part
+		@return the signature, or Nil
+		~#
+		method : public : GetSignature() ~ String {
+			return @signature;
+		}
+
+		#~
+		Prints the text of a text part, with no line end; other parts print nothing. It is for showing a
+		stream as it arrives (see AiStream).
+		~#
+		method : public : Print() ~ Nil {
+			if(@kind = AiPart->Kind->TEXT & @text <> Nil) {
+				@text->Print();
+			};
+		}
+
+		#~
+		Says what is wrong with the part
+		@return the reason, or Nil for a part that can be sent
+		~#
+		method : public : Problem() ~ String {
+			# the media of a tool result is the only part a part holds
+			if(@parts <> Nil & @kind <> AiPart->Kind->TOOL_RESULT) {
+				kind := GetKindName();
+				return "a {$kind} part can't hold other parts";
+			};
+
+			select(@kind) {
+				label AiPart->Kind->TEXT {
+					return @text = Nil ? "a text part has no text" : Nil;
+				}
+
+				label AiPart->Kind->IMAGE {
+					return MediaProblem("an image part", "image/");
+				}
+
+				label AiPart->Kind->AUDIO {
+					return MediaProblem("an audio part", "audio/");
+				}
+
+				label AiPart->Kind->DOCUMENT {
+					return MediaProblem("a document part", Nil);
+				}
+
+				label AiPart->Kind->FILE {
+					if(@file_id = Nil | @file_id->Trim()->Size() = 0) {
+						return "a file part has no file id";
+					};
+				}
+
+				label AiPart->Kind->TOOL_CALL {
+					if(@call = Nil) {
+						return "a tool call part has no call";
+					};
+					if(@call->GetName() = Nil | @call->GetName()->Size() = 0) {
+						return "a tool call part has a call with no name";
+					};
+				}
+
+				label AiPart->Kind->TOOL_RESULT {
+					if(@call_id = Nil | @call_id->Size() = 0) {
+						return "a tool result has no call id";
+					};
+					if(@tool_name = Nil | @tool_name->Size() = 0) {
+						return "a tool result has no tool name";
+					};
+					if(@parts <> Nil) {
+						each(i : @parts) {
+							inner := @parts->Get(i);
+							if(inner = Nil) {
+								return "a tool result holds a part that is Nil";
+							};
+							if(<>inner->IsContent()) {
+								kind := inner->GetKindName();
+								return "a tool result can't hold a {$kind} part";
+							};
+							problem := inner->Problem();
+							if(problem <> Nil) {
+								return problem;
+							};
+						};
+					};
+				}
+
+				label AiPart->Kind->THINKING {
+					if(@text = Nil) {
+						return "a thinking part has no text (give \"\" when there is only a signature)";
+					};
+				}
+
+				label AiPart->Kind->HOSTED_CALL {
+					if(@call = Nil) {
+						return "a hosted call part has no call";
+					};
+					if(@call->GetName() = Nil | @call->GetName()->Size() = 0) {
+						return "a hosted call part has a call with no name";
+					};
+				}
+			};
+			return Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		# a part as a recording holds it, which is not held to what Problem() asks
+		function : Read(kind : String, text : String, media_type : String, data : Byte[], url : String, file_id : String) ~ AiPart {
+			part := AiPart->New(AiPart->KindOf(kind));
+			part->Holds(text, media_type, data);
+			part->Found(url, file_id);
+			return part;
+		}
+
+		function : private : KindOf(name : String) ~ AiPart->Kind {
+			if(name = Nil) {
+				return AiPart->Kind->TEXT;
+			};
+			if(name->Equals("image")) {
+				return AiPart->Kind->IMAGE;
+			};
+			if(name->Equals("audio")) {
+				return AiPart->Kind->AUDIO;
+			};
+			if(name->Equals("document")) {
+				return AiPart->Kind->DOCUMENT;
+			};
+			if(name->Equals("file")) {
+				return AiPart->Kind->FILE;
+			};
+			if(name->Equals("tool_call")) {
+				return AiPart->Kind->TOOL_CALL;
+			};
+			if(name->Equals("tool_result")) {
+				return AiPart->Kind->TOOL_RESULT;
+			};
+			if(name->Equals("thinking")) {
+				return AiPart->Kind->THINKING;
+			};
+			if(name->Equals("hosted_call")) {
+				return AiPart->Kind->HOSTED_CALL;
+			};
+			return AiPart->Kind->TEXT;
+		}
+
+		method : Found(url : String, file_id : String) ~ Nil {
+			@url := url;
+			@file_id := file_id;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Recall(call : AiToolCall, call_id : String, tool_name : String, is_error : Bool, signature : String) ~ Nil {
+			@call := call;
+			@call_id := call_id;
+			@tool_name := tool_name;
+			@is_error := is_error;
+			@signature := signature;
+		}
+
+		#~
+		@hidden
+		~#
+		# takes a secret the server echoed out of the part's texts
+		method : public : Strike(secret : String) ~ Nil {
+			if(@text <> Nil) {
+				@text := Web.HTTP.WebCommon->Without(@text, secret);
+			};
+			if(@signature <> Nil) {
+				@signature := Web.HTTP.WebCommon->Without(@signature, secret);
+			};
+			if(@url <> Nil) {
+				@url := Web.HTTP.WebCommon->Without(@url, secret);
+			};
+			if(@file_id <> Nil) {
+				@file_id := Web.HTTP.WebCommon->Without(@file_id, secret);
+			};
+			if(@title <> Nil) {
+				@title := Web.HTTP.WebCommon->Without(@title, secret);
+			};
+			if(@call <> Nil) {
+				@call->Strike(secret);
+			};
+			if(@parts <> Nil) {
+				each(i : @parts) {
+					@parts->Get(i)->Strike(secret);
+				};
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Retext(text : String) ~ Nil {
+			@text := text;
+		}
+
+		#~
+		@hidden
+		~#
+		# text or media: what a user message and a tool result may hold
+		method : public : IsContent() ~ Bool {
+			return @kind = AiPart->Kind->TEXT | @kind = AiPart->Kind->IMAGE | @kind = AiPart->Kind->AUDIO
+				| @kind = AiPart->Kind->DOCUMENT | @kind = AiPart->Kind->FILE;
+		}
+
+		# media is given as its bytes, with their type, or as an address, never both
+		method : private : MediaProblem(what : String, prefix : String) ~ String {
+			if(@url <> Nil) {
+				if(@data <> Nil) {
+					return "{$what} has both bytes and an address";
+				};
+				lower := @url->ToLower();
+				if(<>(lower->StartsWith("http://") | lower->StartsWith("https://"))) {
+					return "{$what} has an address that does not start with http:// or https://";
+				};
+				return Nil;
+			};
+
+			if(@data = Nil) {
+				return "{$what} has no bytes and no address";
+			};
+			if(@data->Size() = 0) {
+				return "{$what} has no bytes";
+			};
+			if(@media_type = Nil | @media_type->Find('/') < 1) {
+				return "{$what} has no media type";
+			};
+			if(prefix <> Nil & <>@media_type->ToLower()->StartsWith(prefix)) {
+				return "{$what} has the media type '{$@media_type}', which does not start with '{$prefix}'";
+			};
+			return Nil;
+		}
+	}
+
+	#~
+	A source a reply cites: a web page, a document or a passage, with where in the reply's text it is cited
+	when the provider says so
+	~#
+	class AiCitation {
+		@url : String;
+		@title : String;
+		@text : String;
+		@source : String;
+		@start : Int;
+		@end : Int;
+
+		#~
+		Constructor
+		@param url the address of the source, or Nil
+		@param title its title, or Nil
+		@param text the passage that is cited, or Nil
+		~#
+		New(url : String, title : String, text : String) {
+			@url := url;
+			@title := title;
+			@text := text;
+			@start := -1;
+			@end := -1;
+		}
+
+		#~
+		Says which characters of the reply's text the citation is for
+		@param start the first one, -1 when unknown
+		@param end one past the last one, -1 when unknown
+		@return self for chaining
+		~#
+		method : public : SetSpan(start : Int, end : Int) ~ AiCitation {
+			@start := start < 0 ? -1 : start;
+			@end := end < 0 ? -1 : end;
+			return @self;
+		}
+
+		#~
+		Names the source when it is a file or a document with no address
+		@param source a file id, a document name and the like
+		@return self for chaining
+		~#
+		method : public : SetSource(source : String) ~ AiCitation {
+			@source := source;
+			return @self;
+		}
+
+		#~
+		Gets the address
+		@return the address, or Nil
+		~#
+		method : public : GetUrl() ~ String {
+			return @url;
+		}
+
+		#~
+		Gets the title
+		@return the title, or Nil
+		~#
+		method : public : GetTitle() ~ String {
+			return @title;
+		}
+
+		#~
+		Gets the cited passage
+		@return the passage, or Nil
+		~#
+		method : public : GetText() ~ String {
+			return @text;
+		}
+
+		#~
+		Gets the file or document
+		@return its name, or Nil
+		~#
+		method : public : GetSource() ~ String {
+			return @source;
+		}
+
+		#~
+		Gets where the citation starts in the reply's text
+		@return the index, -1 when unknown
+		~#
+		method : public : GetStart() ~ Int {
+			return @start;
+		}
+
+		#~
+		Gets where the citation ends in the reply's text
+		@return one past the last index, -1 when unknown
+		~#
+		method : public : GetEnd() ~ Int {
+			return @end;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Strike(secret : String) ~ Nil {
+			if(@url <> Nil) {
+				@url := Web.HTTP.WebCommon->Without(@url, secret);
+			};
+			if(@title <> Nil) {
+				@title := Web.HTTP.WebCommon->Without(@title, secret);
+			};
+			if(@text <> Nil) {
+				@text := Web.HTTP.WebCommon->Without(@text, secret);
+			};
+			if(@source <> Nil) {
+				@source := Web.HTTP.WebCommon->Without(@source, secret);
+			};
+		}
+	}
+
+	#~
+	The log probability of one token of a reply, with the likeliest alternatives when they were asked for
+	(AiOptions->SetLogprobs)
+	~#
+	class AiLogprob {
+		@token : String;
+		@logprob : Float;
+		@alternatives : Vector<AiLogprob>;
+
+		#~
+		Constructor
+		@param token the token's text
+		@param logprob its log probability; one that is not finite is held as the lowest Float
+		~#
+		New(token : String, logprob : Float) {
+			@token := token ?? "";
+			# value - value is 0.0 for every finite number
+			if(logprob - logprob <> 0.0) {
+				@logprob := -1.7976931348623157e308;
+			}
+			else {
+				@logprob := logprob;
+			};
+		}
+
+		#~
+		Adds a token the model could have written here
+		@param alternative the token and its log probability
+		@return self for chaining
+		~#
+		method : public : AddAlternative(alternative : AiLogprob) ~ AiLogprob {
+			if(alternative <> Nil & alternative <> @self) {
+				if(@alternatives = Nil) {
+					@alternatives := Vector->New()<AiLogprob>;
+				};
+				@alternatives->AddBack(alternative);
+			};
+			return @self;
+		}
+
+		#~
+		Gets the token
+		@return the text
+		~#
+		method : public : GetToken() ~ String {
+			return @token;
+		}
+
+		#~
+		Gets the log probability
+		@return the natural logarithm of the probability
+		~#
+		method : public : GetLogprob() ~ Float {
+			return @logprob;
+		}
+
+		#~
+		Gets the alternatives
+		@return them, empty when there are none
+		~#
+		method : public : GetAlternatives() ~ Vector<AiLogprob> {
+			if(@alternatives = Nil) {
+				return Vector->New()<AiLogprob>;
+			};
+			return @alternatives;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Strike(secret : String) ~ Nil {
+			@token := Web.HTTP.WebCommon->Without(@token, secret);
+			if(@alternatives <> Nil) {
+				each(i : @alternatives) {
+					@alternatives->Get(i)->Strike(secret);
+				};
+			};
+		}
+	}
+
+	#~
+	What a model sent back: text, tool calls (or, in order and with what else there is, GetParts), and why
+	it stopped; or, for a call that failed, why
 	(IsOk, GetError, GetKind and the rest of AiStatus). An answer the provider withheld (a refusal, a
 	content filter) is a failure of kind REFUSED whose stop reason is "filtered"; what text came with it
 	can still be read.
 	~#
 	class AiReply from AiStatus {
+		# a reply holds its content once: as @text and @calls, or, from the first AddPart, as @parts alone
 		@text : String;
 		@calls : Vector<AiToolCall>;
 		@stop : String;
@@ -284,6 +1109,15 @@ bundle API.AI {
 		@requested : String;
 		@request_body : String;
 		@response_body : String;
+		@parts : Vector<AiPart>;
+		@citations : Vector<AiCitation>;
+		@logprobs : Vector<AiLogprob>;
+		@candidates : Vector<AiReply>;
+		@cache_read_tokens : Int;
+		@cache_write_tokens : Int;
+		@reasoning_tokens : Int;
+		@raw_stop : String;
+		@dropped : Vector<String>;
 
 		#~
 		Constructor
@@ -360,19 +1194,33 @@ bundle API.AI {
 		}
 
 		#~
-		Gets the text
+		Gets the text: that of the text parts, in order
 		@return text, "" when the reply has none
 		~#
 		method : public : GetText() ~ String {
-			return @text;
+			if(@parts = Nil) {
+				return @text;
+			};
+			return Joined(AiPart->Kind->TEXT);
 		}
 
 		#~
-		Gets the tool calls
+		Gets the calls of the program's own tools, which it has to answer. A call of a tool the provider
+		ran is not among them: it is a HOSTED_CALL part.
 		@return calls, empty for a plain answer
 		~#
 		method : public : GetToolCalls() ~ Vector<AiToolCall> {
-			return @calls;
+			if(@parts = Nil) {
+				return @calls;
+			};
+			calls := Vector->New()<AiToolCall>;
+			each(i : @parts) {
+				part := @parts->Get(i);
+				if(part->GetKind() = AiPart->Kind->TOOL_CALL & part->GetCall() <> Nil) {
+					calls->AddBack(part->GetCall());
+				};
+			};
+			return calls;
 		}
 
 		#~
@@ -380,7 +1228,20 @@ bundle API.AI {
 		@return true when there is at least one call
 		~#
 		method : public : HasToolCalls() ~ Bool {
-			return @calls->Size() > 0;
+			return GetToolCalls()->Size() > 0;
+		}
+
+		method : private : Joined(kind : AiPart->Kind) ~ String {
+			joined := String->New();
+			if(@parts <> Nil) {
+				each(i : @parts) {
+					part := @parts->Get(i);
+					if(part->GetKind() = kind & part->GetText() <> Nil) {
+						joined->Append(part->GetText());
+					};
+				};
+			};
+			return joined;
 		}
 
 		#~
@@ -408,6 +1269,301 @@ bundle API.AI {
 		}
 
 		#~
+		Adds one part to the reply's content, after what it holds. A text part adds to GetText() and a tool
+		call part to GetToolCalls(); a call the reply already holds (the same object, or the same id) is not
+		added again. A model that has the content in the provider's order makes its reply with no text and
+		no calls, and adds every part.
+		@param part the part; Nil is ignored
+		@return self for chaining
+		~#
+		method : public : AddPart(part : AiPart) ~ AiReply {
+			if(part = Nil) {
+				return @self;
+			};
+			if(part->GetKind() = AiPart->Kind->TOOL_CALL & Holding(part->GetCall())) {
+				return @self;
+			};
+			Rebuild(part);
+			return @self;
+		}
+
+		#~
+		@hidden
+		~#
+		# adds a part as it is, also a call the reply holds: what a log rebuilds a reply with
+		method : public : Rebuild(part : AiPart) ~ Nil {
+			if(@parts = Nil) {
+				@parts := GetParts();
+			};
+			@parts->AddBack(part);
+		}
+
+		method : private : Holding(call : AiToolCall) ~ Bool {
+			if(call = Nil) {
+				return false;
+			};
+			calls := GetToolCalls();
+			id := call->GetId();
+			each(i : calls) {
+				held := calls->Get(i);
+				if(held = call) {
+					return true;
+				};
+				other_id := held->GetId();
+				if(id <> Nil & other_id <> Nil) {
+					if(id->Size() > 0 & other_id->Equals(id)) {
+						return true;
+					};
+				};
+			};
+			return false;
+		}
+
+		#~
+		Gets the reply's content in order: text, the calls of the program's tools, and, where the model
+		gives them, thinking, media, and the calls and results of tools the provider ran
+		@return the parts, as a vector of the caller's own; empty for a reply with no content
+		~#
+		method : public : GetParts() ~ Vector<AiPart> {
+			parts := Vector->New()<AiPart>;
+			if(@parts <> Nil) {
+				each(i : @parts) {
+					parts->AddBack(@parts->Get(i));
+				};
+				return parts;
+			};
+			if(@text->Size() > 0) {
+				parts->AddBack(AiPart->Text(@text));
+			};
+			each(i : @calls) {
+				parts->AddBack(AiPart->ToolCall(@calls->Get(i)));
+			};
+			return parts;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether parts were added, so that text and calls are read from them
+		method : public : Itemized() ~ Bool {
+			return @parts <> Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether the text and the calls say all there is: a text at most, then calls, and nothing else
+		method : public : IsPlain() ~ Bool {
+			if(@parts = Nil) {
+				return true;
+			};
+			each(i : @parts) {
+				part := @parts->Get(i);
+				if(part->GetSignature() <> Nil | part->GetTitle() <> Nil) {
+					return false;
+				};
+				if(part->GetKind() = AiPart->Kind->TEXT) {
+					if(i > 0 | part->GetText() = Nil) {
+						return false;
+					};
+					if(part->GetText()->Size() = 0) {
+						return false;
+					};
+				}
+				else {
+					if(part->GetKind() <> AiPart->Kind->TOOL_CALL | part->GetCall() = Nil) {
+						return false;
+					};
+				};
+			};
+			return true;
+		}
+
+		#~
+		Gets what the model thought, from the thinking parts
+		@return the text, "" for none
+		~#
+		method : public : GetThinking() ~ String {
+			return Joined(AiPart->Kind->THINKING);
+		}
+
+		#~
+		Gets the images, audio, documents and files the model wrote
+		@return them, empty for none
+		~#
+		method : public : GetMedia() ~ Vector<AiPart> {
+			media := Vector->New()<AiPart>;
+			if(@parts <> Nil) {
+				each(i : @parts) {
+					part := @parts->Get(i);
+					kind := part->GetKind();
+					if(kind = AiPart->Kind->IMAGE | kind = AiPart->Kind->AUDIO | kind = AiPart->Kind->DOCUMENT | kind = AiPart->Kind->FILE) {
+						media->AddBack(part);
+					};
+				};
+			};
+			return media;
+		}
+
+		#~
+		Adds a source the reply cites
+		@param citation the citation; Nil is ignored
+		@return self for chaining
+		~#
+		method : public : AddCitation(citation : AiCitation) ~ AiReply {
+			if(citation <> Nil) {
+				if(@citations = Nil) {
+					@citations := Vector->New()<AiCitation>;
+				};
+				@citations->AddBack(citation);
+			};
+			return @self;
+		}
+
+		#~
+		Gets the sources the reply cites
+		@return them, empty for none
+		~#
+		method : public : GetCitations() ~ Vector<AiCitation> {
+			if(@citations = Nil) {
+				return Vector->New()<AiCitation>;
+			};
+			return @citations;
+		}
+
+		#~
+		Adds the log probability of the next token of the text
+		@param logprob the token and its log probability; Nil is ignored
+		@return self for chaining
+		~#
+		method : public : AddLogprob(logprob : AiLogprob) ~ AiReply {
+			if(logprob <> Nil) {
+				if(@logprobs = Nil) {
+					@logprobs := Vector->New()<AiLogprob>;
+				};
+				@logprobs->AddBack(logprob);
+			};
+			return @self;
+		}
+
+		#~
+		Gets the log probabilities of the text's tokens
+		@return them, empty when they were not asked for (AiOptions->SetLogprobs)
+		~#
+		method : public : GetLogprobs() ~ Vector<AiLogprob> {
+			if(@logprobs = Nil) {
+				return Vector->New()<AiLogprob>;
+			};
+			return @logprobs;
+		}
+
+		#~
+		Adds another answer to the same request (AiOptions->SetCandidateCount). The reply itself is the first
+		answer; a candidate holds no candidates of its own.
+		@param candidate the other answer
+		@return false, and nothing added, for Nil, for the reply itself or for one that has candidates
+		~#
+		method : public : AddCandidate(candidate : AiReply) ~ Bool {
+			if(candidate = Nil | candidate = @self) {
+				return false;
+			};
+			if(candidate->GetCandidates()->Size() > 0) {
+				return false;
+			};
+			if(@candidates = Nil) {
+				@candidates := Vector->New()<AiReply>;
+			};
+			@candidates->AddBack(candidate);
+			return true;
+		}
+
+		#~
+		Gets the other answers to the request
+		@return them, empty for none
+		~#
+		method : public : GetCandidates() ~ Vector<AiReply> {
+			if(@candidates = Nil) {
+				return Vector->New()<AiReply>;
+			};
+			return @candidates;
+		}
+
+		#~
+		Says what part of the usage was cached or spent on reasoning
+		@param cache_read input tokens read from the provider's cache, 0 when unknown
+		@param cache_write input tokens written to it, 0 when unknown
+		@param reasoning output tokens spent on thinking, 0 when unknown
+		@return self for chaining
+		~#
+		method : public : SetTokenDetails(cache_read : Int, cache_write : Int, reasoning : Int) ~ AiReply {
+			@cache_read_tokens := TokenCount(cache_read);
+			@cache_write_tokens := TokenCount(cache_write);
+			@reasoning_tokens := TokenCount(reasoning);
+			return @self;
+		}
+
+		#~
+		Gets the input tokens read from the provider's cache
+		@return count, 0 when unknown
+		~#
+		method : public : GetCacheReadTokens() ~ Int {
+			return @cache_read_tokens;
+		}
+
+		#~
+		Gets the input tokens written to the provider's cache
+		@return count, 0 when unknown
+		~#
+		method : public : GetCacheWriteTokens() ~ Int {
+			return @cache_write_tokens;
+		}
+
+		#~
+		Gets the output tokens spent on thinking
+		@return count, 0 when unknown
+		~#
+		method : public : GetReasoningTokens() ~ Int {
+			return @reasoning_tokens;
+		}
+
+		#~
+		Keeps the stop reason in the provider's own word, beside GetStopReason's
+		@param raw_stop the provider's word, or Nil
+		@return self for chaining
+		~#
+		method : public : SetRawStopReason(raw_stop : String) ~ AiReply {
+			@raw_stop := raw_stop;
+			return @self;
+		}
+
+		#~
+		Gets the stop reason as the provider wrote it
+		@return the provider's word, or Nil when the model does not keep it
+		~#
+		method : public : GetRawStopReason() ~ String {
+			return @raw_stop;
+		}
+
+		#~
+		Gets the options that were left out of the request because the model does not support them and the
+		options said SetLenient(true)
+		@return their names, empty for none
+		~#
+		method : public : GetDropped() ~ Vector<String> {
+			if(@dropped = Nil) {
+				return Vector->New()<String>;
+			};
+			return @dropped;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetDropped(dropped : Vector<String>) ~ Nil {
+			@dropped := dropped;
+		}
+
+		#~
 		@hidden
 		~#
 		method : public : Strike(secrets : Vector<String>) ~ Nil {
@@ -423,16 +1579,52 @@ bundle API.AI {
 				if(@fingerprint <> Nil) {
 					@fingerprint := Web.HTTP.WebCommon->Without(@fingerprint, secret);
 				};
-				each(j : @calls) {
-					call := @calls->Get(j);
-					arguments := call->GetArguments();
-					if(arguments <> Nil) {
-						written := arguments->ToString();
-						struck := Web.HTTP.WebCommon->Without(written, secret);
-						if(<>struck->Equals(written)) {
-							call->SetArguments(JsonParser->TextToElement(struck));
-						};
+				if(@raw_stop <> Nil) {
+					@raw_stop := Web.HTTP.WebCommon->Without(@raw_stop, secret);
+				};
+				if(@parts = Nil) {
+					each(j : @calls) {
+						@calls->Get(j)->Strike(secret);
 					};
+				}
+				else {
+					each(j : @parts) {
+						@parts->Get(j)->Strike(secret);
+					};
+					# one echoed in pieces over several parts is whole in what they add up to
+					Rejoin(AiPart->Kind->TEXT, secret);
+					Rejoin(AiPart->Kind->THINKING, secret);
+				};
+				if(@citations <> Nil) {
+					each(j : @citations) {
+						@citations->Get(j)->Strike(secret);
+					};
+				};
+				if(@logprobs <> Nil) {
+					each(j : @logprobs) {
+						@logprobs->Get(j)->Strike(secret);
+					};
+				};
+			};
+			if(@candidates <> Nil) {
+				each(i : @candidates) {
+					@candidates->Get(i)->Strike(secrets);
+				};
+			};
+		}
+
+		method : private : Rejoin(kind : AiPart->Kind, secret : String) ~ Nil {
+			joined := Joined(kind);
+			struck := Web.HTTP.WebCommon->Without(joined, secret);
+			if(struck->Equals(joined)) {
+				return;
+			};
+			first := true;
+			each(i : @parts) {
+				part := @parts->Get(i);
+				if(part->GetKind() = kind) {
+					part->Retext(first ? struck : "");
+					first := false;
 				};
 			};
 		}
@@ -568,10 +1760,12 @@ bundle API.AI {
 		@call_id : String;
 		@tool_name : String;
 		@is_error : Bool;
+		@parts : Vector<AiPart>;
+		@problem : String;
 
 		#~
 		Constructor
-		@param role user, assistant or tool
+		@param role user, assistant, tool or item
 		@param text the text, or a tool's result
 		~#
 		New(role : String, text : String) {
@@ -583,7 +1777,7 @@ bundle API.AI {
 
 		#~
 		Gets the role
-		@return user, assistant or tool
+		@return user, assistant, tool, or item for a provider's own item (AiConversation->AddItem)
 		~#
 		method : public : GetRole() ~ String {
 			return @role;
@@ -662,6 +1856,116 @@ bundle API.AI {
 			@tool_name := tool_name;
 			@is_error := is_error;
 		}
+
+		#~
+		Adds a part to the message. A message with parts is sent only by a model that supports "parts".
+		GetText() is not changed by it: AiConversation->AddUserParts gives a message the text of its text parts.
+		@param part the part
+		@return self for chaining
+		~#
+		method : public : AddPart(part : AiPart) ~ AiMessage {
+			if(@parts = Nil) {
+				@parts := Vector->New()<AiPart>;
+			};
+			@parts->AddBack(part);
+			return @self;
+		}
+
+		#~
+		Says whether the message was made of parts
+		@return true when it was, also when it was given none
+		~#
+		method : public : HasParts() ~ Bool {
+			return @parts <> Nil;
+		}
+
+		#~
+		Gets the parts
+		@return them, empty for a message of plain text
+		~#
+		method : public : GetParts() ~ Vector<AiPart> {
+			if(@parts = Nil) {
+				return Vector->New()<AiPart>;
+			};
+			return @parts;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetParts(parts : Vector<AiPart>) ~ Nil {
+			@parts := parts;
+		}
+
+		#~
+		@hidden
+		~#
+		# why the message can't be sent, found when it was added
+		method : public : SetProblem(problem : String) ~ Nil {
+			@problem := problem;
+		}
+
+		#~
+		@hidden
+		~#
+		# the provider's item, as it was given
+		method : public : SetItem(item : JsonElement) ~ Nil {
+			@raw := item;
+		}
+
+		#~
+		@hidden
+		~#
+		# what is wrong with a message made of parts, or with an item; a message of plain text is as it was
+		method : public : Problem() ~ String {
+			if(@problem <> Nil) {
+				return @problem;
+			};
+			if(@role <> Nil & @role->Equals("item")) {
+				return AiJs->IsObject(@raw) ? Nil : "an item of the conversation must be a JSON object";
+			};
+			if(@parts = Nil) {
+				return Nil;
+			};
+
+			user := @role <> Nil & @role->Equals("user");
+			assistant := @role <> Nil & @role->Equals("assistant");
+			tool := @role <> Nil & @role->Equals("tool");
+			if(user & @parts->Size() = 0) {
+				return "a user message made of parts has none";
+			};
+			if(tool) {
+				if(@call_id = Nil | @call_id->Size() = 0) {
+					return "a tool result has no call id";
+				};
+				if(@tool_name = Nil | @tool_name->Size() = 0) {
+					return "a tool result has no tool name";
+				};
+			};
+
+			each(i : @parts) {
+				part := @parts->Get(i);
+				if(part = Nil) {
+					return "a message holds a part that is Nil";
+				};
+				fits := part->IsContent();
+				if(assistant) {
+					# and the calls and results of a tool the provider ran itself
+					kind := part->GetKind();
+					fits := fits | kind = AiPart->Kind->THINKING | kind = AiPart->Kind->TOOL_CALL | kind = AiPart->Kind->TOOL_RESULT
+						| kind = AiPart->Kind->HOSTED_CALL;
+				};
+				if(<>fits) {
+					kind := part->GetKindName();
+					return "a {$@role} message can't hold a {$kind} part";
+				};
+				problem := part->Problem();
+				if(problem <> Nil) {
+					return problem;
+				};
+			};
+			return Nil;
+		}
 	}
 
 	#~
@@ -703,13 +2007,40 @@ bundle API.AI {
 		}
 
 		#~
-		Adds the model's reply, with its tool calls
+		Adds a user message of several parts: text, images, audio, documents and uploaded files. It is sent
+		only by a model that supports "parts".
+		@param parts the parts, in order
+		~#
+		method : public : AddUserParts(parts : Vector<AiPart>) ~ Nil {
+			entry := AiMessage->New("user", JoinedText(parts));
+			entry->SetParts(Copied(parts));
+			@entries->AddBack(entry);
+		}
+
+		#~
+		Adds a provider's own item where the conversation has got to: computer or shell output, an approval
+		of an MCP call and the like. It is sent only by a model that supports "items".
+		@param item the item, a JSON object in the provider's form
+		~#
+		method : public : AddItem(item : JsonElement) ~ Nil {
+			AiKeys->Given(Nil, item);
+			entry := AiMessage->New("item", "");
+			entry->SetItem(item);
+			@entries->AddBack(entry);
+		}
+
+		#~
+		Adds the model's reply, with its tool calls and, when it has them, its parts
 		@param reply the reply
 		@param provider the provider whose model made it
 		~#
 		method : public : AddAssistant(reply : AiReply, provider : String) ~ Nil {
 			entry := AiMessage->New("assistant", reply->GetText());
 			entry->SetAssistant(reply, provider);
+			# text and calls alone say a plain reply, which a model that takes no parts can be sent
+			if(<>reply->IsPlain()) {
+				entry->SetParts(Copied(reply->GetParts()));
+			};
 			@entries->AddBack(entry);
 		}
 
@@ -724,6 +2055,68 @@ bundle API.AI {
 			entry := AiMessage->New("tool", content);
 			entry->SetResult(call_id, tool_name, is_error);
 			@entries->AddBack(entry);
+		}
+
+		#~
+		Adds the result of one tool call with media (AiPart->ToolResult, then AddPart). A result that holds
+		media is sent only by a model that supports "parts"; one of text alone is the same as the other
+		AddToolResult.
+		@param result a tool result part; anything else, or one with a problem (AiPart->Problem), makes a call
+		with this conversation fail with kind CONFIG
+		~#
+		method : public : AddToolResult(result : AiPart) ~ Nil {
+			problem : String;
+			if(result = Nil) {
+				problem := "the tool result is Nil";
+			}
+			else if(result->GetKind() <> AiPart->Kind->TOOL_RESULT) {
+				problem := "AddToolResult takes a tool result (AiPart->ToolResult)";
+			}
+			else {
+				problem := result->Problem();
+			};
+			if(problem <> Nil) {
+				# the call that would send it says what is wrong
+				entry := AiMessage->New("tool", "");
+				entry->SetProblem(problem);
+				@entries->AddBack(entry);
+				return;
+			};
+
+			media := result->GetParts();
+			content := result->GetText();
+			content := content ?? "";
+			entry := AiMessage->New("tool", content);
+			entry->SetResult(result->GetCallId(), result->GetToolName(), result->IsError());
+			if(media->Size() > 0) {
+				entry->SetParts(Copied(media));
+			};
+			@entries->AddBack(entry);
+		}
+
+		function : private : Copied(parts : Vector<AiPart>) ~ Vector<AiPart> {
+			copy := Vector->New()<AiPart>;
+			if(parts <> Nil) {
+				each(i : parts) {
+					copy->AddBack(parts->Get(i));
+				};
+			};
+			return copy;
+		}
+
+		function : private : JoinedText(parts : Vector<AiPart>) ~ String {
+			text := String->New();
+			if(parts <> Nil) {
+				each(i : parts) {
+					part := parts->Get(i);
+					if(part <> Nil) {
+						if(part->GetKind() = AiPart->Kind->TEXT & part->GetText() <> Nil) {
+							text->Append(part->GetText());
+						};
+					};
+				};
+			};
+			return text;
 		}
 
 		#~
@@ -748,6 +2141,16 @@ bundle API.AI {
 		method : public : Clear() ~ Nil {
 			@entries := Vector->New()<AiMessage>;
 		}
+
+		#~
+		@hidden
+		~#
+		# takes back what was added last, down to this many messages: a call that failed leaves no trace
+		method : public : Truncate(size : Int) ~ Nil {
+			while(@entries->Size() > size & size >= 0) {
+				@entries->RemoveBack();
+			};
+		}
 	}
 
 	#~
@@ -758,6 +2161,10 @@ bundle API.AI {
 		@name : String;
 		@description : String;
 		@schema : JsonElement;
+		@strict : Bool;
+		@has_strict : Bool;
+		@grammar_syntax : String;
+		@grammar : String;
 
 		#~
 		Constructor
@@ -795,14 +2202,1019 @@ bundle API.AI {
 		method : public : GetSchema() ~ JsonElement {
 			return @schema;
 		}
+
+		#~
+		Asks the provider to hold the model's arguments to the schema exactly, or not to: a provider may do
+		either for a tool that does not say. Told either way, it is sent only by a model that supports
+		"strict_tools".
+		@param strict true for a strict tool
+		@return self for chaining
+		~#
+		method : public : SetStrict(strict : Bool) ~ AiToolSpec {
+			@strict := strict;
+			@has_strict := true;
+			return @self;
+		}
+
+		#~
+		Says whether SetStrict was called
+		@return true when the tool says either way
+		~#
+		method : public : HasStrict() ~ Bool {
+			return @has_strict;
+		}
+
+		#~
+		Says whether the tool is strict
+		@return true when SetStrict(true) was called
+		~#
+		method : public : IsStrict() ~ Bool {
+			return @strict;
+		}
+
+		#~
+		Makes the tool take text that fits a grammar in place of JSON arguments. It is sent only by a model
+		that supports "grammar_tools".
+		@param syntax the grammar's language, lark or regex for OpenAI
+		@param definition the grammar
+		@return self for chaining
+		~#
+		method : public : SetGrammar(syntax : String, definition : String) ~ AiToolSpec {
+			@grammar_syntax := syntax ?? "";
+			@grammar := definition ?? "";
+			return @self;
+		}
+
+		#~
+		Gets the grammar's language
+		@return the syntax, or Nil for a tool with no grammar
+		~#
+		method : public : GetGrammarSyntax() ~ String {
+			return @grammar_syntax;
+		}
+
+		#~
+		Gets the grammar
+		@return the definition, or Nil for a tool with no grammar
+		~#
+		method : public : GetGrammar() ~ String {
+			return @grammar;
+		}
 	}
 
 	#~
-	What one call asks a model: the conversation so far and the tools it may call
+	A tool the provider runs itself: web search, fetching the addresses of a prompt, code execution, file
+	search, computer use, maps, or a remote MCP server. A request offers them beside the program's own tools
+	(AiRequest->AddHostedTool). They are sent only by a model that supports "hosted_tools".
+
+```
+request := AiRequest->New("Who won the match last night?");
+request->AddHostedTool(AiHostedTool->WebSearch());
+
+server := AiHostedTool->McpServer("tickets", "https://mcp.example.com/sse");
+server->SetAuthorization(token);
+request->AddHostedTool(server);
+```
+	~#
+	class AiHostedTool {
+		@kind : AiHostedTool->Kind;
+		@label : String;
+		@url : String;
+		@store_ids : Vector<String>;
+		@width : Int;
+		@height : Int;
+		@authorization : String;
+		@headers : Vector<String>;
+		@extra : Map<String, JsonElement>;
+		@problem : String;
+
+		#~
+		What the provider is asked to do
+		~#
+		enum Kind {
+			WEB_SEARCH,
+			URL_CONTEXT,
+			CODE_EXECUTION,
+			FILE_SEARCH,
+			COMPUTER_USE,
+			MAPS,
+			MCP_SERVER
+		}
+
+		New : private(kind : AiHostedTool->Kind) {
+			@kind := kind;
+		}
+
+		#~
+		Web search
+		@return the tool
+		~#
+		function : WebSearch() ~ AiHostedTool {
+			return AiHostedTool->New(AiHostedTool->Kind->WEB_SEARCH);
+		}
+
+		#~
+		Reading the pages the prompt names
+		@return the tool
+		~#
+		function : UrlContext() ~ AiHostedTool {
+			return AiHostedTool->New(AiHostedTool->Kind->URL_CONTEXT);
+		}
+
+		#~
+		Running code on the provider's machines
+		@return the tool
+		~#
+		function : CodeExecution() ~ AiHostedTool {
+			return AiHostedTool->New(AiHostedTool->Kind->CODE_EXECUTION);
+		}
+
+		#~
+		Searching files uploaded to the provider
+		@param store_ids the ids of the stores to search, at least one
+		@return the tool
+		~#
+		function : FileSearch(store_ids : String[]) ~ AiHostedTool {
+			tool := AiHostedTool->New(AiHostedTool->Kind->FILE_SEARCH);
+			tool->Searches(store_ids);
+			return tool;
+		}
+
+		#~
+		Using a computer through screenshots, clicks and keys; the program carries the actions out
+		@param width width of the screen in pixels
+		@param height its height
+		@return the tool
+		~#
+		function : ComputerUse(width : Int, height : Int) ~ AiHostedTool {
+			tool := AiHostedTool->New(AiHostedTool->Kind->COMPUTER_USE);
+			tool->Sized(width, height);
+			return tool;
+		}
+
+		#~
+		Looking places up on maps
+		@return the tool
+		~#
+		function : Maps() ~ AiHostedTool {
+			return AiHostedTool->New(AiHostedTool->Kind->MAPS);
+		}
+
+		#~
+		A remote MCP server the provider connects to
+		@param name a name for the server
+		@param url its http or https address
+		@return the tool
+		~#
+		function : McpServer(name : String, url : String) ~ AiHostedTool {
+			tool := AiHostedTool->New(AiHostedTool->Kind->MCP_SERVER);
+			tool->Serves(name, url);
+			return tool;
+		}
+
+		method : Searches(store_ids : String[]) ~ Nil {
+			@store_ids := Vector->New()<String>;
+			if(store_ids <> Nil) {
+				each(i : store_ids) {
+					@store_ids->AddBack(store_ids[i]);
+				};
+			};
+		}
+
+		method : Sized(width : Int, height : Int) ~ Nil {
+			@width := width;
+			@height := height;
+		}
+
+		method : Serves(name : String, url : String) ~ Nil {
+			@label := name;
+			@url := url;
+			# what the address holds that is secret is masked from here on
+			AiWire->Hold(url);
+		}
+
+		#~
+		Gives an MCP server its token. It is a credential: it is masked wherever it is written, and a log
+		holds a salted hash of it only.
+		@param token the token, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetAuthorization(token : String) ~ AiHostedTool {
+			if(@kind <> AiHostedTool->Kind->MCP_SERVER) {
+				@problem := "only an MCP server takes an authorization";
+				return @self;
+			};
+			@authorization := AiKeys->Bare(token);
+			AiKeys->Secret(@authorization);
+			return @self;
+		}
+
+		#~
+		Adds a header the provider sends to an MCP server. A log holds its name and a salted hash of its
+		value. A value whose name says it holds a credential, or one of 8 characters or more under a name
+		of your own, is also masked wherever else it is written.
+		@param name header name
+		@param value header value
+		@return self for chaining
+		~#
+		method : public : AddHeader(name : String, value : String) ~ AiHostedTool {
+			if(@kind <> AiHostedTool->Kind->MCP_SERVER) {
+				@problem := "only an MCP server takes headers";
+				return @self;
+			};
+			if(name = Nil | value = Nil) {
+				@problem := "a header of an MCP server needs a name and a value";
+				return @self;
+			};
+			if(name->Trim()->Size() = 0) {
+				@problem := "a header of an MCP server needs a name and a value";
+				return @self;
+			};
+			if(@headers = Nil) {
+				@headers := Vector->New()<String>;
+			};
+			@headers->AddBack(name);
+			@headers->AddBack(value);
+			AiKeys->Header(name, value);
+			return @self;
+		}
+
+		#~
+		Sets an option of the tool that has no setter of its own, by the provider's name for it
+		@param name the member of the tool in the provider's request
+		@param value its value
+		@return self for chaining
+		~#
+		method : public : Set(name : String, value : JsonElement) ~ AiHostedTool {
+			if(name = Nil | value = Nil) {
+				@problem := "an option of a hosted tool needs a name and a value";
+				return @self;
+			};
+			if(name->Size() = 0) {
+				@problem := "an option of a hosted tool needs a name and a value";
+				return @self;
+			};
+			if(@extra = Nil) {
+				@extra := Map->New()<String, JsonElement>;
+			};
+			AiKeys->Given(name, value);
+			@extra->Remove(name);
+			@extra->Insert(name, value);
+			return @self;
+		}
+
+		#~
+		Gets what the provider is asked to do
+		@return the kind
+		~#
+		method : public : GetKind() ~ AiHostedTool->Kind {
+			return @kind;
+		}
+
+		#~
+		Gets the kind as text
+		@return web_search, url_context, code_execution, file_search, computer_use, maps or mcp_server
+		~#
+		method : public : GetKindName() ~ String {
+			select(@kind) {
+				label AiHostedTool->Kind->URL_CONTEXT {
+					return "url_context";
+				}
+
+				label AiHostedTool->Kind->CODE_EXECUTION {
+					return "code_execution";
+				}
+
+				label AiHostedTool->Kind->FILE_SEARCH {
+					return "file_search";
+				}
+
+				label AiHostedTool->Kind->COMPUTER_USE {
+					return "computer_use";
+				}
+
+				label AiHostedTool->Kind->MAPS {
+					return "maps";
+				}
+
+				label AiHostedTool->Kind->MCP_SERVER {
+					return "mcp_server";
+				}
+			};
+			return "web_search";
+		}
+
+		#~
+		Gets an MCP server's name
+		@return the label, or Nil
+		~#
+		method : public : GetLabel() ~ String {
+			return @label;
+		}
+
+		#~
+		Gets an MCP server's address
+		@return the address, or Nil
+		~#
+		method : public : GetUrl() ~ String {
+			return @url;
+		}
+
+		#~
+		Gets an MCP server's token
+		@return the token, or Nil
+		~#
+		method : public : GetAuthorization() ~ String {
+			return @authorization;
+		}
+
+		#~
+		Gets an MCP server's headers
+		@return name, value, name, value, ...
+		~#
+		method : public : GetHeaders() ~ Vector<String> {
+			if(@headers = Nil) {
+				return Vector->New()<String>;
+			};
+			return @headers;
+		}
+
+		#~
+		Gets the stores a file search looks in
+		@return their ids
+		~#
+		method : public : GetStoreIds() ~ Vector<String> {
+			if(@store_ids = Nil) {
+				return Vector->New()<String>;
+			};
+			return @store_ids;
+		}
+
+		#~
+		Gets the width of the screen for computer use
+		@return pixels
+		~#
+		method : public : GetWidth() ~ Int {
+			return @width;
+		}
+
+		#~
+		Gets the height of the screen for computer use
+		@return pixels
+		~#
+		method : public : GetHeight() ~ Int {
+			return @height;
+		}
+
+		#~
+		Gets an option set with Set
+		@param name the option's name
+		@return its value, or Nil
+		~#
+		method : public : Get(name : String) ~ JsonElement {
+			if(@extra = Nil | name = Nil) {
+				return Nil;
+			};
+			return @extra->Find(name);
+		}
+
+		#~
+		Says what is wrong with the tool
+		@return the reason, or Nil
+		~#
+		method : public : Problem() ~ String {
+			if(@problem <> Nil) {
+				return @problem;
+			};
+
+			if(@kind = AiHostedTool->Kind->FILE_SEARCH) {
+				if(@store_ids->Size() = 0) {
+					return "file search names no store";
+				};
+				each(i : @store_ids) {
+					id := @store_ids->Get(i);
+					if(id = Nil) {
+						return "file search names a store with no id";
+					};
+					if(id->Size() = 0) {
+						return "file search names a store with no id";
+					};
+				};
+			}
+			else if(@kind = AiHostedTool->Kind->COMPUTER_USE) {
+				if(@width < 1 | @height < 1) {
+					return "computer use needs a screen with a width and a height above 0";
+				};
+			}
+			else if(@kind = AiHostedTool->Kind->MCP_SERVER) {
+				if(@label = Nil | @url = Nil) {
+					return "an MCP server needs a label and an address";
+				};
+				if(@label->Size() = 0) {
+					return "an MCP server needs a label and an address";
+				};
+				lower := @url->ToLower();
+				if(<>(lower->StartsWith("http://") | lower->StartsWith("https://"))) {
+					return "an MCP server's address must start with http:// or https://";
+				};
+			};
+			return Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		# the tool as a log records and compares it, without its token and headers, which the log adds masked
+		method : public : ToJson() ~ JsonElement {
+			json := AiJs->Object();
+			json->Insert("type", GetKindName());
+			if(@label <> Nil) {
+				json->Insert("label", @label);
+			};
+			if(@url <> Nil) {
+				json->Insert("url", Web.HTTP.WebCommon->MaskedUrls(@url, Nil));
+			};
+			if(@store_ids <> Nil) {
+				ids := AiJs->Array();
+				each(i : @store_ids) {
+					id := @store_ids->Get(i);
+					ids->Add(JsonElement->New(id ?? ""));
+				};
+				json->Insert("store_ids", ids);
+			};
+			if(@kind = AiHostedTool->Kind->COMPUTER_USE) {
+				json->Insert("width", @width);
+				json->Insert("height", @height);
+			};
+			if(@extra <> Nil) {
+				options := AiJs->Object();
+				names := @extra->GetKeys()<String>;
+				each(i : names) {
+					name := names->Get(i);
+					options->Insert(name, @extra->Find(name));
+				};
+				json->Insert("options", options);
+			};
+			return json;
+		}
+	}
+
+	#~
+	How a model is to answer: the output limit, sampling, the seed, stop strings, reasoning, tool choice, a
+	schema and the rest. Set them for every call with AiModel->SetOptions, or for one call on
+	AiRequest->GetOptions(); what a request sets is used in place of the model's.
+
+	An option that is not set is not sent. A model that does not support an option that is set fails the call
+	with kind UNSUPPORTED, naming it, and nothing is sent; with SetLenient(true) the option is left out and
+	the reply lists it (AiReply->GetDropped). A value no model could take (a temperature below 0, an empty
+	stop string) fails the call with kind CONFIG, lenient or not.
+
+```
+options := AiOptions->New()->SetTemperature(0.0)->SetSeed(7)->SetMaxTokens(512);
+reply := model->SetOptions(options)->Generate("Name one prime above 100.");
+```
+	~#
+	class AiOptions {
+		@values : Map<String, JsonElement>;   # name of an option that is set to its value
+		@problems : Map<String, String>;      # name of an option that was set to what no model takes
+		@lenient : Bool;
+		@has_lenient : Bool;
+
+		#~
+		How the model is to choose among the tools: AUTO as it sees fit, NONE none of them, REQUIRED at least
+		one. To name the one it must call, use SetToolChoice(name).
+		~#
+		enum ToolChoice {
+			AUTO,
+			NONE,
+			REQUIRED
+		}
+
+		#~
+		Constructor: nothing set
+		~#
+		New() {
+			@values := Map->New()<String, JsonElement>;
+			@problems := Map->New()<String, String>;
+		}
+
+		method : private : Put(name : String, value : JsonElement, problem : String) ~ AiOptions {
+			@values->Remove(name);
+			@problems->Remove(name);
+			if(problem <> Nil) {
+				@problems->Insert(name, problem);
+			}
+			else {
+				@values->Insert(name, value);
+			};
+			return @self;
+		}
+
+		#~
+		Sets the most tokens the reply may use
+		@param max_tokens limit, 1 or more
+		@return self for chaining
+		~#
+		method : public : SetMaxTokens(max_tokens : Int) ~ AiOptions {
+			problem : String;
+			if(max_tokens < 1) {
+				problem := "max_tokens must be 1 or more, not {$max_tokens}";
+			};
+			return Put("max_tokens", JsonElement->New(max_tokens), problem);
+		}
+
+		#~
+		Sets the sampling temperature
+		@param temperature 0 or more
+		@return self for chaining
+		~#
+		method : public : SetTemperature(temperature : Float) ~ AiOptions {
+			return Put("temperature", JsonElement->New(temperature), Outside("temperature", temperature, 0.0, 1.0e308));
+		}
+
+		#~
+		Sets nucleus sampling
+		@param top_p from 0 to 1
+		@return self for chaining
+		~#
+		method : public : SetTopP(top_p : Float) ~ AiOptions {
+			return Put("top_p", JsonElement->New(top_p), Outside("top_p", top_p, 0.0, 1.0));
+		}
+
+		#~
+		Sets how many of the likeliest tokens are sampled from
+		@param top_k 1 or more
+		@return self for chaining
+		~#
+		method : public : SetTopK(top_k : Int) ~ AiOptions {
+			problem : String;
+			if(top_k < 1) {
+				problem := "top_k must be 1 or more, not {$top_k}";
+			};
+			return Put("top_k", JsonElement->New(top_k), problem);
+		}
+
+		#~
+		Sets the seed of the sampling
+		@param seed any number
+		@return self for chaining
+		~#
+		method : public : SetSeed(seed : Int) ~ AiOptions {
+			return Put("seed", JsonElement->New(seed), Nil);
+		}
+
+		#~
+		Sets the strings at which the model stops writing
+		@param stop one or more strings, none of them empty
+		@return self for chaining
+		~#
+		method : public : SetStop(stop : String[]) ~ AiOptions {
+			problem : String;
+			list := AiJs->Array();
+			if(stop = Nil) {
+				problem := "stop needs at least one string";
+			}
+			else if(stop->Size() = 0) {
+				problem := "stop needs at least one string";
+			}
+			else {
+				each(i : stop) {
+					if(stop[i] = Nil) {
+						problem := "a stop string is Nil";
+					}
+					else if(stop[i]->Size() = 0) {
+						problem := "a stop string is empty";
+					}
+					else {
+						list->Add(JsonElement->New(stop[i]));
+					};
+				};
+			};
+			return Put("stop", list, problem);
+		}
+
+		#~
+		Sets how hard a reasoning model works
+		@param effort the provider's word, such as minimal, low, medium or high
+		@return self for chaining
+		~#
+		method : public : SetEffort(effort : String) ~ AiOptions {
+			return Named("effort", effort);
+		}
+
+		#~
+		Turns a model's thinking on or off
+		@param thinking true to think
+		@return self for chaining
+		~#
+		method : public : SetThinking(thinking : Bool) ~ AiOptions {
+			return Put("thinking", Flag(thinking), Nil);
+		}
+
+		#~
+		Sets the most tokens a model may spend on thinking
+		@param tokens 0 or more
+		@return self for chaining
+		~#
+		method : public : SetThinkingBudget(tokens : Int) ~ AiOptions {
+			problem : String;
+			if(tokens < 0) {
+				problem := "thinking_budget must be 0 or more, not {$tokens}";
+			};
+			return Put("thinking_budget", JsonElement->New(tokens), problem);
+		}
+
+		#~
+		Sets how long the answer is to be
+		@param verbosity the provider's word, such as low, medium or high
+		@return self for chaining
+		~#
+		method : public : SetVerbosity(verbosity : String) ~ AiOptions {
+			return Named("verbosity", verbosity);
+		}
+
+		#~
+		Sets the penalty on tokens by how often they have been written
+		@param penalty any finite number
+		@return self for chaining
+		~#
+		method : public : SetFrequencyPenalty(penalty : Float) ~ AiOptions {
+			return Put("frequency_penalty", JsonElement->New(penalty), Outside("frequency_penalty", penalty, -1.0e308, 1.0e308));
+		}
+
+		#~
+		Sets the penalty on tokens that have been written at all
+		@param penalty any finite number
+		@return self for chaining
+		~#
+		method : public : SetPresencePenalty(penalty : Float) ~ AiOptions {
+			return Put("presence_penalty", JsonElement->New(penalty), Outside("presence_penalty", penalty, -1.0e308, 1.0e308));
+		}
+
+		#~
+		Asks for the log probability of each token
+		@param top how many alternatives to give with each, 0 for none
+		@return self for chaining
+		~#
+		method : public : SetLogprobs(top : Int) ~ AiOptions {
+			problem : String;
+			if(top < 0) {
+				problem := "logprobs needs 0 or more alternatives, not {$top}";
+			};
+			return Put("logprobs", JsonElement->New(top), problem);
+		}
+
+		#~
+		Asks for more than one answer (AiReply->GetCandidates)
+		@param count 1 or more
+		@return self for chaining
+		~#
+		method : public : SetCandidateCount(count : Int) ~ AiOptions {
+			problem : String;
+			if(count < 1) {
+				problem := "candidate_count must be 1 or more, not {$count}";
+			};
+			return Put("candidate_count", JsonElement->New(count), problem);
+		}
+
+		#~
+		Sets the provider's service tier
+		@param tier the provider's word, such as auto, flex or priority
+		@return self for chaining
+		~#
+		method : public : SetServiceTier(tier : String) ~ AiOptions {
+			return Named("service_tier", tier);
+		}
+
+		#~
+		Sets how the model chooses among the tools
+		@param choice AUTO, NONE or REQUIRED
+		@return self for chaining
+		~#
+		method : public : SetToolChoice(choice : AiOptions->ToolChoice) ~ AiOptions {
+			mode := "auto";
+			if(choice = AiOptions->ToolChoice->NONE) {
+				mode := "none";
+			}
+			else if(choice = AiOptions->ToolChoice->REQUIRED) {
+				mode := "required";
+			};
+			json := AiJs->Object();
+			json->Insert("mode", mode);
+			return Put("tool_choice", json, Nil);
+		}
+
+		#~
+		Makes the model call this tool
+		@param name the name of one of the request's tools
+		@return self for chaining
+		~#
+		method : public : SetToolChoice(name : String) ~ AiOptions {
+			problem : String;
+			if(name = Nil) {
+				problem := "tool_choice names no tool";
+			}
+			else if(name->Size() = 0) {
+				problem := "tool_choice names no tool";
+			};
+			json := AiJs->Object();
+			json->Insert("tool", name ?? "");
+			return Put("tool_choice", json, problem);
+		}
+
+		#~
+		Says whether the model may call several tools at once
+		@param parallel false for one call at a time
+		@return self for chaining
+		~#
+		method : public : SetParallelToolCalls(parallel : Bool) ~ AiOptions {
+			return Put("parallel_tool_calls", Flag(parallel), Nil);
+		}
+
+		#~
+		Asks for an answer that is JSON fitting a schema, by the provider's own means
+		@param name a name for the schema
+		@param schema the JSON Schema, an object
+		@return self for chaining
+		~#
+		method : public : SetSchema(name : String, schema : JsonElement) ~ AiOptions {
+			problem : String;
+			if(name = Nil) {
+				problem := "a schema needs a name";
+			}
+			else if(name->Size() = 0) {
+				problem := "a schema needs a name";
+			}
+			else if(<>AiJs->IsObject(schema)) {
+				problem := "a schema must be a JSON object";
+			};
+			json := AiJs->Object();
+			if(problem = Nil) {
+				json->Insert("name", name);
+				json->Insert("schema", schema);
+			};
+			return Put("schema", json, problem);
+		}
+
+		#~
+		Sets a member of the request that has no setter of its own, by the provider's name for it. A model
+		merges it deeply into the request body. It is the option "set:<name>"; a model that supports "set"
+		takes every one.
+		@param name the member
+		@param value its value
+		@return self for chaining
+		~#
+		method : public : Set(name : String, value : JsonElement) ~ AiOptions {
+			problem : String;
+			if(name = Nil) {
+				return Put("set:", JsonElement->New(""), "Set needs a name");
+			};
+			if(name->Size() = 0) {
+				problem := "Set needs a name";
+			}
+			else if(value = Nil) {
+				problem := "Set needs a value for '{$name}'";
+			};
+			AiKeys->Given(name, value);
+			return Put("set:{$name}", value, problem);
+		}
+
+		#~
+		Leaves out what a model does not support in place of failing the call. Options that are not told
+		either way take the model's choice; a request's own SetLenient(false) wins over a model's true.
+		@param lenient true to leave unsupported options out (the reply lists them), false to fail the call
+		@return self for chaining
+		~#
+		method : public : SetLenient(lenient : Bool) ~ AiOptions {
+			@lenient := lenient;
+			@has_lenient := true;
+			return @self;
+		}
+
+		#~
+		Says whether unsupported options are left out
+		@return true after SetLenient(true)
+		~#
+		method : public : IsLenient() ~ Bool {
+			return @lenient;
+		}
+
+		#~
+		Says whether SetLenient was called
+		@return true when these options say either way
+		~#
+		method : public : HasLenient() ~ Bool {
+			return @has_lenient;
+		}
+
+		#~
+		Says whether an option is set
+		@param name max_tokens, temperature, top_p, top_k, seed, stop, effort, thinking, thinking_budget, verbosity, frequency_penalty, presence_penalty, logprobs, candidate_count, service_tier, tool_choice, parallel_tool_calls, schema or set:<name>
+		@return true when it is set to a value a model could take
+		~#
+		method : public : Has(name : String) ~ Bool {
+			return name <> Nil & @values->Find(name) <> Nil;
+		}
+
+		#~
+		Gets the value of an option
+		@param name the option's name, see Has
+		@return the value as JSON (stop is a list, tool_choice and schema are objects), or Nil when it is not set
+		~#
+		method : public : Get(name : String) ~ JsonElement {
+			if(name = Nil) {
+				return Nil;
+			};
+			return @values->Find(name);
+		}
+
+		#~
+		Gets the names of the options that are set
+		@return the names, in order of name
+		~#
+		method : public : GetNames() ~ Vector<String> {
+			return @values->GetKeys()<String>;
+		}
+
+		#~
+		Says whether no option is set
+		@return true for no option, whether lenient or not
+		~#
+		method : public : IsEmpty() ~ Bool {
+			return @values->Size() = 0 & @problems->Size() = 0;
+		}
+
+		#~
+		Gets the output limit
+		@return the limit, 0 when unset
+		~#
+		method : public : GetMaxTokens() ~ Int {
+			value := @values->Find("max_tokens");
+			return value = Nil ? 0 : value->GetInt();
+		}
+
+		#~
+		Gets the temperature
+		@return the temperature, 0.0 when unset (ask Has)
+		~#
+		method : public : GetTemperature() ~ Float {
+			value := @values->Find("temperature");
+			return value = Nil ? 0.0 : value->GetFloat();
+		}
+
+		#~
+		Gets the reasoning effort
+		@return the word, or Nil when unset
+		~#
+		method : public : GetEffort() ~ String {
+			value := @values->Find("effort");
+			return value = Nil ? Nil : value->GetString();
+		}
+
+		#~
+		Says what is wrong with the options
+		@return the reason, or Nil
+		~#
+		method : public : Problem() ~ String {
+			names := @problems->GetKeys()<String>;
+			if(names->Size() > 0) {
+				return @problems->Find(names->Get(0));
+			};
+			thinking := @values->Find("thinking");
+			if(thinking <> Nil & @values->Find("thinking_budget") <> Nil) {
+				if(thinking->GetType() = JsonElement->JsonType->FALSE) {
+					return "thinking is off and has a thinking_budget";
+				};
+			};
+			return Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		# a copy of these with what 'over' sets put in their place
+		method : public : Under(over : AiOptions) ~ AiOptions {
+			both := AiOptions->New();
+			both->Take(@self);
+			both->Take(over);
+			return both;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Take(over : AiOptions) ~ Nil {
+			if(over = Nil) {
+				return;
+			};
+			values := over->Values();
+			names := values->GetKeys()<String>;
+			each(i : names) {
+				name := names->Get(i);
+				@values->Remove(name);
+				@problems->Remove(name);
+				@values->Insert(name, values->Find(name));
+			};
+			problems := over->Problems();
+			names := problems->GetKeys()<String>;
+			each(i : names) {
+				name := names->Get(i);
+				@values->Remove(name);
+				@problems->Remove(name);
+				@problems->Insert(name, problems->Find(name));
+			};
+			if(over->HasLenient()) {
+				SetLenient(over->IsLenient());
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Values() ~ Map<String, JsonElement> {
+			return @values;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Problems() ~ Map<String, String> {
+			return @problems;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Remove(name : String) ~ Nil {
+			@values->Remove(name);
+		}
+
+		#~
+		@hidden
+		~#
+		# the options as a log records and compares them
+		method : public : ToJson() ~ JsonElement {
+			json := AiJs->Object();
+			given := AiJs->Object();
+			names := @values->GetKeys()<String>;
+			each(i : names) {
+				name := names->Get(i);
+				if(name->StartsWith("set:")) {
+					given->Insert(name->SubString(4, name->Size() - 4), @values->Find(name));
+				}
+				else {
+					json->Insert(name, @values->Find(name));
+				};
+			};
+			if(given->Size() > 0) {
+				json->Insert("set", given);
+			};
+			if(@has_lenient) {
+				json->Insert("lenient", Flag(@lenient));
+			};
+			return json;
+		}
+
+		method : private : Flag(value : Bool) ~ JsonElement {
+			return JsonElement->New(value ? JsonElement->JsonType->TRUE : JsonElement->JsonType->FALSE);
+		}
+
+		method : private : Named(name : String, value : String) ~ AiOptions {
+			problem : String;
+			if(value = Nil) {
+				problem := "{$name} needs a value";
+			}
+			else if(value->Size() = 0) {
+				problem := "{$name} needs a value";
+			};
+			return Put(name, JsonElement->New(value ?? ""), problem);
+		}
+
+		# what is wrong with a number that is to be from low to high; NaN and the infinities are outside every range
+		method : private : Outside(name : String, value : Float, low : Float, high : Float) ~ String {
+			if(value - value <> 0.0) {
+				return "{$name} must be a finite number";
+			};
+			if(<>(value >= low & value <= high)) {
+				if(high < 2.0) {
+					return "{$name} must be from 0 to 1, not {$value}";
+				};
+				return "{$name} must be 0 or more, not {$value}";
+			};
+			return Nil;
+		}
+	}
+
+	#~
+	What one call asks a model: the conversation so far and the tools it may call, and, when they are set,
+	options for this call, tools the provider runs, the state the provider keeps for the program, or a plain
+	completion in place of a conversation. What a model does not support makes the call fail with kind
+	UNSUPPORTED (see AiModel->Supports); SetLenient leaves out options only, never these.
 
 ```
 request := AiRequest->New("What is the weather in Oslo?");
 request->AddTool(AiToolSpec->New("get_weather", "Get the weather for a city", schema));
+request->GetOptions()->SetTemperature(0.0);
 reply := model->Generate(request);
 ```
 	~#
@@ -810,6 +3222,19 @@ reply := model->Generate(request);
 		@conversation : AiConversation;
 		@tools : Vector<AiToolSpec>;
 		@recorder : AiLog;
+		@options : AiOptions;
+		@hosted : Vector<AiHostedTool>;
+		@previous_reply : String;
+		@conversation_id : String;
+		@cached_content : String;
+		@store : Bool;
+		@has_store : Bool;
+		@background : Bool;
+		@has_background : Bool;
+		@completion : Bool;
+		@prompt : String;
+		@suffix : String;
+		@raw_prompt : Bool;
 
 		#~
 		Constructor
@@ -874,6 +3299,414 @@ reply := model->Generate(request);
 		~#
 		method : public : GetRecorder() ~ AiLog {
 			return @recorder;
+		}
+
+		#~
+		A request to continue a text, with no conversation and no tools. It is sent only by a model that
+		supports "completion". A system prompt may still be set on its conversation.
+		@param prompt the text to continue
+		@return the request
+		~#
+		function : Completion(prompt : String) ~ AiRequest {
+			request := AiRequest->New(AiConversation->New());
+			request->Completes(prompt);
+			return request;
+		}
+
+		method : Completes(prompt : String) ~ Nil {
+			@completion := true;
+			@prompt := prompt;
+		}
+
+		#~
+		Says whether this is a completion
+		@return true for a request made with Completion
+		~#
+		method : public : IsCompletion() ~ Bool {
+			return @completion;
+		}
+
+		#~
+		Gets the text a completion continues
+		@return the prompt, or Nil
+		~#
+		method : public : GetPrompt() ~ String {
+			return @prompt;
+		}
+
+		#~
+		Sets the text that is to follow what a completion writes (filling in the middle)
+		@param suffix the text, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetSuffix(suffix : String) ~ AiRequest {
+			@suffix := suffix;
+			return @self;
+		}
+
+		#~
+		Gets the text that is to follow
+		@return the suffix, or Nil
+		~#
+		method : public : GetSuffix() ~ String {
+			return @suffix;
+		}
+
+		#~
+		Sends a completion's prompt as it is, with no template of the model's around it
+		@param raw true to send it so
+		@return self for chaining
+		~#
+		method : public : SetRaw(raw : Bool) ~ AiRequest {
+			@raw_prompt := raw;
+			return @self;
+		}
+
+		#~
+		Says whether the prompt goes as it is
+		@return true after SetRaw(true)
+		~#
+		method : public : IsRaw() ~ Bool {
+			return @raw_prompt;
+		}
+
+		#~
+		Gets the options of this request alone, which are used in place of the model's
+		@return the options, empty until one is set
+		~#
+		method : public : GetOptions() ~ AiOptions {
+			if(@options = Nil) {
+				@options := AiOptions->New();
+			};
+			return @options;
+		}
+
+		#~
+		Sets the options of this request
+		@param options the options, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetOptions(options : AiOptions) ~ AiRequest {
+			@options := options;
+			return @self;
+		}
+
+		#~
+		Offers the model a tool the provider runs
+		@param tool the tool; Nil is ignored
+		@return self for chaining
+		~#
+		method : public : AddHostedTool(tool : AiHostedTool) ~ AiRequest {
+			if(tool <> Nil) {
+				if(@hosted = Nil) {
+					@hosted := Vector->New()<AiHostedTool>;
+				};
+				@hosted->AddBack(tool);
+			};
+			return @self;
+		}
+
+		#~
+		Gets the tools the provider runs
+		@return them, empty for none
+		~#
+		method : public : GetHostedTools() ~ Vector<AiHostedTool> {
+			if(@hosted = Nil) {
+				return Vector->New()<AiHostedTool>;
+			};
+			return @hosted;
+		}
+
+		#~
+		Continues from a reply the provider kept, by its id (AiReply->GetId). It is sent only by a model
+		that supports "previous_reply_id".
+		@param id the id, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetPreviousReplyId(id : String) ~ AiRequest {
+			@previous_reply := id;
+			return @self;
+		}
+
+		#~
+		Gets the id of the reply this continues from
+		@return the id, or Nil
+		~#
+		method : public : GetPreviousReplyId() ~ String {
+			return @previous_reply;
+		}
+
+		#~
+		Says whether the provider is to keep the request and the reply. Sent only by a model that supports
+		"store"; when it is not set, the provider does as it does by default.
+		@param store true to keep them
+		@return self for chaining
+		~#
+		method : public : SetStore(store : Bool) ~ AiRequest {
+			@store := store;
+			@has_store := true;
+			return @self;
+		}
+
+		#~
+		Says whether SetStore was called
+		@return true when it was
+		~#
+		method : public : HasStore() ~ Bool {
+			return @has_store;
+		}
+
+		#~
+		Gets what SetStore was given
+		@return true to keep them
+		~#
+		method : public : IsStore() ~ Bool {
+			return @store;
+		}
+
+		#~
+		Says whether the provider is to work on the request after it has answered the call. Sent only by a
+		model that supports "background".
+		@param background true to run it so
+		@return self for chaining
+		~#
+		method : public : SetBackground(background : Bool) ~ AiRequest {
+			@background := background;
+			@has_background := true;
+			return @self;
+		}
+
+		#~
+		Says whether SetBackground was called
+		@return true when it was
+		~#
+		method : public : HasBackground() ~ Bool {
+			return @has_background;
+		}
+
+		#~
+		Gets what SetBackground was given
+		@return true to run in the background
+		~#
+		method : public : IsBackground() ~ Bool {
+			return @background;
+		}
+
+		#~
+		Names a conversation the provider keeps. Sent only by a model that supports "conversation_id".
+		@param id the conversation's id, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetConversationId(id : String) ~ AiRequest {
+			@conversation_id := id;
+			return @self;
+		}
+
+		#~
+		Gets the id of the provider's conversation
+		@return the id, or Nil
+		~#
+		method : public : GetConversationId() ~ String {
+			return @conversation_id;
+		}
+
+		#~
+		Names content the provider has cached. Sent only by a model that supports "cached_content".
+		@param name the cache's name, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetCachedContent(name : String) ~ AiRequest {
+			@cached_content := name;
+			return @self;
+		}
+
+		#~
+		Gets the name of the cached content
+		@return the name, or Nil
+		~#
+		method : public : GetCachedContent() ~ String {
+			return @cached_content;
+		}
+
+		#~
+		Says what is wrong with what the request adds to a plain conversation and its tools: an option no
+		model takes, a part with no bytes, a hosted tool with no address. Generate asks and sends nothing
+		when there is something.
+		@return the reason, or Nil
+		~#
+		method : public : Problem() ~ String {
+			if(@options <> Nil) {
+				problem := @options->Problem();
+				if(problem <> Nil) {
+					return problem;
+				};
+			};
+
+			if(@hosted <> Nil) {
+				each(i : @hosted) {
+					problem := @hosted->Get(i)->Problem();
+					if(problem <> Nil) {
+						return problem;
+					};
+				};
+			};
+
+			each(i : @tools) {
+				tool := @tools->Get(i);
+				if(tool->GetGrammarSyntax() <> Nil) {
+					if(tool->GetGrammarSyntax()->Size() = 0 | tool->GetGrammar()->Size() = 0) {
+						return "the grammar of the tool '{$(tool->GetName())}' needs a syntax and a definition";
+					};
+				};
+			};
+
+			if(Empty(@previous_reply) | Empty(@conversation_id) | Empty(@cached_content)) {
+				return "a previous reply, a conversation and cached content are named by an id that is not empty: give Nil for none";
+			};
+
+			entries := @conversation->GetEntries();
+			each(i : entries) {
+				problem := entries->Get(i)->Problem();
+				if(problem <> Nil) {
+					return problem;
+				};
+			};
+
+			if(@completion) {
+				if(@prompt = Nil) {
+					return "a completion has no prompt";
+				};
+				if(entries->Size() > 0 | @tools->Size() > 0 | @hosted <> Nil) {
+					return "a completion takes a prompt, not messages or tools";
+				};
+			}
+			else if(@suffix <> Nil | @raw_prompt) {
+				return "a suffix and raw are for a completion (AiRequest->Completion)";
+			};
+			return Nil;
+		}
+
+		method : private : Empty(value : String) ~ Bool {
+			if(value = Nil) {
+				return false;
+			};
+			return value->Size() = 0;
+		}
+
+		#~
+		@hidden
+		~#
+		# what a model has to support to be sent this request, beside the options: see AiModel->Supports
+		method : public : Features() ~ Vector<String> {
+			features := Vector->New()<String>;
+			parts := false;
+			items := false;
+			entries := @conversation->GetEntries();
+			each(i : entries) {
+				entry := entries->Get(i);
+				parts := parts | entry->HasParts();
+				role := entry->GetRole();
+				if(role <> Nil) {
+					items := items | role->Equals("item");
+				};
+			};
+			if(parts) {
+				features->AddBack("parts");
+			};
+			if(items) {
+				features->AddBack("items");
+			};
+			if(@hosted <> Nil) {
+				features->AddBack("hosted_tools");
+			};
+
+			strict := false;
+			grammar := false;
+			each(i : @tools) {
+				strict := strict | @tools->Get(i)->HasStrict();
+				grammar := grammar | @tools->Get(i)->GetGrammarSyntax() <> Nil;
+			};
+			if(strict) {
+				features->AddBack("strict_tools");
+			};
+			if(grammar) {
+				features->AddBack("grammar_tools");
+			};
+
+			if(@previous_reply <> Nil) {
+				features->AddBack("previous_reply_id");
+			};
+			if(@has_store) {
+				features->AddBack("store");
+			};
+			if(@has_background) {
+				features->AddBack("background");
+			};
+			if(@conversation_id <> Nil) {
+				features->AddBack("conversation_id");
+			};
+			if(@cached_content <> Nil) {
+				features->AddBack("cached_content");
+			};
+			if(@completion) {
+				features->AddBack("completion");
+			};
+			return features;
+		}
+
+		#~
+		@hidden
+		~#
+		# the request a model is handed: this one with the options that are to be sent
+		method : public : With(options : AiOptions) ~ AiRequest {
+			copy := AiRequest->New(@conversation);
+			copy->Copy(@self, options);
+			return copy;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Copy(source : AiRequest, options : AiOptions) ~ Nil {
+			@tools := source->GetTools();
+			@recorder := source->GetRecorder();
+			source->CopyInto(@self);
+			@options := options;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : CopyInto(to : AiRequest) ~ Nil {
+			to->Adopt(@hosted, @previous_reply, @conversation_id, @cached_content);
+			if(@has_store) {
+				to->SetStore(@store);
+			};
+			if(@has_background) {
+				to->SetBackground(@background);
+			};
+			if(@completion) {
+				to->Completes(@prompt);
+				to->SetSuffix(@suffix);
+				to->SetRaw(@raw_prompt);
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Adopt(hosted : Vector<AiHostedTool>, previous_reply : String, conversation_id : String, cached_content : String) ~ Nil {
+			@hosted := hosted;
+			@previous_reply := previous_reply;
+			@conversation_id := conversation_id;
+			@cached_content := cached_content;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : PeekOptions() ~ AiOptions {
+			return @options;
 		}
 	}
 
@@ -1184,7 +4017,8 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 	One model, behind the one call every provider answers. A model turns the neutral request into its
 	provider's, sends it and turns the answer back into an AiReply. Generate does what every model
 	shares and calls Exchange, which each model writes. To put a model of your own behind it, derive
-	from AiModel and write GetName, GetSettings and Exchange.
+	from AiModel and write GetName, GetSettings and Exchange; to take options or parts too, name them to
+	the constructor, as in Parent(["temperature", "seed"]).
 
 ```
 class Echo from AiModel {
@@ -1201,11 +4035,23 @@ class Echo from AiModel {
 		@endpoint : AiEndpoint;
 		@deadline_ms : Int;
 		@log : AiLog;
+		@options : AiOptions;
+		@supports : String[];        # what the class of the model takes, as its constructor gave it
+		@refuses : Vector<String>;   # of those, what a script was told to refuse
+		@chunk : Int;                # characters of text in one piece of a stream, 0 for all
 
 		#~
-		Constructor
+		Constructor, for a model that takes no option, part or hosted tool
 		~#
 		New() {
+		}
+
+		#~
+		Constructor for a model that takes more than a conversation and tools
+		@param supports the names of what its Exchange reads, see Supports
+		~#
+		New(supports : String[]) {
+			@supports := supports;
 		}
 
 		#~
@@ -1223,11 +4069,99 @@ class Echo from AiModel {
 
 		#~
 		Makes one call: this is what a model writes, and Generate is what a program calls. It must not
-		return Nil and it reports a failure with AiReply->Failed.
+		return Nil and it reports a failure with AiReply->Failed. request->GetOptions() holds the options
+		in effect, the model's with the request's over them; there is nothing in them, or in the request,
+		that Supports says no to.
 		@param request the conversation and the tools, never Nil
 		@return the reply
 		~#
 		method : virtual : Exchange(request : AiRequest) ~ AiReply;
+
+		#~
+		Says whether the model takes a thing that only some do. A call that asks for one the model does not
+		take fails with kind UNSUPPORTED before anything is sent, or, for an option on a request that is
+		lenient (AiOptions->SetLenient), is sent without it.
+
+		The names are the options (max_tokens, temperature, top_p, top_k, seed, stop, effort, thinking,
+		thinking_budget, verbosity, frequency_penalty, presence_penalty, logprobs, candidate_count,
+		service_tier, tool_choice, parallel_tool_calls, schema, and set:<name> for AiOptions->Set, which a
+		model that names "set" takes all of), and parts, items, hosted_tools, strict_tools, grammar_tools,
+		previous_reply_id, store, background, conversation_id, cached_content, completion and stream. What a
+		model takes is what its constructor named: none of them unless it did.
+		@param field the name
+		@return true when the model takes it
+		~#
+		method : public : Supports(field : String) ~ Bool {
+			if(field = Nil) {
+				return false;
+			};
+			if(@refuses <> Nil) {
+				each(i : @refuses) {
+					if(field->Equals(@refuses->Get(i))) {
+						return false;
+					};
+				};
+			};
+			if(@supports <> Nil) {
+				each(i : @supports) {
+					if(field->Equals(@supports[i]) | (field->StartsWith("set:") & AiJs->Same(@supports[i], "set"))) {
+						return true;
+					};
+				};
+			};
+			return false;
+		}
+
+		#~
+		Sets how the model answers every call: see AiOptions. What a request sets itself is used in place
+		of these, and these in place of what the model's own setters (SetMaxTokens, SetTemperature) say.
+		@param options the options, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetOptions(options : AiOptions) ~ AiModel {
+			@options := options;
+			return @self;
+		}
+
+		#~
+		Gets the options of every call
+		@return the options, empty until one is set
+		~#
+		method : public : GetOptions() ~ AiOptions {
+			if(@options = Nil) {
+				@options := AiOptions->New();
+			};
+			return @options;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : PeekOptions() ~ AiOptions {
+			return @options;
+		}
+
+		#~
+		@hidden
+		~#
+		# the options in effect for a request: the model's, with the request's in their place. Nil for none
+		method : public : Effective(request : AiRequest) ~ AiOptions {
+			theirs := request->PeekOptions();
+			mine := false;
+			if(@options <> Nil) {
+				mine := <>@options->IsEmpty();
+			};
+			its := false;
+			if(theirs <> Nil) {
+				its := <>theirs->IsEmpty();
+			};
+			if(<>mine & <>its) {
+				return Nil;
+			};
+			base := @options;
+			base := base ?? AiOptions->New();
+			return base->Under(theirs);
+		}
 
 		#~
 		Sends a request and returns the model's reply
@@ -1235,8 +4169,134 @@ class Echo from AiModel {
 		@return the reply, never Nil: IsOk() says whether the call worked and GetError() why it did not
 		~#
 		method : public : Generate(request : AiRequest) ~ AiReply {
+			return Answered(request, false);
+		}
+
+		#~
+		Sends a request and returns the reply a piece at a time: see AiStream. It is the call Generate
+		makes, checked, recorded and replayed as that one is; a model that does not support "stream" gives
+		a stream that has failed with kind UNSUPPORTED.
+		@param request the conversation and the tools
+		@return the stream, never Nil
+		~#
+		method : public : Stream(request : AiRequest) ~ AiStream {
+			reply := Answered(request, true);
+			return AiStream->New(reply, @chunk);
+		}
+
+		#~
+		Sends one user message and returns the reply a piece at a time
+		@param prompt the message
+		@return the stream, never Nil
+		~#
+		method : public : Stream(prompt : String) ~ AiStream {
+			return Stream(AiRequest->New(prompt));
+		}
+
+		# why a request is wrong whatever model it goes to, or Nil
+		method : private : Wrong(request : AiRequest) ~ String {
+			problem := request->Problem();
+			if(problem <> Nil) {
+				return problem;
+			};
+			if(@options <> Nil) {
+				problem := @options->Problem();
+				if(problem <> Nil) {
+					return problem;
+				};
+			};
+
+			options := Effective(request);
+			if(options = Nil) {
+				return Nil;
+			};
+			problem := options->Problem();
+			if(problem <> Nil) {
+				return problem;
+			};
+
+			choice := options->Get("tool_choice");
+			if(choice <> Nil) {
+				tools := request->GetTools();
+				name := AiJs->Text(choice, "tool");
+				if(name <> Nil) {
+					offered := false;
+					each(i : tools) {
+						offered := offered | AiJs->Same(tools->Get(i)->GetName(), name);
+					};
+					if(<>offered) {
+						return "tool_choice names '{$name}', which is not one of the request's tools";
+					};
+				}
+				else if(AiJs->Same(AiJs->Text(choice, "mode"), "required")) {
+					if(tools->Size() = 0 & request->GetHostedTools()->Size() = 0) {
+						return "tool_choice requires a tool call, and the request offers no tool";
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# Generate and Stream: what every model shares, around its Exchange
+		method : private : Answered(request : AiRequest, streaming : Bool) ~ AiReply {
 			if(request = Nil | request->GetConversation() = Nil) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "there is no request to send");
+			};
+
+			# what is wrong with the request, and what this model does not take, is said before anything is
+			# asked, sent or looked for in a recording
+			problem := Wrong(request);
+			if(problem <> Nil) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "{$problem}: nothing was sent");
+			};
+
+			missing := Vector->New()<String>;
+			dropped := Vector->New()<String>;
+			features := request->Features();
+			if(streaming) {
+				features->AddBack("stream");
+			};
+			each(i : features) {
+				feature := features->Get(i);
+				if(<>Supports(feature)) {
+					missing->AddBack(feature);
+				};
+			};
+
+			asks := request;
+			optional := false;
+			options := Effective(request);
+			if(options <> Nil) {
+				names := options->GetNames();
+				each(i : names) {
+					name := names->Get(i);
+					if(<>Supports(name)) {
+						if(options->IsLenient()) {
+							dropped->AddBack(name);
+						}
+						else {
+							missing->AddBack(name);
+							optional := true;
+						};
+					};
+				};
+				each(i : dropped) {
+					options->Remove(dropped->Get(i));
+				};
+				asks := request->With(options);
+			};
+
+			if(missing->Size() > 0) {
+				list := String->New();
+				each(i : missing) {
+					if(i > 0) {
+						list->Append(", ");
+					};
+					list->Append(missing->Get(i));
+				};
+				who := GetName();
+				hint := optional ? " (AiOptions->SetLenient(true) leaves options out)" : "";
+				return AiReply->Failed(AiStatus->Kind->UNSUPPORTED, "the {$who} model does not support {$list}: nothing was sent{$hint}");
 			};
 
 			# a call of the program's own goes through the model's log. One an agent makes is written by the agent,
@@ -1258,7 +4318,7 @@ class Echo from AiModel {
 			if(direct) {
 				# what the model asks with is read before the call, which may change it
 				name := GetName();
-				settings := GetSettings();
+				settings := log->WithOptions(name, GetSettings(), @options);
 				if(log->IsReplaying()) {
 					return log->Replay(name, settings, request);
 				};
@@ -1266,9 +4326,12 @@ class Echo from AiModel {
 			};
 
 			started := AiJs->Now();
-			reply := Exchange(request);
+			reply := Exchange(asks);
 			reply := reply ?? AiReply->Failed(AiStatus->Kind->PROTOCOL, "the model returned no reply");
 			reply->SetElapsedMs(AiJs->Now() - started);
+			if(dropped->Size() > 0) {
+				reply->SetDropped(dropped);
+			};
 			if(direct) {
 				if(<>log->Answer(asked, name, settings, reply)) {
 					# the call went out, and an agent's run took the log before its answer came: the run's events
@@ -1356,6 +4419,991 @@ class Echo from AiModel {
 		~#
 		method : public : GetDeadlineMs() ~ Int {
 			return @deadline_ms;
+		}
+	}
+
+	#~
+	A reply a piece at a time: its parts in order (AiReply->GetParts), the text cut into pieces, so pieces
+	of text, the model's thinking, tool calls and so on, each an AiPart. AiModel->Stream gives one. The call is made as Generate makes it, so it is checked, recorded and
+	replayed alike, and GetReply() is the whole reply.
+
+	The models of this library do not stream yet: ScriptedModel does, and hands out a reply that it has
+	in full. A stream from a model without "stream" support has no pieces, and its reply says so.
+
+```
+stream := model->Stream("Count to five.");
+while(stream->HasNext()) {
+  stream->Next()->Print();
+};
+reply := stream->GetReply();
+if(<>reply->IsOk()) {
+  reply->GetError()->ErrorLine();
+};
+```
+	~#
+	class AiStream {
+		@reply : AiReply;
+		@pieces : Vector<AiPart>;
+		@next : Int;
+		@closed : Bool;
+
+		#~
+		@hidden
+		~#
+		New(reply : AiReply, chunk : Int) {
+			@reply := reply;
+			@pieces := Vector->New()<AiPart>;
+
+			parts := reply->GetParts();
+			each(i : parts) {
+				part := parts->Get(i);
+				if(part->GetKind() = AiPart->Kind->TEXT) {
+					Cut(part->GetText(), chunk);
+				}
+				else {
+					@pieces->AddBack(part);
+				};
+			};
+		}
+
+		method : private : Cut(text : String, chunk : Int) ~ Nil {
+			if(text = Nil) {
+				return;
+			};
+			size := text->Size();
+			if(size = 0) {
+				return;
+			};
+			if(chunk < 1) {
+				@pieces->AddBack(AiPart->Text(text));
+				return;
+			};
+			for(at := 0; at < size; at += chunk;) {
+				length := at + chunk <= size ? chunk : size - at;
+				@pieces->AddBack(AiPart->Text(text->SubString(at, length)));
+			};
+		}
+
+		#~
+		Says whether there is another piece
+		@return true until the last one has been taken or the stream is closed
+		~#
+		method : public : HasNext() ~ Bool {
+			return <>@closed & @next < @pieces->Size();
+		}
+
+		#~
+		Gets the next piece
+		@return a text, thinking, tool call or media part, or Nil when there is none
+		~#
+		method : public : Next() ~ AiPart {
+			if(<>HasNext()) {
+				return Nil;
+			};
+			piece := @pieces->Get(@next);
+			@next += 1;
+			return piece;
+		}
+
+		#~
+		Gets the whole reply
+		@return the reply, never Nil: IsOk() says whether the call worked
+		~#
+		method : public : GetReply() ~ AiReply {
+			return @reply;
+		}
+
+		#~
+		Stops the stream: no more pieces are given
+		~#
+		method : public : Close() ~ Nil {
+			@closed := true;
+		}
+	}
+
+	#~
+	A conversation with a model that keeps its own history. Each Send adds the message and the model's
+	reply; a call that fails adds nothing, so it can be sent again. When a reply asks for tools, answer
+	every call with AddToolResult and then call Send().
+
+```
+chat := AiChat->New(OpenAIChatModel->New("gpt-4o-mini"));
+chat->SetSystem("Answer in one sentence.");
+chat->Send("Who wrote Hamlet?")->GetText()->PrintLine();
+chat->Send("When?")->GetText()->PrintLine();
+```
+	~#
+	class AiChat {
+		@model : AiModel;
+		@conversation : AiConversation;
+		@tools : Vector<AiToolSpec>;
+		@hosted : Vector<AiHostedTool>;
+		@options : AiOptions;
+		@pending : Vector<String>;    # ids of the tool calls not yet answered
+		@pending_names : Vector<String>;    # and, at the same places, the tools they are of
+		@answers : Bool;              # results were added that no reply has seen
+
+		#~
+		Constructor
+		@param model the model to talk to
+		~#
+		New(model : AiModel) {
+			@model := model;
+			@conversation := AiConversation->New();
+			@tools := Vector->New()<AiToolSpec>;
+			@hosted := Vector->New()<AiHostedTool>;
+			@pending := Vector->New()<String>;
+			@pending_names := Vector->New()<String>;
+		}
+
+		#~
+		Sets the system prompt
+		@param system the instructions
+		@return self for chaining
+		~#
+		method : public : SetSystem(system : String) ~ AiChat {
+			@conversation->SetSystem(system);
+			return @self;
+		}
+
+		#~
+		Offers a tool on every call
+		@param tool the tool
+		@return self for chaining
+		~#
+		method : public : AddTool(tool : AiToolSpec) ~ AiChat {
+			if(tool <> Nil) {
+				@tools->AddBack(tool);
+			};
+			return @self;
+		}
+
+		#~
+		Offers a tool the provider runs on every call
+		@param tool the tool
+		@return self for chaining
+		~#
+		method : public : AddHostedTool(tool : AiHostedTool) ~ AiChat {
+			if(tool <> Nil) {
+				@hosted->AddBack(tool);
+			};
+			return @self;
+		}
+
+		#~
+		Sets the options of the calls of this chat, used in place of the model's
+		@param options the options, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetOptions(options : AiOptions) ~ AiChat {
+			@options := options;
+			return @self;
+		}
+
+		#~
+		Gets the model
+		@return the model
+		~#
+		method : public : GetModel() ~ AiModel {
+			return @model;
+		}
+
+		#~
+		Gets the history, the live object
+		@return the conversation
+		~#
+		method : public : GetConversation() ~ AiConversation {
+			return @conversation;
+		}
+
+		#~
+		Gets the tool calls that still want a result
+		@return their ids
+		~#
+		method : public : GetPending() ~ Vector<String> {
+			pending := Vector->New()<String>;
+			each(i : @pending) {
+				pending->AddBack(@pending->Get(i));
+			};
+			return pending;
+		}
+
+		#~
+		Sends a message and keeps the exchange
+		@param prompt the message
+		@return the reply, never Nil; kind CONFIG when tool calls still want results
+		~#
+		method : public : Send(prompt : String) ~ AiReply {
+			refusal := Refusal(prompt <> Nil);
+			if(refusal <> Nil) {
+				return refusal;
+			};
+			mark := @conversation->Size();
+			@conversation->AddUser(prompt);
+			reply := @model->Generate(Request());
+			Keep(reply, mark);
+			return reply;
+		}
+
+		#~
+		Sends a message of several parts and keeps the exchange
+		@param parts text, images, audio, documents and uploaded files
+		@return the reply, never Nil
+		~#
+		method : public : SendParts(parts : Vector<AiPart>) ~ AiReply {
+			refusal := Refusal(parts <> Nil);
+			if(refusal <> Nil) {
+				return refusal;
+			};
+			mark := @conversation->Size();
+			@conversation->AddUserParts(parts);
+			reply := @model->Generate(Request());
+			Keep(reply, mark);
+			return reply;
+		}
+
+		#~
+		Sends the results of the tools the last reply asked for, for the model to go on from
+		@return the reply, never Nil; kind CONFIG when a call has no result yet or there is nothing new
+		~#
+		method : public : Send() ~ AiReply {
+			refusal := Refusal(@answers);
+			if(refusal <> Nil) {
+				return refusal;
+			};
+			mark := @conversation->Size();
+			reply := @model->Generate(Request());
+			Keep(reply, mark);
+			return reply;
+		}
+
+		#~
+		Sends a message and returns the reply a piece at a time. The exchange is kept as Send keeps it, when
+		the stream is opened.
+		@param prompt the message
+		@return the stream, never Nil
+		~#
+		method : public : Stream(prompt : String) ~ AiStream {
+			refusal := Refusal(prompt <> Nil);
+			if(refusal <> Nil) {
+				return AiStream->New(refusal, 0);
+			};
+			mark := @conversation->Size();
+			@conversation->AddUser(prompt);
+			stream := @model->Stream(Request());
+			Keep(stream->GetReply(), mark);
+			return stream;
+		}
+
+		#~
+		Sends a message of several parts and returns the reply a piece at a time. The exchange is kept as
+		SendParts keeps it, when the stream is opened.
+		@param parts text, images, audio, documents and uploaded files
+		@return the stream, never Nil
+		~#
+		method : public : StreamParts(parts : Vector<AiPart>) ~ AiStream {
+			refusal := Refusal(parts <> Nil);
+			if(refusal <> Nil) {
+				return AiStream->New(refusal, 0);
+			};
+			mark := @conversation->Size();
+			@conversation->AddUserParts(parts);
+			stream := @model->Stream(Request());
+			Keep(stream->GetReply(), mark);
+			return stream;
+		}
+
+		#~
+		Sends the results of the tools the last reply asked for, as Send() does, and returns the reply a
+		piece at a time
+		@return the stream, never Nil
+		~#
+		method : public : Stream() ~ AiStream {
+			refusal := Refusal(@answers);
+			if(refusal <> Nil) {
+				return AiStream->New(refusal, 0);
+			};
+			mark := @conversation->Size();
+			stream := @model->Stream(Request());
+			Keep(stream->GetReply(), mark);
+			return stream;
+		}
+
+		#~
+		Gives the result of one tool call of the last reply
+		@param call_id id of the call
+		@param tool_name name of the tool
+		@param content the result, or the error text
+		@param is_error true when the call failed
+		@return false, and nothing added, when no call of that id and tool wants a result
+		~#
+		method : public : AddToolResult(call_id : String, tool_name : String, content : String, is_error : Bool) ~ Bool {
+			if(<>Answers(call_id, tool_name)) {
+				return false;
+			};
+			@conversation->AddToolResult(call_id, tool_name, content, is_error);
+			return true;
+		}
+
+		#~
+		Gives the result of one tool call with media
+		@param result a tool result part (AiPart->ToolResult)
+		@return false, and nothing added, for a part that is not a sound tool result or a call that wants none
+		~#
+		method : public : AddToolResult(result : AiPart) ~ Bool {
+			if(result = Nil) {
+				return false;
+			};
+			if(result->GetKind() <> AiPart->Kind->TOOL_RESULT | result->Problem() <> Nil) {
+				return false;
+			};
+			if(<>Answers(result->GetCallId(), result->GetToolName())) {
+				return false;
+			};
+			@conversation->AddToolResult(result);
+			return true;
+		}
+
+		# takes a call off the list of those that want a result
+		method : private : Answers(call_id : String, tool_name : String) ~ Bool {
+			id := call_id ?? "";
+			name := tool_name ?? "";
+			each(i : @pending) {
+				if(@pending->Get(i)->Equals(id) & @pending_names->Get(i)->Equals(name)) {
+					@pending->Remove(i);
+					@pending_names->Remove(i);
+					@answers := true;
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# why nothing can be sent now, or Nil
+		method : private : Refusal(something : Bool) ~ AiReply {
+			if(@model = Nil) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the chat has no model");
+			};
+			if(@pending->Size() > 0) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the last reply asked for tools: give each call its result with AddToolResult, then call Send()");
+			};
+			if(<>something) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "there is nothing new to send");
+			};
+			return Nil;
+		}
+
+		method : private : Request() ~ AiRequest {
+			request := AiRequest->New(@conversation);
+			each(i : @tools) {
+				request->AddTool(@tools->Get(i));
+			};
+			each(i : @hosted) {
+				request->AddHostedTool(@hosted->Get(i));
+			};
+			request->SetOptions(@options);
+			return request;
+		}
+
+		method : private : Keep(reply : AiReply, mark : Int) ~ Nil {
+			if(<>reply->IsOk()) {
+				@conversation->Truncate(mark);
+				return;
+			};
+			@conversation->AddAssistant(reply, @model->GetName());
+			@answers := false;
+			calls := reply->GetToolCalls();
+			each(i : calls) {
+				id := calls->Get(i)->GetId();
+				@pending->AddBack(id ?? "");
+				name := calls->Get(i)->GetName();
+				@pending_names->AddBack(name ?? "");
+			};
+		}
+	}
+
+	#~
+	What one call asks an embedding model: the texts (or images, audio and documents) to turn into
+	vectors, and how
+
+```
+request := AiEmbedRequest->New();
+request->AddText("The sky is blue.", "Weather");
+request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDimensions(256);
+made := embedder->Embed(request);
+```
+	~#
+	class AiEmbedRequest {
+		@inputs : Vector<AiPart>;
+		@dimensions : Int;
+		@has_dimensions : Bool;
+		@task : AiEmbedRequest->Task;
+		@truncate : Bool;
+		@has_truncate : Bool;
+
+		#~
+		What the vectors are for, which some models ask
+		~#
+		enum Task {
+			NONE,
+			DOCUMENT,
+			QUERY
+		}
+
+		#~
+		Constructor: nothing to embed yet
+		~#
+		New() {
+			@inputs := Vector->New()<AiPart>;
+			@task := AiEmbedRequest->Task->NONE;
+		}
+
+		#~
+		Adds a text
+		@param text the text, not empty
+		@return self for chaining
+		~#
+		method : public : AddText(text : String) ~ AiEmbedRequest {
+			@inputs->AddBack(AiPart->Text(text));
+			return @self;
+		}
+
+		#~
+		Adds a text with its title, which needs a model that supports "title"
+		@param text the text
+		@param title the title
+		@return self for chaining
+		~#
+		method : public : AddText(text : String, title : String) ~ AiEmbedRequest {
+			@inputs->AddBack(AiPart->Text(text)->SetTitle(title));
+			return @self;
+		}
+
+		#~
+		Adds an input of another kind, which needs a model that supports "media_input"
+		@param input a text, image, audio, document or file part
+		@return self for chaining
+		~#
+		method : public : AddInput(input : AiPart) ~ AiEmbedRequest {
+			@inputs->AddBack(input);
+			return @self;
+		}
+
+		#~
+		Asks for shorter vectors, which needs a model that supports "dimensions"
+		@param dimensions the length, 1 or more
+		@return self for chaining
+		~#
+		method : public : SetDimensions(dimensions : Int) ~ AiEmbedRequest {
+			@dimensions := dimensions;
+			@has_dimensions := true;
+			return @self;
+		}
+
+		#~
+		Says whether the inputs are documents to be found or queries, which needs a model that supports "task"
+		@param task DOCUMENT, QUERY, or NONE to leave it unsaid
+		@return self for chaining
+		~#
+		method : public : SetTask(task : AiEmbedRequest->Task) ~ AiEmbedRequest {
+			@task := task;
+			return @self;
+		}
+
+		#~
+		Says whether an input that is too long is cut or refused, which needs a model that supports "truncate"
+		@param truncate true to cut it
+		@return self for chaining
+		~#
+		method : public : SetTruncate(truncate : Bool) ~ AiEmbedRequest {
+			@truncate := truncate;
+			@has_truncate := true;
+			return @self;
+		}
+
+		#~
+		Gets the inputs
+		@return them, in order
+		~#
+		method : public : GetInputs() ~ Vector<AiPart> {
+			return @inputs;
+		}
+
+		#~
+		Gets the length asked for
+		@return the length, 0 when unset
+		~#
+		method : public : GetDimensions() ~ Int {
+			return @dimensions;
+		}
+
+		#~
+		Gets what the vectors are for
+		@return the task
+		~#
+		method : public : GetTask() ~ AiEmbedRequest->Task {
+			return @task;
+		}
+
+		#~
+		Says whether SetTruncate was called
+		@return true when it was
+		~#
+		method : public : HasTruncate() ~ Bool {
+			return @has_truncate;
+		}
+
+		#~
+		Gets what SetTruncate was given
+		@return true to cut long inputs
+		~#
+		method : public : IsTruncate() ~ Bool {
+			return @truncate;
+		}
+
+		#~
+		Says what is wrong with the request
+		@return the reason, or Nil
+		~#
+		method : public : Problem() ~ String {
+			if(@inputs->Size() = 0) {
+				return "there is nothing to embed";
+			};
+			each(i : @inputs) {
+				input := @inputs->Get(i);
+				number := i + 1;
+				if(input = Nil) {
+					return "input {$number} is Nil";
+				};
+				if(<>input->IsContent()) {
+					kind := input->GetKindName();
+					return "input {$number} is a {$kind} part, which can't be embedded";
+				};
+				problem := input->Problem();
+				if(problem <> Nil) {
+					return "input {$number}: {$problem}";
+				};
+				if(input->GetKind() = AiPart->Kind->TEXT) {
+					if(input->GetText()->Size() = 0) {
+						return "input {$number} is an empty text";
+					};
+				};
+			};
+			if(@has_dimensions & @dimensions < 1) {
+				return "dimensions must be 1 or more, not {$@dimensions}";
+			};
+			return Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		# what a model has to support to be sent this request: see AiEmbedder->Supports
+		method : public : Features() ~ Vector<String> {
+			features := Vector->New()<String>;
+			if(@has_dimensions) {
+				features->AddBack("dimensions");
+			};
+			if(@task <> AiEmbedRequest->Task->NONE) {
+				features->AddBack("task");
+			};
+			titled := false;
+			media := false;
+			each(i : @inputs) {
+				titled := titled | @inputs->Get(i)->GetTitle() <> Nil;
+				media := media | @inputs->Get(i)->GetKind() <> AiPart->Kind->TEXT;
+			};
+			if(titled) {
+				features->AddBack("title");
+			};
+			if(@has_truncate) {
+				features->AddBack("truncate");
+			};
+			if(media) {
+				features->AddBack("media_input");
+			};
+			return features;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : HasDimensions() ~ Bool {
+			return @has_dimensions;
+		}
+	}
+
+	#~
+	The vectors an embedding model made, one for each input in order; or, for a call that failed, why
+	~#
+	class AiEmbeddings from AiStatus {
+		@vectors : Vector<FloatArrayRef>;
+		@input_tokens : Int;
+		@served : String;
+		@id : String;
+		@elapsed_ms : Int;
+
+		#~
+		Constructor, for a call that worked: add the vectors with Add
+		~#
+		New() {
+			Parent();
+			@vectors := Vector->New()<FloatArrayRef>;
+		}
+
+		#~
+		The result of a call that failed
+		@param kind the kind of failure
+		@param error why
+		@return the result, with no vectors
+		~#
+		function : Failed(kind : AiStatus->Kind, error : String) ~ AiEmbeddings {
+			made := AiEmbeddings->New();
+			made->SetFailure(kind, error);
+			return made;
+		}
+
+		#~
+		Adds the vector of the next input
+		@param vector the numbers
+		@return self for chaining
+		~#
+		method : public : Add(vector : Float[]) ~ AiEmbeddings {
+			@vectors->AddBack(FloatArrayRef->New(vector));
+			return @self;
+		}
+
+		#~
+		Gets how many vectors there are
+		@return the count
+		~#
+		method : public : GetSize() ~ Int {
+			return @vectors->Size();
+		}
+
+		#~
+		Gets the length of the vectors
+		@return the length, 0 when there are none
+		~#
+		method : public : GetDimension() ~ Int {
+			if(@vectors->Size() = 0) {
+				return 0;
+			};
+			first := @vectors->Get(0)->Get();
+			return first = Nil ? 0 : first->Size();
+		}
+
+		#~
+		Gets one vector
+		@param index which input's, from 0
+		@return the vector, or Nil when there is none
+		~#
+		method : public : GetVector(index : Int) ~ Float[] {
+			if(index < 0 | index >= @vectors->Size()) {
+				return Nil;
+			};
+			return @vectors->Get(index)->Get();
+		}
+
+		#~
+		Says how many tokens the inputs were
+		@param input_tokens the count, 0 when unknown
+		@return self for chaining
+		~#
+		method : public : SetUsage(input_tokens : Int) ~ AiEmbeddings {
+			@input_tokens := input_tokens < 0 ? 0 : input_tokens;
+			return @self;
+		}
+
+		#~
+		Gets the tokens of the inputs
+		@return the count, 0 when unknown
+		~#
+		method : public : GetInputTokens() ~ Int {
+			return @input_tokens;
+		}
+
+		#~
+		Says which model answered
+		@param model the model as the provider names it, or Nil
+		@param id the provider's id of the answer, or Nil
+		@return self for chaining
+		~#
+		method : public : SetServed(model : String, id : String) ~ AiEmbeddings {
+			@served := model;
+			@id := id;
+			return @self;
+		}
+
+		#~
+		Gets the model that answered
+		@return the name, or Nil
+		~#
+		method : public : GetModel() ~ String {
+			return @served;
+		}
+
+		#~
+		Gets the provider's id of the answer
+		@return the id, or Nil
+		~#
+		method : public : GetId() ~ String {
+			return @id;
+		}
+
+		#~
+		Gets how long the call took
+		@return milliseconds
+		~#
+		method : public : GetElapsedMs() ~ Int {
+			return @elapsed_ms;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetElapsedMs(elapsed_ms : Int) ~ Nil {
+			@elapsed_ms := elapsed_ms < 0 ? 0 : elapsed_ms;
+		}
+	}
+
+	#~
+	One embedding model, behind the one call every provider answers, as AiModel is for replies: Embed does
+	what every model shares and calls Exchange, which each model writes. The models of the providers come
+	with a later release; a model of your own is written by deriving from this class.
+
+```
+class Lengths from AiEmbedder {
+  New() { Parent(); }
+  method : public : GetName() ~ String { return "lengths"; }
+  method : public : GetSettings() ~ String { return Nil; }
+  method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+    made := AiEmbeddings->New();
+    inputs := request->GetInputs();
+    each(i : inputs) {
+      vector := Float->New[1];
+      vector[0] := inputs->Get(i)->GetText()->Size();
+      made->Add(vector);
+    };
+    return made;
+  }
+}
+```
+	~#
+	class AiEmbedder {
+		@log : AiLog;
+		@supports : String[];
+
+		#~
+		Constructor, for a model that takes texts alone
+		~#
+		New() {
+		}
+
+		#~
+		Constructor for a model that takes more
+		@param supports the names of what its Exchange reads, see Supports
+		~#
+		New(supports : String[]) {
+			@supports := supports;
+		}
+
+		#~
+		Names the provider
+		@return the name
+		~#
+		method : virtual : public : GetName() ~ String;
+
+		#~
+		Says what the vectors are made with besides the inputs: the provider, the model's name and the
+		settings, as one line of JSON, never a key; or Nil for the provider's name alone. A recording keeps
+		it and a replay compares it.
+		@return the line, or Nil
+		~#
+		method : virtual : public : GetSettings() ~ String;
+
+		#~
+		Makes one call: this is what a model writes, and Embed is what a program calls. It gives one vector
+		for each input, all of one length, or a failure (AiEmbeddings->Failed); never Nil.
+		@param request the inputs, never Nil, with nothing that Supports says no to
+		@return the vectors
+		~#
+		method : virtual : Exchange(request : AiEmbedRequest) ~ AiEmbeddings;
+
+		#~
+		Says whether the model takes a thing that only some do: dimensions, task, title, truncate or
+		media_input. A call that asks for one it does not take fails with kind UNSUPPORTED. What a model
+		takes is what its constructor named: none of them unless it did.
+		@param field the name
+		@return true when the model takes it
+		~#
+		method : public : Supports(field : String) ~ Bool {
+			if(field <> Nil & @supports <> Nil) {
+				each(i : @supports) {
+					if(field->Equals(@supports[i])) {
+						return true;
+					};
+				};
+			};
+			return false;
+		}
+
+		#~
+		Records the calls that follow in a log, or replays them from it, as AiModel->SetLog does
+		@param log the log, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetLog(log : AiLog) ~ AiEmbedder {
+			@log := log;
+			return @self;
+		}
+
+		#~
+		Gets the log
+		@return the log, or Nil
+		~#
+		method : public : GetLog() ~ AiLog {
+			return @log;
+		}
+
+		#~
+		Turns texts into vectors
+		@param texts the texts, none of them empty
+		@return the vectors, never Nil: IsOk() says whether the call worked
+		~#
+		method : public : Embed(texts : String[]) ~ AiEmbeddings {
+			request := AiEmbedRequest->New();
+			if(texts <> Nil) {
+				each(i : texts) {
+					request->AddText(texts[i]);
+				};
+			};
+			return Embed(request);
+		}
+
+		#~
+		Turns texts into vectors
+		@param texts the texts, none of them empty
+		@return the vectors, never Nil
+		~#
+		method : public : Embed(texts : Vector<String>) ~ AiEmbeddings {
+			request := AiEmbedRequest->New();
+			if(texts <> Nil) {
+				each(i : texts) {
+					request->AddText(texts->Get(i));
+				};
+			};
+			return Embed(request);
+		}
+
+		#~
+		Sends a request and returns the vectors
+		@param request the inputs and how to embed them
+		@return the vectors, never Nil
+		~#
+		method : public : Embed(request : AiEmbedRequest) ~ AiEmbeddings {
+			if(request = Nil) {
+				return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, "there is no request to send");
+			};
+			problem := request->Problem();
+			if(problem <> Nil) {
+				return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, "{$problem}: nothing was sent");
+			};
+
+			features := request->Features();
+			list := String->New();
+			each(i : features) {
+				feature := features->Get(i);
+				if(<>Supports(feature)) {
+					if(list->Size() > 0) {
+						list->Append(", ");
+					};
+					list->Append(feature);
+				};
+			};
+			if(list->Size() > 0) {
+				who := GetName();
+				return AiEmbeddings->Failed(AiStatus->Kind->UNSUPPORTED, "the {$who} embedding model does not support {$list}: nothing was sent");
+			};
+
+			log := @log;
+			direct := false;
+			if(log <> Nil) {
+				# as for a model's call: see AiModel->Generate
+				place := log->Place();
+				if(place = 2) {
+					return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, "the embedder's log is in use by an agent's run on another thread, so this call can be neither replayed nor recorded and is not sent: give the embedder a log of its own, or wait for the run");
+				};
+				direct := place = 1;
+			};
+			asked : Vector<String>;
+			name : String;
+			settings : String;
+			if(direct) {
+				name := GetName();
+				settings := GetSettings();
+				if(log->IsReplaying()) {
+					return log->ReplayEmbed(name, settings, request);
+				};
+				asked := log->AskEmbed(request);
+			};
+
+			started := AiJs->Now();
+			made := Exchange(request);
+			made := made ?? AiEmbeddings->Failed(AiStatus->Kind->PROTOCOL, "the model returned no result");
+			made := Checked(made, request);
+			made->SetElapsedMs(AiJs->Now() - started);
+			if(direct) {
+				if(<>log->AnswerEmbed(asked, name, settings, made)) {
+					return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, "the call was sent and answered, but an agent's run used the embedder's log on another thread meanwhile, so the call could not be recorded and its vectors are not given: give the embedder a log of its own, or wait for the run");
+				};
+			};
+			return made;
+		}
+
+		# one vector for each input, all of one length, of numbers: anything else is not what was asked
+		method : private : Checked(made : AiEmbeddings, request : AiEmbedRequest) ~ AiEmbeddings {
+			if(<>made->IsOk()) {
+				return made;
+			};
+
+			wrong : String;
+			wanted := request->GetInputs()->Size();
+			count := made->GetSize();
+			if(count <> wanted) {
+				wrong := "the model returned {$count} vectors for {$wanted} inputs";
+			};
+			dimension := made->GetDimension();
+			for(i := 0; i < count & wrong = Nil; i += 1;) {
+				vector := made->GetVector(i);
+				if(vector = Nil) {
+					wrong := "the model returned a vector that is Nil";
+				}
+				else if(vector->Size() = 0) {
+					wrong := "the model returned an empty vector";
+				}
+				else if(vector->Size() <> dimension) {
+					wrong := "the model returned vectors of different lengths";
+				}
+				else {
+					each(j : vector) {
+						if(vector[j] - vector[j] <> 0.0) {
+							wrong := "the model returned a vector with a value that is not a number";
+						};
+					};
+				};
+			};
+			if(wrong = Nil & request->HasDimensions() & dimension <> request->GetDimensions()) {
+				asked := request->GetDimensions();
+				wrong := "the model returned vectors of length {$dimension} where {$asked} were asked for";
+			};
+
+			if(wrong = Nil) {
+				return made;
+			};
+			failed := AiEmbeddings->Failed(AiStatus->Kind->PROTOCOL, wrong);
+			failed->SetTransport(made->GetHttpStatus(), made->GetAttempts());
+			return failed;
 		}
 	}
 
@@ -2394,13 +6442,17 @@ model := ScriptedModel->New(script);
 		@delay_ms : Int;
 		@last_conversation : AiConversation;
 		@offered : String;
+		@last_request : AiRequest;
 
 		#~
 		Constructor
 		@param script the replies, in the order they are given
 		~#
 		New(script : Vector<AiReply>) {
-			Parent();
+			Parent(["max_tokens", "temperature", "top_p", "top_k", "seed", "stop", "effort", "thinking", "thinking_budget",
+				"verbosity", "frequency_penalty", "presence_penalty", "logprobs", "candidate_count", "service_tier", "tool_choice",
+				"parallel_tool_calls", "schema", "set", "parts", "items", "hosted_tools", "strict_tools", "grammar_tools",
+				"previous_reply_id", "store", "background", "conversation_id", "cached_content", "completion", "stream"]);
 			@script := script;
 			@script := @script ?? Vector->New()<AiReply>;
 		}
@@ -2475,12 +6527,47 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
+		Gets the request the model was last asked, with the options in effect
+		@return the request, or Nil before the first call
+		~#
+		method : public : GetLastRequest() ~ AiRequest {
+			return @last_request;
+		}
+
+		#~
+		A script takes every option, part and hosted tool, so a test can look at what a request carried. This
+		makes it refuse one, as a model without it does, to test what a program does then.
+		@param field the name, see AiModel->Supports
+		@return self for chaining
+		~#
+		method : public : SetUnsupported(field : String) ~ ScriptedModel {
+			if(@refuses = Nil) {
+				@refuses := Vector->New()<String>;
+			};
+			if(field <> Nil) {
+				@refuses->AddBack(field);
+			};
+			return @self;
+		}
+
+		#~
+		Says how a stream hands out the text of a reply
+		@param characters the most in one piece, 0 for the whole text in one
+		@return self for chaining
+		~#
+		method : public : SetChunkSize(characters : Int) ~ ScriptedModel {
+			@chunk := characters < 0 ? 0 : characters;
+			return @self;
+		}
+
+		#~
 		Records the conversation and the offered tools, waits out the delay, and returns the next scripted reply
 		@param request the conversation and the tools offered
 		@return the next reply; a failure when the script ran out (CONFIG) or the deadline passed (TIMEOUT)
 		~#
 		method : Exchange(request : AiRequest) ~ AiReply {
 			@asked += 1;
+			@last_request := request;
 			@last_conversation := request->GetConversation();
 			@offered := "";
 			tools := request->GetTools();
@@ -3111,6 +7198,85 @@ model := ScriptedModel->New(script);
 
 	# API keys: where they come from, and the guards against sending one over a connection that is not checked or not encrypted
 	class : private : AiKeys {
+		# what a program puts under a name that says it holds a credential (see AiLog->IsHeaderName) is a
+		# secret from then on, so that it is also taken out of what a server says back. 'name' is the name the
+		# value sits under, or Nil
+		function : Given(name : String, value : JsonElement) ~ Nil {
+			Given(name, value, false);
+		}
+
+		function : private : Given(name : String, value : JsonElement, credential : Bool) ~ Nil {
+			if(value = Nil) {
+				return;
+			};
+			if(name <> Nil) {
+				credential := credential | AiLog->IsHeaderName(name);
+			};
+
+			if(AiJs->IsObject(value)) {
+				# a JSON Schema says what a member is, and its words are not secrets
+				schema := AiJs->Text(value, "type") <> Nil;
+				names := value->GetNames();
+				each(i : names) {
+					Given(names->Get(i), value->Get(names->Get(i)), credential & <>schema);
+				};
+				return;
+			};
+			if(AiJs->IsArray(value)) {
+				for(i := 0; i < value->Size(); i += 1;) {
+					Given(Nil, value->Get(i), credential);
+				};
+				return;
+			};
+			if(<>credential) {
+				return;
+			};
+
+			if(value->GetType() = JsonElement->JsonType->STRING) {
+				Secret(value->GetString());
+			}
+			else {
+				if(value->GetType() = JsonElement->JsonType->NUMBER) {
+					written := value->ToString();
+					if(written->Size() >= 8) {
+						Redactor->Add(written);
+					};
+				};
+			};
+		}
+
+		# a credential, and its token without the scheme before it
+		function : Secret(value : String) ~ Nil {
+			if(value = Nil) {
+				return;
+			};
+			value := value->Trim();
+			# what a log hands back is a mark, which stands for itself
+			if(value->Size() = 0 | value->StartsWith("[REDACTED")) {
+				return;
+			};
+			Redactor->Add(value);
+			space := value->FindLast(' ');
+			if(space > -1 & space + 1 < value->Size()) {
+				Redactor->Add(value->SubString(space + 1, value->Size() - space - 1));
+			};
+		}
+
+		# the value of a header an MCP server is sent. A log marks every one; one whose name says it holds a
+		# credential is a secret, and so is one long enough to be one under a name of the program's own
+		function : Header(name : String, value : String) ~ Nil {
+			if(AiEndpoint->IsCredentialName(name)) {
+				Secret(value);
+				return;
+			};
+			lower := name->Trim()->ToLower();
+			usual := lower->Equals("accept") | lower->Equals("accept-encoding") | lower->Equals("accept-language")
+				| lower->Equals("cache-control") | lower->Equals("content-type") | lower->Equals("user-agent");
+			if(<>usual & value->Trim()->Size() >= 8) {
+				Redactor->Add(value->Trim());
+			};
+		}
+
 		#~
 		Why a key must not be sent to an endpoint, or Nil when it may be. Over https: TLS checking is off in
 		this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM
@@ -3325,7 +7491,7 @@ model := ScriptedModel->New(script);
 		@param key API key, or Nil to look for one
 		~#
 		New(model : String, key : String) {
-			Parent();
+			Parent(["max_tokens", "temperature"]);
 			@model := model;
 			@key := key;
 			@standard := AiEndpoint->Anthropic();
@@ -3381,7 +7547,9 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
-		Builds the request body for a conversation, public so it can be inspected without a server
+		Builds the request body for a conversation, public so it can be inspected without a server. It holds
+		the options the model takes (Supports); what it does not take is not in it, and Generate fails a call
+		that asks for that.
 		@param request the conversation and the tools to offer
 		@return request JSON
 		~#
@@ -3389,13 +7557,27 @@ model := ScriptedModel->New(script);
 			conversation := request->GetConversation();
 			tools := request->GetTools();
 			body := AiJs->Object();
+			# the options of the model and of the request are used in place of the model's own settings
+			max_tokens := @max_tokens;
+			temperature := @temperature;
+			has_temperature := @has_temperature;
+			options := Effective(request);
+			if(options <> Nil) {
+				if(options->Has("max_tokens")) {
+					max_tokens := options->GetMaxTokens();
+				};
+				if(options->Has("temperature")) {
+					temperature := options->GetTemperature();
+					has_temperature := true;
+				};
+			};
 			body->Insert("model", @model);
-			body->Insert("max_tokens", @max_tokens);
+			body->Insert("max_tokens", max_tokens);
 			if(conversation->GetSystem() <> Nil) {
 				body->Insert("system", conversation->GetSystem());
 			};
-			if(@has_temperature) {
-				body->Insert("temperature", @temperature);
+			if(has_temperature) {
+				body->Insert("temperature", temperature);
 			};
 			body->Insert("messages", Messages(conversation));
 
@@ -3677,7 +7859,7 @@ model := ScriptedModel->New(script);
 		@param key API key, or Nil to look for one
 		~#
 		New(model : String, key : String) {
-			Parent();
+			Parent(["max_tokens", "temperature", "effort"]);
 			@model := model;
 			@key := key;
 			@standard := AiEndpoint->OpenAI();
@@ -3750,7 +7932,9 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
-		Builds the request body for a conversation, public so it can be inspected without a server
+		Builds the request body for a conversation, public so it can be inspected without a server. It holds
+		the options the model takes (Supports); what it does not take is not in it, and Generate fails a call
+		that asks for that.
 		@param request the conversation and the tools to offer
 		@return request JSON
 		~#
@@ -3758,16 +7942,36 @@ model := ScriptedModel->New(script);
 			conversation := request->GetConversation();
 			tools := request->GetTools();
 			body := AiJs->Object();
+			# the options of the model and of the request are used in place of the model's own settings
+			max_tokens := @max_tokens;
+			temperature := @temperature;
+			has_temperature := @has_temperature;
+			options := Effective(request);
+			if(options <> Nil) {
+				if(options->Has("max_tokens")) {
+					max_tokens := options->GetMaxTokens();
+				};
+				if(options->Has("temperature")) {
+					temperature := options->GetTemperature();
+					has_temperature := true;
+				};
+			};
 			body->Insert("model", @model);
 			body->Insert("messages", Messages(conversation));
-			if(@max_tokens > 0) {
-				body->Insert("max_completion_tokens", @max_tokens);
+			if(max_tokens > 0) {
+				body->Insert("max_completion_tokens", max_tokens);
 			};
-			if(@has_temperature) {
-				body->Insert("temperature", @temperature);
+			if(has_temperature) {
+				body->Insert("temperature", temperature);
 			};
-			if(@reasoning_effort <> Nil) {
-				body->Insert("reasoning_effort", @reasoning_effort);
+			effort := @reasoning_effort;
+			if(options <> Nil) {
+				if(options->Has("effort")) {
+					effort := options->GetEffort();
+				};
+			};
+			if(effort <> Nil) {
+				body->Insert("reasoning_effort", effort);
 			};
 
 			if(tools <> Nil & tools->Size() > 0) {
@@ -4054,7 +8258,7 @@ model := ScriptedModel->New(script);
 		@param key API key, or Nil to look for one
 		~#
 		New(model : String, key : String) {
-			Parent();
+			Parent(["max_tokens", "temperature"]);
 			@model := model;
 			if(@model <> Nil & @model->StartsWith("models/")) {
 				@model := @model->SubString(7, @model->Size() - 7);
@@ -4112,7 +8316,9 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
-		Builds the request body for a conversation, public so it can be inspected without a server
+		Builds the request body for a conversation, public so it can be inspected without a server. It holds
+		the options the model takes (Supports); what it does not take is not in it, and Generate fails a call
+		that asks for that.
 		@param request the conversation and the tools to offer
 		@return request JSON
 		~#
@@ -4120,6 +8326,20 @@ model := ScriptedModel->New(script);
 			conversation := request->GetConversation();
 			tools := request->GetTools();
 			body := AiJs->Object();
+			# the options of the model and of the request are used in place of the model's own settings
+			max_tokens := @max_tokens;
+			temperature := @temperature;
+			has_temperature := @has_temperature;
+			options := Effective(request);
+			if(options <> Nil) {
+				if(options->Has("max_tokens")) {
+					max_tokens := options->GetMaxTokens();
+				};
+				if(options->Has("temperature")) {
+					temperature := options->GetTemperature();
+					has_temperature := true;
+				};
+			};
 			body->Insert("contents", Contents(conversation));
 			if(conversation->GetSystem() <> Nil) {
 				part := AiJs->Object();
@@ -4131,13 +8351,13 @@ model := ScriptedModel->New(script);
 				body->Insert("systemInstruction", system_json);
 			};
 
-			if(@max_tokens > 0 | @has_temperature) {
+			if(max_tokens > 0 | has_temperature) {
 				config := AiJs->Object();
-				if(@max_tokens > 0) {
-					config->Insert("maxOutputTokens", @max_tokens);
+				if(max_tokens > 0) {
+					config->Insert("maxOutputTokens", max_tokens);
 				};
-				if(@has_temperature) {
-					config->Insert("temperature", @temperature);
+				if(has_temperature) {
+					config->Insert("temperature", temperature);
 				};
 				body->Insert("generationConfig", config);
 			};
@@ -4703,7 +8923,7 @@ model := ScriptedModel->New(script);
 		@param model model name, i.e. llama3.2
 		~#
 		New(model : String) {
-			Parent();
+			Parent(["max_tokens", "temperature"]);
 			@model := model;
 			@standard := AiEndpoint->Ollama();
 		}
@@ -4757,7 +8977,9 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
-		Builds the request body for a conversation, public so it can be inspected without a server
+		Builds the request body for a conversation, public so it can be inspected without a server. It holds
+		the options the model takes (Supports); what it does not take is not in it, and Generate fails a call
+		that asks for that.
 		@param request the conversation and the tools to offer
 		@return request JSON
 		~#
@@ -4765,6 +8987,20 @@ model := ScriptedModel->New(script);
 			conversation := request->GetConversation();
 			tools := request->GetTools();
 			body := AiJs->Object();
+			# the options of the model and of the request are used in place of the model's own settings
+			max_tokens := @max_tokens;
+			temperature := @temperature;
+			has_temperature := @has_temperature;
+			options := Effective(request);
+			if(options <> Nil) {
+				if(options->Has("max_tokens")) {
+					max_tokens := options->GetMaxTokens();
+				};
+				if(options->Has("temperature")) {
+					temperature := options->GetTemperature();
+					has_temperature := true;
+				};
+			};
 			body->Insert("model", @model);
 			body->Insert("messages", Messages(conversation));
 			body->Insert("stream", false);
@@ -4790,15 +9026,15 @@ model := ScriptedModel->New(script);
 				body->Insert("tools", tools_json);
 			};
 
-			if(@max_tokens > 0 | @has_temperature) {
-				options := AiJs->Object();
-				if(@max_tokens > 0) {
-					options->Insert("num_predict", @max_tokens);
+			if(max_tokens > 0 | has_temperature) {
+				sampling := AiJs->Object();
+				if(max_tokens > 0) {
+					sampling->Insert("num_predict", max_tokens);
 				};
-				if(@has_temperature) {
-					options->Insert("temperature", @temperature);
+				if(has_temperature) {
+					sampling->Insert("temperature", temperature);
 				};
-				body->Insert("options", options);
+				body->Insert("options", sampling);
 			};
 			return body;
 		}
@@ -5660,7 +9896,7 @@ if(log->GetMismatch() <> Nil) {
 		}
 
 		#~
-		Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the model's GetSettings() gives them (see AiModel->GetSettings). A log recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a log that is to be replayed with another model or a stand-in model
+		Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the model's GetSettings() gives them (see AiModel->GetSettings), and the model's options (AiModel->SetOptions). A request's own options are part of the request, and always compared. A log recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a log that is to be replayed with another model or a stand-in model
 		@param check false to replay whatever the model is
 		@return this log
 		~#
@@ -5679,6 +9915,52 @@ if(log->GetMismatch() <> Nil) {
 					@settings := settings = Nil ? Nil : Recorded(settings);
 				};
 				@settings_alone := false;
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		# a model's settings with its options (AiModel->SetOptions) among them, which a replay compares as
+		# it does the settings. Without options they are as the model gives them
+		method : public : WithOptions(name : String, settings : String, options : AiOptions) ~ String {
+			if(options = Nil) {
+				return settings;
+			};
+			if(options->IsEmpty()) {
+				return settings;
+			};
+
+			json : JsonElement;
+			if(settings <> Nil) {
+				json := JsonParser->TextToElement(settings);
+				if(<>AiJs->IsObject(json)) {
+					json := AiJs->Object();
+					json->Insert("provider", name);
+					json->Insert("settings", settings);
+				};
+			}
+			else {
+				json := AiJs->Object();
+				json->Insert("provider", name);
+			};
+			json->Insert("ai_options", Masked(options->ToJson()));
+			return json->ToString();
+		}
+
+		#~
+		@hidden
+		~#
+		# what the model of an agent's run asks with, taken before each call
+		method : public : Asks(name : String, settings : String, options : AiOptions) ~ Nil {
+			full := WithOptions(name, settings, options);
+			if(full <> Nil) {
+				Settings(full);
+			}
+			else {
+				provider := JsonElement->New(JsonElement->JsonType->OBJECT);
+				provider->Insert("provider", name);
+				ProviderAlone(provider->ToString());
 			};
 		}
 
@@ -5782,11 +10064,11 @@ if(log->GetMismatch() <> Nil) {
 					if(@matched = Nil) {
 						Resolve();
 					};
-					# every model call and every kept value, in whatever order they were used
+					# every model call, embedding call and kept value, in whatever order they were used
 					done := true;
 					each(i : @kinds) {
 						kind := @kinds->Get(i);
-						if((kind->Equals("model") | kind->Equals("value")) & <>@taken[i]) {
+						if((kind->Equals("model") | kind->Equals("value") | kind->Equals("embed")) & <>@taken[i]) {
 							done := false;
 						};
 					};
@@ -5799,7 +10081,7 @@ if(log->GetMismatch() <> Nil) {
 		}
 
 		#~
-		The number of recorded events: model calls, tool calls, kept values and run ends
+		The number of recorded events: model calls, embedding calls, tool calls, kept values and run ends
 		@return the count
 		~#
 		method : public : Size() ~ Int {
@@ -6036,7 +10318,9 @@ if(log->GetMismatch() <> Nil) {
 			if(kind->Equals("model")) {
 				wrong := Wrong(event, "", ["head=s", "settings=s", "from=n", "added=a", "text=s", "provider=s", "calls=a", "stop=s",
 					"input_tokens=n", "output_tokens=n", "raw=j", "failure=s", "halt=s", "why=s", "time=s", "endpoint=s", "model=s",
-					"served=s", "id=s", "fingerprint=s", "http_status=n", "attempts=n", "ms=n", "kind=s", "error=s", "request=s", "response=s", "deep=t"]);
+					"served=s", "id=s", "fingerprint=s", "http_status=n", "attempts=n", "ms=n", "kind=s", "error=s", "request=s", "response=s", "deep=t",
+					"parts=a", "citations=a", "logprobs=a", "candidates=a", "cache_read_tokens=n", "cache_write_tokens=n",
+					"reasoning_tokens=n", "raw_stop=s", "dropped=a"]);
 				if(wrong <> Nil) {
 					return wrong;
 				};
@@ -6096,6 +10380,33 @@ if(log->GetMismatch() <> Nil) {
 			}
 			else if(kind->Equals("refused")) {
 				return Wrong(event, "", ["stop=s"]);
+			}
+			else if(kind->Equals("embed")) {
+				wrong := Wrong(event, "", ["settings=s", "asked=s", "vectors=a", "input_tokens=n", "served=s", "id=s", "failure=s",
+					"kind=s", "http_status=n", "attempts=n", "ms=n", "time=s", "deep=t"]);
+				if(wrong <> Nil) {
+					return wrong;
+				};
+				vectors := event->Get("vectors");
+				if(vectors <> Nil) {
+					for(i := 0; i < vectors->Size(); i += 1;) {
+						vector := vectors->Get(i);
+						if(<>AiJs->IsArray(vector)) {
+							return "'vectors[{$i}]' is not an array";
+						};
+						for(j := 0; j < vector->Size(); j += 1;) {
+							if(vector->Get(j)->GetType() <> JsonElement->JsonType->NUMBER) {
+								return "'vectors[{$i}][{$j}]' is not a number";
+							};
+						};
+					};
+				};
+				if(<>event->Has("asked")) {
+					return "it has no 'asked'";
+				};
+				if(<>event->Has("vectors") & <>event->Has("failure")) {
+					return "it has neither 'vectors' nor 'failure'";
+				};
 			};
 			return Nil;
 		}
@@ -6176,7 +10487,10 @@ if(log->GetMismatch() <> Nil) {
 		# with credential, or is key after api, secret, private or access (access_token,
 		# clientSecret, "refresh token", x-api-key). A word is what a case change or anything but
 		# a letter sets apart, so max_tokens, tokenCount and token_type are not such names
-		function : private : IsHeaderName(name : String) ~ Bool {
+		#~
+		@hidden
+		~#
+		function : IsHeaderName(name : String) ~ Bool {
 			lower := name->ToLower();
 			if(lower->Has("authorization") | lower->Has("cookie")) {
 				return true;
@@ -7181,7 +11495,9 @@ if(log->GetMismatch() <> Nil) {
 			return scrubbed;
 		}
 
-		method : Head(conversation : AiConversation, tools : Vector<AiToolSpec>) ~ String {
+		method : Head(request : AiRequest) ~ String {
+			conversation := request->GetConversation();
+			tools := request->GetTools();
 			head := AiJs->Object();
 			# left out when unset: a provider is sent an empty system prompt, and no unset one
 			system := conversation->GetSystem();
@@ -7202,11 +11518,242 @@ if(log->GetMismatch() <> Nil) {
 					if(tool->GetSchema() <> Nil) {
 						item->Insert("schema", Told(tool->GetSchema()));
 					};
+					if(tool->HasStrict()) {
+						item->Insert("strict", JsonElement->New(tool->IsStrict() ? JsonElement->JsonType->TRUE : JsonElement->JsonType->FALSE));
+					};
+					if(tool->GetGrammarSyntax() <> Nil) {
+						grammar := AiJs->Object();
+						grammar->Insert("syntax", tool->GetGrammarSyntax());
+						grammar->Insert("definition", tool->GetGrammar());
+						item->Insert("grammar", grammar);
+					};
 					list->Add(item);
 				};
 			};
 			head->Insert("tools", list);
+
+			# what follows is left out when unset, so a request without it is written as it always was. The
+			# options are the request's own: the model's are among its settings
+			options := request->PeekOptions();
+			if(options <> Nil) {
+				if(<>options->IsEmpty()) {
+					head->Insert("options", Told(options->ToJson()));
+				};
+			};
+
+			hosted := request->GetHostedTools();
+			if(hosted->Size() > 0) {
+				offered := AiJs->Array();
+				each(i : hosted) {
+					offered->Add(Offered(hosted->Get(i)));
+				};
+				head->Insert("hosted", offered);
+			};
+
+			state := AiJs->Object();
+			if(request->GetPreviousReplyId() <> Nil) {
+				state->Insert("previous_reply_id", request->GetPreviousReplyId());
+			};
+			if(request->HasStore()) {
+				state->Insert("store", request->IsStore());
+			};
+			if(request->HasBackground()) {
+				state->Insert("background", request->IsBackground());
+			};
+			if(request->GetConversationId() <> Nil) {
+				state->Insert("conversation_id", request->GetConversationId());
+			};
+			if(request->GetCachedContent() <> Nil) {
+				state->Insert("cached_content", request->GetCachedContent());
+			};
+			if(state->Size() > 0) {
+				head->Insert("state", state);
+			};
+
+			if(request->IsCompletion()) {
+				completion := AiJs->Object();
+				completion->Insert("prompt", request->GetPrompt() ?? "");
+				if(request->GetSuffix() <> Nil) {
+					completion->Insert("suffix", request->GetSuffix());
+				};
+				if(request->IsRaw()) {
+					completion->Insert("raw", true);
+				};
+				head->Insert("completion", completion);
+			};
 			return Scrubbed(Masked(head)->ToString());
+		}
+
+		# a hosted tool, its token and header values marked
+		method : private : Offered(tool : AiHostedTool) ~ JsonElement {
+			json := tool->ToJson();
+			if(tool->GetAuthorization() <> Nil) {
+				json->Insert("authorization", Mark(tool->GetAuthorization()));
+			};
+			headers := tool->GetHeaders();
+			if(headers->Size() > 0) {
+				list := AiJs->Array();
+				for(i := 0; i + 1 < headers->Size(); i += 2;) {
+					header := AiJs->Object();
+					header->Insert("name", headers->Get(i));
+					header->Insert("value", Mark(headers->Get(i + 1)));
+					list->Add(header);
+				};
+				json->Insert("headers", list);
+			};
+			return json;
+		}
+
+		# pieces of one text, as the parts of a reply are, may split a secret so that no piece shows it. One
+		# that runs over the end of a piece is marked whole in the piece it starts in
+		method : private : Apart(pieces : Vector<String>) ~ Vector<String> {
+			whole := String->New();
+			each(i : pieces) {
+				whole->Append(pieces->Get(i));
+			};
+			if(whole->Size() = 0) {
+				return pieces;
+			};
+
+			taken := Taken(whole);
+			starts := Int->New[pieces->Size() + 1];
+			each(i : pieces) {
+				starts[i + 1] := starts[i] + pieces->Get(i)->Size();
+			};
+			split := false;
+			for(i := 1; i < pieces->Size(); i += 1;) {
+				at := starts[i];
+				if(at > 0 & at < whole->Size()) {
+					split := split | (taken[at - 1] & taken[at]);
+				};
+			};
+			if(<>split) {
+				return pieces;
+			};
+
+			kept := Vector->New()<String>;
+			each(i : pieces) {
+				piece := String->New();
+				for(at := starts[i]; at < starts[i + 1]; at += 1;) {
+					if(<>taken[at]) {
+						piece->Append(whole->Get(at));
+					}
+					else if(at = 0 | <>taken[at - 1]) {
+						end := at;
+						while(end < whole->Size() & taken[end]) {
+							end += 1;
+						};
+						piece->Append(Mark(whole->SubString(at, end - at)));
+					};
+				};
+				kept->AddBack(piece);
+			};
+			return kept;
+		}
+
+		# the texts of the parts of one kind, each in its place, with what is split between them marked
+		method : private : TextsOf(parts : Vector<AiPart>, kind : AiPart->Kind) ~ Vector<String> {
+			texts := Vector->New()<String>;
+			each(i : parts) {
+				part := parts->Get(i);
+				if(part->GetKind() = kind) {
+					texts->AddBack(part->GetText() ?? "");
+				};
+			};
+			return Apart(texts);
+		}
+
+		# the parts of a message or of an input to embed, as they are compared: media by its size and a
+		# salted digest of its bytes, never the bytes
+		method : private : Seen(parts : Vector<AiPart>) ~ JsonElement {
+			texts := TextsOf(parts, AiPart->Kind->TEXT);
+			thoughts := TextsOf(parts, AiPart->Kind->THINKING);
+			told := 0;
+			thought := 0;
+			list := AiJs->Array();
+			each(i : parts) {
+				part := parts->Get(i);
+				item := AiJs->Object();
+				item->Insert("type", part->GetKindName());
+				kind := part->GetKind();
+				if(kind = AiPart->Kind->TEXT) {
+					item->Insert("text", texts->Get(told));
+					told += 1;
+				}
+				else if(kind = AiPart->Kind->THINKING) {
+					item->Insert("text", thoughts->Get(thought));
+					thought += 1;
+				}
+				else if(part->GetText() <> Nil) {
+					item->Insert("text", part->GetText());
+				};
+
+				data := part->GetData();
+				if(data <> Nil) {
+					item->Insert("bytes", data->Size());
+					item->Insert("digest", Digest(data));
+				};
+				Describe(item, part);
+				call := part->GetCall();
+				if(call <> Nil) {
+					item->Insert("call", Called(call));
+				};
+				if(part->GetParts()->Size() > 0) {
+					item->Insert("parts", Seen(part->GetParts()));
+				};
+				list->Add(item);
+			};
+			return list;
+		}
+
+		# the members of a part that are text, the same in a request and in a reply
+		method : private : Describe(item : JsonElement, part : AiPart) ~ Nil {
+			if(part->GetMediaType() <> Nil) {
+				item->Insert("media_type", part->GetMediaType());
+			};
+			if(part->GetUrl() <> Nil) {
+				item->Insert("url", Web.HTTP.WebCommon->MaskedUrls(part->GetUrl(), Nil));
+			};
+			if(part->GetFileId() <> Nil) {
+				item->Insert("file_id", part->GetFileId());
+			};
+			if(part->GetTitle() <> Nil) {
+				item->Insert("title", part->GetTitle());
+			};
+			if(part->GetSignature() <> Nil) {
+				item->Insert("signature", part->GetSignature());
+			};
+			if(part->GetCallId() <> Nil) {
+				item->Insert("call_id", part->GetCallId());
+			};
+			if(part->GetToolName() <> Nil) {
+				item->Insert("tool", part->GetToolName());
+			};
+			if(part->IsError()) {
+				item->Insert("error", true);
+			};
+		}
+
+		method : private : Called(call : AiToolCall) ~ JsonElement {
+			one := AiJs->Object();
+			if(call->GetId() <> Nil) {
+				one->Insert("id", call->GetId());
+			};
+			if(call->GetName() <> Nil) {
+				one->Insert("name", call->GetName());
+			};
+			if(call->GetArguments() <> Nil) {
+				one->Insert("arguments", Told(call->GetArguments()));
+			};
+			return one;
+		}
+
+		method : private : Digest(data : Byte[]) ~ String {
+			salt := @salt->ToByteArray();
+			all := Byte->New[salt->Size() + data->Size()];
+			Runtime->Copy(all, 0, salt, 0, salt->Size());
+			Runtime->Copy(all, salt->Size(), data, 0, data->Size());
+			return Cipher.Hash->SHA256(all)->ToHexString()->ToLower();
 		}
 
 		# one message of the conversation, as one string to compare
@@ -7243,6 +11790,9 @@ if(log->GetMismatch() <> Nil) {
 			};
 			if(entry->IsError()) {
 				item->Insert("error", true);
+			};
+			if(entry->HasParts()) {
+				item->Insert("parts", Seen(entry->GetParts()));
 			};
 			# the provider's own form of a reply is sent back to it, so it is part of the request
 			if(entry->GetRaw() <> Nil) {
@@ -7290,7 +11840,7 @@ if(log->GetMismatch() <> Nil) {
 		method : private : Asked(request : AiRequest) ~ Nil {
 			@sent_same := Int->New[1];
 			@sent := Messages(request->GetConversation(), @sent_same);
-			@sent_head := Head(request->GetConversation(), request->GetTools());
+			@sent_head := Head(request);
 		}
 
 		#~
@@ -7330,6 +11880,7 @@ if(log->GetMismatch() <> Nil) {
 
 		# a model call as it is written: masked whole
 		method : private : ModelEvent(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int, refused : Bool, answered : AiReply) ~ JsonElement {
+			withheld := false;
 			event := AiJs->Object();
 			event->Insert("event", "model");
 			if(@head = Nil | <>@sent_head->Equals(@head)) {
@@ -7389,6 +11940,23 @@ if(log->GetMismatch() <> Nil) {
 				if(reply->GetRaw() <> Nil) {
 					event->Insert("raw", Told(reply->GetRaw()));
 				};
+				# media that holds a secret is left out, and a call without it is not one to replay
+				if(<>Holds(event, reply)) {
+					withheld := true;
+				};
+				candidates := reply->GetCandidates();
+				if(candidates->Size() > 0) {
+					others := AiJs->Array();
+					each(i : candidates) {
+						candidate := candidates->Get(i);
+						one := AiJs->Object();
+						if(<>Another(one, candidate)) {
+							withheld := true;
+						};
+						others->Add(one);
+					};
+					event->Insert("candidates", others);
+				};
 			}
 			else {
 				failure := failure ?? "the model returned no reply";
@@ -7396,6 +11964,18 @@ if(log->GetMismatch() <> Nil) {
 				# written only for a call the provider refused, so every other event is what it was
 				if(refused) {
 					event->Insert("refused", true);
+				};
+			};
+
+			# what was left out of a lenient request, also when the call then failed
+			if(answered <> Nil) {
+				dropped := answered->GetDropped();
+				if(dropped->Size() > 0) {
+					names := AiJs->Array();
+					each(i : dropped) {
+						names->Add(JsonElement->New(dropped->Get(i)));
+					};
+					event->Insert("dropped", names);
 				};
 			};
 
@@ -7410,6 +11990,9 @@ if(log->GetMismatch() <> Nil) {
 				event->Insert("why", why);
 			};
 			masked := Masked(event);
+			if(withheld) {
+				masked->Insert("deep", true);
+			};
 
 			# what a log adds to a tape's event. None of it is compared by a replay, so text here that masking
 			# cannot keep apart from another does not make the call one that can't be replayed
@@ -7424,6 +12007,448 @@ if(log->GetMismatch() <> Nil) {
 				};
 			};
 			return masked;
+		}
+
+		# another answer to the same request. False when its media was withheld
+		method : private : Another(one : JsonElement, reply : AiReply) ~ Bool {
+			one->Insert("text", reply->GetText());
+			if(reply->HasToolCalls()) {
+				list := AiJs->Array();
+				calls := reply->GetToolCalls();
+				each(i : calls) {
+					list->Add(Called(calls->Get(i)));
+				};
+				one->Insert("calls", list);
+			};
+			if(reply->GetStopReason() <> Nil) {
+				one->Insert("stop", reply->GetStopReason());
+			};
+			one->Insert("input_tokens", reply->GetInputTokens());
+			one->Insert("output_tokens", reply->GetOutputTokens());
+			if(reply->GetRaw() <> Nil) {
+				one->Insert("raw", Told(reply->GetRaw()));
+			};
+			if(<>reply->IsOk()) {
+				one->Insert("kind", reply->GetKindName());
+				one->Insert("error", reply->GetError());
+			};
+			Note(one, "served", reply->GetModel());
+			Note(one, "id", reply->GetId());
+			Note(one, "fingerprint", reply->GetFingerprint());
+			if(reply->GetHttpStatus() > 0) {
+				one->Insert("http_status", reply->GetHttpStatus());
+			};
+			if(reply->GetAttempts() > 0) {
+				one->Insert("attempts", reply->GetAttempts());
+			};
+			return Holds(one, reply);
+		}
+
+		# the parts, citations, log probabilities and token details of a reply, each written only when there
+		# is some. False when media was withheld
+		method : private : Holds(json : JsonElement, reply : AiReply) ~ Bool {
+			whole := true;
+			if(reply->Itemized()) {
+				list := AiJs->Array();
+				if(<>Write(list, reply->GetParts(), reply->GetToolCalls())) {
+					whole := false;
+				};
+				json->Insert("parts", list);
+			};
+
+			citations := reply->GetCitations();
+			if(citations->Size() > 0) {
+				list := AiJs->Array();
+				each(i : citations) {
+					citation := citations->Get(i);
+					item := AiJs->Object();
+					if(citation->GetUrl() <> Nil) {
+						item->Insert("url", Web.HTTP.WebCommon->MaskedUrls(citation->GetUrl(), Nil));
+					};
+					Note(item, "title", citation->GetTitle());
+					Note(item, "text", citation->GetText());
+					Note(item, "source", citation->GetSource());
+					if(citation->GetStart() > -1) {
+						item->Insert("start", citation->GetStart());
+					};
+					if(citation->GetEnd() > -1) {
+						item->Insert("end", citation->GetEnd());
+					};
+					list->Add(item);
+				};
+				json->Insert("citations", list);
+			};
+
+			logprobs := reply->GetLogprobs();
+			if(logprobs->Size() > 0) {
+				tokens := Vector->New()<String>;
+				each(i : logprobs) {
+					tokens->AddBack(logprobs->Get(i)->GetToken());
+				};
+				kept := Apart(tokens);
+				list := AiJs->Array();
+				each(i : logprobs) {
+					logprob := logprobs->Get(i);
+					item := AiJs->Object();
+					item->Insert("token", kept->Get(i));
+					item->Insert("logprob", JsonElement->New(logprob->GetLogprob()));
+					alternatives := logprob->GetAlternatives();
+					if(alternatives->Size() > 0) {
+						# where a secret was split over tokens, the others that could stand here are pieces of it too
+						marked := <>kept->Get(i)->Equals(tokens->Get(i));
+						others := AiJs->Array();
+						each(j : alternatives) {
+							choice := alternatives->Get(j);
+							member := AiJs->Object();
+							member->Insert("token", marked ? "[REDACTED]" : choice->GetToken());
+							member->Insert("logprob", JsonElement->New(choice->GetLogprob()));
+							others->Add(member);
+						};
+						item->Insert("alternatives", others);
+					};
+					list->Add(item);
+				};
+				json->Insert("logprobs", list);
+			};
+
+			if(reply->GetCacheReadTokens() > 0) {
+				json->Insert("cache_read_tokens", reply->GetCacheReadTokens());
+			};
+			if(reply->GetCacheWriteTokens() > 0) {
+				json->Insert("cache_write_tokens", reply->GetCacheWriteTokens());
+			};
+			if(reply->GetReasoningTokens() > 0) {
+				json->Insert("reasoning_tokens", reply->GetReasoningTokens());
+			};
+			Note(json, "raw_stop", reply->GetRawStopReason());
+			return whole;
+		}
+
+		# parts as a reply's event holds them. False when media was withheld
+		method : private : Write(list : JsonElement, parts : Vector<AiPart>, calls : Vector<AiToolCall>) ~ Bool {
+			whole := true;
+			texts := TextsOf(parts, AiPart->Kind->TEXT);
+			thoughts := TextsOf(parts, AiPart->Kind->THINKING);
+			told := 0;
+			thought := 0;
+			each(i : parts) {
+				part := parts->Get(i);
+				item := AiJs->Object();
+				kind := part->GetKind();
+				item->Insert("type", part->GetKindName());
+				if(kind = AiPart->Kind->TEXT) {
+					item->Insert("text", texts->Get(told));
+					told += 1;
+				}
+				else if(kind = AiPart->Kind->THINKING) {
+					item->Insert("text", thoughts->Get(thought));
+					thought += 1;
+				}
+				else if(part->GetText() <> Nil) {
+					item->Insert("text", part->GetText());
+				};
+				Describe(item, part);
+				if(part->GetData() <> Nil) {
+					if(<>Stored(item, part->GetData())) {
+						whole := false;
+					};
+				};
+				call := part->GetCall();
+				if(call <> Nil) {
+					# the part's call is one of the reply's: its place in them says which
+					found := -1;
+					for(j := 0; j < calls->Size() & found < 0; j += 1;) {
+						if(calls->Get(j) = call) {
+							found := j;
+						};
+					};
+					if(found > -1) {
+						item->Insert("call", found);
+					}
+					else {
+						item->Insert("call", Called(call));
+					};
+				};
+				if(part->GetParts()->Size() > 0) {
+					held := AiJs->Array();
+					if(<>Write(held, part->GetParts(), calls)) {
+						whole := false;
+					};
+					item->Insert("parts", held);
+				};
+				list->Add(item);
+			};
+			return whole;
+		}
+
+		# media a model wrote, as hexadecimal digits, which no pattern of a key is found in. Bytes that
+		# hold a key are not written at all
+		method : private : Stored(item : JsonElement, data : Byte[]) ~ Bool {
+			text := Char->New[data->Size() + 1];
+			each(i : data) {
+				c := data[i]->As(Int) and 255;
+				text[i] := c = 0 ? ' ' : c->As(Char);
+			};
+			shown := String->New(text);
+			taken := Taken(shown);
+			each(i : taken) {
+				if(taken[i]) {
+					return false;
+				};
+			};
+			item->Insert("data", data->ToHexString());
+			return true;
+		}
+
+		# puts back on a reply what Holds wrote of it
+		# 'calls' are the recorded ones: a reply recorded with parts is made with none and given them here
+		method : private : Fill(reply : AiReply, json : JsonElement, calls : Vector<AiToolCall>) ~ Nil {
+			parts := AiJs->Child(json, "parts");
+			if(AiJs->IsArray(parts)) {
+				for(i := 0; i < parts->Size(); i += 1;) {
+					reply->Rebuild(Rebuilt(parts->Get(i), calls));
+				};
+			};
+
+			citations := AiJs->Child(json, "citations");
+			if(AiJs->IsArray(citations)) {
+				for(i := 0; i < citations->Size(); i += 1;) {
+					item := citations->Get(i);
+					citation := AiCitation->New(AiJs->Text(item, "url"), AiJs->Text(item, "title"), AiJs->Text(item, "text"));
+					start := item->Has("start") ? AiJs->IntOf(item, "start") : -1;
+					end := item->Has("end") ? AiJs->IntOf(item, "end") : -1;
+					citation->SetSpan(start, end)->SetSource(AiJs->Text(item, "source"));
+					reply->AddCitation(citation);
+				};
+			};
+
+			logprobs := AiJs->Child(json, "logprobs");
+			if(AiJs->IsArray(logprobs)) {
+				for(i := 0; i < logprobs->Size(); i += 1;) {
+					item := logprobs->Get(i);
+					logprob := AiLogprob->New(AiJs->Text(item, "token"), item->Get("logprob")->GetFloat());
+					others := AiJs->Child(item, "alternatives");
+					if(AiJs->IsArray(others)) {
+						for(j := 0; j < others->Size(); j += 1;) {
+							choice := others->Get(j);
+							logprob->AddAlternative(AiLogprob->New(AiJs->Text(choice, "token"), choice->Get("logprob")->GetFloat()));
+						};
+					};
+					reply->AddLogprob(logprob);
+				};
+			};
+
+			reply->SetTokenDetails(AiJs->IntOf(json, "cache_read_tokens"), AiJs->IntOf(json, "cache_write_tokens"), AiJs->IntOf(json, "reasoning_tokens"));
+			reply->SetRawStopReason(AiJs->Text(json, "raw_stop"));
+		}
+
+		# a part as Write wrote it
+		method : private : Rebuilt(item : JsonElement, calls : Vector<AiToolCall>) ~ AiPart {
+			data : Byte[] := Nil;
+			hex := AiJs->Text(item, "data");
+			if(hex <> Nil) {
+				data := Byte->New[hex->Size() / 2];
+				each(i : data) {
+					data[i] := Hex(hex->SubString(i * 2, 2))->As(Byte);
+				};
+			};
+			part := AiPart->Read(AiJs->Text(item, "type"), AiJs->Text(item, "text"), AiJs->Text(item, "media_type"), data,
+				AiJs->Text(item, "url"), AiJs->Text(item, "file_id"));
+			title := AiJs->Text(item, "title");
+			if(title <> Nil) {
+				part->SetTitle(title);
+			};
+
+			call := AiJs->Child(item, "call");
+			made : AiToolCall := Nil;
+			if(call <> Nil) {
+				if(call->GetType() = JsonElement->JsonType->NUMBER) {
+					at := call->GetInt();
+					if(at > -1 & at < calls->Size()) {
+						made := calls->Get(at);
+					};
+				}
+				else {
+					made := CallOf(call);
+				};
+			};
+			part->Recall(made, AiJs->Text(item, "call_id"), AiJs->Text(item, "tool"), item->Has("error"), AiJs->Text(item, "signature"));
+
+			inner := AiJs->Child(item, "parts");
+			if(AiJs->IsArray(inner)) {
+				for(i := 0; i < inner->Size(); i += 1;) {
+					part->AddPart(Rebuilt(inner->Get(i), calls));
+				};
+			};
+			return part;
+		}
+
+		method : private : CallOf(one : JsonElement) ~ AiToolCall {
+			arguments : JsonElement := Nil;
+			text := AiJs->Text(one, "arguments");
+			if(text <> Nil) {
+				arguments := Restored(text);
+			};
+			return AiToolCall->New(AiJs->Text(one, "id"), AiJs->Text(one, "name"), arguments);
+		}
+
+		# another answer to the request, as it was recorded
+		method : private : OtherOf(one : JsonElement) ~ AiReply {
+			calls := Vector->New()<AiToolCall>;
+			list := AiJs->Child(one, "calls");
+			if(AiJs->IsArray(list)) {
+				for(i := 0; i < list->Size(); i += 1;) {
+					calls->AddBack(CallOf(list->Get(i)));
+				};
+			};
+			itemized := AiJs->IsArray(AiJs->Child(one, "parts"));
+			reply := AiReply->New(itemized ? "" : AiJs->Text(one, "text"), itemized ? Vector->New()<AiToolCall> : calls, AiJs->Text(one, "stop"),
+				AiJs->IntOf(one, "input_tokens"), AiJs->IntOf(one, "output_tokens"));
+			said := AiJs->Text(one, "error");
+			if(said <> Nil) {
+				kind := KindOf(AiJs->Text(one, "kind"));
+				reply->SetFailure(kind = AiStatus->Kind->NONE ? AiStatus->Kind->PROTOCOL : kind, said);
+			};
+			raw := AiJs->Text(one, "raw");
+			if(raw <> Nil) {
+				reply->SetRaw(Restored(raw));
+			};
+			Fill(reply, one, calls);
+			reply->SetTransport(AiJs->IntOf(one, "http_status"), AiJs->IntOf(one, "attempts"));
+			reply->SetServed(AiJs->Text(one, "served"), AiJs->Text(one, "id"), AiJs->Text(one, "fingerprint"));
+			return reply;
+		}
+
+		# whether what Holds writes is of the right kinds, so that a damaged recording is not filled in
+		function : private : Sound(json : JsonElement, calls : Int) ~ Bool {
+			if(Wrong(json, "", ["parts=a", "citations=a", "logprobs=a", "cache_read_tokens=n", "cache_write_tokens=n",
+					"reasoning_tokens=n", "raw_stop=s"]) <> Nil) {
+				return false;
+			};
+
+			parts := AiJs->Child(json, "parts");
+			if(parts <> Nil) {
+				for(i := 0; i < parts->Size(); i += 1;) {
+					if(<>SoundPart(parts->Get(i), calls)) {
+						return false;
+					};
+				};
+			};
+
+			citations := AiJs->Child(json, "citations");
+			if(citations <> Nil) {
+				for(i := 0; i < citations->Size(); i += 1;) {
+					item := citations->Get(i);
+					if(<>AiJs->IsObject(item)) {
+						return false;
+					};
+					if(Wrong(item, "", ["url=s", "title=s", "text=s", "source=s", "start=n", "end=n"]) <> Nil) {
+						return false;
+					};
+				};
+			};
+
+			logprobs := AiJs->Child(json, "logprobs");
+			if(logprobs <> Nil) {
+				for(i := 0; i < logprobs->Size(); i += 1;) {
+					item := logprobs->Get(i);
+					if(<>SoundLogprob(item)) {
+						return false;
+					};
+					others := AiJs->Child(item, "alternatives");
+					if(others <> Nil) {
+						if(<>AiJs->IsArray(others)) {
+							return false;
+						};
+						for(j := 0; j < others->Size(); j += 1;) {
+							if(<>SoundLogprob(others->Get(j))) {
+								return false;
+							};
+						};
+					};
+				};
+			};
+			return true;
+		}
+
+		function : private : SoundPart(item : JsonElement, calls : Int) ~ Bool {
+			if(<>AiJs->IsObject(item)) {
+				return false;
+			};
+			if(Wrong(item, "", ["type=s", "text=s", "media_type=s", "data=s", "url=s", "file_id=s", "title=s", "signature=s",
+					"call_id=s", "tool=s", "error=t", "parts=a"]) <> Nil) {
+				return false;
+			};
+			hex := AiJs->Text(item, "data");
+			if(hex <> Nil) {
+				if(hex->Size() % 2 <> 0) {
+					return false;
+				};
+				for(i := 0; i < hex->Size(); i += 2;) {
+					if(Hex(hex->SubString(i, 2)) < 0) {
+						return false;
+					};
+				};
+			};
+			call := AiJs->Child(item, "call");
+			if(call <> Nil) {
+				if(call->GetType() = JsonElement->JsonType->NUMBER) {
+					if(<>IsCount(call) | call->GetInt() >= calls) {
+						return false;
+					};
+				}
+				else if(<>SoundCall(call)) {
+					return false;
+				};
+			};
+			inner := AiJs->Child(item, "parts");
+			if(inner <> Nil) {
+				for(i := 0; i < inner->Size(); i += 1;) {
+					if(<>SoundPart(inner->Get(i), calls)) {
+						return false;
+					};
+				};
+			};
+			return item->Has("type");
+		}
+
+		function : private : SoundCall(call : JsonElement) ~ Bool {
+			if(<>AiJs->IsObject(call)) {
+				return false;
+			};
+			return Wrong(call, "", ["id=s", "name=s", "arguments=j"]) = Nil;
+		}
+
+		function : private : SoundLogprob(item : JsonElement) ~ Bool {
+			if(<>AiJs->IsObject(item)) {
+				return false;
+			};
+			logprob := AiJs->Child(item, "logprob");
+			if(logprob = Nil) {
+				return false;
+			};
+			return logprob->GetType() = JsonElement->JsonType->NUMBER & IsString(AiJs->Child(item, "token"));
+		}
+
+		function : private : SoundOther(one : JsonElement) ~ Bool {
+			if(<>AiJs->IsObject(one)) {
+				return false;
+			};
+			if(Wrong(one, "", ["text=s", "calls=a", "stop=s", "input_tokens=n", "output_tokens=n", "raw=j", "kind=s", "error=s",
+						"served=s", "id=s", "fingerprint=s", "http_status=n", "attempts=n"]) <> Nil) {
+				return false;
+			};
+			calls := AiJs->Child(one, "calls");
+			count := 0;
+			if(calls <> Nil) {
+				count := calls->Size();
+				for(i := 0; i < count; i += 1;) {
+					if(<>SoundCall(calls->Get(i))) {
+						return false;
+					};
+				};
+			};
+			return Sound(one, count);
 		}
 
 		# the members of a model event that say how the call went, for the report of a run: when, where, which
@@ -7564,10 +12589,18 @@ if(log->GetMismatch() <> Nil) {
 					};
 				};
 
-				reply := AiReply->New(AiJs->Text(event, "text"), calls, AiJs->Text(event, "stop"),
+				itemized := AiJs->IsArray(AiJs->Child(event, "parts"));
+				reply := AiReply->New(itemized ? "" : AiJs->Text(event, "text"), itemized ? Vector->New()<AiToolCall> : calls, AiJs->Text(event, "stop"),
 					AiJs->IntOf(event, "input_tokens"), AiJs->IntOf(event, "output_tokens"));
 				if(raw <> Nil) {
 					reply->SetRaw(parsed);
+				};
+				Fill(reply, event, calls);
+				others := AiJs->Child(event, "candidates");
+				if(AiJs->IsArray(others)) {
+					for(i := 0; i < others->Size(); i += 1;) {
+						reply->AddCandidate(OtherOf(others->Get(i)));
+					};
 				};
 				# an answer that was withheld says why as it did when it was recorded
 				said := AiJs->Text(event, "error");
@@ -7586,6 +12619,14 @@ if(log->GetMismatch() <> Nil) {
 			reply->SetElapsedMs(AiJs->IntOf(event, "ms"));
 			reply->SetServed(AiJs->Text(event, "served"), AiJs->Text(event, "id"), AiJs->Text(event, "fingerprint"));
 			reply->SetWire(AiJs->Text(event, "endpoint"), AiJs->Text(event, "model"), AiJs->Text(event, "request"), AiJs->Text(event, "response"));
+			dropped := AiJs->Child(event, "dropped");
+			if(AiJs->IsArray(dropped)) {
+				names := Vector->New()<String>;
+				for(i := 0; i < dropped->Size(); i += 1;) {
+					names->AddBack(AiJs->Text(dropped->Get(i)) ?? "");
+				};
+				reply->SetDropped(names);
+			};
 			return reply;
 		}
 
@@ -7692,7 +12733,7 @@ if(log->GetMismatch() <> Nil) {
 			asked := Vector->New()<String>;
 			critical(@lock) {
 				gave_up := @gave_up;
-				head := Head(request->GetConversation(), request->GetTools());
+				head := Head(request);
 				entries := request->GetConversation()->GetEntries();
 				messages := Vector->New()<String>;
 				each(i : entries) {
@@ -7804,6 +12845,193 @@ if(log->GetMismatch() <> Nil) {
 			return reply;
 		}
 
+		#~
+		@hidden
+		~#
+		# an embedding call that is about to go out, as a replay compares it
+		method : public : AskEmbed(request : AiEmbedRequest) ~ Vector<String> {
+			asked := Vector->New()<String>;
+			critical(@lock) {
+				gave_up := @gave_up;
+				text := Embedding(request);
+				asked->AddBack(@gave_up <> gave_up ? "deep" : "");
+				asked->AddBack(text);
+				asked->AddBack(@runs->ToString());
+			};
+			return asked;
+		}
+
+		method : private : Embedding(request : AiEmbedRequest) ~ String {
+			json := AiJs->Object();
+			json->Insert("inputs", Seen(request->GetInputs()));
+			if(request->HasDimensions()) {
+				json->Insert("dimensions", request->GetDimensions());
+			};
+			if(request->GetTask() <> AiEmbedRequest->Task->NONE) {
+				json->Insert("task", request->GetTask() = AiEmbedRequest->Task->QUERY ? "query" : "document");
+			};
+			if(request->HasTruncate()) {
+				json->Insert("truncate", request->IsTruncate());
+			};
+			return Scrubbed(Masked(json)->ToString());
+		}
+
+		#~
+		@hidden
+		~#
+		# an embedding call that came back: written as one event. False when it could not be, as for Answer
+		method : public : AnswerEmbed(asked : Vector<String>, name : String, settings : String, made : AiEmbeddings) ~ Bool {
+			written := true;
+			critical(@lock) {
+				if(@replaying) {
+					written := true;
+				}
+				else if(@running | <>asked->Get(2)->Equals(@runs->ToString())) {
+					written := false;
+				}
+				else {
+					SettingsOf(name, settings);
+					event := AiJs->Object();
+					event->Insert("event", "embed");
+					event->Insert("settings", @settings);
+					event->Insert("asked", asked->Get(1));
+					if(made->IsOk()) {
+						vectors := AiJs->Array();
+						for(i := 0; i < made->GetSize(); i += 1;) {
+							numbers := AiJs->Array();
+							vector := made->GetVector(i);
+							each(j : vector) {
+								numbers->Add(JsonElement->New(vector[j]));
+							};
+							vectors->Add(numbers);
+						};
+						event->Insert("vectors", vectors);
+						event->Insert("input_tokens", made->GetInputTokens());
+					}
+					else {
+						event->Insert("failure", made->GetError());
+						event->Insert("kind", made->GetKindName());
+					};
+					Note(event, "served", made->GetModel());
+					Note(event, "id", made->GetId());
+					if(made->GetHttpStatus() > 0) {
+						event->Insert("http_status", made->GetHttpStatus());
+					};
+					if(made->GetAttempts() > 0) {
+						event->Insert("attempts", made->GetAttempts());
+					};
+					event->Insert("ms", made->GetElapsedMs());
+					event->Insert("time", Stamp());
+
+					# the asked and the settings are masked already: masking them again leaves them
+					masked := Masked(event);
+					if(asked->Get(0)->Size() > 0) {
+						masked->Insert("deep", true);
+					};
+					Push(masked->ToString());
+				};
+			};
+			return written;
+		}
+
+		#~
+		@hidden
+		~#
+		# the recorded vectors of an embedding call, never Nil: a failure of the kind CONFIG when the call is
+		# not the one recorded
+		method : public : ReplayEmbed(name : String, settings : String, request : AiEmbedRequest) ~ AiEmbeddings {
+			made : AiEmbeddings;
+			critical(@lock) {
+				SettingsOf(name, settings);
+				asked := Embedding(request);
+				event : JsonElement;
+				why : String;
+				if(@unordered) {
+					event := UnorderedEmbed(asked);
+					if(event = Nil) {
+						why := "no embedding call of the recording that is not used yet asked this, with these settings";
+						Fail(why);
+					};
+				}
+				else {
+					event := Take("embed", "the embedder is asked");
+					if(event <> Nil) {
+						if(<>AiJs->Same(AiJs->Text(event, "asked"), asked)) {
+							Fail("an embedding call asks something other than the recording has");
+							event := Nil;
+						}
+						else if(<>@loose & <>SameAsked(event)) {
+							Fail("an embedding call: the model or its settings differ from the recording");
+							event := Nil;
+						}
+						else if(event->Has("deep")) {
+							Fail("a text of this embedding call was escaped too many times over to mask, or masks to what another text does, so it can't be replayed");
+							event := Nil;
+						};
+					};
+					why := @mismatch;
+				};
+
+				if(event = Nil) {
+					why := Redactor->Scrub(why ?? "the call is not the one recorded");
+					made := AiEmbeddings->Failed(AiStatus->Kind->CONFIG, "the replay stopped: {$why}");
+				}
+				else {
+					made := EmbeddingsOf(event);
+				};
+			};
+			return made;
+		}
+
+		# whether the embedder asks as it did
+		method : private : SameAsked(event : JsonElement) ~ Bool {
+			return SameSettings(AiJs->Text(event, "settings") ?? "none", @settings ?? "none");
+		}
+
+		method : private : UnorderedEmbed(asked : String) ~ JsonElement {
+			if(@matched = Nil) {
+				Resolve();
+			};
+			each(i : @kinds) {
+				if(<>@taken[i] & @kinds->Get(i)->Equals("embed")) {
+					event := JsonParser->TextToElement(@events->Get(i));
+					if(Flaw(event) = Nil & <>event->Has("deep")) {
+						if(AiJs->Same(AiJs->Text(event, "asked"), asked) & (@loose | SameAsked(event))) {
+							@taken[i] := true;
+							return event;
+						};
+					};
+				};
+			};
+			return Nil;
+		}
+
+		method : private : EmbeddingsOf(event : JsonElement) ~ AiEmbeddings {
+			made : AiEmbeddings;
+			failure := AiJs->Text(event, "failure");
+			if(failure <> Nil) {
+				kind := KindOf(AiJs->Text(event, "kind"));
+				made := AiEmbeddings->Failed(kind = AiStatus->Kind->NONE ? AiStatus->Kind->PROTOCOL : kind, failure);
+			}
+			else {
+				made := AiEmbeddings->New();
+				vectors := AiJs->Child(event, "vectors");
+				for(i := 0; i < vectors->Size(); i += 1;) {
+					numbers := vectors->Get(i);
+					vector := Float->New[numbers->Size()];
+					each(j : vector) {
+						vector[j] := numbers->Get(j)->GetFloat();
+					};
+					made->Add(vector);
+				};
+				made->SetUsage(AiJs->IntOf(event, "input_tokens"));
+			};
+			made->SetServed(AiJs->Text(event, "served"), AiJs->Text(event, "id"));
+			made->SetTransport(AiJs->IntOf(event, "http_status"), AiJs->IntOf(event, "attempts"));
+			made->SetElapsedMs(AiJs->IntOf(event, "ms"));
+			return made;
+		}
+
 		# for an unordered replay: the first model event not used yet that asked this, or Nil
 		method : private : Unordered(request : AiRequest) ~ JsonElement {
 			if(@matched = Nil) {
@@ -7811,7 +13039,7 @@ if(log->GetMismatch() <> Nil) {
 			};
 
 			asked := String->New();
-			asked->Append(Head(request->GetConversation(), request->GetTools()));
+			asked->Append(Head(request));
 			entries := request->GetConversation()->GetEntries();
 			each(i : entries) {
 				asked->Append('\n');
@@ -7975,6 +13203,18 @@ if(log->GetMismatch() <> Nil) {
 				};
 			};
 
+			dropped := AiJs->Child(event, "dropped");
+			if(dropped <> Nil) {
+				if(<>AiJs->IsArray(dropped)) {
+					return false;
+				};
+				for(i := 0; i < dropped->Size(); i += 1;) {
+					if(<>IsString(dropped->Get(i))) {
+						return false;
+					};
+				};
+			};
+
 			failure := AiJs->Child(event, "failure");
 			if(failure <> Nil) {
 				return IsString(failure);
@@ -7996,6 +13236,25 @@ if(log->GetMismatch() <> Nil) {
 			};
 
 			calls := AiJs->Child(event, "calls");
+			count := 0;
+			if(AiJs->IsArray(calls)) {
+				count := calls->Size();
+			};
+			if(<>Sound(event, count)) {
+				return false;
+			};
+			others := AiJs->Child(event, "candidates");
+			if(others <> Nil) {
+				if(<>AiJs->IsArray(others)) {
+					return false;
+				};
+				for(i := 0; i < others->Size(); i += 1;) {
+					if(<>SoundOther(others->Get(i))) {
+						return false;
+					};
+				};
+			};
+
 			if(calls <> Nil) {
 				if(<>AiJs->IsArray(calls)) {
 					return false;
@@ -8134,11 +13393,14 @@ if(log->GetMismatch() <> Nil) {
 		~#
 		method : public : NextModel(request : AiRequest) ~ JsonElement {
 			conversation := request->GetConversation();
-			tools := request->GetTools();
 			@asked += 1;
 			call := @asked;
 			event := Take("model", "the model is asked (call {$call})");
 			if(event = Nil) {
+				return Nil;
+			};
+			if(event->Has("deep")) {
+				Fail("model call {$call}: a text of this call was escaped too many times over to mask, or masks to what another text does, or its media held a secret, so it can't be replayed");
 				return Nil;
 			};
 
@@ -8150,8 +13412,10 @@ if(log->GetMismatch() <> Nil) {
 			if(head <> Nil) {
 				@head := head;
 			};
-			if(@head = Nil | <>Head(conversation, tools)->Equals(@head)) {
-				Fail("model call {$call}: the system prompt or the tools differ from the recording");
+			if(@head = Nil | <>Head(request)->Equals(@head)) {
+				more := HoldsMore(@head) | HoldsMore(Head(request));
+				what := more ? "the system prompt, the tools or the options differ" : "the system prompt or the tools differ";
+				Fail("model call {$call}: {$what} from the recording");
 				return Nil;
 			};
 
@@ -8203,6 +13467,16 @@ if(log->GetMismatch() <> Nil) {
 			return event;
 		}
 
+		# whether a request's head says more than the system prompt and the tools: what a mismatch names
+		function : private : HoldsMore(head : String) ~ Bool {
+			if(head = Nil) {
+				return false;
+			};
+			json := Data.JSON.JsonParser->TextToElement(head);
+			return AiJs->Child(json, "options") <> Nil | AiJs->Child(json, "hosted") <> Nil
+				| AiJs->Child(json, "state") <> Nil | AiJs->Child(json, "completion") <> Nil;
+		}
+
 		# A model event taken in order, in a replay that matches direct calls in any order. An event holds what
 		# its call added to the one recorded before it, and the calls before it may be replayed after it or
 		# not at all: it is compared with what it asked in full, as a direct call is
@@ -8212,7 +13486,7 @@ if(log->GetMismatch() <> Nil) {
 				return Nil;
 			};
 			asked := String->New();
-			asked->Append(Head(request->GetConversation(), request->GetTools()));
+			asked->Append(Head(request));
 			unused := Int->New[1];
 			messages := Messages(request->GetConversation(), unused);
 			each(i : messages) {
@@ -8220,7 +13494,11 @@ if(log->GetMismatch() <> Nil) {
 				asked->Append(messages->Get(i));
 			};
 			if(<>@matched->Get(@took)->Equals(asked)) {
-				Fail("model call {$call}: the system prompt, the tools or the messages differ from the recording");
+				recorded := @matched->Get(@took);
+				line := recorded->Find('\n');
+				more := HoldsMore(line < 0 ? recorded : recorded->SubString(line)) | HoldsMore(Head(request));
+				what := more ? "the system prompt, the tools, the options or the messages differ" : "the system prompt, the tools or the messages differ";
+				Fail("model call {$call}: {$what} from the recording");
 				return Nil;
 			};
 			if(<>@loose) {
