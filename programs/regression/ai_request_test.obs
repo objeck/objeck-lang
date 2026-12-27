@@ -201,8 +201,11 @@ class AiRequestTest {
     TestOneContent();
     TestOverrides();
     TestChatResults();
+    TestChatClear();
     TestGivenSecrets();
+    TestTypedCredential();
     TestCandidateLog();
+    TestAddressNames();
 
     if(@failures = 0) {
       "ALL PASSED"->PrintLine();
@@ -1591,6 +1594,38 @@ class AiRequestTest {
     Check("no parts is nothing to send", Failed(chat->StreamParts(none)->GetReply(), AiStatus->Kind->CONFIG, "nothing"));
   }
 
+  # starting over: the history and the calls that wait for a result go together
+  function : TestChatClear() ~ Nil {
+    "Clearing a chat"->PrintLine();
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "look", "{}"));
+    script->AddBack(AiReply->Say("fresh"));
+    script->AddBack(AiReply->Ask("c2", "look", "{}"));
+    script->AddBack(AiReply->Say("again"));
+    model := ScriptedModel->New(script);
+    chat := AiChat->New(model);
+    chat->GetConversation()->SetSystem("be brief");
+    chat->Send("look");
+    Check("the setup: a call waits, and another message is not taken", chat->GetPending()->Size() = 1
+      & Failed(chat->Send("never mind"), AiStatus->Kind->CONFIG, "Clear()"));
+
+    cleared := chat->Clear();
+    Check("Clear forgets the history and the call, and keeps the system prompt", cleared->GetPending()->Size() = 0
+      & chat->GetConversation()->Size() = 0 & Same(chat->GetConversation()->GetSystem(), "be brief"));
+    Check("the forgotten call takes no result", <>chat->AddToolResult("c1", "look", "x", false));
+    Check("there is nothing to go on from", Failed(chat->Send(), AiStatus->Kind->CONFIG, "nothing"));
+    reply := chat->Send("hello");
+    Check("and the next message goes out", reply->IsOk() & Same(reply->GetText(), "fresh") & chat->GetConversation()->Size() = 2);
+
+    # a result that was added and not yet sent goes too
+    chat->Send("look");
+    chat->AddToolResult("c2", "look", "x", false);
+    chat->Clear();
+    Check("a result not yet sent is forgotten with it", chat->GetConversation()->Size() = 0
+      & Failed(chat->Send(), AiStatus->Kind->CONFIG, "nothing"));
+    Check("clearing an empty chat does no harm", chat->Clear()->Clear()->Send("hi")->IsOk());
+  }
+
   # what a request is given as a credential is kept out of the log, also when it comes back
   function : TestGivenSecrets() ~ Nil {
     "Credentials given as options and headers"->PrintLine();
@@ -1629,6 +1664,103 @@ class AiRequestTest {
     request->GetOptions()->Set("shape", Json("{\"password\":{\"type\":\"string\"}}"));
     model->Generate(request);
     Check("words that are no secret are not masked", Has(log->ToString(), "text/event-stream, version 7, a string of words"));
+  }
+
+  # a credential given as an object that says its "type" is one all the same, also when it comes back
+  function : TestTypedCredential() ~ Nil {
+    "A credential given as an object with a type"->PrintLine();
+    by_option := "quiet harbor lamp";
+    by_list := "amber field stone";
+    by_tool := "copper river song";
+    by_hosted := "silver meadow path";
+    reply := AiReply->Say("you sent {$by_option}, {$by_list}, {$by_tool} and {$by_hosted}");
+    log := AiLog->New();
+    model := ScriptedModel->New(Nil)->Add(reply);
+    model->SetLog(log);
+    request := AiRequest->New("hello");
+    request->GetOptions()->Set("authorization", Json("{\"type\":\"static_grant\",\"value\":\"{$by_option}\"}"));
+    request->GetOptions()->Set("credentials", Json("[{\"type\":\"basic_grant\",\"pass\":\"{$by_list}\"}]"));
+    server := AiHostedTool->McpServer("s", "https://mcp.example.com/sse");
+    server->Set("secret", Json("{\"type\":\"plain_grant\",\"inner\":{\"type\":\"inner_grant\",\"value\":\"{$by_tool}\"}}"));
+    server->Set("api_key", Json("{\"type\":{\"of\":\"{$by_hosted}\"}}"));
+    request->AddHostedTool(server);
+    live := model->Generate(request);
+    text := log->ToString();
+    Check("none of them is in the log, echoed by the reply or not", live->IsOk() & <>Has(text, by_option) & <>Has(text, by_list)
+      & <>Has(text, by_tool) & <>Has(text, by_hosted));
+    Check("each is registered", <>Has(Redactor->Scrub(by_option), "harbor") & <>Has(Redactor->Scrub(by_list), "field")
+      & <>Has(Redactor->Scrub(by_tool), "river"));
+    Check("the word that says what kind it is, is not", Same(Redactor->Scrub("a static_grant or a basic_grant"), "a static_grant or a basic_grant"));
+
+    # a schema under such a name is still a schema: its words are no secrets
+    words := "plain words of a schema one";
+    more := "plain words of a schema two";
+    upper := "plain words of a schema three";
+    log := AiLog->New();
+    model := Script(["ok"]);
+    model->SetLog(log);
+    request := AiRequest->New("hello");
+    request->GetOptions()->Set("shape", Json("{\"password\":{\"type\":\"string\",\"description\":\"{$words}\"}}"));
+    request->GetOptions()->Set("form", Json("{\"token\":{\"type\":[\"string\",\"null\"],\"description\":\"{$more}\"}}"));
+    request->GetOptions()->Set("kind", Json("{\"secret\":{\"type\":\"STRING\",\"description\":\"{$upper}\"}}"));
+    model->Generate(request);
+    Check("a schema's words are not registered", Same(Redactor->Scrub(words), words) & Same(Redactor->Scrub(more), more)
+      & Same(Redactor->Scrub(upper), upper));
+  }
+
+  # an image, file or MCP server address is not the model's own: its parameters are judged as a link's in
+  # text are, so an ordinary one makes no secret of its value
+  function : TestAddressNames() ~ Nil {
+    "The names in the addresses of parts and MCP servers"->PrintLine();
+    request := AiRequest->New("hello");
+    request->GetConversation()->AddUserParts(Parts(AiPart->ImageUrl("https://img.example.com/a.png?keyword=walnut&max_tokens=58213")));
+    request->GetConversation()->AddUserParts(Parts(AiPart->FileRef("https://files.example.com/f?author=maplepilot", "application/pdf")));
+    request->GetConversation()->AddUserParts(Parts(AiPart->DocumentUrl("https://docs.example.com/d?tokenizer=cedarwords")));
+    request->AddHostedTool(AiHostedTool->McpServer("s", "https://mcp.example.com/sse?authority=junipertown&secretary=rowanjo"));
+    said := "walnut, 58213, maplepilot, cedarwords, junipertown and rowanjo";
+    log := AiLog->New();
+    model := Script([said]);
+    model->SetLog(log);
+    live := model->Generate(request);
+    text := log->ToString();
+    Check("a later reply with those words is recorded whole", live->IsOk() & Has(text, said));
+    Check("and the addresses as they are", Has(text, "keyword=walnut&max_tokens=58213") & Has(text, "author=maplepilot")
+      & Has(text, "tokenizer=cedarwords") & Has(text, "authority=junipertown&secretary=rowanjo"));
+    Check("none of the values is a secret from then on", Same(Redactor->Scrub(said), said));
+    log->Rewind();
+    again := model->Generate(request);
+    Check("and the reply replays whole", again->IsOk() & Same(again->GetText(), said));
+
+    # the ones named for a credential are struck and registered as before
+    held := ["quiet-image-0001", "quiet-file-0002", "quiet-doc-0003", "quiet-mcp-0004", "quiet-user-0005", "quiet-pass-0006"];
+    request := AiRequest->New("hello");
+    request->GetConversation()->AddUserParts(Parts(AiPart->ImageUrl("https://img.example.com/a.png?api_key={$(held[0])}&keyword=walnut")));
+    request->GetConversation()->AddUserParts(Parts(AiPart->FileRef("https://files.example.com/f?access_token={$(held[1])}", "application/pdf")));
+    request->GetConversation()->AddUserParts(Parts(AiPart->DocumentUrl("https://docs.example.com/d#X-Amz-Signature={$(held[2])}")));
+    request->AddHostedTool(AiHostedTool->McpServer("s", "https://{$(held[4])}:{$(held[5])}@mcp.example.com/sse?sig={$(held[3])}"));
+    log := AiLog->New();
+    model := Script(["got them"]);
+    model->SetLog(log);
+    model->Generate(request);
+    text := log->ToString();
+    out := true;
+    struck := true;
+    each(i : held) {
+      value := held[i];
+      out := out & <>Has(text, value);
+      # a user name is registered with its password, not alone
+      if(i <> 4) {
+        struck := struck & <>Has(Redactor->Scrub("it was {$value}."), value);
+      };
+    };
+    pair := "{$(held[4])}:{$(held[5])}";
+    struck := struck & <>Has(Redactor->Scrub("it was {$pair}."), pair);
+    Check("a credential in any of them is not in the log", out & Has(text, "[redacted]"));
+    Check("and is struck from whatever says it later", struck);
+
+    # an address the model itself is asked at keeps the wider rule
+    AiEndpoint->New("https://gateway.example.com/v1?auth_region=sycamoreside");
+    Check("a model's own address registers as before", <>Has(Redactor->Scrub("sycamoreside"), "sycamoreside"));
   }
 
   function : TestCandidateLog() ~ Nil {

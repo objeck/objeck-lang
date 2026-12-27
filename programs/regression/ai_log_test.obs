@@ -313,6 +313,91 @@ class Caller from Thread {
   }
 }
 
+# a tool that says what it was given to say, and counts how often it ran
+class Teller implements AgentToolHandler {
+  @said : String;
+  @runs : Int;
+
+  New(said : String) {
+    @said := said;
+  }
+
+  method : public : GetRuns() ~ Int {
+    return @runs;
+  }
+
+  method : public : Run(arguments : JsonElement) ~ String {
+    @runs += 1;
+    return @said;
+  }
+}
+
+# an embedder that fails, in the words it was given
+class Breaker from AiEmbedder {
+  @said : String;
+
+  New(said : String) {
+    Parent();
+    @said := said;
+  }
+
+  method : public : GetName() ~ String {
+    return "breaker";
+  }
+
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+    return AiEmbeddings->Failed(AiStatus->Kind->HTTP, @said);
+  }
+}
+
+# an embedder of one vector that starts with the number it was given
+class Numbers from AiEmbedder {
+  @first : Float;
+  @usage : Int;
+
+  New(first : Float, usage : Int) {
+    Parent();
+    @first := first;
+    @usage := usage;
+  }
+
+  method : public : GetName() ~ String {
+    return "numbers";
+  }
+
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+    made := AiEmbeddings->New();
+    made->Add([@first, 0.5]);
+    made->SetUsage(@usage);
+    return made;
+  }
+}
+
+# closes a file that is being read, a while from now
+class Closer from Thread {
+  @reader : FileReader;
+  @after : Int;
+
+  New(reader : FileReader, after : Int) {
+    Parent("ai_log_closer");
+    @reader := reader;
+    @after := after;
+  }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    Thread->Sleep(@after);
+    @reader->Close();
+  }
+}
+
 # A plain HTTP server in the shape of an OpenAI-compatible server. The path picks the answer: /echo/ sends
 # the key it was sent back in the text, /esc/ sends it back spelled with JSON escapes, /err/ answers 500
 class Wire from Thread {
@@ -499,6 +584,13 @@ class AiLogTest {
     TestSaveWhileRecording();
     TestSaveBesideAutoSave();
     TestHeaderValues();
+    TestLinksInPrompts();
+    TestLinksInReplies();
+    TestLinksInTools();
+    TestLinkNames();
+    TestLinksEmbedded();
+    TestNumbersMasked();
+    TestSaveOnHeldFile();
 
     if(@failures = 0) {
       "ALL PASSED"->PrintLine();
@@ -1407,8 +1499,10 @@ class AiLogTest {
   # by chance: with the two saves in each other's way about one round in ten left the older file
   function : TestSaveBesideAutoSave() ~ Nil {
     "-- a save by hand while the log saves itself"->PrintLine();
-    path := "ai_log_test_race.log";
-    File->Delete(path);
+    id := Runtime->GetProcessId();
+    dir := "ai-log-race-{$id}";
+    Directory->Create(dir);
+    path := "{$dir}/race.jsonl";
     model := Parrot->New(Nil);
     stale := 0;
     for(round := 0; round < 100; round += 1;) {
@@ -1439,7 +1533,424 @@ class AiLogTest {
       };
     };
     Check("the file holds the last event after every one of 100 rounds ({$stale} did not)", stale = 0);
-    File->Delete(path);
+    others := Directory->List(dir)->Size() - 1;
+    Check("and no unfinished file is left beside it ({$others} left)", others = 0);
+    Emptied(dir);
+  }
+
+  # takes away a directory of this test's own, with what is in it
+  function : Emptied(dir : String) ~ Nil {
+    names := Directory->List(dir);
+    each(i : names) {
+      File->Delete("{$dir}/{$names[i]}");
+    };
+    Directory->Delete(dir);
+  }
+
+  # a Save over a file another program is reading: Windows refuses to replace it until it is closed
+  function : TestSaveOnHeldFile() ~ Nil {
+    "-- a save while something else has the file open"->PrintLine();
+    id := Runtime->GetProcessId();
+    dir := "ai-log-held-{$id}";
+    Directory->Create(dir);
+    path := "{$dir}/run.jsonl";
+    model := Parrot->New(Nil);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("one");
+    Check("the setup: a first save", log->Save(path));
+
+    model->Generate("two");
+    reader := FileReader->New(path);
+    closer := Closer->New(reader, 300);
+    closer->Execute(Nil);
+    saved := log->Save(path);
+    closer->Join();
+    why := log->GetSaveError();
+    now := AiLog->Load(path);
+    Check("a save waits for a reader that soon lets go ({$why})", saved & now <> Nil & now->Size() = 2);
+    Check("and leaves no unfinished file", Directory->List(dir)->Size() = 1);
+
+    # one that does not let go: the save gives up, in a bounded time
+    model->Generate("three");
+    reader := FileReader->New(path);
+    clock := System.Time.Timer->New();
+    clock->Start();
+    saved := log->Save(path);
+    clock->End();
+    reader->Close();
+    Check("a save returns though the file is never let go", clock->GetElapsedTime() < 10.0);
+    now := AiLog->Load(path);
+    if(saved) {
+      # a system that replaces a file that is open
+      Check("there it saves", now <> Nil & now->Size() = 3);
+    }
+    else {
+      why := log->GetSaveError();
+      Check("it says where the log is, and the old file is as it was", Has(why, ".tmp") & now <> Nil & now->Size() = 2);
+      Check("the unfinished file it names is there, not taken away by name", Directory->List(dir)->Size() = 2);
+    };
+    Emptied(dir);
+    Check("the test leaves no file behind", <>Directory->Exists(dir));
+  }
+
+  # a link with a credential in it, written so that no literal here reads as one
+  function : Link(value : String) ~ String {
+    return "https://files.example/a?region=eu&token={$value}";
+  }
+
+  # records the prompt, and says whether the log is without 'held' and the same prompt replays
+  function : Kept(prompt : String, held : String) ~ Bool {
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("noted"));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate(prompt);
+    text := log->ToString();
+    loaded := AiLog->Parse(text);
+    if(loaded = Nil) {
+      return false;
+    };
+    model->SetLog(loaded);
+    again := model->Generate(prompt);
+    return <>Has(text, held) & again->IsOk() & Same(again->GetText(), "noted") & loaded->GetMismatch() = Nil;
+  }
+
+  function : TestLinksInPrompts() ~ Nil {
+    "-- a credential in a link of a prompt"->PrintLine();
+    prompt := "read {$Link(\"lnk-0001\")} now";
+    changed := "read {$Link(\"lnk-0002\")} now";
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("noted"));
+    log := AiLog->New();
+    model->SetLog(log);
+    live := model->Generate(prompt);
+    text := log->ToString();
+    Check("the log holds the link without the credential", live->IsOk() & Has(text, "files.example") & Has(text, "region=eu") & <>Has(text, "lnk-0001"));
+    log->Rewind();
+    again := model->Generate(prompt);
+    Check("the same prompt replays", again->IsOk() & Same(again->GetText(), "noted") & log->GetMismatch() = Nil);
+    log->Rewind();
+    again := model->Generate(changed);
+    mismatch := log->GetMismatch();
+    Check("another credential is another prompt, and neither is shown", <>again->IsOk() & Has(mismatch, "differs") & <>Has(mismatch, "lnk-000"));
+
+    # two calls that differ in the credential alone, replayed the other way round
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("first"))->Add(AiReply->Say("second"));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate(prompt);
+    model->Generate(changed);
+    log->Rewind();
+    log->SetUnordered(true);
+    second := model->Generate(changed);
+    first := model->Generate(prompt);
+    Check("in any order each gets its own answer", Same(second->GetText(), "second") & Same(first->GetText(), "first") & log->IsDone());
+
+    Check("the user and password of a link", Kept("see http://someone:pw-0002@h.example/x now", "pw-0002"));
+    Check("a value in the fragment", Kept("see https://h.example/cb#access_token=lnk-0012&state=a", "lnk-0012"));
+    Check("a link inside a link", Kept("see https://h.example/go?next=https://b.example/cb?sig=lnk-0013", "lnk-0013"));
+    Check("a link written with JSON's escapes", Kept("{\"url\":\"https:\\/\\/h.example\\/x?sig=lnk-0003\\u0026a=1\"}", "lnk-0003"));
+    Check("a link with punctuation after it", Kept("(see https://h.example/x?api_key=lnk-0014).", "lnk-0014"));
+
+    # a system prompt, and a completion
+    conversation := AiConversation->New();
+    conversation->SetSystem("fetch {$Link(\"lnk-0015\")}");
+    conversation->AddUser("go");
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("noted"));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate(AiRequest->New(conversation));
+    text := log->ToString();
+    log->Rewind();
+    Check("a system prompt's link too", <>Has(text, "lnk-0015") & model->Generate(AiRequest->New(conversation))->IsOk());
+
+    # the address of an image in the prompt, which is struck as a model's own is
+    conversation := AiConversation->New();
+    parts := Vector->New()<AiPart>;
+    parts->AddBack(AiPart->Text("what is this"));
+    parts->AddBack(AiPart->ImageUrl(Link("lnk-0017")));
+    conversation->AddUserParts(parts);
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("noted"));
+    log := AiLog->New();
+    model->SetLog(log);
+    live := model->Generate(AiRequest->New(conversation));
+    text := log->ToString();
+    log->Rewind();
+    again := model->Generate(AiRequest->New(conversation));
+    Check("a call whose image address held one replays", live->IsOk() & <>Has(text, "lnk-0017") & again->IsOk()
+      & Same(again->GetText(), "noted"));
+
+    # many links, one inside another: each is found, and the search does not slow down with their number
+    many := String->New();
+    for(i := 0; i < 20000; i += 1;) {
+      many->Append("a://b");
+    };
+    many->Append("?sig=lnk-0018");
+    clock := System.Time.Timer->New();
+    clock->Start();
+    found := Web.HTTP.WebCommon->LinkCredentials(many);
+    clock->End();
+    Check("twenty thousand links in one stretch are read once", found->Size() = 2 & clock->GetElapsedTime() < 10.0);
+
+    # what holds no credential is left as it is
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("noted"));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("see https://h.example/a?q=1&page=2#top and someone@h.example");
+    text := log->ToString();
+    Check("a link with none is recorded as written", Has(text, "https://h.example/a?q=1&page=2#top and someone@h.example"));
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("see https://h.example/a?token=[redacted] and https://[redacted]@h.example"));
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("go");
+    log->Rewind();
+    Check("a reply whose link was struck before the log saw it replays", model->Generate("go")->IsOk());
+
+    # a kept value is the program's own, and comes back as it was
+    log := AiLog->New();
+    log->Keep("page", Link("lnk-0016"));
+    log->Rewind();
+    Check("a kept value comes back as it was kept", Same(log->Keep("page", "x"), Link("lnk-0016")));
+  }
+
+  # records the reply, and says whether the log is without 'held' and a replay says why it can't give it
+  function : Refused(reply : AiReply, held : String) ~ Bool {
+    model := ScriptedModel->New(Nil)->Add(reply);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("where is it");
+    text := log->ToString();
+    if(Has(text, held)) {
+      "    the log holds it"->PrintLine();
+      return false;
+    };
+
+    unordered := [false, true];
+    each(i : unordered) {
+      loaded := AiLog->Parse(text);
+      if(loaded = Nil) {
+        return false;
+      };
+      loaded->SetUnordered(unordered[i]);
+      model->SetLog(loaded);
+      again := model->Generate("where is it");
+      error := again->GetError();
+      if(again->IsOk() | again->GetKind() <> AiStatus->Kind->CONFIG | <>Has(error, "credential in a link") | Has(error, held)
+          | Has(again->GetText(), "REDACTED") | <>Has(loaded->GetMismatch(), "credential in a link")) {
+        "    replayed: {$error}"->PrintLine();
+        return false;
+      };
+    };
+    return true;
+  }
+
+  function : TestLinksInReplies() ~ Nil {
+    "-- a credential in a link of a reply"->PrintLine();
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("here: {$Link(\"lnk-0020\")}"));
+    log := AiLog->New();
+    model->SetLog(log);
+    live := model->Generate("where is it");
+    Check("the live reply is as the model gave it", live->IsOk() & Has(live->GetText(), "lnk-0020"));
+
+    Check("in the text", Refused(AiReply->Say("here: {$Link(\"lnk-0021\")}"), "lnk-0021"));
+    Check("the user and password", Refused(AiReply->Say("clone https://someone:pw-0022@h.example/r"), "pw-0022"));
+    Check("in a tool call's arguments", Refused(AiReply->Ask("c1", "fetch", "{\"url\":\"https://h.example/x?sig=lnk-0023\"}"), "lnk-0023"));
+    cited := AiReply->Say("cited");
+    cited->AddCitation(AiCitation->New(Link("lnk-0024"), "a page", "some words"));
+    Check("in a citation's address", Refused(cited, "lnk-0024"));
+    pictured := AiReply->Say("see");
+    pictured->AddPart(AiPart->ImageUrl(Link("lnk-0025")));
+    Check("in a part's address", Refused(pictured, "lnk-0025"));
+    Check("in the error of a call that failed", Refused(AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 400: cannot read {$Link(\"lnk-0026\")}"), "lnk-0026"));
+    withheld := AiReply->New("half", Nil, "filtered", 1, 2);
+    withheld->SetFailure(AiStatus->Kind->REFUSED, "not that one: {$Link(\"lnk-0027\")}");
+    Check("in why an answer was withheld", Refused(withheld, "lnk-0027"));
+    several := AiReply->Say("one");
+    several->AddCandidate(AiReply->Say("or {$Link(\"lnk-0028\")}"));
+    Check("in another of its answers", Refused(several, "lnk-0028"));
+    wired := AiReply->Say("raw");
+    wired->SetRaw(JsonParser->TextToElement("{\"at\":\"https://h.example/x?token=lnk-0029\"}"));
+    Check("in the provider's own form of it", Refused(wired, "lnk-0029"));
+
+    # a prompt that held one does not stop the replay of a failure that does not quote it
+    log := AiLog->New();
+    plain := ScriptedModel->New(Nil)->Add(AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 500"));
+    plain->SetLog(log);
+    plain->Generate(Link("lnk-0030"));
+    log->Rewind();
+    again := plain->Generate(Link("lnk-0030"));
+    Check("a prompt's credential does not stop a failure from replaying", <>again->IsOk() & again->GetKind() = AiStatus->Kind->HTTP & log->GetMismatch() = Nil);
+  }
+
+  function : TestLinksInTools() ~ Nil {
+    "-- a credential in a link of a tool's result or arguments"->PrintLine();
+    teller := Teller->New("saved at https://h.example/f?sig=lnk-0004");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("fetch", "Fetches a page", Nil, teller));
+    model := ScriptedModel->New(Nil)->Add(AiReply->Ask("c1", "fetch", "{\"page\":\"front\"}"))->Add(AiReply->Say("done"));
+    log := AiLog->New();
+    agent := Agent->New(model, registry);
+    agent->SetLog(log);
+    result := agent->Run("get {$Link(\"lnk-0006\")}");
+    text := log->ToString();
+    Check("a run with one in its prompt and in a tool's result is recorded without them", result->IsCompleted() & teller->GetRuns() = 1
+      & Has(text, "saved at") & <>Has(text, "lnk-0004") & <>Has(text, "lnk-0006"));
+    log->Rewind();
+    replay := Agent->New(ScriptedModel->New(Nil), registry);
+    replay->SetLog(log);
+    result := replay->Run("get {$Link(\"lnk-0006\")}");
+    mismatch := log->GetMismatch();
+    Check("and replays, the tool not run ({$mismatch})", result->IsCompleted() & Same(result->GetText(), "done") & teller->GetRuns() = 1 & mismatch = Nil);
+
+    teller := Teller->New("fetched");
+    registry := ToolRegistry->New();
+    registry->Add(AgentTool->New("fetch", "Fetches a page", Nil, teller));
+    model := ScriptedModel->New(Nil)->Add(AiReply->Ask("c1", "fetch", "{\"url\":\"https://h.example/x?token=lnk-0007\"}"))->Add(AiReply->Say("done"));
+    log := AiLog->New();
+    agent := Agent->New(model, registry);
+    agent->SetLog(log);
+    result := agent->Run("go");
+    text := log->ToString();
+    Check("the arguments of a tool call are recorded without one", result->IsCompleted() & teller->GetRuns() = 1 & <>Has(text, "lnk-0007"));
+    log->Rewind();
+    replay := Agent->New(ScriptedModel->New(Nil), registry);
+    replay->SetLog(log);
+    result := replay->Run("go");
+    mismatch := log->GetMismatch();
+    Check("and the run whose reply held one does not replay, and says why", <>result->IsCompleted() & Has(mismatch, "credential in a link")
+      & <>Has(mismatch, "lnk-0007") & teller->GetRuns() = 1);
+  }
+
+  # records the reply, and says whether it replays with its text, citation and part addresses as they were
+  function : Returned(address : String) ~ Bool {
+    reply := AiReply->Say("see {$address} now");
+    reply->AddCitation(AiCitation->New(address, "a page", "some words"));
+    reply->AddPart(AiPart->ImageUrl(address));
+    model := ScriptedModel->New(Nil)->Add(reply);
+    log := AiLog->New();
+    model->SetLog(log);
+    model->Generate("where is it");
+    text := log->ToString();
+    loaded := AiLog->Parse(text);
+    if(loaded = Nil | <>Has(text, address) | Has(text, "REDACTED") | Has(text, "[redacted]")) {
+      return false;
+    };
+    model->SetLog(loaded);
+    again := model->Generate("where is it");
+    if(<>again->IsOk() | loaded->GetMismatch() <> Nil | again->GetCitations()->Size() <> 1) {
+      return false;
+    };
+    shown := "see {$address} now";
+    part := again->GetParts()->Get(again->GetParts()->Size() - 1);
+    return Has(again->GetText(), shown) & Same(again->GetCitations()->Get(0)->GetUrl(), address) & Same(part->GetUrl(), address);
+  }
+
+  # which names of a link's parameters say the value is a credential
+  function : TestLinkNames() ~ Nil {
+    "-- the names that make a link's value a credential"->PrintLine();
+    credentials := ["api_key", "apikey", "key", "access_token", "refresh_token", "client_secret", "subscription-key",
+      "AWSAccessKeyId", "access_key_id", "X-Amz-Signature", "X-Amz-Credential", "X-Amz-Security-Token", "sig", "code",
+      "pwd", "auth", "password", "passwd", "Authorization", "credentials", "api%5Fkey"];
+    each(i : credentials) {
+      name := credentials[i];
+      found := Web.HTTP.WebCommon->LinkCredentials("https://h.example/a?q=1&{$name}=v1#top");
+      Check("{$name} holds a credential", found->Size() = 2);
+    };
+
+    harmless := ["author", "authority", "keyword", "keywords", "max_tokens", "tokens", "tokenizer", "secretary",
+      "codec", "zip_code", "design", "signal", "authorized", "keyboard", "GoogleAccessId"];
+    each(i : harmless) {
+      name := harmless[i];
+      found := Web.HTTP.WebCommon->LinkCredentials("https://h.example/a?q=1&{$name}=v1#top");
+      Check("{$name} is an ordinary parameter", found->Size() = 0);
+    };
+
+    Check("a reply with ordinary parameters replays as it was", Returned("https://h.example/a?author=ann&authority=x"));
+    Check("and one that names keywords and tokens", Returned("https://h.example/s?keyword=rain&max_tokens=5&tokens=3"));
+    Check("and one that names a tokenizer and a secretary", Returned("https://h.example/s?tokenizer=bpe&secretary=jo"));
+
+    # an address with a credential among ordinary parameters is not kept, and the call is not replayed
+    cited := AiReply->Say("cited");
+    cited->AddCitation(AiCitation->New("https://h.example/a?author=ann&subscription-key=lnk-0040", "a page", "words"));
+    Check("a credential beside an ordinary name, in a citation", Refused(cited, "lnk-0040"));
+    Check("and in the text", Refused(AiReply->Say("at https://h.example/a?keyword=rain&X-Amz-Signature=lnk-0041"), "lnk-0041"));
+
+    # a model's own address is struck by the wider rule, as it was
+    address := Web.HTTP.WebCommon->MaskedUrls("https://h.example/v1?author=ann&keyword=rain", Nil);
+    Check("an endpoint's address is struck as before", Same(address, "https://h.example/v1?author=[redacted]&keyword=[redacted]"));
+  }
+
+  function : TestLinksEmbedded() ~ Nil {
+    "-- a credential in a link of what is embedded"->PrintLine();
+    embedder := Counting->New();
+    log := AiLog->New();
+    embedder->SetLog(log);
+    embedder->Embed([Link("lnk-0008")]);
+    text := log->ToString();
+    Check("the input is recorded without it", Has(text, "files.example") & <>Has(text, "lnk-0008"));
+    log->Rewind();
+    made := embedder->Embed([Link("lnk-0008")]);
+    Check("the same input replays", made->IsOk() & made->GetSize() = 1 & embedder->GetCalls() = 1 & log->GetMismatch() = Nil);
+    log->Rewind();
+    made := embedder->Embed([Link("lnk-0009")]);
+    Check("another credential is another input", <>made->IsOk() & made->GetSize() = 0 & embedder->GetCalls() = 1);
+
+    breaker := Breaker->New("bad input {$Link(\"lnk-0010\")}");
+    log := AiLog->New();
+    breaker->SetLog(log);
+    breaker->Embed(["a"]);
+    text := log->ToString();
+    unordered := [false, true];
+    each(i : unordered) {
+      how := unordered[i] ? "in any order" : "in order";
+      log->Rewind();
+      log->SetUnordered(unordered[i]);
+      made := breaker->Embed(["a"]);
+      Check("{$how}, an error that held one does not replay", <>Has(text, "lnk-0010") & <>made->IsOk() & made->GetKindName()->Equals("CONFIG")
+        & Has(made->GetError(), "credential in a link") & <>Has(made->GetError(), "lnk-0010"));
+    };
+  }
+
+  # records a vector, and says whether a replay refuses to give it back changed
+  function : Unchanged(embedder : AiEmbedder, held : String) ~ Bool {
+    log := AiLog->New();
+    embedder->SetLog(log);
+    live := embedder->Embed(["a"]);
+    text := log->ToString();
+    if(<>live->IsOk() | Has(text, held)) {
+      "    the setup: the log holds it"->PrintLine();
+      return false;
+    };
+    unordered := [false, true];
+    each(i : unordered) {
+      log->Rewind();
+      log->SetUnordered(unordered[i]);
+      made := embedder->Embed(["a"]);
+      if(made->IsOk() | made->GetSize() <> 0 | <>made->GetKindName()->Equals("CONFIG") | <>Has(made->GetError(), "registered secret")
+          | Has(made->GetError(), held)) {
+        return false;
+      };
+    };
+    return true;
+  }
+
+  function : TestNumbersMasked() ~ Nil {
+    "-- a registered secret that is a number, inside a vector"->PrintLine();
+    short := "73519";
+    long := "86420975";
+    Redactor->Add(short);
+    Redactor->Add(long);
+    Check("a short one that is a value's digits: the replay fails, and gives no vector", Unchanged(Numbers->New(0.73519, 3), short));
+    Check("a long one anywhere in a value: the same", Unchanged(Numbers->New(0.186420975, 3), long));
+    Check("and one that is the token count", Unchanged(Numbers->New(0.25, 73519), short));
+
+    glued := Numbers->New(0.173519, 3);
+    log := AiLog->New();
+    glued->SetLog(log);
+    glued->Embed(["a"]);
+    log->Rewind();
+    made := glued->Embed(["a"]);
+    Check("a short one glued to other digits is not struck, and replays exactly", made->IsOk() & made->GetVector(0)[0] = 0.173519
+      & made->GetVector(0)[1] = 0.5 & made->GetInputTokens() = 3);
   }
 
   # a header may choose a model or a deployment: a log tells two values apart and holds neither

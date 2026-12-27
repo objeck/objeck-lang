@@ -31,6 +31,7 @@ goes on. Remove an entry in the change that fixes it.
 | With a `T : Dog` argument, `Pick(Mammal)` and `Pick(Animal)` are not ranked | Compile error | Cast the argument |
 | A named call counts an overload that its generic bound rules out | Compile error, "more than one overload" | Pass the arguments by position |
 | An override `Pick<T>(x : T, y : T)` of `Pick(Base, Base)` is accepted, though a virtual call can pass two different classes | The method cannot rely on both being one class | |
+| The JIT releases the base register before loading the value in a copy to instance or class memory (both back ends); no compiler output is known to emit it | A crash, if it did | None known |
 
 ## Characters and saved data
 
@@ -76,7 +77,9 @@ goes on. Remove an entry in the change that fixes it.
 | An endpoint written `user:pass@host`, or `[::1]:port`, is not understood by the `Url` class | The request goes nowhere or to a wrong host | Use a header for the credential; use `127.0.0.1` or `localhost` |
 | One `AiLog` serves one agent run at a time: a model call made directly on the log from another thread while the run is on, or still out when a run starts, is refused, not queued | That call fails with a CONFIG error; one that was already out has been sent, and its answer is dropped | Give the model a log of its own, or wait for the run |
 | With `SetUnordered(true)` an agent's run still takes the next unused events in recorded order | A run replayed before a direct call that was recorded before it stops with `replay_mismatch` | Replay the earlier direct calls first, or give the agent a log of its own |
-| A secret in a URL that is part of a prompt or a reply's text is logged as written; only a model's own address is struck | The secret is in the log file | Register it with `Redactor->Add` before the call |
+| A credential in a link with no scheme (`//host/x?sig=...`), or in a percent-encoded link inside another, is not found; a quote, backslash or angle bracket inside one ends the link there | All or part of it is in the log file | Register it with `Redactor->Add` |
+| A link's parameter is judged by its name, so `?pageToken=`, `?sort_key=`, `?code=` or `?key=YOUR_API_KEY` counts as a credential | A call whose reply held such a link can't be replayed | None; the live call is not changed |
+| A value kept with `AiLog->Keep` is written with its links as they are | A credential in one is in the log file unless it is a registered key | Register it with `Redactor->Add` |
 | A version 2 tape whose address secret ends in punctuation (`.`, `,`, `)`, `]` and the like) fails strict replay | The run stops with `replay_mismatch` | Record again, or `SetCheckSettings(false)` |
 | A version 2 tape whose address secret was already recorded as `[redacted]]` fails strict replay | The run stops with `replay_mismatch` | Record the tape again |
 | The test that re-saves an old tape accepts any reply text | Nothing visible | |
@@ -97,11 +100,14 @@ goes on. Remove an entry in the change that fixes it.
 | A tool result part that holds itself, directly or through another, overflows the stack when the request is logged or checked | The program crashes | Do not add a part to itself |
 | A registered secret split across two request parts is recorded as one mark, so two different splits look alike | A replay can return the other request's answer | Keep a secret in one part |
 | A registered secret with non-ASCII characters is not found inside reply media | The secret is in the log file | Use ASCII keys |
-| A credential given as an object with a `type` member is masked in the request but not registered | An echo of it can be logged | Register it with `Redactor->Add` |
-| A registered secret that is a short number can be masked inside an embedding's values | The replayed vector has a zero | Do not register short numbers |
+| A short numeric registered key that equals a model call's token count makes the recorded event read as damaged (`'input_tokens' is not a whole number`) | That call can't be replayed, and the message does not say why | Do not register short numbers |
 | Agent replay does not apply the unsupported-field check a live call applies | A recorded success replays on a model that would refuse | None needed for a true replay |
-| Clearing a chat's conversation leaves its pending tool calls | The next send fails | Make a new `AiChat` |
-| On Windows a log's `Save` can fail to move its new file into place when another program has the target open, and leaves the `.tmp` beside it (seen in the save race test on ARM64) | `Save` returns false and names the file that holds the log | Save again |
+| A link credential only in a reply's wire body (`SetWire`) is masked but the call is not flagged, so it replays | `GetResponseBody` returns the mark | Do not rely on the raw body of a replay |
+| A tool call argument under a credential name holding a link is masked whole and not flagged | The replayed argument is the mark | Name the argument otherwise |
+| A credential object whose `type` is a schema type name, such as `string`, is read as a schema | Its value is not registered, so an echo can be logged | Register it with `Redactor->Add` |
+| A citation or image address is read as prose, so trailing punctuation of a token is left out | Part or all of an odd token stays in the log | None needed for usual tokens |
+| A log made by an earlier 2026.12.1 build with a link credential in a prompt no longer replays, and the mismatch shows the recorded text | The replay stops; the credential was already in that log | Record again |
+| The held-file Save test keeps the `.tmp` it expects and does not check that the reader opened | Test gap | |
 
 ## Generic cast check tests
 

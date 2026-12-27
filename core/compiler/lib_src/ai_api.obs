@@ -470,14 +470,14 @@ request->GetConversation()->AddUserParts(parts);
 		method : At(url : String) ~ Nil {
 			@url := url;
 			# what an address holds that is secret is masked from here on
-			AiWire->Hold(url);
+			AiWire->HoldLink(url);
 		}
 
 		method : Refers(file_id : String, media_type : String) ~ Nil {
 			@file_id := file_id;
 			# some providers know a file by its address: what that holds that is secret is masked as in a URL
 			if(file_id <> Nil & file_id->Find("://") > -1) {
-				AiWire->Hold(file_id);
+				AiWire->HoldLink(file_id);
 			};
 			@media_type := media_type;
 		}
@@ -2474,7 +2474,7 @@ request->AddHostedTool(server);
 			@label := name;
 			@url := url;
 			# what the address holds that is secret is masked from here on
-			AiWire->Hold(url);
+			AiWire->HoldLink(url);
 		}
 
 		#~
@@ -2716,7 +2716,7 @@ request->AddHostedTool(server);
 				json->Insert("label", @label);
 			};
 			if(@url <> Nil) {
-				json->Insert("url", Web.HTTP.WebCommon->MaskedUrls(@url, Nil));
+				json->Insert("url", Web.HTTP.WebCommon->MaskedLinks(@url));
 			};
 			if(@store_ids <> Nil) {
 				ids := AiJs->Array();
@@ -4710,6 +4710,20 @@ chat->Send("When?")->GetText()->PrintLine();
 		}
 
 		#~
+		Forgets the exchange: the history (the system prompt stays), the tool calls that still want a result and
+		the results not yet sent. Use this to start over: GetConversation()->Clear() empties the history alone,
+		and a call that was waiting for a result still is
+		@return self for chaining
+		~#
+		method : public : Clear() ~ AiChat {
+			@conversation->Clear();
+			@pending := Vector->New()<String>;
+			@pending_names := Vector->New()<String>;
+			@answers := false;
+			return @self;
+		}
+
+		#~
 		Gets the tool calls that still want a result
 		@return their ids
 		~#
@@ -4878,7 +4892,7 @@ chat->Send("When?")->GetText()->PrintLine();
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "the chat has no model");
 			};
 			if(@pending->Size() > 0) {
-				return AiReply->Failed(AiStatus->Kind->CONFIG, "the last reply asked for tools: give each call its result with AddToolResult, then call Send()");
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the last reply asked for tools: give each call its result with AddToolResult, then call Send(), or start over with Clear()");
 			};
 			if(<>something) {
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "there is nothing new to send");
@@ -7067,7 +7081,7 @@ model := ScriptedModel->New(script);
 				return AiOutcome->New(AiStatus->Kind->CONFIG, "the address of {$who} must start with http:// or https://");
 			};
 			# a credential given as a header, or held in the address, is a key: it goes where a key may go
-			if(endpoint->GetSecrets()->Size() > 0 | UrlSecrets(endpoint->GetUrl())->Size() > 0) {
+			if(endpoint->GetSecrets()->Size() > 0 | UrlSecrets(endpoint->GetUrl(), false)->Size() > 0) {
 				refusal := AiKeys->Refusal(endpoint);
 				if(refusal <> Nil) {
 					return AiOutcome->New(AiStatus->Kind->CONFIG, refusal);
@@ -7232,7 +7246,7 @@ model := ScriptedModel->New(script);
 				sent->AddBack(secrets->Get(i));
 			};
 			# a server may quote the address it was asked at, in an error above all
-			held := UrlSecrets(endpoint->GetUrl());
+			held := UrlSecrets(endpoint->GetUrl(), false);
 			each(i : held) {
 				Redactor->Add(held->Get(i));
 				sent->AddBack(held->Get(i));
@@ -7243,9 +7257,22 @@ model := ScriptedModel->New(script);
 		#~
 		@hidden
 		~#
-		# registers what an address holds that is secret, so that it is masked wherever it is written
+		# registers what a model's own address holds that is secret, so that it is masked wherever it is written
 		function : Hold(url : String) ~ Nil {
-			held := UrlSecrets(url);
+			held := UrlSecrets(url, false);
+			each(i : held) {
+				Redactor->Add(held->Get(i));
+			};
+		}
+
+		#~
+		@hidden
+		~#
+		# the same for another address a request holds, of an image, a file or an MCP server: its parameters are
+		# judged as those of a link in text are (see Web.HTTP.WebCommon->IsLinkSecretName), so that an ordinary
+		# ?keyword= or ?max_tokens= does not make its value a secret
+		function : HoldLink(url : String) ~ Nil {
+			held := UrlSecrets(url, true);
 			each(i : held) {
 				Redactor->Add(held->Get(i));
 			};
@@ -7253,7 +7280,7 @@ model := ScriptedModel->New(script);
 
 		# what an address holds that is secret, as Web.HTTP.WebCommon->MaskedUrl judges it: the user and password
 		# before the host, and the value of each parameter of the query or of the fragment that it strikes
-		function : private : UrlSecrets(url : String) ~ Vector<String> {
+		function : private : UrlSecrets(url : String, linked : Bool) ~ Vector<String> {
 			found := Vector->New()<String>;
 			if(url = Nil) {
 				return found;
@@ -7285,13 +7312,13 @@ model := ScriptedModel->New(script);
 			};
 			query := url->Find('?');
 			if(query > -1 & query < fragment) {
-				Held(url->SubString(query + 1, fragment - query - 1), found);
+				Held(url->SubString(query + 1, fragment - query - 1), linked, found);
 			};
 			# a fragment is read as parameters when it has a '=', as MaskedUrl reads it (#token=...)
 			if(fragment + 1 < url->Size()) {
 				rest := url->SubString(fragment + 1, url->Size() - fragment - 1);
 				if(rest->Find('=') > -1) {
-					Held(rest, found);
+					Held(rest, linked, found);
 				};
 			};
 			Decoded(found);
@@ -7317,16 +7344,26 @@ model := ScriptedModel->New(script);
 			};
 		}
 
-		# adds the value of each parameter (name=value, parted by '&' or ';') that MaskedUrl strikes
-		function : private : Held(parameters : String, found : Vector<String>) ~ Nil {
+		# adds the value of each parameter (name=value, parted by '&' or ';') that MaskedUrl strikes, or, for a
+		# 'linked' address, whose name a link's rule takes for a credential
+		function : private : Held(parameters : String, linked : Bool, found : Vector<String>) ~ Nil {
 			begin := 0;
 			for(i := 0; i <= parameters->Size(); i += 1;) {
 				if(i = parameters->Size() | parameters->Get(i) = '&' | parameters->Get(i) = ';') {
 					piece := parameters->SubString(begin, i - begin);
 					equals := piece->Find('=');
 					if(equals > -1 & equals + 1 < piece->Size()) {
-						shown := Web.HTTP.WebCommon->MaskedUrl("http://h/?{$piece}", Nil);
-						if(<>shown->EndsWith(piece)) {
+						secret := false;
+						if(linked) {
+							name := piece->SubString(equals);
+							decoded := Web.HTTP.Url->Decode(name);
+							secret := Web.HTTP.WebCommon->IsLinkSecretName(decoded = Nil ? name : decoded);
+						}
+						else {
+							shown := Web.HTTP.WebCommon->MaskedUrl("http://h/?{$piece}", Nil);
+							secret := <>shown->EndsWith(piece);
+						};
+						if(secret) {
 							found->AddBack(piece->SubString(equals + 1, piece->Size() - equals - 1));
 						};
 					};
@@ -7464,10 +7501,14 @@ model := ScriptedModel->New(script);
 
 			if(AiJs->IsObject(value)) {
 				# a JSON Schema says what a member is, and its words are not secrets
-				schema := AiJs->Text(value, "type") <> Nil;
+				schema := IsSchema(value);
 				names := value->GetNames();
 				each(i : names) {
-					Given(names->Get(i), value->Get(names->Get(i)), credential & <>schema);
+					member := names->Get(i);
+					# nor is the word that says what kind a credential is, which would be struck wherever it is written
+					kind := member->Equals("type") & AiJs->IsString(value->Get(member));
+					under := credential & <>schema & <>kind;
+					Given(member, value->Get(member), under);
 				};
 				return;
 			};
@@ -7492,6 +7533,33 @@ model := ScriptedModel->New(script);
 					};
 				};
 			};
+		}
+
+		# whether an object is a JSON Schema: its "type" is one of a schema's, or a list of them, in either case
+		# (Gemini writes them in capitals). A credential says its type too, "bearer" or the like, which is not one
+		function : private : IsSchema(value : JsonElement) ~ Bool {
+			kind := value->Get("type");
+			if(kind = Nil) {
+				return false;
+			};
+			if(AiJs->IsArray(kind)) {
+				for(i := 0; i < kind->Size(); i += 1;) {
+					if(<>IsSchemaType(kind->Get(i))) {
+						return false;
+					};
+				};
+				return kind->Size() > 0;
+			};
+			return IsSchemaType(kind);
+		}
+
+		function : private : IsSchemaType(kind : JsonElement) ~ Bool {
+			if(<>AiJs->IsString(kind)) {
+				return false;
+			};
+			name := kind->GetString()->ToLower();
+			return name->Equals("string") | name->Equals("number") | name->Equals("integer") | name->Equals("boolean")
+				| name->Equals("object") | name->Equals("array") | name->Equals("null");
 		}
 
 		# a credential, and its token without the scheme before it
@@ -10577,6 +10645,12 @@ else {
 	and tool results in full. Keep the file as private as those; Save() makes it readable by its owner
 	alone.
 
+	A credential in a link is taken out too, registered or not: the user and password before the host and the
+	value of a parameter named for one (code, sig, pwd, auth, or a name ending in key, token, secret and the
+	like, such as api_key). A prompt that held one
+	replays, and with another one is another prompt. A call whose reply held one can't be replayed, since the
+	reply is not kept as it was; a replay says so. A value given to Keep() is written as it is, links included.
+
 	Only what goes through the log repeats. A clock, a random number or a file that your own code reads
 	outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the
 	clock. A log serves one agent at a time, direct calls may come from several threads but not while an
@@ -10625,6 +10699,8 @@ if(log->GetMismatch() <> Nil) {
 		@replaying : Bool;
 		@next : Int;
 		@gave_up : Int;                  # how often masking could not keep two texts apart
+		@links : Int;                    # how often a credential in a link was taken out
+		@plain_links : Bool;             # a kept value is being masked, whose links stay as they are
 		@settings : String;              # what the model says it asks with, masked
 		@settings_alone : Bool;          # the model names no settings: @settings is its provider alone
 		@loose : Bool;                   # a replay does not compare it
@@ -11041,7 +11117,7 @@ if(log->GetMismatch() <> Nil) {
 		}
 
 		#~
-		Writes the log to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. Save deletes nothing: when the finished file cannot take the place of the one named, it is left beside it, holding the log, and GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a log is not saved there, and there is no setting that saves it anyway
+		Writes the log to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. When another program has that file open and the system will not replace it (Windows), Save tries for about a second first. Save deletes nothing: when the finished file cannot take the place of the one named, it is left beside it, holding the log, and GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a log is not saved there, and there is no setting that saves it anyway
 		@param path the file, replaced when it exists
 		@return true when it was written; GetSaveError() says why not
 		~#
@@ -11100,18 +11176,28 @@ if(log->GetMismatch() <> Nil) {
 				@save_error := "a file that only its owner can read can't be written beside the one named: the directory can't be written, its file system keeps no permissions or access lists, or the log could not be written in full{$left}";
 				return false;
 			};
-			# again, now that the text is safe: nothing is moved onto a link made meanwhile
-			if(SymbolicLink->Exists(path) | Directory->Exists(path)) {
-				left := LeftAt(temp);
-				@save_error := "the path is a symbolic link or a directory{$left}";
-				return false;
+			# Windows does not replace a file that another program has open without leave to delete it, as a
+			# scanner or an indexer may for a moment: the move is tried again for about a second
+			pause := 5;
+			for(waited := 0; true; waited += pause;) {
+				# again, now that the text is safe: nothing is moved onto a link made meanwhile
+				if(SymbolicLink->Exists(path) | Directory->Exists(path)) {
+					left := LeftAt(temp);
+					@save_error := "the path is a symbolic link or a directory{$left}";
+					return false;
+				};
+				if(File->Rename(temp, path)) {
+					return true;
+				};
+				if(waited >= 1000) {
+					break;
+				};
+				Thread->Sleep(pause);
+				pause := pause < 100 ? pause * 2 : 100;
 			};
-			if(<>File->Rename(temp, path)) {
-				left := LeftAt(temp);
-				@save_error := "the new file could not take the place of the one named{$left}";
-				return false;
-			};
-			return true;
+			left := LeftAt(temp);
+			@save_error := "the new file could not take the place of the one named{$left}";
+			return false;
 		}
 
 		# A finished file that could not be moved into place is left where it is. Deleting it would be by
@@ -11436,11 +11522,8 @@ if(log->GetMismatch() <> Nil) {
 				event := AiJs->Object();
 				event->Insert("event", "value");
 				event->Insert("name", name);
-				if(value <> Nil) {
-					event->Insert("value", value);
-				};
 				before := @gave_up;
-				Add(event);
+				AddKept(event, value);
 				if(@gave_up <> before) {
 					RecordUnreplayable("deep");
 				};
@@ -11493,6 +11576,20 @@ if(log->GetMismatch() <> Nil) {
 		method : Add(event : JsonElement) ~ Nil {
 			critical(@lock) {
 				Push(Masked(event)->ToString());
+			};
+		}
+
+		# a kept value is the program's own, handed back as it is on replay: keys are masked in it, and its
+		# links are left alone. It is neither a prompt nor a reply
+		method : private : AddKept(event : JsonElement, value : String) ~ Nil {
+			critical(@lock) {
+				masked := Masked(event);
+				if(value <> Nil) {
+					@plain_links := true;
+					masked->Insert("value", Masked(JsonElement->New(value)));
+					@plain_links := false;
+				};
+				Push(masked->ToString());
 			};
 		}
 
@@ -11631,7 +11728,7 @@ if(log->GetMismatch() <> Nil) {
 			if(kind->Equals("model")) {
 				wrong := Wrong(event, "", ["head=s", "settings=s", "from=n", "added=a", "text=s", "provider=s", "calls=a", "stop=s",
 					"input_tokens=n", "output_tokens=n", "raw=j", "failure=s", "halt=s", "why=s", "time=s", "endpoint=s", "model=s",
-					"served=s", "id=s", "fingerprint=s", "http_status=n", "attempts=n", "ms=n", "kind=s", "error=s", "request=s", "response=s", "deep=t",
+					"served=s", "id=s", "fingerprint=s", "http_status=n", "attempts=n", "ms=n", "kind=s", "error=s", "request=s", "response=s", "deep=t", "link=t",
 					"parts=a", "citations=a", "logprobs=a", "candidates=a", "cache_read_tokens=n", "cache_write_tokens=n",
 					"reasoning_tokens=n", "raw_stop=s", "dropped=a"]);
 				if(wrong <> Nil) {
@@ -11696,7 +11793,7 @@ if(log->GetMismatch() <> Nil) {
 			}
 			else if(kind->Equals("embed")) {
 				wrong := Wrong(event, "", ["settings=s", "asked=s", "vectors=a", "input_tokens=n", "served=s", "id=s", "failure=s",
-					"kind=s", "http_status=n", "attempts=n", "ms=n", "time=s", "deep=t"]);
+					"kind=s", "http_status=n", "attempts=n", "ms=n", "time=s", "deep=t", "link=t", "number=t"]);
 				if(wrong <> Nil) {
 					return wrong;
 				};
@@ -12270,8 +12367,11 @@ if(log->GetMismatch() <> Nil) {
 		# never taken apart: it holds the constant and digits of a hash, nothing of a key, and a
 		# replay must find what the log handed it as it was. A stretch that reaches past a mark
 		# on either side takes the mark with it
-		function : private : Taken(text : String) ~ Bool[] {
+		method : private : Taken(text : String) ~ Bool[] {
 			spans := Redactor->Spans(text);
+			if(<>@plain_links) {
+				Linked(text, spans);
+			};
 			size := text->Size();
 			at := text->Find(0, "[REDACTED");
 			while(at > -1) {
@@ -12299,6 +12399,40 @@ if(log->GetMismatch() <> Nil) {
 				};
 			};
 			return spans;
+		}
+
+		# the credentials in a text's links are taken out with the keys: the user and password before the host,
+		# and the value of a parameter named for a secret (by a narrower rule than a model's own address). Each gets the mark
+		# of what it was, so two links that differ only there are still two texts. One that is marks already, or
+		# the "[redacted]" of a struck address, stays: masking twice is masking once
+		method : private : Linked(text : String, spans : Bool[]) ~ Nil {
+			found := Web.HTTP.WebCommon->LinkCredentials(text);
+			for(i := 0; i + 1 < found->Size(); i += 2;) {
+				first := found->Get(i)->Get();
+				end := found->Get(i + 1)->Get();
+				if(<>Marked(text->SubString(first, end - first))) {
+					for(k := first; k < end; k += 1;) {
+						spans[k] := true;
+					};
+					@links += 1;
+				};
+			};
+		}
+
+		# whether a text is what striking it left: "[redacted]", or marks alone
+		function : private : Marked(value : String) ~ Bool {
+			if(value->Equals("[redacted]")) {
+				return true;
+			};
+			at := 0;
+			while(at < value->Size()) {
+				width := Redactor->MarkSize(value, at);
+				if(width = 0) {
+					return false;
+				};
+				at += width;
+			};
+			return true;
 		}
 
 		# a text with each stretch that is taken out replaced by its mark
@@ -13025,10 +13159,10 @@ if(log->GetMismatch() <> Nil) {
 				item->Insert("media_type", part->GetMediaType());
 			};
 			if(part->GetUrl() <> Nil) {
-				item->Insert("url", Web.HTTP.WebCommon->MaskedUrls(part->GetUrl(), Nil));
+				item->Insert("url", StruckAddress(part->GetUrl()));
 			};
 			if(part->GetFileId() <> Nil) {
-				item->Insert("file_id", Web.HTTP.WebCommon->MaskedUrls(part->GetFileId(), Nil));
+				item->Insert("file_id", StruckAddress(part->GetFileId()));
 			};
 			if(part->GetTitle() <> Nil) {
 				item->Insert("title", part->GetTitle());
@@ -13045,6 +13179,13 @@ if(log->GetMismatch() <> Nil) {
 			if(part->IsError()) {
 				item->Insert("error", true);
 			};
+		}
+
+		# an address of a part or of a citation, judged as a link in text is. A credential that was in it is
+		# counted, so that a reply that held one is not replayed
+		method : private : StruckAddress(url : String) ~ String {
+			Linked(url, Bool->New[url->Size() + 1]);
+			return Web.HTTP.WebCommon->MaskedLinks(url);
 		}
 
 		method : private : Called(call : AiToolCall) ~ JsonElement {
@@ -13194,6 +13335,7 @@ if(log->GetMismatch() <> Nil) {
 		# a model call as it is written: masked whole
 		method : private : ModelEvent(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int, refused : Bool, answered : AiReply) ~ JsonElement {
 			withheld := false;
+			links := @links;
 			event := AiJs->Object();
 			event->Insert("event", "model");
 			if(@head = Nil | <>@sent_head->Equals(@head)) {
@@ -13302,9 +13444,34 @@ if(log->GetMismatch() <> Nil) {
 			if(why <> Nil) {
 				event->Insert("why", why);
 			};
+			# a replay hands back all of the event but what was asked. A credential struck from a link in any of
+			# that would be handed back changed, so such a call is not one to replay. What was asked holds marks
+			# already and is compared, not handed back
+			answer := AiJs->Object();
+			members := event->GetNames();
+			each(i : members) {
+				name := members->Get(i);
+				if(<>(name->Equals("head") | name->Equals("added") | name->Equals("settings"))) {
+					answer->Insert(name, event->Get(name));
+				};
+			};
+			# why an answer was withheld comes from what a log adds to the event, and is handed back too
+			if(reply <> Nil & answered <> Nil) {
+				if(<>answered->IsOk() & answered->GetError() <> Nil) {
+					answer->Insert("error", answered->GetError());
+				};
+			};
+			gave_up := @gave_up;
+			Masked(answer);
+			@gave_up := gave_up;
+			linked := @links <> links;
+
 			masked := Masked(event);
-			if(withheld) {
+			if(withheld | linked) {
 				masked->Insert("deep", true);
+			};
+			if(linked) {
+				masked->Insert("link", true);
 			};
 
 			# what a log adds to a tape's event. None of it is compared by a replay, so text here that masking
@@ -13376,7 +13543,7 @@ if(log->GetMismatch() <> Nil) {
 					citation := citations->Get(i);
 					item := AiJs->Object();
 					if(citation->GetUrl() <> Nil) {
-						item->Insert("url", Web.HTTP.WebCommon->MaskedUrls(citation->GetUrl(), Nil));
+						item->Insert("url", StruckAddress(citation->GetUrl()));
 					};
 					Note(item, "title", citation->GetTitle());
 					Note(item, "text", citation->GetText());
@@ -14132,6 +14299,13 @@ if(log->GetMismatch() <> Nil) {
 				if(@unordered) {
 					event := Unordered(request);
 					why := event = Nil ? "no model call of the recording that is not used yet asked this, with these settings" : Nil;
+					if(event <> Nil) {
+						if(event->Has("link")) {
+							refused := Withheld(event);
+							why := "{$refused}, so it can't be replayed";
+							event := Nil;
+						};
+					};
 					if(why <> Nil) {
 						Fail(why);
 					};
@@ -14236,10 +14410,51 @@ if(log->GetMismatch() <> Nil) {
 					event->Insert("ms", made->GetElapsedMs());
 					event->Insert("time", Stamp());
 
+					# as for a model's call: what a replay hands back must be as the embedder gave it. A failure's text
+					# with a credential in a link is not, and nor is a vector or a count with a secret among its digits
+					answer := AiJs->Object();
+					members := event->GetNames();
+					each(i : members) {
+						member := members->Get(i);
+						if(<>(member->Equals("asked") | member->Equals("settings"))) {
+							answer->Insert(member, event->Get(member));
+						};
+					};
+					links := @links;
+					kept := Masked(answer);
+					linked := @links <> links;
+					changed := false;
+					if(made->IsOk()) {
+						changed := <>kept->Get("vectors")->ToString()->Equals(event->Get("vectors")->ToString())
+							| <>kept->Get("input_tokens")->ToString()->Equals(event->Get("input_tokens")->ToString());
+					};
+
+					# a masked number is another number, and a count no longer a count: neither is written
+					if(changed) {
+						bare := AiJs->Object();
+						members := event->GetNames();
+						each(i : members) {
+							member := members->Get(i);
+							if(member->Equals("vectors")) {
+								bare->Insert(member, AiJs->Array());
+							}
+							else if(<>member->Equals("input_tokens")) {
+								bare->Insert(member, event->Get(member));
+							};
+						};
+						event := bare;
+					};
+
 					# the asked and the settings are masked already: masking them again leaves them
 					masked := Masked(event);
-					if(asked->Get(0)->Size() > 0) {
+					if(asked->Get(0)->Size() > 0 | linked | changed) {
 						masked->Insert("deep", true);
+					};
+					if(linked) {
+						masked->Insert("link", true);
+					};
+					if(changed) {
+						masked->Insert("number", true);
 					};
 					Push(masked->ToString());
 				};
@@ -14264,6 +14479,12 @@ if(log->GetMismatch() <> Nil) {
 					if(event = Nil) {
 						why := "no embedding call of the recording that is not used yet asked this, with these settings";
 						Fail(why);
+					}
+					else if(event->Has("deep")) {
+						refused := Withheld(event);
+						why := "{$refused}, so it can't be replayed";
+						Fail(why);
+						event := Nil;
 					};
 				}
 				else {
@@ -14278,7 +14499,8 @@ if(log->GetMismatch() <> Nil) {
 							event := Nil;
 						}
 						else if(event->Has("deep")) {
-							Fail("a text of this embedding call was escaped too many times over to mask, or masks to what another text does, so it can't be replayed");
+							refused := Withheld(event) ?? "a text of this embedding call was escaped too many times over to mask, or masks to what another text does";
+							Fail("{$refused}, so it can't be replayed");
 							event := Nil;
 						};
 					};
@@ -14296,6 +14518,17 @@ if(log->GetMismatch() <> Nil) {
 			return made;
 		}
 
+		# why the answer of an event can't be handed back, when the event says more than that it is "deep", or Nil
+		function : private : Withheld(event : JsonElement) ~ String {
+			if(event->Has("link")) {
+				return "the reply held a credential in a link, which a log does not keep";
+			};
+			if(event->Has("number")) {
+				return "a registered secret is in a number of the reply, which a log does not keep";
+			};
+			return Nil;
+		}
+
 		# whether the embedder asks as it did
 		method : private : SameAsked(event : JsonElement) ~ Bool {
 			return SameSettings(AiJs->Text(event, "settings") ?? "none", @settings ?? "none");
@@ -14308,7 +14541,7 @@ if(log->GetMismatch() <> Nil) {
 			each(i : @kinds) {
 				if(<>@taken[i] & @kinds->Get(i)->Equals("embed")) {
 					event := JsonParser->TextToElement(@events->Get(i));
-					if(Flaw(event) = Nil & <>event->Has("deep")) {
+					if(Flaw(event) = Nil & (<>event->Has("deep") | Withheld(event) <> Nil)) {
 						if(AiJs->Same(AiJs->Text(event, "asked"), asked) & (@loose | SameAsked(event))) {
 							@taken[i] := true;
 							return event;
@@ -14364,7 +14597,8 @@ if(log->GetMismatch() <> Nil) {
 				if(<>@taken[i] & @matched->Get(i)->Size() > 0) {
 					if(@matched->Get(i)->Equals(asked) & (@loose | SameSettings(@matched_settings->Get(i), now))) {
 						event := JsonParser->TextToElement(@events->Get(i));
-						if(Flaw(event) = Nil & WellFormed(event) & <>event->Has("deep")) {
+						# one whose answer was not kept is found too, to say so: another call's answer is not given for it
+						if(Flaw(event) = Nil & WellFormed(event) & (<>event->Has("deep") | event->Has("link"))) {
 							@taken[i] := true;
 							return event;
 						};
@@ -14713,7 +14947,8 @@ if(log->GetMismatch() <> Nil) {
 				return Nil;
 			};
 			if(event->Has("deep")) {
-				Fail("model call {$call}: a text of this call was escaped too many times over to mask, or masks to what another text does, or its media held a secret, so it can't be replayed");
+				why := Withheld(event) ?? "a text of this call was escaped too many times over to mask, or masks to what another text does, or its media held a secret";
+				Fail("model call {$call}: {$why}, so it can't be replayed");
 				return Nil;
 			};
 

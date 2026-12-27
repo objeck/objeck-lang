@@ -1230,6 +1230,10 @@ else {
 };
 ```
 
+**Starting a chat over.** `AiChat->Clear()` forgets the history, the tool calls that still want a result and
+the results not yet sent; the system prompt stays. `GetConversation()->Clear()` empties the history alone, so
+a call that was waiting for its result still is, and the next `Send` fails.
+
 **What the provider models send.** The API is wider than the four provider models are so far.
 `AnthropicModel`, `GeminiModel` and `OllamaModel` send text, function tools, `max_tokens` and `temperature`;
 `OpenAIChatModel` sends those and `effort`. Anything else on a request (parts, hosted tools, other options,
@@ -1653,6 +1657,20 @@ What a log covers, and what it does not:
 - A key of 4 to 7 characters is four or five characters of base64, which a long base64 text (an image,
   say) can hold by chance; that stretch of base64 is then masked too. Register the longest form of a key
   you have. A key with characters outside ASCII is not looked for in percent-encoding.
+- A credential in a link is taken out too, registered or not: the user and password before the host, and the
+  value of a query or fragment parameter named for one, wherever the link is written: a prompt, a tool's
+  result or arguments, an embedding input, a reply, an error. A name counts when it is `code`, `sig`, `pwd`
+  or `auth`, or ends in `key`, `keyid`, `token`, `secret`, `password`, `passwd`, `signature`, `credential`,
+  `credentials` or `authorization`, whatever its case, `_` and `-` (`api_key`, `access_token`,
+  `X-Amz-Signature`); `author`, `keyword`, `max_tokens` and `tokenizer` do not. The rule goes by the name
+  alone, so `?pageToken=` and `?key=YOUR_API_KEY` are taken for one. The addresses of images, files and MCP
+  servers in a request follow the same rule, and there the value is written `[redacted]`. A model's own
+  address is struck by a wider rule: a name that only holds `key`, `token`, `auth` and the like counts.
+  In the text you send, each value gets a mark of its own, so the call replays and a prompt with another
+  token is another prompt. A reply that held one is not the reply any more once it is taken out: **that call can't be
+  replayed** (`model call 1: the reply held a credential in a link, ...`), and neither can an embedding call
+  whose error held one. The live call is not changed. A value kept with `log->Keep` comes back as it was,
+  its links included.
 - What can't be found is a key that is cut in pieces which are written in different values (half in one
   argument and half in another), or changed in a way of the server's own (reversed, encrypted, hashed).
   Nothing in such text says a key is there, so it can't be refused either.
@@ -1662,7 +1680,9 @@ What a log covers, and what it does not:
 - `Save` writes the text to a new file beside the one named, which only its owner can read (mode 0600;
   on Windows an access list for the owner and SYSTEM, inheriting nothing), and that file then takes the
   place of the one named in one step. A save that fails returns false, leaves the old file as it was, and
-  `GetSaveError()` says why. `Save` deletes nothing: when the finished file can't be renamed over the
+  `GetSaveError()` says why. Windows does not replace a file that another program has open, so `Save`
+  tries the move again for about a second before it gives up. `Save` deletes nothing: when the finished file
+  can't be renamed over the
   one named, it is left beside it, readable by its owner alone, and the message gives its name. A path that is a symbolic link or a directory is
   refused.
 - The text is written with `File->WritePrivate`, through the file that was made and checked and never by
@@ -1714,6 +1734,10 @@ What a log covers, and what it does not:
   no masked number starts with. The value a replay hands back is known by which object it is, so pass that
   on as it is (into a schema, say) and it compares as the key did; write it out as text and parse it again,
   and it is a number of your own, which stops the replay with `replay_mismatch`.
+- A registered key can also turn up among the digits of an embedding's vector or token count (a short
+  numeric one on its own after a decimal point, say). A masked vector value would replay as another number,
+  so the vectors are not written and that embedding call can't be replayed: the replay fails with `CONFIG`
+  and says why.
 - Two member names that mask alike are told apart by a number in the mark: the second is recorded as
   `[REDACTED#2]`, the third as `[REDACTED#3]`, in the order of the names. A name that spells such a mark
   itself is recorded with `#0#` in it (`[REDACTED#2]` as `[REDACTED#0#2]`, and `[REDACTED#0#2]` as

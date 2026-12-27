@@ -1358,6 +1358,167 @@ bundle Web.HTTP {
 			return out->ToString();
 		}
 
+		# 'text' with each credential that LinkCredentials finds in it written "[redacted]". The rest is as it was
+		#~
+		@hidden
+		~#
+		function : MaskedLinks(text : String) ~ String {
+			found := LinkCredentials(text);
+			if(found->Size() = 0) {
+				return text;
+			};
+
+			# a link inside another's parameter can overlap it, so the places are gathered first
+			struck := Bool->New[text->Size()];
+			for(i := 0; i + 1 < found->Size(); i += 2;) {
+				end := found->Get(i + 1)->Get();
+				for(j := found->Get(i)->Get(); j < end; j += 1;) {
+					struck[j] := true;
+				};
+			};
+
+			out := String->New();
+			each(i : text) {
+				if(<>struck[i]) {
+					out->Append(text->Get(i));
+				}
+				else if(i = 0) {
+					out->Append("[redacted]");
+				}
+				else if(<>struck[i - 1]) {
+					out->Append("[redacted]");
+				};
+			};
+			return out->ToString();
+		}
+
+		# where a text holds a credential in a link: for each one, where it starts and where it ends (the index
+		# after it). A link is found as MaskedUrls finds one, one inside another link too. A credential in it
+		# is the user and password before the host, and the value of a parameter of the query or of the fragment
+		# whose name says it is one (see IsLinkSecretName, which is narrower than what MaskedUrl strikes: this
+		# reads links in prose, where an ordinary ?author= or ?max_tokens= must be left alone)
+		#~
+		@hidden
+		~#
+		function : LinkCredentials(text : String) ~ Vector<IntRef> {
+			found := Vector->New()<IntRef>;
+			if(text = Nil) {
+				return found;
+			};
+
+			size := text->Size();
+			# a link inside another ends where that one does, and the two share its query: each character is
+			# gone over a few times at most, however many links a text holds
+			to := 0;
+			kept := 0;
+			query := 0;
+			searched := false;
+			at := text->Find("://");
+			while(at > -1) {
+				if(at + 3 > to) {
+					to := at + 3;
+					while(to < size & <>IsUrlEnd(text->Get(to))) {
+						to += 1;
+					};
+					kept := to;
+					while(kept > at + 3 & IsUrlTail(text->Get(kept - 1)) & <>ClosesBracket(text, at + 3, kept)) {
+						kept -= 1;
+					};
+					searched := false;
+				};
+
+				finish := at + 3;
+				user_end := -1;
+				while(finish < kept & text->Get(finish) <> '/' & text->Get(finish) <> '?' & text->Get(finish) <> '#') {
+					if(text->Get(finish) = '@') {
+						user_end := finish;
+					};
+					finish += 1;
+				};
+				if(user_end > at + 3) {
+					found->AddBack(IntRef->New(at + 3));
+					found->AddBack(IntRef->New(user_end));
+				};
+
+				# the query and the fragment, unless the link around this one has had them read already
+				if(<>searched | finish > query) {
+					query := finish;
+					while(query < kept & text->Get(query) <> '?' & text->Get(query) <> '#') {
+						query += 1;
+					};
+					searched := true;
+					fragment := query;
+					if(query < kept) {
+						if(text->Get(query) = '?') {
+							fragment := query + 1;
+							while(fragment < kept & text->Get(fragment) <> '#') {
+								fragment += 1;
+							};
+							LinkParameters(text, query + 1, fragment, found);
+						};
+					};
+					if(fragment < kept) {
+						LinkParameters(text, fragment + 1, kept, found);
+					};
+				};
+
+				at := at + 3 < size ? text->Find(at + 3, "://") : -1;
+			};
+
+			return found;
+		}
+
+		# adds where the value of each parameter that holds a secret is, among 'name=value&name=value' from
+		# 'first' up to 'last'
+		function : private : LinkParameters(text : String, first : Int, last : Int, found : Vector<IntRef>) ~ Nil {
+			begin := first;
+			equals := -1;
+			for(i := first; i <= last; i += 1;) {
+				c := i < last ? text->Get(i) : '&';
+				if(c = '=' & equals < 0) {
+					equals := i;
+				}
+				else if(c = '&' | c = ';') {
+					if(equals > -1 & equals + 1 < i) {
+						name := text->SubString(begin, equals - begin);
+						decoded := Web.HTTP.Url->Decode(name);
+						if(decoded = Nil) {
+							decoded := name;
+						};
+						if(IsLinkSecretName(decoded)) {
+							found->AddBack(IntRef->New(equals + 1));
+							found->AddBack(IntRef->New(i));
+						};
+					};
+					begin := i + 1;
+					equals := -1;
+				};
+			};
+		}
+
+		# whether a parameter of a link is named for a credential: by what the name is, or how it ends,
+		# with no regard to case, '_' or '-' (api_key, X-Amz-Security-Token, AWSAccessKeyId, client_secret)
+		#~
+		@hidden
+		~#
+		function : IsLinkSecretName(name : String) ~ Bool {
+			plain := String->New();
+			lower := name->ToLower();
+			each(i : lower) {
+				c := lower->Get(i);
+				if(c <> '_' & c <> '-') {
+					plain->Append(c);
+				};
+			};
+
+			if(plain->Equals("code") | plain->Equals("sig") | plain->Equals("pwd") | plain->Equals("auth")) {
+				return true;
+			};
+			return plain->EndsWithIgnoreCase("key") | plain->EndsWithIgnoreCase("keyid") | plain->EndsWithIgnoreCase("token") | plain->EndsWithIgnoreCase("secret")
+				| plain->EndsWithIgnoreCase("password") | plain->EndsWithIgnoreCase("passwd") | plain->EndsWithIgnoreCase("signature")
+				| plain->EndsWithIgnoreCase("credential") | plain->EndsWithIgnoreCase("credentials") | plain->EndsWithIgnoreCase("authorization");
+		}
+
 		# whether the ']' that ends text before 'to' closes a '[' of the address, which starts at 'from': the
 		# mark of a value that was struck ("key=[redacted]") or the brackets of an IPv6 host. It is then part
 		# of the address and not punctuation after it, so an address that was masked masks to itself

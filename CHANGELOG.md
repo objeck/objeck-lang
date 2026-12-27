@@ -497,6 +497,21 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 - **A Gemini error that echoes the key or an upload address** is masked before it is printed, stored or handed on, in streaming, batch and operation errors too. A key under 4 characters is not treated as one. The same goes for a finish message that names the key, and a refused upload's error loses every address and path. A stream whose text pieces add up to the key is stopped, a reply that was not streamed has such pieces masked, and a key in a function call's arguments is masked once they are put together. `API.Ollama` strikes each request's own key from the errors a server reports, so a key changed in the meantime is masked too. Both libraries find a key however a server's JSON escapes spell it. An Interactions stream whose function-call arguments arrive incomplete, or whose step or completed interaction is not an object, now fails instead of returning the call without them or stopping the program. So does an Interactions or Anthropic stream whose delta carries no piece, and an OpenAI Responses stream that ends without a response object, or an OpenAI chat stream holding a piece of the wrong kind. Streams also fail, where they used to drop the piece and report a whole reply, on: a tool call with no name, or two sent at one index (OpenAI); a finished response with no output, a Realtime reply with no status or audio that is not base64, and a live event that is not JSON (OpenAI); a candidate, part, tool call or inline file that cannot be read, and an Interactions step or delta that does not fit (Gemini); a content block that is not opened and closed (Anthropic); and a message, tool call or image list of the wrong kind (Ollama). An Interactions stream keeps a step's opening content, its images and audio, and its annotations. `API.OpenAI` and `API.Anthropic` replace the keys their requests went out with in the errors `GetLastError()` returns; the replies themselves are left as the server sent them.
 - **More ways a server can hand back a key are masked, as a best effort:** percent-encoded spellings, response headers, successful upload and transcription replies, and renamed or renewed upload grants. Masking, here and above, keeps a key out of logs and output when a server or gateway echoes it by accident. It is not a defense against a hostile one: that server already has the key and can write it in a form that is not recognised (base64, reversed, split across fields or replies), and a new token it names nowhere cannot be recognised either. Point a client only at a server you trust with its key. A gateway's ordinary words or long host names can show as `[redacted]`.
 - **The Ollama environment key goes only to `https://ollama.com` on port 443.**
+- **A log takes credentials out of links** (`AiLog`). The user and password before a link's host, and the
+  value of a query or fragment parameter named for a secret (`api_key`, `access_token`, `sig`,
+  `X-Amz-Signature` and the like; the name is `code`, `sig`, `pwd` or `auth`, or ends in `key`, `token`,
+  `secret`, `password`, `signature`, `credential`, `authorization` and a few such, so `author` and
+  `max_tokens` are left alone), were written as they were unless the value was a registered key; only a model's own address was struck. They are
+  now marked in prompts, tool results and arguments, embedding inputs, replies and errors. A call whose prompt
+  held one replays, and another token is still another prompt. A call whose **reply** held one can't be
+  replayed: the replay fails and says why, instead of handing back the text without it. Values kept with
+  `AiLog->Keep` are the program's own and are written as before. The addresses of images, files and MCP
+  servers in a request are judged by the same names, both for what is struck and for what is registered as a
+  secret, so `?keyword=dog` there no longer takes "dog" out of later replies; a model's own address is struck
+  as before. Test: `ai_log_test`, `ai_request_test`.
+- **A credential given as an object with a `type` member is registered** (`{"type":"...","value":"..."}` under
+  `authorization` or another name of a credential), so an echo of it is masked too. It was masked in the
+  request alone, since any `type` made the object read as a JSON Schema; now a schema's type name does.
 - **A recorded key has a mark of its own, so a changed prompt does not replay** (`AiLog`). Every key
   was recorded as `[REDACTED]`, and a replay compared the masked text: a prompt changed from a key to the
   text `[REDACTED]`, or to another key, replayed as if nothing had changed. A key is now recorded as
@@ -628,6 +643,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 ### Fixed
 
 - **A wrong value under the JIT at the default optimization.** In `F(a ?? "x", b ?? "y")`, and other expressions where two `??` results were in use at once, the first could read as the second, with no error. Releases up to and including 2026.12.0 are likely affected; `--jit=off` or `-opt s2` avoids it there.
+- **`API.AI`: a replayed vector is never a changed one.** A registered key that is a short number could be
+  masked among the digits of an embedding's values, and the replay returned zero there. Such a call now
+  fails to replay and says why. Test: `ai_log_test`.
+- **`API.AI`: `AiChat->Clear()` starts a conversation over.** Clearing the conversation alone left the tool
+  calls of the last reply waiting for results, so the next `Send` failed. Test: `ai_request_test`.
+- **`API.AI`: `AiLog->Save` waits for a file that is briefly open.** Windows does not replace a file that
+  another program, a scanner say, has open, and the save failed at once, leaving its `.tmp` beside it. The
+  move is now tried again for about a second. Test: `ai_log_test`.
 - **`API.AI`: five faults of endpoints and logs.** A percent-encoded secret of an address that the server
   sends back decoded (`a%2Fb` as `a/b`) is taken out of the reply and the log. An address that starts
   `HTTPS://` or `HTTP://` is sent (it passed the key check and then failed). A header given with a blank or a
