@@ -627,6 +627,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **A wrong value under the JIT at the default optimization.** In `F(a ?? "x", b ?? "y")`, and other expressions where two `??` results were in use at once, the first could read as the second, with no error. Releases up to and including 2026.12.0 are likely affected; `--jit=off` or `-opt s2` avoids it there.
 - **`API.AI`: five faults of endpoints and logs.** A percent-encoded secret of an address that the server
   sends back decoded (`a%2Fb` as `a/b`) is taken out of the reply and the log. An address that starts
   `HTTPS://` or `HTTP://` is sent (it passed the key check and then failed). A header given with a blank or a

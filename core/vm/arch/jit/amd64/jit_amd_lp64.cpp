@@ -3049,6 +3049,31 @@ void JitAmd64::ProcessCopy(StackInstr* instr) {
       ReleaseXmmRegister(xreg_it->second);
       local_xreg_cache.erase(xreg_it);
     }
+
+    // A copy overwrites the slot as a store does, so a load of this local that
+    // is still deferred on the working stack (a MEM_INT/MEM_FLOAT naming the
+    // slot) is read into a register first, as in ProcessStore. Without it the
+    // deferred operand read the copied value: at -opt s3 'STOR x; LOAD x' is
+    // one COPY, and `F(a ?? "x", b ?? "y")` -- LOAD t; LOAD b; COPY t; ...;
+    // LOAD t -- passed b's value as both arguments
+    // (jit_copy_deferred_load.obs). The value being copied is the top of the
+    // stack and is left as it is: the cases below read it.
+    const long copy_slot = instr->GetOperand3();
+    for(size_t wi = 1; wi < working_stack.size(); ++wi) {
+      RegInstr* pend = working_stack[wi];
+      if(pend->GetType() == MEM_INT && (long)pend->GetOperand() == copy_slot) {
+        RegisterHolder* mh = GetRegister();
+        move_mem_reg(copy_slot, RBP, mh->GetRegister());
+        delete pend;
+        working_stack[wi] = new RegInstr(mh);
+      }
+      else if(pend->GetType() == MEM_FLOAT && (long)pend->GetOperand() == copy_slot) {
+        RegisterHolder* mh = GetXmmRegister();
+        move_mem_xreg(copy_slot, RBP, mh->GetRegister());
+        delete pend;
+        working_stack[wi] = new RegInstr(mh);
+      }
+    }
   }
   // class or instance memory
   else {

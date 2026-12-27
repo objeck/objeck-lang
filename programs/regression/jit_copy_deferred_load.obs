@@ -1,0 +1,140 @@
+# Regression for a COPY_*_VAR to a local that an earlier operand still names.
+#
+# The JIT defers a load of a local: LOAD_INT_VAR pushes "the frame slot", and
+# the word is read when it is used. ProcessStore reads such pending operands
+# into registers before it overwrites their slot; ProcessCopy did not (both
+# back ends). At -opt s3 the peephole turns 'STOR x; LOAD x' into one COPY, so
+# two '??' (or '?->', or 'and'/'or') operands of one expression, which share
+# the method's hidden temporary, became
+#
+#   LOAD t        <- first operand, deferred
+#   LOAD b
+#   COPY t        <- second operand overwrites t
+#   ...
+#   LOAD t
+#
+# and the first operand was read after the copy: `F(a ?? "x", b ?? "y")` got
+# b's value twice. The interpreter was right; so were -opt s0..s2, which keep
+# the STOR. It showed in AiLog as a replay that was accepted for another model,
+# address or provider (ai_embedder_test under --jit=1).
+#
+# Each function is called 40 times so it compiles at the default threshold.
+use System;
+
+class Pair {
+  @name : String;
+  @count : Int;
+  @weight : Float;
+
+  New(name : String, count : Int, weight : Float) {
+    @name := name;
+    @count := count;
+    @weight := weight;
+  }
+
+  method : public : GetName() ~ String { return @name; }
+  method : public : GetCount() ~ Int { return @count; }
+  method : public : GetWeight() ~ Float { return @weight; }
+}
+
+class JitCopyDeferredLoad {
+  function : Main(args : String[]) ~ Nil {
+    pass := true;
+    nobody : Pair;
+    for(r := 0; r < 40; r += 1;) {
+      if(<>TwoStrings("a", "b")->Equals("a|b")) { pass := false; "  FAIL: two '??' strings"->PrintLine(); };
+      if(<>TwoStrings(Nil, "b")->Equals("none|b")) { pass := false; "  FAIL: '??' with a Nil first"->PrintLine(); };
+      if(<>TwoStrings("a", Nil)->Equals("a|none")) { pass := false; "  FAIL: '??' with a Nil second"->PrintLine(); };
+      if(<>ThreeStrings("a", "b", "c")->Equals("a|b|c")) { pass := false; "  FAIL: three '??' strings"->PrintLine(); };
+      if(<>Operands("a", "b")->Equals("ab")) { pass := false; "  FAIL: '??' operands"->PrintLine(); };
+      if(<>Locals()) { pass := false; "  FAIL: '??' of two locals"->PrintLine(); };
+      if(<>Guarded(Pair->New("x", 1, 1.5), Pair->New("y", 2, 2.5))->Equals("x|y")) { pass := false; "  FAIL: two '?->'"->PrintLine(); };
+      if(<>Guarded(nobody, Pair->New("y", 2, 2.5))->Equals("none|y")) { pass := false; "  FAIL: '?->' with a Nil first"->PrintLine(); };
+      if(Ints(Pair->New("x", 3, 1.5), Pair->New("y", 4, 2.5)) <> 34) { pass := false; "  FAIL: two Int '?->'"->PrintLine(); };
+      if(Floats(Pair->New("x", 3, 1.5), Pair->New("y", 4, 2.5)) <> 17.5) { pass := false; "  FAIL: two Float '?->'"->PrintLine(); };
+      if(<>Ternaries(r, "a", "b")->Equals("a|b")) { pass := false; "  FAIL: two ternaries"->PrintLine(); };
+      if(Logic(r, 5) <> 1) { pass := false; "  FAIL: and/or arguments"->PrintLine(); };
+      if(LogicOperands(3, 5) <> 2) { pass := false; "  FAIL: and/or operands"->PrintLine(); };
+    };
+    if(pass) {
+      "PASS: JIT copy to a local with a pending load"->PrintLine();
+    }
+    else {
+      "FAIL: JIT copy to a local with a pending load"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+
+  function : Join(r : String, n : String) ~ String {
+    return "{$r}|{$n}";
+  }
+
+  function : Join(r : String, n : String, m : String) ~ String {
+    return "{$r}|{$n}|{$m}";
+  }
+
+  function : Same(r : String, n : String) ~ Bool {
+    return r->Equals(n);
+  }
+
+  function : Weigh(a : Int, b : Int) ~ Int {
+    return a * 10 + b;
+  }
+
+  function : Weigh(a : Float, b : Float) ~ Float {
+    return a * 10.0 + b;
+  }
+
+  function : Flags(a : Bool, b : Bool) ~ Int {
+    if(a & <>b) { return 1; };
+    if(b & <>a) { return 2; };
+    if(a & b) { return 3; };
+    return 0;
+  }
+
+  # the shape of the report: two '??' arguments of one call
+  function : TwoStrings(a : String, b : String) ~ String {
+    return Join(a ?? "none", b ?? "none");
+  }
+
+  function : ThreeStrings(a : String, b : String, c : String) ~ String {
+    return Join(a ?? "none", b ?? "none", c ?? "none");
+  }
+
+  # operands of one expression, not arguments
+  function : Operands(a : String, b : String) ~ String {
+    return (a ?? "none") + (b ?? "none");
+  }
+
+  # the coordinator's first small case: locals, and a callee that s3 inlines
+  function : Locals() ~ Bool {
+    a := "a";
+    b := "b";
+    return <>Same(a ?? "none", b ?? "none");
+  }
+
+  function : Guarded(a : Pair, b : Pair) ~ String {
+    return Join(a?->GetName() ?? "none", b?->GetName() ?? "none");
+  }
+
+  function : Ints(a : Pair, b : Pair) ~ Int {
+    return Weigh(a?->GetCount() ?? -1, b?->GetCount() ?? -1);
+  }
+
+  function : Floats(a : Pair, b : Pair) ~ Float {
+    return Weigh(a?->GetWeight() ?? -1.0, b?->GetWeight() ?? -1.0);
+  }
+
+  function : Ternaries(r : Int, a : String, b : String) ~ String {
+    return Join(r >= 0 ? a : b, r < 0 ? a : b);
+  }
+
+  # 'and'/'or' keep their result in the same temporary
+  function : Logic(r : Int, n : Int) ~ Int {
+    return Flags(r >= 0 & n > 0, r < 0 | n < 0);
+  }
+
+  function : LogicOperands(r : Int, n : Int) ~ Int {
+    return Flags(r > 4 & n > 0, r < 4 | n < 0);
+  }
+}
