@@ -963,6 +963,9 @@ class BundleSnippet from Snippet {
 		if(source->StartsWith("ml_timeseries_")) {
 			return "ml_timeseries";
 		};
+		if(source->StartsWith("local_models_")) {
+			return "local_models";
+		};
 		if(source->StartsWith("nlp_topics_")) {
 			return "nlp_topics";
 		};

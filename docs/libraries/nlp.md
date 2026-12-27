@@ -62,7 +62,7 @@ How it works:
 
 - Sentiment adds up word scores, with rules for negation and emphasis.
 - TF-IDF gives a word more weight when it is frequent in one document and rare in the others.
-- TF-IDF matches shared words, not meaning. For meaning, use BERT embeddings (`nlp_onnx`, below).
+- TF-IDF matches shared words, not meaning. For meaning, use BERT embeddings ([local models](local_models.md), below).
 
 ## Split text into sentences, words and stems
 
@@ -148,7 +148,7 @@ overlap: 0.43
 ## More
 
 - [AI guide: natural language processing](../AI.md#natural-language-processing)
-- Embeddings and classification with BERT models: [`nlp_onnx.obs`](../../core/compiler/lib_src/nlp_onnx.obs), [guide](../AI.md#bert-tokens-and-sentence-embeddings)
+- Embeddings and classification with BERT models: [local models](local_models.md), [guide](../AI.md#bert-tokens-and-sentence-embeddings)
 - A longer program: [`nlp_28.obs`](../../programs/deploy/nlp_28.obs), which ships with a release
 - [API reference: `SentimentAnalyzer`](https://www.objeck.org/api/latest/system.nlp-sentimentanalyzer.html)
 - Source: [`nlp.obs`](../../core/compiler/lib_src/nlp.obs)

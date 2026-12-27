@@ -1,0 +1,31 @@
+#~
+# The -lib alias @rag links: it is closed under its members' dependencies.
+#
+# EXTRA_LIBS: @rag
+#
+# rag_adapters is built against local_models (BertEmbedder), which links ai_hub, so both
+# have to be in the group. Compiling this file is most of the test: the linker resolves
+# every class a listed library names. It runs nothing that needs a model, a server or a
+# native library. See lib_alias_vision.obs for @vision.
+~#
+
+use System.ML.Rag;
+use API.LocalModels;
+use System.AI.Hub;
+
+class LibAliasRag {
+	function : Main(args : String[]) ~ Nil {
+		embedder := RagHashEmbedder->New(8);
+		pooled := BertEmbedder->ClsPool([1.0, 2.0, 3.0, 4.0], 1, 2, 2);
+		bert_adapter : RagBertEmbedder := Nil;
+		hub : HubClient := Nil;
+
+		if(embedder <> Nil & pooled[0, 1] = 2.0 & bert_adapter = Nil & hub = Nil) {
+			"PASS: @rag links local_models and ai_hub with the adapters"->PrintLine();
+		}
+		else {
+			"FAIL: @rag linked, but a member misbehaved"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+}

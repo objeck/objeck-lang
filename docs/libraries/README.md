@@ -29,6 +29,7 @@ Some libraries are documented by a guide rather than a page here; the table link
 | [Actor](actor.md) | Workers that send each other messages and are restarted if they fail | `gen_collect,concurrent,actor` |
 | [Telemetry](telemetry.md) | Time your code and see how slow the slowest calls are | `telemetry,gen_collect,json` |
 | [Model downloads](ai_hub.md) | Download a trained model from Hugging Face by name | `gen_collect,cipher,json,net,ai_hub` |
+| [Local models](local_models.md) | Embed and classify text on your own computer, and pin the model files a project uses | `@local_models` |
 | [Model servers](inference.md) | Use a model that is running on another computer | `models,net,json,cipher,gen_collect,inference` |
 | [LLM evaluation](../../tools/llm_eval/README.md) | Test how well a language model writes Objeck | &mdash; |
 

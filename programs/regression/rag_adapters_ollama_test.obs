@@ -1,4 +1,4 @@
-# EXTRA_LIBS: rag_adapters,rag,ml_vector,net,net_server,web_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,nlp_onnx,ml_verify,ml_clip
+# EXTRA_LIBS: rag_adapters,rag,ml_vector,net,net_server,web_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,ai_hub,local_models,ml_verify,ml_clip
 #~
 The RAG kit's Ollama adapters (RagOllamaEmbedder, RagOllamaGenerator) against a fake Ollama
 server on loopback: no model, no key, no network beyond 127.0.0.1.

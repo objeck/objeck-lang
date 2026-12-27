@@ -9,14 +9,14 @@ sentences. The index is then saved and loaded again to show the file round trip.
 Where the vectors come from is the only thing that changes:
 
   * with --model and --vocab, a BERT-family sentence model exported to ONNX
-    (System.NLP.Onnx.BertEmbedder, mean pooling, e.g. all-MiniLM-L6-v2 exported with
+    (API.LocalModels.BertEmbedder, mean pooling, e.g. all-MiniLM-L6-v2 exported with
     `optimum-cli export onnx`; see core/lib/onnx/MODELS.md). The vectors are semantic:
     "How do I get my money back?" finds the refund sentence though they share no word.
   * without them, a hashed bag of words (4096 buckets, a crude plural fold, stop words
     dropped). Nothing to download and it runs anywhere, but it only matches shared words,
     so it shows the index and not the meaning.
 
-  compile: obc -src vector_search.obs -lib models,opencv,cipher,json,onnx,nlp,nlp_onnx,ml_vector,gen_collect
+  compile: obc -src vector_search.obs -lib @local_models,ml_vector
   run:     obr vector_search.obe
            obr vector_search.obe --query "how do I get a refund"
            obr vector_search.obe --model model.onnx --vocab vocab.txt --query "my parcel never arrived"
@@ -26,7 +26,7 @@ Options: --model, --vocab, --query TEXT (otherwise three built-in questions), --
 ~#
 
 use System.ML.VectorSearch;
-use System.NLP.Onnx;
+use API.LocalModels;
 use Collection;
 
 class VectorSearchExample {

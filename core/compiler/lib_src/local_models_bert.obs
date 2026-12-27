@@ -1,6 +1,6 @@
 #~~
 # Copyright (c) 2026 Randy Hollines
-# Text embeddings from BERT-family ONNX models
+# Text embeddings and classification from BERT-family ONNX models
 ~~#
 
 use Collection;
@@ -9,16 +9,12 @@ use API.Onnx;
 use System.NLP;
 use Data.JSON;
 
-#~
-Sentence embeddings from a pretrained BERT-family encoder exported to ONNX: the text is
-tokenized with WordPieceTokenizer, run through API.Onnx, and pooled into one vector per text.
-
-A library of its own because it needs both System.NLP and API.Onnx, and the compiler resolves
-every class a linked library names: an embedder inside onnx.obl would make every ONNX program
-link nlp too, and one inside nlp.obl would make every NLP program need ONNX Runtime
-(docs/ML_BERT_DESIGN.md). Compile with -lib models,opencv,cipher,json,onnx,nlp,nlp_onnx.
-~#
-bundle System.NLP.Onnx {
+# The task classes over BERT-family models; the bundle's description is in
+# local_models_store.obs. A local library rather than part of nlp or onnx: the compiler
+# resolves every class a linked library names, so an embedder inside onnx.obl would make
+# every ONNX program link nlp too, and one inside nlp.obl would make every NLP program need
+# ONNX Runtime (docs/ML_BERT_DESIGN.md)
+bundle API.LocalModels {
 	#~
 	Sentence embeddings from a BERT-family ONNX model: Embed(texts) gives one row of hidden-size
 	numbers per text.
@@ -1187,7 +1183,8 @@ classifier->Close();
 				return;
 			};
 
-			config := model_folder->ReadJson("config.json");
+			settings := ModelFolder->Settings();
+			config := model_folder->ReadJson(settings[0]);
 			if(config = Nil & model_folder->GetError() <> Nil) {
 				OpenFail(model_folder->GetError());
 				return;
@@ -1200,7 +1197,7 @@ classifier->Close();
 					@max_len := positions->GetInt();
 				};
 			};
-			tokenizer_config := model_folder->ReadJson("tokenizer_config.json");
+			tokenizer_config := model_folder->ReadJson(settings[1]);
 			if(tokenizer_config <> Nil) {
 				model_max := tokenizer_config->Get("model_max_length");
 				# transformers writes a huge sentinel (1e30) when there is no limit
@@ -1786,6 +1783,21 @@ classifier->Close();
 			return true;
 		}
 
+		# What the task classes open in a folder without being told to, under the names the
+		# loaders below take from here. ModelStore holds whichever are there to the lock file.
+		# Of the graphs, and of the tokenizers, the first that exists is the one read
+		function : public : Graphs() ~ String[] {
+			return ["model.onnx", "onnx/model.onnx"];
+		}
+
+		function : public : Tokenizers() ~ String[] {
+			return ["tokenizer.json", "vocab.txt"];
+		}
+
+		function : public : Settings() ~ String[] {
+			return ["config.json", "tokenizer_config.json"];
+		}
+
 		method : public : Path(name : String) ~ String {
 			path := @folder->Clone();
 			if(<>path->EndsWith("/") & <>path->EndsWith("\\")) {
@@ -1807,7 +1819,7 @@ classifier->Close();
 				return path;
 			};
 
-			candidates := ["model.onnx", "onnx/model.onnx"];
+			candidates := Graphs();
 			each(candidate in candidates) {
 				path := Path(candidate);
 				if(System.IO.Filesystem.File->Exists(path)) {
@@ -1844,7 +1856,9 @@ classifier->Close();
 
 		# tokenizer.json when present, else vocab.txt with tokenizer_config.json
 		method : public : LoadWordPiece() ~ WordPieceTokenizer {
-			root := ReadJson("tokenizer.json");
+			tokenizers := Tokenizers();
+			settings := Settings();
+			root := ReadJson(tokenizers[0]);
 			if(root <> Nil) {
 				return FromTokenizerJson(root);
 			};
@@ -1852,7 +1866,7 @@ classifier->Close();
 				return Nil;
 			};
 
-			vocab := Path("vocab.txt");
+			vocab := Path(tokenizers[1]);
 			if(<>System.IO.Filesystem.File->Exists(vocab)) {
 				@error := "no tokenizer.json or vocab.txt in '{$@folder}'";
 				return Nil;
@@ -1861,7 +1875,7 @@ classifier->Close();
 			# BertTokenizer's defaults: lowercase, and strip accents when lowercasing
 			lower_case := true;
 			strip_accents := true;
-			config := ReadJson("tokenizer_config.json");
+			config := ReadJson(settings[1]);
 			if(@error <> Nil) {
 				return Nil;
 			};
@@ -1886,7 +1900,8 @@ classifier->Close();
 		}
 
 		method : FromTokenizerJson(root : JsonElement) ~ WordPieceTokenizer {
-			path := Path("tokenizer.json");
+			tokenizers := Tokenizers();
+			path := Path(tokenizers[0]);
 			model := root->Get("model");
 			if(model = Nil | model->Get("type") = Nil) {
 				@error := "'{$path}' has no model";

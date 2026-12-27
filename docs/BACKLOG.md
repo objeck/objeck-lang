@@ -48,6 +48,12 @@ goes on. Remove an entry in the change that fixes it.
 | A `String` saved by an older release comes back with its text but not its spare capacity | Slightly slower appends | |
 | The test of copying between object arrays checks only one copied element | Nothing visible | |
 
+## Model cache
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| A download that puts a snapshot back while `ModelCache->Remove` is deleting it can lose that snapshot's records and manifest | It is listed as unverified, and is not trusted offline | Fetch it again online |
+
 ## AI library tests
 
 | Issue | Effect | Workaround |
@@ -62,3 +68,15 @@ goes on. Remove an entry in the change that fixes it.
 |---|---|---|
 | No test shows that the optimizer leaves a factory using its class's type parameter as a call | Nothing visible | |
 | The threaded cast test does not show that the inline allocation path ran, or grow the type table per thread | Nothing visible | |
+
+## Model store and cache
+
+| Issue | Effect | Workaround |
+|---|---|---|
+| `ModelStore` does not hold external weights with unusual names (say `weights.bin`) to the lock | A changed file in the cache could change answers | Lock every weight file |
+| A junction at a cached repository's `snapshots` folder is followed by repair | Repairs the cache where the link points |  |
+| `ModelCache.Remove` can stop halfway on a read-only subfolder | Returns false with the model partly removed | Make the folder writable, remove again |
+| `ModelCache.Remove` checks file names, not contents, and not which commit the manifest names | A hand-edited cached file is removed with the model | Keep edits outside the cache |
+| A lock entry with the right hash but a wrong size leaves the download cached | Only after editing the lock by hand | Correct the size |
+| A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
+| `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |

@@ -22,10 +22,14 @@ obc -src ml_embedding_classifier.obs -lib csv,ml -dest ml_embedding_classifier.o
 obr ml_embedding_classifier.obe
 ```
 
-`nlp_onnx_embedder.obs` and `onnx_tiny_bert_model.obs` need the ONNX native library and print
+`local_models_embedder.obs` and `onnx_tiny_bert_model.obs` need the ONNX native library and print
 `SKIP:` where it is not deployed. Known limits: the encoder is frozen, so accuracy on API
 traces is bounded by what BERT's English pretraining transfers; the measured throughput below
 used a stand-in model, not a real BERT.
+
+**Moved in 2026.12.1:** `BertEmbedder` is in the library `local_models` (`API.LocalModels`); where
+this document says `nlp_onnx` or `System.NLP.Onnx`, read those. See
+[local models](libraries/local_models.md).
 
 ## Why, and what this is not
 
@@ -232,7 +236,7 @@ add `-lib nlp`, and one in `nlp.obl` would make every NLP program add ONNX Runti
 library is the precedent `query_vision.obl` set for the same reason. A program using it links:
 
 ```
-obc -src lab.obs -lib models,opencv,cipher,json,onnx,nlp,nlp_onnx
+obc -src lab.obs -lib @local_models
 ```
 
 or `-lib @vision`, whose group now includes it.

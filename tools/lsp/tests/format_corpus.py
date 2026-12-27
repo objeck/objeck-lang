@@ -160,7 +160,7 @@ def lib_sets(src_path, text):
                  base + ',net,net_server,web_server,misc,sdl2,sdl_game,concurrent',
                  base + ',net,net_server,web_server,misc,mcp_agent,mcp,agent,json_rpc,sdl2,sdl_game,regex,llm_util,anthropic,openai,gemini,ollama',
                  base + ',net,net_server,web_server,misc,rag_adapters,rag,ml_vector,ml,openai,gemini,ollama,anthropic,models,opencv,onnx,'
-                        'nlp,nlp_onnx,ml_verify,ml_clip,csv,regex',
+                        'nlp,ai_hub,local_models,ml_verify,ml_clip,csv,regex',
                  base + ',telemetry,net,misc,models,opencv,onnx,concurrent']
     return sets
 

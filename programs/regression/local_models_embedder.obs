@@ -3,7 +3,7 @@
 # BertEmbedder: sentence embeddings from a BERT-shaped ONNX model, checked
 # against the model's closed form.
 #
-# EXTRA_LIBS: models,opencv,onnx,nlp,nlp_onnx
+# EXTRA_LIBS: @local_models
 #
 # The models are data/bert's tiny BERT-shaped exports (gen_tiny_bert.py,
 # checked on their own by onnx_tiny_bert_model.obs). Their hidden states are
@@ -31,14 +31,14 @@ use API.Onnx;
 use API.Models;
 use Collection;
 use System.NLP;
-use System.NLP.Onnx;
+use API.LocalModels;
 
-class NlpOnnxEmbedder {
+class LocalModelsEmbedder {
 	@ok : Bool;
 	@tokenizer : WordPieceTokenizer;
 
 	function : Main(args : String[]) ~ Nil {
-		t := NlpOnnxEmbedder->New();
+		t := LocalModelsEmbedder->New();
 		t->Run();
 	}
 

@@ -206,7 +206,7 @@ In a container: `singularity exec ~/objeck-portable.sif python3 ...` needs Pytho
 ONNX suites need the release image or an install with `libobjk_onnx`, a model and its vocabulary:
 
 ```
-python3 scaling.py build --obc ... --with-onnx     # adds -lib models,opencv,onnx,nlp,nlp_onnx,json
+python3 scaling.py build --obc ... --with-onnx     # adds -lib @local_models
 python3 scaling.py run onnx-sessions onnx-intra --cores 1,2,4,8,16,32 \
         --model model.onnx --vocab vocab.txt --iterations 2000 --batch 8 --out onnx_$SLURM_JOB_ID.csv
 ```

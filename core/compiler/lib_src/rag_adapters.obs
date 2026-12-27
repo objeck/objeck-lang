@@ -10,17 +10,17 @@ use API.Google.Gemini;
 #~
 Experimental: API may change.
 
-Adapters that plug the existing model libraries into the RAG kit (library rag): embedders over BERT sentence models (System.NLP.Onnx), CLIP image models (System.ML.Clip), Ollama, OpenAI and Gemini, and generators over Ollama, OpenAI, Anthropic and Gemini. Each implements RagEmbedder or RagGenerator, so a RagPipeline takes any of them, and mixing is fine: embed locally with BERT and generate with Claude.
+Adapters that plug the existing model libraries into the RAG kit (library rag): embedders over BERT sentence models (API.LocalModels), CLIP image models (System.ML.Clip), Ollama, OpenAI and Gemini, and generators over Ollama, OpenAI, Anthropic and Gemini. Each implements RagEmbedder or RagGenerator, so a RagPipeline takes any of them, and mixing is fine: embed locally with BERT and generate with Claude.
 
 An adapter holds no state beyond its settings. A failed call returns Nil and GetError() carries the library's own reason (the same text the library's EndPoint->GetLastError() gives), so nothing here ends the program. Keys: an adapter takes a key, or Nil to use the library's own lookup (OPENAI_API_KEY, ANTHROPIC_API_KEY, the Gemini key file); the host of a local server is set with the library's own EndPoint->SetHost or SetBaseUrl before the call.
 
 An embedder must give a text the same vector every time, and the index and the questions must use the same embedder and model: vectors from different models are not comparable even when their lengths match.
 
-Compile with -lib rag_adapters,rag,ml_vector,gen_collect plus the libraries of the adapters used, and always the ones this library links: net,net_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,nlp_onnx,ml_verify,ml_clip.
+Compile with -lib rag_adapters,rag,ml_vector,gen_collect plus the libraries of the adapters used, and always the ones this library links: net,net_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,ai_hub,local_models,ml_verify,ml_clip.
 ~#
 bundle System.ML.Rag {
 	#~
-	Embeds text with a BERT-family ONNX model (System.NLP.Onnx.BertEmbedder). The model stays open and owned by the caller: close it with its own Close(). Not thread-safe.
+	Embeds text with a BERT-family ONNX model (API.LocalModels.BertEmbedder). The model stays open and owned by the caller: close it with its own Close(). Not thread-safe.
 
 ```
 bert := BertEmbedder->Load("model.onnx", "vocab.txt", 128);
@@ -29,14 +29,14 @@ pipeline := RagPipeline->New(embedder, RagStubGenerator->New());
 ```
 	~#
 	class RagBertEmbedder implements RagEmbedder {
-		@bert : System.NLP.Onnx.BertEmbedder;
+		@bert : API.LocalModels.BertEmbedder;
 		@error : String;
 
 		#~
 		Wraps an opened embedder.
 		@param bert the embedder; test its IsOpen() first
 		~#
-		New(bert : System.NLP.Onnx.BertEmbedder) {
+		New(bert : API.LocalModels.BertEmbedder) {
 			@bert := bert;
 			@error := "";
 		}

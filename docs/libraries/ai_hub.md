@@ -61,6 +61,7 @@ How it works:
 - A cached file that fails its check is not used. It is replaced when the new one has downloaded whole.
 - The token is sent over `https://` only. To send it to an `http://` endpoint, set `OBJECK_TLS_INSECURE_ALLOW_API_KEYS` to `1`; no other value does.
 - The cache folder is trusted: these checks guard against damaged and partial downloads, not against another program writing into it.
+- After an online download each snapshot gets a manifest of its files' sizes and SHA-256, which [`ModelCache`](local_models.md#the-model-cache) uses to list, verify and remove it. `GetLicense` gives the licence the Hub reported and `IsFromCache` says whether the Hub was asked. To pin a project's models to a commit, use [`ModelStore`](local_models.md#the-lock-file).
 
 ## Fetch a whole model folder
 
@@ -134,11 +135,12 @@ For an earlier release's file, the online run hashes it where it is against the 
 
 | Class | What you do with it |
 |---|---|
-| `HubClient` | `Download` one file or `Snapshot` several; `SetToken`, `SetOffline`, `SetEndpoint` (a mirror), `SetLockWait`; `GetCommit`, `GetDownloadCount`, `GetError` |
+| `HubClient` | `Download` one file or `Snapshot` several; `SetToken`, `SetOffline`, `SetEndpoint` (a mirror), `SetLockWait`; `GetCommit`, `GetDownloadCount`, `GetLicense`, `IsFromCache`, `GetCacheDir`, `GetError` |
 
 ## More
 
 - [AI guide: models from the Hugging Face Hub](../AI.md#models-from-the-hugging-face-hub)
+- [Local models and model management](local_models.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference: `HubClient`](https://www.objeck.org/api/latest/system.ai.hub-hubclient.html)
 - Source: [`ai_hub.obs`](../../core/compiler/lib_src/ai_hub.obs)

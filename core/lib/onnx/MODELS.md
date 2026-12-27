@@ -86,7 +86,7 @@ unzip buffalo_l.zip det_10g.onnx w600k_r50.onnx -d data/models/
 
 ## Text Encoders (BERT family)
 
-Used by `System.NLP.Onnx.BertEmbedder` (`-lib models,opencv,cipher,json,onnx,nlp,nlp_onnx`) for
+Used by `API.LocalModels.BertEmbedder` (`-lib @local_models`) for
 sentence embeddings; the encoder is frozen and a classifier is trained on its output
 (`docs/ML_BERT_DESIGN.md`). Any BERT-family export with this signature works:
 

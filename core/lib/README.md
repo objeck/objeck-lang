@@ -78,7 +78,7 @@ Each library typically consists of:
 - **ai_prob.obs** - Probabilistic programs (`System.AI`): distributions, `ProbModel`, inference by importance sampling, rejection sampling or exact enumeration
 - **nlp.obs** - Natural language processing: tokenizers (WordPiece, byte-level BPE), TF-IDF, sentiment, similarity
 - **ml_clip.obs** - CLIP image embeddings (`System.ML.Clip`): `ClipPreprocessor` (CLIPImageProcessor's resize, crop and normalisation, bit-exact with Pillow's bicubic), `ClipEncoder` (an exported CLIP image tower on ONNX Runtime: single, batch and L2-normalised embeddings, cosine scoring of pairs), `FacePairs` (LFW pair lists); links `onnx`, `opencv` and `ml_verify`
-- **nlp_onnx.obs** - Text embeddings and classification from BERT-family ONNX models (`BertEmbedder`, `TextClassifier`); links `nlp` and `onnx`
+- **local_models_bert.obs, local_models_store.obs** - Models that run on your machine (`API.LocalModels`, `local_models.obl`): text embeddings and classification from BERT-family ONNX models (`BertEmbedder`, `TextClassifier`), a lock file for a project's models (`ModelStore`) and the model cache (`ModelCache`); links `nlp`, `onnx` and `ai_hub`
 - **ai_hub.obs** - Hugging Face Hub downloads into a verified local model cache (`HubClient`)
 
 ### Web & Networking

@@ -126,7 +126,8 @@ set -o pipefail
   "$SRC/onnx.obs" \
   "$SRC/inference.obs" \
   "$SRC/nlp.obs" \
-  "$SRC/nlp_onnx.obs" \
+  "$SRC/local_models_bert.obs" \
+  "$SRC/local_models_store.obs" \
   "$SRC/ml_clip.obs" \
   "$SRC/ai_hub.obs" \
   "$SRC/lame.obs" \

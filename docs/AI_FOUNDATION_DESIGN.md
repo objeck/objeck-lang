@@ -13,6 +13,10 @@ task pipelines, and ONNX as both a runtime and an export target. BERT, "like wit
 This was written as a design, with no library code changes. The Status section below says what
 has been built since.
 
+**Moved in 2026.12.1:** `TextClassifier` and `BertEmbedder` are in the library `local_models`
+(`API.LocalModels`); where this document says `nlp_onnx` or `System.NLP.Onnx`, read those. See
+[local models](libraries/local_models.md).
+
 Every number below marked *measured* was measured for this document on 2026-10-29 (method in
 the appendix). Everything else is labelled as an estimate or as something a phase must check.
 
@@ -597,7 +601,7 @@ the machine otherwise idle:
 - it chooses the execution provider, with CPU fallback, as `BertEmbedder` does.
 
 ```objeck
-use System.NLP.Onnx;
+use API.LocalModels;
 
 classifier := TextClassifier->New("Xenova/distilbert-base-uncased-finetuned-sst-2-english");  # a hub id or a folder
 results := classifier->Classify(["I loved it", "Not worth the ticket"]);     # Prediction[]: label, score

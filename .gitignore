@@ -280,6 +280,7 @@ core/compiler/Release-Sys/
 programs/regression/*-cert.pem
 programs/regression/*-key.pem
 programs/regression/ai_hub_test_*/
+programs/regression/local_models_test_*/
 programs/regression/*.bin.part
 
 # review notes, code-analysis results and resource-compiler leftovers

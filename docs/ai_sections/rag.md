@@ -7,7 +7,7 @@ Two libraries:
 | Library | Holds | `-lib` |
 |---|---|---|
 | `rag` | the chunker, the `RagEmbedder` and `RagGenerator` interfaces, a hashing toy embedder and a stub generator for offline use, `RagIndex`, the prompt builder, `RagAnswer`, `RagPipeline` | `rag,ml_vector,gen_collect` |
-| `rag_adapters` | adapters over `BertEmbedder`, the CLIP image tower, Ollama, OpenAI and Gemini embeddings, and Ollama, OpenAI, Anthropic and Gemini chat | `rag_adapters,rag,ml_vector,gen_collect,net,net_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,nlp_onnx,ml_verify,ml_clip`, or `-lib @rag` for the whole set |
+| `rag_adapters` | adapters over `BertEmbedder`, the CLIP image tower, Ollama, OpenAI and Gemini embeddings, and Ollama, OpenAI, Anthropic and Gemini chat | `rag_adapters,rag,ml_vector,gen_collect,net,net_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,ai_hub,local_models,ml_verify,ml_clip`, or `-lib @rag` for the whole set |
 
 `rag` needs only `gen_collect` and `ml_vector`, so a program that brings its own embedder and generator, or uses the offline pair, links nothing else. Nothing in either library ends the program on bad input or a failed call: a call that cannot do what it was asked returns `Nil`, `false` or `-1`, and the object keeps the reason, read with `GetError()` (`""` when there is nothing to report).
 
@@ -244,7 +244,7 @@ The adapters in `rag_adapters`:
 
 | Class | Wraps | Notes |
 |---|---|---|
-| `RagBertEmbedder(BertEmbedder)` | `System.NLP.Onnx.BertEmbedder` | local sentence embeddings from an ONNX model; the model stays open and owned by the caller |
+| `RagBertEmbedder(BertEmbedder)` | `API.LocalModels.BertEmbedder` | local sentence embeddings from an ONNX model; the model stays open and owned by the caller |
 | `RagClipImageEmbedder(ClipEncoder)` | `System.ML.Clip.ClipEncoder` | the "text" is an image file path, so the index holds pictures and a search is by example image; the CLIP text tower is not part of the CLIP support, so a written query cannot find pictures |
 | `RagOllamaEmbedder(model)` | `API.Ollama.Model->Embed` | a batch to one `/api/embed` request |
 | `RagOpenAIEmbedder(model, key)` | `API.OpenAI.Embedding->Create` | one request per text; key `Nil` uses `EndPoint->GetApiKey()` |

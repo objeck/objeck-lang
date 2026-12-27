@@ -177,7 +177,7 @@
         L_CORE["lang · gen_collect&lt;br/&gt;concurrent · regex · misc"]
         L_DATA["json · json_stream · xml&lt;br/&gt;csv · query · odbc"]
         L_NET["net · net_h2 · net_quic&lt;br/&gt;net_server · web_server&lt;br/&gt;json_rpc · rss · cipher"]
-        L_AI["ml_* · ai_* · nlp · nlp_onnx&lt;br/&gt;ai_hub (Hugging Face Hub)&lt;br/&gt;openai · gemini · ollama&lt;br/&gt;models · inference"]
+        L_AI["ml_* · ai_* · nlp · local_models&lt;br/&gt;ai_hub (Hugging Face Hub)&lt;br/&gt;openai · gemini · ollama&lt;br/&gt;models · inference"]
         L_VISION["onnx · opencv"]
         L_MEDIA["sdl2 · sdl_game · sdl_gl&lt;br/&gt;lame"]
         L_TOOLS["diags"]
@@ -523,7 +523,7 @@
             nlp · nlp_topics: tokenizers, TF-IDF, sentiment, topics
         AI
             onnx: in-process inference, face detection and recognition
-            nlp_onnx: BERT embeddings, Hugging Face text classifiers
+            local_models: BERT embeddings and classifiers, lock file
             ai_hub: Hugging Face Hub downloads into a verified cache
             inference: model server over HTTP
             models: shared Tensor and Engine
@@ -556,7 +556,7 @@
         K[openai.obl] --&gt; J
         L[gemini.obl] --&gt; J
         HUB[ai_hub.obl] --&gt; J
-        NO[nlp_onnx.obl] --&gt; C
+        NO[local_models.obl] --&gt; C
     end
 
     subgraph "Web Stack"

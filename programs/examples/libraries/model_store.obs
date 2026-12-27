@@ -1,0 +1,77 @@
+#~
+# compile: obc -src model_store.obs -lib @local_models
+# run:     obr model_store.obe                          lock the first time, else fetch; list the cache
+#          obr model_store.obe update                   move to the repository's newest commit
+#          obr model_store.obe remove [repository] [commit]
+# needs:   network access to huggingface.co the first time; no key for public models
+~#
+
+use API.LocalModels;
+
+class Models {
+  function : Main(args : String[]) ~ Nil {
+    command := args->Size() > 0 ? args[0] : "";
+    # the cache the downloads go to, by default .objeck/hub in your home folder
+    cache := ModelCache->New();
+
+    if(command->Equals("remove") & args->Size() > 2) {
+      # only a snapshot with a manifest is removed, and never from Python's cache
+      if(cache->Remove(args[1], args[2])) {
+        "removed"->PrintLine();
+      }
+      else {
+        "not removed: {$(cache->GetError())}"->PrintLine();
+      };
+      return;
+    };
+
+    # the lock file belongs to the project: commit it, and every machine gets the same files
+    store := ModelStore->New("models.lock.json");
+    if(<>store->IsOpen()) {
+      "{$(store->GetError())}"->PrintLine();
+      return;
+    };
+
+    name := "sentiment";
+    if(command->Equals("update")) {
+      # the only call that changes the locked commit
+      if(<>store->Update(name)) {
+        "not updated: {$(store->GetError())}"->PrintLine();
+        return;
+      };
+    };
+
+    folder : String;
+    if(store->GetCommit(name) = Nil) {
+      # the first time: resolve the revision, download, and write the commit, the licence and
+      # each file's size and SHA-256 to the lock file
+      repo := "Xenova/distilbert-base-uncased-finetuned-sst-2-english";
+      folder := store->Add(name, repo, ["config.json", "tokenizer.json", "onnx/model.onnx"]);
+    }
+    else {
+      # afterwards: exactly the locked files, or an error. Nothing is asked of the Hub when
+      # the cache already holds them
+      folder := store->Fetch(name);
+    };
+
+    if(folder = Nil) {
+      # no network, a file that differs from the lock, a gated model: the reason is here
+      "not fetched: {$(store->GetError())}"->PrintLine();
+      return;
+    };
+
+    licence := store->GetLicense(name);
+    "{$name}: {$folder}"->PrintLine();
+    "commit {$(store->GetCommit(name))}, licence '{$licence}'"->PrintLine();
+
+    # what the cache holds, each snapshot hashed again
+    models := cache->List();
+    "cache: {$(cache->GetCacheDir())}"->PrintLine();
+    each(model in models) {
+      model->ToString()->PrintLine();
+      if(<>cache->Verify(model->GetRepo(), model->GetCommit())) {
+        "  {$(cache->GetError())}"->PrintLine();
+      };
+    };
+  }
+}

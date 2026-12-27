@@ -49,6 +49,7 @@ All AI and ML capabilities are **standard library** — no third-party packages,
   - [BERT tokens and sentence embeddings](#bert-tokens-and-sentence-embeddings)
   - [Text classification with a fine-tuned model](#text-classification-with-a-fine-tuned-model)
   - [Models from the Hugging Face Hub](#models-from-the-hugging-face-hub)
+  - [Pinned models and the cache (API.LocalModels)](#pinned-models-and-the-cache-apilocalmodels)
   - [Topic modeling and BSON (System.NLP.Topics)](#topic-modeling-and-bson-systemnlptopics)
 - [Machine Learning (System.ML)](#machine-learning-systemml)
   - [Regression](#regression)
@@ -2650,16 +2651,16 @@ a 13,000-line corpus); it reads a model's `vocab.txt` and gives the `input_ids`,
 builds a vocabulary of API names from malware traces. `BpeTokenizer` is RoBERTa's and GPT-2's
 byte-level BPE (checked id for id and offset for offset against Hugging Face's `tokenizers`,
 with DistilRoBERTa's own 50,265-token vocabulary). Both implement `SubwordTokenizer`, and
-their encodings carry each token's character offsets (`GetOffsets`, BPE). `BertEmbedder` (library `nlp_onnx`) runs
+their encodings carry each token's character offsets (`GetOffsets`, BPE). `BertEmbedder` (library `local_models`) runs
 an exported BERT through ONNX Runtime and pools its output into one vector per text — CLS,
 mean over the real tokens, or the model's pooler. The encoder is frozen: train a classifier on
 the embeddings. Design and limits: [docs/ML_BERT_DESIGN.md](ML_BERT_DESIGN.md).
 
-**Compile:** `obc -src your.obs -lib models,opencv,cipher,json,onnx,nlp,nlp_onnx` (or `-lib @vision`)
+**Compile:** `obc -src your.obs -lib @local_models` (or `-lib @vision`)
 
 ```ruby
 use System.NLP;
-use System.NLP.Onnx;
+use API.LocalModels;
 
 tokenizer := WordPieceTokenizer->New("vocab.txt");
 tokenizer->Tokenize("unaffable")->Size()->PrintLine();   # 3: un ##aff ##able
@@ -2691,7 +2692,7 @@ X := embedder->Embed(texts);   # 4 x hidden columns, or Nil with GetError() when
 
 ### Text classification with a fine-tuned model
 
-`TextClassifier` (library `nlp_onnx`) runs a fine-tuned BERT-family classifier the way
+`TextClassifier` (library `local_models`) runs a fine-tuned BERT-family classifier the way
 Python's `pipeline("text-classification")` does. Point it at the model's folder: what
 `save_pretrained` writes, with an ONNX export beside it, or a Hub repository's files as
 downloaded.
@@ -2705,7 +2706,7 @@ The parity test checks ids, logits, scores and labels against `transformers` on 
 shapes. Design: [docs/AI_FOUNDATION_DESIGN.md](AI_FOUNDATION_DESIGN.md) §7.5.
 
 ```ruby
-use System.NLP.Onnx;
+use API.LocalModels;
 
 classifier := TextClassifier->New("distilbert-malware");     # the model folder
 if(classifier->IsOpen()) {
@@ -2744,6 +2745,26 @@ folder := hub->Snapshot("Xenova/distilbert-base-uncased-finetuned-sst-2-english"
     ["config.json", "tokenizer.json", "tokenizer_config.json", "onnx/model.onnx"]);
 if(folder = Nil) {
     hub->GetError()->ErrorLine();
+};
+```
+
+### Pinned models and the cache (API.LocalModels)
+
+A lock file, committed to the project, holds each model's repository, revision, commit and,
+for every file, its size and SHA-256. `ModelStore->Add` writes an entry, `Fetch` downloads
+only what is locked and refuses a file that differs, and `Update` is the only call that moves
+a commit. `ModelCache` lists, verifies and removes what is cached. Format, rules and offline
+use: [local models](libraries/local_models.md).
+
+**Compile:** `obc -src your.obs -lib @local_models`
+
+```ruby
+use API.LocalModels;
+
+store := ModelStore->New("models.lock.json");
+folder := store->Fetch("chat", API.Onnx.OnnxRuntime->GetDefaultProvider());
+if(folder = Nil) {
+    store->GetError()->ErrorLine();
 };
 ```
 
@@ -3809,7 +3830,8 @@ obc -src program.obs -lib @ai -dest program.obe
 | `@ai` | `ai`, `ml`, `ml_lab`, `ml_boost`, `ml_vector`, `ml_report`, `ml_verify`, `ml_timeseries`, `stats`, `plot`, `nlp`, `nlp_topics`, `csv`, `json`, and others listed in `configobjk.ini` | local System.ML / System.ML.Lab / System.ML.Boost / System.ML.TimeSeries / System.Stats / System.Plot / System.AI / System.NLP / System.NLP.Topics work |
 | `@rag` | `rag`, `rag_adapters`, `ml_vector`, the OpenAI, Gemini, Ollama and Anthropic clients, BERT, CLIP and their dependencies | `System.ML.Rag` with every adapter |
 | `@plot` | `plot`, `plot_sdl`, `sdl2` | charts in a window or as PNG (SVG alone needs only `plot`) |
-| `@vision` | `opencv`, `onnx`, `nlp_onnx`, `ml_clip`, `ml_verify`, `models`, `nlp`, `json`, `cipher` | OpenCV and ONNX inference, BERT text embeddings, CLIP image embeddings and face verification |
+| `@local_models` | `local_models`, `ai_hub`, `models`, `onnx`, `opencv`, `nlp`, `net`, `json`, `cipher`, `gen_collect` | local text models, the lock file and the model cache |
+| `@vision` | `opencv`, `onnx`, `local_models`, `ml_clip`, `ml_verify`, `models`, `nlp`, `ai_hub`, `net`, `json`, `cipher` | OpenCV and ONNX inference, BERT text embeddings, CLIP image embeddings and face verification |
 | `@cnn` | `ml_cnn`, `ml`, `ml_lab`, `opencv`, `csv`, `json`, `cipher` | `System.ML.Cnn` convolutional networks, image loading and history tables |
 | `@game` | `sdl2`, `sdl_game`, `sdl_gl`, `json`, `gen_collect` | SDL games, 2D and OpenGL |
 
@@ -3861,8 +3883,9 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 | Sentiment / TF-IDF | `SentimentAnalyzer`, `TF_IDF` | `nlp` | None |
 | Spelling and style features | `SpellChecker`, `TextFeatures` | `nlp` | None |
 | BERT tokenization | `WordPieceTokenizer`, `ApiSequenceTokenizer` | `nlp` | None |
-| Sentence embeddings (BERT) | `BertEmbedder` | `nlp_onnx` + `models`, `onnx`, `nlp` | None |
-| Text classification (fine-tuned BERT) | `TextClassifier`, `Prediction` | `nlp_onnx` + `models`, `onnx`, `nlp` | None |
+| Sentence embeddings (BERT) | `BertEmbedder` | `@local_models` | None |
+| Text classification (fine-tuned BERT) | `TextClassifier`, `Prediction` | `@local_models` | None |
+| Lock file and model cache | `ModelStore`, `ModelCache` | `@local_models` | Network to add or update (fetch works offline from the cache) |
 | Image embeddings (CLIP) and LFW pair scoring | `ClipEncoder`, `ClipPreprocessor`, `FacePairs` | `ml_clip` + `onnx`, `opencv`, `models`, `ml_verify` | A CLIP image ONNX model |
 | FAR, FRR, EER, ROC and DET points for a verifier | `Verification`, `VerificationResult`, `Similarity` | `ml_verify` | None |
 | Hugging Face Hub downloads | `HubClient` | `ai_hub` + `net`, `json`, `cipher` | Network (cache works offline) |
@@ -3937,7 +3960,7 @@ The libraries in this guide are covered by the regression suite in `programs/reg
 | `System.AI` | `ai_search_test.obs`, `ai_game_test.obs`, `ai_optimize_test.obs`, `ai_rl_test.obs` |
 | `System.NLP` | `nlp_*.obs`, e.g. `nlp_wordpiece_parity.obs`, `nlp_bpe_tokenizer.obs` |
 | `System.NLP.Topics` | `nlp_topics_bson.obs`, `nlp_topics_bson_pymongo.obs`, `nlp_topics_dictionary.obs`, `nlp_topics_lda.obs`, `nlp_topics_metrics.obs`, `nlp_topics_plots.obs`; the reference values come from `nlp_topics_reference.py`, `nlp_topics_bson_fixtures.py`, `nlp_topics_bson_pymongo.py` and `nlp_topics_gensim_check.py` |
-| ONNX, remote inference, Hub | `onnx_*.obs`, `nlp_onnx_*.obs`, `inference_client_test.obs`, `ai_hub_client.obs` |
+| ONNX, local models, remote inference, Hub | `onnx_*.obs`, `local_models_*.obs`, `inference_client_test.obs`, `ai_hub_client.obs` |
 
 A test passes when it exits 0 and is compiled with the libraries its `# EXTRA_LIBS:` line names; a test that needs a model or a native library that is not deployed prints `SKIP:` instead. To run one:
 

@@ -17,7 +17,8 @@ bundle System.AI.Hub {
 	#~
 	Downloads files of a Hugging Face model repository into a local cache and gives back
 	their paths: a snapshot folder that TextClassifier and the other pipelines open as they
-	open any model folder.
+	open any model folder. To pin a project's models, and to list, verify or remove what is
+	cached, see ModelStore and ModelCache in the library local_models.
 
 	Each call asks the Hub API which commit the revision ("main" unless named) is at, and
 	downloads from that commit, so every file of a snapshot comes from the same commit. A
@@ -52,6 +53,11 @@ bundle System.AI.Hub {
 	looks to be running if its id has been given to another, until the named file is deleted;
 	on Linux, where /proc cannot be read, a process that has ended and has not been collected
 	by its parent looks to be running; and Python's huggingface_hub does not take this lock.
+
+	A call that asked the Hub also writes a manifest beside the snapshots, in
+	manifests/commit.json: the licence the Hub reports, and the path, size and SHA-256 of
+	every file fetched or checked. ModelCache reads it. A cache that cannot be written has
+	none.
 
 	A file already in the cache is not downloaded again, and is not hashed again while it
 	looks as it did when it was checked. Each check is recorded beside the snapshots, in
@@ -118,10 +124,16 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		@withheld : String;
 		# the last look at a call's files has been taken
 		@looked : Bool;
+		# the licence the Hub reported for the commit, and whether the last call was answered
+		# by the cache alone
+		@license : String;
+		@from_cache : Bool;
 		# the time allowed for a request made while a lock is held, in milliseconds; 0 for none
 		@deadline : Int;
 		# how long a call waits for a lock, in milliseconds
 		@lock_wait : Int;
+		# during a call for a lock file: "<commit>/<path>" of each of its files to its SHA-256
+		@locked : Map<String, String>;
 		# locks this process took and could not release
 		@stranded : static : Hash<String, String>;
 		@stranded_lock : static : System.Concurrency.ThreadMutex;
@@ -210,6 +222,34 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		~#
 		method : public : GetCacheDir() ~ String {
 			return @cache_dir;
+		}
+
+		#~
+		The folder of Python's huggingface_hub cache, which is read when this one lacks a
+		file and is never written: HF_HUB_CACHE, else HF_HOME/hub, else
+		.cache/huggingface/hub in the home folder.
+		@return path
+		~#
+		method : public : GetPythonCacheDir() ~ String {
+			return @python_cache;
+		}
+
+		#~
+		The licence the Hub reported in the last Snapshot or Download. It is recorded and
+		shown, not enforced.
+		@return e.g. apache-2.0; empty when the Hub named none or was not asked
+		~#
+		method : public : GetLicense() ~ String {
+			return @license = Nil ? "" : @license;
+		}
+
+		#~
+		Whether the last Snapshot or Download was answered by the cache alone, offline or
+		because the Hub could not be reached.
+		@return true when the Hub was not asked
+		~#
+		method : public : IsFromCache() ~ Bool {
+			return @from_cache;
 		}
 
 		#~
@@ -337,6 +377,8 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		method : public : Snapshot(repo : String, files : String[], revision : String) ~ String {
 			@error := Nil;
 			@commit := Nil;
+			@license := Nil;
+			@from_cache := false;
 			@downloads := 0;
 			@altered := Nil;
 			@withheld := Nil;
@@ -366,6 +408,18 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 			};
 
 			return Resolve(repo, files, revision);
+		}
+
+		#~
+		@hidden
+		~#
+		# Snapshot for a lock file, whose files are given as "<commit>/<path>" to SHA-256: a
+		# cached file that matches stays, and a download that does not is not taken
+		method : public : Snapshot(repo : String, files : String[], revision : String, locked : Map<String, String>) ~ String {
+			@locked := locked;
+			folder := Snapshot(repo, files, revision);
+			@locked := Nil;
+			return folder;
 		}
 
 		# what Snapshot does with a Hub to ask
@@ -411,8 +465,27 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 					return Nil;
 				};
 			};
+			Manifest(repo, commit, files, hashes);
 
 			return snapshot;
+		}
+
+		# what the cache holds of this commit, for ModelCache: each file of the call with its
+		# size and SHA-256
+		method : Manifest(repo : String, commit : String, files : String[], hashes : String[]) ~ Nil {
+			snapshot := Join(Join(RepoDir(@cache_dir, repo), "snapshots"), commit);
+			sizes := Int->New[files->Size()];
+			digests := String->New[files->Size()];
+			each(i : files) {
+				target := Join(snapshot, files[i]);
+				sizes[i] := File->Size(target);
+				# a large file was held to its SHA-256; one held to a blob id is hashed here
+				digests[i] := hashes[i]->Size() = 64 ? hashes[i] : HashOf(target, "sha256");
+				if(digests[i] = Nil) {
+					return;
+				};
+			};
+			HubManifest->Record(@cache_dir, repo, commit, GetLicense(), files, sizes, digests, @lock_wait);
 		}
 
 		# the files of a call once more, since one may have changed while the others were
@@ -468,7 +541,56 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				return Nil;
 			};
 			@commit := commit;
+			@license := LicenseOf(info);
 			return info;
+		}
+
+		# the licence in the Hub's answer: the model card's, else the "license:" tags
+		function : LicenseOf(info : JsonElement) ~ String {
+			named := "";
+			card := info->Get("cardData");
+			if(card <> Nil) {
+				value := card->Get("license");
+				if(value <> Nil) {
+					if(value->GetType() = JsonElement->JsonType->STRING) {
+						named := value->GetString();
+					}
+					else if(value->GetType() = JsonElement->JsonType->ARRAY) {
+						for(i := 0; i < value->Size(); i += 1;) {
+							one := value->Get(i);
+							if(one->GetType() = JsonElement->JsonType->STRING) {
+								if(named->Size() > 0) {
+									named += ", ";
+								};
+								named += one->GetString();
+							};
+						};
+					};
+				};
+				# "other" says nothing on its own: its name is beside it
+				other_name := card->Get("license_name");
+				if(named->Equals("other") & other_name <> Nil & other_name->GetType() = JsonElement->JsonType->STRING) {
+					name := other_name->GetString();
+					named := "other ({$name})";
+				};
+			};
+
+			tags := info->Get("tags");
+			if(named->Size() = 0 & tags <> Nil & tags->GetType() = JsonElement->JsonType->ARRAY) {
+				for(i := 0; i < tags->Size(); i += 1;) {
+					tag := tags->Get(i);
+					if(tag->GetType() = JsonElement->JsonType->STRING) {
+						text := tag->GetString();
+						if(text->StartsWith("license:")) {
+							if(named->Size() > 0) {
+								named += ", ";
+							};
+							named += text->SubString(8, text->Size() - 8);
+						};
+					};
+				};
+			};
+			return named;
 		}
 
 		# the commit the Hub names for a revision now, or Nil when it cannot be asked
@@ -595,9 +717,28 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				hash := said[3];
 			};
 
+			# what a lock file holds this file to. A file that is as locked stays, whatever the
+			# endpoint says of it now
+			locked : String;
+			if(@locked <> Nil) {
+				locked := @locked->Find("{$commit}/{$name}");
+			};
+			if(locked <> Nil) {
+				if(File->Exists(target)) {
+					if(Checked(target, mark, "sha256", locked)) {
+						return locked;
+					};
+				};
+			};
+
 			if(File->Exists(target)) {
 				if(size < 0 | File->Size(target) = size) {
 					if(Checked(target, mark, kind, hash)) {
+						# it is what the endpoint says it is, and not what the lock file holds
+						if(locked <> Nil) {
+							@error := "'{$name}' of '{$repo}' in the cache is what {$@endpoint} gives, and differs from the lock file, which has SHA-256 {$locked}";
+							return Nil;
+						};
 						return hash;
 					};
 				};
@@ -659,12 +800,28 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				File->Delete(partial);
 				return Nil;
 			};
-
-			# what another client put there meanwhile stays, if it passes
-			if(File->Exists(target)) {
-				if(Checked(target, mark, kind, hash)) {
+			# and, for a lock file, the one it locked: otherwise it is neither cached nor recorded
+			if(locked <> Nil) {
+				actual := kind->Equals("sha256") ? got : HashOf(partial, "sha256");
+				same := false;
+				if(actual <> Nil) {
+					same := actual->Equals(locked);
+				};
+				if(<>same) {
+					@error := "'{$name}' from '{$repo}' differs from the lock file: {$@endpoint} gives SHA-256 {$actual}, the lock file has {$locked}";
 					File->Delete(partial);
-					return hash;
+					return Nil;
+				};
+			};
+
+			# what another client put there meanwhile stays, if it passes: what the lock file
+			# holds, when there is one
+			kept_kind := locked <> Nil ? "sha256" : kind;
+			kept_hash := locked <> Nil ? locked : hash;
+			if(File->Exists(target)) {
+				if(Checked(target, mark, kept_kind, kept_hash)) {
+					File->Delete(partial);
+					return kept_hash;
 				};
 			};
 			# replaces a file that did not
@@ -672,8 +829,8 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				File->Delete(partial);
 				# it may be in use there, and be the file wanted
 				if(File->Exists(target)) {
-					if(Checked(target, mark, kind, hash)) {
-						return hash;
+					if(Checked(target, mark, kept_kind, kept_hash)) {
+						return kept_hash;
 					};
 				};
 				@error := "cannot move '{$partial}' to '{$target}'";
@@ -773,6 +930,8 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		# the files at the commit the cache's refs give for the revision, in this cache or
 		# else in Python's
 		method : CachedSnapshot(repo : String, files : String[], revision : String, why : String) ~ String {
+			@from_cache := true;
+			@license := Nil;
 			folder := CachedFolder(@cache_dir, repo, files, revision);
 			if(folder <> Nil) {
 				return folder;
@@ -846,12 +1005,45 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 		# making them: CreatePath fails when one appears as it goes to make it, so it is tried
 		# again, each failure of that kind leaving one folder fewer
 		function : MakeFolder(folder : String) ~ Bool {
+			# CreatePath splits at one kind of separator, and a Windows folder given with '\' is
+			# joined to what follows it with '/'. A "\\?\" path is left as given: Windows takes it
+			# letter for letter, and past 260 characters takes no other form
+			if(Runtime->GetPlatform()->Has("Windows") & <>folder->StartsWith("\\\\?\\")) {
+				folder := folder->ReplaceAll("\\", "/");
+				if(folder->StartsWith("//")) {
+					return MakeShareFolder(folder);
+				};
+			};
 			for(i := 0; i < 64; i += 1;) {
 				if(Directory->Exists(folder) | Directory->CreatePath(folder)) {
 					return true;
 				};
 			};
 			return false;
+		}
+
+		# MakeFolder for "//server/share/...", which CreatePath cannot start from: the share is
+		# there already, and each folder below it is made in turn
+		function : MakeShareFolder(folder : String) ~ Bool {
+			parts := folder->Split("/");
+			# two empty fields, the server and the share
+			if(parts->Size() < 4) {
+				return Directory->Exists(folder);
+			};
+			server := parts[2];
+			share := parts[3];
+			path := "//{$server}/{$share}";
+			for(i := 4; i < parts->Size(); i += 1;) {
+				if(<>parts[i]->IsEmpty()) {
+					path += "/";
+					path += parts[i];
+					# another thread or program may make it between the two looks
+					if(<>Directory->Exists(path) & <>Directory->Create(path) & <>Directory->Exists(path)) {
+						return false;
+					};
+				};
+			};
+			return Directory->Exists(path);
 		}
 
 		# --- moving a ref ---
@@ -1501,6 +1693,164 @@ folder->PrintLine();   # .../models--Xenova--distilbert-.../snapshots/0b6928ef..
 				};
 			};
 			return encoded;
+		}
+	}
+
+	#~
+	@hidden
+	~#
+	# The manifest of a cached snapshot, manifests/<commit>.json in the repository's folder,
+	# beside the snapshots so that their layout stays huggingface_hub's:
+	# {"version": 1, "repo": ..., "commit": ..., "license": ...,
+	#  "files": [{"path": ..., "size": ..., "sha256": ...}]}
+	# HubClient and ModelStore write it; ModelCache reads it
+	class HubManifest {
+		function : PathOf(repo_dir : String, commit : String) ~ String {
+			return HubClient->Join(HubClient->Join(repo_dir, "manifests"), "{$commit}.json");
+		}
+
+		# a path inside a snapshot: relative, no '..' or '.' segment, no '\' or ':', and no
+		# segment ending in a space or a period, which Windows drops from a name
+		function : IsSafe(path : String) ~ Bool {
+			if(<>HubClient->ValidFile(path)) {
+				return false;
+			};
+			last := '/';
+			each(c in path) {
+				if(c < ' ' | (c = '/' & (last = ' ' | last = '.'))) {
+					return false;
+				};
+				last := c;
+			};
+			return last <> ' ' & last <> '.';
+		}
+
+		# the whole manifest, or Nil when there is none or any part of it is not as written
+		function : Read(path : String) ~ JsonElement {
+			if(<>System.IO.Filesystem.File->Exists(path)) {
+				return Nil;
+			};
+			text := JsonParser->FileToText(path);
+			if(text = Nil) {
+				return Nil;
+			};
+			root := JsonParser->TextToElementStrict(text);
+			if(root = Nil | root->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			version := root->Get("version");
+			files := root->Get("files");
+			if(version = Nil | files = Nil | files->GetType() <> JsonElement->JsonType->ARRAY) {
+				return Nil;
+			};
+			if(version->GetType() <> JsonElement->JsonType->NUMBER | version->GetInt() <> 1) {
+				return Nil;
+			};
+			for(i := 0; i < files->Size(); i += 1;) {
+				if(<>IsEntry(files->Get(i))) {
+					return Nil;
+				};
+			};
+			return root;
+		}
+
+		# {"path": a safe path, "size": a count of bytes, "sha256": 64 hex digits}
+		function : IsEntry(entry : JsonElement) ~ Bool {
+			if(entry = Nil | entry->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			path := entry->Get("path");
+			size := entry->Get("size");
+			hash := entry->Get("sha256");
+			if(path = Nil | size = Nil | hash = Nil) {
+				return false;
+			};
+			if(path->GetType() <> JsonElement->JsonType->STRING | size->GetType() <> JsonElement->JsonType->NUMBER | hash->GetType() <> JsonElement->JsonType->STRING) {
+				return false;
+			};
+			digits := size->GetString();
+			each(c in digits) {
+				if(c < '0' | c > '9') {
+					return false;
+				};
+			};
+			return IsSafe(path->GetString()) & HubClient->IsHex(hash->GetString(), 64);
+		}
+
+		function : Entry(path : String, size : Int, sha256 : String) ~ JsonElement {
+			entry := JsonElement->New(JsonElement->JsonType->OBJECT);
+			entry->Insert("path", path);
+			entry->Insert("size", size);
+			entry->Insert("sha256", sha256);
+			return entry;
+		}
+
+		# adds these files to a snapshot's manifest, replacing those of the same path; one that
+		# is damaged is written anew. Best effort: a cache that cannot be written keeps none
+		function : Record(cache_dir : String, repo : String, commit : String, license : String,
+				paths : String[], sizes : Int[], hashes : String[], wait : Int) ~ Nil {
+			repo_dir := HubClient->RepoDir(cache_dir, repo);
+			path := PathOf(repo_dir, commit);
+			# nothing to write, and no lock to take
+			if(Merged(path, repo, commit, license, paths, sizes, hashes) = Nil) {
+				return;
+			};
+
+			locks := HubClient->Join(HubClient->RepoDir(HubClient->Join(cache_dir, ".locks"), repo), "manifest");
+			held := HubClient->TakeLock(locks, wait);
+			if(held = 0) {
+				return;
+			};
+			# read again with the lock held: another call may have added files
+			text := Merged(path, repo, commit, license, paths, sizes, hashes);
+			if(text <> Nil) {
+				HubClient->WriteText(path, text);
+			};
+			HubClient->DropLock(locks, held);
+		}
+
+		# the manifest's text with these files in it; Nil when it says all of it already
+		function : Merged(path : String, repo : String, commit : String, license : String,
+				paths : String[], sizes : Int[], hashes : String[]) ~ String {
+			old := Read(path);
+			entries := Map->New()<String, JsonElement>;
+			named := license;
+			if(old <> Nil) {
+				files := old->Get("files");
+				for(i := 0; i < files->Size(); i += 1;) {
+					entry := files->Get(i);
+					entries->Insert(entry->Get("path")->GetString(), entry);
+				};
+				kept := old->Get("license");
+				if((named = Nil | named->Size() = 0) & kept <> Nil) {
+					named := kept->GetString();
+				};
+			};
+			each(i : paths) {
+				entries->Insert(paths[i], Entry(paths[i], sizes[i], hashes[i]));
+			};
+
+			root := JsonElement->New(JsonElement->JsonType->OBJECT);
+			root->Insert("version", 1);
+			root->Insert("repo", repo);
+			root->Insert("commit", commit);
+			root->Insert("license", named = Nil ? "" : named);
+			list := JsonElement->New(JsonElement->JsonType->ARRAY);
+			keys := entries->GetKeys()<String>;
+			each(key in keys) {
+				list->Add(entries->Find(key));
+			};
+			root->Insert("files", list);
+
+			text := root->ToFormattedString();
+			text += "\n";
+			if(old <> Nil) {
+				written := System.IO.Filesystem.FileReader->ReadFile(path);
+				if(written <> Nil & written->Equals(text)) {
+					return Nil;
+				};
+			};
+			return text;
 		}
 	}
 }

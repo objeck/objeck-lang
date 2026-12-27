@@ -1,0 +1,1807 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# Model management: a project's lock file and the local model cache
+~~#
+
+use Collection;
+use Data.JSON;
+use System.AI.Hub;
+use System.IO.Filesystem;
+
+#~
+Models that run on this machine: text embeddings and classification from BERT-family ONNX
+models, and the management of model files. ModelStore pins a project's models in a lock
+file; ModelCache lists, verifies and removes what the cache holds.
+
+Compile with -lib local_models,ai_hub,nlp,onnx,opencv,models,net,json,cipher,gen_collect. The
+group "local_models" of configobjk.ini names them all.
+~#
+bundle API.LocalModels {
+	#~
+	A project's models, pinned in a lock file. A lock file is committed to the project and
+	holds what was asked for and what it resolved to; no model bytes go in the repository.
+
+	```
+{
+  "version": 1,
+  "models": {
+    "chat": {
+      "repo": "microsoft/Phi-3-mini-4k-instruct-onnx",
+      "revision": "main",
+      "commit": "<40 hex digits>",
+      "license": "mit",
+      "variants": {
+        "dml": { "root": "directml/directml-int4-awq-block-128",
+                 "files": [ { "path": "model.onnx", "size": 0, "sha256": "<64 hex digits>" } ] }
+      }
+    },
+    "faces": { "folder": "models/buffalo_l", "description": "faces.model.json" }
+  }
+}
+	```
+
+	A model is a hub repository at a commit, with a variant for each execution provider the
+	project runs on, or a local folder. "root" is the folder of the repository a variant's
+	files are in, and each "path" is relative to it. "folder" and "description" are relative
+	to the lock file's own folder.
+
+	- Add resolves a revision, downloads the files and writes their commit, sizes and a
+	  SHA-256 computed here of every one, external weights included: name them all.
+	- Fetch downloads only what is locked and refuses a file that differs, whatever endpoint
+	  served it. A cache that already holds the locked files is used without a request. A
+	  download that differs replaces nothing and is not kept.
+	- The folder Fetch and Add give holds nothing the task classes open that the lock file
+	  does not hold as it is: graphs, config.json, the tokenizer and its settings. Other files
+	  are not looked at, and a local folder is the project's own.
+	- Update is the only call that moves a commit.
+
+	The licence the Hub reports is recorded and shown. It is not enforced, and nothing is
+	accepted on the user's behalf: a gated repository still needs the user's own acceptance
+	and token.
+
+	Writers of one lock file take turns through a folder beside it, "<lock file>.writers",
+	whose .gitignore keeps it out of version control.
+
+	The Hub, the cache, the token and offline mode are HubClient's, from the same environment
+	variables. To work without a network, run Fetch on a connected machine, copy the cache
+	folder and the lock file, and set OBJECK_HUB_OFFLINE=1.
+
+```
+store := ModelStore->New("models.lock.json");
+folder := store->Fetch("chat", API.Onnx.OnnxRuntime->GetDefaultProvider());
+if(folder = Nil) {
+  store->GetError()->ErrorLine();
+  return;
+};
+folder->PrintLine();
+```
+	~#
+	class ModelStore {
+		@path : String;
+		@hub : HubClient;
+		@error : String;
+		@variant : String;
+		@description : String;
+
+		#~
+		A store over a lock file, with a Hub client set up from the environment. A file that
+		is not there is an empty store: Add creates it.
+		@param path the lock file, e.g. models.lock.json
+		~#
+		New(path : String) {
+			Init(path, HubClient->New());
+		}
+
+		#~
+		A store over a lock file, with a Hub client of the caller's: another cache folder, a
+		mirror, a token or offline mode.
+		@param path the lock file
+		@param hub the client
+		~#
+		New(path : String, hub : HubClient) {
+			Init(path, hub);
+		}
+
+		method : Init(path : String, hub : HubClient) ~ Nil {
+			if(path <> Nil) {
+				@path := Slashes(path);
+			};
+			@hub := hub <> Nil ? hub : HubClient->New();
+			Load();
+		}
+
+		#~
+		Whether the lock file can be read: it is absent, or whole and of a known version.
+		A damaged one is refused by every call and is never written over.
+		@return true when the store can be used
+		~#
+		method : public : IsOpen() ~ Bool {
+			return Load() <> Nil;
+		}
+
+		#~
+		Why the last call failed.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		The variant the last Fetch or Add used.
+		@return e.g. dml or cpu; Nil for a local folder or a failed call
+		~#
+		method : public : GetVariant() ~ String {
+			return @variant;
+		}
+
+		#~
+		The description file of the model the last Fetch gave, when its entry names one.
+		@return path, or Nil
+		~#
+		method : public : GetDescription() ~ String {
+			return @description;
+		}
+
+		#~
+		The names of the lock file's models.
+		@return names; Nil when the lock file cannot be read (see GetError)
+		~#
+		method : public : GetNames() ~ Vector<String> {
+			root := Load();
+			if(root = Nil) {
+				return Nil;
+			};
+			return root->Get("models")->GetNames();
+		}
+
+		#~
+		The commit a model is locked at.
+		@param name the model's name in the lock file
+		@return 40 hex digits; Nil for a local folder or a name the lock file does not have
+		~#
+		method : public : GetCommit(name : String) ~ String {
+			return Field(name, "commit");
+		}
+
+		#~
+		The licence recorded for a model.
+		@param name the model's name in the lock file
+		@return e.g. apache-2.0; empty when the Hub named none, Nil for a local folder or a name
+		the lock file does not have
+		~#
+		method : public : GetLicense(name : String) ~ String {
+			return Field(name, "license");
+		}
+
+		#~
+		Locks a model at "main", as the cpu variant, from files at the root of its repository.
+		See Add(name, repo, revision, provider, root, files).
+		@param name the name the project calls it by
+		@param repo the repository, e.g. Xenova/bert-base-uncased
+		@param files every file the model needs
+		@return the folder holding the files; Nil on failure (see GetError)
+		~#
+		method : public : Add(name : String, repo : String, files : String[]) ~ String {
+			return Add(name, repo, "main", "cpu", "", files);
+		}
+
+		#~
+		Resolves a revision, downloads a model's files and locks them: the commit, the licence,
+		and each file's size and SHA-256. A second provider's variant of a model already locked
+		is taken at the locked commit. A variant already locked is left alone: Update moves it,
+		or delete it from the lock file to lock it anew. A second variant is refused when its
+		model.onnx or tokenizer.json would be read in place of the first's, or the other way
+		round: give each its own root. Needs the Hub.
+
+		@param name the name the project calls it by
+		@param repo the repository, e.g. microsoft/Phi-3-mini-4k-instruct-onnx
+		@param revision a branch, tag or commit
+		@param provider the variant: cpu, dml, cuda, qnn or coreml
+		@param root the repository folder the files are in; empty for its root
+		@param files every file the model needs, relative to root, external weights included
+		@return the folder holding the files; Nil on failure (see GetError)
+
+```
+store := ModelStore->New("models.lock.json");
+folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "cpu",
+  "cpu_and_mobile/cpu-int4-rtn-block-32", ["model.onnx", "model.onnx.data", "tokenizer.json"]);
+```
+		~#
+		method : public : Add(name : String, repo : String, revision : String, provider : String, root : String, files : String[]) ~ String {
+			Reset();
+			if(name = Nil | name->IsEmpty()) {
+				return Refuse("no model name");
+			};
+			if(<>HubClient->ValidRepo(repo)) {
+				return Refuse("'{$repo}' is not a repository name: owner/name, of letters, digits, '-', '_' and '.'");
+			};
+			if(revision = Nil | revision->IsEmpty()) {
+				return Refuse("no revision");
+			};
+			if(<>IsProvider(provider)) {
+				return Refuse("'{$provider}' is not a provider name, such as cpu, dml, cuda, qnn or coreml");
+			};
+			provider := provider->ToLower();
+			root := root = Nil ? "" : root;
+			if(root->Size() > 0 & <>HubManifest->IsSafe(root)) {
+				return Refuse("'{$root}' is not a folder inside a repository");
+			};
+			if(files = Nil | files->Size() = 0) {
+				return Refuse("no files");
+			};
+			each(i : files) {
+				if(<>HubManifest->IsSafe(files[i])) {
+					file := files[i];
+					return Refuse("'{$file}' is not a file path inside a repository");
+				};
+			};
+			if(@hub->IsOffline()) {
+				return Refuse("Add needs the Hub, and the client is offline");
+			};
+
+			lock := Load();
+			if(lock = Nil) {
+				return Nil;
+			};
+			# a model already locked keeps its commit
+			commit : String;
+			entry := lock->Get("models")->Get(name);
+			if(entry <> Nil) {
+				commit := Joinable(name, entry, repo, revision, provider);
+				if(commit = Nil) {
+					return Nil;
+				};
+			};
+
+			full := FullPaths(root, files);
+			# before anything is downloaded: one cache holds both variants
+			if(entry <> Nil) {
+				variants := entry->Get("variants");
+				others := variants->GetNames();
+				each(sibling in others) {
+					locked_variant := ReadVariant(name, sibling, variants->Get(sibling));
+					if(locked_variant = Nil) {
+						return Nil;
+					};
+					sibling_root := locked_variant->GetRoot();
+					sibling_full := FullPaths(sibling_root, locked_variant->GetPaths());
+					taken := Shadowed(sibling_root, sibling_full, full);
+					if(taken = Nil) {
+						taken := Shadowed(root, full, sibling_full);
+					};
+					if(taken <> Nil) {
+						return Refuse("'{$taken}' would be read in place of a file of the other variant, '{$name}' having '{$sibling}' and '{$provider}' in one folder: give the variants folders of their own, or names of their own in the lock file");
+					};
+				};
+			};
+			folder := @hub->Snapshot(repo, full, commit <> Nil ? commit : revision, LockedHashes(lock, repo, Nil, Nil));
+			if(folder = Nil) {
+				return Refuse(@hub->GetError());
+			};
+			if(@hub->IsFromCache()) {
+				return Refuse("the Hub could not be reached, and Add locks only what it has just been told");
+			};
+			resolved := @hub->GetCommit();
+			license := @hub->GetLicense();
+			variant := VariantOf(folder, root, files);
+			if(variant = Nil) {
+				return Nil;
+			};
+			# the variant this one replaces no longer vouches for its graphs
+			stray := Stray(folder, resolved, variant, LockedHashes(lock, repo, name, provider));
+			if(stray <> Nil) {
+				return Refuse("'{$repo}' at {$resolved}: {$stray}");
+			};
+
+			held := TakeLock();
+			if(held = 0) {
+				return Nil;
+			};
+			written := AddEntry(name, repo, revision, provider, resolved, commit, license, variant);
+			DropLock(held);
+			if(<>written) {
+				return Nil;
+			};
+
+			@variant := provider;
+			return root->Size() = 0 ? folder : HubClient->Join(folder, root);
+		}
+
+		#~
+		The folder of a locked model's cpu variant; see Fetch(name, provider).
+		@param name the model's name in the lock file
+		@return the folder; Nil on failure (see GetError)
+		~#
+		method : public : Fetch(name : String) ~ String {
+			return Fetch(name, "cpu");
+		}
+
+		#~
+		The folder of a locked model, ready to open. For a hub model the variant for the
+		provider is taken, else the cpu one (see GetVariant). Every locked file is checked
+		against its size and SHA-256. A cache that holds them all is used without a request;
+		otherwise, unless offline, they are downloaded at the locked commit. A file that differs
+		from the lock file fails the call, and a download that differs is not kept and replaces
+		nothing.
+
+		The folder may hold other variants of the model. The call fails, naming the file, when
+		it holds a graph (.onnx, .ort, or weights such as .onnx.data), a config.json,
+		tokenizer.json, vocab.txt or tokenizer_config.json that the lock file does not hold as
+		it is, when another variant's model.onnx or tokenizer.json would be read in place of
+		this one's, or when it is, or has in it, a link to a folder. A local folder is returned
+		as the lock file names it, unchecked.
+		@param name the model's name in the lock file
+		@param provider the execution provider, e.g. OnnxRuntime->GetDefaultProvider()
+		@return the folder; Nil on failure (see GetError)
+		~#
+		method : public : Fetch(name : String, provider : String) ~ String {
+			Reset();
+			lock := Load();
+			if(lock = Nil) {
+				return Nil;
+			};
+			entry := Find(lock, name);
+			if(entry = Nil) {
+				return Nil;
+			};
+
+			description : String;
+			named := entry->Get("description");
+			if(named <> Nil) {
+				if(named->GetType() <> JsonElement->JsonType->STRING) {
+					return Refuse("the description of '{$name}' is not a file name");
+				};
+				description := Resolve(named->GetString());
+				if(<>File->Exists(description)) {
+					return Refuse("the description file '{$description}' of '{$name}' does not exist");
+				};
+			};
+
+			if(entry->Has("folder")) {
+				local_folder := Resolve(entry->Get("folder")->GetString());
+				if(<>Directory->Exists(local_folder)) {
+					return Refuse("the folder '{$local_folder}' of '{$name}' does not exist");
+				};
+				@description := description;
+				return local_folder;
+			};
+
+			if(<>ValidEntry(name, entry)) {
+				return Nil;
+			};
+			repo := entry->Get("repo")->GetString();
+			commit := entry->Get("commit")->GetString();
+			variants := entry->Get("variants");
+			chosen := provider = Nil ? "cpu" : provider->ToLower();
+			if(<>variants->Has(chosen)) {
+				if(<>variants->Has("cpu")) {
+					listed := Listed(variants);
+					return Refuse("'{$name}' has no '{$chosen}' variant and no 'cpu' one; it has: {$listed}");
+				};
+				chosen := "cpu";
+			};
+			variant := ReadVariant(name, chosen, variants->Get(chosen));
+			if(variant = Nil) {
+				return Nil;
+			};
+
+			locked := LockedHashes(lock, repo, Nil, Nil);
+			folder := Cached(repo, commit, variant, locked);
+			if(folder = Nil) {
+				folder := Download(repo, commit, variant, locked);
+				if(folder = Nil) {
+					return Nil;
+				};
+			};
+			Record(folder, repo, commit, Field(name, "license"), variant);
+
+			@variant := chosen;
+			@description := description;
+			root := variant->GetRoot();
+			return root->Size() = 0 ? folder : HubClient->Join(folder, root);
+		}
+
+		#~
+		Moves a model to the commit its revision is at now: every variant is downloaded and
+		locked again, with the new commit and licence. All or nothing: when any file cannot be
+		had, the lock file is left as it was. When the revision has not moved, nothing is
+		written. This is the only call that moves a commit. The new commit's folder is held to
+		what Fetch holds one to. Needs the Hub.
+		@param name the model's name in the lock file
+		@return true when the lock file says what the revision is at
+		~#
+		method : public : Update(name : String) ~ Bool {
+			Reset();
+			lock := Load();
+			if(lock = Nil) {
+				return false;
+			};
+			entry := Find(lock, name);
+			if(entry = Nil) {
+				return false;
+			};
+			if(entry->Has("folder")) {
+				Refuse("'{$name}' is a local folder: there is nothing to update");
+				return false;
+			};
+			if(<>ValidEntry(name, entry)) {
+				return false;
+			};
+			if(@hub->IsOffline()) {
+				Refuse("Update needs the Hub, and the client is offline");
+				return false;
+			};
+
+			repo := entry->Get("repo")->GetString();
+			revision := entry->Get("revision")->GetString();
+			old := entry->Get("commit")->GetString();
+			variants := entry->Get("variants");
+			providers := variants->GetNames();
+			moved := Map->New()<String, LockedFiles>;
+			locked := LockedHashes(lock, repo, Nil, Nil);
+			commit : String;
+			license : String;
+			each(provider in providers) {
+				variant := ReadVariant(name, provider, variants->Get(provider));
+				if(variant = Nil) {
+					return false;
+				};
+
+				root := variant->GetRoot();
+				files := variant->GetPaths();
+				folder := @hub->Snapshot(repo, FullPaths(root, files), commit <> Nil ? commit : revision, locked);
+				if(folder = Nil) {
+					Refuse(@hub->GetError());
+					return false;
+				};
+				if(@hub->IsFromCache()) {
+					Refuse("the Hub could not be reached, and Update locks only what it has just been told");
+					return false;
+				};
+				commit := @hub->GetCommit();
+				license := @hub->GetLicense();
+
+				if(commit->Equals(old)) {
+					problem := Differs(folder, variant);
+					if(problem <> Nil) {
+						Refuse("'{$repo}' at the locked commit {$old}: {$problem}");
+						return false;
+					};
+				}
+				else {
+					updated := VariantOf(folder, root, files);
+					if(updated = Nil) {
+						return false;
+					};
+					moved->Insert(provider, updated);
+				};
+			};
+
+			if(commit = Nil | commit->Equals(old)) {
+				return true;
+			};
+
+			# what Fetch would hold the new commit's folder to, checked with every variant there
+			after := LockedHashes(lock, repo, name, Nil);
+			each(provider in providers) {
+				variant := moved->Find(provider);
+				full := FullPaths(variant->GetRoot(), variant->GetPaths());
+				hashes := variant->GetHashes();
+				each(i : full) {
+					after->Insert("{$commit}/{$full[i]}", hashes[i]);
+				};
+			};
+			snapshot := Snapshot(@hub->GetCacheDir(), repo, commit);
+			each(provider in providers) {
+				problem := Stray(snapshot, commit, moved->Find(provider), after);
+				if(problem <> Nil) {
+					Refuse("'{$repo}' at {$commit}: {$problem}");
+					return false;
+				};
+			};
+
+			held := TakeLock();
+			if(held = 0) {
+				return false;
+			};
+			written := MoveEntry(name, old, commit, license, moved);
+			DropLock(held);
+			return written;
+		}
+
+		# --- the lock file ---
+
+		method : Reset() ~ Nil {
+			@error := Nil;
+			@variant := Nil;
+			@description := Nil;
+		}
+
+		method : Refuse(why : String) ~ String {
+			@error := why;
+			return Nil;
+		}
+
+		# the lock file, an empty one when there is none; Nil with @error when it is damaged
+		method : Load() ~ JsonElement {
+			if(@path = Nil | @path->IsEmpty()) {
+				@error := "no lock file path";
+				return Nil;
+			};
+
+			if(<>File->Exists(@path)) {
+				if(Directory->Exists(@path)) {
+					@error := "'{$@path}' is a folder, not a lock file";
+					return Nil;
+				};
+				root := JsonElement->New(JsonElement->JsonType->OBJECT);
+				root->Insert("version", 1);
+				root->Insert("models", JsonElement->New(JsonElement->JsonType->OBJECT));
+				return root;
+			};
+
+			text := JsonParser->FileToText(@path);
+			if(text = Nil) {
+				@error := "cannot read the lock file '{$@path}'";
+				return Nil;
+			};
+			root := JsonParser->TextToElementStrict(text);
+			if(root = Nil | root->GetType() <> JsonElement->JsonType->OBJECT) {
+				@error := "the lock file '{$@path}' is damaged: it is not a JSON object";
+				return Nil;
+			};
+			version := root->Get("version");
+			if(version = Nil | version->GetType() <> JsonElement->JsonType->NUMBER | <>version->GetString()->Equals("1")) {
+				@error := "the lock file '{$@path}' is not of version 1, the one this release reads";
+				return Nil;
+			};
+			models := root->Get("models");
+			if(models = Nil | models->GetType() <> JsonElement->JsonType->OBJECT) {
+				@error := "the lock file '{$@path}' is damaged: it has no \"models\" object";
+				return Nil;
+			};
+			return root;
+		}
+
+		# a model's entry, with a repository or a folder; Nil with @error
+		method : Find(lock : JsonElement, name : String) ~ JsonElement {
+			if(name = Nil) {
+				@error := "no model name";
+				return Nil;
+			};
+			entry := lock->Get("models")->Get(name);
+			if(entry = Nil) {
+				@error := "the lock file '{$@path}' has no model '{$name}'";
+				return Nil;
+			};
+			if(entry->GetType() <> JsonElement->JsonType->OBJECT) {
+				@error := "'{$name}' in the lock file is not an object";
+				return Nil;
+			};
+			local_folder := entry->Get("folder");
+			if(local_folder <> Nil & (local_folder->GetType() <> JsonElement->JsonType->STRING | entry->Has("repo"))) {
+				@error := "'{$name}' in the lock file needs one of \"repo\" and \"folder\", a text";
+				return Nil;
+			};
+			if(local_folder = Nil & <>entry->Has("repo")) {
+				@error := "'{$name}' in the lock file has neither \"repo\" nor \"folder\"";
+				return Nil;
+			};
+			return entry;
+		}
+
+		# a text field of a model's entry
+		method : Field(name : String, field : String) ~ String {
+			lock := Load();
+			if(lock = Nil) {
+				return Nil;
+			};
+			entry := Find(lock, name);
+			if(entry = Nil) {
+				return Nil;
+			};
+			value := entry->Get(field);
+			if(value = Nil | value->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+			return value->GetString();
+		}
+
+		# whether a hub entry's repository, revision, commit and variants are as Add writes
+		# them: each goes into a path or a URL
+		method : ValidEntry(name : String, entry : JsonElement) ~ Bool {
+			repo := Text(entry, "repo");
+			if(<>HubClient->ValidRepo(repo)) {
+				@error := "'{$name}' names the repository '{$repo}', which is not an owner/name";
+				return false;
+			};
+			revision := Text(entry, "revision");
+			if(revision = Nil | revision->IsEmpty()) {
+				@error := "'{$name}' has no revision";
+				return false;
+			};
+			commit := Text(entry, "commit");
+			if(<>HubClient->IsCommit(commit)) {
+				@error := "'{$name}' has no commit of 40 hex digits";
+				return false;
+			};
+			variants := entry->Get("variants");
+			if(variants = Nil | variants->GetType() <> JsonElement->JsonType->OBJECT | variants->Size() = 0) {
+				@error := "'{$name}' has no variants";
+				return false;
+			};
+			return true;
+		}
+
+		# a variant of a hub entry; Nil with @error when anything in it is not as Add writes it
+		method : ReadVariant(name : String, provider : String, variant : JsonElement) ~ LockedFiles {
+			if(variant = Nil | variant->GetType() <> JsonElement->JsonType->OBJECT) {
+				@error := "the '{$provider}' variant of '{$name}' is not an object";
+				return Nil;
+			};
+			root := "";
+			if(variant->Has("root")) {
+				root := Text(variant, "root");
+				if(root = Nil | (root->Size() > 0 & <>HubManifest->IsSafe(root))) {
+					@error := "the root of the '{$provider}' variant of '{$name}' is not a folder inside a repository";
+					return Nil;
+				};
+			};
+			files := variant->Get("files");
+			if(files = Nil | files->GetType() <> JsonElement->JsonType->ARRAY | files->Size() = 0) {
+				@error := "the '{$provider}' variant of '{$name}' has no files";
+				return Nil;
+			};
+
+			count := files->Size();
+			paths := String->New[count];
+			sizes := Int->New[count];
+			hashes := String->New[count];
+			for(i := 0; i < count; i += 1;) {
+				file := files->Get(i);
+				path := Text(file, "path");
+				if(path = Nil | <>HubManifest->IsSafe(path)) {
+					@error := "'{$path}' of '{$name}' is not a file path inside a repository";
+					return Nil;
+				};
+				hash := Text(file, "sha256");
+				if(hash <> Nil) {
+					hash := hash->ToLower();
+				};
+				if(<>HubClient->IsHex(hash, 64)) {
+					@error := "'{$path}' of '{$name}' has no sha256 of 64 hex digits, and a file without a hash is refused";
+					return Nil;
+				};
+				size := file->Get("size");
+				if(size = Nil | size->GetType() <> JsonElement->JsonType->NUMBER | size->GetInt() < 0 | <>size->GetString()->Equals(size->GetInt()->ToString())) {
+					@error := "'{$path}' of '{$name}' has no size in bytes";
+					return Nil;
+				};
+				paths[i] := path;
+				sizes[i] := size->GetInt();
+				hashes[i] := hash;
+			};
+			return LockedFiles->New(root, paths, sizes, hashes);
+		}
+
+		# whether a variant can join a model already locked: its commit; Nil with @error
+		method : Joinable(name : String, entry : JsonElement, repo : String, revision : String, provider : String) ~ String {
+			if(entry->GetType() <> JsonElement->JsonType->OBJECT | entry->Has("folder")) {
+				return Refuse("'{$name}' is not a hub model in the lock file");
+			};
+			if(<>ValidEntry(name, entry)) {
+				return Nil;
+			};
+			locked_repo := entry->Get("repo")->GetString();
+			if(<>locked_repo->Equals(repo)) {
+				return Refuse("'{$name}' is already locked to the repository '{$locked_repo}'");
+			};
+			locked_revision := entry->Get("revision")->GetString();
+			if(<>locked_revision->Equals(revision)) {
+				return Refuse("'{$name}' is already locked at revision '{$locked_revision}': only Update moves it");
+			};
+			if(entry->Get("variants")->Has(provider)) {
+				return Refuse("'{$name}' already has a '{$provider}' variant");
+			};
+			return entry->Get("commit")->GetString();
+		}
+
+		# the new variant into the lock file, read again with its lock held
+		method : AddEntry(name : String, repo : String, revision : String, provider : String, resolved : String,
+				expected : String, license : String, variant : LockedFiles) ~ Bool {
+			lock := Load();
+			if(lock = Nil) {
+				return false;
+			};
+			models := lock->Get("models");
+			entry := models->Get(name);
+			if(entry <> Nil) {
+				commit := Joinable(name, entry, repo, revision, provider);
+				if(commit = Nil) {
+					return false;
+				};
+				if(expected = Nil | <>commit->Equals(expected)) {
+					@error := "'{$name}' was locked by another call while its files were fetched: run Add again";
+					return false;
+				};
+				entry->Get("variants")->Insert(provider, variant->ToJson());
+			}
+			else {
+				variants := JsonElement->New(JsonElement->JsonType->OBJECT);
+				variants->Insert(provider, variant->ToJson());
+				entry := JsonElement->New(JsonElement->JsonType->OBJECT);
+				entry->Insert("repo", repo);
+				entry->Insert("revision", revision);
+				entry->Insert("commit", resolved);
+				entry->Insert("license", license);
+				entry->Insert("variants", variants);
+				models->Insert(name, entry);
+			};
+			return Save(lock);
+		}
+
+		# the new commit into the lock file, read again with its lock held. What else the entry
+		# holds, such as a description, stays
+		method : MoveEntry(name : String, old : String, commit : String, license : String, moved : Map<String, LockedFiles>) ~ Bool {
+			lock := Load();
+			if(lock = Nil) {
+				return false;
+			};
+			entry := Find(lock, name);
+			if(entry = Nil) {
+				return false;
+			};
+			variants := entry->Get("variants");
+			locked := Text(entry, "commit");
+			if(locked = Nil | <>locked->Equals(old) | variants = Nil | variants->Size() <> moved->Size()) {
+				@error := "'{$name}' was changed by another call while it was updated: run Update again";
+				return false;
+			};
+
+			updated := JsonElement->New(JsonElement->JsonType->OBJECT);
+			providers := moved->GetKeys()<String>;
+			each(provider in providers) {
+				updated->Insert(provider, moved->Find(provider)->ToJson());
+			};
+			entry->Insert("commit", commit);
+			entry->Insert("license", license);
+			entry->Insert("variants", updated);
+			return Save(lock);
+		}
+
+		method : Save(lock : JsonElement) ~ Bool {
+			text := lock->ToFormattedString();
+			text += "\n";
+			if(<>HubClient->WriteText(@path, text)) {
+				@error := "cannot write the lock file '{$@path}'";
+				return false;
+			};
+			return true;
+		}
+
+		# one writer of a lock file at a time. The lock is beside the file, so that writers whose
+		# caches differ still meet at it
+		method : LockFolder() ~ String {
+			return "{$@path}.writers";
+		}
+
+		method : TakeLock() ~ Int {
+			folder := LockFolder();
+			held := HubClient->TakeLock(folder, 60000);
+			if(held = 0) {
+				@error := "cannot take the lock for '{$@path}' in '{$folder}'";
+			}
+			else {
+				# the folder is not for version control
+				ignore := HubClient->Join(folder, ".gitignore");
+				if(<>File->Exists(ignore)) {
+					HubClient->WriteText(ignore, "*\n");
+				};
+			};
+			return held;
+		}
+
+		method : DropLock(held : Int) ~ Nil {
+			HubClient->DropLock(LockFolder(), held);
+		}
+
+		# --- the files ---
+
+		# the snapshot folder in this cache, else in Python's, that holds every locked file as
+		# locked and no other graph; Nil when neither does, with @error saying what this one lacks
+		method : Cached(repo : String, commit : String, variant : LockedFiles, locked : Map<String, String>) ~ String {
+			snapshot := Snapshot(@hub->GetCacheDir(), repo, commit);
+			problem := Unfit(snapshot, commit, variant, locked);
+			if(problem = Nil) {
+				return snapshot;
+			};
+			other_snapshot := Snapshot(@hub->GetPythonCacheDir(), repo, commit);
+			if(Differs(other_snapshot, variant) = Nil) {
+				stray := Stray(other_snapshot, commit, variant, locked);
+				if(stray = Nil) {
+					return other_snapshot;
+				};
+				# it has the files, so what is wrong with it is what there is to say
+				problem := stray;
+				snapshot := other_snapshot;
+			};
+			if(@hub->IsOffline()) {
+				@error := "offline: {$problem} ('{$repo}' at {$commit} in '{$snapshot}')";
+			};
+			return Nil;
+		}
+
+		# why a snapshot folder cannot be handed out; Nil when it can
+		method : Unfit(snapshot : String, commit : String, variant : LockedFiles, locked : Map<String, String>) ~ String {
+			problem := Differs(snapshot, variant);
+			if(problem <> Nil) {
+				return problem;
+			};
+			return Stray(snapshot, commit, variant, locked);
+		}
+
+		# Of a snapshot whose locked files are in order: something a task class would open in
+		# the folder it is given that the lock file does not hold as it is, or that another
+		# variant put where it is opened in place of this one's; Nil when there is none
+		method : Stray(snapshot : String, commit : String, variant : LockedFiles, locked : Map<String, String>) ~ String {
+			root := variant->GetRoot();
+			# the folder the walk starts in, and those down to it from the snapshot's
+			if(SymbolicLink->Location(snapshot) <> Nil) {
+				return "'{$snapshot}' is a link to a folder, so what is in it cannot be checked";
+			};
+			linked := LinkBelow(snapshot, root);
+			if(linked <> Nil) {
+				return "'{$linked}' is a link to a folder, so what is in it cannot be checked";
+			};
+			folder := root->Size() = 0 ? snapshot : HubClient->Join(snapshot, root);
+
+			own := variant->GetPaths();
+			files := Vector->New()<String>;
+			links := Vector->New()<String>;
+			ModelCache->Walk(folder, "", files, links);
+			each(link in links) {
+				return "'{$link}' is a link to a folder, so the graphs in it cannot be checked";
+			};
+			# every graph, since the "model" option can name any
+			each(file in files) {
+				if(IsGraph(file) & <>Contains(own, file)) {
+					problem := Unheld(folder, root, file, commit, locked);
+					if(problem <> Nil) {
+						return problem;
+					};
+				};
+			};
+			# and what else the task classes open
+			read := [ModelFolder->Tokenizers(), ModelFolder->Settings()];
+			each(i : read) {
+				names := read[i];
+				each(j : names) {
+					name := names[j];
+					if(<>Contains(own, name) & File->Exists(HubClient->Join(folder, name))) {
+						problem := Unheld(folder, root, name, commit, locked);
+						if(problem <> Nil) {
+							return problem;
+						};
+					};
+				};
+			};
+
+			# of alternatives, the one they would take must be this variant's, if it has one
+			alternatives := [ModelFolder->Graphs(), ModelFolder->Tokenizers()];
+			each(i : alternatives) {
+				names := alternatives[i];
+				has := false;
+				each(j : names) {
+					has := has | Contains(own, names[j]);
+				};
+				if(has) {
+					each(j : names) {
+						name := names[j];
+						if(File->Exists(HubClient->Join(folder, name))) {
+							if(<>Contains(own, name)) {
+								return "'{$name}' is another variant's, and would be read in place of this one's: give the variants folders of their own";
+							};
+							break;
+						};
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# why a file of the folder that this variant does not lock cannot be there: it is not in
+		# the lock file, or not as it is there; Nil when it is
+		method : Unheld(folder : String, root : String, file : String, commit : String, locked : Map<String, String>) ~ String {
+			full := Under(root, file);
+			hash := locked->Find("{$commit}/{$full}");
+			if(hash = Nil) {
+				return "'{$full}' is read by a task class and is not in the lock file: lock it too, or move it away";
+			};
+			actual := HubClient->HashOf(HubClient->Join(folder, file), "sha256");
+			same := false;
+			if(actual <> Nil) {
+				same := actual->Equals(hash);
+			};
+			if(<>same) {
+				return "'{$full}' differs from the lock file";
+			};
+			return Nil;
+		}
+
+		# A file of another variant that a task class would open in place of one of own, both
+		# given by their paths in the repository; Nil when there is none
+		method : Shadowed(root : String, own : String[], theirs : String[]) ~ String {
+			alternatives := [ModelFolder->Graphs(), ModelFolder->Tokenizers()];
+			each(i : alternatives) {
+				names := alternatives[i];
+				has := false;
+				each(j : names) {
+					has := has | Contains(own, Under(root, names[j]));
+				};
+				if(has) {
+					each(j : names) {
+						full := Under(root, names[j]);
+						if(Contains(own, full)) {
+							break;
+						};
+						if(Contains(theirs, full)) {
+							return full;
+						};
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# the first of the folders "a", "a/b" of parts under folder that is a link; Nil when none
+		function : LinkBelow(folder : String, parts : String) ~ String {
+			path := folder;
+			names := parts->Split("/");
+			each(i : names) {
+				if(<>names[i]->IsEmpty()) {
+					path := HubClient->Join(path, names[i]);
+					if(SymbolicLink->Location(path) <> Nil) {
+						return path;
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# a graph, or weights kept beside one: x.onnx, x.ort, x.onnx.data, x.onnx_data
+		function : IsGraph(name : String) ~ Bool {
+			lower := name->ToLower();
+			return lower->EndsWith(".onnx") | lower->Has(".onnx.") | lower->Has(".onnx_") | lower->EndsWith(".ort");
+		}
+
+		function : Contains(names : String[], name : String) ~ Bool {
+			each(i : names) {
+				if(names[i]->Equals(name)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# "<commit>/<path>" to SHA-256 of every file the lock file holds of a repository, less
+		# those of one variant when it is named, or of a whole entry when no provider is. An entry that cannot be read is passed over: a
+		# call for it says why
+		method : LockedHashes(lock : JsonElement, repo : String, skip_name : String, skip_provider : String) ~ Map<String, String> {
+			locked := Map->New()<String, String>;
+			kept := @error;
+			models := lock->Get("models");
+			names := models->GetNames();
+			each(name in names) {
+				entry := models->Get(name);
+				if(entry <> Nil & entry->GetType() = JsonElement->JsonType->OBJECT) {
+					entry_repo := Text(entry, "repo");
+					commit := Text(entry, "commit");
+					variants := entry->Get("variants");
+					if(entry_repo <> Nil & commit <> Nil & variants <> Nil) {
+						if(entry_repo->Equals(repo) & variants->GetType() = JsonElement->JsonType->OBJECT) {
+							providers := variants->GetNames();
+							each(provider in providers) {
+								skip := false;
+								if(skip_name <> Nil) {
+									skip := skip_name->Equals(name);
+									if(skip & skip_provider <> Nil) {
+										skip := skip_provider->Equals(provider);
+									};
+								};
+								if(<>skip) {
+									variant := ReadVariant(name, provider, variants->Get(provider));
+									if(variant <> Nil) {
+										paths := variant->GetPaths();
+										full := FullPaths(variant->GetRoot(), paths);
+										hashes := variant->GetHashes();
+										each(i : full) {
+											locked->Insert("{$commit}/{$full[i]}", hashes[i]);
+										};
+									};
+								};
+							};
+						};
+					};
+				};
+			};
+			@error := kept;
+			return locked;
+		}
+
+		method : Download(repo : String, commit : String, variant : LockedFiles, locked : Map<String, String>) ~ String {
+			if(@hub->IsOffline()) {
+				return Nil;
+			};
+
+			cache := @hub->GetCacheDir();
+			repo_dir := HubClient->RepoDir(cache, repo);
+			records := HubClient->Join(HubClient->Join(repo_dir, "verified"), commit);
+			root := variant->GetRoot();
+			paths := variant->GetPaths();
+			snapshot := Snapshot(cache, repo, commit);
+
+			# a repair removes and writes files and the records of their checks: none of them
+			# through a link below the repository's folder, which is followed
+			each(i : paths) {
+				rel := Under(root, paths[i]);
+				slash := rel->FindLast('/');
+				parent := slash < 0 ? "" : rel->SubString(slash);
+				linked := LinkBelow(HubClient->Join(repo_dir, "snapshots"), "{$commit}/{$parent}");
+				if(linked = Nil) {
+					linked := LinkBelow(repo_dir, "verified/{$commit}/{$parent}");
+				};
+				if(linked <> Nil) {
+					return Refuse("'{$linked}' is a link to a folder, and nothing in the cache is repaired through one");
+				};
+			};
+
+			# a file that is not as locked may still look as it did when the Hub client last
+			# checked it: its record is dropped, so that it is hashed again
+			each(i : paths) {
+				rel := Under(root, paths[i]);
+				target := HubClient->Join(snapshot, rel);
+				if(File->Exists(target) & DiffersAt(target, rel, variant, i) <> Nil) {
+					File->Delete(HubClient->Join(records, rel));
+				};
+			};
+
+			folder := @hub->Snapshot(repo, FullPaths(root, paths), commit, locked);
+			if(folder = Nil) {
+				return Refuse(@hub->GetError());
+			};
+			problem := Unfit(folder, commit, variant, locked);
+			if(problem <> Nil) {
+				return Refuse("'{$repo}' at {$commit}: {$problem}");
+			};
+			return folder;
+		}
+
+		# what of this cache's copy was checked against the lock file is recorded in its
+		# manifest; nothing is written into Python's cache
+		method : Record(folder : String, repo : String, commit : String, license : String, variant : LockedFiles) ~ Nil {
+			cache := @hub->GetCacheDir();
+			if(<>folder->Equals(Snapshot(cache, repo, commit))) {
+				return;
+			};
+			root := variant->GetRoot();
+			paths := variant->GetPaths();
+			HubManifest->Record(cache, repo, commit, license, FullPaths(root, paths), variant->GetSizes(), variant->GetHashes(), 10000);
+		}
+
+		# the first locked file that is not in the snapshot folder as locked; Nil when all are
+		method : Differs(snapshot : String, variant : LockedFiles) ~ String {
+			root := variant->GetRoot();
+			paths := variant->GetPaths();
+			each(i : paths) {
+				rel := Under(root, paths[i]);
+				problem := DiffersAt(HubClient->Join(snapshot, rel), rel, variant, i);
+				if(problem <> Nil) {
+					return problem;
+				};
+			};
+			return Nil;
+		}
+
+		method : DiffersAt(target : String, rel : String, variant : LockedFiles, index : Int) ~ String {
+			if(<>File->Exists(target)) {
+				return "'{$rel}' is not in the cache";
+			};
+			size := File->Size(target);
+			locked_size := variant->GetSizes()[index];
+			if(size <> locked_size) {
+				return "'{$rel}' differs from the lock file: it is {$size} bytes, not {$locked_size}";
+			};
+			hash := HubClient->HashOf(target, "sha256");
+			locked_hash := variant->GetHashes()[index];
+			if(hash = Nil) {
+				return "'{$rel}' cannot be read to check it";
+			};
+			if(<>hash->Equals(locked_hash)) {
+				return "'{$rel}' differs from the lock file: its SHA-256 is {$hash}, not {$locked_hash}";
+			};
+			return Nil;
+		}
+
+		# the sizes and SHA-256 of files just downloaded
+		method : VariantOf(folder : String, root : String, files : String[]) ~ LockedFiles {
+			sizes := Int->New[files->Size()];
+			hashes := String->New[files->Size()];
+			each(i : files) {
+				rel := Under(root, files[i]);
+				target := HubClient->Join(folder, rel);
+				hash := HubClient->HashOf(target, "sha256");
+				if(hash = Nil) {
+					@error := "'{$rel}' cannot be read to hash it";
+					return Nil;
+				};
+				sizes[i] := File->Size(target);
+				hashes[i] := hash;
+			};
+			return LockedFiles->New(root, files, sizes, hashes);
+		}
+
+		method : FullPaths(root : String, files : String[]) ~ String[] {
+			full := String->New[files->Size()];
+			each(i : files) {
+				full[i] := Under(root, files[i]);
+			};
+			return full;
+		}
+
+		# a path the lock file gives, from the lock file's folder
+		method : Resolve(path : String) ~ String {
+			path := Slashes(path);
+			if(path->StartsWith("/") | (path->Size() > 1 & path->Get(1) = ':')) {
+				return path;
+			};
+			slash := @path->FindLast('/');
+			if(slash < 0) {
+				return path;
+			};
+			return HubClient->Join(@path->SubString(slash), path);
+		}
+
+		function : Under(root : String, file : String) ~ String {
+			if(root->Size() = 0) {
+				return file;
+			};
+			return "{$root}/{$file}";
+		}
+
+		function : Snapshot(cache : String, repo : String, commit : String) ~ String {
+			return HubClient->Join(HubClient->Join(HubClient->RepoDir(cache, repo), "snapshots"), commit);
+		}
+
+		# on Windows a backslash separates folders too
+		function : Slashes(path : String) ~ String {
+			if(Runtime->GetPlatform()->Has("Windows")) {
+				return path->ReplaceAll("\\", "/");
+			};
+			return path;
+		}
+
+		function : Text(element : JsonElement, name : String) ~ String {
+			if(element = Nil) {
+				return Nil;
+			};
+			value := element->Get(name);
+			if(value = Nil | value->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+			return value->GetString();
+		}
+
+		function : IsProvider(provider : String) ~ Bool {
+			if(provider = Nil | provider->IsEmpty()) {
+				return false;
+			};
+			each(c in provider) {
+				if(<>(c->IsChar() | c->IsDigit() | c = '-' | c = '_')) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		function : Listed(variants : JsonElement) ~ String {
+			listed := "";
+			names := variants->GetNames();
+			each(name in names) {
+				if(listed->Size() > 0) {
+					listed += ", ";
+				};
+				listed += name;
+			};
+			return listed;
+		}
+	}
+
+	# a variant's files as a lock file holds them; not API
+	class : private : LockedFiles {
+		@root : String;
+		@paths : String[];
+		@sizes : Int[];
+		@hashes : String[];
+
+		New(root : String, paths : String[], sizes : Int[], hashes : String[]) {
+			@root := root;
+			@paths := paths;
+			@sizes := sizes;
+			@hashes := hashes;
+		}
+
+		method : public : GetRoot() ~ String { return @root; }
+		method : public : GetPaths() ~ String[] { return @paths; }
+		method : public : GetSizes() ~ Int[] { return @sizes; }
+		method : public : GetHashes() ~ String[] { return @hashes; }
+
+		method : public : ToJson() ~ JsonElement {
+			files := JsonElement->New(JsonElement->JsonType->ARRAY);
+			each(i : @paths) {
+				files->Add(HubManifest->Entry(@paths[i], @sizes[i], @hashes[i]));
+			};
+			variant := JsonElement->New(JsonElement->JsonType->OBJECT);
+			variant->Insert("root", @root);
+			variant->Insert("files", files);
+			return variant;
+		}
+	}
+
+	#~
+	One snapshot in the model cache: a repository at a commit.
+	~#
+	class CachedModel {
+		@repo : String;
+		@commit : String;
+		@folder : String;
+		@bytes : Int;
+		@license : String;
+		@recorded : Bool;
+
+		#~
+		@hidden
+		~#
+		New(repo : String, commit : String, folder : String, bytes : Int, license : String, recorded : Bool) {
+			@repo := repo;
+			@commit := commit;
+			@folder := folder;
+			@bytes := bytes;
+			@license := license;
+			@recorded := recorded;
+		}
+
+		#~
+		The repository.
+		@return owner/name
+		~#
+		method : public : GetRepo() ~ String {
+			return @repo;
+		}
+
+		#~
+		The commit.
+		@return 40 hex digits
+		~#
+		method : public : GetCommit() ~ String {
+			return @commit;
+		}
+
+		#~
+		The snapshot's folder.
+		@return path
+		~#
+		method : public : GetFolder() ~ String {
+			return @folder;
+		}
+
+		#~
+		The size of the snapshot's files, links not counted.
+		@return bytes
+		~#
+		method : public : GetBytes() ~ Int {
+			return @bytes;
+		}
+
+		#~
+		The licence the Hub reported.
+		@return e.g. apache-2.0; empty when none is recorded
+		~#
+		method : public : GetLicense() ~ String {
+			return @license;
+		}
+
+		#~
+		Whether the snapshot's manifest lists every file in it, at its size. Not a check of
+		their content: that is ModelCache->Verify. False for a snapshot an earlier release
+		cached, until it is fetched again.
+		@return true when recorded
+		~#
+		method : public : IsRecorded() ~ Bool {
+			return @recorded;
+		}
+
+		#~
+		Repository, commit, bytes and licence, and "(unverified)" when not recorded.
+		@return text form
+		~#
+		method : public : ToString() ~ String {
+			license := @license->Size() = 0 ? "no licence recorded" : @license;
+			text := "{$@repo} {$@commit} {$@bytes} bytes, {$license}";
+			if(<>@recorded) {
+				text += " (unverified)";
+			};
+			return text;
+		}
+	}
+
+	#~
+	The local model cache, which HubClient and ModelStore fill: what is in it, whether it is
+	still what was downloaded, and removing it.
+
+	Each snapshot has a manifest of its files' sizes and SHA-256, written when they pass
+	their checks. A snapshot cached before there were manifests has none: it is listed as
+	unverified, and is not removed, until it is fetched again or matched against a lock file.
+	Remove deletes only snapshots whose manifest lists all they hold, never from Python's
+	cache, and never through a link.
+
+```
+cache := ModelCache->New();
+each(entry in cache->List()) {
+  entry->ToString()->PrintLine();
+};
+```
+	~#
+	class ModelCache {
+		@hub : HubClient;
+		@error : String;
+
+		#~
+		The cache OBJECK_HUB_CACHE names, by default .objeck/hub in the user's home folder.
+		~#
+		New() {
+			@hub := HubClient->New();
+		}
+
+		#~
+		A cache folder of the caller's.
+		@param cache_dir the folder
+		~#
+		New(cache_dir : String) {
+			@hub := HubClient->New(cache_dir);
+		}
+
+		#~
+		The cache folder.
+		@return path
+		~#
+		method : public : GetCacheDir() ~ String {
+			return @hub->GetCacheDir();
+		}
+
+		#~
+		Why the last Verify or Remove returned false.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		The snapshots in the cache, by repository and commit.
+		@return the snapshots; empty when the cache holds none
+		~#
+		method : public : List() ~ Vector<CachedModel> {
+			found := Vector->New()<CachedModel>;
+			cache := @hub->GetCacheDir();
+			if(<>Directory->Exists(cache)) {
+				return found;
+			};
+
+			folders := Sorted(Directory->List(cache));
+			each(folder in folders) {
+				if(folder->StartsWith("models--")) {
+					repo_dir := HubClient->Join(cache, folder);
+					snapshots := HubClient->Join(repo_dir, "snapshots");
+					if(Directory->Exists(snapshots)) {
+						commits := Sorted(Directory->List(snapshots));
+						each(commit in commits) {
+							snapshot := HubClient->Join(snapshots, commit);
+							if(HubClient->IsCommit(commit) & Directory->Exists(snapshot)) {
+								found->AddBack(Describe(repo_dir, folder, commit));
+							};
+						};
+					};
+				};
+			};
+			return found;
+		}
+
+		#~
+		Hashes a snapshot's files again and compares them with its manifest. Fails for a file
+		that is missing or changed, one the manifest does not list, a folder that is a link, and
+		a snapshot with no manifest or a damaged one. GetError names each.
+		@param repo the repository, e.g. Xenova/bert-base-uncased
+		@param commit the commit, 40 hex digits
+		@return true when the snapshot is what was downloaded
+		~#
+		method : public : Verify(repo : String, commit : String) ~ Bool {
+			@error := Nil;
+			snapshot := Locate(repo, commit);
+			if(snapshot = Nil) {
+				return false;
+			};
+			repo_dir := HubClient->RepoDir(@hub->GetCacheDir(), repo);
+			path := HubManifest->PathOf(repo_dir, commit);
+			if(<>File->Exists(path)) {
+				@error := "unverified: '{$repo}' at {$commit} has no Objeck manifest; fetch it again";
+				return false;
+			};
+			manifest := HubManifest->Read(path);
+			if(manifest = Nil) {
+				@error := "the manifest '{$path}' is damaged; fetch the snapshot again";
+				return false;
+			};
+
+			problems := Vector->New()<String>;
+			listed := Map->New()<String, String>;
+			files := manifest->Get("files");
+			for(i := 0; i < files->Size(); i += 1;) {
+				entry := files->Get(i);
+				file := entry->Get("path")->GetString();
+				listed->Insert(file, file);
+				target := HubClient->Join(snapshot, file);
+				if(<>File->Exists(target)) {
+					problems->AddBack("'{$file}' is missing");
+				}
+				else if(File->Size(target) <> entry->Get("size")->GetInt()) {
+					problems->AddBack("'{$file}' has another size");
+				}
+				else {
+					hash := HubClient->HashOf(target, "sha256");
+					if(hash = Nil | <>hash->Equals(entry->Get("sha256")->GetString()->ToLower())) {
+						problems->AddBack("'{$file}' has another SHA-256");
+					};
+				};
+			};
+
+			present := Vector->New()<String>;
+			links := Vector->New()<String>;
+			Walk(snapshot, "", present, links);
+			each(file in present) {
+				if(<>listed->Has(file)) {
+					problems->AddBack("'{$file}' is not in the manifest");
+				};
+			};
+			each(link in links) {
+				problems->AddBack("'{$link}' is a link to a folder");
+			};
+
+			if(problems->Size() > 0) {
+				text := "'{$repo}' at {$commit}: ";
+				each(i : problems) {
+					if(i > 0) {
+						text += "; ";
+					};
+					text += problems->Get(i);
+				};
+				@error := text;
+				return false;
+			};
+			return true;
+		}
+
+		#~
+		Removes a snapshot: its files, the records of their checks, its manifest and any ref
+		that names it. Refused, with nothing removed, when the snapshot has no manifest or a
+		damaged one; when it holds a file the manifest does not list, or a link to a folder (the
+		reason names them); when a folder of the repository that would be gone through is a
+		link; when the snapshot is also in Python's huggingface_hub cache, under whatever name;
+		and, on Windows, while a file of the snapshot is open. The cache is as it was after a
+		refusal.
+		@param repo the repository, e.g. Xenova/bert-base-uncased
+		@param commit the commit, 40 hex digits
+		@return true when removed
+		~#
+		method : public : Remove(repo : String, commit : String) ~ Bool {
+			@error := Nil;
+			snapshot := Locate(repo, commit);
+			if(snapshot = Nil) {
+				return false;
+			};
+			cache := @hub->GetCacheDir();
+			repo_dir := HubClient->RepoDir(cache, repo);
+			linked := LinkOnTheWay(repo_dir, commit);
+			if(linked <> Nil) {
+				@error := "'{$linked}' is a link to a folder, and nothing is removed through one";
+				return false;
+			};
+			if(<>NotPythons(repo, commit, snapshot)) {
+				return false;
+			};
+			path := HubManifest->PathOf(repo_dir, commit);
+			if(HubManifest->Read(path) = Nil) {
+				@error := "'{$repo}' at {$commit} has no Objeck manifest that can be read, so it is not removed: fetch it again, then remove it";
+				return false;
+			};
+
+			# refs are moved under this lock
+			locks := HubClient->Join(HubClient->RepoDir(HubClient->Join(cache, ".locks"), repo), "resolve");
+			held := HubClient->TakeLock(locks, 60000);
+			if(held = 0) {
+				@error := "cannot take the lock of '{$repo}' in '{$locks}'";
+				return false;
+			};
+			removed := RemoveHeld(repo_dir, repo, commit, snapshot, path);
+			HubClient->DropLock(locks, held);
+			return removed;
+		}
+
+		# Remove, with the repository's lock held. The snapshot is first moved out of the way,
+		# in one step: that fails, with nothing touched, while Windows has a file in it open,
+		# and what is then looked at and deleted is out of the way of any download
+		method : RemoveHeld(repo_dir : String, repo : String, commit : String, snapshot : String, path : String) ~ Bool {
+			process := Runtime->GetProcessId();
+			number := Int->Random(1000000000);
+			aside := HubClient->Join(repo_dir, "removing-{$process}-{$number}");
+			if(<>Directory->Rename(snapshot, aside)) {
+				@error := "'{$repo}' at {$commit} cannot be removed, and nothing was changed: is a model in it still open?";
+				return false;
+			};
+
+			unlisted := Unlisted(aside, path);
+			if(unlisted <> Nil) {
+				@error := "'{$repo}' at {$commit} is not removed, since its manifest does not list all it holds: {$unlisted}. Move those away, or fetch them again with the client so that they are listed";
+				PutBack(aside, snapshot);
+				return false;
+			};
+			# the refs first: no ref is left naming a snapshot that is not there
+			if(<>RemoveRefs(HubClient->Join(repo_dir, "refs"), commit)) {
+				PutBack(aside, snapshot);
+				return false;
+			};
+			Directory->Delete(HubClient->Join(HubClient->Join(repo_dir, "verified"), commit));
+			Directory->Delete(HubClient->Join(HubClient->Join(repo_dir, "verified-linked"), commit));
+			File->Delete(path);
+			Directory->Delete(aside);
+			if(Directory->Exists(aside)) {
+				@error := "'{$repo}' at {$commit} is out of the cache, but not all its files could be deleted: they are in '{$aside}'";
+				return false;
+			};
+			return true;
+		}
+
+		method : PutBack(aside : String, snapshot : String) ~ Nil {
+			if(<>Directory->Rename(aside, snapshot)) {
+				@error += ". Its files are now in '{$aside}'";
+			};
+		}
+
+		# the first folder that removing would go into or through that is a link; Nil when none
+		method : LinkOnTheWay(repo_dir : String, commit : String) ~ String {
+			snapshots := HubClient->Join(repo_dir, "snapshots");
+			verified := HubClient->Join(repo_dir, "verified");
+			linked := HubClient->Join(repo_dir, "verified-linked");
+			folders := [repo_dir, HubClient->Join(repo_dir, "refs"), snapshots, HubClient->Join(snapshots, commit),
+				HubClient->Join(repo_dir, "manifests"), verified, HubClient->Join(verified, commit),
+				linked, HubClient->Join(linked, commit)];
+			each(i : folders) {
+				if(SymbolicLink->Location(folders[i]) <> Nil) {
+					return folders[i];
+				};
+			};
+			return Nil;
+		}
+
+		# false with @error when the snapshot is in Python's cache too, whatever name either
+		# goes by: a file made here is looked for there
+		method : NotPythons(repo : String, commit : String, snapshot : String) ~ Bool {
+			cache := @hub->GetCacheDir();
+			mark := HubClient->TempName(HubClient->Join(snapshot, "x"), "samefolder");
+			if(mark = Nil) {
+				@error := "cannot write in '{$snapshot}', so whether it is Python's cache cannot be told, and it is left";
+				return false;
+			};
+			slash := mark->FindLast('/');
+			leaf := mark->SubString(slash + 1, mark->Size() - slash - 1);
+			pythons := HubClient->Join(HubClient->RepoDir(@hub->GetPythonCacheDir(), repo), "snapshots");
+			pythons := HubClient->Join(HubClient->Join(pythons, commit), leaf);
+			seen := File->Exists(pythons);
+			File->Delete(mark);
+			if(seen) {
+				@error := "'{$cache}' is Python's (huggingface_hub) cache, which Objeck does not remove from";
+				return false;
+			};
+			return true;
+		}
+
+		# what of a snapshot its manifest does not list, a few of them by name; Nil when nothing
+		method : Unlisted(snapshot : String, path : String) ~ String {
+			manifest := HubManifest->Read(path);
+			if(manifest = Nil) {
+				return "the manifest cannot be read";
+			};
+			listed := Map->New()<String, String>;
+			entries := manifest->Get("files");
+			for(i := 0; i < entries->Size(); i += 1;) {
+				name := entries->Get(i)->Get("path")->GetString();
+				listed->Insert(name, name);
+			};
+
+			files := Vector->New()<String>;
+			links := Vector->New()<String>;
+			Walk(snapshot, "", files, links);
+			others := Vector->New()<String>;
+			each(link in links) {
+				others->AddBack("{$link} (a link to a folder)");
+			};
+			each(file in files) {
+				if(<>listed->Has(file)) {
+					others->AddBack(file);
+				};
+			};
+			if(others->Size() = 0) {
+				return Nil;
+			};
+
+			names := "";
+			count := others->Size();
+			for(i := 0; i < count & i < 8; i += 1;) {
+				if(i > 0) {
+					names += ", ";
+				};
+				names += others->Get(i);
+			};
+			if(count > 8) {
+				rest := count - 8;
+				names += " and {$rest} more";
+			};
+			return names;
+		}
+
+		# the folder of a snapshot that is there; Nil with @error
+		method : Locate(repo : String, commit : String) ~ String {
+			if(<>HubClient->ValidRepo(repo)) {
+				@error := "'{$repo}' is not a repository name";
+				return Nil;
+			};
+			if(<>HubClient->IsCommit(commit)) {
+				@error := "'{$commit}' is not a commit of 40 hex digits";
+				return Nil;
+			};
+			snapshots := HubClient->Join(HubClient->RepoDir(@hub->GetCacheDir(), repo), "snapshots");
+			snapshot := HubClient->Join(snapshots, commit);
+			if(<>Directory->Exists(snapshot)) {
+				@error := "'{$repo}' at {$commit} is not in the cache";
+				return Nil;
+			};
+			if(SymbolicLink->Location(snapshots) <> Nil | SymbolicLink->Location(snapshot) <> Nil) {
+				@error := "'{$snapshot}' is reached through a link, and is left alone";
+				return Nil;
+			};
+			return snapshot;
+		}
+
+		method : Describe(repo_dir : String, folder : String, commit : String) ~ CachedModel {
+			snapshot := HubClient->Join(HubClient->Join(repo_dir, "snapshots"), commit);
+			manifest := HubManifest->Read(HubManifest->PathOf(repo_dir, commit));
+
+			# models--owner--name; the manifest says which, should a name hold "--"
+			repo := folder->SubString(8, folder->Size() - 8);
+			dashes := repo->Find("--");
+			if(dashes > 0) {
+				owner := repo->SubString(dashes);
+				name := repo->SubString(dashes + 2, repo->Size() - dashes - 2);
+				repo := "{$owner}/{$name}";
+			};
+
+			license := "";
+			sizes := Map->New()<String, IntRef>;
+			if(manifest <> Nil) {
+				named := manifest->Get("repo");
+				if(named <> Nil & HubClient->ValidRepo(named->GetString())) {
+					if(HubClient->RepoDir(@hub->GetCacheDir(), named->GetString())->Equals(repo_dir)) {
+						repo := named->GetString();
+					};
+				};
+				if(manifest->Has("license")) {
+					license := manifest->Get("license")->GetString();
+				};
+				files := manifest->Get("files");
+				for(i := 0; i < files->Size(); i += 1;) {
+					entry := files->Get(i);
+					sizes->Insert(entry->Get("path")->GetString(), IntRef->New(entry->Get("size")->GetInt()));
+				};
+			};
+
+			present := Vector->New()<String>;
+			links := Vector->New()<String>;
+			Walk(snapshot, "", present, links);
+			bytes := 0;
+			matched := 0;
+			recorded := manifest <> Nil & links->Size() = 0;
+			each(file in present) {
+				target := HubClient->Join(snapshot, file);
+				size := File->Size(target);
+				if(SymbolicLink->Location(target) = Nil) {
+					bytes += size;
+				};
+				listed := sizes->Find(file);
+				if(listed = Nil) {
+					recorded := false;
+				}
+				else if(listed->Get() <> size) {
+					recorded := false;
+				}
+				else {
+					matched += 1;
+				};
+			};
+			if(matched <> sizes->Size()) {
+				recorded := false;
+			};
+
+			return CachedModel->New(repo, commit, snapshot, bytes, license, recorded);
+		}
+
+
+		#~
+		@hidden
+		~#
+		# the files under a folder, by their paths from it, and the links to folders, which are
+		# not followed
+		function : public : Walk(folder : String, prefix : String, files : Vector<String>, links : Vector<String>) ~ Nil {
+			names := Sorted(Directory->List(folder));
+			each(name in names) {
+				path := HubClient->Join(folder, name);
+				rel := prefix->Size() = 0 ? name : "{$prefix}/{$name}";
+				if(Directory->Exists(path)) {
+					if(SymbolicLink->Location(path) <> Nil) {
+						links->AddBack(rel);
+					}
+					else {
+						Walk(path, rel, files, links);
+					};
+				}
+				else {
+					files->AddBack(rel);
+				};
+			};
+		}
+
+		# removes the refs that name a commit; false with @error when one cannot be
+		method : RemoveRefs(folder : String, commit : String) ~ Bool {
+			if(<>Directory->Exists(folder)) {
+				return true;
+			};
+			files := Vector->New()<String>;
+			links := Vector->New()<String>;
+			Walk(folder, "", files, links);
+			gone := Vector->New()<String>;
+			each(file in files) {
+				path := HubClient->Join(folder, file);
+				text := FileReader->ReadFile(path);
+				if(text <> Nil & text->Trim()->Equals(commit)) {
+					if(<>File->Delete(path)) {
+						@error := "cannot remove the ref '{$path}'";
+						# those already removed are written back
+						each(ref in gone) {
+							HubClient->WriteText(ref, commit);
+						};
+						return false;
+					};
+					gone->AddBack(path);
+				};
+			};
+			return true;
+		}
+
+		function : Sorted(names : String[]) ~ Vector<String> {
+			ordered := Map->New()<String, String>;
+			each(i : names) {
+				ordered->Insert(names[i], names[i]);
+			};
+			return ordered->GetKeys()<String>;
+		}
+	}
+}

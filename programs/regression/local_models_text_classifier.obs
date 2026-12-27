@@ -3,7 +3,7 @@
 # TextClassifier: a fine-tuned classifier opened from its model folder, checked against
 # Python.
 #
-# EXTRA_LIBS: models,opencv,onnx,nlp,nlp_onnx
+# EXTRA_LIBS: @local_models
 #
 # data/bert/classifier holds three tiny real classifiers (gen_tiny_classifier.py): real
 # transformers architectures with seeded random weights, saved as save_pretrained saves a
@@ -35,7 +35,7 @@ use API.Models;
 use Collection;
 use System.IO.Filesystem;
 use System.NLP;
-use System.NLP.Onnx;
+use API.LocalModels;
 
 # one line of classifier_expected.txt
 class ExpectedRow {
@@ -50,13 +50,13 @@ class ExpectedRow {
 	}
 }
 
-class NlpOnnxTextClassifier {
+class LocalModelsTextClassifier {
 	@ok : Bool;
 	@texts : String[];
 	@rows : Vector<ExpectedRow>;
 
 	function : Main(args : String[]) ~ Nil {
-		NlpOnnxTextClassifier->New()->Run();
+		LocalModelsTextClassifier->New()->Run();
 	}
 
 	New() {

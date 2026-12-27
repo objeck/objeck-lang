@@ -224,7 +224,7 @@ def cmd_build(args):
               file=sys.stderr)
     if args.with_onnx:
         jobs.append(("onnx_infer", os.path.join(WORKLOADS, "onnx_infer.obs"),
-                     "models,opencv,onnx,nlp,nlp_onnx,json"))
+                     "@local_models"))
     bad = 0
     for name, src, libs in jobs:
         dest = os.path.join(args.build_dir, name + ".obe")

@@ -3636,6 +3636,255 @@
 				}
 			}
 		},
+		"API.LocalModels.BertEmbedder": {
+			"description": "Sentence embeddings from a BERT-family ONNX model: Embed(texts) gives one row of hidden-size numbers per text.\n\nThe model is a Hugging Face export (optimum-cli export onnx, or torch.onnx.export) taking input_ids, and usually attention_mask and token_type_ids, as INT64[batch, sequence], and giving last_hidden_state FP32[batch, sequence, hidden] and, for BERT though not for DistilBERT, pooler_output FP32[batch, hidden]. The model's own signature decides what is sent: an input it does not declare is not built, and the one output the pooling needs is the only one asked for.\n\nWith no session options, the build's default provider runs the model, and the CPU when that provider cannot open it (DirectML needs a display adapter): see IsCpuFallback.\n\nPooling: CLS takes the hidden state of the first token; MEAN averages the hidden states of the real tokens, padding excluded, as sentence-transformers does; POOLER is the model's pooler_output, when it has one.\n\nEvery text is padded to max_len, not to the longest text in its batch, so a text's embedding does not depend on which texts share its batch.\n\nThe encoder is frozen: this computes embeddings, it does not train the model. A classifier trained on them (System.ML's EmbeddingClassifier) is the frozen-encoder alternative to fine-tuning.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Releases the model. Safe to call more than once.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"ClsPool": {
+					"descriptions": ["**CLS pooling: for each row, the vector of the first token.**\n\n```function : ClsPool(hidden:Float[], batch:Int, sequence:Int, dim:Int) ~ Float[,]```\n\n\n\nhidden: Float[]\n\nbatch: Int\n\nsequence: Int\n\ndim: Int\n\nreturn: Float[,]"]
+				},
+				"Embed": {
+					"descriptions": ["**Embeds texts with the configured pooling.**\n\n```method : public : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]", "**Embeds texts with a given pooling.**\n\n```method : public : Embed(texts:String[], pooling:BertEmbedder-&gt;Pooling) ~ Float[,]```\n\n\n\ntexts: String[]\n\npooling: BertEmbedder-&gt;Pooling\n\nreturn: Float[,]", "**Embeds texts with a given pooling and layer strategy.**\n\n```method : public : Embed(texts:String[], pooling:BertEmbedder-&gt;Pooling, layers:BertEmbedder-&gt;Layers) ~ Float[,]```\n\n\n\ntexts: String[]\n\npooling: BertEmbedder-&gt;Pooling\n\nlayers: BertEmbedder-&gt;Layers\n\nreturn: Float[,]\n\n```\nX := embedder->Embed(texts, BertEmbedder->Pooling->MEAN, BertEmbedder->Layers->CONCAT_LAST_4);\nif(X = Nil) {\n  embedder->GetError()->PrintLine();\n};\n```"]
+				},
+				"EmbedEncoded": {
+					"descriptions": ["**Embeds texts already encoded, with the configured pooling: for a caller with its own tokenizer or cached encodings. Every encoding must be max_len long.**\n\n```method : public : EmbedEncoded(encodings:TokenEncoding[]) ~ Float[,]```\n\n\n\nencodings: TokenEncoding[]\n\nreturn: Float[,]", "**Embeds texts already encoded, with a given pooling.**\n\n```method : public : EmbedEncoded(encodings:TokenEncoding[], pooling:BertEmbedder-&gt;Pooling) ~ Float[,]```\n\n\n\nencodings: TokenEncoding[]\n\npooling: BertEmbedder-&gt;Pooling\n\nreturn: Float[,]", "**Embeds texts already encoded, with a given pooling and layer strategy.**\n\n```method : public : EmbedEncoded(encodings:TokenEncoding[], pooling:BertEmbedder-&gt;Pooling, layers:BertEmbedder-&gt;Layers) ~ Float[,]```\n\n\n\nencodings: TokenEncoding[]\n\npooling: BertEmbedder-&gt;Pooling\n\nlayers: BertEmbedder-&gt;Layers\n\nreturn: Float[,]"]
+				},
+				"GetBatchSize": {
+					"descriptions": ["**Texts run through the model at once.**\n\n```method : public : GetBatchSize() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetEmbeddingSize": {
+					"descriptions": ["**The length of each embedding for a layer strategy: the hidden size, or four times it for CONCAT_LAST_4.**\n\n```method : public : GetEmbeddingSize(layers:BertEmbedder-&gt;Layers) ~ Int```\n\n\n\nlayers: BertEmbedder-&gt;Layers\n\nreturn: Int"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the embedder did not open, or why the last Embed returned Nil.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetHiddenSize": {
+					"descriptions": ["**The length of each embedding: the model's hidden size. A model whose hidden axis is symbolic reports it after the first Embed.**\n\n```method : public : GetHiddenSize() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetLayers": {
+					"descriptions": ["**The layer strategy Embed uses.**\n\n```method : public : GetLayers() ~ BertEmbedder-&gt;Layers```\n\n\n\nreturn: BertEmbedder-&gt;Layers"]
+				},
+				"GetMaxLength": {
+					"descriptions": ["**The sequence length every text is truncated and padded to.**\n\n```method : public : GetMaxLength() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetPooling": {
+					"descriptions": ["**The pooling Embed uses.**\n\n```method : public : GetPooling() ~ BertEmbedder-&gt;Pooling```\n\n\n\nreturn: BertEmbedder-&gt;Pooling"]
+				},
+				"GetSession": {
+					"descriptions": ["**The ONNX session, for what this class does not cover.**\n\n```method : public : GetSession() ~ Session```\n\n\n\nreturn: Session"]
+				},
+				"GetTokenizer": {
+					"descriptions": ["**The tokenizer, e.g. to inspect what a text becomes.**\n\n```method : public : GetTokenizer() ~ WordPieceTokenizer```\n\n\n\nreturn: WordPieceTokenizer"]
+				},
+				"HasHiddenLayers": {
+					"descriptions": ["**Whether the model exports its intermediate layers, so SUM_LAST_4 and CONCAT_LAST_4 are available: four or more FP32 outputs named hidden_states.N (or hidden_states_N, hidden_state_N), or one FP32 [layer, batch, sequence, hidden] output named hidden_states. A standard export does not have them; export with output_hidden_states=True and name the outputs so.**\n\n```method : public : HasHiddenLayers() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"HasPooler": {
+					"descriptions": ["**Whether the model has a pooler_output, so POOLER pooling is available.**\n\n```method : public : HasPooler() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsCpuFallback": {
+					"descriptions": ["**Whether the build's default provider failed to open the model and the CPU provider was used instead. Only when no session options were given.**\n\n```method : public : IsCpuFallback() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the model and vocabulary loaded and the model has the inputs and outputs of a BERT-family encoder.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Load": {
+					"descriptions": ["**Opens a model with the vocabulary of an uncased model.**\n\n```function : Load(model_path:String, vocab_path:String, max_len:Int) ~ BertEmbedder```\n\n\n\nmodel_path: String\n\nvocab_path: String\n\nmax_len: Int\n\nreturn: BertEmbedder"]
+				},
+				"MeanPool": {
+					"descriptions": ["**Mean pooling: for each row, the mean of the token vectors whose mask is 1. A row with no real token pools to zeros.**\n\n```function : MeanPool(hidden:Float[], batch:Int, sequence:Int, dim:Int, mask:Int[]) ~ Float[,]```\n\n\n\nhidden: Float[]\n\nbatch: Int\n\nsequence: Int\n\ndim: Int\n\nmask: Int[]\n\nreturn: Float[,]\n\n```\npooled := BertEmbedder->MeanPool(values, 2, 128, 768, mask);\n```"]
+				},
+				"New": {
+					"descriptions": ["**Opens a model with the vocabulary of an uncased model: lowercase, strip accents.**\n\n```New(model_path:String, vocab_path:String, max_len:Int)```\n\n\n\nmodel_path: String\n\nvocab_path: String\n\nmax_len: Int", "**Opens a model with a tokenizer configured by the caller, and session options.**\n\n```New(model_path:String, tokenizer:WordPieceTokenizer, max_len:Int, config:Map&lt;String,String&gt;)```\n\n\n\nmodel_path: String\n\ntokenizer: WordPieceTokenizer\n\nmax_len: Int\n\nconfig: Map&lt;String,String&gt;"]
+				},
+				"PoolLayers": {
+					"descriptions": ["**Pools stacked hidden layers and combines them: for each of the layers, CLS or MEAN pooling as in ClsPool and MeanPool, then, for SUM_LAST_4, the element-wise sum of the layers' vectors (dim columns) or, for CONCAT_LAST_4, the layers' vectors one after another (layers x dim columns, the first layer first). LAST uses the final layer alone.**\n\n```function : PoolLayers(stacked:Float[], layer_count:Int, batch:Int, sequence:Int, dim:Int, mask:Int[], pooling:BertEmbedder-&gt;Pooling, layers:BertEmbedder-&gt;Layers) ~ Float[,]```\n\n\n\nstacked: Float[]\n\nlayer_count: Int\n\nbatch: Int\n\nsequence: Int\n\ndim: Int\n\nmask: Int[]\n\npooling: BertEmbedder-&gt;Pooling\n\nlayers: BertEmbedder-&gt;Layers\n\nreturn: Float[,]\n\n```\nX := BertEmbedder->PoolLayers(stacked, 4, 2, 128, 768, mask, BertEmbedder->Pooling->MEAN, BertEmbedder->Layers->SUM_LAST_4);\n```"]
+				},
+				"SetBatchSize": {
+					"descriptions": ["**Sets how many texts run through the model at once. Larger batches are faster per text and hold more memory: a batch's hidden states are batch x max_len x hidden numbers. A model with a fixed batch axis caps it.**\n\n```method : public : SetBatchSize(batch_size:Int) ~ Nil```\n\n\n\nbatch_size: Int\n\nreturn: Nil"]
+				},
+				"SetLayers": {
+					"descriptions": ["**Sets the layer strategy Embed uses; LAST by default. SUM_LAST_4 and CONCAT_LAST_4 need HasHiddenLayers; without it Embed returns Nil with a reason.**\n\n```method : public : SetLayers(layers:BertEmbedder-&gt;Layers) ~ Nil```\n\n\n\nlayers: BertEmbedder-&gt;Layers\n\nreturn: Nil"]
+				},
+				"SetPooling": {
+					"descriptions": ["**Sets the pooling Embed uses; CLS by default.**\n\n```method : public : SetPooling(pooling:BertEmbedder-&gt;Pooling) ~ Nil```\n\n\n\npooling: BertEmbedder-&gt;Pooling\n\nreturn: Nil"]
+				}
+			}
+		},
+		"API.LocalModels.CachedModel": {
+			"description": "One snapshot in the model cache: a repository at a commit.",
+			"functions": {
+				"GetBytes": {
+					"descriptions": ["**The size of the snapshot's files, links not counted.**\n\n```method : public : GetBytes() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetCommit": {
+					"descriptions": ["**The commit.**\n\n```method : public : GetCommit() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetFolder": {
+					"descriptions": ["**The snapshot's folder.**\n\n```method : public : GetFolder() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLicense": {
+					"descriptions": ["**The licence the Hub reported.**\n\n```method : public : GetLicense() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetRepo": {
+					"descriptions": ["**The repository.**\n\n```method : public : GetRepo() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsRecorded": {
+					"descriptions": ["**Whether the snapshot's manifest lists every file in it, at its size. Not a check of their content: that is ModelCache->Verify. False for a snapshot an earlier release cached, until it is fetched again.**\n\n```method : public : IsRecorded() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"ToString": {
+					"descriptions": ["**Repository, commit, bytes and licence, and \"(unverified)\" when not recorded.**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				}
+			}
+		},
+		"API.LocalModels.ModelCache": {
+			"description": "The local model cache, which HubClient and ModelStore fill: what is in it, whether it is still what was downloaded, and removing it.\n\nEach snapshot has a manifest of its files' sizes and SHA-256, written when they pass their checks. A snapshot cached before there were manifests has none: it is listed as unverified, and is not removed, until it is fetched again or matched against a lock file. Remove deletes only snapshots whose manifest lists all they hold, never from Python's cache, and never through a link.",
+			"functions": {
+				"GetCacheDir": {
+					"descriptions": ["**The cache folder.**\n\n```method : public : GetCacheDir() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the last Verify or Remove returned false.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"List": {
+					"descriptions": ["**The snapshots in the cache, by repository and commit.**\n\n```method : public : List() ~ Vector&lt;CachedModel&gt;```\n\n\n\nreturn: Vector&lt;CachedModel&gt;"]
+				},
+				"New": {
+					"descriptions": ["**The cache OBJECK_HUB_CACHE names, by default .objeck/hub in the user's home folder.**\n\n```New()```\n\n", "**A cache folder of the caller's.**\n\n```New(cache_dir:String)```\n\n\n\ncache_dir: String"]
+				},
+				"Remove": {
+					"descriptions": ["**Removes a snapshot: its files, the records of their checks, its manifest and any ref that names it. Refused, with nothing removed, when the snapshot has no manifest or a damaged one; when it holds a file the manifest does not list, or a link to a folder (the reason names them); when a folder of the repository that would be gone through is a link; when the snapshot is also in Python's huggingface_hub cache, under whatever name; and, on Windows, while a file of the snapshot is open. The cache is as it was after a refusal.**\n\n```method : public : Remove(repo:String, commit:String) ~ Bool```\n\n\n\nrepo: String\n\ncommit: String\n\nreturn: Bool"]
+				},
+				"Verify": {
+					"descriptions": ["**Hashes a snapshot's files again and compares them with its manifest. Fails for a file that is missing or changed, one the manifest does not list, a folder that is a link, and a snapshot with no manifest or a damaged one. GetError names each.**\n\n```method : public : Verify(repo:String, commit:String) ~ Bool```\n\n\n\nrepo: String\n\ncommit: String\n\nreturn: Bool"]
+				}
+			}
+		},
+		"API.LocalModels.ModelStore": {
+			"description": "A project's models, pinned in a lock file. A lock file is committed to the project and holds what was asked for and what it resolved to; no model bytes go in the repository.",
+			"functions": {
+				"Add": {
+					"descriptions": ["**Locks a model at \"main\", as the cpu variant, from files at the root of its repository. See Add(name, repo, revision, provider, root, files).**\n\n```method : public : Add(name:String, repo:String, files:String[]) ~ String```\n\n\n\nname: String\n\nrepo: String\n\nfiles: String[]\n\nreturn: String", "**Resolves a revision, downloads a model's files and locks them: the commit, the licence, and each file's size and SHA-256. A second provider's variant of a model already locked is taken at the locked commit. A variant already locked is left alone: Update moves it, or delete it from the lock file to lock it anew. A second variant is refused when its model.onnx or tokenizer.json would be read in place of the first's, or the other way round: give each its own root. Needs the Hub.**\n\n```method : public : Add(name:String, repo:String, revision:String, provider:String, root:String, files:String[]) ~ String```\n\n\n\nname: String\n\nrepo: String\n\nrevision: String\n\nprovider: String\n\nroot: String\n\nfiles: String[]\n\nreturn: String\n\n```\nstore := ModelStore->New(\"models.lock.json\");\nfolder := store->Add(\"chat\", \"microsoft/Phi-3-mini-4k-instruct-onnx\", \"main\", \"cpu\",\n  \"cpu_and_mobile/cpu-int4-rtn-block-32\", [\"model.onnx\", \"model.onnx.data\", \"tokenizer.json\"]);\n```"]
+				},
+				"Fetch": {
+					"descriptions": ["**The folder of a locked model's cpu variant; see Fetch(name, provider).**\n\n```method : public : Fetch(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String", "**The folder of a locked model, ready to open. For a hub model the variant for the provider is taken, else the cpu one (see GetVariant). Every locked file is checked against its size and SHA-256. A cache that holds them all is used without a request; otherwise, unless offline, they are downloaded at the locked commit. A file that differs from the lock file fails the call, and a download that differs is not kept and replaces nothing.\n\nThe folder may hold other variants of the model. The call fails, naming the file, when it holds a graph (.onnx, .ort, or weights such as .onnx.data), a config.json, tokenizer.json, vocab.txt or tokenizer_config.json that the lock file does not hold as it is, when another variant's model.onnx or tokenizer.json would be read in place of this one's, or when it is, or has in it, a link to a folder. A local folder is returned as the lock file names it, unchecked.**\n\n```method : public : Fetch(name:String, provider:String) ~ String```\n\n\n\nname: String\n\nprovider: String\n\nreturn: String"]
+				},
+				"GetCommit": {
+					"descriptions": ["**The commit a model is locked at.**\n\n```method : public : GetCommit(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
+				},
+				"GetDescription": {
+					"descriptions": ["**The description file of the model the last Fetch gave, when its entry names one.**\n\n```method : public : GetDescription() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLicense": {
+					"descriptions": ["**The licence recorded for a model.**\n\n```method : public : GetLicense(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
+				},
+				"GetNames": {
+					"descriptions": ["**The names of the lock file's models.**\n\n```method : public : GetNames() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetVariant": {
+					"descriptions": ["**The variant the last Fetch or Add used.**\n\n```method : public : GetVariant() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the lock file can be read: it is absent, or whole and of a known version. A damaged one is refused by every call and is never written over.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**A store over a lock file, with a Hub client set up from the environment. A file that is not there is an empty store: Add creates it.**\n\n```New(path:String)```\n\n\n\npath: String", "**A store over a lock file, with a Hub client of the caller's: another cache folder, a mirror, a token or offline mode.**\n\n```New(path:String, hub:HubClient)```\n\n\n\npath: String\n\nhub: HubClient"]
+				},
+				"Update": {
+					"descriptions": ["**Moves a model to the commit its revision is at now: every variant is downloaded and locked again, with the new commit and licence. All or nothing: when any file cannot be had, the lock file is left as it was. When the revision has not moved, nothing is written. This is the only call that moves a commit. The new commit's folder is held to what Fetch holds one to. Needs the Hub.**\n\n```method : public : Update(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
+				}
+			}
+		},
+		"API.LocalModels.Prediction": {
+			"description": "One text's classification: the top label, its score, and every label's score in label order.",
+			"functions": {
+				"GetIndex": {
+					"descriptions": ["**The top label's index.**\n\n```method : public : GetIndex() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetLabel": {
+					"descriptions": ["**The top label, from the model's id2label.**\n\n```method : public : GetLabel() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetScore": {
+					"descriptions": ["**The top label's score: a probability under SOFTMAX or SIGMOID, the raw logit under NONE.**\n\n```method : public : GetScore() ~ Float```\n\n\n\nreturn: Float"]
+				},
+				"GetScores": {
+					"descriptions": ["**Every label's score, in label order.**\n\n```method : public : GetScores() ~ Float[]```\n\n\n\nreturn: Float[]"]
+				},
+				"IsTruncated": {
+					"descriptions": ["**Whether the text was longer than the model's maximum length and was cut to fit.**\n\n```method : public : IsTruncated() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, for a classifier of the program's own.**\n\n```New(top_label:String, index:Int, score:Float, scores:Float[], truncated:Bool)```\n\n\n\ntop_label: String\n\nindex: Int\n\nscore: Float\n\nscores: Float[]\n\ntruncated: Bool"]
+				},
+				"ToString": {
+					"descriptions": ["**The label and its score, e.g. \"POSITIVE 0.9998\".**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				}
+			}
+		},
+		"API.LocalModels.TextClassifier": {
+			"description": "Text classification with a fine-tuned BERT-family model, as Python's pipeline(\"text-classification\"): a sentiment model, a topic classifier, a malware classifier fine-tuned on Colab.\n\nThe model is a Hugging Face model folder (what save_pretrained writes, with an ONNX export beside it), or a Hub repository's files downloaded as they are:\n\n- the model: model.onnx, else onnx/model.onnx; or the file the \"model\" option names, relative to the folder;\n- the tokenizer: tokenizer.json (WordPiece), else vocab.txt with tokenizer_config.json's do_lower_case (true when absent, as BertTokenizer defaults);\n- the labels: config.json's id2label, else LABEL_0, LABEL_1, ...\n\nThe model's own signature decides what is sent: input_ids always, attention_mask and token_type_ids only when declared (DistilBERT and RoBERTa exports have no token_type_ids). The output is logits FP32[batch, labels].\n\nScores follow transformers: SIGMOID when config.json's problem_type is multi_label_classification or there is one label, else SOFTMAX. SetFunction overrides it.\n\nTexts longer than the maximum length are truncated, and the Prediction says so. The maximum length is the smallest of 512, the model's max_position_embeddings and the tokenizer's model_max_length, or the model's fixed sequence axis. Each batch is padded to its longest text. With an fp32 model a text's scores do not depend on which texts share its batch. With a dynamically quantized one (model_quantized.onnx, model_int8.onnx) they do, slightly: activations are quantized with a scale taken from the whole batch. SetBatchSize(1) gives what Python's pipeline gives one text at a time.\n\nWith no session options, the build's default provider runs the model, and the CPU when that provider cannot open it: see IsCpuFallback. Any option other than \"model\" is a session option, e.g. \"ep\" to \"cpu\".",
+			"functions": {
+				"Classify": {
+					"descriptions": ["**Classifies one text.**\n\n```method : public : Classify(text:String) ~ Prediction```\n\n\n\ntext: String\n\nreturn: Prediction", "**Classifies texts.**\n\n```method : public : Classify(texts:String[]) ~ Prediction[]```\n\n\n\ntexts: String[]\n\nreturn: Prediction[]"]
+				},
+				"Close": {
+					"descriptions": ["**Releases the model. Safe to call more than once.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetBatchSize": {
+					"descriptions": ["**Texts run through the model at once.**\n\n```method : public : GetBatchSize() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the classifier did not open, or why the last call returned Nil.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetFunction": {
+					"descriptions": ["**How logits become scores.**\n\n```method : public : GetFunction() ~ TextClassifier-&gt;Function```\n\n\n\nreturn: TextClassifier-&gt;Function"]
+				},
+				"GetLabels": {
+					"descriptions": ["**The labels, in the order of the model's logits.**\n\n```method : public : GetLabels() ~ String[]```\n\n\n\nreturn: String[]"]
+				},
+				"GetMaxLength": {
+					"descriptions": ["**The length, in tokens, a text is truncated to, [CLS] and [SEP] included.**\n\n```method : public : GetMaxLength() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetModelPath": {
+					"descriptions": ["**The ONNX file that was opened.**\n\n```method : public : GetModelPath() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSession": {
+					"descriptions": ["**The ONNX session, for what this class does not cover.**\n\n```method : public : GetSession() ~ Session```\n\n\n\nreturn: Session"]
+				},
+				"GetTokenizer": {
+					"descriptions": ["**The tokenizer, e.g. to inspect what a text becomes.**\n\n```method : public : GetTokenizer() ~ WordPieceTokenizer```\n\n\n\nreturn: WordPieceTokenizer"]
+				},
+				"IsCpuFallback": {
+					"descriptions": ["**Whether the build's default provider failed to open or to run the model and the CPU provider was used instead. Only when no session options were given.**\n\n```method : public : IsCpuFallback() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the model, tokenizer and labels loaded.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Logits": {
+					"descriptions": ["**The raw logits for each text.**\n\n```method : public : Logits(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
+				},
+				"New": {
+					"descriptions": ["**Opens a model folder.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens a model folder with options: \"model\" for the ONNX file inside the folder (e.g. onnx/model_quantized.onnx); anything else is a session option, e.g. \"ep\" to \"cpu\".**\n\n```New(folder:String, options:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\noptions: Map&lt;String,String&gt;"]
+				},
+				"Scores": {
+					"descriptions": ["**Every label's score for each text, with the configured function.**\n\n```method : public : Scores(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
+				},
+				"SetBatchSize": {
+					"descriptions": ["**Sets how many texts run through the model at once. A model with a fixed batch axis caps it. With a dynamically quantized model, 1 reproduces one-at-a-time results.**\n\n```method : public : SetBatchSize(batch_size:Int) ~ Nil```\n\n\n\nbatch_size: Int\n\nreturn: Nil"]
+				},
+				"SetFunction": {
+					"descriptions": ["**Sets how logits become scores, overriding what config.json implies.**\n\n```method : public : SetFunction(scoring:TextClassifier-&gt;Function) ~ Nil```\n\n\n\nscoring: TextClassifier-&gt;Function\n\nreturn: Nil"]
+				},
+				"SetMaxLength": {
+					"descriptions": ["**Sets the length, in tokens, a text is truncated to, e.g. the MAX_SEQ_LENGTH a model was fine-tuned with. A model with a fixed sequence axis keeps its own.**\n\n```method : public : SetMaxLength(max_len:Int) ~ Bool```\n\n\n\nmax_len: Int\n\nreturn: Bool"]
+				}
+			}
+		},
 		"API.MCP.McpAgentTools": {
 			"description": "Hands MCP tools to an agent: FromSpec for a declared function, FromClient and AddAll for the tools of a server",
 			"functions": {
@@ -18419,7 +18668,7 @@
 			}
 		},
 		"System.AI.Hub.HubClient": {
-			"description": "Downloads files of a Hugging Face model repository into a local cache and gives back their paths: a snapshot folder that TextClassifier and the other pipelines open as they open any model folder.\n\nEach call asks the Hub API which commit the revision (\"main\" unless named) is at, and downloads from that commit, so every file of a snapshot comes from the same commit. A downloaded file is checked before it is kept: SHA-256 for a large (LFS) file, the git blob hash for a small one, and the size for both; a file that does not match is deleted and the call fails. A file the Hub gives no hash for is not taken: the call fails and names it. A large file has to come with its own SHA-256: the blob id beside it is that of its pointer. A cached file that is rejected is not deleted; if the cache cannot record the rejection, offline use cannot tell. Downloads stream to disk, so a file's size is limited only by the disk. The revision's ref moves only after every file asked for is in the cache and, looked at again right before the write as offline use does, would be taken, so an update that fails leaves offline use on the commit it had. A file that changes during the call fails it.\n\nA ref is written only under a lock that holds across processes, one for a repository: the files of .locks/models--org--name/resolve in the cache. A ref that names another commit is moved only when the Hub, asked again under the lock, still names the one downloaded, so a call that finishes late does not move it back; if it does not, or cannot be asked, the ref is left and the call still succeeds. A lock is taken over at once when the process that holds it has ended (on this machine and system). A holder of this machine and system that is still running is never taken over, however old its lock; a program that could not release its own (no room for the file) releases it on its next call for that repository, and others wait until then or until it ends. A lock whose owner cannot be checked, because it is another machine's or system's or cannot be read, is taken over when it is over ten minutes old. A call waits a minute for a lock that is held (SetLockWait). When the lock cannot be taken, or cannot be made because the cache is not writable, the call fails and says so, naming the lock file of a holder; the ref is never written without it. A call that leaves the ref as it is needs no lock.\n\nWhat the lock does not cover: a holder that cannot be checked and stalls for over ten minutes while writing can still put its commit over a newer one; machines or containers with the same host name that share a cache are taken for one; a process that has ended looks to be running if its id has been given to another, until the named file is deleted; on Linux, where /proc cannot be read, a process that has ended and has not been collected by its parent looks to be running; and Python's huggingface_hub does not take this lock.\n\nA file already in the cache is not downloaded again, and is not hashed again while it looks as it did when it was checked. Each check is recorded beside the snapshots, in verified/commit/: the file's size, its modification time, the hash it matched and when it was read. The record is enough while the size and time are the same and the file was read at least two seconds after that time (file times have whole seconds, so an earlier read cannot rule out a later change within the same second). Otherwise the file is hashed again: so once more after a download, and on every call when its time cannot be read. A file whose size differs, or that no longer matches, is not served: online it is downloaded again, and replaced only when the new one is whole; offline the call fails and names it. A change that keeps both the size and the time is not noticed.\n\nA file with no record is not trusted offline, unless it is a symbolic link to a blob named by its hash, as Python's huggingface_hub makes them where the system allows links: the content is checked against that name. Offline, a link is taken only when it is written as huggingface_hub writes it, a relative path into the repository's own blobs folder, and nothing on that way is itself a link or a junction. A file an earlier release cached is hashed where it is on the next online call, against the Hub's hash, and not downloaded again if it matches. Where huggingface_hub keeps plain files instead (Windows without developer mode), an online call downloads into this cache.\n\nThe cache, by environment:\n\n- OBJECK_HUB_CACHE: the cache folder; default .objeck/hub in the user's home folder. The layout is the one Python's huggingface_hub uses -- models--org--name/refs/main holds the commit, models--org--name/snapshots/commit/ the files -- with real files, not symbolic links;\n- OBJECK_HUB_OFFLINE or HF_HUB_OFFLINE set to 1: no network at all; revisions resolve through the cache's refs. Offline, and when the Hub cannot be reached, a file the cache does not hold is looked for in Python's cache (HF_HUB_CACHE, else HF_HOME/hub, else .cache/huggingface/hub in the home folder), which is read and never written (the records of its checks are kept in this cache);\n- OBJECK_HUB_TOKEN or HF_TOKEN: a token for gated and private repositories. It is sent to the Hub only: a redirect to another origin, such as the Hub's file CDN, drops it. It follows the rule the AI libraries have for API keys (Web.HTTP.KeyGuard): it is not sent while certificates are not checked, nor over http, where it would travel unencrypted, unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, which says that is intended (testing against a local server, never a real token);\n- HF_ENDPOINT: another Hub, e.g. a mirror; default https://huggingface.co.",
+			"description": "Downloads files of a Hugging Face model repository into a local cache and gives back their paths: a snapshot folder that TextClassifier and the other pipelines open as they open any model folder. To pin a project's models, and to list, verify or remove what is cached, see ModelStore and ModelCache in the library local_models.\n\nEach call asks the Hub API which commit the revision (\"main\" unless named) is at, and downloads from that commit, so every file of a snapshot comes from the same commit. A downloaded file is checked before it is kept: SHA-256 for a large (LFS) file, the git blob hash for a small one, and the size for both; a file that does not match is deleted and the call fails. A file the Hub gives no hash for is not taken: the call fails and names it. A large file has to come with its own SHA-256: the blob id beside it is that of its pointer. A cached file that is rejected is not deleted; if the cache cannot record the rejection, offline use cannot tell. Downloads stream to disk, so a file's size is limited only by the disk. The revision's ref moves only after every file asked for is in the cache and, looked at again right before the write as offline use does, would be taken, so an update that fails leaves offline use on the commit it had. A file that changes during the call fails it.\n\nA ref is written only under a lock that holds across processes, one for a repository: the files of .locks/models--org--name/resolve in the cache. A ref that names another commit is moved only when the Hub, asked again under the lock, still names the one downloaded, so a call that finishes late does not move it back; if it does not, or cannot be asked, the ref is left and the call still succeeds. A lock is taken over at once when the process that holds it has ended (on this machine and system). A holder of this machine and system that is still running is never taken over, however old its lock; a program that could not release its own (no room for the file) releases it on its next call for that repository, and others wait until then or until it ends. A lock whose owner cannot be checked, because it is another machine's or system's or cannot be read, is taken over when it is over ten minutes old. A call waits a minute for a lock that is held (SetLockWait). When the lock cannot be taken, or cannot be made because the cache is not writable, the call fails and says so, naming the lock file of a holder; the ref is never written without it. A call that leaves the ref as it is needs no lock.\n\nWhat the lock does not cover: a holder that cannot be checked and stalls for over ten minutes while writing can still put its commit over a newer one; machines or containers with the same host name that share a cache are taken for one; a process that has ended looks to be running if its id has been given to another, until the named file is deleted; on Linux, where /proc cannot be read, a process that has ended and has not been collected by its parent looks to be running; and Python's huggingface_hub does not take this lock.\n\nA call that asked the Hub also writes a manifest beside the snapshots, in manifests/commit.json: the licence the Hub reports, and the path, size and SHA-256 of every file fetched or checked. ModelCache reads it. A cache that cannot be written has none.\n\nA file already in the cache is not downloaded again, and is not hashed again while it looks as it did when it was checked. Each check is recorded beside the snapshots, in verified/commit/: the file's size, its modification time, the hash it matched and when it was read. The record is enough while the size and time are the same and the file was read at least two seconds after that time (file times have whole seconds, so an earlier read cannot rule out a later change within the same second). Otherwise the file is hashed again: so once more after a download, and on every call when its time cannot be read. A file whose size differs, or that no longer matches, is not served: online it is downloaded again, and replaced only when the new one is whole; offline the call fails and names it. A change that keeps both the size and the time is not noticed.\n\nA file with no record is not trusted offline, unless it is a symbolic link to a blob named by its hash, as Python's huggingface_hub makes them where the system allows links: the content is checked against that name. Offline, a link is taken only when it is written as huggingface_hub writes it, a relative path into the repository's own blobs folder, and nothing on that way is itself a link or a junction. A file an earlier release cached is hashed where it is on the next online call, against the Hub's hash, and not downloaded again if it matches. Where huggingface_hub keeps plain files instead (Windows without developer mode), an online call downloads into this cache.\n\nThe cache, by environment:\n\n- OBJECK_HUB_CACHE: the cache folder; default .objeck/hub in the user's home folder. The layout is the one Python's huggingface_hub uses -- models--org--name/refs/main holds the commit, models--org--name/snapshots/commit/ the files -- with real files, not symbolic links;\n- OBJECK_HUB_OFFLINE or HF_HUB_OFFLINE set to 1: no network at all; revisions resolve through the cache's refs. Offline, and when the Hub cannot be reached, a file the cache does not hold is looked for in Python's cache (HF_HUB_CACHE, else HF_HOME/hub, else .cache/huggingface/hub in the home folder), which is read and never written (the records of its checks are kept in this cache);\n- OBJECK_HUB_TOKEN or HF_TOKEN: a token for gated and private repositories. It is sent to the Hub only: a redirect to another origin, such as the Hub's file CDN, drops it. It follows the rule the AI libraries have for API keys (Web.HTTP.KeyGuard): it is not sent while certificates are not checked, nor over http, where it would travel unencrypted, unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, which says that is intended (testing against a local server, never a real token);\n- HF_ENDPOINT: another Hub, e.g. a mirror; default https://huggingface.co.",
 			"functions": {
 				"Download": {
 					"descriptions": ["**Downloads one file of a repository at \"main\".**\n\n```method : public : Download(repo:String, file:String) ~ String```\n\n\n\nrepo: String\n\nfile: String\n\nreturn: String", "**Downloads one file of a repository at a revision.**\n\n```method : public : Download(repo:String, file:String, revision:String) ~ String```\n\n\n\nrepo: String\n\nfile: String\n\nrevision: String\n\nreturn: String"]
@@ -18438,6 +18687,15 @@
 				},
 				"GetError": {
 					"descriptions": ["**Why the last call returned Nil.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetLicense": {
+					"descriptions": ["**The licence the Hub reported in the last Snapshot or Download. It is recorded and shown, not enforced.**\n\n```method : public : GetLicense() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetPythonCacheDir": {
+					"descriptions": ["**The folder of Python's huggingface_hub cache, which is read when this one lacks a file and is never written: HF_HUB_CACHE, else HF_HOME/hub, else .cache/huggingface/hub in the home folder.**\n\n```method : public : GetPythonCacheDir() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsFromCache": {
+					"descriptions": ["**Whether the last Snapshot or Download was answered by the cache alone, offline or because the Hub could not be reached.**\n\n```method : public : IsFromCache() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"IsOffline": {
 					"descriptions": ["**Whether the client works from the cache alone.**\n\n```method : public : IsOffline() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -23894,7 +24152,7 @@
 			}
 		},
 		"System.ML.Rag.RagBertEmbedder": {
-			"description": "Embeds text with a BERT-family ONNX model (System.NLP.Onnx.BertEmbedder). The model stays open and owned by the caller: close it with its own Close(). Not thread-safe.",
+			"description": "Embeds text with a BERT-family ONNX model (API.LocalModels.BertEmbedder). The model stays open and owned by the caller: close it with its own Close(). Not thread-safe.",
 			"functions": {
 				"Embed": {
 					"descriptions": ["**Embeds texts with the embedder's pooling.**\n\n```method : public : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
@@ -23906,7 +24164,7 @@
 					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"New": {
-					"descriptions": ["**Wraps an opened embedder.**\n\n```New(bert:System.NLP.Onnx.BertEmbedder)```\n\n\n\nbert: System.NLP.Onnx.BertEmbedder"]
+					"descriptions": ["**Wraps an opened embedder.**\n\n```New(bert:API.LocalModels.BertEmbedder)```\n\n\n\nbert: API.LocalModels.BertEmbedder"]
 				}
 			}
 		},
@@ -25721,7 +25979,7 @@
 			}
 		},
 		"System.NLP.BpeTokenizer": {
-			"description": "Byte-level BPE, the tokenizer of RoBERTa, DistilRoBERTa and GPT-2, as Hugging Face's tokenizers library runs it: the GPT-2 split of the text into words, numbers, punctuation runs and whitespace; each piece's UTF-8 bytes as characters; the merges applied lowest rank first; then RoBERTa's specials, <s> text </s> or <s> a </s></s> b </s>.\n\nEvery encoding records each token's character offsets in the text (GetOffsets), with the leading space a token carries trimmed off when trim_offsets is set, as RoBERTa's are. Special tokens the vocabulary lists, such as <mask>, are matched in the text before it is split; one marked lstrip takes the whitespace before it.\n\nUsually built from a model's tokenizer.json by System.NLP.Onnx; the constructor takes the vocabulary and merges themselves.",
+			"description": "Byte-level BPE, the tokenizer of RoBERTa, DistilRoBERTa and GPT-2, as Hugging Face's tokenizers library runs it: the GPT-2 split of the text into words, numbers, punctuation runs and whitespace; each piece's UTF-8 bytes as characters; the merges applied lowest rank first; then RoBERTa's specials, <s> text </s> or <s> a </s></s> b </s>.\n\nEvery encoding records each token's character offsets in the text (GetOffsets), with the leading space a token carries trimmed off when trim_offsets is set, as RoBERTa's are. Special tokens the vocabulary lists, such as <mask>, are matched in the text before it is split; one marked lstrip takes the whitespace before it.\n\nUsually built from a model's tokenizer.json by API.LocalModels; the constructor takes the vocabulary and merges themselves.",
 			"functions": {
 				"AddSpecialToken": {
 					"descriptions": ["**Adds a special token matched in the text before it is split, e.g. <mask>; the specials SetSpecialTokens names are matched already. Adding one again replaces its rules.**\n\n```method : public : AddSpecialToken(content:String, lstrip:Bool, rstrip:Bool) ~ Bool```\n\n\n\ncontent: String\n\nlstrip: Bool\n\nrstrip: Bool\n\nreturn: Bool"]
@@ -25875,7 +26133,7 @@
 			}
 		},
 		"System.NLP.SubwordTokenizer": {
-			"description": "A tokenizer that turns text into a model's input: WordPieceTokenizer (BERT, DistilBERT, MiniLM) and BpeTokenizer (RoBERTa, GPT-2). The task classes of System.NLP.Onnx take either.",
+			"description": "A tokenizer that turns text into a model's input: WordPieceTokenizer (BERT, DistilBERT, MiniLM) and BpeTokenizer (RoBERTa, GPT-2). The task classes of API.LocalModels take either.",
 			"functions": {
 				"Encode": {
 					"descriptions": ["**Encodes one text, truncated and padded to max_len, special tokens included.**\n\n```method : public : virutal : Encode(text:String, max_len:Int) ~ TokenEncoding```\n\n\n\ntext: String\n\nmax_len: Int\n\nreturn: TokenEncoding"]
@@ -26160,168 +26418,6 @@
 				},
 				"TokenizeToIds": {
 					"descriptions": ["**Splits text into WordPiece token ids, without [CLS], [SEP] or padding.**\n\n```method : public : TokenizeToIds(text:String) ~ Int[]```\n\n\n\ntext: String\n\nreturn: Int[]"]
-				}
-			}
-		},
-		"System.NLP.Onnx.BertEmbedder": {
-			"description": "Sentence embeddings from a BERT-family ONNX model: Embed(texts) gives one row of hidden-size numbers per text.\n\nThe model is a Hugging Face export (optimum-cli export onnx, or torch.onnx.export) taking input_ids, and usually attention_mask and token_type_ids, as INT64[batch, sequence], and giving last_hidden_state FP32[batch, sequence, hidden] and, for BERT though not for DistilBERT, pooler_output FP32[batch, hidden]. The model's own signature decides what is sent: an input it does not declare is not built, and the one output the pooling needs is the only one asked for.\n\nWith no session options, the build's default provider runs the model, and the CPU when that provider cannot open it (DirectML needs a display adapter): see IsCpuFallback.\n\nPooling: CLS takes the hidden state of the first token; MEAN averages the hidden states of the real tokens, padding excluded, as sentence-transformers does; POOLER is the model's pooler_output, when it has one.\n\nEvery text is padded to max_len, not to the longest text in its batch, so a text's embedding does not depend on which texts share its batch.\n\nThe encoder is frozen: this computes embeddings, it does not train the model. A classifier trained on them (System.ML's EmbeddingClassifier) is the frozen-encoder alternative to fine-tuning.",
-			"functions": {
-				"Close": {
-					"descriptions": ["**Releases the model. Safe to call more than once.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
-				},
-				"ClsPool": {
-					"descriptions": ["**CLS pooling: for each row, the vector of the first token.**\n\n```function : ClsPool(hidden:Float[], batch:Int, sequence:Int, dim:Int) ~ Float[,]```\n\n\n\nhidden: Float[]\n\nbatch: Int\n\nsequence: Int\n\ndim: Int\n\nreturn: Float[,]"]
-				},
-				"Embed": {
-					"descriptions": ["**Embeds texts with the configured pooling.**\n\n```method : public : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]", "**Embeds texts with a given pooling.**\n\n```method : public : Embed(texts:String[], pooling:BertEmbedder-&gt;Pooling) ~ Float[,]```\n\n\n\ntexts: String[]\n\npooling: BertEmbedder-&gt;Pooling\n\nreturn: Float[,]", "**Embeds texts with a given pooling and layer strategy.**\n\n```method : public : Embed(texts:String[], pooling:BertEmbedder-&gt;Pooling, layers:BertEmbedder-&gt;Layers) ~ Float[,]```\n\n\n\ntexts: String[]\n\npooling: BertEmbedder-&gt;Pooling\n\nlayers: BertEmbedder-&gt;Layers\n\nreturn: Float[,]\n\n```\nX := embedder->Embed(texts, BertEmbedder->Pooling->MEAN, BertEmbedder->Layers->CONCAT_LAST_4);\nif(X = Nil) {\n  embedder->GetError()->PrintLine();\n};\n```"]
-				},
-				"EmbedEncoded": {
-					"descriptions": ["**Embeds texts already encoded, with the configured pooling: for a caller with its own tokenizer or cached encodings. Every encoding must be max_len long.**\n\n```method : public : EmbedEncoded(encodings:TokenEncoding[]) ~ Float[,]```\n\n\n\nencodings: TokenEncoding[]\n\nreturn: Float[,]", "**Embeds texts already encoded, with a given pooling.**\n\n```method : public : EmbedEncoded(encodings:TokenEncoding[], pooling:BertEmbedder-&gt;Pooling) ~ Float[,]```\n\n\n\nencodings: TokenEncoding[]\n\npooling: BertEmbedder-&gt;Pooling\n\nreturn: Float[,]", "**Embeds texts already encoded, with a given pooling and layer strategy.**\n\n```method : public : EmbedEncoded(encodings:TokenEncoding[], pooling:BertEmbedder-&gt;Pooling, layers:BertEmbedder-&gt;Layers) ~ Float[,]```\n\n\n\nencodings: TokenEncoding[]\n\npooling: BertEmbedder-&gt;Pooling\n\nlayers: BertEmbedder-&gt;Layers\n\nreturn: Float[,]"]
-				},
-				"GetBatchSize": {
-					"descriptions": ["**Texts run through the model at once.**\n\n```method : public : GetBatchSize() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetEmbeddingSize": {
-					"descriptions": ["**The length of each embedding for a layer strategy: the hidden size, or four times it for CONCAT_LAST_4.**\n\n```method : public : GetEmbeddingSize(layers:BertEmbedder-&gt;Layers) ~ Int```\n\n\n\nlayers: BertEmbedder-&gt;Layers\n\nreturn: Int"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the embedder did not open, or why the last Embed returned Nil.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetHiddenSize": {
-					"descriptions": ["**The length of each embedding: the model's hidden size. A model whose hidden axis is symbolic reports it after the first Embed.**\n\n```method : public : GetHiddenSize() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetLayers": {
-					"descriptions": ["**The layer strategy Embed uses.**\n\n```method : public : GetLayers() ~ BertEmbedder-&gt;Layers```\n\n\n\nreturn: BertEmbedder-&gt;Layers"]
-				},
-				"GetMaxLength": {
-					"descriptions": ["**The sequence length every text is truncated and padded to.**\n\n```method : public : GetMaxLength() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetPooling": {
-					"descriptions": ["**The pooling Embed uses.**\n\n```method : public : GetPooling() ~ BertEmbedder-&gt;Pooling```\n\n\n\nreturn: BertEmbedder-&gt;Pooling"]
-				},
-				"GetSession": {
-					"descriptions": ["**The ONNX session, for what this class does not cover.**\n\n```method : public : GetSession() ~ Session```\n\n\n\nreturn: Session"]
-				},
-				"GetTokenizer": {
-					"descriptions": ["**The tokenizer, e.g. to inspect what a text becomes.**\n\n```method : public : GetTokenizer() ~ WordPieceTokenizer```\n\n\n\nreturn: WordPieceTokenizer"]
-				},
-				"HasHiddenLayers": {
-					"descriptions": ["**Whether the model exports its intermediate layers, so SUM_LAST_4 and CONCAT_LAST_4 are available: four or more FP32 outputs named hidden_states.N (or hidden_states_N, hidden_state_N), or one FP32 [layer, batch, sequence, hidden] output named hidden_states. A standard export does not have them; export with output_hidden_states=True and name the outputs so.**\n\n```method : public : HasHiddenLayers() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"HasPooler": {
-					"descriptions": ["**Whether the model has a pooler_output, so POOLER pooling is available.**\n\n```method : public : HasPooler() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"IsCpuFallback": {
-					"descriptions": ["**Whether the build's default provider failed to open the model and the CPU provider was used instead. Only when no session options were given.**\n\n```method : public : IsCpuFallback() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"IsOpen": {
-					"descriptions": ["**Whether the model and vocabulary loaded and the model has the inputs and outputs of a BERT-family encoder.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"Load": {
-					"descriptions": ["**Opens a model with the vocabulary of an uncased model.**\n\n```function : Load(model_path:String, vocab_path:String, max_len:Int) ~ BertEmbedder```\n\n\n\nmodel_path: String\n\nvocab_path: String\n\nmax_len: Int\n\nreturn: BertEmbedder"]
-				},
-				"MeanPool": {
-					"descriptions": ["**Mean pooling: for each row, the mean of the token vectors whose mask is 1. A row with no real token pools to zeros.**\n\n```function : MeanPool(hidden:Float[], batch:Int, sequence:Int, dim:Int, mask:Int[]) ~ Float[,]```\n\n\n\nhidden: Float[]\n\nbatch: Int\n\nsequence: Int\n\ndim: Int\n\nmask: Int[]\n\nreturn: Float[,]\n\n```\npooled := BertEmbedder->MeanPool(values, 2, 128, 768, mask);\n```"]
-				},
-				"New": {
-					"descriptions": ["**Opens a model with the vocabulary of an uncased model: lowercase, strip accents.**\n\n```New(model_path:String, vocab_path:String, max_len:Int)```\n\n\n\nmodel_path: String\n\nvocab_path: String\n\nmax_len: Int", "**Opens a model with a tokenizer configured by the caller, and session options.**\n\n```New(model_path:String, tokenizer:WordPieceTokenizer, max_len:Int, config:Map&lt;String,String&gt;)```\n\n\n\nmodel_path: String\n\ntokenizer: WordPieceTokenizer\n\nmax_len: Int\n\nconfig: Map&lt;String,String&gt;"]
-				},
-				"PoolLayers": {
-					"descriptions": ["**Pools stacked hidden layers and combines them: for each of the layers, CLS or MEAN pooling as in ClsPool and MeanPool, then, for SUM_LAST_4, the element-wise sum of the layers' vectors (dim columns) or, for CONCAT_LAST_4, the layers' vectors one after another (layers x dim columns, the first layer first). LAST uses the final layer alone.**\n\n```function : PoolLayers(stacked:Float[], layer_count:Int, batch:Int, sequence:Int, dim:Int, mask:Int[], pooling:BertEmbedder-&gt;Pooling, layers:BertEmbedder-&gt;Layers) ~ Float[,]```\n\n\n\nstacked: Float[]\n\nlayer_count: Int\n\nbatch: Int\n\nsequence: Int\n\ndim: Int\n\nmask: Int[]\n\npooling: BertEmbedder-&gt;Pooling\n\nlayers: BertEmbedder-&gt;Layers\n\nreturn: Float[,]\n\n```\nX := BertEmbedder->PoolLayers(stacked, 4, 2, 128, 768, mask, BertEmbedder->Pooling->MEAN, BertEmbedder->Layers->SUM_LAST_4);\n```"]
-				},
-				"SetBatchSize": {
-					"descriptions": ["**Sets how many texts run through the model at once. Larger batches are faster per text and hold more memory: a batch's hidden states are batch x max_len x hidden numbers. A model with a fixed batch axis caps it.**\n\n```method : public : SetBatchSize(batch_size:Int) ~ Nil```\n\n\n\nbatch_size: Int\n\nreturn: Nil"]
-				},
-				"SetLayers": {
-					"descriptions": ["**Sets the layer strategy Embed uses; LAST by default. SUM_LAST_4 and CONCAT_LAST_4 need HasHiddenLayers; without it Embed returns Nil with a reason.**\n\n```method : public : SetLayers(layers:BertEmbedder-&gt;Layers) ~ Nil```\n\n\n\nlayers: BertEmbedder-&gt;Layers\n\nreturn: Nil"]
-				},
-				"SetPooling": {
-					"descriptions": ["**Sets the pooling Embed uses; CLS by default.**\n\n```method : public : SetPooling(pooling:BertEmbedder-&gt;Pooling) ~ Nil```\n\n\n\npooling: BertEmbedder-&gt;Pooling\n\nreturn: Nil"]
-				}
-			}
-		},
-		"System.NLP.Onnx.Prediction": {
-			"description": "One text's classification: the top label, its score, and every label's score in label order.",
-			"functions": {
-				"GetIndex": {
-					"descriptions": ["**The top label's index.**\n\n```method : public : GetIndex() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetLabel": {
-					"descriptions": ["**The top label, from the model's id2label.**\n\n```method : public : GetLabel() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetScore": {
-					"descriptions": ["**The top label's score: a probability under SOFTMAX or SIGMOID, the raw logit under NONE.**\n\n```method : public : GetScore() ~ Float```\n\n\n\nreturn: Float"]
-				},
-				"GetScores": {
-					"descriptions": ["**Every label's score, in label order.**\n\n```method : public : GetScores() ~ Float[]```\n\n\n\nreturn: Float[]"]
-				},
-				"IsTruncated": {
-					"descriptions": ["**Whether the text was longer than the model's maximum length and was cut to fit.**\n\n```method : public : IsTruncated() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"New": {
-					"descriptions": ["**Constructor, for a classifier of the program's own.**\n\n```New(top_label:String, index:Int, score:Float, scores:Float[], truncated:Bool)```\n\n\n\ntop_label: String\n\nindex: Int\n\nscore: Float\n\nscores: Float[]\n\ntruncated: Bool"]
-				},
-				"ToString": {
-					"descriptions": ["**The label and its score, e.g. \"POSITIVE 0.9998\".**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"System.NLP.Onnx.TextClassifier": {
-			"description": "Text classification with a fine-tuned BERT-family model, as Python's pipeline(\"text-classification\"): a sentiment model, a topic classifier, a malware classifier fine-tuned on Colab.\n\nThe model is a Hugging Face model folder (what save_pretrained writes, with an ONNX export beside it), or a Hub repository's files downloaded as they are:\n\n- the model: model.onnx, else onnx/model.onnx; or the file the \"model\" option names, relative to the folder;\n- the tokenizer: tokenizer.json (WordPiece), else vocab.txt with tokenizer_config.json's do_lower_case (true when absent, as BertTokenizer defaults);\n- the labels: config.json's id2label, else LABEL_0, LABEL_1, ...\n\nThe model's own signature decides what is sent: input_ids always, attention_mask and token_type_ids only when declared (DistilBERT and RoBERTa exports have no token_type_ids). The output is logits FP32[batch, labels].\n\nScores follow transformers: SIGMOID when config.json's problem_type is multi_label_classification or there is one label, else SOFTMAX. SetFunction overrides it.\n\nTexts longer than the maximum length are truncated, and the Prediction says so. The maximum length is the smallest of 512, the model's max_position_embeddings and the tokenizer's model_max_length, or the model's fixed sequence axis. Each batch is padded to its longest text. With an fp32 model a text's scores do not depend on which texts share its batch. With a dynamically quantized one (model_quantized.onnx, model_int8.onnx) they do, slightly: activations are quantized with a scale taken from the whole batch. SetBatchSize(1) gives what Python's pipeline gives one text at a time.\n\nWith no session options, the build's default provider runs the model, and the CPU when that provider cannot open it: see IsCpuFallback. Any option other than \"model\" is a session option, e.g. \"ep\" to \"cpu\".",
-			"functions": {
-				"Classify": {
-					"descriptions": ["**Classifies one text.**\n\n```method : public : Classify(text:String) ~ Prediction```\n\n\n\ntext: String\n\nreturn: Prediction", "**Classifies texts.**\n\n```method : public : Classify(texts:String[]) ~ Prediction[]```\n\n\n\ntexts: String[]\n\nreturn: Prediction[]"]
-				},
-				"Close": {
-					"descriptions": ["**Releases the model. Safe to call more than once.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
-				},
-				"GetBatchSize": {
-					"descriptions": ["**Texts run through the model at once.**\n\n```method : public : GetBatchSize() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the classifier did not open, or why the last call returned Nil.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetFunction": {
-					"descriptions": ["**How logits become scores.**\n\n```method : public : GetFunction() ~ TextClassifier-&gt;Function```\n\n\n\nreturn: TextClassifier-&gt;Function"]
-				},
-				"GetLabels": {
-					"descriptions": ["**The labels, in the order of the model's logits.**\n\n```method : public : GetLabels() ~ String[]```\n\n\n\nreturn: String[]"]
-				},
-				"GetMaxLength": {
-					"descriptions": ["**The length, in tokens, a text is truncated to, [CLS] and [SEP] included.**\n\n```method : public : GetMaxLength() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetModelPath": {
-					"descriptions": ["**The ONNX file that was opened.**\n\n```method : public : GetModelPath() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetSession": {
-					"descriptions": ["**The ONNX session, for what this class does not cover.**\n\n```method : public : GetSession() ~ Session```\n\n\n\nreturn: Session"]
-				},
-				"GetTokenizer": {
-					"descriptions": ["**The tokenizer, e.g. to inspect what a text becomes.**\n\n```method : public : GetTokenizer() ~ WordPieceTokenizer```\n\n\n\nreturn: WordPieceTokenizer"]
-				},
-				"IsCpuFallback": {
-					"descriptions": ["**Whether the build's default provider failed to open or to run the model and the CPU provider was used instead. Only when no session options were given.**\n\n```method : public : IsCpuFallback() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"IsOpen": {
-					"descriptions": ["**Whether the model, tokenizer and labels loaded.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"Logits": {
-					"descriptions": ["**The raw logits for each text.**\n\n```method : public : Logits(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
-				},
-				"New": {
-					"descriptions": ["**Opens a model folder.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens a model folder with options: \"model\" for the ONNX file inside the folder (e.g. onnx/model_quantized.onnx); anything else is a session option, e.g. \"ep\" to \"cpu\".**\n\n```New(folder:String, options:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\noptions: Map&lt;String,String&gt;"]
-				},
-				"Scores": {
-					"descriptions": ["**Every label's score for each text, with the configured function.**\n\n```method : public : Scores(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
-				},
-				"SetBatchSize": {
-					"descriptions": ["**Sets how many texts run through the model at once. A model with a fixed batch axis caps it. With a dynamically quantized model, 1 reproduces one-at-a-time results.**\n\n```method : public : SetBatchSize(batch_size:Int) ~ Nil```\n\n\n\nbatch_size: Int\n\nreturn: Nil"]
-				},
-				"SetFunction": {
-					"descriptions": ["**Sets how logits become scores, overriding what config.json implies.**\n\n```method : public : SetFunction(scoring:TextClassifier-&gt;Function) ~ Nil```\n\n\n\nscoring: TextClassifier-&gt;Function\n\nreturn: Nil"]
-				},
-				"SetMaxLength": {
-					"descriptions": ["**Sets the length, in tokens, a text is truncated to, e.g. the MAX_SEQ_LENGTH a model was fine-tuned with. A model with a fixed sequence axis keeps its own.**\n\n```method : public : SetMaxLength(max_len:Int) ~ Bool```\n\n\n\nmax_len: Int\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -30824,6 +30920,42 @@
 				"file": "llm_util.obl"
 			}
 		],
+		"BertEmbedder": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"CachedModel": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"ModelCache": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"ModelStore": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"Prediction": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"TextClassifier": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
 		"McpAgentTools": [
 			{
 				"bundle": "API.MCP",
@@ -34566,24 +34698,6 @@
 				"file": "nlp.obl"
 			}
 		],
-		"BertEmbedder": [
-			{
-				"bundle": "System.NLP.Onnx",
-				"file": "nlp_onnx.obl"
-			}
-		],
-		"Prediction": [
-			{
-				"bundle": "System.NLP.Onnx",
-				"file": "nlp_onnx.obl"
-			}
-		],
-		"TextClassifier": [
-			{
-				"bundle": "System.NLP.Onnx",
-				"file": "nlp_onnx.obl"
-			}
-		],
 		"BsonReader": [
 			{
 				"bundle": "System.NLP.Topics",
@@ -35246,6 +35360,42 @@
 			"items": [
 				{ "name": "OPEN_INFERENCE", "value": "0", "description": "KServe v2, the Open Inference Protocol. Triton, KServe, OpenVINO Model Server and Seldon MLServer. Flat data with an explicit shape and datatype in both directions, which is why it is the default." },
 				{ "name": "TF_SERVING", "value": "1", "description": "TensorFlow Serving's own REST API. It does not implement KServe v2, so it needs its own request shape: the tensor is nested to express its shape rather than carrying one, and the datatype is inferred." }
+			]
+		},
+		"API.LocalModels.BertEmbedder#Layers": {
+			"name": "Layers",
+			"bundle": "API.LocalModels",
+			"class": "API.LocalModels.BertEmbedder",
+			"kind": "enum",
+			"description": "Which hidden layers the token vectors are taken from. LAST is the final layer, as every earlier release did. The other two need a model exported with its intermediate layers as outputs (see HasHiddenLayers) and take the last four of them: the common recipe of Devlin et al. (2019) for feature-based use of BERT.",
+			"items": [
+				{ "name": "LAST", "value": "0", "description": "The final layer, last_hidden_state." },
+				{ "name": "SUM_LAST_4", "value": "1", "description": "The element-wise sum of the last four hidden layers, then pooled; the embedding is hidden-size long." },
+				{ "name": "CONCAT_LAST_4", "value": "2", "description": "The last four hidden layers side by side, each pooled; the embedding is four times the hidden size long, the oldest of the four first." }
+			]
+		},
+		"API.LocalModels.BertEmbedder#Pooling": {
+			"name": "Pooling",
+			"bundle": "API.LocalModels",
+			"class": "API.LocalModels.BertEmbedder",
+			"kind": "enum",
+			"description": "How a text's token vectors become one vector.",
+			"items": [
+				{ "name": "CLS", "value": "0", "description": "The hidden state of the first token, [CLS]." },
+				{ "name": "MEAN", "value": "1", "description": "The mean of the hidden states of the real tokens, padding excluded." },
+				{ "name": "POOLER", "value": "2", "description": "The model's pooler_output: tanh of a dense layer over [CLS], as BERT was pretrained." }
+			]
+		},
+		"API.LocalModels.TextClassifier#Function": {
+			"name": "Function",
+			"bundle": "API.LocalModels",
+			"class": "API.LocalModels.TextClassifier",
+			"kind": "enum",
+			"description": "How logits become scores, as transformers' function_to_apply.",
+			"items": [
+				{ "name": "SOFTMAX", "value": "0", "description": "Probabilities over the labels, summing to 1: single-label classification." },
+				{ "name": "SIGMOID", "value": "1", "description": "An independent probability per label: multi-label classification, or one label." },
+				{ "name": "NONE", "value": "2", "description": "The raw logits." }
 			]
 		},
 		"API.Onnx.OpenPoseClassification#Type": {
@@ -37298,42 +37448,6 @@
 				{ "name": "L2", "value": "2", "description": "" }
 			]
 		},
-		"System.NLP.Onnx.BertEmbedder#Layers": {
-			"name": "Layers",
-			"bundle": "System.NLP.Onnx",
-			"class": "System.NLP.Onnx.BertEmbedder",
-			"kind": "enum",
-			"description": "Which hidden layers the token vectors are taken from. LAST is the final layer, as every earlier release did. The other two need a model exported with its intermediate layers as outputs (see HasHiddenLayers) and take the last four of them: the common recipe of Devlin et al. (2019) for feature-based use of BERT.",
-			"items": [
-				{ "name": "LAST", "value": "0", "description": "The final layer, last_hidden_state." },
-				{ "name": "SUM_LAST_4", "value": "1", "description": "The element-wise sum of the last four hidden layers, then pooled; the embedding is hidden-size long." },
-				{ "name": "CONCAT_LAST_4", "value": "2", "description": "The last four hidden layers side by side, each pooled; the embedding is four times the hidden size long, the oldest of the four first." }
-			]
-		},
-		"System.NLP.Onnx.BertEmbedder#Pooling": {
-			"name": "Pooling",
-			"bundle": "System.NLP.Onnx",
-			"class": "System.NLP.Onnx.BertEmbedder",
-			"kind": "enum",
-			"description": "How a text's token vectors become one vector.",
-			"items": [
-				{ "name": "CLS", "value": "0", "description": "The hidden state of the first token, [CLS]." },
-				{ "name": "MEAN", "value": "1", "description": "The mean of the hidden states of the real tokens, padding excluded." },
-				{ "name": "POOLER", "value": "2", "description": "The model's pooler_output: tanh of a dense layer over [CLS], as BERT was pretrained." }
-			]
-		},
-		"System.NLP.Onnx.TextClassifier#Function": {
-			"name": "Function",
-			"bundle": "System.NLP.Onnx",
-			"class": "System.NLP.Onnx.TextClassifier",
-			"kind": "enum",
-			"description": "How logits become scores, as transformers' function_to_apply.",
-			"items": [
-				{ "name": "SOFTMAX", "value": "0", "description": "Probabilities over the labels, summing to 1: single-label classification." },
-				{ "name": "SIGMOID", "value": "1", "description": "An independent probability per label: multi-label classification, or one label." },
-				{ "name": "NONE", "value": "2", "description": "The raw logits." }
-			]
-		},
 		"System.Plot.ArtistKind": {
 			"name": "ArtistKind",
 			"bundle": "System.Plot",
@@ -37668,7 +37782,7 @@
 		"MessageTable": ["API.Anthropic.StreamAssembler"],
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.Agent.AgentTape"],
-		"New": ["API.Anthropic.ReplyStream", "API.Anthropic.StreamAssembler", "API.Anthropic.ToolUse", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream"],
+		"New": ["API.Anthropic.ReplyStream", "API.Anthropic.StreamAssembler", "API.Anthropic.ToolUse", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream"],
 		"NewArray": ["API.Google.Gemini.EndPoint"],
 		"NewObject": ["API.Google.Gemini.EndPoint"],
 		"NewSession": ["API.MCP.McpService"],
@@ -37785,6 +37899,7 @@
 		"Unspelled": ["Web.HTTP.KeyGuard"],
 		"UploadResumable": ["API.Google.Gemini.EndPoint"],
 		"UsesSessions": ["API.MCP.McpService"],
+		"Walk": ["API.LocalModels.ModelCache"],
 		"WholeTable": ["API.OpenAI.Chat.Completion"],
 		"WholeValue": ["System.AI.ProbValue"],
 		"Withhold": ["API.Google.Gemini.Candidate"],

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the tiny BERT-shaped ONNX models the System.NLP.Onnx tests run.
+"""Generate the tiny BERT-shaped ONNX models the API.LocalModels tests run.
 
 A real BERT is 400+ MB and the regression tree ships no model. What the tests
 need is not BERT's numbers but BERT's SIGNATURE -- the inputs a Hugging Face
@@ -60,7 +60,7 @@ OPSET = 13
 IR_VERSION = 8
 
 
-# The closed forms. programs/regression/nlp_onnx_*.obs recomputes these; change
+# The closed forms. programs/regression/local_models_*.obs recomputes these; change
 # one here and the tests must change with it.
 def word_value(i, j):
     return ((i * 7 + j * 3) % 17 - 8) / 8.0

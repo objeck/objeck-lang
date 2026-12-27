@@ -6,7 +6,7 @@ threads follow runtime.cpu.count).
 
 Usage: obr onnx_infer.obe <model.onnx> <vocab.txt> [iterations] [batch] [max_len]
 
-Needs: -lib models,opencv,onnx,nlp,nlp_onnx,json and libobjk_onnx in lib/native
+Needs: -lib @local_models and libobjk_onnx in lib/native
 (the container image has it; the portable tarball does not).
 
 Output (one line):
@@ -16,7 +16,7 @@ Output (one line):
 use API.Onnx;
 use API.Models;
 use System.NLP;
-use System.NLP.Onnx;
+use API.LocalModels;
 
 class OnnxInfer {
 	function : Main(args : String[]) ~ Nil {

@@ -4252,7 +4252,7 @@ encoding := tokenizer->Encode("the quick brown fox", 128);
 
 	#~
 	A tokenizer that turns text into a model's input: WordPieceTokenizer (BERT, DistilBERT,
-	MiniLM) and BpeTokenizer (RoBERTa, GPT-2). The task classes of System.NLP.Onnx take either.
+	MiniLM) and BpeTokenizer (RoBERTa, GPT-2). The task classes of API.LocalModels take either.
 	~#
 	interface SubwordTokenizer {
 		#~
@@ -4296,7 +4296,7 @@ encoding := tokenizer->Encode("the quick brown fox", 128);
 	Special tokens the vocabulary lists, such as <mask>, are matched in the text before it is
 	split; one marked lstrip takes the whitespace before it.
 
-	Usually built from a model's tokenizer.json by System.NLP.Onnx; the constructor takes the
+	Usually built from a model's tokenizer.json by API.LocalModels; the constructor takes the
 	vocabulary and merges themselves.
 
 ```

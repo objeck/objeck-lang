@@ -72,7 +72,7 @@ for _libs, _reason in (
     (("openai", "gemini", "ollama", "anthropic", "agent", "actor_agents", "rag_adapters", "inference"), "it needs network access to a hosted model"),
     (("mcp",), "it serves and calls other programs over the network"),
     (("models", "onnx", "opencv", "query_vision"), "it needs model files and native vision libraries"),
-    (("nlp_onnx",), "it needs a model file and the ONNX runtime"),
+    (("local_models",), "it needs a model file and the ONNX runtime"),
     (("ml_cnn",), "it reads image files through OpenCV and trains on many threads"),
     (("ml_clip",), "it reads image files through OpenCV and needs a CLIP model file and the ONNX runtime"),
     (("odbc", "query_odbc"), "it needs a database driver and network access"),

@@ -147,7 +147,7 @@ Prints a PASS/FAIL line per case (the "40+ cases" figure this page used to give 
 ### Framework-Specific Tests
 
 The programs in [`programs/frameworks/`](frameworks/README.md) are demos, not tests. The ONNX tests that run in CI
-live in `programs/regression/` (`onnx_*`, `nlp_onnx_*`), and the face-detection test,
+live in `programs/regression/` (`onnx_*`, `local_models_*`), and the face-detection test,
 `programs/tests/onnx_vision/test_face_detect.obs`, runs non-gating on linux-x64.
 
 ---

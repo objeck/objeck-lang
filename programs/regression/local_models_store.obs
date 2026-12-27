@@ -1,0 +1,1192 @@
+#~
+# Model management in API.LocalModels: the lock file (ModelStore) and the cache (ModelCache)
+#
+# An in-process server stands in for the Hub. No model and no ONNX Runtime are needed: the
+# "models" are a few bytes each, and their hashes below were computed with Python's hashlib,
+# not with the code under test.
+#
+#   - Add resolves a revision, downloads and writes the commit, licence, sizes and SHA-256 of
+#     every file; a second variant joins the entry without moving the commit;
+#   - Fetch takes the variant asked for, else cpu, and opens no socket when the cache already
+#     holds what is locked, online or offline; a fresh cache is filled; a file that differs
+#     from the lock is refused, whatever served it;
+#   - a file without a hash is refused, by Add and in a lock file;
+#   - a damaged lock file is refused and left as it was;
+#   - names and paths that would leave the cache are refused before any request;
+#   - Update alone moves a commit, and a failed one leaves the lock file as it was;
+#   - ModelCache lists, verifies and removes snapshots. It removes only what has an Objeck
+#     manifest that lists all the snapshot holds, never Python's cache, and nothing through a
+#     link;
+#   - nothing cached that matches a lock is replaced by a download that does not, and Fetch
+#     gives no folder in which a task class would find a graph that is not locked;
+#   - a lock file has one writer at a time, whichever caches the writers use.
+# EXTRA_LIBS: @local_models
+~#
+
+# TIMEOUT: 240
+
+use Collection, System.Concurrency, System.IO.Filesystem, System.IO.Net, System.AI.Hub, Data.JSON;
+use API.LocalModels;
+
+class Served {
+	@moved : Bool;
+	@lie : Bool;
+	@fail_path : String;
+	@requests : Int;
+	@swing : Bool;
+
+	New() {
+	}
+
+	method : public : Move() ~ Nil { @moved := true; }
+	method : public : IsMoved() ~ Bool { return @moved; }
+	method : public : SetMoved(moved : Bool) ~ Nil { @moved := moved; }
+	# 'main' moves after every answer that names it
+	method : public : SetSwing(swing : Bool) ~ Nil { @swing := swing; }
+	method : public : IsSwing() ~ Bool { return @swing; }
+	method : public : SetLie(lie : Bool) ~ Nil { @lie := lie; }
+	method : public : IsLie() ~ Bool { return @lie; }
+	method : public : SetFail(path : String) ~ Nil { @fail_path := path; }
+	method : public : GetFail() ~ String { return @fail_path; }
+	method : public : Count() ~ Nil { @requests += 1; }
+	method : public : GetRequests() ~ Int { return @requests; }
+}
+
+class Repo {
+	function : First() ~ String {
+		return "1111111111111111111111111111111111111111";
+	}
+
+	function : Second() ~ String {
+		return "2222222222222222222222222222222222222222";
+	}
+
+	# a file's content at a commit; with lie, a mirror's altered copy of the first commit
+	function : Content(commit : String, name : String, lie : Bool) ~ String {
+		second := commit->Equals(Second());
+		if(name->Equals("cpu/model.onnx")) {
+			if(lie) {
+				return "cpu graph vX";
+			};
+			return second ? "cpu graph v2" : "cpu graph v1";
+		};
+		if(name->Equals("cpu/model.onnx.data")) {
+			if(lie) {
+				return "cpu weights vX";
+			};
+			return second ? "cpu weights v2" : "cpu weights v1";
+		};
+		if(name->Equals("cpu/config.json")) {
+			return "{\"model_type\": \"bert\"}";
+		};
+		if(name->Equals("dml/model.onnx")) {
+			return second ? "dml graph v2" : "dml graph v1";
+		};
+		if(name->Equals("model.onnx")) {
+			return "root graph v1";
+		};
+		if(name->Equals("onnx/model.onnx")) {
+			return "onnx graph v1";
+		};
+		if(name->Equals("vocab.txt")) {
+			return "vocab v1";
+		};
+		if(name->Equals("tokenizer.json")) {
+			return "tokenizer v1";
+		};
+		if(name->Equals("cpu/nohash.bin")) {
+			return "no hash";
+		};
+		return Nil;
+	}
+
+	# the Hub's answer for a commit: graphs and weights as large (LFS) files, the rest by
+	# their git blob ids, and one file with no hash at all
+	function : Info(commit : String, lie : Bool) ~ String {
+		second := commit->Equals(Second());
+		graph := second ? "de3a99e774dd65b00748b5f2540984574bffa311ba6bc4d6fafaadd502bf55a0" : "9a6b3b8cfc848efec4673ba036fe52240060969674b256232ad78b1a7a0e5118";
+		weights := second ? "4b1f7bf3d2a7f886a6432aaa1393c43f5c1f2dc321249b8e93a90eac3c0ed475" : "5bb47ef79059842fa05679d3695d33db52f697c6920728949c098dabddb55d2e";
+		if(lie) {
+			graph := "1591c656f30edc64e78119a502d31dee33b84e7622ef39fea49a88fd059a6083";
+			weights := "0238570a6c9f37665efec83b1ad8b815340a23abdbf83ffe24a185ada3e759d6";
+		};
+		dml := second ? "68acb42c31c29485bc20655d2fbca4c73a3384c0" : "f8eb224977f8ac84a9cd817b16a4a54a842ddc5a";
+		license := second ? "mit" : "apache-2.0";
+
+		json := "{\"id\": \"lock-org/model\", \"sha\": \"{$commit}\", \"cardData\": {\"license\": \"{$license}\"}, \"siblings\": [";
+		json += "{\"rfilename\": \"cpu/model.onnx\", \"size\": 12, \"lfs\": {\"sha256\": \"{$graph}\", \"size\": 12}}, ";
+		json += "{\"rfilename\": \"cpu/model.onnx.data\", \"size\": 14, \"lfs\": {\"sha256\": \"{$weights}\", \"size\": 14}}, ";
+		json += "{\"rfilename\": \"cpu/config.json\", \"size\": 22, \"blobId\": \"46332c50668921e90868a1d44a2550bb60ffdb1d\"}, ";
+		json += "{\"rfilename\": \"dml/model.onnx\", \"size\": 12, \"blobId\": \"{$dml}\"}, ";
+		json += "{\"rfilename\": \"model.onnx\", \"size\": 13, \"blobId\": \"4e8eecbf478047a0c9acb9525c87753886b639bb\"}, ";
+		json += "{\"rfilename\": \"onnx/model.onnx\", \"size\": 13, \"blobId\": \"9aff263ab6d777247135ef9309ae0cb16904f272\"}, ";
+		json += "{\"rfilename\": \"vocab.txt\", \"size\": 8, \"blobId\": \"efefb43de544b93bbdf09547eab2dc390393c1f6\"}, ";
+		json += "{\"rfilename\": \"tokenizer.json\", \"size\": 12, \"blobId\": \"467f22288a6debb37465b5a5f0400920b962962a\"}, ";
+		json += "{\"rfilename\": \"cpu/nohash.bin\", \"size\": 7}";
+		json += "]}";
+		return json;
+	}
+}
+
+class Writer from Thread {
+	@store : ModelStore;
+	@folder : String;
+
+	New(store : ModelStore) {
+		Parent("writer");
+		@store := store;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		@folder := @store->Add("w", "lock-org/model", "main", "cpu", "cpu", ["model.onnx"]);
+	}
+
+	method : public : GetFolder() ~ String {
+		return @folder;
+	}
+}
+
+class FakeHub from Thread {
+	@server : TCPSocketServer;
+	@served : Served;
+
+	New(server : TCPSocketServer, served : Served) {
+		Parent("fake-hub");
+		@server := server;
+		@served := served;
+	}
+
+	method : public : Run(param : Base) ~ Nil {
+		while(true) {
+			client := @server->Accept();
+			if(client <> Nil & client->IsOpen()) {
+				line := client->ReadLine();
+				header : String;
+				do {
+					header := client->ReadLine();
+				}
+				while(header <> Nil & header->Size() > 0);
+
+				if(line <> Nil) {
+					Answer(client, line);
+				};
+				client->CloseGracefully();
+			};
+		}
+	}
+
+	method : Answer(client : TCPSocket, line : String) ~ Nil {
+		@served->Count();
+		parts := line->Split(" ");
+		if(parts->Size() < 2) {
+			Send(client, "400 Bad Request", "no");
+			return;
+		};
+		path := parts[1];
+
+		api := "/api/models/lock-org/model/revision/";
+		files := "/lock-org/model/resolve/";
+		if(path->StartsWith(api)) {
+			query := path->Find('?');
+			revision := path->SubString(api->Size(), query - api->Size());
+			commit : String;
+			if(revision->Equals("main")) {
+				commit := @served->IsMoved() ? Repo->Second() : Repo->First();
+				if(@served->IsSwing()) {
+					@served->SetMoved(<>@served->IsMoved());
+				};
+			}
+			else if(revision->Equals(Repo->First()) | revision->Equals(Repo->Second())) {
+				commit := revision;
+			};
+			if(commit = Nil) {
+				Send(client, "404 Not Found", "{}");
+				return;
+			};
+			Send(client, "200 OK", Repo->Info(commit, @served->IsLie()));
+		}
+		else if(path->StartsWith(files)) {
+			rest := path->SubString(files->Size(), path->Size() - files->Size());
+			slash := rest->Find('/');
+			commit := rest->SubString(slash);
+			name := rest->SubString(slash + 1, rest->Size() - slash - 1);
+			fail := @served->GetFail();
+			if(fail <> Nil & fail->Equals("{$commit}/{$name}")) {
+				Send(client, "500 Internal Server Error", "no");
+				return;
+			};
+			body := Repo->Content(commit, name, @served->IsLie());
+			if(body = Nil) {
+				Send(client, "404 Not Found", "no");
+				return;
+			};
+			Send(client, "200 OK", body);
+		}
+		else {
+			Send(client, "404 Not Found", "{}");
+		};
+	}
+
+	function : Send(client : TCPSocket, status : String, text : String) ~ Nil {
+		body := text->ToByteArray();
+		size := body->Size();
+		client->WriteString("HTTP/1.1 {$status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n");
+		client->WriteBuffer(0, size, body);
+		# a close while the reply is unread can reset the connection on Windows loopback
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			Thread->Sleep(100);
+		};
+	}
+}
+
+class LocalModelsStore {
+	@passed : Int;
+	@failed : Int;
+	@root : String;
+	@endpoint : String;
+	@served : Served;
+	@lock : String;
+
+	New() {
+		@passed := 0;
+		@failed := 0;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		LocalModelsStore->New()->Run();
+	}
+
+	method : Run() ~ Nil {
+		"Testing ModelStore and ModelCache against an in-process Hub..."->PrintLine();
+
+		@root := "local_models_test_{$Runtime->GetProcessId()}";
+		Directory->Delete(@root);
+		Directory->CreatePath("{$@root}/project");
+		Directory->CreatePath("{$@root}/python");
+		# never the machine's own caches
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "{$@root}/python");
+		Runtime->SetEnvironmentVariable("OBJECK_HUB_CACHE", "{$@root}/cache");
+		Runtime->SetEnvironmentVariable("OBJECK_HUB_OFFLINE", "");
+		Runtime->SetEnvironmentVariable("HF_HUB_OFFLINE", "");
+
+		@served := Served->New();
+		server := TCPSocketServer->New("127.0.0.1", 0);
+		if(<>server->Listen(8)) {
+			Fail("the fake Hub did not listen");
+			Finish();
+			return;
+		};
+		FakeHub->New(server, @served)->Execute(Nil);
+		@endpoint := "http://127.0.0.1:{$server->GetPort()}";
+		@lock := "{$@root}/project/models.lock.json";
+
+		if(Added()) {
+			Fetched();
+			WrongHash();
+			Damaged();
+			Escapes();
+			Folders();
+			PythonCache();
+			Updated();
+			Cached();
+			@served->SetMoved(false);
+			Mirrors();
+			Unlisted();
+			Links();
+			Graphs();
+			Writers();
+			Shares();
+			Conflicts();
+			Readers();
+			Ways();
+			Held();
+			Updates();
+		};
+
+		Finish();
+	}
+
+	method : Added() ~ Bool {
+		store := ModelStore->New(@lock, Hub("cache"));
+		Check("new: a project with no lock file is an empty store", store->IsOpen() & store->GetNames()->Size() = 0);
+		Check("new: and has no model to fetch", store->Fetch("chat") = Nil & Says(store->GetError(), "no model 'chat'"));
+
+		files := ["model.onnx", "model.onnx.data", "config.json"];
+		folder := store->Add("chat", "lock-org/model", "main", "cpu", "cpu", files);
+		Check("add: gives the folder of the variant", folder <> Nil & folder->EndsWith("models--lock-org--model/snapshots/{$Repo->First()}/cpu"));
+		if(folder = Nil) {
+			error := store->GetError();
+			"  error: {$error}"->PrintLine();
+			return false;
+		};
+		Check("add: the files are there", Holds("{$folder}/model.onnx", "cpu graph v1") & Holds("{$folder}/model.onnx.data", "cpu weights v1"));
+
+		lock := ReadLock();
+		entry := Member(Member(lock, "models"), "chat");
+		Check("lock: version 1", Text(Member(lock, "version"))->Equals("1"));
+		Check("lock: repo and revision as asked", Text(Member(entry, "repo"))->Equals("lock-org/model") & Text(Member(entry, "revision"))->Equals("main"));
+		Check("lock: the commit they resolved to", Text(Member(entry, "commit"))->Equals(Repo->First()));
+		Check("lock: the licence the Hub reports", Text(Member(entry, "license"))->Equals("apache-2.0"));
+		cpu := Member(Member(entry, "variants"), "cpu");
+		Check("lock: the variant's root", Text(Member(cpu, "root"))->Equals("cpu"));
+		list := Member(cpu, "files");
+		Check("lock: every file, external weights included", list <> Nil & list->Size() = 3);
+		Check("lock: size and SHA-256 of a large file", Has(list, "model.onnx", 12, "9a6b3b8cfc848efec4673ba036fe52240060969674b256232ad78b1a7a0e5118"));
+		Check("lock: of the weights", Has(list, "model.onnx.data", 14, "5bb47ef79059842fa05679d3695d33db52f697c6920728949c098dabddb55d2e"));
+		Check("lock: a SHA-256 computed for a small file too", Has(list, "config.json", 22, "57b91535f7cc552c96df8e57bb8fba2167e2ce038a6e6b817e12e791d1235d48"));
+		Check("lock: GetNames, GetCommit and GetLicense", store->GetNames()->Size() = 1 & Says(store->GetCommit("chat"), Repo->First()) & Says(store->GetLicense("chat"), "apache-2.0"));
+
+		@served->SetMoved(true);
+		dml := store->Add("chat", "lock-org/model", "main", "dml", "dml", ["model.onnx"]);
+		@served->SetMoved(false);
+		Check("add: a second variant", dml <> Nil & dml->EndsWith("/dml") & Holds("{$dml}/model.onnx", "dml graph v1"));
+		Check("add: from the locked commit, though main has moved", dml <> Nil & dml->Has(Repo->First())
+			& Text(Member(Member(Member(ReadLock(), "models"), "chat"), "commit"))->Equals(Repo->First()));
+		variants := Member(Member(Member(ReadLock(), "models"), "chat"), "variants");
+		Check("add: the first stays", Member(variants, "cpu") <> Nil & Member(variants, "dml") <> Nil);
+
+		before := FileReader->ReadFile(@lock);
+		Check("add: a locked variant is not added again", store->Add("chat", "lock-org/model", "main", "cpu", "cpu", files) = Nil & Says(store->GetError(), "already"));
+		Check("add: another repository under the same name is refused", store->Add("chat", "lock-org/other", "main", "qnn", "cpu", files) = Nil & store->GetError() <> Nil);
+		Check("add: so is another revision", store->Add("chat", "lock-org/model", "v2", "qnn", "cpu", files) = Nil & Says(store->GetError(), "Update"));
+		Check("add: a file the Hub gives no hash for", store->Add("bare", "lock-org/model", "main", "cpu", "cpu", ["nohash.bin"]) = Nil & Says(store->GetError(), "no hash"));
+		Check("add: a file the repository lacks", store->Add("gone", "lock-org/model", "main", "cpu", "cpu", ["nope.onnx"]) = Nil & Says(store->GetError(), "no file"));
+
+		requests := @served->GetRequests();
+		Check("add: a file that climbs out is refused", store->Add("x", "lock-org/model", "main", "cpu", "cpu", ["../../escape"]) = Nil);
+		Check("add: so is a root that does", store->Add("x", "lock-org/model", "main", "cpu", "..", ["model.onnx"]) = Nil);
+		Check("add: and a repository that does", store->Add("x", "../model", "main", "cpu", "", ["model.onnx"]) = Nil);
+		Check("add: an odd provider name", store->Add("x", "lock-org/model", "main", "c p u", "cpu", ["model.onnx"]) = Nil);
+		Check("add: no files", store->Add("x", "lock-org/model", "main", "cpu", "cpu", String->New[0]) = Nil);
+		offline := ModelStore->New(@lock, Offline("cache"));
+		Check("add: not offline", offline->Add("x", "lock-org/model", "main", "cpu", "cpu", files) = Nil & Says(offline->GetError(), "offline"));
+		Check("add: none of those asked the Hub", @served->GetRequests() = requests);
+		Check("add: a refused call leaves the lock file as it was", Holds(@lock, before));
+		return true;
+	}
+
+	method : Fetched() ~ Nil {
+		store := ModelStore->New(@lock, Hub("cache"));
+		requests := @served->GetRequests();
+		dml := store->Fetch("chat", "dml");
+		Check("fetch: the variant for the provider", dml <> Nil & dml->EndsWith("/dml") & Says(store->GetVariant(), "dml"));
+		cpu := store->Fetch("chat", "qnn");
+		Check("fetch: cpu when there is none for it", cpu <> Nil & cpu->EndsWith("/cpu") & Says(store->GetVariant(), "cpu"));
+		Check("fetch: cpu unless a provider is named", store->Fetch("chat") <> Nil & Says(store->GetVariant(), "cpu"));
+		Check("fetch: a cache that holds what is locked asks nothing", @served->GetRequests() = requests);
+
+		offline := ModelStore->New(@lock, Offline("cache"));
+		Check("offline: fetches from the cache", offline->Fetch("chat", "dml") <> Nil & @served->GetRequests() = requests);
+
+		# a cache folder written the Windows way, none of it there yet
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			windows := "{$@root}\\not\\there\\yet"->ReplaceAll("/", "\\");
+			hub := HubClient->New(windows);
+			hub->SetEndpoint(@endpoint);
+			hub->SetToken(Nil);
+			hub->SetOffline(false);
+			made := ModelStore->New(@lock, hub)->Fetch("chat");
+			Check("fetch: a cache folder given with backslashes is created", made <> Nil & Holds("{$made}/model.onnx", "cpu graph v1"));
+			requests := @served->GetRequests();
+		};
+		empty := ModelStore->New(@lock, Offline("empty"));
+		Check("offline: a file the cache lacks fails, and names it", empty->Fetch("chat") = Nil & Says(empty->GetError(), "model.onnx") & Says(empty->GetError(), "offline"));
+
+		fresh := ModelStore->New(@lock, Hub("fresh"));
+		folder := fresh->Fetch("chat");
+		Check("fresh: a new cache is filled", folder <> Nil & folder->StartsWith("{$@root}/fresh/") & Holds("{$folder}/model.onnx.data", "cpu weights v1"));
+		Check("fresh: and was asked for", @served->GetRequests() > requests);
+
+		Check("missing: a name the lock file does not have", store->Fetch("nope") = Nil & Says(store->GetError(), "no model 'nope'"));
+		# only dml is locked
+		only := Entry("\"variants\": {\"dml\": {\"root\": \"dml\", \"files\": [{\"path\": \"model.onnx\", \"size\": 12, \"sha256\": \"50d66037cedbdb427d923110cc5e7b7a7e16f3b9af34b791f20048e2fb473544\"}]}}");
+		dml_only := Store(only);
+		Check("variant: none for the provider and no cpu", dml_only->Fetch("m", "qnn") = Nil & Says(dml_only->GetError(), "qnn") & Says(dml_only->GetError(), "dml"));
+		Check("variant: the one that is there", dml_only->Fetch("m", "dml") <> Nil);
+	}
+
+	method : WrongHash() ~ Nil {
+		store := ModelStore->New(@lock, Hub("cache"));
+		offline := ModelStore->New(@lock, Offline("cache"));
+		folder := store->Fetch("chat");
+
+		# the same size, one letter different
+		Write("{$folder}/model.onnx", "CPU graph v1");
+		Check("altered: offline refuses the file, and names it", offline->Fetch("chat") = Nil & Says(offline->GetError(), "model.onnx") & Says(offline->GetError(), "differs"));
+		Check("altered: online fetches it again", store->Fetch("chat") <> Nil & Holds("{$folder}/model.onnx", "cpu graph v1"));
+
+		# a mirror that serves altered files with hashes to match
+		@served->SetLie(true);
+		lied := ModelStore->New(@lock, Hub("lied"));
+		Check("mirror: what differs from the lock is refused", lied->Fetch("chat") = Nil & Says(lied->GetError(), "differs from the lock file"));
+		Check("mirror: and still refused offline", ModelStore->New(@lock, Offline("lied"))->Fetch("chat") = Nil);
+		@served->SetLie(false);
+		Check("mirror: the Hub's own files are then fetched", lied->Fetch("chat") <> Nil);
+
+		zero := "0000000000000000000000000000000000000000000000000000000000000000";
+		wrong := Store(Entry(Cpu("{\"path\": \"model.onnx\", \"size\": 12, \"sha256\": \"{$zero}\"}")));
+		Check("lock: a wrong SHA-256 is refused", wrong->Fetch("m") = Nil & Says(wrong->GetError(), "differs"));
+		sized := Store(Entry(Cpu("{\"path\": \"model.onnx\", \"size\": 13, \"sha256\": \"9a6b3b8cfc848efec4673ba036fe52240060969674b256232ad78b1a7a0e5118\"}")));
+		Check("lock: so is a wrong size", sized->Fetch("m") = Nil & Says(sized->GetError(), "differs"));
+
+		requests := @served->GetRequests();
+		bare := Store(Entry(Cpu("{\"path\": \"model.onnx\", \"size\": 12}")));
+		Check("no hash: a locked file without one is refused", bare->Fetch("m") = Nil & Says(bare->GetError(), "sha256"));
+		short_hash := Store(Entry(Cpu("{\"path\": \"model.onnx\", \"size\": 12, \"sha256\": \"9a6b\"}")));
+		Check("no hash: a cut off one", short_hash->Fetch("m") = Nil & Says(short_hash->GetError(), "sha256"));
+		unsized := Store(Entry(Cpu("{\"path\": \"model.onnx\", \"sha256\": \"{$zero}\"}")));
+		Check("no size: refused", unsized->Fetch("m") = Nil & Says(unsized->GetError(), "size"));
+		none := Store(Entry(Cpu("")));
+		Check("no files: refused", none->Fetch("m") = Nil & none->GetError() <> Nil);
+		Check("no hash: nothing was asked of the Hub", @served->GetRequests() = requests);
+	}
+
+	method : Damaged() ~ Nil {
+		path := "{$@root}/project/damaged.lock.json";
+		bad := [
+			"not json",
+			"{\"version\": 1, \"models\": {",
+			"{\"version\": 2, \"models\": {}}",
+			"{\"version\": \"1\", \"models\": {}}",
+			"{\"version\": 1, \"models\": []}",
+			"{\"version\": 1}",
+			"[]",
+			""
+		];
+
+		refused := 0;
+		kept := 0;
+		each(i : bad) {
+			Write(path, bad[i]);
+			store := ModelStore->New(path, Hub("cache"));
+			# every call is made, whatever the ones before it said
+			open := store->IsOpen();
+			why := store->GetError();
+			fetched := store->Fetch("chat");
+			added := store->Add("chat", "lock-org/model", "main", "cpu", "cpu", ["model.onnx"]);
+			updated := store->Update("chat");
+			if(<>open & Says(why, "damaged.lock.json") & fetched = Nil & added = Nil & <>updated) {
+				refused += 1;
+			};
+			if(Holds(path, bad[i])) {
+				kept += 1;
+			};
+		};
+		Check("damaged: every damaged lock file is refused", refused = bad->Size());
+		Check("damaged: and none is written over", kept = bad->Size());
+
+		not_object := Store("\"m\": 5");
+		Check("entry: not an object", not_object->Fetch("m") = Nil & not_object->GetError() <> Nil);
+		nothing := Store("\"m\": {}");
+		Check("entry: neither a repository nor a folder", nothing->Fetch("m") = Nil & nothing->GetError() <> Nil);
+		Check("entry: a Nil name", nothing->Fetch(Nil) = Nil);
+		Check("lock: a Nil path", <>ModelStore->New(Nil, Hub("cache"))->IsOpen());
+	}
+
+	method : Escapes() ~ Nil {
+		File->Delete("{$@root}/outside");
+		Write("{$@root}/outside", "cpu graph v1");
+		requests := @served->GetRequests();
+		hash := "9a6b3b8cfc848efec4673ba036fe52240060969674b256232ad78b1a7a0e5118";
+
+		paths := ["../../../../outside", "/etc/passwd", "a\\\\b", "C:/outside", "x/..", ".. /model.onnx", "x/./y", "", "model.onnx. ", "a//b"];
+		refused := 0;
+		each(i : paths) {
+			path := paths[i];
+			store := Store(Entry(Cpu("{\"path\": \"{$path}\", \"size\": 12, \"sha256\": \"{$hash}\"}")));
+			if(store->Fetch("m") = Nil & store->GetError() <> Nil) {
+				refused += 1;
+			}
+			else {
+				"  taken: '{$path}'"->PrintLine();
+			};
+		};
+		Check("escape: a locked file path that leaves the snapshot is refused", refused = paths->Size());
+
+		file := "{\"path\": \"model.onnx\", \"size\": 12, \"sha256\": \"{$hash}\"}";
+		roots := ["..", "../..", "/tmp", "cpu/..", "C:"];
+		refused := 0;
+		each(i : roots) {
+			root := roots[i];
+			store := Store(Entry("\"variants\": {\"cpu\": {\"root\": \"{$root}\", \"files\": [{$file}]}}"));
+			if(store->Fetch("m") = Nil & store->GetError() <> Nil) {
+				refused += 1;
+			};
+		};
+		Check("escape: so is a root", refused = roots->Size());
+
+		commit := Store("\"m\": {\"repo\": \"lock-org/model\", \"revision\": \"main\", \"commit\": \"../../..\", {$Cpu(file)}}");
+		Check("escape: a commit that is not one", commit->Fetch("m") = Nil & Says(commit->GetError(), "commit"));
+		repo := Store("\"m\": {\"repo\": \"../..\", \"revision\": \"main\", \"commit\": \"{$Repo->First()}\", {$Cpu(file)}}");
+		Check("escape: a repository that is not one", repo->Fetch("m") = Nil & Says(repo->GetError(), "repository"));
+		Check("escape: none of those asked the Hub", @served->GetRequests() = requests);
+	}
+
+	method : Folders() ~ Nil {
+		Directory->CreatePath("{$@root}/project/local/faces");
+		Write("{$@root}/project/faces.model.json", "{}");
+		store := Store("\"m\": {\"folder\": \"local/faces\", \"description\": \"faces.model.json\"}, \"plain\": {\"folder\": \"local/faces\"}, \"gone\": {\"folder\": \"local/none\"}, \"undescribed\": {\"folder\": \"local/faces\", \"description\": \"none.json\"}");
+		folder := store->Fetch("m");
+		Check("folder: given relative to the lock file", folder <> Nil & folder->EndsWith("project/local/faces") & Directory->Exists(folder));
+		described := store->GetDescription();
+		Check("folder: with its description file", described <> Nil & described->EndsWith("project/faces.model.json") & File->Exists(described));
+		Check("folder: it has no variant", store->GetVariant() = Nil);
+		Check("folder: one without a description", store->Fetch("plain") <> Nil & store->GetDescription() = Nil);
+		Check("folder: a folder that is not there", store->Fetch("gone") = Nil & Says(store->GetError(), "local/none"));
+		Check("folder: a description that is not there", store->Fetch("undescribed") = Nil & Says(store->GetError(), "none.json"));
+		Check("folder: there is nothing to update", <>store->Update("m") & store->GetError() <> Nil);
+		Check("folder: nor to add a variant to", store->Add("m", "lock-org/model", "main", "cpu", "cpu", ["model.onnx"]) = Nil);
+	}
+
+	method : PythonCache() ~ Nil {
+		python := "{$@root}/python/models--lock-org--model/snapshots/{$Repo->First()}/dml";
+		Directory->CreatePath(python);
+		Write("{$python}/model.onnx", "dml graph v1");
+		requests := @served->GetRequests();
+		store := ModelStore->New(@lock, Offline("none"));
+		folder := store->Fetch("chat", "dml");
+		Check("python: a copy that matches the lock is used", folder <> Nil & folder->StartsWith("{$@root}/python/") & @served->GetRequests() = requests);
+		Write("{$python}/model.onnx", "DML graph v1");
+		Check("python: one that does not is refused", store->Fetch("chat", "dml") = Nil);
+		Check("python: nothing is written into it", Directory->List("{$@root}/python/models--lock-org--model")->Size() = 1);
+		Write("{$python}/model.onnx", "dml graph v1");
+	}
+
+	method : Updated() ~ Nil {
+		# what a person added to the lock file by hand
+		Write("{$@root}/project/chat.model.json", "{}");
+		edited := ReadLock();
+		edited->Insert("comment", "kept");
+		Member(edited, "models")->Insert("faces", JsonParser->TextToElement("{\"folder\": \"local/faces\"}"));
+		chat := Member(Member(edited, "models"), "chat");
+		chat->Insert("description", "chat.model.json");
+		chat->Insert("note", "mine");
+		Write(@lock, edited->ToFormattedString());
+
+		store := ModelStore->New(@lock, Hub("cache"));
+		described := store->Fetch("chat") <> Nil ? store->GetDescription() : Nil;
+		Check("description: a hub model has one too", described <> Nil & described->EndsWith("project/chat.model.json"));
+		before := FileReader->ReadFile(@lock);
+		Check("update: nothing to move when the revision has not", store->Update("chat") & Holds(@lock, before));
+
+		@served->Move();
+		Check("update: Fetch keeps to the locked commit", Says(store->Fetch("chat"), Repo->First()) & Holds(@lock, before));
+		# the second variant's file cannot be had
+		@served->SetFail("{$Repo->Second()}/dml/model.onnx");
+		Check("update: one that fails part way says so", <>store->Update("chat") & Says(store->GetError(), "500"));
+		Check("update: and leaves the lock file as it was", Holds(@lock, before));
+		Check("update: the locked model is still fetched offline", ModelStore->New(@lock, Offline("cache"))->Fetch("chat") <> Nil);
+		@served->SetFail(Nil);
+
+		offline := ModelStore->New(@lock, Offline("cache"));
+		Check("update: not offline", <>offline->Update("chat") & Says(offline->GetError(), "offline") & Holds(@lock, before));
+		unreachable := Hub("cache");
+		unreachable->SetEndpoint("http://127.0.0.1:{$FreePort()}");
+		lost := ModelStore->New(@lock, unreachable);
+		Check("update: not from the cache when the Hub cannot be reached", <>lost->Update("chat") & lost->GetError() <> Nil & Holds(@lock, before));
+		Check("update: a name the lock file does not have", <>store->Update("nope") & Says(store->GetError(), "no model 'nope'"));
+
+		# main answers the first request with the new commit, and any later one with the old
+		@served->SetSwing(true);
+		Check("update: moves the commit", store->Update("chat"));
+		@served->SetSwing(false);
+		@served->SetMoved(true);
+		entry := Member(Member(ReadLock(), "models"), "chat");
+		Check("update: commit and licence", Text(Member(entry, "commit"))->Equals(Repo->Second()) & Text(Member(entry, "license"))->Equals("mit"));
+		variants := Member(entry, "variants");
+		Check("update: every variant's hashes", Has(Member(Member(variants, "cpu"), "files"), "model.onnx", 12, "de3a99e774dd65b00748b5f2540984574bffa311ba6bc4d6fafaadd502bf55a0")
+			& Has(Member(Member(variants, "dml"), "files"), "model.onnx", 12, "0c9373a27e0b49e895b5ba61070f155f5331ef2b68b55e8712d907216479336a"));
+		folder := store->Fetch("chat");
+		Check("update: Fetch gives the new files", Says(folder, Repo->Second()) & Holds("{$folder}/model.onnx", "cpu graph v2"));
+		Check("update: what else the lock file holds stays", Text(Member(ReadLock(), "comment"))->Equals("kept")
+			& Member(Member(ReadLock(), "models"), "faces") <> Nil
+			& Text(Member(entry, "note"))->Equals("mine") & Text(Member(entry, "description"))->Equals("chat.model.json"));
+	}
+
+	method : Cached() ~ Nil {
+		cache := ModelCache->New();
+		Check("cache: the folder the environment names", cache->GetCacheDir()->Equals("{$@root}/cache"));
+		entries := cache->List();
+		Check("list: both commits", entries->Size() = 2);
+		first := Find(entries, Repo->First());
+		second := Find(entries, Repo->Second());
+		Check("list: found by commit", first <> Nil & second <> Nil);
+		if(first = Nil | second = Nil) {
+			return;
+		};
+		Check("list: repository", first->GetRepo()->Equals("lock-org/model"));
+		Check("list: bytes on disk", first->GetBytes() = 12 + 14 + 22 + 12);
+		Check("list: each commit's licence", first->GetLicense()->Equals("apache-2.0") & second->GetLicense()->Equals("mit"));
+		Check("list: recorded", first->IsRecorded() & second->IsRecorded());
+		Check("list: the snapshot's folder", first->GetFolder()->EndsWith("snapshots/{$Repo->First()}"));
+		Check("list: in words", first->ToString()->Has("lock-org/model") & first->ToString()->Has("apache-2.0"));
+		Check("list: a cache that is not there is empty", ModelCache->New("{$@root}/never")->List()->Size() = 0 & <>Directory->Exists("{$@root}/never"));
+
+		snapshot := first->GetFolder();
+		Check("verify: a whole snapshot", cache->Verify("lock-org/model", Repo->First()));
+		Write("{$snapshot}/cpu/model.onnx", "CPU graph v1");
+		Check("verify: an altered file, by name", <>cache->Verify("lock-org/model", Repo->First()) & Says(cache->GetError(), "cpu/model.onnx"));
+		File->Delete("{$snapshot}/cpu/model.onnx");
+		Check("verify: a missing file", <>cache->Verify("lock-org/model", Repo->First()) & Says(cache->GetError(), "cpu/model.onnx"));
+		Write("{$snapshot}/cpu/model.onnx", "cpu graph v1");
+		Check("verify: whole again", cache->Verify("lock-org/model", Repo->First()));
+		Write("{$snapshot}/cpu/extra.bin", "extra");
+		Check("verify: a file the manifest does not list", <>cache->Verify("lock-org/model", Repo->First()) & Says(cache->GetError(), "cpu/extra.bin"));
+		Check("verify: and List says so", <>Find(cache->List(), Repo->First())->IsRecorded());
+		File->Delete("{$snapshot}/cpu/extra.bin");
+
+		# a snapshot an earlier release cached has no manifest
+		manifest := "{$@root}/cache/models--lock-org--model/manifests/{$Repo->First()}.json";
+		Check("manifest: beside the snapshots", File->Exists(manifest));
+		File->Delete(manifest);
+		old := Find(cache->List(), Repo->First());
+		Check("unverified: listed, and said to be", old <> Nil & <>old->IsRecorded() & old->ToString()->Has("unverified"));
+		Check("unverified: Verify says so", <>cache->Verify("lock-org/model", Repo->First()) & Says(cache->GetError(), "unverified"));
+		Check("unverified: it is not removed", <>cache->Remove("lock-org/model", Repo->First()) & Says(cache->GetError(), "manifest"));
+		Check("unverified: its files stay", Holds("{$snapshot}/cpu/model.onnx", "cpu graph v1"));
+		files := ["cpu/model.onnx", "cpu/model.onnx.data", "cpu/config.json", "dml/model.onnx"];
+		hub := Hub("cache");
+		Check("re-fetched: a HubClient call records it again", hub->Snapshot("lock-org/model", files, Repo->First()) <> Nil & hub->GetDownloadCount() = 0);
+		Check("re-fetched: and it verifies", cache->Verify("lock-org/model", Repo->First()));
+		Write(manifest, "damaged");
+		Check("damaged manifest: Verify says so", <>cache->Verify("lock-org/model", Repo->First()) & cache->GetError() <> Nil);
+		Check("damaged manifest: nothing is removed by it", <>cache->Remove("lock-org/model", Repo->First()) & File->Exists("{$snapshot}/cpu/model.onnx"));
+		hub->Snapshot("lock-org/model", files, Repo->First());
+		Check("damaged manifest: re-fetching writes it again", cache->Verify("lock-org/model", Repo->First()));
+
+		# what is not there
+		Check("remove: a repository that is not cached", <>cache->Remove("lock-org/absent", Repo->First()) & cache->GetError() <> Nil);
+		Check("remove: a commit that is not", <>cache->Remove("lock-org/model", "3333333333333333333333333333333333333333") & cache->GetError() <> Nil);
+		Check("verify: a commit that is not", <>cache->Verify("lock-org/model", "3333333333333333333333333333333333333333"));
+
+		# names that would leave the cache
+		Directory->CreatePath("{$@root}/sentinel");
+		Write("{$@root}/sentinel/keep", "keep");
+		Check("names: a repository that climbs", <>cache->Remove("../sentinel", Repo->First()) & <>cache->Remove("lock-org/..", Repo->First()) & <>cache->Remove("a/b/c", Repo->First()));
+		Check("names: a commit that climbs", <>cache->Remove("lock-org/model", "..") & <>cache->Remove("lock-org/model", "../../../sentinel") & <>cache->Remove("lock-org/model", ""));
+		Check("names: nor for Verify", <>cache->Verify("lock-org/model", "..") & <>cache->Verify("../sentinel", Repo->First()));
+		Check("names: Nil", <>cache->Remove(Nil, Repo->First()) & <>cache->Remove("lock-org/model", Nil) & <>cache->Verify(Nil, Nil));
+		Check("names: nothing was touched", Holds("{$@root}/sentinel/keep", "keep") & cache->List()->Size() = 2);
+
+		# a manifest that names files outside the snapshot
+		good := FileReader->ReadFile(manifest);
+		Write("{$@root}/outside", "cpu graph v1");
+		Write(manifest, good->ReplaceAll("cpu/config.json", "../../../../outside"));
+		Check("manifest paths: one that climbs out is refused", <>cache->Verify("lock-org/model", Repo->First()) & Says(cache->GetError(), "manifest"));
+		Check("manifest paths: and nothing outside is removed", <>cache->Remove("lock-org/model", Repo->First()) & Holds("{$@root}/outside", "cpu graph v1"));
+		Write(manifest, good);
+
+		# a link in the snapshot that leads out of it
+		Link("{$snapshot}/aside", "{$@root}/sentinel");
+		Check("link: the setup", Holds("{$snapshot}/aside/keep", "keep"));
+		Check("link: Verify reports it", <>cache->Verify("lock-org/model", Repo->First()) & Says(cache->GetError(), "aside"));
+
+		# refs/main names the second commit; the first is removed
+		ref := "{$@root}/cache/models--lock-org--model/refs/main";
+		Check("remove: the setup", Holds(ref, Repo->Second()));
+		Check("link: nothing is removed with a link in the snapshot", <>cache->Remove("lock-org/model", Repo->First())
+			& Says(cache->GetError(), "aside") & File->Exists("{$snapshot}/cpu/model.onnx"));
+		Unlink("{$snapshot}/aside");
+		Check("remove: a snapshot with a manifest", cache->Remove("lock-org/model", Repo->First()));
+		Check("remove: its files are gone", <>Directory->Exists(snapshot) & <>File->Exists(manifest));
+		Check("remove: what the link led to is not", Holds("{$@root}/sentinel/keep", "keep"));
+		Check("remove: the other commit and its ref stay", cache->Verify("lock-org/model", Repo->Second()) & Holds(ref, Repo->Second()));
+		Check("remove: it is listed no more", cache->List()->Size() = 1);
+		Check("remove: a second time it is not there", <>cache->Remove("lock-org/model", Repo->First()) & cache->GetError() <> Nil);
+
+		# Python's cache is never removed from, even when it is the cache in use
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "{$@root}/cache");
+		Check("python: its cache is not removed from", <>ModelCache->New()->Remove("lock-org/model", Repo->Second()) & File->Exists("{$second->GetFolder()}/cpu/model.onnx"));
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "{$@root}/python");
+
+		Check("remove: the snapshot its ref names", cache->Remove("lock-org/model", Repo->Second()));
+		Check("remove: takes the ref with it", <>File->Exists(ref) & cache->List()->Size() = 0);
+		gone := ModelStore->New(@lock, Offline("cache"));
+		Check("remove: offline then says the model is not there", gone->Fetch("chat") = Nil & gone->GetError() <> Nil);
+		Check("remove: online fetches it again", ModelStore->New(@lock, Hub("cache"))->Fetch("chat") <> Nil);
+	}
+
+	# a lock file of its own, holding the cpu variant at the first commit
+	method : Locked(name : String, cache : String, root : String, files : String[]) ~ ModelStore {
+		path := "{$@root}/project/{$name}.lock.json";
+		store := ModelStore->New(path, Hub(cache));
+		if(store->Add("m", "lock-org/model", "main", "cpu", root, files) = Nil) {
+			error := store->GetError();
+			"  setup of {$name}: {$error}"->PrintLine();
+		};
+		return store;
+	}
+
+	method : Graph(cache : String) ~ String {
+		snapshot := Snapshot(cache);
+		return "{$snapshot}/cpu/model.onnx";
+	}
+
+	method : Snapshot(cache : String) ~ String {
+		return "{$@root}/{$cache}/models--lock-org--model/snapshots/{$Repo->First()}";
+	}
+
+	# an endpoint that serves altered files, with hashes to match them
+	method : Mirrors() ~ Nil {
+		files := ["model.onnx", "model.onnx.data", "config.json"];
+		store := Locked("mirrored", "partial", "cpu", files);
+		snapshot := Snapshot("partial");
+		File->Delete("{$snapshot}/cpu/model.onnx.data");
+		@served->SetLie(true);
+		Check("mirror: a fetch that needs one file is refused", store->Fetch("m") = Nil & Says(store->GetError(), "differs from the lock file"));
+		Check("mirror: what matched is not replaced", Holds("{$snapshot}/cpu/model.onnx", "cpu graph v1"));
+		Check("mirror: what did not is not cached", <>File->Exists("{$snapshot}/cpu/model.onnx.data"));
+		manifest := FileReader->ReadFile("{$@root}/partial/models--lock-org--model/manifests/{$Repo->First()}.json");
+		Check("mirror: nor recorded", <>manifest->Has("0238570a6c9f37665efec83b1ad8b815340a23abdbf83ffe24a185ada3e759d6")
+			& <>manifest->Has("1591c656f30edc64e78119a502d31dee33b84e7622ef39fea49a88fd059a6083"));
+
+		# the same file locked again under another name, and an Update that moves nothing
+		again := store->Add("again", "lock-org/model", "main", "cpu", "cpu", ["model.onnx"]);
+		Check("mirror: Add keeps a file another entry locks", again <> Nil & Holds("{$snapshot}/cpu/model.onnx", "cpu graph v1"));
+		updated := store->Update("m");
+		Check("mirror: Update at the locked commit takes no altered file", <>updated & Holds("{$snapshot}/cpu/model.onnx", "cpu graph v1")
+			& <>File->Exists("{$snapshot}/cpu/model.onnx.data"));
+		@served->SetLie(false);
+		Check("mirror: the lock file holds the files' own hashes", <>FileReader->ReadFile("{$@root}/project/mirrored.lock.json")->Has("1591c656"));
+		Check("mirror: the Hub then gives the missing file", store->Fetch("m") <> Nil & Holds("{$snapshot}/cpu/model.onnx.data", "cpu weights v1"));
+	}
+
+	# a manifest that lists part of a snapshot, and files a person put there
+	method : Unlisted() ~ Nil {
+		files := ["model.onnx", "model.onnx.data", "config.json"];
+		Locked("unlisted", "older", "cpu", files);
+		snapshot := Snapshot("older");
+		# as an earlier release left it, then one file fetched again
+		File->Delete("{$@root}/older/models--lock-org--model/manifests/{$Repo->First()}.json");
+		Hub("older")->Download("lock-org/model", "cpu/config.json", Repo->First());
+		cache := ModelCache->New("{$@root}/older");
+		Check("unlisted: a partial manifest removes nothing", <>cache->Remove("lock-org/model", Repo->First())
+			& Says(cache->GetError(), "cpu/model.onnx") & Holds("{$snapshot}/cpu/model.onnx.data", "cpu weights v1"));
+		Hub("older")->Snapshot("lock-org/model", ["cpu/model.onnx", "cpu/model.onnx.data", "cpu/config.json"], Repo->First());
+		Write("{$snapshot}/notes.txt", "mine");
+		Check("unlisted: nor is a file of the user's", <>cache->Remove("lock-org/model", Repo->First())
+			& Says(cache->GetError(), "notes.txt") & Holds("{$snapshot}/notes.txt", "mine"));
+		File->Delete("{$snapshot}/notes.txt");
+		Check("unlisted: all listed is removed", cache->Remove("lock-org/model", Repo->First()) & <>Directory->Exists(snapshot));
+	}
+
+	# Remove through a link, and a cache that is Python's by another name
+	method : Links() ~ Nil {
+		files := ["model.onnx"];
+		Locked("linked", "linked", "cpu", files);
+		refs := "{$@root}/linked/models--lock-org--model/refs";
+		Directory->CreatePath("{$@root}/other_refs");
+		Write("{$@root}/other_refs/main", Repo->First());
+		Directory->Delete(refs);
+		Link(refs, "{$@root}/other_refs");
+		cache := ModelCache->New("{$@root}/linked");
+		Check("refs link: the setup", Holds("{$refs}/main", Repo->First()));
+		Check("refs link: nothing is removed", <>cache->Remove("lock-org/model", Repo->First()) & Says(cache->GetError(), "link")
+			& File->Exists(Graph("linked")));
+		Check("refs link: the other cache keeps its ref", Holds("{$@root}/other_refs/main", Repo->First()));
+		Unlink(refs);
+
+		# the repository's folder a link into another cache
+		Directory->CreatePath("{$@root}/viarepo");
+		Link("{$@root}/viarepo/models--lock-org--model", "{$@root}/linked/models--lock-org--model");
+		through := ModelCache->New("{$@root}/viarepo");
+		Check("repository link: nothing is removed through it", <>through->Remove("lock-org/model", Repo->First())
+			& Says(through->GetError(), "link") & File->Exists(Graph("linked")));
+		Unlink("{$@root}/viarepo/models--lock-org--model");
+
+		# Python's cache under another name, both ways round
+		Locked("pyreal", "pyreal", "cpu", files);
+		Link("{$@root}/pylink", "{$@root}/pyreal");
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "{$@root}/pyreal");
+		linked := ModelCache->New("{$@root}/pylink");
+		Check("python link: a link to its cache is not removed through", <>linked->Remove("lock-org/model", Repo->First())
+			& Says(linked->GetError(), "Python") & File->Exists(Graph("pyreal")));
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "{$@root}/pylink");
+		real := ModelCache->New("{$@root}/pyreal");
+		Check("python link: nor its cache named by a link", <>real->Remove("lock-org/model", Repo->First())
+			& Says(real->GetError(), "Python") & File->Exists(Graph("pyreal")));
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "{$@root}/python");
+		own := ModelCache->New("{$@root}/pyreal");
+		Check("python link: the same cache, not Python's, is removed from", own->Remove("lock-org/model", Repo->First()));
+		Check("python link: no file is left behind by the look", Directory->List("{$@root}/pyreal")->Size() <= 2);
+		Unlink("{$@root}/pylink");
+	}
+
+	# graphs a task class could load that the lock file does not hold
+	method : Graphs() ~ Nil {
+		store := Locked("graphs", "graphs", "", ["onnx/model.onnx"]);
+		folder := Snapshot("graphs");
+		Check("graphs: the locked one", store->Fetch("m") <> Nil);
+		# model.onnx is what TextClassifier opens first
+		Write("{$folder}/model.onnx", "stale graph");
+		Check("graphs: a model.onnx that is not locked", store->Fetch("m") = Nil & Says(store->GetError(), "'model.onnx'"));
+		Check("graphs: nor is it locked over by Add", store->Add("h", "lock-org/model", "main", "cpu", "", ["onnx/model.onnx"]) = Nil
+			& Says(store->GetError(), "'model.onnx'") & store->GetCommit("h") = Nil);
+		File->Delete("{$folder}/model.onnx");
+		Write("{$folder}/onnx/model_quantized.onnx", "stale graph");
+		Check("graphs: any other graph", store->Fetch("m") = Nil & Says(store->GetError(), "onnx/model_quantized.onnx"));
+		File->Delete("{$folder}/onnx/model_quantized.onnx");
+		Write("{$folder}/onnx/model.onnx.data", "stale weights");
+		Check("graphs: or weights beside one", store->Fetch("m") = Nil & Says(store->GetError(), "onnx/model.onnx.data"));
+		File->Delete("{$folder}/onnx/model.onnx.data");
+		Write("{$folder}/notes.txt", "mine");
+		Check("graphs: a file that is no graph is no matter", store->Fetch("m") <> Nil);
+
+		# the same snapshot read as Python's cache, by a client whose own holds nothing
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "{$@root}/graphs");
+		offline := ModelStore->New("{$@root}/project/graphs.lock.json", Offline("graphs_own"));
+		handed := offline->Fetch("m");
+		Check("python graphs: a clean snapshot of Python's serves", handed <> Nil & handed->Has("/graphs/"));
+		Write("{$folder}/model.onnx", "stale graph");
+		Check("python graphs: one with a stray graph does not, and says which", offline->Fetch("m") = Nil
+			& Says(offline->GetError(), "'model.onnx'"));
+		File->Delete("{$folder}/model.onnx");
+		Runtime->SetEnvironmentVariable("HF_HUB_CACHE", "{$@root}/python");
+
+		# another variant's graphs, in the same folder
+		Check("variants: one whose graph would be opened in place of the first's is not added", store->Add("m", "lock-org/model", "main", "dml", "", ["model.onnx"]) = Nil
+			& Says(store->GetError(), "'model.onnx'"));
+		Check("variants: and leaves nothing behind", <>File->Exists("{$folder}/model.onnx") & store->Fetch("m") <> Nil);
+		Check("variants: locked under a name of its own", store->Add("d", "lock-org/model", "main", "dml", "", ["model.onnx"]) <> Nil);
+		Check("variants: its own model.onnx is what would load", store->Fetch("d", "dml") <> Nil);
+		Check("variants: the other's would load it too", store->Fetch("m") = Nil & Says(store->GetError(), "model.onnx"));
+		Write("{$folder}/onnx/model.onnx", "ONNX graph v1");
+		Check("variants: another's graph must be as locked", store->Fetch("d", "dml") = Nil & Says(store->GetError(), "onnx/model.onnx"));
+	}
+
+	# two writers of one lock file, each with a cache of its own
+	method : Writers() ~ Nil {
+		path := "{$@root}/project/writers.lock.json";
+		held := HubClient->TakeLock("{$path}.writers", 0);
+		writer := Writer->New(ModelStore->New(path, Hub("writer")));
+		writer->Execute(Nil);
+		Thread->Sleep(4000);
+		waited := <>File->Exists(path);
+		HubClient->DropLock("{$path}.writers", held);
+		writer->Join();
+		Check("writers: the lock is the lock file's, whatever the cache", held > 0 & waited);
+		Check("writers: and the write follows", writer->GetFolder() <> Nil & File->Exists(path));
+		Check("writers: version control is told to leave the folder", File->Exists("{$path}.writers/.gitignore"));
+	}
+
+	# a folder on a share that is not there yet: this machine's own, where it can be reached
+	method : Shares() ~ Nil {
+		if(<>Runtime->GetPlatform()->Has("Windows")) {
+			"  SKIPPED: share and long-path folders are tested on Windows only"->PrintLine();
+			return;
+		};
+		full := File->GetFullName(@root)->ReplaceAll("/", "\\");
+		# the long-path form, which takes no '/': a folder that is there needs no making
+		long_form := "\\\\?\\";
+		long_form += full;
+		Check("share: a long-path folder that is there is left as it is", HubClient->MakeFolder(long_form));
+		drive := full->SubString(1);
+		rest := full->SubString(2, full->Size() - 2);
+		share := "\\\\localhost\\";
+		share += drive;
+		share += "$";
+		share += rest;
+		# longer than Windows takes without the prefix
+		deep := long_form->Clone();
+		for(i := 0; i < 8; i += 1;) {
+			deep += "\\segment_of_forty_characters_abcdefghijkl";
+			Directory->Create(deep);
+		};
+		Check("share: a long-path folder of over 260 characters that is there, too", Directory->Exists(deep) & HubClient->MakeFolder(deep));
+		top := long_form->Clone();
+		top += "\\segment_of_forty_characters_abcdefghijkl";
+		Directory->Delete(top);
+
+		if(<>Directory->Exists(share)) {
+			"  SKIPPED: the share test, since '{$share}' cannot be reached"->PrintLine();
+			return;
+		};
+		hub := Hub("cache");
+		cache := HubClient->New("{$share}\\on\\a\\share");
+		cache->SetEndpoint(@endpoint);
+		cache->SetToken(Nil);
+		cache->SetOffline(false);
+		path := cache->Download("lock-org/model", "cpu/config.json", Repo->First());
+		if(path = Nil) {
+			error := cache->GetError();
+			"  share: {$error}"->PrintLine();
+		};
+		Check("share: a new cache folder on a share is made", path <> Nil & File->Exists(path));
+	}
+
+	# a cached file that the endpoint vouches for and the lock file contradicts
+	method : Conflicts() ~ Nil {
+		files := ["model.onnx"];
+		store := Locked("conflict", "conflict", "cpu", files);
+		File->Delete(Graph("conflict"));
+		@served->SetLie(true);
+		Hub("conflict")->Download("lock-org/model", "cpu/model.onnx", Repo->First());
+		Check("conflict: the setup, a mirror's file is cached", Holds(Graph("conflict"), "cpu graph vX"));
+		Check("conflict: it is not locked a second time under another hash", store->Add("n", "lock-org/model", "main", "cpu", "cpu", files) = Nil
+			& Says(store->GetError(), "differs from the lock file"));
+		Check("conflict: the lock file keeps one hash", <>FileReader->ReadFile("{$@root}/project/conflict.lock.json")->Has("1591c656"));
+		@served->SetLie(false);
+		Check("conflict: from the Hub itself the file is put right", store->Add("n", "lock-org/model", "main", "cpu", "cpu", files) <> Nil
+			& Holds(Graph("conflict"), "cpu graph v1"));
+	}
+
+	# what the task classes read besides graphs
+	method : Readers() ~ Nil {
+		store := Locked("readers", "readers", "cpu", ["model.onnx"]);
+		snapshot := Snapshot("readers");
+		folder := "{$snapshot}/cpu";
+		names := ["config.json", "tokenizer.json", "vocab.txt", "tokenizer_config.json"];
+		each(i : names) {
+			name := names[i];
+			Write("{$folder}/{$name}", "{}");
+			Check("readers: an unlocked {$name}", store->Fetch("m") = Nil & Says(store->GetError(), "cpu/{$name}"));
+			File->Delete("{$folder}/{$name}");
+		};
+		Write("{$folder}/README.md", "read by no task class");
+		Check("readers: a file no class reads is no matter", store->Fetch("m") <> Nil);
+		Write("{$folder}/config.json", "{}");
+		Check("readers: nor does Add lock over one", store->Add("n", "lock-org/model", "main", "cpu", "cpu", ["model.onnx"]) = Nil
+			& Says(store->GetError(), "cpu/config.json"));
+		File->Delete("{$folder}/config.json");
+
+		# held by another entry of the lock file
+		Check("readers: locked by another entry", store->Add("c", "lock-org/model", "main", "cpu", "cpu", ["config.json"]) <> Nil & store->Fetch("m") <> Nil);
+		Write("{$folder}/config.json", "{\"model_type\": \"BERT\"}");
+		Check("readers: and held to what it locked", store->Fetch("m") = Nil & Says(store->GetError(), "cpu/config.json"));
+
+		# the tokenizer the classes take first must be this variant's
+		tokens := Locked("tokens", "tokens", "", ["onnx/model.onnx", "vocab.txt"]);
+		Check("tokenizers: its own vocabulary", tokens->Fetch("m") <> Nil);
+		Check("tokenizers: another's tokenizer.json is locked", tokens->Add("j", "lock-org/model", "main", "cpu", "", ["tokenizer.json"]) <> Nil);
+		Check("tokenizers: and would be read in its place", tokens->Fetch("m") = Nil & Says(tokens->GetError(), "tokenizer.json"));
+	}
+
+	# links on the way to what is read or written
+	method : Ways() ~ Nil {
+		files := ["model.onnx"];
+		# the records of checks, which a repair removes and writes
+		repair := Locked("repair", "repair", "cpu", files);
+		records := "{$@root}/repair/models--lock-org--model/verified/{$Repo->First()}";
+		Directory->CreatePath("{$@root}/elsewhere_records/cpu");
+		Write("{$@root}/elsewhere_records/cpu/model.onnx", "someone's file");
+		Directory->Delete(records);
+		Link(records, "{$@root}/elsewhere_records");
+		Write(Graph("repair"), "CPU graph v1");
+		Check("repair link: a repair does not go through it", repair->Fetch("m") = Nil & Says(repair->GetError(), "link"));
+		Check("repair link: the file there is left", Holds("{$@root}/elsewhere_records/cpu/model.onnx", "someone's file"));
+		Unlink(records);
+		Check("repair link: and without it the file is repaired", repair->Fetch("m") <> Nil & Holds(Graph("repair"), "cpu graph v1"));
+
+		# the folder the walk starts in
+		rooted := Locked("rootlink", "rootlink", "cpu", files);
+		snapshot := Snapshot("rootlink");
+		Directory->Rename("{$snapshot}/cpu", "{$@root}/moved_cpu");
+		Link("{$snapshot}/cpu", "{$@root}/moved_cpu");
+		Check("root link: the setup", Holds(Graph("rootlink"), "cpu graph v1"));
+		Check("root link: a variant's folder that is a link is not handed out", rooted->Fetch("m") = Nil & Says(rooted->GetError(), "link"));
+		Unlink("{$snapshot}/cpu");
+
+		whole := Locked("snaplink", "snaplink", "cpu", files);
+		snapshot := Snapshot("snaplink");
+		Directory->Rename(snapshot, "{$@root}/moved_snapshot");
+		Link(snapshot, "{$@root}/moved_snapshot");
+		Check("snapshot link: nor a snapshot that is one", whole->Fetch("m") = Nil & Says(whole->GetError(), "link"));
+		Unlink(snapshot);
+	}
+
+	# a Remove that cannot finish: Windows does not delete an open file
+	method : Held() ~ Nil {
+		if(<>Runtime->GetPlatform()->Has("Windows")) {
+			"  SKIPPED: an open file stops Remove on Windows only"->PrintLine();
+			return;
+		};
+		files := ["cpu/model.onnx", "cpu/config.json"];
+		Locked("held", "held", "cpu", ["model.onnx", "config.json"]);
+		cache := ModelCache->New("{$@root}/held");
+		ref := "{$@root}/held/models--lock-org--model/refs/main";
+		reader := FileReader->New(Graph("held"));
+		Check("held: a remove that cannot finish says so", <>cache->Remove("lock-org/model", Repo->First()) & cache->GetError() <> Nil);
+		Check("held: the ref stays", Holds(ref, Repo->First()));
+		snapshot := Snapshot("held");
+		Check("held: every file stays", Holds("{$snapshot}/cpu/config.json", "{\"model_type\": \"bert\"}") & File->Exists(Graph("held")));
+		Check("held: an offline lookup by branch still works", Offline("held")->Snapshot("lock-org/model", files, "main") <> Nil);
+		reader->Close();
+		Check("held: and once it is closed it is removed", cache->Remove("lock-org/model", Repo->First()) & <>Directory->Exists(snapshot));
+		Check("held: nothing is left aside", <>Aside("{$@root}/held/models--lock-org--model"));
+	}
+
+	# Update holds the new commit's folder to what Add and Fetch hold one to
+	method : Updates() ~ Nil {
+		@served->SetMoved(false);
+		store := Locked("moving", "moving", "", ["onnx/model.onnx"]);
+		Hub("moving")->Download("lock-org/model", "model.onnx", Repo->Second());
+		stray := "{$@root}/moving/models--lock-org--model/snapshots/{$Repo->Second()}/model.onnx";
+		@served->SetMoved(true);
+		Check("update check: a stray graph at the new commit stops it", <>store->Update("m") & Says(store->GetError(), "'model.onnx'"));
+		Check("update check: and the lock file stays", store->GetCommit("m")->Equals(Repo->First()));
+		File->Delete(stray);
+		Check("update check: without it the commit moves", store->Update("m") & store->GetCommit("m")->Equals(Repo->Second()));
+		@served->SetMoved(false);
+	}
+
+	# --- helpers ---
+
+	# whether a Remove left a folder it had moved out of the way
+	method : Aside(repo_dir : String) ~ Bool {
+		names := Directory->List(repo_dir);
+		each(i : names) {
+			if(names[i]->StartsWith("removing-")) {
+				return true;
+			};
+		};
+		return false;
+	}
+
+	method : Hub(cache : String) ~ HubClient {
+		hub := HubClient->New("{$@root}/{$cache}");
+		hub->SetEndpoint(@endpoint);
+		hub->SetToken(Nil);
+		hub->SetOffline(false);
+		return hub;
+	}
+
+	method : Offline(cache : String) ~ HubClient {
+		hub := Hub(cache);
+		hub->SetOffline(true);
+		return hub;
+	}
+
+	# a store over a lock file holding these entries, with the main cache
+	method : Store(models : String) ~ ModelStore {
+		path := "{$@root}/project/other.lock.json";
+		Write(path, "{\"version\": 1, \"models\": {{$models}}}");
+		return ModelStore->New(path, Hub("cache"));
+	}
+
+	# the entry "m" at the first commit, with these variants
+	method : Entry(variants : String) ~ String {
+		return "\"m\": {\"repo\": \"lock-org/model\", \"revision\": \"main\", \"commit\": \"{$Repo->First()}\", {$variants}}";
+	}
+
+	method : Cpu(files : String) ~ String {
+		return "\"variants\": {\"cpu\": {\"root\": \"cpu\", \"files\": [{$files}]}}";
+	}
+
+	method : ReadLock() ~ JsonElement {
+		return JsonParser->TextToElementStrict(FileReader->ReadFile(@lock));
+	}
+
+	function : Member(element : JsonElement, name : String) ~ JsonElement {
+		if(element = Nil) {
+			return Nil;
+		};
+		return element->Get(name);
+	}
+
+	function : Text(element : JsonElement) ~ String {
+		if(element = Nil) {
+			return "";
+		};
+		return element->GetString();
+	}
+
+	function : Has(files : JsonElement, path : String, size : Int, sha256 : String) ~ Bool {
+		if(files = Nil) {
+			return false;
+		};
+		for(i := 0; i < files->Size(); i += 1;) {
+			file := files->Get(i);
+			if(Text(Member(file, "path"))->Equals(path)) {
+				return Text(Member(file, "size"))->Equals("{$size}") & Text(Member(file, "sha256"))->Equals(sha256);
+			};
+		};
+		return false;
+	}
+
+	function : Find(entries : Vector<CachedModel>, commit : String) ~ CachedModel {
+		each(entry in entries) {
+			if(entry->GetCommit()->Equals(commit)) {
+				return entry;
+			};
+		};
+		return Nil;
+	}
+
+	function : Link(link : String, target : String) ~ Nil {
+		target := File->GetFullName(target);
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			# a junction, which needs no right to make
+			link_path := link->ReplaceAll("/", "\\");
+			target_path := target->ReplaceAll("/", "\\");
+			Runtime->Command("mklink /J \"{$link_path}\" \"{$target_path}\" > nul");
+		}
+		else {
+			SymbolicLink->Create(link, target);
+		};
+	}
+
+	function : Unlink(link : String) ~ Nil {
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			link_path := link->ReplaceAll("/", "\\");
+			Runtime->Command("rmdir \"{$link_path}\"");
+		}
+		else {
+			File->Delete(link);
+		};
+	}
+
+	function : Says(text : String, part : String) ~ Bool {
+		return text <> Nil & text->Has(part);
+	}
+
+	function : Write(path : String, text : String) ~ Nil {
+		writer := FileWriter->New(path);
+		writer->WriteString(text);
+		writer->Close();
+	}
+
+	function : Holds(path : String, text : String) ~ Bool {
+		if(<>File->Exists(path)) {
+			return false;
+		};
+		found := FileReader->ReadFile(path);
+		if(found = Nil) {
+			return text->Size() = 0;
+		};
+		return found->Equals(text);
+	}
+
+	function : FreePort() ~ Int {
+		reserved := TCPSocketServer->New("127.0.0.1", 0);
+		port := reserved->GetPort();
+		reserved->Close();
+		return port;
+	}
+
+	method : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			@passed += 1;
+		}
+		else {
+			Fail(name);
+		};
+	}
+
+	method : Fail(message : String) ~ Nil {
+		"  FAIL: {$message}"->PrintLine();
+		@failed += 1;
+	}
+
+	method : Finish() ~ Nil {
+		Directory->Delete(@root);
+
+		passed := @passed;
+		failed := @failed;
+		if(failed > 0) {
+			"---"->PrintLine();
+			"{$passed} passed, {$failed} failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: {$passed} checks; the store pins models and the cache lists, verifies and removes them"->PrintLine();
+	}
+}

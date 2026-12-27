@@ -55,9 +55,6 @@ $OBC -src lib_src/ml_report.obs -lib gen_collect,csv,json,ml,ml_lab,stats,plot -
 $OBC -src lib_src/nlp_topics_text.obs,lib_src/nlp_topics_lda.obs,lib_src/nlp_topics_metrics.obs,lib_src/nlp_topics_viz.obs -lib gen_collect,json,plot -tar lib -opt s3 -dest ../lib/nlp_topics.obl
 $OBC -src lib_src/ai_search.obs,lib_src/ai_game.obs,lib_src/ai_optimize.obs,lib_src/ai_rl.obs,lib_src/ai_prob.obs -lib gen_collect -tar lib -opt s3 -dest ../lib/ai.obl
 $OBC -src lib_src/nlp.obs -lib gen_collect -tar lib -opt s3 -dest ../lib/nlp.obl
-# Text embeddings from BERT-family ONNX models. A library of its own, after both nlp
-# and onnx, so neither of them has to link the other.
-$OBC -src lib_src/nlp_onnx.obs -lib gen_collect,models,opencv,cipher,json,onnx,nlp -tar lib -opt s3 -dest ../lib/nlp_onnx.obl
 # CLIP image embeddings and LFW pair scoring from an exported ONNX image tower. After onnx, opencv and ml_verify
 $OBC -src lib_src/ml_clip.obs -lib gen_collect,models,opencv,cipher,json,onnx,ml_verify -tar lib -opt s3 -dest ../lib/ml_clip.obl
 $OBC -src lib_src/net_common.obs,lib_src/net.obs,lib_src/net_secure.obs -tar lib -lib gen_collect,cipher -opt s3 -dest ../lib/net.obl
@@ -92,10 +89,14 @@ $OBC -src lib_src/agent_json.obs -lib gen_collect,json,regex,llm_util,net,cipher
 $OBC -src lib_src/inference.obs -lib models,net,json,cipher,gen_collect -tar lib -opt s3 -dest ../lib/inference.obl
 # Hugging Face Hub downloads and the model cache (docs/AI_FOUNDATION_DESIGN.md sec. 7.3)
 $OBC -src lib_src/ai_hub.obs -lib gen_collect,cipher,json,net -tar lib -opt s3 -dest ../lib/ai_hub.obl
+# Models that run on this machine (BERT-family embeddings and classification) and model
+# management (lock file, cache). A library of its own, after nlp, onnx and ai_hub, so none
+# of them has to link another
+$OBC -src lib_src/local_models_bert.obs,lib_src/local_models_store.obs -lib gen_collect,models,opencv,cipher,json,onnx,net,nlp,ai_hub -tar lib -opt s3 -dest ../lib/local_models.obl
 # Retrieval-augmented generation: chunker, retrieval index, grounded prompts and a pipeline, all offline. Needs only gen_collect and ml_vector
 $OBC -src lib_src/rag.obs -lib gen_collect,ml_vector -tar lib -opt s3 -dest ../lib/rag.obl
 # Adapters that plug BERT, CLIP, Ollama, OpenAI, Gemini and Anthropic into the RAG kit. After every library it links
-$OBC -src lib_src/rag_adapters.obs -lib gen_collect,ml_vector,rag,net,net_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,nlp_onnx,ml_verify,ml_clip -tar lib -opt s3 -dest ../lib/rag_adapters.obl
+$OBC -src lib_src/rag_adapters.obs -lib gen_collect,ml_vector,rag,net,net_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,ai_hub,local_models,ml_verify,ml_clip -tar lib -opt s3 -dest ../lib/rag_adapters.obl
 $OBC -src lib_src/sdl2.obs -tar lib -dest ../lib/sdl2.obl
 $OBC -src lib_src/sdl_game.obs -lib gen_collect,json,sdl2 -tar lib -dest ../lib/sdl_game.obl
 $OBC -src lib_src/sdl_gl.obs -lib gen_collect,sdl2 -tar lib -dest ../lib/sdl_gl.obl

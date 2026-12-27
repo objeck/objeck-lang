@@ -1,0 +1,173 @@
+# Local models and model management
+
+**In plain words:** run trained models on your own computer, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
+
+Two things live here. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
+
+| | |
+|---|---|
+| `use` | `API.LocalModels` |
+| Compile with | `-lib @local_models` |
+| Needs | network access to fetch a model the first time; ONNX Runtime to run one |
+
+`@local_models` names `local_models` and everything it links: `gen_collect`, `models`, `onnx`, `opencv`, `cipher`, `json`, `net`, `nlp` and `ai_hub`.
+
+## Example
+
+Lock a model the first time, fetch it afterwards, and check the cache. The program is [`model_store.obs`](../../programs/examples/libraries/model_store.obs); its core is:
+
+```ruby
+use API.LocalModels;
+
+class Models {
+  function : Main(args : String[]) ~ Nil {
+    store := ModelStore->New("models.lock.json");
+    repo := "Xenova/distilbert-base-uncased-finetuned-sst-2-english";
+
+    folder : String;
+    if(store->GetCommit("sentiment") = Nil) {
+      # the first time: resolve, download, and write the lock file
+      folder := store->Add("sentiment", repo, ["config.json", "tokenizer.json", "onnx/model.onnx"]);
+    }
+    else {
+      # afterwards: exactly the locked files, or an error
+      folder := store->Fetch("sentiment");
+    };
+
+    if(folder = Nil) {
+      store->GetError()->PrintLine();
+      return;
+    };
+    folder->PrintLine();
+
+    cache := ModelCache->New();
+    models := cache->List();
+    each(model in models) {
+      model->ToString()->PrintLine();
+    };
+  }
+}
+```
+
+```text
+$ obc -src model_store.obs -lib @local_models
+$ obr model_store.obe
+```
+
+No output is shown: the program downloads from huggingface.co, and it was checked here against a local stand-in only.
+
+## The lock file
+
+Commit it to the project. No model bytes go in the repository.
+
+```json
+{
+  "version": 1,
+  "models": {
+    "chat": {
+      "repo": "microsoft/Phi-3-mini-4k-instruct-onnx",
+      "revision": "main",
+      "commit": "<40 hex digits>",
+      "license": "mit",
+      "variants": {
+        "dml": {
+          "root": "directml/directml-int4-awq-block-128",
+          "files": [ { "path": "model.onnx", "size": 0, "sha256": "<64 hex digits>" } ]
+        }
+      }
+    },
+    "faces": { "folder": "models/buffalo_l", "description": "faces.model.json" }
+  }
+}
+```
+
+Writers of one lock file take turns through a folder beside it, `models.lock.json.writers`, so two jobs with different caches cannot lose each other's entries. It has its own `.gitignore`.
+
+A model is a Hub repository at a commit, with a variant for each execution provider the project runs on, or a local folder. `root` is the folder of the repository a variant's files are in, and each `path` is relative to it. `folder` and `description` are relative to the lock file's own folder. A `description` may be given for a Hub model too; `GetDescription` returns its path after `Fetch`. You write `folder` and `description` by hand.
+
+| Call | What it does |
+|---|---|
+| `Add(name, repo, files)` | locks a model at `main` as the `cpu` variant, from files at the repository's root |
+| `Add(name, repo, revision, provider, root, files)` | the same, with every choice; a second provider's variant is taken at the locked commit |
+| `Fetch(name)`, `Fetch(name, provider)` | returns the folder of the locked files; the provider's variant, else `cpu` |
+| `Update(name)` | moves a model to the commit its revision is at now, all variants or none |
+| `GetNames`, `GetCommit`, `GetLicense` | what the lock file says |
+
+- **Name every file.** `Add` downloads the files you list, the graph and its external weights (`model.onnx.data`) included, and computes each one's SHA-256 itself.
+- **A file that differs is refused.** `Fetch` checks each locked file's size and SHA-256, wherever it came from, a mirror included. A locked file without a hash, or without a size, is refused. A download that differs from the lock file is not kept, and replaces nothing.
+- **Only locked files.** `Fetch`, `Add` and `Update` fail when the folder they would hand out holds something the task classes open that the lock file does not hold as it is: any graph (`.onnx`, `.ort`, `.onnx.data`), and `config.json`, `tokenizer.json`, `vocab.txt` or `tokenizer_config.json`. So name those in the lock along with the graph. Other files are not looked at, and a local folder is not checked.
+- **Variants that share a folder.** `Add` refuses a second variant whose `model.onnx` or `tokenizer.json` would be read in place of the first's. Give each variant its own `root`, or lock the second under a name of its own.
+- **Only `Update` moves a commit.** `Fetch` never asks what `main` is at.
+- **A damaged lock file is refused and never written over.** A missing one is an empty store: `Add` creates it.
+- **Licences are recorded and shown, not enforced.** Nothing is accepted on your behalf: a gated repository still needs your own acceptance and `HF_TOKEN`.
+
+`Fetch` hashes every locked file each time, which takes a few seconds for a model of several gigabytes. Keep the folder it returns; do not call it for each request.
+
+To choose the variant for the machine:
+
+```ruby
+folder := store->Fetch("chat", API.Onnx.OnnxRuntime->GetDefaultProvider());
+```
+
+## Work without a network
+
+A cache that already holds the locked files is used without a request. For a machine with no network, run `Fetch` on a connected one, copy the cache folder and the lock file, and set `OBJECK_HUB_OFFLINE=1`. `Add` and `Update` need the Hub.
+
+The cache folder, the token, a mirror and offline mode are [`HubClient`](ai_hub.md)'s, from the same environment variables. To set them in the program, pass your own client: `ModelStore->New("models.lock.json", hub)`.
+
+## The model cache
+
+```ruby
+cache := ModelCache->New();
+models := cache->List();
+each(model in models) {
+  model->ToString()->PrintLine();     # repository, commit, bytes, licence
+  if(<>cache->Verify(model->GetRepo(), model->GetCommit())) {
+    cache->GetError()->PrintLine();   # what is missing, changed or added
+  };
+};
+cache->Remove("test-org/model", "0123456789012345678901234567890123456789");
+```
+
+Each snapshot the cache downloads gets a manifest: every file's size and SHA-256.
+
+- `Verify` hashes the snapshot again and compares it with the manifest.
+- A snapshot cached by an earlier release has no manifest. It is listed as `(unverified)`, and is not removed, until it is fetched again or matched against a lock file.
+- `Remove` deletes a snapshot's files, its manifest and any ref that names it. It removes nothing while Windows has a file of the snapshot open, or when the snapshot holds a file or a folder link that the manifest does not list (the reason names them; an interrupted download can leave a `.download` file), when the repository's folders are reached through a link, or when the snapshot is also in Python's `huggingface_hub` cache.
+- The cache folder is trusted: these checks find damaged and partial files, not a program that rewrites both a file and its manifest.
+
+## Embeddings and classification
+
+```ruby
+use API.LocalModels;
+
+# the folder a Fetch returned, holding model.onnx, a tokenizer and config.json
+classifier := TextClassifier->New(folder);
+if(classifier->IsOpen()) {
+  each(p in classifier->Classify(["a fine film"])) {
+    p->GetLabel()->PrintLine();
+    p->GetScore()->PrintLine();
+  };
+  classifier->Close();
+};
+```
+
+`BertEmbedder` gives one vector per text. The [AI guide](../AI.md#bert-tokens-and-sentence-embeddings) covers both.
+
+Both classes were in the library `nlp_onnx`, under `System.NLP.Onnx`, before 2026.12.1. In such a program change `use System.NLP.Onnx;` to `use API.LocalModels;` and compile with `-lib @local_models`.
+
+## Main classes
+
+| Class | What you do with it |
+|---|---|
+| `ModelStore` | `Add`, `Fetch`, `Update` a project's models; `GetNames`, `GetCommit`, `GetLicense`, `GetVariant`, `GetDescription`, `GetError` |
+| `ModelCache`, `CachedModel` | `List`, `Verify`, `Remove`; `GetCacheDir`, `GetError` |
+| `TextClassifier`, `Prediction` | classify text with a fine-tuned BERT-family model |
+| `BertEmbedder` | turn text into vectors |
+
+## More
+
+- [Model downloads (`HubClient`)](ai_hub.md)
+- [Which models the bindings expect](../MODELS.md)
+- [API reference](https://www.objeck.org/api/latest/)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs)

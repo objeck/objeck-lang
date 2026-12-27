@@ -138,7 +138,7 @@ class Real {
 `rag_adapters` links every model library it can plug in, so the `-lib` list is long:
 
 ```text
-$ obc -src real.obs -lib gen_collect,ml_vector,rag,net,net_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,nlp_onnx,ml_verify,ml_clip,rag_adapters
+$ obc -src real.obs -lib gen_collect,ml_vector,rag,net,net_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,ai_hub,local_models,ml_verify,ml_clip,rag_adapters
 ```
 
 To run it, start [Ollama](https://ollama.com) and fetch the two models with `ollama pull nomic-embed-text` and `ollama pull llama3.2`. This page does not show an answer from a real model because it was not run against one. Without a server the program prints why:

@@ -69,7 +69,8 @@ obc -src nlp_wordpiece_parity.obs -lib nlp -dest nlp_wordpiece_parity.obe
 obr nlp_wordpiece_parity.obe
 obc -src ml_embedding_classifier.obs -lib csv,ml -dest ml_embedding_classifier.obe
 obr ml_embedding_classifier.obe</pre>
-    <p><code>nlp_onnx_embedder.obs</code> and <code>onnx_tiny_bert_model.obs</code> need the ONNX native library and print <code>SKIP:</code> where it is not deployed. Known limits: the encoder is frozen, so accuracy on API traces is bounded by what BERT's English pretraining transfers; the measured throughput below used a stand-in model, not a real BERT.</p>
+    <p><code>local_models_embedder.obs</code> and <code>onnx_tiny_bert_model.obs</code> need the ONNX native library and print <code>SKIP:</code> where it is not deployed. Known limits: the encoder is frozen, so accuracy on API traces is bounded by what BERT's English pretraining transfers; the measured throughput below used a stand-in model, not a real BERT.</p>
+    <p><strong>Moved in 2026.12.1:</strong> <code>BertEmbedder</code> is in the library <code>local_models</code> (<code>API.LocalModels</code>); where this document says <code>nlp_onnx</code> or <code>System.NLP.Onnx</code>, read those. See <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/local_models.md" target="_blank" rel="noopener">local models</a>.</p>
     <h2 id="why-and-what-this-is-not">Why, and what this is not</h2>
     <p>The lab fine-tunes BERT on API-call sequences and runs three experiments:</p>
     <ol>
@@ -177,7 +178,7 @@ embedder<span class="t-op">-&gt;</span>Close();
      <li><code>EmbedEncoded(encodings : TokenEncoding[])</code> embeds pre-encoded rows — for a caller with its own tokenizer or a cached encoding.</li>
     </ul>
     <p><strong>Why a library of its own.</strong> The compiler resolves every external class a linked library references, eagerly — linking <code>onnx</code> without <code>json</code> fails with "Unable to resolve external library class: 'Data.JSON.JsonElement'" even for a program that never touches JSON. So a <code>BertEmbedder</code> in <code>onnx.obl</code> that names <code>WordPieceTokenizer</code> would make <strong>every</strong> ONNX program add <code>-lib nlp</code>, and one in <code>nlp.obl</code> would make every NLP program add ONNX Runtime. A bridge library is the precedent <code>query_vision.obl</code> set for the same reason. A program using it links:</p>
-<pre class="plain">obc -src lab.obs -lib models,opencv,cipher,json,onnx,nlp,nlp_onnx</pre>
+<pre class="plain">obc -src lab.obs -lib @local_models</pre>
     <p>or <code>-lib @vision</code>, whose group now includes it.</p>
     <p><strong>As built (stage 2).</strong></p>
     <ul>

@@ -1,5 +1,5 @@
 # SKIP_ALLOWED: libobjk_onnx is not deployed (model checks not run)
-# EXTRA_LIBS: models,opencv,onnx,nlp,nlp_onnx
+# EXTRA_LIBS: @local_models
 #~
 # BertEmbedder layer pooling: the final layer (as always), the sum of the last four hidden
 # layers and their concatenation, each with CLS or MEAN pooling.
@@ -23,14 +23,14 @@ use API.Onnx;
 use API.Models;
 use Collection;
 use System.NLP;
-use System.NLP.Onnx;
+use API.LocalModels;
 
-class NlpOnnxLayers {
+class LocalModelsLayers {
 	@ok : Bool;
 	@tokenizer : WordPieceTokenizer;
 
 	function : Main(args : String[]) ~ Nil {
-		t := NlpOnnxLayers->New();
+		t := LocalModelsLayers->New();
 		t->Run();
 	}
 

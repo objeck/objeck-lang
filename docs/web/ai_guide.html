@@ -756,7 +756,7 @@ session<span class="t-op">-&gt;</span>Close();
     <!-- ═══════════════════════════════════════ NLP ═══ -->
     <h2 id="nlp">Natural Language Processing</h2>
     <div class="lib-flag">gen_collect,nlp</div>
-    <p>Built-in NLP primitives — no model download required. Pure Objeck bytecode. For sentence embeddings from a BERT-family ONNX export, <code>System.NLP.Onnx.BertEmbedder</code> is in the <code>nlp_onnx</code> library (<code>-lib @vision</code> includes it); <code>WordPieceTokenizer</code> and <code>System.ML.EmbeddingClassifier</code> complete the pipeline.</p>
+    <p>Built-in NLP primitives — no model download required. Pure Objeck bytecode. For sentence embeddings from a BERT-family ONNX export, <code>API.LocalModels.BertEmbedder</code> is in the <code>local_models</code> library (<code>-lib @local_models</code>, or <code>@vision</code>); <code>WordPieceTokenizer</code> and <code>System.ML.EmbeddingClassifier</code> complete the pipeline.</p>
 
     <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.NLP;
 
@@ -830,11 +830,11 @@ session<span class="t-op">-&gt;</span>Close();
 
     <!-- ═══════════════════════════════════════ Hugging Face ═══ -->
     <h2 id="hf">Hugging Face Models</h2>
-    <div class="lib-flag">cipher,gen_collect,json,net,ai_hub,models,opencv,onnx,nlp,nlp_onnx</div>
+    <div class="lib-flag">@local_models</div>
     <p>Download a model by name and run it the way Python's <code>transformers</code> does, with no Python installed. <code>System.AI.Hub.HubClient</code> fetches a repository's files from the Hugging Face Hub into a cache (<code>OBJECK_HUB_CACHE</code>, default <code>~/.objeck/hub</code>, in <code>huggingface_hub</code>'s layout), checks each file's size and SHA-256 against what the Hub reports, and serves from the cache when offline (<code>OBJECK_HUB_OFFLINE=1</code>) or when the Hub cannot be reached. A token in <code>HF_TOKEN</code> goes to the Hub only, never to the file CDN.</p>
-    <p><code>System.NLP.Onnx.TextClassifier</code> opens such a folder (what <code>save_pretrained</code> writes, with an ONNX export) and classifies text as <code>pipeline("text-classification")</code> does: the tokenizer from <code>tokenizer.json</code>, labels from <code>config.json</code>, the same sigmoid or softmax scoring, and the maximum length the model allows. This release reads WordPiece (BERT, DistilBERT) tokenizers; <code>System.NLP.BpeTokenizer</code>, RoBERTa's and GPT-2's tokenizer, is available on its own.</p>
+    <p><code>API.LocalModels.TextClassifier</code> opens such a folder (what <code>save_pretrained</code> writes, with an ONNX export) and classifies text as <code>pipeline("text-classification")</code> does: the tokenizer from <code>tokenizer.json</code>, labels from <code>config.json</code>, the same sigmoid or softmax scoring, and the maximum length the model allows. This release reads WordPiece (BERT, DistilBERT) tokenizers; <code>System.NLP.BpeTokenizer</code>, RoBERTa's and GPT-2's tokenizer, is available on its own.</p>
 
-    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.Hub, <span class="t-cls">System</span>.<span class="t-cls">NLP</span>.Onnx;
+    <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">System</span>.<span class="t-cls">AI</span>.Hub, <span class="t-cls">API</span>.LocalModels;
 
 <span class="t-kw">class</span> <span class="t-cls">HfClassify</span> {
   <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
@@ -860,7 +860,7 @@ session<span class="t-op">-&gt;</span>Close();
   }
 }
 </code></pre>
-    <pre class="cmd">&gt; obc -src hf_classify.obs -lib cipher,gen_collect,json,net,ai_hub,models,opencv,onnx,nlp,nlp_onnx
+    <pre class="cmd">&gt; obc -src hf_classify.obs -lib @local_models
 &gt; obr hf_classify</pre>
     <p>Files of any size download with <code>HttpClient-&gt;GetToFile(url, path)</code> and <code>HttpsClient-&gt;GetToFile(url, path)</code>, which stream the body to <code>path.part</code> and move it into place only once it is complete.</p>
 
@@ -900,7 +900,7 @@ session<span class="t-op">-&gt;</span>Close();
       <tr><td>Computer vision</td><td><code>Image</code>, <code>VideoCapture</code></td><td><code>opencv</code></td><td>None</td></tr>
       <tr><td>Sentiment / TF-IDF</td><td><code>SentimentAnalyzer</code>, <code>TF_IDF</code></td><td><code>nlp</code></td><td>None</td></tr>
       <tr><td>Probabilistic programs</td><td><code>model</code>, <code>infer</code>, <code>Posterior</code></td><td><code>ai,gen_collect</code></td><td>None</td></tr>
-      <tr><td>Hugging Face models</td><td><code>HubClient</code>, <code>TextClassifier</code></td><td><code>ai_hub</code>, <code>nlp_onnx</code></td><td>Optional (<code>HF_TOKEN</code>)</td></tr>
+      <tr><td>Hugging Face models</td><td><code>HubClient</code>, <code>TextClassifier</code></td><td><code>ai_hub</code>, <code>local_models</code></td><td>Optional (<code>HF_TOKEN</code>)</td></tr>
      </tbody>
     </table>
 

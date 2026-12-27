@@ -8,6 +8,11 @@ All notable changes to Objeck will be documented in this file.
 
 Some calls in the AI libraries were removed or behave differently, to match the providers' current APIs, and the JSON parsers now refuse input that is not JSON.
 
+- **The library `nlp_onnx` is gone; its classes are in `local_models`.** `BertEmbedder`, `TextClassifier` and
+  `Prediction` moved from `System.NLP.Onnx` to `API.LocalModels`, with no change to their methods. In a
+  program that uses them, replace `use System.NLP.Onnx;` with `use API.LocalModels;` and compile with
+  `-lib @local_models` (or `@vision`); in an explicit `-lib` list for `rag_adapters`, replace `nlp_onnx` with
+  `local_models,ai_hub`.
 - **OpenAI, removed:** `Assistant`, `Thread`, `Contents`, `Message`, `Run`, `Chat.Conversation`, `Image->Variation`, `Models->O3`, `O3_MINI` and `O4_MINI`, and the DALL-E-only `Size` values.
 - **OpenAI, changed:** new default Realtime voice and image model; `File->LoadOrCreate` no longer ends the program; `File->Retrieve`, `Translate` and `Speak` return `Nil` on HTTP errors; requests are retried twice by default.
 - **Gemini, removed:** `API.Google.Gemini.Tuning`, `Model->BuildContentResponse`, and the 1.5, 2.0 and `GEMINI_PRO*` model constants.
@@ -295,6 +300,17 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Added
 
+- **Model management: a lock file and the model cache** (`API.LocalModels`, library `local_models`).
+  `ModelStore` writes a lock file of each model's repository, commit, files, sizes and SHA-256, one variant
+  per execution provider; `Fetch` downloads only what is locked and refuses a file that differs, `Update` is
+  the only call that moves a commit, and a file without a hash is refused. A download that differs from the
+  lock is not kept and replaces nothing, and a folder holding a graph, config or tokenizer file the lock does
+  not is not handed out.
+  `ModelCache` lists, verifies and removes what the cache holds, and removes nothing it has no record of,
+  nothing through a link and nothing from Python's cache; `HubClient` now writes a manifest for each snapshot it downloads, and gains
+  `GetLicense`, `IsFromCache` and `GetPythonCacheDir`. A snapshot cached before has no manifest and is shown
+  as unverified until it is fetched again. Licences are recorded and shown, not enforced. Guide:
+  docs/libraries/local_models.md; example `model_store.obs`; test `local_models_store`.
 - **`System.Concurrency.TaskError`, and `StreamParser` says where it stopped.** A task whose `Run()` returns a `TaskError` has failed, and `TaskScope->FirstError()` gives that result back. `Data.JSON.Stream.StreamParser->GetErrorLine()` and `GetErrorColumn()` give the position of its first error, 0 when there is none.
 - **A strict JSON parser and text accessors for bodies that are text.** `JsonParser->TextToElementStrict(text)`, `BytesToElementStrict(bytes)`, `JsonParser->New(..)->Strict(true)` and `StreamParser->Strict(true)` read a document as Python's `json.loads` does (see Breaking changes). `Web.HTTP.Response->GetContentText()` and `Web.HTTP.Server.Request->GetContentText()` give a body as text only when it holds no NUL byte and is UTF-8 (the rule `JsonParser->BytesToText` applies to JSON), and `Nil` otherwise, with `Response->GetTextError()` saying why; a body that is data (`GetContent()`, `GetContentBytes()`, downloads, audio) is read as bytes and not checked. `WebSocket->ReadSocketText()` and `SecureWebSocket->ReadSocketText()` apply the same rule to a message, with `GetTextError()`. Tests: `text_body_test`, `websocket_handshake`, `websocket_secure_frames`, `json_strict_readers_test`, `json_python_differential_test`, `mcp_sse_reply_test`, `inference_client_test`, `ai_hub_client`, `agent_http_test`; `tools/cicd/json_strict_golden.py --check` is a step of `local_ci.py` and of CI.
 - **Probabilistic programs: `model`, `sample`, `observe` and `infer`** (`ai_prob.obs` in `ai.obl`, docs/design/PROBABILISTIC_SYNTAX.md). A `model` is a function that makes random choices and states what it saw; `infer Model(args) using method(...)` runs it many times and returns the distribution of what it returned, as a `Posterior`. `sample Dist(args)` draws a value, `observe holds;` keeps the runs where it holds, and `observe value ~ Dist(args);` weighs a run by how likely the distribution makes the value. There are three methods: `enumerate()` (exact, discrete models), `importance(runs, seed)` and `rejection(runs, seed)`, both seeded, with the same random stream on every platform (MRG32k3a, pinned against an independent port). Nine distributions (`Bernoulli`, `Categorical`, `UniformInt`, `Binomial`, `Poisson`, `Uniform`, `Normal`, `Exponential`, `Beta`), and any class with `Draw` and `Observe` is one too. The words are contextual: `model`, `sample`, `observe` and `infer` remain ordinary names, and `sample`/`observe` are keywords only in a model's body. A model is lowered to a class the parser reads in place, so an error in a model is reported at the line and column where it was written, and a program that uses none of it compiles to the same `.obe` as before (checked over all 1,329 regression sources). Tests: `prob_random_test`, `prob_enumerate_test`, `prob_sampling_test`, `prob_errors_test`, `prob_model_syntax_test`, `prob_model_bundle_test` and 14 `bad_model_*` compile-error tests; example `probabilistic_53.obs`; the editor grammars and the API index know the new words.
@@ -340,6 +356,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **`HubClient` creates a cache folder given with backslashes.** On Windows, an `OBJECK_HUB_CACHE` (or a
+  folder passed to `HubClient->New`) written with `\` and not there yet failed with "cannot create the cache
+  folder". So did a new folder on a share (`\\server\share\...`).
 - **A `String` keeps what follows a NUL.** `SubString`, `Split(String)`, `Lines`, `ToUpper`, `ToLower`,
   `Reverse`, `TrimChars`, the pad and justify methods, `Clone`, `Copy`, the copy constructor and
   `ToByteArray` stopped at the first NUL, so `ReplaceAll` and map keys did too. A string made from a

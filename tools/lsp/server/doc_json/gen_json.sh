@@ -101,7 +101,8 @@ rm -f *.obe
 	$LIB_SRC/ai_rl.obs \
 	$LIB_SRC/ai_prob.obs \
 	$LIB_SRC/nlp.obs \
-	$LIB_SRC/nlp_onnx.obs \
+	$LIB_SRC/local_models_bert.obs \
+	$LIB_SRC/local_models_store.obs \
 	$LIB_SRC/ml_clip.obs \
 	$LIB_SRC/ai_hub.obs \
 	$LIB_SRC/openai.obs \

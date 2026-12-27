@@ -2006,7 +2006,8 @@ jobs:
           ../../../compiler/lib_src/onnx.obs \
           ../../../compiler/lib_src/inference.obs \
           ../../../compiler/lib_src/nlp.obs \
-          ../../../compiler/lib_src/nlp_onnx.obs \
+          ../../../compiler/lib_src/local_models_bert.obs \
+          ../../../compiler/lib_src/local_models_store.obs \
           ../../../compiler/lib_src/ml_clip.obs \
           ../../../compiler/lib_src/ai_hub.obs \
           ../../../compiler/lib_src/lame.obs \

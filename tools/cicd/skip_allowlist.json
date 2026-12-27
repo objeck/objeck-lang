@@ -216,7 +216,7 @@
    "reason": "libobjk_crypto is not deployed"
   },
   {
-   "test": "nlp_onnx_embedder",
+   "test": "local_models_embedder",
    "class": "skip_allowed",
    "platforms": [
     "*"
@@ -227,7 +227,7 @@
    "reason": "libobjk_onnx is not deployed"
   },
   {
-   "test": "nlp_onnx_layers",
+   "test": "local_models_layers",
    "class": "skip_allowed",
    "platforms": [
     "*"
@@ -238,7 +238,7 @@
    "reason": "libobjk_onnx is not deployed (model checks not run)"
   },
   {
-   "test": "nlp_onnx_text_classifier",
+   "test": "local_models_text_classifier",
    "class": "skip_allowed",
    "platforms": [
     "*"

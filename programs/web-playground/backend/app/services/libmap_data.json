@@ -35,7 +35,7 @@
   "ai_hub": {
    "deps": ["gen_collect", "cipher", "json", "net"],
    "bundles": {
-    "System.AI.Hub": ["HubClient"]
+    "System.AI.Hub": ["HubClient", "HubManifest"]
    }
   },
   "anthropic": {
@@ -130,6 +130,12 @@
    "deps": ["gen_collect", "json", "regex"],
    "bundles": {
     "API.LlmUtil": ["ChatFn", "ContextWindow", "JsonExtractor", "JsonRepair", "JsonSchema", "JsonStrict", "LlmChars", "Prompt", "PromptBuilder", "PromptTemplate", "PromptTurn", "PromptVars", "SchemaError", "StructuredCall", "StructuredOutcome", "TemplateNode", "TokenCounter", "TokenEstimator"]
+   }
+  },
+  "local_models": {
+   "deps": ["gen_collect", "models", "opencv", "cipher", "json", "onnx", "net", "nlp", "ai_hub"],
+   "bundles": {
+    "API.LocalModels": ["BertEmbedder", "CachedModel", "ModelCache", "ModelStore", "Prediction", "TextClassifier"]
    }
   },
   "math": {
@@ -249,12 +255,6 @@
     "System.NLP": ["ApiSequenceTokenizer", "BpeTokenizer", "CsrMatrix", "SentimentAnalyzer", "SentimentResult", "SpellChecker", "SubwordTokenizer", "TF_IDF", "TextFeatures", "TextPreprocessor", "TextSimilarity", "TokenEncoding", "Tokenizer", "WordPieceTokenizer"]
    }
   },
-  "nlp_onnx": {
-   "deps": ["gen_collect", "models", "opencv", "cipher", "json", "onnx", "nlp"],
-   "bundles": {
-    "System.NLP.Onnx": ["BertEmbedder", "Prediction", "TextClassifier"]
-   }
-  },
   "nlp_topics": {
    "deps": ["gen_collect", "json", "plot"],
    "bundles": {
@@ -344,7 +344,7 @@
    }
   },
   "rag_adapters": {
-   "deps": ["gen_collect", "ml_vector", "rag", "net", "net_server", "json", "cipher", "misc", "openai", "gemini", "ollama", "anthropic", "models", "opencv", "onnx", "nlp", "nlp_onnx", "ml_verify", "ml_clip"],
+   "deps": ["gen_collect", "ml_vector", "rag", "net", "net_server", "json", "cipher", "misc", "openai", "gemini", "ollama", "anthropic", "models", "opencv", "onnx", "nlp", "ai_hub", "local_models", "ml_verify", "ml_clip"],
    "bundles": {
     "System.ML.Rag": ["RagAnthropicGenerator", "RagBertEmbedder", "RagClipImageEmbedder", "RagGeminiEmbedder", "RagGeminiGenerator", "RagOllamaEmbedder", "RagOllamaGenerator", "RagOpenAIEmbedder", "RagOpenAIGenerator"]
    }
