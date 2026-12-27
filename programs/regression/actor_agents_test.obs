@@ -1,4 +1,4 @@
-# EXTRA_LIBS: gen_collect,concurrent,actor,actor_agents,agent,ai_api,net,json,cipher,misc
+# EXTRA_LIBS: gen_collect,concurrent,actor,actor_agents,agent,ai_api,llm_util,regex,net,json,cipher,misc
 #~
 Agents as actors (actor_agents): an API.Agent agent behind a ScriptedModel, so no key and no
 network are involved. A Call returns the AgentResult; a prompt sent by an actor is answered to it; the

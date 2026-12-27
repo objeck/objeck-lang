@@ -157,13 +157,19 @@
 			}
 		},
 		"API.AI.AiEmbedder": {
-			"description": "One embedding model, behind the one call every provider answers, as AiModel is for replies: Embed does what every model shares and calls Exchange, which each model writes. The models of the providers come with a later release; a model of your own is written by deriving from this class.",
+			"description": "One embedding model, behind the one call every provider answers, as AiModel is for replies: Embed does what every model shares and calls Exchange, which each model writes. The providers' models are OpenAIEmbedder, GeminiEmbedder and OllamaEmbedder; a model of your own is written by deriving from this class.",
 			"functions": {
 				"Embed": {
 					"descriptions": ["**Turns texts into vectors**\n\n```method : public : Embed(texts:String[]) ~ AiEmbeddings```\n\n\n\ntexts: String[]\n\nreturn: AiEmbeddings", "**Turns texts into vectors**\n\n```method : public : Embed(texts:Vector&lt;String&gt;) ~ AiEmbeddings```\n\n\n\ntexts: Vector&lt;String&gt;\n\nreturn: AiEmbeddings", "**Sends a request and returns the vectors**\n\n```method : public : Embed(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
 				},
 				"Exchange": {
 					"descriptions": ["**Makes one call: this is what a model writes, and Embed is what a program calls. It gives one vector for each input, all of one length, or a failure (AiEmbeddings->Failed); never Nil.**\n\n```method : private : virutal : Exchange(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
+				},
+				"GetDimension": {
+					"descriptions": ["**Says how long this embedder's vectors are when a request asks for no particular length. An embedder that runs a model of your own may know before any call; a provider's embedder does not, and says 0 until a call that asked for no length has answered.**\n\n```method : public : GetDimension() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetEndpoint": {
+					"descriptions": ["**Gets where requests go**\n\n```method : public : GetEndpoint() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
 				},
 				"GetLog": {
 					"descriptions": ["**Gets the log**\n\n```method : public : GetLog() ~ AiLog```\n\n\n\nreturn: AiLog"]
@@ -177,6 +183,9 @@
 				"New": {
 					"descriptions": ["**Constructor, for a model that takes texts alone**\n\n```New()```\n\n", "**Constructor for a model that takes more**\n\n```New(supports:String[])```\n\n\n\nsupports: String[]"]
 				},
+				"SetEndpoint": {
+					"descriptions": ["**Sets where requests go, as AiModel->SetEndpoint does: the address, certificate, headers, timeout and retries, and the key when the endpoint has one. A model that runs in the program has no use for it.**\n\n```method : public : SetEndpoint(endpoint:AiEndpoint) ~ AiEmbedder```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiEmbedder"]
+				},
 				"SetLog": {
 					"descriptions": ["**Records the calls that follow in a log, or replays them from it, as AiModel->SetLog does**\n\n```method : public : SetLog(log:AiLog) ~ AiEmbedder```\n\n\n\nlog: AiLog\n\nreturn: AiEmbedder"]
 				},
@@ -189,7 +198,7 @@
 			"description": "The vectors an embedding model made, one for each input in order; or, for a call that failed, why",
 			"functions": {
 				"Add": {
-					"descriptions": ["**Adds the vector of the next input**\n\n```method : public : Add(vector:Float[]) ~ AiEmbeddings```\n\n\n\nvector: Float[]\n\nreturn: AiEmbeddings"]
+					"descriptions": ["**Adds the vector of the next input. The numbers are copied, so an embedder may write its next answer into the same array.**\n\n```method : public : Add(vector:Float[]) ~ AiEmbeddings```\n\n\n\nvector: Float[]\n\nreturn: AiEmbeddings"]
 				},
 				"Failed": {
 					"descriptions": ["**The result of a call that failed**\n\n```function : Failed(kind:AiStatus-&gt;Kind, error:String) ~ AiEmbeddings```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String\n\nreturn: AiEmbeddings"]
@@ -363,7 +372,7 @@
 			}
 		},
 		"API.AI.AiLog": {
-			"description": "One log that records and replays. It holds each call of a model (the request, the reply, and what was asked with), and for an agent's run each tool result and each value the program asks it to keep. Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the program comes out the same, with no network, no key, no cost and no side effects. A call is written once, also when a model and the agent that runs on it share the log: the agent writes it.\n\nBefore each recorded answer is used, the replay checks that the same thing is asked: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not, an agent's run ends with the stop reason \"replay_mismatch\", a direct call fails with the kind CONFIG, and GetMismatch() says where. The model's name and settings are compared too, as the model gives them (see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded; SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program that calls from several threads.\n\nEach model call is kept with the time, the address, the model asked for and the one that answered, the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the text of the request and of the answer as they went over the wire. No header value is written: a header that is no credential is named among the settings with a salted hash of its value, a credential's header not at all. An address is written without its secrets, and keys and key-shaped text are taken out of every string before it is recorded (see Redactor): each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the log keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the log can try candidates for a short or guessable key against them. A log also holds prompts, replies and tool results in full. Keep the file as private as those; Save() makes it readable by its owner alone.\n\nOnly what goes through the log repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the clock. A log serves one agent at a time, direct calls may come from several threads but not while an agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs share nothing. Save() writes the whole file, so what was not saved is lost in a crash: SetAutoSave(path, every) saves as the log grows.\n\nA saved log ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2, which an AgentTape of an earlier build wrote, loads and replays as it is.",
+			"description": "One log that records and replays. It holds each call of a model (the request, the reply, and what was asked with), and for an agent's run each tool result and each value the program asks it to keep. Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the program comes out the same, with no network, no key, no cost and no side effects. A call is written once, also when a model and the agent that runs on it share the log: the agent writes it. What an observer, a trace sink or another callback asks a model or an embedder itself while a run is on is not written; while the run replays, such a call on a model or an embedder that has this log fails with the kind CONFIG and nothing is sent. Give it a log of its own to record and replay it.\n\nBefore each recorded answer is used, the replay checks that the same thing is asked: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not, an agent's run ends with the stop reason \"replay_mismatch\", a direct call fails with the kind CONFIG, and GetMismatch() says where. The model's name and settings are compared too, as the model gives them (see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded; SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program that calls from several threads.\n\nEach model call is kept with the time, the address, the model asked for and the one that answered, the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the text of the request and of the answer as they went over the wire. No header value is written: a header that is no credential is named among the settings with a salted hash of its value, a credential's header not at all. An address is written without its secrets, and keys and key-shaped text are taken out of every string before it is recorded (see Redactor): each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the log keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the log can try candidates for a short or guessable key against them. A log also holds prompts, replies and tool results in full. Keep the file as private as those; Save() makes it readable by its owner alone.\n\nOnly what goes through the log repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the clock. A log serves one agent at a time, direct calls may come from several threads but not while an agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs share nothing. Save() writes the whole file, so what was not saved is lost in a crash: SetAutoSave(path, every) saves as the log grows.\n\nA saved log ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2, which an AgentTape of an earlier build wrote, loads and replays as it is.",
 			"functions": {
 				"GetMismatch": {
 					"descriptions": ["**Says where a replay stopped agreeing with the recording**\n\n```method : public : GetMismatch() ~ String```\n\n\n\nreturn: String"]
@@ -785,6 +794,12 @@
 				"GetInputTokens": {
 					"descriptions": ["**Gets the tokens read**\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
 				},
+				"GetJson": {
+					"descriptions": ["**Reads the answer as JSON. When the request asked for a schema (AiOptions->SetSchema) the value also has to fit it, which is checked here whether or not the model was sent the schema. The whole text has to be one JSON value: nothing is cut out of a chatty reply and nothing is repaired (use StructuredCall for that). A call that failed, a reply cut off at the output limit, and an object with a member twice give Nil too. NaN, Infinity and -Infinity are read, as Python's json.loads reads them, although JSON (RFC 8259) has none of the three, and NaN passes a schema's minimum and maximum.**\n\n```method : public : GetJson() ~ JsonElement```\n\n\n\nreturn: JsonElement\n\n```\nrequest := AiRequest->New(\"Extract the city and year from: Paris, 1889.\");\nrequest->GetOptions()->SetSchema(\"fact\", schema)->SetLenient(true);\nreply := model->Generate(request);\nvalue := reply->GetJson();\nif(value = Nil) {\n  reply->GetJsonError()->ErrorLine();\n};\n```"]
+				},
+				"GetJsonError": {
+					"descriptions": ["**Says why GetJson gives Nil**\n\n```method : public : GetJsonError() ~ String```\n\n\n\nreturn: String"]
+				},
 				"GetLogprobs": {
 					"descriptions": ["**Gets the log probabilities of the text's tokens**\n\n```method : public : GetLogprobs() ~ Vector&lt;AiLogprob&gt;```\n\n\n\nreturn: Vector&lt;AiLogprob&gt;"]
 				},
@@ -1101,6 +1116,32 @@
 				}
 			}
 		},
+		"API.AI.GeminiEmbedder": {
+			"description": "The Gemini embeddings API (batchEmbedContents). It takes texts, images, audio and documents given as their bytes, a file already uploaded (AiPart->FileRef), \"dimensions\", \"task\" and, for a document, \"title\": a title goes with the DOCUMENT task only. gemini-embedding-2 has no task field, so for it the task and title are written into the text in Google's form, and an input that is not a text takes neither. An image given as an address is not taken. There is no \"truncate\". The key is found as GeminiModel finds it.",
+			"functions": {
+				"BuildBody": {
+					"descriptions": ["**Builds the request body, public so it can be inspected without a server. It holds what the model takes; Embed fails a call that asks for more.**\n\n```method : public : BuildBody(request:AiEmbedRequest) ~ JsonElement```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the request and reads the answer**\n\n```method : private : Exchange(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what the vectors are made with besides the inputs**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
+				},
+				"ParseBody": {
+					"descriptions": ["**Reads a response body without a server**\n\n```method : public : ParseBody(body:String) ~ AiEmbeddings```\n\n\n\nbody: String\n\nreturn: AiEmbeddings"]
+				},
+				"Refused": {
+					"descriptions": ["**Says why this model can't be sent the request, or Nil**\n\n```method : private : Refused(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
+				}
+			}
+		},
 		"API.AI.GeminiModel": {
 			"description": "The Google Gemini API (generateContent). Tool calls are functionCall parts and results go back as functionResponse parts in one user turn. A tool schema is trimmed to the keywords Gemini's Schema knows (for one, additionalProperties is dropped) and a tool with no arguments is sent without parameters. The model's own parts are kept and sent back unchanged, which Gemini needs for its thought signatures. The key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory; those are used only for https://generativelanguage.googleapis.com, so for any other address pass the key or set it on the endpoint.",
 			"functions": {
@@ -1154,6 +1195,32 @@
 				},
 				"Turn": {
 					"descriptions": ["**Makes a turn**\n\n```method : private : Turn(role:String, parts:JsonElement) ~ JsonElement```\n\n\n\nrole: String\n\nparts: JsonElement\n\nreturn: JsonElement"]
+				}
+			}
+		},
+		"API.AI.OllamaEmbedder": {
+			"description": "Ollama's embeddings (POST /api/embed), of a local server at http://localhost:11434 unless SetEndpoint says otherwise. It takes texts, images and audio given as their bytes (for a model that embeds them), \"dimensions\" and \"truncate\" (without it the server cuts a long input). A key is sent as for OllamaModel: the endpoint's, or OLLAMA_API_KEY for Ollama Cloud (https://ollama.com) alone.",
+			"functions": {
+				"BuildBody": {
+					"descriptions": ["**Builds the request body, public so it can be inspected without a server. A call of texts alone sends them as strings; one with media sends every input as an object.**\n\n```method : public : BuildBody(request:AiEmbedRequest) ~ JsonElement```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the request and reads the answer**\n\n```method : private : Exchange(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what the vectors are made with besides the inputs**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String)```\n\n\n\nmodel: String"]
+				},
+				"ParseBody": {
+					"descriptions": ["**Reads a response body without a server**\n\n```method : public : ParseBody(body:String) ~ AiEmbeddings```\n\n\n\nbody: String\n\nreturn: AiEmbeddings"]
+				},
+				"Refused": {
+					"descriptions": ["**Says why this model can't be sent the request, or Nil**\n\n```method : private : Refused(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
 				}
 			}
 		},
@@ -1227,6 +1294,29 @@
 				},
 				"SetTemperature": {
 					"descriptions": ["**Sets the sampling temperature; unset by default because some models only accept their own**\n\n```method : public : SetTemperature(temperature:Float) ~ OpenAIChatModel```\n\n\n\ntemperature: Float\n\nreturn: OpenAIChatModel"]
+				}
+			}
+		},
+		"API.AI.OpenAIEmbedder": {
+			"description": "The OpenAI embeddings API (POST /embeddings), which many compatible servers also speak: set the base URL with SetEndpoint. Every text of a call goes in one request, so a call holds no more inputs than the server takes at once. It takes \"dimensions\" (AiEmbedRequest->SetDimensions) and nothing else. The key is found as OpenAIChatModel finds it: the argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory, those two only for https://api.openai.com.",
+			"functions": {
+				"BuildBody": {
+					"descriptions": ["**Builds the request body, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiEmbedRequest) ~ JsonElement```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the request and reads the answer**\n\n```method : private : Exchange(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what the vectors are made with besides the inputs**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
+				},
+				"ParseBody": {
+					"descriptions": ["**Reads a response body without a server**\n\n```method : public : ParseBody(body:String) ~ AiEmbeddings```\n\n\n\nbody: String\n\nreturn: AiEmbeddings"]
 				}
 			}
 		},
@@ -1426,6 +1516,73 @@
 				},
 				"Wire": {
 					"descriptions": ["**Keeps what went over the wire, for a call that is recorded**\n\n```method : public : Wire(request:String, response:String) ~ AiOutcome```\n\n\n\nrequest: String\n\nresponse: String\n\nreturn: AiOutcome"]
+				}
+			}
+		},
+		"API.AI.StructuredCall": {
+			"description": "Asks a model for JSON that matches a schema. The schema is added to the system prompt, the JSON is pulled out of the reply (fenced or chatty replies are fine), checked with JsonSchema (API.LlmUtil), and when it is wrong the model is shown the exact errors and asked again, up to a retry limit. The outcome is the typed JSON element or the final error list. The retry loop is a plain chat, so it works with every model; SetNativeSchema also sends the schema by the provider's own means. The model's options, endpoint and log apply to every call.\n\nA reply that the model stopped at its output limit (stop reason \"length\") is never taken, also when what is left of it fits the schema or repair could close it: it is an attempt that failed, retried like any other, and the last one ends as a PROTOCOL failure that says the reply was cut off.",
+			"functions": {
+				"Ask": {
+					"descriptions": ["**Asks with a single user message**\n\n```method : public : Ask(prompt:String) ~ StructuredOutcome```\n\n\n\nprompt: String\n\nreturn: StructuredOutcome", "**Asks with a conversation. The builder is not changed; its system prompt is kept and the schema instruction is added to it.**\n\n```method : public : Ask(builder:PromptBuilder) ~ StructuredOutcome```\n\n\n\nbuilder: PromptBuilder\n\nreturn: StructuredOutcome", "**Asks with a template as the user message**\n\n```method : public : Ask(template:PromptTemplate, vars:PromptVars) ~ StructuredOutcome```\n\n\n\ntemplate: PromptTemplate\n\nvars: PromptVars\n\nreturn: StructuredOutcome"]
+				},
+				"Feedback": {
+					"descriptions": ["**Builds the message that shows the model what was wrong with its reply**\n\n```method : private : Feedback(errors:Vector&lt;SchemaError&gt;, parse_error:String) ~ String```\n\n\n\nerrors: Vector&lt;SchemaError&gt;\n\nparse_error: String\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(model:AiModel, schema:JsonElement)```\n\n\n\nmodel: AiModel\n\nschema: JsonElement"]
+				},
+				"SetInstruction": {
+					"descriptions": ["**Replaces the sentence that tells the model to answer with JSON; the schema is always appended**\n\n```method : public : SetInstruction(instruction:String) ~ StructuredCall```\n\n\n\ninstruction: String\n\nreturn: StructuredCall"]
+				},
+				"SetMaxRetries": {
+					"descriptions": ["**Sets how many times to retry after an invalid reply**\n\n```method : public : SetMaxRetries(retries:Int) ~ StructuredCall```\n\n\n\nretries: Int\n\nreturn: StructuredCall"]
+				},
+				"SetNativeSchema": {
+					"descriptions": ["**Also asks for the schema by the provider's own means (AiOptions->SetSchema, under the name \"answer\"). Off by default, so that what a call sends is the same for every model. A model that does not support \"schema\" then fails the call with kind UNSUPPORTED.**\n\n```method : public : SetNativeSchema(send:Bool) ~ StructuredCall```\n\n\n\nsend: Bool\n\nreturn: StructuredCall"]
+				},
+				"SetRepair": {
+					"descriptions": ["**Turns the lenient JSON repair on: trailing commas, single quotes, unquoted keys, truncated replies. Off by default; used only after the strict parse failed.**\n\n```method : public : SetRepair(repair:Bool) ~ StructuredCall```\n\n\n\nrepair: Bool\n\nreturn: StructuredCall"]
+				},
+				"SystemText": {
+					"descriptions": ["**Builds the system prompt: the caller's own prompt, the instruction and the schema**\n\n```method : private : SystemText(base:String) ~ String```\n\n\n\nbase: String\n\nreturn: String"]
+				}
+			}
+		},
+		"API.AI.StructuredOutcome": {
+			"description": "What StructuredCall->Ask returns: the valid value, or why there is none.",
+			"functions": {
+				"GetAttempts": {
+					"descriptions": ["**Gets how many times the model was asked**\n\n```method : public : GetAttempts() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetError": {
+					"descriptions": ["**Gets a one-line reason for a failure: the model call's error, or the last reply's first problem**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetErrors": {
+					"descriptions": ["**Gets the validation errors of the last reply (empty on success, or when the model call itself failed)**\n\n```method : public : GetErrors() ~ Vector&lt;SchemaError&gt;```\n\n\n\nreturn: Vector&lt;SchemaError&gt;"]
+				},
+				"GetKind": {
+					"descriptions": ["**Gets the kind of failure: the model call's, or PROTOCOL for replies that never fitted the schema**\n\n```method : public : GetKind() ~ AiStatus-&gt;Kind```\n\n\n\nreturn: AiStatus-&gt;Kind"]
+				},
+				"GetKindName": {
+					"descriptions": ["**Gets the kind of failure as text**\n\n```method : public : GetKindName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetModelReplies": {
+					"descriptions": ["**Gets every reply of the model, oldest first, the failed one included: tokens, model and ids are on them**\n\n```method : public : GetModelReplies() ~ Vector&lt;AiReply&gt;```\n\n\n\nreturn: Vector&lt;AiReply&gt;"]
+				},
+				"GetReplies": {
+					"descriptions": ["**Gets every reply text received, oldest first**\n\n```method : public : GetReplies() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetValue": {
+					"descriptions": ["**Gets the JSON value that matched the schema**\n\n```method : public : GetValue() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"IsOk": {
+					"descriptions": ["**Tells whether a value matching the schema was obtained**\n\n```method : public : IsOk() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Creates an outcome with no value, no errors, no replies and no attempts**\n\n```New()```\n\n"]
+				},
+				"WasRepaired": {
+					"descriptions": ["**Tells whether the value came from a repaired reply (JSON repair is off unless asked for)**\n\n```method : public : WasRepaired() ~ Bool```\n\n\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -3864,17 +4021,6 @@
 				}
 			}
 		},
-		"API.LlmUtil.ChatFn": {
-			"description": "A chat backend, as far as StructuredCall needs one: send a conversation, get the reply text. Implement it for any model or service; a test can implement it with a scripted fake.",
-			"functions": {
-				"Complete": {
-					"descriptions": ["**Sends a conversation and returns the model's reply text**\n\n```method : public : virutal : Complete(turns:Vector&lt;PromptTurn&gt;) ~ String```\n\n\n\nturns: Vector&lt;PromptTurn&gt;\n\nreturn: String"]
-				},
-				"GetError": {
-					"descriptions": ["**Gets why the last Complete() returned Nil**\n\n```method : public : virutal : GetError() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
 		"API.LlmUtil.ContextWindow": {
 			"description": "Keeps a conversation inside a token budget. Fit() drops the oldest turns first, always keeps the system prompt and the newest turn, never leaves the conversation starting on an assistant turn, and can note in the system prompt that earlier turns were left out.",
 			"functions": {
@@ -4340,79 +4486,6 @@
 				},
 				"ToString": {
 					"descriptions": ["**The error as \"pointer: message\"**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.LlmUtil.StructuredCall": {
-			"description": "Asks a chat backend for JSON that matches a schema. The schema is added to the system prompt, the JSON is pulled out of the reply (fenced or chatty replies are fine), checked with JsonSchema, and when it is wrong the model is shown the exact errors and asked again, up to a retry limit. The outcome is the typed JSON element or the final error list. The retry loop is a plain chat, so it works with every backend; a provider's native structured mode (a forced tool call, a response schema) can be used by wrapping it in your own ChatFn.",
-			"functions": {
-				"Ask": {
-					"descriptions": ["**Asks with a single user message**\n\n```method : public : Ask(prompt:String) ~ StructuredOutcome```\n\n\n\nprompt: String\n\nreturn: StructuredOutcome", "**Asks with a conversation. The builder is not changed; its system prompt is kept and the schema instruction is added to it.**\n\n```method : public : Ask(builder:PromptBuilder) ~ StructuredOutcome```\n\n\n\nbuilder: PromptBuilder\n\nreturn: StructuredOutcome", "**Asks with a template as the user message**\n\n```method : public : Ask(template:PromptTemplate, vars:PromptVars) ~ StructuredOutcome```\n\n\n\ntemplate: PromptTemplate\n\nvars: PromptVars\n\nreturn: StructuredOutcome"]
-				},
-				"Feedback": {
-					"descriptions": ["**Builds the message that shows the model what was wrong with its reply**\n\n```method : private : Feedback(errors:Vector&lt;SchemaError&gt;, parse_error:String) ~ String```\n\n\n\nerrors: Vector&lt;SchemaError&gt;\n\nparse_error: String\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(chat:ChatFn, schema:JsonElement)```\n\n\n\nchat: ChatFn\n\nschema: JsonElement"]
-				},
-				"SetInstruction": {
-					"descriptions": ["**Replaces the sentence that tells the model to answer with JSON; the schema is always appended**\n\n```method : public : SetInstruction(instruction:String) ~ StructuredCall```\n\n\n\ninstruction: String\n\nreturn: StructuredCall"]
-				},
-				"SetMaxRetries": {
-					"descriptions": ["**Sets how many times to retry after an invalid reply**\n\n```method : public : SetMaxRetries(retries:Int) ~ StructuredCall```\n\n\n\nretries: Int\n\nreturn: StructuredCall"]
-				},
-				"SetRepair": {
-					"descriptions": ["**Turns the lenient JSON repair on: trailing commas, single quotes, unquoted keys, truncated replies. Off by default; used only after the strict parse failed.**\n\n```method : public : SetRepair(repair:Bool) ~ StructuredCall```\n\n\n\nrepair: Bool\n\nreturn: StructuredCall"]
-				},
-				"SystemText": {
-					"descriptions": ["**Builds the system prompt: the caller's own prompt, the instruction and the schema**\n\n```method : private : SystemText(base:String) ~ String```\n\n\n\nbase: String\n\nreturn: String"]
-				}
-			}
-		},
-		"API.LlmUtil.StructuredOutcome": {
-			"description": "What StructuredCall->Ask returns: the valid value, or why there is none.",
-			"functions": {
-				"AddReply": {
-					"descriptions": ["**Records one reply of the backend**\n\n```method : public : AddReply(reply:String) ~ Nil```\n\n\n\nreply: String\n\nreturn: Nil"]
-				},
-				"GetAttempts": {
-					"descriptions": ["**Gets how many times the backend was asked**\n\n```method : public : GetAttempts() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetError": {
-					"descriptions": ["**Gets a one-line reason for a failure: the backend's error, or the last reply's first problem**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetErrors": {
-					"descriptions": ["**Gets the validation errors of the last reply (empty on success, or when the backend itself failed)**\n\n```method : public : GetErrors() ~ Vector&lt;SchemaError&gt;```\n\n\n\nreturn: Vector&lt;SchemaError&gt;"]
-				},
-				"GetReplies": {
-					"descriptions": ["**Gets every reply text received, oldest first**\n\n```method : public : GetReplies() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
-				},
-				"GetValue": {
-					"descriptions": ["**Gets the JSON value that matched the schema**\n\n```method : public : GetValue() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"IsOk": {
-					"descriptions": ["**Tells whether a value matching the schema was obtained**\n\n```method : public : IsOk() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"New": {
-					"descriptions": ["**Creates an outcome with no value, no errors, no replies and no attempts**\n\n```New()```\n\n"]
-				},
-				"SetAttempts": {
-					"descriptions": ["****\n\n```method : public : SetAttempts(attempts:Int) ~ Nil```\n\n\n\nattempts: Int\n\nreturn: Nil"]
-				},
-				"SetError": {
-					"descriptions": ["****\n\n```method : public : SetError(error:String) ~ Nil```\n\n\n\nerror: String\n\nreturn: Nil"]
-				},
-				"SetErrors": {
-					"descriptions": ["****\n\n```method : public : SetErrors(errors:Vector&lt;SchemaError&gt;) ~ Nil```\n\n\n\nerrors: Vector&lt;SchemaError&gt;\n\nreturn: Nil"]
-				},
-				"SetRepaired": {
-					"descriptions": ["****\n\n```method : public : SetRepaired(repaired:Bool) ~ Nil```\n\n\n\nrepaired: Bool\n\nreturn: Nil"]
-				},
-				"SetValue": {
-					"descriptions": ["****\n\n```method : public : SetValue(value:JsonElement) ~ Nil```\n\n\n\nvalue: JsonElement\n\nreturn: Nil"]
-				},
-				"WasRepaired": {
-					"descriptions": ["**Tells whether the value came from a repaired reply (JSON repair is off unless asked for)**\n\n```method : public : WasRepaired() ~ Bool```\n\n\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -24972,6 +25045,14 @@
 				}
 			}
 		},
+		"System.ML.Rag.RagAdded": {
+			"description": "What RagPipeline->AddText and AddChunks return.",
+			"functions": {
+				"GetCount": {
+					"descriptions": ["**How many chunks went into the index: all of them, or none when the call failed.**\n\n```method : public : GetCount() ~ Int```\n\n\n\nreturn: Int"]
+				}
+			}
+		},
 		"System.ML.Rag.RagAnswer": {
 			"description": "The result of RagPipeline->Answer: the question, the generated text, the sources that were put in the prompt (numbered from 1 in the order of the list) and the prompt itself.",
 			"functions": {
@@ -24986,6 +25067,9 @@
 				},
 				"GetQuestion": {
 					"descriptions": ["**The question.**\n\n```method : public : GetQuestion() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetReply": {
+					"descriptions": ["**The model's reply: its tokens, stop reason, model and ids.**\n\n```method : public : GetReply() ~ AiReply```\n\n\n\nreturn: AiReply"]
 				},
 				"GetSources": {
 					"descriptions": ["**The sources in the prompt; source n of the text is element n - 1.**\n\n```method : public : GetSources() ~ Vector&lt;RagMatch&gt;```\n\n\n\nreturn: Vector&lt;RagMatch&gt;"]
@@ -25004,37 +25088,20 @@
 				}
 			}
 		},
-		"System.ML.Rag.RagAnthropicGenerator": {
-			"description": "Generates with a Claude model over the Anthropic Messages API: each call is a fresh single-turn chat, the prompt being the user message.",
-			"functions": {
-				"Generate": {
-					"descriptions": ["**Generates the reply.**\n\n```method : public : Generate(prompt:String) ~ String```\n\n\n\nprompt: String\n\nreturn: String"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Creates a generator that may reply with up to 1024 tokens.**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
-				},
-				"SetMaxTokens": {
-					"descriptions": ["**Sets the most tokens a reply may use.**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ Nil```\n\n\n\nmax_tokens: Int\n\nreturn: Nil"]
-				}
-			}
-		},
 		"System.ML.Rag.RagBertEmbedder": {
-			"description": "Embeds text with a BERT-family ONNX model (API.LocalModels.BertEmbedder). The model stays open and owned by the caller: close it with its own Close(). Not thread-safe.",
+			"description": "Embeds text with a BERT-family ONNX model (API.LocalModels.BertEmbedder), with the pooling and layers the model was set to. The model stays open and owned by the caller: close it with its own Close(). Not thread-safe.",
 			"functions": {
-				"Embed": {
-					"descriptions": ["**Embeds texts with the embedder's pooling.**\n\n```method : public : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
+				"Exchange": {
+					"descriptions": ["**Embeds the texts**\n\n```method : private : Exchange(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
 				},
-				"GetDimension": {
-					"descriptions": ["**Length of the vectors, or 0 when the model has not said yet.**\n\n```method : public : GetDimension() ~ Int```\n\n\n\nreturn: Int"]
+				"GetName": {
+					"descriptions": ["**The provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				"GetSettings": {
+					"descriptions": ["**What the vectors are made with besides the texts, which a replay compares**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
 				"New": {
-					"descriptions": ["**Wraps an opened embedder.**\n\n```New(bert:API.LocalModels.BertEmbedder)```\n\n\n\nbert: API.LocalModels.BertEmbedder"]
+					"descriptions": ["**Wraps an opened embedder.**\n\n```New(bert:API.LocalModels.BertEmbedder, model:String)```\n\n\n\nbert: API.LocalModels.BertEmbedder\n\nmodel: String"]
 				}
 			}
 		},
@@ -25127,80 +25194,24 @@
 			}
 		},
 		"System.ML.Rag.RagClipImageEmbedder": {
-			"description": "Embeds images with a CLIP image tower (System.ML.Clip.ClipEncoder). The \"text\" it is given is the path of an image file, so an index built with it holds pictures, and a search is by example: embed a query image the same way and ask for its nearest neighbours. (The text tower is not part of the CLIP support, so a written query cannot be matched with pictures.) Vectors are scaled to length 1.",
+			"description": "Embeds images with a CLIP image tower (System.ML.Clip.ClipEncoder). A \"text\" it is given is the path of an image file, so an index built with it holds pictures, and a search is by example: embed a query image the same way and ask for its nearest neighbours. (The text tower is not part of the CLIP support, so a written query cannot be matched with pictures.) Vectors are scaled to length 1. A recording holds what was in each file (its size and a salted digest), not its path, so a replay never gives the vectors of a picture that has changed since.",
 			"functions": {
-				"Embed": {
-					"descriptions": ["**Embeds image files.**\n\n```method : public : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
+				"Exchange": {
+					"descriptions": ["**Embeds the image files**\n\n```method : private : Exchange(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
 				},
-				"GetDimension": {
-					"descriptions": ["**Length of the vectors, or 0 when the model has not said yet.**\n\n```method : public : GetDimension() ~ Int```\n\n\n\nreturn: Int"]
+				"GetName": {
+					"descriptions": ["**The provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				"GetSettings": {
+					"descriptions": ["**What the vectors are made with besides the images, which a replay compares**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
 				"New": {
-					"descriptions": ["**Wraps an opened encoder.**\n\n```New(clip:System.ML.Clip.ClipEncoder)```\n\n\n\nclip: System.ML.Clip.ClipEncoder"]
-				}
-			}
-		},
-		"System.ML.Rag.RagEmbedder": {
-			"description": "Turns texts into vectors. Implement it to plug in any embedding model; the library rag_adapters has implementations over BERT, CLIP, Ollama, OpenAI and Gemini. A failure returns Nil and GetError() says why. Every vector from one embedder has the same length, and the same text always gives the same vector.",
-			"functions": {
-				"Embed": {
-					"descriptions": ["**Embeds texts.**\n\n```method : public : virutal : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
-				},
-				"GetDimension": {
-					"descriptions": ["**Length of the vectors, or 0 when it is not known until the first Embed.**\n\n```method : public : virutal : GetDimension() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : virutal : GetError() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"System.ML.Rag.RagGeminiEmbedder": {
-			"description": "Embeds text with a Gemini embedding model, a batch to a request (API.Google.Gemini.Model->BatchEmbedContent).",
-			"functions": {
-				"Embed": {
-					"descriptions": ["**Embeds texts.**\n\n```method : public : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
-				},
-				"GetDimension": {
-					"descriptions": ["**Length of the vectors: 0 until the first Embed.**\n\n```method : public : GetDimension() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Creates an embedder.**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
-				}
-			}
-		},
-		"System.ML.Rag.RagGeminiGenerator": {
-			"description": "Generates with a Gemini model (generateContent): the prompt is one user message and the reply is the text of the first candidate.",
-			"functions": {
-				"Generate": {
-					"descriptions": ["**Generates the reply.**\n\n```method : public : Generate(prompt:String) ~ String```\n\n\n\nprompt: String\n\nreturn: String"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Creates a generator.**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
-				}
-			}
-		},
-		"System.ML.Rag.RagGenerator": {
-			"description": "Turns a prompt into text. Implement it to plug in any language model; the library rag_adapters has implementations over Ollama, OpenAI, Anthropic and Gemini. A failure returns Nil and GetError() says why.",
-			"functions": {
-				"Generate": {
-					"descriptions": ["**Generates the reply to a prompt.**\n\n```method : public : virutal : Generate(prompt:String) ~ String```\n\n\n\nprompt: String\n\nreturn: String"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : virutal : GetError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Wraps an opened encoder.**\n\n```New(clip:System.ML.Clip.ClipEncoder, model:String)```\n\n\n\nclip: System.ML.Clip.ClipEncoder\n\nmodel: String"]
 				}
 			}
 		},
 		"System.ML.Rag.RagHashEmbedder": {
-			"description": "A toy embedder for tests and offline demos: a hashed bag of words. Text is lower-cased and split into words (ASCII letters and digits, and any character above 127); each word that is not a common English stop word adds 1 to the bucket its hash picks out of dim buckets. Two texts that share words get close vectors, texts that share none get orthogonal ones (barring a bucket collision), so a search ranks by shared vocabulary. It knows nothing about meaning: \"car\" and \"automobile\" are unrelated. The same text always gives the same vector, on every platform.",
+			"description": "A toy embedder for tests and offline demos: a hashed bag of words. Text is lower-cased and split into words (ASCII letters and digits, and any character above 127); each word that is not a common English stop word adds 1 to the bucket its hash picks out of dim buckets. Two texts that share words get close vectors, texts that share none get orthogonal ones (barring a bucket collision), so a search ranks by shared vocabulary. It knows nothing about meaning: \"car\" and \"automobile\" are unrelated. The same text always gives the same vector, on every platform.\n\nIt is an AiEmbedder named \"hash\" that takes texts alone.",
 			"functions": {
 				"AddWord": {
 					"descriptions": ["**Adds a word to the list unless it is empty or a stop word**\n\n```method : private : AddWord(words:Vector&lt;String&gt;, word:String) ~ Nil```\n\n\n\nwords: Vector&lt;String&gt;\n\nword: String\n\nreturn: Nil"]
@@ -25208,14 +25219,14 @@
 				"Bucket": {
 					"descriptions": ["**Hashes a word to one of the buckets**\n\n```function : Bucket(word:String, dim:Int) ~ Int```\n\n\n\nword: String\n\ndim: Int\n\nreturn: Int"]
 				},
-				"Embed": {
-					"descriptions": ["**Embeds texts.**\n\n```method : public : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
+				"Exchange": {
+					"descriptions": ["**Counts the words of each text into its buckets**\n\n```method : private : Exchange(request:AiEmbedRequest) ~ AiEmbeddings```\n\n\n\nrequest: AiEmbedRequest\n\nreturn: AiEmbeddings"]
 				},
-				"GetDimension": {
-					"descriptions": ["**The number of buckets.**\n\n```method : public : GetDimension() ~ Int```\n\n\n\nreturn: Int"]
+				"GetName": {
+					"descriptions": ["**The provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
-				"GetError": {
-					"descriptions": ["**Always \"\": the toy embedder does not fail.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				"GetSettings": {
+					"descriptions": ["**What the vectors are made with besides the texts, which a replay compares**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
 				"Init": {
 					"descriptions": ["**Sets the dimension and the stop word list. A dimension below 1 becomes 256.**\n\n```method : private : Init(dim:Int) ~ Nil```\n\n\n\ndim: Int\n\nreturn: Nil"]
@@ -25319,97 +25330,20 @@
 				}
 			}
 		},
-		"System.ML.Rag.RagOllamaEmbedder": {
-			"description": "Embeds text with an Ollama embedding model over /api/embed, a batch to a request. The server is the one API.Ollama.EndPoint->SetHost names (http://localhost:11434 by default). Pull the model first, for example `ollama pull nomic-embed-text`.",
-			"functions": {
-				"Embed": {
-					"descriptions": ["**Embeds texts.**\n\n```method : public : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
-				},
-				"GetDimension": {
-					"descriptions": ["**Length of the vectors: 0 until the first Embed.**\n\n```method : public : GetDimension() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Creates an embedder.**\n\n```New(model:String)```\n\n\n\nmodel: String"]
-				},
-				"Reason": {
-					"descriptions": ["**Gets the text of a failure of the last call**\n\n```function : Reason(reason:String) ~ String```\n\n\n\nreason: String\n\nreturn: String"]
-				}
-			}
-		},
-		"System.ML.Rag.RagOllamaGenerator": {
-			"description": "Generates with an Ollama model over /api/generate. The prompt is sent as one prompt, with no chat history. Replies are not streamed.",
-			"functions": {
-				"Generate": {
-					"descriptions": ["**Generates the reply.**\n\n```method : public : Generate(prompt:String) ~ String```\n\n\n\nprompt: String\n\nreturn: String"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Creates a generator.**\n\n```New(model:String)```\n\n\n\nmodel: String"]
-				},
-				"SetOptions": {
-					"descriptions": ["**Sets request options such as the temperature. A grounded answer usually wants a low one.**\n\n```method : public : SetOptions(options:API.Ollama.Options) ~ Nil```\n\n\n\noptions: API.Ollama.Options\n\nreturn: Nil"]
-				}
-			}
-		},
-		"System.ML.Rag.RagOpenAIEmbedder": {
-			"description": "Embeds text with an OpenAI embedding model, one request per text.",
-			"functions": {
-				"Embed": {
-					"descriptions": ["**Embeds texts.**\n\n```method : public : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
-				},
-				"GetDimension": {
-					"descriptions": ["**Length of the vectors: 0 until the first Embed.**\n\n```method : public : GetDimension() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Creates an embedder.**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
-				}
-			}
-		},
-		"System.ML.Rag.RagOpenAIGenerator": {
-			"description": "Generates with an OpenAI chat model (Chat Completions): the prompt is one user message.",
-			"functions": {
-				"Generate": {
-					"descriptions": ["**Generates the reply.**\n\n```method : public : Generate(prompt:String) ~ String```\n\n\n\nprompt: String\n\nreturn: String"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Creates a generator.**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
-				}
-			}
-		},
 		"System.ML.Rag.RagPipeline": {
-			"description": "Ties the pieces together: adds documents (split, embed, index) and answers questions (embed the question, retrieve the top k chunks, build a grounded prompt, call the generator). The index is created from the first embedding, or supplied with SetIndex to carry on from a saved one. A failure returns Nil, false or -1 and GetError() says which step failed.",
+			"description": "Ties the pieces together: adds documents (split, embed, index) and answers questions (embed the question, retrieve the top k chunks, build a grounded prompt, call the generator). The index is created from the first embedding, or supplied with SetIndex to carry on from a saved one. Every call returns a result, never Nil: IsOk() says whether it worked, GetError() which step failed and why, GetKind() the kind of failure.",
 			"functions": {
 				"AddChunks": {
-					"descriptions": ["**Embeds chunks and indexes them.**\n\n```method : public : AddChunks(chunks:Vector&lt;RagChunk&gt;) ~ Int```\n\n\n\nchunks: Vector&lt;RagChunk&gt;\n\nreturn: Int"]
+					"descriptions": ["**Embeds chunks and indexes them; a chunk whose id is in the index takes its place. All of them or none: the index is changed once every batch is embedded and the index takes every vector.**\n\n```method : public : AddChunks(chunks:Vector&lt;RagChunk&gt;) ~ RagAdded```\n\n\n\nchunks: Vector&lt;RagChunk&gt;\n\nreturn: RagAdded"]
 				},
 				"AddText": {
-					"descriptions": ["**Splits a document, embeds the chunks and indexes them. Chunks that an earlier AddText for the same source added are removed first, so adding a document again updates it.**\n\n```method : public : AddText(source:String, text:String) ~ Int```\n\n\n\nsource: String\n\ntext: String\n\nreturn: Int"]
+					"descriptions": ["**Splits a document, embeds the chunks and indexes them. A source that was added before is updated: its old chunks are removed once all the new ones are embedded and the index takes them. A call that fails changes nothing.**\n\n```method : public : AddText(source:String, text:String) ~ RagAdded```\n\n\n\nsource: String\n\ntext: String\n\nreturn: RagAdded"]
 				},
 				"Answer": {
-					"descriptions": ["**Answers a question from the indexed documents: retrieves, builds the grounded prompt, calls the generator. With nothing retrieved, the generator is not called and the answer is the no-answer text with no sources.**\n\n```method : public : Answer(question:String) ~ RagAnswer```\n\n\n\nquestion: String\n\nreturn: RagAnswer"]
-				},
-				"Embed": {
-					"descriptions": ["**Embeds texts and checks the result has one row per text and the index's dimension**\n\n```method : private : Embed(texts:String[]) ~ Float[,]```\n\n\n\ntexts: String[]\n\nreturn: Float[,]"]
-				},
-				"Fail": {
-					"descriptions": ["**Records why the last call failed**\n\n```method : private : Fail(reason:String) ~ Nil```\n\n\n\nreason: String\n\nreturn: Nil"]
+					"descriptions": ["**Answers a question from the indexed documents: retrieves, builds the grounded prompt, asks the model. With nothing retrieved, the model is not asked and the answer is the no-answer text with no sources. A model that asks for a tool instead of answering fails the call, and so does a reply that was cut off at the output limit (what there is of it stays on GetReply()).**\n\n```method : public : Answer(question:String) ~ RagAnswer```\n\n\n\nquestion: String\n\nreturn: RagAnswer"]
 				},
 				"GetChunker": {
 					"descriptions": ["**The chunker AddText uses.**\n\n```method : public : GetChunker() ~ RagChunker```\n\n\n\nreturn: RagChunker"]
-				},
-				"GetError": {
-					"descriptions": ["**Why the last call failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetIndex": {
 					"descriptions": ["**The index, or Nil before the first document is added.**\n\n```method : public : GetIndex() ~ RagIndex```\n\n\n\nreturn: RagIndex"]
@@ -25421,13 +25355,13 @@
 					"descriptions": ["**How many chunks a question retrieves.**\n\n```method : public : GetTopK() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"Init": {
-					"descriptions": ["**Sets the parts of the pipeline and its defaults: 4 chunks per question, no minimum score, batches of 16 texts and a standard no-answer reply**\n\n```method : private : Init(embedder:RagEmbedder, generator:RagGenerator, chunker:RagChunker, metric:VectorMetric) ~ Nil```\n\n\n\nembedder: RagEmbedder\n\ngenerator: RagGenerator\n\nchunker: RagChunker\n\nmetric: VectorMetric\n\nreturn: Nil"]
+					"descriptions": ["**Sets the parts of the pipeline and its defaults: 4 chunks per question, no minimum score, batches of 16 texts and a standard no-answer reply**\n\n```method : private : Init(embedder:AiEmbedder, generator:AiModel, chunker:RagChunker, metric:VectorMetric) ~ Nil```\n\n\n\nembedder: AiEmbedder\n\ngenerator: AiModel\n\nchunker: RagChunker\n\nmetric: VectorMetric\n\nreturn: Nil"]
 				},
 				"New": {
-					"descriptions": ["**Creates a pipeline that splits by paragraph (500 characters, overlap 50 when a paragraph is cut), ranks by cosine similarity and retrieves 4 chunks.**\n\n```New(embedder:RagEmbedder, generator:RagGenerator)```\n\n\n\nembedder: RagEmbedder\n\ngenerator: RagGenerator", "**Creates a pipeline with its own chunker and metric.**\n\n```New(embedder:RagEmbedder, generator:RagGenerator, chunker:RagChunker, metric:VectorMetric)```\n\n\n\nembedder: RagEmbedder\n\ngenerator: RagGenerator\n\nchunker: RagChunker\n\nmetric: VectorMetric"]
+					"descriptions": ["**Creates a pipeline that splits by paragraph (500 characters, overlap 50 when a paragraph is cut), ranks by cosine similarity and retrieves 4 chunks.**\n\n```New(embedder:AiEmbedder, generator:AiModel)```\n\n\n\nembedder: AiEmbedder\n\ngenerator: AiModel", "**Creates a pipeline with its own chunker and metric.**\n\n```New(embedder:AiEmbedder, generator:AiModel, chunker:RagChunker, metric:VectorMetric)```\n\n\n\nembedder: AiEmbedder\n\ngenerator: AiModel\n\nchunker: RagChunker\n\nmetric: VectorMetric"]
 				},
 				"Retrieve": {
-					"descriptions": ["**Finds the chunks closest to a question.**\n\n```method : public : Retrieve(question:String) ~ Vector&lt;RagMatch&gt;```\n\n\n\nquestion: String\n\nreturn: Vector&lt;RagMatch&gt;"]
+					"descriptions": ["**Finds the chunks closest to a question.**\n\n```method : public : Retrieve(question:String) ~ RagRetrieved```\n\n\n\nquestion: String\n\nreturn: RagRetrieved"]
 				},
 				"SetBatchSize": {
 					"descriptions": ["**How many chunks are embedded in one call to the embedder.**\n\n```method : public : SetBatchSize(size:Int) ~ Nil```\n\n\n\nsize: Int\n\nreturn: Nil"]
@@ -25436,7 +25370,7 @@
 					"descriptions": ["**Replaces the chunker used by AddText.**\n\n```method : public : SetChunker(chunker:RagChunker) ~ Nil```\n\n\n\nchunker: RagChunker\n\nreturn: Nil"]
 				},
 				"SetIndex": {
-					"descriptions": ["**Uses an existing index, for example one read with RagIndex->Load. The embedder must produce vectors of the index's dimension (checked when it is known; a mismatch shows up on the first Embed otherwise).**\n\n```method : public : SetIndex(index:RagIndex) ~ Bool```\n\n\n\nindex: RagIndex\n\nreturn: Bool"]
+					"descriptions": ["**Uses an existing index, for example one read with RagIndex->Load. The embedder must produce vectors of the index's dimension (checked when it is known; a mismatch shows up on the first call that embeds otherwise). The index does not say which model made its vectors: use it with that one.**\n\n```method : public : SetIndex(index:RagIndex) ~ AiStatus```\n\n\n\nindex: RagIndex\n\nreturn: AiStatus"]
 				},
 				"SetMinScore": {
 					"descriptions": ["**Drops retrieved chunks that score below a floor, so a question the documents do not cover reaches the generator with no sources, and Answer returns the no-answer text without calling it. Ignored for the L2 metric, whose score is a distance.**\n\n```method : public : SetMinScore(score:Float) ~ Nil```\n\n\n\nscore: Float\n\nreturn: Nil"]
@@ -25481,23 +25415,34 @@
 				}
 			}
 		},
+		"System.ML.Rag.RagRetrieved": {
+			"description": "What RagPipeline->Retrieve returns.",
+			"functions": {
+				"GetMatches": {
+					"descriptions": ["**The chunks found, closest first.**\n\n```method : public : GetMatches() ~ Vector&lt;RagMatch&gt;```\n\n\n\nreturn: Vector&lt;RagMatch&gt;"]
+				}
+			}
+		},
 		"System.ML.Rag.RagStubGenerator": {
-			"description": "A generator for tests and offline demos that needs no model: it answers with the sentence of source [1] that shares the most words with the question (the first one on a tie) and cites it, \"... [1]\", or says it does not know when the prompt has no sources. It keeps the last prompt and a call count so a test can see what the pipeline sent.",
+			"description": "A generator for tests and offline demos that needs no model: it answers with the sentence of source [1] that shares the most words with the question (the first one on a tie) and cites it, \"... [1]\", or says it does not know when the prompt has no sources. It keeps the last prompt and a call count so a test can see what the pipeline sent.\n\nIt is an AiModel named \"stub\" that reads the last user message as the prompt and takes no option or tool result of its own.",
 			"functions": {
 				"BestSentence": {
 					"descriptions": ["**Finds the sentence that shares the most words with a question. The first one wins a tie.**\n\n```function : BestSentence(text:String, question:String) ~ String```\n\n\n\ntext: String\n\nquestion: String\n\nreturn: String"]
 				},
-				"Generate": {
-					"descriptions": ["**Answers from source [1] of the prompt.**\n\n```method : public : Generate(prompt:String) ~ String```\n\n\n\nprompt: String\n\nreturn: String"]
+				"Exchange": {
+					"descriptions": ["**Answers from source [1] of the prompt, the last user message.**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
 				},
 				"GetCalls": {
-					"descriptions": ["**How many times Generate was called.**\n\n```method : public : GetCalls() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetError": {
-					"descriptions": ["**The failure reason: \"\" or what SetFail set up.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**How many times the model was asked.**\n\n```method : public : GetCalls() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetLastPrompt": {
 					"descriptions": ["**The prompt of the last call.**\n\n```method : public : GetLastPrompt() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetName": {
+					"descriptions": ["**The provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**The stub has no settings**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
 				"New": {
 					"descriptions": ["**Constructor; counts no calls, records no prompt and does not fail**\n\n```New()```\n\n"]
@@ -31264,7 +31209,19 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"GeminiEmbedder": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"GeminiModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"OllamaEmbedder": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -31282,6 +31239,12 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"OpenAIEmbedder": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"Redactor": [
 			{
 				"bundle": "API.AI",
@@ -31289,6 +31252,18 @@
 			}
 		],
 		"ScriptedModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"StructuredCall": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"StructuredOutcome": [
 			{
 				"bundle": "API.AI",
 				"file": "ai_api.obl"
@@ -31754,12 +31729,6 @@
 				"file": "inference.obl"
 			}
 		],
-		"ChatFn": [
-			{
-				"bundle": "API.LlmUtil",
-				"file": "llm_util.obl"
-			}
-		],
 		"ContextWindow": [
 			{
 				"bundle": "API.LlmUtil",
@@ -31827,18 +31796,6 @@
 			}
 		],
 		"SchemaError": [
-			{
-				"bundle": "API.LlmUtil",
-				"file": "llm_util.obl"
-			}
-		],
-		"StructuredCall": [
-			{
-				"bundle": "API.LlmUtil",
-				"file": "llm_util.obl"
-			}
-		],
-		"StructuredOutcome": [
 			{
 				"bundle": "API.LlmUtil",
 				"file": "llm_util.obl"
@@ -35202,16 +35159,16 @@
 				"file": "ml_lab.obl"
 			}
 		],
-		"RagAnswer": [
+		"RagAdded": [
 			{
 				"bundle": "System.ML.Rag",
 				"file": "rag.obl"
 			}
 		],
-		"RagAnthropicGenerator": [
+		"RagAnswer": [
 			{
 				"bundle": "System.ML.Rag",
-				"file": "rag_adapters.obl"
+				"file": "rag.obl"
 			}
 		],
 		"RagBertEmbedder": [
@@ -35238,30 +35195,6 @@
 				"file": "rag_adapters.obl"
 			}
 		],
-		"RagEmbedder": [
-			{
-				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
-			}
-		],
-		"RagGeminiEmbedder": [
-			{
-				"bundle": "System.ML.Rag",
-				"file": "rag_adapters.obl"
-			}
-		],
-		"RagGeminiGenerator": [
-			{
-				"bundle": "System.ML.Rag",
-				"file": "rag_adapters.obl"
-			}
-		],
-		"RagGenerator": [
-			{
-				"bundle": "System.ML.Rag",
-				"file": "rag.obl"
-			}
-		],
 		"RagHashEmbedder": [
 			{
 				"bundle": "System.ML.Rag",
@@ -35280,30 +35213,6 @@
 				"file": "rag.obl"
 			}
 		],
-		"RagOllamaEmbedder": [
-			{
-				"bundle": "System.ML.Rag",
-				"file": "rag_adapters.obl"
-			}
-		],
-		"RagOllamaGenerator": [
-			{
-				"bundle": "System.ML.Rag",
-				"file": "rag_adapters.obl"
-			}
-		],
-		"RagOpenAIEmbedder": [
-			{
-				"bundle": "System.ML.Rag",
-				"file": "rag_adapters.obl"
-			}
-		],
-		"RagOpenAIGenerator": [
-			{
-				"bundle": "System.ML.Rag",
-				"file": "rag_adapters.obl"
-			}
-		],
 		"RagPipeline": [
 			{
 				"bundle": "System.ML.Rag",
@@ -35311,6 +35220,12 @@
 			}
 		],
 		"RagPromptBuilder": [
+			{
+				"bundle": "System.ML.Rag",
+				"file": "rag.obl"
+			}
+		],
+		"RagRetrieved": [
 			{
 				"bundle": "System.ML.Rag",
 				"file": "rag.obl"
@@ -38709,6 +38624,7 @@
 		"Append": ["API.AI.AiLog"],
 		"Ask": ["API.AI.AiLog"],
 		"AskEmbed": ["API.AI.AiLog"],
+		"Asked": ["API.AI.StructuredOutcome"],
 		"Asks": ["API.AI.AiLog"],
 		"Beside": ["API.LocalModels.ModelStore"],
 		"Beyond": ["System.AI.ProbTrace"],
@@ -38724,6 +38640,7 @@
 		"CitationFault": ["API.Anthropic.EndPoint"],
 		"Clean": ["API.Google.Gemini.EndPoint"],
 		"Compare": ["System.AI.ProbValue"],
+		"ComparesFiles": ["API.AI.AiEmbedder"],
 		"Copy": ["API.AI.AiRequest"],
 		"CopyInto": ["API.AI.AiRequest"],
 		"DebugText": ["API.OpenAI.EndPoint"],
@@ -38738,7 +38655,8 @@
 		"ErrorText": ["API.Google.Gemini.EndPoint"],
 		"Errs": ["API.Ollama.EndPoint"],
 		"EventTable": ["API.Anthropic.StreamAssembler", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
-		"Fail": ["API.AI.AiLog"],
+		"Expect": ["API.AI.AiReply"],
+		"Fail": ["API.AI.AiLog", "API.AI.StructuredOutcome"],
 		"Features": ["API.AI.AiEmbedRequest", "API.AI.AiRequest"],
 		"Feed": ["API.OpenAI.Responses.ResponseStream"],
 		"Final": ["API.Agent.AgentScope"],
@@ -38766,6 +38684,7 @@
 		"GetText": ["API.Google.Gemini.EndPoint"],
 		"GetTrace": ["API.Agent.Agent"],
 		"GetWeight": ["System.AI.ProbTrace"],
+		"GetWidth": ["System.ML.Rag.RagBertEmbedder"],
 		"Guard": ["API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream"],
 		"Halt": ["API.Agent.AgentResult"],
 		"HandleReserved": ["API.MCP.McpService"],
@@ -38820,7 +38739,7 @@
 		"MessageTable": ["API.Anthropic.StreamAssembler"],
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.AI.AiLog"],
-		"New": ["API.AI.AiStream", "API.Anthropic.ReplyStream", "API.Anthropic.StreamAssembler", "API.Anthropic.ToolUse", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream"],
+		"New": ["API.AI.AiStream", "API.Anthropic.ReplyStream", "API.Anthropic.StreamAssembler", "API.Anthropic.ToolUse", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
 		"NewArray": ["API.Google.Gemini.EndPoint"],
 		"NewObject": ["API.Google.Gemini.EndPoint"],
 		"NewSession": ["API.MCP.McpService"],
@@ -38865,7 +38784,7 @@
 		"Problems": ["API.AI.AiOptions"],
 		"ProviderAlone": ["API.AI.AiLog"],
 		"RatedBlocked": ["API.Google.Gemini.Candidate"],
-		"Read": ["API.AI.AiPart"],
+		"Read": ["API.AI.AiPart", "API.AI.StructuredOutcome"],
 		"ReadErrorBody": ["Web.HTTP.SSEStream"],
 		"ReadKind": ["API.OpenAI.EndPoint"],
 		"ReaperTest": ["API.Agent.Agent"],
@@ -38922,6 +38841,7 @@
 		"SetProblem": ["API.AI.AiMessage"],
 		"SetRecorder": ["API.AI.AiRequest"],
 		"SetRelativeError": ["System.AI.ProbOutcome"],
+		"SetReply": ["System.ML.Rag.RagAnswer"],
 		"SetResult": ["API.AI.AiMessage"],
 		"SetScaled": ["System.AI.ProbOutcome"],
 		"SetService": ["API.MCP.McpHttpHandler"],
@@ -38930,13 +38850,15 @@
 		"Settings": ["API.AI.AiLog"],
 		"SettleStream": ["API.Google.Gemini.Chat"],
 		"ShapeTable": ["API.MCP.McpClient"],
+		"Sized": ["API.AI.AiEmbedder"],
+		"SizedBy": ["API.AI.AiEmbedder"],
 		"Spans": ["API.AI.Redactor"],
 		"Spells": ["API.Google.Gemini.EndPoint"],
 		"SpentSteps": ["API.Agent.AgentScope"],
 		"SpentTokens": ["API.Agent.AgentScope"],
 		"Stopped": ["API.Google.Gemini.Candidate"],
 		"StreamTable": ["API.Ollama.ReplyStream"],
-		"Strike": ["API.AI.AiCitation", "API.AI.AiLogprob", "API.AI.AiPart", "API.AI.AiReply", "API.AI.AiToolCall"],
+		"Strike": ["API.AI.AiCitation", "API.AI.AiEmbeddings", "API.AI.AiLogprob", "API.AI.AiPart", "API.AI.AiReply", "API.AI.AiToolCall"],
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
 		"StrikeKey": ["API.Google.Gemini.EndPoint"],
 		"StrikeMessage": ["API.Google.Gemini.EndPoint"],
@@ -38945,6 +38867,7 @@
 		"Struck": ["API.Anthropic.EndPoint", "API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
 		"StruckHeaders": ["API.OpenAI.EndPoint"],
 		"StruckReply": ["API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
+		"Succeed": ["API.AI.StructuredOutcome"],
 		"SystemJson": ["API.Google.Gemini.ContentRequest"],
 		"Take": ["API.AI.AiOptions"],
 		"TakeLock": ["System.AI.Hub.HubClient"],

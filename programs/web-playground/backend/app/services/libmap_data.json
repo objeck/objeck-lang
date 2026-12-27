@@ -9,13 +9,13 @@
    }
   },
   "actor_agents": {
-   "deps": ["gen_collect", "concurrent", "actor", "agent", "ai_api", "net", "json", "cipher", "misc"],
+   "deps": ["gen_collect", "concurrent", "actor", "agent", "ai_api", "llm_util", "regex", "net", "json", "cipher", "misc"],
    "bundles": {
     "System.Actor": ["AgentActorBehavior", "AgentActorFactory", "AgentBuilder"]
    }
   },
   "agent": {
-   "deps": ["net", "json", "cipher", "misc", "ai_api"],
+   "deps": ["net", "json", "cipher", "misc", "ai_api", "llm_util", "regex"],
    "bundles": {
     "API.Agent": ["Agent", "AgentApprover", "AgentBudget", "AgentCancel", "AgentCancelableHandler", "AgentEvent", "AgentObserver", "AgentPrices", "AgentResult", "AgentSchema", "AgentScope", "AgentStep", "AgentTool", "AgentToolHandler", "AgentToolResult", "AgentTools", "AgentTraceBuffer", "AgentTraceSink", "ToolRegistry"]
    }
@@ -33,9 +33,9 @@
    }
   },
   "ai_api": {
-   "deps": ["net", "json", "cipher", "misc"],
+   "deps": ["net", "json", "cipher", "misc", "llm_util", "regex"],
    "bundles": {
-    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiResult", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AnthropicModel", "GeminiModel", "OllamaModel", "OpenAIChatModel", "Redactor", "ScriptedModel"]
+    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiResult", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
    }
   },
   "ai_hub": {
@@ -135,7 +135,7 @@
   "llm_util": {
    "deps": ["gen_collect", "json", "regex"],
    "bundles": {
-    "API.LlmUtil": ["ChatFn", "ContextWindow", "JsonExtractor", "JsonRepair", "JsonSchema", "JsonStrict", "LlmChars", "Prompt", "PromptBuilder", "PromptTemplate", "PromptTurn", "PromptVars", "SchemaError", "StructuredCall", "StructuredOutcome", "TemplateNode", "TokenCounter", "TokenEstimator"]
+    "API.LlmUtil": ["ContextWindow", "JsonExtractor", "JsonRepair", "JsonSchema", "JsonStrict", "LlmChars", "Prompt", "PromptBuilder", "PromptTemplate", "PromptTurn", "PromptVars", "SchemaError", "TemplateNode", "TokenCounter", "TokenEstimator"]
    }
   },
   "local_models": {
@@ -157,7 +157,7 @@
    }
   },
   "mcp_agent": {
-   "deps": ["net", "net_server", "json", "cipher", "misc", "mcp", "agent", "ai_api"],
+   "deps": ["net", "net_server", "json", "cipher", "misc", "mcp", "agent", "ai_api", "llm_util", "regex"],
    "bundles": {
     "API.MCP": ["McpAgentTools"]
    }
@@ -344,15 +344,15 @@
    }
   },
   "rag": {
-   "deps": ["gen_collect", "ml_vector"],
+   "deps": ["gen_collect", "ml_vector", "ai_api", "llm_util", "regex", "net", "json", "cipher", "misc"],
    "bundles": {
-    "System.ML.Rag": ["RagAnswer", "RagChunk", "RagChunker", "RagEmbedder", "RagGenerator", "RagHashEmbedder", "RagIndex", "RagMatch", "RagPipeline", "RagPromptBuilder", "RagSplit", "RagStubGenerator"]
+    "System.ML.Rag": ["RagAdded", "RagAnswer", "RagChunk", "RagChunker", "RagHashEmbedder", "RagIndex", "RagMatch", "RagPipeline", "RagPromptBuilder", "RagRetrieved", "RagSplit", "RagStubGenerator"]
    }
   },
   "rag_adapters": {
-   "deps": ["gen_collect", "ml_vector", "rag", "net", "net_server", "json", "cipher", "misc", "openai", "gemini", "ollama", "anthropic", "models", "opencv", "onnx", "nlp", "ai_hub", "local_models", "ml_verify", "ml_clip"],
+   "deps": ["gen_collect", "ml_vector", "rag", "ai_api", "llm_util", "regex", "net", "json", "cipher", "misc", "models", "opencv", "onnx", "nlp", "ai_hub", "local_models", "ml_verify", "ml_clip"],
    "bundles": {
-    "System.ML.Rag": ["RagAnthropicGenerator", "RagBertEmbedder", "RagClipImageEmbedder", "RagGeminiEmbedder", "RagGeminiGenerator", "RagOllamaEmbedder", "RagOllamaGenerator", "RagOpenAIEmbedder", "RagOpenAIGenerator"]
+    "System.ML.Rag": ["RagBertEmbedder", "RagClipImageEmbedder"]
    }
   },
   "regex": {

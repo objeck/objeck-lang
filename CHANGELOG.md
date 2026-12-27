@@ -57,6 +57,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     failed direct call is recorded with its kind and replays as the same failure; a replayed direct call
     that differs gets a failed reply of kind `CONFIG` and sends nothing; a model and an agent that share a
     log write each call once.
+  - **A replay sends nothing from a callback either.** A model or embedder that an observer, a trace sink
+    or another callback asks on the replaying log fails with `CONFIG`; what it answered while the run was
+    recorded was never written. Give it a log of its own to replay it.
 
   Tests: `ai_log_test` (new), `agent_replay_test`, `agent_tape_safety_test`, `ai_model_test` (the version 2
   tapes in `programs/regression/data/agent_tapes_v2/`).
@@ -170,6 +173,79 @@ Some calls in the AI libraries were removed or behave differently, to match the 
     the text beside it returned as a whole answer. A part with both spellings is a `PROTOCOL` failure.
   - **Every model is told the agent's time limit** (`SetDeadlineMs`) before a call, not only one that
     implemented `AgentDeadlineAware`; the provider models still do not act on it.
+- **The RAG kit and the structured calls are built on `API.AI`.** `RagEmbedder`, `RagGenerator` and `ChatFn`
+  are gone: one embedder class (`AiEmbedder`) and one model class (`AiModel`) serve them, with their
+  endpoints, keys, error results and `AiLog` recording. `StructuredCall` and `StructuredOutcome` moved from
+  `API.LlmUtil` (`llm_util`) to `API.AI` (`ai_api`). Nothing old is kept beside the new names.
+
+  **Compile lines.** `ai_api` now links `llm_util` and `regex`, so every `-lib` list that names `ai_api`
+  must name them too (a missing one fails with `Unable to resolve external library class`), and `rag` now
+  links `ai_api`: any program that uses `System.ML.Rag`, even the chunker alone, adds
+  `ai_api,llm_util,regex,net,json,cipher,misc`. The new alias `@ai_api` names that set:
+  `-lib rag,ml_vector,@ai_api`. `@ml` already has it; `@rag` has it too and no longer links `gemini`,
+  `openai`, `ollama`, `anthropic` or `net_server`, so a program that calls one of those libraries itself
+  names it.
+
+  | Before | Now |
+  |---|---|
+  | `class Mine implements ChatFn` (`Complete(turns)`, `GetError()`) | `class Mine from AiModel` (`GetName`, `GetSettings`, a non-public `Exchange`); in a test, `ScriptedModel` |
+  | `StructuredCall->New(chat, schema)` | `StructuredCall->New(model, schema)`, `use API.AI;` |
+  | `class Mine implements RagEmbedder` | `class Mine from AiEmbedder` (`GetName`, `GetSettings`, a non-public `Exchange` that returns `AiEmbeddings`) |
+  | `class Mine implements RagGenerator` | `class Mine from AiModel` |
+  | `RagOllamaEmbedder`, `RagOpenAIEmbedder`, `RagGeminiEmbedder` | `OllamaEmbedder->New(model)`, `OpenAIEmbedder->New(model, key)`, `GeminiEmbedder->New(model, key)` |
+  | `RagOllamaGenerator`, `RagOpenAIGenerator`, `RagAnthropicGenerator`, `RagGeminiGenerator` | `OllamaModel`, `OpenAIChatModel`, `AnthropicModel`, `GeminiModel` |
+  | `API.Ollama.EndPoint->SetHost(url)` and the other libraries' base URLs, for an adapter | `embedder->SetEndpoint(AiEndpoint->New(url))`, `model->SetEndpoint(...)` |
+  | `RagBertEmbedder->New(bert)`, `RagClipImageEmbedder->New(clip)` | `New(bert, name)`, `New(clip, name)`: the name a recording keeps for the model |
+  | `vectors := hash->Embed(texts)` (`Float[,]`, `Nil` on failure) | `made := hash->Embed(texts)` (`AiEmbeddings`): `made->IsOk()`, `made->GetVector(i)` |
+  | `text := stub->Generate(prompt)` (`String`) | `reply := stub->Generate(prompt)` (`AiReply`): `reply->GetText()` |
+  | `n := pipeline->AddText(...)`, `AddChunks(...)` (`-1` on failure) | `added := ...` (`RagAdded`): `added->IsOk()`, `added->GetCount()` |
+  | `matches := pipeline->Retrieve(q)` (`Nil` on failure) | `found := ...` (`RagRetrieved`): `found->IsOk()`, `found->GetMatches()` |
+  | `answer := pipeline->Answer(q)` (`Nil` on failure) | `answer` is never `Nil`: `answer->IsOk()`; `answer->GetReply()` is the model's reply |
+  | `ok := pipeline->SetIndex(index)` (`Bool`) | `used := ...` (`AiStatus`): `used->IsOk()` |
+  | `pipeline->GetError()` | `GetError()`, `GetKind()` on the result of the call |
+
+  What behaves differently:
+  - **A pipeline's model is asked over the chat API.** `RagOllamaGenerator` used `/api/generate`;
+    `OllamaModel` uses `/api/chat`, with the grounded prompt as the user's message.
+  - **`RagOllamaGenerator->SetOptions(API.Ollama.Options)` is gone: the options are the model's.** Write
+    `model->SetOptions(AiOptions->New()->SetTemperature(0.1)->SetMaxTokens(512))`: `SetTemperature` keeps
+    its name and `SetNumPredict` is `SetMaxTokens`. `SetTopP`, `SetTopK`, `SetSeed`, `SetStop`, `SetMinP`,
+    `SetNumCtx`, `SetRepeatPenalty` and `Set(name, value)` have no replacement yet: `OllamaModel` does not
+    send them, and a call that asks for one fails as `UNSUPPORTED`. Until it does, set them on the server
+    in a Modelfile (`PARAMETER num_ctx 8192`) and name that model. `num_ctx` matters to a pipeline, since
+    a server cuts a prompt longer than the model's context.
+  - **A failed `AddText` or `AddChunks` changes nothing.** A document is embedded whole before its old
+    chunks are replaced, so a server error no longer loses it, and the batches before a failing one are
+    not left in the index. `GetCount()` is then 0.
+  - **A key from the environment or a key file goes to the provider's own host only,** for embeddings as for
+    replies. For a gateway or a compatible server pass the key, or set it with `AiEndpoint->SetKey`.
+  - **A model that asks for a tool, or a reply the provider withheld, fails `Answer`.**
+  - **`StructuredOutcome` has a kind** (`GetKind`: the model call's, or `PROTOCOL` when no reply ever fitted)
+    and every reply of the model (`GetModelReplies`). A failed call reads `the model call failed: ...` (was
+    `the chat backend failed: ...`), and `AgentAsk`'s error no longer repeats the reason in parentheses.
+    A recording of an `Ask` of a `json` class made before this change replays.
+  - **A reply cut off at the output limit is a failure.** `StructuredCall` (and so `AgentAsk` and a `json`
+    class's `Ask`) no longer takes one, whether what is left of it fits the schema (`12` of `12345`) or
+    repair could close it: the attempt fails, is retried like any other, and ends as `PROTOCOL`.
+    `RagPipeline->Answer` fails the same way, with the partial text on `GetReply()`. Raise the output limit.
+  - **The web playground** links `ai_api` only for `rag`; a program there that names `API.AI` is refused.
+
+  Also new:
+  - **Embedders for OpenAI, Gemini and Ollama** in `API.AI`, with the same endpoints, keys, redaction and
+    recording as the models. Each refuses, before anything is sent, what its API has no place for
+    (`UNSUPPORTED`): OpenAI takes `SetDimensions` alone; Gemini takes images, audio, documents and uploaded
+    files, `SetTask`, a title with the `DOCUMENT` task, and `SetDimensions` (for `gemini-embedding-2` the
+    task and title are written into the text, as Google says to); Ollama takes images and audio,
+    `SetDimensions` and `SetTruncate`. All inputs of a call go in one request, so a call holds no more than
+    the server takes at once. Their `GetDimension()` is 0 before the first call: it says the length of the
+    model's vectors once a call that asked for no length has answered.
+  - **`AiReply->GetJson()`** reads a reply as JSON and holds it to the schema the request asked for
+    (`AiOptions->SetSchema`), checked in the program whether or not the model was sent the schema; `Nil`,
+    with the reason in `GetJsonError()`, when the reply is not exactly one JSON value that fits, or was cut
+    off at the output limit. `NaN` and `Infinity` are read, as Python reads them.
+
+  Tests: `ai_embedder_test`, `rag_adapters_local_test`, `rag_ollama_test` (were `rag_adapters_ollama_test`),
+  `llm_util_structured_test`, `rag_pipeline_test`, `check_ai_ambient_key.py`.
 - **OpenAI, removed:** `Assistant`, `Thread`, `Contents`, `Message`, `Run`, `Chat.Conversation`, `Image->Variation`, `Models->O3`, `O3_MINI` and `O4_MINI`, and the DALL-E-only `Size` values.
 - **OpenAI, changed:** new default Realtime voice and image model; `File->LoadOrCreate` no longer ends the program; `File->Retrieve`, `Translate` and `Speak` return `Nil` on HTTP errors; requests are retried twice by default.
 - **Gemini, removed:** `API.Google.Gemini.Tuning`, `Model->BuildContentResponse`, and the 1.5, 2.0 and `GEMINI_PRO*` model constants.

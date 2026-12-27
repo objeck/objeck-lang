@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,json,cipher,misc
 #~
 The agent loop (API.Agent) against a scripted fake model, so no key and no network are needed: a reply
 with no tool call, one call, several calls in a row, several calls in one turn, a tool that fails three

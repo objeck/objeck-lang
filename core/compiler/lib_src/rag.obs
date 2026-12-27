@@ -5,17 +5,18 @@
 
 use Collection;
 use System.ML.VectorSearch;
+use API.AI;
 
 #~
-A retrieval-augmented generation (RAG) kit: split documents into chunks, embed them, keep the vectors in a local VectorIndex together with where each chunk came from, find the chunks closest to a question, build a prompt that numbers them as sources and asks the model to cite them as [n], and call a text generator.
+A retrieval-augmented generation (RAG) kit: split documents into chunks, embed them, keep the vectors in a local VectorIndex together with where each chunk came from, find the chunks closest to a question, build a prompt that numbers them as sources and asks the model to cite them as [n], and ask a model.
 
-The pieces are small and replaceable. RagEmbedder turns texts into vectors and RagGenerator turns a prompt into text; the library ships a hashing bag-of-words embedder (RagHashEmbedder) and an extractive stub (RagStubGenerator) so a whole pipeline runs offline with no key and no model, and the library rag_adapters supplies adapters over BERT sentence embeddings, CLIP, Ollama, OpenAI, Gemini and Anthropic.
+The pieces are small and replaceable. An API.AI AiEmbedder turns texts into vectors and an API.AI AiModel writes the answer, so every provider and every model of your own plugs in, with the same endpoints, keys and AiLog recording. The library ships a hashing bag-of-words embedder (RagHashEmbedder) and an extractive stub model (RagStubGenerator) so a whole pipeline runs offline with no key and no model, and the library rag_adapters makes embedders of the models that run on this machine: BERT sentence embeddings and CLIP.
 
-Nothing here ends the program on bad input or a failed call. A call that cannot do what it was asked returns Nil, false or -1 and the object keeps the reason, read with GetError(), which is "" when there is nothing to report. Chunk sizes, offsets and lengths count characters of the String, not bytes, so an accented letter is one. A character outside the Basic Multilingual Plane may count as two on a platform that stores strings as UTF-16.
+Nothing here ends the program on bad input or a failed call. A RagPipeline call returns a result that says whether it worked (IsOk, GetError, GetKind). RagIndex and RagChunker return Nil, false or -1 and keep the reason, read with GetError(), which is "" when there is nothing to report. Chunk sizes, offsets and lengths count characters of the String, not bytes, so an accented letter is one. A character outside the Basic Multilingual Plane may count as two on a platform that stores strings as UTF-16.
 
-Not thread-safe: use one RagIndex, RagChunker and RagPipeline from one thread at a time. A RagEmbedder or RagGenerator is called from the thread that calls the pipeline.
+Not thread-safe: use one RagIndex, RagChunker and RagPipeline from one thread at a time. The embedder and the model are called from the thread that calls the pipeline.
 
-Needs gen_collect and ml_vector: compile with -lib rag,ml_vector,gen_collect.
+Compile with -lib rag,ml_vector,ai_api,llm_util,regex,net,json,cipher,misc.
 ~#
 bundle System.ML.Rag {
 	#~
@@ -528,81 +529,17 @@ chunks := chunker->Split("notes.txt", "First paragraph.\n\nSecond paragraph.");
 	}
 
 	#~
-	Turns texts into vectors. Implement it to plug in any embedding model; the library rag_adapters has implementations over BERT, CLIP, Ollama, OpenAI and Gemini. A failure returns Nil and GetError() says why. Every vector from one embedder has the same length, and the same text always gives the same vector.
-
-```
-class FirstLetters implements RagEmbedder {
-  method : public : GetDimension() ~ Int { return 26; }
-  method : public : GetError() ~ String { return ""; }
-  method : public : Embed(texts : String[]) ~ Float[,] {
-    out := Float->New[texts->Size(), 26];
-    each(i : texts) {
-      if(texts[i]->Size() > 0) {
-        c := texts[i]->Get(0)->As(Int) - 'a'->As(Int);
-        if(c >= 0 & c < 26) { out[i, c] := 1.0; };
-      };
-    };
-    return out;
-  }
-}
-```
-	~#
-	interface RagEmbedder {
-		#~
-		Length of the vectors, or 0 when it is not known until the first Embed.
-		@return dimension
-		~#
-		method : virtual : public : GetDimension() ~ Int;
-
-		#~
-		Embeds texts.
-		@param texts one or more texts
-		@return one row per text, GetDimension() columns; Nil on failure (see GetError)
-		~#
-		method : virtual : public : Embed(texts : String[]) ~ Float[,];
-
-		#~
-		Why the last call failed.
-		@return the reason, or "" when there is none
-		~#
-		method : virtual : public : GetError() ~ String;
-	}
-
-	#~
-	Turns a prompt into text. Implement it to plug in any language model; the library rag_adapters has implementations over Ollama, OpenAI, Anthropic and Gemini. A failure returns Nil and GetError() says why.
-
-```
-class Shout implements RagGenerator {
-  method : public : GetError() ~ String { return ""; }
-  method : public : Generate(prompt : String) ~ String { return prompt->ToUpper(); }
-}
-```
-	~#
-	interface RagGenerator {
-		#~
-		Generates the reply to a prompt.
-		@param prompt the whole prompt
-		@return the reply text; Nil on failure (see GetError)
-		~#
-		method : virtual : public : Generate(prompt : String) ~ String;
-
-		#~
-		Why the last call failed.
-		@return the reason, or "" when there is none
-		~#
-		method : virtual : public : GetError() ~ String;
-	}
-
-	#~
 	A toy embedder for tests and offline demos: a hashed bag of words. Text is lower-cased and split into words (ASCII letters and digits, and any character above 127); each word that is not a common English stop word adds 1 to the bucket its hash picks out of dim buckets. Two texts that share words get close vectors, texts that share none get orthogonal ones (barring a bucket collision), so a search ranks by shared vocabulary. It knows nothing about meaning: "car" and "automobile" are unrelated. The same text always gives the same vector, on every platform.
+
+It is an AiEmbedder named "hash" that takes texts alone.
 
 ```
 embedder := RagHashEmbedder->New(256);
-vectors := embedder->Embed(["red apples", "green pears"]);
-"{$embedder->GetDimension()}"->PrintLine();
+made := embedder->Embed(["red apples", "green pears"]);
+"{$made->GetDimension()}"->PrintLine();
 ```
 	~#
-	class RagHashEmbedder implements RagEmbedder {
+	class RagHashEmbedder from AiEmbedder {
 		@dim : Int;
 		@stop : Hash<String, IntRef>;
 
@@ -610,6 +547,7 @@ vectors := embedder->Embed(["red apples", "green pears"]);
 		Creates an embedder with 256 buckets.
 		~#
 		New() {
+			Parent();
 			Init(256);
 		}
 
@@ -618,6 +556,7 @@ vectors := embedder->Embed(["red apples", "green pears"]);
 		@param dim number of buckets, 1 or more (a value below 1 gives 256)
 		~#
 		New(dim : Int) {
+			Parent();
 			Init(dim);
 		}
 
@@ -630,6 +569,7 @@ vectors := embedder->Embed(["red apples", "green pears"]);
 			if(@dim < 1) {
 				@dim := 256;
 			};
+			Sized(@dim);
 
 			@stop := Hash->New()<String, IntRef>;
 			words := ["a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from", "has", "have", "how", "in", "is", "it", "its", "of", "on", "or", "that", "the", "this", "to", "was", "were", "what", "when", "where", "which", "who", "why", "with"];
@@ -639,19 +579,19 @@ vectors := embedder->Embed(["red apples", "green pears"]);
 		}
 
 		#~
-		The number of buckets.
-		@return dimension
+		The provider name
+		@return hash
 		~#
-		method : public : GetDimension() ~ Int {
-			return @dim;
+		method : public : GetName() ~ String {
+			return "hash";
 		}
 
 		#~
-		Always "": the toy embedder does not fail.
-		@return ""
+		What the vectors are made with besides the texts, which a replay compares
+		@return one line of JSON with the number of buckets
 		~#
-		method : public : GetError() ~ String {
-			return "";
+		method : public : GetSettings() ~ String {
+			return "{\"provider\":\"hash\",\"dimensions\":{$@dim}}";
 		}
 
 		#~
@@ -718,38 +658,38 @@ vectors := embedder->Embed(["red apples", "green pears"]);
 		}
 
 		#~
-		Embeds texts.
-		@param texts one or more texts
-		@return one row per text, GetDimension() columns of word counts; Nil if texts is Nil or empty
+		Counts the words of each text into its buckets
+		@param request the texts
+		@return one vector of GetDimension() word counts for each text
 		~#
-		method : public : Embed(texts : String[]) ~ Float[,] {
-			if(texts = Nil | texts->Size() = 0) {
-				return Nil;
-			};
-
-			out := Float->New[texts->Size(), @dim];
-			each(i : texts) {
-				words := Words(texts[i]);
+		method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+			made := AiEmbeddings->New();
+			inputs := request->GetInputs();
+			each(i : inputs) {
+				vector := Float->New[@dim];
+				words := Words(inputs->Get(i)->GetText());
 				each(w : words) {
 					b := Bucket(words->Get(w), @dim);
-					out[i, b] := out[i, b] + 1.0;
+					vector[b] := vector[b] + 1.0;
 				};
+				made->Add(vector);
 			};
-
-			return out;
+			return made;
 		}
 	}
 
 	#~
 	A generator for tests and offline demos that needs no model: it answers with the sentence of source [1] that shares the most words with the question (the first one on a tie) and cites it, "... [1]", or says it does not know when the prompt has no sources. It keeps the last prompt and a call count so a test can see what the pipeline sent.
 
+It is an AiModel named "stub" that reads the last user message as the prompt and takes no option or tool result of its own.
+
 ```
 generator := RagStubGenerator->New();
 reply := generator->Generate("Sources:\n[1] Objeck is a language. It is fast.\n\nQuestion: what?");
-reply->PrintLine();
+reply->GetText()->PrintLine();
 ```
 	~#
-	class RagStubGenerator implements RagGenerator {
+	class RagStubGenerator from AiModel {
 		@last_prompt : String;
 		@calls : Int;
 		@fail : Bool;
@@ -758,6 +698,7 @@ reply->PrintLine();
 		Constructor; counts no calls, records no prompt and does not fail
 		~#
 		New() {
+			Parent();
 			@last_prompt := "";
 			@calls := 0;
 			@fail := false;
@@ -780,7 +721,7 @@ reply->PrintLine();
 		}
 
 		#~
-		How many times Generate was called.
+		How many times the model was asked.
 		@return count
 		~#
 		method : public : GetCalls() ~ Int {
@@ -788,33 +729,45 @@ reply->PrintLine();
 		}
 
 		#~
-		The failure reason: "" or what SetFail set up.
-		@return the reason
+		The provider name
+		@return stub
 		~#
-		method : public : GetError() ~ String {
-			if(@fail) {
-				return "stub generator set to fail";
-			};
-
-			return "";
+		method : public : GetName() ~ String {
+			return "stub";
 		}
 
 		#~
-		Answers from source [1] of the prompt.
-		@param prompt the prompt
-		@return the answer; Nil if set to fail
+		The stub has no settings
+		@return Nil, for the provider's name alone
 		~#
-		method : public : Generate(prompt : String) ~ String {
+		method : public : GetSettings() ~ String {
+			return Nil;
+		}
+
+		#~
+		Answers from source [1] of the prompt, the last user message.
+		@param request the conversation
+		@return the answer; a CONFIG failure if set to fail
+		~#
+		method : Exchange(request : AiRequest) ~ AiReply {
 			@calls += 1;
+			prompt := "";
+			entries := request->GetConversation()->GetEntries();
+			each(i : entries) {
+				entry := entries->Get(i);
+				if(entry->GetRole()->Equals("user")) {
+					prompt := entry->GetText();
+				};
+			};
 			@last_prompt := prompt;
 			if(@fail) {
-				return Nil;
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "stub generator set to fail");
 			};
+			return AiReply->Say(Extract(prompt));
+		}
 
-			if(prompt = Nil) {
-				return "I do not know.";
-			};
-
+		# the sentence of source [1] that answers, cited, or that it is not known
+		method : Extract(prompt : String) ~ String {
 			start := -1;
 			at := prompt->Find("\n[1] ");
 			if(at > -1) {
@@ -1470,11 +1423,12 @@ each(i : cited) {
 };
 ```
 	~#
-	class RagAnswer {
+	class RagAnswer from AiStatus {
 		@question : String;
 		@text : String;
 		@sources : Vector<RagMatch>;
 		@prompt : String;
+		@reply : AiReply;
 
 		#~
 		Creates an answer.
@@ -1484,10 +1438,26 @@ each(i : cited) {
 		@param prompt the prompt sent to the generator
 		~#
 		New(question : String, text : String, sources : Vector<RagMatch>, prompt : String) {
+			Parent();
 			@question := question;
 			@text := text;
 			@sources := sources;
 			@prompt := prompt;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetReply(reply : AiReply) ~ Nil {
+			@reply := reply;
+		}
+
+		#~
+		The model's reply: its tokens, stop reason, model and ids.
+		@return the reply; Nil when the model was not asked (nothing was retrieved, or an earlier step failed)
+		~#
+		method : public : GetReply() ~ AiReply {
+			return @reply;
 		}
 
 		#~
@@ -1500,7 +1470,7 @@ each(i : cited) {
 
 		#~
 		The generated text.
-		@return text
+		@return text, "" when the call failed
 		~#
 		method : public : GetText() ~ String {
 			return @text;
@@ -1635,19 +1605,88 @@ each(i : cited) {
 	}
 
 	#~
-	Ties the pieces together: adds documents (split, embed, index) and answers questions (embed the question, retrieve the top k chunks, build a grounded prompt, call the generator). The index is created from the first embedding, or supplied with SetIndex to carry on from a saved one. A failure returns Nil, false or -1 and GetError() says which step failed.
+	What RagPipeline->AddText and AddChunks return.
+	~#
+	class RagAdded from AiStatus {
+		@count : Int;
+
+		#~
+		@hidden
+		~#
+		New(count : Int) {
+			Parent();
+			@count := count;
+		}
+
+		#~
+		@hidden
+		~#
+		New(count : Int, kind : AiStatus->Kind, error : String) {
+			Parent();
+			@count := count;
+			SetFailure(kind, error);
+		}
+
+		#~
+		How many chunks went into the index: all of them, or none when the call failed.
+		@return count
+		~#
+		method : public : GetCount() ~ Int {
+			return @count;
+		}
+	}
+
+	#~
+	What RagPipeline->Retrieve returns.
+	~#
+	class RagRetrieved from AiStatus {
+		@matches : Vector<RagMatch>;
+
+		#~
+		@hidden
+		~#
+		New(matches : Vector<RagMatch>) {
+			Parent();
+			@matches := matches;
+		}
+
+		#~
+		@hidden
+		~#
+		New(kind : AiStatus->Kind, error : String) {
+			Parent();
+			@matches := Vector->New()<RagMatch>;
+			SetFailure(kind, error);
+		}
+
+		#~
+		The chunks found, closest first.
+		@return matches, never Nil; empty when the call failed
+		~#
+		method : public : GetMatches() ~ Vector<RagMatch> {
+			return @matches;
+		}
+	}
+
+	#~
+	Ties the pieces together: adds documents (split, embed, index) and answers questions (embed the question, retrieve the top k chunks, build a grounded prompt, call the generator). The index is created from the first embedding, or supplied with SetIndex to carry on from a saved one. Every call returns a result, never Nil: IsOk() says whether it worked, GetError() which step failed and why, GetKind() the kind of failure.
 
 ```
 pipeline := RagPipeline->New(RagHashEmbedder->New(), RagStubGenerator->New());
-pipeline->AddText("faq.txt", "Objeck is an object-oriented language.\n\nIt compiles to a bytecode.");
+added := pipeline->AddText("faq.txt", "Objeck is an object-oriented language.\n\nIt compiles to a bytecode.");
 answer := pipeline->Answer("What is Objeck?");
-answer->GetText()->PrintLine();
+if(answer->IsOk()) {
+  answer->GetText()->PrintLine();
+}
+else {
+  answer->GetError()->ErrorLine();
+};
 pipeline->GetIndex()->Store("faq.idx");
 ```
 	~#
 	class RagPipeline {
-		@embedder : RagEmbedder;
-		@generator : RagGenerator;
+		@embedder : AiEmbedder;
+		@generator : AiModel;
 		@chunker : RagChunker;
 		@builder : RagPromptBuilder;
 		@index : RagIndex;
@@ -1657,14 +1696,13 @@ pipeline->GetIndex()->Store("faq.idx");
 		@use_min : Bool;
 		@batch : Int;
 		@no_answer : String;
-		@error : String;
 
 		#~
 		Creates a pipeline that splits by paragraph (500 characters, overlap 50 when a paragraph is cut), ranks by cosine similarity and retrieves 4 chunks.
 		@param embedder embeds chunks and questions
 		@param generator writes the answer
 		~#
-		New(embedder : RagEmbedder, generator : RagGenerator) {
+		New(embedder : AiEmbedder, generator : AiModel) {
 			Init(embedder, generator, RagChunker->New(500, 50, RagSplit->PARAGRAPH), VectorMetric->COSINE);
 		}
 
@@ -1675,7 +1713,7 @@ pipeline->GetIndex()->Store("faq.idx");
 		@param chunker how documents are split
 		@param metric how chunks are ranked against a question
 		~#
-		New(embedder : RagEmbedder, generator : RagGenerator, chunker : RagChunker, metric : VectorMetric) {
+		New(embedder : AiEmbedder, generator : AiModel, chunker : RagChunker, metric : VectorMetric) {
 			Init(embedder, generator, chunker, metric);
 		}
 
@@ -1686,7 +1724,7 @@ pipeline->GetIndex()->Store("faq.idx");
 		@param chunker chunker
 		@param metric metric of the index
 		~#
-		method : Init(embedder : RagEmbedder, generator : RagGenerator, chunker : RagChunker, metric : VectorMetric) ~ Nil {
+		method : Init(embedder : AiEmbedder, generator : AiModel, chunker : RagChunker, metric : VectorMetric) ~ Nil {
 			@embedder := embedder;
 			@generator := generator;
 			@chunker := chunker;
@@ -1697,23 +1735,6 @@ pipeline->GetIndex()->Store("faq.idx");
 			@use_min := false;
 			@batch := 16;
 			@no_answer := "I do not know: no relevant source was found.";
-			@error := "";
-		}
-
-		#~
-		Why the last call failed.
-		@return the reason, or "" when there is none
-		~#
-		method : public : GetError() ~ String {
-			return @error;
-		}
-
-		#~
-		Records why the last call failed
-		@param reason the reason
-		~#
-		method : Fail(reason : String) ~ Nil {
-			@error := reason;
 		}
 
 		#~
@@ -1800,26 +1821,26 @@ pipeline->GetIndex()->Store("faq.idx");
 		}
 
 		#~
-		Uses an existing index, for example one read with RagIndex->Load. The embedder must produce vectors of the index's dimension (checked when it is known; a mismatch shows up on the first Embed otherwise).
+		Uses an existing index, for example one read with RagIndex->Load. The embedder must produce vectors of the index's dimension (checked when it is known; a mismatch shows up on the first call that embeds otherwise). The index does not say which model made its vectors: use it with that one.
 		@param index the index
-		@return true if accepted
+		@return IsOk() when accepted
 		~#
-		method : public : SetIndex(index : RagIndex) ~ Bool {
+		method : public : SetIndex(index : RagIndex) ~ AiStatus {
+			status := AiStatus->New();
 			if(index = Nil | <>index->IsValid()) {
-				Fail("the index is Nil or not valid");
-				return false;
+				status->SetFailure(AiStatus->Kind->CONFIG, "the index is Nil or not valid");
+				return status;
 			};
 
 			known := @embedder->GetDimension();
 			if(known > 0 & known <> index->GetDimension()) {
-				Fail("the embedder gives {$known} values, the index holds {$index->GetDimension()}");
-				return false;
+				status->SetFailure(AiStatus->Kind->CONFIG, "the embedder gives {$known} values, the index holds {$index->GetDimension()}");
+				return status;
 			};
 
 			@index := index;
 			@metric := index->GetMetric();
-			@error := "";
-			return true;
+			return status;
 		}
 
 		#~
@@ -1831,42 +1852,50 @@ pipeline->GetIndex()->Store("faq.idx");
 		}
 
 		#~
-		Splits a document, embeds the chunks and indexes them. Chunks that an earlier AddText for the same source added are removed first, so adding a document again updates it.
+		Splits a document, embeds the chunks and indexes them. A source that was added before is updated: its old chunks are removed once all the new ones are embedded and the index takes them. A call that fails changes nothing.
 		@param source name of the document
 		@param text its text
-		@return how many chunks were added; -1 on failure (see GetError)
+		@return how many chunks were added: all of them, or none when the call failed
 		~#
-		method : public : AddText(source : String, text : String) ~ Int {
+		method : public : AddText(source : String, text : String) ~ RagAdded {
 			if(source = Nil | source->IsEmpty()) {
-				Fail("source is Nil or empty");
-				return -1;
-			};
-
-			if(@index <> Nil) {
-				@index->RemoveSource(source);
+				return RagAdded->New(0, AiStatus->Kind->CONFIG, "source is Nil or empty");
 			};
 
 			chunks := @chunker->Split(source, text);
 			if(<>@chunker->IsValid()) {
-				Fail("chunker: {$@chunker->GetError()}");
-				return -1;
+				return RagAdded->New(0, AiStatus->Kind->CONFIG, "chunker: {$@chunker->GetError()}");
 			};
 
-			return AddChunks(chunks);
+			return Put(chunks, source);
 		}
 
 		#~
-		Embeds chunks and indexes them.
+		Embeds chunks and indexes them; a chunk whose id is in the index takes its place. All of them or none: the index is changed once every batch is embedded and the index takes every vector.
 		@param chunks the chunks, with unique ids
-		@return how many were added; -1 on failure (see GetError); chunks before the failing batch stay in the index
+		@return how many were added: all of them, or none when the call failed
 		~#
-		method : public : AddChunks(chunks : Vector<RagChunk>) ~ Int {
+		method : public : AddChunks(chunks : Vector<RagChunk>) ~ RagAdded {
 			if(chunks = Nil) {
-				Fail("chunks is Nil");
-				return -1;
+				return RagAdded->New(0, AiStatus->Kind->CONFIG, "chunks is Nil");
 			};
 
-			added := 0;
+			return Put(chunks, Nil);
+		}
+
+		# embeds 'chunks' and puts them in the index, in place of what is there of the source 'replaced', if
+		# one is named. Nothing is touched before all of them are embedded and have gone into an index of
+		# their own, which takes what the pipeline's would
+		method : private : Put(chunks : Vector<RagChunk>, replaced : String) ~ RagAdded {
+			each(i : chunks) {
+				if(chunks->Get(i) = Nil) {
+					return RagAdded->New(0, AiStatus->Kind->CONFIG, "chunks holds a Nil");
+				};
+			};
+
+			dimension := @index = Nil ? 0 : @index->GetDimension();
+			staged : RagIndex;
+			batches := Vector->New()<AiEmbeddings>;
 			start := 0;
 			while(start < chunks->Size()) {
 				end := start + @batch;
@@ -1879,124 +1908,131 @@ pipeline->GetIndex()->Store("faq.idx");
 					texts[i] := chunks->Get(start + i)->GetText();
 				};
 
-				vectors := Embed(texts);
-				if(vectors = Nil) {
-					return -1;
+				made := @embedder->Embed(texts);
+				why := Unusable(made, texts->Size(), dimension);
+				if(why <> Nil) {
+					failed := RagAdded->New(0, why->GetKind(), why->GetError());
+					failed->SetTransport(why->GetHttpStatus(), why->GetAttempts());
+					return failed;
 				};
 
-				dims := vectors->Size();
-				if(@index = Nil) {
-					@index := RagIndex->New(dims[1], @metric);
-					if(<>@index->IsValid()) {
-						Fail("index: {$@index->GetError()}");
-						@index := Nil;
-						return -1;
+				if(staged = Nil) {
+					dimension := made->GetDimension();
+					staged := RagIndex->New(dimension, @metric);
+					if(<>staged->IsValid()) {
+						return RagAdded->New(0, AiStatus->Kind->CONFIG, "index: {$staged->GetError()}");
 					};
 				};
 
 				each(i : texts) {
-					row := Float->New[dims[1]];
-					each(j : row) {
-						row[j] := vectors[i, j];
+					if(<>staged->Add(chunks->Get(start + i), made->GetVector(i))) {
+						return RagAdded->New(0, AiStatus->Kind->CONFIG, "index: {$staged->GetError()}");
 					};
-
-					if(<>@index->Add(chunks->Get(start + i), row)) {
-						Fail("index: {$@index->GetError()}");
-						return -1;
-					};
-					added += 1;
 				};
+				batches->AddBack(made);
 
 				start := end;
 			};
 
-			@error := "";
-			return added;
+			if(replaced <> Nil & @index <> Nil) {
+				@index->RemoveSource(replaced);
+			};
+			# the first documents of a pipeline: the index they were tried in is the one
+			if(@index = Nil) {
+				@index := staged;
+				return RagAdded->New(chunks->Size());
+			};
+
+			added := 0;
+			each(i : batches) {
+				made := batches->Get(i);
+				for(j := 0; j < made->GetSize(); j += 1;) {
+					if(<>@index->Add(chunks->Get(added), made->GetVector(j))) {
+						return RagAdded->New(added, AiStatus->Kind->CONFIG, "index: {$@index->GetError()}");
+					};
+					added += 1;
+				};
+			};
+
+			return RagAdded->New(added);
 		}
 
-		# embeds texts and checks the shape of what comes back; Nil with the error set
-		#~
-		Embeds texts and checks the result has one row per text and the index's dimension
-		@param texts texts to embed
-		@return the vectors, or Nil with the error set
-		~#
-		method : Embed(texts : String[]) ~ Float[,] {
-			vectors := @embedder->Embed(texts);
-			if(vectors = Nil) {
-				Fail("embedder: {$@embedder->GetError()}");
-				return Nil;
+		# why what the embedder gave back can't be used, or Nil; 'dimension' is what the vectors have to
+		# have, 0 when anything goes
+		method : private : Unusable(made : AiEmbeddings, count : Int, dimension : Int) ~ AiStatus {
+			why := AiStatus->New();
+			if(<>made->IsOk()) {
+				why->SetFailure(made->GetKind(), "embedder: {$made->GetError()}");
+				why->SetTransport(made->GetHttpStatus(), made->GetAttempts());
+				return why;
 			};
 
-			dims := vectors->Size();
-			if(dims[0] <> texts->Size() | dims[1] < 1) {
-				Fail("embedder returned {$dims[0]} x {$dims[1]} values for {$texts->Size()} texts");
-				return Nil;
+			if(made->GetSize() <> count) {
+				why->SetFailure(AiStatus->Kind->PROTOCOL, "embedder returned {$made->GetSize()} vectors for {$count} texts");
+				return why;
 			};
 
-			if(@index <> Nil & dims[1] <> @index->GetDimension()) {
-				Fail("embedder returned {$dims[1]} values, the index holds {$@index->GetDimension()}");
-				return Nil;
+			if(dimension > 0 & made->GetDimension() <> dimension) {
+				why->SetFailure(AiStatus->Kind->CONFIG, "embedder returned {$made->GetDimension()} values, the index holds {$dimension}");
+				return why;
 			};
 
-			return vectors;
+			return Nil;
 		}
 
 		#~
 		Finds the chunks closest to a question.
 		@param question the question
-		@return matches, closest first, at most the top k; empty when nothing is indexed or nothing scores above the floor; Nil on failure (see GetError)
+		@return the matches, closest first, at most the top k; none when nothing is indexed or nothing scores above the floor, and IsOk() is false when the search could not be made
 		~#
-		method : public : Retrieve(question : String) ~ Vector<RagMatch> {
+		method : public : Retrieve(question : String) ~ RagRetrieved {
+			found := Vector->New()<RagMatch>;
 			if(question = Nil | question->IsEmpty()) {
-				Fail("question is Nil or empty");
-				return Nil;
+				return RagRetrieved->New(AiStatus->Kind->CONFIG, "question is Nil or empty");
 			};
 
-			found := Vector->New()<RagMatch>;
 			if(@index = Nil | @index->Size() = 0) {
-				@error := "";
-				return found;
+				return RagRetrieved->New(found);
 			};
 
 			texts := String->New[1];
 			texts[0] := question;
-			vectors := Embed(texts);
-			if(vectors = Nil) {
-				return Nil;
+			made := @embedder->Embed(texts);
+			why := Unusable(made, 1, @index->GetDimension());
+			if(why <> Nil) {
+				failed := RagRetrieved->New(why->GetKind(), why->GetError());
+				failed->SetTransport(why->GetHttpStatus(), why->GetAttempts());
+				return failed;
 			};
 
-			dims := vectors->Size();
-			query := Float->New[dims[1]];
-			each(j : query) {
-				query[j] := vectors[0, j];
-			};
-
-			hits := @index->Search(query, @top_k);
+			hits := @index->Search(made->GetVector(0), @top_k);
 			if(hits->IsEmpty() & @index->GetError()->Size() > 0) {
-				Fail("index: {$@index->GetError()}");
-				return Nil;
+				return RagRetrieved->New(AiStatus->Kind->CONFIG, "index: {$@index->GetError()}");
 			};
 
 			each(hit in hits) {
 				if(@use_min & @metric <> VectorMetric->L2 & hit->GetScore() < @min_score) {
-					return found;
+					return RagRetrieved->New(found);
 				};
 				found->AddBack(RagMatch->New(hit->GetChunk(), hit->GetScore(), found->Size() + 1));
 			};
 
-			@error := "";
-			return found;
+			return RagRetrieved->New(found);
 		}
 
 		#~
-		Answers a question from the indexed documents: retrieves, builds the grounded prompt, calls the generator. With nothing retrieved, the generator is not called and the answer is the no-answer text with no sources.
+		Answers a question from the indexed documents: retrieves, builds the grounded prompt, asks the model. With nothing retrieved, the model is not asked and the answer is the no-answer text with no sources. A model that asks for a tool instead of answering fails the call, and so does a reply that was cut off at the output limit (what there is of it stays on GetReply()).
 		@param question the question
-		@return the answer; Nil on failure (see GetError)
+		@return the answer, never Nil: IsOk() says whether there is one
 		~#
 		method : public : Answer(question : String) ~ RagAnswer {
-			matches := Retrieve(question);
-			if(matches = Nil) {
-				return Nil;
+			retrieved := Retrieve(question);
+			matches := retrieved->GetMatches();
+			if(<>retrieved->IsOk()) {
+				failed := RagAnswer->New(question, "", matches, "");
+				failed->SetFailure(retrieved->GetKind(), retrieved->GetError());
+				failed->SetTransport(retrieved->GetHttpStatus(), retrieved->GetAttempts());
+				return failed;
 			};
 
 			if(matches->IsEmpty()) {
@@ -2005,14 +2041,33 @@ pipeline->GetIndex()->Store("faq.idx");
 
 			sources := @builder->Select(matches);
 			prompt := @builder->Build(question, sources);
-			text := @generator->Generate(prompt);
-			if(text = Nil) {
-				Fail("generator: {$@generator->GetError()}");
-				return Nil;
+			reply := @generator->Generate(prompt);
+			if(<>reply->IsOk()) {
+				failed := RagAnswer->New(question, "", sources, prompt);
+				failed->SetFailure(reply->GetKind(), "generator: {$reply->GetError()}");
+				failed->SetTransport(reply->GetHttpStatus(), reply->GetAttempts());
+				failed->SetReply(reply);
+				return failed;
 			};
 
-			@error := "";
-			return RagAnswer->New(question, text, sources, prompt);
+			if(reply->HasToolCalls()) {
+				failed := RagAnswer->New(question, "", sources, prompt);
+				failed->SetFailure(AiStatus->Kind->PROTOCOL, "generator: the model asked for a tool, which a pipeline does not run");
+				failed->SetReply(reply);
+				return failed;
+			};
+
+			stop := reply->GetStopReason();
+			if(stop <> Nil & stop->Equals("length")) {
+				failed := RagAnswer->New(question, "", sources, prompt);
+				failed->SetFailure(AiStatus->Kind->PROTOCOL, "generator: the reply was cut off at the output limit");
+				failed->SetReply(reply);
+				return failed;
+			};
+
+			answer := RagAnswer->New(question, reply->GetText(), sources, prompt);
+			answer->SetReply(reply);
+			return answer;
 		}
 	}
 }

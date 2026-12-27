@@ -1,0 +1,230 @@
+# SKIP_ALLOWED: libobjk_onnx or libobjk_opencv is not deployed
+# EXTRA_LIBS: rag_adapters,rag,ml_vector,ai_api,llm_util,regex,net,cipher,misc,models,opencv,onnx,nlp,ai_hub,local_models,ml_verify,ml_clip
+#~
+The RAG kit's embedders over the models that run on this machine (RagBertEmbedder,
+RagClipImageEmbedder), with the tiny ONNX models of data/bert and data/clip: the vectors are
+the wrapped model's own, what has no place in such a model is refused, a RagPipeline takes
+either, and a log replays their vectors for the same model and the same content only. For
+CLIP the content is what is in the image files, not their paths.
+~#
+use System.ML.Rag;
+use System.ML.Clip;
+use API.AI;
+use API.LocalModels;
+use Collection;
+use System.IO.Filesystem;
+
+class RagAdaptersLocalTest {
+	@failures : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : LibraryPresent(name : String) ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+
+		base := "{$dir}native/libobjk_{$name}";
+		return File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+
+		if(<>LibraryPresent("onnx") | <>LibraryPresent("opencv")) {
+			"SKIP: libobjk_onnx or libobjk_opencv is not deployed"->PrintLine();
+			return;
+		};
+
+		TestBert();
+		TestClip();
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+	}
+
+	function : Same(a : Float[], b : Float[]) ~ Bool {
+		if(a = Nil | b = Nil) {
+			return false;
+		};
+		if(a->Size() <> b->Size()) {
+			return false;
+		};
+		each(i : a) {
+			if(a[i] <> b[i]) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : Refused(made : AiEmbeddings, kind : String, part : String) ~ Bool {
+		ok := <>made->IsOk() & made->GetSize() = 0 & made->GetKindName()->Equals(kind);
+		if(ok) {
+			ok := made->GetError()->Find(part) > -1;
+		};
+		if(<>ok) {
+			"    got: {$(made->GetKindName())} {$(made->GetError())}"->PrintLine();
+		};
+		return ok;
+	}
+
+	function : Bert() ~ BertEmbedder {
+		return BertEmbedder->New("data/bert/tiny_bert.onnx", "data/bert/vocab.txt", 8);
+	}
+
+	function : TestBert() ~ Nil {
+		"-- BERT"->PrintLine();
+		bert := Bert();
+		Check("the tiny model opens", bert->IsOpen());
+		if(<>bert->IsOpen()) {
+			return;
+		};
+
+		embedder := RagBertEmbedder->New(bert, "tiny");
+		base : AiEmbedder := embedder;
+		Check("the length is known before a call", base->GetDimension() = bert->GetEmbeddingSize(bert->GetLayers()) & base->GetDimension() > 0);
+		settings := base->GetSettings();
+		Check("settings name the model and how it pools", base->GetName()->Equals("bert") & settings->Find("\"tiny\"") > -1 & settings->Find("\"pooling\"") > -1);
+
+		log := AiLog->New();
+		base->SetLog(log);
+		texts := ["a", "the"];
+		made := base->Embed(texts);
+		direct := bert->Embed(texts);
+		Check("a vector per text", made->IsOk() & made->GetSize() = 2 & made->GetDimension() = base->GetDimension());
+		row := Float->New[base->GetDimension()];
+		each(i : row) {
+			row[i] := direct[1, i];
+		};
+		Check("they are the model's own", made->IsOk() & Same(made->GetVector(1), row));
+
+		tape := log->ToString();
+		again := RagBertEmbedder->New(Bert(), "tiny");
+		again->SetLog(AiLog->Parse(tape));
+		replayed := again->Embed(texts);
+		Check("a replay gives the very vectors", replayed->IsOk() & Same(replayed->GetVector(0), made->GetVector(0)) & Same(replayed->GetVector(1), made->GetVector(1)));
+		named := RagBertEmbedder->New(Bert(), "another");
+		named->SetLog(AiLog->Parse(tape));
+		Check("a model by another name gets none", Refused(named->Embed(texts), "CONFIG", "replay"));
+		pooled := Bert();
+		pooled->SetPooling(BertEmbedder->Pooling->MEAN);
+		changed := RagBertEmbedder->New(pooled, "tiny");
+		changed->SetLog(AiLog->Parse(tape));
+		if(bert->GetPooling() <> BertEmbedder->Pooling->MEAN) {
+			Check("nor the same one pooling otherwise", Refused(changed->Embed(texts), "CONFIG", "replay"));
+		};
+
+		plain := RagBertEmbedder->New(bert, "tiny");
+		Check("no dimensions to choose", Refused(plain->Embed(AiEmbedRequest->New()->AddText("a")->SetDimensions(4)), "UNSUPPORTED", "dimensions"));
+		Check("no task", Refused(plain->Embed(AiEmbedRequest->New()->AddText("a")->SetTask(AiEmbedRequest->Task->QUERY)), "UNSUPPORTED", "task"));
+		Check("no images", Refused(plain->Embed(AiEmbedRequest->New()->AddInput(AiPart->Image("image/png", [1, 2]->As(Byte[])))), "UNSUPPORTED", "media"));
+		Check("a model needs a name", Refused(RagBertEmbedder->New(bert, "")->Embed(["a"]), "CONFIG", "model name"));
+		closed := BertEmbedder->New("data/bert/no_such_model.onnx", "data/bert/vocab.txt", 8);
+		Check("a model that did not open", Refused(RagBertEmbedder->New(closed, "tiny")->Embed(["a"]), "CONFIG", "not open"));
+		nothing : BertEmbedder;
+		Check("no model at all", Refused(RagBertEmbedder->New(nothing, "tiny")->Embed(["a"]), "CONFIG", "no BERT model"));
+
+		pipeline := RagPipeline->New(RagBertEmbedder->New(bert, "tiny"), RagStubGenerator->New());
+		added := pipeline->AddText("d", "a the");
+		answer := pipeline->Answer("a the");
+		Check("a pipeline takes it", added->IsOk() & added->GetCount() = 1 & answer->IsOk() & answer->GetSources()->Size() = 1);
+		wrong := RagIndex->New(base->GetDimension() + 1, System.ML.VectorSearch.VectorMetric->COSINE);
+		Check("and refuses an index of another length", <>pipeline->SetIndex(wrong)->IsOk());
+
+		# the width follows the model's layer setting, also one changed after the embedder was made
+		last := bert->GetLayers();
+		short_width := base->GetDimension();
+		bert->SetLayers(BertEmbedder->Layers->CONCAT_LAST_4);
+		long_width := bert->GetEmbeddingSize(bert->GetLayers());
+		Check("the length is that of the layers set now", long_width = 4 * short_width & base->GetDimension() = long_width);
+		later := RagPipeline->New(embedder, RagStubGenerator->New());
+		fits := later->SetIndex(RagIndex->New(long_width, System.ML.VectorSearch.VectorMetric->COSINE));
+		Check("so an index of that length is taken", fits->IsOk());
+		Check("and one of the old length is not", <>later->SetIndex(RagIndex->New(short_width, System.ML.VectorSearch.VectorMetric->COSINE))->IsOk());
+		bert->SetLayers(last);
+	}
+
+	function : Clip() ~ ClipEncoder {
+		pre := ClipPreprocessor->New(32, ClipPreprocessor->Resize->PIL_BICUBIC);
+		cpu := Map->New()<String, String>;
+		cpu->Insert("ep", "cpu");
+		return ClipEncoder->New("data/clip/tiny_clip_image.onnx", cpu, pre);
+	}
+
+	function : Copy(source : String, target : String) ~ Nil {
+		data := FileReader->ReadBinaryFile(source);
+		writer := FileWriter->New(target);
+		writer->WriteBuffer(data);
+		writer->Close();
+	}
+
+	function : TestClip() ~ Nil {
+		"-- CLIP"->PrintLine();
+		clip := Clip();
+		Check("the tiny model opens", clip->IsOpen());
+		if(<>clip->IsOpen()) {
+			return;
+		};
+
+		embedder := RagClipImageEmbedder->New(clip, "tiny-clip");
+		base : AiEmbedder := embedder;
+		Check("the length is known before a call", base->GetDimension() = 8 & base->GetName()->Equals("clip"));
+
+		picture := "rag_adapters_local_test_{$Runtime->GetProcessId()}.png";
+		Copy("data/clip/img_wide.png", picture);
+
+		log := AiLog->New();
+		base->SetLog(log);
+		paths := String->New[1];
+		paths[0] := picture;
+		made := base->Embed(paths);
+		Check("an image's vector is the encoder's own", made->IsOk() & Same(made->GetVector(0), clip->Embed(picture, true)));
+		tape := log->ToString();
+		Check("the log holds what was in the file, not its name", tape->Find("rag_adapters_local_test") < 0 & tape->Find("digest") > -1);
+
+		# the same picture under another name replays; another picture under the same name does not
+		other_name := String->New[1];
+		other_name[0] := "data/clip/img_wide.png";
+		again := RagClipImageEmbedder->New(clip, "tiny-clip");
+		again->SetLog(AiLog->Parse(tape));
+		replayed := again->Embed(other_name);
+		Check("the same picture replays", replayed->IsOk() & Same(replayed->GetVector(0), made->GetVector(0)));
+
+		Copy("data/clip/img_tall.png", picture);
+		again := RagClipImageEmbedder->New(clip, "tiny-clip");
+		again->SetLog(AiLog->Parse(tape));
+		Check("a picture that changed does not", Refused(again->Embed(paths), "CONFIG", "replay"));
+		File->Delete(picture);
+		again := RagClipImageEmbedder->New(clip, "tiny-clip");
+		again->SetLog(AiLog->Parse(tape));
+		Check("nor a file that is gone", Refused(again->Embed(paths), "CONFIG", "replay"));
+
+		plain := RagClipImageEmbedder->New(clip, "tiny-clip");
+		Check("a missing image is a failure", Refused(plain->Embed(["data/clip/no_such_image.png"]), "CONFIG", "CLIP embed failed"));
+		Check("a model needs a name", Refused(RagClipImageEmbedder->New(clip, "")->Embed(paths), "CONFIG", "model name"));
+		nothing : ClipEncoder;
+		Check("no model at all", Refused(RagClipImageEmbedder->New(nothing, "x")->Embed(paths), "CONFIG", "no CLIP model"));
+
+		# search by example
+		pipeline := RagPipeline->New(RagClipImageEmbedder->New(clip, "tiny-clip"), RagStubGenerator->New());
+		chunks := Vector->New()<RagChunk>;
+		chunks->AddBack(RagChunk->New("wide", "wide", 0, "data/clip/img_wide.png"));
+		chunks->AddBack(RagChunk->New("tall", "tall", 0, "data/clip/img_tall.png"));
+		added := pipeline->AddChunks(chunks);
+		found := pipeline->Retrieve("data/clip/img_tall.png");
+		Check("a pipeline finds a picture by a picture", added->IsOk() & found->IsOk() & found->GetMatches()->Size() = 2 & found->GetMatches()->Get(0)->GetChunk()->GetId()->Equals("tall"));
+	}
+}

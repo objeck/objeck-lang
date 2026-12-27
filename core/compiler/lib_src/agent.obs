@@ -16,7 +16,7 @@ The loop checks each call's arguments against the tool's schema before the handl
 failing handler into an error result the model can read, enforces a step limit, an allow list, a deny
 list and an optional approval callback, and returns the whole transcript as an AgentResult. The
 models speak to the providers directly over HTTPS or HTTP, so this library does not need the provider
-client libraries. Compile with -lib agent,ai_api,net,json,cipher,misc.
+client libraries. Compile with -lib agent,ai_api,llm_util,regex,net,json,cipher,misc.
 
 A run can be controlled from outside: AgentCancel is a token any thread may cancel (the loop checks it before
 every step and between tool calls and passes it to handlers that take one), AgentBudget caps a run's steps,

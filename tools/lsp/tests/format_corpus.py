@@ -155,7 +155,7 @@ def lib_sets(src_path, text):
         sets += ['collect', base, base + ',net,misc,regex,csv,net_server',
                  base + ',net,misc,regex,csv,net_server,query,ml,math,concurrent,actor',
                  base + ',sdl2,sdl_game,sdl_gl', base + ',net,misc,opencv,onnx,models',
-                 base + ',net,misc,json_rpc,mcp,agent,ai_api,net_server',
+                 base + ',net,misc,json_rpc,mcp,agent,ai_api,llm_util,regex,net_server',
                  base + ',net,misc,ollama,openai,gemini,anthropic,net_server', base + ',net,net_server,web_server,misc',
                  base + ',net,net_server,web_server,misc,sdl2,sdl_game,concurrent',
                  base + ',net,net_server,web_server,misc,mcp_agent,mcp,agent,ai_api,json_rpc,sdl2,sdl_game,regex,llm_util,anthropic,openai,gemini,ollama',

@@ -1,44 +1,78 @@
-# EXTRA_LIBS: llm_util,regex
+# EXTRA_LIBS: ai_api,llm_util,regex,net,cipher,misc
 #~
-API.LlmUtil StructuredCall against a scripted fake ChatFn: a reply that is valid the
-first time, invalid and then fixed on a retry, never valid, wrapped in chatter or a
-code fence, repaired when repair is on, and a backend that fails. The fake records
-every conversation it is sent, so the retry feedback is checked word for word.
+API.AI's StructuredCall against a scripted model: a reply that is valid the first
+time, invalid and then fixed on a retry, never valid, wrapped in chatter or a code
+fence, repaired when repair is on, and a model call that fails. The model records
+every conversation it is sent, so the retry feedback is checked word for word. Also
+the schema sent by the provider's own means, a run recorded and replayed, and
+AiReply->GetJson, which reads one reply and holds it to the schema asked for.
 No network, no key.
 ~#
 
+use API.AI;
 use API.LlmUtil;
 use Data.JSON;
 use Collection;
 
 #~
-A ChatFn that answers from a script and remembers what it was asked.
+A model that answers from a script and remembers what it was asked. It takes a schema
+only when it is made to.
 ~#
-class FakeChat implements ChatFn {
+class FakeChat from AiModel {
   @replies : Vector<String>;
   @next : Int;
   @calls : Vector<Vector<PromptTurn>>;
+  @schemas : Vector<String>;
   @fail_with : String;
 
   New(replies : Vector<String>) {
+    Parent();
+    Init(replies);
+  }
+
+  New(replies : Vector<String>, supports : String[]) {
+    Parent(supports);
+    Init(replies);
+  }
+
+  method : Init(replies : Vector<String>) ~ Nil {
     @replies := replies;
     @calls := Vector->New()<Vector<PromptTurn>>;
+    @schemas := Vector->New()<String>;
   }
+
+  method : public : GetName() ~ String { return "fake"; }
+  method : public : GetSettings() ~ String { return Nil; }
 
   method : public : FailWith(error : String) ~ FakeChat {
     @fail_with := error;
     return @self;
   }
 
-  method : public : Complete(turns : Vector<PromptTurn>) ~ String {
+  method : Exchange(request : AiRequest) ~ AiReply {
+    conversation := request->GetConversation();
     snapshot := Vector->New()<PromptTurn>;
-    each(i : turns) {
-      snapshot->AddBack(turns->Get(i));
+    snapshot->AddBack(PromptTurn->New("system", conversation->GetSystem()));
+    entries := conversation->GetEntries();
+    each(i : entries) {
+      entry := entries->Get(i);
+      snapshot->AddBack(PromptTurn->New(entry->GetRole(), entry->GetText()));
     };
     @calls->AddBack(snapshot);
 
+    options := request->GetOptions();
+    asked := "";
+    if(options <> Nil) {
+      schema := options->Get("schema");
+      if(schema <> Nil) {
+        asked := schema->ToString();
+      };
+    };
+    @schemas->AddBack(asked);
+
     if(@fail_with <> Nil) {
-      return Nil;
+      reply := AiReply->Failed(AiStatus->Kind->TRANSPORT, @fail_with);
+      return reply;
     };
 
     # the last scripted reply repeats once the script runs out
@@ -47,11 +81,7 @@ class FakeChat implements ChatFn {
       index := @replies->Size() - 1;
     };
     @next += 1;
-    return @replies->Get(index);
-  }
-
-  method : public : GetError() ~ String {
-    return @fail_with;
+    return AiReply->Say(@replies->Get(index));
   }
 
   method : public : CallCount() ~ Int {
@@ -60,6 +90,10 @@ class FakeChat implements ChatFn {
 
   method : public : Call(n : Int) ~ Vector<PromptTurn> {
     return @calls->Get(n);
+  }
+
+  method : public : SchemaSent(n : Int) ~ String {
+    return @schemas->Get(n);
   }
 }
 
@@ -105,12 +139,44 @@ class LlmUtilStructuredTest {
     TestPicksTheValidCandidate();
     TestFeedbackCap();
     TestScalarSchema();
+    TestNativeSchema();
+    TestWrongInput();
+    TestReplay();
+    TestGetJson();
+    TestCutOff();
 
     if(@failures > 0) {
       "FAIL: {$@failures} check(s) failed"->PrintLine();
       Runtime->Exit(1);
     };
     "PASS"->PrintLine();
+  }
+
+  # a model whose replies are all cut off at the output limit, or else the last one whole
+  function : Cut(cut : String, whole : String) ~ ScriptedModel {
+    model := ScriptedModel->New(Nil);
+    model->Add(AiReply->New(cut, Vector->New()<AiToolCall>, "length", 1, 1));
+    if(whole <> Nil) {
+      model->Add(AiReply->Say(whole));
+    };
+    return model;
+  }
+
+  # "12" may be what was left of "12345": a reply cut off at the limit is not a value
+  function : TestCutOff() ~ Nil {
+    "-- a reply cut off at the output limit"->PrintLine();
+    number := JsonParser->TextToElement("{\"type\":\"integer\"}");
+    outcome := StructuredCall->New(Cut("12", Nil), number)->SetMaxRetries(0)->Ask("How many?");
+    Check("it fits the schema and is still not a success", <>outcome->IsOk() & outcome->GetValue() = Nil);
+    Check("it is a PROTOCOL failure that says so", outcome->GetKindName()->Equals("PROTOCOL") & outcome->GetError() <> Nil & outcome->GetError()->Contains("cut off"));
+    Check("and the text is kept", outcome->GetReplies()->Size() = 1 & outcome->GetReplies()->Get(0)->Equals("12"));
+
+    array := JsonParser->TextToElement("{\"type\":\"array\"}");
+    outcome := StructuredCall->New(Cut("[1,2", Nil), array)->SetRepair(true)->SetMaxRetries(0)->Ask("Which?");
+    Check("repair does not close a reply that was cut off", <>outcome->IsOk() & outcome->GetValue() = Nil & <>outcome->WasRepaired());
+
+    outcome := StructuredCall->New(Cut("12", "12345"), number)->SetMaxRetries(1)->Ask("How many?");
+    Check("a retry asks again and takes the whole reply", outcome->IsOk() & outcome->GetAttempts() = 2 & outcome->GetValue()->GetInt() = 12345);
   }
 
   function : TestValidFirstTime() ~ Nil {
@@ -122,7 +188,9 @@ class LlmUtilStructuredTest {
     Check("one attempt", outcome->GetAttempts() = 1 & chat->CallCount() = 1);
     Check("the typed value", outcome->GetValue()->Get("name")->GetString()->Equals("Ada") & outcome->GetValue()->Get("age")->GetInt() = 36);
     Check("no errors, no repair, no failure text", outcome->GetErrors()->Size() = 0 & <>outcome->WasRepaired() & outcome->GetError() = Nil);
-    Check("the reply is kept", outcome->GetReplies()->Size() = 1);
+    Check("the reply is kept", outcome->GetReplies()->Size() = 1 & outcome->GetModelReplies()->Size() = 1);
+    Check("no kind of failure", outcome->GetKindName()->Equals("NONE"));
+    Check("no schema is sent beside the prompt unless asked", chat->SchemaSent(0)->Size() = 0);
 
     turns := chat->Call(0);
     Check("the conversation is a system turn and the user turn", turns->Size() = 2 & turns->Get(0)->GetRole()->Equals("system") & turns->Get(1)->GetRole()->Equals("user"));
@@ -167,6 +235,7 @@ class LlmUtilStructuredTest {
     };
     Check("the three problems are located", paths->Contains("/name ") & paths->Contains("/age ") & paths->Contains("/extra "));
     Check("a one-line reason", outcome->GetError() <> Nil & outcome->GetError()->Size() > 0);
+    Check("of the kind PROTOCOL", outcome->GetKindName()->Equals("PROTOCOL"));
 
     last := chat->Call(2);
     Check("the third request carries two rounds of feedback", last->Size() = 6);
@@ -225,11 +294,13 @@ class LlmUtilStructuredTest {
   }
 
   function : TestBackendFailure() ~ Nil {
-    "-- a failing backend"->PrintLine();
+    "-- a failing model call"->PrintLine();
     chat := FakeChat->New(Script("{}"))->FailWith("boom");
     outcome := StructuredCall->New(chat, Schema())->Ask("Who?");
     Check("not ok", <>outcome->IsOk());
-    Check("the backend's error is reported", outcome->GetError()->Equals("the chat backend failed: boom"));
+    Check("the model's error is reported", outcome->GetError()->Equals("the model call failed: boom"));
+    Check("with its kind", outcome->GetKindName()->Equals("TRANSPORT"));
+    Check("the failed reply is kept", outcome->GetModelReplies()->Size() = 1 & <>outcome->GetModelReplies()->Get(0)->IsOk());
     Check("no retry on a transport failure", outcome->GetAttempts() = 1 & chat->CallCount() = 1);
     Check("no validation errors, no replies", outcome->GetErrors()->Size() = 0 & outcome->GetReplies()->Size() = 0);
   }
@@ -312,5 +383,132 @@ class LlmUtilStructuredTest {
     schat := FakeChat->New(Script("4"));
     sout := StructuredCall->New(schat, number)->Ask("Rate it");
     Check("a bare number reply is", sout->IsOk() & sout->GetValue()->GetInt() = 4);
+  }
+
+  function : TestNativeSchema() ~ Nil {
+    "-- the schema by the provider's own means"->PrintLine();
+    chat := FakeChat->New(Script("{\"name\":\"Ada\",\"age\":36}"), ["schema"]);
+    outcome := StructuredCall->New(chat, Schema())->SetNativeSchema(true)->Ask("Who?");
+    sent := chat->SchemaSent(0);
+    Check("the schema goes as the schema option too", outcome->IsOk() & sent->Contains("\"answer\"") & sent->Contains("\"required\":[\"name\",\"age\"]"));
+    Check("and stays in the system prompt", chat->Call(0)->Get(0)->GetText()->Contains("JSON Schema:"));
+
+    without := FakeChat->New(Script("{}"));
+    refused := StructuredCall->New(without, Schema())->SetNativeSchema(true)->Ask("Who?");
+    Check("a model without it fails the call, with nothing sent", <>refused->IsOk() & refused->GetKindName()->Equals("UNSUPPORTED") & without->CallCount() = 0 & refused->GetAttempts() = 1);
+  }
+
+  function : TestWrongInput() ~ Nil {
+    "-- nothing to ask"->PrintLine();
+    chat := FakeChat->New(Script("{}"));
+    no_model : AiModel;
+    no_schema : JsonElement;
+    builder : PromptBuilder;
+    one := StructuredCall->New(no_model, Schema())->Ask("x");
+    two := StructuredCall->New(chat, no_schema)->Ask("x");
+    three := StructuredCall->New(chat, Schema())->Ask(builder);
+    Check("no model, schema or prompt is a CONFIG failure", one->GetKindName()->Equals("CONFIG") & two->GetKindName()->Equals("CONFIG") & three->GetKindName()->Equals("CONFIG"));
+    Check("and nothing is asked", chat->CallCount() = 0 & one->GetAttempts() = 0);
+    empty := ScriptedModel->New(Nil);
+    none := StructuredCall->New(empty, Schema())->Ask("x");
+    Check("a model that can't answer is not retried", <>none->IsOk() & none->GetKindName()->Equals("CONFIG") & empty->GetAskedCount() = 1);
+  }
+
+  function : TestReplay() ~ Nil {
+    "-- recorded and replayed"->PrintLine();
+    log := AiLog->New();
+    model := FakeChat->New(Script("{\"name\":\"Ada\"}", "{\"name\":\"Ada\",\"age\":36}"));
+    model->SetLog(log);
+    first := StructuredCall->New(model, Schema())->Ask("Who?");
+    Check("a call with a retry is two records", first->IsOk() & log->Size() = 2);
+
+    tape := log->ToString();
+    silent := FakeChat->New(Script("{}"));
+    silent->SetLog(AiLog->Parse(tape));
+    again := StructuredCall->New(silent, Schema())->Ask("Who?");
+    Check("replays with the same value and attempts", again->IsOk() & again->GetAttempts() = 2 & again->GetValue()->ToString()->Equals(first->GetValue()->ToString()));
+    Check("without asking the model", silent->CallCount() = 0);
+
+    silent := FakeChat->New(Script("{}"));
+    silent->SetLog(AiLog->Parse(tape));
+    looser := JsonParser->TextToElement("{\"type\":\"object\"}");
+    changed := StructuredCall->New(silent, looser)->Ask("Who?");
+    Check("another schema is another request", <>changed->IsOk() & changed->GetError()->Contains("replay"));
+  }
+
+  function : Fit(text : String) ~ AiReply {
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say(text));
+    request := AiRequest->New("Who?");
+    request->GetOptions()->SetSchema("person", Schema());
+    return model->Generate(request);
+  }
+
+  function : NoJson(reply : AiReply, part : String) ~ Bool {
+    ok := reply->GetJson() = Nil & reply->GetJsonError() <> Nil;
+    if(ok) {
+      ok := reply->GetJsonError()->Contains(part);
+    };
+    if(<>ok) {
+      "    got: {$(reply->GetJsonError())}"->PrintLine();
+    };
+    return ok;
+  }
+
+  function : TestGetJson() ~ Nil {
+    "-- one reply read as JSON"->PrintLine();
+    good := Fit("  {\"name\":\"Ada\",\"age\":36}\n");
+    value := good->GetJson();
+    Check("a value that fits the schema", value <> Nil & value->Get("age")->GetInt() = 36 & good->GetJsonError() = Nil);
+    Check("one that lacks a member", NoJson(Fit("{\"name\":\"Ada\"}"), "does not fit the schema"));
+    Check("one of the wrong type, located", NoJson(Fit("{\"name\":\"Ada\",\"age\":\"36\"}"), "/age"));
+    Check("one with more than was allowed", NoJson(Fit("{\"name\":\"Ada\",\"age\":1,\"x\":2}"), "/x"));
+    Check("prose around it is not cut away", NoJson(Fit("Sure: {\"name\":\"Ada\",\"age\":36}"), "not one JSON value"));
+    Check("nor a code fence", NoJson(Fit("```json\n{\"name\":\"Ada\",\"age\":36}\n```"), "not one JSON value"));
+    Check("nothing is repaired", NoJson(Fit("{'name':'Ada','age':36,}"), "not one JSON value"));
+    Check("half a value", NoJson(Fit("{\"name\":\"Ada\",\"age\":3"), "not one JSON value"));
+    Check("two values", NoJson(Fit("{\"name\":\"Ada\",\"age\":36} {}"), "not one JSON value"));
+    Check("a member twice", NoJson(Fit("{\"name\":\"Ada\",\"age\":1,\"age\":2}"), "twice"));
+    Check("no text", NoJson(Fit(""), "no text"));
+
+    cut := ScriptedModel->New(Nil)->Add(AiReply->New("12", Vector->New()<AiToolCall>, "length", 1, 1))->Generate("Count.");
+    Check("a reply cut off at the limit gives nothing", cut->IsOk() & NoJson(cut, "cut off"));
+    failed := ScriptedModel->New(Nil)->Generate("x");
+    Check("a failed call says why it failed", NoJson(failed, "the script has no reply"));
+
+    plain := ScriptedModel->New(Nil)->Add(AiReply->Say("[1,2]"))->Generate("x");
+    Check("with no schema asked, any JSON value", plain->GetJson() <> Nil & plain->GetJson()->Size() = 2);
+    scalar := ScriptedModel->New(Nil)->Add(AiReply->Say("4"))->Generate("x");
+    Check("a bare number included", scalar->GetJson() <> Nil & scalar->GetJson()->GetInt() = 4);
+
+    # the model's own options count too, and a lenient request that leaves the schema out is still held to it
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("{}"))->SetUnsupported("schema")->Add(AiReply->Say("{}"));
+    options := AiOptions->New();
+    options->SetSchema("person", Schema());
+    request := AiRequest->New("Who?");
+    request->GetOptions()->SetLenient(true);
+    model->SetOptions(options);
+    dropped := model->Generate(request);
+    Check("a schema left out of a lenient request is still checked", dropped->IsOk() & dropped->GetDropped()->Size() = 1 & NoJson(dropped, "does not fit the schema"));
+
+    # the same reply object asked again without a schema is not held to the last one
+    reply := AiReply->Say("{}");
+    model := ScriptedModel->New(Nil)->Add(reply)->Add(reply);
+    request := AiRequest->New("Who?");
+    request->GetOptions()->SetSchema("person", Schema());
+    model->Generate(request);
+    Check("held to the schema of its request", NoJson(reply, "does not fit the schema"));
+    model->Generate("again");
+    Check("and not to an earlier one", reply->GetJson() <> Nil);
+
+    log := AiLog->New();
+    model := ScriptedModel->New(Nil)->Add(AiReply->Say("{\"name\":\"Ada\"}"));
+    model->SetLog(log);
+    request := AiRequest->New("Who?");
+    request->GetOptions()->SetSchema("person", Schema());
+    model->Generate(request);
+    replay := ScriptedModel->New(Nil);
+    replay->SetLog(AiLog->Parse(log->ToString()));
+    replayed := replay->Generate(request);
+    Check("a replayed reply is checked as the live one was", replayed->IsOk() & NoJson(replayed, "does not fit the schema"));
   }
 }

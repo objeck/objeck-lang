@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,net_server,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 #~
 The agent's provider adapters over the wire, against a local HTTPS server that answers in the Anthropic,
 OpenAI and Gemini shapes: the path, the key header each provider wants (x-api-key, Authorization: Bearer,

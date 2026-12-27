@@ -1,8 +1,8 @@
 ## LLM Utilities (API.LlmUtil)
 
-Four helpers for the work around a chat model, written in Objeck with no network code of their own: **prompt templates** and a message builder, **token estimation** with a context window that keeps a conversation inside a budget, **JSON Schema validation** that reports every problem with a JSON pointer, and **structured calls** that ask any chat backend for JSON matching a schema and retry with the validation errors until the reply is right. They work with any chat backend through the `ChatFn` interface, a two-method interface you implement for the client you use.
+Four helpers for the work around a chat model, written in Objeck with no network code of their own: **prompt templates** and a message builder, **token estimation** with a context window that keeps a conversation inside a budget, **JSON Schema validation** that reports every problem with a JSON pointer, and **structured calls** that ask any `AiModel` of `API.AI` for JSON matching a schema and retry with the validation errors until the reply is right.
 
-The library is `llm_util`, compiled with `-lib llm_util,regex,json,gen_collect`. It links no client, makes no network call and needs no key. `-lib @ml` lists it and what it needs.
+The library is `llm_util`, compiled with `-lib llm_util,regex,json,gen_collect`. It links no client, makes no network call and needs no key. The structured calls ask a model, so they are in `API.AI` (library `ai_api`): compile them with `-lib @ai_api`, which names `llm_util` too. `-lib @ml` lists both.
 
 ### Prompt templates
 
@@ -236,45 +236,32 @@ Supported keywords:
 
 ### Structured calls with retry
 
-`StructuredCall` asks a chat backend for JSON that matches a schema. It adds the schema to the system prompt, pulls the JSON out of the reply (a fenced block, a sentence around it, or the whole text), validates it, and when it is wrong sends the model its own reply together with the exact errors and asks again, up to a retry limit. The outcome is the typed JSON value or the final error list.
+`StructuredCall->New(model, schema)` (`use API.AI;`) asks a model for JSON that matches a schema. It adds the schema to the system prompt, pulls the JSON out of the reply (a fenced block, a sentence around it, or the whole text), validates it, and when it is wrong sends the model its own reply together with the exact errors and asks again, up to a retry limit. The outcome is the typed JSON value or the final error list.
 
-The backend is a `ChatFn`, two methods: `Complete(turns)` takes a conversation (`PromptTurn` objects, a `system` turn first, ending with a `user` turn) and returns the reply text, or `Nil` with `GetError()` saying why. This program runs with no key: its `ChatFn` plays a model that answers wrongly first and then in a fence.
+The model is any `AiModel`, so its endpoint, key, error kinds and `AiLog` record and replay apply to every attempt. This program runs with no key: its `ScriptedModel` answers wrongly first and then in a fence.
 
 ```ruby
 use API.LlmUtil;
+use API.AI;
 use Data.JSON;
 use Collection;
-
-class ScriptedModel implements ChatFn {
-  @replies : Vector<String>;
-  @asked : Int;
-
-  New() {
-    @replies := Vector->New()<String>;
-    @replies->AddBack("{'name': 'Ada Lovelace', 'age': '36',}");
-    @replies->AddBack("Sure, here it is:\n```json\n{\"name\": \"Ada Lovelace\", \"age\": 36}\n```");
-  }
-
-  method : public : Complete(turns : Vector<PromptTurn>) ~ String {
-    number := @asked + 1;
-    "request {$number}: {$turns->Size()} turns, last turn:"->PrintLine();
-    turns->Last()->GetText()->PrintLine();
-    reply := @replies->Get(@asked);
-    @asked += 1;
-    return reply;
-  }
-
-  method : public : GetError() ~ String {
-    return Nil;
-  }
-}
 
 class Example4 {
   function : Main(args : String[]) ~ Nil {
     schema := JsonParser->TextToElement("{\"type\":\"object\",\"required\":[\"name\",\"age\"],\"properties\":{\"name\":{\"type\":\"string\"},\"age\":{\"type\":\"integer\"}}}");
 
-    call := StructuredCall->New(ScriptedModel->New(), schema)->SetMaxRetries(2)->SetRepair(true);
+    script : Vector<AiReply> := [
+      AiReply->Say("{'name': 'Ada Lovelace', 'age': '36',}"),
+      AiReply->Say("Sure, here it is:\n```json\n{\"name\": \"Ada Lovelace\", \"age\": 36}\n```")];
+    model := ScriptedModel->New(script);
+
+    call := StructuredCall->New(model, schema)->SetMaxRetries(2)->SetRepair(true);
     outcome := call->Ask("Extract the person: Ada Lovelace is 36.");
+
+    # what the model was asked the second time
+    turns := model->GetLastRequest()->GetConversation()->GetEntries();
+    "the second request holds {$turns->Size()} messages; the last is:"->PrintLine();
+    turns->Get(turns->Size() - 1)->GetText()->PrintLine();
     "---"->PrintLine();
     if(outcome->IsOk()) {
       "ok after {$outcome->GetAttempts()} attempts: {$outcome->GetValue()->ToString()}"->PrintLine();
@@ -287,9 +274,7 @@ class Example4 {
 ```
 
 ```
-request 1: 2 turns, last turn:
-Extract the person: Ada Lovelace is 36.
-request 2: 4 turns, last turn:
+the second request holds 3 messages; the last is:
 Your reply did not match the schema. Problems:
 - /age: expected integer, got string
 Reply again with only the corrected JSON value.
@@ -299,13 +284,14 @@ ok after 2 attempts: {"age":36,"name":"Ada Lovelace"}
 
 The first reply used single quotes and a trailing comma, so with `SetRepair(true)` it was repaired and parsed, then failed validation (`age` is a string) and the model was shown the exact error. Without repair the first reply would have failed to parse and the feedback would have said so.
 
-With a real model, implement `ChatFn` over the client you use (build the client's conversation from the turns, send it, return the reply text, or `Nil` with `GetError()` set) and pass it to `StructuredCall->New(chat, schema)`. A transport failure is the backend's error and is not retried.
+With a real model, pass it in its place: `StructuredCall->New(OllamaModel->New("llama3.2"), schema)`. A failed model call is not asked again by the structured call (the model's endpoint has its own retries), and the outcome's `GetKind()` is the model's.
 
 - **What counts as success.** Every JSON value found in the reply is tried, fenced blocks first, then each balanced `{...}` or `[...]` span, then the whole text for a bare scalar; the first that matches the schema wins, so a reply with an aside (`see [1]`) before the answer still works. A bare scalar reply works when the schema is a scalar schema (`4` for an integer range).
-- **Retries.** `SetMaxRetries(n)` (default 2, so up to three requests; 0 asks once). The feedback lists up to 8 errors with their pointers and counts the rest. A reply with no JSON gets `Your reply could not be used: the reply holds no JSON object or array.` A transport failure (`Complete` returned `Nil`) is not retried: the outcome's error is `the chat backend failed: <reason>`.
-- **The outcome.** `IsOk()`, `GetValue()` (a `JsonElement`), `GetErrors()` (the last reply's `SchemaError` list), `GetError()` (one line), `GetAttempts()`, `GetReplies()` (every raw reply) and `WasRepaired()`.
+- **Retries.** `SetMaxRetries(n)` (default 2, so up to three requests; 0 asks once). The feedback lists up to 8 errors with their pointers and counts the rest. A reply with no JSON gets `Your reply could not be used: the reply holds no JSON object or array.` A failed model call is not asked again: the outcome's error is `the model call failed: <reason>`, with the model's kind. A reply that never fits has the kind `PROTOCOL`.
+- **The outcome.** `IsOk()`, `GetValue()` (a `JsonElement`), `GetErrors()` (the last reply's `SchemaError` list), `GetError()` (one line), `GetKind()` and `GetKindName()`, `GetAttempts()`, `GetReplies()` (every raw reply text), `GetModelReplies()` (every `AiReply`) and `WasRepaired()`.
 - **Other inputs.** `Ask(builder)` takes a whole conversation (its system prompt is kept and the schema instruction added after it; the builder is not changed) and `Ask(template, vars)` a template. `SetInstruction(text)` replaces the sentence that asks for JSON only; the schema is always appended.
-- **Provider structured modes.** The loop is a plain chat, so it works the same everywhere. A provider's native mode (a forced tool, a response schema, an Ollama `format`) can be used by wrapping it in your own `ChatFn`; the validation and retry then still apply.
+- **Provider structured modes.** The loop is a plain chat, so it works the same everywhere. `SetNativeSchema(true)` also sends the schema with each request (`AiOptions->SetSchema`, under the name `answer`), for a model that takes one; a model that does not refuses the call as `UNSUPPORTED`. Of the models in `ai_api` only `ScriptedModel` sends it today.
+- **Without retries.** `reply->GetJson()` reads one reply of your own request and holds it to the request's schema: strictly, with no search inside other text and no repair.
 
 #### Finding and repairing JSON
 
@@ -318,7 +304,7 @@ With a real model, implement `ChatFn` over the client you use (build the client'
 | trailing commas: `{"a":1,}` | `{"a":1}` |
 | single quotes: `{'a':'b'}` | `{"a":"b"}` (inner double quotes escaped) |
 | unquoted keys: `{a:1}` | `{"a":1}` |
-| a reply cut off: `{"a":[1,2` or `{"a":"hel` | closed: `{"a":[1,2]}`, `{"a":"hel"}`; a dangling `"a":` or key gets `null` |
+| a reply that ends early (not one the model reports as stopped at its output limit, which is never taken): `{"a":[1,2` or `{"a":"hel` | closed: `{"a":[1,2]}`, `{"a":"hel"}`; a dangling `"a":` or key gets `null` |
 | raw line breaks and tabs inside strings | `\n` and `\t` |
 | Python and JavaScript literals: `True`, `None`, `undefined`, `NaN` | `true`, `null` |
 | comments and a mismatched closer | removed, closer corrected |
@@ -383,7 +369,7 @@ The derived schemas equal hand-written ones (`json_class_oracle_test`, twelve cl
 | `ContextWindow` | `New(budget, counter)`, `Fit`, `Measure`, `Truncate`, `GetDropped`, `GetTokens`, `IsOverBudget`, `SetOmissionNote`, `SetTurnOverhead` |
 | `JsonSchema`, `SchemaError` | `New(schema)`, `Validate`, `IsValid`, `Check`, `Describe`, `Same`, `Join`, `SetMaxErrors`; `GetPath`, `GetKeyword`, `GetMessage` |
 | `JsonStrict`, `JsonRepair`, `JsonExtractor` | `Validate`, `GetError`; `Repair`; `Candidates`, `ParseAll`, `Parse`, `SetRepair`, `IsRepaired`, `GetError` |
-| `ChatFn` (interface), `StructuredCall`, `StructuredOutcome` | `Complete`, `GetError`; `Ask` (text, builder or template), `SetMaxRetries`, `SetRepair`, `SetInstruction`; `IsOk`, `GetValue`, `GetErrors`, `GetError`, `GetAttempts`, `GetReplies`, `WasRepaired` |
+| `StructuredCall`, `StructuredOutcome` (`API.AI`) | `New(model, schema)`, `Ask` (text, builder or template), `SetMaxRetries`, `SetRepair`, `SetNativeSchema`, `SetInstruction`; `IsOk`, `GetValue`, `GetErrors`, `GetError`, `GetKind`, `GetKindName`, `GetAttempts`, `GetReplies`, `GetModelReplies`, `WasRepaired` |
 
 ### Limits and caveats
 
@@ -393,4 +379,4 @@ The derived schemas equal hand-written ones (`json_class_oracle_test`, twelve cl
 - **The schema subset above is all there is.** `patternProperties`, `dependencies`, conditional schemas and `format` are ignored without a message, so a schema that relies on them validates more loosely than a full implementation would.
 - **Class names.** The library avoids `Tool`, `ToolCall`, `Message`, `Reply`, `Response` and `Chat` on purpose: generic arguments from another library resolve by short name, and a class with one of those names would hijack the clients' own signatures.
 
-It is tested by `llm_util_template_test.obs`, `llm_util_tokens_test.obs`, `llm_util_schema_test.obs` (a table of about 170 schema, value and expected-error cases), `llm_util_extract_test.obs` (extraction, the repair table and the strict checker), `llm_util_structured_test.obs` (a scripted `ChatFn`: valid first time, fixed on a retry, never valid, chatty and fenced replies, repair, a failing backend). None uses the network or a key.
+It is tested by `llm_util_template_test.obs`, `llm_util_tokens_test.obs`, `llm_util_schema_test.obs` (a table of about 170 schema, value and expected-error cases), `llm_util_extract_test.obs` (extraction, the repair table and the strict checker), `llm_util_structured_test.obs` (a scripted model: valid first time, fixed on a retry, never valid, chatty and fenced replies, repair, a failing model, the native schema, record and replay, `GetJson`). None uses the network or a key.

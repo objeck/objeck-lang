@@ -5,8 +5,8 @@ Copyright (c) 2026 Randy Hollines
 use Collection, Data.JSON, API.Agent, API.AI, API.LlmUtil;
 
 #~
-Typed answers from an agent's model: the run-time half of `class Name : json`. Kept apart from agent and
-llm_util so that neither links the other.
+Typed answers from an agent's model: the run-time half of `class Name : json`, over API.AI's StructuredCall.
+Kept apart from agent, which has no use for it.
 
 `AgentAsk->Value(agent, prompt, schema)` asks the agent's model, with the library's StructuredCall (the
 schema is put in the system prompt, the reply is checked against it, an invalid reply is sent back with the
@@ -60,8 +60,7 @@ bundle API.AgentJson {
 				Runtime->Raise(Error->New("AgentAsk: the agent has no model"));
 			};
 
-			chat := AgentModelChat->New(model);
-			call := StructuredCall->New(chat, schema)->SetMaxRetries(retries)->SetRepair(true);
+			call := StructuredCall->New(model, schema)->SetMaxRetries(retries)->SetRepair(true);
 			builder := PromptBuilder->New();
 			system := agent->GetConversation()->GetSystem();
 			if(system <> Nil & system->Size() > 0) {
@@ -78,49 +77,8 @@ bundle API.AgentJson {
 			if(message = Nil | message->Size() = 0) {
 				message := JsonSchema->Describe(outcome->GetErrors());
 			};
-			if(chat->GetError() <> Nil) {
-				message := "{$message} ({$chat->GetError()})";
-			};
 			Runtime->Raise(Error->New("AgentAsk: no valid answer after {$outcome->GetAttempts()} attempt(s): {$message}"));
 			return Nil;
-		}
-	}
-
-	# one chat model as the ChatFn a StructuredCall asks
-	class : private : AgentModelChat implements ChatFn {
-		@model : AiModel;
-		@error : String;
-
-		New(model : AiModel) {
-			@model := model;
-		}
-
-		method : public : Complete(turns : Vector<PromptTurn>) ~ String {
-			@error := Nil;
-			conversation := AiConversation->New();
-			for(i := 0; i < turns->Size(); i += 1;) {
-				turn := turns->Get(i);
-				if(turn->GetRole()->Equals("system")) {
-					conversation->SetSystem(turn->GetText());
-				}
-				else if(turn->GetRole()->Equals("assistant")) {
-					conversation->AddAssistant(AiReply->Say(turn->GetText()), @model->GetName());
-				}
-				else {
-					conversation->AddUser(turn->GetText());
-				};
-			};
-
-			reply := @model->Generate(AiRequest->New(conversation));
-			if(<>reply->IsOk()) {
-				@error := reply->GetError();
-				return Nil;
-			};
-			return reply->GetText();
-		}
-
-		method : public : GetError() ~ String {
-			return @error;
 		}
 	}
 }

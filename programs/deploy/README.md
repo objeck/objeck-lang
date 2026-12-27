@@ -48,26 +48,26 @@ install): two of them read files from `data/`, which ships alongside.
 | [`ai_search_30.obs`](ai_search_30.obs) | `-lib ai` | A* pathfinding and minimax |
 | [`game_31.obs`](game_31.obs) | `-lib sdl2,sdl_game,json` | an SDL2 game: collect gems, dodge spiders, keep a best score |
 | [`mcp_32.obs`](mcp_32.obs) | `-lib mcp,json,net,net_server,cipher,misc,gen_collect` | an MCP server and a client calling its tools, in one program |
-| [`agent_33.obs`](agent_33.obs) | `-lib agent,ai_api,json,net,cipher,misc` | a tool-using agent loop: model asks, tools answer, with a trace |
-| [`agent_control_34.obs`](agent_control_34.obs) | `-lib agent,ai_api,json,net,cipher,misc` | stopping an agent: budgets, cancellation and a hung tool |
+| [`agent_33.obs`](agent_33.obs) | `-lib agent,ai_api,llm_util,regex,json,net,cipher,misc` | a tool-using agent loop: model asks, tools answer, with a trace |
+| [`agent_control_34.obs`](agent_control_34.obs) | `-lib agent,ai_api,llm_util,regex,json,net,cipher,misc` | stopping an agent: budgets, cancellation and a hung tool |
 | [`actors_35.obs`](actors_35.obs) | `-lib gen_collect,concurrent,actor` | actors and a supervisor that restarts a failing worker |
-| [`rag_36.obs`](rag_36.obs) | `-lib rag,ml_vector,gen_collect` | retrieval-augmented answers from documents, with citations |
-| [`structured_37.obs`](structured_37.obs) | `-lib llm_util,json,regex,gen_collect` | JSON out of a model: templates, schema checks, retry and repair |
+| [`rag_36.obs`](rag_36.obs) | `-lib rag,ml_vector,ai_api,llm_util,regex,net,json,cipher,misc` | retrieval-augmented answers from documents, with citations |
+| [`structured_37.obs`](structured_37.obs) | `-lib ai_api,llm_util,regex,json,net,cipher,misc` | JSON out of a model: templates, schema checks, retry and repair |
 | [`telemetry_38.obs`](telemetry_38.obs) | `-lib telemetry,gen_collect,json` | timing a computation: p50, p95, p99 and saved profiles |
 | [`forecast_39.obs`](forecast_39.obs) | `-lib ml_timeseries,gen_collect` | forecasting a seasonal series: Holt-Winters against a benchmark |
 | [`mcp_declare_40.obs`](mcp_declare_40.obs) | `-lib gen_collect,json,net,net_server,cipher,misc,mcp` | MCP: a function marked @tool is a tool; schema, hints and arguments are written for you |
 | [`mcp_stub_41.obs`](mcp_stub_41.obs) | `-lib gen_collect,json,net,net_server,cipher,misc,mcp` | MCP: call a server through a generated typed client |
-| [`mcp_agent_42.obs`](mcp_agent_42.obs) | `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent` | MCP: tools as agent tools, with approval by effect |
+| [`mcp_agent_42.obs`](mcp_agent_42.obs) | `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent` | MCP: tools as agent tools, with approval by effect |
 | [`mcp_resources_43.obs`](mcp_resources_43.obs) | `-lib gen_collect,json,net,net_server,cipher,misc,mcp` | MCP: @resource and @prompt functions next to a @tool, read through a client |
 | [`mcp_serve_44.obs`](mcp_serve_44.obs) | `-lib gen_collect,json,net,net_server,cipher,misc,mcp` | MCP: obr --mcp and --mcp-http serve the tagged functions with no server code |
-| [`agent_scope_45.obs`](agent_scope_45.obs) | `-lib agent,ai_api,json,net,cipher,misc` | AgentScope: one set of step, token and tool limits for every agent run in a block |
+| [`agent_scope_45.obs`](agent_scope_45.obs) | `-lib agent,ai_api,llm_util,regex,json,net,cipher,misc` | AgentScope: one set of step, token and tool limits for every agent run in a block |
 | [`json_class_46.obs`](json_class_46.obs) | `-lib gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api,agent_json` | class Weather : json: a model's answer as a typed object, with the schema and the reader written for you |
 | [`prompt_literal_47.obs`](prompt_literal_47.obs) | `-lib llm_util,json,regex,gen_collect` | prompt literals: holes the compiler checks, and values that cannot leave their slot |
-| [`agent_decl_48.obs`](agent_decl_48.obs) | `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent` | agent declarations: model, instructions, tools and budget stated in one place |
+| [`agent_decl_48.obs`](agent_decl_48.obs) | `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent` | agent declarations: model, instructions, tools and budget stated in one place |
 | [`nil_safety_49.obs`](nil_safety_49.obs) | none | Nil safety: ??, ?->, ?? return and a recovered error, instead of a pyramid of if(x <> Nil) |
 | [`assert_50.obs`](assert_50.obs) | none | assert: a check that stops the program with the file, line and values when it fails |
 | [`using_51.obs`](using_51.obs) | none | using: a file, connection or your own class closed on every way out of a block |
-| [`local_model_52.obs`](local_model_52.obs) | `-lib agent,ai_api,json,net,cipher,misc` | an agent on a model on your own machine (Ollama), with a scripted stand-in by default |
+| [`local_model_52.obs`](local_model_52.obs) | `-lib agent,ai_api,llm_util,regex,json,net,cipher,misc` | an agent on a model on your own machine (Ollama), with a scripted stand-in by default |
 | [`probabilistic_53.obs`](probabilistic_53.obs) | `-lib ai,gen_collect` | probabilistic models: sample, observe and infer, with exact, importance and rejection inference |
 
 ## Games

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,net_server,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 180
 #~
 The request and reply types of API.AI beyond text and tools: options, parts, hosted tools, strict and
@@ -1243,12 +1243,15 @@ class AiRequestTest {
     server->SetAuthorization("Bearer {$token}")->AddHeader("X-Route", header)->AddHeader("Authorization", "Token {$token}-2");
     request->AddHostedTool(server);
     request->GetConversation()->AddUserParts(Parts(AiPart->ImageUrl("https://img.example.com/a.png?api_key={$in_url}")));
+    in_file := "file-address-part-zzzz";
+    request->GetConversation()->AddUserParts(Parts(AiPart->FileRef("https://files.example.com/v1/files/abc?key={$in_file}", "application/pdf")));
     request->GetConversation()->AddUserParts(Parts(AiPart->Document("text/plain", Bytes("the document's own words"))));
     request->GetOptions()->Set("api_key", JsonElement->New("set-secret-777788889999"));
     reply := model->Generate(request);
     text := log->ToString();
     Check("no token, header value or address key of a hosted tool or a part is in the log", reply->IsOk() & <>Has(text, token)
       & <>Has(text, header) & <>Has(text, in_url));
+    Check("nor the key in the address of an uploaded file", <>Has(text, in_file));
     Check("nor a credential given to Set", <>Has(text, "set-secret-777788889999"));
     Check("nor the bytes of a request's media", <>Has(text, "the document's own words")
       & <>Has(text, Bytes("the document's own words")->ToHexString()) & Has(text, "digest"));

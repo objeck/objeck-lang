@@ -79,14 +79,14 @@ $OBC -src lib_src/anthropic.obs -lib net,json,cipher,misc -tar lib -opt s3 -dest
 $OBC -src lib_src/llm_util.obs -lib gen_collect,json,regex -tar lib -opt s3 -dest ../lib/llm_util.obl
 # One provider-neutral way to call a chat model (API.AI): AiModel and its provider models, the request and
 # reply types, AiEndpoint and Redactor. Before agent, which builds its loop on it
-$OBC -src lib_src/ai_api.obs -lib net,json,cipher,misc -tar lib -opt s3 -dest ../lib/ai_api.obl
-$OBC -src lib_src/agent.obs -lib net,json,cipher,misc,ai_api -tar lib -opt s3 -dest ../lib/agent.obl
+$OBC -src lib_src/ai_api.obs -lib net,json,cipher,misc,llm_util,regex -tar lib -opt s3 -dest ../lib/ai_api.obl
+$OBC -src lib_src/agent.obs -lib net,json,cipher,misc,ai_api,llm_util,regex -tar lib -opt s3 -dest ../lib/agent.obl
 # API.Agent agents as supervised actors; kept apart from actor so actor itself links nothing heavy
-$OBC -src lib_src/actor_agents.obs -lib gen_collect,concurrent,actor,agent,ai_api,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/actor_agents.obl
+$OBC -src lib_src/actor_agents.obs -lib gen_collect,concurrent,actor,agent,ai_api,llm_util,regex,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/actor_agents.obl
 # Model Context Protocol server (stdio and streamable HTTP) and client, and the bridge that hands a server's tools to the AI clients. After net_server, whose HTTP handler it extends
 $OBC -src lib_src/mcp.obs -lib json,net,net_server,cipher,misc -tar lib -opt s3 -dest ../lib/mcp.obl
 # Hands MCP tools to an API.Agent agent (declared functions and the tools of a server). After mcp and agent, which it links; kept apart so neither links the other
-$OBC -src lib_src/mcp_agent.obs -lib net,net_server,json,cipher,misc,mcp,agent,ai_api -tar lib -opt s3 -dest ../lib/mcp_agent.obl
+$OBC -src lib_src/mcp_agent.obs -lib net,net_server,json,cipher,misc,mcp,agent,ai_api,llm_util,regex -tar lib -opt s3 -dest ../lib/mcp_agent.obl
 # Typed answers from an agent's model for a `class Name : json` class. After agent and llm_util, which it links; kept apart so neither links the other
 $OBC -src lib_src/agent_json.obs -lib gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api -tar lib -opt s3 -dest ../lib/agent_json.obl
 $OBC -src lib_src/inference.obs -lib models,net,json,cipher,gen_collect -tar lib -opt s3 -dest ../lib/inference.obl
@@ -96,10 +96,10 @@ $OBC -src lib_src/ai_hub.obs -lib gen_collect,cipher,json,net -tar lib -opt s3 -
 # management (lock file, cache). A library of its own, after nlp, onnx and ai_hub, so none
 # of them has to link another
 $OBC -src lib_src/local_models_bert.obs,lib_src/local_models_store.obs -lib gen_collect,models,opencv,cipher,json,onnx,net,nlp,ai_hub -tar lib -opt s3 -dest ../lib/local_models.obl
-# Retrieval-augmented generation: chunker, retrieval index, grounded prompts and a pipeline, all offline. Needs only gen_collect and ml_vector
-$OBC -src lib_src/rag.obs -lib gen_collect,ml_vector -tar lib -opt s3 -dest ../lib/rag.obl
-# Adapters that plug BERT, CLIP, Ollama, OpenAI, Gemini and Anthropic into the RAG kit. After every library it links
-$OBC -src lib_src/rag_adapters.obs -lib gen_collect,ml_vector,rag,net,net_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,ai_hub,local_models,ml_verify,ml_clip -tar lib -opt s3 -dest ../lib/rag_adapters.obl
+# Retrieval-augmented generation: chunker, retrieval index, grounded prompts and a pipeline over an AiEmbedder and an AiModel. After ai_api
+$OBC -src lib_src/rag.obs -lib gen_collect,ml_vector,ai_api,llm_util,regex,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/rag.obl
+# Adapters that make AiEmbedders of the models that run on this machine, BERT and CLIP. After every library it links
+$OBC -src lib_src/rag_adapters.obs -lib gen_collect,ml_vector,rag,ai_api,llm_util,regex,net,json,cipher,misc,models,opencv,onnx,nlp,ai_hub,local_models,ml_verify,ml_clip -tar lib -opt s3 -dest ../lib/rag_adapters.obl
 $OBC -src lib_src/sdl2.obs -tar lib -dest ../lib/sdl2.obl
 $OBC -src lib_src/sdl_game.obs -lib gen_collect,json,sdl2 -tar lib -dest ../lib/sdl_game.obl
 $OBC -src lib_src/sdl_gl.obs -lib gen_collect,sdl2 -tar lib -dest ../lib/sdl_gl.obl

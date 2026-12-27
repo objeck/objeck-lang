@@ -87,6 +87,12 @@ goes on. Remove an entry in the change that fixes it.
 | Replay compares a header value as given, not as trimmed for sending | A value that differs only in surrounding spaces stops with `replay_mismatch` | Give it the same way both times |
 | A header value shaped like a log's own mark, or a custom model naming `headers` with an escaped letter, is recorded as written | The value is in the log file | None needed in ordinary use |
 | Two requests that differ only in a credential inside a URL (an image, document or MCP server address) are recorded the same | A replay can return the other request's reply | Keep the two in separate logs |
+| Replay does not compare credentials, so a gateway that routes by credential under one model name records two tenants alike | A replay can return another tenant's recording | Keep one log per credential |
+| A recording with `RagClipImageEmbedder` reads each image once to identify it and again to encode it | An image changed between the two reads is recorded with the other content's vector | Do not change images while they are embedded |
+| The playground's source check does not look inside string interpolation | A refused name written in `{$(...)}` with a comment in it, or with blanks around its dots, passes the check; the sandbox itself is unchanged | None needed: the container is the boundary |
+| A model that returns the same `AiReply` object twice gives it the later request's schema | `GetJson` on the earlier reply checks the wrong schema | Return a new reply for each call |
+| A replay in a new process does not know a key the recording process had registered, when an embedding input contains the model's own key | The replay stops as a mismatch | Keep keys out of what is embedded, or register the key with `Redactor->Add` before replaying |
+| `GetJson` validates against the schema object the caller gave, not a copy | Changing the schema after the call changes the answer | Do not change a schema object after using it |
 | A recording made with `SetLenient(true)` replays also where the current model would not drop the same options | The replayed reply was made without options the call now says it sends, or the reverse | Compare `GetDropped()`, or record again after changing what a model supports |
 | A tool result part that holds itself, directly or through another, overflows the stack when the request is logged or checked | The program crashes | Do not add a part to itself |
 | A registered secret split across two request parts is recorded as one mark, so two different splits look alike | A replay can return the other request's answer | Keep a secret in one part |
@@ -95,6 +101,7 @@ goes on. Remove an entry in the change that fixes it.
 | A registered secret that is a short number can be masked inside an embedding's values | The replayed vector has a zero | Do not register short numbers |
 | Agent replay does not apply the unsupported-field check a live call applies | A recorded success replays on a model that would refuse | None needed for a true replay |
 | Clearing a chat's conversation leaves its pending tool calls | The next send fails | Make a new `AiChat` |
+| On Windows a log's `Save` can fail to move its new file into place when another program has the target open, and leaves the `.tmp` beside it (seen in the save race test on ARM64) | `Save` returns false and names the file that holds the log | Save again |
 
 ## Generic cast check tests
 

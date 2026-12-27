@@ -1,4 +1,4 @@
-# EXTRA_LIBS: anthropic,openai,gemini,agent,ai_api,ai_hub,net,net_server,json,cipher,misc
+# EXTRA_LIBS: anthropic,openai,gemini,agent,ai_api,llm_util,regex,ai_hub,net,net_server,json,cipher,misc
 #~
 Every AI client library (Anthropic, OpenAI, Gemini and the agent backends) refuses to hand its API
 key to a server over a TLS connection the VM does not verify. Certificate checking was turned off, by

@@ -252,7 +252,7 @@ Tool price failed: no such item: coffee</pre>
   }
 }
 </code></pre>
-<pre class="cmd">$ obc -src agent.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent
+<pre class="cmd">$ obc -src agent.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent
 $ obr agent.obe
 asked about delete_file: no
 add: ok - 42
@@ -294,7 +294,7 @@ The sum is 42. I left old.txt alone. (completed)</pre>
   }
 }
 </code></pre>
-<pre class="cmd">$ obc -src scope.obs -lib agent,ai_api,json,net,cipher,misc
+<pre class="cmd">$ obc -src scope.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 $ obr scope.obe
 question 1: completed
 question 2: budget_steps
@@ -348,7 +348,7 @@ question 3: budget_steps</pre>
   }
 }
 </code></pre>
-<pre class="cmd">$ obc -src replay.obs -lib agent,ai_api,json,net,cipher,misc
+<pre class="cmd">$ obc -src replay.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 $ obr replay.obe
 recorded: completed, the tool ran 1 time
 replayed: completed, the tool ran 1 time
@@ -383,7 +383,7 @@ model call 1: message 1 differs; recorded {"role":"user","text":"What time is it
   }
 }
 </code></pre>
-<pre class="cmd">$ obc -src local.obs -lib agent,ai_api,json,net,cipher,misc
+<pre class="cmd">$ obc -src local.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 $ obr local.obe
 17 * 23 is 391. (completed, 1 tool call)</pre>
     <p>The Ollama branch needs a running Ollama and a model that supports tools. The default run, shown above, needs neither.</p>

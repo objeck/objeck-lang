@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,json,cipher,misc
 #~
 A child scope is limited by what its parent was inside when the child was entered, not by what the parent
 is inside later (API.Agent), against a scripted fake model (no key, no network).

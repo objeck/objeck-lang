@@ -1,5 +1,5 @@
 #~
-# compile: obc -src agent_control_34.obs -lib agent,ai_api,json,net,cipher,misc
+# compile: obc -src agent_control_34.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 # run:     obr agent_control_34.obe
 #
 # An agent that calls tools in a loop needs a way to be stopped. Three kinds of

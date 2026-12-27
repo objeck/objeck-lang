@@ -1,33 +1,13 @@
 #~
-# compile: obc -src llm_util.obs -lib llm_util,json,regex,gen_collect
+# compile: obc -src llm_util.obs -lib @ai_api
 # run:     obr llm_util.obe
 # needs:   nothing; the model is a stand-in with canned replies
 ~#
 
 use API.LlmUtil;
+use API.AI;
 use Data.JSON;
 use Collection;
-
-# anything with Complete(turns) and GetError() is a model
-class CannedModel implements ChatFn {
-  @replies : Vector<String>;
-  @next : Int;
-
-  New(replies : Vector<String>) {
-    @replies := replies;
-  }
-
-  # hand out the replies in order, one per call
-  method : public : Complete(turns : Vector<PromptTurn>) ~ String {
-    reply := @replies->Get(@next);
-    @next += 1;
-    return reply;
-  }
-
-  method : public : GetError() ~ String {
-    return Nil;
-  }
-}
 
 class Extract {
   function : Main(args : String[]) ~ Nil {
@@ -41,12 +21,12 @@ class Extract {
     template->Render(vars)->PrintLine();
 
     # the first canned reply has a string where a number belongs
-    replies := Vector->New()<String>;
-    replies->AddBack("{\"name\": \"Ada\", \"age\": \"36\"}");
-    replies->AddBack("{\"name\": \"Ada\", \"age\": 36}");
+    replies := Vector->New()<AiReply>;
+    replies->AddBack(AiReply->Say("{\"name\": \"Ada\", \"age\": \"36\"}"));
+    replies->AddBack(AiReply->Say("{\"name\": \"Ada\", \"age\": 36}"));
 
     # StructuredCall checks the reply and asks again, quoting the errors
-    outcome := StructuredCall->New(CannedModel->New(replies), schema)->Ask(template, vars);
+    outcome := StructuredCall->New(ScriptedModel->New(replies), schema)->Ask(template, vars);
     "ok: {$(outcome->IsOk())}, attempts: {$(outcome->GetAttempts())}"->PrintLine();
     outcome->GetValue()->ToString()->PrintLine();
 

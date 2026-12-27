@@ -2,10 +2,10 @@
 Copyright (c) 2026 Randy Hollines
 ~~#
 
-use Web.HTTP, Collection, Data.JSON, System.Concurrency, System.IO.Filesystem;
+use Web.HTTP, Collection, Data.JSON, System.Concurrency, System.IO.Filesystem, API.LlmUtil;
 
 #~
-One provider-neutral way to call a chat model. AiModel is the base class every model sits behind:
+One provider-neutral way to call a chat model and to embed texts. AiModel is the base class every model sits behind:
 AnthropicModel, OpenAIChatModel, GeminiModel and OllamaModel translate to each provider's wire format,
 and ScriptedModel is a fake for tests. A call takes an AiRequest (an AiConversation and the tools the
 model may call, each an AiToolSpec) and returns an AiReply. Generate never returns Nil and nothing is
@@ -14,7 +14,10 @@ kept as a "last error": a reply that failed says so itself (IsOk, GetError), wit
 holds where a model's requests go: the address (http or https), the key, the certificate, extra
 headers, the timeout and the retries, per model and not for the process. Redactor takes API keys out
 of text. The models speak to the providers directly, so this library needs no provider client library.
-API.Agent builds its tool-use loop on it. Compile with -lib ai_api,net,json,cipher,misc.
+AiEmbedder turns texts into vectors the same way: OpenAIEmbedder, GeminiEmbedder and OllamaEmbedder.
+StructuredCall asks a model for JSON that matches a schema and retries with the problems; a single
+reply is read and checked with AiReply->GetJson. API.Agent builds its tool-use loop on this library.
+Compile with -lib ai_api,llm_util,regex,net,json,cipher,misc (the alias ai_api of configobjk.ini names them all).
 ~#
 bundle API.AI {
 	#~
@@ -472,6 +475,10 @@ request->GetConversation()->AddUserParts(parts);
 
 		method : Refers(file_id : String, media_type : String) ~ Nil {
 			@file_id := file_id;
+			# some providers know a file by its address: what that holds that is secret is masked as in a URL
+			if(file_id <> Nil & file_id->Find("://") > -1) {
+				AiWire->Hold(file_id);
+			};
 			@media_type := media_type;
 		}
 
@@ -1118,6 +1125,7 @@ request->GetConversation()->AddUserParts(parts);
 		@reasoning_tokens : Int;
 		@raw_stop : String;
 		@dropped : Vector<String>;
+		@schema : JsonElement;   # the schema the request asked the answer to fit, or Nil
 
 		#~
 		Constructor
@@ -1625,6 +1633,82 @@ request->GetConversation()->AddUserParts(parts);
 				if(part->GetKind() = kind) {
 					part->Retext(first ? struck : "");
 					first := false;
+				};
+			};
+		}
+
+		#~
+		Reads the answer as JSON. When the request asked for a schema (AiOptions->SetSchema) the value
+		also has to fit it, which is checked here whether or not the model was sent the schema. The whole
+		text has to be one JSON value: nothing is cut out of a chatty reply and nothing is repaired (use
+		StructuredCall for that). A call that failed, a reply cut off at the output limit, and an object
+		with a member twice give Nil too. NaN, Infinity and -Infinity are read, as Python's json.loads
+		reads them, although JSON (RFC 8259) has none of the three, and NaN passes a schema's minimum and
+		maximum.
+		@return the value, or Nil: GetJsonError says why
+
+```
+request := AiRequest->New("Extract the city and year from: Paris, 1889.");
+request->GetOptions()->SetSchema("fact", schema)->SetLenient(true);
+reply := model->Generate(request);
+value := reply->GetJson();
+if(value = Nil) {
+  reply->GetJsonError()->ErrorLine();
+};
+```
+		~#
+		method : public : GetJson() ~ JsonElement {
+			read := ReadJson();
+			return read->Get();
+		}
+
+		#~
+		Says why GetJson gives Nil
+		@return the reason, or Nil when GetJson gives a value
+		~#
+		method : public : GetJsonError() ~ String {
+			read := ReadJson();
+			return read->GetError();
+		}
+
+		method : private : ReadJson() ~ AiResult<JsonElement> {
+			if(<>IsOk()) {
+				return AiResult->New(GetKind(), GetError())<JsonElement>;
+			};
+			# what was cut off may still read as a value: 12 of 12345 does
+			if(@stop <> Nil & @stop->Equals("length")) {
+				return AiResult->New(AiStatus->Kind->PROTOCOL, "the reply was cut off at the output limit")<JsonElement>;
+			};
+			text := GetText()->Trim();
+			if(text->Size() = 0) {
+				why := HasToolCalls() ? "the reply asks for tools and holds no answer" : "the reply holds no text";
+				return AiResult->New(AiStatus->Kind->PROTOCOL, why)<JsonElement>;
+			};
+			value := System.Utility.StrictJson->Parse(text);
+			if(value = Nil) {
+				why := System.Utility.StrictJson->Repeated(text) <> Nil ? "the reply holds an object with a member twice"
+					: "the reply is not one JSON value";
+				return AiResult->New(AiStatus->Kind->PROTOCOL, why)<JsonElement>;
+			};
+			if(@schema <> Nil) {
+				errors := JsonSchema->Check(@schema, value);
+				if(errors->Size() > 0) {
+					why := JsonSchema->Describe(errors);
+					return AiResult->New(AiStatus->Kind->PROTOCOL, "the reply does not fit the schema: {$why}")<JsonElement>;
+				};
+			};
+			return AiResult->New(value)<JsonElement>;
+		}
+
+		#~
+		@hidden
+		~#
+		# the schema of the request this reply answers, which GetJson holds it to; Nil for none
+		method : public : Expect(schema : JsonElement) ~ Nil {
+			@schema := schema;
+			if(@candidates <> Nil) {
+				each(i : @candidates) {
+					@candidates->Get(i)->Expect(schema);
 				};
 			};
 		}
@@ -4266,7 +4350,10 @@ class Echo from AiModel {
 			asks := request;
 			optional := false;
 			options := Effective(request);
+			# what the answer has to fit (AiReply->GetJson), kept even when a lenient request leaves the option out
+			schema : JsonElement;
 			if(options <> Nil) {
+				schema := AiJs->Child(options->Get("schema"), "schema");
 				names := options->GetNames();
 				each(i : names) {
 					name := names->Get(i);
@@ -4310,6 +4397,9 @@ class Echo from AiModel {
 				if(place = 2) {
 					return AiReply->Failed(AiStatus->Kind->CONFIG, "the model's log is in use by an agent's run on another thread, so this call can be neither replayed nor recorded and is not sent: give the model a log of its own, or wait for the run");
 				};
+				if(place = 0 & log->IsReplaying()) {
+					return AiReply->Failed(AiStatus->Kind->CONFIG, "the model's log is replaying an agent's run, which did not record what its callbacks asked a model, so this call can't be replayed and is not sent: give the model a log of its own");
+				};
 				direct := place = 1;
 			};
 			asked : Vector<String>;
@@ -4320,7 +4410,9 @@ class Echo from AiModel {
 				name := GetName();
 				settings := log->WithOptions(name, GetSettings(), @options);
 				if(log->IsReplaying()) {
-					return log->Replay(name, settings, request);
+					recorded := log->Replay(name, settings, request);
+					recorded->Expect(schema);
+					return recorded;
 				};
 				asked := log->Ask(request);
 			};
@@ -4329,6 +4421,7 @@ class Echo from AiModel {
 			reply := Exchange(asks);
 			reply := reply ?? AiReply->Failed(AiStatus->Kind->PROTOCOL, "the model returned no reply");
 			reply->SetElapsedMs(AiJs->Now() - started);
+			reply->Expect(schema);
 			if(dropped->Size() > 0) {
 				reply->SetDropped(dropped);
 			};
@@ -5064,12 +5157,17 @@ made := embedder->Embed(request);
 		}
 
 		#~
-		Adds the vector of the next input
+		Adds the vector of the next input. The numbers are copied, so an embedder may write its next answer into the same array.
 		@param vector the numbers
 		@return self for chaining
 		~#
 		method : public : Add(vector : Float[]) ~ AiEmbeddings {
-			@vectors->AddBack(FloatArrayRef->New(vector));
+			copy : Float[];
+			if(vector <> Nil) {
+				copy := Float->New[vector->Size()];
+				Float->Copy(copy, 0, vector, 0, vector->Size());
+			};
+			@vectors->AddBack(FloatArrayRef->New(copy));
 			return @self;
 		}
 
@@ -5165,12 +5263,50 @@ made := embedder->Embed(request);
 		method : public : SetElapsedMs(elapsed_ms : Int) ~ Nil {
 			@elapsed_ms := elapsed_ms < 0 ? 0 : elapsed_ms;
 		}
+
+		#~
+		@hidden
+		~#
+		# takes what the request went out with out of what the server says about itself
+		method : public : Strike(secrets : Vector<String>) ~ Nil {
+			each(i : secrets) {
+				secret := secrets->Get(i);
+				if(@served <> Nil) {
+					@served := Web.HTTP.WebCommon->Without(@served, secret);
+				};
+				if(@id <> Nil) {
+					@id := Web.HTTP.WebCommon->Without(@id, secret);
+				};
+			};
+		}
+	}
+
+	#~
+	@hidden
+	~#
+	# how long the vectors are, asked of a model whose length can change after it was made (AiEmbedder->SizedBy)
+	interface AiWidth {
+		#~
+		@hidden
+		~#
+		method : virtual : public : GetWidth() ~ Int;
 	}
 
 	#~
 	One embedding model, behind the one call every provider answers, as AiModel is for replies: Embed does
-	what every model shares and calls Exchange, which each model writes. The models of the providers come
-	with a later release; a model of your own is written by deriving from this class.
+	what every model shares and calls Exchange, which each model writes. The providers' models are
+	OpenAIEmbedder, GeminiEmbedder and OllamaEmbedder; a model of your own is written by deriving from
+	this class.
+
+```
+embedder := OllamaEmbedder->New("nomic-embed-text");
+made := embedder->Embed(["red apples", "green pears"]);
+if(<>made->IsOk()) {
+  made->GetError()->ErrorLine();
+};
+```
+
+To write one:
 
 ```
 class Lengths from AiEmbedder {
@@ -5191,8 +5327,12 @@ class Lengths from AiEmbedder {
 ```
 	~#
 	class AiEmbedder {
+		@width : AiWidth;
 		@log : AiLog;
 		@supports : String[];
+		@endpoint : AiEndpoint;
+		@dimension : Int;
+		@files : Bool;
 
 		#~
 		Constructor, for a model that takes texts alone
@@ -5267,6 +5407,94 @@ class Lengths from AiEmbedder {
 		}
 
 		#~
+		Sets where requests go, as AiModel->SetEndpoint does: the address, certificate, headers, timeout and
+		retries, and the key when the endpoint has one. A model that runs in the program has no use for it.
+		@param endpoint the endpoint; Nil puts the provider's default back
+		@return self for chaining
+		~#
+		method : public : SetEndpoint(endpoint : AiEndpoint) ~ AiEmbedder {
+			@endpoint := endpoint;
+			return @self;
+		}
+
+		#~
+		Gets where requests go
+		@return the endpoint set with SetEndpoint, or Nil for the provider's default
+		~#
+		method : public : GetEndpoint() ~ AiEndpoint {
+			return @endpoint;
+		}
+
+		#~
+		Says how long this embedder's vectors are when a request asks for no particular length. An embedder that runs a model of your own may know before any call; a provider's embedder does not, and says 0 until a call that asked for no length has answered.
+		@return the length, 0 when it is not known yet
+		~#
+		method : public : GetDimension() ~ Int {
+			if(@width = Nil) {
+				return @dimension;
+			};
+			width := @width->GetWidth();
+			return width < 0 ? 0 : width;
+		}
+
+		#~
+		@hidden
+		~#
+		# for a model whose length follows its settings, which may change: GetDimension asks each time
+		method : public : SizedBy(width : AiWidth) ~ Nil {
+			@width := width;
+		}
+
+		#~
+		@hidden
+		~#
+		# for a model that knows the length of its vectors before it is called: its constructor says it here.
+		# A field and not an override, which a call on an AiEmbedder would not reach
+		method : public : Sized(dimension : Int) ~ Nil {
+			@dimension := dimension < 0 ? 0 : dimension;
+		}
+
+		#~
+		@hidden
+		~#
+		# for a model whose texts are the paths of files, which are what is embedded: a log then holds and
+		# compares what is in the files, so a replay never hands back the vectors of another content
+		method : public : ComparesFiles() ~ Nil {
+			@files := true;
+		}
+
+		# the request as a log compares it
+		method : private : Compared(request : AiEmbedRequest) ~ AiEmbedRequest {
+			if(<>@files) {
+				return request;
+			};
+			shown := AiEmbedRequest->New();
+			inputs := request->GetInputs();
+			each(i : inputs) {
+				input := inputs->Get(i);
+				path := input->GetText();
+				data : Byte[];
+				if(input->GetKind() = AiPart->Kind->TEXT & System.IO.Filesystem.File->Exists(path)) {
+					data := System.IO.Filesystem.FileReader->ReadBinaryFile(path);
+				};
+				if(data = Nil) {
+					shown->AddInput(input);
+				}
+				else {
+					shown->AddInput(AiPart->Image("image/*", data));
+				};
+			};
+			if(request->HasDimensions()) {
+				shown->SetDimensions(request->GetDimensions());
+			};
+			shown->SetTask(request->GetTask());
+			if(request->HasTruncate()) {
+				shown->SetTruncate(request->IsTruncate());
+			};
+			return shown;
+		}
+
+		#~
 		Turns texts into vectors
 		@param texts the texts, none of them empty
 		@return the vectors, never Nil: IsOk() says whether the call worked
@@ -5334,6 +5562,9 @@ class Lengths from AiEmbedder {
 				if(place = 2) {
 					return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, "the embedder's log is in use by an agent's run on another thread, so this call can be neither replayed nor recorded and is not sent: give the embedder a log of its own, or wait for the run");
 				};
+				if(place = 0 & log->IsReplaying()) {
+					return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, "the embedder's log is replaying an agent's run, which did not record what its callbacks embedded, so this call can't be replayed and is not sent: give the embedder a log of its own");
+				};
 				direct := place = 1;
 			};
 			asked : Vector<String>;
@@ -5343,9 +5574,9 @@ class Lengths from AiEmbedder {
 				name := GetName();
 				settings := GetSettings();
 				if(log->IsReplaying()) {
-					return log->ReplayEmbed(name, settings, request);
+					return Seen(log->ReplayEmbed(name, settings, Compared(request)), request);
 				};
-				asked := log->AskEmbed(request);
+				asked := log->AskEmbed(Compared(request));
 			};
 
 			started := AiJs->Now();
@@ -5357,6 +5588,15 @@ class Lengths from AiEmbedder {
 				if(<>log->AnswerEmbed(asked, name, settings, made)) {
 					return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, "the call was sent and answered, but an agent's run used the embedder's log on another thread meanwhile, so the call could not be recorded and its vectors are not given: give the embedder a log of its own, or wait for the run");
 				};
+			};
+			return Seen(made, request);
+		}
+
+		# GetDimension says the length a call has shown: one asked for by the request
+		# says nothing about the embedder
+		method : private : Seen(made : AiEmbeddings, request : AiEmbedRequest) ~ AiEmbeddings {
+			if(made->IsOk() & <>request->HasDimensions()) {
+				@dimension := made->GetDimension();
 			};
 			return made;
 		}
@@ -7111,6 +7351,15 @@ model := ScriptedModel->New(script);
 		}
 
 		#~
+		@hidden
+		~#
+		# the same for an embedder's answer
+		function : Clean(made : AiEmbeddings, endpoint : AiEndpoint, key : String) ~ AiEmbeddings {
+			made->Strike(Sent(endpoint, key));
+			return made;
+		}
+
+		#~
 		An address as a model's settings and an error show it: without the user and password before the host and
 		without the value of a parameter that holds a secret (token, key, signature and the like), see
 		Web.HTTP.WebCommon->MaskedUrl. An address that holds none is written as it is.
@@ -7311,12 +7560,15 @@ model := ScriptedModel->New(script);
 		# http. Nor is one looked up when the program gave a header of its own that carries the provider's
 		# authentication (HasAuthHeader); any other header leaves the lookup as it is
 		function : Find(endpoint : AiEndpoint, given : String, env_one : String, env_two : String, file : String, home : String) ~ String {
+			# the constructor's key is a secret also when the endpoint's is the one that is sent
+			own := Bare(given);
+			if(own <> Nil) {
+				Redactor->Add(given);
+				Redactor->Add(own);
+			};
 			explicit := endpoint->GetKey();
 			if(explicit = Nil) {
-				explicit := Bare(given);
-				if(explicit <> Nil) {
-					Redactor->Add(given);
-				};
+				explicit := own;
 			};
 			if(explicit <> Nil) {
 				Redactor->Add(explicit);
@@ -9233,6 +9485,1064 @@ model := ScriptedModel->New(script);
 		}
 	}
 
+	# what the providers' embedders share
+	class : private : AiEmbeds {
+		# the provider, the model, the address and the endpoint's headers: what a log compares
+		function : Settings(provider : String, model : String, endpoint : AiEndpoint) ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			settings->Insert("provider", provider);
+			settings->Insert("model", model ?? "");
+			settings->Insert("address", AiWire->Shown(endpoint->GetUrl()));
+			AiWire->Headers(settings, endpoint);
+			return settings->ToString();
+		}
+
+		# why no request can be made of this model's name, or Nil
+		function : Unnamed(model : String) ~ AiEmbeddings {
+			if(model <> Nil) {
+				if(model->Trim()->Size() > 0) {
+					return Nil;
+				};
+			};
+			return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, "no embedding model was named: nothing was sent");
+		}
+
+		function : Unsent(kind : AiStatus->Kind, why : String) ~ AiEmbeddings {
+			return AiEmbeddings->Failed(kind, "{$why}: nothing was sent");
+		}
+
+		# a failed outcome as the result of the call
+		function : Failed(outcome : AiOutcome) ~ AiEmbeddings {
+			made := AiEmbeddings->Failed(outcome->Failure()->GetKind(), outcome->GetError());
+			made->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			return made;
+		}
+
+		function : Bad(why : String) ~ AiEmbeddings {
+			return AiEmbeddings->Failed(AiStatus->Kind->PROTOCOL, why);
+		}
+
+		# one vector as it came: a list of numbers, else Nil
+		function : Numbers(values : JsonElement) ~ Float[] {
+			if(<>AiJs->IsArray(values)) {
+				return Nil;
+			};
+			vector := Float->New[values->Size()];
+			each(i : vector) {
+				value := values->Get(i);
+				if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+					return Nil;
+				};
+				vector[i] := value->GetFloat();
+			};
+			return vector;
+		}
+
+		# the answer of an OpenAI server: a list of embeddings, each with the number of its input, or all without
+		function : OpenAI(json : JsonElement) ~ AiEmbeddings {
+			object := AiJs->Child(json, "object");
+			if(object <> Nil) {
+				if(<>object->IsNull() & <>AiJs->Same(AiJs->Text(object), "list")) {
+					return Bad("the response was not a list of embeddings");
+				};
+			};
+			data := AiJs->Child(json, "data");
+			if(<>AiJs->IsArray(data)) {
+				return Bad("the response did not contain embeddings");
+			};
+
+			count := data->Size();
+			vectors := Vector->New()<FloatArrayRef>;
+			for(i := 0; i < count; i += 1;) {
+				vectors->AddBack(FloatArrayRef->New(Nil));
+			};
+			numbered := 0;
+			for(i := 0; i < count; i += 1;) {
+				item := data->Get(i);
+				if(<>AiJs->IsObject(item)) {
+					return Bad("the response held an embedding that is not an object");
+				};
+				kind := AiJs->Child(item, "object");
+				if(kind <> Nil) {
+					if(<>AiJs->Same(AiJs->Text(kind), "embedding")) {
+						return Bad("the response held an item that is not an embedding");
+					};
+				};
+				vector := Numbers(AiJs->Child(item, "embedding"));
+				if(vector = Nil) {
+					return Bad("the response held an embedding that is not a list of numbers");
+				};
+
+				slot := i;
+				index := AiJs->Child(item, "index");
+				if(index <> Nil) {
+					written := index->GetType() = JsonElement->JsonType->NUMBER ? index->ToString() : "";
+					if(<>written->IsInt()) {
+						return Bad("the response numbered an embedding with something that is not a whole number");
+					};
+					slot := written->ToInt();
+					if(slot < 0 | slot >= count) {
+						return Bad("the response numbered an embedding outside the list of inputs");
+					};
+					numbered += 1;
+				};
+				if(vectors->Get(slot)->Get() <> Nil) {
+					return Bad("the response gave two embeddings for one input");
+				};
+				vectors->Set(FloatArrayRef->New(vector), slot);
+			};
+			if(numbered <> 0 & numbered <> count) {
+				return Bad("the response numbered some embeddings and not others");
+			};
+
+			made := AiEmbeddings->New();
+			for(i := 0; i < count; i += 1;) {
+				made->Add(vectors->Get(i)->Get());
+			};
+			made->SetUsage(AiJs->IntOf(AiJs->Child(json, "usage"), "prompt_tokens"));
+			made->SetServed(AiJs->Text(json, "model"), Nil);
+			return made;
+		}
+
+		# the answer of batchEmbedContents: the embeddings in the order of the requests
+		function : Gemini(json : JsonElement) ~ AiEmbeddings {
+			list := AiJs->Child(json, "embeddings");
+			if(<>AiJs->IsArray(list)) {
+				return Bad("the response did not contain embeddings");
+			};
+			made := AiEmbeddings->New();
+			for(i := 0; i < list->Size(); i += 1;) {
+				vector := Numbers(AiJs->Child(list->Get(i), "values"));
+				if(vector = Nil) {
+					return Bad("the response held an embedding whose values are not a list of numbers");
+				};
+				made->Add(vector);
+			};
+			made->SetUsage(AiJs->IntOf(AiJs->Child(json, "usageMetadata"), "promptTokenCount"));
+			return made;
+		}
+
+		# the answer of /api/embed: a list of vectors in the order of the inputs
+		function : Ollama(json : JsonElement) ~ AiEmbeddings {
+			list := AiJs->Child(json, "embeddings");
+			if(<>AiJs->IsArray(list)) {
+				return Bad("the response did not contain embeddings");
+			};
+			made := AiEmbeddings->New();
+			for(i := 0; i < list->Size(); i += 1;) {
+				vector := Numbers(list->Get(i));
+				if(vector = Nil) {
+					return Bad("the response held an embedding that is not a list of numbers");
+				};
+				made->Add(vector);
+			};
+			made->SetUsage(AiJs->IntOf(json, "prompt_eval_count"));
+			made->SetServed(AiJs->Text(json, "model"), Nil);
+			return made;
+		}
+	}
+
+	#~
+	The OpenAI embeddings API (POST /embeddings), which many compatible servers also speak: set the base URL
+	with SetEndpoint. Every text of a call goes in one request, so a call holds no more inputs than the
+	server takes at once. It takes "dimensions" (AiEmbedRequest->SetDimensions) and nothing else. The key is
+	found as OpenAIChatModel finds it: the argument, else OPENAI_API_KEY, else the first line of
+	openai_api_key.dat in the working directory, those two only for https://api.openai.com.
+
+```
+embedder := OpenAIEmbedder->New("text-embedding-3-small", Nil);
+made := embedder->Embed(["red apples"]);
+```
+	~#
+	class OpenAIEmbedder from AiEmbedder {
+		@model : String;
+		@key : String;
+		@standard : AiEndpoint;
+
+		#~
+		Constructor; it does not contact the server
+		@param model the embedding model, i.e. text-embedding-3-small
+		@param key API key, or Nil to look for one
+		~#
+		New(model : String, key : String) {
+			Parent(["dimensions"]);
+			@model := model;
+			@key := key;
+			@standard := AiEndpoint->OpenAI();
+		}
+
+		#~
+		Gets the provider name
+		@return openai
+		~#
+		method : public : GetName() ~ String {
+			return "openai";
+		}
+
+		#~
+		Says what the vectors are made with besides the inputs
+		@return one line of JSON: the provider, the model and the address
+		~#
+		method : public : GetSettings() ~ String {
+			return AiEmbeds->Settings(GetName(), @model, Target());
+		}
+
+		#~
+		Builds the request body, public so it can be inspected without a server
+		@param request the inputs and how to embed them
+		@return request JSON
+		~#
+		method : public : BuildBody(request : AiEmbedRequest) ~ JsonElement {
+			texts := AiJs->Array();
+			inputs := request->GetInputs();
+			each(i : inputs) {
+				texts->Add(JsonElement->New(inputs->Get(i)->GetText()));
+			};
+			body := AiJs->Object();
+			body->Insert("model", @model);
+			body->Insert("input", texts);
+			if(request->HasDimensions()) {
+				body->Insert("dimensions", request->GetDimensions());
+			};
+			return body;
+		}
+
+		#~
+		Reads a response body without a server
+		@param body response text
+		@return the vectors, or a PROTOCOL failure for a body that is not an answer
+		~#
+		method : public : ParseBody(body : String) ~ AiEmbeddings {
+			outcome := AiWire->Body(body);
+			if(<>outcome->IsOk()) {
+				return AiEmbeds->Bad(outcome->GetError());
+			};
+			return AiEmbeds->OpenAI(outcome->GetJson());
+		}
+
+		#~
+		Sends the request and reads the answer
+		@param request the inputs
+		@return the vectors, or why there are none
+		~#
+		method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+			endpoint := Target();
+			# first of all: the key is registered when it is looked up, and a call that is refused is logged too
+			key := AiKeys->Find(endpoint, @key, "OPENAI_API_KEY", Nil, "openai_api_key.dat", "api.openai.com");
+			unnamed := AiEmbeds->Unnamed(@model);
+			if(unnamed <> Nil) {
+				return unnamed;
+			};
+			if(key = Nil & <>endpoint->IsPlain() & <>AiKeys->Authenticated(endpoint, "api.openai.com")) {
+				return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, AiKeys->Missing(endpoint, "api.openai.com", "OPENAI_API_KEY", "openai_api_key.dat"));
+			};
+
+			headers := Vector->New()<String>;
+			if(key <> Nil) {
+				refusal := AiKeys->Refusal(endpoint);
+				if(refusal <> Nil) {
+					return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, refusal);
+				};
+				headers->AddBack("Authorization");
+				headers->AddBack("Bearer {$key}");
+			};
+
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/embeddings", headers, BuildBody(request), "the OpenAI API", key, false);
+			if(<>outcome->IsOk()) {
+				return AiEmbeds->Failed(outcome);
+			};
+			made := AiWire->Clean(AiEmbeds->OpenAI(outcome->GetJson()), endpoint, key);
+			made->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			return made;
+		}
+
+		method : Target() ~ AiEndpoint {
+			endpoint := GetEndpoint();
+			return endpoint ?? @standard;
+		}
+	}
+
+	#~
+	The Gemini embeddings API (batchEmbedContents). It takes texts, images, audio and documents given as
+	their bytes, a file already uploaded (AiPart->FileRef), "dimensions", "task" and, for a document, "title":
+	a title goes with the DOCUMENT task only. gemini-embedding-2 has no task field, so for it the task and
+	title are written into the text in Google's form, and an input that is not a text takes neither. An image
+	given as an address is not taken. There is no "truncate". The key is found as GeminiModel finds it.
+
+```
+embedder := GeminiEmbedder->New("gemini-embedding-2", Nil);
+request := AiEmbedRequest->New()->AddText("Paris is in France.");
+made := embedder->Embed(request->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDimensions(768));
+```
+	~#
+	class GeminiEmbedder from AiEmbedder {
+		@model : String;
+		@key : String;
+		@standard : AiEndpoint;
+
+		#~
+		Constructor; it does not contact the server
+		@param model the embedding model, i.e. gemini-embedding-2 (a leading models/ is accepted)
+		@param key API key, or Nil to look for one
+		~#
+		New(model : String, key : String) {
+			Parent(["dimensions", "task", "title", "media_input"]);
+			@model := model;
+			if(@model <> Nil & @model->StartsWith("models/")) {
+				@model := @model->SubString(7, @model->Size() - 7);
+			};
+			@key := key;
+			@standard := AiEndpoint->Gemini();
+		}
+
+		#~
+		Gets the provider name
+		@return gemini
+		~#
+		method : public : GetName() ~ String {
+			return "gemini";
+		}
+
+		#~
+		Says what the vectors are made with besides the inputs
+		@return one line of JSON: the provider, the model and the address
+		~#
+		method : public : GetSettings() ~ String {
+			return AiEmbeds->Settings(GetName(), @model, Target());
+		}
+
+		#~
+		Says why this model can't be sent the request, or Nil
+		@param request the inputs and how to embed them
+		@return the failure, or Nil
+		~#
+		method : Refused(request : AiEmbedRequest) ~ AiEmbeddings {
+			inputs := request->GetInputs();
+			task := request->GetTask();
+			in_text := InText();
+			each(i : inputs) {
+				input := inputs->Get(i);
+				number := i + 1;
+				kind := input->GetKindName();
+				if(input->GetUrl() <> Nil) {
+					return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "input {$number} is a {$kind} given as an address, which Gemini embeddings do not take: give its bytes");
+				};
+				if(input->GetTitle() <> Nil & task <> AiEmbedRequest->Task->DOCUMENT) {
+					return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "input {$number} has a title, which goes with the DOCUMENT task only");
+				};
+				if(in_text & input->GetKind() <> AiPart->Kind->TEXT & (task <> AiEmbedRequest->Task->NONE | input->GetTitle() <> Nil)) {
+					return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "gemini-embedding-2 reads the task and the title from the text, and input {$number} is a {$kind}");
+				};
+			};
+			return Nil;
+		}
+
+		# whether the model is told the task in the text, having no field for it
+		method : private : InText() ~ Bool {
+			return @model <> Nil & @model->Find("embedding-2") > -1;
+		}
+
+		# the text as it is sent: for gemini-embedding-2 with the task and title written into it
+		method : private : Written(input : AiPart, task : AiEmbedRequest->Task) ~ String {
+			text := input->GetText();
+			if(<>InText() | task = AiEmbedRequest->Task->NONE) {
+				return text;
+			};
+			if(task = AiEmbedRequest->Task->QUERY) {
+				return "task: search result | query: {$text}";
+			};
+			heading := input->GetTitle() ?? "none";
+			return "title: {$heading} | text: {$text}";
+		}
+
+		method : private : Part(input : AiPart, task : AiEmbedRequest->Task) ~ JsonElement {
+			part := AiJs->Object();
+			if(input->GetKind() = AiPart->Kind->TEXT) {
+				part->Insert("text", Written(input, task));
+			}
+			else if(input->GetKind() = AiPart->Kind->FILE) {
+				file := AiJs->Object();
+				file->Insert("fileUri", input->GetFileId());
+				if(input->GetMediaType() <> Nil) {
+					file->Insert("mimeType", input->GetMediaType());
+				};
+				part->Insert("fileData", file);
+			}
+			else {
+				inline := AiJs->Object();
+				inline->Insert("mimeType", input->GetMediaType());
+				inline->Insert("data", Cipher.Encrypt->Base64(input->GetData()));
+				part->Insert("inlineData", inline);
+			};
+			return part;
+		}
+
+		#~
+		Builds the request body, public so it can be inspected without a server. It holds what the model
+		takes; Embed fails a call that asks for more.
+		@param request the inputs and how to embed them
+		@return request JSON
+		~#
+		method : public : BuildBody(request : AiEmbedRequest) ~ JsonElement {
+			task := request->GetTask();
+			name := "models/{$@model}";
+			requests := AiJs->Array();
+			inputs := request->GetInputs();
+			each(i : inputs) {
+				input := inputs->Get(i);
+				parts := AiJs->Array();
+				parts->Add(Part(input, task));
+				content := AiJs->Object();
+				content->Insert("parts", parts);
+				one := AiJs->Object();
+				one->Insert("model", name);
+				one->Insert("content", content);
+
+				config := AiJs->Object();
+				if(<>InText()) {
+					if(task <> AiEmbedRequest->Task->NONE) {
+						config->Insert("taskType", task = AiEmbedRequest->Task->QUERY ? "RETRIEVAL_QUERY" : "RETRIEVAL_DOCUMENT");
+					};
+					if(input->GetTitle() <> Nil) {
+						config->Insert("title", input->GetTitle());
+					};
+				};
+				if(request->HasDimensions()) {
+					config->Insert("outputDimensionality", request->GetDimensions());
+				};
+				if(config->Size() > 0) {
+					one->Insert("embedContentConfig", config);
+				};
+				requests->Add(one);
+			};
+			body := AiJs->Object();
+			body->Insert("requests", requests);
+			return body;
+		}
+
+		#~
+		Reads a response body without a server
+		@param body response text
+		@return the vectors, or a PROTOCOL failure for a body that is not an answer
+		~#
+		method : public : ParseBody(body : String) ~ AiEmbeddings {
+			outcome := AiWire->Body(body);
+			if(<>outcome->IsOk()) {
+				return AiEmbeds->Bad(outcome->GetError());
+			};
+			return AiEmbeds->Gemini(outcome->GetJson());
+		}
+
+		#~
+		Sends the request and reads the answer
+		@param request the inputs
+		@return the vectors, or why there are none
+		~#
+		method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+			endpoint := Target();
+			# first of all: the key is registered when it is looked up, and a call that is refused is logged too
+			key := AiKeys->Find(endpoint, @key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat", "generativelanguage.googleapis.com");
+			unnamed := AiEmbeds->Unnamed(@model);
+			if(unnamed <> Nil) {
+				return unnamed;
+			};
+			refused := Refused(request);
+			if(refused <> Nil) {
+				return refused;
+			};
+			if(key = Nil & <>endpoint->IsPlain() & <>AiKeys->Authenticated(endpoint, "generativelanguage.googleapis.com")) {
+				return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, AiKeys->Missing(endpoint, "generativelanguage.googleapis.com", "GOOGLE_API_KEY", "gemini_api_key.dat"));
+			};
+
+			headers := Vector->New()<String>;
+			if(key <> Nil) {
+				refusal := AiKeys->Refusal(endpoint);
+				if(refusal <> Nil) {
+					return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, refusal);
+				};
+				headers->AddBack("x-goog-api-key");
+				headers->AddBack(key);
+			};
+
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/models/{$@model}:batchEmbedContents", headers, BuildBody(request), "the Gemini API", key, false);
+			if(<>outcome->IsOk()) {
+				return AiEmbeds->Failed(outcome);
+			};
+			made := AiWire->Clean(AiEmbeds->Gemini(outcome->GetJson()), endpoint, key);
+			made->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			return made;
+		}
+
+		method : Target() ~ AiEndpoint {
+			endpoint := GetEndpoint();
+			return endpoint ?? @standard;
+		}
+	}
+
+	#~
+	Ollama's embeddings (POST /api/embed), of a local server at http://localhost:11434 unless SetEndpoint
+	says otherwise. It takes texts, images and audio given as their bytes (for a model that embeds them),
+	"dimensions" and "truncate" (without it the server cuts a long input). A key is sent as for OllamaModel:
+	the endpoint's, or OLLAMA_API_KEY for Ollama Cloud (https://ollama.com) alone.
+
+```
+embedder := OllamaEmbedder->New("nomic-embed-text");
+made := embedder->Embed(["red apples", "green pears"]);
+```
+	~#
+	class OllamaEmbedder from AiEmbedder {
+		@model : String;
+		@standard : AiEndpoint;
+
+		#~
+		Constructor; it does not contact the server
+		@param model the embedding model, i.e. nomic-embed-text
+		~#
+		New(model : String) {
+			Parent(["dimensions", "truncate", "media_input"]);
+			@model := model;
+			@standard := AiEndpoint->Ollama();
+		}
+
+		#~
+		Gets the provider name
+		@return ollama
+		~#
+		method : public : GetName() ~ String {
+			return "ollama";
+		}
+
+		#~
+		Says what the vectors are made with besides the inputs
+		@return one line of JSON: the provider, the model and the address
+		~#
+		method : public : GetSettings() ~ String {
+			return AiEmbeds->Settings(GetName(), @model, Target());
+		}
+
+		#~
+		Says why this model can't be sent the request, or Nil
+		@param request the inputs and how to embed them
+		@return the failure, or Nil
+		~#
+		method : Refused(request : AiEmbedRequest) ~ AiEmbeddings {
+			inputs := request->GetInputs();
+			each(i : inputs) {
+				input := inputs->Get(i);
+				number := i + 1;
+				kind := input->GetKindName();
+				if(input->GetKind() <> AiPart->Kind->TEXT) {
+					if(input->GetKind() <> AiPart->Kind->IMAGE & input->GetKind() <> AiPart->Kind->AUDIO) {
+						return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "Ollama embeds texts, images and audio, and input {$number} is a {$kind}");
+					};
+					if(input->GetUrl() <> Nil) {
+						return AiEmbeds->Unsent(AiStatus->Kind->UNSUPPORTED, "input {$number} is a {$kind} given as an address, which Ollama does not take: give its bytes");
+					};
+				};
+			};
+			return Nil;
+		}
+
+		#~
+		Builds the request body, public so it can be inspected without a server. A call of texts alone sends
+		them as strings; one with media sends every input as an object.
+		@param request the inputs and how to embed them
+		@return request JSON
+		~#
+		method : public : BuildBody(request : AiEmbedRequest) ~ JsonElement {
+			inputs := request->GetInputs();
+			media := false;
+			each(i : inputs) {
+				media := media | inputs->Get(i)->GetKind() <> AiPart->Kind->TEXT;
+			};
+			list := AiJs->Array();
+			each(i : inputs) {
+				input := inputs->Get(i);
+				if(<>media) {
+					list->Add(JsonElement->New(input->GetText()));
+				}
+				else {
+					item := AiJs->Object();
+					if(input->GetKind() = AiPart->Kind->TEXT) {
+						item->Insert("text", input->GetText());
+					}
+					else {
+						name := input->GetKind() = AiPart->Kind->IMAGE ? "image" : "audio";
+						item->Insert(name, Cipher.Encrypt->Base64(input->GetData()));
+					};
+					list->Add(item);
+				};
+			};
+			body := AiJs->Object();
+			body->Insert("model", @model);
+			body->Insert("input", list);
+			if(request->HasTruncate()) {
+				body->Insert("truncate", JsonElement->New(request->IsTruncate() ? JsonElement->JsonType->TRUE : JsonElement->JsonType->FALSE));
+			};
+			if(request->HasDimensions()) {
+				body->Insert("dimensions", request->GetDimensions());
+			};
+			return body;
+		}
+
+		#~
+		Reads a response body without a server
+		@param body response text
+		@return the vectors, or a PROTOCOL failure for a body that is not an answer
+		~#
+		method : public : ParseBody(body : String) ~ AiEmbeddings {
+			outcome := AiWire->Body(body);
+			if(<>outcome->IsOk()) {
+				return AiEmbeds->Bad(outcome->GetError());
+			};
+			return AiEmbeds->Ollama(outcome->GetJson());
+		}
+
+		#~
+		Sends the request and reads the answer
+		@param request the inputs
+		@return the vectors, or why there are none
+		~#
+		method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+			endpoint := Target();
+			url := endpoint->GetUrl();
+			# the environment's key is Ollama Cloud's: it goes to no other server. Looked up first, which
+			# registers it: a call that is refused is logged too
+			key := AiKeys->Find(endpoint, Nil, "OLLAMA_API_KEY", Nil, Nil, "ollama.com");
+			unnamed := AiEmbeds->Unnamed(@model);
+			if(unnamed <> Nil) {
+				return unnamed;
+			};
+			refused := Refused(request);
+			if(refused <> Nil) {
+				return refused;
+			};
+
+			headers := Vector->New()<String>;
+			if(key <> Nil) {
+				refusal := AiKeys->Refusal(endpoint);
+				if(refusal <> Nil) {
+					return AiEmbeddings->Failed(AiStatus->Kind->CONFIG, refusal);
+				};
+				headers->AddBack("Authorization");
+				headers->AddBack("Bearer {$key}");
+			};
+
+			outcome := AiWire->Post(endpoint, "{$url}/api/embed", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key, false);
+			if(<>outcome->IsOk()) {
+				return AiEmbeds->Failed(outcome);
+			};
+			made := AiWire->Clean(AiEmbeds->Ollama(outcome->GetJson()), endpoint, key);
+			made->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			return made;
+		}
+
+		method : Target() ~ AiEndpoint {
+			endpoint := GetEndpoint();
+			return endpoint ?? @standard;
+		}
+	}
+
+	#~
+	What StructuredCall->Ask returns: the valid value, or why there is none.
+	~#
+	class StructuredOutcome {
+		@value : JsonElement;
+		@errors : Vector<SchemaError>;
+		@status : AiStatus;
+		@attempts : Int;
+		@replies : Vector<String>;
+		@answers : Vector<AiReply>;
+		@repaired : Bool;
+
+		#~
+		Creates an outcome with no value, no errors, no replies and no attempts
+		~#
+		New() {
+			@errors := Vector->New()<SchemaError>;
+			@status := AiStatus->New();
+			@replies := Vector->New()<String>;
+			@answers := Vector->New()<AiReply>;
+			@attempts := 0;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Succeed(value : JsonElement, repaired : Bool) ~ Nil {
+			@value := value;
+			@repaired := repaired;
+			# an earlier attempt's failure must not outlive the one that worked
+			@status := AiStatus->New();
+			@errors := Vector->New()<SchemaError>;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Fail(kind : AiStatus->Kind, error : String, errors : Vector<SchemaError>) ~ Nil {
+			@status := AiStatus->New();
+			@status->SetFailure(kind, error);
+			@errors := errors;
+			@errors := @errors ?? Vector->New()<SchemaError>;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Asked(reply : AiReply) ~ Nil {
+			@attempts += 1;
+			@answers->AddBack(reply);
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Read(text : String) ~ Nil {
+			@replies->AddBack(text);
+		}
+
+		#~
+		Tells whether a value matching the schema was obtained
+		@return true on success
+		~#
+		method : public : IsOk() ~ Bool {
+			return @value <> Nil;
+		}
+
+		#~
+		Gets the JSON value that matched the schema
+		@return the value, Nil on failure
+		~#
+		method : public : GetValue() ~ JsonElement {
+			return @value;
+		}
+
+		#~
+		Gets the validation errors of the last reply (empty on success, or when the model call itself failed)
+		@return the errors
+		~#
+		method : public : GetErrors() ~ Vector<SchemaError> {
+			return @errors;
+		}
+
+		#~
+		Gets a one-line reason for a failure: the model call's error, or the last reply's first problem
+		@return the reason, with API keys removed, or Nil on success
+		~#
+		method : public : GetError() ~ String {
+			return @status->GetError();
+		}
+
+		#~
+		Gets the kind of failure: the model call's, or PROTOCOL for replies that never fitted the schema
+		@return the kind, NONE on success
+		~#
+		method : public : GetKind() ~ AiStatus->Kind {
+			return @status->GetKind();
+		}
+
+		#~
+		Gets the kind of failure as text
+		@return see AiStatus->GetKindName
+		~#
+		method : public : GetKindName() ~ String {
+			return @status->GetKindName();
+		}
+
+		#~
+		Gets how many times the model was asked
+		@return attempts, 1 when the first reply was right
+		~#
+		method : public : GetAttempts() ~ Int {
+			return @attempts;
+		}
+
+		#~
+		Gets every reply text received, oldest first
+		@return the texts
+		~#
+		method : public : GetReplies() ~ Vector<String> {
+			return @replies;
+		}
+
+		#~
+		Gets every reply of the model, oldest first, the failed one included: tokens, model and ids are on them
+		@return the replies
+		~#
+		method : public : GetModelReplies() ~ Vector<AiReply> {
+			return @answers;
+		}
+
+		#~
+		Tells whether the value came from a repaired reply (JSON repair is off unless asked for)
+		@return true if repaired
+		~#
+		method : public : WasRepaired() ~ Bool {
+			return @repaired;
+		}
+	}
+
+	#~
+	Asks a model for JSON that matches a schema. The schema is added to the system prompt, the JSON is pulled
+	out of the reply (fenced or chatty replies are fine), checked with JsonSchema (API.LlmUtil), and when it
+	is wrong the model is shown the exact errors and asked again, up to a retry limit. The outcome is the
+	typed JSON element or the final error list. The retry loop is a plain chat, so it works with every model;
+	SetNativeSchema also sends the schema by the provider's own means. The model's options, endpoint and log
+	apply to every call.
+
+	A reply that the model stopped at its output limit (stop reason "length") is never taken, also when what
+	is left of it fits the schema or repair could close it: it is an attempt that failed, retried like any
+	other, and the last one ends as a PROTOCOL failure that says the reply was cut off.
+
+```
+call := StructuredCall->New(model, schema)->SetMaxRetries(2);
+outcome := call->Ask("Extract the person from: Ada Lovelace, 36");
+if(outcome->IsOk()) {
+  outcome->GetValue()->Get("name")->GetString()->PrintLine();
+}
+else {
+  outcome->GetError()->ErrorLine();
+};
+```
+	~#
+	class StructuredCall {
+		@model : AiModel;
+		@schema : JsonElement;
+		@validator : JsonSchema;
+		@retries : Int;
+		@repair : Bool;
+		@send_schema : Bool;
+		@instruction : String;
+		@listed : Int;
+
+		#~
+		Constructor
+		@param model the model to ask
+		@param schema JSON Schema the reply must match
+		~#
+		New(model : AiModel, schema : JsonElement) {
+			@model := model;
+			@schema := schema;
+			@validator := JsonSchema->New(schema);
+			@retries := 2;
+			@repair := false;
+			@listed := 8;
+		}
+
+		#~
+		Sets how many times to retry after an invalid reply
+		@param retries retries, default 2 (so up to 3 requests); 0 asks once
+		@return self for chaining
+		~#
+		method : public : SetMaxRetries(retries : Int) ~ StructuredCall {
+			if(retries >= 0) {
+				@retries := retries;
+			};
+			return @self;
+		}
+
+		#~
+		Turns the lenient JSON repair on: trailing commas, single quotes, unquoted keys, truncated replies. Off by default; used only after the strict parse failed.
+		@param repair true to allow repair
+		@return self for chaining
+		~#
+		method : public : SetRepair(repair : Bool) ~ StructuredCall {
+			@repair := repair;
+			return @self;
+		}
+
+		#~
+		Also asks for the schema by the provider's own means (AiOptions->SetSchema, under the name
+		"answer"). Off by default, so that what a call sends is the same for every model. A model that does
+		not support "schema" then fails the call with kind UNSUPPORTED.
+		@param send true to send it
+		@return self for chaining
+		~#
+		method : public : SetNativeSchema(send : Bool) ~ StructuredCall {
+			@send_schema := send;
+			return @self;
+		}
+
+		#~
+		Replaces the sentence that tells the model to answer with JSON; the schema is always appended
+		@param instruction new instruction text
+		@return self for chaining
+		~#
+		method : public : SetInstruction(instruction : String) ~ StructuredCall {
+			@instruction := instruction;
+			return @self;
+		}
+
+		#~
+		Builds the system prompt: the caller's own prompt, the instruction and the schema
+		@param base the caller's system prompt, may be Nil or empty
+		@return the text, ending with the schema; the default instruction asks for JSON only unless SetInstruction replaced it
+		~#
+		method : SystemText(base : String) ~ String {
+			out := String->New();
+			if(base <> Nil & base->Size() > 0) {
+				out->Append(base);
+				out->Append("\n\n");
+			};
+			if(@instruction = Nil) {
+				out->Append("Reply with a single JSON value that conforms to the JSON Schema below. Output only the JSON: no explanation, no markdown code fence.");
+			}
+			else {
+				out->Append(@instruction);
+			};
+			out->Append("\n\nJSON Schema:\n");
+			out->Append(@schema->ToString());
+			return out->ToString();
+		}
+
+		#~
+		Builds the message that shows the model what was wrong with its reply
+		@param errors the schema errors
+		@param parse_error why the reply held no usable JSON, Nil if it parsed
+		@return a message that gives the parse error or lists the first 8 schema errors, and asks for the corrected JSON only
+		~#
+		method : Feedback(errors : Vector<SchemaError>, parse_error : String) ~ String {
+			out := String->New();
+			if(parse_error <> Nil) {
+				out->Append("Your reply could not be used: ");
+				out->Append(parse_error);
+				out->Append(".\n");
+			}
+			else {
+				out->Append("Your reply did not match the schema. Problems:\n");
+				for(i := 0; i < errors->Size() & i < @listed; i += 1;) {
+					out->Append("- ");
+					out->Append(errors->Get(i)->ToString());
+					out->Append('\n');
+				};
+				if(errors->Size() > @listed) {
+					more := errors->Size() - @listed;
+					out->Append("- ... and {$more} more\n");
+				};
+			};
+			out->Append("Reply again with only the corrected JSON value.");
+			return out->ToString();
+		}
+
+		# the turns so far as one request
+		method : private : Request(turns : Vector<PromptTurn>) ~ AiRequest {
+			conversation := AiConversation->New();
+			for(i := 0; i < turns->Size(); i += 1;) {
+				turn := turns->Get(i);
+				if(turn->GetRole()->Equals("system")) {
+					conversation->SetSystem(turn->GetText());
+				}
+				else if(turn->GetRole()->Equals("assistant")) {
+					conversation->AddAssistant(AiReply->Say(turn->GetText()), @model->GetName());
+				}
+				else {
+					conversation->AddUser(turn->GetText());
+				};
+			};
+			request := AiRequest->New(conversation);
+			if(@send_schema) {
+				request->GetOptions()->SetSchema("answer", @schema);
+			};
+			return request;
+		}
+
+		#~
+		Asks with a single user message
+		@param prompt the question or the text to process
+		@return the outcome
+		~#
+		method : public : Ask(prompt : String) ~ StructuredOutcome {
+			return Ask(PromptBuilder->New()->User(prompt));
+		}
+
+		#~
+		Asks with a conversation. The builder is not changed; its system prompt is kept and the schema instruction is added to it.
+		@param builder the conversation, ending with a user turn
+		@return the outcome, never Nil
+		~#
+		method : public : Ask(builder : PromptBuilder) ~ StructuredOutcome {
+			outcome := StructuredOutcome->New();
+			if(@model = Nil | @schema = Nil | builder = Nil) {
+				outcome->Fail(AiStatus->Kind->CONFIG, "a structured call needs a model, a schema and a prompt: nothing was sent", Nil);
+				return outcome;
+			};
+
+			turns := Vector->New()<PromptTurn>;
+			turns->AddBack(PromptTurn->New("system", SystemText(builder->GetSystem())));
+			source := builder->GetTurns();
+			each(i : source) {
+				turns->AddBack(source->Get(i));
+			};
+
+			extractor := JsonExtractor->New()->SetRepair(@repair);
+			attempt := 0;
+			while(attempt <= @retries) {
+				attempt += 1;
+
+				answer := @model->Generate(Request(turns));
+				outcome->Asked(answer);
+				if(<>answer->IsOk()) {
+					reason := answer->GetError();
+					outcome->Fail(answer->GetKind(), "the model call failed: {$reason}", Nil);
+					return outcome;
+				};
+				reply := answer->GetText();
+				outcome->Read(reply);
+
+				# what is left of a reply that was cut off may still fit the schema ("12" of "12345"), and repair
+				# would close it, so it is not read at all
+				stop := answer->GetStopReason();
+				cut := stop <> Nil & stop->Equals("length");
+				values := cut ? Vector->New()<JsonElement> : extractor->ParseAll(reply);
+				errors : Vector<SchemaError> := Nil;
+				parse_error : String := Nil;
+				if(values->IsEmpty()) {
+					parse_error := cut ? "the reply was cut off at the output limit" : extractor->GetError();
+					errors := Vector->New()<SchemaError>;
+					errors->AddBack(SchemaError->New("", "parse", parse_error));
+				}
+				else {
+					for(i := 0; i < values->Size(); i += 1;) {
+						found := @validator->Validate(values->Get(i));
+						if(found->IsEmpty()) {
+							outcome->Succeed(values->Get(i), extractor->IsRepaired(i));
+							return outcome;
+						};
+						if(errors = Nil) {
+							errors := found;
+						};
+					};
+				};
+
+				outcome->Fail(AiStatus->Kind->PROTOCOL, errors->Get(0)->ToString(), errors);
+
+				if(attempt <= @retries) {
+					turns->AddBack(PromptTurn->New("assistant", reply));
+					turns->AddBack(PromptTurn->New("user", Feedback(errors, parse_error)));
+				};
+			};
+
+			return outcome;
+		}
+
+		#~
+		Asks with a template as the user message
+		@param template the prompt template
+		@param vars its values
+		@return the outcome; a failed render is an outcome with the render error and no request sent
+		~#
+		method : public : Ask(template : PromptTemplate, vars : PromptVars) ~ StructuredOutcome {
+			text := template->Render(vars);
+			if(text = Nil) {
+				outcome := StructuredOutcome->New();
+				outcome->Fail(AiStatus->Kind->CONFIG, "the prompt template failed: {$template->GetError()}", Nil);
+				return outcome;
+			};
+			return Ask(text);
+		}
+	}
+
 	#~
 	One log that records and replays. It holds each call of a model (the request, the reply, and what
 	was asked with), and for an agent's run each tool result and each value the program asks it to keep.
@@ -9241,7 +10551,10 @@ model := ScriptedModel->New(script);
 	it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver;
 	the recorded answers are handed back in order, so the program comes out the same, with no network, no
 	key, no cost and no side effects. A call is written once, also when a model and the agent that runs
-	on it share the log: the agent writes it.
+	on it share the log: the agent writes it. What an observer, a trace sink or another callback asks a
+	model or an embedder itself while a run is on is not written; while the run replays, such a call on a
+	model or an embedder that has this log fails with the kind CONFIG and nothing is sent. Give it a log
+	of its own to record and replay it.
 
 	Before each recorded answer is used, the replay checks that the same thing is asked: the system
 	prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not,
@@ -11715,7 +13028,7 @@ if(log->GetMismatch() <> Nil) {
 				item->Insert("url", Web.HTTP.WebCommon->MaskedUrls(part->GetUrl(), Nil));
 			};
 			if(part->GetFileId() <> Nil) {
-				item->Insert("file_id", part->GetFileId());
+				item->Insert("file_id", Web.HTTP.WebCommon->MaskedUrls(part->GetFileId(), Nil));
 			};
 			if(part->GetTitle() <> Nil) {
 				item->Insert("title", part->GetTitle());

@@ -132,7 +132,7 @@ def do_startup(ctx, opts, results):
     print("== startup and footprint (best of %d)" % ctx.runs)
     hello = compile_obs(ctx, "hello", "")
     shop = compile_obs(ctx, "mcp_shop", "gen_collect,json,net,net_server,cipher,misc,mcp")
-    agent = compile_obs(ctx, "agent_first", "agent,ai_api,net,json,cipher,misc,gen_collect")
+    agent = compile_obs(ctx, "agent_first", "agent,ai_api,llm_util,regex,net,json,cipher,misc,gen_collect")
     init = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
                                   "clientInfo": {"name": "t", "version": "1"}}}) + "\n"

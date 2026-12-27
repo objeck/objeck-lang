@@ -1,4 +1,4 @@
-# EXTRA_LIBS: ai,agent,ai_api,net,cipher,misc
+# EXTRA_LIBS: ai,agent,ai_api,llm_util,regex,net,cipher,misc
 # EXPECT_COMPILE_ERROR: (15,36): 'using enumerate' takes no settings or the most runs allowed
 #~
 Values of an agent's settings that do not parse, each with something after the part that did not: every one is

@@ -1,5 +1,5 @@
 #~
-# compile: obc -src agent_local.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent
+# compile: obc -src agent_local.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent
 # run:     obr agent_local.obe                     (model qwen3:8b)
 #          obr agent_local.obe llama3.1:8b         (any Ollama model that supports tools)
 #

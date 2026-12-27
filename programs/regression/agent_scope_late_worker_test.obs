@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,json,cipher,misc
 #~
 A bounded worker whose thread starts late does not act for a run that is over, and does not escape the
 scopes the run was under (API.Agent), against scripted fake models (no key, no network).

@@ -10,9 +10,9 @@ a program that does not use a feature compiles to a byte-identical `.obe`.
 
 * Libraries exist on master: `lib_src/agent.obs` (`Agent`, `ToolRegistry`, `AgentTool`, `AgentBudget`,
   `AgentCancel`, `AgentTraceBuffer`, `ScriptedModel`, `AgentSchema`) and `lib_src/llm_util.obs`
-  (`JsonSchema`, `StructuredCall`, `PromptTemplate`, `PromptVars`, `PromptBuilder`, `TokenEstimator`,
-  `JsonRepair`). `StructuredCall->New(chat : ChatFn, schema : JsonElement)` validates and repairs; there is
-  no Agent-level `Ask`, so lowering targets `StructuredCall` over a `ChatFn` adapter for the model.
+  (`JsonSchema`, `PromptTemplate`, `PromptVars`, `PromptBuilder`, `TokenEstimator`,
+  `JsonRepair`). `API.AI`'s `StructuredCall->New(model : AiModel, schema : JsonElement)` validates and
+  repairs; there is no Agent-level `Ask`, so lowering targets `StructuredCall` over the agent's model.
 * Reflection cannot list record fields, enum values, parameter names or doc comments
   (MCP_FIRST_CLASS.md 3(b)); schema derivation therefore must happen in the compiler.
 * `{$ expr }` string interpolation is already in `parser.cpp` (~1725-1760); `PromptTemplate` uses `{{name}}`.
@@ -236,7 +236,7 @@ by a name and `(` or `{`; an identifier there was a syntax error before. The set
 (`model`, `budget`, `steps`, ...) are compared as text inside the block only and are reserved nowhere.
 `agent`, `budget`, `tools`, `trace` ... as variables, parameters, methods and classes compile as before (tested).
 
-**Needs** `-lib agent,ai_api,json,net,cipher,misc` (+ `gen_collect`), and `mcp,net_server,mcp_agent` when `tools`
+**Needs** `-lib agent,ai_api,llm_util,regex,json,net,cipher,misc` (+ `gen_collect`), and `mcp,net_server,mcp_agent` when `tools`
 names a class or `mcp` is used. The declaration's own file needs no `use` for it (the written class names the
 library classes in full); the user's expressions resolve names with the file's `use` lines as anywhere else.
 

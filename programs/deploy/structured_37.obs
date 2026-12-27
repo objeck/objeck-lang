@@ -1,10 +1,10 @@
 #~
-# compile: obc -src structured_37.obs -lib llm_util,json,regex,gen_collect
+# compile: obc -src structured_37.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 # run:     obr structured_37.obe
 #
 # A program that calls a language model usually wants data, not prose: a record
 # it can read fields from. But models wrap JSON in chatter, leave a comma
-# hanging, or put a number in quotes. API.LlmUtil handles all of it:
+# hanging, or put a number in quotes. API.LlmUtil and API.AI handle all of it:
 #
 #   PromptTemplate   a prompt with {{holes}}, filled in from PromptVars
 #   StructuredCall   asks a model for JSON matching a JSON Schema, checks the
@@ -13,11 +13,11 @@
 #                    mends damaged JSON such as single quotes and a trailing
 #                    comma, and strips a code fence.
 #
-# The model is anything with a Complete(turns) method (the ChatFn interface).
-# The one below is a script of canned replies, one per call, so the program
-# runs offline and prints the same thing every time. A real model is another
-# ChatFn; nothing else changes. json_class_46 asks for the same kind of reply with
-# a class that is its own schema, class Person : json.
+# The model is any AiModel. The one here is API.AI's ScriptedModel, a list of
+# canned replies, one per call, so the program runs offline and prints the same
+# thing every time. A real model is another AiModel (AnthropicModel, OllamaModel
+# and so on); nothing else changes. json_class_46 asks for the same kind of reply
+# with a class that is its own schema, class Person : json.
 #
 # output:
 #   prompt: Extract the person from: Ada Lovelace was 36 when she wrote it.
@@ -33,31 +33,9 @@
 ~#
 
 use API.LlmUtil;
+use API.AI;
 use Data.JSON;
 use Collection;
-
-# a fake model: replies come from a list, the last one repeats
-class ScriptedModel implements ChatFn {
-	@replies : Vector<String>;
-	@next : Int;
-
-	New(replies : Vector<String>) {
-		@replies := replies;
-	}
-
-	method : public : Complete(turns : Vector<PromptTurn>) ~ String {
-		index := @next;
-		if(index >= @replies->Size()) {
-			index := @replies->Size() - 1;
-		};
-		@next += 1;
-		return @replies->Get(index);
-	}
-
-	method : public : GetError() ~ String {
-		return Nil;
-	}
-}
 
 class StructuredTour {
 	function : Main(args : String[]) ~ Nil {
@@ -77,13 +55,14 @@ class StructuredTour {
 		Show(outcome);
 
 		"--- a damaged reply, mended by SetRepair"->PrintLine();
-		model := ScriptedModel->New(Replies("```json\n{'name':'Grace','age':85,}\n```", Nil));
+		model := ScriptedModel->New(Replies("```json\n{'name':'Grace','age':85,}\n```"));
 		outcome := StructuredCall->New(model, schema)->SetRepair(true)->Ask("Who wrote the first compiler?");
 		"attempts: {$(outcome->GetAttempts())}, repaired: {$(outcome->WasRepaired())}"->PrintLine();
 		ShowPerson(outcome);
 
 		"--- a model that never gets it right"->PrintLine();
-		model := ScriptedModel->New(Replies(json {"name": "Ada", "age": "old"}->ToString(), Nil));
+		wrong := json {"name": "Ada", "age": "old"}->ToString();
+		model := ScriptedModel->New(Replies(wrong))->Add(AiReply->Say(wrong))->Add(AiReply->Say(wrong));
 		outcome := StructuredCall->New(model, schema)->SetMaxRetries(2)->Ask("Who?");
 		"attempts: {$(outcome->GetAttempts())}, ok: {$(outcome->IsOk())}"->PrintLine();
 		last := outcome->GetErrors()->Get(0);
@@ -104,12 +83,15 @@ class StructuredTour {
 		};
 	}
 
-	function : Replies(first : String, second : String) ~ Vector<String> {
-		replies := Vector->New()<String>;
-		replies->AddBack(first);
-		if(second <> Nil) {
-			replies->AddBack(second);
-		};
+	function : Replies(first : String) ~ Vector<AiReply> {
+		replies := Vector->New()<AiReply>;
+		replies->AddBack(AiReply->Say(first));
+		return replies;
+	}
+
+	function : Replies(first : String, second : String) ~ Vector<AiReply> {
+		replies := Replies(first);
+		replies->AddBack(AiReply->Say(second));
 		return replies;
 	}
 }

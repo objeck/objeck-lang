@@ -4,7 +4,7 @@ Agent demo: give a chat model Objeck functions as tools and get the final answer
 Offline, no key and no network: a scripted fake model asks for tools, the loop runs them, and the program
 prints each step as it happens.
 
-  obc -src agent_demo.obs -lib agent,ai_api,net,json,cipher,misc -dest agent_demo.obe
+  obc -src agent_demo.obs -lib agent,ai_api,llm_util,regex,net,json,cipher,misc -dest agent_demo.obe
   obr agent_demo.obe
 
 Against a real model: name the provider and the model, then the question. The key comes from the

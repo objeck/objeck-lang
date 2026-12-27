@@ -1,5 +1,5 @@
 #~
-# compile: obc -src agent_33.obs -lib agent,ai_api,json,net,cipher,misc
+# compile: obc -src agent_33.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 # run:     obr agent_33.obe
 #
 # An agent is a loop: send the question and a list of tools to a model; if the

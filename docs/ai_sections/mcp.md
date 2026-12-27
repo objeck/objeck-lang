@@ -455,7 +455,7 @@ Build-time drift check: `--save-manifest m.json` keeps the server's `tools/list`
 
 ### Giving functions and servers to an agent
 
-The library `mcp_agent` (`-lib ...,mcp,agent,ai_api,mcp_agent`) makes `API.Agent` tools without re-describing anything:
+The library `mcp_agent` (`-lib ...,mcp,agent,ai_api,llm_util,regex,mcp_agent`) makes `API.Agent` tools without re-describing anything:
 
 ```ruby
 registry := ToolRegistry->New();

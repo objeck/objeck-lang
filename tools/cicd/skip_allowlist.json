@@ -139,6 +139,17 @@
    "reason": "libobjk_onnx or libobjk_opencv is not deployed"
   },
   {
+   "test": "rag_adapters_local_test",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_onnx or libobjk_opencv is not deployed"
+  },
+  {
    "test": "ml_clip_preprocess",
    "class": "skip_allowed",
    "platforms": [

@@ -140,7 +140,7 @@ class ToolsOpenAI {
 ```
 
 ```text
-$ obc -src tools.obs -lib agent,ai_api,json,net,cipher,misc
+$ obc -src tools.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 $ obr tools.obe
 error: no API key: pass one, set OPENAI_API_KEY, or create openai_api_key.dat
 ```

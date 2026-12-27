@@ -1,4 +1,4 @@
-# EXTRA_LIBS: rag,ml_vector
+# EXTRA_LIBS: rag,ml_vector,ai_api,llm_util,regex,net,cipher,misc
 #~
 The RAG kit's prompt builder, answer and pipeline (System.ML.Rag), end to end with the toy
 embedder and the stub generator, so no key, model or network is involved.
@@ -6,83 +6,157 @@ embedder and the stub generator, so no key, model or network is involved.
 The prompt is compared with the exact text it must have (numbered sources, the cite-as-[n]
 instruction, the question). The pipeline is run over a three-document corpus: the answer must
 come from the document that holds it and cite it, a question the corpus does not cover must
-not reach the generator, re-adding a document must replace it, and a saved index must give the
-same answers when loaded into a fresh pipeline. Failures of the embedder and the generator are
-surfaced with their reason instead of ending the program, and user classes that implement
-RagEmbedder and RagGenerator plug in like the built-in ones.
+not reach the model, re-adding a document must replace it, and a saved index must give the
+same answers when loaded into a fresh pipeline. Every call returns a result: a failure of the
+embedder or the model comes back on it with its kind and reason instead of ending the program,
+models of the program's own plug in like the built-in ones, and a recorded run replays.
 ~#
 use System.ML.Rag;
+use API.AI;
+use Data.JSON;
 use System.ML.VectorSearch;
 use Collection;
 use System.IO.Filesystem;
 
-# a generator that fails on demand and records nothing: shows a user class implementing the interface
-class FailingGenerator implements RagGenerator {
+# a model of the program's own that fails as a server would
+class FailingGenerator from AiModel {
 	New() {
+		Parent();
 	}
 
-	method : public : Generate(prompt : String) ~ String {
+	method : public : GetName() ~ String {
+		return "offline";
+	}
+
+	method : public : GetSettings() ~ String {
 		return Nil;
 	}
 
-	method : public : GetError() ~ String {
-		return "model offline";
+	method : Exchange(request : AiRequest) ~ AiReply {
+		reply := AiReply->Failed(AiStatus->Kind->HTTP, "model offline");
+		reply->SetTransport(503, 3);
+		return reply;
 	}
 }
 
 # an embedder that always fails
-class FailingEmbedder implements RagEmbedder {
+class FailingEmbedder from AiEmbedder {
 	New() {
+		Parent();
 	}
 
-	method : public : GetDimension() ~ Int {
-		return 0;
+	method : public : GetName() ~ String {
+		return "failing";
 	}
 
-	method : public : GetError() ~ String {
-		return "no embedding service";
-	}
-
-	method : public : Embed(texts : String[]) ~ Float[,] {
+	method : public : GetSettings() ~ String {
 		return Nil;
+	}
+
+	method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+		made := AiEmbeddings->Failed(AiStatus->Kind->TRANSPORT, "no embedding service");
+		made->SetTransport(0, 2);
+		return made;
 	}
 }
 
-# a user embedder: one dimension per vowel, so retrieval depends on its own rule
-class VowelEmbedder implements RagEmbedder {
+# a user embedder: one dimension per vowel, so retrieval depends on its own rule. It can be told
+# to lose a vector, or to start giving longer ones
+class VowelEmbedder from AiEmbedder {
 	@calls : Int;
+	@size : Int;
+	@short : Bool;
+	@down : Bool;
+	@up : Int;
+	@huge : Bool;
+	@buffer : Float[];
 
 	New() {
+		Parent();
 		@calls := 0;
+		@size := 5;
+		@short := false;
+	}
+
+	method : public : GetName() ~ String {
+		return "vowels";
+	}
+
+	method : public : GetSettings() ~ String {
+		return Nil;
 	}
 
 	method : public : GetCalls() ~ Int {
 		return @calls;
 	}
 
-	method : public : GetDimension() ~ Int {
-		return 5;
+	method : public : SetSize(size : Int) ~ Nil {
+		@size := size;
 	}
 
-	method : public : GetError() ~ String {
-		return "";
+	method : public : SetShort() ~ Nil {
+		@short := true;
 	}
 
-	method : public : Embed(texts : String[]) ~ Float[,] {
+	method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
 		@calls += 1;
-		out := Float->New[texts->Size(), 5];
+		if(@down) {
+			if(@up > 0) {
+				@up -= 1;
+			}
+			else {
+				failed := AiEmbeddings->Failed(AiStatus->Kind->HTTP, "the service is unavailable");
+				failed->SetTransport(503, 3);
+				return failed;
+			};
+		};
+		made := AiEmbeddings->New();
+		inputs := request->GetInputs();
+		count := @short ? inputs->Size() - 1 : inputs->Size();
 		vowels := "aeiou";
-		each(i : texts) {
-			lower := texts[i]->ToLower();
+		for(i := 0; i < count; i += 1;) {
+			vector := @buffer;
+			if(vector = Nil) {
+				vector := Float->New[@size];
+			}
+			else {
+				each(j : vector) {
+					vector[j] := 0.0;
+				};
+			};
+			lower := inputs->Get(i)->GetText()->ToLower();
 			each(c : lower) {
 				at := vowels->Find(lower->Get(c));
 				if(at > -1) {
-					out[i, at] := out[i, at] + 1.0;
+					vector[at] := vector[at] + 1.0;
 				};
 			};
+			if(@huge & lower->StartsWith("huge")) {
+				# finite, and more than an index takes
+				vector[0] := 1.0e200;
+			};
+			made->Add(vector);
 		};
+		return made;
+	}
 
-		return out;
+	# from now on, 'up' more calls answer and the ones after them fail with a 503
+	method : public : SetDown(up : Int) ~ Nil {
+		@down := true;
+		@up := up;
+	}
+
+	method : public : SetUp() ~ Nil {
+		@down := false;
+	}
+
+	method : public : SetHuge() ~ Nil {
+		@huge := true;
+	}
+
+	# every vector from now on is written into the one array
+	method : public : ReuseBuffer() ~ Nil {
+		@buffer := Float->New[@size];
 	}
 }
 
@@ -111,7 +185,11 @@ class RagPipelineTest {
 		TestPipeline();
 		TestSaveLoad();
 		TestFailures();
+		TestFailedUpdates();
+		TestReusedBuffer();
 		TestUserClasses();
+		TestModelReplies();
+		TestRecordAndReplay();
 
 		if(@failures > 0) {
 			"FAIL: {$@failures} check(s) failed"->PrintLine();
@@ -198,9 +276,10 @@ class RagPipelineTest {
 		"-- the pipeline end to end"->PrintLine();
 		pipeline := Pipeline();
 		Check("there is no index before the first document", pipeline->GetIndex() = Nil);
-		Check("an empty index retrieves nothing and is not an error", pipeline->Retrieve("anything")->Size() = 0 & pipeline->GetError()->Size() = 0);
+		nothing := pipeline->Retrieve("anything");
+		Check("an empty index retrieves nothing and is not an error", nothing->IsOk() & nothing->GetMatches()->Size() = 0);
 		empty := pipeline->Answer("What does the garbage collector collect?");
-		Check("with nothing indexed the answer is the no-answer text", empty <> Nil & empty->GetText()->StartsWith("I do not know") & empty->GetSources()->Size() = 0);
+		Check("with nothing indexed the answer is the no-answer text", empty->IsOk() & empty->GetText()->StartsWith("I do not know") & empty->GetSources()->Size() = 0 & empty->GetReply() = Nil);
 
 		Load(pipeline);
 		index := pipeline->GetIndex();
@@ -209,7 +288,8 @@ class RagPipelineTest {
 		Check("a chunk knows its source and offset", first <> Nil & first->GetSource()->Equals("vm.txt") & first->GetOffset() = 65);
 
 		answer := pipeline->Answer("What does the garbage collector collect?");
-		Check("a question is answered", answer <> Nil);
+		Check("a question is answered", answer->IsOk() & answer->GetKindName()->Equals("NONE"));
+		Check("the model's reply comes with the answer", answer->GetReply() <> Nil & answer->GetReply()->GetStopReason()->Equals("end"));
 		Check("the answer comes from the chunk that holds it", answer->GetText()->Equals("Its garbage collector is generational and collects short-lived objects cheaply. [1]"));
 		Check("the top source is that chunk", answer->GetSources()->Get(0)->GetChunk()->GetId()->Equals("vm.txt#1"));
 		Check("the answer cites it", answer->GetCitations()->Size() = 1 & answer->GetCitations()[0] = 1 & answer->GetCitedSources()->Get(0)->GetChunk()->GetSource()->Equals("vm.txt"));
@@ -217,11 +297,11 @@ class RagPipelineTest {
 		Check("the prompt was built from the sources", answer->GetPrompt()->Find("[1] Its garbage collector is generational") > -1 & answer->GetPrompt()->EndsWith("Question: What does the garbage collector collect?\nAnswer:"));
 
 		net := pipeline->Answer("Which protocols does the net library speak?");
-		Check("another question finds another document", net <> Nil & net->GetSources()->Get(0)->GetChunk()->GetSource()->Equals("net.txt") & net->GetText()->Find("HTTP and TLS") > -1);
+		Check("another question finds another document", net->IsOk() & net->GetSources()->Get(0)->GetChunk()->GetSource()->Equals("net.txt") & net->GetText()->Find("HTTP and TLS") > -1);
 		vec := pipeline->Answer("Which index finds the nearest vector to a query?");
-		Check("and a third", vec <> Nil & vec->GetSources()->Get(0)->GetChunk()->GetSource()->Equals("ml.txt"));
+		Check("and a third", vec->IsOk() & vec->GetSources()->Get(0)->GetChunk()->GetSource()->Equals("ml.txt"));
 
-		retrieved := pipeline->Retrieve("garbage collector");
+		retrieved := pipeline->Retrieve("garbage collector")->GetMatches();
 		Check("Retrieve gives ranked matches", retrieved->Size() >= 1 & retrieved->Get(0)->GetRank() = 1 & retrieved->Get(0)->GetChunk()->GetId()->Equals("vm.txt#1"));
 
 		# a question the corpus does not cover: nothing clears the floor, and the generator is not asked
@@ -231,7 +311,7 @@ class RagPipelineTest {
 		Load(quiet);
 		Check("no generator call has happened while loading", stub->GetCalls() = 0);
 		none := quiet->Answer("What is the capital of Atlantis?");
-		Check("an uncovered question gets the no-answer text", none <> Nil & none->GetText()->StartsWith("I do not know") & none->GetSources()->Size() = 0 & none->GetPrompt()->Size() = 0);
+		Check("an uncovered question gets the no-answer text", none->IsOk() & none->GetText()->StartsWith("I do not know") & none->GetSources()->Size() = 0 & none->GetPrompt()->Size() = 0);
 		Check("and the generator was not called", stub->GetCalls() = 0);
 		quiet->SetNoAnswerText("No idea.");
 		Check("the no-answer text can be changed", quiet->Answer("What is the capital of Atlantis?")->GetText()->Equals("No idea."));
@@ -242,15 +322,18 @@ class RagPipelineTest {
 		before := index->Size();
 		pipeline->AddText("net.txt", "Only one short paragraph about sockets now.");
 		Check("adding a document again replaces its chunks", index->Size() = before - 2 + 1 & <>index->Contains("net.txt#1"));
-		Check("the old text is no longer retrieved", pipeline->Retrieve("HTTP TLS server port")->Size() = 0);
+		Check("the old text is no longer retrieved", pipeline->Retrieve("HTTP TLS server port")->GetMatches()->Size() = 0);
 
 		# settings
 		pipeline->SetTopK(0);
 		Check("a top-k below 1 is ignored", pipeline->GetTopK() = 2);
 		pipeline->SetTopK(1);
-		Check("top-k limits retrieval", pipeline->Retrieve("virtual machine bytecode compiler garbage collector")->Size() = 1);
-		Check("an empty question is refused", pipeline->Retrieve("") = Nil & pipeline->GetError()->Size() > 0);
-		Check("and so is Answer", pipeline->Answer("") = Nil);
+		Check("top-k limits retrieval", pipeline->Retrieve("virtual machine bytecode compiler garbage collector")->GetMatches()->Size() = 1);
+		refused := pipeline->Retrieve("");
+		Check("an empty question is refused", <>refused->IsOk() & refused->GetKindName()->Equals("CONFIG") & refused->GetMatches()->Size() = 0);
+		unasked := pipeline->Answer("");
+		Check("and so is Answer", <>unasked->IsOk() & unasked->GetKindName()->Equals("CONFIG") & unasked->GetText()->Size() = 0);
+		Check("a Nil question too", <>pipeline->Retrieve(Nil)->IsOk() & <>pipeline->Answer(Nil)->IsOk());
 	}
 
 	function : TestSaveLoad() ~ Nil {
@@ -265,14 +348,14 @@ class RagPipelineTest {
 		loaded := RagIndex->Load(path);
 		File->Delete(path);
 		Check("it loads", loaded <> Nil);
-		Check("a pipeline takes the loaded index", fresh->SetIndex(loaded));
+		Check("a pipeline takes the loaded index", fresh->SetIndex(loaded)->IsOk());
 
 		questions := ["What does the garbage collector collect?", "Which protocols does the net library speak?", "Which index finds the nearest vector to a query?", "What is the capital of Atlantis?"];
 		same := true;
 		each(i : questions) {
 			a := pipeline->Answer(questions[i]);
 			b := fresh->Answer(questions[i]);
-			if(a = Nil | b = Nil | <>a->GetText()->Equals(b->GetText()) | <>a->GetPrompt()->Equals(b->GetPrompt())) {
+			if(<>a->IsOk() | <>b->IsOk() | <>a->GetText()->Equals(b->GetText()) | <>a->GetPrompt()->Equals(b->GetPrompt())) {
 				same := false;
 			};
 		};
@@ -284,33 +367,222 @@ class RagPipelineTest {
 
 		# a loaded index of another dimension is refused by an embedder of known size
 		wrong := RagPipeline->New(RagHashEmbedder->New(64), RagStubGenerator->New());
-		Check("an index of another dimension is refused", <>wrong->SetIndex(loaded) & wrong->GetError()->Find("2048") > -1);
-		Check("a Nil index is refused", <>wrong->SetIndex(Nil));
+		mismatched := wrong->SetIndex(loaded);
+		Check("an index of another dimension is refused", <>mismatched->IsOk() & mismatched->GetKindName()->Equals("CONFIG") & mismatched->GetError()->Find("2048") > -1);
+		Check("a Nil index is refused", <>wrong->SetIndex(Nil)->IsOk());
+
+		# an embedder that can't say its length in advance is caught at the first call
+		unsized := RagPipeline->New(VowelEmbedder->New(), RagStubGenerator->New());
+		Check("an index is taken when the length is not known", unsized->SetIndex(loaded)->IsOk());
+		late := unsized->Answer("anything");
+		Check("and the mismatch fails the first call", <>late->IsOk() & late->GetKindName()->Equals("CONFIG") & late->GetError()->Find("2048") > -1);
+		grown := unsized->AddText("more", "some words");
+		Check("adding to it fails too and adds nothing", <>grown->IsOk() & grown->GetCount() = 0 & loaded->Size() = 6);
 	}
 
 	function : TestFailures() ~ Nil {
 		"-- failures are reported, not fatal"->PrintLine();
 		bad_embed := RagPipeline->New(FailingEmbedder->New(), RagStubGenerator->New());
-		Check("an embedder failure fails AddText with its reason", bad_embed->AddText("d", "some text") = -1 & bad_embed->GetError()->Find("no embedding service") > -1);
+		added := bad_embed->AddText("d", "some text");
+		Check("an embedder failure fails AddText with its reason", <>added->IsOk() & added->GetCount() = 0 & added->GetError()->Find("embedder: no embedding service") > -1);
+		Check("with its kind and attempts", added->GetKindName()->Equals("TRANSPORT") & added->GetAttempts() = 2);
 		Check("and nothing is indexed", bad_embed->GetIndex() = Nil);
 
 		bad_gen := RagPipeline->New(RagHashEmbedder->New(256), FailingGenerator->New());
 		bad_gen->AddText("d", "The sky is blue on a clear day.");
-		Check("a generator failure gives Nil with its reason", bad_gen->Answer("What colour is the sky?") = Nil & bad_gen->GetError()->Find("model offline") > -1);
+		offline := bad_gen->Answer("What colour is the sky?");
+		Check("a model failure is on the answer with its reason", <>offline->IsOk() & offline->GetError()->Find("generator: model offline") > -1);
+		Check("with its kind, status and attempts", offline->GetKindName()->Equals("HTTP") & offline->GetHttpStatus() = 503 & offline->GetAttempts() = 3);
+		Check("no text, but the sources, the prompt and the reply", offline->GetText()->Size() = 0 & offline->GetSources()->Size() = 1 & offline->GetPrompt()->Size() > 0 & offline->GetReply() <> Nil);
 
 		stub := RagStubGenerator->New();
 		stub->SetFail(true);
 		failing := RagPipeline->New(RagHashEmbedder->New(256), stub);
 		failing->AddText("d", "The sky is blue on a clear day.");
-		Check("the stub can be told to fail", failing->Answer("What colour is the sky?") = Nil & failing->GetError()->Find("generator") > -1);
+		told := failing->Answer("What colour is the sky?");
+		Check("the stub can be told to fail", <>told->IsOk() & told->GetError()->Find("generator") > -1);
 
 		p := RagPipeline->New(RagHashEmbedder->New(256), RagStubGenerator->New());
-		Check("a source is required", p->AddText("", "text") = -1 & p->AddText(Nil, "text") = -1);
+		Check("a source is required", <>p->AddText("", "text")->IsOk() & <>p->AddText(Nil, "text")->IsOk());
 		p->SetChunker(RagChunker->New(0, 0));
-		Check("an invalid chunker is reported", p->AddText("d", "text") = -1 & p->GetError()->Find("chunker") > -1);
-		Check("Nil chunks are refused", p->AddChunks(Nil) = -1);
+		chunked := p->AddText("d", "text");
+		Check("an invalid chunker is reported", <>chunked->IsOk() & chunked->GetError()->Find("chunker") > -1);
+		Check("Nil chunks are refused", <>p->AddChunks(Nil)->IsOk());
 		p->SetChunker(RagChunker->New(100, 0));
-		Check("an empty document adds no chunks", p->AddText("empty", "") = 0 & p->GetError()->Size() = 0);
+		empty := p->AddText("empty", "");
+		Check("an empty document adds no chunks", empty->IsOk() & empty->GetCount() = 0);
+		blank := Vector->New()<RagChunk>;
+		blank->AddBack(RagChunk->New("b#0", "b", 0, ""));
+		unwritten := p->AddChunks(blank);
+		Check("a chunk with no text is refused by the embedder", <>unwritten->IsOk() & unwritten->GetKindName()->Equals("CONFIG") & p->GetIndex() = Nil);
+
+		# a batch that fails part way adds nothing, also the batches before it
+		lengths := VowelEmbedder->New();
+		halfway := RagPipeline->New(lengths, RagStubGenerator->New());
+		halfway->SetBatchSize(1);
+		two := Vector->New()<RagChunk>;
+		two->AddBack(RagChunk->New("c#0", "c", 0, "aaa"));
+		halfway->AddChunks(two);
+		two->AddBack(RagChunk->New("c#1", "c", 0, "eee"));
+		lengths->SetShort();
+		lost := halfway->AddChunks(two);
+		Check("a lost vector is a protocol failure", <>lost->IsOk() & lost->GetKindName()->Equals("PROTOCOL") & lost->GetCount() = 0);
+		Check("so is the question's", halfway->Retrieve("aaa")->GetKindName()->Equals("PROTOCOL"));
+		Check("what was indexed before stays", halfway->GetIndex()->Size() = 1);
+	}
+
+	# whether the index is as it was: the two chunks of "d" with the old texts, and nothing else
+	function : Kept(pipeline : RagPipeline) ~ Bool {
+		index := pipeline->GetIndex();
+		if(index = Nil) {
+			return false;
+		};
+		if(index->Size() <> 2) {
+			return false;
+		};
+		first := index->GetChunk("d#0");
+		second := index->GetChunk("d#1");
+		return first <> Nil & second <> Nil & first->GetText()->Equals("aaa") & second->GetText()->Equals("eee");
+	}
+
+	function : Pair(first : String, second : String) ~ Vector<RagChunk> {
+		chunks := Vector->New()<RagChunk>;
+		chunks->AddBack(RagChunk->New("d#0", "d", 0, first));
+		chunks->AddBack(RagChunk->New("d#1", "d", 4, second));
+		return chunks;
+	}
+
+	# a document that is replaced keeps its old chunks when the new ones can't all be indexed
+	function : TestFailedUpdates() ~ Nil {
+		"-- an update that fails changes nothing"->PrintLine();
+		embedder := VowelEmbedder->New();
+		pipeline := RagPipeline->New(embedder, RagStubGenerator->New());
+		pipeline->SetBatchSize(1);
+		pipeline->SetChunker(RagChunker->New(5, 0, RagSplit->PARAGRAPH));
+		added := pipeline->AddText("d", "aaa\n\neee");
+		Check("the document is in", added->IsOk() & added->GetCount() = 2 & Kept(pipeline));
+
+		embedder->SetDown(0);
+		update := pipeline->AddText("d", "iii\n\nooo");
+		Check("a 503 is reported", <>update->IsOk() & update->GetKindName()->Equals("HTTP") & update->GetHttpStatus() = 503 & update->GetAttempts() = 3 & update->GetCount() = 0);
+		Check("and the old document stays", Kept(pipeline));
+		update := pipeline->AddChunks(Pair("iii", "ooo"));
+		Check("also for chunks of the same ids", <>update->IsOk() & update->GetCount() = 0 & Kept(pipeline));
+
+		embedder->SetDown(1);
+		update := pipeline->AddText("d", "iii\n\nooo");
+		Check("a second batch that fails leaves the old document whole", <>update->IsOk() & update->GetCount() = 0 & Kept(pipeline));
+		embedder->SetDown(1);
+		update := pipeline->AddChunks(Pair("iii", "ooo"));
+		Check("and the old chunks", <>update->IsOk() & update->GetCount() = 0 & Kept(pipeline));
+
+		embedder->SetUp();
+		embedder->SetHuge();
+		update := pipeline->AddText("d", "iii\n\nhuge");
+		Check("a vector the index refuses changes nothing either", <>update->IsOk() & update->GetKindName()->Equals("CONFIG") & update->GetError()->Find("index") > -1 & update->GetCount() = 0 & Kept(pipeline));
+		update := pipeline->AddChunks(Pair("iii", "huge"));
+		Check("nor for chunks", <>update->IsOk() & update->GetCount() = 0 & Kept(pipeline));
+		holed := Pair("iii", "ooo");
+		none : RagChunk;
+		holed->AddBack(none);
+		update := pipeline->AddChunks(holed);
+		Check("nor does a Nil among the chunks", <>update->IsOk() & update->GetKindName()->Equals("CONFIG") & Kept(pipeline));
+
+		update := pipeline->AddText("d", "iii");
+		Check("and an update that works replaces the document", update->IsOk() & update->GetCount() = 1 & pipeline->GetIndex()->Size() = 1 & pipeline->GetIndex()->GetChunk("d#0")->GetText()->Equals("iii"));
+	}
+
+	# whether a question of one vowel finds the chunk of that vowel, and no other
+	function : Finds(pipeline : RagPipeline, text : String) ~ Bool {
+		matches := pipeline->Retrieve(text)->GetMatches();
+		if(matches->Size() = 0) {
+			return false;
+		};
+		top := matches->Get(0);
+		return top->GetChunk()->GetText()->Equals(text) & top->GetScore() > 0.99;
+	}
+
+	# what is stored is what the embedder answered, even when it writes its next
+	# answer into the same array
+	function : TestReusedBuffer() ~ Nil {
+		"-- an embedder that writes every vector into one array"->PrintLine();
+		embedder := VowelEmbedder->New();
+		embedder->ReuseBuffer();
+		pipeline := RagPipeline->New(embedder, RagStubGenerator->New());
+		pipeline->SetBatchSize(1);
+		added := pipeline->AddText("a", "aaa");
+		update := pipeline->AddChunks(Pair("iii", "ooo"));
+		Check("both calls work", added->IsOk() & update->IsOk() & update->GetCount() = 2);
+		Check("one call a text: each chunk keeps its own vector", Finds(pipeline, "aaa") & Finds(pipeline, "iii") & Finds(pipeline, "ooo"));
+
+		pipeline->SetBatchSize(8);
+		update := pipeline->AddChunks(Pair("eee", "uuu"));
+		Check("and two texts a call", update->IsOk() & update->GetCount() = 2 & Finds(pipeline, "eee") & Finds(pipeline, "uuu"));
+	}
+
+	function : TestModelReplies() ~ Nil {
+		"-- replies that are not an answer"->PrintLine();
+		calls := Vector->New()<AiToolCall>;
+		calls->AddBack(AiToolCall->New("c1", "lookup", JsonElement->New(JsonElement->JsonType->OBJECT)));
+		script := ScriptedModel->New(Nil);
+		script->Add(AiReply->New("", calls, "tool_calls", 1, 1));
+		script->Add(AiReply->Failed(AiStatus->Kind->REFUSED, "the model refused"));
+		script->Add(AiReply->Say("Blue [1]."));
+		pipeline := RagPipeline->New(RagHashEmbedder->New(256), script);
+		pipeline->AddText("d", "The sky is blue on a clear day.");
+
+		tooled := pipeline->Answer("What colour is the sky?");
+		Check("a tool call is not an answer", <>tooled->IsOk() & tooled->GetKindName()->Equals("PROTOCOL") & tooled->GetError()->Find("tool") > -1);
+		refusal := pipeline->Answer("What colour is the sky?");
+		Check("a refusal keeps its kind", <>refusal->IsOk() & refusal->GetKindName()->Equals("REFUSED"));
+		blue := pipeline->Answer("What colour is the sky?");
+		Check("and the next answer is one", blue->IsOk() & blue->GetText()->Equals("Blue [1].") & blue->GetCitations()->Size() = 1);
+		Check("the model was sent the prompt as the user's message", script->GetLastConversation()->GetEntries()->Get(0)->GetText()->Equals(blue->GetPrompt()));
+
+		script->Add(AiReply->New("Blue [1], except at", Vector->New()<AiToolCall>, "length", 1, 1));
+		cut := pipeline->Answer("What colour is the sky?");
+		Check("a reply cut off at the output limit is not an answer", <>cut->IsOk() & cut->GetKindName()->Equals("PROTOCOL") & cut->GetError()->Find("cut off") > -1 & cut->GetText()->Size() = 0);
+		Check("what the model wrote stays on the reply", cut->GetReply() <> Nil & cut->GetReply()->GetText()->Equals("Blue [1], except at"));
+	}
+
+	function : TestRecordAndReplay() ~ Nil {
+		"-- a recorded run replays with no embedder or model of its own"->PrintLine();
+		log := AiLog->New();
+		recorded := Pipeline();
+		embedder := RagHashEmbedder->New(2048);
+		model := RagStubGenerator->New();
+		embedder->SetLog(log);
+		model->SetLog(log);
+		recorded := RagPipeline->New(embedder, model);
+		recorded->AddText("sky", "The sky is blue on a clear day.");
+		first := recorded->Answer("What colour is the sky?");
+		Check("the run is recorded", first->IsOk() & log->Size() = 3);
+
+		tape := log->ToString();
+		again_embedder := RagHashEmbedder->New(2048);
+		again_model := RagStubGenerator->New();
+		replay := AiLog->Parse(tape);
+		again_embedder->SetLog(replay);
+		again_model->SetLog(replay);
+		again := RagPipeline->New(again_embedder, again_model);
+		added := again->AddText("sky", "The sky is blue on a clear day.");
+		second := again->Answer("What colour is the sky?");
+		Check("the replay gives the same answer", added->IsOk() & second->IsOk() & second->GetText()->Equals(first->GetText()) & second->GetPrompt()->Equals(first->GetPrompt()));
+		Check("and the same score, so the same vectors", second->GetSources()->Get(0)->GetScore() = first->GetSources()->Get(0)->GetScore());
+		Check("without asking the stub", again_model->GetCalls() = 0);
+
+		changed_embedder := RagHashEmbedder->New(2048);
+		replay := AiLog->Parse(tape);
+		changed_embedder->SetLog(replay);
+		changed := RagPipeline->New(changed_embedder, RagStubGenerator->New());
+		refused := changed->AddText("sky", "The sky is grey.");
+		Check("another text does not get the recorded vectors", <>refused->IsOk() & refused->GetKindName()->Equals("CONFIG") & changed->GetIndex() = Nil);
+
+		smaller := RagHashEmbedder->New(64);
+		replay := AiLog->Parse(tape);
+		smaller->SetLog(replay);
+		resized := RagPipeline->New(smaller, RagStubGenerator->New());
+		Check("nor does an embedder with other settings", <>resized->AddText("sky", "The sky is blue on a clear day.")->IsOk());
 	}
 
 	function : TestUserClasses() ~ Nil {
@@ -326,7 +598,7 @@ class RagPipelineTest {
 			text += "abcdefghij";
 		};
 		added := pipeline->AddText("t", text);
-		Check("chunks are embedded in batches", added = 4 & embedder->GetCalls() = 2);
+		Check("chunks are embedded in batches", added->IsOk() & added->GetCount() = 4 & embedder->GetCalls() = 2);
 		Check("the index takes the dimension of the user's embedder", pipeline->GetIndex()->GetDimension() = 5);
 		pipeline->Answer("anything with vowels");
 		Check("a question costs one embedder call", embedder->GetCalls() = 3);

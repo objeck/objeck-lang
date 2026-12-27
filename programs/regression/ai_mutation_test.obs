@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,ai_api,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 300
 #~
 Every good reply of ai_bad_server_test, whole and streamed, with every JSON node of it changed in turn:

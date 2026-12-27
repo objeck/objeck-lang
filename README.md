@@ -566,10 +566,10 @@ Developer guide: [docs/AI.md](docs/AI.md). Where to get models: [docs/MODELS.md]
 | [Gemini](docs/libraries/gemini.md) | Ask Google's models questions, and work with images and files (needs an API key) | `gemini,net,net_server,json,misc,cipher` |
 | [Anthropic](docs/libraries/anthropic.md) | Talk to the Claude models (needs a paid API key); tested against a mock server, not the live API | `anthropic,net,json,cipher,misc` |
 | [Ollama](docs/libraries/ollama.md) | Run a chat model on your own computer, with no account or key | `ollama,net,json,cipher,misc` |
-| [Agent](docs/libraries/agent.md) | Let a model call your functions to get a job done, with limits and your approval | `agent,ai_api,json,net,cipher,misc` |
+| [Agent](docs/libraries/agent.md) | Let a model call your functions to get a job done, with limits and your approval | `agent,ai_api,llm_util,regex,json,net,cipher,misc` |
 | [MCP](docs/libraries/mcp.md) | Offer your functions to AI assistants such as Claude (Model Context Protocol) | `gen_collect,json,net,net_server,cipher,misc,mcp` |
-| [LLM utilities](docs/libraries/llm_util.md) | Fill in prompts and check that a model's answer has the shape you asked for | `llm_util,json,regex,gen_collect` |
-| [RAG kit](docs/libraries/rag.md) | Answer questions from your own documents and say where each answer came from | `rag,ml_vector,gen_collect` |
+| [LLM utilities](docs/libraries/llm_util.md) | Fill in prompts and check that a model's answer has the shape you asked for | `@ai_api` |
+| [RAG kit](docs/libraries/rag.md) | Answer questions from your own documents and say where each answer came from | `rag,ml_vector,@ai_api` |
 | [Actor](docs/libraries/actor.md) | Workers that send each other messages and are restarted if they fail | `gen_collect,concurrent,actor` |
 | [Telemetry](docs/libraries/telemetry.md) | Time your code and see how slow the slowest calls are | `telemetry,gen_collect,json` |
 | [Model downloads](docs/libraries/ai_hub.md) | Download a trained model from Hugging Face by name | `gen_collect,cipher,json,net,ai_hub` |

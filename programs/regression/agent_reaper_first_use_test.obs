@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,json,cipher,misc
 #~
 Two threads that use the reaper of abandoned workers for the first time at the same moment lose no
 worker (API.Agent), against a scripted fake model (no key, no network).

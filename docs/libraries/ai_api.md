@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | `use` | `API.AI` |
-| Compile with | `-lib ai_api,json,net,cipher,misc` |
+| Compile with | `-lib @ai_api`, which is `ai_api,llm_util,regex,json,net,cipher,misc` |
 | Needs | nothing for the examples; a key or a local server for real models ([below](#what-works-with-which-model)) |
 
 ## Example
@@ -59,7 +59,7 @@ class AskAModel {
 ```
 
 ```text
-$ obc -src ai_api.obs -lib ai_api,json,net,cipher,misc
+$ obc -src ai_api.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 $ obr ai_api.obe
 Paris.
 About two million people.
@@ -107,7 +107,7 @@ Every call returns a reply, never `Nil`. `IsOk()` says whether it worked; `GetEr
 | set them for every call of a model | `model->SetOptions(options)`; a request's own values win |
 | name a provider's option that has no setter | `options->Set("name", value)` |
 | let a model leave out options it can't send | `options->SetLenient(true)`; `reply->GetDropped()` names what was left out. A request's `SetLenient(false)` wins over a model's `true` |
-| ask for JSON of a given shape | `options->SetSchema("name", schema)` |
+| ask for JSON of a given shape | `options->SetSchema("name", schema)`, then `reply->GetJson()` ([below](#json-that-fits-a-schema)) |
 | send images and files | `conversation->AddUserParts(parts)` with `AiPart->Text`, `Image`, `ImageUrl`, `Audio`, `Document`, `DocumentUrl`, `FileRef` |
 | offer your own functions | `request->AddTool(AiToolSpec->New(name, description, schema))`; `SetStrict(true)` or `SetStrict(false)` on the tool says which, and then the model has to support `strict_tools` |
 | offer the provider's tools | `request->AddHostedTool(AiHostedTool->WebSearch())`, `CodeExecution()`, `UrlContext()`, `FileSearch(ids)`, `McpServer(name, url)` and others |
@@ -149,7 +149,7 @@ class ToolRound {
 ```
 
 ```text
-$ obc -src tools.obs -lib ai_api,json,net,cipher,misc
+$ obc -src tools.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 $ obr tools.obe
 asked for weather of Paris
 It is 18C in Paris.
@@ -163,7 +163,30 @@ An [agent](agent.md) does this loop for you, with limits and your approval.
 
 ## Embeddings
 
-An embedder turns texts into vectors: `Embed(texts)` returns `AiEmbeddings`, which reports errors as a reply does. No provider embedder is in this library yet (see [OpenAI](openai.md), [Gemini](gemini.md) and [Ollama](ollama.md) for theirs). One of your own derives from `AiEmbedder`, and then has the same checks and the same log:
+An embedder turns texts into vectors: `Embed(texts)` returns `AiEmbeddings`, which reports errors as a reply does. Keys, addresses (`SetEndpoint`), retries, masking and `SetLog` work as they do for a model. All the inputs of a call go in one request.
+
+| Embedder | Needs | Takes besides texts |
+|---|---|---|
+| `OpenAIEmbedder->New(model, Nil)`, also for compatible servers | `OPENAI_API_KEY` | `SetDimensions` |
+| `GeminiEmbedder->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | images, audio, documents and uploaded files; `SetDimensions`, `SetTask`, `SetTitle` |
+| `OllamaEmbedder->New(model)` | a local server | images and audio; `SetDimensions`, `SetTruncate` |
+
+```ruby
+embedder := OllamaEmbedder->New("nomic-embed-text");
+made := embedder->Embed(["the cat sat", "on the mat"]);
+if(made->IsOk()) {
+  made->GetVector(0)->Size()->PrintLine();
+}
+else {
+  made->GetError()->PrintLine();
+};
+```
+
+A provider's embedder does not know the length of its model's vectors before it is called: `GetDimension()` is 0 until a call that asked for no length (no `SetDimensions`) has answered, and says that length from then on. To size an index before indexing anything, embed one text first and take the result's `GetDimension()`.
+
+Anything else an `AiEmbedRequest` asks for fails as `UNSUPPORTED` and nothing is sent. `SetTask` and `SetTitle` are for searching: `QUERY` for what is searched for, `DOCUMENT` (with a title, if there is one) for what is searched.
+
+An embedder of your own derives from `AiEmbedder`, and then has the same checks and the same log:
 
 ```ruby
 use API.AI, Collection;
@@ -229,7 +252,7 @@ class Embed {
 ```
 
 ```text
-$ obc -src embed.obs -lib ai_api,json,net,cipher,misc
+$ obc -src embed.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 $ obr embed.obe
 2 vectors of 2 numbers
 replayed: 11 characters, 2 spaces
@@ -237,6 +260,49 @@ UNSUPPORTED: the lengths embedding model does not support task: nothing was sent
 ```
 
 An embedding call that asks for something the embedder does not take always fails; there is no leniency for it.
+
+## JSON that fits a schema
+
+`reply->GetJson()` reads a reply's text as JSON, and holds it to the schema of the request (`AiOptions->SetSchema`) in your program, whether or not the model was sent the schema. It gives `Nil`, with the reason in `GetJsonError()`, when the call failed, the reply was cut off at the output limit, the text is not exactly one JSON value, or the value does not fit:
+
+```ruby
+use API.AI, Data.JSON, Collection;
+
+class Typed {
+  function : Main(args : String[]) ~ Nil {
+    # stand-ins: a real embedder is OllamaEmbedder->New("nomic-embed-text") and so on
+    script : Vector<AiReply> := [AiReply->Say("{\"city\": \"Paris\"}"), AiReply->Say("{\"town\": \"Paris\"}")];
+    model := ScriptedModel->New(script);
+
+    fields := json {"city": {"type": "string"}};
+    schema := json {"type": "object", "required": ["city"], "properties": fields};
+    request := AiRequest->New("The capital of France, as JSON.");
+    request->GetOptions()->SetSchema("place", schema);
+
+    each(i : 2) {
+      reply := model->Generate(request);
+      value := reply->GetJson();
+      if(value <> Nil) {
+        value->ToString()->PrintLine();
+      }
+      else {
+        reply->GetJsonError()->PrintLine();
+      };
+    };
+  }
+}
+```
+
+```text
+$ obc -src typed.obs -lib @ai_api
+$ obr typed.obe
+{"city":"Paris"}
+the reply does not fit the schema: /city: the required property 'city' is missing
+```
+
+`NaN`, `Infinity` and `-Infinity` are read, as Python's `json.loads` reads them, although RFC 8259 has none of the three; `NaN` also passes `minimum` and `maximum`. Test the value where that matters. `StructuredCall` refuses all three.
+
+`GetJson` takes the reply as it is. To ask again with the errors, to find the JSON inside other text or to mend it, use `StructuredCall->New(model, schema)`, which works with every model ([LLM utilities](llm_util.md)).
 
 ## A model of your own
 
@@ -272,7 +338,8 @@ With `Parent()` the model takes nothing beyond the conversation and the tools. A
 | `AiChat` | keep one conversation going |
 | `AiToolSpec`, `AiHostedTool`, `AiToolCall` | describe tools and read the calls |
 | `AiStream` | read a reply in pieces |
-| `AiEmbedder`, `AiEmbedRequest`, `AiEmbeddings` | turn texts into vectors |
+| `OpenAIEmbedder`, `GeminiEmbedder`, `OllamaEmbedder`, `AiEmbedder`, `AiEmbedRequest`, `AiEmbeddings` | turn texts and media into vectors |
+| `StructuredCall`, `StructuredOutcome` | ask for JSON of a given shape, and again until it fits |
 | `AiEndpoint`, `AiLog`, `Redactor` | addresses and keys, record and replay, masking |
 
 ## More

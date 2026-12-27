@@ -23,8 +23,8 @@ Libraries come in four kinds:
 
   default     lang and gen_collect: the compiler always supplies them
   allowed     a program may use them (config.allowed_libs)
-  dependency  linked only because an allowed library needs them (config.dependency_libs,
-              today just `net`); referring to their bundles directly is refused
+  dependency  linked only because an allowed library needs them (config.dependency_libs:
+              `net` and `ai_api`); referring to their bundles directly is refused
   blocked     refused with an explanation (config.blocked_libs, or anything unlisted)
 """
 
@@ -152,15 +152,42 @@ class Analysis:
 
 # ---------------------------------------------------------------- detection
 
-# `use` opens a statement: at the start of a line or after `;` / `}`. That keeps
-# the word inside a string ("use Data.JSON;") from counting as an import.
-_USE_STMT = re.compile(r"(?:^|[;}])[ \t]*use\s+(?!class\b)(?:bundle\s+)?([\w.]+(?:\s*,\s*[\w.]+)*)\s*;", re.M)
-_BUNDLE_DECL = re.compile(r"(?<![\w.$])bundle\s+([\w.]+)\s*\{")
+_UNREAD_USE = ("the playground cannot read it. Separate the names with ',' as in "
+               "`use Data.JSON, Data.XML;`")
+
+# obc reads `use` statements with its parser (parser.cpp, ParseBundle), and so
+# does this: a statement is read whole, the way obc reads it, or the program is
+# refused. `use` is a reserved word, so wherever it stands outside a string or a
+# comment it starts a statement. The source is read with comments and literals
+# blanked, so that a string such as "use Data.JSON;" imports nothing.
+_ID = r"(?:[^\W\d]|@)[\w@$]*"
+_NAME = rf"{_ID}(?:\s*\.\s*{_ID})*"
+# a word as obc's scanner cuts it (a letter or '@', then letters, digits, '_' and
+# '@'), a number, or any other single character
+_TOKEN = re.compile(r"(?:[^\W\d_]|@)[\w@]*|\d\w*|\S")
+# obc's reserved words (scanner.cpp, LoadKeywords): none can be part of a name
+_KEYWORDS = frozenset((
+    "and not or xor virtual if else do while break continue use bundle native static public "
+    "private class record interface alias readonly implements function method select other "
+    "enum consts for each in reverse label return leaving Byte Int Parent from Float Char "
+    "Bool true false New Nil As TypeOf critical").split())
+_TYPE_WORDS = frozenset(("Byte", "Char", "Int", "Float", "Bool"))
+# what may follow the `use` statements: the end, another one, or a declaration
+_AFTER_USE = frozenset(("", "use", "bundle", "class", "record", "enum", "consts", "interface",
+                        "alias", "agent", "model"))
+# obc counts `bundle X {` as a `use X` for the whole file
+_BUNDLE_DECL = re.compile(rf"(?<![\w.$])bundle(?![\w$@])\s*({_NAME})\s*\{{")
 _WORD = re.compile(r"[A-Za-z_]\w*")
 
 
-# A dotted name such as Data.JSON.JsonParser or System.IO.Net.TCPSocket
+# A dotted name such as Data.JSON.JsonParser or System.IO.Net.TCPSocket, and the
+# same written with blanks around the '.'s, which is looked for outside literals
 _DOTTED = re.compile(r"(?<![\w.$])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
+_SPACED = re.compile(r"(?<![\w.$])[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)+")
+
+
+def _joined(name: str) -> str:
+    return re.sub(r"\s+", "", name)
 
 
 def _qualified_bundle(token: str) -> str | None:
@@ -175,33 +202,124 @@ def _qualified_bundle(token: str) -> str | None:
     return None
 
 
-def referenced_bundles(scanned: Scanned) -> tuple[dict[str, int], list[str]]:
-    """Bundles the source names (bundle -> first line) and `use` targets nobody provides."""
-    code = scanned.code
+def _is_name(word: str) -> bool:
+    return bool(word) and (word[0].isalpha() or word[0] == "@") and word not in _KEYWORDS
+
+
+def _use_statement(words: list[str], at: int) -> tuple[list[str], int] | None:
+    """Reads the statement that starts with the `use` at `words[at]`: the bundles
+    it imports and where it ends, or None when it is not one obc's parser reads.
+
+    `words` ends with "" entries, so looking a few words ahead needs no bounds."""
+    at += 1
+    if words[at] == "use":
+        return [], at  # nothing of its own; the next statement follows
+
+    def dotted(start: int) -> tuple[str, int] | None:
+        parts = [words[start]]
+        start += 1
+        while words[start] == ".":
+            if not _is_name(words[start + 1]):
+                return None
+            parts.append(words[start + 1])
+            start += 2
+        # names are separated by ','; a second name right after one is an error
+        return None if _is_name(words[start]) else (".".join(parts), start)
+
+    names: list[str] = []
+    if words[at] == "class":
+        # `use class` imports functions, not bundles: a qualified name in it is
+        # found like any other reference
+        at += 1
+        types = 0
+        while True:
+            if words[at] in _TYPE_WORDS:
+                at += 1
+            elif _is_name(words[at]):
+                read = dotted(at)
+                if read is None:
+                    return None
+                at = read[1]
+            elif words[at] == ",":
+                if not (words[at + 1] in _TYPE_WORDS or _is_name(words[at + 1])):
+                    return None
+                at += 1
+                continue
+            else:
+                break
+            types += 1
+        if not types:
+            return None
+    else:
+        if words[at] == "bundle":
+            at += 1
+        while _is_name(words[at]):
+            read = dotted(at)
+            if read is None:
+                return None
+            names.append(read[0])
+            at = read[1]
+            if words[at] == ",":
+                if words[at + 1] == ";":
+                    return None
+                at += 1
+        # obc lets a later `use bundle` name nothing; that is not worth reading
+        if not names:
+            return None
+
+    if words[at] == ";":
+        at += 1
+    return (names, at) if words[at] in _AFTER_USE else None
+
+
+def referenced_bundles(scanned: Scanned, bare: Scanned) -> tuple[dict[str, int], list[str], list[int]]:
+    """Bundles the source names (bundle -> first line), `use` targets nobody
+    provides, and the lines of `use` statements that could not be read.
+
+    `scanned` keeps the literals, `bare` has them blanked; offsets agree."""
     found: dict[str, int] = {}
-    declared = {m.group(1) for m in _BUNDLE_DECL.finditer(code)}
     unknown: list[str] = []
 
+    declared: set[str] = set()
+    for m in _BUNDLE_DECL.finditer(bare.code):
+        name = _joined(m.group(1))
+        declared.add(name)
+        if name in BUNDLE_PROVIDERS:
+            found.setdefault(name, bare.line_of(m.start(1)))
+
     use_spans: list[tuple[int, int]] = []
-    for m in _USE_STMT.finditer(code):
-        use_spans.append(m.span())
-        line = scanned.line_of(m.start(1))
-        for name in re.split(r"\s*,\s*", m.group(1)):
+    unread: list[int] = []
+    tokens = list(_TOKEN.finditer(bare.code))
+    words = [t.group(0) for t in tokens] + ["", "", ""]
+    for at, word in enumerate(words):
+        if word != "use":
+            continue
+        line = bare.line_of(tokens[at].start())
+        read = _use_statement(words, at)
+        if read is None:
+            unread.append(line)
+            continue
+        names, end = read
+        if names:
+            use_spans.append((tokens[at].start(), tokens[end - 1].end()))
+        for name in names:
             if name in BUNDLE_PROVIDERS:
                 found.setdefault(name, line)
             elif name not in declared and not any(d.startswith(name + ".") for d in declared):
                 if name not in unknown:
                     unknown.append(name)
 
-    # `Bundle.Class` anywhere: a fully qualified reference needs no `use` line
-    for m in _DOTTED.finditer(code):
-        if any(a <= m.start() < b for a, b in use_spans):
-            continue  # the names a `use` statement lists are imports, not qualified references
-        bundle = _qualified_bundle(m.group(0))
-        if bundle:
-            found.setdefault(bundle, scanned.line_of(m.start()))
+    # `Bundle.Class` anywhere: a fully qualified reference needs no `use` line.
+    # The kept literals are searched for the sake of "{$ ... }" interpolations
+    for pattern, view in ((_SPACED, bare), (_DOTTED, scanned)):
+        for m in pattern.finditer(view.code):
+            if any(a <= m.start() < b for a, b in use_spans):
+                continue  # the names a `use` statement lists are imports, not qualified references
+            bundle = _qualified_bundle(_joined(m.group(0)))
+            if bundle:
+                found.setdefault(bundle, view.line_of(m.start()))
 
-    return found, unknown
+    return found, unknown, unread
 
 
 def analyze(code: str, extra_libs: list[str] | None = None) -> Analysis:
@@ -212,8 +330,10 @@ def analyze(code: str, extra_libs: list[str] | None = None) -> Analysis:
     scanned = scan(code)
     result = Analysis()
     words = set(_WORD.findall(scanned.code))
-    bundles, result.unknown_bundles = referenced_bundles(scanned)
+    bundles, result.unknown_bundles, unread = referenced_bundles(scanned, scan(code, blank_literals=True))
     result.bundles = list(bundles)
+    for line in unread:
+        result.refusals.append(Refusal("This `use` statement", _UNREAD_USE, line))
 
     needed: list[str] = []
     for bundle, line in bundles.items():
@@ -289,7 +409,7 @@ LIB_INFO: dict[str, tuple[str, str]] = {
     "diags": ("Diagnostics", "Parse and analyze Objeck code"),
     "concurrent": ("Concurrency", "Tasks, semaphores and latches"),
     "actor": ("Actors", "Actors with mailboxes, links, monitors, supervisors and restart policies, on threads"),
-    "llm_util": ("LLM Utilities", "Prompt templates, token estimates, JSON Schema validation and structured-output retries for chat models; the model itself is not reachable from the sandbox"),
+    "llm_util": ("LLM Utilities", "Prompt templates, token estimates, JSON extraction and JSON Schema validation for chat models"),
 }
 
 

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: ai,agent,ai_api,net,cipher,misc
+# EXTRA_LIBS: ai,agent,ai_api,llm_util,regex,net,cipher,misc
 #~
 'model', 'sample', 'observe', 'infer', 'using', 'agent' and the settings of an agent are words only where the syntax
 puts them. Everywhere else, also in the file and the function that use the syntax, they are ordinary names: of a

@@ -96,7 +96,7 @@ cp core/lib/onnx/eq/libobjk_onnx.so $FD/lib/native
 # 2. compile the harness
 export OBJECK_LIB_PATH=$FD/lib LD_LIBRARY_PATH=$HOME/ortgpu-1.24.2/lib
 cd tools/research/faults
-$FD/bin/obc -src fault_agents.obs -lib agent,ai_api,net,json,cipher,misc -dest fa.obe
+$FD/bin/obc -src fault_agents.obs -lib agent,ai_api,llm_util,regex,net,json,cipher,misc -dest fa.obe
 $FD/bin/obc -src fault_infer.obs  -lib models,onnx,opencv,cipher,json -dest fi.obe
 gcc -shared -fPIC -O2 -o clockshim.so clockshim.c -ldl
 python3 -m venv ~/faultvenv && ~/faultvenv/bin/pip install onnxruntime numpy

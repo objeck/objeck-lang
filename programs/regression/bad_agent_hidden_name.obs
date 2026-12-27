@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,cipher,misc
 # EXPECT_COMPILE_ERROR: Undefined variable: 'agent$i'
 # EXPECT_ERROR_COUNT: 2
 #~

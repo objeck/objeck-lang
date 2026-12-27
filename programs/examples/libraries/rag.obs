@@ -1,5 +1,5 @@
 #~
-# compile: obc -src rag.obs -lib rag,ml_vector,gen_collect
+# compile: obc -src rag.obs -lib rag,ml_vector,@ai_api
 # run:     obr rag.obe
 # needs:   nothing; a hashing embedder and a stub generator stand in for models
 ~#
@@ -8,8 +8,8 @@ use System.ML.Rag;
 
 class AskDocs {
   function : Main(args : String[]) ~ Nil {
-    # 512 hash buckets match shared words, not meaning; swap in the adapters
-    # from the rag_adapters library to use real models
+    # 512 hash buckets match shared words, not meaning; any AiEmbedder and
+    # AiModel of API.AI take the place of these two
     pipeline := RagPipeline->New(RagHashEmbedder->New(512), RagStubGenerator->New());
     pipeline->SetTopK(2);
     pipeline->SetMinScore(0.1);
@@ -24,8 +24,8 @@ class AskDocs {
   function : Ask(pipeline : RagPipeline, question : String) ~ Nil {
     "Q: {$question}"->PrintLine();
     answer := pipeline->Answer(question);
-    if(answer = Nil) {
-      "no answer: {$(pipeline->GetError())}"->PrintLine();
+    if(<>answer->IsOk()) {
+      "no answer: {$(answer->GetError())}"->PrintLine();
       return;
     };
     "A: {$(answer->GetText())}"->PrintLine();

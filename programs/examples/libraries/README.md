@@ -48,11 +48,11 @@ Run them from this folder. The first lines of each file say how to compile and r
 | [`gemini.obs`](gemini.obs) | Ask a Gemini model. | `gemini,net,net_server,json,misc,cipher` | API key to send | [gemini](../../../docs/libraries/gemini.md) |
 | [`anthropic.obs`](anthropic.obs) | Ask a Claude model. | `anthropic,net,json,cipher,misc` | API key to send | [anthropic](../../../docs/libraries/anthropic.md) |
 | [`ollama.obs`](ollama.obs) | Ask a model running on your machine. | `ollama,net,json,cipher,misc` | an Ollama server | [ollama](../../../docs/libraries/ollama.md) |
-| [`ai_api.obs`](ai_api.obs) | Ask any chat model the same way: options, chat and streaming. | `ai_api,json,net,cipher,misc` | nothing | [ai_api](../../../docs/libraries/ai_api.md) |
-| [`llm_util.obs`](llm_util.obs) | Helpers around any model: budgets, retries, checked output. | `llm_util,json,regex,gen_collect` | nothing | [llm_util](../../../docs/libraries/llm_util.md) |
-| [`agent.obs`](agent.obs) | A model that calls your functions as tools. | `agent,ai_api,json,net,cipher,misc` | nothing | [agent](../../../docs/libraries/agent.md) |
+| [`ai_api.obs`](ai_api.obs) | Ask any chat model the same way: options, chat and streaming. | `ai_api,llm_util,regex,json,net,cipher,misc` | nothing | [ai_api](../../../docs/libraries/ai_api.md) |
+| [`llm_util.obs`](llm_util.obs) | Helpers around any model: budgets, retries, checked output. | `@ai_api` | nothing | [llm_util](../../../docs/libraries/llm_util.md) |
+| [`agent.obs`](agent.obs) | A model that calls your functions as tools. | `agent,ai_api,llm_util,regex,json,net,cipher,misc` | nothing | [agent](../../../docs/libraries/agent.md) |
 | [`mcp.obs`](mcp.obs) | Offer tools over the Model Context Protocol, and call them. | `gen_collect,json,net,net_server,cipher,misc,mcp` | nothing | [mcp](../../../docs/libraries/mcp.md) |
-| [`rag.obs`](rag.obs) | Answer questions from your own documents. | `rag,ml_vector,gen_collect` | nothing | [rag](../../../docs/libraries/rag.md) |
+| [`rag.obs`](rag.obs) | Answer questions from your own documents. | `rag,ml_vector,@ai_api` | nothing | [rag](../../../docs/libraries/rag.md) |
 | [`probabilistic.obs`](probabilistic.obs) | Sample from a probabilistic program. | `ai,gen_collect` | nothing | [probabilistic](../../../docs/libraries/probabilistic.md) |
 | [`nlp.obs`](nlp.obs) | Tokenize and analyze text. | `nlp` | nothing | [nlp](../../../docs/libraries/nlp.md) |
 | [`inference.obs`](inference.obs) | Call a model server. | `models,net,json,cipher,gen_collect,inference` | a model server | [inference](../../../docs/libraries/inference.md) |

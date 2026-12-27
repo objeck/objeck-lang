@@ -111,7 +111,8 @@ only through `HttpsClient`, which sends nothing for `http://`
 ### Shape
 
 ```
-API.AI (library ai_api, alias -lib @ai_api; links gen_collect, json, net, cipher, misc)
+API.AI (library ai_api, alias -lib @ai_api; links gen_collect, json, net, cipher, misc,
+        llm_util, regex)
   AiModel        base class: Generate, Stream, BuildBody, SetLog
     AnthropicModel, OpenAIModel, OpenAIChatModel, GeminiModel,
     GeminiInteractionModel, OllamaModel, ScriptedModel
@@ -190,7 +191,9 @@ value := model->Generate(request)->GetJson();   # Nil unless it fits the schema
 `Stream` never returns `Nil`. `AgentTool` derives from `AiToolSpec`; running,
 timeouts and approval stay in `API.Agent`. A schema uses the provider's native
 mechanism and is validated locally either way; `StructuredCall` takes an
-`AiModel` and keeps the retry-with-feedback loop.
+`AiModel` and keeps the retry-with-feedback loop. Both need the schema validator,
+which is in `llm_util`, so `ai_api` links `llm_util` and `regex` and
+`StructuredCall` is in `API.AI` (stage D4; `llm_util` itself links no client).
 
 ### Embeddings and retrieval
 

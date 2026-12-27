@@ -1,4 +1,4 @@
-# EXTRA_LIBS: rag,ml_vector
+# EXTRA_LIBS: rag,ml_vector,ai_api,llm_util,regex,net,cipher,misc
 #~
 The RAG kit's chunker (System.ML.Rag.RagChunker): windows by size with overlap, whole
 paragraphs and whole sentences packed to a size, and the edges of each: an empty text, a text

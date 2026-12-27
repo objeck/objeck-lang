@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,json,cipher,misc
 #~
 An AgentScope reaches the worker thread of a bounded tool or model call (API.Agent), against scripted fake
 models (no key, no network).

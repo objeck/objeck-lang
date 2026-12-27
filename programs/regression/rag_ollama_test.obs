@@ -1,0 +1,237 @@
+# EXTRA_LIBS: rag,ml_vector,ai_api,llm_util,regex,net,net_server,web_server,cipher,misc
+#~
+A RagPipeline over Ollama (OllamaEmbedder, OllamaModel) against a fake Ollama server on
+loopback: no model, no key, no network beyond 127.0.0.1.
+
+The server answers POST /api/embed with the vectors RagHashEmbedder computes for the inputs
+and POST /api/chat with what RagStubGenerator makes of the last message, so the pipeline
+through the server can be compared with the same classes run locally and must answer exactly
+as they do. It answers an {"error": ...} body with a 404 for the model name "missing", to
+check that the reason reaches the result, and the run is recorded and replayed.
+~#
+use System.ML.Rag;
+use API.AI;
+use Data.JSON;
+use Collection;
+use Web.HTTP.Server;
+
+class FakeOllama from HttpRequestHandler {
+	New() { Parent(); }
+
+	method : ProcessGet(request : Request, response : Response) ~ Bool {
+		response->SetCodeContent(404, "not found");
+		return false;
+	}
+
+	method : ProcessPost(request : Request, response : Response) ~ Bool {
+		body := request->GetContent();
+		json : JsonElement;
+		if(body <> Nil) {
+			json := JsonParser->TextToElement(body);
+		};
+
+		if(json = Nil | <>json->Has("model")) {
+			response->SetCodeContent(400, "{\"error\":\"bad request\"}");
+			return false;
+		};
+
+		if(json->Get("model")->GetString()->Equals("missing")) {
+			response->SetCodeContent(404, "{\"error\":\"model 'missing' not found\"}");
+			return false;
+		};
+
+		path := request->GetPath();
+		if(path->Equals("/api/embed")) {
+			inputs := json->Get("input");
+			texts := Vector->New()<String>;
+			if(inputs->GetType() = JsonElement->JsonType->ARRAY) {
+				each(i : inputs->Size()) {
+					texts->AddBack(inputs->Get(i)->GetString());
+				};
+			}
+			else {
+				texts->AddBack(inputs->GetString());
+			};
+
+			list := String->New[texts->Size()];
+			each(i : texts) {
+				list[i] := texts->Get(i);
+			};
+
+			made := RagHashEmbedder->New(64)->Embed(list);
+			out := "{\"model\":\"fake\",\"embeddings\":[";
+			each(i : list) {
+				if(i > 0) {
+					out += ",";
+				};
+				out += "[";
+				vector := made->GetVector(i);
+				each(j : 64) {
+					if(j > 0) {
+						out += ",";
+					};
+					out += vector[j]->ToString();
+				};
+				out += "]";
+			};
+			out += "]}";
+			response->SetCodeContent(200, out);
+			return false;
+		}
+		else if(path->Equals("/api/chat")) {
+			messages := json->Get("messages");
+			prompt := messages->Get(messages->Size() - 1)->Get("content")->GetString();
+			reply := RagStubGenerator->New()->Generate(prompt)->GetText();
+			message := JsonElement->New(JsonElement->JsonType->OBJECT);
+			message->Insert("role", "assistant");
+			message->Insert("content", reply);
+			doc := JsonElement->New(JsonElement->JsonType->OBJECT);
+			doc->Insert("model", "fake");
+			doc->Insert("message", message);
+			doc->Insert("done", JsonElement->New(JsonElement->JsonType->TRUE));
+			doc->Insert("done_reason", "stop");
+			response->SetCodeContent(200, doc->ToString());
+			return false;
+		};
+
+		response->SetCodeContent(404, "{\"error\":\"unknown path\"}");
+		return false;
+	}
+}
+
+class RagOllamaTest {
+	@failures : static : Int;
+	@port : static : Int;
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  [PASS] {$name}"->PrintLine();
+		}
+		else {
+			"  [FAIL] {$name}"->PrintLine();
+			@failures += 1;
+		};
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		@failures := 0;
+
+		server := System.Concurrency.Thread->New() {
+			New() { Parent(); }
+			method : public : Run(arg : System.Base) ~ Nil {
+				WebServer->Serve(FakeOllama->New()->GetClass(), 0, false);
+			}
+		};
+		server->Execute(Nil);
+
+		waited := 0;
+		while(WebServer->GetBoundPort() = 0 & waited < 10000) {
+			System.Concurrency.Thread->Sleep(25);
+			waited += 25;
+		};
+		@port := WebServer->GetBoundPort();
+		if(@port = 0) {
+			"  [FAIL] the fake server never listened"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		TestPipeline();
+		TestFailures();
+
+		if(@failures > 0) {
+			"FAIL: {$@failures} check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS"->PrintLine();
+		# the server thread blocks in accept; end the process
+		Runtime->Exit(0);
+	}
+
+	function : Embedder(model : String, url : String) ~ OllamaEmbedder {
+		embedder := OllamaEmbedder->New(model);
+		embedder->SetEndpoint(AiEndpoint->New(url));
+		return embedder;
+	}
+
+	function : Model(model : String, url : String) ~ OllamaModel {
+		chat := OllamaModel->New(model);
+		chat->SetEndpoint(AiEndpoint->New(url));
+		return chat;
+	}
+
+	function : Url() ~ String {
+		return "http://127.0.0.1:{$@port}";
+	}
+
+	function : Docs(pipeline : RagPipeline) ~ Nil {
+		pipeline->AddText("vm.txt", "The virtual machine runs bytecode with a just-in-time compiler.\n\nIts garbage collector is generational and collects short-lived objects cheaply.");
+		pipeline->AddText("net.txt", "The net library speaks HTTP and TLS. A server answers requests on a port.\n\nSockets can be opened for TCP and UDP traffic.");
+	}
+
+	function : TestPipeline() ~ Nil {
+		"-- a pipeline through the server"->PrintLine();
+		log := AiLog->New();
+		embedder := Embedder("fake-embed", Url());
+		model := Model("fake-gen", Url());
+		embedder->SetLog(log);
+		model->SetLog(log);
+		remote := RagPipeline->New(embedder, model);
+		remote->SetChunker(RagChunker->New(100, 10, RagSplit->PARAGRAPH));
+		remote->SetTopK(2);
+		local := RagPipeline->New(RagHashEmbedder->New(64), RagStubGenerator->New());
+		local->SetChunker(RagChunker->New(100, 10, RagSplit->PARAGRAPH));
+		local->SetTopK(2);
+
+		added := remote->AddText("vm.txt", "The virtual machine runs bytecode with a just-in-time compiler.\n\nIts garbage collector is generational and collects short-lived objects cheaply.");
+		Check("the documents are added through the server", added->IsOk() & added->GetCount() = 2);
+		Docs(local);
+		remote->AddText("net.txt", "The net library speaks HTTP and TLS. A server answers requests on a port.\n\nSockets can be opened for TCP and UDP traffic.");
+
+		questions := ["What does the garbage collector collect?", "Which protocols does the net library speak?"];
+		answers := Vector->New()<RagAnswer>;
+		each(i : questions) {
+			a := remote->Answer(questions[i]);
+			b := local->Answer(questions[i]);
+			answers->AddBack(a);
+			Check("the remote pipeline answers like the local one: {$questions[i]}", a->IsOk() & b->IsOk() & a->GetText()->Equals(b->GetText()) & a->GetPrompt()->Equals(b->GetPrompt()));
+		};
+
+		answer := answers->Get(0);
+		Check("the answer is grounded and cited", answer->GetText()->Find("short-lived objects") > -1 & answer->GetCitations()->Size() = 1);
+
+		# the same run again from the log, with the server's address but nothing sent to it
+		tape := AiLog->Parse(log->ToString());
+		embedder := Embedder("fake-embed", Url());
+		model := Model("fake-gen", Url());
+		embedder->SetLog(tape);
+		model->SetLog(tape);
+		replayed := RagPipeline->New(embedder, model);
+		replayed->SetChunker(RagChunker->New(100, 10, RagSplit->PARAGRAPH));
+		replayed->SetTopK(2);
+		replayed->AddText("vm.txt", "The virtual machine runs bytecode with a just-in-time compiler.\n\nIts garbage collector is generational and collects short-lived objects cheaply.");
+		replayed->AddText("net.txt", "The net library speaks HTTP and TLS. A server answers requests on a port.\n\nSockets can be opened for TCP and UDP traffic.");
+		same := true;
+		each(i : questions) {
+			a := replayed->Answer(questions[i]);
+			same := same & a->IsOk() & a->GetText()->Equals(answers->Get(i)->GetText()) & a->GetSources()->Get(0)->GetScore() = answers->Get(i)->GetSources()->Get(0)->GetScore();
+		};
+		Check("the run replays", same);
+	}
+
+	function : TestFailures() ~ Nil {
+		"-- what fails says so"->PrintLine();
+		text := "Objeck is a language.";
+		unknown := RagPipeline->New(Embedder("missing", Url()), Model("fake-gen", Url()));
+		added := unknown->AddText("d", text);
+		Check("an unknown embedding model, with the server's reason", <>added->IsOk() & added->GetKindName()->Equals("HTTP") & added->GetHttpStatus() = 404 & added->GetError()->Find("not found") > -1);
+
+		mute := RagPipeline->New(RagHashEmbedder->New(64), Model("missing", Url()));
+		mute->AddText("d", text);
+		answer := mute->Answer("What is Objeck?");
+		Check("an unknown chat model too", <>answer->IsOk() & answer->GetHttpStatus() = 404 & answer->GetError()->Find("generator") > -1 & answer->GetError()->Find("not found") > -1);
+
+		down := RagPipeline->New(Embedder("fake-embed", "http://127.0.0.1:1"), Model("fake-gen", "http://127.0.0.1:1"));
+		lost := down->AddText("d", text);
+		Check("a server that is not there is a failure, not a crash", <>lost->IsOk() & lost->GetKindName()->Equals("TRANSPORT") & lost->GetError()->Find("embedder") > -1);
+	}
+}

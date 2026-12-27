@@ -134,7 +134,7 @@ A `ChildSpec` is an id, a `BehaviorFactory` (a **new** behavior at every start, 
 
 ### Agents as actors
 
-The library `actor_agents` (`-lib gen_collect,concurrent,actor,actor_agents,agent,ai_api,net,json,cipher,misc`) wraps `API.Agent->Run` as an actor, using only agent's public API. An `AgentBuilder` makes a fresh `Agent` (backend, tools, limits) for each start, so a supervisor restart starts a new conversation. `AgentActorFactory->New(builder, fail_on_error)` is the child factory.
+The library `actor_agents` (`-lib gen_collect,concurrent,actor,actor_agents,agent,ai_api,llm_util,regex,net,json,cipher,misc`) wraps `API.Agent->Run` as an actor, using only agent's public API. An `AgentBuilder` makes a fresh `Agent` (backend, tools, limits) for each start, so a supervisor restart starts a new conversation. `AgentActorFactory->New(builder, fail_on_error)` is the child factory.
 
 * A prompt is a `String` payload. A `Call` returns the `AgentResult` as its value; a `String` sent with `Send(prompt, sender, timeout)` is answered to the sender's mailbox as a data `Mail` whose payload is the result. Tools are the `Agent`'s own: build the `Agent` with a `ToolRegistry` in the `AgentBuilder`.
 * The conversation carries over between prompts until the actor restarts.

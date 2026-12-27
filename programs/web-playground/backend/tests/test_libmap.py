@@ -271,3 +271,126 @@ def test_no_hint_for_a_class_the_user_just_made_up():
 
 def test_every_indexed_bundle_has_a_provider():
     assert all(BUNDLE_PROVIDERS[b] for b in BUNDLE_PROVIDERS)
+
+
+# ------------------------------------------------- every way to write an import
+
+# Each head is accepted by obc (the ';' is optional, a comment may stand anywhere
+# between two words, '//' and '/* */' are comments too, and '#~' may be closed by
+# '*/'), so each has to be seen. {a}.{b} is the bundle's name.
+IMPORT_FORMS = [
+    ("plain", "use {a}.{b};\n"),
+    ("no semicolon", "use {a}.{b}\n"),
+    ("no semicolon, same line", "use {a}.{b} "),
+    ("second use on one line", "use Data.JSON use {a}.{b}\n"),
+    ("list", "use Data.JSON, {a}.{b}\n"),
+    ("list over lines", "use Data.JSON,\n\t{a}.{b}\n"),
+    ("comment in a list", "use Data.JSON,\n# between\n{a}.{b};\n"),
+    ("block comment", "use /* c */ {a}.{b};\n"),
+    ("line comment", "use // c\n {a}.{b}\n"),
+    ("hash block comment", "use #~ c ~# {a}.{b}\n"),
+    ("mixed block comment", "use #* c */ {a}.{b}\n"),
+    ("empty comment", "use/**/{a}.{b}\n"),
+    ("quote in a slash block", '/* " */ use {a}.{b}\n'),
+    ("quote in a slash line", '// say "hi\nuse {a}.{b}\n'),
+    ("block closed the other way", "#~ c */ use {a}.{b}\n"),
+    ("space around the dot", "use {a} . {b}\n"),
+    ("name over lines", "use {a}.\n{b}\n"),
+    ("comment in a name", "use {a}./*c*/{b}\n"),
+    ("use bundle", "use bundle {a}.{b}\n"),
+    ("zero width space beside a blank", "use \u200b{a}.{b}\n"),
+    ("after another file's worth of lines", "use Collection\nuse Data.JSON;\nuse Data.XML\n\nuse {a}.{b}\n"),
+    # a 'use' with nothing of its own is followed by the next one
+    ("use written twice", "use use {a}.{b};\n"),
+    ("list ended by another use", "use Data.JSON,\nuse {a}.{b};\n"),
+    ("use class before", "use class Int use {a}.{b};\n"),
+]
+
+MAIN = "class A {{ function : F() ~ Nil {{ }} }}\n"
+
+
+@pytest.mark.parametrize("bundle", ["Web.HTTP", "API.AI"])  # net, ai_api
+@pytest.mark.parametrize("head", [head for _, head in IMPORT_FORMS], ids=[name for name, _ in IMPORT_FORMS])
+def test_every_form_of_use_is_seen(head, bundle):
+    a, b = bundle.split(".")
+    message = refusal_of(head.format(a=a, b=b) + MAIN.format())
+    assert f"{bundle} isn't available" in message
+
+
+# A statement is read whole, as obc's parser reads it, or the program is refused:
+# nothing is made of the part of one that happens to look familiar
+UNREADABLE_USES = [
+    "use Data.JSON {a}.{b};\n",
+    "use Data.JSON\n{a}.{b}\n",
+    "use Data.JSON Data.XML;\n",
+    "use {a}.{b}, ;\n",
+    "use {a}.{b},,Data.JSON;\n",
+    "use ,{a}.{b};\n",
+    "use {a}.{b};;\n",
+    "use Data.JSON ? {a}.{b};\n",
+    "use Data.JSON.;\n",
+    "use Data.if;\n",
+    "use ;\n",
+    "use bundle;\n",
+    "use Data.JSON; use bundle\nuse {a}.{b};\n",  # obc takes this one
+    "use class;\n",
+    "use class Int,;\n",
+    "use class {a}.{b}.One {a}.{b}.Two;\n",
+]
+
+
+@pytest.mark.parametrize("head", UNREADABLE_USES)
+def test_a_use_statement_that_cannot_be_read_whole_is_refused(head):
+    message = refusal_of(head.format(a="Web", b="HTTP") + MAIN.format())
+    assert "This `use` statement isn't available" in message, message
+
+
+@pytest.mark.parametrize("follower", [
+    "",
+    "class A {}",
+    "## about A\nclass A {}",
+    "enum E { One }",
+    "consts C { One := 1 }",
+    "interface I {}",
+    "alias L { F : () ~ Nil }",
+    "record R { n : Int; }",
+    "bundle B { class A {} }",
+])
+def test_whatever_obc_lets_follow_a_use_statement_is_let_through(follower):
+    for head in ("use Data.JSON;\n", "use Data.JSON\n", "use class Int, Float;\n", "use class System.IO.Console\n"):
+        whats = [r.what for r in analyze(head + follower).refusals]
+        assert "This `use` statement" not in whats, (head, follower)
+
+
+# 'agent' and 'model' are ordinary names to obc except where they start a
+# declaration, so the statement before one has to end with ';'
+@pytest.mark.parametrize("follower", ["agent A {}", "model M(t : String) ~ String {}"])
+def test_an_agent_or_a_model_follows_a_use_statement_that_ends(follower):
+    ended = [r.what for r in analyze("use Data.JSON;\n" + follower).refusals]
+    assert "This `use` statement" not in ended
+    open_ended = [r.what for r in analyze("use Data.JSON\n" + follower).refusals]
+    assert "This `use` statement" in open_ended
+
+
+@pytest.mark.parametrize("bundle,member", [("Web.HTTP", "Url"), ("API.AI", "AiEndpoint")])
+def test_a_qualified_name_written_with_spaces_is_seen(bundle, member):
+    spaced = bundle.replace(".", " . ") + " /* c */ . " + member
+    assert f"{bundle} isn't available" in refusal_of(f"class A {{ function : F() ~ Nil {{ x : {spaced}; }} }}")
+
+
+@pytest.mark.parametrize("bundle", ["Web.HTTP", "API.AI"])
+def test_declaring_a_bundle_imports_it(bundle):
+    # obc counts 'bundle X {' as a 'use X' for everything in the file
+    assert f"{bundle} isn't available" in refusal_of(f"bundle {bundle} {{ class Other {{ }} }}\n")
+
+
+@pytest.mark.parametrize("code", [
+    "/* use Web.HTTP\n use API.AI */\nclass A {}",
+    "// use Web.HTTP\nclass A {}",
+    "#* use API.AI ~#\nclass A {}",
+    'class A { function : F() ~ Nil { "use Web.HTTP, then use API.AI"->PrintLine(); } }',
+    "class A { function : F() ~ Nil { q := '\\u0022'; \"use Web.HTTP\"->PrintLine(); } }",
+])
+def test_use_in_a_comment_or_a_string_is_no_import(code):
+    result = plan(code)
+    assert result.ok and result.libs == [], result.error

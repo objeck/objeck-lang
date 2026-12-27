@@ -1,5 +1,5 @@
 #~
-# compile: obc -src agent_decl_48.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent
+# compile: obc -src agent_decl_48.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent
 # run:     obr agent_decl_48.obe
 #
 # An agent is a model, its instructions, the tools it may use and the limits

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,ai_api,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 300
 #~
 One table of hostile server replies (an error after a success, a repeated JSON member, a reply that echoes

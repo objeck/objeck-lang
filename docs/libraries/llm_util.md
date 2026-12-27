@@ -6,8 +6,8 @@ Get dependable data out of a language model: fill prompt templates, check a repl
 
 | | |
 |---|---|
-| `use` | `API.LlmUtil` |
-| Compile with | `-lib llm_util,json,regex,gen_collect` |
+| `use` | `API.LlmUtil`; `API.AI` for `StructuredCall` and the models |
+| Compile with | `-lib @ai_api`; `-lib llm_util,json,regex,gen_collect` when no model is called |
 | Needs | nothing; a model only if you call one |
 
 ## Example
@@ -16,29 +16,9 @@ Extract a person from a sentence. The model here is a stand-in that gets the typ
 
 ```ruby
 use API.LlmUtil;
+use API.AI;
 use Data.JSON;
 use Collection;
-
-# anything with Complete(turns) and GetError() is a model
-class CannedModel implements ChatFn {
-  @replies : Vector<String>;
-  @next : Int;
-
-  New(replies : Vector<String>) {
-    @replies := replies;
-  }
-
-  # hand out the replies in order, one per call
-  method : public : Complete(turns : Vector<PromptTurn>) ~ String {
-    reply := @replies->Get(@next);
-    @next += 1;
-    return reply;
-  }
-
-  method : public : GetError() ~ String {
-    return Nil;
-  }
-}
 
 class Extract {
   function : Main(args : String[]) ~ Nil {
@@ -52,12 +32,12 @@ class Extract {
     template->Render(vars)->PrintLine();
 
     # the first canned reply has a string where a number belongs
-    replies := Vector->New()<String>;
-    replies->AddBack("{\"name\": \"Ada\", \"age\": \"36\"}");
-    replies->AddBack("{\"name\": \"Ada\", \"age\": 36}");
+    replies := Vector->New()<AiReply>;
+    replies->AddBack(AiReply->Say("{\"name\": \"Ada\", \"age\": \"36\"}"));
+    replies->AddBack(AiReply->Say("{\"name\": \"Ada\", \"age\": 36}"));
 
     # StructuredCall checks the reply and asks again, quoting the errors
-    outcome := StructuredCall->New(CannedModel->New(replies), schema)->Ask(template, vars);
+    outcome := StructuredCall->New(ScriptedModel->New(replies), schema)->Ask(template, vars);
     "ok: {$(outcome->IsOk())}, attempts: {$(outcome->GetAttempts())}"->PrintLine();
     outcome->GetValue()->ToString()->PrintLine();
 
@@ -69,7 +49,7 @@ class Extract {
 ```
 
 ```text
-$ obc -src llm_util.obs -lib llm_util,json,regex,gen_collect
+$ obc -src llm_util.obs -lib @ai_api
 $ obr llm_util.obe
 Extract the person from: Ada Lovelace was 36 when she wrote it.
 ok: true, attempts: 2
@@ -82,8 +62,8 @@ The first reply had `"36"` as a string, so it was rejected and the model was ask
 How it works:
 
 - `PromptTemplate` fills `{{holes}}` from `PromptVars`.
-- `StructuredCall` sends the prompt to any `ChatFn`, validates the reply, and on a mismatch sends the exact errors back and retries.
-- A `ChatFn` is any class with `Complete` and `GetError`, so a real client and a test double are interchangeable.
+- `StructuredCall` (in `API.AI`) asks any `AiModel`, validates the reply, and on a mismatch sends the exact errors back and retries.
+- `ScriptedModel` is an `AiModel` with fixed replies, so a real model and a test double are interchangeable.
 
 ## Check and repair a reply you already have
 
@@ -126,55 +106,41 @@ The parser dug the object out of the chatter and fixed the quotes and the comma;
 
 ## Ask a real model
 
-Wrap any client in a `ChatFn`. This one uses a local [Ollama](ollama.md) model:
+Pass any model of [`API.AI`](ai_api.md). This one is a local [Ollama](ollama.md) model:
 
 ```ruby
-use API.LlmUtil, API.Ollama, Data.JSON, Collection;
-
-# a ChatFn backed by a local model
-class LocalModel implements ChatFn {
-  New() {
-  }
-
-  method : public : Complete(turns : Vector<PromptTurn>) ~ String {
-    # join the turns into one prompt; a Nil return means the call failed
-    prompt := "";
-    each(i : turns) {
-      prompt += turns->Get(i)->GetText();
-      prompt += "\n";
-    };
-    return Completion->Generate("llama3.2", prompt);
-  }
-
-  method : public : GetError() ~ String {
-    return EndPoint->GetLastError();
-  }
-}
+use API.LlmUtil, API.AI, Data.JSON;
 
 class AskLocal {
   function : Main(args : String[]) ~ Nil {
     fields := json {"name": {"type": "string"}, "age": {"type": "integer"}};
     schema := json {"type": "object", "required": ["name", "age"], "properties": fields};
 
-    outcome := StructuredCall->New(LocalModel->New(), schema)->Ask("Ada Lovelace was 36. Reply with JSON.");
+    # a local Ollama model
+    call := StructuredCall->New(OllamaModel->New("llama3.2"), schema);
+    outcome := call->Ask("Ada Lovelace was 36. Reply with JSON.");
     if(outcome->IsOk()) {
       outcome->GetValue()->ToString()->PrintLine();
     }
     else {
       # a failed model call, or a reply that never matched the schema
-      "no answer: {$(outcome->GetError())}"->PrintLine();
+      "no answer ({$(outcome->GetKindName())}): {$(outcome->GetError())}"->PrintLine();
     };
   }
 }
 ```
 
 ```text
-$ obc -src model.obs -lib llm_util,json,regex,gen_collect,ollama,net,cipher,misc
+$ obc -src model.obs -lib @ai_api
 $ obr model.obe
-no answer: the chat backend failed: no response from http://localhost:11434/api/generate: could not connect to localhost:11434: No connection could be made because the target machine actively refused it.
+no answer (TRANSPORT): the model call failed: no response from the Ollama server at http://localhost:11434
 ```
 
 That is without an Ollama server running. With one, the program prints the JSON object.
+
+`StructuredCall` puts the schema in the system prompt and checks the reply in your program, so it works the same with every model. A reply cut off at the model's output limit (stop reason `length`) is never taken, even when what is left fits the schema (`12` of `12345`) or repair could close it: it is retried, and the last one ends as a failure that says so. `SetNativeSchema(true)` also sends the schema with the request, for a model that takes one; of the models here only `ScriptedModel` does today, and the others refuse the call as `UNSUPPORTED`.
+
+For a single request of your own, `reply->GetJson()` reads the reply as JSON and holds it to the schema set with `AiOptions->SetSchema` (see [AI models](ai_api.md#json-that-fits-a-schema)).
 
 ## Main classes
 
@@ -182,7 +148,7 @@ That is without an Ollama server running. With one, the program prints the JSON 
 |---|---|
 | `PromptTemplate`, `PromptVars` | write a prompt with holes and fill them: `Set`, `Render` |
 | `PromptBuilder` | assemble system, user and assistant turns |
-| `StructuredCall`, `StructuredOutcome` | ask for JSON and read what came back: `Ask`, `IsOk`, `GetValue`, `GetError`, `GetAttempts` |
+| `StructuredCall`, `StructuredOutcome` (`API.AI`) | ask for JSON and read what came back: `Ask`, `IsOk`, `GetValue`, `GetError`, `GetKind`, `GetAttempts` |
 | `JsonSchema` | `Validate` a value and get each error's path and message |
 | `JsonExtractor`, `JsonRepair` | pull JSON out of chatter and mend it |
 | `TokenEstimator`, `ContextWindow` | estimate tokens offline and keep a conversation inside a model's limit |
@@ -191,5 +157,5 @@ That is without an Ollama server running. With one, the program prints the JSON 
 
 - [AI guide: LLM utilities](../AI.md#llm-utilities-apillmutil)
 - A longer program: [`structured_37.obs`](../../programs/deploy/structured_37.obs), which ships with a release
-- [API reference: `StructuredCall`](https://www.objeck.org/api/latest/api.llmutil-structuredcall.html)
-- Source: [`llm_util.obs`](../../core/compiler/lib_src/llm_util.obs)
+- [API reference: `StructuredCall`](https://www.objeck.org/api/latest/api.ai-structuredcall.html)
+- Source: [`llm_util.obs`](../../core/compiler/lib_src/llm_util.obs), and `StructuredCall` in [`ai_api.obs`](../../core/compiler/lib_src/ai_api.obs)

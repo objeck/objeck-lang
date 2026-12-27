@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,cipher,misc
 # EXPECT_COMPILE_ERROR: (13,3): Invalid cast with classes: API.AI.AiModel and Int
 # EXPECT_ERROR_COUNT: 1
 #~

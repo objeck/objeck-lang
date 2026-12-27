@@ -16,7 +16,7 @@ one, and turns a failure into an error result the model reads.
     programs/examples/agent_ui/play.sh           (Linux, macOS)
 
   Or by hand:
-    obc -src agent_ui_main.obs,agent_ui.obs,agent_ui_pane.obs,agent_ui_kit.obs,agent_ui_feed.obs,agent_ui_run.obs -lib sdl2,sdl_gl,agent,ai_api,net,json,cipher,misc,collect -dest agent_ui.obe
+    obc -src agent_ui_main.obs,agent_ui.obs,agent_ui_pane.obs,agent_ui_kit.obs,agent_ui_feed.obs,agent_ui_run.obs -lib sdl2,sdl_gl,agent,ai_api,llm_util,regex,net,json,cipher,misc,collect -dest agent_ui.obe
     obr agent_ui.obe
 
   Keys:   1-5  choose a story            Enter / Space  run, or stop a run

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: anthropic,openai,gemini,agent,ai_api,net,net_server,json,cipher,misc
+# EXTRA_LIBS: anthropic,openai,gemini,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 #~
 Control for ai_key_tls_policy_off_test.obs: certificate checking is on at the first TLS connection
 of the process, so the AI client libraries (Anthropic, Gemini and the agent backends; OpenAI has no

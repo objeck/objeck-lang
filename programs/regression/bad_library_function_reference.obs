@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,cipher,misc
 # EXPECT_COMPILE_ERROR: (10,31): Mismatch function return types
 #~
 A reference to a library's function with the wrong return type is an error; it ended the compiler.

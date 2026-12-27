@@ -1,5 +1,5 @@
 #~
-# compile: obc -src mcp_agent_42.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent
+# compile: obc -src mcp_agent_42.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent
 # run:     obr mcp_agent_42.obe
 #
 # Hand plain functions to an agent, and let the effect of each decide whether

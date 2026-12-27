@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,net_server,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,net_server,cipher,misc
 #~
 The provider-neutral model layer, API.AI (library ai_api), without a provider: no key is real and nothing
 leaves loopback.

@@ -180,7 +180,7 @@ class Crew {
 ```
 
 ```text
-$ obc -src crew.obs -lib gen_collect,concurrent,actor,actor_agents,agent,ai_api,net,json,cipher,misc
+$ obc -src crew.obs -lib gen_collect,concurrent,actor,actor_agents,agent,ai_api,llm_util,regex,net,json,cipher,misc
 $ obr crew.obe
 Draft ready.
 ```

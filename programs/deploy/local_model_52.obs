@@ -1,5 +1,5 @@
 #~
-# compile: obc -src local_model_52.obs -lib agent,ai_api,json,net,cipher,misc
+# compile: obc -src local_model_52.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 # run:     obr local_model_52.obe                  (a scripted model, no setup)
 #          obr local_model_52.obe ollama           (a model on this machine)
 #          obr local_model_52.obe ollama qwen3:8b http://192.168.1.66:11434

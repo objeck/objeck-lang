@@ -33,11 +33,12 @@ cp "$DEPLOY_DIR/bin/obr" "$SANDBOX_DEPLOY/bin/"
 #
 # The server works out which of these a program needs from its `use` lines and
 # passes obc the whole dependency closure, so every one of them must be here.
-# `net` is only here because query and misc are built against it: the container
-# has no network and the validator refuses Web.HTTP.
+# `net` is only here because query and misc are built against it, and `ai_api`
+# because rag is: the container has no network and the validator refuses
+# Web.HTTP and API.AI.
 #
 # Nothing else is copied: no SDL, ODBC, OpenCV, ONNX or hosted-AI libraries.
-ALLOWED_LIBS="lang gen_collect json xml regex cipher csv query query_ml ml ml_lab ml_boost ml_vector rag ml_report ml_verify ml_timeseries stats plot nlp nlp_topics ai math misc diags concurrent actor llm_util net"
+ALLOWED_LIBS="lang gen_collect json xml regex cipher csv query query_ml ml ml_lab ml_boost ml_vector rag ml_report ml_verify ml_timeseries stats plot nlp nlp_topics ai math misc diags concurrent actor llm_util net ai_api"
 
 # Native modules those libraries load at run time (DllProxy looks in lib/native).
 # cipher -> crypto, ml -> ml, diags -> diags. Without them a program that hashes,

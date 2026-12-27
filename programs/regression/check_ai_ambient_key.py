@@ -4,7 +4,7 @@ An API key the program did not pass goes to the provider's own host and nowhere 
 
 Usage: check_ai_ambient_key.py <bin_dir>
 
-A model of API.AI (AnthropicModel, OpenAIChatModel, GeminiModel, OllamaModel) used to take a key from the
+The models and embedders of API.AI follow one rule. A model (AnthropicModel, OpenAIChatModel, GeminiModel, OllamaModel) used to take a key from the
 environment or a key file for any https address, so a program that pointed a model at a gateway, or at a
 mistyped host, sent the provider's key there. The key is now looked up only when the address is the
 provider's own: https, that host exactly (in any case), the default port. For any other address the
@@ -28,6 +28,10 @@ class AmbientKeyProbe {
 \t\twhich := args[0];
 \t\taddress := args[1];
 \t\tsecret := args[2];
+\t\tif(which->EndsWith("-embed")) {
+\t\t\tEmbed(which, address, secret, args);
+\t\t\treturn;
+\t\t};
 \t\tmodel : AiModel;
 \t\tif(which->Equals("anthropic")) {
 \t\t\tmodel := AnthropicModel->New("m", Nil);
@@ -55,6 +59,32 @@ class AmbientKeyProbe {
 \t\tread := scrubbed->Has(secret) ? "unread" : "read";
 \t\t"{$kind}|{$attempts}|{$read}|{$(reply->GetError())}"->PrintLine();
 \t}
+
+\tfunction : Embed(which : String, address : String, secret : String, args : String[]) ~ Nil {
+\t\tembedder : AiEmbedder;
+\t\tif(which->Equals("openai-embed")) {
+\t\t\tembedder := OpenAIEmbedder->New("m", Nil);
+\t\t}
+\t\telse if(which->Equals("gemini-embed")) {
+\t\t\tembedder := GeminiEmbedder->New("m", Nil);
+\t\t}
+\t\telse {
+\t\t\tembedder := OllamaEmbedder->New("m");
+\t\t};
+\t\tif(<>address->Equals("default")) {
+\t\t\tendpoint := AiEndpoint->New(address);
+\t\t\tif(args->Size() > 4) {
+\t\t\t\tendpoint->AddHeader(args[3], args[4]);
+\t\t\t};
+\t\t\tembedder->SetEndpoint(endpoint);
+\t\t};
+\t\tmade := embedder->Embed(["hi"]);
+\t\tkind := made->GetKindName();
+\t\tattempts := made->GetAttempts();
+\t\tscrubbed := Redactor->Scrub("probe {$secret} probe");
+\t\tread := scrubbed->Has(secret) ? "unread" : "read";
+\t\t"{$kind}|{$attempts}|{$read}|{$(made->GetError())}"->PrintLine();
+\t}
 }
 """
 
@@ -68,6 +98,9 @@ PROVIDERS = [
     ("gemini", "GOOGLE_API_KEY", "gemini_api_key.dat", "generativelanguage.googleapis.com", "/v1beta"),
     ("gemini", "GEMINI_API_KEY", "gemini_api_key.dat", "generativelanguage.googleapis.com", "/v1beta"),
 ]
+
+# the providers that embed: their embedders look keys up as their models do
+EMBEDDERS = [(p[0] + "-embed",) + p[1:] for p in PROVIDERS if p[0] != "anthropic"]
 
 
 def main():
@@ -96,7 +129,7 @@ def main():
         with open(src, "w", newline="\n") as handle:
             handle.write(SOURCE)
         dest = os.path.join(top, "probe.obe")
-        built = subprocess.run([obc, "-src", src, "-lib", "ai_api,net,json,cipher,misc", "-dest", dest],
+        built = subprocess.run([obc, "-src", src, "-lib", "ai_api,llm_util,regex,net,json,cipher,misc", "-dest", dest],
                                cwd=top, env=base, capture_output=True, timeout=300)
         out = (built.stdout + built.stderr).decode("utf-8", "replace")
         check("the probe compiles", built.returncode == 0 and os.path.isfile(dest), out)
@@ -119,7 +152,7 @@ def main():
 
         empty = os.path.join(top, "empty")
         os.makedirs(empty)
-        for which, variable, key_file, host, path in PROVIDERS:
+        for which, variable, key_file, host, path in PROVIDERS + EMBEDDERS:
             env = dict(base)
             env[variable] = DUMMY
             label = "%s, %s" % (which, variable)
@@ -175,7 +208,7 @@ def main():
                   parts[0] == "CONFIG" and parts[1] == "0" and parts[2] == "unread" and "refusing to use an API key" in parts[3], text)
 
         # a key file in the working directory follows the same rule
-        for which, variable, key_file, host, path in PROVIDERS[:3]:
+        for which, variable, key_file, host, path in PROVIDERS[:3] + EMBEDDERS[:2]:
             held = os.path.join(top, "files-" + which)
             os.makedirs(held)
             with open(os.path.join(held, key_file), "w", newline="\n") as handle:
@@ -193,23 +226,24 @@ def main():
             check("%s: nor for a host that starts like the provider's" % which, none(parts), text)
 
         # Ollama: a key is wanted by Ollama Cloud alone, and OLLAMA_API_KEY goes nowhere else
-        env = dict(base)
-        env["OLLAMA_API_KEY"] = DUMMY
-        for address in ["https://ollama.com", "https://OLLAMA.com", "https://ollama.com:443", "https://ollama.com/"]:
-            parts, text = probe("ollama", address, env, empty)
-            check("ollama: found for Ollama Cloud (%s)" % address, found(parts), text)
-        # Ollama wants no key, so a call to another host would go out. A header that is a credential is refused
-        # before anything is sent while TLS checking is off, which is how these stay local: the key is found for
-        # Ollama Cloud beside such a header, and is never read for a host that only looks like it
-        header = ("X-Gateway-Token", "gateway-credential-0003")
-        parts, text = probe("ollama", "https://ollama.com", env, empty, header)
-        check("ollama: found for Ollama Cloud beside a gateway header", found(parts), text)
-        for address in ["https://ollama.com.example.invalid", "https://xollama.com", "https://ollama.com:8443",
-                        "https://ollama.com@other.example.invalid", "https://other.example.invalid/ollama.com",
-                        "https://ollama.com?region=us:8443", "https://ollama.com.", "https://gateway.example.invalid"]:
-            parts, text = probe("ollama", address, env, empty, header)
-            check("ollama: not looked up for %s" % address,
-                  parts[0] == "CONFIG" and parts[1] == "0" and parts[2] == "unread", text)
+        for which in ["ollama", "ollama-embed"]:
+            env = dict(base)
+            env["OLLAMA_API_KEY"] = DUMMY
+            for address in ["https://ollama.com", "https://OLLAMA.com", "https://ollama.com:443", "https://ollama.com/"]:
+                parts, text = probe(which, address, env, empty)
+                check("%s: found for Ollama Cloud (%s)" % (which, address), found(parts), text)
+            # Ollama wants no key, so a call to another host would go out. A header that is a credential is refused
+            # before anything is sent while TLS checking is off, which is how these stay local: the key is found for
+            # Ollama Cloud beside such a header, and is never read for a host that only looks like it
+            header = ("X-Gateway-Token", "gateway-credential-0003")
+            parts, text = probe(which, "https://ollama.com", env, empty, header)
+            check("%s: found for Ollama Cloud beside a gateway header" % which, found(parts), text)
+            for address in ["https://ollama.com.example.invalid", "https://xollama.com", "https://ollama.com:8443",
+                            "https://ollama.com@other.example.invalid", "https://other.example.invalid/ollama.com",
+                            "https://ollama.com?region=us:8443", "https://ollama.com.", "https://gateway.example.invalid"]:
+                parts, text = probe(which, address, env, empty, header)
+                check("%s: not looked up for %s" % (which, address),
+                      parts[0] == "CONFIG" and parts[1] == "0" and parts[2] == "unread", text)
 
     print("\n%d failure(s)" % len(failures))
     return 1 if failures else 0

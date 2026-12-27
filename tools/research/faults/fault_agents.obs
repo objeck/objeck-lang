@@ -13,7 +13,7 @@ reproducible whatever the thread interleaving. Output is one line per finished u
   backend  scripted, or the base URL of fake_llm.py (OllamaModel over plain HTTP)
   tool_limit_ms  Agent->SetToolTimeout (0 = none): the library's only timeout mitigation
 
-EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
+EXTRA_LIBS: agent,ai_api,llm_util,regex,net,json,cipher,misc
 ~#
 use API.Agent, API.AI;
 use Collection;

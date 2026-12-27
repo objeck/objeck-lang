@@ -9,7 +9,7 @@
 | a hung tool to stop costing the run | `AgentTool->Mode->BOUNDED_THREAD` |
 | to see what happened, step by step | `agent->SetTrace(sink)`, `AgentTraceBuffer` |
 
-Compile with the same libraries as before: `-lib agent,ai_api,net,json,cipher,misc`.
+Compile with the same libraries as before: `-lib agent,ai_api,llm_util,regex,net,json,cipher,misc`.
 
 ### Cancellation
 

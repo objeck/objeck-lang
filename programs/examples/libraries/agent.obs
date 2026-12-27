@@ -1,5 +1,5 @@
 #~
-# compile: obc -src agent.obs -lib agent,ai_api,json,net,cipher,misc
+# compile: obc -src agent.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 # run:     obr agent.obe
 # needs:   nothing; the model is a script of fixed replies
 ~#

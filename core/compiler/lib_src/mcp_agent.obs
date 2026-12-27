@@ -14,7 +14,7 @@ reached through an McpClient are registered with FromClient and AddAll: the sche
 the effect hints (readOnlyHint, destructiveHint) come from tools/list, and the agent's approval rules read
 them (AgentTool->NeedsApproval, Agent->SetApproveUnlessReadOnly).
 
-Compile with -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent.
+Compile with -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent.
 ~#
 bundle API.MCP {
 	#~

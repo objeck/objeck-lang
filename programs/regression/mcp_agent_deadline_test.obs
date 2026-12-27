@@ -1,4 +1,4 @@
-# EXTRA_LIBS: mcp,agent,ai_api,mcp_agent,net,net_server,cipher,misc
+# EXTRA_LIBS: mcp,agent,ai_api,llm_util,regex,mcp_agent,net,net_server,cipher,misc
 #~
 The run's deadline reaches a tool that runs on the loop's own thread (API.Agent, API.MCP), against a
 scripted model, so no key and no network are needed.

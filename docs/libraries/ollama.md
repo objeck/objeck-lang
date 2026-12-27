@@ -129,7 +129,7 @@ class ToolsOllama {
 ```
 
 ```text
-$ obc -src tools.obs -lib agent,ai_api,json,net,cipher,misc
+$ obc -src tools.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 $ obr tools.obe
 error: no response from the Ollama server at http://localhost:11434
 ```

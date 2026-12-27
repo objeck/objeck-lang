@@ -1,4 +1,4 @@
-# EXTRA_LIBS: rag,ml_vector
+# EXTRA_LIBS: rag,ml_vector,ai_api,llm_util,regex,net,cipher,misc
 #~
 The RAG kit's toy embedder, index and persistence (System.ML.Rag).
 
@@ -10,6 +10,7 @@ chunks (source, offset, text, including accented text) and the vectors come back
 a missing, truncated, damaged or foreign file gives Nil rather than ending the program.
 ~#
 use System.ML.Rag;
+use API.AI;
 use System.ML.VectorSearch;
 use Collection;
 use System.IO.Filesystem;
@@ -39,13 +40,9 @@ class RagIndexTest {
 	function : Build(embedder : RagHashEmbedder, metric : VectorMetric) ~ RagIndex {
 		corpus := Corpus();
 		index := RagIndex->New(embedder->GetDimension(), metric);
-		vectors := embedder->Embed(corpus);
+		made := embedder->Embed(corpus);
 		each(i : corpus) {
-			row := Float->New[embedder->GetDimension()];
-			each(j : row) {
-				row[j] := vectors[i, j];
-			};
-			index->Add(RagChunk->New("doc#{$i}", "doc", i * 100, corpus[i]), row);
+			index->Add(RagChunk->New("doc#{$i}", "doc", i * 100, corpus[i]), made->GetVector(i));
 		};
 
 		return index;
@@ -54,13 +51,9 @@ class RagIndexTest {
 	function : Query(embedder : RagHashEmbedder, text : String) ~ Float[] {
 		texts := String->New[1];
 		texts[0] := text;
-		vectors := embedder->Embed(texts);
-		row := Float->New[embedder->GetDimension()];
-		each(j : row) {
-			row[j] := vectors[0, j];
-		};
+		made := embedder->Embed(texts);
 
-		return row;
+		return made->GetVector(0);
 	}
 
 	function : Top(index : RagIndex, embedder : RagHashEmbedder, text : String) ~ String {
@@ -113,10 +106,14 @@ class RagIndexTest {
 		Check("the vector holds one count per word", sum = 2.0);
 
 		both := e->Embed(["x1", "x2"]);
-		dims := both->Size();
-		Check("a batch is one row per text", dims[0] = 2 & dims[1] = 4096);
-		Check("no texts is refused", e->Embed(Nil) = Nil & e->Embed(String->New[0]) = Nil);
-		Check("the embedder reports no error", e->GetError()->Size() = 0);
+		Check("a batch is one vector per text", both->IsOk() & both->GetSize() = 2 & both->GetDimension() = 4096);
+		nothing : String[];
+		unasked := e->Embed(nothing);
+		none := e->Embed(String->New[0]);
+		Check("no texts is refused", <>unasked->IsOk() & <>none->IsOk() & none->GetKindName()->Equals("CONFIG") & none->GetSize() = 0);
+		Check("so is an empty text", <>e->Embed(["x", ""])->IsOk());
+		sized := e->Embed(AiEmbedRequest->New()->AddText("x")->SetDimensions(8));
+		Check("it has one length: another is refused, not ignored", <>sized->IsOk() & sized->GetKindName()->Equals("UNSUPPORTED"));
 
 		# the first line of a document with an accent: a non-ASCII word is a word
 		accent := "caf" + 233->As(Char) + " au lait";
@@ -202,14 +199,10 @@ class RagIndexTest {
 		"-- saving and loading"->PrintLine();
 		e := RagHashEmbedder->New(512);
 		index := RagIndex->New(512, VectorMetric->DOT);
-		vectors := e->Embed(Corpus());
+		made := e->Embed(Corpus());
 		accent := "caf" + 233->As(Char) + " " + 9731->As(Char);
 		corpus := Corpus();
 		each(i : corpus) {
-			row := Float->New[512];
-			each(j : row) {
-				row[j] := vectors[i, j];
-			};
 			text := corpus[i];
 			if(i = 2) {
 				text += " " + accent;
@@ -218,7 +211,7 @@ class RagIndexTest {
 			if(i = 3) {
 				source := "";
 			};
-			index->Add(RagChunk->New("c{$i}", source, i * 1000, text), row);
+			index->Add(RagChunk->New("c{$i}", source, i * 1000, text), made->GetVector(i));
 		};
 
 		path := "rag_index_test_{$Runtime->GetProcessId()}.idx";

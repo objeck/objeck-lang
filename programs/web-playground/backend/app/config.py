@@ -65,15 +65,17 @@ class Settings(BaseSettings):
     # dependency: linked only because an allowed library was built against it.
     # query and misc need net (and net needs cipher), so net.obl must be in the
     # image. A program that names Web.HTTP is still refused, and the container
-    # has no network.
-    dependency_libs: set[str] = {"net"}
+    # has no network. rag is built over API.AI's embedder and model classes, so
+    # ai_api.obl is there too: a program that names API.AI is refused, which
+    # leaves it the pipeline with the offline embedder and stub model.
+    dependency_libs: set[str] = {"net", "ai_api"}
 
     # blocked: refused with an explanation. A library in none of the sets is
     # blocked as well, so a new .obl is unavailable until someone decides.
     blocked_libs: set[str] = {
         "net_h2", "net_quic", "net_server", "web_server", "odbc", "query_odbc",
         "query_server", "query_vision", "sdl2", "sdl_game", "sdl_gl", "plot_sdl", "lame",
-        "json_rpc", "json_stream", "rss", "gemini", "ollama", "openai", "anthropic", "mcp", "mcp_agent", "agent_json", "agent", "ai_api", "actor_agents", "rag_adapters",
+        "json_rpc", "json_stream", "rss", "gemini", "ollama", "openai", "anthropic", "mcp", "mcp_agent", "agent_json", "agent", "actor_agents", "rag_adapters",
         "inference", "models", "onnx", "opencv", "local_models", "ai_hub", "ml_cnn", "ml_clip", "telemetry",
     }
 

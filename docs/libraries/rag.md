@@ -7,7 +7,7 @@ Answer questions from your own documents, with citations. The kit cuts text into
 | | |
 |---|---|
 | `use` | `System.ML.Rag` |
-| Compile with | `-lib rag,ml_vector,gen_collect` |
+| Compile with | `-lib rag,ml_vector,@ai_api` |
 | Needs | nothing for the example; Ollama or an API key for real models ([below](#use-real-models)) |
 
 ## Example
@@ -19,8 +19,8 @@ use System.ML.Rag;
 
 class AskDocs {
   function : Main(args : String[]) ~ Nil {
-    # 512 hash buckets match shared words, not meaning; swap in the adapters
-    # from the rag_adapters library to use real models
+    # 512 hash buckets match shared words, not meaning; any AiEmbedder and
+    # AiModel of API.AI take the place of these two
     pipeline := RagPipeline->New(RagHashEmbedder->New(512), RagStubGenerator->New());
     pipeline->SetTopK(2);
     pipeline->SetMinScore(0.1);
@@ -35,8 +35,8 @@ class AskDocs {
   function : Ask(pipeline : RagPipeline, question : String) ~ Nil {
     "Q: {$question}"->PrintLine();
     answer := pipeline->Answer(question);
-    if(answer = Nil) {
-      "no answer: {$(pipeline->GetError())}"->PrintLine();
+    if(<>answer->IsOk()) {
+      "no answer: {$(answer->GetError())}"->PrintLine();
       return;
     };
     "A: {$(answer->GetText())}"->PrintLine();
@@ -49,7 +49,7 @@ class AskDocs {
 ```
 
 ```text
-$ obc -src rag.obs -lib rag,ml_vector,gen_collect
+$ obc -src rag.obs -lib rag,ml_vector,@ai_api
 $ obr rag.obe
 Q: What kind of garbage collector does the virtual machine have?
 A: The virtual machine has a generational garbage collector, so short-lived objects are cheap. [1]
@@ -78,7 +78,9 @@ class Tasks {
     text := System.IO.Filesystem.FileReader->ReadFile(path);
     if(text <> Nil) {
       added := pipeline->AddText(path, text);
-      "indexed {$added} chunk(s) from {$path}"->PrintLine();
+      if(added->IsOk()) {
+        "indexed {$(added->GetCount())} chunk(s) from {$path}"->PrintLine();
+      };
     };
 
     # keep the index between runs
@@ -100,7 +102,7 @@ class Tasks {
 With a one-line `notes.txt` beside it:
 
 ```text
-$ obc -src tasks.obs -lib rag,ml_vector,gen_collect
+$ obc -src tasks.obs -lib rag,ml_vector,@ai_api
 $ obr tasks.obe
 indexed 1 chunk(s) from notes.txt
 reloaded 1 chunk(s)
@@ -110,63 +112,67 @@ Adding a file again under the same name replaces its old chunks.
 
 ## Use real models
 
-The adapters are in a second library, `rag_adapters`. Only the two objects passed to `RagPipeline` change:
+`RagPipeline` takes any embedder and any model of [`API.AI`](ai_api.md). Only the two objects passed to it change:
 
 ```ruby
 use System.ML.Rag;
+use API.AI;
 
 class Real {
   function : Main(args : String[]) ~ Nil {
-    embedder := RagOllamaEmbedder->New("nomic-embed-text");
-    pipeline := RagPipeline->New(embedder, RagOllamaGenerator->New("llama3.2"));
-    if(pipeline->AddText("notes.txt", "The build takes six minutes.") < 0) {
-      pipeline->GetError()->PrintLine();
+    pipeline := RagPipeline->New(OllamaEmbedder->New("nomic-embed-text"), OllamaModel->New("llama3.2"));
+    added := pipeline->AddText("notes.txt", "The build takes six minutes.");
+    if(<>added->IsOk()) {
+      added->GetError()->PrintLine();
       return;
     };
 
     answer := pipeline->Answer("How long does the build take?");
-    if(answer = Nil) {
-      pipeline->GetError()->PrintLine();
+    if(answer->IsOk()) {
+      answer->GetText()->PrintLine();
     }
     else {
-      answer->GetText()->PrintLine();
+      answer->GetError()->PrintLine();
     };
   }
 }
 ```
 
-`rag_adapters` links every model library it can plug in, so the `-lib` list is long:
-
 ```text
-$ obc -src real.obs -lib gen_collect,ml_vector,rag,net,net_server,json,cipher,misc,openai,gemini,ollama,anthropic,models,opencv,onnx,nlp,ai_hub,local_models,ml_verify,ml_clip,rag_adapters
+$ obc -src real.obs -lib rag,ml_vector,@ai_api
 ```
 
 To run it, start [Ollama](https://ollama.com) and fetch the two models with `ollama pull nomic-embed-text` and `ollama pull llama3.2`. This page does not show an answer from a real model because it was not run against one. Without a server the program prints why:
 
 ```text
 $ obr real.obe
-embedder: no response from http://localhost:11434/api/embed: could not connect to localhost:11434: No connection could be made because the target machine actively refused it.
+embedder: no response from the Ollama server at http://localhost:11434
 ```
 
-| Adapter | Turns text into vectors | Writes the answer | Needs |
+| Provider | Turns text into vectors | Writes the answer | Needs |
 |---|---|---|---|
-| Ollama | `RagOllamaEmbedder` | `RagOllamaGenerator` | a local Ollama server |
-| OpenAI | `RagOpenAIEmbedder` | `RagOpenAIGenerator` | an API key |
-| Gemini | `RagGeminiEmbedder` | `RagGeminiGenerator` | an API key |
-| Anthropic | | `RagAnthropicGenerator` | an API key |
+| Ollama | `OllamaEmbedder` | `OllamaModel` | a local Ollama server |
+| OpenAI | `OpenAIEmbedder` | `OpenAIChatModel` | an API key |
+| Gemini | `GeminiEmbedder` | `GeminiModel` | an API key |
+| Anthropic | | `AnthropicModel` | an API key |
 | BERT (ONNX) | `RagBertEmbedder` | | [model files](../MODELS.md#onnx-models) |
 | CLIP (images) | `RagClipImageEmbedder`, searching pictures by example | | [model files](../MODELS.md#onnx-models) |
+
+The last two run a model in your program. They are in a second library, `rag_adapters` (compile with `-lib @rag`), and each is given the name a recording keeps for its model: `RagBertEmbedder->New(bert, "bge-small")`.
+
+A key, a server's address and a certificate are set as for any model, with `SetEndpoint(AiEndpoint->New(url)->SetKey(key))`, and `SetLog` records the calls and replays them with no server.
 
 ## Main classes
 
 | Class | What you do with it |
 |---|---|
 | `RagPipeline` | `AddText` documents and `Answer` questions; `Retrieve` for the matches alone; `SetTopK`, `SetMinScore`, `SetChunker`, `SetNoAnswerText` |
-| `RagAnswer` | `GetText`, `GetCitedSources`, `GetSources`, `GetPrompt` (what the model was sent) |
+| `RagAnswer` | `IsOk`, `GetError`, `GetText`, `GetCitedSources`, `GetSources`, `GetPrompt` (what the model was sent), `GetReply` (the model's reply) |
+| `RagAdded`, `RagRetrieved` | what `AddText` and `Retrieve` return: `IsOk`, `GetError`, then `GetCount` or `GetMatches` |
 | `RagChunker` | how text is cut: by size, paragraph or sentence (`RagSplit`) |
 | `RagIndex` | `Search`, `Remove`, `RemoveSource`, `Store` and `Load` |
 | `RagPromptBuilder` | `SetInstruction` and `SetMaxContext` for the grounded prompt |
-| `RagEmbedder`, `RagGenerator` | interfaces to implement for a model the adapters do not cover |
+| `AiEmbedder`, `AiModel` (`API.AI`) | classes to derive from for a model of your own |
 
 ## More
 

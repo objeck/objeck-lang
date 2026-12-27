@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,json,cipher,misc
 #~
 The four provider adapters of API.Agent, run against recorded response bodies and the requests they build,
 so no key and no network are needed. For each of Anthropic, OpenAI, Gemini and Ollama: a plain reply, a reply

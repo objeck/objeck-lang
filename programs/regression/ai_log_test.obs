@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,ai_api,net,net_server,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 120
 #~
 The one log of API.AI (AiLog): the calls a program makes on a model itself are recorded and replayed, as an
@@ -110,6 +110,66 @@ class Inner implements AgentToolHandler {
 
   method : public : Run(arguments : JsonElement) ~ String {
     return @model->Generate("inner question")->GetText();
+  }
+}
+
+# an embedder that says how often it was asked
+class Counting from AiEmbedder {
+  @calls : Int;
+
+  New() {
+    Parent();
+  }
+
+  method : public : GetName() ~ String {
+    return "counting";
+  }
+
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : public : GetCalls() ~ Int {
+    return @calls;
+  }
+
+  method : Exchange(request : AiEmbedRequest) ~ AiEmbeddings {
+    @calls += 1;
+    made := AiEmbeddings->New();
+    inputs := request->GetInputs();
+    each(i : inputs) {
+      made->Add([1.0, 2.0]);
+    };
+    return made;
+  }
+}
+
+# an observer that asks a model and an embedder of its own, on the run's thread
+class Asker implements AgentObserver {
+  @model : AiModel;
+  @embedder : AiEmbedder;
+  @reply : AiReply;
+  @made : AiEmbeddings;
+
+  New(model : AiModel, embedder : AiEmbedder) {
+    @model := model;
+    @embedder := embedder;
+  }
+
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
+    @reply := @model->Generate("asked from a callback");
+    @made := @embedder->Embed(["from a callback"]);
+  }
+
+  method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
+  }
+
+  method : public : GetReply() ~ AiReply {
+    return @reply;
+  }
+
+  method : public : GetMade() ~ AiEmbeddings {
+    return @made;
   }
 }
 
@@ -428,6 +488,8 @@ class AiLogTest {
     TestSettingsBefore();
     TestOtherThread();
     TestWorkerTool();
+    TestReplayedCallback();
+    TestKeyOrder();
     TestUnorderedKeep();
     TestOldTapeSaved();
     TestRefusedAddress();
@@ -988,6 +1050,10 @@ class AiLogTest {
     caller->Join();
     log->Running(false);
     Check("while an agent replays it is not sent either, and takes no event of the run's", caller->GetBad() = 1 & model->GetAsked() = asked & <>log->IsDone() & log->GetMismatch() = Nil);
+    log->Running(true);
+    own := model->Generate("part of the run");
+    log->Running(false);
+    Check("nor on the run's own thread: a replay sends nothing", <>own->IsOk() & own->GetKind() = AiStatus->Kind->CONFIG & Has(own->GetError(), "replay") & model->GetAsked() = asked & <>log->IsDone() & log->GetMismatch() = Nil);
     reply := model->Generate("after 0");
     Check("after the run the call replays", reply->IsOk() & model->GetAsked() = asked & log->IsDone());
 
@@ -1021,6 +1087,80 @@ class AiLogTest {
     text := log->ToString();
     Check("the tool's thread is part of the run: its call goes to the inner model", result->IsCompleted() & inner->GetAsked() = 1 & Has(text, "you said: inner question"));
     Check("and is not an event of its own", Count(text, "\"event\":\"model\"") = 2 & Count(text, "\"event\":\"tool\"") = 1 & log->Size() = 4);
+  }
+
+  function : TestReplayedCallback() ~ Nil {
+    "-- a model and an embedder that a callback asks while an agent replays"->PrintLine();
+    inner := Parrot->New(Nil);
+    embedder := Counting->New();
+    log := AiLog->New();
+    inner->SetLog(log);
+    embedder->SetLog(log);
+    watcher := Asker->New(inner, embedder);
+
+    agent := Agent->New(ScriptedModel->New(Nil)->Add(AiReply->Say("done")), ToolRegistry->New());
+    agent->SetObserver(watcher);
+    agent->SetLog(log);
+    result := agent->Run("go");
+    Check("while recording, the callback's calls go to the model and the embedder", result->IsCompleted() & inner->GetAsked() = 1 & embedder->GetCalls() = 1 & watcher->GetReply()->IsOk() & watcher->GetMade()->IsOk());
+
+    log->Rewind();
+    agent := Agent->New(ScriptedModel->New(Nil)->Add(AiReply->Say("done")), ToolRegistry->New());
+    agent->SetObserver(watcher);
+    agent->SetLog(log);
+    result := agent->Run("go");
+    Check("the run replays", result->IsCompleted() & log->IsDone() & log->GetMismatch() = Nil);
+    reply := watcher->GetReply();
+    made := watcher->GetMade();
+    Check("the model is not asked", inner->GetAsked() = 1 & <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "replay"));
+    Check("nor is the embedder", embedder->GetCalls() = 1 & <>made->IsOk() & made->GetKindName()->Equals("CONFIG") & Has(made->GetError(), "replay") & made->GetSize() = 0);
+  }
+
+  # whether the one call a model records, against a port nothing listens on, holds no 'value'
+  function : Unlogged(model : AiModel, value : String) ~ Bool {
+    model->SetEndpoint(Nowhere());
+    log := AiLog->New();
+    model->SetLog(log);
+    reply := model->Generate("about {$value}");
+    text := log->ToString();
+    log->Rewind();
+    again := model->Generate("about {$value}");
+    return <>reply->IsOk() & log->Size() = 1 & <>Has(text, value) & again->GetKind() = reply->GetKind() & log->GetMismatch() = Nil;
+  }
+
+  function : Nowhere() ~ AiEndpoint {
+    endpoint := AiEndpoint->New("http://127.0.0.1:1");
+    endpoint->SetRetries(0);
+    return endpoint;
+  }
+
+  function : TestKeyOrder() ~ Nil {
+    "-- a model's key in the prompt of its first call"->PrintLine();
+    mine := "order-check-epsilon-value";
+    Check("not in the log, Anthropic", Unlogged(AnthropicModel->New("m", mine), mine));
+    mine := "order-check-zeta-value";
+    Check("not in the log, OpenAI", Unlogged(OpenAIChatModel->New("m", mine), mine));
+    mine := "order-check-eta-value";
+    Check("not in the log, Gemini", Unlogged(GeminiModel->New("m", mine), mine));
+
+    mine := "order-check-iota-value";
+    held := GeminiModel->New("m", mine);
+    keyed := Nowhere();
+    keyed->SetKey("order-check-kappa-value");
+    held->SetEndpoint(keyed);
+    log := AiLog->New();
+    held->SetLog(log);
+    held->Generate("about {$mine}");
+    Check("nor the constructor's, when the endpoint's is the one sent", log->Size() = 1 & <>Has(log->ToString(), mine));
+
+    mine := "order-check-theta-value";
+    model := OpenAIChatModel->New("m", mine);
+    model->SetEndpoint(Nowhere());
+    log := AiLog->New();
+    agent := Agent->New(model, ToolRegistry->New());
+    agent->SetLog(log);
+    result := agent->Run("about {$mine}");
+    Check("nor in an agent's, which writes the request before the model is asked", <>result->IsCompleted() & log->Size() > 0 & <>Has(log->ToString(), mine));
   }
 
   function : TestUnorderedKeep() ~ Nil {

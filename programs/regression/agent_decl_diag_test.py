@@ -41,7 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import syntax_mutants  # noqa: E402
 
 EXE = ".exe" if os.name == "nt" else ""
-LIBS = "gen_collect,json,mcp,agent,ai_api,mcp_agent,net,net_server,cipher,misc"
+LIBS = "gen_collect,json,mcp,agent,ai_api,llm_util,regex,mcp_agent,net,net_server,cipher,misc"
 
 HEAD = """use API.MCP, API.Agent, API.AI, Data.JSON, Collection;
 
@@ -195,7 +195,7 @@ OK = [
     ("an agent on the first line of a file",
      {"main.obs": "agent First { model : API.AI.ScriptedModel->New(Nil)->Add(API.AI.AiReply->Say(\"first\")); }\n"
                   "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tFirst->Build()->Run(\"go\")->GetText()->PrintLine();\n\t}\n}\n"},
-     "first\n", "gen_collect,json,agent,ai_api,net,cipher,misc", False),
+     "first\n", "gen_collect,json,agent,ai_api,llm_util,regex,net,cipher,misc", False),
     ("a CRLF file",
      {"main.obs": "use API.MCP, API.Agent, API.AI, Collection;\n\n" + TOOLS + "\nagent Clerk(script : Vector<AiReply>) {\n" + OKB + "\tinstructions : \"two\n lines\";\n\ttools : Tools,\n\t\tAgentTools->Calculator();\n"
                   "\tbudget {\n\t\tsteps : 4;\n\t}\n}\n\nclass Go {\n\tfunction : Main(args : String[]) ~ Nil {\n" + SCRIPT + "\t\tresult := Clerk->Build(script)->Run(\"go\");\n" + SHOW + "\t}\n}\n"},
@@ -217,7 +217,7 @@ OK = [
      {"main.obs": "use API.Agent, API.AI, Collection;\n\nagent Clerk(script : Vector<AiReply>) {\n" + OKB + "\ttools : AgentTools->Calculator();\n\tbudget { steps : 2; }\n}\n\n"
                   "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tscript := Vector->New()<AiReply>;\n\t\tscript->AddBack(AiReply->Say(\"no mcp\"));\n"
                   "\t\tClerk->Build(script)->Run(\"go\")->GetText()->PrintLine();\n\t}\n}\n"},
-     "no mcp\n", "gen_collect,json,agent,ai_api,net,cipher,misc", False),
+     "no mcp\n", "gen_collect,json,agent,ai_api,llm_util,regex,net,cipher,misc", False),
     # the ',' between type arguments is not the end of a list entry (it was: 'Expected expression, found '->'')
     ("list entries with type arguments, nested ones, and a '<' that compares",
      {"main.obs": "use API.MCP, API.Agent, API.AI, Collection;\n\nclass Factory<K : Compare, V> {\n\tNew() {}\n\tmethod : public : MakeTool() ~ AgentTool {\n\t\treturn AgentTools->Calculator();\n\t}\n"

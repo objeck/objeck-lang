@@ -7,7 +7,7 @@ Let a model do things, not just talk: give it your Objeck functions as tools and
 | | |
 |---|---|
 | `use` | `API.Agent`, `API.AI` |
-| Compile with | `-lib agent,ai_api,json,net,cipher,misc` |
+| Compile with | `-lib agent,ai_api,llm_util,regex,json,net,cipher,misc` |
 | Needs | nothing for the example; a key or a local server for real models ([below](#use-a-real-model)) |
 
 ## Example
@@ -60,7 +60,7 @@ class WeatherAgent {
 ```
 
 ```text
-$ obc -src agent.obs -lib agent,ai_api,json,net,cipher,misc
+$ obc -src agent.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 $ obr agent.obe
 calculator({"expression":"17 * 23"}) -> 391
 get_weather({"city":"Paris"}) -> 18C and sunny
@@ -121,7 +121,7 @@ class Guarded {
 ```
 
 ```text
-$ obc -src approve.obs -lib agent,ai_api,json,net,cipher,misc
+$ obc -src approve.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 $ obr approve.obe
 asked to run delete_file: refused
 I was not allowed to delete the file.
@@ -169,7 +169,7 @@ class Replay {
 ```
 
 ```text
-$ obc -src replay.obs -lib agent,ai_api,json,net,cipher,misc
+$ obc -src replay.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 $ obr replay.obe
 6 * 7 is 42.
 replayed: 6 * 7 is 42.
@@ -223,7 +223,7 @@ class Direct {
 ```
 
 ```text
-$ obc -src direct.obs -lib ai_api,json,net,cipher,misc
+$ obc -src direct.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 $ obr direct.obe
 Paris.
 CONFIG: the script has no reply number 2

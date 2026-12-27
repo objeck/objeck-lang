@@ -1,6 +1,6 @@
 ## Agents (tool use across providers)
 
-`API.Agent` is a provider-neutral tool-use loop. You hand a chat model a set of Objeck functions as tools and get the final answer back: the library sends the conversation, runs the tool calls the model asks for, sends the results, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,ai_api,net,json,cipher,misc`.
+`API.Agent` is a provider-neutral tool-use loop. You hand a chat model a set of Objeck functions as tools and get the final answer back: the library sends the conversation, runs the tool calls the model asks for, sends the results, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,ai_api,llm_util,regex,net,json,cipher,misc`.
 
 The library speaks to the providers directly over HTTPS (HTTP for a local Ollama), so it does not need the `anthropic`, `openai`, `gemini` or `ollama` libraries and can be linked next to any of them. Those clients each name their tool class `Tool`, and the compiler resolves another library's `Vector<Tool>` by its short name, so a library that linked two of them would break; every class here has a distinctive name (`AgentTool`, `AiToolCall`, `AgentStep`, ...) for the same reason.
 
@@ -95,7 +95,7 @@ Without a key this prints `run failed (error): no API key: pass one, set ANTHROP
 The demo program takes a provider, a model and a question, and runs offline when it gets none:
 
 ```
-obc -src programs/examples/agent_demo.obs -lib agent,ai_api,net,json,cipher,misc -dest agent_demo.obe
+obc -src programs/examples/agent_demo.obs -lib agent,ai_api,llm_util,regex,net,json,cipher,misc -dest agent_demo.obe
 obr agent_demo.obe                                              # scripted model, no key
 export ANTHROPIC_API_KEY=...
 obr agent_demo.obe anthropic claude-sonnet-5-5 "What is 17 * 23, and what is the weather in Paris?"
@@ -110,7 +110,7 @@ obr agent_demo.obe ollama llama3.2 "..."
 leaves the machine. **Requires a local Ollama server** with a model that supports tool calls
 (`ollama pull qwen3:8b`); it listens on `http://localhost:11434`, and `SetEndpoint(AiEndpoint->New("http://host:11434"))`
 points the model at another machine. This program hands an `@tool` function to the model through `McpAgentTools`
-(`programs/examples/guides/agent_local.obs`, compiled with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent`):
+(`programs/examples/guides/agent_local.obs`, compiled with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent`):
 
 ```ruby
 use API.MCP, API.Agent, API.AI, Collection;
@@ -363,7 +363,7 @@ completed, 3 of 6 steps
 You keep the calendar of Ada. Answer in one sentence.
 ```
 
-Compile with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent` (without `mcp,net_server,mcp_agent` when no class is named in `tools` and `mcp` is not used). The model here is a `ScriptedModel`; for a real one change one line, for example `model : AnthropicModel->New("claude-sonnet-5-5", Nil);`.
+Compile with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent` (without `mcp,net_server,mcp_agent` when no class is named in `tools` and `mcp` is not used). The model here is a `ScriptedModel`; for a real one change one line, for example `model : AnthropicModel->New("claude-sonnet-5-5", Nil);`.
 
 `agent Scheduler(...) { ... }` declares a class `Scheduler` with one function, `Build`, which takes the declaration's parameters and returns a new `Agent` each time it is called. The parameter list may be left out (`agent Plain { model : ...; }` gives `Plain->Build()`). Nothing is evaluated until `Build` is called; the settings are then evaluated in the order they are written, once per call.
 

@@ -11,7 +11,10 @@ so this walks the text once and returns two views of it:
   * `strings`  the contents of each string literal, with its line.
 
 It is deliberately not a parser. Anything it misreads errs toward keeping more
-text in `code`, which can only make a check stricter, never blind.
+text in `code`, which can only make a check stricter, never blind. Comments are
+the one thing it has to read as obc does: a comment obc sees and this does not
+may hold a quote that hides what follows. obc's are '#' and '//' to the end of
+the line, and '#~', '#*' and '/*' to the first '~#' or '*/', whichever comes.
 """
 
 from dataclasses import dataclass
@@ -36,10 +39,10 @@ def scan(source: str, blank_literals: bool = False) -> Scanned:
     while i < n:
         c = source[i]
 
-        if c == "#":
-            if source.startswith("#~", i):
-                end = source.find("~#", i + 2)
-                end = n if end < 0 else end + 2
+        if c == "#" or source.startswith(("//", "/*"), i):
+            if source.startswith(("#~", "#*", "/*"), i):
+                closers = [at for at in (source.find("~#", i + 2), source.find("*/", i + 2)) if at >= 0]
+                end = min(closers) + 2 if closers else n
             else:
                 end = source.find("\n", i)
                 end = n if end < 0 else end
@@ -74,14 +77,18 @@ def scan(source: str, blank_literals: bool = False) -> Scanned:
                 out.append("' '" if blank_literals else source[i:i + 3])
                 i += 3
                 continue
-            if i + 3 < n and source[i + 1] == "\\" and source[i + 3] == "'":
-                out.append("'  '" if blank_literals else source[i:i + 4])
-                i += 4
-                continue
+            if i + 3 < n and source[i + 1] == "\\":
+                # the character after the '\' is the escape, also when it is a quote; '\\u0041' and '\\x41' are longer
+                end = source.find("'", i + 3, i + 12)
+                if end > 0:
+                    out.append("'" + " " * (end - i - 1) + "'" if blank_literals else source[i:end + 1])
+                    i = end + 1
+                    continue
 
         if c == "\n":
             line += 1
-        out.append(c)
+        # obc reads these two as blanks; `\s` in a pattern does not
+        out.append(" " if c in "\u200b\ufeff" else c)
         i += 1
 
     return Scanned("".join(out), tuple(strings))

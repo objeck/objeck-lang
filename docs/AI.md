@@ -1215,7 +1215,8 @@ the API and how far the four provider models go.
 | The reply: text, tool calls, stop reason, token counts, and where given parts, thinking, citations, log probabilities and candidates | `AiReply`, `AiCitation`, `AiLogprob` |
 | One conversation kept for you | `AiChat` |
 | A reply in pieces | `AiStream` (`model->Stream`) |
-| Texts as vectors | `AiEmbedder` (a base class), `AiEmbedRequest`, `AiEmbeddings` |
+| Texts and media as vectors | `OpenAIEmbedder`, `GeminiEmbedder`, `OllamaEmbedder` (all `AiEmbedder`), `AiEmbedRequest`, `AiEmbeddings` |
+| JSON of a given shape | `AiReply->GetJson`, `StructuredCall`, `StructuredOutcome` |
 
 ```ruby
 request := AiRequest->New("Name three rivers.");
@@ -1232,9 +1233,13 @@ else {
 **What the provider models send.** The API is wider than the four provider models are so far.
 `AnthropicModel`, `GeminiModel` and `OllamaModel` send text, function tools, `max_tokens` and `temperature`;
 `OpenAIChatModel` sends those and `effort`. Anything else on a request (parts, hosted tools, other options,
-state, completion, streaming) fails the call with `UNSUPPORTED`, names what was asked and sends nothing. There
-is no provider embedder yet. `ScriptedModel` accepts all of it, so a program can be written and tested against
-the whole surface.
+state, completion, streaming) fails the call with `UNSUPPORTED`, names what was asked and sends nothing.
+`ScriptedModel` accepts all of it, so a program can be written and tested against the whole surface.
+
+**Embeddings.** `OpenAIEmbedder`, `GeminiEmbedder` and `OllamaEmbedder` follow the models' rules for keys,
+addresses, masking, errors and logs, and take only what their API has: `SetDimensions` for all three, media,
+`SetTask` and `SetTitle` for Gemini, media and `SetTruncate` for Ollama (the
+[library page](libraries/ai_api.md#embeddings) has the table).
 
 **Options.** A request's own options win over the model's (`model->SetOptions`), which win over the older
 setters of a provider model (`SetMaxTokens`, `SetTemperature`, `SetReasoningEffort`). A value out of range is
@@ -1248,7 +1253,7 @@ tool the provider ran is a `hosted_call` part and is not one of them.
 
 ## Agents (API.Agent)
 
-`API.Agent` is a provider-neutral tool-use loop. You give a chat model Objeck functions as tools; the library sends the conversation, runs the tool calls the model asks for, sends the results back, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,ai_api,net,json,cipher,misc`.
+`API.Agent` is a provider-neutral tool-use loop. You give a chat model Objeck functions as tools; the library sends the conversation, runs the tool calls the model asks for, sends the results back, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,ai_api,llm_util,regex,net,json,cipher,misc`.
 
 The library talks to the providers itself, so it does not need the `anthropic`, `openai`, `gemini` or `ollama` libraries. Its classes have distinctive names (`AgentTool`, `AiReply`, ...) because the compiler resolves another library's `Vector<Tool>` by its short name.
 
@@ -1371,7 +1376,7 @@ class Live {
 - **A blocked model call.** A cancel is seen between model calls. To cut a call that is blocked inside the model, `agent->SetBoundedModelCalls(true)` runs it on a worker and abandons it at the budget's per-call limit (`SetModelCallMs`), the deadline or a cancel. Every model is told its time limit before each call (`AiModel->SetDeadlineMs`), and one that reads it returns by itself; `ScriptedModel` does (`SetDelayMs` makes a call slow), the four provider models do not yet. With neither, a final answer that arrives after the cancel or the deadline is kept (`completed`), as it is for the token and cost limits; a late reply that asks for tools is not acted on.
 - **Trace.** `agent->SetTrace(sink)` delivers one `AgentEvent` per step to an `AgentTraceSink` (an `AgentObserver` may implement it too). The events, in order: `run_start`, `budget_check` (only with a budget), `model_start`, `model_end`, `model_retry`, `tool_start`, `tool_end`, `halt` (a cancel, deadline or budget was noticed) and `run_end`; each has `seq` (from 1), `ms` and `step`. `AgentTraceBuffer` keeps them in memory (`GetEvents()`, `Kinds()`, `Count(kind)`, `First(kind)`), and `AgentEvent->ToString()` is one JSON object, so a custom sink can write its own file. Every event goes through the library's key redaction before delivery, like the transcript: registered keys and key-shaped tokens become `[REDACTED]`, and a tool's arguments are cut at 500 characters.
 
-A scripted model shows all three controls with no key and no network. Compile with `-lib agent,ai_api,net,json,cipher,misc`:
+A scripted model shows all three controls with no key and no network. Compile with `-lib agent,ai_api,llm_util,regex,net,json,cipher,misc`:
 
 ```ruby
 use API.Agent, API.AI;
@@ -1546,7 +1551,7 @@ model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"},
 ```
 
 The die lands differently on each run of the program; the replay repeats whatever was recorded. Compile
-with `-lib agent,ai_api,net,json,cipher,misc`.
+with `-lib agent,ai_api,llm_util,regex,net,json,cipher,misc`.
 
 **A model with no agent.** The same log records calls made straight to a model. `model->SetLog(log)` on
 any `AiModel` records each `Generate` in a new log and answers each from a loaded one, with no key and no
@@ -1588,7 +1593,8 @@ if(replay <> Nil) {
   was refused is not retried, live or on replay.
 - When a model with a log is also an agent's model and the agent has the same log, each call is written
   once. A direct call made while that agent runs, on the run's thread or on a thread the run started for a
-  tool, is not written: the tool's recorded result stands for it. A direct call from any other thread
+  tool, is not written: the tool's recorded result stands for it. While the run replays, such a call (from
+  an observer, a trace sink or another callback) fails with `CONFIG` and is not sent. A direct call from any other thread
   while the run is on has no place in the run's sequence: it fails (`CONFIG`, `the model's log is in use by
   an agent's run on another thread`) and is not sent, recording or replaying. A direct call that is still
   out when a run starts on its log has been sent already: it also comes back as a `CONFIG` failure and is
@@ -1735,7 +1741,7 @@ What a log covers, and what it does not:
 leaves the machine. **Requires a local Ollama server** with a model that supports tool calls
 (`ollama pull qwen3:8b`); it listens on `http://localhost:11434`, and `SetEndpoint(AiEndpoint->New("http://host:11434"))`
 points the backend at another machine. This program hands an `@tool` function to the model through `McpAgentTools`
-(`programs/examples/guides/agent_local.obs`, compiled with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent`):
+(`programs/examples/guides/agent_local.obs`, compiled with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,llm_util,regex,mcp_agent`):
 
 ```ruby
 use API.MCP, API.Agent, API.AI, Collection;
@@ -1968,10 +1974,10 @@ RAG answers from your documents instead of from what a model was trained on: spl
 
 | Library | Holds | `-lib` |
 |---|---|---|
-| `rag` | the chunker, the `RagEmbedder` and `RagGenerator` interfaces, an offline toy embedder and generator, `RagIndex`, the prompt builder, `RagAnswer`, `RagPipeline` | `rag,ml_vector,gen_collect` |
-| `rag_adapters` (**Experimental: API may change**) | adapters over BERT, the CLIP image tower, Ollama, OpenAI, Gemini and Anthropic | `@rag` |
+| `rag` | the chunker, an offline toy embedder (an `AiEmbedder`) and stand-in model (an `AiModel`), `RagIndex`, the prompt builder, `RagAnswer`, `RagPipeline` | `rag,ml_vector,@ai_api` |
+| `rag_adapters` (**Experimental: API may change**) | embedders over BERT and the CLIP image tower, which run in the program | `@rag` |
 
-Nothing in either library ends the program on bad input or a failed call: it returns `Nil`, `false` or `-1`, and the object keeps the reason (`GetError()`).
+The models and embedders are those of [`API.AI`](#requests-and-replies-apiai). Nothing in either library ends the program on bad input or a failed call: each call returns its result (`RagAdded`, `RagRetrieved`, `RagAnswer`, `AiStatus`), with `IsOk()`, `GetError()` and `GetKind()`.
 
 `RagHashEmbedder` (hashed bag of words) and `RagStubGenerator` (answers with the sentence of source [1] that shares the most words with the question, and cites it) need no key, model or network, so a whole pipeline runs anywhere:
 
@@ -1998,43 +2004,42 @@ The virtual machine has a generational garbage collector. [1]
 from faq.txt at offset 0
 ```
 
-The toy embedder matches shared words, not meaning, so it demonstrates the plumbing and is what the tests use. For real retrieval swap in an adapter; nothing else changes.
+The toy embedder matches shared words, not meaning, so it demonstrates the plumbing. For real retrieval swap in a real embedder; nothing else changes.
 
 - **Chunking.** `RagChunker->New(size, overlap, mode)` cuts text into `RagChunk` pieces with an id, source name, character offset and text. The modes (`RagSplit`) are `SIZE`, `PARAGRAPH` and `SENTENCE`.
 - **The index.** `RagIndex` is a `VectorIndex` that also remembers each chunk, so `Search` returns `RagMatch` objects (chunk, score, rank). `Store(file)` writes vectors and chunks to one file and `RagIndex->Load(file)` returns `Nil` for a missing, damaged or foreign file; `pipeline->SetIndex(index)` carries on from a loaded one.
-- **Prompt and answer.** `RagPromptBuilder` asks the model to answer only from the numbered sources and cite them as `[n]`. `RagAnswer` has `GetText()`, `GetSources()`, `GetPrompt()` and `GetCitations()`, which read the `[n]` markers out of the text. With nothing retrieved the generator is not called and the answer is the no-answer text.
+- **Prompt and answer.** `RagPromptBuilder` asks the model to answer only from the numbered sources and cite them as `[n]`. `RagAnswer` has `IsOk()`, `GetText()`, `GetSources()`, `GetPrompt()`, `GetReply()` (the model's reply) and `GetCitations()`, which reads the `[n]` markers out of the text. With nothing retrieved the model is not called and the answer is the no-answer text.
 - **The pipeline.** `AddText(source, text)` (adding a source again replaces its chunks), `Retrieve(question)`, `Answer(question)`, `SetTopK`, `SetMinScore`, `SetChunker`, `SetPromptBuilder`.
 
-**Plugging in models.** An embedder is any class implementing `RagEmbedder` (`GetDimension`, `Embed(texts) ~ Float[,]`, `GetError`); a generator implements `RagGenerator` (`Generate(prompt)`, `GetError`). Questions and chunks must be embedded by the same model.
-
-**Adapters (Experimental: API may change).** `RagBertEmbedder`, `RagClipImageEmbedder` (the "text" is an image path, so a search is by example image), `RagOllamaEmbedder`, `RagOpenAIEmbedder`, `RagGeminiEmbedder`, `RagOllamaGenerator`, `RagOpenAIGenerator`, `RagAnthropicGenerator` and `RagGeminiGenerator`. Hosts and keys are the underlying clients' own. Mixing is fine: embed locally with BERT and generate with Claude. With a local Ollama server (compile with `-lib @rag`):
+**Plugging in models.** An embedder is any `AiEmbedder` (`OllamaEmbedder`, `OpenAIEmbedder`, `GeminiEmbedder`, or your own) and the model is any `AiModel`, so keys, addresses (`SetEndpoint`), retries and `AiLog` record and replay are theirs. Questions and chunks must be embedded by the same model. With a local Ollama server (compile with `-lib rag,ml_vector,@ai_api`):
 
 ```ruby
 use System.ML.Rag;
+use API.AI;
 
-class Local {
+class Real {
   function : Main(args : String[]) ~ Nil {
-    # a local server: `ollama pull nomic-embed-text` and `ollama pull llama3.2` first
-    embedder := RagOllamaEmbedder->New("nomic-embed-text");
-    generator := RagOllamaGenerator->New("llama3.2");
-
-    pipeline := RagPipeline->New(embedder, generator);
-    if(pipeline->AddText("faq.txt", "Objeck is an object-oriented language.") < 0) {
-      "could not index: {$pipeline->GetError()}"->PrintLine();
+    pipeline := RagPipeline->New(OllamaEmbedder->New("nomic-embed-text"), OllamaModel->New("llama3.2"));
+    added := pipeline->AddText("notes.txt", "The build takes six minutes.");
+    if(<>added->IsOk()) {
+      added->GetError()->PrintLine();
       return;
     };
 
-    answer := pipeline->Answer("What is Objeck?");
-    if(answer = Nil) {
-      "could not answer: {$pipeline->GetError()}"->PrintLine();
-      return;
+    answer := pipeline->Answer("How long does the build take?");
+    if(answer->IsOk()) {
+      answer->GetText()->PrintLine();
+    }
+    else {
+      answer->GetError()->PrintLine();
     };
-    answer->GetText()->PrintLine();
   }
 }
 ```
 
-With no Ollama server this prints `could not index: embedder: empty response (HTTP 0)` and ends. The Ollama adapters are tested against a fake server on loopback (`rag_adapters_ollama_test`); the OpenAI, Gemini, Anthropic, BERT and CLIP adapters compile and are thin wrappers, but no test exercises them against a live service or model.
+With no Ollama server this prints `embedder: no response from the Ollama server at http://localhost:11434` and ends.
+
+**Models that run in the program (Experimental: API may change).** `RagBertEmbedder->New(bert, name)` and `RagClipImageEmbedder->New(clip, name)` (the "text" is an image path, so a search is by example image) are `AiEmbedder`s over a `BertEmbedder` and a `ClipEncoder`; compile with `-lib @rag`. The name is what a recording keeps for the model, and for CLIP a recording holds a digest of each image file, so a changed picture does not get another's vector.
 
 **Limits.**
 
@@ -2043,9 +2048,11 @@ With no Ollama server this prints `could not index: embedder: empty response (HT
 - The index is exact and in memory (`SetThreads` parallelizes the scan of a large one); it is not a hosted vector store.
 - There is no check that the embedder asking a question is the one that built a loaded index, only that the dimensions agree.
 - A `RagIndex`, `RagChunker` or `RagPipeline` is for one thread at a time.
-- Adapter requests are one prompt with no history, and replies are not streamed.
+- A pipeline asks the model one prompt with no history, and does not stream.
+- `AddText` sends the embedder `SetBatchSize` chunks at a time (16). A failure part way leaves the batches before it in the index; `RagAdded->GetCount()` says how many.
+- A pipeline does not set the embedding task (`QUERY` or `DOCUMENT`).
 
-`programs/examples/rag_demo.obs` runs the whole offline pipeline, including saving and reloading an index. The tests are `rag_chunking_test`, `rag_index_test`, `rag_pipeline_test` and `rag_adapters_ollama_test`; none needs a key, a model or a network.
+`programs/examples/rag_demo.obs` runs the whole offline pipeline, including saving and reloading an index. The tests are `rag_chunking_test`, `rag_index_test`, `rag_pipeline_test`, `rag_ollama_test` (against a fake server on loopback) and `rag_adapters_local_test` (tiny ONNX models); none needs a key, a downloaded model or a network, and none has been run against a live service.
 
 ---
 
@@ -2183,7 +2190,7 @@ stopped
 
 The 5 sent before the failure is gone: the new incarnation answers 7, not 12.
 
-**Agents as actors.** `actor_agents` (`-lib gen_collect,concurrent,actor,actor_agents,agent,ai_api,net,json,cipher,misc`) runs an `API.Agent` agent as an actor: `AgentActorFactory->New(builder, fail_on_error)` is the child factory and an `AgentBuilder` makes a fresh `Agent` for each start, so a restart begins a new conversation. A prompt is a `String` payload; a `Call` returns the `AgentResult`. With `fail_on_error` a run that does not complete is delivered and then fails the actor, so the supervisor restarts that agent and the others are untouched. An agent run is one blocking call: `Stop` waits for it and `Kill` cannot end it, so give agents a shutdown timeout that fits a model call and set a step limit and a tool timeout on the `Agent`. The library is blocked in the hosted playground (it links the model clients); `actor` is not.
+**Agents as actors.** `actor_agents` (`-lib gen_collect,concurrent,actor,actor_agents,agent,ai_api,llm_util,regex,net,json,cipher,misc`) runs an `API.Agent` agent as an actor: `AgentActorFactory->New(builder, fail_on_error)` is the child factory and an `AgentBuilder` makes a fresh `Agent` for each start, so a restart begins a new conversation. A prompt is a `String` payload; a `Call` returns the `AgentResult`. With `fail_on_error` a run that does not complete is delivered and then fails the actor, so the supervisor restarts that agent and the others are untouched. An agent run is one blocking call: `Stop` waits for it and `Kill` cannot end it, so give agents a shutdown timeout that fits a model call and set a step limit and a tool timeout on the `Agent`. The library is blocked in the hosted playground (it links the model clients); `actor` is not.
 
 **What is not guaranteed.**
 
@@ -2369,7 +2376,7 @@ n=8 p50=4.000000
 
 ## LLM utilities (API.LlmUtil)
 
-Helpers for the work around a chat model, in Objeck with no network code and no key: **prompt templates** and a message builder, **token estimation** with a context window that keeps a conversation inside a budget, **JSON Schema validation** that reports every problem with a JSON pointer, and **structured calls** that ask any chat backend for JSON matching a schema and retry with the validation errors until the reply is right. Any backend works through the two-method `ChatFn` interface, which you implement over the client you use. Compile with `-lib llm_util,regex,json,gen_collect`.
+Helpers for the work around a chat model, in Objeck with no network code and no key: **prompt templates** and a message builder, **token estimation** with a context window that keeps a conversation inside a budget, **JSON Schema validation** that reports every problem with a JSON pointer, and **structured calls** that ask any `AiModel` for JSON matching a schema and retry with the validation errors until the reply is right. The structured calls are `API.AI`'s (compile with `-lib @ai_api`); the rest is `llm_util` alone (`-lib llm_util,regex,json,gen_collect`).
 
 ```ruby
 use API.LlmUtil;
@@ -2472,43 +2479,30 @@ class Example3 {
 
 Supported: `type`, `enum`, `const`, `allOf`, `anyOf`, `oneOf`, `not`, local `$ref` (recursive ones included, stopped at depth 64), `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, the exclusive bounds, `multipleOf`, `properties`, `required`, `additionalProperties`, `minProperties`, `maxProperties`, `items`, `minItems`, `maxItems` and `uniqueItems`. Ignored without a message: `format`, `patternProperties`, `dependencies`, `if`/`then`/`else` and every unknown keyword, so a schema that relies on them validates more loosely than a full implementation would. A malformed schema is reported as a `schema` error, not a crash.
 
-**Structured calls.** `StructuredCall->New(chat, schema)` adds the schema to the system prompt, finds the JSON in the reply (a fenced block, a sentence around it or the whole text), validates it and, on a failure, sends the model its own reply with the exact errors, up to `SetMaxRetries(n)` times (default 2). `SetRepair(true)` turns on a lenient `JsonRepair`, off by default and used only after the strict parse failed: trailing commas, single quotes, unquoted keys, a reply cut off, raw line breaks in strings, `True`, `None` and `NaN`, comments and text after the value. It does not guess further (a missing value, colon or comma stays an error), and a repaired value is still validated. This program runs with no key; its `ChatFn` plays a model that answers wrongly first and then in a fence:
+**Structured calls.** `StructuredCall->New(model, schema)` (`use API.AI;`) adds the schema to the system prompt, finds the JSON in the reply (a fenced block, a sentence around it or the whole text), validates it and, on a failure, sends the model its own reply with the exact errors, up to `SetMaxRetries(n)` times (default 2). `SetRepair(true)` turns on a lenient `JsonRepair`, off by default and used only after the strict parse failed: trailing commas, single quotes, unquoted keys, a reply cut off, raw line breaks in strings, `True`, `None` and `NaN`, comments and text after the value. It does not guess further (a missing value, colon or comma stays an error), and a repaired value is still validated. `SetNativeSchema(true)` also sends the schema with the request, for a model that takes one; a model that does not refuses the call. This program runs with no key; its `ScriptedModel` answers wrongly first and then in a fence:
 
 ```ruby
 use API.LlmUtil;
+use API.AI;
 use Data.JSON;
 use Collection;
-
-class ScriptedModel implements ChatFn {
-  @replies : Vector<String>;
-  @asked : Int;
-
-  New() {
-    @replies := Vector->New()<String>;
-    @replies->AddBack("{'name': 'Ada Lovelace', 'age': '36',}");
-    @replies->AddBack("Sure, here it is:\n```json\n{\"name\": \"Ada Lovelace\", \"age\": 36}\n```");
-  }
-
-  method : public : Complete(turns : Vector<PromptTurn>) ~ String {
-    number := @asked + 1;
-    "request {$number}: {$turns->Size()} turns, last turn:"->PrintLine();
-    turns->Last()->GetText()->PrintLine();
-    reply := @replies->Get(@asked);
-    @asked += 1;
-    return reply;
-  }
-
-  method : public : GetError() ~ String {
-    return Nil;
-  }
-}
 
 class Example4 {
   function : Main(args : String[]) ~ Nil {
     schema := JsonParser->TextToElement("{\"type\":\"object\",\"required\":[\"name\",\"age\"],\"properties\":{\"name\":{\"type\":\"string\"},\"age\":{\"type\":\"integer\"}}}");
 
-    call := StructuredCall->New(ScriptedModel->New(), schema)->SetMaxRetries(2)->SetRepair(true);
+    script : Vector<AiReply> := [
+      AiReply->Say("{'name': 'Ada Lovelace', 'age': '36',}"),
+      AiReply->Say("Sure, here it is:\n```json\n{\"name\": \"Ada Lovelace\", \"age\": 36}\n```")];
+    model := ScriptedModel->New(script);
+
+    call := StructuredCall->New(model, schema)->SetMaxRetries(2)->SetRepair(true);
     outcome := call->Ask("Extract the person: Ada Lovelace is 36.");
+
+    # what the model was asked the second time
+    turns := model->GetLastRequest()->GetConversation()->GetEntries();
+    "the second request holds {$turns->Size()} messages; the last is:"->PrintLine();
+    turns->Get(turns->Size() - 1)->GetText()->PrintLine();
     "---"->PrintLine();
     if(outcome->IsOk()) {
       "ok after {$outcome->GetAttempts()} attempts: {$outcome->GetValue()->ToString()}"->PrintLine();
@@ -2521,9 +2515,7 @@ class Example4 {
 ```
 
 ```
-request 1: 2 turns, last turn:
-Extract the person: Ada Lovelace is 36.
-request 2: 4 turns, last turn:
+the second request holds 3 messages; the last is:
 Your reply did not match the schema. Problems:
 - /age: expected integer, got string
 Reply again with only the corrected JSON value.
@@ -2531,9 +2523,9 @@ Reply again with only the corrected JSON value.
 ok after 2 attempts: {"age":36,"name":"Ada Lovelace"}
 ```
 
-The first reply was repaired and parsed, then failed validation (`age` is a string), and the model was shown the exact error. A transport failure (`Complete` returned `Nil`) is the backend's error and is not retried. The outcome has `IsOk`, `GetValue`, `GetErrors`, `GetError`, `GetAttempts`, `GetReplies` and `WasRepaired`; `Ask` also takes a whole `PromptBuilder`, or a template and values.
+The first reply was repaired and parsed, then failed validation (`age` is a string), and the model was shown the exact error. A failed model call is the model's error, with its kind, and is not asked again by the structured call. The outcome has `IsOk`, `GetValue`, `GetErrors`, `GetError`, `GetKind`, `GetAttempts`, `GetReplies`, `GetModelReplies` and `WasRepaired`; `Ask` also takes a whole `PromptBuilder`, or a template and values. For one request of your own, `reply->GetJson()` holds the reply to the request's schema without asking again.
 
-**Caveats.** A `PromptTemplate` and a `JsonSchema` keep their last error, so give each thread its own. `minLength` and the estimator count characters, not UTF-8 bytes. The library avoids the class names `Tool`, `ToolCall`, `Message`, `Reply`, `Response` and `Chat` on purpose, because another library's generic argument resolves by its short name. It ships no provider adapters: implement `ChatFn` over the client you use (or use `API.Agent`). Tests, none using the network or a key: `llm_util_template_test`, `llm_util_tokens_test`, `llm_util_schema_test` (about 170 schema cases), `llm_util_extract_test` and `llm_util_structured_test`. The four programs above were compiled and run for this guide; the token-count bounds are design targets, not a measurement against a live tokenizer. Reference: [ai_sections/llm_util.md](ai_sections/llm_util.md).
+**Caveats.** A `PromptTemplate` and a `JsonSchema` keep their last error, so give each thread its own. `minLength` and the estimator count characters, not UTF-8 bytes. The library avoids the class names `Tool`, `ToolCall`, `Message`, `Reply`, `Response` and `Chat` on purpose, because another library's generic argument resolves by its short name. It ships no model clients: the models are `API.AI`'s. Tests, none using the network or a key: `llm_util_template_test`, `llm_util_tokens_test`, `llm_util_schema_test` (about 170 schema cases), `llm_util_extract_test` and `llm_util_structured_test`. The four programs above were compiled and run for this guide; the token-count bounds are design targets, not a measurement against a live tokenizer. Reference: [ai_sections/llm_util.md](ai_sections/llm_util.md).
 
 ---
 
@@ -3938,7 +3930,8 @@ obc -src program.obs -lib @ai -dest program.obe
 | `@data` | `xml`, `regex`, `csv`, `query`, `rss`, `misc`, `net`, `json`, `cipher` | parsing and querying structured data |
 | `@ml` | `gemini`, `openai`, `ollama`, `net_server`, `misc`, `net`, `json`, `cipher` | LLM clients: OpenAI, Gemini, Ollama |
 | `@ai` | `ai`, `ml`, `ml_lab`, `ml_boost`, `ml_vector`, `ml_report`, `ml_verify`, `ml_timeseries`, `stats`, `plot`, `nlp`, `nlp_topics`, `csv`, `json`, and others listed in `configobjk.ini` | local System.ML / System.ML.Lab / System.ML.Boost / System.ML.TimeSeries / System.Stats / System.Plot / System.AI / System.NLP / System.NLP.Topics work |
-| `@rag` | `rag`, `rag_adapters`, `ml_vector`, the OpenAI, Gemini, Ollama and Anthropic clients, BERT, CLIP and their dependencies | `System.ML.Rag` with every adapter |
+| `@ai_api` | `ai_api`, `llm_util`, `regex`, `net`, `json`, `cipher`, `misc` | `API.AI`: models, embedders, structured calls, logs |
+| `@rag` | `rag`, `rag_adapters`, `ml_vector`, `ai_api` and what it needs, BERT, CLIP and their dependencies | `System.ML.Rag` with the BERT and CLIP embedders |
 | `@plot` | `plot`, `plot_sdl`, `sdl2` | charts in a window or as PNG (SVG alone needs only `plot`) |
 | `@local_models` | `local_models`, `ai_hub`, `models`, `onnx`, `opencv`, `nlp`, `net`, `json`, `cipher`, `gen_collect` | local text models, the lock file and the model cache |
 | `@vision` | `opencv`, `onnx`, `local_models`, `ml_clip`, `ml_verify`, `models`, `nlp`, `ai_hub`, `net`, `json`, `cipher` | OpenCV and ONNX inference, BERT text embeddings, CLIP image embeddings and face verification |
@@ -4001,7 +3994,8 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 | Hugging Face Hub downloads | `HubClient` | `ai_hub` + `net`, `json`, `cipher` | Network (cache works offline) |
 | Actors, mailboxes and supervisors | `Actor`, `Mailbox`, `Supervisor` | `actor` + `gen_collect`, `concurrent` | None |
 | Inference latency, resources and profiles | `Telemetry`, `SeriesStats`, `ProfileStore` | `telemetry` + `gen_collect`, `json` | None |
-| Prompt templates and checked `prompt "..."` literals, token budgets, JSON Schema, structured calls | `PromptTemplate`, `Prompt`, `ContextWindow`, `JsonSchema`, `StructuredCall` | `llm_util` + `regex`, `json`, `gen_collect` | None |
+| Prompt templates and checked `prompt "..."` literals, token budgets, JSON Schema | `PromptTemplate`, `Prompt`, `ContextWindow`, `JsonSchema` | `llm_util` + `regex`, `json`, `gen_collect` | None |
+| Any chat model or embedder the same way, structured calls, record and replay | `AiModel`, `AiEmbedder`, `StructuredCall`, `AiLog` | `ai_api` + `llm_util`, `regex`, `net`, `json`, `cipher`, `misc` | The provider's, or None for Ollama and the scripted model |
 | A model's answer as a typed object (`class Weather : json`, `Weather->Ask(agent, prompt)`) | `AgentAsk`, the compiler-written `JsonSchema`/`FromJson`/`Ask` | `agent_json` + `llm_util`, `agent`, `json`, `net`, `cipher`, `misc`, `gen_collect`, `regex` | Per the backend |
 | Evaluate a model on checkable tasks | `EvalRunner`, `ModelResults`, `ModelComparison` | compile `tools/llm_eval/llm_eval.obs` with `ml`, `csv`, `json`, `gen_collect` | Provider key for a live model |
 | Linear / regularized regression | `LinearRegression`, `RidgeRegression`, `LassoRegression`, `ElasticNet` | `ml` | None |
@@ -4016,7 +4010,7 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 | Classifier head over embeddings | `EmbeddingClassifier` | `ml` | None |
 | Tool-use loop over any chat model; `agent Name { ... }` declarations | `Agent`, `ToolRegistry`, `AgentTool` | `agent` + `net`, `json`, `cipher`, `misc` | The provider's, or None for Ollama and the scripted backend |
 | MCP server, client and tool bridge | `McpService`, `McpClient`, `McpToolBridge` | `mcp` + `gen_collect`, `json`, `net`, `net_server`, `cipher`, `misc` | None |
-| Retrieval-augmented generation | `RagPipeline`, `RagIndex`, `RagChunker` | `rag` + `ml_vector` | None (offline); the adapters use their provider's |
+| Retrieval-augmented generation | `RagPipeline`, `RagIndex`, `RagChunker` | `rag` + `ml_vector`, `ai_api` | None (offline); a real model needs its provider's |
 | Gradient boosted trees (experimental) | `GradientBoostingRegressor`, `GradientBoostingClassifier` | `ml_boost` + `ml` | None |
 | Time series forecasting (experimental) | `TimeSeries`, `ExponentialSmoothing`, `ArimaModel`, `AutoArima` | `ml_timeseries` | None |
 | Tensors on the GPU, half precision | `DeviceTensor`, `BoundSession`, `Half`, `BFloat16` | `onnx` | None |

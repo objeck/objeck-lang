@@ -1,4 +1,4 @@
-$ obc -src scope.obs -lib agent,ai_api,json,net,cipher,misc
+$ obc -src scope.obs -lib agent,ai_api,llm_util,regex,json,net,cipher,misc
 $ obr scope.obe
 question 1: completed
 question 2: budget_steps

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: mcp,agent,ai_api,mcp_agent,net,net_server,cipher,misc
+# EXTRA_LIBS: mcp,agent,ai_api,llm_util,regex,mcp_agent,net,net_server,cipher,misc
 #~
 Hands declared functions and MCP servers to an agent (McpAgentTools), against a scripted model, so no key and
 no network are needed:

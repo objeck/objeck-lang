@@ -1,0 +1,621 @@
+# EXTRA_LIBS: ai_api,llm_util,regex,net,cipher,misc
+#~
+The providers' embedders of API.AI (OpenAIEmbedder, GeminiEmbedder, OllamaEmbedder) against a server on
+loopback: no key is real and nothing leaves this machine.
+
+What is sent, to where and with which credential, for each provider. What comes back: the vectors in the
+order of the inputs, and every way a reply can fail to be one (not JSON, a member twice, an error body, an
+HTTP status, a vector lost or added, a number that is not one, numbering that does not fit), each a failure
+of its kind and never vectors. What is refused before anything is sent: an input or a field the provider
+has no place for, and a key that would go out unencrypted. A log records the calls without the key and
+replays the very vectors, and no others: not for another text, image, model, address or setting.
+~#
+use API.AI;
+use Data.JSON;
+use Collection, System.IO.Net, System.Concurrency;
+
+# answers every request with what the test set, and keeps what it was sent
+class EmbedServer from Thread {
+  @server : TCPSocketServer;
+  @hits : static : Int;
+  @status : static : String;
+  @answer : static : String;
+  @path : static : String;
+  @heads : static : String;
+  @body : static : String;
+  @refuse : static : Int;
+
+  New(server : TCPSocketServer) {
+    Parent();
+    @server := server;
+  }
+
+  function : Answer(status : String, answer : String) ~ Nil {
+    @status := status;
+    @answer := answer;
+    @refuse := 0;
+    @hits := 0;
+    @path := "";
+    @heads := "";
+    @body := "";
+  }
+
+  function : Answer(answer : String) ~ Nil {
+    Answer("200 OK", answer);
+  }
+
+  # the next 'times' requests answer 429 and ask to be tried again at once
+  function : Refuse(times : Int) ~ Nil {
+    @refuse := times;
+  }
+
+  function : GetHits() ~ Int {
+    return @hits;
+  }
+
+  function : GetPath() ~ String {
+    return @path;
+  }
+
+  function : GetBody() ~ String {
+    return @body;
+  }
+
+  function : Saw(part : String) ~ Bool {
+    return @heads <> Nil & @heads->Find(part) > -1;
+  }
+
+  method : public : Run(arg : System.Base) ~ Nil {
+    while(true) {
+      client := @server->Accept();
+      if(client = Nil) {
+        return;
+      };
+
+      length := 0;
+      first := true;
+      heads := "";
+      line := client->ReadLine();
+      while(line <> Nil & line->Size() > 0) {
+        lower := line->ToLower();
+        heads += line;
+        heads += "\n";
+        if(first) {
+          parts := line->Split(" ");
+          if(parts->Size() > 1) {
+            @path := parts[1];
+          };
+          first := false;
+        }
+        else if(lower->StartsWith("content-length:")) {
+          length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+        };
+        line := client->ReadLine();
+      };
+      body := "";
+      if(length > 0) {
+        request := Byte->New[length];
+        read := 0;
+        count := 1;
+        while(read < length & count > 0) {
+          count := client->ReadBuffer(read, length - read, request);
+          read += count > 0 ? count : 0;
+        };
+        body := String->New(request);
+      };
+      @heads := heads;
+      @body := body;
+      @hits += 1;
+
+      status := @status;
+      answer := @answer;
+      retry := "";
+      if(@refuse > 0) {
+        @refuse -= 1;
+        status := "429 Too Many Requests";
+        answer := "{\"error\":\"slow down\"}";
+        retry := "Retry-After: 0\r\n";
+      };
+      size := answer->ToByteArray()->Size();
+      client->WriteString("HTTP/1.1 {$status}\r\nContent-Type: application/json\r\n{$retry}Content-Length: {$size}\r\nConnection: close\r\n\r\n");
+      client->WriteString(answer);
+      client->Flush();
+      client->CloseGracefully();
+    };
+  }
+}
+
+class AiEmbedderTest {
+  @failures : static : Int;
+  @url : static : String;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    @failures := 0;
+
+    server := TCPSocketServer->New(0);
+    if(<>server->Listen(8)) {
+      "FAIL: no socket to listen on"->PrintLine();
+      Runtime->Exit(1);
+    };
+    port := server->GetPort();
+    @url := "http://127.0.0.1:{$port}";
+    thread := EmbedServer->New(server);
+    thread->Execute(Nil);
+
+    TestOpenAI();
+    TestOpenAIReplies();
+    TestGemini();
+    TestOllama();
+    TestRefusals();
+    TestTransport();
+    TestRecordAndReplay();
+    TestKeyOrder();
+
+    if(@failures > 0) {
+      "FAIL: {$@failures} check(s) failed"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS"->PrintLine();
+    # the server thread blocks in accept; end the process
+    Runtime->Exit(0);
+  }
+
+  function : Json(text : String) ~ String {
+    parsed := JsonParser->TextToElement(text);
+    return parsed = Nil ? "" : parsed->ToString();
+  }
+
+  # whether the server was sent this JSON
+  function : Sent(expected : String) ~ Bool {
+    got := Json(EmbedServer->GetBody());
+    want := Json(expected);
+    if(<>got->Equals(want)) {
+      "    sent: {$got}"->PrintLine();
+      "    want: {$want}"->PrintLine();
+      return false;
+    };
+    return true;
+  }
+
+  function : OpenAI(model : String) ~ OpenAIEmbedder {
+    embedder := OpenAIEmbedder->New(model, "local-only-value");
+    embedder->SetEndpoint(AiEndpoint->New("{$@url}/v1"));
+    return embedder;
+  }
+
+  function : Gemini(model : String) ~ GeminiEmbedder {
+    embedder := GeminiEmbedder->New(model, "local-only-value");
+    embedder->SetEndpoint(AiEndpoint->New("{$@url}/v1beta"));
+    return embedder;
+  }
+
+  function : Ollama(model : String) ~ OllamaEmbedder {
+    embedder := OllamaEmbedder->New(model);
+    embedder->SetEndpoint(AiEndpoint->New(@url));
+    return embedder;
+  }
+
+  function : Two() ~ String[] {
+    return ["red apples", "green pears"];
+  }
+
+  function : Is(made : AiEmbeddings, row : Int, values : Float[]) ~ Bool {
+    if(<>made->IsOk()) {
+      "    failed: {$(made->GetError())}"->PrintLine();
+      return false;
+    };
+    vector := made->GetVector(row);
+    if(vector = Nil) {
+      return false;
+    };
+    if(vector->Size() <> values->Size()) {
+      return false;
+    };
+    each(i : values) {
+      if(vector[i] <> values[i]) {
+        return false;
+      };
+    };
+    return true;
+  }
+
+  function : Fails(made : AiEmbeddings, kind : String, part : String) ~ Bool {
+    ok := <>made->IsOk() & made->GetSize() = 0 & made->GetKindName()->Equals(kind);
+    if(ok) {
+      ok := made->GetError()->Find(part) > -1;
+    };
+    if(<>ok) {
+      "    got: ok={$(made->IsOk())} {$(made->GetKindName())} {$(made->GetError())}"->PrintLine();
+    };
+    return ok;
+  }
+
+  function : OpenAIPair() ~ String {
+    return "{\"object\":\"list\",\"model\":\"served-model\",\"data\":[{\"object\":\"embedding\",\"index\":0,\"embedding\":[0.1,-2.5e-9,3]},{\"object\":\"embedding\",\"index\":1,\"embedding\":[0.3333333333333333,0,1]}],\"usage\":{\"prompt_tokens\":7,\"total_tokens\":7}}";
+  }
+
+  function : TestOpenAI() ~ Nil {
+    "-- OpenAI"->PrintLine();
+    embedder := OpenAI("text-embedding-3-small");
+    Check("the provider and no length before a call", embedder->GetName()->Equals("openai") & embedder->GetDimension() = 0);
+    EmbedServer->Answer(OpenAIPair());
+    made := embedder->Embed(Two());
+    Check("a call shows the length", embedder->GetDimension() = 3);
+    Check("two texts, two vectors", made->IsOk() & made->GetSize() = 2 & made->GetDimension() = 3);
+    Check("the values as the server wrote them", Is(made, 0, [0.1, -2.5e-9, 3.0]) & Is(made, 1, [0.3333333333333333, 0.0, 1.0]));
+    Check("tokens, served model, status and attempts", made->GetInputTokens() = 7 & made->GetModel()->Equals("served-model") & made->GetHttpStatus() = 200 & made->GetAttempts() = 1);
+    Check("to /embeddings under the base URL", EmbedServer->GetPath()->Equals("/v1/embeddings"));
+    Check("with the key", EmbedServer->Saw("Bearer local-only-value"));
+    Check("the model and the texts, and nothing that was not asked", Sent("{\"model\":\"text-embedding-3-small\",\"input\":[\"red apples\",\"green pears\"]}"));
+
+    EmbedServer->Answer("{\"data\":[{\"index\":0,\"embedding\":[1,2]}]}");
+    sized := embedder->Embed(AiEmbedRequest->New()->AddText("a")->SetDimensions(2));
+    Check("dimensions is sent", sized->IsOk() & Sent("{\"model\":\"text-embedding-3-small\",\"input\":[\"a\"],\"dimensions\":2}"));
+    Check("a length asked for one call is not the embedder's", embedder->GetDimension() = 3);
+    asking := OpenAI("m");
+    EmbedServer->Answer("{\"data\":[{\"index\":0,\"embedding\":[1,2]}]}");
+    asking->Embed(AiEmbedRequest->New()->AddText("a")->SetDimensions(2));
+    Check("nor does it give one", asking->GetDimension() = 0);
+    EmbedServer->Answer("500 Internal Server Error", "{}");
+    asking->Embed(Two());
+    Check("a call that failed shows none", asking->GetDimension() = 0);
+    settings := embedder->GetSettings();
+    Check("settings name the model and the address, never the key", settings->Find("text-embedding-3-small") > -1 & settings->Find(@url->SubString(7, @url->Size() - 7)) > -1 & settings->Find("local-only-value") < 0);
+  }
+
+  function : Reply(body : String) ~ AiEmbeddings {
+    EmbedServer->Answer(body);
+    return OpenAI("m")->Embed(Two());
+  }
+
+  function : Item(index : String, values : String) ~ String {
+    return index->Size() = 0 ? "{\"embedding\":{$values}}" : "{\"index\":{$index},\"embedding\":{$values}}";
+  }
+
+  function : Data(first : String, second : String) ~ String {
+    return "{\"data\":[{$first},{$second}]}";
+  }
+
+  function : TestOpenAIReplies() ~ Nil {
+    "-- what comes back"->PrintLine();
+    swapped := Reply(Data(Item("1", "[2]"), Item("0", "[1]")));
+    Check("vectors are placed by their index", Is(swapped, 0, [1.0]) & Is(swapped, 1, [2.0]));
+    plain := Reply(Data(Item("", "[1]"), Item("", "[2]")));
+    Check("without any index, by their order", Is(plain, 0, [1.0]) & Is(plain, 1, [2.0]));
+
+    Check("some numbered and some not", Fails(Reply(Data(Item("0", "[1]"), Item("", "[2]"))), "PROTOCOL", "numbered some"));
+    Check("two for one input", Fails(Reply(Data(Item("0", "[1]"), Item("0", "[2]"))), "PROTOCOL", "two embeddings for one input"));
+    Check("an index past the inputs", Fails(Reply(Data(Item("0", "[1]"), Item("2", "[2]"))), "PROTOCOL", "outside"));
+    Check("an index below zero", Fails(Reply(Data(Item("-1", "[1]"), Item("1", "[2]"))), "PROTOCOL", "outside"));
+    Check("an index that is not whole", Fails(Reply(Data(Item("0.5", "[1]"), Item("1", "[2]"))), "PROTOCOL", "whole number"));
+    Check("an index that is a string", Fails(Reply(Data(Item("\"0\"", "[1]"), Item("1", "[2]"))), "PROTOCOL", "whole number"));
+    Check("a value that is not a number", Fails(Reply(Data(Item("0", "[1,\"2\"]"), Item("1", "[2,3]"))), "PROTOCOL", "not a list of numbers"));
+    Check("a null value", Fails(Reply(Data(Item("0", "[null]"), Item("1", "[2]"))), "PROTOCOL", "not a list of numbers"));
+    Check("a vector that is not a list", Fails(Reply(Data(Item("0", "\"AAAA\""), Item("1", "[2]"))), "PROTOCOL", "not a list of numbers"));
+    Check("an item with no vector", Fails(Reply("{\"data\":[{\"index\":0},{\"index\":1}]}"), "PROTOCOL", "not a list of numbers"));
+    Check("an item that is not an object", Fails(Reply("{\"data\":[[1],[2]]}"), "PROTOCOL", "not an object"));
+    Check("an item that is something else", Fails(Reply("{\"data\":[{\"object\":\"error\",\"embedding\":[1]},{\"embedding\":[2]}]}"), "PROTOCOL", "not an embedding"));
+    Check("something else than a list", Fails(Reply("{\"object\":\"chat.completion\",\"data\":[]}"), "PROTOCOL", "not a list"));
+    Check("no data", Fails(Reply("{\"object\":\"list\"}"), "PROTOCOL", "did not contain embeddings"));
+    Check("one vector for two texts", Fails(Reply("{\"data\":[{\"embedding\":[1]}]}"), "PROTOCOL", "1 vectors for 2 inputs"));
+    Check("three for two", Fails(Reply("{\"data\":[{\"embedding\":[1]},{\"embedding\":[2]},{\"embedding\":[3]}]}"), "PROTOCOL", "3 vectors for 2 inputs"));
+    Check("none", Fails(Reply("{\"data\":[]}"), "PROTOCOL", "0 vectors for 2 inputs"));
+    Check("empty vectors", Fails(Reply(Data(Item("0", "[]"), Item("1", "[]"))), "PROTOCOL", "empty"));
+    Check("vectors of different lengths", Fails(Reply(Data(Item("0", "[1,2]"), Item("1", "[1]"))), "PROTOCOL", "different lengths"));
+    Check("a number too large to hold", Fails(Reply(Data(Item("0", "[1e999]"), Item("1", "[1]"))), "PROTOCOL", "not a number"));
+    Check("a body that is not JSON", Fails(Reply("<html>busy</html>"), "PROTOCOL", "JSON"));
+    Check("half a body", Fails(Reply("{\"data\":[{\"embedding\":[1"), "PROTOCOL", "JSON"));
+    Check("an empty body", Fails(Reply(""), "PROTOCOL", "not JSON"));
+    Check("a member twice", Fails(Reply("{\"data\":[{\"embedding\":[1],\"embedding\":[9]},{\"embedding\":[2]}]}"), "PROTOCOL", "member twice"));
+    broken := Reply("{\"error\":{\"message\":\"the model is loading\"}}");
+    Check("an error in a 200 reply", <>broken->IsOk() & broken->GetSize() = 0 & broken->GetError()->Find("the model is loading") > -1);
+
+    EmbedServer->Answer("{\"data\":[{\"embedding\":[1,2,3]}]}");
+    short := OpenAI("m")->Embed(AiEmbedRequest->New()->AddText("a")->SetDimensions(4));
+    Check("another length than was asked", Fails(short, "PROTOCOL", "4 were asked"));
+
+    parsed := OpenAI("m")->ParseBody(OpenAIPair());
+    Check("a body can be read with no server", parsed->IsOk() & parsed->GetSize() = 2);
+    Check("and a wrong one", <>OpenAI("m")->ParseBody("[1]")->IsOk() & <>OpenAI("m")->ParseBody("no")->IsOk());
+
+    EmbedServer->Answer("401 Unauthorized", "{\"error\":{\"message\":\"Incorrect key: local-only-value\"}}");
+    denied := OpenAI("m")->Embed(Two());
+    Check("an HTTP error keeps its status", Fails(denied, "HTTP", "Incorrect key") & denied->GetHttpStatus() = 401);
+    Check("without the key the server said back", denied->GetError()->Find("local-only-value") < 0);
+
+    EmbedServer->Answer("{\"model\":\"local-only-value\",\"data\":[{\"embedding\":[1]},{\"embedding\":[2]}]}");
+    named := OpenAI("m")->Embed(Two());
+    Check("nor in the model the server names", named->IsOk() & (named->GetModel() = Nil | named->GetModel()->Find("local-only-value") < 0));
+  }
+
+  function : Image() ~ AiPart {
+    return AiPart->Image("image/png", [137, 80, 78, 71]->As(Byte[]));
+  }
+
+  function : Bytes(first : Int) ~ Byte[] {
+    data := Byte->New[3];
+    data[0] := first;
+    data[1] := 2;
+    data[2] := 3;
+    return data;
+  }
+
+  function : TestGemini() ~ Nil {
+    "-- Gemini"->PrintLine();
+    pair := "{\"embeddings\":[{\"values\":[1,2]},{\"values\":[3,4]}]}";
+    embedder := Gemini("models/gemini-embedding-001");
+    EmbedServer->Answer(pair);
+    made := embedder->Embed(Two());
+    Check("two texts, two vectors in order", Is(made, 0, [1.0, 2.0]) & Is(made, 1, [3.0, 4.0]));
+    Check("to batchEmbedContents, the model named once", EmbedServer->GetPath()->Equals("/v1beta/models/gemini-embedding-001:batchEmbedContents"));
+    Check("with the key in Google's header", EmbedServer->Saw("x-goog-api-key: local-only-value"));
+    Check("a request per text and no config", Sent("{\"requests\":[{\"model\":\"models/gemini-embedding-001\",\"content\":{\"parts\":[{\"text\":\"red apples\"}]}},{\"model\":\"models/gemini-embedding-001\",\"content\":{\"parts\":[{\"text\":\"green pears\"}]}}]}"));
+
+    EmbedServer->Answer("{\"embeddings\":[{\"values\":[1,2]}]}");
+    document := AiEmbedRequest->New()->AddText("Paris is in France.", "France");
+    made := embedder->Embed(document->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDimensions(2));
+    Check("task, title and dimensions", made->IsOk() & Sent("{\"requests\":[{\"model\":\"models/gemini-embedding-001\",\"content\":{\"parts\":[{\"text\":\"Paris is in France.\"}]},\"embedContentConfig\":{\"taskType\":\"RETRIEVAL_DOCUMENT\",\"title\":\"France\",\"outputDimensionality\":2}}]}"));
+
+    made := embedder->Embed(AiEmbedRequest->New()->AddText("where is Paris")->SetTask(AiEmbedRequest->Task->QUERY));
+    Check("a question's task", made->IsOk() & Sent("{\"requests\":[{\"model\":\"models/gemini-embedding-001\",\"content\":{\"parts\":[{\"text\":\"where is Paris\"}]},\"embedContentConfig\":{\"taskType\":\"RETRIEVAL_QUERY\"}}]}"));
+
+    second := Gemini("gemini-embedding-2");
+    made := second->Embed(AiEmbedRequest->New()->AddText("where is Paris")->SetTask(AiEmbedRequest->Task->QUERY));
+    Check("gemini-embedding-2 reads the task from the text", made->IsOk() & Sent("{\"requests\":[{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"text\":\"task: search result | query: where is Paris\"}]}}]}"));
+    made := second->Embed(AiEmbedRequest->New()->AddText("Paris is in France.", "France")->SetTask(AiEmbedRequest->Task->DOCUMENT));
+    Check("and the title", made->IsOk() & Sent("{\"requests\":[{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"text\":\"title: France | text: Paris is in France.\"}]}}]}"));
+    made := second->Embed(AiEmbedRequest->New()->AddText("Paris is in France.")->SetTask(AiEmbedRequest->Task->DOCUMENT)->SetDimensions(2));
+    Check("a document with none", made->IsOk() & Sent("{\"requests\":[{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"text\":\"title: none | text: Paris is in France.\"}]},\"embedContentConfig\":{\"outputDimensionality\":2}}]}"));
+
+    EmbedServer->Answer(pair);
+    media := AiEmbedRequest->New()->AddInput(AiPart->Image("image/png", Bytes(1)))->AddInput(AiPart->FileRef("https://files/abc", "audio/mp3"));
+    made := second->Embed(media);
+    Check("an image as bytes and an uploaded file", made->IsOk() & Sent("{\"requests\":[{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"AQID\"}}]}},{\"model\":\"models/gemini-embedding-2\",\"content\":{\"parts\":[{\"fileData\":{\"fileUri\":\"https://files/abc\",\"mimeType\":\"audio/mp3\"}}]}}]}"));
+
+    EmbedServer->Answer("{\"embeddings\":[{\"values\":[1,\"x\"]},{\"values\":[2]}]}");
+    Check("a value that is not a number", Fails(embedder->Embed(Two()), "PROTOCOL", "not a list of numbers"));
+    EmbedServer->Answer("{\"embeddings\":[[1],[2]]}");
+    Check("vectors in another shape", Fails(embedder->Embed(Two()), "PROTOCOL", "not a list of numbers"));
+    EmbedServer->Answer("{\"embedding\":{\"values\":[1]}}");
+    Check("the reply of the single call", Fails(embedder->Embed(Two()), "PROTOCOL", "did not contain embeddings"));
+    EmbedServer->Answer("{\"embeddings\":[{\"values\":[1]}]}");
+    Check("a vector lost", Fails(embedder->Embed(Two()), "PROTOCOL", "1 vectors for 2 inputs"));
+    EmbedServer->Answer("400 Bad Request", "{\"error\":{\"code\":400,\"message\":\"API key local-only-value not valid\",\"status\":\"INVALID_ARGUMENT\"}}");
+    denied := embedder->Embed(Two());
+    Check("an HTTP error, without the key", Fails(denied, "HTTP", "not valid") & denied->GetHttpStatus() = 400 & denied->GetError()->Find("local-only-value") < 0);
+  }
+
+  function : TestOllama() ~ Nil {
+    "-- Ollama"->PrintLine();
+    pair := "{\"model\":\"nomic-embed-text\",\"embeddings\":[[1,2],[3,4]],\"prompt_eval_count\":5}";
+    embedder := Ollama("nomic-embed-text");
+    EmbedServer->Answer(pair);
+    made := embedder->Embed(Two());
+    Check("two texts, two vectors in order", Is(made, 0, [1.0, 2.0]) & Is(made, 1, [3.0, 4.0]) & made->GetInputTokens() = 5 & made->GetModel()->Equals("nomic-embed-text"));
+    Check("to /api/embed", EmbedServer->GetPath()->Equals("/api/embed"));
+    Check("the texts as strings", Sent("{\"model\":\"nomic-embed-text\",\"input\":[\"red apples\",\"green pears\"]}"));
+
+    request := AiEmbedRequest->New()->AddText("a")->AddText("b")->SetDimensions(2)->SetTruncate(false);
+    made := embedder->Embed(request);
+    Check("dimensions and truncate off", made->IsOk() & Sent("{\"model\":\"nomic-embed-text\",\"input\":[\"a\",\"b\"],\"truncate\":false,\"dimensions\":2}"));
+    made := embedder->Embed(AiEmbedRequest->New()->AddText("a")->AddText("b")->SetTruncate(true));
+    Check("truncate on", made->IsOk() & Sent("{\"model\":\"nomic-embed-text\",\"input\":[\"a\",\"b\"],\"truncate\":true}"));
+
+    media := AiEmbedRequest->New()->AddInput(AiPart->Image("image/png", Bytes(1)))->AddText("a");
+    made := embedder->Embed(media);
+    Check("with media every input is an object", made->IsOk() & Sent("{\"model\":\"nomic-embed-text\",\"input\":[{\"image\":\"AQID\"},{\"text\":\"a\"}]}"));
+    made := embedder->Embed(AiEmbedRequest->New()->AddInput(AiPart->Audio("audio/wav", Bytes(1)))->AddText("a"));
+    Check("audio too", made->IsOk() & EmbedServer->GetBody()->Find("\"audio\"") > -1);
+
+    EmbedServer->Answer("{\"embeddings\":[[1],{\"values\":[2]}]}");
+    Check("a vector that is not a list", Fails(embedder->Embed(Two()), "PROTOCOL", "not a list of numbers"));
+    EmbedServer->Answer("{\"embedding\":[1,2]}");
+    Check("the reply of the old endpoint", Fails(embedder->Embed(Two()), "PROTOCOL", "did not contain embeddings"));
+    EmbedServer->Answer("{\"embeddings\":[[1],[2],[3]]}");
+    Check("a vector too many", Fails(embedder->Embed(Two()), "PROTOCOL", "3 vectors for 2 inputs"));
+    EmbedServer->Answer("404 Not Found", "{\"error\":\"model 'missing' not found\"}");
+    missing := Ollama("missing")->Embed(Two());
+    Check("an unknown model, with the server's reason", Fails(missing, "HTTP", "not found") & missing->GetHttpStatus() = 404);
+  }
+
+  function : Unsent(made : AiEmbeddings, kind : String, part : String) ~ Bool {
+    return Fails(made, kind, part) & EmbedServer->GetHits() = 0;
+  }
+
+  function : One() ~ AiEmbedRequest {
+    return AiEmbedRequest->New()->AddText("a");
+  }
+
+  # whether the one call an embedder records, against a port nothing listens on, holds no 'value'
+  function : Unlogged(embedder : AiEmbedder, request : AiEmbedRequest, value : String) ~ Bool {
+    endpoint := AiEndpoint->New("http://127.0.0.1:1");
+    endpoint->SetRetries(0);
+    embedder->SetEndpoint(endpoint);
+    log := AiLog->New();
+    embedder->SetLog(log);
+    made := embedder->Embed(request);
+    text := log->ToString();
+    log->Rewind();
+    again := embedder->Embed(request);
+    return <>made->IsOk() & log->Size() = 1 & text->Find(value) < 0 & again->GetKindName()->Equals(made->GetKindName());
+  }
+
+  # a key is registered before anything of its call is written, also when the call is refused and
+  # nothing is sent. The values have no shape that gives them away
+  function : TestKeyOrder() ~ Nil {
+    "-- a key in the input of a call"->PrintLine();
+    mine := "order-check-alpha-value";
+    Check("not in the log of a refused call", Unlogged(GeminiEmbedder->New("m", mine), AiEmbedRequest->New()->AddText("about {$mine}", "t"), mine));
+    mine := "order-check-beta-value";
+    Check("nor of one with no model name", Unlogged(OpenAIEmbedder->New("", mine), AiEmbedRequest->New()->AddText("about {$mine}"), mine));
+    mine := "order-check-gamma-value";
+    Check("nor of one that was sent", Unlogged(OpenAIEmbedder->New("m", mine), AiEmbedRequest->New()->AddText("about {$mine}"), mine));
+    mine := "order-check-delta-value";
+    Check("nor of a Gemini one that was sent", Unlogged(GeminiEmbedder->New("m", mine), AiEmbedRequest->New()->AddText("about {$mine}"), mine));
+  }
+
+  function : TestRefusals() ~ Nil {
+    "-- what is refused, with nothing sent"->PrintLine();
+    EmbedServer->Answer("{}");
+    openai := OpenAI("m");
+    Check("OpenAI has no task", Unsent(openai->Embed(One()->SetTask(AiEmbedRequest->Task->QUERY)), "UNSUPPORTED", "task"));
+    Check("no title", Unsent(openai->Embed(AiEmbedRequest->New()->AddText("a", "t")), "UNSUPPORTED", "title"));
+    Check("no truncate", Unsent(openai->Embed(One()->SetTruncate(false)), "UNSUPPORTED", "truncate"));
+    Check("and takes no image", Unsent(openai->Embed(AiEmbedRequest->New()->AddInput(Image())), "UNSUPPORTED", "media"));
+
+    gemini := Gemini("gemini-embedding-001");
+    Check("Gemini has no truncate", Unsent(gemini->Embed(One()->SetTruncate(true)), "UNSUPPORTED", "truncate"));
+    Check("a title needs the DOCUMENT task", Unsent(gemini->Embed(AiEmbedRequest->New()->AddText("a", "t")), "UNSUPPORTED", "DOCUMENT"));
+    Check("a question has no title", Unsent(gemini->Embed(AiEmbedRequest->New()->AddText("a", "t")->SetTask(AiEmbedRequest->Task->QUERY)), "UNSUPPORTED", "DOCUMENT"));
+    Check("an image given as an address", Unsent(gemini->Embed(AiEmbedRequest->New()->AddInput(AiPart->ImageUrl("https://example.test/a.png"))), "UNSUPPORTED", "address"));
+    written := AiEmbedRequest->New()->AddText("a")->AddInput(Image())->SetTask(AiEmbedRequest->Task->DOCUMENT);
+    Check("gemini-embedding-2 has no place for an image's task", Unsent(Gemini("gemini-embedding-2")->Embed(written), "UNSUPPORTED", "input 2"));
+
+    ollama := Ollama("m");
+    Check("Ollama has no task", Unsent(ollama->Embed(One()->SetTask(AiEmbedRequest->Task->DOCUMENT)), "UNSUPPORTED", "task"));
+    Check("no title", Unsent(ollama->Embed(AiEmbedRequest->New()->AddText("a", "t")), "UNSUPPORTED", "title"));
+    Check("no documents", Unsent(ollama->Embed(AiEmbedRequest->New()->AddText("a")->AddInput(AiPart->Document("application/pdf", Bytes(1)))), "UNSUPPORTED", "input 2"));
+    Check("no uploaded files", Unsent(ollama->Embed(AiEmbedRequest->New()->AddInput(AiPart->FileRef("f", "image/png"))), "UNSUPPORTED", "input 1"));
+    Check("no image address", Unsent(ollama->Embed(AiEmbedRequest->New()->AddInput(AiPart->ImageUrl("https://example.test/a.png"))), "UNSUPPORTED", "address"));
+
+    Check("no inputs", Unsent(openai->Embed(AiEmbedRequest->New()), "CONFIG", "nothing to embed"));
+    Check("an empty text", Unsent(gemini->Embed(["a", ""]), "CONFIG", "empty"));
+    Check("dimensions below 1", Unsent(ollama->Embed(One()->SetDimensions(0)), "CONFIG", "dimension"));
+    Check("no model", Unsent(OpenAI("")->Embed(Two()), "CONFIG", "no embedding model") & Unsent(Gemini(Nil)->Embed(Two()), "CONFIG", "no embedding model") & Unsent(Ollama("  ")->Embed(Two()), "CONFIG", "no embedding model"));
+
+    # a key never goes out unencrypted to another machine
+    openai := OpenAI("m");
+    openai->SetEndpoint(AiEndpoint->New("http://192.0.2.1/v1"));
+    refused := openai->Embed(Two());
+    Check("OpenAI's key over http elsewhere", <>refused->IsOk() & refused->GetKindName()->Equals("CONFIG") & refused->GetAttempts() = 0 & refused->GetError()->Find("local-only-value") < 0);
+    gemini := Gemini("m");
+    gemini->SetEndpoint(AiEndpoint->New("http://192.0.2.1/v1beta"));
+    refused := gemini->Embed(Two());
+    Check("Gemini's", <>refused->IsOk() & refused->GetKindName()->Equals("CONFIG") & refused->GetAttempts() = 0);
+    keyed := AiEndpoint->New("http://192.0.2.1");
+    keyed->SetKey("local-only-value");
+    ollama := Ollama("m");
+    ollama->SetEndpoint(keyed);
+    refused := ollama->Embed(Two());
+    Check("an Ollama endpoint's", <>refused->IsOk() & refused->GetKindName()->Equals("CONFIG") & refused->GetAttempts() = 0);
+
+    openai->SetEndpoint(AiEndpoint->New("ftp://127.0.0.1"));
+    Check("an address that is neither http nor https", <>openai->Embed(Two())->IsOk());
+  }
+
+  function : TestTransport() ~ Nil {
+    "-- the endpoint"->PrintLine();
+    endpoint := AiEndpoint->New(@url);
+    endpoint->SetKey("endpoint-value");
+    endpoint->AddHeader("x-extra", "yes");
+    endpoint->SetRetries(2);
+    embedder := OllamaEmbedder->New("m");
+    embedder->SetEndpoint(endpoint);
+    EmbedServer->Answer("{\"embeddings\":[[1],[2]]}");
+    EmbedServer->Refuse(1);
+    made := embedder->Embed(Two());
+    Check("a 429 is tried again, as the endpoint says", made->IsOk() & made->GetAttempts() = 2 & EmbedServer->GetHits() = 2);
+    Check("with the endpoint's key and headers", EmbedServer->Saw("Bearer endpoint-value") & EmbedServer->Saw("x-extra: yes"));
+    Check("the endpoint is read back", embedder->GetEndpoint() <> Nil);
+
+    openai := OpenAIEmbedder->New("m", "local-only-value");
+    openai->SetEndpoint(endpoint);
+    # forget the request before, so that only this call can have sent what is looked for
+    EmbedServer->Answer(OpenAIPair());
+    made := openai->Embed(Two());
+    Check("a call to the endpoint is sent and answered", made->IsOk() & made->GetSize() = 2 & EmbedServer->GetHits() = 1);
+    Check("the endpoint's key before the constructor's", EmbedServer->Saw("Bearer endpoint-value") & <>EmbedServer->Saw("local-only-value"));
+
+    gone := OllamaEmbedder->New("m");
+    closed := AiEndpoint->New("http://127.0.0.1:1");
+    closed->SetRetries(0);
+    gone->SetEndpoint(closed);
+    lost := gone->Embed(Two());
+    Check("no server is a transport failure", <>lost->IsOk() & lost->GetKindName()->Equals("TRANSPORT") & lost->GetSize() = 0);
+  }
+
+  function : Recorded(embedder : AiEmbedder, request : AiEmbedRequest, tape : String) ~ AiEmbeddings {
+    log := AiLog->Parse(tape);
+    embedder->SetLog(log);
+    return embedder->Embed(request);
+  }
+
+  function : Refused(made : AiEmbeddings) ~ Bool {
+    return Fails(made, "CONFIG", "replay");
+  }
+
+  function : TestRecordAndReplay() ~ Nil {
+    "-- a log"->PrintLine();
+    request := AiEmbedRequest->New()->AddText("red apples")->AddText("green pears")->SetDimensions(3);
+    log := AiLog->New();
+    embedder := OpenAI("m");
+    embedder->SetLog(log);
+    EmbedServer->Answer(OpenAIPair());
+    first := embedder->Embed(request);
+    Check("a call is recorded", first->IsOk() & log->Size() = 1);
+    tape := log->ToString();
+    Check("without the key", tape->Find("local-only-value") < 0);
+
+    EmbedServer->Answer("500 Internal Server Error", "{}");
+    again := Recorded(OpenAI("m"), request, tape);
+    Check("the replay gives the very vectors", Is(again, 0, [0.1, -2.5e-9, 3.0]) & Is(again, 1, [0.3333333333333333, 0.0, 1.0]));
+    Check("the tokens, the model and the status", again->GetInputTokens() = 7 & again->GetModel()->Equals("served-model") & again->GetHttpStatus() = 200);
+    Check("and sends nothing", EmbedServer->GetHits() = 0);
+
+    Check("another text", Refused(Recorded(OpenAI("m"), AiEmbedRequest->New()->AddText("red apples")->AddText("green plums")->SetDimensions(3), tape)));
+    Check("the texts in another order", Refused(Recorded(OpenAI("m"), AiEmbedRequest->New()->AddText("green pears")->AddText("red apples")->SetDimensions(3), tape)));
+    Check("a text less", Refused(Recorded(OpenAI("m"), AiEmbedRequest->New()->AddText("red apples")->SetDimensions(3), tape)));
+    Check("no dimensions", Refused(Recorded(OpenAI("m"), AiEmbedRequest->New()->AddText("red apples")->AddText("green pears"), tape)));
+    Check("another model", Refused(Recorded(OpenAI("m2"), request, tape)));
+    elsewhere := OpenAI("m");
+    elsewhere->SetEndpoint(AiEndpoint->New("{$@url}/v2"));
+    Check("another address", Refused(Recorded(elsewhere, request, tape)));
+    foreign := Ollama("m");
+    Check("another provider", Refused(Recorded(foreign, request, tape)));
+    Check("and still nothing is sent", EmbedServer->GetHits() = 0);
+    plain := AiLog->New();
+    embedder := OpenAI("m");
+    embedder->SetLog(plain);
+    EmbedServer->Answer(OpenAIPair());
+    embedder->Embed(Two());
+    reader := OpenAI("m");
+    reader->SetLog(AiLog->Parse(plain->ToString()));
+    reader->Embed(Two());
+    Check("a replayed call shows the length too", reader->GetDimension() = 3);
+
+    # a task and a picture are part of what was asked
+    log := AiLog->New();
+    gemini := Gemini("gemini-embedding-001");
+    gemini->SetLog(log);
+    EmbedServer->Answer("{\"embeddings\":[{\"values\":[1,2]}]}");
+    picture := AiEmbedRequest->New()->AddInput(AiPart->Image("image/png", Bytes(1)))->SetTask(AiEmbedRequest->Task->DOCUMENT);
+    gemini->Embed(picture);
+    tape := log->ToString();
+    Check("a picture's bytes are not in the log", tape->Find("AQID") < 0);
+    same := AiEmbedRequest->New()->AddInput(AiPart->Image("image/png", Bytes(1)))->SetTask(AiEmbedRequest->Task->DOCUMENT);
+    Check("the same picture replays", Is(Recorded(Gemini("gemini-embedding-001"), same, tape), 0, [1.0, 2.0]));
+    changed := AiEmbedRequest->New()->AddInput(AiPart->Image("image/png", Bytes(9)))->SetTask(AiEmbedRequest->Task->DOCUMENT);
+    Check("another of the same size does not", Refused(Recorded(Gemini("gemini-embedding-001"), changed, tape)));
+    asked := AiEmbedRequest->New()->AddInput(AiPart->Image("image/png", Bytes(1)))->SetTask(AiEmbedRequest->Task->QUERY);
+    Check("nor another task", Refused(Recorded(Gemini("gemini-embedding-001"), asked, tape)));
+
+    # a failure replays as the failure it was
+    log := AiLog->New();
+    failing := Ollama("m");
+    failing->SetLog(log);
+    EmbedServer->Answer("404 Not Found", "{\"error\":\"model not found\"}");
+    lost := failing->Embed(Two());
+    replayed := Recorded(Ollama("m"), AiEmbedRequest->New()->AddText("red apples")->AddText("green pears"), log->ToString());
+    Check("a failure replays", Fails(replayed, "HTTP", "not found") & replayed->GetHttpStatus() = lost->GetHttpStatus());
+  }
+}

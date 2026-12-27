@@ -7,7 +7,7 @@
 # raises an Error that names the bad field), and Weather->Ask(agent, prompt), which asks the agent's model for a
 # value of the class and returns a Weather. `json(note)` marks the fields the model may leave out or send as null.
 # Ask puts the schema in the system prompt, checks the reply, repairs trailing commas and code fences, and sends an
-# invalid reply back with the problems for a second try (see API.LlmUtil.StructuredCall).
+# invalid reply back with the problems for a second try (see API.AI.StructuredCall).
 #
 # Here the model is a ScriptedModel (fixed replies; no key, no network): its first reply is wrong (a string where
 # a number belongs), so you see the retry. Swap in AnthropicModel, OpenAIChatModel, GeminiModel or OllamaModel

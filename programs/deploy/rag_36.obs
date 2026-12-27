@@ -1,5 +1,5 @@
 #~
-# compile: obc -src rag_36.obs -lib rag,ml_vector,gen_collect
+# compile: obc -src rag_36.obs -lib rag,ml_vector,ai_api,llm_util,regex,net,json,cipher,misc
 # run:     obr rag_36.obe
 #          obr rag_36.obe "how can an index be saved"
 #
@@ -15,8 +15,8 @@
 # RagHashEmbedder, a hashed bag of words: it matches shared words, not meaning.
 # The generator is RagStubGenerator, which answers with the first sentence of
 # source [1] and cites it. To use real models, replace those two objects with
-# the adapters in the rag_adapters library (RagOllamaEmbedder and
-# RagOllamaGenerator, for one); nothing else changes.
+# any AiEmbedder and AiModel of API.AI (OllamaEmbedder and OllamaModel, for
+# one); nothing else changes.
 #
 # A question with no close chunk is declined rather than guessed at (the last
 # question below).
@@ -58,7 +58,12 @@ class RagTour {
 		each(i : docs) {
 			name := docs->Get(i)->GetFirst();
 			added := pipeline->AddText(name, docs->Get(i)->GetSecond());
-			"indexed {$name}: {$added} chunks"->PrintLine();
+			if(added->IsOk()) {
+				"indexed {$name}: {$(added->GetCount())} chunks"->PrintLine();
+			}
+			else {
+				"could not index {$name}: {$(added->GetError())}"->PrintLine();
+			};
 		};
 		""->PrintLine();
 
@@ -80,8 +85,8 @@ class RagTour {
 	function : Ask(pipeline : RagPipeline, question : String) ~ Nil {
 		"Q: {$question}"->PrintLine();
 		answer := pipeline->Answer(question);
-		if(answer = Nil) {
-			"   no answer: {$(pipeline->GetError())}"->PrintLine();
+		if(<>answer->IsOk()) {
+			"   no answer: {$(answer->GetError())}"->PrintLine();
 		}
 		else {
 			"A: {$(answer->GetText())}"->PrintLine();

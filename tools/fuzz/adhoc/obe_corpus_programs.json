@@ -11,7 +11,7 @@
   },
   {
    "with": ["programs/examples/agent_ui/agent_ui_kit.obs", "programs/examples/agent_ui/agent_ui_feed.obs", "programs/examples/agent_ui/agent_ui_run.obs", "programs/examples/agent_ui/agent_ui_pane.obs", "programs/examples/agent_ui/agent_ui.obs", "programs/tests/agent_ui/agent_ui_tests.obs"],
-   "libs": "sdl2,sdl_gl,agent,ai_api,net,json,cipher,misc",
+   "libs": "sdl2,sdl_gl,agent,ai_api,llm_util,regex,net,json,cipher,misc",
    "from": "programs/tests/agent_ui/make_regression_test.py",
    "reason": "the script joins these files into programs/regression/agent_ui_test.obs"
   },
