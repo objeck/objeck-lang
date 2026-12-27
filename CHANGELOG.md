@@ -36,6 +36,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   **Programs and libraries compiled before this release must be recompiled**: `.obe` and `.obl` files have a
   new layout, and an old one is refused with "its file layout is not the one this toolchain reads". Every
   library in `lib/` is rebuilt.
+- **Compiler: `TypeOf` with type arguments for a class that takes none** (`b->TypeOf(Cell<Dog<String>>)`) is now
+  a compile error, as a cast already was. Such a program ran, or failed to load.
 - **Compiler: a class has at most 64 type parameters.** A class with more compiled and did not load.
 - **Compiler: generic declarations that were accepted are refused.** An `out` type parameter may only be
   returned, and an `in` one only taken as a parameter (constructors excepted). A function cannot declare `out`

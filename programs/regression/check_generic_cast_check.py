@@ -106,6 +106,7 @@ class Probe {
     Say("lib-twin-is-strings", Mover->IsStrings(twin));
     Say("lib-twin-is-ints", Mover->IsInts(twin));
     Say("lib-is-mine", strings->As(Crate<String>)->IsMine(twin));
+    Say("lib-is-not-mine", <>strings->As(Crate<String>)->IsMine(MakeDogs(Dog->New())));
     Say("lib-of-method-parameter", Mover->IsStrings(Mover->Of("x")) & Mover->IsInts(Mover->Of("x")));
     Say("lib-keys", Mover->IsKeys(Mover->Keys()));
     Say("lib-int-keys", Mover->IsIntKeys(Mover->Keys()));
@@ -138,6 +139,7 @@ EXPECTED = [
     "lib-twin-is-strings=true",
     "lib-twin-is-ints=false",
     "lib-is-mine=true",
+    "lib-is-not-mine=true",
     "lib-of-method-parameter=true",
     "lib-keys=true",
     "lib-int-keys=false",

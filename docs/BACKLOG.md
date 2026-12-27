@@ -55,3 +55,10 @@ goes on. Remove an entry in the change that fixes it.
 | The key-echo test does not check that a short key inside a longer word is left alone | Nothing visible | |
 | No test feeds the speech calls malformed or repeated-member JSON that only `IsJsonObject` would catch | Nothing visible | |
 | The repeated-member transcript test does not inspect the reply body for the short key | Nothing visible | |
+
+## Generic cast check tests
+
+| Issue | Effect | Workaround |
+|---|---|---|
+| No test shows that the optimizer leaves a factory using its class's type parameter as a call | Nothing visible | |
+| The threaded cast test does not show that the inline allocation path ran, or grow the type table per thread | Nothing visible | |

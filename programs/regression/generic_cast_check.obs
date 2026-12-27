@@ -67,6 +67,14 @@ class Any<T> {
   method : public : Get() ~ T { return @v; }
 }
 
+class Plain {
+  New() {}
+}
+
+class Child<T> from Plain {
+  New() { Parent(); }
+}
+
 class Pack<A : Animal, B : Animal> {
   @a : A;
   @b : B;
@@ -230,6 +238,8 @@ class GenericCastCheck {
         "Invalid object cast: 'Consumer<Dog>' to 'Consumer<Animal>'");
 
       # --- Base, an interface, Nil
+      child := Child->New()<Dog>->As(Base);
+      Check("a Child<Dog> is its plain parent ({$round})", child->TypeOf(Plain) & child->As(Plain) <> Nil);
       Check("a Cell<Dog> is a Named ({$round})", IsNamed(dogs) & caster->AsNamed(dogs)->Name()->Equals("cell"));
       Check("Nil is of no type and casts to any ({$round})", <>IsCellDog(nothing) & caster->CellOfCat(nothing) = Nil & <>Runtime->HasError());
 

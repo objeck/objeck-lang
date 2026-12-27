@@ -119,7 +119,11 @@ class GenericCastCheckParameters {
     Check("in a lambda of a generic function", IsCellDog(InLambda(dog)) & IsCellCat(InLambda(dog)));
 
     box := Box->New(dog)<Dog>;
-    Check("in a lambda of a method of a generic class", IsCellDog(box->InLambda()));
+    Check("in a lambda of a method of a generic class", IsCellDog(box->InLambda()) & IsCellCat(box->InLambda()));
+    # a method's type parameter as the target is not known, so any argument fits it
+    Check("TypeOf(Cell<U>) is not checked", IsU(dog, Cell->New(cat)<Cat>));
+    Check("As(Cell<U>) is not checked", AsU(dog, Cell->New(cat)<Cat>) <> Nil);
+    Check("nested keeps its Cell", <>IsFreeDog(Nested(dog)));
     Check("class parameter from a field", IsCellDog(box->FromField()));
     Check("class parameter from a call", IsCellDog(box->FromCall()));
     Check("class parameter from another instance", IsCellDog(box->FromOther(box)));

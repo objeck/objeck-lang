@@ -6612,6 +6612,13 @@ void ContextAnalyzer::AnalyzeEnumCall(MethodCall* method_call, bool regress, con
       CheckTypeOfVariable(method_call->GetVariable(), static_cast<Expression*>(method_call));
 
       Type* type_of = method_call->GetTypeOf();
+      // 'b->TypeOf(Cell<Dog<String>>)': as a cast and a declaration are held
+      if(!TypeParameterWithArguments(type_of, current_class).empty()) {
+        ProcessError(static_cast<Expression*>(method_call), L"Type parameter '" + TypeParameterWithArguments(type_of, current_class) + L"' takes no type arguments");
+      }
+      else if(!PlainClassWithArguments(type_of).empty()) {
+        ProcessError(static_cast<Expression*>(method_call), L"Class '" + FormatTypeString(PlainClassWithArguments(type_of)) + L"' takes no type arguments");
+      }
       if(SearchProgramClasses(type_of->GetName())) {
         Class* klass = SearchProgramClasses(type_of->GetName());
         klass->SetCalled(true);
@@ -13767,6 +13774,12 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
     }
 
     Type* type_of = expression->GetTypeOf();
+    if(!TypeParameterWithArguments(type_of, current_class).empty()) {
+      ProcessError(expression, L"Type parameter '" + TypeParameterWithArguments(type_of, current_class) + L"' takes no type arguments");
+    }
+    else if(!PlainClassWithArguments(type_of).empty()) {
+      ProcessError(expression, L"Class '" + FormatTypeString(PlainClassWithArguments(type_of)) + L"' takes no type arguments");
+    }
     if(SearchProgramClasses(type_of->GetName())) {
       Class* klass = SearchProgramClasses(type_of->GetName());
       klass->SetCalled(true);

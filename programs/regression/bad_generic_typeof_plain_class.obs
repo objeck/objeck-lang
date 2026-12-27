@@ -1,0 +1,20 @@
+# EXPECT_COMPILE_ERROR: Class 'Dog' takes no type arguments
+#~
+'TypeOf' takes the same type arguments a cast does. Written for a class that has none,
+they were accepted: the program ran, or, nested, failed to load with "type arguments
+that are not well formed".
+~#
+class Dog {
+  New() {}
+}
+
+class Cell<T : Base> {
+  New() {}
+}
+
+class Test {
+  function : Main(args : String[]) ~ Nil {
+    b := Cell->New()<Dog>->As(Base);
+    b->TypeOf(Cell<Dog<String>>)->PrintLine();
+  }
+}
