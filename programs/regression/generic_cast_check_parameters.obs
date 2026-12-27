@@ -1,0 +1,146 @@
+#~
+A type parameter is never taken for its bound in the type an instance is made as.
+
+An instance of a generic class remembers the type it was made as, and a cast
+holds it to that (generic_cast_check.obs; docs/DESIGN_GENERIC_CAST_CHECK.md).
+Inside the compiler a type parameter reads as its bound once it is resolved:
+'x : U' with 'U : Animal' is an Animal there. Written into the instance, the
+bound makes a valid cast fail: 'Cell->New(x)' called with a Dog holds a Dog,
+and stamped 'Cell<Animal>' it is refused as a 'Cell<Dog>'. So where the type
+arguments of a 'new' are worked out and not written, each must come out as
+what it is:
+
+  - a method's own type parameter is not known while the program runs, and
+    the instance fits any type arguments: worked out from an argument, written
+    ('<U>'), nested in another type, passed on through a second generic
+    function, in a function, in a method, in a lambda, and with no bound;
+  - a class's own type parameter is the instance's: from a field, from a call
+    on this instance and on another ('o->Get()' of an 'o : Box<T>'), from a
+    local, declared and written. These are held: the Cell made in a Box<Dog>
+    is a Cell<Dog> and no Cell<Cat>;
+  - a cast and a type test that name a parameter follow the same rule.
+
+Each "is a" check below fails if a bound is written for a parameter, and each
+"is no" check fails if a class's parameter is given up as not known.
+~#
+class Animal { New() {} }
+class Dog from Animal { New() { Parent(); } }
+class Cat from Animal { New() { Parent(); } }
+
+class Cell<T : Animal> {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+}
+
+class Pack<A : Animal, B : Animal> {
+  @a : A; @b : B;
+  New(a : A, b : B) { @a := a; @b := b; }
+}
+
+class Free<T> {
+  @v : T;
+  New(v : T) { @v := v; }
+}
+
+class Box<T : Animal> {
+  @item : T;
+  New(item : T) { @item := item; }
+  method : public : Get() ~ T { return @item; }
+  method : public : FromField() ~ Base { rb : Base := Cell->New(@item); return rb; }
+  method : public : FromCall() ~ Base { rb : Base := Cell->New(Get()); return rb; }
+  method : public : FromOther(o : Box<T>) ~ Base { rb : Base := Cell->New(o->Get()); return rb; }
+  method : public : FromLocal() ~ Base { x := Get(); rb : Base := Cell->New(x); return rb; }
+  method : public : Declared() ~ Base { c : Cell<T> := Cell->New(@item); rb : Base := c; return rb; }
+  method : public : Written() ~ Base { rb : Base := Cell->New(@item)<T>; return rb; }
+  method : public : Wrap<U : Animal>(x : U) ~ Base { rb : Base := Pack->New(@item, x); return rb; }
+  method : public : WrapW<U : Animal>(x : U) ~ Base { rb : Base := Pack->New(@item, x)<T, U>; return rb; }
+  method : public : CastT(b : Base) ~ Bool { return b->TypeOf(Cell<T>); }
+  method : public : AsT(b : Base) ~ Cell<T> { return b->As(Cell<T>); }
+  # a lambda runs on its closure, not on the Box: nothing is known of T in it
+  method : public : InLambda() ~ Base {
+    item := @item;
+    make := FuncRef->New(\() ~ Base : () => { made : Base := Cell->New(item); return made; })<Base>;
+    get := make->Get();
+    return get();
+  }
+}
+
+class Maker {
+  New() {}
+  method : public : Inst<U : Animal>(x : U) ~ Base { rb : Base := Cell->New(x); return rb; }
+}
+
+class GenericCastCheckParameters {
+  function : Infer<U : Animal>(x : U) ~ Base { rb : Base := Cell->New(x); return rb; }
+  function : Written<U : Animal>(x : U) ~ Base { rb : Base := Cell->New(x)<U>; return rb; }
+  function : Unbound<U>(x : U) ~ Base { rb : Base := Free->New(x); return rb; }
+  function : UnboundW<U>(x : U) ~ Base { rb : Base := Free->New(x)<U>; return rb; }
+  function : Nested<U : Animal>(x : U) ~ Base { rb : Base := Free->New(Cell->New(x)); return rb; }
+  function : IsU<U : Animal>(x : U, b : Base) ~ Bool { return b->TypeOf(Cell<U>); }
+  function : AsU<U : Animal>(x : U, b : Base) ~ Cell<U> { return b->As(Cell<U>); }
+  function : Via<U : Animal>(x : U) ~ Base { rb : Base := Infer(x); return rb; }
+  function : Returned<U : Animal>(x : U) ~ Cell<U> { return Cell->New(x)<U>; }
+  function : InLambda<U : Animal>(x : U) ~ Base {
+    make := FuncRef->New(\() ~ Base : () => { made : Base := Cell->New(x); return made; })<Base>;
+    get := make->Get();
+    return get();
+  }
+  function : Two<U : Animal, V : Animal>(x : U, y : V) ~ Base { rb : Base := Pack->New(x, y); return rb; }
+
+  function : IsCellDog(b : Base) ~ Bool { return b->TypeOf(Cell<Dog>); }
+  function : IsFreeDog(b : Base) ~ Bool { return b->TypeOf(Free<Dog>); }
+  function : IsFreeCellDog(b : Base) ~ Bool { return b->TypeOf(Free<Cell<Dog>>); }
+  function : IsPackDogCat(b : Base) ~ Bool { return b->TypeOf(Pack<Dog, Cat>); }
+  function : IsCellCat(b : Base) ~ Bool { return b->TypeOf(Cell<Cat>); }
+  function : IsPackCatCat(b : Base) ~ Bool { return b->TypeOf(Pack<Cat, Cat>); }
+  function : Check(what : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      "FAIL: {$what}"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    dog := Dog->New(); cat := Cat->New();
+    Check("inferred from a method type parameter", IsCellDog(Infer(dog)));
+    Check("written <U>", IsCellDog(Written(dog)));
+    Check("unbounded U", IsFreeDog(Unbound(dog)));
+    Check("unbounded written U", IsFreeDog(UnboundW(dog)));
+    Check("nested Free<Cell<U>>", IsFreeCellDog(Nested(dog)));
+    Check("through another generic function", IsCellDog(Via(dog)));
+    Check("two parameters", IsPackDogCat(Two(dog, cat)));
+    Check("instance method of a plain class", IsCellDog(Maker->New()->Inst(dog)));
+    Check("TypeOf(Cell<U>) of a Cell<Dog>", IsU(dog, Cell->New(dog)<Dog>));
+    Check("As(Cell<U>) of a Cell<Dog>", AsU(dog, Cell->New(dog)<Dog>) <> Nil);
+
+    returned : Base := Returned(dog);
+    Check("returned as a Cell<U>", IsCellDog(returned) & IsCellCat(returned));
+    Check("in a lambda of a generic function", IsCellDog(InLambda(dog)) & IsCellCat(InLambda(dog)));
+
+    box := Box->New(dog)<Dog>;
+    Check("in a lambda of a method of a generic class", IsCellDog(box->InLambda()));
+    Check("class parameter from a field", IsCellDog(box->FromField()));
+    Check("class parameter from a call", IsCellDog(box->FromCall()));
+    Check("class parameter from another instance", IsCellDog(box->FromOther(box)));
+    Check("class parameter from a local", IsCellDog(box->FromLocal()));
+    Check("class parameter declared", IsCellDog(box->Declared()));
+    Check("class parameter written", IsCellDog(box->Written()));
+    Check("class and method parameter", IsPackDogCat(box->Wrap(cat)));
+    Check("class and method parameter written", IsPackDogCat(box->WrapW(cat)));
+    Check("TypeOf(Cell<T>) in Box<Dog> of a Cell<Dog>", box->CastT(Cell->New(dog)<Dog>));
+    Check("As(Cell<T>) in Box<Dog> of a Cell<Dog>", box->AsT(Cell->New(dog)<Dog>) <> Nil);
+
+    # the other way: a class's type parameter is the instance's, and is held
+    Check("a Cell<Dog> is no Cell<Cat>", <>IsCellCat(Cell->New(dog)<Dog>));
+    Check("class parameter from a field is no Cell<Cat>", <>IsCellCat(box->FromField()));
+    Check("class parameter from a call is no Cell<Cat>", <>IsCellCat(box->FromCall()));
+    Check("class parameter from another instance is no Cell<Cat>", <>IsCellCat(box->FromOther(box)));
+    Check("class parameter from a local is no Cell<Cat>", <>IsCellCat(box->FromLocal()));
+    Check("class parameter declared is no Cell<Cat>", <>IsCellCat(box->Declared()));
+    Check("class parameter written is no Cell<Cat>", <>IsCellCat(box->Written()));
+    Check("class and method parameter: the class's is held", <>IsPackCatCat(box->Wrap(cat)));
+    Check("TypeOf(Cell<T>) in Box<Dog> of a Cell<Cat>", <>box->CastT(Cell->New(cat)<Cat>));
+    "PASS: no type parameter is taken for its bound"->PrintLine();
+  }
+}

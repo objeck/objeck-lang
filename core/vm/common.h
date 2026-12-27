@@ -2886,6 +2886,36 @@ class StackProgram {
     return type_descs.Resolve((int)(open - 1), owner->GetInstanceTypes(self), owner->GetId());
   }
 
+  // Whether an instance of class 'cls' may be used as the type 'want' that a cast or
+  // a type test names: asked only of an instance of exactly the class 'want' names,
+  // and true for any other (MemoryManager::ValidObjectCast).
+  inline bool FitsInstanceTypes(const size_t* inst, long cls, uint32_t want) {
+    const TypeDescTable::Descriptor* named = type_descs.Get(want);
+    if(!named || named->cls != cls || cls < 0 || cls >= class_num) {
+      return true;
+    }
+    return type_descs.Fits(classes[cls]->GetInstanceTypes(inst), want);
+  }
+
+  // 'Cell<Dog>' for the id of a type, for a message; the class alone when the type
+  // is not known
+  std::wstring FormatTypes(uint32_t id, long cls) {
+    if(!type_descs.Get(id)) {
+      return cls > -1 && cls < class_num && classes[cls] ? classes[cls]->GetName() : std::wstring(L"?");
+    }
+    return type_descs.Format(id, [this](long named) {
+      return named > -1 && named < class_num && classes[named] ? classes[named]->GetName() : std::wstring(L"?");
+    });
+  }
+
+  // the type of an instance, with the type arguments it was made with: 'Cell<Dog>'
+  std::wstring FormatInstanceType(const size_t* inst, const StackClass* cls) {
+    if(!cls) {
+      return L"?";
+    }
+    return FormatTypes(cls->GetInstanceTypes(inst), cls->GetId());
+  }
+
   // Gives the instance a NEW_OBJ_INST just made its type arguments: what
   // GetInstructionTypes answered for the instruction before the allocation, which
   // may collect and move the instance the method runs on.

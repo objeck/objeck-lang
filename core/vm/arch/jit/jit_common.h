@@ -168,6 +168,18 @@ inline bool JitEagerLoops() {
 // docs/JIT_OPERAND_STACK_DESIGN.md). On unless OBJECK_JIT_ALLOC_REG=0, which
 // restores the sequence emitted before v2026.11.4 byte for byte -- the way to
 // tell a problem in it from anything else. Read once.
+// OBJECK_JIT_OPEN_TYPE_CACHE=0: a 'new' of a generic class whose type names a type
+// parameter of the method's class takes the callback every time, as it did before the
+// compiled code read the type cache itself (JitAmd64::EmitNewObjectInline). For
+// measuring the two against each other and for ruling the sequence out of a fault.
+inline bool JitOpenTypeCache() {
+  static const bool enabled = [] {
+    std::string value;
+    return !(JitEnvFlag("OBJECK_JIT_OPEN_TYPE_CACHE", &value) && value == "0");
+  }();
+  return enabled;
+}
+
 inline bool JitAllocResultInRegister() {
   static const bool enabled = [] {
     std::string value;

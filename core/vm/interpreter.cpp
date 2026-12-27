@@ -1700,7 +1700,8 @@ void StackInterpreter::ObjTypeOf(StackInstr* instr, size_t* &op_stack, size_t* &
   // same instruction answered false, so what 'x->TypeOf(T)' did with a Nil x
   // depended on whether the method had been compiled yet.
   size_t* mem = (size_t*)PopInt(op_stack, stack_pos);
-  if(mem && MemoryManager::ValidObjectCast(mem, instr->GetOperand(), program->GetHierarchy(), program->GetInterfaces())) {
+  if(mem && MemoryManager::ValidObjectCast(mem, instr->GetOperand(), program->GetHierarchy(), program->GetInterfaces(),
+                                           program->GetInstructionTypes(instr, (size_t*)(*stack_frame)->mem[0], (*stack_frame)->method->GetClass()))) {
     PushInt(1, op_stack, stack_pos);
   }
   else {
@@ -1711,23 +1712,24 @@ void StackInterpreter::ObjTypeOf(StackInstr* instr, size_t* &op_stack, size_t* &
 void StackInterpreter::ObjInstCast(StackInstr* instr, size_t* &op_stack, size_t* &stack_pos)
 {
   size_t* mem = (size_t*)PopInt(op_stack, stack_pos);
-  const size_t result = (size_t)MemoryManager::ValidObjectCast(mem, instr->GetOperand(), program->GetHierarchy(), program->GetInterfaces());
+  // (the type the cast names beside the class, 'Cell<Cat>': an instance made as a
+  // Cell<Dog> is not one)
+  const uint32_t want = mem ? program->GetInstructionTypes(instr, (size_t*)(*stack_frame)->mem[0], (*stack_frame)->method->GetClass()) : 0;
+  const size_t result = (size_t)MemoryManager::ValidObjectCast(mem, instr->GetOperand(), program->GetHierarchy(), program->GetInterfaces(), want);
 #ifdef _DEBUG
   std::wcout << L"stack oper: OBJ_INST_CAST: from=" << mem << L", to=" << instr->GetOperand() << std::endl;
 #endif
   if(!result && mem) {
     // the target class id comes from the instruction, which nothing validates
-    StackClass* cast_cls = program->GetClass(instr->GetOperand());
-    const std::wstring cast_name = cast_cls ? cast_cls->GetName() : L"?";
+    const std::wstring cast_name = program->FormatTypes(want, instr->GetOperand());
+    const std::wstring from_name = program->FormatInstanceType(mem, MemoryManager::GetClass((size_t*)mem));
     // Recoverable like the other runtime errors: a?->b() yields Nil rather than
     // ending the program (#900).
-    if(TryErrorRecovery(stack_pos, RECOVERED_INVALID_CAST, std::wstring(L"Invalid object cast: '") + (MemoryManager::GetClass((size_t*)mem) ? MemoryManager::GetClass((size_t*)mem)->GetName() : L"?") + L"' to '" + cast_name + L"'")) {
+    if(TryErrorRecovery(stack_pos, RECOVERED_INVALID_CAST, std::wstring(L"Invalid object cast: '") + from_name + L"' to '" + cast_name + L"'")) {
       return;
     }
 
-    StackClass* to_cls = MemoryManager::GetClass((size_t*)mem);
-    std::wcerr << L">>> Invalid object cast: '" << (to_cls ? to_cls->GetName() : L"?")
-          << L"' to '" << cast_name << L"' <<<" << std::endl;
+    std::wcerr << L">>> Invalid object cast: '" << from_name << L"' to '" << cast_name << L"' <<<" << std::endl;
     StackErrorUnwind();
 #ifdef _NO_HALT
     halt = true;

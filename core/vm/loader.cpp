@@ -683,14 +683,25 @@ void Loader::ResolveTypeTerms(StackClass** classes, const int num_classes)
   long* const hierarchy = program->GetHierarchy();
   for(int i = 0; i < num_classes; ++i) {
     StackClass* cls = classes[i];
-    StackClass* parent = cls && hierarchy ? program->GetClass(hierarchy[i]) : nullptr;
-    if(!parent || parent == cls) {
+    if(!cls) {
       continue;
     }
+    StackClass* parent = hierarchy ? program->GetClass(hierarchy[i]) : nullptr;
+    if(parent == cls) {
+      parent = nullptr;
+    }
     const long slot = cls->GetTypesSlot();
-    const long above = parent->GetTypesSlot();
-    if(above > -1 ? slot != above : (slot > -1 && slot * (long)sizeof(size_t) < parent->GetInstanceMemorySize())) {
+    const long above = parent ? parent->GetTypesSlot() : -1;
+    if(above > -1 ? slot != above : (slot > -1 && parent && slot * (long)sizeof(size_t) < parent->GetInstanceMemorySize())) {
       VerifyFailed(cls, nullptr, -1, L"type argument slot that is not its parent's");
+    }
+    // The class that adds the word is one that takes type arguments, and the word is
+    // the last field it declares. Any other Int a class named would be a field of the
+    // program's, which the serializer would then leave out and the verifier refuse
+    // the program's own reads of.
+    if(slot > -1 && above < 0 &&
+       (cls->GetTypeVariance().empty() || cls->GetTypesDeclaration() != cls->GetNumberInstanceDeclarations() - 1)) {
+      VerifyFailed(cls, nullptr, -1, L"type argument slot that is not the last field of a class with type parameters");
     }
   }
 
@@ -735,15 +746,21 @@ void Loader::ResolveTypeTerms(StackClass** classes, const int num_classes)
     }
 
     const int made = table.ParseTemplate(text);
+    if(table.IsMalformed(made)) {
+      VerifyFailed(nullptr, mthd, ip, L"type arguments that are not well formed");
+    }
     if(table.IsOpen(made)) {
       // A type parameter of the method's class is read from the instance the method
       // runs on. A function has none and a lambda runs on its closure.
       if(mthd->IsFunction() || mthd->IsLambda()) {
         VerifyFailed(nullptr, mthd, ip, L"a type parameter of the class named where there is no instance");
       }
+      if(table.MaxParameter(made) >= (int)mthd->GetClass()->GetTypeVariance().size()) {
+        VerifyFailed(nullptr, mthd, ip, L"a type parameter named that the method's class does not have");
+      }
       // (a class whose instances hold no type arguments: not known)
       if(mthd->GetClass()->GetTypesSlot() > -1) {
-        instr->SetOperand2(made + 1);
+        instr->SetOperand2(table.OwnedTemplate(made, mthd->GetClass()->GetId()) + 1);
       }
     }
     else {

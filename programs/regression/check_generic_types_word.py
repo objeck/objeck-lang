@@ -23,6 +23,10 @@ what the compiler wrote, and then changes one field at a time of the image
       other Int field is reached (the verifier, core/vm/arch/ref_map.h)
     - on a reference field (the collector would follow an id), past the end of
       the instance, below -1
+    - on an Int field of a class with no type parameters, and on a field of a
+      generic class that is not its last: either is a field of the program's,
+      which the serializer would leave out and the verifier refuse the
+      program's own reads of
     - a type parameter's variance that is none of the three, and more type
       parameters than a class can have
   the types
@@ -30,6 +34,8 @@ what the compiler wrote, and then changes one field at a time of the image
       which runs on no instance
     - the type of another class than the one the instruction makes
     - a type past the end of the program's list, and a negative one
+    - a type that is not well formed: a '<' never closed, more type arguments
+      than the class takes, a type parameter the method's class does not have
 
 each in the interpreter, with every method compiled, and by default. Two
 changes must still run: an instruction that names no type (what a program
@@ -59,6 +65,12 @@ class Cell<T : Animal> {
   function : Make() ~ Cell<Dog> { return Cell->New()<Dog>; }
 }
 
+class Plain {
+  @n : Int;
+  New() { @n := 3; }
+  method : public : Get() ~ Int { return @n; }
+}
+
 class Ref<T : Animal> {
   @v : T;
   New(v : T) { @v := v; }
@@ -72,7 +84,7 @@ class TypesWordProbe {
     t := c->Twin();
     r := Ref->New(Dog->New())<Dog>;
     b : Base := t;
-    if(c->GetB() = 77777 & t->GetB() = 0 & r->Get() <> Nil & b->TypeOf(Cell<Dog>)) {
+    if(c->GetB() = 77777 & t->GetB() = 0 & r->Get() <> Nil & b->TypeOf(Cell<Dog>) & Plain->New()->Get() = 3) {
       "PROBE RAN"->PrintLine();
     };
   }
@@ -142,7 +154,13 @@ def main():
             start = next(m[1] for m in cls["methods"] if method in m[0])
             return [c for c in obe_image.method_code(image, start, cls["debug"])[1] if c[0] == op[opcode]]
 
-        cell, ref = class_named("Cell"), class_named("Ref")
+        cell, ref, plain_int = class_named("Cell"), class_named("Ref"), class_named("Plain")
+
+        def with_type(old, new):
+            # the same image with one type of the list spelled another way, the same length
+            at = next(at for at, text in obe_image.types_of(image)[1] if text == old)
+            assert len(old) == len(new)
+            return image[:at + 4] + new.encode() + image[at + 4 + len(new):]
         cell_word, ref_word = int_at(cell["types_slot_at"]), int_at(ref["types_slot_at"])
 
         # what the compiler wrote
@@ -178,6 +196,10 @@ def main():
             ("the word on a reference", put_int(image, ref["types_slot_at"], 0), "not an Int the class declares"),
             ("the word past the instance", put_int(image, cell["types_slot_at"], 3), "invalid type argument slot"),
             ("the word at -2", put_int(image, cell["types_slot_at"], -2), "invalid type argument slot"),
+            ("an Int of a class with no type parameters as the word", put_int(image, plain_int["types_slot_at"], 0),
+             "not the last field of a class with type parameters"),
+            ("a field that is not the last as the word", put_int(image, cell["types_slot_at"], 0),
+             "not the last field of a class with type parameters"),
             ("a variance that is none of the three", image[:variance_at] + b"\x03" + image[variance_at + 1:],
              "invalid type parameter variance"),
             ("100000 type parameters", put_int(image, cell["types_slot_at"] + 4, 100000), "invalid type parameter count"),
@@ -186,6 +208,10 @@ def main():
             ("the type of another class", put_int(image, in_function[0][2] + 4, other), "of another class than the instruction's"),
             ("a type past the list", put_int(image, in_function[0][2] + 4, len(names) + 1), "type arguments out of range"),
             ("a negative type", put_int(image, in_function[0][2] + 4, -1), "type arguments out of range"),
+            ("a type whose '<' is not closed", with_type("o.Cell<o.Dog,>", "o.Cell<o.Dog,,"), "not well formed"),
+            ("a type with more arguments than its class takes", with_type("o.Cell<o.Dog,>", "o.Cell<i,i,i,>"), "not well formed"),
+            ("a type parameter the method's class does not have", with_type("o.Cell<o.$0,>", "o.Cell<o.$7,>"),
+             "that the method's class does not have"),
             ("no type named", put_int(image, in_function[0][2] + 4, 0), None),
             ("the unchanged image", image, None),
         ]

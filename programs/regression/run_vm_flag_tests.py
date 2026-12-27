@@ -5383,7 +5383,13 @@ NURSERY_STRESS_TESTS = ("obj_size_layout", "minor_gc_stress", "core_thread_gc_st
                         # which the inliner declared Int in the caller's frame: the
                         # word loaded from it was no root while it waited on the
                         # operand stack
-                        "gc_inline_conditional_temp")
+                        "gc_inline_conditional_temp",
+                        # an instance of a generic class keeps the word its type
+                        # arguments are in when it is promoted, and a cast still
+                        # holds it to them; on eight threads, with the type of each
+                        # 'new' read from the instance its method runs on
+                        "generic_instance_type_word", "generic_cast_check", "generic_cast_check_threads",
+                        "generic_cast_check_parameters")
 NURSERY_STRESS_SIZES = ("128k", "256k")
 
 # Looped with a 256k nursery in both JIT modes (check_nursery_and_gc_stats).

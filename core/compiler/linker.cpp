@@ -1448,7 +1448,15 @@ void Library::LoadClasses()
                                          cls_space, inst_space, cls_entries, inst_entries, closure_entries, this, file_name, is_debug);
     cls->SetTypesSlot(types_slot);
     // load method
-    LoadMethods(cls, is_debug);
+    // (the library does not hold the class until its methods are read: a damaged
+    // method ends the read, and the class and the methods it was given go with it)
+    try {
+      LoadMethods(cls, is_debug);
+    }
+    catch(...) {
+      delete cls;
+      throw;
+    }
     // add class
     AddClass(cls);
   }
@@ -1497,6 +1505,8 @@ void Library::LoadMethods(LibraryClass* cls, bool is_debug)
     // the first call of it read through a null pointer (a damaged library; found when
     // a new field moved the offsets check_obl_truncated.py damages).
     if(!mthd->GetReturn()) {
+      // (not yet its class's: nothing else would free it)
+      delete mthd;
       Corrupt(L"a method whose return type is not a type");
     }
     mthd->SetAndOrTempType(LibraryMethod::DecodeAndOrTempType(and_or));

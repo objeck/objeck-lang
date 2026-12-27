@@ -164,6 +164,24 @@ static void TestTemplates() {
   check("an instance with an unknown argument passes it on", table.Resolve(open, Id(table, L"o.Sample.Pair<o.?,o.Cat,>"), PAIR) == cell_some);
   check("no template, no type", table.Resolve(-1, pair_dog_cat, PAIR) == TypeDescTable::UNKNOWN &&
         table.Resolve(1000000, pair_dog_cat, PAIR) == TypeDescTable::UNKNOWN);
+
+  // The cache compiled code reads: {the instance's id + 1, the answer}. A class's
+  // methods have a template of their own, so the word is only ever the answer for an
+  // instance of that class.
+  const int in_pair = table.OwnedTemplate(open, PAIR);
+  const int in_cell = table.OwnedTemplate(open, CELL);
+  check("a class's methods have their own template of a type", in_pair != open && in_cell != in_pair &&
+        table.OwnedTemplate(open, PAIR) == in_pair && table.OwnedTemplate(ground, PAIR) == ground);
+  check("... which is the same type", table.IsOpen(in_pair) && table.TemplateClass(in_pair) == CELL && table.MaxParameter(in_pair) == 0);
+  const std::atomic<uint64_t>* cache = table.TemplateCache(in_pair);
+  check("a ground template has no cache, an open one starts empty", !table.TemplateCache(ground) && !table.TemplateCache(-1) &&
+        cache && cache->load() == 0 && cache != table.TemplateCache(in_cell));
+  check("the cache holds the instance's id plus one, and the answer", table.Resolve(in_pair, pair_dog_cat, PAIR) == cell_dog &&
+        cache->load() == ((((uint64_t)pair_dog_cat + 1) << 32) | cell_dog));
+  check("an instance of another class is cached as one that is not known", table.Resolve(in_pair, cell_dog, PAIR) == cell_some &&
+        cache->load() == ((1ULL << 32) | cell_some));
+  check("... so the word an instance holds never matches an answer that is not its own",
+        (cache->load() >> 32) != (uint64_t)cell_dog + 1 && table.TemplateCache(in_cell)->load() == 0);
 }
 
 static void TestFits() {
@@ -276,6 +294,52 @@ static void TestLimits() {
   check("a type nests as deep as the cap and no deeper", levels == TypeDescTable::MAX_DEPTH && deep.Get(nested)->depth == TypeDescTable::MAX_DEPTH);
 }
 
+// what the loader refuses (not well formed) against what is only not known
+static void TestForm() {
+  std::printf("form\n");
+  TypeDescTable table;
+  table.SetClasses(Classes());
+
+  const wchar_t* const well_formed[] = {
+    L"o.Cell<o.Dog,>", L"o.Cell<o.$0,>", L"o.Sample.Pair<o.Dog,o.$1,>", L"o.Cell<o.?,>", L"o.Cell<o.%T,>", L"o.Cell<o.&1$0,>",
+    L"o.Cell<o.Dog*,>", L"o.Cell<i,>", L"o.Cell<m.(o.$0,i,)~o.%T,>", L"o.Cell", L"o.Cell<o.Absent<o.Dog,o.Dog,o.Dog,>,>",
+    L"o.Cell<o.Cell<o.Cell<o.Dog,>,>,>"
+  };
+  bool none = true;
+  for(size_t i = 0; i < sizeof(well_formed) / sizeof(well_formed[0]); ++i) {
+    if(table.IsMalformed(table.ParseTemplate(well_formed[i]))) {
+      std::printf("    taken for malformed: %ls\n", well_formed[i]);
+      none = false;
+    }
+  }
+  check("what the compiler writes is well formed, known or not", none);
+
+  const wchar_t* const malformed[] = {
+    L"o.Cell<o.Dog,", L"o.Cell<o.Dog,,", L"o.Cell<o.Dog,>x", L"o.Cell<o.Dog,o.Dog,>", L"o.Sample.Pair<o.Dog,>", L"o.Dog<o.Dog,>",
+    L"o.Cell<o.$x,>", L"o.Cell<o.$,>", L"o.Cell<o.$99,>", L"o.Cell<o.,>", L"o.Cell<o.Cell<o.Dog,>", L"o.Cell<o.Sample.Pair<o.Dog,>,>"
+  };
+  bool all = true;
+  for(size_t i = 0; i < sizeof(malformed) / sizeof(malformed[0]); ++i) {
+    const int made = table.ParseTemplate(malformed[i]);
+    if(!table.IsMalformed(made)) {
+      std::printf("    taken for well formed: %ls\n", malformed[i]);
+      all = false;
+    }
+  }
+  check("an unclosed '<', text after the type, a wrong number of arguments and a bad parameter are not", all);
+
+  // deeper than the cap: not read to its end, so nothing is said of its form
+  std::wstring deep = L"o.Dog";
+  for(int i = 0; i < TypeDescTable::MAX_DEPTH + 4; ++i) {
+    deep = L"o.Cell<" + deep + L",>";
+  }
+  check("a type nested past the cap is not known and not malformed",
+        !table.IsMalformed(table.ParseTemplate(deep)) && Id(table, deep.c_str()) == TypeDescTable::UNKNOWN);
+
+  check("the highest type parameter a type names", table.MaxParameter(table.ParseTemplate(L"o.Sample.Pair<o.$0,o.Cell<o.$3,>,>")) == 3 &&
+        table.MaxParameter(table.ParseTemplate(L"o.Cell<o.Dog,>")) == -1 && table.MaxParameter(table.ParseTemplate(L"o.$2")) == 2);
+}
+
 static void TestThreads() {
   std::printf("threads\n");
   TypeDescTable table;
@@ -336,6 +400,7 @@ int main() {
   TestTemplates();
   TestFits();
   TestLimits();
+  TestForm();
   TestThreads();
   if(failures) {
     std::printf("%d FAILED\n", failures);

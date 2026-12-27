@@ -8615,6 +8615,20 @@ std::wstring IntermediateEmitter::DeclaredFunction(Type* type, Class* owner)
  ****************************/
 bool IntermediateEmitter::DeclaredObject(Type* type, Class* owner, std::wstring &type_name, bool exact)
 {
+  // For the type an instruction names: a type parameter that reads as its bound,
+  // and is known for one only by a note (Type::GetTermParameter, or the one the
+  // analyzer keeps for a parameter that came through a call). The bound is not the
+  // type: a method's own parameter is not known when the program runs, a class's
+  // is the instance's, and one of neither is not known.
+  if(exact) {
+    const std::wstring &parameter = type->GetTermParameter().empty() ? type->GetScopeGeneric() : type->GetTermParameter();
+    if(!parameter.empty()) {
+      const int index = parameter[0] == L'%' || (current_method && current_method->HasGenericName(parameter)) ? -1 : owner->GenericIndex(parameter);
+      type_name = index > -1 ? L'$' + std::to_wstring(index) : std::wstring(L"?");
+      return false;
+    }
+  }
+
   if(DeclaredClass(type, owner, type_name)) {
     return true;
   }

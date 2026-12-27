@@ -21,6 +21,22 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   check: one it has a record for, or a relative `huggingface_hub` symlink into the repository's
   own `blobs` folder, with no link or junction on the way. Run once online for files cached by an
   earlier release.
+- **A cast and a `TypeOf` check type arguments while the program runs.** A `Cell<Dog>` held as a `Base`
+  and cast with `As(Cell<Cat>)` passed, and the `Dog` was then used as a `Cat`. Each instance of a generic
+  class now remembers the type it was made as, and a cast that names other type arguments fails with
+  `Invalid object cast: 'Cell<Dog>' to 'Cell<Cat>'`, as a cast to the wrong class does (`?->` recovers from
+  it); `TypeOf(Cell<Cat>)` answers false. `out` and `in` parameters are held to their variance: a
+  `Producer<Dog>` is a `Producer<Animal>`, not the reverse. A program that cast a generic object to type
+  arguments it was not made with, and never used the difference, now stops at the cast: make the object
+  with the type arguments it is used as, or cast to the class alone, `As(Cell)`.
+  Not checked: an object made by reflection, by a native library or by the deserializer, one made from a
+  method's own type parameter (`Cell->New(x)` with `x : U`), one made in a function or a lambda of a generic
+  class from the class's type parameters, and an `As` on an array.
+  Each instance of a generic class is 8 bytes larger. A serialized object is unchanged.
+  **Programs and libraries compiled before this release must be recompiled**: `.obe` and `.obl` files have a
+  new layout, and an old one is refused with "its file layout is not the one this toolchain reads". Every
+  library in `lib/` is rebuilt.
+- **Compiler: a class has at most 64 type parameters.** A class with more compiled and did not load.
 - **Compiler: generic declarations that were accepted are refused.** An `out` type parameter may only be
   returned, and an `in` one only taken as a parameter (constructors excepted). A function cannot declare `out`
   or `in`, and no type parameter name can be declared twice.

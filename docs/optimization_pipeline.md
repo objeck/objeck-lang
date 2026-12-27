@@ -183,6 +183,7 @@ Measured: building every shipped library with the `is_lib` early return removed 
 | `OBJECK_JIT_REPORT=1` | Name every method the JIT compiles, and every one it hands back to the interpreter with the reason |
 | `OBJECK_JIT_PIN_MAX=n`, `OBJECK_JIT_PIN_SKIP=<substring>` | AMD64: cap the loop locals pinned per loop (`0` turns pinning off), or exempt matching methods |
 | `OBJECK_JIT_ALLOC_REG=0` | AMD64: the inline allocator returns a new object's pointer through the operand stack, as before v2026.11.4, instead of in a register ([JIT_OPERAND_STACK_DESIGN.md](JIT_OPERAND_STACK_DESIGN.md)) |
+| `OBJECK_JIT_OPEN_TYPE_CACHE=0` | AMD64: a `new` of a generic class whose type names a type parameter of the method's class (`Node->New(v)<T>` in a `Node<T>`) calls into the VM every time for the type, instead of reading the cached answer and allocating inline ([DESIGN_GENERIC_CAST_CHECK.md](DESIGN_GENERIC_CAST_CHECK.md)) |
 
 ## Source map
 

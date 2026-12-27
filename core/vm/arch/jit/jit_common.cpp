@@ -1153,7 +1153,8 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
 
   case OBJ_TYPE_OF: {
     size_t* mem = (size_t*)PopInt(op_stack, stack_pos);
-    size_t* result = MemoryManager::ValidObjectCast(mem, instr->GetOperand(), program->GetHierarchy(), program->GetInterfaces());
+    size_t* result = MemoryManager::ValidObjectCast(mem, instr->GetOperand(), program->GetHierarchy(), program->GetInterfaces(),
+                                                    mem ? program->GetInstructionTypes(instr, inst, program->GetClass(cls_id)) : 0);
     if(result) {
       PushInt(op_stack, stack_pos, 1);
     }
@@ -1169,7 +1170,9 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
 #ifdef _DEBUG_JIT
     std::wcout << L"jit oper: OBJ_INST_CAST: from=" << mem << L", to=" << to_id << std::endl;
 #endif
-    size_t result = (size_t)MemoryManager::ValidObjectCast(mem, to_id, program->GetHierarchy(), program->GetInterfaces());
+    // (the type the cast names beside the class: StackInterpreter::ObjInstCast)
+    const uint32_t want = mem ? program->GetInstructionTypes(instr, inst, program->GetClass(cls_id)) : 0;
+    size_t result = (size_t)MemoryManager::ValidObjectCast(mem, to_id, program->GetHierarchy(), program->GetInterfaces(), want);
     if(!result && mem) {
       // Reported, not exited (#925). The message is printed here, where the
       // two class names are still in hand; the caller decides what the status
@@ -1182,19 +1185,17 @@ int64_t JitCompiler::StackCallbackBody(const long instr_id, StackInstr* instr, c
       // recovered error noisier in compiled code than in interpreted code --
       // and the two agreeing is the whole of #925. Unguarded, the message is
       // unchanged and names both classes, printed here where they are in hand.
+      const std::wstring cast_name = program->FormatTypes(want, to_id);
+      const std::wstring from_name = program->FormatInstanceType(mem, MemoryManager::GetClass(mem));
       if(!Runtime::StackInterpreter::ThreadHasTryHandler()) {
-        StackClass* to_cls = MemoryManager::GetClass(mem);
-        std::wcerr << L">>> Invalid object cast: '" << (to_cls ? to_cls->GetName() : L"?")
-          << L"' to '" << program->GetClass(to_id)->GetName() << L"' <<<" << std::endl;
+        std::wcerr << L">>> Invalid object cast: '" << from_name << L"' to '" << cast_name << L"' <<<" << std::endl;
         std::wcerr << L"  native method: name=" << program->GetClass(cls_id)->GetMethod(mthd_id)->GetName() << std::endl;
       }
       else {
         // what a Try() will recover from, with both names while they are in
         // hand; the status carries only the kind (#1247)
-        StackClass* to_cls = MemoryManager::GetClass(mem);
         Runtime::StackInterpreter::RecordRecoveredError(Runtime::StackInterpreter::RECOVERED_INVALID_CAST,
-          std::wstring(L"Invalid object cast: '") + (to_cls ? to_cls->GetName() : L"?") + L"' to '" +
-          program->GetClass(to_id)->GetName() + L"'");
+          std::wstring(L"Invalid object cast: '") + from_name + L"' to '" + cast_name + L"'");
       }
       return JIT_STATUS_INVALID_CAST;
     }

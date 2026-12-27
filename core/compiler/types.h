@@ -245,6 +245,13 @@ namespace frontend {
     // Both read as the parameter's bound from there on, and a value of one
     // type parameter then passed for any other with the same bound.
     std::wstring scope_generic;
+    // For the type an instruction names (IntermediateEmitter::TypeTerm) and nothing
+    // else: the type parameter this type was where it was written, when the type
+    // argument of a 'new' was worked out and not written. A type parameter reads as
+    // its bound once resolved, and the bound is not what an instance is made with:
+    // 'Cell->New(x)' with 'x : U', 'U : Animal', makes no Cell<Animal>. The name of
+    // the parameter, or '%' and a name for one of another method's.
+    std::wstring term_parameter;
     // the bounds after the first of the method type parameter this stands for,
     // 'T : Named & Aged' (the first is the type's name)
     std::vector<std::wstring> method_generic_bounds;
@@ -270,6 +277,7 @@ namespace frontend {
         class_generic = t->class_generic;
         is_asserted = t->is_asserted;
         scope_generic = t->scope_generic;
+        term_parameter = t->term_parameter;
         method_generic_bounds = t->method_generic_bounds;
       }
     }
@@ -343,6 +351,14 @@ namespace frontend {
 
     void SetScopeGeneric(const std::wstring &g) {
       scope_generic = g;
+    }
+
+    const std::wstring &GetTermParameter() const {
+      return term_parameter;
+    }
+
+    void SetTermParameter(const std::wstring &g) {
+      term_parameter = g;
     }
 
     bool IsAsserted() const {

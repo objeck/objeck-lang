@@ -1,0 +1,147 @@
+#~
+Generic instances made on several threads at once keep the types they were made as.
+
+An instance made in a method of a generic class from the class's own type
+parameter ('Cell->New(v)<T>' in a Box<T>) is given a type that depends on the
+instance the method runs on. The VM works it out once for each type of that
+instance and keeps the last answer beside the instruction's type, where
+compiled code reads it without a call (TypeDescTable::TemplateCache,
+JitAmd64::EmitNewObjectInline; docs/DESIGN_GENERIC_CAST_CHECK.md). One site
+used for a Box<Dog> and a Box<Cat> in turn, on eight threads, is the case that
+answer can be wrong in: a thread must never give its instance the type another
+thread's instance asked for. Each thread makes instances from boxes of three
+types through the same methods and holds every one to its own type with
+'TypeOf', which is false for the other two; it also makes types no other
+thread has made yet (a Cell nested to its own depth), so that the table of
+types is added to while others read it.
+
+Run with a small nursery too (run_vm_flag_tests.py does): the instances are
+then promoted while they are made, and the word that holds an instance's type
+moves with it.
+~#
+use Collection;
+use System.Concurrency;
+
+class Animal {
+  New() {}
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+}
+
+class Cow from Animal {
+  New() { Parent(); }
+}
+
+class Cell<T> {
+  @v : T;
+  @next : Base;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Keep(next : Base) ~ Nil { @next := next; }
+}
+
+class Box<T : Animal> {
+  @item : T;
+  New(item : T) { @item := item; }
+  method : public : Make() ~ Base { made : Base := Cell->New(@item)<T>; return made; }
+  method : public : Nested() ~ Base {
+    inner := Cell->New(@item)<T>;
+    made : Base := Cell->New(inner)<Cell<T>>;
+    return made;
+  }
+  method : public : Is(b : Base) ~ Bool { return b->TypeOf(Cell<T>); }
+}
+
+class Worker from Thread {
+  @id : Int;
+  @rounds : Int;
+  @wrong : Int;
+  @made : Int;
+
+  New(id : Int, rounds : Int) {
+    Parent("worker");
+    @id := id;
+    @rounds := rounds;
+  }
+
+  function : IsDogs(b : Base) ~ Bool { return b->TypeOf(Cell<Dog>); }
+  function : IsCats(b : Base) ~ Bool { return b->TypeOf(Cell<Cat>); }
+  function : IsCows(b : Base) ~ Bool { return b->TypeOf(Cell<Cow>); }
+  function : IsNestedDogs(b : Base) ~ Bool { return b->TypeOf(Cell<Cell<Dog>>); }
+  function : IsNestedCats(b : Base) ~ Bool { return b->TypeOf(Cell<Cell<Cat>>); }
+
+  method : public : Run(param : System.Base) ~ Nil {
+    dogs := Box->New(Dog->New())<Dog>;
+    cats := Box->New(Cat->New())<Cat>;
+    cows := Box->New(Cow->New())<Cow>;
+    held := Vector->New()<Base>;
+
+    each(i : @rounds) {
+      # one site, three types of instance, in an order that differs by thread
+      turn := (i + @id) % 3;
+      a : Base; b : Base; c : Base;
+      if(turn = 0) { a := dogs->Make(); b := cats->Make(); c := cows->Make(); }
+      else if(turn = 1) { b := cats->Make(); c := cows->Make(); a := dogs->Make(); }
+      else { c := cows->Make(); a := dogs->Make(); b := cats->Make(); };
+
+      if(<>(IsDogs(a) & <>IsCats(a) & <>IsCows(a) & dogs->Is(a) & <>cats->Is(a))) { @wrong += 1; };
+      if(<>(IsCats(b) & <>IsDogs(b) & <>IsCows(b) & cats->Is(b) & <>cows->Is(b))) { @wrong += 1; };
+      if(<>(IsCows(c) & <>IsDogs(c) & <>IsCats(c) & cows->Is(c) & <>dogs->Is(c))) { @wrong += 1; };
+
+      nd := dogs->Nested();
+      nc := cats->Nested();
+      if(<>(IsNestedDogs(nd) & <>IsNestedCats(nd) & IsNestedCats(nc) & <>IsNestedDogs(nc))) { @wrong += 1; };
+
+      # some are held, so that they are promoted with their types
+      if(i % 64 = @id) {
+        held->AddBack(a);
+        held->AddBack(nc);
+      };
+      @made += 5;
+    };
+
+    each(i : held) {
+      kept := held->Get(i);
+      if(i % 2 = 0) {
+        if(<>(IsDogs(kept) & <>IsCats(kept))) { @wrong += 1; };
+      }
+      else {
+        if(<>(IsNestedCats(kept) & <>IsNestedDogs(kept))) { @wrong += 1; };
+      };
+    };
+  }
+
+  method : public : Wrong() ~ Int { return @wrong; }
+  method : public : Made() ~ Int { return @made; }
+}
+
+class GenericCastCheckThreads {
+  function : Main(args : String[]) ~ Nil {
+    workers := Vector->New()<Worker>;
+    each(i : 8) {
+      workers->AddBack(Worker->New(i, 30000));
+    };
+    each(i : workers) {
+      workers->Get(i)->Execute(Nil);
+    };
+    wrong := 0;
+    made := 0;
+    each(i : workers) {
+      workers->Get(i)->Join();
+      wrong += workers->Get(i)->Wrong();
+      made += workers->Get(i)->Made();
+    };
+
+    if(wrong > 0 | made <> 8 * 30000 * 5) {
+      "FAIL: {$wrong} instance(s) of {$made} were not of the type they were made as"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS: {$made} generic instances made on 8 threads kept their types"->PrintLine();
+  }
+}

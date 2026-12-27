@@ -2304,6 +2304,11 @@ void ContextAnalyzer::AnalyzeMethods(Class* klass, const int depth)
 void ContextAnalyzer::AnalyzeGenerics(Class* klass, [[maybe_unused]] const int depth)
 {
   const std::vector<Class*> generic_classes = klass->GetGenericClasses();
+  // (what a class record holds and the VM will load: instructions::MAX_TYPE_PARAMETERS)
+  if(generic_classes.size() > (size_t)instructions::MAX_TYPE_PARAMETERS) {
+    ProcessError(klass, L"Class '" + FormatTypeString(klass->GetName()) + L"' has " + std::to_wstring(generic_classes.size()) +
+                 L" type parameters; a class may have at most " + std::to_wstring(instructions::MAX_TYPE_PARAMETERS));
+  }
   for(size_t i = 0; i < generic_classes.size(); ++i) {
     Class* generic_class = generic_classes[i];
     // check generic class
@@ -9874,6 +9879,20 @@ Type* ContextAnalyzer::WrittenTypeArgument(Type* type)
   if(type->GetType() != CLASS_TYPE) {
     return TypeFactory::Instance()->MakeType(type);
   }
+
+  // Which type parameter it was, for the type the 'new' instruction names. A
+  // method's own 'U' and a parameter that came through a call ('o->Get()' of an
+  // 'o : Box<T>') are named by their bound, and the copy made here would say the
+  // instance is a Cell<Animal>: a cast of it to Cell<Dog> would then fail on an
+  // instance that holds a Dog and was made for one.
+  std::wstring parameter = type->GetTermParameter();
+  if(parameter.empty()) {
+    parameter = TypeParameterName(type);
+  }
+  if(parameter.empty() && !type->GetMethodGeneric().empty()) {
+    parameter = L'%' + type->GetMethodGeneric();
+  }
+  written->SetTermParameter(parameter);
 
   std::vector<Type*> generics = type->GetGenerics();
   for(size_t i = 0; i < generics.size(); ++i) {

@@ -38,6 +38,7 @@
 #ifndef __TYPE_DESC_H__
 #define __TYPE_DESC_H__
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -123,6 +124,12 @@ class TypeDescTable {
   // written at load only
   std::vector<Template*> templates;
   std::map<std::wstring, int> template_ids;
+  std::map<std::pair<int, long>, int> owned_ids;
+  // the texts that are not a type as the compiler writes one (IsMalformed)
+  std::vector<int> malformed_ids;
+  // while one text is parsed: it is not well formed; it nests too deep to be read
+  bool parse_malformed = false;
+  bool parse_too_deep = false;
   // (have, want) pairs already compared, each one word
   std::atomic<uint64_t> match_cache[MATCH_CACHE_SIZE];
 
@@ -152,6 +159,7 @@ class TypeDescTable {
     const int index = AddTemplate(made);
     if(depth > MAX_DEPTH) {
       at = text.size();
+      parse_too_deep = true;
       return index;
     }
 
@@ -166,6 +174,12 @@ class TypeDescTable {
           made->kind = TEMPLATE_PARAMETER;
           made->parameter = (int)parameter;
         }
+        else {
+          parse_malformed = true;
+        }
+      }
+      else if(name.empty()) {
+        parse_malformed = true;
       }
       // (a method's own type parameter '%T', a captured one '&1$0' and '?': not known)
       else if(!name.empty() && name[0] != L'%' && name[0] != L'&' && name != L"?") {
@@ -187,6 +201,11 @@ class TypeDescTable {
           }
         }
         const long cls = classes.class_id ? classes.class_id(name) : -1;
+        // '<' with no '>', more arguments than a class can take, and a class the
+        // program holds given a number of arguments it does not take
+        if(!closed || args.size() > MAX_ARGUMENTS || (cls > -1 && !args.empty() && (int)args.size() != Arity(cls))) {
+          parse_malformed = true;
+        }
         if(closed && args.size() <= MAX_ARGUMENTS) {
           bool open = false;
           for(size_t i = 0; i < args.size(); ++i) {
@@ -470,23 +489,95 @@ class TypeDescTable {
       return found->second;
     }
     size_t at = 0;
+    parse_malformed = parse_too_deep = false;
     int index = ParseAt(text, at, 1);
     // (text left over: not a type the compiler writes)
     if(at != text.size()) {
       index = AddTemplate(new Template);
+      parse_malformed = true;
+    }
+    // (a type nested too deep is not read to its end: nothing is said of its form)
+    if(parse_malformed && !parse_too_deep) {
+      malformed_ids.push_back(index);
     }
     template_ids[text] = index;
     return index;
+  }
+
+  // Whether the text a template was parsed from is not a type as the compiler writes
+  // one: a '<' that is not closed, text after the type, a class given a number of
+  // arguments it does not take, a type parameter that is no number. Such a template
+  // stands for a type that is not known, as does one that is well formed and says
+  // nothing ('o.?', a method's own 'o.%T', an array, a class the program does not
+  // hold): the loader tells the two apart with this and refuses the first.
+  bool IsMalformed(int index) const {
+    for(size_t i = 0; i < malformed_ids.size(); ++i) {
+      if(malformed_ids[i] == index) {
+        return true;
+      }
+    }
+    return false;
   }
 
   bool IsTemplate(int index) const {
     return index > -1 && (size_t)index < templates.size();
   }
 
+  // A template that names a type parameter, for the methods of one class: the same
+  // type with a cache of its own. What Resolve leaves in a cache is then always the
+  // answer for an instance of that class, which is what lets compiled code read the
+  // cache itself (TemplateCache). While the program loads only.
+  int OwnedTemplate(int index, long owner) {
+    if(!IsOpen(index) || !templates[index]->cache) {
+      return index;
+    }
+    const std::pair<int, long> key(index, owner);
+    const std::map<std::pair<int, long>, int>::const_iterator found = owned_ids.find(key);
+    if(found != owned_ids.end()) {
+      return found->second;
+    }
+    Template* owned = new Template;
+    owned->kind = templates[index]->kind;
+    owned->id = templates[index]->id;
+    owned->parameter = templates[index]->parameter;
+    owned->cls = templates[index]->cls;
+    owned->name = templates[index]->name;
+    owned->args = templates[index]->args;
+    owned->cache = new std::atomic<uint64_t>(0);
+    const int made = AddTemplate(owned);
+    owned_ids[key] = made;
+    return made;
+  }
+
+  // Where Resolve keeps the last answer of a template that names a type parameter,
+  // nullptr for any other: one word, the id of the instance's own type plus one in
+  // the high half and the id the template came to in the low, 0 while there is none.
+  // Compiled code compares the high half with the word of the instance it runs on
+  // and, when they are the same, has the id without a call (JitAmd64::EmitNewObjectInline).
+  // The address holds for as long as the table does.
+  const std::atomic<uint64_t>* TemplateCache(int index) const {
+    return IsTemplate(index) ? templates[index]->cache : nullptr;
+  }
+
   // whether the template names a type parameter of the instance's class ('$0'), so
   // that what it stands for is only known where an instance of that class runs it
   bool IsOpen(int index) const {
     return IsTemplate(index) && (templates[index]->kind == TEMPLATE_PARAMETER || templates[index]->kind == TEMPLATE_NODE);
+  }
+
+  // the highest type parameter a template names ('$2': 2), -1 when it names none
+  int MaxParameter(int index) const {
+    if(!IsTemplate(index)) {
+      return -1;
+    }
+    const Template* made = templates[index];
+    int highest = made->kind == TEMPLATE_PARAMETER ? made->parameter : -1;
+    if(made->kind == TEMPLATE_NODE) {
+      for(size_t i = 0; i < made->args.size(); ++i) {
+        highest = (std::max)(highest, MaxParameter(made->args[i]));
+      }
+    }
+    return highest;
   }
 
   // the id a template with no type parameter in it stands for, wherever it runs

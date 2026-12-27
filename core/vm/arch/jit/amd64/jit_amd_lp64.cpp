@@ -1570,13 +1570,28 @@ void JitAmd64::ProcessLoad(StackInstr* instr) {
 // and `result` itself is about to be overwritten. Without `result` the
 // sequence is the one emitted before v2026.11.4, byte for byte.
 //
-// A generic instance is given its type arguments (StackProgram::SetNewInstanceTypes):
-// an id known when the program loaded is one more store; a type that names a type
-// parameter of this method's class is found from the instance the method runs on,
-// which the callback does (-1).
+// A generic instance is given its type arguments (StackProgram::SetNewInstanceTypes).
+// An id known when the program loaded is one more store. A type that names a type
+// parameter of this method's class ('Node->New(v)<T>' in a method of Node<T>) depends
+// on the instance the method runs on, and the table keeps the last answer beside the
+// template (TypeDescTable::TemplateCache): {the instance's own id + 1, the id}. The
+// sequence reads that word once, before it allocates, and when its high half is the
+// word of this method's instance plus one the low half is the id; it is kept on the
+// machine stack across the allocation, which uses every scratch register. Any other
+// instance (the first of each type, or two types taking turns at one site) goes to
+// the callback, which works the id out and leaves it in the cache.
 long JitAmd64::EmitNewObjectInline(StackClass* cls, RegisterHolder* result, StackInstr* instr) {
+  const std::atomic<uint64_t>* open_cache = nullptr;
+  long owner_slot = -1;
   if(instr->GetOperand2()) {
-    return -1;
+    StackClass* owner = method->GetClass();
+    open_cache = program->GetTypeDescriptors().TemplateCache((int)instr->GetOperand2() - 1);
+    owner_slot = owner ? owner->GetTypesSlot() : -1;
+    // (a lambda runs on its closure and a function on nothing: the loader refuses
+    // such a type in either, and neither is compiled with one)
+    if(!open_cache || owner_slot < 0 || cls->GetTypesSlot() < 0 || method->IsFunction() || method->IsLambda() || !JitOpenTypeCache()) {
+      return -1;
+    }
   }
   const long types = cls->GetTypesSlot() > -1 ? instr->GetOperand3() : 0;
   const long size = cls->GetInstanceMemorySize();
@@ -1607,6 +1622,21 @@ long JitAmd64::EmitNewObjectInline(StackClass* cls, RegisterHolder* result, Stac
     if(scratch_live[i]) {
       move_reg_mem(scratch_regs[i], scratch_slots[i], RBP);
     }
+  }
+
+  long miss_pos = -1;
+  if(open_cache) {
+    move_mem_reg(INSTANCE_MEM, RBP, RAX);                          // RAX = the instance the method runs on
+    move_mem_reg(owner_slot * (long)sizeof(size_t), RAX, RAX);     // RAX = the id of its type
+    inc_reg(RAX);
+    move_imm_reg((int64_t)(size_t)open_cache, RCX);
+    move_mem_reg(0, RCX, RCX);                                     // RCX = the cache, read once
+    move_reg_reg(RCX, RDX);
+    shr_imm_reg(32, RDX);                                          // RDX = the id + 1 it holds an answer for
+    cmp_reg_reg(RAX, RDX);
+    AddMachineCode(0x0f); AddMachineCode(0x85);                    // jne MISS
+    miss_pos = code_index; AddImm(0);
+    push_reg(RCX);                                                 // the answer, in its low half
   }
 
   move_imm_reg((int64_t)MemoryManager::YoungOffsetAddr(), RBX);   // RBX = &young_offset
@@ -1642,6 +1672,11 @@ long JitAmd64::EmitNewObjectInline(StackClass* cls, RegisterHolder* result, Stac
   add_imm_reg((int64_t)(sizeof(size_t) * (EXTRA_BUF_SIZE + 1)), RDX);  // RDX = result ptr
   if(types) {
     move_imm_reg((int64_t)types, RAX);
+    move_reg_mem(RAX, (long)(cls->GetTypesSlot() * (long)sizeof(size_t)), RDX);   // its type arguments
+  }
+  else if(open_cache) {
+    pop_reg(RAX);
+    AddMachineCode(0x89); AddMachineCode(0xc0);                    // mov eax, eax: the low half
     move_reg_mem(RAX, (long)(cls->GetTypesSlot() * (long)sizeof(size_t)), RDX);   // its type arguments
   }
 
@@ -1680,6 +1715,10 @@ long JitAmd64::EmitNewObjectInline(StackClass* cls, RegisterHolder* result, Stac
   const long done_jmp_pos = code_index; AddImm(0);
 
   { int off = (int)(code_index - (ja_pos + 4)); memcpy(&code[(size_t)ja_pos], &off, 4); }   // OVERFLOW:
+  if(open_cache) {
+    pop_reg(RAX);                                                  // (the answer is not used: the callback finds it)
+    { int off = (int)(code_index - (miss_pos + 4)); memcpy(&code[(size_t)miss_pos], &off, 4); }   // MISS:
+  }
   for(int i = 0; i < 4; ++i) {
     if(scratch_live[i]) {
       move_mem_reg(scratch_slots[i], RBP, scratch_regs[i]);

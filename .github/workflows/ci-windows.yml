@@ -950,6 +950,14 @@ jobs:
         if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
         python check_generic_types_word.py "%BIN%"
 
+    - name: a cast is held to its type arguments, across a library (Windows)
+      working-directory: ./programs/regression
+      shell: cmd
+      run: |
+        set BIN=..\..\core\release\deploy-${{ env.ARCH }}\bin
+        if not exist "%BIN%" set BIN=..\..\core\release\deploy\bin
+        python check_generic_cast_check.py "%BIN%"
+
     - name: a function reference to a high method id works; past 65535 is refused (Windows)
       working-directory: ./programs/regression
       shell: cmd

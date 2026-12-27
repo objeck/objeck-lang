@@ -856,7 +856,9 @@ class MemoryManager {
   static void JitWriteBarrier(size_t* target_obj);
 
   // object verification
-  static size_t* ValidObjectCast(size_t* mem, long to_id, long* cls_hierarchy, long** cls_interfaces);
+  // 'want' is the type a cast or a type test names beside the class, 0 for none
+  // (StackProgram::GetInstructionTypes)
+  static size_t* ValidObjectCast(size_t* mem, long to_id, long* cls_hierarchy, long** cls_interfaces, uint32_t want = 0);
 
   // an object's instance ID: stable for its lifetime, unique among objects, never 0
   static INT64_VALUE GetInstanceId(size_t* mem);

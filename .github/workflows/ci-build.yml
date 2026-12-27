@@ -951,6 +951,19 @@ jobs:
         if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
         python3 check_generic_types_word.py "$BIN"
 
+    # A cast that names type arguments is held to them: in a library's own code, to the
+    # end of a program nothing recovers in, and by what the compiler writes beside each
+    # 'new', cast and type test. With the type taken off the 'new' or off the cast the
+    # refused cast passes, so the check fails if either half stops working.
+    - name: a cast is held to its type arguments, across a library (POSIX)
+      if: runner.os != 'Windows'
+      working-directory: ./programs/regression
+      run: |
+        ARCH="${{ matrix.arch }}"
+        BIN="../../core/release/deploy-$ARCH/bin"
+        if [ ! -d "$BIN" ]; then BIN="../../core/release/deploy/bin"; fi
+        python3 check_generic_cast_check.py "$BIN"
+
     # A function value packs the class and method ids into 16-bit fields. A method id >=
     # 32768 used to sign-extend into the class and tag bits; ids past 65535 now fail the build.
     - name: a function reference to a high method id works; past 65535 is refused (POSIX)

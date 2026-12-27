@@ -1345,11 +1345,29 @@ void MemoryManager::RekeyInstanceIds()
   }
 }
 
-size_t* MemoryManager::ValidObjectCast(size_t* mem, long to_id, long* cls_hierarchy, long** cls_interfaces)
+/****************************
+ * Whether an object is of class 'to_id': that class, one below it, or one
+ * that implements it. Every cast and type test ends here, in the interpreter
+ * and in compiled code.
+ *
+ * 'want' is the type the instruction names beside the class, 'Cell<Cat>' and
+ * not only 'Cell'. An instance of a generic class holds the type it was made
+ * as (StackClass::GetInstanceTypes), and when the object is of exactly the
+ * class that type names the two are compared, each type parameter by its
+ * variance. A class below a generic one, or one that implements it, was given
+ * no type arguments by name ('from' and 'implements' take a bare class), so
+ * nothing is compared there; and what is not known fits
+ * (docs/DESIGN_GENERIC_CAST_CHECK.md).
+ ****************************/
+size_t* MemoryManager::ValidObjectCast(size_t* mem, long to_id, long* cls_hierarchy, long** cls_interfaces, uint32_t want)
 {
   // invalid array cast
   long id = GetObjectID(mem);
   if(id < 0) {
+    return nullptr;
+  }
+
+  if(want && !prgm->FitsInstanceTypes(mem, id, want)) {
     return nullptr;
   }
 

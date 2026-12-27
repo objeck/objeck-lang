@@ -1,6 +1,7 @@
 # Run-time check of generic type arguments
 
-Status: **being built for 2026.12.1**. Line numbers were read at commit `18755a8a9f`.
+Status: **built for 2026.12.1**, stages 1 to 5. Line numbers were read at commit `18755a8a9f`, before the
+work; "As built" at the end says where the result differs from this plan.
 
 A `Cell<Dog>` held as `Base` and cast with `->As(Cell<Cat>)` passes today, and the `Dog` is then used as a `Cat`.
 The fix: each generic instance remembers its type arguments, and a cast that names type arguments compares them.
@@ -56,7 +57,9 @@ The compiler emits `NEW_OBJ_INST` for user classes at one place (`compiler/inter
   linker's resolution (`compiler/linker.cpp:275`).
 - The class record gains the slot index (-1 for none), arity and variance bytes.
 - Also update `core/shared/instr_info.h`, `tools/cicd/check_instr_table.py`, `docs/INSTRUCTION_SET.md`,
-  `tools/fuzz/loader/obe_image.py` and the emit dump. Bump `VER_NUM` and rebuild every `.obl`.
+  `tools/fuzz/loader/obe_image.py` and the emit dump. Move `MAGIC_NUM_EXE` and `MAGIC_NUM_LIB`
+  (`core/shared/version.h` and `version.in`) and rebuild every `.obl`. `VER_NUM` is the release's version
+  and does not move for a format change.
 
 ## Compiler
 
@@ -79,7 +82,8 @@ Encode with `DeclaredObject` (`intermediate.cpp:8603`) plus an "exact" flag, sin
 Each builds and passes on its own.
 
 1. Format only; the VM ignores it.
-2. Descriptor table and templates (`vm/arch/type_desc.{h,cpp}`) with a standalone test.
+2. Descriptor table and templates (`vm/arch/type_desc.h`, header-only like `ptr_set.h` and `ref_map.h`, so
+   no project file changes) with a standalone test (`type_desc_test.cpp`).
 3. The slot: layout, loader checks, stamping, serializer skip, verifier rule, inliner refusal. No check yet.
 4. The check in `ValidObjectCast`, with type arguments in the error text. Run the whole suite in warn-only mode
    first, at `--jit=off` and `--jit=1`, then enforce. Riskiest: any compile-time leniency becomes a run-time
@@ -103,3 +107,45 @@ parameter gap needs a hidden argument at every generic method call and is left o
 
 To check while building: `CheckParent` refuses a program generic class as a parent but no rule was found that
 refuses a library one (`context.cpp:2256`).
+
+## As built
+
+Where the result differs from the plan above, or adds to it.
+
+- **Format.** `MAGIC_NUM_EXE` is `0xffc5` and `MAGIC_NUM_LIB` `0xffc4`; `VER_NUM` did not move. The loader
+  fixtures (`programs/regression/vm_flag_fixtures/loader`) and the fuzz tools' own readers of a class record
+  (`tools/fuzz/adhoc/obe_campaign.py`, `tools/fuzz/loader/obe_image.py`) follow the format and were updated.
+- **The table** is one header, `core/vm/arch/type_desc.h`. A template that names a type parameter is copied
+  for each class whose methods use it (`OwnedTemplate`), so the one-entry cache beside it only ever holds the
+  answer for an instance of that class.
+- **The compiler never writes a bound for a type parameter.** A type parameter reads as its bound once it is
+  resolved, and three paths carried the bound into the type an instruction names: a `new` whose type arguments
+  were worked out from its arguments or from the declared type (`Cell->New(x)` with `x : U`, `U : Animal`), a
+  method's own parameter in either, and a class's parameter that came through a call (`o->Get()` of an
+  `o : Box<T>`). An instance stamped `Cell<Animal>` fails a valid cast to `Cell<Dog>`. The copy the analyzer
+  makes of a worked-out type argument now notes which parameter it was (`Type::GetTermParameter`, set in
+  `ContextAnalyzer::WrittenTypeArgument`), and `IntermediateEmitter::DeclaredObject` writes `$n` for a class's,
+  `?` for a method's and for one that is neither. `programs/regression/check_generic_cast_check.py` reads the
+  instructions back.
+- **The check** is in `MemoryManager::ValidObjectCast`, which takes the type the instruction names
+  (`StackProgram::GetInstructionTypes`) and asks `StackProgram::FitsInstanceTypes`. It compares only when the
+  object is of exactly the class the type names. There is no switch: the warn-only build that was run over
+  the regression suite, the check scripts, the tool tests and the other programs of the repository reported
+  nothing in a valid program, and was removed.
+- **The loader refuses** more than the plan lists: a type word on a class with no type parameters or on a
+  field that is not the class's last; a type that is not well formed (`TypeDescTable::IsMalformed`: an
+  unclosed `<`, text after the type, a class given a number of arguments it does not take); a type parameter
+  the method's class does not have; a type of another class than the instruction's. A class has at most 64
+  type parameters, which the compiler now says (`instructions::MAX_TYPE_PARAMETERS`).
+- **The verifier's rule** covers a load or store through a receiver whose class is known (the method's own
+  instance, a new object) or spelled. A store into a descendant's word through a reference typed as an
+  ancestor, or untyped, is not caught; no compiler output does this.
+- **Stage 5.** `JitAmd64::EmitNewObjectInline` reads the template's cache once, before it allocates; when the
+  high half is the word of the method's instance plus one, the low half is the id, kept on the machine stack
+  across the allocation. Anything else takes the callback, which fills the cache. Two types taking turns at
+  one site therefore take the callback each time. `OBJECK_JIT_OPEN_TYPE_CACHE=0` turns the sequence off. ARM64
+  takes the callback for every `new`, as it did.
+- **Left as it is:** the optimizer does not inline a method whose `new`, cast or type test names a type
+  parameter of its class, so a small factory method (`Next(v) ~ Node<T>`) that was inlined into a loop is now
+  a call. A class cannot derive from a generic class, a program's or a library's (`from Vector<String>` does
+  not parse, and `from Vector` fails at the `Parent()` call), so the word is never inherited in practice.

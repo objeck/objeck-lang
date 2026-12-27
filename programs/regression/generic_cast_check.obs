@@ -1,0 +1,260 @@
+#~
+A cast and a type test hold a generic instance to its type arguments.
+
+A 'Cell<Dog>' and a 'Cell<Cat>' are instances of one class, and until
+v2026.12.1 a Cell<Dog> held as a Base and cast with 'As(Cell<Cat>)' passed:
+the Dog was then used as a Cat. Each generic instance now remembers the type
+it was made as, and a cast or a 'TypeOf' that names type arguments compares
+them (docs/DESIGN_GENERIC_CAST_CHECK.md). Every check here that says "is no"
+answers the other way if instances are not given their types or the cast does
+not read them, so the test fails without either half.
+
+Refused (the cast is "Invalid object cast: 'Cell<Dog>' to 'Cell<Cat>'", which
+'?->' recovers from, and the type test is false):
+  - other type arguments, also at depth ('Cell<Vector<Dog>>') and for one of
+    two parameters;
+  - an instance made in a method of a generic class from the class's own type
+    parameter ('Cell<T>' in a 'Box<Dog>'), made in the interpreter and in
+    compiled code, and a cast that names one ('As(Cell<T>)' in a Box<Dog>);
+  - a narrowing with no 'As' written, 'cats : Cell<Cat> := base';
+  - against a parameter's variance: a Producer<Animal> is no Producer<Dog>
+    ('out'), a Consumer<Dog> is no Consumer<Animal> ('in');
+  - an instance a library made ('Vector<String>' is no 'Vector<IntRef>').
+
+Allowed, as before:
+  - the same type arguments, and with a parameter's variance: a Producer<Dog>
+    is a Producer<Animal>, a Consumer<Animal> is a Consumer<Dog>;
+  - a cast to Base, to a parent, to an interface, and of Nil.
+
+Not checked, and pinned here so that a change is seen: an instance made by
+reflection or read by the deserializer has no type arguments and fits any; so
+does one made from a method's own type parameter ('Cell->New(x)' with
+'x : U') and one made in a function or a lambda of a generic class from the
+class's type parameters.
+~#
+use Collection;
+
+class Animal {
+  New() {}
+  method : public : virtual : Kind() ~ String;
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+  method : public : Kind() ~ String { return "dog"; }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+  method : public : Kind() ~ String { return "cat"; }
+}
+
+interface Named {
+  method : public : virtual : Name() ~ String;
+}
+
+class Cell<T : Animal> implements Named {
+  @v : T;
+  New(v : T) { @v := v; }
+  method : public : Get() ~ T { return @v; }
+  method : public : Name() ~ String { return "cell"; }
+}
+
+class Any<T> {
+  @v : T;
+  New(v : T) { @v := v; }
+  New() {}
+  method : public : Get() ~ T { return @v; }
+}
+
+class Pack<A : Animal, B : Animal> {
+  @a : A;
+  @b : B;
+  New(a : A, b : B) { @a := a; @b := b; }
+}
+
+class Producer<out T : Animal> {
+  @item : T;
+  New(item : T) { @item := item; }
+  method : public : Get() ~ T { return @item; }
+}
+
+class Consumer<in T : Animal> {
+  @count : Int;
+  New() {}
+  method : public : Take(item : T) ~ Nil { @count += 1; }
+}
+
+class Box<T : Animal> {
+  @item : T;
+  New(item : T) { @item := item; }
+  method : public : Get() ~ T { return @item; }
+  # a type that names this class's type parameter: read from the instance
+  method : public : Make() ~ Base { made : Base := Cell->New(@item)<T>; return made; }
+  method : public : Inferred() ~ Base { made : Base := Cell->New(Get()); return made; }
+  method : public : Is(b : Base) ~ Bool { return b->TypeOf(Cell<T>); }
+  method : public : Cast(b : Base) ~ Cell<T> { return b->As(Cell<T>); }
+  # no instance to read it from: not known
+  function : Loose(item : Dog) ~ Base { made : Base := Cell->New(item)<Dog>; return made; }
+}
+
+# the casts, each in a method so that '?->' can recover from the one that fails
+class Caster {
+  New() {}
+  method : public : CellOfCat(b : Base) ~ Cell<Cat> { return b->As(Cell<Cat>); }
+  method : public : CellOfDog(b : Base) ~ Cell<Dog> { return b->As(Cell<Dog>); }
+  method : public : Narrowed(b : Base) ~ Cell<Cat> { cats : Cell<Cat> := b; return cats; }
+  method : public : Deep(b : Base) ~ Any<Vector<Cat>> { return b->As(Any<Vector<Cat>>); }
+  method : public : ProducerOfDog(b : Base) ~ Producer<Dog> { return b->As(Producer<Dog>); }
+  method : public : ProducerOfAnimal(b : Base) ~ Producer<Animal> { return b->As(Producer<Animal>); }
+  method : public : ConsumerOfDog(b : Base) ~ Consumer<Dog> { return b->As(Consumer<Dog>); }
+  method : public : ConsumerOfAnimal(b : Base) ~ Consumer<Animal> { return b->As(Consumer<Animal>); }
+  method : public : InBox(box : Box<Dog>, b : Base) ~ Cell<Dog> { return box->Cast(b); }
+  method : public : Ints(b : Base) ~ Vector<IntRef> { return b->As(Vector<IntRef>); }
+  method : public : AsNamed(b : Base) ~ Named { return b->As(Named); }
+}
+
+class GenericCastCheck {
+  @failures : Int;
+
+  New() {
+    @failures := 0;
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    GenericCastCheck->New()->Run();
+  }
+
+  method : Check(what : String, ok : Bool) ~ Nil {
+    if(<>ok) {
+      "FAIL: {$what}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  # the cast was refused and said what the two types are
+  method : Refused(what : String, got : Base, message : String) ~ Nil {
+    if(got <> Nil) {
+      "FAIL: {$what}: the cast passed"->PrintLine();
+      @failures += 1;
+    }
+    else if(Runtime->GetErrorKind() <> Runtime->ErrorKind->INVALID_CAST | <>Runtime->GetError()->Equals(message)) {
+      text := Runtime->GetError();
+      "FAIL: {$what}: recovered from '{$text}', not '{$message}'"->PrintLine();
+      @failures += 1;
+    };
+    Runtime->ClearError();
+  }
+
+  function : OfMethodParameter<U : Animal>(x : U) ~ Base { made : Base := Cell->New(x); return made; }
+
+  function : IsCellDog(b : Base) ~ Bool { return b->TypeOf(Cell<Dog>); }
+  function : IsCellCat(b : Base) ~ Bool { return b->TypeOf(Cell<Cat>); }
+  function : IsCellAnimal(b : Base) ~ Bool { return b->TypeOf(Cell<Animal>); }
+  function : IsCell(b : Base) ~ Bool { return b->TypeOf(Cell); }
+  function : IsPackDogCat(b : Base) ~ Bool { return b->TypeOf(Pack<Dog, Cat>); }
+  function : IsPackDogDog(b : Base) ~ Bool { return b->TypeOf(Pack<Dog, Dog>); }
+  function : IsDeepDog(b : Base) ~ Bool { return b->TypeOf(Any<Vector<Dog>>); }
+  function : IsDeepCat(b : Base) ~ Bool { return b->TypeOf(Any<Vector<Cat>>); }
+  function : IsProducerDog(b : Base) ~ Bool { return b->TypeOf(Producer<Dog>); }
+  function : IsProducerAnimal(b : Base) ~ Bool { return b->TypeOf(Producer<Animal>); }
+  function : IsConsumerDog(b : Base) ~ Bool { return b->TypeOf(Consumer<Dog>); }
+  function : IsConsumerAnimal(b : Base) ~ Bool { return b->TypeOf(Consumer<Animal>); }
+  function : IsStrings(b : Base) ~ Bool { return b->TypeOf(Vector<String>); }
+  function : IsInts(b : Base) ~ Bool { return b->TypeOf(Vector<IntRef>); }
+  function : IsAnyDog(b : Base) ~ Bool { return b->TypeOf(Any<Dog>); }
+  function : IsAnyCat(b : Base) ~ Bool { return b->TypeOf(Any<Cat>); }
+  function : IsNamed(b : Base) ~ Bool { return b->TypeOf(Named); }
+
+  method : Run() ~ Nil {
+    dog := Dog->New();
+    cat := Cat->New();
+    caster := Caster->New();
+    dog_box := Box->New(dog)<Dog>;
+    cat_box := Box->New(cat)<Cat>;
+
+    dogs : Base := Cell->New(dog)<Dog>;
+    pack : Base := Pack->New(dog, cat)<Dog, Cat>;
+    kennel := Vector->New()<Dog>;
+    kennel->AddBack(dog);
+    deep : Base := Any->New(kennel)<Vector<Dog>>;
+    of_dog : Base := Producer->New(dog)<Dog>;
+    of_animal : Base := Producer->New(dog)<Animal>;
+    takes_dog : Base := Consumer->New()<Dog>;
+    takes_animal : Base := Consumer->New()<Animal>;
+    strings : Base := Vector->New()<String>;
+    nothing : Base := Nil;
+
+    # often enough that the methods are compiled, and the first rounds are not
+    each(round : 400) {
+      # --- the same type arguments
+      Check("a Cell<Dog> is a Cell<Dog> ({$round})", IsCellDog(dogs) & caster->CellOfDog(dogs)->Get()->Kind()->Equals("dog"));
+      Check("a Cell<Dog> is a Cell ({$round})", IsCell(dogs));
+      Check("a Pack<Dog, Cat> is one ({$round})", IsPackDogCat(pack));
+      Check("an Any<Vector<Dog>> is one ({$round})", IsDeepDog(deep));
+      Check("a Vector<String> is one ({$round})", IsStrings(strings));
+
+      # --- other type arguments
+      Check("a Cell<Dog> is no Cell<Cat> ({$round})", <>IsCellCat(dogs));
+      Check("a Cell<Dog> is no Cell<Animal> ({$round})", <>IsCellAnimal(dogs));
+      Refused("a Cell<Dog> cast to Cell<Cat> ({$round})", caster?->CellOfCat(dogs), "Invalid object cast: 'Cell<Dog>' to 'Cell<Cat>'");
+      Refused("a Cell<Dog> narrowed to Cell<Cat> ({$round})", caster?->Narrowed(dogs), "Invalid object cast: 'Cell<Dog>' to 'Cell<Cat>'");
+      Check("a Pack<Dog, Cat> is no Pack<Dog, Dog> ({$round})", <>IsPackDogDog(pack));
+      Check("an Any<Vector<Dog>> is no Any<Vector<Cat>> ({$round})", <>IsDeepCat(deep));
+      Refused("an Any<Vector<Dog>> cast to Any<Vector<Cat>> ({$round})", caster?->Deep(deep),
+        "Invalid object cast: 'Any<Collection.Vector<Dog>>' to 'Any<Collection.Vector<Cat>>'");
+      Check("a Vector<String> is no Vector<IntRef> ({$round})", <>IsInts(strings));
+      Refused("a Vector<String> cast to Vector<IntRef> ({$round})", caster?->Ints(strings),
+        "Invalid object cast: 'Collection.Vector<System.String>' to 'Collection.Vector<System.IntRef>'");
+
+      # --- made from the class's own type parameter, and cast to it
+      made := dog_box->Make();
+      Check("a Cell<T> made in a Box<Dog> is a Cell<Dog> ({$round})", IsCellDog(made));
+      Check("a Cell<T> made in a Box<Dog> is no Cell<Cat> ({$round})", <>IsCellCat(made));
+      Check("a Cell<T> made in a Box<Cat> is a Cell<Cat> ({$round})", IsCellCat(cat_box->Make()) & <>IsCellDog(cat_box->Make()));
+      inferred := dog_box->Inferred();
+      Check("a Cell made in a Box<Dog> from a T is a Cell<Dog> ({$round})", IsCellDog(inferred) & <>IsCellCat(inferred));
+      Check("TypeOf(Cell<T>) in a Box<Dog> ({$round})", dog_box->Is(dogs) & <>cat_box->Is(dogs));
+      Check("As(Cell<T>) in a Box<Dog> ({$round})", dog_box->Cast(dogs) <> Nil);
+      Refused("As(Cell<T>) in a Box<Dog> of a Cell<Cat> ({$round})", caster?->InBox(dog_box, cat_box->Make()),
+        "Invalid object cast: 'Cell<Cat>' to 'Cell<Dog>'");
+
+      # --- variance
+      Check("a Producer<Dog> is a Producer<Animal> ({$round})", IsProducerAnimal(of_dog) & caster->ProducerOfAnimal(of_dog) <> Nil);
+      Check("a Producer<Animal> is no Producer<Dog> ({$round})", <>IsProducerDog(of_animal));
+      Refused("a Producer<Animal> cast to Producer<Dog> ({$round})", caster?->ProducerOfDog(of_animal),
+        "Invalid object cast: 'Producer<Animal>' to 'Producer<Dog>'");
+      Check("a Consumer<Animal> is a Consumer<Dog> ({$round})", IsConsumerDog(takes_animal) & caster->ConsumerOfDog(takes_animal) <> Nil);
+      Check("a Consumer<Dog> is no Consumer<Animal> ({$round})", <>IsConsumerAnimal(takes_dog));
+      Refused("a Consumer<Dog> cast to Consumer<Animal> ({$round})", caster?->ConsumerOfAnimal(takes_dog),
+        "Invalid object cast: 'Consumer<Dog>' to 'Consumer<Animal>'");
+
+      # --- Base, an interface, Nil
+      Check("a Cell<Dog> is a Named ({$round})", IsNamed(dogs) & caster->AsNamed(dogs)->Name()->Equals("cell"));
+      Check("Nil is of no type and casts to any ({$round})", <>IsCellDog(nothing) & caster->CellOfCat(nothing) = Nil & <>Runtime->HasError());
+
+      # --- not known: fits any
+      loose := Box->Loose(dog);
+      Check("made in a function of a generic class with its types written: known ({$round})", IsCellDog(loose) & <>IsCellCat(loose));
+      of_u := OfMethodParameter(dog);
+      Check("made from a method's type parameter: not known ({$round})", IsCellDog(of_u) & IsCellCat(of_u) & IsCellAnimal(of_u));
+    };
+
+    # made by reflection: no type arguments
+    reflected := Class->Instance("Any");
+    Check("an instance made by reflection fits any", reflected <> Nil & IsAnyDog(reflected) & IsAnyCat(reflected));
+
+    # read by the deserializer: no type arguments
+    writer := System.IO.Serializer->New();
+    writer->Write(dogs);
+    reader := System.IO.Deserializer->New(writer->Serialize());
+    back := reader->ReadObject();
+    Check("an instance read back fits any", back <> Nil & IsCellDog(back) & IsCellCat(back));
+
+    if(@failures > 0) {
+      "FAIL: {$@failures} check(s) failed"->PrintLine();
+      Runtime->Exit(1);
+    };
+    "PASS: casts and type tests hold generic instances to their type arguments"->PrintLine();
+  }
+}
