@@ -7789,6 +7789,16 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
     }
   }
   bool args_typed = false;
+  // (a lambda written without its type waits for the method it is passed to)
+  bool untyped_lambda = false;
+  {
+    const std::vector<Expression*> arguments = method_call->GetCallingParameters()->GetExpressions();
+    for(size_t i = 0; i < arguments.size(); ++i) {
+      if(arguments[i]->GetExpressionType() == LAMBDA_EXPR && !static_cast<Lambda*>(arguments[i])->GetLambdaType()) {
+        untyped_lambda = true;
+      }
+    }
+  }
   if(bounds_named > 1 && params_analyzed != method_call) {
     bool has_lambda = false;
     const std::vector<Expression*> arguments = method_call->GetCallingParameters()->GetExpressions();
@@ -7845,6 +7855,7 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
       std::vector<size_t> match_bounds;
       std::vector<std::wstring> match_names;
       TiedMethods match_methods;
+      std::set<std::wstring> listed_signatures;
       // (the call is on a value, whatever it is written in: a link of a
       // chain, 'v->Get()->Pick(1)', names none)
       const bool prev_is_expr = resolve_is_expr;
@@ -7863,6 +7874,14 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
         RestoreArgumentTypes(written_types);
         calling_params->SetExpressions(expr_params);
         for(size_t j = 0; j < probe_candidates.size(); ++j) {
+          // (a method that two bounds declare alike is one method of the
+          // value's class, whichever bound it is called through: listed
+          // twice, neither was the better of the two, so none was chosen
+          // among them all and the first bound decided -- 'Hold(FloatRef)'
+          // for a 1 where the two other bounds each declare 'Hold(IntRef)')
+          if(!listed_signatures.insert(MethodSignature(probe_candidates[j].name)).second) {
+            continue;
+          }
           matches.push_back(new MethodCallSelection(expr_params, probe_candidates[j].ranks, probe_candidates[j].details,
                                                     probe_candidates[j].closeness));
           match_bounds.push_back(i);
@@ -7886,30 +7905,26 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
       selector.GetSelection();
       calling_params->SetExpressions(expr_params);
       MethodCallSelection* chosen = selector.GetChosen();
-      // None is chosen among them all, and the ones no other beats are not
-      // one method: the bound written first decided, 'Pick(Mammal,
-      // Creature)' for 'T : Ba & Bb' and 'Pick(Creature, Mammal)' for 'T :
-      // Bb & Ba', where one class with both methods refuses the call. It is
-      // refused. (A method that two bounds declare alike is one method of
-      // the value's class, whichever bound it is called through. Where a
-      // lambda still waits for its method it is the first bound, as before.)
-      if(!chosen && !args_typed && (selector.IsTied() || selector.IsAmbiguous())) {
-        std::set<std::wstring> signatures;
+      // None is chosen among them all: the bound written first decided,
+      // 'Pick(Mammal, Creature)' for 'T : Ba & Bb' and 'Pick(Creature,
+      // Mammal)' for 'T : Bb & Ba', where one class with both methods
+      // refuses the call. It is refused. (Where a lambda written without its
+      // type still waits for its method it is the first bound, as before.)
+      if(!chosen && !untyped_lambda && (selector.IsTied() || selector.IsAmbiguous())) {
         TiedMethods tied;
-        std::vector<std::wstring> names;
         for(size_t i = 0; i < listed.size(); ++i) {
-          if(listed[i]->IsValid() && signatures.insert(MethodSignature(match_names[i])).second &&
-             (match_methods[i].first || match_methods[i].second)) {
+          if(listed[i]->IsValid() && (match_methods[i].first || match_methods[i].second)) {
             tied.push_back(match_methods[i]);
           }
         }
-        if(signatures.size() > 1 && selector.IsAmbiguous()) {
+        if(tied.size() > 1 && selector.IsAmbiguous()) {
+          std::vector<std::wstring> names;
           for(size_t i = 0; i < tied.size(); ++i) {
             names.push_back(tied[i].first ? tied[i].first->GetUserName() : tied[i].second->GetUserName());
           }
           ProcessAmbiguousCall(method_call, names);
         }
-        else if(signatures.size() > 1) {
+        else if(tied.size() > 1) {
           ProcessTiedCall(method_call, tied);
         }
       }

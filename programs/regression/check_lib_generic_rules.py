@@ -526,6 +526,19 @@ class PTg from PTc { New() { Parent(); } }
 interface PTa { method : virtual : public : Pick(a : Mammal, b : Animal) ~ String; }
 interface PTb { method : virtual : public : Pick(a : Animal, b : Mammal) ~ String; }
 class PTq { New() {} method : public : Pick(a : Mammal, b : Animal) ~ String { return "mammal_animal"; } }
+interface PTh1 { method : virtual : public : Hold(a : IntRef) ~ String; }
+interface PTh2 { method : virtual : public : Hold(a : IntRef) ~ String; }
+interface PTh3 { method : virtual : public : Hold(a : FloatRef) ~ String; }
+class PTh implements PTh1, PTh2, PTh3 { New() {}
+  method : public : Hold(a : IntRef) ~ String { return "int_ref"; }
+  method : public : Hold(a : FloatRef) ~ String { return "float_ref"; }
+}
+interface PTl1 { method : virtual : public : Pick(a : Mammal, b : Animal, f : (Int) ~ Int) ~ String; }
+interface PTl2 { method : virtual : public : Pick(a : Animal, b : Mammal, f : (Int) ~ Int) ~ String; }
+class PTl implements PTl1, PTl2 { New() {}
+  method : public : Pick(a : Mammal, b : Animal, f : (Int) ~ Int) ~ String { return "mammal_animal_" + f(1)->ToString(); }
+  method : public : Pick(a : Animal, b : Mammal, f : (Int) ~ Int) ~ String { return "animal_mammal_" + f(1)->ToString(); }
+}
 class PTi implements PTa, PTb { New() {}
   method : public : Pick(a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
   method : public : Pick(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
@@ -1308,6 +1321,19 @@ class PTg from PTc { New() { Parent(); } }
 interface PTa { method : virtual : public : Pick(a : Mammal, b : Animal) ~ String; }
 interface PTb { method : virtual : public : Pick(a : Animal, b : Mammal) ~ String; }
 class PTq { New() {} method : public : Pick(a : Mammal, b : Animal) ~ String { return "mammal_animal"; } }
+interface PTh1 { method : virtual : public : Hold(a : IntRef) ~ String; }
+interface PTh2 { method : virtual : public : Hold(a : IntRef) ~ String; }
+interface PTh3 { method : virtual : public : Hold(a : FloatRef) ~ String; }
+class PTh implements PTh1, PTh2, PTh3 { New() {}
+  method : public : Hold(a : IntRef) ~ String { return "int_ref"; }
+  method : public : Hold(a : FloatRef) ~ String { return "float_ref"; }
+}
+interface PTl1 { method : virtual : public : Pick(a : Mammal, b : Animal, f : (Int) ~ Int) ~ String; }
+interface PTl2 { method : virtual : public : Pick(a : Animal, b : Mammal, f : (Int) ~ Int) ~ String; }
+class PTl implements PTl1, PTl2 { New() {}
+  method : public : Pick(a : Mammal, b : Animal, f : (Int) ~ Int) ~ String { return "mammal_animal_" + f(1)->ToString(); }
+  method : public : Pick(a : Animal, b : Mammal, f : (Int) ~ Int) ~ String { return "animal_mammal_" + f(1)->ToString(); }
+}
 class PTi implements PTa, PTb { New() {}
   method : public : Pick(a : Mammal, b : Animal) ~ String { return "mammal_animal"; }
   method : public : Pick(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
@@ -36960,6 +36986,22 @@ class Qb3005 from Qb3004 implements PTb { New() { Parent(); } method : public : 
 class Qb3006 { function : Run<T : Qb3004 & PTb>(v : T, p : Pup) ~ String { return v->Pick(p->As(Mammal), p->As(Animal)) + " " + v->Pick(p->As(Animal), p); } }''',
      r'''    Qb3006->Run(Qb3005->New(), Pup->New("p"))->PrintLine();''',
      'mammal_animal animal_mammal', False),
+    # (a method two bounds declare alike is one candidate: listed twice, the
+    # 'Hold(FloatRef)' of a third bound stood as its equal, and was called
+    # where its bound was written first)
+    ('r31_bound_same_method_twice',
+     r'''class Qb3101 { function : Run<T : PTh1 & PTh2 & PTh3>(v : T) ~ String { return v->Hold(1); }
+  function : RunR<T : PTh3 & PTh1 & PTh2>(v : T) ~ String { return v->Hold(1); }
+  function : RunF<T : PTh1 & PTh2 & PTh3>(v : T) ~ String { return v->Hold(1.5); } }
+class Qb3102<T : PTh2 & PTh3 & PTh1> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return @v->Hold(1); } }''',
+     r'''    (Qb3101->Run(PTh->New()) + " " + Qb3101->RunR(PTh->New()) + " " + Qb3101->RunF(PTh->New()) + " " + Qb3102->New(PTh->New())<PTh>->Run())->PrintLine();''',
+     'int_ref int_ref float_ref int_ref', False),
+    # (a lambda written with its type waits for nothing: a cast chooses)
+    ('r31_bound_tie_typed_lambda_cast',
+     r'''class Qb3103 { function : Run<T : PTl1 & PTl2>(v : T, p : Pup) ~ String { return v->Pick(p->As(Animal), p, \(Int) ~ Int : (n) => n + 1); }
+  function : RunR<T : PTl2 & PTl1>(v : T, p : Pup) ~ String { return v->Pick(p->As(Animal), p, \(Int) ~ Int : (n) => n + 1); } }''',
+     r'''    (Qb3103->Run(PTl->New(), Pup->New("p")) + " " + Qb3103->RunR(PTl->New(), Pup->New("p")))->PrintLine();''',
+     'animal_mammal_2 animal_mammal_2', False),
 ]
 
 # (name, classes of its own, statements, the error from source, the error with the classes of the library --
@@ -53095,6 +53137,16 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      r'''"x"->PrintLine();''',
      "Ambiguous function/method call: 'Hold(..)' boxes or unboxes an argument to fit, and more than one method fits as well",
      "Ambiguous function/method call: 'Hold(..)' boxes or unboxes an argument to fit, and more than one method fits as well"),
+    ('r31_bound_tie_typed_lambda_refused',
+     r'''class Qb3111 { function : Run<T : PTl1 & PTl2>(v : T, p : Pup) ~ String { return v->Pick(p, p, \(Int) ~ Int : (n) => n + 1); } }''',
+     r'''"x"->PrintLine();''',
+     TIE,
+     TIE),
+    ('r31_bound_tie_typed_lambda_reversed_refused',
+     r'''class Qb3112<T : PTl2 & PTl1> { @v : T; New(v : T) { @v := v; } method : public : Run(p : Pup) ~ String { return @v->Pick(p, p, \(Int) ~ Int : (n) => n + 1); } }''',
+     r'''"x"->PrintLine();''',
+     TIE,
+     TIE),
 ]
 
 PASS = "PASS: generic types keep their rules, from source and from a library (%d valid cases at four optimization levels in three modes, %d refusals)" % (len(VALID), len(REFUSED))

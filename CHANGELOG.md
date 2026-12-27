@@ -323,6 +323,9 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   call is now a compile error ("Ambiguous function/method call") that lists the two, as is one that
   boxes an argument to fit either; cast an argument to choose. A method both bounds declare alike is
   one method and is called as before.
+- **Compiler: a method two bounds declare alike no longer depends on their order.** Where another
+  bound had a worse overload, the call could go to it because its bound came first; it now goes to
+  the better method in every order.
 - **Compiler: a class has at most 64 type parameters.** A class with more compiled and did not load.
 - **Compiler: generic declarations that were accepted are refused.** An `out` type parameter may only be
   returned, and an `in` one only taken as a parameter (constructors excepted). A function cannot declare `out`
