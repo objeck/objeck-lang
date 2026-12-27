@@ -176,19 +176,21 @@ prompt and whether the KV cache was used.
 | stop token ids | union of `eos_token_id` in `generation_config.json` and `genai_config.json`, and the tokenizer's `eos_token` |
 | sampling defaults | `generation_config.json`, else `genai_config.json`, else greedy |
 
-**Tokenizers.** A `TextTokenizer` interface (`Encode(text)`, `Decode(ids)`) with
+**Tokenizers** (built: stage 3). A `TextTokenizer` class (`Encode(text)`, `Decode(ids)`) with
 byte-level BPE (Qwen, Llama 3, SmolVLM) and metaspace BPE (Phi-3; a fixed
 rewrite of `Phi3Tokenizer`), built from `tokenizer.json` alone. Normalizers and
 word-split patterns are recognised by exact match; anything else is refused by
 name. Qwen composes text to NFC and splits on Unicode letter and number classes:
-both come from tables made by the existing `unicodedata` generator
-(`tools/nlp/gen_wordpiece_tables.py`), not from a regex approximation. Unigram
+both come from tables made by `tools/local_models/gen_unicode_tables.py`, with
+`tokenizers` itself as the reference, not from a regex approximation. Python's
+`unicodedata` was not used: the classes `tokenizers` splits on are newer than
+it, and the NFC data older. Unigram
 SentencePiece and WordPiece are refused here. A rendered template is encoded
 without adding a BOS, because the template writes it.
 
 ### Chat templates
 
-A Hugging Face chat template is a Jinja program shipped with the model. It runs
+Built (stages 4 and 5). A Hugging Face chat template is a Jinja program shipped with the model. It runs
 as written. `local_models_template.obs` implements a subset of Jinja **in
 Objeck**: the work is strings, lists and maps, speed does not matter at one
 render per request, one implementation serves every platform, and an interpreter
@@ -236,9 +238,11 @@ the tags `if`, `set`, `for`, `elif`, `else`; the filters `tojson`, `trim`,
   %`, `~`, `x if c else y`.
 - Filters: `trim`, `tojson`, `length`, `capitalize`, `upper`, `lower`,
   `replace`, `join`, `default`, `first`, `last`, `items`, `int`, `string`,
-  `list`, `map`, `selectattr`, `rejectattr`, `reject`, `reverse`, `safe`.
+  `list`, `map`, `select`, `selectattr`, `rejectattr`, `reject`, `reverse`,
+  `safe`, and the aliases `count` and `d`.
 - Tests: `defined`, `undefined`, `none`, `string`, `mapping`, `sequence`,
-  `iterable`, `number`, `boolean`, `true`, `false`, `equalto`.
+  `iterable`, `number`, `integer`, `float`, `boolean`, `true`, `false`,
+  `equalto` (`eq`).
 - Methods: `strip`, `lstrip`, `rstrip`, `split`, `startswith`, `endswith`,
   `upper`, `lower`, `replace`; `get`, `items`, `keys`, `values`. Nothing that
   changes a value.
@@ -250,7 +254,9 @@ the tags `if`, `set`, `for`, `elif`, `else`; the filters `tojson`, `trim`,
 installed `utils/chat_template_utils.py`): `trim_blocks` and `lstrip_blocks` on,
 `tojson` as `json.dumps` without ASCII escaping, `raise_exception` failing the
 render with the template's message. And from Jinja: the final newline dropped; a
-`set` inside a loop does not leave it; Python truthiness; an undefined name
+`set` inside a loop does not leave it; a name a loop, macro or block assigns as
+its own is undefined there until it is assigned, whatever the context holds;
+Python truthiness; an undefined name
 prints nothing and is false, but reading through it fails; `True` and `None`
 print that way.
 
@@ -279,10 +285,10 @@ caller can fix. Limits, each failing the render with its name:
 | template source | 256 KB |
 | nesting when parsing | 100 |
 | macro call depth | 20 |
-| loop iterations in one render, and `range` size | 100,000 |
+| loop iterations in one render, `range` size, and items of a list the template makes | 100,000 |
 | evaluation steps | 5,000,000 |
-| output, and any one string or list | 8 million characters or items |
-| all strings built in one render | 64 million characters |
+| output, and any one string | 8 million characters |
+| all text built in one render | 32 million characters |
 
 As in Python, a message that contains a special token's text is tokenized as that
 token. Tool declarations are not passed to templates in 2026.12.1 (question 1).

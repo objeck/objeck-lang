@@ -1,14 +1,14 @@
 # Local models and model management
 
-**In plain words:** run trained models on your own computer, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
+**In plain words:** run trained models on your own computer, turn text into the tokens and chat prompts they expect, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
 
-Two things live here. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
+Three things live here. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. A model folder's own tokenizer and chat template are run as the model was trained with them. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
 
 | | |
 |---|---|
 | `use` | `API.LocalModels` |
 | Compile with | `-lib @local_models` |
-| Needs | network access to fetch a model the first time; ONNX Runtime to run one |
+| Needs | network access to fetch a model the first time; ONNX Runtime to run one (not for tokenizers or chat templates) |
 
 `@local_models` names `local_models` and everything it links: `gen_collect`, `models`, `onnx`, `opencv`, `cipher`, `json`, `net`, `nlp` and `ai_hub`.
 
@@ -156,6 +156,89 @@ if(classifier->IsOpen()) {
 
 Both classes were in the library `nlp_onnx`, under `System.NLP.Onnx`, before 2026.12.1. In such a program change `use System.NLP.Onnx;` to `use API.LocalModels;` and compile with `-lib @local_models`.
 
+## Tokenizers
+
+`TextTokenizer` reads a model folder's `tokenizer.json` and gives the ids Hugging Face's `tokenizers` library gives for it. `tokenizer_config.json`, when it is there, names the beginning and end tokens.
+
+```ruby
+tokenizer := TextTokenizer->New(folder);
+if(<>tokenizer->IsOpen()) {
+  tokenizer->GetError()->ErrorLine();
+  return;
+};
+ids := tokenizer->Encode("Hello world");
+tokenizer->Decode(ids)->PrintLine();   # Hello world
+```
+
+| Call | What it does |
+|---|---|
+| `Encode(text)`, `Encode(text, add_special_tokens)` | the ids; the tokens the tokenizer puts around a text are added unless you say `false` |
+| `Decode(ids)`, `Decode(ids, skip_special_tokens)` | the text; special tokens are left out unless you say `false` |
+| `GetVocabularySize`, `GetId(token)`, `GetToken(id)` | the vocabulary |
+| `GetBosId`, `GetEndId`, `IsSpecial(id)` | the beginning, end and special tokens |
+
+It runs BPE with byte fallback: the byte-level tokenizers of Qwen, Llama 3, SmolLM and SmolVLM, and the metaspace tokenizer of Phi-3. A tokenizer that needs anything else (WordPiece, Unigram, an unknown normalizer or decoder) is refused by name; `System.NLP` has WordPiece.
+
+- **A special token written in the input is read as that token**, as Hugging Face reads it. Do not paste untrusted text into a prompt and expect its `<|im_end|>` to stay text.
+- **One thread per object.** A tokenizer caches the pieces it has merged.
+- **Load it once.** A large `tokenizer.json` takes a few seconds.
+- **It follows `tokenizer.json`.** Some `transformers` tokenizer classes rebuild a tokenizer instead of reading that file, and can differ from it: transformers 5.23 does for SmolLM2, where digits are split differently.
+
+## Chat templates
+
+A chat model expects its conversation written in the format it was trained on, which the model ships as a Jinja template. `ChatTemplate` runs that template as written and gives the text `apply_chat_template` of `transformers` gives.
+
+```ruby
+template := ChatTemplate->Load(folder);
+if(<>template->IsOpen()) {
+  template->GetError()->ErrorLine();
+  return;
+};
+chat := ChatPrompt->New();
+chat->AddSystem("Answer in one sentence.");
+chat->AddUser("Why is the sky blue?");
+text := template->Render(chat, true);   # true: up to where the model's answer starts
+if(text = Nil) {
+  template->GetError()->ErrorLine();
+  return;
+};
+# the template wrote the special tokens itself, so none are added again
+ids := TextTokenizer->New(folder)->Encode(text, false);
+```
+
+| Call | What it does |
+|---|---|
+| `ChatTemplate->Load(folder)` | the folder's template: `chat_template.jinja`, else `tokenizer_config.json`, else `chat_template.json`, with its special tokens |
+| `ChatTemplate->New(source)`, `SetSpecialToken(name, value)` | a template of your own |
+| `Render(chat, add_generation_prompt)` | renders a `ChatPrompt` |
+| `RenderJson(context_json)` | renders with any variables the template reads: `tools`, `enable_thinking`, messages with more members |
+| `SetDate(year, month, day)` | fixes what `strftime_now` writes, so a prompt can be repeated on another day |
+
+**What runs:**
+
+- `if`, `for` (with a condition, `else`, `break` and `continue`), `set` (a name, a namespace attribute or a block), `macro`, `raw` and `generation`;
+- strings, numbers, lists, tuples and dictionaries; attributes, subscripts and slices; `and`, `or`, `not`, comparisons, `in`, `+ - * / // %`, `~` and `x if c else y`;
+- the filters `trim`, `tojson`, `length`, `capitalize`, `upper`, `lower`, `replace`, `join`, `default`, `first`, `last`, `items`, `int`, `string`, `list`, `map`, `select`, `reject`, `selectattr`, `rejectattr`, `reverse` and `safe`;
+- the tests `defined`, `undefined`, `none`, `string`, `mapping`, `sequence`, `iterable`, `number`, `integer`, `float`, `boolean`, `true`, `false` and `equalto`;
+- the string methods `strip`, `lstrip`, `rstrip`, `split`, `startswith`, `endswith`, `upper`, `lower` and `replace`; `get`, `items`, `keys` and `values` of dictionaries;
+- `range`, `namespace`, `raise_exception`, `strftime_now` and the loop variable.
+
+Anything else is refused when the template is loaded, with its name and line. Nothing is skipped, and there is no other format to fall back to.
+
+**Where it is stricter than Jinja:** a list, dictionary, function or namespace cannot be printed or joined as text (use `tojson`), and a `raw` block that is never closed is refused.
+
+**A template is downloaded input.** It runs in an interpreter that can read no file, address or environment variable, and a render fails, naming the limit, past any of these:
+
+| Limit | Most |
+|---|---|
+| template source | 262,144 bytes |
+| nesting | 100 levels |
+| macro calls inside macro calls | 20 |
+| loop iterations, `range` items, items in a list the template makes | 100,000 |
+| evaluation steps | 5,000,000 |
+| characters in the output, or in any one string | 8,000,000 |
+| characters of text built during a render | 32,000,000 |
+
 ## Main classes
 
 | Class | What you do with it |
@@ -164,10 +247,12 @@ Both classes were in the library `nlp_onnx`, under `System.NLP.Onnx`, before 202
 | `ModelCache`, `CachedModel` | `List`, `Verify`, `Remove`; `GetCacheDir`, `GetError` |
 | `TextClassifier`, `Prediction` | classify text with a fine-tuned BERT-family model |
 | `BertEmbedder` | turn text into vectors |
+| `TextTokenizer` | a model folder's tokenizer: `Encode`, `Decode` |
+| `ChatTemplate`, `ChatPrompt` | write a conversation in a model's own format |
 
 ## More
 
 - [Model downloads (`HubClient`)](ai_hub.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference](https://www.objeck.org/api/latest/)
-- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs)

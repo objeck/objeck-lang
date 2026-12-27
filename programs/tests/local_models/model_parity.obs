@@ -1,0 +1,131 @@
+#~
+TextTokenizer and ChatTemplate against Hugging Face on a downloaded model folder. Not part of
+the regression suite, which needs no download:
+
+  python -I -X utf8 model_parity_reference.py <model folder> cases.json
+  obc -src model_parity.obs -lib cipher,collect,xml,json,@local_models -dest model_parity.obe
+  obr model_parity.obe <model folder> cases.json
+
+It exits with 1 when an id, a decoded text or a rendered chat differs.
+~#
+
+use API.LocalModels;
+use Collection;
+use Data.JSON;
+
+class ModelParity {
+	@bad : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() <> 2) {
+			"usage: model_parity <model folder> <cases.json>"->ErrorLine();
+			Runtime->Exit(1);
+		};
+		timer := System.Time.Timer->New(true);
+		tokenizer := TextTokenizer->New(args[0]);
+		timer->End();
+		if(<>tokenizer->IsOpen()) {
+			tokenizer->GetError()->ErrorLine();
+			Runtime->Exit(1);
+		};
+		seconds := timer->GetElapsedTime();
+		"tokenizer loaded in {$seconds} s"->PrintLine();
+
+		parser := JsonParser->New(JsonParser->FileToText(args[1]));
+		if(<>parser->Parse()) {
+			"the cases did not parse"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Texts(tokenizer, parser->GetRoot()->Get("texts"));
+		Chats(args[0], tokenizer, parser->GetRoot()->Get("chats"));
+		"differences: {$@bad}"->PrintLine();
+		if(@bad > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Differs(what : String) ~ Nil {
+		@bad += 1;
+		if(@bad <= 10) {
+			what->PrintLine();
+		};
+	}
+
+	function : Texts(tokenizer : TextTokenizer, cases : JsonElement) ~ Nil {
+		count := cases->Size();
+		for(i := 0; i < count; i += 1;) {
+			one := cases->Get(i);
+			text := one->Get("text")->GetString();
+			if(<>Same(tokenizer->Encode(text, false), one->Get("ids"))) {
+				Differs("text {$i}: ids differ: {$text}");
+			};
+			if(<>Same(tokenizer->Encode(text), one->Get("special"))) {
+				Differs("text {$i}: ids with special tokens differ: {$text}");
+			};
+			mixed := one->Get("mixed");
+			ids := Int->New[mixed->Size()];
+			each(k : ids) {
+				ids[k] := mixed->Get(k)->GetInt();
+			};
+			if(<>Equal(tokenizer->Decode(ids), one->Get("decoded")->GetString())) {
+				Differs("text {$i}: decoded text differs");
+			};
+			if(<>Equal(tokenizer->Decode(ids, false), one->Get("all")->GetString())) {
+				Differs("text {$i}: decoded text with special tokens differs");
+			};
+		};
+		"{$count} texts"->PrintLine();
+	}
+
+	function : Chats(folder : String, tokenizer : TextTokenizer, cases : JsonElement) ~ Nil {
+		count := cases->Size();
+		if(count = 0) {
+			"the folder has no chat template"->PrintLine();
+			return;
+		};
+		template := ChatTemplate->Load(folder);
+		if(<>template->IsOpen()) {
+			error := template->GetError();
+			Differs("the template did not load: {$error}");
+			return;
+		};
+		for(i := 0; i < count; i += 1;) {
+			one := cases->Get(i);
+			text := template->RenderJson(one->Get("context")->GetString());
+			if(text = Nil) {
+				error := template->GetError();
+				Differs("chat {$i}: {$error}");
+			}
+			else if(<>text->Equals(one->Get("text")->GetString())) {
+				Differs("chat {$i}: rendered text differs: {$text}");
+			}
+			else if(<>Same(tokenizer->Encode(text, false), one->Get("ids"))) {
+				Differs("chat {$i}: ids differ from apply_chat_template");
+			};
+		};
+		"{$count} chats"->PrintLine();
+	}
+
+	function : Equal(a : String, b : String) ~ Bool {
+		if(a = Nil) {
+			return false;
+		};
+		return a->Equals(b);
+	}
+
+	function : Same(ids : Int[], want : JsonElement) ~ Bool {
+		if(ids = Nil) {
+			return false;
+		};
+		if(ids->Size() <> want->Size()) {
+			return false;
+		};
+		each(i : ids) {
+			if(ids[i] <> want->Get(i)->GetInt()) {
+				return false;
+			};
+		};
+		return true;
+	}
+}

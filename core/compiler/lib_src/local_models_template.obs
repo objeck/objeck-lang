@@ -1,0 +1,2372 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# A model's chat template: the Jinja script its folder ships, run as written. This file has
+# the public classes and reads a template; local_models_template_run.obs runs one.
+#
+# A template comes from a download, so it is treated as hostile input. It gets no file,
+# network or environment access, only the values handed to it, and every way a small script
+# can make a large amount of work is limited.
+~~#
+
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+bundle API.LocalModels {
+	#~
+	A conversation to render: the messages a chat template is given, oldest first.
+
+	```
+chat := ChatPrompt->New();
+chat->AddSystem("Answer in one sentence.");
+chat->AddUser("What is 17 times 23?");
+	```
+	~#
+	class ChatPrompt {
+		@roles : Vector<String>;
+		@contents : Vector<String>;
+
+		New() {
+			@roles := Vector->New()<String>;
+			@contents := Vector->New()<String>;
+		}
+
+		#~
+		Adds the system message, the instructions that come first.
+		@param content its text
+		~#
+		method : public : AddSystem(content : String) ~ Nil {
+			AddMessage("system", content);
+		}
+
+		#~
+		Adds what the user says.
+		@param content its text
+		~#
+		method : public : AddUser(content : String) ~ Nil {
+			AddMessage("user", content);
+		}
+
+		#~
+		Adds an earlier answer of the model's.
+		@param content its text
+		~#
+		method : public : AddAssistant(content : String) ~ Nil {
+			AddMessage("assistant", content);
+		}
+
+		#~
+		Adds a message with a role of the template's own, such as "tool".
+		@param role the role; a message with no role is not added
+		@param content its text
+		~#
+		method : public : AddMessage(role : String, content : String) ~ Nil {
+			if(role <> Nil & content <> Nil) {
+				@roles->AddBack(role);
+				@contents->AddBack(content);
+			};
+		}
+
+		#~
+		How many messages there are.
+		@return the count
+		~#
+		method : public : Size() ~ Int {
+			return @roles->Size();
+		}
+
+		#~
+		A message's role.
+		@param index from 0
+		@return the role, or Nil
+		~#
+		method : public : GetRole(index : Int) ~ String {
+			return index >= 0 & index < @roles->Size() ? @roles->Get(index) : Nil;
+		}
+
+		#~
+		A message's text.
+		@param index from 0
+		@return the text, or Nil
+		~#
+		method : public : GetContent(index : Int) ~ String {
+			return index >= 0 & index < @contents->Size() ? @contents->Get(index) : Nil;
+		}
+	}
+
+	#~
+	A chat template: the Jinja script a model is published with, which writes a conversation
+	the way that model was trained to read it. The script runs as written, with the settings
+	Hugging Face's transformers gives it (trim_blocks and lstrip_blocks on, tojson as
+	Python's json.dumps, raise_exception, strftime_now), so the text is the text
+	apply_chat_template gives.
+
+	What runs:
+
+	- if, for (with a condition, else, break and continue), set (a name, a namespace
+	  attribute, or a block), macro, raw and generation;
+	- strings, numbers, lists, tuples and dictionaries; attributes, subscripts and slices;
+	  and, or, not, comparisons, in, + - * / // %, ~, and x if c else y;
+	- the filters trim, tojson, length, capitalize, upper, lower, replace, join, default,
+	  first, last, items, int, string, list, map, select, reject, selectattr, rejectattr,
+	  reverse and safe;
+	- the tests defined, undefined, none, string, mapping, sequence, iterable, number,
+	  integer, float, boolean, true, false and equalto;
+	- the methods strip, lstrip, rstrip, split, startswith, endswith, upper, lower and
+	  replace of strings, and get, items, keys and values of dictionaries;
+	- range, namespace, raise_exception, strftime_now, and the loop variable.
+
+	Anything else is refused when the template is loaded, with its name and line: nothing is
+	skipped and nothing falls back to another format.
+
+	A template is downloaded input. It can read no file, address or environment variable,
+	and a render fails, with the limit's name, when it goes past one of these: 262,144 bytes
+	of source; 100 levels of nesting; 20 macro calls deep; 100,000 loop iterations, range
+	items, or items in a list the template makes; 5,000,000 evaluation steps; 8,000,000
+	characters in the output or any one string; 32,000,000 characters of text built.
+
+	```
+template := ChatTemplate->Load(folder);
+if(<>template->IsOpen()) {
+  template->GetError()->ErrorLine();
+  return;
+};
+chat := ChatPrompt->New();
+chat->AddUser("Hello");
+text := template->Render(chat, true);   # true: up to where the model's answer starts
+if(text <> Nil) {
+  ids := TextTokenizer->New(folder)->Encode(text, false);
+};
+	```
+	~#
+	class ChatTemplate {
+		@root : TemplateNode;
+		@error : String;
+		@specials : Vector<String>;
+		@special_values : Vector<String>;
+		@year : Int;
+		@month : Int;
+		@day : Int;
+
+		#~
+		Reads a template of the caller's: parses it, and refuses what cannot be run. Test
+		IsOpen before using it.
+		@param source the Jinja source
+		~#
+		New(source : String) {
+			@specials := Vector->New()<String>;
+			@special_values := Vector->New()<String>;
+			if(source = Nil) {
+				@error := "no template";
+			}
+			else {
+				Parse(source);
+			};
+		}
+
+		method : Parse(source : String) ~ Nil {
+			parser := TemplateParser->New(source);
+			@root := parser->Parse();
+			@error := parser->GetError();
+		}
+
+		#~
+		Loads a model folder's own template: chat_template.jinja, else the chat_template of
+		tokenizer_config.json (a string, or the template named "default" of a list), else
+		chat_template.json. The special tokens tokenizer_config.json and
+		special_tokens_map.json name (bos_token, eos_token and the rest) are given to the
+		template, as transformers gives them.
+		@param folder the model folder
+		@return the template; test IsOpen, and GetError says what was not found
+		~#
+		function : Load(folder : String) ~ ChatTemplate {
+			if(folder = Nil) {
+				return ChatTemplate->New("")->Failed("no model folder");
+			};
+			base := folder->Clone();
+			if(base->Size() > 0 & <>base->EndsWith('/') & <>base->EndsWith('\\')) {
+				base->Append('/');
+			};
+
+			# a file that is there and cannot be read is a failure, not passed over
+			files := ["tokenizer_config.json", "special_tokens_map.json", "chat_template.json"];
+			objects := JsonElement->New[3];
+			each(i : files) {
+				object_path := "{$base}{$files[i]}";
+				if(File->Exists(object_path)) {
+					objects[i] := ReadObject(object_path);
+					if(objects[i] = Nil) {
+						return ChatTemplate->New("")->Failed("'{$object_path}' is not a JSON object, or is larger than 16 MiB");
+					};
+				};
+			};
+			config := objects[0];
+			source : String;
+			path := "{$base}chat_template.jinja";
+			if(File->Exists(path)) {
+				if(File->Size(path) > 262144) {
+					return ChatTemplate->New("")->Failed("'{$path}' is larger than 262144 bytes, the template source limit");
+				};
+				source := ReadText(path);
+				if(source = Nil) {
+					return ChatTemplate->New("")->Failed("'{$path}' cannot be read as UTF-8 text");
+				};
+			};
+			if(source = Nil & config <> Nil) {
+				entry := config->Get("chat_template");
+				if(entry <> Nil) {
+					if(entry->GetType() = JsonElement->JsonType->STRING) {
+						source := entry->GetString();
+					}
+					else if(entry->GetType() = JsonElement->JsonType->ARRAY) {
+						for(i := 0; i < entry->Size(); i += 1;) {
+							name := Text(entry->Get(i), "name");
+							if(name <> Nil & name->Equals("default")) {
+								source := Text(entry->Get(i), "template");
+							};
+						};
+						if(source = Nil) {
+							return ChatTemplate->New("")->Failed("tokenizer_config.json has several templates and none is named 'default'");
+						};
+					};
+				};
+			};
+			if(source = Nil) {
+				source := Text(objects[2], "chat_template");
+			};
+			if(source = Nil) {
+				return ChatTemplate->New("")->Failed("'{$folder}' has no chat template (chat_template.jinja, tokenizer_config.json or chat_template.json)");
+			};
+
+			template := ChatTemplate->New(source);
+			template->LoadSpecials(config, objects[1]);
+			return template;
+		}
+
+		method : Failed(reason : String) ~ ChatTemplate {
+			@root := Nil;
+			@error := reason;
+			return @self;
+		}
+
+		method : LoadSpecials(config : JsonElement, map : JsonElement) ~ Nil {
+			names := ["bos_token", "eos_token", "unk_token", "sep_token", "pad_token", "cls_token", "mask_token"];
+			each(i : names) {
+				value := SpecialName(config, names[i]);
+				if(value = Nil) {
+					value := SpecialName(map, names[i]);
+				};
+				if(value <> Nil) {
+					SetSpecialToken(names[i], value);
+				};
+			};
+		}
+
+		# a token written as its text, or as an object with its content
+		function : private : SpecialName(root : JsonElement, name : String) ~ String {
+			if(root = Nil) {
+				return Nil;
+			};
+			value := root->Get(name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() = JsonElement->JsonType->STRING) {
+				return value->GetString();
+			};
+			return Text(value, "content");
+		}
+
+		function : private : Text(element : JsonElement, name : String) ~ String {
+			if(element = Nil | element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			value := element->Get(name);
+			if(value = Nil | value->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+			return value->GetString();
+		}
+
+		function : private : ReadText(path : String) ~ String {
+			return JsonParser->FileToText(path);
+		}
+
+		function : private : ReadObject(path : String) ~ JsonElement {
+			if(File->Size(path) > 16 * 1024 * 1024) {
+				return Nil;
+			};
+			text := ReadText(path);
+			if(text = Nil) {
+				return Nil;
+			};
+			parser := JsonParser->New(text);
+			if(<>parser->Parse() | parser->GetRoot() = Nil | parser->GetRoot()->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			return parser->GetRoot();
+		}
+
+		#~
+		Whether the template was read and can be run.
+		@return true when Render can be called
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @root <> Nil;
+		}
+
+		#~
+		Why the template was refused, or why the last render failed.
+		@return the reason, with the template's line, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Gives a special token's text to the template, as the variable of its name. Load sets
+		the ones the folder names; a template of the caller's needs them set here.
+		@param name the variable, e.g. bos_token
+		@param value the token's text, e.g. <s>
+		~#
+		method : public : SetSpecialToken(name : String, value : String) ~ Nil {
+			if(name = Nil | value = Nil) {
+				return;
+			};
+			each(i : @specials) {
+				if(@specials->Get(i)->Equals(name)) {
+					@special_values->Set(value, i);
+					return;
+				};
+			};
+			@specials->AddBack(name);
+			@special_values->AddBack(value);
+		}
+
+		#~
+		Fixes the date strftime_now writes, so a render gives the same text on any day; the time
+		of day is then midnight. Without it, strftime_now writes the local time.
+		@param year e.g. 2026
+		@param month 1 to 12
+		@param day 1 to 31
+		~#
+		method : public : SetDate(year : Int, month : Int, day : Int) ~ Nil {
+			@year := year;
+			@month := month;
+			@day := day;
+		}
+
+		#~
+		Renders a conversation, as apply_chat_template renders it: the template sees messages,
+		add_generation_prompt, the special tokens, and tools and documents as None.
+		@param chat the messages
+		@param add_generation_prompt true to write up to where the model's answer starts
+		@return the text; Nil on failure (see GetError)
+		~#
+		method : public : Render(chat : ChatPrompt, add_generation_prompt : Bool) ~ String {
+			if(chat = Nil) {
+				@error := "no conversation";
+				return Nil;
+			};
+			if(@root = Nil) {
+				return Nil;
+			};
+
+			run := NewRun();
+			messages := Vector->New()<TemplateValue>;
+			for(i := 0; i < chat->Size(); i += 1;) {
+				message := TemplateValue->NewMap();
+				message->Put("role", TemplateValue->NewText(chat->GetRole(i)));
+				message->Put("content", TemplateValue->NewText(chat->GetContent(i)));
+				messages->AddBack(message);
+			};
+			run->Define("messages", TemplateValue->NewList(messages));
+			run->Define("add_generation_prompt", TemplateValue->NewBool(add_generation_prompt));
+			return Finish(run);
+		}
+
+		#~
+		Renders with a context of the caller's, a JSON object whose members are the template's
+		variables: messages, and whatever else the template reads (tools, enable_thinking).
+		The special tokens are given too, add_generation_prompt is false, and tools and
+		documents None, unless the context says otherwise. The members of an object keep their
+		order, as Python's dictionaries do.
+		@param context_json e.g. {"messages": [{"role": "user", "content": "Hi"}]}
+		@return the text; Nil on failure (see GetError)
+		~#
+		method : public : RenderJson(context_json : String) ~ String {
+			if(@root = Nil) {
+				return Nil;
+			};
+			reader := TemplateJson->New(context_json);
+			context := reader->Read();
+			if(context = Nil | <>context->IsMap()) {
+				reason := reader->GetError();
+				@error := reason = Nil ? "the context is not a JSON object" : "the context is not JSON: {$reason}";
+				return Nil;
+			};
+
+			run := NewRun();
+			run->Define("add_generation_prompt", TemplateValue->NewBool(false));
+			keys := context->GetKeys();
+			values := context->GetItems();
+			each(i : keys) {
+				name := keys->Get(i)->GetText();
+				value := values->Get(i);
+				if(name->Equals("messages")) {
+					value := Reasoning(value);
+				};
+				run->Define(name, value);
+			};
+			return Finish(run);
+		}
+
+		# transformers gives a message's reasoning to the template as reasoning_content and
+		# thinking, whichever of those names, or "reasoning", it came under
+		function : private : Reasoning(messages : TemplateValue) ~ TemplateValue {
+			if(messages->GetKind() <> TemplateValue->Kind->LIST) {
+				return messages;
+			};
+			out := Vector->New()<TemplateValue>;
+			items := messages->GetItems();
+			each(message in items) {
+				reasoning : TemplateValue;
+				if(message->IsMap()) {
+					names := ["reasoning_content", "thinking", "reasoning"];
+					each(i : names) {
+						if(reasoning = Nil) {
+							value := message->Get(names[i]);
+							if(value <> Nil) {
+								if(value->GetKind() <> TemplateValue->Kind->NONE) {
+									reasoning := value;
+								};
+							};
+						};
+					};
+				};
+				if(reasoning = Nil) {
+					out->AddBack(message);
+				}
+				else {
+					aliased := TemplateValue->NewMap();
+					aliased->Put("thinking", reasoning);
+					keys := message->GetKeys();
+					values := message->GetItems();
+					each(k : keys) {
+						aliased->PutKey(keys->Get(k), values->Get(k));
+					};
+					aliased->Put("reasoning_content", reasoning);
+					out->AddBack(aliased);
+				};
+			};
+			return TemplateValue->NewList(out);
+		}
+
+		method : NewRun() ~ TemplateRun {
+			run := TemplateRun->New(@year, @month, @day);
+			run->Define("tools", TemplateValue->NewNone());
+			run->Define("documents", TemplateValue->NewNone());
+			each(i : @specials) {
+				run->Define(@specials->Get(i), TemplateValue->NewText(@special_values->Get(i)));
+			};
+			return run;
+		}
+
+		method : Finish(run : TemplateRun) ~ String {
+			text := run->Render(@root);
+			@error := run->GetError();
+			return text;
+		}
+	}
+
+	# a node of a parsed template: a statement or an expression
+	class : private : TemplateNode {
+		enum Kind {
+			BLOCK,
+			TEXT,
+			PRINT,
+			IF,
+			FOR,
+			BREAK,
+			CONTINUE,
+			SET,
+			SET_ATTRIBUTE,
+			SET_BLOCK,
+			MACRO,
+			GENERATION,
+			CONST,
+			NAME,
+			LIST,
+			TUPLE,
+			DICT,
+			POSTFIX,
+			ATTRIBUTE,
+			ITEM,
+			SLICE,
+			CALL,
+			FILTER,
+			TEST,
+			NOT,
+			NEGATE,
+			PLUS,
+			MATH,
+			CONCAT,
+			COMPARE,
+			AND,
+			OR,
+			CONDITION
+		}
+
+		@kind : TemplateNode->Kind;
+		@line : Int;
+		@text : String;
+		@value : TemplateValue;
+		@a : TemplateNode;
+		@b : TemplateNode;
+		@c : TemplateNode;
+		@d : TemplateNode;
+		@list : Vector<TemplateNode>;
+		@names : Vector<String>;
+		@keywords : Vector<TemplateNode>;
+		@flag : Bool;
+		# of a body with a scope of its own: the names that are undefined in it until it
+		# assigns them, whatever the context holds
+		@hidden : Vector<String>;
+
+		New(kind : TemplateNode->Kind, line : Int) {
+			@kind := kind;
+			@line := line;
+			@list := Vector->New()<TemplateNode>;
+			@names := Vector->New()<String>;
+			@keywords := Vector->New()<TemplateNode>;
+		}
+
+		method : public : GetKind() ~ TemplateNode->Kind { return @kind; }
+		method : public : GetLine() ~ Int { return @line; }
+		method : public : GetText() ~ String { return @text; }
+		method : public : SetText(text : String) ~ Nil { @text := text; }
+		method : public : GetValue() ~ TemplateValue { return @value; }
+		method : public : SetValue(value : TemplateValue) ~ Nil { @value := value; }
+		method : public : A() ~ TemplateNode { return @a; }
+		method : public : B() ~ TemplateNode { return @b; }
+		method : public : C() ~ TemplateNode { return @c; }
+		method : public : D() ~ TemplateNode { return @d; }
+		method : public : SetA(node : TemplateNode) ~ Nil { @a := node; }
+		method : public : SetB(node : TemplateNode) ~ Nil { @b := node; }
+		method : public : SetC(node : TemplateNode) ~ Nil { @c := node; }
+		method : public : SetD(node : TemplateNode) ~ Nil { @d := node; }
+		method : public : GetList() ~ Vector<TemplateNode> { return @list; }
+		method : public : GetNames() ~ Vector<String> { return @names; }
+		method : public : GetKeywords() ~ Vector<TemplateNode> { return @keywords; }
+		method : public : GetFlag() ~ Bool { return @flag; }
+		method : public : SetFlag(flag : Bool) ~ Nil { @flag := flag; }
+		method : public : GetHidden() ~ Vector<String> { return @hidden; }
+		method : public : SetHidden(hidden : Vector<String>) ~ Nil { @hidden := hidden; }
+	}
+
+	# Jinja decides when a template is read which scope a name belongs to. A name that a
+	# scope assigns before reading it, outside any if, and that no enclosing scope mentions,
+	# is that scope's own: until it is assigned it is undefined there and in the scopes
+	# inside, even when the context has a variable of the name. This finds those names
+	class : private : TemplateScopes {
+		New() {
+		}
+
+		# a body with a scope of its own, inside the scopes whose names are in outer
+		method : public : Body(body : TemplateNode, outer : Vector<Hash<String, IntRef>>) ~ Nil {
+			if(body = Nil) {
+				return;
+			};
+			frame := TemplateFrame->New(outer);
+			Statements(body, frame, false);
+			Close(body, frame);
+		}
+
+		method : Close(body : TemplateNode, frame : TemplateFrame) ~ Nil {
+			body->SetHidden(frame->GetHidden());
+			children := frame->GetChildren();
+			each(child in children) {
+				if(child->GetKind() = TemplateNode->Kind->MACRO | child->GetKind() = TemplateNode->Kind->SET_BLOCK) {
+					inner := TemplateFrame->New(frame->Enclosing());
+					each(name in child->GetNames()) {
+						if(child->GetKind() = TemplateNode->Kind->MACRO) {
+							inner->Parameter(name);
+						};
+					};
+					defaults := child->GetList();
+					each(item in defaults) {
+						Expression(item, inner);
+					};
+					Statements(child->A(), inner, false);
+					Close(child->A(), inner);
+				}
+				else if(child->GetKind() = TemplateNode->Kind->FOR) {
+					# what a loop assigns is the loop's own
+					inner := TemplateFrame->New(frame->Enclosing());
+					names := child->GetNames();
+					each(name in names) {
+						inner->Parameter(name);
+					};
+					inner->Parameter("loop");
+					Statements(child->C(), inner, false);
+					Close(child->C(), inner);
+				}
+				else {
+					Body(child, frame->Enclosing());
+				};
+			};
+		}
+
+		method : Statements(body : TemplateNode, frame : TemplateFrame, branch : Bool) ~ Nil {
+			list := body->GetList();
+			each(node in list) {
+				Statement(node, frame, branch);
+			};
+		}
+
+		method : Statement(node : TemplateNode, frame : TemplateFrame, branch : Bool) ~ Nil {
+			select(node->GetKind()) {
+				label TemplateNode->Kind->PRINT {
+					Expression(node->A(), frame);
+				}
+				label TemplateNode->Kind->IF {
+					list := node->GetList();
+					i := 0;
+					while(i + 1 < list->Size()) {
+						Expression(list->Get(i), frame);
+						Statements(list->Get(i + 1), frame, true);
+						i += 2;
+					};
+					if(i < list->Size()) {
+						Statements(list->Get(i), frame, true);
+					};
+				}
+				label TemplateNode->Kind->FOR {
+					Expression(node->A(), frame);
+					frame->Child(node);
+					if(node->D() <> Nil) {
+						frame->Child(node->D());
+					};
+				}
+				label TemplateNode->Kind->SET {
+					Expression(node->A(), frame);
+					names := node->GetNames();
+					each(name in names) {
+						frame->Store(name, branch);
+					};
+				}
+				label TemplateNode->Kind->SET_ATTRIBUTE {
+					Expression(node->A(), frame);
+					frame->Load(node->GetText());
+				}
+				label TemplateNode->Kind->SET_BLOCK {
+					frame->Store(node->GetNames()->Get(0), branch);
+					frame->Child(node);
+				}
+				label TemplateNode->Kind->MACRO {
+					frame->Store(node->GetText(), branch);
+					frame->Child(node);
+				}
+				label TemplateNode->Kind->GENERATION {
+					frame->Child(node->A());
+				}
+				other {
+				}
+			};
+		}
+
+		# every name an expression reads
+		method : Expression(node : TemplateNode, frame : TemplateFrame) ~ Nil {
+			if(node = Nil) {
+				return;
+			};
+			if(node->GetKind() = TemplateNode->Kind->NAME) {
+				frame->Load(node->GetText());
+				return;
+			};
+			Expression(node->A(), frame);
+			Expression(node->B(), frame);
+			Expression(node->C(), frame);
+			list := node->GetList();
+			each(item in list) {
+				Expression(item, frame);
+			};
+			keywords := node->GetKeywords();
+			each(item in keywords) {
+				Expression(item, frame);
+			};
+		}
+	}
+
+	class : private : TemplateFrame {
+		@outer : Vector<Hash<String, IntRef>>;
+		@names : Hash<String, IntRef>;
+		@hidden : Vector<String>;
+		@children : Vector<TemplateNode>;
+
+		New(outer : Vector<Hash<String, IntRef>>) {
+			@outer := outer;
+			@names := Hash->New()<String, IntRef>;
+			@hidden := Vector->New()<String>;
+			@children := Vector->New()<TemplateNode>;
+		}
+
+		method : public : GetHidden() ~ Vector<String> { return @hidden; }
+		method : public : GetChildren() ~ Vector<TemplateNode> { return @children; }
+		method : public : Child(node : TemplateNode) ~ Nil { @children->AddBack(node); }
+
+		method : public : Load(name : String) ~ Nil {
+			if(<>@names->Has(name)) {
+				@names->Insert(name, IntRef->New(0));
+			};
+		}
+
+		method : public : Parameter(name : String) ~ Nil {
+			Load(name);
+		}
+
+		method : public : Store(name : String, branch : Bool) ~ Nil {
+			if(@names->Has(name)) {
+				return;
+			};
+			@names->Insert(name, IntRef->New(0));
+			if(<>branch) {
+				if(@outer <> Nil) {
+					each(names in @outer) {
+						if(names->Has(name)) {
+							return;
+						};
+					};
+				};
+				@hidden->AddBack(name);
+			};
+		}
+
+		# the names of this scope and the ones around it
+		method : public : Enclosing() ~ Vector<Hash<String, IntRef>> {
+			all := Vector->New()<Hash<String, IntRef>>;
+			if(@outer <> Nil) {
+				each(names in @outer) {
+					all->AddBack(names);
+				};
+			};
+			all->AddBack(@names);
+			return all;
+		}
+	}
+
+	class : private : TemplateToken {
+		enum Kind {
+			DATA,
+			VARIABLE_BEGIN,
+			VARIABLE_END,
+			BLOCK_BEGIN,
+			BLOCK_END,
+			NAME,
+			STRING,
+			INTEGER,
+			FLOAT,
+			OPERATOR,
+			END
+		}
+
+		@kind : TemplateToken->Kind;
+		@text : String;
+		@line : Int;
+
+		New(kind : TemplateToken->Kind, text : String, line : Int) {
+			@kind := kind;
+			@text := text;
+			@line := line;
+		}
+
+		method : public : GetKind() ~ TemplateToken->Kind { return @kind; }
+		method : public : GetText() ~ String { return @text; }
+		method : public : GetLine() ~ Int { return @line; }
+	}
+
+	# the template's text as tokens, with Jinja's whitespace rules (trim_blocks and
+	# lstrip_blocks on, the last newline dropped)
+	class : private : TemplateLexer {
+		@source : Int[];
+		@size : Int;
+		@pos : Int;
+		@line : Int;
+		@line_starting : Bool;
+		@tokens : Vector<TemplateToken>;
+		@error : String;
+
+		New(source : Int[]) {
+			@source := source;
+			@size := source->Size();
+			@line := 1;
+			@line_starting := true;
+			@tokens := Vector->New()<TemplateToken>;
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : Fail(reason : String) ~ Bool {
+			if(@error = Nil) {
+				@error := "line {$@line}: {$reason}";
+			};
+			return false;
+		}
+
+		method : public : Run() ~ Vector<TemplateToken> {
+			while(@pos < @size) {
+				if(<>Root()) {
+					return Nil;
+				};
+			};
+			Add(TemplateToken->Kind->END, "");
+			return @tokens;
+		}
+
+		method : Add(kind : TemplateToken->Kind, text : String) ~ Nil {
+			@tokens->AddBack(TemplateToken->New(kind, text, @line));
+		}
+
+		method : At(i : Int) ~ Int {
+			return i < @size ? @source[i] : -1;
+		}
+
+		method : CountLines(start : Int, stop : Int) ~ Nil {
+			for(i := start; i < stop; i += 1;) {
+				if(@source[i] = '\n') {
+					@line += 1;
+				};
+			};
+		}
+
+		# text up to the next tag, then the tag
+		method : Root() ~ Bool {
+			start := @pos;
+			i := @pos;
+			found := -1;
+			while(found < 0 & i + 1 < @size) {
+				next := @source[i + 1];
+				if(@source[i] = '{' & (next = '{' | next = '%' | next = '#')) {
+					found := i;
+				}
+				else {
+					i += 1;
+				};
+			};
+			if(found < 0) {
+				Data(start, @size);
+				@pos := @size;
+				return true;
+			};
+
+			tag := @source[found + 1];
+			sign := At(found + 2);
+			if(sign <> '-' & sign <> '+') {
+				sign := 0;
+			};
+			after := found + 2 + (sign = 0 ? 0 : 1);
+
+			# {% raw %}
+			raw_end := tag = '%' ? RawBegin(after) : -1;
+
+			Data(start, StripBefore(start, found, sign, tag = '{'));
+			CountLines(start, found);
+
+			if(raw_end >= 0) {
+				CountLines(found, raw_end);
+				@line_starting := @source[raw_end - 1] = '\n';
+				@pos := raw_end;
+				return Raw();
+			};
+
+			@line_starting := false;
+			@pos := after;
+			if(tag = '#') {
+				return Comment();
+			};
+			if(tag = '{') {
+				Add(TemplateToken->Kind->VARIABLE_BEGIN, "");
+				return Inside(true);
+			};
+			Add(TemplateToken->Kind->BLOCK_BEGIN, "");
+			return Inside(false);
+		}
+
+		# where the data before a tag ends, after the tag's sign and lstrip_blocks
+		method : StripBefore(start : Int, stop : Int, sign : Int, variable : Bool) ~ Int {
+			if(sign = '-') {
+				while(stop > start & TemplateText->IsSpace(@source[stop - 1])) {
+					stop -= 1;
+				};
+				return stop;
+			};
+			if(sign = '+' | variable) {
+				return stop;
+			};
+			line_start := stop;
+			while(line_start > start & @source[line_start - 1] <> '\n') {
+				line_start -= 1;
+			};
+			if(line_start > start | @line_starting) {
+				for(i := line_start; i < stop; i += 1;) {
+					if(<>TemplateText->IsSpace(@source[i])) {
+						return stop;
+					};
+				};
+				return line_start;
+			};
+			return stop;
+		}
+
+		method : Data(start : Int, stop : Int) ~ Nil {
+			if(stop > start) {
+				Add(TemplateToken->Kind->DATA, TextUnicode->Text(TextUnicode->Slice(@source, start, stop)));
+			};
+		}
+
+		method : SkipSpace(i : Int) ~ Int {
+			while(i < @size & TemplateText->IsSpace(@source[i])) {
+				i += 1;
+			};
+			return i;
+		}
+
+		method : Matches(i : Int, word : String) ~ Bool {
+			each(k : word) {
+				if(At(i + k) <> word->Get(k)->As(Int)) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# the end of {% raw %} whose word starts after i, or -1 when it is not one
+		method : RawBegin(i : Int) ~ Int {
+			i := SkipSpace(i);
+			if(<>Matches(i, "raw")) {
+				return -1;
+			};
+			i := SkipSpace(i + 3);
+			if(At(i) = '-' & At(i + 1) = '%' & At(i + 2) = '}') {
+				return SkipSpace(i + 3);
+			};
+			if(At(i) = '%' & At(i + 1) = '}') {
+				return i + 2;
+			};
+			return -1;
+		}
+
+		# everything to {% endraw %} is text
+		method : Raw() ~ Bool {
+			start := @pos;
+			i := @pos;
+			while(i + 1 < @size) {
+				if(@source[i] = '{' & @source[i + 1] = '%') {
+					j := i + 2;
+					sign := At(j);
+					if(sign = '-' | sign = '+') {
+						j += 1;
+					}
+					else {
+						sign := 0;
+					};
+					j := SkipSpace(j);
+					if(Matches(j, "endraw")) {
+						j := SkipSpace(j + 6);
+						stop := -1;
+						if(At(j) = '+' & At(j + 1) = '%' & At(j + 2) = '}') {
+							stop := j + 3;
+						}
+						else if(At(j) = '-' & At(j + 1) = '%' & At(j + 2) = '}') {
+							stop := SkipSpace(j + 3);
+						}
+						else if(At(j) = '%' & At(j + 1) = '}') {
+							stop := j + 2;
+							if(At(stop) = '\n') {
+								stop += 1;
+							};
+						};
+						if(stop >= 0) {
+							Data(start, StripBefore(start, i, sign, false));
+							CountLines(start, stop);
+							@line_starting := @source[stop - 1] = '\n';
+							@pos := stop;
+							return true;
+						};
+					};
+				};
+				i += 1;
+			};
+			return Fail("the raw block has no endraw");
+		}
+
+		method : Comment() ~ Bool {
+			i := @pos;
+			while(i + 1 < @size) {
+				stop := -1;
+				if((@source[i] = '+' | @source[i] = '-') & At(i + 1) = '#' & At(i + 2) = '}') {
+					stop := i + 3;
+					if(@source[i] = '-') {
+						stop := SkipSpace(stop);
+					};
+				}
+				else if(@source[i] = '#' & @source[i + 1] = '}') {
+					stop := i + 2;
+					if(At(stop) = '\n') {
+						stop += 1;
+					};
+				};
+				if(stop >= 0) {
+					CountLines(@pos, stop);
+					@line_starting := @source[stop - 1] = '\n';
+					@pos := stop;
+					return true;
+				};
+				i += 1;
+			};
+			return Fail("the comment has no end");
+		}
+
+		# the tokens of a {{ }} or {% %} tag, to its end
+		method : Inside(variable : Bool) ~ Bool {
+			brackets := IntVector->New();
+			while(true) {
+				if(@pos >= @size) {
+					return Fail(variable ? "a {{ has no }}" : "a {% has no %}");
+				};
+
+				if(brackets->Size() = 0) {
+					stop := variable ? VariableEnd() : BlockEnd();
+					if(stop >= 0) {
+						Add(variable ? TemplateToken->Kind->VARIABLE_END : TemplateToken->Kind->BLOCK_END, "");
+						CountLines(@pos, stop);
+						@line_starting := @source[stop - 1] = '\n';
+						@pos := stop;
+						return true;
+					};
+				};
+
+				c := @source[@pos];
+				if(TemplateText->IsSpace(c)) {
+					CountLines(@pos, @pos + 1);
+					@pos += 1;
+				}
+				else if(TemplateText->IsDigit(c)) {
+					if(<>Number()) {
+						return false;
+					};
+				}
+				else if(TemplateText->IsNameStart(c)) {
+					start := @pos;
+					while(@pos < @size & TemplateText->IsName(@source[@pos])) {
+						@pos += 1;
+					};
+					Add(TemplateToken->Kind->NAME, TextUnicode->Text(TextUnicode->Slice(@source, start, @pos)));
+				}
+				else if(c = '\'' | c = '"') {
+					if(<>Quoted(c)) {
+						return false;
+					};
+				}
+				else {
+					if(<>Operator(brackets)) {
+						return false;
+					};
+				};
+			};
+			return false;
+		}
+
+		method : VariableEnd() ~ Int {
+			if(At(@pos) = '-' & At(@pos + 1) = '}' & At(@pos + 2) = '}') {
+				return SkipSpace(@pos + 3);
+			};
+			if(At(@pos) = '}' & At(@pos + 1) = '}') {
+				return @pos + 2;
+			};
+			return -1;
+		}
+
+		method : BlockEnd() ~ Int {
+			c := At(@pos);
+			if(c = '+' & At(@pos + 1) = '%' & At(@pos + 2) = '}') {
+				return @pos + 3;
+			};
+			if(c = '-' & At(@pos + 1) = '%' & At(@pos + 2) = '}') {
+				return SkipSpace(@pos + 3);
+			};
+			if(c = '%' & At(@pos + 1) = '}') {
+				stop := @pos + 2;
+				return At(stop) = '\n' ? stop + 1 : stop;
+			};
+			return -1;
+		}
+
+		# digits with single underscores between them, from i; where they end
+		method : Digits(i : Int) ~ Int {
+			while(TemplateText->IsDigit(At(i)) | (At(i) = '_' & TemplateText->IsDigit(At(i + 1)))) {
+				i += 1;
+			};
+			return i;
+		}
+
+		method : Number() ~ Bool {
+			start := @pos;
+			c := At(@pos + 1);
+			if(@source[@pos] = '0' & (c = 'x' | c = 'X' | c = 'o' | c = 'O' | c = 'b' | c = 'B')) {
+				return Fail("hexadecimal, octal and binary numbers are not run");
+			};
+
+			stop := Digits(@pos);
+			real := false;
+			# a float does not start right after a '.', so that x.1.5 is read as Jinja reads it
+			if(@pos = 0 | At(@pos - 1) <> '.') {
+				fraction := stop;
+				if(At(stop) = '.' & TemplateText->IsDigit(At(stop + 1))) {
+					fraction := Digits(stop + 1);
+					real := true;
+				};
+				e := At(fraction);
+				if(e = 'e' | e = 'E') {
+					k := fraction + 1;
+					if(At(k) = '+' | At(k) = '-') {
+						k += 1;
+					};
+					if(TemplateText->IsDigit(At(k))) {
+						fraction := Digits(k);
+						real := true;
+					};
+				};
+				if(real) {
+					stop := fraction;
+				};
+			};
+
+			text := String->New();
+			for(i := start; i < stop; i += 1;) {
+				if(@source[i] <> '_') {
+					text->Append(@source[i]->As(Char));
+				};
+			};
+			@pos := stop;
+			if(real) {
+				Add(TemplateToken->Kind->FLOAT, text);
+			}
+			else {
+				if(text->Size() > 18) {
+					return Fail("the number {$text} is too large");
+				};
+				if(text->Size() > 1 & text->Get(0) = '0') {
+					return Fail("a number with a leading 0 is not Jinja");
+				};
+				Add(TemplateToken->Kind->INTEGER, text);
+			};
+			return true;
+		}
+
+		# a string literal, its escapes read as Python's unicode-escape reads them
+		method : Quoted(quote : Int) ~ Bool {
+			i := @pos + 1;
+			out := IntVector->New();
+			while(i < @size & @source[i] <> quote) {
+				c := @source[i];
+				if(c = '\\' & i + 1 < @size) {
+					i := Escape(i + 1, out);
+					if(i < 0) {
+						return false;
+					};
+				}
+				else {
+					out->AddBack(c);
+					i += 1;
+				};
+			};
+			if(i >= @size) {
+				return Fail("a string has no closing quote");
+			};
+
+			points := out->ToArray();
+			each(k : points) {
+				cp := points[k];
+				if((cp >= 0xD800 & cp <= 0xDFFF) | cp > 0x10FFFF) {
+					return Fail("a string has a surrogate or a code point past U+10FFFF");
+				};
+			};
+			Add(TemplateToken->Kind->STRING, TextUnicode->Text(points));
+			CountLines(@pos, i + 1);
+			@pos := i + 1;
+			return true;
+		}
+
+		# the escape after a backslash at i; where the string goes on, or -1
+		method : Escape(i : Int, out : IntVector) ~ Int {
+			c := @source[i];
+			if(c >= 128) {
+				# Python's backslashreplace then unicode-escape leaves the backslash and spells
+				# the character's code after it
+				width := c < 256 ? 2 : (c < 0x10000 ? 4 : 8);
+				out->AddBack('\\');
+				out->AddBack(c < 256 ? 'x' : (c < 0x10000 ? 'u' : 'U'));
+				for(shift := (width - 1) * 4; shift >= 0; shift -= 4;) {
+					digit := (c >> shift) and 15;
+					out->AddBack(digit < 10 ? '0' + digit : 'a' + digit - 10);
+				};
+				return i + 1;
+			};
+
+			if(c = '\n') {
+				return i + 1;
+			};
+			if(c = '\\' | c = '\'' | c = '"') {
+				out->AddBack(c);
+			}
+			else if(c = 'n') {
+				out->AddBack('\n');
+			}
+			else if(c = 't') {
+				out->AddBack('\t');
+			}
+			else if(c = 'r') {
+				out->AddBack('\r');
+			}
+			else if(c = 'a') {
+				out->AddBack(7);
+			}
+			else if(c = 'b') {
+				out->AddBack(8);
+			}
+			else if(c = 'f') {
+				out->AddBack(12);
+			}
+			else if(c = 'v') {
+				out->AddBack(11);
+			}
+			else if(c >= '0' & c <= '7') {
+				value := 0;
+				k := i;
+				while(k < i + 3 & At(k) >= '0' & At(k) <= '7') {
+					value := value * 8 + At(k) - '0';
+					k += 1;
+				};
+				out->AddBack(value);
+				return k;
+			}
+			else if(c = 'x' | c = 'u' | c = 'U') {
+				width := c = 'x' ? 2 : (c = 'u' ? 4 : 8);
+				value := 0;
+				for(k := 1; k <= width; k += 1;) {
+					digit := TemplateText->HexDigit(At(i + k));
+					if(digit < 0) {
+						Fail("a string has a short \\x, \\u or \\U escape");
+						return -1;
+					};
+					value := value * 16 + digit;
+				};
+				out->AddBack(value);
+				return i + width + 1;
+			}
+			else if(c = 'N') {
+				Fail("a \\N{name} escape is not run");
+				return -1;
+			}
+			else {
+				out->AddBack('\\');
+				out->AddBack(c);
+			};
+			return i + 1;
+		}
+
+		method : Operator(brackets : IntVector) ~ Bool {
+			c := @source[@pos];
+			next := At(@pos + 1);
+			text := String->New();
+			text->Append(c->As(Char));
+			width := 1;
+			if((c = '/' & next = '/') | (c = '*' & next = '*') |
+				 (next = '=' & (c = '=' | c = '!' | c = '<' | c = '>'))) {
+				text->Append(next->As(Char));
+				width := 2;
+			}
+			else if(c <> '+' & c <> '-' & c <> '/' & c <> '*' & c <> '%' & c <> '~' & c <> '[' & c <> ']' &
+				c <> '(' & c <> ')' & c <> '{' & c <> '}' & c <> '<' & c <> '>' & c <> '=' & c <> '.' &
+				c <> ':' & c <> '|' & c <> ',') {
+				return Fail("unexpected character '{$text}'");
+			};
+
+			if(c = '{' | c = '(' | c = '[') {
+				if(brackets->Size() >= 200) {
+					return Fail("brackets are nested too deeply");
+				};
+				brackets->AddBack(c = '{' ? '}' : (c = '(' ? ')' : ']'));
+			}
+			else if(c = '}' | c = ')' | c = ']') {
+				if(brackets->Size() = 0 | brackets->Get(brackets->Size() - 1) <> c) {
+					return Fail("unexpected '{$text}'");
+				};
+				brackets->RemoveBack();
+			};
+			Add(TemplateToken->Kind->OPERATOR, text);
+			@pos += width;
+			return true;
+		}
+	}
+
+	# characters, as the lexer and the string methods see them
+	class : private : TemplateText {
+		# Python's str.isspace
+		function : IsSpace(cp : Int) ~ Bool {
+			return TextUnicode->IsWhiteSpace(cp) | (cp >= 0x1C & cp <= 0x1F);
+		}
+
+		function : IsDigit(cp : Int) ~ Bool {
+			return cp >= '0' & cp <= '9';
+		}
+
+		function : IsNameStart(cp : Int) ~ Bool {
+			return (cp >= 'a' & cp <= 'z') | (cp >= 'A' & cp <= 'Z') | cp = '_';
+		}
+
+		function : IsName(cp : Int) ~ Bool {
+			return IsNameStart(cp) | IsDigit(cp);
+		}
+
+		function : HexDigit(cp : Int) ~ Int {
+			if(cp >= '0' & cp <= '9') {
+				return cp - '0';
+			};
+			if(cp >= 'a' & cp <= 'f') {
+				return cp - 'a' + 10;
+			};
+			if(cp >= 'A' & cp <= 'F') {
+				return cp - 'A' + 10;
+			};
+			return -1;
+		}
+	}
+
+	# tokens to a tree. Nesting is limited as it is read, so running a tree never recurses
+	# deeper than the limit, and a chain (a.b.c, a + b + c, a | f | g) is one node however
+	# long it is
+	class : private : TemplateParser {
+		@tokens : Vector<TemplateToken>;
+		@at : Int;
+		@depth : Int;
+		@loops : Int;
+		@error : String;
+		@macros : Hash<String, IntRef>;
+		@calls : Vector<TemplateNode>;
+
+		@source : String;
+
+		New(source : String) {
+			@source := source;
+			@macros := Hash->New()<String, IntRef>;
+			@calls := Vector->New()<TemplateNode>;
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : public : Parse() ~ TemplateNode {
+			points := TextUnicode->Points(@source);
+			if(TextUnicode->Utf8(points)->Size() > 262144) {
+				@error := "the template is larger than 262144 bytes, the source limit";
+				return Nil;
+			};
+
+			lexer := TemplateLexer->New(Newlines(points));
+			@tokens := lexer->Run();
+			if(@tokens = Nil) {
+				@error := lexer->GetError();
+				return Nil;
+			};
+
+			root := Block(Nil);
+			if(@error <> Nil) {
+				return Nil;
+			};
+			TemplateScopes->New()->Body(root, Nil);
+
+			# a name that is called must be one that can be
+			each(call in @calls) {
+				name := call->GetText();
+				if(<>name->Equals("range") & <>name->Equals("namespace") & <>name->Equals("raise_exception") &
+					<>name->Equals("strftime_now") & <>@macros->Has(name)) {
+					@error := "line {$call->GetLine()}: the function '{$name}' is not run";
+					return Nil;
+				};
+			};
+			return root;
+		}
+
+		# \r\n and \r are newlines, and the template's last newline is not part of it
+		function : private : Newlines(points : Int[]) ~ Int[] {
+			out := Int->New[points->Size()];
+			count := 0;
+			i := 0;
+			while(i < points->Size()) {
+				cp := points[i];
+				if(cp = '\r') {
+					cp := '\n';
+					if(i + 1 < points->Size()) {
+						if(points[i + 1] = '\n') {
+							i += 1;
+						};
+					};
+				};
+				out[count] := cp;
+				count += 1;
+				i += 1;
+			};
+			if(count > 0) {
+				if(out[count - 1] = '\n') {
+					count -= 1;
+				};
+			};
+			return TextUnicode->Slice(out, 0, count);
+		}
+
+		method : Fail(reason : String) ~ TemplateNode {
+			if(@error = Nil) {
+				line := Peek()->GetLine();
+				@error := "line {$line}: {$reason}";
+			};
+			return Nil;
+		}
+
+		method : Failed() ~ Bool {
+			return @error <> Nil;
+		}
+
+		method : Deeper() ~ Bool {
+			@depth += 1;
+			if(@depth > 100) {
+				Fail("the template is nested more than 100 levels deep, the nesting limit");
+				return false;
+			};
+			return true;
+		}
+
+		method : Peek() ~ TemplateToken {
+			return @tokens->Get(@at);
+		}
+
+		method : Next() ~ TemplateToken {
+			token := @tokens->Get(@at);
+			if(@at + 1 < @tokens->Size()) {
+				@at += 1;
+			};
+			return token;
+		}
+
+		method : Is(kind : TemplateToken->Kind) ~ Bool {
+			return Peek()->GetKind() = kind;
+		}
+
+		method : IsName(name : String) ~ Bool {
+			token := Peek();
+			return token->GetKind() = TemplateToken->Kind->NAME & token->GetText()->Equals(name);
+		}
+
+		method : IsOperator(text : String) ~ Bool {
+			token := Peek();
+			return token->GetKind() = TemplateToken->Kind->OPERATOR & token->GetText()->Equals(text);
+		}
+
+		method : SkipName(name : String) ~ Bool {
+			if(IsName(name)) {
+				Next();
+				return true;
+			};
+			return false;
+		}
+
+		method : SkipOperator(text : String) ~ Bool {
+			if(IsOperator(text)) {
+				Next();
+				return true;
+			};
+			return false;
+		}
+
+		method : Expect(text : String) ~ Bool {
+			if(SkipOperator(text)) {
+				return true;
+			};
+			Fail("'{$text}' was expected");
+			return false;
+		}
+
+		method : ExpectName() ~ String {
+			if(<>Is(TemplateToken->Kind->NAME)) {
+				Fail("a name was expected");
+				return Nil;
+			};
+			name := Next()->GetText();
+			if(name->StartsWith("_")) {
+				Fail("names that start with '_' are not run: '{$name}'");
+				return Nil;
+			};
+			return name;
+		}
+
+		method : ExpectBlockEnd() ~ Bool {
+			if(Is(TemplateToken->Kind->BLOCK_END)) {
+				Next();
+				return true;
+			};
+			Fail("the tag's end '%}' was expected");
+			return false;
+		}
+
+		# statements until one of the tags in enders, whose name is then the current token;
+		# with no enders, to the end of the template
+		method : Block(enders : String[]) ~ TemplateNode {
+			block := TemplateNode->New(TemplateNode->Kind->BLOCK, Peek()->GetLine());
+			list := block->GetList();
+			while(<>Failed()) {
+				token := Next();
+				kind := token->GetKind();
+				if(kind = TemplateToken->Kind->END) {
+					if(enders <> Nil) {
+						wanted := enders[enders->Size() - 1];
+						Fail("'{% {$wanted} %}' is missing");
+					};
+					return block;
+				}
+				else if(kind = TemplateToken->Kind->DATA) {
+					node := TemplateNode->New(TemplateNode->Kind->TEXT, token->GetLine());
+					node->SetText(token->GetText());
+					list->AddBack(node);
+				}
+				else if(kind = TemplateToken->Kind->VARIABLE_BEGIN) {
+					node := TemplateNode->New(TemplateNode->Kind->PRINT, token->GetLine());
+					node->SetA(Tuple(true));
+					if(<>Failed()) {
+						if(<>Is(TemplateToken->Kind->VARIABLE_END)) {
+							return Fail("'}}' was expected");
+						};
+						Next();
+						list->AddBack(node);
+					};
+				}
+				else if(kind = TemplateToken->Kind->BLOCK_BEGIN) {
+					if(<>Is(TemplateToken->Kind->NAME)) {
+						return Fail("a tag name was expected");
+					};
+					if(enders <> Nil) {
+						name := Peek()->GetText();
+						each(i : enders) {
+							if(name->Equals(enders[i])) {
+								return block;
+							};
+						};
+					};
+					node := Statement();
+					if(node <> Nil) {
+						list->AddBack(node);
+					};
+				}
+				else {
+					return Fail("unexpected token");
+				};
+			};
+			return block;
+		}
+
+		# a body after its opening tag, to one of the enders
+		method : Body(enders : String[]) ~ TemplateNode {
+			if(<>ExpectBlockEnd() | <>Deeper()) {
+				return Nil;
+			};
+			block := Block(enders);
+			@depth -= 1;
+			return block;
+		}
+
+		method : Statement() ~ TemplateNode {
+			token := Next();
+			name := token->GetText();
+			line := token->GetLine();
+
+			if(name->Equals("if")) {
+				return If(line);
+			};
+			if(name->Equals("for")) {
+				return For(line);
+			};
+			if(name->Equals("set")) {
+				return Set(line);
+			};
+			if(name->Equals("macro")) {
+				return Macro(line);
+			};
+			if(name->Equals("break") | name->Equals("continue")) {
+				if(@loops = 0) {
+					return Fail("'{$name}' is outside a loop");
+				};
+				ExpectBlockEnd();
+				return TemplateNode->New(name->Equals("break") ? TemplateNode->Kind->BREAK : TemplateNode->Kind->CONTINUE, line);
+			};
+			if(name->Equals("generation")) {
+				node := TemplateNode->New(TemplateNode->Kind->GENERATION, line);
+				loops := @loops;
+				@loops := 0;
+				node->SetA(Body(["endgeneration"]));
+				@loops := loops;
+				if(<>Failed()) {
+					Next();
+					ExpectBlockEnd();
+				};
+				return node;
+			};
+			return Fail("the tag '{$name}' is not run");
+		}
+
+		method : If(line : Int) ~ TemplateNode {
+			node := TemplateNode->New(TemplateNode->Kind->IF, line);
+			list := node->GetList();
+			while(<>Failed()) {
+				list->AddBack(Tuple(false));
+				list->AddBack(Body(["elif", "else", "endif"]));
+				if(Failed()) {
+					return Nil;
+				};
+				ender := Next()->GetText();
+				if(ender->Equals("else")) {
+					list->AddBack(Body(["endif"]));
+					if(<>Failed()) {
+						Next();
+						ExpectBlockEnd();
+					};
+					return node;
+				};
+				if(ender->Equals("endif")) {
+					ExpectBlockEnd();
+					return node;
+				};
+			};
+			return Nil;
+		}
+
+		# names to assign: one, or several separated by commas, in brackets or not
+		method : Targets(node : TemplateNode) ~ Bool {
+			bracket := SkipOperator("(");
+			do {
+				name := ExpectName();
+				if(name = Nil) {
+					return false;
+				};
+				if(name->Equals("true") | name->Equals("false") | name->Equals("none") |
+					name->Equals("True") | name->Equals("False") | name->Equals("None") | name->Equals("loop")) {
+					Fail("'{$name}' cannot be assigned");
+					return false;
+				};
+				node->GetNames()->AddBack(name);
+				if(<>SkipOperator(",")) {
+					break;
+				};
+				node->SetFlag(true);
+			}
+			while(Is(TemplateToken->Kind->NAME) & <>IsName("in"));
+
+			if(bracket) {
+				return Expect(")");
+			};
+			return true;
+		}
+
+		method : For(line : Int) ~ TemplateNode {
+			node := TemplateNode->New(TemplateNode->Kind->FOR, line);
+			if(<>Targets(node)) {
+				return Nil;
+			};
+			if(<>SkipName("in")) {
+				return Fail("'in' was expected");
+			};
+			node->SetA(Tuple(false));
+			if(SkipName("if")) {
+				node->SetB(Expression());
+			};
+			if(IsName("recursive")) {
+				return Fail("a recursive loop is not run");
+			};
+			if(Failed()) {
+				return Nil;
+			};
+			@loops += 1;
+			node->SetC(Body(["else", "endfor"]));
+			@loops -= 1;
+			if(Failed()) {
+				return Nil;
+			};
+			if(Next()->GetText()->Equals("else")) {
+				node->SetD(Body(["endfor"]));
+				if(Failed()) {
+					return Nil;
+				};
+				Next();
+			};
+			ExpectBlockEnd();
+			return node;
+		}
+
+		method : Set(line : Int) ~ TemplateNode {
+			node := TemplateNode->New(TemplateNode->Kind->SET, line);
+			# ns.name
+			if(Is(TemplateToken->Kind->NAME) & @at + 1 < @tokens->Size()) {
+				next := @tokens->Get(@at + 1);
+				if(next->GetKind() = TemplateToken->Kind->OPERATOR & next->GetText()->Equals(".")) {
+					space := ExpectName();
+					Next();
+					attribute := ExpectName();
+					if(space = Nil | attribute = Nil) {
+						return Nil;
+					};
+					node := TemplateNode->New(TemplateNode->Kind->SET_ATTRIBUTE, line);
+					node->SetText(space);
+					node->GetNames()->AddBack(attribute);
+				};
+			};
+			if(node->GetKind() = TemplateNode->Kind->SET) {
+				if(<>Targets(node)) {
+					return Nil;
+				};
+			};
+
+			if(SkipOperator("=")) {
+				node->SetA(Tuple(true));
+				if(<>Failed()) {
+					ExpectBlockEnd();
+				};
+				return node;
+			};
+
+			# {% set name %} ... {% endset %}
+			if(node->GetKind() <> TemplateNode->Kind->SET | node->GetFlag()) {
+				return Fail("'=' was expected");
+			};
+			block := TemplateNode->New(TemplateNode->Kind->SET_BLOCK, line);
+			block->GetNames()->AddBack(node->GetNames()->Get(0));
+			while(SkipOperator("|") & <>Failed()) {
+				block->GetList()->AddBack(Filter());
+			};
+			if(Failed()) {
+				return Nil;
+			};
+			loops := @loops;
+			@loops := 0;
+			block->SetA(Body(["endset"]));
+			@loops := loops;
+			if(<>Failed()) {
+				Next();
+				ExpectBlockEnd();
+			};
+			return block;
+		}
+
+		method : Macro(line : Int) ~ TemplateNode {
+			node := TemplateNode->New(TemplateNode->Kind->MACRO, line);
+			name := ExpectName();
+			if(name = Nil | <>Expect("(")) {
+				return Nil;
+			};
+			node->SetText(name);
+			while(<>Failed() & <>SkipOperator(")")) {
+				parameter := ExpectName();
+				if(parameter = Nil) {
+					return Nil;
+				};
+				if(node->GetNames()->Size() >= 100) {
+					return Fail("a macro has more than 100 parameters");
+				};
+				each(known in node->GetNames()) {
+					if(known->Equals(parameter)) {
+						return Fail("the macro has two parameters named '{$parameter}'");
+					};
+				};
+				node->GetNames()->AddBack(parameter);
+				if(SkipOperator("=")) {
+					node->GetList()->AddBack(Expression());
+				}
+				else if(node->GetList()->Size() > 0) {
+					return Fail("a parameter with no default follows one with a default");
+				};
+				if(<>SkipOperator(",")) {
+					if(<>Expect(")")) {
+						return Nil;
+					};
+					break;
+				};
+			};
+			if(Failed()) {
+				return Nil;
+			};
+			@macros->Insert(name, IntRef->New(1));
+			loops := @loops;
+			@loops := 0;
+			node->SetA(Body(["endmacro"]));
+			@loops := loops;
+			if(<>Failed()) {
+				Next();
+				ExpectBlockEnd();
+			};
+			return node;
+		}
+
+		# an expression, or a tuple when commas separate several
+		method : Tuple(condition : Bool) ~ TemplateNode {
+			line := Peek()->GetLine();
+			first := condition ? Expression() : Or();
+			if(Failed() | <>IsOperator(",")) {
+				return first;
+			};
+			tuple := TemplateNode->New(TemplateNode->Kind->TUPLE, line);
+			tuple->GetList()->AddBack(first);
+			while(SkipOperator(",") & <>Failed()) {
+				if(Is(TemplateToken->Kind->VARIABLE_END) | Is(TemplateToken->Kind->BLOCK_END) | IsOperator(")")) {
+					break;
+				};
+				tuple->GetList()->AddBack(condition ? Expression() : Or());
+			};
+			return tuple;
+		}
+
+		method : Expression() ~ TemplateNode {
+			if(<>Deeper()) {
+				return Nil;
+			};
+			node := Or();
+			wraps := 0;
+			while(<>Failed() & IsName("if")) {
+				line := Next()->GetLine();
+				condition := TemplateNode->New(TemplateNode->Kind->CONDITION, line);
+				condition->SetA(Or());
+				condition->SetB(node);
+				if(SkipName("else")) {
+					condition->SetC(Expression());
+				};
+				node := condition;
+				wraps += 1;
+				if(<>Deeper()) {
+					return Nil;
+				};
+			};
+			@depth -= wraps + 1;
+			return node;
+		}
+
+		method : Or() ~ TemplateNode {
+			line := Peek()->GetLine();
+			first := And();
+			if(Failed() | <>IsName("or")) {
+				return first;
+			};
+			node := TemplateNode->New(TemplateNode->Kind->OR, line);
+			node->GetList()->AddBack(first);
+			while(SkipName("or") & <>Failed()) {
+				node->GetList()->AddBack(And());
+			};
+			return node;
+		}
+
+		method : And() ~ TemplateNode {
+			line := Peek()->GetLine();
+			first := Not();
+			if(Failed() | <>IsName("and")) {
+				return first;
+			};
+			node := TemplateNode->New(TemplateNode->Kind->AND, line);
+			node->GetList()->AddBack(first);
+			while(SkipName("and") & <>Failed()) {
+				node->GetList()->AddBack(Not());
+			};
+			return node;
+		}
+
+		method : Not() ~ TemplateNode {
+			if(IsName("not")) {
+				line := Next()->GetLine();
+				if(<>Deeper()) {
+					return Nil;
+				};
+				node := TemplateNode->New(TemplateNode->Kind->NOT, line);
+				node->SetA(Not());
+				@depth -= 1;
+				return node;
+			};
+			return Compare();
+		}
+
+		method : CompareOperator() ~ String {
+			token := Peek();
+			if(token->GetKind() = TemplateToken->Kind->OPERATOR) {
+				text := token->GetText();
+				if(text->Equals("==") | text->Equals("!=") | text->Equals("<") | text->Equals("<=") |
+					text->Equals(">") | text->Equals(">=")) {
+					Next();
+					return text;
+				};
+				return Nil;
+			};
+			if(SkipName("in")) {
+				return "in";
+			};
+			if(IsName("not") & @at + 1 < @tokens->Size()) {
+				next := @tokens->Get(@at + 1);
+				if(next->GetKind() = TemplateToken->Kind->NAME & next->GetText()->Equals("in")) {
+					Next();
+					Next();
+					return "not in";
+				};
+			};
+			return Nil;
+		}
+
+		method : Compare() ~ TemplateNode {
+			line := Peek()->GetLine();
+			first := Sum();
+			node : TemplateNode;
+			while(<>Failed()) {
+				operator := CompareOperator();
+				if(operator = Nil) {
+					return node <> Nil ? node : first;
+				};
+				if(node = Nil) {
+					node := TemplateNode->New(TemplateNode->Kind->COMPARE, line);
+					node->GetList()->AddBack(first);
+				};
+				node->GetNames()->AddBack(operator);
+				node->GetList()->AddBack(Sum());
+			};
+			return Nil;
+		}
+
+		method : Sum() ~ TemplateNode {
+			line := Peek()->GetLine();
+			first := Concat();
+			node : TemplateNode;
+			while(<>Failed() & (IsOperator("+") | IsOperator("-"))) {
+				if(node = Nil) {
+					node := TemplateNode->New(TemplateNode->Kind->MATH, line);
+					node->GetList()->AddBack(first);
+				};
+				node->GetNames()->AddBack(Next()->GetText());
+				node->GetList()->AddBack(Concat());
+			};
+			return node <> Nil ? node : first;
+		}
+
+		method : Concat() ~ TemplateNode {
+			line := Peek()->GetLine();
+			first := Product();
+			if(Failed() | <>IsOperator("~")) {
+				return first;
+			};
+			node := TemplateNode->New(TemplateNode->Kind->CONCAT, line);
+			node->GetList()->AddBack(first);
+			while(SkipOperator("~") & <>Failed()) {
+				node->GetList()->AddBack(Product());
+			};
+			return node;
+		}
+
+		method : Product() ~ TemplateNode {
+			line := Peek()->GetLine();
+			first := Unary(true);
+			node : TemplateNode;
+			while(<>Failed()) {
+				if(IsOperator("**")) {
+					return Fail("'**' is not run");
+				};
+				if(<>(IsOperator("*") | IsOperator("/") | IsOperator("//") | IsOperator("%"))) {
+					return node <> Nil ? node : first;
+				};
+				if(node = Nil) {
+					node := TemplateNode->New(TemplateNode->Kind->MATH, line);
+					node->GetList()->AddBack(first);
+				};
+				node->GetNames()->AddBack(Next()->GetText());
+				node->GetList()->AddBack(Unary(true));
+			};
+			return Nil;
+		}
+
+		method : Unary(filters : Bool) ~ TemplateNode {
+			line := Peek()->GetLine();
+			node : TemplateNode;
+			if(IsOperator("-") | IsOperator("+")) {
+				kind := Next()->GetText()->Equals("-") ? TemplateNode->Kind->NEGATE : TemplateNode->Kind->PLUS;
+				if(<>Deeper()) {
+					return Nil;
+				};
+				node := TemplateNode->New(kind, line);
+				node->SetA(Unary(false));
+				@depth -= 1;
+			}
+			else {
+				node := Primary();
+			};
+			if(Failed()) {
+				return Nil;
+			};
+			return Postfix(node, filters);
+		}
+
+		method : Primary() ~ TemplateNode {
+			token := Peek();
+			line := token->GetLine();
+			kind := token->GetKind();
+
+			if(kind = TemplateToken->Kind->NAME) {
+				Next();
+				name := token->GetText();
+				if(name->Equals("true") | name->Equals("True")) {
+					return Constant(TemplateValue->NewBool(true), line);
+				};
+				if(name->Equals("false") | name->Equals("False")) {
+					return Constant(TemplateValue->NewBool(false), line);
+				};
+				if(name->Equals("none") | name->Equals("None")) {
+					return Constant(TemplateValue->NewNone(), line);
+				};
+				if(name->StartsWith("_")) {
+					return Fail("names that start with '_' are not run: '{$name}'");
+				};
+				node := TemplateNode->New(TemplateNode->Kind->NAME, line);
+				node->SetText(name);
+				return node;
+			};
+
+			if(kind = TemplateToken->Kind->STRING) {
+				Next();
+				text := token->GetText();
+				if(Is(TemplateToken->Kind->STRING)) {
+					joined := text->Clone();
+					while(Is(TemplateToken->Kind->STRING)) {
+						joined->Append(Next()->GetText());
+					};
+					text := joined;
+				};
+				return Constant(TemplateValue->NewText(text), line);
+			};
+
+			if(kind = TemplateToken->Kind->INTEGER) {
+				Next();
+				return Constant(TemplateValue->NewInt(token->GetText()->ToInt()), line);
+			};
+			if(kind = TemplateToken->Kind->FLOAT) {
+				Next();
+				return Constant(TemplateValue->NewFloat(token->GetText()->ToFloat()), line);
+			};
+
+			if(SkipOperator("(")) {
+				if(SkipOperator(")")) {
+					return TemplateNode->New(TemplateNode->Kind->TUPLE, line);
+				};
+				inner := Tuple(true);
+				if(<>Failed()) {
+					Expect(")");
+				};
+				return inner;
+			};
+			if(SkipOperator("[")) {
+				list := TemplateNode->New(TemplateNode->Kind->LIST, line);
+				while(<>Failed() & <>SkipOperator("]")) {
+					list->GetList()->AddBack(Expression());
+					if(<>SkipOperator(",")) {
+						if(<>Failed()) {
+							Expect("]");
+						};
+						break;
+					};
+				};
+				return list;
+			};
+			if(SkipOperator("{")) {
+				dict := TemplateNode->New(TemplateNode->Kind->DICT, line);
+				while(<>Failed() & <>SkipOperator("}")) {
+					dict->GetList()->AddBack(Expression());
+					if(<>Failed() & Expect(":")) {
+						dict->GetList()->AddBack(Expression());
+					};
+					if(<>SkipOperator(",")) {
+						if(<>Failed()) {
+							Expect("}");
+						};
+						break;
+					};
+				};
+				return dict;
+			};
+			return Fail("a value was expected");
+		}
+
+		method : Constant(value : TemplateValue, line : Int) ~ TemplateNode {
+			node := TemplateNode->New(TemplateNode->Kind->CONST, line);
+			node->SetValue(value);
+			return node;
+		}
+
+		# the operations that follow a value: .name, [key], (arguments), | filter and is test
+		method : Postfix(primary : TemplateNode, filters : Bool) ~ TemplateNode {
+			node : TemplateNode;
+			filtered := false;
+			while(<>Failed()) {
+				step : TemplateNode;
+				line := Peek()->GetLine();
+				# after a filter or a test, Jinja takes only another, or a call
+				if(filtered & (IsOperator(".") | IsOperator("["))) {
+					return node;
+				};
+				if(SkipOperator(".")) {
+					if(Is(TemplateToken->Kind->INTEGER)) {
+						step := TemplateNode->New(TemplateNode->Kind->ITEM, line);
+						step->SetA(Constant(TemplateValue->NewInt(Next()->GetText()->ToInt()), line));
+					}
+					else {
+						name := ExpectName();
+						if(name = Nil) {
+							return Nil;
+						};
+						step := TemplateNode->New(TemplateNode->Kind->ATTRIBUTE, line);
+						step->SetText(name);
+					};
+				}
+				else if(SkipOperator("[")) {
+					step := Subscript(line);
+				}
+				else if(IsOperator("(")) {
+					step := Call(node <> Nil ? node->GetList() : Nil, primary, line);
+				}
+				else if(filters & SkipOperator("|")) {
+					step := Filter();
+					filtered := true;
+				}
+				else if(filters & SkipName("is")) {
+					step := Test(line);
+					filtered := true;
+				}
+				else {
+					return node <> Nil ? node : primary;
+				};
+
+				if(Failed() | step = Nil) {
+					return Nil;
+				};
+				if(node = Nil) {
+					node := TemplateNode->New(TemplateNode->Kind->POSTFIX, primary->GetLine());
+					node->SetA(primary);
+				};
+				node->GetList()->AddBack(step);
+			};
+			return Nil;
+		}
+
+		method : Subscript(line : Int) ~ TemplateNode {
+			first : TemplateNode;
+			if(<>IsOperator(":")) {
+				first := Expression();
+				if(Failed()) {
+					return Nil;
+				};
+				if(SkipOperator("]")) {
+					item := TemplateNode->New(TemplateNode->Kind->ITEM, line);
+					item->SetA(first);
+					return item;
+				};
+				if(IsOperator(",")) {
+					return Fail("a subscript with several keys is not run");
+				};
+			};
+			if(<>Expect(":")) {
+				return Nil;
+			};
+			slice := TemplateNode->New(TemplateNode->Kind->SLICE, line);
+			slice->SetA(first);
+			if(<>IsOperator(":") & <>IsOperator("]")) {
+				slice->SetB(Expression());
+			};
+			if(<>Failed() & SkipOperator(":")) {
+				if(<>IsOperator("]")) {
+					slice->SetC(Expression());
+				};
+			};
+			if(Failed() | <>Expect("]")) {
+				return Nil;
+			};
+			return slice;
+		}
+
+		# the arguments after '(' into node: positional values, then keywords
+		method : Arguments(node : TemplateNode) ~ Bool {
+			if(<>Expect("(")) {
+				return false;
+			};
+			while(<>Failed() & <>SkipOperator(")")) {
+				if(node->GetList()->Size() + node->GetNames()->Size() >= 100) {
+					Fail("a call has more than 100 arguments");
+					return false;
+				};
+				if(IsOperator("*") | IsOperator("**")) {
+					Fail("'*' and '**' arguments are not run");
+					return false;
+				};
+				keyword := false;
+				if(Is(TemplateToken->Kind->NAME) & @at + 1 < @tokens->Size()) {
+					next := @tokens->Get(@at + 1);
+					keyword := next->GetKind() = TemplateToken->Kind->OPERATOR & next->GetText()->Equals("=");
+				};
+				if(keyword) {
+					name := ExpectName();
+					if(name = Nil) {
+						return false;
+					};
+					Next();
+					each(known in node->GetNames()) {
+						if(known->Equals(name)) {
+							Fail("the argument '{$name}' is given twice");
+							return false;
+						};
+					};
+					node->GetNames()->AddBack(name);
+					node->GetKeywords()->AddBack(Expression());
+				}
+				else {
+					if(node->GetNames()->Size() > 0) {
+						Fail("a positional argument follows a keyword argument");
+						return false;
+					};
+					node->GetList()->AddBack(Expression());
+				};
+				if(<>SkipOperator(",")) {
+					if(<>Failed()) {
+						Expect(")");
+					};
+					break;
+				};
+			};
+			return <>Failed();
+		}
+
+		# a call: of a global or a macro by name, or of a method that changes nothing
+		method : Call(steps : Vector<TemplateNode>, primary : TemplateNode, line : Int) ~ TemplateNode {
+			call := TemplateNode->New(TemplateNode->Kind->CALL, line);
+			if(steps = Nil) {
+				if(primary->GetKind() <> TemplateNode->Kind->NAME) {
+					return Fail("only names and methods can be called");
+				};
+				call->SetText(primary->GetText());
+				@calls->AddBack(call);
+			}
+			else {
+				last := steps->Get(steps->Size() - 1);
+				if(last->GetKind() <> TemplateNode->Kind->ATTRIBUTE) {
+					return Fail("only names and methods can be called");
+				};
+				name := last->GetText();
+				if(<>IsMethod(name)) {
+					return Fail("the method '{$name}' is not run");
+				};
+			};
+			if(<>Arguments(call)) {
+				return Nil;
+			};
+			return call;
+		}
+
+		function : private : IsMethod(name : String) ~ Bool {
+			methods := ["strip", "lstrip", "rstrip", "split", "startswith", "endswith", "upper", "lower",
+				"replace", "get", "items", "keys", "values", "cycle"];
+			each(i : methods) {
+				if(methods[i]->Equals(name)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		function : private : IsFilter(name : String) ~ Bool {
+			filters := ["trim", "tojson", "length", "count", "capitalize", "upper", "lower", "replace", "join",
+				"default", "d", "first", "last", "items", "int", "string", "list", "map", "select", "reject",
+				"selectattr", "rejectattr", "reverse", "safe"];
+			each(i : filters) {
+				if(filters[i]->Equals(name)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		function : IsTest(name : String) ~ Bool {
+			tests := ["defined", "undefined", "none", "string", "mapping", "sequence", "iterable", "number",
+				"integer", "float", "boolean", "true", "false", "equalto", "eq"];
+			each(i : tests) {
+				if(tests[i]->Equals(name)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# the filter after '|'
+		method : Filter() ~ TemplateNode {
+			line := Peek()->GetLine();
+			name := ExpectName();
+			if(name = Nil) {
+				return Nil;
+			};
+			if(<>IsFilter(name)) {
+				return Fail("the filter '{$name}' is not run");
+			};
+			node := TemplateNode->New(TemplateNode->Kind->FILTER, line);
+			node->SetText(name);
+			if(IsOperator("(")) {
+				Arguments(node);
+			};
+			# map, select and reject name a filter or a test by a string, checked when it runs
+			return Failed() ? Nil : node;
+		}
+
+		# the test after 'is'
+		method : Test(line : Int) ~ TemplateNode {
+			node := TemplateNode->New(TemplateNode->Kind->TEST, line);
+			node->SetFlag(SkipName("not"));
+			# 'none', 'true' and 'false' are tests too
+			if(<>Is(TemplateToken->Kind->NAME)) {
+				return Fail("a test name was expected");
+			};
+			name := Next()->GetText();
+			if(<>IsTest(name)) {
+				return Fail("the test '{$name}' is not run");
+			};
+			node->SetText(name);
+
+			token := Peek();
+			kind := token->GetKind();
+			if(IsOperator("(")) {
+				Arguments(node);
+			}
+			else if(kind = TemplateToken->Kind->STRING | kind = TemplateToken->Kind->INTEGER | kind = TemplateToken->Kind->FLOAT |
+				IsOperator("[") | IsOperator("{") |
+				(kind = TemplateToken->Kind->NAME & <>IsName("else") & <>IsName("or") & <>IsName("and"))) {
+				if(IsName("is")) {
+					return Fail("tests cannot be chained with 'is'");
+				};
+				if(<>Deeper()) {
+					return Nil;
+				};
+				argument := Primary();
+				if(<>Failed()) {
+					argument := Postfix(argument, false);
+				};
+				@depth -= 1;
+				node->GetList()->AddBack(argument);
+			};
+			return Failed() ? Nil : node;
+		}
+	}
+}

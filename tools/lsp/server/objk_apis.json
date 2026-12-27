@@ -4463,6 +4463,61 @@
 				}
 			}
 		},
+		"API.LocalModels.ChatPrompt": {
+			"description": "A conversation to render: the messages a chat template is given, oldest first.",
+			"functions": {
+				"AddAssistant": {
+					"descriptions": ["**Adds an earlier answer of the model's.**\n\n```method : public : AddAssistant(content:String) ~ Nil```\n\n\n\ncontent: String\n\nreturn: Nil"]
+				},
+				"AddMessage": {
+					"descriptions": ["**Adds a message with a role of the template's own, such as \"tool\".**\n\n```method : public : AddMessage(role:String, content:String) ~ Nil```\n\n\n\nrole: String\n\ncontent: String\n\nreturn: Nil"]
+				},
+				"AddSystem": {
+					"descriptions": ["**Adds the system message, the instructions that come first.**\n\n```method : public : AddSystem(content:String) ~ Nil```\n\n\n\ncontent: String\n\nreturn: Nil"]
+				},
+				"AddUser": {
+					"descriptions": ["**Adds what the user says.**\n\n```method : public : AddUser(content:String) ~ Nil```\n\n\n\ncontent: String\n\nreturn: Nil"]
+				},
+				"GetContent": {
+					"descriptions": ["**A message's text.**\n\n```method : public : GetContent(index:Int) ~ String```\n\n\n\nindex: Int\n\nreturn: String"]
+				},
+				"GetRole": {
+					"descriptions": ["**A message's role.**\n\n```method : public : GetRole(index:Int) ~ String```\n\n\n\nindex: Int\n\nreturn: String"]
+				},
+				"Size": {
+					"descriptions": ["**How many messages there are.**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
+				}
+			}
+		},
+		"API.LocalModels.ChatTemplate": {
+			"description": "A chat template: the Jinja script a model is published with, which writes a conversation the way that model was trained to read it. The script runs as written, with the settings Hugging Face's transformers gives it (trim_blocks and lstrip_blocks on, tojson as Python's json.dumps, raise_exception, strftime_now), so the text is the text apply_chat_template gives.\n\nWhat runs:\n\n- if, for (with a condition, else, break and continue), set (a name, a namespace attribute, or a block), macro, raw and generation;\n- strings, numbers, lists, tuples and dictionaries; attributes, subscripts and slices; and, or, not, comparisons, in, + - * / // %, ~, and x if c else y;\n- the filters trim, tojson, length, capitalize, upper, lower, replace, join, default, first, last, items, int, string, list, map, select, reject, selectattr, rejectattr, reverse and safe;\n- the tests defined, undefined, none, string, mapping, sequence, iterable, number, integer, float, boolean, true, false and equalto;\n- the methods strip, lstrip, rstrip, split, startswith, endswith, upper, lower and replace of strings, and get, items, keys and values of dictionaries;\n- range, namespace, raise_exception, strftime_now, and the loop variable.\n\nAnything else is refused when the template is loaded, with its name and line: nothing is skipped and nothing falls back to another format.\n\nA template is downloaded input. It can read no file, address or environment variable, and a render fails, with the limit's name, when it goes past one of these: 262,144 bytes of source; 100 levels of nesting; 20 macro calls deep; 100,000 loop iterations, range items, or items in a list the template makes; 5,000,000 evaluation steps; 8,000,000 characters in the output or any one string; 32,000,000 characters of text built.",
+			"functions": {
+				"GetError": {
+					"descriptions": ["**Why the template was refused, or why the last render failed.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the template was read and can be run.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"Load": {
+					"descriptions": ["**Loads a model folder's own template: chat_template.jinja, else the chat_template of tokenizer_config.json (a string, or the template named \"default\" of a list), else chat_template.json. The special tokens tokenizer_config.json and special_tokens_map.json name (bos_token, eos_token and the rest) are given to the template, as transformers gives them.**\n\n```function : Load(folder:String) ~ ChatTemplate```\n\n\n\nfolder: String\n\nreturn: ChatTemplate"]
+				},
+				"New": {
+					"descriptions": ["**Reads a template of the caller's: parses it, and refuses what cannot be run. Test IsOpen before using it.**\n\n```New(source:String)```\n\n\n\nsource: String"]
+				},
+				"Render": {
+					"descriptions": ["**Renders a conversation, as apply_chat_template renders it: the template sees messages, add_generation_prompt, the special tokens, and tools and documents as None.**\n\n```method : public : Render(chat:ChatPrompt, add_generation_prompt:Bool) ~ String```\n\n\n\nchat: ChatPrompt\n\nadd_generation_prompt: Bool\n\nreturn: String"]
+				},
+				"RenderJson": {
+					"descriptions": ["**Renders with a context of the caller's, a JSON object whose members are the template's variables: messages, and whatever else the template reads (tools, enable_thinking). The special tokens are given too, add_generation_prompt is false, and tools and documents None, unless the context says otherwise. The members of an object keep their order, as Python's dictionaries do.**\n\n```method : public : RenderJson(context_json:String) ~ String```\n\n\n\ncontext_json: String\n\nreturn: String"]
+				},
+				"SetDate": {
+					"descriptions": ["**Fixes the date strftime_now writes, so a render gives the same text on any day; the time of day is then midnight. Without it, strftime_now writes the local time.**\n\n```method : public : SetDate(year:Int, month:Int, day:Int) ~ Nil```\n\n\n\nyear: Int\n\nmonth: Int\n\nday: Int\n\nreturn: Nil"]
+				},
+				"SetSpecialToken": {
+					"descriptions": ["**Gives a special token's text to the template, as the variable of its name. Load sets the ones the folder names; a template of the caller's needs them set here.**\n\n```method : public : SetSpecialToken(name:String, value:String) ~ Nil```\n\n\n\nname: String\n\nvalue: String\n\nreturn: Nil"]
+				}
+			}
+		},
 		"API.LocalModels.ModelCache": {
 			"description": "The local model cache, which HubClient and ModelStore fill: what is in it, whether it is still what was downloaded, and removing it.\n\nEach snapshot has a manifest of its files' sizes and SHA-256, written when they pass their checks. A snapshot cached before there were manifests has none: it is listed as unverified, and is not removed, until it is fetched again or matched against a lock file. Remove deletes only snapshots whose manifest lists all they hold, never from Python's cache, and never through a link.",
 			"functions": {
@@ -4606,6 +4661,44 @@
 				},
 				"SetMaxLength": {
 					"descriptions": ["**Sets the length, in tokens, a text is truncated to, e.g. the MAX_SEQ_LENGTH a model was fine-tuned with. A model with a fixed sequence axis keeps its own.**\n\n```method : public : SetMaxLength(max_len:Int) ~ Bool```\n\n\n\nmax_len: Int\n\nreturn: Bool"]
+				}
+			}
+		},
+		"API.LocalModels.TextTokenizer": {
+			"description": "The tokenizer of a text model, opened from its folder: text to token ids and back.\n\nIt reads tokenizer.json, the file Hugging Face's tokenizers library writes, and gives the same ids that library gives. tokenizer_config.json, when the folder has it, names the beginning and end tokens (GetBosId, GetEndId).\n\nWhat it runs, matched exactly; anything else is refused by name:\n\n- the model: BPE, with byte fallback and the unknown token;\n- byte-level tokenizers: the split of Qwen or Llama 3, or digits one at a time, then ByteLevel (Qwen, Llama 3, SmolLM, SmolVLM);\n- metaspace tokenizers: the Prepend and Replace normalizers (Phi-3), and NFC;\n- added tokens, with their lstrip, rstrip and normalized rules; templates that put a token around the text; the ByteLevel, Replace, ByteFallback, Fuse and Strip decoders.\n\nWordPiece and Unigram tokenizers are not run here; System.NLP has WordPiece.\n\nA special token's own text in the input is read as that token, as Hugging Face reads it.\n\nA tokenizer keeps a cache of the pieces it has merged, so one object is not to be used by two threads at once.",
+			"functions": {
+				"Decode": {
+					"descriptions": ["**Turns ids back into text, special tokens left out. An id the tokenizer does not have is left out too; bytes that are not UTF-8 become U+FFFD.**\n\n```method : public : Decode(ids:Int[]) ~ String```\n\n\n\nids: Int[]\n\nreturn: String", "**Turns ids back into text.**\n\n```method : public : Decode(ids:Int[], skip_special_tokens:Bool) ~ String```\n\n\n\nids: Int[]\n\nskip_special_tokens: Bool\n\nreturn: String"]
+				},
+				"Encode": {
+					"descriptions": ["**Encodes text, with the tokens the tokenizer's template puts around it (a BOS, for a model that has one), as Hugging Face's encode does.**\n\n```method : public : Encode(text:String) ~ Int[]```\n\n\n\ntext: String\n\nreturn: Int[]", "**Encodes text.**\n\n```method : public : Encode(text:String, add_special_tokens:Bool) ~ Int[]```\n\n\n\ntext: String\n\nadd_special_tokens: Bool\n\nreturn: Int[]"]
+				},
+				"GetBosId": {
+					"descriptions": ["**The id of the token that begins a sequence, tokenizer_config.json's bos_token.**\n\n```method : public : GetBosId() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetEndId": {
+					"descriptions": ["**The id of the token that ends a sequence, tokenizer_config.json's eos_token.**\n\n```method : public : GetEndId() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetError": {
+					"descriptions": ["**Why the tokenizer did not load, or why the last call returned Nil.**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetId": {
+					"descriptions": ["**A token's id.**\n\n```method : public : GetId(token:String) ~ Int```\n\n\n\ntoken: String\n\nreturn: Int"]
+				},
+				"GetToken": {
+					"descriptions": ["**The token an id stands for.**\n\n```method : public : GetToken(id:Int) ~ String```\n\n\n\nid: Int\n\nreturn: String"]
+				},
+				"GetVocabularySize": {
+					"descriptions": ["**The vocabulary's size, added tokens included.**\n\n```method : public : GetVocabularySize() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"IsOpen": {
+					"descriptions": ["**Whether the tokenizer loaded.**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsSpecial": {
+					"descriptions": ["**Whether an id is a special token, one Decode leaves out.**\n\n```method : public : IsSpecial(id:Int) ~ Bool```\n\n\n\nid: Int\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Opens the tokenizer of a model folder: folder/tokenizer.json. Test IsOpen before using it.**\n\n```New(folder:String)```\n\n\n\nfolder: String"]
 				}
 			}
 		},
@@ -31561,6 +31654,18 @@
 				"file": "local_models.obl"
 			}
 		],
+		"ChatPrompt": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"ChatTemplate": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
 		"ModelCache": [
 			{
 				"bundle": "API.LocalModels",
@@ -31580,6 +31685,12 @@
 			}
 		],
 		"TextClassifier": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"TextTokenizer": [
 			{
 				"bundle": "API.LocalModels",
 				"file": "local_models.obl"

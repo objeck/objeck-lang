@@ -1,0 +1,279 @@
+#~
+# TextTokenizer: a model folder's own tokenizer, checked against Hugging Face's.
+#
+# EXTRA_LIBS: @local_models
+#
+# data/tokenizers holds four small tokenizers made by gen_tokenizers.py, one for each family
+# TextTokenizer reads (Qwen, Llama 3, SmolLM, and SentencePiece-style as Phi-3), trained on
+# the generator's own text, and cases.json: what tokenizers itself makes of each sample.
+# Ids, ids with the post-processor's special tokens, and decoded text must be the same.
+#
+# Then what a downloaded tokenizer.json must not do: a broken, unsupported or hostile one is
+# refused with a reason, and never stops the program.
+#
+# The fixtures are found relative to the working directory, which every runner sets to
+# this directory.
+~#
+
+use API.LocalModels;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class Test {
+	@ok : static : Bool;
+	@folder : static : String;
+
+	function : Main(args : String[]) ~ Nil {
+		@ok := true;
+		@folder := "local_models_tokenizer_tmp";
+
+		Recorded();
+		Surface();
+		Refusals();
+
+		if(<>@ok) {
+			Runtime->Exit(1);
+		};
+		"OK"->PrintLine();
+	}
+
+	function : Check(what : String, passed : Bool) ~ Nil {
+		if(<>passed) {
+			"FAIL: {$what}"->PrintLine();
+			@ok := false;
+		};
+	}
+
+	# --- against tokenizers ---
+
+	function : Recorded() ~ Nil {
+		text := JsonParser->FileToText("data/tokenizers/cases.json");
+		if(text = Nil) {
+			Check("data/tokenizers/cases.json did not load; run from programs/regression", false);
+			return;
+		};
+		parser := JsonParser->New(text);
+		if(<>parser->Parse()) {
+			Check("cases.json did not parse", false);
+			return;
+		};
+		root := parser->GetRoot();
+
+		names := ["qwen", "llama", "smol", "metaspace"];
+		each(n : names) {
+			name := names[n];
+			entry := root->Get(name);
+			tokenizer := TextTokenizer->New("data/tokenizers/{$name}");
+			if(<>tokenizer->IsOpen()) {
+				error := tokenizer->GetError();
+				Check("{$name} did not open: {$error}", false);
+			}
+			else {
+				size := entry->Get("size")->GetInt();
+				Check("{$name}: vocabulary size", tokenizer->GetVocabularySize() = size);
+				cases := entry->Get("cases");
+				count := cases->Size();
+				bad := 0;
+				for(i := 0; i < count; i += 1;) {
+					one := cases->Get(i);
+					sample := one->Get(0)->GetString();
+					passed := Same(tokenizer->Encode(sample, false), one->Get(1)) & Same(tokenizer->Encode(sample), one->Get(2));
+					ids := Ints(one->Get(3));
+					passed := passed & Equal(tokenizer->Decode(ids), one->Get(4)->GetString()) &
+						Equal(tokenizer->Decode(ids, false), one->Get(5)->GetString());
+					if(<>passed) {
+						bad += 1;
+						if(bad <= 5) {
+							"--- {$name} case {$i}: {$sample}"->PrintLine();
+						};
+					};
+				};
+				Check("{$name}: {$bad} of {$count} samples differ from tokenizers", bad = 0 & count > 100);
+			};
+		};
+	}
+
+	function : Ints(element : JsonElement) ~ Int[] {
+		out := Int->New[element->Size()];
+		each(i : out) {
+			out[i] := element->Get(i)->GetInt();
+		};
+		return out;
+	}
+
+	function : Same(ids : Int[], want : JsonElement) ~ Bool {
+		if(ids = Nil) {
+			return false;
+		};
+		if(ids->Size() <> want->Size()) {
+			return false;
+		};
+		each(i : ids) {
+			if(ids[i] <> want->Get(i)->GetInt()) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : Equal(a : String, b : String) ~ Bool {
+		if(a = Nil) {
+			return false;
+		};
+		return a->Equals(b);
+	}
+
+	# --- the rest of the API ---
+
+	function : Surface() ~ Nil {
+		tokenizer := TextTokenizer->New("data/tokenizers/metaspace/");
+		Check("a folder with its slash", tokenizer->IsOpen() & tokenizer->GetError() = Nil);
+		end := tokenizer->GetEndId();
+		bos := tokenizer->GetBosId();
+		Check("end and start ids", end = tokenizer->GetId("</s>") & bos = tokenizer->GetId("<s>") & end = 2 & bos = 1);
+		Check("GetToken", tokenizer->GetToken(1)->Equals("<s>") & tokenizer->GetToken(-1) = Nil &
+			tokenizer->GetToken(1000000) = Nil);
+		Check("GetId of no token", tokenizer->GetId("no such token") = -1);
+		Check("IsSpecial", tokenizer->IsSpecial(1) & <>tokenizer->IsSpecial(tokenizer->GetId("<tool>")) &
+			<>tokenizer->IsSpecial(-1) & <>tokenizer->IsSpecial(1000000));
+		ids := [-5, 1000000, 9223372036854775807];
+		Check("ids outside the vocabulary decode to nothing", Equal(tokenizer->Decode(ids), ""));
+		empty := Int->New[0];
+		Check("no ids", Equal(tokenizer->Decode(empty), ""));
+		nothing : String := Nil;
+		Check("Encode(Nil)", tokenizer->Encode(nothing) = Nil & tokenizer->GetError() <> Nil);
+		Check("Decode(Nil)", tokenizer->Decode(Nil->As(Int[])) = Nil & tokenizer->GetError() <> Nil);
+		Check("the next call clears the error", tokenizer->Encode("a") <> Nil & tokenizer->GetError() = Nil);
+
+		qwen := TextTokenizer->New("data/tokenizers/qwen");
+		end := qwen->GetEndId();
+		Check("a folder with no start token", end = qwen->GetId("<|im_end|>") & end > 0 & qwen->GetBosId() = -1);
+	}
+
+	# --- hostile and unsupported files ---
+
+	function : WriteFile(path : String, text : String) ~ Nil {
+		writer := FileWriter->New(path);
+		writer->WriteString(text);
+		writer->Close();
+	}
+
+	# a tokenizer.json of the text is refused, with the reason
+	function : Refused(what : String, text : String, reason : String) ~ Nil {
+		WriteFile("{$@folder}/tokenizer.json", text);
+		tokenizer := TextTokenizer->New(@folder);
+		error := tokenizer->GetError();
+		passed := <>tokenizer->IsOpen() & error <> Nil;
+		if(passed) {
+			passed := error->Has(reason) & tokenizer->Encode("a") = Nil;
+		};
+		if(<>passed & error <> Nil) {
+			error->PrintLine();
+		};
+		Check("refused: {$what}", passed);
+	}
+
+	# a good file with one part replaced
+	function : With(name : String, value : String) ~ String {
+		model := "{\"type\":\"BPE\",\"vocab\":{\"a\":0,\"b\":1,\"ab\":2},\"merges\":[\"a b\"]}";
+		parts := Map->New()<String, String>;
+		parts->Insert("model", model);
+		parts->Insert(name, value);
+		out := String->New();
+		out->Append('{');
+		keys := parts->GetKeys()<String>;
+		each(i : keys) {
+			if(i > 0) {
+				out->Append(',');
+			};
+			key := keys->Get(i);
+			member := parts->Find(key);
+			out->Append("\"{$key}\":{$member}");
+		};
+		out->Append('}');
+		return out;
+	}
+
+	function : Model(body : String) ~ String {
+		return With("model", "{" + body + "}");
+	}
+
+	function : Refusals() ~ Nil {
+		Directory->Create(@folder);
+
+		tokenizer := TextTokenizer->New("{$@folder}/no_such_folder");
+		Check("refused: no folder", <>tokenizer->IsOpen() & tokenizer->GetError() <> Nil);
+		nothing : String := Nil;
+		Check("refused: Nil", <>TextTokenizer->New(nothing)->IsOpen());
+		Check("refused: no tokenizer.json", <>TextTokenizer->New(@folder)->IsOpen());
+
+		# the good file opens, so each refusal below is of the part that was changed
+		WriteFile("{$@folder}/tokenizer.json", With("decoder", "null"));
+		tokenizer := TextTokenizer->New(@folder);
+		ids : Int[] := tokenizer->Encode("abzab");
+		Check("the smallest tokenizer", tokenizer->IsOpen() & ids <> Nil);
+		if(ids <> Nil) {
+			Check("the smallest tokenizer's ids", ids->Size() = 2 & ids[0] = 2 & ids[1] = 2);
+		};
+
+		Refused("not JSON", "{ not json", "tokenizer.json");
+		Refused("an empty file", "", "tokenizer.json");
+		Refused("a list", "[1, 2]", "tokenizer.json");
+		Refused("no model", "{}", "model");
+		Refused("a Unigram model", Model("\"type\":\"Unigram\",\"vocab\":[]"), "Unigram");
+		Refused("a WordPiece model", Model("\"type\":\"WordPiece\",\"vocab\":{}"), "WordPiece");
+		Refused("dropout", Model("\"type\":\"BPE\",\"dropout\":0.5,\"vocab\":{\"a\":0},\"merges\":[]"), "dropout");
+		Refused("no vocabulary", Model("\"type\":\"BPE\",\"merges\":[]"), "vocab");
+		Refused("a vocabulary that is a list", Model("\"type\":\"BPE\",\"vocab\":[\"a\"],\"merges\":[]"), "vocab");
+		Refused("an empty vocabulary", Model("\"type\":\"BPE\",\"vocab\":{},\"merges\":[]"), "vocab");
+		Refused("an id that is not a number", Model("\"type\":\"BPE\",\"vocab\":{\"a\":\"0\"},\"merges\":[]"), "id");
+		Refused("a huge id", Model("\"type\":\"BPE\",\"vocab\":{\"a\":999999999999},\"merges\":[]"), "id");
+		Refused("a negative id", Model("\"type\":\"BPE\",\"vocab\":{\"a\":-1},\"merges\":[]"), "id");
+		Refused("merges that are not a list", Model("\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":{}"), "merges");
+		Refused("a merge of one part", Model("\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":[\"a\"]"), "merge");
+		Refused("a merge of an unknown token", Model("\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":[\"a z\"]"), "merge");
+		Refused("a merge that is a number", Model("\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":[5]"), "merge");
+		Refused("an unknown normalizer", With("normalizer", "{\"type\":\"Lowercase\"}"), "Lowercase");
+		Refused("an unknown word splitter", With("pre_tokenizer", "{\"type\":\"Whitespace\"}"), "Whitespace");
+		Refused("another split pattern",
+			With("pre_tokenizer", "{\"type\":\"Split\",\"pattern\":{\"Regex\":\"(a+)+$\"},\"behavior\":\"Isolated\"}"), "Split");
+		Refused("an unknown decoder", With("decoder", "{\"type\":\"CTC\"}"), "CTC");
+		Refused("an unknown post-processor", With("post_processor", "{\"type\":\"RobertaProcessing\"}"), "RobertaProcessing");
+		Refused("added tokens that are not a list", With("added_tokens", "{}"), "added");
+		Refused("an added token with no text", With("added_tokens", "[{\"id\":3,\"content\":\"\"}]"), "added");
+		long := String->New();
+		for(i := 0; i < 257; i += 1;) {
+			long->Append('x');
+		};
+		Refused("an added token too long", With("added_tokens", "[{\"id\":3,\"content\":\"{$long}\"}]"), "longer than 256");
+
+		# sequences inside sequences, past the limit of Data.JSON or of the tokenizer
+		open := String->New();
+		close := String->New();
+		for(i := 0; i < 5000; i += 1;) {
+			open->Append("{\"type\":\"Sequence\",\"normalizers\":[");
+			close->Append("]}");
+		};
+		Refused("normalizers nested without end", With("normalizer", "{$open}{$close}"), "tokenizer.json");
+
+		# long text through the smallest tokenizer: the time grows with the length
+		WriteFile("{$@folder}/tokenizer.json", With("decoder", "null"));
+		tokenizer := TextTokenizer->New(@folder);
+		long := String->New();
+		for(i := 0; i < 100000; i += 1;) {
+			long->Append("ab");
+		};
+		timer := System.Time.Timer->New(true);
+		ids := tokenizer->Encode(long);
+		timer->End();
+		seconds := timer->GetElapsedTime();
+		Check("a long word: 100,000 merged pairs", ids <> Nil);
+		if(ids <> Nil) {
+			Check("a long word: {$seconds} seconds", ids->Size() = 100000 & seconds < 60.0);
+		};
+
+		File->Delete("{$@folder}/tokenizer.json");
+		Directory->Delete(@folder);
+	}
+}

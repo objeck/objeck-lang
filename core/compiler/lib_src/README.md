@@ -63,7 +63,7 @@ Full class and method reference: <https://www.objeck.org/api/latest/>
 | `ai_search.obs`, `ai_game.obs`, `ai_optimize.obs`, `ai_rl.obs` | `ai` | [game AI guide](../../../docs/guides/ai.md) |
 | `telemetry.obs` | `telemetry` | [telemetry](../../../docs/libraries/telemetry.md) |
 | `nlp.obs`, `nlp_topics_*.obs` | `nlp`, `nlp_topics` | [NLP](../../../docs/libraries/nlp.md) |
-| `local_models_*.obs` | `local_models` (local models and model management) | [local models](../../../docs/libraries/local_models.md) |
+| `local_models_*.obs` | `local_models` (local models, tokenizers, chat templates and model management) | [local models](../../../docs/libraries/local_models.md) |
 | `ml_*.obs` | `ml`, `ml_boost`, `ml_cnn`, `ml_timeseries` and more | [machine learning](../../../docs/libraries/ml.md) |
 | `stats.obs` | `stats` | [statistics](../../../docs/libraries/stats.md) |
 | `plot.obs`, `plot_sdl.obs` | `plot`, `plot_sdl` | [plotting](../../../docs/libraries/plot.md) |

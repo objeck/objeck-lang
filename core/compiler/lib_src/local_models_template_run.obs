@@ -1,0 +1,3767 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# Running a parsed chat template: its values, its scopes, the statements and expressions,
+# the filters, tests and methods it may use, and the limits on all of them. A template is
+# read by local_models_template.obs.
+#
+# The behaviour is Jinja's as transformers sets it up, and Python's where Jinja hands a
+# value to Python: str(), ==, truth, len and slicing.
+~~#
+
+use Collection;
+
+bundle API.LocalModels {
+	# a value a template can hold. Nothing else reaches a template: no object of the
+	# program's, so there is nothing to reach through it
+	class : private : TemplateValue {
+		enum Kind {
+			UNDEFINED,
+			NONE,
+			BOOL,
+			INTEGER,
+			FLOAT,
+			TEXT,
+			LIST,
+			TUPLE,
+			MAP,
+			NAMESPACE,
+			MACRO,
+			FUNCTION,
+			METHOD,
+			LOOP,
+			# what a filter such as map gives, Python's generator: it is read once
+			LAZY,
+			# a dictionary's keys(), values() or items(): Python's view
+			VIEW
+		}
+
+		@kind : TemplateValue->Kind;
+		@number : Int;
+		@real : Float;
+		@text : String;
+		@items : Vector<TemplateValue>;
+		@keys : Vector<TemplateValue>;
+		@index : Hash<String, IntRef>;
+		@node : TemplateNode;
+		@scope : TemplateScope;
+		@target : TemplateValue;
+		# how deeply lists and maps are nested in this one, itself counted
+		@depth : Int;
+		@markup : Bool;
+
+		New(kind : TemplateValue->Kind) {
+			@kind := kind;
+		}
+
+		function : NewUndefined(name : String) ~ TemplateValue {
+			value := TemplateValue->New(TemplateValue->Kind->UNDEFINED);
+			value->SetText(name);
+			return value;
+		}
+
+		function : NewNone() ~ TemplateValue {
+			return TemplateValue->New(TemplateValue->Kind->NONE);
+		}
+
+		function : NewBool(flag : Bool) ~ TemplateValue {
+			value := TemplateValue->New(TemplateValue->Kind->BOOL);
+			value->SetInt(flag ? 1 : 0);
+			return value;
+		}
+
+		function : NewInt(number : Int) ~ TemplateValue {
+			value := TemplateValue->New(TemplateValue->Kind->INTEGER);
+			value->SetInt(number);
+			return value;
+		}
+
+		function : NewFloat(real : Float) ~ TemplateValue {
+			value := TemplateValue->New(TemplateValue->Kind->FLOAT);
+			value->SetFloat(real);
+			return value;
+		}
+
+		function : NewText(text : String) ~ TemplateValue {
+			value := TemplateValue->New(TemplateValue->Kind->TEXT);
+			value->SetText(text);
+			return value;
+		}
+
+		function : NewMap() ~ TemplateValue {
+			value := TemplateValue->New(TemplateValue->Kind->MAP);
+			value->InitMap();
+			return value;
+		}
+
+		function : NewList(items : Vector<TemplateValue>) ~ TemplateValue {
+			value := TemplateValue->New(TemplateValue->Kind->LIST);
+			value->SetItems(items);
+			return value;
+		}
+
+		method : public : InitMap() ~ Nil {
+			@keys := Vector->New()<TemplateValue>;
+			@items := Vector->New()<TemplateValue>;
+			@index := Hash->New()<String, IntRef>;
+			@depth := 1;
+		}
+
+		# a key's identity, as Python's dictionaries see it: 1, 1.0 and True are one key; Nil
+		# for a value that cannot be a key
+		function : Key(key : TemplateValue) ~ String {
+			kind := key->GetKind();
+			if(kind = TemplateValue->Kind->TEXT) {
+				identity := "s";
+				identity->Append(key->GetText());
+				return identity;
+			};
+			if(kind = TemplateValue->Kind->INTEGER | kind = TemplateValue->Kind->BOOL) {
+				number := key->GetInt();
+				return "n{$number}";
+			};
+			if(kind = TemplateValue->Kind->FLOAT) {
+				real := key->GetFloat();
+				if(real = real->Floor() & real > -9.0e15 & real < 9.0e15) {
+					number := real->As(Int);
+					return "n{$number}";
+				};
+				repr := Float->ToShortString(real);
+				return "f{$repr}";
+			};
+			if(kind = TemplateValue->Kind->NONE) {
+				return "z";
+			};
+			return Nil;
+		}
+
+		# adds or replaces a member; false for a key that cannot be one
+		method : public : PutKey(key : TemplateValue, value : TemplateValue) ~ Bool {
+			identity := Key(key);
+			if(identity = Nil) {
+				return false;
+			};
+			at := @index->Find(identity);
+			if(at = Nil) {
+				@index->Insert(identity, IntRef->New(@keys->Size()));
+				@keys->AddBack(key);
+				@items->AddBack(value);
+			}
+			else {
+				@items->Set(value, at->Get());
+			};
+			if(value->GetDepth() >= @depth) {
+				@depth := value->GetDepth() + 1;
+			};
+			return true;
+		}
+
+		method : public : Put(name : String, value : TemplateValue) ~ Nil {
+			PutKey(NewText(name), value);
+		}
+
+		# a member, or Nil
+		method : public : Find(key : TemplateValue) ~ TemplateValue {
+			identity := Key(key);
+			if(identity = Nil) {
+				return Nil;
+			};
+			at := @index->Find(identity);
+			return at = Nil ? Nil : @items->Get(at->Get());
+		}
+
+		method : public : Get(name : String) ~ TemplateValue {
+			return Find(NewText(name));
+		}
+
+		method : public : GetKind() ~ TemplateValue->Kind { return @kind; }
+		method : public : GetInt() ~ Int { return @number; }
+		method : public : SetInt(number : Int) ~ Nil { @number := number; }
+		method : public : GetFloat() ~ Float { return @real; }
+		method : public : SetFloat(real : Float) ~ Nil { @real := real; }
+		method : public : GetText() ~ String { return @text; }
+		method : public : SetText(text : String) ~ Nil { @text := text; }
+		method : public : GetItems() ~ Vector<TemplateValue> { return @items; }
+		method : public : GetKeys() ~ Vector<TemplateValue> { return @keys; }
+		method : public : GetNode() ~ TemplateNode { return @node; }
+		method : public : GetScope() ~ TemplateScope { return @scope; }
+		method : public : SetMacro(node : TemplateNode, scope : TemplateScope) ~ Nil {
+			@node := node;
+			@scope := scope;
+		}
+		method : public : GetTarget() ~ TemplateValue { return @target; }
+		method : public : SetTarget(target : TemplateValue) ~ Nil { @target := target; }
+		method : public : GetDepth() ~ Int { return @depth; }
+		method : public : IsMarkup() ~ Bool { return @markup; }
+		method : public : SetMarkup(markup : Bool) ~ Nil { @markup := markup; }
+
+		method : public : SetItems(items : Vector<TemplateValue>) ~ Nil {
+			@items := items;
+			@depth := 1;
+			each(item in items) {
+				if(item->GetDepth() >= @depth) {
+					@depth := item->GetDepth() + 1;
+				};
+			};
+		}
+
+		# a loop's state: the items, and which one this is. The items' depth is worked out once,
+		# by the loop, not again for each one
+		method : public : SetLoop(items : Vector<TemplateValue>, index : Int, depth : Int) ~ Nil {
+			@items := items;
+			@number := index;
+			@depth := depth;
+		}
+
+		method : public : IsMap() ~ Bool {
+			return @kind = TemplateValue->Kind->MAP;
+		}
+	}
+
+	class : private : TemplateScope {
+		@names : Hash<String, TemplateValue>;
+		@outer : TemplateScope;
+
+		New(outer : TemplateScope) {
+			@outer := outer;
+			@names := Hash->New()<String, TemplateValue>;
+		}
+
+		method : public : Set(name : String, value : TemplateValue) ~ Nil {
+			@names->Remove(name);
+			@names->Insert(name, value);
+		}
+
+		method : public : Find(name : String) ~ TemplateValue {
+			scope := @self;
+			while(scope <> Nil) {
+				value := scope->Local(name);
+				if(value <> Nil) {
+					return value;
+				};
+				scope := scope->GetOuter();
+			};
+			return Nil;
+		}
+
+		method : public : Local(name : String) ~ TemplateValue {
+			return @names->Find(name);
+		}
+
+		method : public : GetOuter() ~ TemplateScope {
+			return @outer;
+		}
+	}
+
+	# one render
+	class : private : TemplateRun {
+		@root : TemplateScope;
+		@scope : TemplateScope;
+		@out : String;
+		@failed : Bool;
+		@error : String;
+		@line : Int;
+		@steps : Int;
+		@iterations : Int;
+		@built : Int;
+		@macros : Int;
+		@nesting : Int;
+		@year : Int;
+		@month : Int;
+		@day : Int;
+
+		New(year : Int, month : Int, day : Int) {
+			@root := TemplateScope->New(Nil);
+			@scope := @root;
+			@out := String->New();
+			@year := year;
+			@month := month;
+			@day := day;
+		}
+
+		method : public : Define(name : String, value : TemplateValue) ~ Nil {
+			@root->Set(name, value);
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : public : Render(root : TemplateNode) ~ String {
+			Hide(root, @root);
+			Execute(root);
+			return @failed ? Nil : @out;
+		}
+
+		# the names a body hides from the context until it assigns them
+		method : Hide(body : TemplateNode, scope : TemplateScope) ~ Nil {
+			hidden := body->GetHidden();
+			if(hidden <> Nil) {
+				each(name in hidden) {
+					scope->Set(name, TemplateValue->NewUndefined(name));
+				};
+			};
+		}
+
+		# ------------------------------------------------------------------------------------
+		# limits
+		# ------------------------------------------------------------------------------------
+		method : Fail(reason : String) ~ TemplateValue {
+			if(<>@failed) {
+				@failed := true;
+				@error := "line {$@line}: {$reason}";
+			};
+			return TemplateValue->NewNone();
+		}
+
+		# work: one step for each node run, more for work that grows with a value's size
+		method : Step(count : Int) ~ Bool {
+			@steps += count;
+			if(@steps > 5000000) {
+				Fail("the render took more than 5,000,000 steps, the step limit");
+			};
+			return <>@failed;
+		}
+
+		method : Charge(size : Int) ~ Bool {
+			return Step(1 + size / 8);
+		}
+
+		# a string or a list of size made
+		method : Fits(size : Int) ~ Bool {
+			if(size > 8000000) {
+				Fail("a value is larger than 8,000,000 characters or items, the size limit");
+				return false;
+			};
+			return <>@failed;
+		}
+
+		method : Built(size : Int) ~ Bool {
+			@built += size;
+			if(@built > 32000000) {
+				Fail("the render built more than 32,000,000 characters of text, the limit");
+				return false;
+			};
+			return Fits(size) & Charge(size);
+		}
+
+		method : Text(text : String) ~ TemplateValue {
+			if(<>Built(text->Size())) {
+				return TemplateValue->NewNone();
+			};
+			return TemplateValue->NewText(text);
+		}
+
+		# a list the template made
+		method : Room(count : Int) ~ Bool {
+			if(count > 100000) {
+				Fail("a list is larger than 100,000 items, the list limit");
+				return false;
+			};
+			return <>@failed;
+		}
+
+		method : List(items : Vector<TemplateValue>, kind : TemplateValue->Kind) ~ TemplateValue {
+			if(<>Room(items->Size()) | <>Charge(items->Size() * 8)) {
+				return TemplateValue->NewNone();
+			};
+			value := TemplateValue->New(kind);
+			value->SetItems(items);
+			if(value->GetDepth() > 100) {
+				return Fail("lists are nested more than 100 levels deep");
+			};
+			return value;
+		}
+
+		method : Write(text : String) ~ Nil {
+			if(@out->Size() + text->Size() > 8000000) {
+				Fail("the output is larger than 8,000,000 characters, the output limit");
+				return;
+			};
+			@out->Append(text);
+			Charge(text->Size());
+		}
+
+		# ------------------------------------------------------------------------------------
+		# statements: 0 goes on, 1 breaks a loop, 2 continues one
+		# ------------------------------------------------------------------------------------
+		method : Execute(node : TemplateNode) ~ Int {
+			if(<>Step(1)) {
+				return 0;
+			};
+			@line := node->GetLine();
+			@nesting += 1;
+			if(@nesting > 1000) {
+				Fail("the template runs more than 1,000 levels deep");
+				@nesting -= 1;
+				return 0;
+			};
+			signal := Run(node);
+			@nesting -= 1;
+			return signal;
+		}
+
+		method : Run(node : TemplateNode) ~ Int {
+			select(node->GetKind()) {
+				label TemplateNode->Kind->BLOCK {
+					statements := node->GetList();
+					for(i := 0; i < statements->Size() & <>@failed; i += 1;) {
+						signal := Execute(statements->Get(i));
+						if(signal <> 0) {
+							return signal;
+						};
+					};
+				}
+
+				label TemplateNode->Kind->TEXT {
+					Write(node->GetText());
+				}
+
+				label TemplateNode->Kind->PRINT {
+					value := Eval(node->A());
+					if(<>@failed) {
+						text := Str(value);
+						if(text <> Nil) {
+							Write(text);
+						};
+					};
+				}
+
+				label TemplateNode->Kind->IF {
+					list := node->GetList();
+					i := 0;
+					while(i + 1 < list->Size() & <>@failed) {
+						condition := Eval(list->Get(i));
+						if(@failed) {
+							return 0;
+						};
+						if(Truth(condition)) {
+							return Execute(list->Get(i + 1));
+						};
+						i += 2;
+					};
+					if(i < list->Size() & <>@failed) {
+						return Execute(list->Get(i));
+					};
+				}
+
+				label TemplateNode->Kind->FOR {
+					return Loop(node);
+				}
+
+				label TemplateNode->Kind->BREAK {
+					return 1;
+				}
+
+				label TemplateNode->Kind->CONTINUE {
+					return 2;
+				}
+
+				label TemplateNode->Kind->SET {
+					value := Eval(node->A());
+					if(<>@failed) {
+						Assign(node->GetNames(), node->GetFlag(), value);
+					};
+				}
+
+				label TemplateNode->Kind->SET_ATTRIBUTE {
+					value := Eval(node->A());
+					if(@failed) {
+						return 0;
+					};
+					space := @scope->Find(node->GetText());
+					if(space = Nil) {
+						Fail("'{$node->GetText()}' is undefined");
+					}
+					else if(space->GetKind() <> TemplateValue->Kind->NAMESPACE) {
+						Fail("only a namespace's attributes can be set");
+					}
+					else {
+						space->Put(node->GetNames()->Get(0), value);
+					};
+				}
+
+				label TemplateNode->Kind->GENERATION {
+					outer := @scope;
+					@scope := TemplateScope->New(outer);
+					Hide(node->A(), @scope);
+					Execute(node->A());
+					@scope := outer;
+				}
+
+				label TemplateNode->Kind->SET_BLOCK {
+					text := Capture(node->A(), TemplateScope->New(@scope));
+					if(<>@failed) {
+						value := TemplateValue->NewText(text);
+						filters := node->GetList();
+						each(filter in filters) {
+							if(<>@failed) {
+								value := Filter(filter, value);
+							};
+						};
+						if(<>@failed) {
+							@scope->Set(node->GetNames()->Get(0), value);
+						};
+					};
+				}
+
+				label TemplateNode->Kind->MACRO {
+					value := TemplateValue->New(TemplateValue->Kind->MACRO);
+					value->SetText(node->GetText());
+					value->SetMacro(node, @scope);
+					@scope->Set(node->GetText(), value);
+				}
+
+				other {
+					Fail("this statement is not run");
+				}
+			};
+			return 0;
+		}
+
+		# a body's output as a string, run in scope
+		method : Capture(body : TemplateNode, scope : TemplateScope) ~ String {
+			out := @out;
+			outer := @scope;
+			@out := String->New();
+			@scope := scope;
+			Hide(body, scope);
+			Execute(body);
+			text := @out;
+			@out := out;
+			@scope := outer;
+			if(<>Built(text->Size())) {
+				return "";
+			};
+			return text;
+		}
+
+		method : Assign(names : Vector<String>, tuple : Bool, value : TemplateValue) ~ Nil {
+			if(<>tuple) {
+				@scope->Set(names->Get(0), value);
+				return;
+			};
+			items := Sequence(value);
+			if(items = Nil) {
+				return;
+			};
+			if(items->Size() <> names->Size()) {
+				count := items->Size();
+				wanted := names->Size();
+				Fail("{$count} values cannot be assigned to {$wanted} names");
+				return;
+			};
+			each(i : names) {
+				@scope->Set(names->Get(i), items->Get(i));
+			};
+		}
+
+		method : Loop(node : TemplateNode) ~ Int {
+			value := Eval(node->A());
+			if(@failed) {
+				return 0;
+			};
+			items := Sequence(value);
+			if(items = Nil) {
+				return 0;
+			};
+
+			outer := @scope;
+			names := node->GetNames();
+			condition := node->B();
+			if(condition <> Nil) {
+				kept := Vector->New()<TemplateValue>;
+				for(i := 0; i < items->Size() & <>@failed; i += 1;) {
+					@scope := TemplateScope->New(outer);
+					Assign(names, node->GetFlag(), items->Get(i));
+					if(<>@failed) {
+						test := Eval(condition);
+						if(<>@failed & Truth(test)) {
+							kept->AddBack(items->Get(i));
+						};
+					};
+					@scope := outer;
+				};
+				items := kept;
+			};
+
+			signal := 0;
+			count := items->Size();
+			depth := 1;
+			each(item in items) {
+				if(item->GetDepth() >= depth) {
+					depth := item->GetDepth() + 1;
+				};
+			};
+			Charge(count * 8);
+			for(i := 0; i < count & <>@failed; i += 1;) {
+				@iterations += 1;
+				if(@iterations > 100000) {
+					Fail("the loops ran more than 100,000 times, the iteration limit");
+					break;
+				};
+				@scope := TemplateScope->New(outer);
+				Hide(node->C(), @scope);
+				Assign(names, node->GetFlag(), items->Get(i));
+				loop := TemplateValue->New(TemplateValue->Kind->LOOP);
+				loop->SetLoop(items, i, depth);
+				@scope->Set("loop", loop);
+				signal := Execute(node->C());
+				@scope := outer;
+				if(signal = 1) {
+					break;
+				};
+			};
+
+			if(count = 0 & node->D() <> Nil & <>@failed) {
+				@scope := TemplateScope->New(outer);
+				Hide(node->D(), @scope);
+				signal := Execute(node->D());
+				@scope := outer;
+				return signal;
+			};
+			# break and continue do not leave the loop
+			return 0;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# values
+		# ------------------------------------------------------------------------------------
+		method : TypeName(value : TemplateValue) ~ String {
+			select(value->GetKind()) {
+				label TemplateValue->Kind->UNDEFINED { return "an undefined value"; }
+				label TemplateValue->Kind->NONE { return "None"; }
+				label TemplateValue->Kind->BOOL { return "a boolean"; }
+				label TemplateValue->Kind->INTEGER { return "an integer"; }
+				label TemplateValue->Kind->FLOAT { return "a float"; }
+				label TemplateValue->Kind->TEXT { return "a string"; }
+				label TemplateValue->Kind->LIST { return "a list"; }
+				label TemplateValue->Kind->TUPLE { return "a tuple"; }
+				label TemplateValue->Kind->MAP { return "a dictionary"; }
+				label TemplateValue->Kind->NAMESPACE { return "a namespace"; }
+				label TemplateValue->Kind->LOOP { return "a loop"; }
+				label TemplateValue->Kind->LAZY { return "a generator"; }
+				label TemplateValue->Kind->VIEW { return "a dictionary view"; }
+				other { return "a function"; }
+			};
+			return "a value";
+		}
+
+		# a dictionary's member, or Nil. The key's text is copied to find it
+		method : Member(map : TemplateValue, key : TemplateValue) ~ TemplateValue {
+			if(key->GetKind() = TemplateValue->Kind->TEXT) {
+				Charge(key->GetText()->Size());
+			};
+			return map->Find(key);
+		}
+
+		# reading through an undefined value fails, with its name
+		method : Undefined(value : TemplateValue) ~ Bool {
+			if(value->GetKind() <> TemplateValue->Kind->UNDEFINED) {
+				return false;
+			};
+			name := value->GetText();
+			if(name = Nil) {
+				Fail("a value is undefined");
+			}
+			else {
+				Fail("'{$name}' is undefined");
+			};
+			return true;
+		}
+
+		# Python's str(); Nil, with a failure, for what a template may not print
+		method : Str(value : TemplateValue) ~ String {
+			select(value->GetKind()) {
+				label TemplateValue->Kind->UNDEFINED { return ""; }
+				label TemplateValue->Kind->NONE { return "None"; }
+				label TemplateValue->Kind->BOOL { return value->GetInt() = 0 ? "False" : "True"; }
+				label TemplateValue->Kind->INTEGER { number := value->GetInt(); return "{$number}"; }
+				label TemplateValue->Kind->FLOAT { return Float->ToShortString(value->GetFloat()); }
+				label TemplateValue->Kind->TEXT { return value->GetText(); }
+				other {
+					type := TypeName(value);
+					Fail("{$type} cannot be printed or joined as text; tojson writes a list or a dictionary");
+				}
+			};
+			return Nil;
+		}
+
+		method : Truth(value : TemplateValue) ~ Bool {
+			select(value->GetKind()) {
+				label TemplateValue->Kind->UNDEFINED
+				label TemplateValue->Kind->NONE { return false; }
+				label TemplateValue->Kind->BOOL
+				label TemplateValue->Kind->INTEGER { return value->GetInt() <> 0; }
+				label TemplateValue->Kind->FLOAT { return value->GetFloat() <> 0.0; }
+				label TemplateValue->Kind->TEXT { return value->GetText()->Size() > 0; }
+				label TemplateValue->Kind->LIST
+				label TemplateValue->Kind->TUPLE
+				label TemplateValue->Kind->MAP { return value->GetItems()->Size() > 0; }
+				label TemplateValue->Kind->LOOP
+				label TemplateValue->Kind->VIEW { return value->GetItems()->Size() > 0; }
+				other { return true; }
+			};
+			return true;
+		}
+
+		function : private : IsNumber(value : TemplateValue) ~ Bool {
+			kind := value->GetKind();
+			return kind = TemplateValue->Kind->INTEGER | kind = TemplateValue->Kind->BOOL | kind = TemplateValue->Kind->FLOAT;
+		}
+
+		function : private : Real(value : TemplateValue) ~ Float {
+			return value->GetKind() = TemplateValue->Kind->FLOAT ? value->GetFloat() : value->GetInt()->ToFloat();
+		}
+
+		method : Equal(a : TemplateValue, b : TemplateValue) ~ Bool {
+			if(<>Step(1)) {
+				return false;
+			};
+			kind := a->GetKind();
+			if(IsNumber(a) & IsNumber(b)) {
+				if(kind = TemplateValue->Kind->FLOAT | b->GetKind() = TemplateValue->Kind->FLOAT) {
+					return Real(a) = Real(b);
+				};
+				return a->GetInt() = b->GetInt();
+			};
+			if(kind <> b->GetKind()) {
+				return false;
+			};
+			select(kind) {
+				label TemplateValue->Kind->UNDEFINED
+				label TemplateValue->Kind->NONE { return true; }
+				label TemplateValue->Kind->TEXT {
+					Charge(a->GetText()->Size());
+					return a->GetText()->Equals(b->GetText());
+				}
+				label TemplateValue->Kind->LIST
+				label TemplateValue->Kind->TUPLE {
+					items := a->GetItems();
+					others := b->GetItems();
+					if(items->Size() <> others->Size()) {
+						return false;
+					};
+					for(i := 0; i < items->Size() & <>@failed; i += 1;) {
+						if(<>Equal(items->Get(i), others->Get(i))) {
+							return false;
+						};
+					};
+					return true;
+				}
+				label TemplateValue->Kind->MAP {
+					keys := a->GetKeys();
+					if(keys->Size() <> b->GetKeys()->Size()) {
+						return false;
+					};
+					for(i := 0; i < keys->Size() & <>@failed; i += 1;) {
+						other_value := b->Find(keys->Get(i));
+						if(other_value = Nil) {
+							return false;
+						};
+						if(<>Equal(a->GetItems()->Get(i), other_value)) {
+							return false;
+						};
+					};
+					return true;
+				}
+				other { return a = b; }
+			};
+			return false;
+		}
+
+		# -1, 0 or 1, for < <= > >=
+		method : Order(a : TemplateValue, b : TemplateValue) ~ Int {
+			if(<>Step(1) | Undefined(a) | Undefined(b)) {
+				return 0;
+			};
+			if(IsNumber(a) & IsNumber(b)) {
+				x := Real(a);
+				y := Real(b);
+				if(a->GetKind() <> TemplateValue->Kind->FLOAT & b->GetKind() <> TemplateValue->Kind->FLOAT) {
+					i := a->GetInt();
+					j := b->GetInt();
+					return i < j ? -1 : (i > j ? 1 : 0);
+				};
+				return x < y ? -1 : (x > y ? 1 : 0);
+			};
+			kind := a->GetKind();
+			if(kind = TemplateValue->Kind->TEXT & b->GetKind() = TemplateValue->Kind->TEXT) {
+				x := TextUnicode->Points(a->GetText());
+				y := TextUnicode->Points(b->GetText());
+				Charge(x->Size() + y->Size());
+				length := x->Size() < y->Size() ? x->Size() : y->Size();
+				for(i := 0; i < length; i += 1;) {
+					if(x[i] <> y[i]) {
+						return x[i] < y[i] ? -1 : 1;
+					};
+				};
+				return x->Size() < y->Size() ? -1 : (x->Size() > y->Size() ? 1 : 0);
+			};
+			if((kind = TemplateValue->Kind->LIST | kind = TemplateValue->Kind->TUPLE) & kind = b->GetKind()) {
+				items := a->GetItems();
+				others := b->GetItems();
+				for(i := 0; i < items->Size() & i < others->Size() & <>@failed; i += 1;) {
+					if(<>Equal(items->Get(i), others->Get(i))) {
+						return Order(items->Get(i), others->Get(i));
+					};
+				};
+				return items->Size() < others->Size() ? -1 : (items->Size() > others->Size() ? 1 : 0);
+			};
+			left := TypeName(a);
+			right := TypeName(b);
+			Fail("{$left} and {$right} cannot be ordered");
+			return 0;
+		}
+
+		method : Contains(container : TemplateValue, item : TemplateValue) ~ Bool {
+			select(container->GetKind()) {
+				label TemplateValue->Kind->UNDEFINED { return false; }
+				label TemplateValue->Kind->TEXT {
+					if(item->GetKind() <> TemplateValue->Kind->TEXT) {
+						type := TypeName(item);
+						Fail("'in' a string needs a string, not {$type}");
+						return false;
+					};
+					sought := item->GetText();
+					text := container->GetText();
+					Charge(text->Size() + sought->Size());
+					return sought->Size() = 0 | TemplateString->Find(text, sought, 0) >= 0;
+				}
+				label TemplateValue->Kind->LIST
+				label TemplateValue->Kind->TUPLE
+				label TemplateValue->Kind->VIEW {
+					items := container->GetItems();
+					for(i := 0; i < items->Size() & <>@failed; i += 1;) {
+						if(Equal(items->Get(i), item)) {
+							return true;
+						};
+					};
+					return false;
+				}
+				label TemplateValue->Kind->LAZY {
+					items := container->GetItems();
+					rest := Vector->New()<TemplateValue>;
+					found := false;
+					Charge(items->Size() * 8);
+					for(i := 0; i < items->Size() & <>@failed; i += 1;) {
+						if(found) {
+							rest->AddBack(items->Get(i));
+						}
+						else {
+							found := Equal(items->Get(i), item);
+						};
+					};
+					container->SetItems(rest);
+					return found;
+				}
+				label TemplateValue->Kind->MAP {
+					if(TemplateValue->Key(item) = Nil) {
+						type := TypeName(item);
+						Fail("{$type} cannot be a key");
+						return false;
+					};
+					return Member(container, item) <> Nil;
+				}
+				other {
+					type := TypeName(container);
+					Fail("'in' cannot look into {$type}");
+				}
+			};
+			return false;
+		}
+
+		# the values a loop takes: a list's items, a string's characters, a map's keys, nothing
+		# for undefined; Nil, with a failure, for the rest
+		method : Sequence(value : TemplateValue) ~ Vector<TemplateValue> {
+			select(value->GetKind()) {
+				label TemplateValue->Kind->LIST
+				label TemplateValue->Kind->TUPLE
+				label TemplateValue->Kind->VIEW { return value->GetItems(); }
+				label TemplateValue->Kind->LAZY {
+					items := value->GetItems();
+					value->SetItems(Vector->New()<TemplateValue>);
+					return items;
+				}
+				label TemplateValue->Kind->MAP { return value->GetKeys(); }
+				label TemplateValue->Kind->UNDEFINED { return Vector->New()<TemplateValue>; }
+				label TemplateValue->Kind->TEXT {
+					points := TextUnicode->Points(value->GetText());
+					if(<>Room(points->Size()) | <>Charge(points->Size() * 8)) {
+						return Nil;
+					};
+					items := Vector->New()<TemplateValue>;
+					each(i : points) {
+						one := String->New();
+						one->Append(points[i]->As(Char));
+						items->AddBack(TemplateValue->NewText(one));
+					};
+					return items;
+				}
+				other {
+					type := TypeName(value);
+					Fail("{$type} cannot be looped over");
+				}
+			};
+			return Nil;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# expressions
+		# ------------------------------------------------------------------------------------
+		method : Eval(node : TemplateNode) ~ TemplateValue {
+			if(<>Step(1)) {
+				return TemplateValue->NewNone();
+			};
+			@line := node->GetLine();
+			@nesting += 1;
+			if(@nesting > 1000) {
+				Fail("the template runs more than 1,000 levels deep");
+				@nesting -= 1;
+				return TemplateValue->NewNone();
+			};
+			value := Value(node);
+			@nesting -= 1;
+			return value;
+		}
+
+		method : Value(node : TemplateNode) ~ TemplateValue {
+			select(node->GetKind()) {
+				label TemplateNode->Kind->CONST {
+					return node->GetValue();
+				}
+
+				label TemplateNode->Kind->NAME {
+					name := node->GetText();
+					value := @scope->Find(name);
+					if(value <> Nil) {
+						return value;
+					};
+					if(name->Equals("range") | name->Equals("namespace") | name->Equals("raise_exception") |
+						name->Equals("strftime_now")) {
+						callable := TemplateValue->New(TemplateValue->Kind->FUNCTION);
+						callable->SetText(name);
+						return callable;
+					};
+					return TemplateValue->NewUndefined(name);
+				}
+
+				label TemplateNode->Kind->LIST
+				label TemplateNode->Kind->TUPLE {
+					items := Vector->New()<TemplateValue>;
+					list := node->GetList();
+					for(i := 0; i < list->Size() & <>@failed; i += 1;) {
+						items->AddBack(Eval(list->Get(i)));
+					};
+					if(@failed) {
+						return TemplateValue->NewNone();
+					};
+					return List(items, node->GetKind() = TemplateNode->Kind->LIST ? TemplateValue->Kind->LIST : TemplateValue->Kind->TUPLE);
+				}
+
+				label TemplateNode->Kind->DICT {
+					map := TemplateValue->NewMap();
+					list := node->GetList();
+					for(i := 0; i + 1 < list->Size() & <>@failed; i += 2;) {
+						key := Eval(list->Get(i));
+						value := Eval(list->Get(i + 1));
+						if(key->GetKind() = TemplateValue->Kind->TEXT) {
+							Charge(key->GetText()->Size());
+						};
+						if(<>@failed & <>map->PutKey(key, value)) {
+							type := TypeName(key);
+							return Fail("{$type} cannot be a key");
+						};
+					};
+					if(map->GetDepth() > 100) {
+						return Fail("dictionaries are nested more than 100 levels deep");
+					};
+					return map;
+				}
+
+				label TemplateNode->Kind->POSTFIX {
+					value := Eval(node->A());
+					steps := node->GetList();
+					for(i := 0; i < steps->Size() & <>@failed; i += 1;) {
+						value := Apply(steps->Get(i), value);
+					};
+					return value;
+				}
+
+				label TemplateNode->Kind->NOT {
+					value := Eval(node->A());
+					return TemplateValue->NewBool(<>Truth(value));
+				}
+
+				label TemplateNode->Kind->NEGATE
+				label TemplateNode->Kind->PLUS {
+					value := Eval(node->A());
+					if(@failed | Undefined(value)) {
+						return TemplateValue->NewNone();
+					};
+					negate := node->GetKind() = TemplateNode->Kind->NEGATE;
+					if(value->GetKind() = TemplateValue->Kind->FLOAT) {
+						# -0.0 keeps its sign, as in Python
+						return negate ? TemplateValue->NewFloat(value->GetFloat() * -1.0) : value;
+					};
+					if(IsNumber(value)) {
+						return TemplateValue->NewInt(negate ? 0 - value->GetInt() : value->GetInt());
+					};
+					type := TypeName(value);
+					return Fail("{$type} has no sign");
+				}
+
+				label TemplateNode->Kind->MATH {
+					list := node->GetList();
+					value := Eval(list->Get(0));
+					for(i := 1; i < list->Size() & <>@failed; i += 1;) {
+						right := Eval(list->Get(i));
+						if(<>@failed) {
+							value := Arithmetic(node->GetNames()->Get(i - 1), value, right);
+						};
+					};
+					return value;
+				}
+
+				label TemplateNode->Kind->CONCAT {
+					list := node->GetList();
+					text := String->New();
+					for(i := 0; i < list->Size() & <>@failed; i += 1;) {
+						value := Eval(list->Get(i));
+						if(<>@failed) {
+							part := Str(value);
+							if(part = Nil | <>Fits(text->Size() + part->Size())) {
+								return TemplateValue->NewNone();
+							};
+							text->Append(part);
+						};
+					};
+					return Text(text);
+				}
+
+				label TemplateNode->Kind->COMPARE {
+					list := node->GetList();
+					left := Eval(list->Get(0));
+					for(i := 1; i < list->Size() & <>@failed; i += 1;) {
+						right := Eval(list->Get(i));
+						if(@failed) {
+							return TemplateValue->NewNone();
+						};
+						operator := node->GetNames()->Get(i - 1);
+						holds := false;
+						if(operator->Equals("==")) {
+							holds := Equal(left, right);
+						}
+						else if(operator->Equals("!=")) {
+							holds := <>Equal(left, right);
+						}
+						else if(operator->Equals("in")) {
+							holds := Contains(right, left);
+						}
+						else if(operator->Equals("not in")) {
+							holds := <>Contains(right, left);
+						}
+						else {
+							order := Order(left, right);
+							if(operator->Equals("<")) {
+								holds := order < 0;
+							}
+							else if(operator->Equals("<=")) {
+								holds := order <= 0;
+							}
+							else if(operator->Equals(">")) {
+								holds := order > 0;
+							}
+							else {
+								holds := order >= 0;
+							};
+						};
+						if(<>holds) {
+							return TemplateValue->NewBool(false);
+						};
+						left := right;
+					};
+					return TemplateValue->NewBool(true);
+				}
+
+				label TemplateNode->Kind->AND
+				label TemplateNode->Kind->OR {
+					is_and := node->GetKind() = TemplateNode->Kind->AND;
+					list := node->GetList();
+					value := Eval(list->Get(0));
+					for(i := 1; i < list->Size() & <>@failed; i += 1;) {
+						truth := Truth(value);
+						if(is_and & <>truth) {
+							return value;
+						};
+						if(<>is_and & truth) {
+							return value;
+						};
+						value := Eval(list->Get(i));
+					};
+					return value;
+				}
+
+				label TemplateNode->Kind->CONDITION {
+					condition := Eval(node->A());
+					if(@failed) {
+						return TemplateValue->NewNone();
+					};
+					if(Truth(condition)) {
+						return Eval(node->B());
+					};
+					if(node->C() <> Nil) {
+						return Eval(node->C());
+					};
+					return TemplateValue->NewUndefined(Nil);
+				}
+
+				other {
+					return Fail("this expression is not run");
+				}
+			};
+			return Fail("this expression is not run");
+		}
+
+		# one operation of a chain: .name, [key], a slice, a call, a filter or a test
+		method : Apply(step : TemplateNode, value : TemplateValue) ~ TemplateValue {
+			if(<>Step(1)) {
+				return value;
+			};
+			@line := step->GetLine();
+			select(step->GetKind()) {
+				label TemplateNode->Kind->ATTRIBUTE {
+					return Attribute(value, step->GetText());
+				}
+				label TemplateNode->Kind->ITEM {
+					key := Eval(step->A());
+					if(@failed) {
+						return key;
+					};
+					return Item(value, key);
+				}
+				label TemplateNode->Kind->SLICE {
+					return Slice(step, value);
+				}
+				label TemplateNode->Kind->CALL {
+					return Call(step, value);
+				}
+				label TemplateNode->Kind->FILTER {
+					return Filter(step, value);
+				}
+				label TemplateNode->Kind->TEST {
+					result := Test(step, value);
+					if(step->GetFlag()) {
+						result := <>result;
+					};
+					return TemplateValue->NewBool(result);
+				}
+				other {
+					return Fail("this operation is not run");
+				}
+			};
+			return value;
+		}
+
+		method : Method(target : TemplateValue, name : String) ~ TemplateValue {
+			value := TemplateValue->New(TemplateValue->Kind->METHOD);
+			value->SetText(name);
+			value->SetTarget(target);
+			return value;
+		}
+
+		function : private : Among(name : String, names : String[]) ~ Bool {
+			each(i : names) {
+				if(names[i]->Equals(name)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		function : private : IsMapMethod(name : String) ~ Bool {
+			return Among(name, ["get", "items", "keys", "values", "copy", "pop", "popitem", "setdefault", "update", "clear", "fromkeys"]);
+		}
+
+		method : Attribute(value : TemplateValue, name : String) ~ TemplateValue {
+			if(Undefined(value)) {
+				return TemplateValue->NewNone();
+			};
+			select(value->GetKind()) {
+				label TemplateValue->Kind->MAP {
+					if(IsMapMethod(name)) {
+						return Method(value, name);
+					};
+					member := value->Get(name);
+					if(member <> Nil) {
+						return member;
+					};
+				}
+				label TemplateValue->Kind->NAMESPACE {
+					member := value->Get(name);
+					if(member <> Nil) {
+						return member;
+					};
+				}
+				label TemplateValue->Kind->TEXT {
+					if(Among(name, ["strip", "lstrip", "rstrip", "split", "startswith", "endswith", "upper", "lower", "replace",
+						"title", "capitalize", "count", "find", "format", "join", "splitlines", "index", "isdigit"])) {
+						return Method(value, name);
+					};
+				}
+				label TemplateValue->Kind->LIST
+				label TemplateValue->Kind->TUPLE {
+					if(Among(name, ["append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse", "sort"])) {
+						return Method(value, name);
+					};
+				}
+				label TemplateValue->Kind->LOOP {
+					return LoopAttribute(value, name);
+				}
+				other {
+				}
+			};
+			return TemplateValue->NewUndefined(name);
+		}
+
+		method : LoopAttribute(loop : TemplateValue, name : String) ~ TemplateValue {
+			index := loop->GetInt();
+			items := loop->GetItems();
+			size := items->Size();
+			if(name->Equals("index")) {
+				return TemplateValue->NewInt(index + 1);
+			};
+			if(name->Equals("index0")) {
+				return TemplateValue->NewInt(index);
+			};
+			if(name->Equals("first")) {
+				return TemplateValue->NewBool(index = 0);
+			};
+			if(name->Equals("last")) {
+				return TemplateValue->NewBool(index = size - 1);
+			};
+			if(name->Equals("length")) {
+				return TemplateValue->NewInt(size);
+			};
+			if(name->Equals("revindex")) {
+				return TemplateValue->NewInt(size - index);
+			};
+			if(name->Equals("revindex0")) {
+				return TemplateValue->NewInt(size - index - 1);
+			};
+			if(name->Equals("previtem")) {
+				return index > 0 ? items->Get(index - 1) : TemplateValue->NewUndefined("loop.previtem");
+			};
+			if(name->Equals("nextitem")) {
+				return index + 1 < size ? items->Get(index + 1) : TemplateValue->NewUndefined("loop.nextitem");
+			};
+			if(name->Equals("cycle")) {
+				return Method(loop, name);
+			};
+			if(name->Equals("depth") | name->Equals("depth0") | name->Equals("changed")) {
+				return Fail("loop.{$name} is not run");
+			};
+			return TemplateValue->NewUndefined(name);
+		}
+
+		method : Item(value : TemplateValue, key : TemplateValue) ~ TemplateValue {
+			if(Undefined(value)) {
+				return TemplateValue->NewNone();
+			};
+			kind := value->GetKind();
+			number := key->GetKind() = TemplateValue->Kind->INTEGER | key->GetKind() = TemplateValue->Kind->BOOL;
+			if(kind = TemplateValue->Kind->MAP) {
+				member := Member(value, key);
+				if(member <> Nil) {
+					return member;
+				};
+			}
+			else if((kind = TemplateValue->Kind->LIST | kind = TemplateValue->Kind->TUPLE) & number) {
+				items := value->GetItems();
+				at := key->GetInt();
+				if(at < 0) {
+					at += items->Size();
+				};
+				if(at >= 0 & at < items->Size()) {
+					return items->Get(at);
+				};
+				return TemplateValue->NewUndefined(Nil);
+			}
+			else if(kind = TemplateValue->Kind->TEXT & number) {
+				points := TextUnicode->Points(value->GetText());
+				Charge(points->Size());
+				at := key->GetInt();
+				if(at < 0) {
+					at += points->Size();
+				};
+				if(at >= 0 & at < points->Size()) {
+					one := String->New();
+					one->Append(points[at]->As(Char));
+					result := Text(one);
+					result->SetMarkup(value->IsMarkup());
+					return result;
+				};
+				return TemplateValue->NewUndefined(Nil);
+			};
+
+			if(key->GetKind() = TemplateValue->Kind->TEXT) {
+				return Attribute(value, key->GetText());
+			};
+			return TemplateValue->NewUndefined(Nil);
+		}
+
+		# a slice bound: an integer, or default for None or nothing
+		method : Bound(node : TemplateNode, fallback : Int) ~ Int {
+			if(node = Nil) {
+				return fallback;
+			};
+			value := Eval(node);
+			if(@failed | value->GetKind() = TemplateValue->Kind->NONE) {
+				return fallback;
+			};
+			if(value->GetKind() <> TemplateValue->Kind->INTEGER & value->GetKind() <> TemplateValue->Kind->BOOL) {
+				type := TypeName(value);
+				Fail("a slice's bound is {$type}, not an integer");
+				return fallback;
+			};
+			return value->GetInt();
+		}
+
+		method : Slice(step : TemplateNode, value : TemplateValue) ~ TemplateValue {
+			if(Undefined(value)) {
+				return TemplateValue->NewNone();
+			};
+			kind := value->GetKind();
+			none := -4611686018427387903;
+			start := Bound(step->A(), none);
+			stop := Bound(step->B(), none);
+			stride := Bound(step->C(), 1);
+			if(@failed) {
+				return TemplateValue->NewNone();
+			};
+			if(stride = 0) {
+				return Fail("a slice's step cannot be zero");
+			};
+			points : Int[];
+			items : Vector<TemplateValue>;
+			size := 0;
+			if(kind = TemplateValue->Kind->TEXT) {
+				points := TextUnicode->Points(value->GetText());
+				size := points->Size();
+				Charge(size);
+			}
+			else if(kind = TemplateValue->Kind->LIST | kind = TemplateValue->Kind->TUPLE) {
+				items := value->GetItems();
+				size := items->Size();
+			}
+			else {
+				type := TypeName(value);
+				return Fail("{$type} cannot be sliced");
+			};
+
+			# Python's slice.indices
+			lower := stride < 0 ? -1 : 0;
+			upper := stride < 0 ? size - 1 : size;
+			if(start = none) {
+				start := stride < 0 ? upper : lower;
+			}
+			else if(start < 0) {
+				start += size;
+				if(start < lower) {
+					start := lower;
+				};
+			}
+			else if(start > upper) {
+				start := upper;
+			};
+			if(stop = none) {
+				stop := stride < 0 ? lower : upper;
+			}
+			else if(stop < 0) {
+				stop += size;
+				if(stop < lower) {
+					stop := lower;
+				};
+			}
+			else if(stop > upper) {
+				stop := upper;
+			};
+			count := 0;
+			if(stride > 0 & stop > start) {
+				count := stride > size ? 1 : (stop - start - 1) / stride + 1;
+			}
+			else if(stride < 0 & start > stop) {
+				count := stride < 0 - size ? 1 : (start - stop - 1) / (0 - stride) + 1;
+			};
+
+			if(kind = TemplateValue->Kind->TEXT) {
+				text := String->New();
+				for(i := 0; i < count; i += 1;) {
+					text->Append(points[start + i * stride]->As(Char));
+				};
+				result := Text(text);
+				result->SetMarkup(value->IsMarkup());
+				return result;
+			};
+			taken := Vector->New()<TemplateValue>;
+			for(i := 0; i < count; i += 1;) {
+				taken->AddBack(items->Get(start + i * stride));
+			};
+			return List(taken, kind);
+		}
+
+		# Python's + - * / // %
+		method : Arithmetic(operator : String, a : TemplateValue, b : TemplateValue) ~ TemplateValue {
+			if(Undefined(a) | Undefined(b)) {
+				return TemplateValue->NewNone();
+			};
+			left := a->GetKind();
+			right := b->GetKind();
+			if(operator->Equals("+")) {
+				if(left = TemplateValue->Kind->TEXT & right = TemplateValue->Kind->TEXT) {
+					return Join(a, b);
+				};
+				if(left = right & (left = TemplateValue->Kind->LIST | left = TemplateValue->Kind->TUPLE)) {
+					if(<>Fits(a->GetItems()->Size() + b->GetItems()->Size())) {
+						return TemplateValue->NewNone();
+					};
+					items := Vector->New()<TemplateValue>;
+					first := a->GetItems();
+					each(item in first) {
+						items->AddBack(item);
+					};
+					second := b->GetItems();
+					each(item in second) {
+						items->AddBack(item);
+					};
+					return List(items, left);
+				};
+			};
+			if(operator->Equals("*")) {
+				if(IsNumber(b) & right <> TemplateValue->Kind->FLOAT) {
+					if(left = TemplateValue->Kind->TEXT | left = TemplateValue->Kind->LIST | left = TemplateValue->Kind->TUPLE) {
+						return Repeat(a, b->GetInt());
+					};
+				};
+				if(IsNumber(a) & left <> TemplateValue->Kind->FLOAT) {
+					if(right = TemplateValue->Kind->TEXT | right = TemplateValue->Kind->LIST | right = TemplateValue->Kind->TUPLE) {
+						return Repeat(b, a->GetInt());
+					};
+				};
+			};
+			if(<>IsNumber(a) | <>IsNumber(b)) {
+				x := TypeName(a);
+				y := TypeName(b);
+				return Fail("'{$operator}' cannot combine {$x} and {$y}");
+			};
+
+			real := left = TemplateValue->Kind->FLOAT | right = TemplateValue->Kind->FLOAT;
+			i := a->GetInt();
+			j := b->GetInt();
+			x := Real(a);
+			y := Real(b);
+			if(operator->Equals("+")) {
+				if(real) {
+					return TemplateValue->NewFloat(x + y);
+				};
+				sum := i + j;
+				if((i >= 0 & j >= 0 & sum < 0) | (i < 0 & j < 0 & sum >= 0)) {
+					return Fail("an integer is too large");
+				};
+				return TemplateValue->NewInt(sum);
+			};
+			if(operator->Equals("-")) {
+				if(real) {
+					return TemplateValue->NewFloat(x - y);
+				};
+				difference := i - j;
+				if((i >= 0 & j < 0 & difference < 0) | (i < 0 & j > 0 & difference >= 0)) {
+					return Fail("an integer is too large");
+				};
+				return TemplateValue->NewInt(difference);
+			};
+			if(operator->Equals("*")) {
+				if(real) {
+					return TemplateValue->NewFloat(x * y);
+				};
+				if(i <> 0 & j <> 0) {
+					bound := 3037000499;
+					if((i > bound | i < 0 - bound | j > bound | j < 0 - bound)) {
+						estimate := x * y;
+						if(estimate > 9.2e18 | estimate < -9.2e18) {
+							return Fail("an integer is too large");
+						};
+					};
+				};
+				return TemplateValue->NewInt(i * j);
+			};
+			if(y = 0.0) {
+				return Fail("division by zero");
+			};
+			if(operator->Equals("/")) {
+				return TemplateValue->NewFloat(x / y);
+			};
+			if(real) {
+				quotient := (x / y)->Floor();
+				if(operator->Equals("//")) {
+					return TemplateValue->NewFloat(quotient);
+				};
+				rest := x->Mod(y);
+				if(rest <> 0.0 & ((rest < 0.0) <> (y < 0.0))) {
+					rest += y;
+				};
+				return TemplateValue->NewFloat(rest);
+			};
+			if(j = -1) {
+				if(operator->Equals("%")) {
+					return TemplateValue->NewInt(0);
+				};
+				return TemplateValue->NewInt(0 - i);
+			};
+			quotient := i / j;
+			rest := i % j;
+			# Python rounds toward negative infinity
+			if(rest <> 0 & ((rest < 0) <> (j < 0))) {
+				quotient -= 1;
+				rest += j;
+			};
+			return TemplateValue->NewInt(operator->Equals("//") ? quotient : rest);
+		}
+
+		method : Join(a : TemplateValue, b : TemplateValue) ~ TemplateValue {
+			first := a->GetText();
+			second := b->GetText();
+			markup := a->IsMarkup() | b->IsMarkup();
+			if(markup) {
+				# a safe string escapes what is added to it
+				if(<>a->IsMarkup()) {
+					first := TemplateString->Escape(first);
+				};
+				if(<>b->IsMarkup()) {
+					second := TemplateString->Escape(second);
+				};
+			};
+			if(<>Fits(first->Size() + second->Size())) {
+				return TemplateValue->NewNone();
+			};
+			text := String->New(first->Size() + second->Size() + 1);
+			text->Append(first);
+			text->Append(second);
+			result := Text(text);
+			result->SetMarkup(markup);
+			return result;
+		}
+
+		method : Repeat(value : TemplateValue, count : Int) ~ TemplateValue {
+			if(count < 0) {
+				count := 0;
+			};
+			if(value->GetKind() = TemplateValue->Kind->TEXT) {
+				part := value->GetText();
+				if(part->Size() > 0 & count > 8000000 / part->Size()) {
+					Fits(8000001);
+					return TemplateValue->NewNone();
+				};
+				text := String->New();
+				if(part->Size() > 0) {
+					for(i := 0; i < count; i += 1;) {
+						text->Append(part);
+					};
+				};
+				result := Text(text);
+				result->SetMarkup(value->IsMarkup());
+				return result;
+			};
+			source := value->GetItems();
+			if(source->Size() > 0 & count > 100000 / source->Size()) {
+				Room(100001);
+				return TemplateValue->NewNone();
+			};
+			items := Vector->New()<TemplateValue>;
+			if(source->Size() > 0) {
+				for(i := 0; i < count & <>@failed; i += 1;) {
+					each(item in source) {
+						items->AddBack(item);
+					};
+					Charge(source->Size());
+				};
+			};
+			return List(items, value->GetKind());
+		}
+
+		# ------------------------------------------------------------------------------------
+		# calls
+		# ------------------------------------------------------------------------------------
+		method : Arguments(node : TemplateNode, keywords : Vector<TemplateValue>) ~ Vector<TemplateValue> {
+			values := Vector->New()<TemplateValue>;
+			list := node->GetList();
+			for(i := 0; i < list->Size() & <>@failed; i += 1;) {
+				values->AddBack(Eval(list->Get(i)));
+			};
+			named := node->GetKeywords();
+			for(i := 0; i < named->Size() & <>@failed; i += 1;) {
+				keywords->AddBack(Eval(named->Get(i)));
+			};
+			return values;
+		}
+
+		# the argument at position, or named name, or Nil
+		function : private : Argument(node : TemplateNode, values : Vector<TemplateValue>, keywords : Vector<TemplateValue>,
+			position : Int, name : String) ~ TemplateValue {
+			if(position < values->Size()) {
+				return values->Get(position);
+			};
+			names := node->GetNames();
+			each(i : names) {
+				if(names->Get(i)->Equals(name) & i < keywords->Size()) {
+					return keywords->Get(i);
+				};
+			};
+			return Nil;
+		}
+
+		# refuses arguments past the parameters named, and names that are not one of them
+		method : Takes(node : TemplateNode, what : String, parameters : String[]) ~ Bool {
+			given := node->GetList()->Size();
+			if(given > parameters->Size()) {
+				Fail("{$what} takes at most {$parameters->Size()} arguments");
+				return false;
+			};
+			names := node->GetNames();
+			each(name in names) {
+				at := -1;
+				each(i : parameters) {
+					if(parameters[i]->Equals(name)) {
+						at := i;
+					};
+				};
+				if(at < 0 | at < given) {
+					Fail("{$what} does not take the argument '{$name}'");
+					return false;
+				};
+			};
+			return true;
+		}
+
+		method : Call(node : TemplateNode, callee : TemplateValue) ~ TemplateValue {
+			if(Undefined(callee)) {
+				return TemplateValue->NewNone();
+			};
+			kind := callee->GetKind();
+			if(kind = TemplateValue->Kind->MACRO) {
+				return Macro(node, callee);
+			};
+			if(kind = TemplateValue->Kind->FUNCTION) {
+				return Global(node, callee->GetText());
+			};
+			if(kind = TemplateValue->Kind->METHOD) {
+				return Invoke(node, callee->GetTarget(), callee->GetText());
+			};
+			type := TypeName(callee);
+			return Fail("{$type} cannot be called");
+		}
+
+		method : Macro(node : TemplateNode, macro : TemplateValue) ~ TemplateValue {
+			keywords := Vector->New()<TemplateValue>;
+			values := Arguments(node, keywords);
+			if(@failed) {
+				return TemplateValue->NewNone();
+			};
+
+			definition := macro->GetNode();
+			parameters := definition->GetNames();
+			defaults := definition->GetList();
+			name := definition->GetText();
+			if(values->Size() > parameters->Size()) {
+				count := parameters->Size();
+				return Fail("the macro '{$name}' takes at most {$count} arguments");
+			};
+			names := node->GetNames();
+			each(keyword in names) {
+				at := -1;
+				each(i : parameters) {
+					if(parameters->Get(i)->Equals(keyword)) {
+						at := i;
+					};
+				};
+				if(at < 0 | at < values->Size()) {
+					return Fail("the macro '{$name}' does not take the argument '{$keyword}'");
+				};
+			};
+
+			if(@macros >= 20) {
+				return Fail("macros call more than 20 deep, the recursion limit");
+			};
+			@macros += 1;
+
+			scope := TemplateScope->New(macro->GetScope());
+			first_default := parameters->Size() - defaults->Size();
+			outer := @scope;
+			for(i := 0; i < parameters->Size() & <>@failed; i += 1;) {
+				value := Argument(node, values, keywords, i, parameters->Get(i));
+				if(value = Nil) {
+					if(i >= first_default) {
+						@scope := scope;
+						value := Eval(defaults->Get(i - first_default));
+						@scope := outer;
+					}
+					else {
+						value := TemplateValue->NewUndefined(parameters->Get(i));
+					};
+				};
+				scope->Set(parameters->Get(i), value);
+			};
+			result := TemplateValue->NewText("");
+			if(<>@failed) {
+				line := @line;
+				result := TemplateValue->NewText(Capture(definition->A(), scope));
+				@line := line;
+			};
+			@macros -= 1;
+			return result;
+		}
+
+		method : Global(node : TemplateNode, name : String) ~ TemplateValue {
+			keywords := Vector->New()<TemplateValue>;
+			values := Arguments(node, keywords);
+			if(@failed) {
+				return TemplateValue->NewNone();
+			};
+
+			if(name->Equals("namespace")) {
+				space := TemplateValue->New(TemplateValue->Kind->NAMESPACE);
+				space->InitMap();
+				if(values->Size() > 1) {
+					return Fail("namespace takes at most one dictionary and keyword arguments");
+				};
+				if(values->Size() = 1) {
+					map := values->Get(0);
+					if(<>map->IsMap()) {
+						type := TypeName(map);
+						return Fail("namespace takes a dictionary, not {$type}");
+					};
+					keys := map->GetKeys();
+					Charge(keys->Size() * 32);
+					each(i : keys) {
+						key := keys->Get(i);
+						if(key->GetKind() <> TemplateValue->Kind->TEXT | key->GetText()->StartsWith("_")) {
+							return Fail("a namespace's attributes are names, none starting with '_'");
+						};
+						space->PutKey(key, map->GetItems()->Get(i));
+					};
+				};
+				names := node->GetNames();
+				each(i : names) {
+					space->Put(names->Get(i), keywords->Get(i));
+				};
+				return space;
+			};
+
+			if(node->GetNames()->Size() > 0) {
+				return Fail("{$name} takes no keyword arguments");
+			};
+			if(name->Equals("range")) {
+				return Range(values);
+			};
+			if(name->Equals("raise_exception")) {
+				if(values->Size() <> 1) {
+					return Fail("raise_exception takes one message");
+				};
+				message := Str(values->Get(0));
+				if(message = Nil) {
+					return TemplateValue->NewNone();
+				};
+				return Fail("raise_exception: {$message}");
+			};
+			if(values->Size() <> 1 | values->Get(0)->GetKind() <> TemplateValue->Kind->TEXT) {
+				return Fail("strftime_now takes one format string");
+			};
+			return Time(values->Get(0)->GetText());
+		}
+
+		method : Range(values : Vector<TemplateValue>) ~ TemplateValue {
+			if(values->Size() < 1 | values->Size() > 3) {
+				return Fail("range takes one to three integers");
+			};
+			each(value in values) {
+				if(value->GetKind() <> TemplateValue->Kind->INTEGER & value->GetKind() <> TemplateValue->Kind->BOOL) {
+					type := TypeName(value);
+					return Fail("range takes integers, not {$type}");
+				};
+				if(value->GetInt() > 1000000000000000 | value->GetInt() < -1000000000000000) {
+					return Fail("range's arguments are too large");
+				};
+			};
+			start := 0;
+			stop := values->Get(0)->GetInt();
+			stride := 1;
+			if(values->Size() > 1) {
+				start := stop;
+				stop := values->Get(1)->GetInt();
+			};
+			if(values->Size() = 3) {
+				stride := values->Get(2)->GetInt();
+			};
+			if(stride = 0) {
+				return Fail("range's step cannot be zero");
+			};
+			count := 0;
+			if(stride > 0 & stop > start) {
+				count := (stop - start - 1) / stride + 1;
+			}
+			else if(stride < 0 & start > stop) {
+				count := (start - stop - 1) / (0 - stride) + 1;
+			};
+			if(count > 100000) {
+				return Fail("range would have more than 100,000 items, the range limit");
+			};
+			items := Vector->New()<TemplateValue>;
+			for(i := 0; i < count; i += 1;) {
+				items->AddBack(TemplateValue->NewInt(start + i * stride));
+			};
+			return List(items, TemplateValue->Kind->LIST);
+		}
+
+		# strftime_now, for the directives whose result is the same on every system
+		method : Time(format : String) ~ TemplateValue {
+			year := @year;
+			month := @month;
+			day := @day;
+			hours := 0;
+			minutes := 0;
+			seconds := 0;
+			if(year = 0) {
+				now := System.Time.Date->New();
+				year := now->GetYear();
+				month := now->GetMonth();
+				day := now->GetDay();
+				hours := now->GetHours();
+				minutes := now->GetMinutes();
+				seconds := now->GetSeconds();
+			};
+			if(month < 1 | month > 12 | day < 1 | day > 31 | year < 1 | year > 9999) {
+				return Fail("the date for strftime_now is not a date");
+			};
+			months := ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+				"October", "November", "December"];
+			days := ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+			# Sakamoto's day of the week, 0 for Sunday
+			offsets := [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+			y := month < 3 ? year - 1 : year;
+			weekday := (y + y / 4 - y / 100 + y / 400 + offsets[month - 1] + day) % 7;
+			before := [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+			leap := (year % 4 = 0 & year % 100 <> 0) | year % 400 = 0;
+			day_of_year := before[month - 1] + day + (month > 2 & leap ? 1 : 0);
+
+			if(<>Fits(format->Size())) {
+				return TemplateValue->NewNone();
+			};
+			out := String->New();
+			size := format->Size();
+			i := 0;
+			while(i < size & <>@failed) {
+				c := format->Get(i);
+				if(c <> '%' | i + 1 >= size) {
+					out->Append(c);
+					i += 1;
+				}
+				else {
+					directive := format->Get(i + 1);
+					if(directive = 'd') {
+						TemplateString->Padded(out, day, 2);
+					}
+					else if(directive = 'm') {
+						TemplateString->Padded(out, month, 2);
+					}
+					else if(directive = 'Y') {
+						TemplateString->Padded(out, year, 4);
+					}
+					else if(directive = 'y') {
+						TemplateString->Padded(out, year % 100, 2);
+					}
+					else if(directive = 'B') {
+						out->Append(months[month - 1]);
+					}
+					else if(directive = 'b') {
+						out->Append(months[month - 1]->SubString(3));
+					}
+					else if(directive = 'A') {
+						out->Append(days[weekday]);
+					}
+					else if(directive = 'a') {
+						out->Append(days[weekday]->SubString(3));
+					}
+					else if(directive = 'H') {
+						TemplateString->Padded(out, hours, 2);
+					}
+					else if(directive = 'M') {
+						TemplateString->Padded(out, minutes, 2);
+					}
+					else if(directive = 'S') {
+						TemplateString->Padded(out, seconds, 2);
+					}
+					else if(directive = 'j') {
+						TemplateString->Padded(out, day_of_year, 3);
+					}
+					else if(directive = '%') {
+						out->Append('%');
+					}
+					else {
+						return Fail("strftime_now does not run that directive; it runs %d %m %Y %y %B %b %A %a %H %M %S %j and %%");
+					};
+					i += 2;
+				};
+				Step(1);
+				if(out->Size() > 8000000) {
+					Fits(out->Size());
+				};
+			};
+			return Text(out);
+		}
+
+		# a method that changes nothing
+		method : Invoke(node : TemplateNode, target : TemplateValue, name : String) ~ TemplateValue {
+			keywords := Vector->New()<TemplateValue>;
+			values := Arguments(node, keywords);
+			if(@failed) {
+				return TemplateValue->NewNone();
+			};
+			kind := target->GetKind();
+
+			if(kind = TemplateValue->Kind->LOOP & name->Equals("cycle")) {
+				if(values->Size() = 0 | node->GetNames()->Size() > 0) {
+					return Fail("loop.cycle takes one or more values");
+				};
+				return values->Get(target->GetInt() % values->Size());
+			};
+			if(kind = TemplateValue->Kind->MAP) {
+				if(name->Equals("get")) {
+					if(node->GetNames()->Size() > 0 | values->Size() < 1 | values->Size() > 2) {
+						return Fail("get takes a key and a default");
+					};
+					if(TemplateValue->Key(values->Get(0)) = Nil) {
+						return Fail("get's key cannot be a key");
+					};
+					member := Member(target, values->Get(0));
+					if(member <> Nil) {
+						return member;
+					};
+					return values->Size() = 2 ? values->Get(1) : TemplateValue->NewNone();
+				};
+				if(name->Equals("items") | name->Equals("keys") | name->Equals("values")) {
+					if(<>Takes(node, name, String->New[0])) {
+						return TemplateValue->NewNone();
+					};
+					keys := target->GetKeys();
+					if(<>Charge(keys->Size() * 8)) {
+						return TemplateValue->NewNone();
+					};
+					out := Vector->New()<TemplateValue>;
+					each(i : keys) {
+						if(name->Equals("keys")) {
+							out->AddBack(keys->Get(i));
+						}
+						else if(name->Equals("values")) {
+							out->AddBack(target->GetItems()->Get(i));
+						}
+						else {
+							pair := Vector->New()<TemplateValue>;
+							pair->AddBack(keys->Get(i));
+							pair->AddBack(target->GetItems()->Get(i));
+							out->AddBack(List(pair, TemplateValue->Kind->TUPLE));
+						};
+					};
+					return List(out, TemplateValue->Kind->VIEW);
+				};
+			};
+			if(kind = TemplateValue->Kind->TEXT) {
+				return StringMethod(node, target, name, values, keywords);
+			};
+			type := TypeName(target);
+			return Fail("the method '{$name}' of {$type} is not run");
+		}
+
+		# a string argument, or Nil with a failure
+		method : TextArgument(value : TemplateValue, what : String) ~ String {
+			if(value->GetKind() <> TemplateValue->Kind->TEXT) {
+				type := TypeName(value);
+				Fail("{$what} takes a string, not {$type}");
+				return Nil;
+			};
+			return value->GetText();
+		}
+
+		method : StringMethod(node : TemplateNode, target : TemplateValue, name : String, values : Vector<TemplateValue>,
+			keywords : Vector<TemplateValue>) ~ TemplateValue {
+			text := target->GetText();
+			Charge(text->Size());
+			markup := target->IsMarkup();
+			if(name->Equals("strip") | name->Equals("lstrip") | name->Equals("rstrip")) {
+				if(<>Takes(node, name, ["chars"])) {
+					return TemplateValue->NewNone();
+				};
+				chars := Argument(node, values, keywords, 0, "chars");
+				result := Strip(text, chars, <>name->Equals("rstrip"), <>name->Equals("lstrip"));
+				result->SetMarkup(markup);
+				return result;
+			};
+			if(name->Equals("upper") | name->Equals("lower")) {
+				if(<>Takes(node, name, String->New[0])) {
+					return TemplateValue->NewNone();
+				};
+				result := Text(name->Equals("upper") ? TemplateString->Upper(text) : TemplateString->Lower(text));
+				result->SetMarkup(markup);
+				return result;
+			};
+			if(name->Equals("startswith") | name->Equals("endswith")) {
+				if(<>Takes(node, name, ["prefix"])) {
+					return TemplateValue->NewNone();
+				};
+				sought := Argument(node, values, keywords, 0, "prefix");
+				if(sought = Nil) {
+					return Fail("{$name} takes a string");
+				};
+				choices := Vector->New()<TemplateValue>;
+				if(sought->GetKind() = TemplateValue->Kind->TUPLE) {
+					choices := sought->GetItems();
+				}
+				else {
+					choices->AddBack(sought);
+				};
+				starts := name->Equals("startswith");
+				each(choice in choices) {
+					part := TextArgument(choice, name);
+					if(part = Nil | <>Charge(part->Size())) {
+						return TemplateValue->NewNone();
+					};
+					if(part->Size() <= text->Size()) {
+						at := starts ? 0 : text->Size() - part->Size();
+						if(TemplateString->At(text, part, at)) {
+							return TemplateValue->NewBool(true);
+						};
+					};
+				};
+				return TemplateValue->NewBool(false);
+			};
+			if(name->Equals("split")) {
+				if(<>Takes(node, name, ["sep", "maxsplit"])) {
+					return TemplateValue->NewNone();
+				};
+				return Split(text, Argument(node, values, keywords, 0, "sep"), Argument(node, values, keywords, 1, "maxsplit"), markup);
+			};
+			if(name->Equals("replace")) {
+				if(<>Takes(node, name, ["old", "new", "count"])) {
+					return TemplateValue->NewNone();
+				};
+				sought := Argument(node, values, keywords, 0, "old");
+				replacement := Argument(node, values, keywords, 1, "new");
+				count := Argument(node, values, keywords, 2, "count");
+				return ReplaceText(target, sought, replacement, count);
+			};
+			return Fail("the method '{$name}' of a string is not run");
+		}
+
+		method : Strip(text : String, chars : TemplateValue, left : Bool, right : Bool) ~ TemplateValue {
+			points := TextUnicode->Points(text);
+			set : Int[];
+			if(chars <> Nil & chars->GetKind() <> TemplateValue->Kind->NONE) {
+				these := TextArgument(chars, "strip");
+				if(these = Nil) {
+					return TemplateValue->NewNone();
+				};
+				set := TextUnicode->Points(these);
+				Charge(set->Size() * (points->Size() / 8 + 1));
+				if(@failed) {
+					return TemplateValue->NewNone();
+				};
+			};
+			start := 0;
+			stop := points->Size();
+			if(left) {
+				while(start < stop & Stripped(points[start], set)) {
+					start += 1;
+				};
+			};
+			if(right) {
+				while(stop > start & Stripped(points[stop - 1], set)) {
+					stop -= 1;
+				};
+			};
+			return Text(TextUnicode->Text(TextUnicode->Slice(points, start, stop)));
+		}
+
+		method : Stripped(cp : Int, set : Int[]) ~ Bool {
+			if(set = Nil) {
+				return TemplateText->IsSpace(cp);
+			};
+			Step(set->Size() / 32);
+			each(i : set) {
+				if(set[i] = cp) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		method : Split(text : String, separator : TemplateValue, limit : TemplateValue, markup : Bool) ~ TemplateValue {
+			maximum := -1;
+			if(limit <> Nil) {
+				if(limit->GetKind() <> TemplateValue->Kind->INTEGER) {
+					return Fail("split's maxsplit is not an integer");
+				};
+				maximum := limit->GetInt();
+			};
+			parts := Vector->New()<TemplateValue>;
+			size := text->Size();
+			if(separator = Nil | separator->GetKind() = TemplateValue->Kind->NONE) {
+				# runs of white space, none at the ends
+				i := 0;
+				while(<>@failed) {
+					while(i < size & TemplateText->IsSpace(text->Get(i)->As(Int))) {
+						i += 1;
+					};
+					if(i >= size) {
+						break;
+					};
+					if(maximum >= 0 & parts->Size() >= maximum) {
+						AddPart(parts, text, i, size, markup);
+						break;
+					};
+					j := i;
+					while(j < size & <>TemplateText->IsSpace(text->Get(j)->As(Int))) {
+						j += 1;
+					};
+					AddPart(parts, text, i, j, markup);
+					i := j;
+				};
+			}
+			else {
+				sought := TextArgument(separator, "split");
+				if(sought = Nil) {
+					return TemplateValue->NewNone();
+				};
+				if(sought->Size() = 0) {
+					return Fail("split's separator is empty");
+				};
+				start := 0;
+				while(<>@failed & (maximum < 0 | parts->Size() < maximum)) {
+					at := TemplateString->Find(text, sought, start);
+					if(at < 0) {
+						break;
+					};
+					AddPart(parts, text, start, at, markup);
+					start := at + sought->Size();
+				};
+				AddPart(parts, text, start, size, markup);
+			};
+			return List(parts, TemplateValue->Kind->LIST);
+		}
+
+		method : AddPart(parts : Vector<TemplateValue>, text : String, start : Int, stop : Int, markup : Bool) ~ Nil {
+			part := Text(TextUnicode->Part(text, start, stop));
+			part->SetMarkup(markup);
+			parts->AddBack(part);
+			Room(parts->Size());
+		}
+
+		# str.replace(old, new, count)
+		method : ReplaceText(target : TemplateValue, sought : TemplateValue, replacement : TemplateValue, limit : TemplateValue) ~ TemplateValue {
+			if(sought = Nil | replacement = Nil) {
+				return Fail("replace takes the text to replace and what to put there");
+			};
+			old_text := Str(sought);
+			new_text := Str(replacement);
+			text := Str(target);
+			if(old_text = Nil | new_text = Nil | text = Nil) {
+				return TemplateValue->NewNone();
+			};
+			markup := target->IsMarkup();
+			if(markup) {
+				if(<>sought->IsMarkup()) {
+					old_text := TemplateString->Escape(old_text);
+				};
+				if(<>replacement->IsMarkup()) {
+					new_text := TemplateString->Escape(new_text);
+				};
+			};
+			maximum := -1;
+			if(limit <> Nil & limit->GetKind() <> TemplateValue->Kind->NONE) {
+				if(limit->GetKind() <> TemplateValue->Kind->INTEGER) {
+					return Fail("replace's count is not an integer");
+				};
+				maximum := limit->GetInt();
+			};
+			Charge(text->Size() + old_text->Size());
+
+			size := text->Size();
+			out := String->New();
+			count := 0;
+			start := 0;
+			if(old_text->Size() = 0) {
+				# the new text goes before each character and at the end
+				points := TextUnicode->Points(text);
+				i := 0;
+				while(<>@failed) {
+					if(maximum < 0 | count < maximum) {
+						out->Append(new_text);
+						count += 1;
+					};
+					if(i >= points->Size()) {
+						break;
+					};
+					out->Append(points[i]->As(Char));
+					i += 1;
+					Step(1);
+					if(out->Size() > 8000000) {
+						Fits(out->Size());
+					};
+				};
+			}
+			else {
+				while(<>@failed & (maximum < 0 | count < maximum)) {
+					at := TemplateString->Find(text, old_text, start);
+					if(at < 0) {
+						break;
+					};
+					for(i := start; i < at; i += 1;) {
+						out->Append(text->Get(i));
+					};
+					out->Append(new_text);
+					Charge(at - start + new_text->Size());
+					if(out->Size() > 8000000) {
+						Fits(out->Size());
+					};
+					start := at + old_text->Size();
+					count += 1;
+				};
+				for(i := start; i < size; i += 1;) {
+					out->Append(text->Get(i));
+				};
+			};
+			if(@failed) {
+				return TemplateValue->NewNone();
+			};
+			result := Text(out);
+			result->SetMarkup(markup);
+			return result;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# tests
+		# ------------------------------------------------------------------------------------
+		method : Test(node : TemplateNode, value : TemplateValue) ~ Bool {
+			keywords := Vector->New()<TemplateValue>;
+			values := Arguments(node, keywords);
+			if(@failed) {
+				return false;
+			};
+			if(keywords->Size() > 0) {
+				Fail("a test's arguments are not named");
+				return false;
+			};
+			return Check(node->GetText(), value, values);
+		}
+
+		method : Check(name : String, value : TemplateValue, values : Vector<TemplateValue>) ~ Bool {
+			kind := value->GetKind();
+			equality := name->Equals("equalto") | name->Equals("eq") | name->Equals("==");
+			wanted := equality ? 1 : 0;
+			if(values->Size() <> wanted) {
+				Fail("the test '{$name}' takes {$wanted} arguments");
+				return false;
+			};
+			if(equality) {
+				return Equal(value, values->Get(0));
+			};
+			if(name->Equals("defined")) {
+				return kind <> TemplateValue->Kind->UNDEFINED;
+			};
+			if(name->Equals("undefined")) {
+				return kind = TemplateValue->Kind->UNDEFINED;
+			};
+			if(name->Equals("none")) {
+				return kind = TemplateValue->Kind->NONE;
+			};
+			if(name->Equals("string")) {
+				return kind = TemplateValue->Kind->TEXT;
+			};
+			if(name->Equals("mapping")) {
+				return kind = TemplateValue->Kind->MAP;
+			};
+			if(name->Equals("sequence")) {
+				return kind = TemplateValue->Kind->TEXT | kind = TemplateValue->Kind->LIST | kind = TemplateValue->Kind->TUPLE |
+					kind = TemplateValue->Kind->MAP | kind = TemplateValue->Kind->UNDEFINED;
+			};
+			if(name->Equals("iterable")) {
+				return kind = TemplateValue->Kind->TEXT | kind = TemplateValue->Kind->LIST | kind = TemplateValue->Kind->TUPLE |
+					kind = TemplateValue->Kind->MAP | kind = TemplateValue->Kind->UNDEFINED | kind = TemplateValue->Kind->LAZY |
+					kind = TemplateValue->Kind->VIEW |
+					kind = TemplateValue->Kind->LOOP;
+			};
+			if(name->Equals("number")) {
+				return IsNumber(value);
+			};
+			if(name->Equals("integer")) {
+				return kind = TemplateValue->Kind->INTEGER;
+			};
+			if(name->Equals("float")) {
+				return kind = TemplateValue->Kind->FLOAT;
+			};
+			if(name->Equals("boolean")) {
+				return kind = TemplateValue->Kind->BOOL;
+			};
+			if(name->Equals("true")) {
+				return kind = TemplateValue->Kind->BOOL & value->GetInt() = 1;
+			};
+			if(name->Equals("false")) {
+				return kind = TemplateValue->Kind->BOOL & value->GetInt() = 0;
+			};
+			Fail("the test '{$name}' is not run");
+			return false;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# filters
+		# ------------------------------------------------------------------------------------
+		method : Filter(node : TemplateNode, value : TemplateValue) ~ TemplateValue {
+			keywords := Vector->New()<TemplateValue>;
+			values := Arguments(node, keywords);
+			if(@failed) {
+				return value;
+			};
+			return Filtered(node, node->GetText(), value, values, keywords);
+		}
+
+		method : Filtered(node : TemplateNode, name : String, value : TemplateValue, values : Vector<TemplateValue>,
+			keywords : Vector<TemplateValue>) ~ TemplateValue {
+			if(<>Step(1)) {
+				return value;
+			};
+			kind := value->GetKind();
+
+			if(name->Equals("tojson")) {
+				return ToJson(node, value, values, keywords);
+			};
+			if(name->Equals("trim")) {
+				if(<>Takes(node, name, ["chars"])) {
+					return value;
+				};
+				text := Str(value);
+				if(text = Nil) {
+					return value;
+				};
+				result := Strip(text, Argument(node, values, keywords, 0, "chars"), true, true);
+				result->SetMarkup(value->IsMarkup());
+				return result;
+			};
+			if(name->Equals("upper") | name->Equals("lower") | name->Equals("capitalize") | name->Equals("string") |
+				name->Equals("safe") | name->Equals("length") | name->Equals("count") | name->Equals("first") |
+				name->Equals("last") | name->Equals("list") | name->Equals("reverse") | name->Equals("items")) {
+				if(<>Takes(node, name, String->New[0])) {
+					return value;
+				};
+				if(name->Equals("upper") | name->Equals("lower") | name->Equals("capitalize")) {
+					text := Str(value);
+					if(text = Nil) {
+						return value;
+					};
+					Charge(text->Size());
+					changed := name->Equals("upper") ? TemplateString->Upper(text) :
+						(name->Equals("lower") ? TemplateString->Lower(text) : TemplateString->Capitalize(text));
+					result := Text(changed);
+					result->SetMarkup(value->IsMarkup());
+					return result;
+				};
+				if(name->Equals("string")) {
+					if(kind = TemplateValue->Kind->TEXT) {
+						return value;
+					};
+					text := Str(value);
+					return text = Nil ? value : Text(text);
+				};
+				if(name->Equals("safe")) {
+					text := Str(value);
+					if(text = Nil) {
+						return value;
+					};
+					result := TemplateValue->NewText(text);
+					result->SetMarkup(true);
+					return result;
+				};
+				if(name->Equals("length") | name->Equals("count")) {
+					return Length(value);
+				};
+				if(name->Equals("items")) {
+					return Items(value);
+				};
+				if(name->Equals("reverse")) {
+					return Reverse(value);
+				};
+				if(name->Equals("last") & kind = TemplateValue->Kind->LAZY) {
+					return Fail("last cannot read a generator; add |list before it");
+				};
+				if(kind = TemplateValue->Kind->TEXT & <>name->Equals("list")) {
+					if(value->GetText()->Size() = 0) {
+						return TemplateValue->NewUndefined(Nil);
+					};
+					return Item(value, TemplateValue->NewInt(name->Equals("first") ? 0 : -1));
+				};
+				items := Sequence(value);
+				if(items = Nil) {
+					return value;
+				};
+				if(name->Equals("list")) {
+					copy := Vector->New()<TemplateValue>;
+					each(item in items) {
+						copy->AddBack(item);
+					};
+					return List(copy, TemplateValue->Kind->LIST);
+				};
+				if(items->Size() = 0) {
+					return TemplateValue->NewUndefined(Nil);
+				};
+				return items->Get(name->Equals("first") ? 0 : items->Size() - 1);
+			};
+			if(name->Equals("replace")) {
+				if(<>Takes(node, name, ["old", "new", "count"])) {
+					return value;
+				};
+				sought := Argument(node, values, keywords, 0, "old");
+				replacement := Argument(node, values, keywords, 1, "new");
+				return ReplaceText(value, sought, replacement, Argument(node, values, keywords, 2, "count"));
+			};
+			if(name->Equals("join")) {
+				if(<>Takes(node, name, ["d", "attribute"])) {
+					return value;
+				};
+				return JoinItems(value, Argument(node, values, keywords, 0, "d"), Argument(node, values, keywords, 1, "attribute"));
+			};
+			if(name->Equals("default") | name->Equals("d")) {
+				if(<>Takes(node, name, ["default_value", "boolean"])) {
+					return value;
+				};
+				fallback := Argument(node, values, keywords, 0, "default_value");
+				boolean := Argument(node, values, keywords, 1, "boolean");
+				use_fallback := kind = TemplateValue->Kind->UNDEFINED;
+				if(boolean <> Nil) {
+					if(Truth(boolean) & <>Truth(value)) {
+						use_fallback := true;
+					};
+				};
+				if(<>use_fallback) {
+					return value;
+				};
+				return fallback = Nil ? TemplateValue->NewText("") : fallback;
+			};
+			if(name->Equals("int")) {
+				if(<>Takes(node, name, ["default", "base"])) {
+					return value;
+				};
+				return Integer(value, Argument(node, values, keywords, 0, "default"), Argument(node, values, keywords, 1, "base"));
+			};
+			if(name->Equals("map")) {
+				return Map(node, value, values, keywords);
+			};
+			if(name->Equals("select") | name->Equals("reject") | name->Equals("selectattr") | name->Equals("rejectattr")) {
+				return Select(node, name, value, values, keywords);
+			};
+			return Fail("the filter '{$name}' is not run");
+		}
+
+		method : Length(value : TemplateValue) ~ TemplateValue {
+			select(value->GetKind()) {
+				label TemplateValue->Kind->TEXT {
+					points := TextUnicode->Points(value->GetText());
+					Charge(points->Size());
+					return TemplateValue->NewInt(points->Size());
+				}
+				label TemplateValue->Kind->LIST
+				label TemplateValue->Kind->TUPLE
+				label TemplateValue->Kind->VIEW
+				label TemplateValue->Kind->LOOP { return TemplateValue->NewInt(value->GetItems()->Size()); }
+				label TemplateValue->Kind->MAP { return TemplateValue->NewInt(value->GetKeys()->Size()); }
+				label TemplateValue->Kind->UNDEFINED { return TemplateValue->NewInt(0); }
+				other {
+					type := TypeName(value);
+					return Fail("{$type} has no length");
+				}
+			};
+			return TemplateValue->NewInt(0);
+		}
+
+		# a generator, as Jinja's filters give: it can be looped over once more, but it has no
+		# length and cannot be printed
+		method : Lazy(items : Vector<TemplateValue>) ~ TemplateValue {
+			return List(items, TemplateValue->Kind->LAZY);
+		}
+
+		method : Items(value : TemplateValue) ~ TemplateValue {
+			out := Vector->New()<TemplateValue>;
+			if(value->GetKind() = TemplateValue->Kind->UNDEFINED) {
+				return Lazy(out);
+			};
+			if(<>value->IsMap()) {
+				type := TypeName(value);
+				return Fail("items needs a dictionary, not {$type}");
+			};
+			keys := value->GetKeys();
+			Charge(keys->Size() * 8);
+			each(i : keys) {
+				pair := Vector->New()<TemplateValue>;
+				pair->AddBack(keys->Get(i));
+				pair->AddBack(value->GetItems()->Get(i));
+				out->AddBack(List(pair, TemplateValue->Kind->TUPLE));
+			};
+			return Lazy(out);
+		}
+
+		method : Reverse(value : TemplateValue) ~ TemplateValue {
+			if(value->GetKind() = TemplateValue->Kind->TEXT) {
+				points := TextUnicode->Points(value->GetText());
+				Charge(points->Size());
+				size := points->Size();
+				text := String->New();
+				for(i := size - 1; i >= 0; i -= 1;) {
+					text->Append(points[i]->As(Char));
+				};
+				return Text(text);
+			};
+			items := Sequence(value);
+			if(items = Nil) {
+				return value;
+			};
+			Charge(items->Size() * 8);
+			out := Vector->New()<TemplateValue>;
+			for(i := items->Size() - 1; i >= 0; i -= 1;) {
+				out->AddBack(items->Get(i));
+			};
+			return Lazy(out);
+		}
+
+		method : JoinItems(value : TemplateValue, separator : TemplateValue, attribute : TemplateValue) ~ TemplateValue {
+			items := Sequence(value);
+			if(items = Nil) {
+				return value;
+			};
+			between := "";
+			if(separator <> Nil) {
+				between := Str(separator);
+				if(between = Nil) {
+					return value;
+				};
+			};
+			text := String->New();
+			for(i := 0; i < items->Size() & <>@failed; i += 1;) {
+				item := items->Get(i);
+				if(attribute <> Nil & attribute->GetKind() <> TemplateValue->Kind->NONE) {
+					item := Lookup(item, attribute, Nil);
+				};
+				part := Str(item);
+				if(part = Nil | <>Step(1)) {
+					return value;
+				};
+				if(<>Fits(text->Size() + between->Size() + part->Size())) {
+					return value;
+				};
+				if(i > 0) {
+					text->Append(between);
+				};
+				text->Append(part);
+				Charge(between->Size() + part->Size());
+			};
+			return Text(text);
+		}
+
+		# Jinja's make_attrgetter: "a.b.0" is item a, then b, then 0
+		method : Lookup(value : TemplateValue, attribute : TemplateValue, fallback : TemplateValue) ~ TemplateValue {
+			parts := Vector->New()<TemplateValue>;
+			if(attribute->GetKind() = TemplateValue->Kind->TEXT) {
+				if(<>Charge(attribute->GetText()->Size())) {
+					return value;
+				};
+				names := attribute->GetText()->Split(".");
+				if(names->Size() > 100) {
+					return Fail("an attribute path has more than 100 parts");
+				};
+				each(i : names) {
+					name := names[i];
+					digits := name->Size() > 0 & name->Size() < 18;
+					each(j : name) {
+						if(<>TemplateText->IsDigit(name->Get(j)->As(Int))) {
+							digits := false;
+						};
+					};
+					if(name->StartsWith("_")) {
+						return Fail("names that start with '_' are not run");
+					};
+					parts->AddBack(digits ? TemplateValue->NewInt(name->ToInt()) : TemplateValue->NewText(name));
+				};
+			}
+			else {
+				parts->AddBack(attribute);
+			};
+			each(part in parts) {
+				if(<>@failed) {
+					value := Item(value, part);
+					if(fallback <> Nil & value->GetKind() = TemplateValue->Kind->UNDEFINED) {
+						value := fallback;
+					};
+				};
+			};
+			return value;
+		}
+
+		method : Map(node : TemplateNode, value : TemplateValue, values : Vector<TemplateValue>, keywords : Vector<TemplateValue>) ~ TemplateValue {
+			out := Vector->New()<TemplateValue>;
+			names := node->GetNames();
+			attribute : TemplateValue;
+			fallback : TemplateValue;
+			if(values->Size() = 0) {
+				each(i : names) {
+					name := names->Get(i);
+					if(name->Equals("attribute")) {
+						attribute := keywords->Get(i);
+					}
+					else if(name->Equals("default")) {
+						fallback := keywords->Get(i);
+						if(fallback->GetKind() = TemplateValue->Kind->NONE) {
+							fallback := Nil;
+						};
+					}
+					else {
+						return Fail("map does not take the argument '{$name}'");
+					};
+				};
+				if(attribute = Nil) {
+					return Fail("map takes a filter's name or attribute=");
+				};
+			}
+			else if(names->Size() > 0 | values->Get(0)->GetKind() <> TemplateValue->Kind->TEXT) {
+				return Fail("map takes a filter's name or attribute=, and positional arguments for the filter");
+			};
+			if(<>Truth(value)) {
+				return Lazy(out);
+			};
+			items := Sequence(value);
+			if(items = Nil) {
+				return value;
+			};
+
+			if(attribute <> Nil) {
+				for(i := 0; i < items->Size() & <>@failed; i += 1;) {
+					out->AddBack(Lookup(items->Get(i), attribute, fallback));
+					Step(1);
+				};
+				return Lazy(out);
+			};
+
+			filter := values->Get(0)->GetText();
+			if(filter->Equals("map") | filter->Equals("select") | filter->Equals("reject") |
+				filter->Equals("selectattr") | filter->Equals("rejectattr")) {
+				return Fail("map cannot run '{$filter}'");
+			};
+			rest := Vector->New()<TemplateValue>;
+			for(i := 1; i < values->Size(); i += 1;) {
+				rest->AddBack(values->Get(i));
+			};
+			call := TemplateNode->New(TemplateNode->Kind->FILTER, node->GetLine());
+			each(value_at : rest) {
+				call->GetList()->AddBack(node->GetList()->Get(value_at + 1));
+			};
+			none := Vector->New()<TemplateValue>;
+			for(i := 0; i < items->Size() & <>@failed; i += 1;) {
+				out->AddBack(Filtered(call, filter, items->Get(i), rest, none));
+			};
+			return Lazy(out);
+		}
+
+		method : Select(node : TemplateNode, name : String, value : TemplateValue, values : Vector<TemplateValue>,
+			keywords : Vector<TemplateValue>) ~ TemplateValue {
+			if(keywords->Size() > 0) {
+				return Fail("{$name}'s arguments are not named");
+			};
+			on_attribute := name->EndsWith("attr");
+			keep := name->StartsWith("select");
+			off := 0;
+			if(on_attribute) {
+				if(values->Size() = 0) {
+					return Fail("{$name} takes an attribute's name");
+				};
+				off := 1;
+			};
+			test : String;
+			rest := Vector->New()<TemplateValue>;
+			if(values->Size() > off) {
+				if(values->Get(off)->GetKind() <> TemplateValue->Kind->TEXT) {
+					return Fail("{$name} takes a test's name");
+				};
+				test := values->Get(off)->GetText();
+				if(<>TemplateParser->IsTest(test) & <>test->Equals("==")) {
+					return Fail("the test '{$test}' is not run");
+				};
+				for(i := off + 1; i < values->Size(); i += 1;) {
+					rest->AddBack(values->Get(i));
+				};
+			};
+
+			out := Vector->New()<TemplateValue>;
+			if(<>Truth(value)) {
+				return Lazy(out);
+			};
+			items := Sequence(value);
+			if(items = Nil) {
+				return value;
+			};
+			for(i := 0; i < items->Size() & <>@failed; i += 1;) {
+				item := items->Get(i);
+				subject := item;
+				if(on_attribute) {
+					subject := Lookup(item, values->Get(0), Nil);
+				};
+				holds := false;
+				if(<>@failed) {
+					holds := test = Nil ? Truth(subject) : Check(test, subject, rest);
+				};
+				if(holds = keep) {
+					out->AddBack(item);
+				};
+				Step(1);
+			};
+			return Lazy(out);
+		}
+
+		# Python's int() as Jinja's int filter calls it
+		method : Integer(value : TemplateValue, fallback : TemplateValue, base : TemplateValue) ~ TemplateValue {
+			other_value := fallback = Nil ? TemplateValue->NewInt(0) : fallback;
+			if(base <> Nil) {
+				if(base->GetKind() <> TemplateValue->Kind->INTEGER | base->GetInt() <> 10) {
+					return Fail("int runs base 10 only");
+				};
+			};
+			select(value->GetKind()) {
+				label TemplateValue->Kind->BOOL
+				label TemplateValue->Kind->INTEGER { return TemplateValue->NewInt(value->GetInt()); }
+				label TemplateValue->Kind->FLOAT { return Truncate(value->GetFloat(), other_value); }
+				label TemplateValue->Kind->UNDEFINED {
+					Undefined(value);
+				}
+				label TemplateValue->Kind->TEXT {
+					text := value->GetText();
+					Charge(text->Size());
+					result := TemplateString->ParseInt(text);
+					if(result <> Nil) {
+						return TemplateValue->NewInt(result->Get());
+					};
+					real := TemplateString->ParseFloat(text);
+					if(real <> Nil) {
+						return Truncate(real->Get(), other_value);
+					};
+					return other_value;
+				}
+				other { return other_value; }
+			};
+			return other_value;
+		}
+
+		method : Truncate(real : Float, fallback : TemplateValue) ~ TemplateValue {
+			if(real <> real) {
+				return fallback;
+			};
+			if(real > 9.2e18 | real < -9.2e18) {
+				return Fail("an integer is too large");
+			};
+			return TemplateValue->NewInt(real->As(Int));
+		}
+
+		# tojson: json.dumps(value, ensure_ascii, indent, separators, sort_keys)
+		method : ToJson(node : TemplateNode, value : TemplateValue, values : Vector<TemplateValue>,
+			keywords : Vector<TemplateValue>) ~ TemplateValue {
+			if(<>Takes(node, "tojson", ["ensure_ascii", "indent", "separators", "sort_keys"])) {
+				return value;
+			};
+			writer := TemplateWriter->New(@self);
+			ascii := Argument(node, values, keywords, 0, "ensure_ascii");
+			if(ascii <> Nil) {
+				writer->SetAscii(Truth(ascii));
+			};
+			indent := Argument(node, values, keywords, 1, "indent");
+			if(indent <> Nil) {
+				if(indent->GetKind() = TemplateValue->Kind->TEXT) {
+					writer->SetIndent(indent->GetText());
+				}
+				else if(indent->GetKind() = TemplateValue->Kind->INTEGER | indent->GetKind() = TemplateValue->Kind->BOOL) {
+					width := indent->GetInt();
+					if(width > 1000) {
+						return Fail("tojson's indent is too large");
+					};
+					spaces := String->New();
+					for(i := 0; i < width; i += 1;) {
+						spaces->Append(' ');
+					};
+					writer->SetIndent(spaces);
+				}
+				else if(indent->GetKind() <> TemplateValue->Kind->NONE) {
+					return Fail("tojson's indent is not an integer or a string");
+				};
+			};
+			separators := Argument(node, values, keywords, 2, "separators");
+			if(separators <> Nil & separators->GetKind() <> TemplateValue->Kind->NONE) {
+				pair := separators->GetKind() = TemplateValue->Kind->LIST | separators->GetKind() = TemplateValue->Kind->TUPLE;
+				if(<>pair) {
+					return Fail("tojson's separators are two strings");
+				};
+				items := separators->GetItems();
+				if(items->Size() <> 2) {
+					return Fail("tojson's separators are two strings");
+				};
+				between := TextArgument(items->Get(0), "separators");
+				after := TextArgument(items->Get(1), "separators");
+				if(between = Nil | after = Nil) {
+					return value;
+				};
+				writer->SetSeparators(between, after);
+			};
+			sort_keys := Argument(node, values, keywords, 3, "sort_keys");
+			if(sort_keys <> Nil) {
+				writer->SetSort(Truth(sort_keys));
+			};
+
+			text := writer->Write(value);
+			if(@failed | text = Nil) {
+				return value;
+			};
+			return Text(text);
+		}
+
+		method : public : Failed() ~ Bool {
+			return @failed;
+		}
+
+		method : public : Refuse(reason : String) ~ Nil {
+			Fail(reason);
+		}
+
+		method : public : Work(count : Int) ~ Bool {
+			return Step(count);
+		}
+
+		method : public : Kind(value : TemplateValue) ~ String {
+			return TypeName(value);
+		}
+	}
+
+	# json.dumps, with the order of a dictionary's members kept
+	class : private : TemplateWriter {
+		@run : TemplateRun;
+		@out : String;
+		@ascii : Bool;
+		@indent : String;
+		@item_separator : String;
+		@key_separator : String;
+		@sort : Bool;
+
+		New(run : TemplateRun) {
+			@run := run;
+			@out := String->New();
+			@item_separator := ", ";
+			@key_separator := ": ";
+		}
+
+		method : public : SetAscii(ascii : Bool) ~ Nil {
+			@ascii := ascii;
+		}
+
+		method : public : SetIndent(indent : String) ~ Nil {
+			@indent := indent;
+			@item_separator := ",";
+		}
+
+		method : public : SetSeparators(item_separator : String, key_separator : String) ~ Nil {
+			@item_separator := item_separator;
+			@key_separator := key_separator;
+		}
+
+		method : public : SetSort(sort : Bool) ~ Nil {
+			@sort := sort;
+		}
+
+		method : public : Write(value : TemplateValue) ~ String {
+			Dump(value, 0);
+			return @run->Failed() ? Nil : @out;
+		}
+
+		method : Emit(text : String) ~ Bool {
+			if(@out->Size() + text->Size() > 8000000) {
+				@run->Refuse("tojson's text is larger than 8,000,000 characters, the size limit");
+				return false;
+			};
+			@out->Append(text);
+			return @run->Work(text->Size() / 32);
+		}
+
+		method : Line(level : Int) ~ Nil {
+			if(@indent = Nil) {
+				return;
+			};
+			Emit("\n");
+			for(i := 0; i < level & <>@run->Failed(); i += 1;) {
+				Emit(@indent);
+			};
+		}
+
+		method : Dump(value : TemplateValue, level : Int) ~ Nil {
+			if(<>@run->Work(1)) {
+				return;
+			};
+			select(value->GetKind()) {
+				label TemplateValue->Kind->NONE { Emit("null"); }
+				label TemplateValue->Kind->BOOL { Emit(value->GetInt() = 0 ? "false" : "true"); }
+				label TemplateValue->Kind->INTEGER { number := value->GetInt(); Emit("{$number}"); }
+				label TemplateValue->Kind->FLOAT { Emit(Real(value->GetFloat())); }
+				label TemplateValue->Kind->TEXT { Quote(value->GetText()); }
+				label TemplateValue->Kind->LIST
+				label TemplateValue->Kind->TUPLE {
+					items := value->GetItems();
+					if(items->Size() = 0) {
+						Emit("[]");
+						return;
+					};
+					Emit("[");
+					for(i := 0; i < items->Size() & <>@run->Failed(); i += 1;) {
+						if(i > 0) {
+							Emit(@item_separator);
+						};
+						Line(level + 1);
+						Dump(items->Get(i), level + 1);
+					};
+					Line(level);
+					Emit("]");
+				}
+				label TemplateValue->Kind->MAP {
+					keys := value->GetKeys();
+					if(keys->Size() = 0) {
+						Emit("{}");
+						return;
+					};
+					order := Order(keys);
+					if(order = Nil) {
+						return;
+					};
+					Emit("{");
+					for(i := 0; i < order->Size() & <>@run->Failed(); i += 1;) {
+						at := order[i];
+						if(i > 0) {
+							Emit(@item_separator);
+						};
+						Line(level + 1);
+						Name(keys->Get(at));
+						Emit(@key_separator);
+						Dump(value->GetItems()->Get(at), level + 1);
+					};
+					Line(level);
+					Emit("}");
+				}
+				other {
+					type := @run->Kind(value);
+					@run->Refuse("{$type} cannot be written as JSON");
+				}
+			};
+		}
+
+		# the members' positions, sorted by name for sort_keys
+		method : Order(keys : Vector<TemplateValue>) ~ Int[] {
+			size := keys->Size();
+			order := Int->New[size];
+			for(i := 0; i < size; i += 1;) {
+				order[i] := i;
+			};
+			if(<>@sort) {
+				return order;
+			};
+			each(key in keys) {
+				if(key->GetKind() <> TemplateValue->Kind->TEXT) {
+					@run->Refuse("sort_keys runs for dictionaries whose keys are strings");
+					return Nil;
+				};
+			};
+			# a merge sort by code point
+			points := Vector->New()<TemplatePoints>;
+			each(i : keys) {
+				points->AddBack(TemplatePoints->New(TextUnicode->Points(keys->Get(i)->GetText())));
+			};
+			spare := Int->New[size];
+			width := 1;
+			while(width < size & <>@run->Failed()) {
+				start := 0;
+				while(start < size) {
+					middle := start + width < size ? start + width : size;
+					stop := start + width * 2 < size ? start + width * 2 : size;
+					a := start;
+					b := middle;
+					for(k := start; k < stop; k += 1;) {
+						take_a := a < middle;
+						if(take_a & b < stop) {
+							take_a := Compare(points->Get(order[a])->Get(), points->Get(order[b])->Get()) <= 0;
+						};
+						if(take_a) {
+							spare[k] := order[a];
+							a += 1;
+						}
+						else {
+							spare[k] := order[b];
+							b += 1;
+						};
+					};
+					@run->Work(stop - start);
+					start := stop;
+				};
+				Runtime->Copy(order, 0, spare, 0, size);
+				width *= 2;
+			};
+			return order;
+		}
+
+		method : Compare(a : Int[], b : Int[]) ~ Int {
+			length := a->Size() < b->Size() ? a->Size() : b->Size();
+			@run->Work(length / 32);
+			for(i := 0; i < length; i += 1;) {
+				if(a[i] <> b[i]) {
+					return a[i] < b[i] ? -1 : 1;
+				};
+			};
+			return a->Size() - b->Size();
+		}
+
+		method : Real(real : Float) ~ String {
+			if(real <> real) {
+				return "NaN";
+			};
+			if(real > 1.7976931348623157e308) {
+				return "Infinity";
+			};
+			if(real < -1.7976931348623157e308) {
+				return "-Infinity";
+			};
+			return Float->ToShortString(real);
+		}
+
+		# a dictionary's key: JSON names are strings
+		method : Name(key : TemplateValue) ~ Nil {
+			select(key->GetKind()) {
+				label TemplateValue->Kind->TEXT { Quote(key->GetText()); }
+				label TemplateValue->Kind->NONE { Quote("null"); }
+				label TemplateValue->Kind->BOOL { Quote(key->GetInt() = 0 ? "false" : "true"); }
+				label TemplateValue->Kind->INTEGER { number := key->GetInt(); Quote("{$number}"); }
+				label TemplateValue->Kind->FLOAT { Quote(Real(key->GetFloat())); }
+				other { @run->Refuse("a key of that kind cannot be written as JSON"); }
+			};
+		}
+
+		method : Quote(text : String) ~ Nil {
+			size := text->Size();
+			if(@out->Size() + size > 8000000) {
+				@run->Refuse("tojson's text is larger than 8,000,000 characters, the size limit");
+				return;
+			};
+			@run->Work(size / 32);
+			@out->Append('"');
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i);
+				cp := c->As(Int);
+				if(c = '"') {
+					@out->Append("\\\"");
+				}
+				else if(c = '\\') {
+					@out->Append("\\\\");
+				}
+				else if(c = '\n') {
+					@out->Append("\\n");
+				}
+				else if(c = '\r') {
+					@out->Append("\\r");
+				}
+				else if(c = '\t') {
+					@out->Append("\\t");
+				}
+				else if(cp = 8) {
+					@out->Append("\\b");
+				}
+				else if(cp = 12) {
+					@out->Append("\\f");
+				}
+				else if(cp < 32) {
+					Unit(cp);
+				}
+				else if(@ascii & cp >= 127) {
+					if(cp > 0xFFFF) {
+						v := cp - 0x10000;
+						Unit(0xD800 + (v >> 10));
+						Unit(0xDC00 + (v and 0x3FF));
+					}
+					else {
+						Unit(cp);
+					};
+				}
+				else {
+					@out->Append(c);
+				};
+			};
+			@out->Append('"');
+			if(@out->Size() > 8000000) {
+				@run->Refuse("tojson's text is larger than 8,000,000 characters, the size limit");
+			};
+		}
+
+		method : Unit(value : Int) ~ Nil {
+			@out->Append("\\u");
+			digits := "0123456789abcdef";
+			for(shift := 12; shift >= 0; shift -= 4;) {
+				@out->Append(digits->Get((value >> shift) and 15));
+			};
+		}
+	}
+
+	class : private : TemplatePoints {
+		@points : Int[];
+
+		New(points : Int[]) {
+			@points := points;
+		}
+
+		method : public : Get() ~ Int[] { return @points; }
+	}
+
+	# string work the methods and filters share
+	class : private : TemplateString {
+		# whether part is at position at of text, where it fits. String's own searches stop at
+		# a NUL
+		function : At(text : String, part : String, at : Int) ~ Bool {
+			length := part->Size();
+			for(i := 0; i < length; i += 1;) {
+				if(text->Get(at + i) <> part->Get(i)) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# the first position of part from start, or -1; Knuth, Morris and Pratt, so a hostile
+		# string cannot make it quadratic
+		function : Find(text : String, part : String, start : Int) ~ Int {
+			size := text->Size();
+			length := part->Size();
+			if(length = 0) {
+				return start <= size ? start : -1;
+			};
+			if(length <= 8) {
+				for(i := start; i + length <= size; i += 1;) {
+					if(At(text, part, i)) {
+						return i;
+					};
+				};
+				return -1;
+			};
+			table := Int->New[length];
+			k := 0;
+			for(i := 1; i < length; i += 1;) {
+				while(k > 0 & part->Get(i) <> part->Get(k)) {
+					k := table[k - 1];
+				};
+				if(part->Get(i) = part->Get(k)) {
+					k += 1;
+				};
+				table[i] := k;
+			};
+			k := 0;
+			for(i := start; i < size; i += 1;) {
+				while(k > 0 & text->Get(i) <> part->Get(k)) {
+					k := table[k - 1];
+				};
+				if(text->Get(i) = part->Get(k)) {
+					k += 1;
+				};
+				if(k = length) {
+					return i - length + 1;
+				};
+			};
+			return -1;
+		}
+
+		# markupsafe's escape
+		function : Escape(text : String) ~ String {
+			out := String->New();
+			size := text->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i);
+				if(c = '&') {
+					out->Append("&amp;");
+				}
+				else if(c = '<') {
+					out->Append("&lt;");
+				}
+				else if(c = '>') {
+					out->Append("&gt;");
+				}
+				else if(c = '\'') {
+					out->Append("&#39;");
+				}
+				else if(c = '"') {
+					out->Append("&#34;");
+				}
+				else {
+					out->Append(c);
+				};
+			};
+			return out;
+		}
+
+		function : Padded(out : String, number : Int, width : Int) ~ Nil {
+			text := "{$number}";
+			for(i := text->Size(); i < width; i += 1;) {
+				out->Append('0');
+			};
+			out->Append(text);
+		}
+
+		function : Upper(text : String) ~ String {
+			points := TextUnicode->Points(text);
+			out := String->New();
+			each(i : points) {
+				cp := points[i];
+				if(cp < 128) {
+					if(cp >= 'a' & cp <= 'z') {
+						cp -= 32;
+					};
+					out->Append(cp->As(Char));
+				}
+				else {
+					TextCase->Upper(out, cp);
+				};
+			};
+			return out;
+		}
+
+		function : Lower(text : String) ~ String {
+			points := TextUnicode->Points(text);
+			return TextCase->Lower(points, 0);
+		}
+
+		# str.capitalize: the first character in title case, the rest lower
+		function : Capitalize(text : String) ~ String {
+			points := TextUnicode->Points(text);
+			if(points->Size() = 0) {
+				return text;
+			};
+			out := String->New();
+			TextCase->Title(out, points[0]);
+			out->Append(TextCase->Lower(points, 1));
+			return out;
+		}
+
+		# Python's int(str) in base 10, or Nil
+		function : ParseInt(text : String) ~ IntRef {
+			start := 0;
+			stop := text->Size();
+			while(start < stop & TemplateText->IsSpace(text->Get(start)->As(Int))) {
+				start += 1;
+			};
+			while(stop > start & TemplateText->IsSpace(text->Get(stop - 1)->As(Int))) {
+				stop -= 1;
+			};
+			negative := false;
+			if(start < stop) {
+				c := text->Get(start);
+				if(c = '+' | c = '-') {
+					negative := c = '-';
+					start += 1;
+				};
+			};
+			digits := 0;
+			number := 0;
+			previous_digit := false;
+			for(i := start; i < stop; i += 1;) {
+				c := text->Get(i);
+				if(c >= '0' & c <= '9') {
+					digits += 1;
+					if(digits > 18) {
+						return Nil;
+					};
+					number := number * 10 + (c - '0')->As(Int);
+					previous_digit := true;
+				}
+				else if(c = '_' & previous_digit & i + 1 < stop) {
+					previous_digit := false;
+				}
+				else {
+					return Nil;
+				};
+			};
+			if(digits = 0 | <>previous_digit) {
+				return Nil;
+			};
+			return IntRef->New(negative ? 0 - number : number);
+		}
+
+		# Python's float(str) for a plain decimal number, or Nil
+		function : ParseFloat(text : String) ~ FloatRef {
+			start := 0;
+			stop := text->Size();
+			while(start < stop & TemplateText->IsSpace(text->Get(start)->As(Int))) {
+				start += 1;
+			};
+			while(stop > start & TemplateText->IsSpace(text->Get(stop - 1)->As(Int))) {
+				stop -= 1;
+			};
+			if(stop - start = 0 | stop - start > 1000) {
+				return Nil;
+			};
+			plain := String->New();
+			i := start;
+			c := text->Get(i);
+			if(c = '+' | c = '-') {
+				plain->Append(c);
+				i += 1;
+			};
+			digits := 0;
+			dot := false;
+			exponent := false;
+			previous_digit := false;
+			while(i < stop) {
+				c := text->Get(i);
+				if(c >= '0' & c <= '9') {
+					digits += 1;
+					plain->Append(c);
+					previous_digit := true;
+				}
+				else if(c = '.' & <>dot & <>exponent) {
+					dot := true;
+					plain->Append(c);
+					previous_digit := false;
+				}
+				else if((c = 'e' | c = 'E') & <>exponent & digits > 0 & i + 1 < stop) {
+					exponent := true;
+					plain->Append('e');
+					previous_digit := false;
+					next := text->Get(i + 1);
+					if(next = '+' | next = '-') {
+						plain->Append(next);
+						i += 1;
+					};
+					if(i + 1 >= stop) {
+						return Nil;
+					};
+				}
+				else if(c = '_' & previous_digit & i + 1 < stop) {
+					previous_digit := false;
+				}
+				else {
+					return Nil;
+				};
+				i += 1;
+			};
+			if(digits = 0) {
+				return Nil;
+			};
+			return FloatRef->New(plain->ToFloat());
+		}
+	}
+
+	# Python's case mappings, which upper, lower and capitalize run
+	class : private : TextCase {
+		@upper_keys : static : Int[];
+		@upper_offsets : static : Int[];
+		@upper_values : static : Int[];
+		@lower_keys : static : Int[];
+		@lower_offsets : static : Int[];
+		@lower_values : static : Int[];
+		@title_keys : static : Int[];
+		@title_offsets : static : Int[];
+		@title_values : static : Int[];
+		@cased : static : Int[];
+		@ignorable : static : Int[];
+
+		function : private : Load() ~ Nil {
+			if(@ignorable = Nil) {
+				@upper_keys := UnicodeData->UpperKeys();
+				@upper_offsets := UnicodeData->UpperOffsets();
+				@upper_values := UnicodeData->UpperValues();
+				@lower_keys := UnicodeData->LowerKeys();
+				@lower_offsets := UnicodeData->LowerOffsets();
+				@lower_values := UnicodeData->LowerValues();
+				@title_keys := UnicodeData->TitleKeys();
+				@title_offsets := UnicodeData->TitleOffsets();
+				@title_values := UnicodeData->TitleValues();
+				@cased := UnicodeData->Cased();
+				@ignorable := UnicodeData->CaseIgnorable();
+			};
+		}
+
+		function : private : Mapped(out : String, cp : Int, keys : Int[], offsets : Int[], values : Int[]) ~ Bool {
+			at := TextUnicode->Search(keys, cp);
+			if(at < 0) {
+				return false;
+			};
+			for(k := offsets[at]; k < offsets[at + 1]; k += 1;) {
+				out->Append(values[k]->As(Char));
+			};
+			return true;
+		}
+
+		function : Upper(out : String, cp : Int) ~ Nil {
+			Load();
+			if(<>Mapped(out, cp, @upper_keys, @upper_offsets, @upper_values)) {
+				out->Append(cp->As(Char));
+			};
+		}
+
+		function : Title(out : String, cp : Int) ~ Nil {
+			Load();
+			if(<>Mapped(out, cp, @title_keys, @title_offsets, @title_values)) {
+				if(<>Mapped(out, cp, @upper_keys, @upper_offsets, @upper_values)) {
+					out->Append(cp->As(Char));
+				};
+			};
+		}
+
+		# points from start lowered; a sigma that ends a word takes its final form
+		function : Lower(points : Int[], start : Int) ~ String {
+			Load();
+			out := String->New();
+			size := points->Size();
+			# whether a cased character came before, case-ignorable ones skipped
+			before := false;
+			for(i := 0; i < size; i += 1;) {
+				cp := points[i];
+				if(i >= start) {
+					if(cp < 128) {
+						lowered := cp >= 'A' & cp <= 'Z' ? cp + 32 : cp;
+						out->Append(lowered->As(Char));
+					}
+					else if(cp = 0x3A3) {
+						final := before;
+						if(final) {
+							j := i + 1;
+							while(j < size & TextUnicode->InRanges(@ignorable, points[j])) {
+								j += 1;
+							};
+							if(j < size) {
+								final := <>TextUnicode->InRanges(@cased, points[j]);
+							};
+						};
+						out->Append((final ? 0x3C2 : 0x3C3)->As(Char));
+					}
+					else if(<>Mapped(out, cp, @lower_keys, @lower_offsets, @lower_values)) {
+						out->Append(cp->As(Char));
+					};
+				};
+				if(<>TextUnicode->InRanges(@ignorable, cp)) {
+					before := TextUnicode->InRanges(@cased, cp);
+				};
+			};
+			return out;
+		}
+	}
+
+	# a render context written as JSON: the members of an object keep their order, as
+	# Python's dictionaries do (Data.JSON sorts them)
+	class : private : TemplateJson {
+		@points : Int[];
+		@size : Int;
+		@at : Int;
+		@error : String;
+
+		New(text : String) {
+			if(text = Nil) {
+				@error := "no text";
+			}
+			else if(text->Size() > 16000000) {
+				@error := "the context is larger than 16,000,000 characters";
+			}
+			else {
+				@points := TextUnicode->Points(text);
+				@size := @points->Size();
+			};
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		# the value, or Nil
+		method : public : Read() ~ TemplateValue {
+			if(@error <> Nil) {
+				return Nil;
+			};
+			value := Value(0);
+			if(@error <> Nil) {
+				return Nil;
+			};
+			Space();
+			if(@at < @size) {
+				Fail("text follows the value");
+				return Nil;
+			};
+			return value;
+		}
+
+		method : Fail(reason : String) ~ TemplateValue {
+			if(@error = Nil) {
+				@error := "{$reason}, at character {$@at}";
+			};
+			return Nil;
+		}
+
+		method : Space() ~ Nil {
+			while(@at < @size) {
+				c := @points[@at];
+				if(c <> ' ' & c <> '\t' & c <> '\n' & c <> '\r') {
+					return;
+				};
+				@at += 1;
+			};
+		}
+
+		method : Peek() ~ Int {
+			Space();
+			return @at < @size ? @points[@at] : -1;
+		}
+
+		method : Word(word : String) ~ Bool {
+			each(i : word) {
+				if(@at + i >= @size) {
+					return false;
+				};
+				if(@points[@at + i] <> word->Get(i)->As(Int)) {
+					return false;
+				};
+			};
+			@at += word->Size();
+			return true;
+		}
+
+		method : Value(depth : Int) ~ TemplateValue {
+			if(depth > 90) {
+				return Fail("the context is nested too deeply");
+			};
+			c := Peek();
+			if(c = '{') {
+				@at += 1;
+				map := TemplateValue->NewMap();
+				if(Peek() = '}') {
+					@at += 1;
+					return map;
+				};
+				while(@error = Nil) {
+					if(Peek() <> '"') {
+						return Fail("a member's name is expected");
+					};
+					name := Quoted();
+					if(name = Nil) {
+						return Nil;
+					};
+					if(Peek() <> ':') {
+						return Fail("':' is expected");
+					};
+					@at += 1;
+					member := Value(depth + 1);
+					if(member = Nil) {
+						return Nil;
+					};
+					map->Put(name, member);
+					next := Peek();
+					@at += 1;
+					if(next = '}') {
+						return map;
+					};
+					if(next <> ',') {
+						return Fail("',' or '}' is expected");
+					};
+				};
+				return Nil;
+			};
+			if(c = '[') {
+				@at += 1;
+				items := Vector->New()<TemplateValue>;
+				if(Peek() = ']') {
+					@at += 1;
+					return TemplateValue->NewList(items);
+				};
+				while(@error = Nil) {
+					item := Value(depth + 1);
+					if(item = Nil) {
+						return Nil;
+					};
+					items->AddBack(item);
+					next := Peek();
+					@at += 1;
+					if(next = ']') {
+						return TemplateValue->NewList(items);
+					};
+					if(next <> ',') {
+						return Fail("',' or ']' is expected");
+					};
+				};
+				return Nil;
+			};
+			if(c = '"') {
+				text := Quoted();
+				return text = Nil ? Nil : TemplateValue->NewText(text);
+			};
+			if(Word("true")) {
+				return TemplateValue->NewBool(true);
+			};
+			if(Word("false")) {
+				return TemplateValue->NewBool(false);
+			};
+			if(Word("null")) {
+				return TemplateValue->NewNone();
+			};
+			return Number();
+		}
+
+		method : Digits() ~ Int {
+			count := 0;
+			while(@at < @size) {
+				if(@points[@at] < '0' | @points[@at] > '9') {
+					return count;
+				};
+				@at += 1;
+				count += 1;
+			};
+			return count;
+		}
+
+		method : Number() ~ TemplateValue {
+			start := @at;
+			if(@at < @size) {
+				if(@points[@at] = '-') {
+					@at += 1;
+				};
+			};
+			first := @at < @size ? @points[@at] : -1;
+			digits := Digits();
+			if(digits = 0 | (first = '0' & digits > 1)) {
+				return Fail("a value is expected");
+			};
+			real := false;
+			if(@at < @size) {
+				if(@points[@at] = '.') {
+					@at += 1;
+					real := true;
+					if(Digits() = 0) {
+						return Fail("a digit is expected");
+					};
+				};
+			};
+			if(@at < @size) {
+				if(@points[@at] = 'e' | @points[@at] = 'E') {
+					@at += 1;
+					real := true;
+					if(@at < @size) {
+						if(@points[@at] = '+' | @points[@at] = '-') {
+							@at += 1;
+						};
+					};
+					if(Digits() = 0) {
+						return Fail("a digit is expected");
+					};
+				};
+			};
+			text := TextUnicode->Text(TextUnicode->Slice(@points, start, @at));
+			if(real) {
+				return TemplateValue->NewFloat(text->ToFloat());
+			};
+			if(digits > 18) {
+				return Fail("a number is too large");
+			};
+			return TemplateValue->NewInt(text->ToInt());
+		}
+
+		method : Quoted() ~ String {
+			@at += 1;
+			out := String->New();
+			while(@at < @size) {
+				c := @points[@at];
+				if(c = '"') {
+					@at += 1;
+					return out;
+				};
+				if(c < 32) {
+					Fail("a control character is in a string");
+					return Nil;
+				};
+				if(c <> '\\') {
+					out->Append(c->As(Char));
+					@at += 1;
+				}
+				else {
+					@at += 1;
+					if(@at >= @size) {
+						break;
+					};
+					e := @points[@at];
+					@at += 1;
+					if(e = '"' | e = '\\' | e = '/') {
+						out->Append(e->As(Char));
+					}
+					else if(e = 'n') {
+						out->Append('\n');
+					}
+					else if(e = 't') {
+						out->Append('\t');
+					}
+					else if(e = 'r') {
+						out->Append('\r');
+					}
+					else if(e = 'b') {
+						out->Append(8->As(Char));
+					}
+					else if(e = 'f') {
+						out->Append(12->As(Char));
+					}
+					else if(e = 'u') {
+						unit := Unit();
+						if(unit >= 0xD800 & unit <= 0xDBFF) {
+							low := -1;
+							if(Word("\\u")) {
+								low := Unit();
+							};
+							if(low < 0xDC00 | low > 0xDFFF) {
+								Fail("half a surrogate pair is in a string");
+								return Nil;
+							};
+							unit := 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00);
+						}
+						else if(unit >= 0xDC00 & unit <= 0xDFFF) {
+							Fail("half a surrogate pair is in a string");
+							return Nil;
+						};
+						if(unit < 0) {
+							return Nil;
+						};
+						out->Append(unit->As(Char));
+					}
+					else {
+						Fail("a string has an unknown escape");
+						return Nil;
+					};
+				};
+			};
+			Fail("a string has no end");
+			return Nil;
+		}
+
+		method : Unit() ~ Int {
+			value := 0;
+			for(i := 0; i < 4; i += 1;) {
+				digit := @at < @size ? TemplateText->HexDigit(@points[@at]) : -1;
+				if(digit < 0) {
+					Fail("a \\u escape is short");
+					return -1;
+				};
+				value := value * 16 + digit;
+				@at += 1;
+			};
+			return value;
+		}
+	}
+}

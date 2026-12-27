@@ -128,6 +128,10 @@ set -o pipefail
   "$SRC/nlp.obs" \
   "$SRC/local_models_bert.obs" \
   "$SRC/local_models_store.obs" \
+  "$SRC/local_models_tokenizer.obs" \
+  "$SRC/local_models_unicode.obs" \
+  "$SRC/local_models_template.obs" \
+  "$SRC/local_models_template_run.obs" \
   "$SRC/ml_clip.obs" \
   "$SRC/ai_hub.obs" \
   "$SRC/lame.obs" \

@@ -135,7 +135,7 @@
   "local_models": {
    "deps": ["gen_collect", "models", "opencv", "cipher", "json", "onnx", "net", "nlp", "ai_hub"],
    "bundles": {
-    "API.LocalModels": ["BertEmbedder", "CachedModel", "ModelCache", "ModelStore", "Prediction", "TextClassifier"]
+    "API.LocalModels": ["BertEmbedder", "CachedModel", "ChatPrompt", "ChatTemplate", "ModelCache", "ModelStore", "Prediction", "TextClassifier", "TextTokenizer"]
    }
   },
   "math": {

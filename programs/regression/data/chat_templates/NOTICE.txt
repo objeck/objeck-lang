@@ -1,0 +1,35 @@
+The .jinja files in this folder are the chat templates published with these models, copied
+unchanged from the models' tokenizer_config.json or chat_template.json on huggingface.co.
+They are test data, and are not Objeck's work. goldens.json holds what transformers renders
+with them.
+
+MIT License, Copyright (c) Microsoft Corporation
+  phi3_mini.jinja      microsoft/Phi-3-mini-4k-instruct
+  phi3_5_mini.jinja    microsoft/Phi-3.5-mini-instruct
+  phi3_vision.jinja    microsoft/Phi-3-vision-128k-instruct
+
+Apache License 2.0 (LICENSE-Apache-2.0.txt), Copyright Alibaba Cloud
+  qwen2_5.jinja        Qwen/Qwen2.5-0.5B-Instruct
+  qwen3.jinja          Qwen/Qwen3-0.6B
+
+Apache License 2.0 (LICENSE-Apache-2.0.txt), Copyright Hugging Face
+  smollm2.jinja        HuggingFaceTB/SmolLM2-135M-Instruct
+  smolvlm.jinja        HuggingFaceTB/SmolVLM-256M-Instruct
+
+The MIT License
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this
+  software and associated documentation files (the "Software"), to deal in the Software
+  without restriction, including without limitation the rights to use, copy, modify, merge,
+  publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+  to whom the Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or
+  substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+  INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+  PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+  FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+  DEALINGS IN THE SOFTWARE.

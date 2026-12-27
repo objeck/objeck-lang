@@ -643,6 +643,15 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   (`Parent(["max_tokens", ...])`), so nothing it would ignore gets through. Guide: docs/libraries/ai_api.md;
   example `ai_api.obs`; test `ai_request_test`.
 
+- **A model folder's own tokenizer and chat template** (`API.LocalModels`, library `local_models`).
+  `TextTokenizer` reads `tokenizer.json` and gives the ids Hugging Face's `tokenizers` gives, for the BPE
+  tokenizers of Phi-3, Qwen, Llama 3, SmolLM and SmolVLM; any other kind is refused by name. `ChatTemplate`
+  runs a model's Jinja chat template as written, in an interpreter of its own, and gives the text
+  `apply_chat_template` of `transformers` gives, with `ChatPrompt` to build the conversation. A template is
+  downloaded input: the interpreter reads no file, address or environment variable, limits steps, loops,
+  nesting and the size of what it builds, and refuses what it cannot run. Neither needs ONNX Runtime. Guide:
+  docs/libraries/local_models.md; tests `local_models_tokenizer` and `local_models_chat_template`.
+
 - **Model management: a lock file and the model cache** (`API.LocalModels`, library `local_models`).
   `ModelStore` writes a lock file of each model's repository, commit, files, sizes and SHA-256, one variant
   per execution provider; `Fetch` downloads only what is locked and refuses a file that differs, `Update` is

@@ -94,6 +94,7 @@ name <span class="t-op">:=</span> First(names);       <span class="t-com"># a St
     </ul>
      </li>
      <li><strong>At run time</strong> nothing changes: the objects are the concrete ones, and the signature is the erased one.</li>
+     <li><strong>As an override</strong>, a generic method implements a virtual one with the erased signature: <code>Pick&lt;T&gt;(x : T, y : T)</code> implements <code>Pick(Base, Base)</code>. A call through the virtual method binds <code>T</code> to its bound, so the two arguments may be of different classes; the body can rely on the bound and no more.</li>
     </ul>
     <h3 id="scope-of-phase-1">Scope of phase 1</h3>
     <table class="ref-table">

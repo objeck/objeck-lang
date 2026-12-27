@@ -103,6 +103,10 @@ rm -f *.obe
 	$LIB_SRC/nlp.obs \
 	$LIB_SRC/local_models_bert.obs \
 	$LIB_SRC/local_models_store.obs \
+	$LIB_SRC/local_models_tokenizer.obs \
+	$LIB_SRC/local_models_unicode.obs \
+	$LIB_SRC/local_models_template.obs \
+	$LIB_SRC/local_models_template_run.obs \
 	$LIB_SRC/ml_clip.obs \
 	$LIB_SRC/ai_hub.obs \
 	$LIB_SRC/openai.obs \

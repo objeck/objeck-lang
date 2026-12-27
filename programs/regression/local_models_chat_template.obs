@@ -1,0 +1,474 @@
+# TIMEOUT: 300
+#~
+# ChatTemplate: a model's own Jinja chat template, run as written, checked against the
+# renderer transformers' apply_chat_template runs.
+#
+# EXTRA_LIBS: @local_models
+#
+# data/chat_templates/goldens.json is made by gen_goldens.py from transformers and jinja2:
+# seven published templates over the same conversations, and small templates of our own for
+# the language. Each must render to the same text, or be refused where the reference
+# refuses. NOTICE.txt says whose the templates are.
+#
+# Then what only ChatTemplate does: a template it does not run is refused when it is
+# loaded, with a reason; a hostile one is stopped by a limit, quickly; and Load finds a
+# folder's template and special tokens.
+#
+# The fixtures are found relative to the working directory, which every runner sets to
+# this directory.
+~#
+
+use API.LocalModels;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class Test {
+	@ok : static : Bool;
+
+	function : Main(args : String[]) ~ Nil {
+		@ok := true;
+
+		Goldens();
+		Refused();
+		Hostile();
+		Folders();
+		Api();
+
+		if(<>@ok) {
+			Runtime->Exit(1);
+		};
+		"OK"->PrintLine();
+	}
+
+	function : Check(what : String, passed : Bool) ~ Nil {
+		if(<>passed) {
+			"FAIL: {$what}"->PrintLine();
+			@ok := false;
+		};
+	}
+
+	function : Text(element : JsonElement, name : String) ~ String {
+		value := element->Get(name);
+		return value = Nil ? Nil : value->GetString();
+	}
+
+	# --- the reference ---
+
+	function : Goldens() ~ Nil {
+		text := JsonParser->FileToText("data/chat_templates/goldens.json");
+		if(text = Nil) {
+			Check("data/chat_templates/goldens.json did not load; run from programs/regression", false);
+			return;
+		};
+		parser := JsonParser->New(text);
+		if(<>parser->Parse()) {
+			Check("goldens.json did not parse", false);
+			return;
+		};
+		cases := parser->GetRoot()->Get("cases");
+
+		count := cases->Size();
+		bad := 0;
+		templates := Hash->New()<String, ChatTemplate>;
+		for(i := 0; i < count; i += 1;) {
+			one := cases->Get(i);
+			name := Text(one, "name");
+			file := Text(one, "template");
+
+			template : ChatTemplate := Nil;
+			if(file->Size() > 0) {
+				template := templates->Find(file);
+				if(template = Nil) {
+					template := ChatTemplate->New(JsonParser->FileToText("data/chat_templates/{$file}"));
+					template->SetDate(2026, 7, 4);
+					templates->Insert(file, template);
+				};
+			}
+			else {
+				template := ChatTemplate->New(Text(one, "source"));
+				template->SetDate(2026, 7, 4);
+			};
+
+			rendered : String := template->IsOpen() ? template->RenderJson(Text(one, "context")) : Nil;
+			expected := Text(one, "expected");
+			passed := false;
+			if(expected = Nil) {
+				passed := rendered = Nil & template->GetError() <> Nil;
+			}
+			else if(rendered <> Nil) {
+				passed := rendered->Equals(expected);
+			};
+
+			if(<>passed) {
+				bad += 1;
+				if(bad <= 10) {
+					error := template->GetError();
+					"--- {$name}"->PrintLine();
+					if(error <> Nil) {
+						"error: {$error}"->PrintLine();
+					};
+					if(expected <> Nil) {
+						"expected: "->Print();
+						expected->PrintLine();
+					};
+					if(rendered <> Nil) {
+						"rendered: "->Print();
+						rendered->PrintLine();
+					};
+				};
+			};
+		};
+
+		Check("goldens: {$bad} of {$count} cases differ", bad = 0 & count > 250);
+	}
+
+	# --- what is not run ---
+
+	function : RefusedAtLoad(source : String, reason : String) ~ Nil {
+		template := ChatTemplate->New(source);
+		error := template->GetError();
+		passed := <>template->IsOpen() & error <> Nil;
+		if(passed) {
+			passed := error->Has(reason);
+		};
+		if(<>passed & error <> Nil) {
+			error->PrintLine();
+		};
+		Check("refused at load: {$reason}", passed);
+	}
+
+	# loaded, and refused when it runs: where the reference would print Python's notation
+	function : RefusedRunning(source : String, reason : String) ~ Nil {
+		template := ChatTemplate->New(source);
+		rendered : String := template->IsOpen() ? template->RenderJson("{}") : Nil;
+		error := template->GetError();
+		passed := rendered = Nil & error <> Nil;
+		if(passed) {
+			passed := error->Has(reason);
+		};
+		if(<>passed & error <> Nil) {
+			error->PrintLine();
+		};
+		Check("refused when run: {$reason}", passed);
+	}
+
+	function : Refused() ~ Nil {
+		RefusedAtLoad("{% include 'x' %}", "the tag 'include' is not run");
+		RefusedAtLoad("{% extends 'x' %}", "the tag 'extends' is not run");
+		RefusedAtLoad("{% import 'os' as os %}", "the tag 'import' is not run");
+		RefusedAtLoad("{% from 'x' import y %}", "the tag 'from' is not run");
+		RefusedAtLoad("{% call m() %}{% endcall %}", "the tag 'call' is not run");
+		RefusedAtLoad("{% filter upper %}a{% endfilter %}", "the tag 'filter' is not run");
+		RefusedAtLoad("{% block b %}{% endblock %}", "the tag 'block' is not run");
+		RefusedAtLoad("{% with a=1 %}{% endwith %}", "the tag 'with' is not run");
+		RefusedAtLoad("line one\n{% print 1 %}", "line 2: the tag 'print' is not run");
+		RefusedAtLoad("{{ x | attr('a') }}", "the filter 'attr' is not run");
+		RefusedAtLoad("{{ x | format }}", "the filter 'format' is not run");
+		RefusedAtLoad("{{ x is callable }}", "the test 'callable' is not run");
+		RefusedAtLoad("{{ x.format(1) }}", "the method 'format' is not run");
+		RefusedAtLoad("{{ x.mro() }}", "the method 'mro' is not run");
+		RefusedAtLoad("{{ lipsum() }}", "the function 'lipsum' is not run");
+		RefusedAtLoad("{{ cycler(1) }}", "the function 'cycler' is not run");
+		RefusedAtLoad("{{ 2 ** 8 }}", "'**' is not run");
+		RefusedRunning("{{ [1] }}", "a list cannot be printed");
+		RefusedRunning("{{ {} }}", "a dictionary cannot be printed");
+		RefusedRunning("{{ (1, 2) }}", "a tuple cannot be printed");
+		RefusedRunning("{{ 'a' ~ [] }}", "a list cannot be printed");
+		RefusedRunning("{{ 'x' | map('upper') }}", "a generator cannot be printed");
+		RefusedAtLoad("{{ x.__class__ }}", "names that start with '_' are not run");
+		RefusedAtLoad("{{ __import__ }}", "names that start with '_' are not run");
+		RefusedAtLoad("{{ range(*a) }}", "arguments are not run");
+		RefusedAtLoad("{% for x in a recursive %}{% endfor %}", "a recursive loop is not run");
+		RefusedAtLoad("{{ 0x1F }}", "hexadecimal");
+		RefusedAtLoad("{% break %}", "'break' is outside a loop");
+		RefusedAtLoad("{{ 'a' }}{% if %}", "a value was expected");
+		RefusedAtLoad("{{", "a {{ has no }}");
+		RefusedAtLoad("{%", "a {% has no %}");
+		RefusedAtLoad("{#", "the comment has no end");
+		RefusedAtLoad("{% raw %}", "the raw block has no endraw");
+		RefusedAtLoad("{% for x in y %}", "'{% endfor %}' is missing");
+		RefusedAtLoad("{{ 'abc", "no closing quote");
+
+		# a template that does not load renders nothing, however it is asked
+		template := ChatTemplate->New("{% include 'x' %}");
+		Check("a refused template renders nothing",
+			template->RenderJson("{}") = Nil & template->Render(ChatPrompt->New(), true) = Nil);
+		nothing : String := Nil;
+		Check("no source", <>ChatTemplate->New(nothing)->IsOpen());
+
+		open := ChatTemplate->New("{{ a }}");
+		contexts := ["", "[]", "1", "{", "{\"a\":}", "{\"a\": 1} x", "{\"a\": \"\\ud800\"}", "{\"a\": 01}",
+			"{\"a\": 99999999999999999999}", "{'a': 1}"];
+		each(i : contexts) {
+			context := contexts[i];
+			Check("a bad context is refused: {$context}", open->RenderJson(context) = Nil & open->GetError() <> Nil);
+		};
+		Check("a null context", open->RenderJson(nothing) = Nil);
+		Check("no conversation", open->Render(Nil, false) = Nil);
+		rendered := open->RenderJson("{\"a\": \"after a failure\"}");
+		Check("a template renders again after a failure",
+			rendered <> Nil & rendered->Equals("after a failure") & open->GetError() = Nil);
+		deep := Repeat("[", 10000);
+		Check("a deeply nested context", open->RenderJson("{\"a\": {$deep}") = Nil);
+	}
+
+	# --- hostile templates ---
+
+	function : Repeat(part : String, count : Int) ~ String {
+		out := String->New();
+		for(i := 0; i < count; i += 1;) {
+			out->Append(part);
+		};
+		return out;
+	}
+
+	# stopped, with the limit named, and in less than a minute even without the JIT
+	function : Stopped(what : String, source : String, reason : String) ~ Nil {
+		timer := System.Time.Timer->New(true);
+		template := ChatTemplate->New(source);
+		rendered : String := template->IsOpen() ? template->RenderJson("{}") : Nil;
+		timer->End();
+		seconds := timer->GetElapsedTime();
+
+		error := template->GetError();
+		passed := rendered = Nil & error <> Nil;
+		if(passed) {
+			passed := error->Has(reason);
+		};
+		if(<>passed & error <> Nil) {
+			error->PrintLine();
+		};
+		Check("{$what}: stopped by '{$reason}'", passed);
+		Check("{$what}: took {$seconds} seconds", seconds < 60.0);
+	}
+
+	function : Hostile() ~ Nil {
+		# as it is read
+		Stopped("source size", Repeat("abcdefgh", 40000), "the source limit");
+		Stopped("parentheses", Repeat("{{ (((((((((( ", 10000), "brackets are nested too deeply");
+		Stopped("brackets", "{{ " + Repeat("[", 150) + Repeat("]", 150) + " }}", "the nesting limit");
+		Stopped("not", "{{ " + Repeat("not ", 50000) + "1 }}", "the nesting limit");
+		Stopped("signs", "{{ " + Repeat("-", 100000) + "1 }}", "the nesting limit");
+		Stopped("if tags", Repeat("{% if 1 %}", 10000), "the nesting limit");
+		Stopped("for tags", Repeat("{% for a in b %}", 10000), "the nesting limit");
+		Stopped("else chain", "{{ " + Repeat("1 if 0 else ", 20000) + "1 }}", "the nesting limit");
+		Stopped("if chain", "{{ 1" + Repeat(" if 1", 40000) + " }}", "the nesting limit");
+
+		many := String->New();
+		for(i := 0; i < 30000; i += 1;) {
+			many->Append("a{$i}=1,");
+		};
+		Stopped("arguments", "{{ namespace(" + many + ") }}", "more than 100 arguments");
+		Stopped("parameters", "{% macro m(" + Parameters(30000) + ") %}{% endmacro %}", "more than 100 parameters");
+
+		# as it runs
+		Stopped("a huge range", "{% for i in range(1000000000000) %}{% endfor %}", "the range limit");
+		Stopped("nested loops", "{% for i in range(100000) %}{% for j in range(100000) %}{% endfor %}{% endfor %}",
+			"the iteration limit");
+		Stopped("a doubling string", "{% set n = namespace(s='a') %}{% for i in range(100) %}{% set n.s = n.s ~ n.s %}{% endfor %}",
+			"the size limit");
+		Stopped("a huge string", "{{ 'a' * 1000000000000 }}", "the size limit");
+		Stopped("a huge list", "{{ [0] * 1000000000000 }}", "the list limit");
+		Stopped("replace", "{% set s = 'a' * 100000 %}{{ s | replace('a', s) }}", "the size limit");
+		Stopped("join", "{% set s = 'a' * 1000000 %}{% set l = [s] * 1000 %}{{ l | join }}", "the size limit");
+		Stopped("output", "{% set s = 'a' * 1000000 %}{% for i in range(100) %}{{ s }}{% endfor %}", "the output limit");
+		Stopped("text built", "{% set s = 'a' * 1000000 %}{% for i in range(1000) %}{% set t = s ~ i %}{% endfor %}",
+			"characters of text");
+		Stopped("shared lists", "{% set n = namespace(l=[1]) %}{% for i in range(60) %}{% set n.l = [n.l, n.l] %}{% endfor %}" +
+			"{{ n.l | tojson }}", "limit");
+		Stopped("comparing shared lists", "{% set n = namespace(a=[1], b=[1]) %}{% for i in range(60) %}" +
+			"{% set n.a = [n.a, n.a] %}{% set n.b = [n.b, n.b] %}{% endfor %}{{ n.a == n.b }}", "the step limit");
+		Stopped("lists in lists", "{% set n = namespace(l=[]) %}{% for i in range(1000) %}{% set n.l = [n.l] %}{% endfor %}",
+			"nested more than 100 levels");
+		Stopped("maps in maps", "{% set n = namespace(l={}) %}{% for i in range(1000) %}{% set n.l = {'a': n.l} %}{% endfor %}",
+			"nested more than 100 levels");
+		Stopped("a join of nothing", "{% set l = [''] * 100000 %}{% for i in range(100000) %}{% set t = l | join %}{% endfor %}",
+			"the step limit");
+		Stopped("a loop over a long list", "{% set l = [''] * 100000 %}{% for i in range(100000) %}{% for j in l %}{% break %}{% endfor %}{% endfor %}",
+			"the step limit");
+		Stopped("recursion", "{% macro f() %}{{ f() }}{% endmacro %}{{ f() }}", "the recursion limit");
+		Stopped("mutual recursion", "{% macro f() %}{{ g() }}{% endmacro %}{% macro g() %}{{ f() }}{% endmacro %}{{ f() }}",
+			"the recursion limit");
+		Stopped("a long comparison", "{% set s = 'a' * 4000000 %}{% for i in range(100000) %}{% if s < 'b' %}{% endif %}{% endfor %}",
+			"the step limit");
+		Stopped("a long search", "{% set s = 'a' * 4000000 %}{% for i in range(100000) %}{% if 'ab' in s %}{% endif %}{% endfor %}",
+			"the step limit");
+		Stopped("a long key", "{% set s = 'a' * 4000000 %}{% for i in range(100000) %}{% if s in {} %}{% endif %}{% endfor %}",
+			"the step limit");
+		Stopped("a long strip", "{% set s = 'a' * 4000000 %}{% for i in range(100000) %}{% set t = s.strip('a') %}{% endfor %}",
+			"the step limit");
+		Stopped("integer overflow", "{% set n = namespace(v=3) %}{% for i in range(100) %}{% set n.v = n.v * n.v %}{% endfor %}",
+			"an integer is too large");
+		Stopped("integer sum", "{% set n = namespace(v=1) %}{% for i in range(100) %}{% set n.v = n.v + n.v %}{% endfor %}",
+			"an integer is too large");
+
+		# long, but not deep: a chain is one node, and runs
+		Renders("a long sum", "{{ 1" + Repeat("+1", 100000) + " }}", "100001");
+		Renders("a long chain of filters", "{{ 'x'" + Repeat("|trim", 20000) + " }}", "x");
+		Renders("a long chain of attributes", "[{{ x is defined }}{{ ({}" + Repeat(".get('a', {})", 5000) + ") | tojson }}]", "[False{}]");
+		Renders("many tags", Repeat("{{1}}", 20000), Repeat("1", 20000));
+		Renders("a namespace that holds itself", "{% set n = namespace() %}{% set n.me = n %}{{ n.me.me == n }}", "True");
+	}
+
+	function : Parameters(count : Int) ~ String {
+		out := String->New();
+		for(i := 0; i < count; i += 1;) {
+			out->Append("p{$i},");
+		};
+		return out;
+	}
+
+	function : Renders(what : String, source : String, expected : String) ~ Nil {
+		template := ChatTemplate->New(source);
+		rendered : String := template->IsOpen() ? template->RenderJson("{}") : Nil;
+		passed := rendered <> Nil;
+		if(passed) {
+			passed := rendered->Equals(expected);
+		}
+		else {
+			error := template->GetError();
+			error->PrintLine();
+		};
+		Check(what, passed);
+	}
+
+	# --- model folders ---
+
+	function : WriteFile(path : String, text : String) ~ Nil {
+		writer := FileWriter->New(path);
+		writer->WriteString(text);
+		writer->Close();
+	}
+
+	function : FolderRenders(what : String, folder : String, expected : String) ~ Nil {
+		template := ChatTemplate->Load(folder);
+		rendered : String := template->IsOpen() ? template->RenderJson("{}") : Nil;
+		passed := rendered <> Nil;
+		if(passed) {
+			passed := rendered->Equals(expected);
+		};
+		if(<>passed) {
+			error := template->GetError();
+			if(error <> Nil) {
+				error->PrintLine();
+			};
+			if(rendered <> Nil) {
+				rendered->PrintLine();
+			};
+		};
+		Check("folder: {$what}", passed);
+	}
+
+	function : FolderRefused(what : String, folder : String, reason : String) ~ Nil {
+		template := ChatTemplate->Load(folder);
+		error := template->GetError();
+		passed := <>template->IsOpen() & error <> Nil;
+		if(passed) {
+			passed := error->Has(reason);
+		};
+		if(<>passed & error <> Nil) {
+			error->PrintLine();
+		};
+		Check("folder: {$what}", passed);
+	}
+
+	function : Folders() ~ Nil {
+		folder := "local_models_chat_template_tmp";
+		Directory->Create(folder);
+		config := "{$folder}/tokenizer_config.json";
+		jinja := "{$folder}/chat_template.jinja";
+		json := "{$folder}/chat_template.json";
+		map := "{$folder}/special_tokens_map.json";
+
+		FolderRefused("empty", folder, "has no chat template");
+		FolderRefused("missing", "{$folder}/no_such_folder", "has no chat template");
+
+		WriteFile(json, "{\"chat_template\": \"from chat_template.json\"}");
+		FolderRenders("chat_template.json", folder, "from chat_template.json");
+
+		WriteFile(config, "{\"bos_token\": \"<s>\", \"eos_token\": {\"content\": \"</s>\", \"lstrip\": false}, \"pad_token\": null}");
+		WriteFile(map, "{\"unk_token\": \"<unk>\", \"bos_token\": \"not this one\"}");
+		WriteFile(json, "{\"chat_template\": \"{{ bos_token }}{{ eos_token }}{{ unk_token }}{{ pad_token is defined }}\"}");
+		FolderRenders("special tokens", folder, "<s></s><unk>False");
+
+		WriteFile(config, "{\"chat_template\": \"from tokenizer_config.json {{ bos_token }}\", \"bos_token\": \"<s>\"}");
+		FolderRenders("tokenizer_config.json before chat_template.json", folder, "from tokenizer_config.json <s>");
+
+		WriteFile(config, "{\"chat_template\": [{\"name\": \"tool_use\", \"template\": \"no\"}, " +
+			"{\"name\": \"default\", \"template\": \"the default\"}]}");
+		FolderRenders("the template named default", folder, "the default");
+
+		WriteFile(config, "{\"chat_template\": [{\"name\": \"tool_use\", \"template\": \"no\"}]}");
+		FolderRefused("no default template", folder, "none is named 'default'");
+
+		WriteFile(jinja, "from chat_template.jinja\n");
+		FolderRenders("chat_template.jinja first", folder, "from chat_template.jinja");
+		FolderRenders("a folder with its slash", "{$folder}/", "from chat_template.jinja");
+
+		WriteFile(jinja, Repeat("abcdefgh", 40000));
+		FolderRefused("an oversized chat_template.jinja", folder, "the template source limit");
+		File->Delete(jinja);
+
+		# a file that is there and broken is a failure, not passed over
+		WriteFile(config, "{ not json");
+		FolderRefused("a broken tokenizer_config.json", folder, "tokenizer_config.json' is not a JSON object");
+		File->Delete(config);
+		WriteFile(json, "[1]");
+		FolderRefused("a broken chat_template.json", folder, "chat_template.json' is not a JSON object");
+
+		nothing : String := Nil;
+		Check("folder: Nil", <>ChatTemplate->Load(nothing)->IsOpen());
+
+		File->Delete(config);
+		File->Delete(json);
+		File->Delete(map);
+		Directory->Delete(folder);
+	}
+
+	# --- the typed conversation ---
+
+	function : Api() ~ Nil {
+		chat := ChatPrompt->New();
+		chat->AddSystem("Answer in one sentence.");
+		chat->AddUser("What is 17 times 23?");
+		chat->AddAssistant("391.");
+		chat->AddMessage("tool", "42");
+		nothing : String := Nil;
+		chat->AddMessage(nothing, "no role");
+		chat->AddUser(nothing);
+		Check("ChatPrompt: four messages", chat->Size() = 4 & chat->GetRole(3)->Equals("tool") &
+			chat->GetContent(1)->Equals("What is 17 times 23?") & chat->GetRole(4) = Nil & chat->GetContent(-1) = Nil);
+
+		template := ChatTemplate->New("{% for m in messages %}{{ m.role }}={{ m.content }};{% endfor %}" +
+			"{% if add_generation_prompt %}go{% endif %}{{ tools is none }}{{ eos_token }}");
+		template->SetSpecialToken("eos_token", "x");
+		template->SetSpecialToken("eos_token", "</s>");
+		rendered := template->Render(chat, true);
+		Check("Render", rendered <> Nil & rendered->Equals(
+			"system=Answer in one sentence.;user=What is 17 times 23?;assistant=391.;tool=42;goTrue</s>"));
+		rendered := template->Render(chat, false);
+		Check("Render without the generation prompt", rendered <> Nil & rendered->EndsWith(";True</s>"));
+
+		# the context overrides what is given by default
+		rendered := template->RenderJson("{\"messages\": [], \"tools\": [], \"eos_token\": \"e\", \"add_generation_prompt\": true}");
+		Check("a context's members override", rendered <> Nil & rendered->Equals("goFalsee"));
+
+		# a set in one render is not seen in the next
+		template := ChatTemplate->New("{{ seen is defined }}{% set seen = 1 %}");
+		template->RenderJson("{}");
+		rendered := template->RenderJson("{}");
+		Check("renders do not share variables", rendered <> Nil & rendered->Equals("False"));
+
+		template := ChatTemplate->New("{{ strftime_now('%Y') }}");
+		rendered := template->Render(chat, false);
+		Check("strftime_now without a date", rendered <> Nil & rendered->Size() = 4);
+		template->SetDate(2024, 2, 29);
+		template := ChatTemplate->New("{{ strftime_now('%A %d %B %Y %j') }}");
+		template->SetDate(2024, 2, 29);
+		rendered := template->Render(chat, false);
+		Check("strftime_now with a date", rendered <> Nil & rendered->Equals("Thursday 29 February 2024 060"));
+		template := ChatTemplate->New("{{ strftime_now('%c') }}");
+		Check("a strftime directive that is not run", template->Render(chat, false) = Nil);
+	}
+}
