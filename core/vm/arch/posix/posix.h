@@ -402,7 +402,11 @@ public:
   }
 
   // ended_at_return: the line ended at a CR and no byte followed it yet (see EndLineAtReturn)
-  static std::string ReadString(int pipe, bool& ended_at_return, int& error) {
+  //
+  // whole: a zero byte is one of the line's bytes (PIPE_IN_LINE). Without it a zero ends the line and
+  // is dropped, as PIPE_IN_STRING always read it: its caller takes the text up to the first zero.
+  // full: set when the line was cut by the buffer and not by a line end, so the next read goes on in it.
+  static std::string ReadString(int pipe, bool& ended_at_return, int& error, bool whole = false, bool* full = nullptr) {
     ended_at_return = false;
     char buffer[MID_BUFFER_MAX];
     size_t buffer_index = 0;
@@ -417,7 +421,7 @@ public:
       if(!ReadByte(value, pipe, error)) {
         done = failed = true;
       }
-      else if(value != '\0' && value != '\r' && value != '\n') {
+      else if((whole || value != '\0') && value != '\r' && value != '\n') {
         buffer[buffer_index++] = value;
       }
       else {
@@ -426,6 +430,9 @@ public:
     }
     while(!done && buffer_index < MID_BUFFER_MAX - 1);
     buffer[buffer_index] = '\0';
+    if(full) {
+      *full = !done;
+    }
 
     // A CR ends the line, and an LF right after it belongs to the same line end. The byte after the
     // CR used to be taken whatever it was, so "abc", CR, "X" lost the X: it is looked at first and
@@ -435,7 +442,8 @@ public:
       ended_at_return = EndLineAtReturn(pipe, error);
     }
 
-    return buffer;
+    // by its length: the bytes of a whole line can hold a zero
+    return std::string(buffer, buffer_index);
   }
 
   static bool WriteString(const std::string& line, int pipe) {

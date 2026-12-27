@@ -1018,6 +1018,12 @@ class Library {
       Need(size);
       std::string in(buffer, size);
       buffer += size;
+#ifndef _WIN32
+      // as in ReadString below
+      if(FindInvalidUtf8(in) != std::string::npos) {
+        throw CompilerFatal(L">>> Unable to read character <<<");
+      }
+#endif
       if(!BytesToCharacter(in, out)) {
         throw CompilerFatal(L">>> Unable to read character <<<");
       }
@@ -1039,6 +1045,13 @@ class Library {
     buffer += size;
 
     std::wstring out;
+    // (off Windows the check is FindInvalidUtf8: the conversion itself puts U+FFFD for bytes that are
+    // not UTF-8, and a library with such bytes is refused there, as it was)
+#ifndef _WIN32
+    if(FindInvalidUtf8(in) != std::string::npos) {
+      throw CompilerFatal(L">>> Unable to read unicode std::string <<<");
+    }
+#endif
     if(!BytesToUnicodeWithNul(in, out)) {
       throw CompilerFatal(L">>> Unable to read unicode std::string <<<");
     }

@@ -10540,9 +10540,18 @@ bundle System.IO {
 				return Nil;
 			};
 
-			buffer : Char[] := Char->New[8192];
-			ReadString(buffer);
-			return System.String->New(buffer);
+			# the line as the characters it has: read into a buffer and taken up to its first
+			# zero, a line ended at a zero byte and the rest of it was lost
+			chars := ReadLineChars();
+			if(chars = Nil) {
+				return System.String->New();
+			};
+
+			return System.String->New(chars, 0, chars->Size());
+		}
+
+		method : ReadLineChars() ~ Char[] {
+			PIPE_IN_LINE;
 		}
 
 		method : ReadString(buffer : Char[]) ~ Nil {
@@ -11732,7 +11741,8 @@ bundle System.IO.Filesystem {
 				return Nil;
 			};
 
-			return System.String->New(chars);
+			# all of it: String->New(Char[]) stops at the first zero, and a line can hold one
+			return System.String->New(chars, 0, chars->Size());
 		}
 
 		method : ReadLineChars() ~ Char[] {
@@ -12080,7 +12090,8 @@ bundle System.IO.Filesystem {
 				return Nil;
 			};
 
-			return System.String->New(chars);
+			# all of it: String->New(Char[]) stops at the first zero, and a line can hold one
+			return System.String->New(chars, 0, chars->Size());
 		}
 
 		method : ReadLineChars() ~ Char[] {
@@ -12957,9 +12968,18 @@ bundle System.IO.Net {
 				return Nil;
 			};
 
-			buffer : Char[] := Char->New[8192];
-			ReadString(buffer);
-			return System.String->New(buffer);
+			# the line as the characters it has: read into a buffer and taken up to its first
+			# zero, a line ended at a zero byte and the rest of it was lost
+			chars := ReadLineChars();
+			if(chars = Nil) {
+				return System.String->New();
+			};
+
+			return System.String->New(chars, 0, chars->Size());
+		}
+
+		method : ReadLineChars() ~ Char[] {
+			SOCK_TCP_IN_LINE;
 		}
 
 		method : ReadString(buffer : Char[]) ~ Nil {
@@ -13370,9 +13390,18 @@ bundle System.IO.Net {
 				return Nil;
 			};
 
-			buffer : Char[] := Char->New[8192];
-			ReadString(buffer);
-			return System.String->New(buffer);
+			# the line as the characters it has: read into a buffer and taken up to its first
+			# zero, a line ended at a zero byte and the rest of it was lost
+			chars := ReadLineChars();
+			if(chars = Nil) {
+				return System.String->New();
+			};
+
+			return System.String->New(chars, 0, chars->Size());
+		}
+
+		method : ReadLineChars() ~ Char[] {
+			SOCK_TCP_SSL_IN_LINE;
 		}
 
 		method : ReadString(buffer : Char[]) ~ Nil {
@@ -13680,9 +13709,18 @@ bundle System.IO.Net {
 		@return character string
 		~#
 		method : public : ReadLine() ~ System.String {
-			buffer : Char[] := Char->New[8192];
-			ReadString(buffer);
-			return System.String->New(buffer);
+			# the line as the characters it has: read into a buffer and taken up to its first
+			# zero, a line ended at a zero byte and the rest of it was lost
+			chars := ReadLineChars();
+			if(chars = Nil) {
+				return System.String->New();
+			};
+
+			return System.String->New(chars, 0, chars->Size());
+		}
+
+		method : ReadLineChars() ~ Char[] {
+			SOCK_UDP_IN_LINE;
 		}
 
 		method : ReadString(buffer : Char[]) ~ Nil {
@@ -14109,9 +14147,18 @@ bundle System.IO.Net {
 		@return character string
 		~#
 		method : public : ReadLine() ~ System.String {
-			buffer : Char[] := Char->New[8192];
-			ReadString(buffer);
-			return System.String->New(buffer);
+			# the line as the characters it has: read into a buffer and taken up to its first
+			# zero, a line ended at a zero byte and the rest of it was lost
+			chars := ReadLineChars();
+			if(chars = Nil) {
+				return System.String->New();
+			};
+
+			return System.String->New(chars, 0, chars->Size());
+		}
+
+		method : ReadLineChars() ~ Char[] {
+			SOCK_UDP_IN_LINE;
 		}
 
 		method : ReadString(buffer : Char[]) ~ Nil {
@@ -14335,9 +14382,18 @@ bundle System.IO.Net {
 				return Nil;
 			};
 
-			buffer : Char[] := Char->New[8192];
-			ReadString(buffer);
-			return System.String->New(buffer);
+			# the line as the characters it has: read into a buffer and taken up to its first
+			# zero, a line ended at a zero byte and the rest of it was lost
+			chars := ReadLineChars();
+			if(chars = Nil) {
+				return System.String->New();
+			};
+
+			return System.String->New(chars, 0, chars->Size());
+		}
+
+		method : ReadLineChars() ~ Char[] {
+			SOCK_DTLS_IN_LINE;
 		}
 
 		method : ReadString(buffer : Char[]) ~ Nil {

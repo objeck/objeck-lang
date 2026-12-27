@@ -41,13 +41,15 @@ goes on. Remove an entry in the change that fixes it.
 | A `Char` array literal with such a character is one element longer on Windows | Size differs between platforms | Use a `String` |
 | `Char[]` to `String` and back stops at the first zero with `String->New(Char[])` | Shorter `String` (documented) | `String->New(array, offset, length)` |
 | Data saved by 2026.12.0 or earlier does not say which platform wrote it | Old Linux data with a character past U+FFFF reads one character short on Windows | Save it again |
-| Bytes that are not UTF-8 convert differently per platform | Linux and macOS drop the stretch; Windows substitutes a character | Keep binary data in `Byte[]` |
 | A `String` over half a surrogate pair, its other half in spare room, saved on Windows and read elsewhere | The `String` gains the whole character | None needed in practice |
-| `ReadLine` on files, sockets and pipes stops at a zero byte (`ReadFile` does not) | The rest of that line is lost | Read bytes with `ReadBuffer` |
 | On Linux and macOS, a `String` built from surrogate halves can match a `select` label it does not equal | Wrong arm, needs halves appended by hand | |
 | The console test captures output through pipes, so the Windows terminal path is not checked | Nothing visible | |
 | A `String` saved by an older release comes back with its text but not its spare capacity | Slightly slower appends | |
 | The test of copying between object arrays checks only one copied element | Nothing visible | |
+| `Console->ReadLine` still stops at a zero byte (files, sockets and pipes do not) | The rest of that line is lost | Read bytes instead |
+| On Linux and macOS, two file names that differ only in bytes that are not UTF-8 list as the same name | A delete by the listed name can act on a file whose name really holds the replacement character | Rename files to UTF-8 |
+| `ReadLine` on a UDP socket keeps the first 8191 bytes of a larger datagram | The rest is lost | Use `ReadBuffer` with a large buffer |
+| `ReadLine` on a socket or pipe returns a line longer than 8191 bytes in pieces, and a Windows pipe can split a line written in two parts | One line reads as two | Join pieces until the line end, or read bytes |
 
 ## Model cache
 
@@ -108,6 +110,7 @@ goes on. Remove an entry in the change that fixes it.
 | A citation or image address is read as prose, so trailing punctuation of a token is left out | Part or all of an odd token stays in the log | None needed for usual tokens |
 | A log made by an earlier 2026.12.1 build with a link credential in a prompt no longer replays, and the mismatch shows the recorded text | The replay stops; the credential was already in that log | Record again |
 | The held-file Save test keeps the `.tmp` it expects and does not check that the reader opened | Test gap | |
+| A tool argument named `token` beside a number named `logprob` is taken for a log probability | The value is saved in the log as written | Name the argument otherwise |
 
 ## Generic cast check tests
 

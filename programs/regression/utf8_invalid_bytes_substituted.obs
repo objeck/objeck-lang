@@ -1,0 +1,257 @@
+#~
+# Bytes that are not UTF-8 become U+FFFD, and the text around them is kept, on every system
+#
+# Text is converted from bytes when a String is made from a Byte[], when a line is read from a file
+# or a socket, when a program's output or an environment value is taken. On Linux and macOS one byte
+# that was not UTF-8 made the whole conversion give nothing: a Latin-1 "caf", E9 was the empty
+# string, and a line of a log with one such byte was an empty line. Windows put U+FFFD in the byte's
+# place. Every system now does what Windows does, and the same bytes are the same number of
+# characters everywhere:
+#
+#   a byte that starts nothing (80..BF on its own, C0, C1, F5..FF)        one U+FFFD each
+#   a character cut short by the end of the text or by another character  one U+FFFD for what is there
+#   E0, ED, F0 or F4 and a second byte it cannot have (an overlong form,  one U+FFFD for the two,
+#   a surrogate, a value past U+10FFFF)                                   then one for each byte after
+#
+# The other direction had the same fault: a String holding a Char with no UTF-8 form (half of a
+# surrogate pair) converted to no bytes at all off Windows, so writing it wrote nothing. It is
+# written as U+FFFD, EF BF BD, as Windows writes it.
+~#
+
+use System.IO.Filesystem;
+
+class Utf8InvalidBytesSubstituted {
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+
+		# one byte that is not UTF-8, the text around it kept
+		Decodes("a Latin-1 byte between letters", "41 E9 42", "41 FFFD 42");
+		Decodes("a Latin-1 byte at the end", "63 61 66 E9", "63 61 66 FFFD");
+		Decodes("a Latin-1 byte at the start", "E9 74 65", "FFFD 74 65");
+
+		# bytes that start nothing
+		Decodes("a continuation byte on its own", "41 80 42", "41 FFFD 42");
+		Decodes("two continuation bytes", "80 BF", "FFFD FFFD");
+		Decodes("C0 80, an overlong zero", "C0 80", "FFFD FFFD");
+		Decodes("C1 BF", "C1 BF", "FFFD FFFD");
+		Decodes("F5 and three continuation bytes", "F5 80 80 80", "FFFD FFFD FFFD FFFD");
+		Decodes("FE FF", "FE FF", "FFFD FFFD");
+
+		# a character cut short by the end of the text
+		Decodes("a two-byte character cut after one", "41 C3", "41 FFFD");
+		Decodes("a three-byte character cut after one", "41 E2", "41 FFFD");
+		Decodes("a three-byte character cut after two", "41 E2 82", "41 FFFD");
+		Decodes("a four-byte character cut after one", "F0", "FFFD");
+		Decodes("a four-byte character cut after two", "F0 9F", "FFFD");
+		Decodes("a four-byte character cut after three", "F0 9F 98", "FFFD");
+
+		# a character cut short by the next one, which is kept
+		Decodes("E2 82 and then a letter", "E2 82 41", "FFFD 41");
+		Decodes("F0 9F 98 and then a letter", "F0 9F 98 41", "FFFD 41");
+		Decodes("E2 82 and then a whole character", "E2 82 C3 A9", "FFFD E9");
+		Decodes("C3 and then a letter", "C3 28", "FFFD 28");
+
+		# the second half of a character whose first half is somewhere else
+		Decodes("the last two bytes of U+20AC", "82 AC 41", "FFFD FFFD 41");
+		Decodes("the last three bytes of U+1F600", "9F 98 80", "FFFD FFFD FFFD");
+
+		# overlong forms, surrogates and values past U+10FFFF
+		Decodes("E0 80 80, overlong", "E0 80 80", "FFFD FFFD");
+		Decodes("E0 9F BF, overlong", "E0 9F BF", "FFFD FFFD");
+		Decodes("F0 80 80 80, overlong", "F0 80 80 80", "FFFD FFFD FFFD");
+		Decodes("F0 8F BF BF, overlong", "F0 8F BF BF", "FFFD FFFD FFFD");
+		Decodes("ED A0 80, a high surrogate", "ED A0 80", "FFFD FFFD");
+		Decodes("ED B0 80, a low surrogate", "ED B0 80", "FFFD FFFD");
+		Decodes("a surrogate pair written as two characters", "ED A0 BD ED B8 80", "FFFD FFFD FFFD FFFD");
+		Decodes("F4 90 80 80, past U+10FFFF", "F4 90 80 80", "FFFD FFFD FFFD");
+
+		# and what is UTF-8 is what it was
+		Decodes("U+00E9", "C3 A9", "E9");
+		Decodes("U+20AC", "E2 82 AC", "20AC");
+		Decodes("U+1F600", "F0 9F 98 80", "1F600");
+		Decodes("U+FFFF", "EF BF BF", "FFFF");
+		Decodes("U+10FFFF", "F4 8F BF BF", "10FFFF");
+		Decodes("letters and characters around bad bytes", "68 C3 A9 FF 6C E2 82 AC 80 6F", "68 E9 FFFD 6C 20AC FFFD 6F");
+
+		CheckFileLines();
+		CheckEncode();
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} conversion check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: bytes that are not UTF-8 are U+FFFD and no text is dropped"->PrintLine();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : HexDigit(c : Char) ~ Int {
+		if(c >= '0' & c <= '9') {
+			return c - '0';
+		};
+		return c - 'A' + 10;
+	}
+
+	function : Hex(value : Int) ~ String {
+		digits := "0123456789ABCDEF";
+		if(value = 0) {
+			return "0";
+		};
+		out := "";
+		while(value > 0) {
+			digit := "";
+			digit += digits->Get(value % 16);
+			out := digit + out;
+			value /= 16;
+		};
+		return out;
+	}
+
+	# "41 E9 42" as the three bytes
+	function : Bytes(hex : String) ~ Byte[] {
+		count := (hex->Size() + 1) / 3;
+		bytes := Byte->New[count];
+		for(i := 0; i < count; i += 1;) {
+			bytes[i] := HexDigit(hex->Get(i * 3)) * 16 + HexDigit(hex->Get(i * 3 + 1));
+		};
+		return bytes;
+	}
+
+	# the characters as code points in hex. Where a Char is 16 bits a character past U+FFFF is two
+	# elements, a surrogate pair: shown as the one character it is, so the answers are the same everywhere
+	function : Points(chars : Char[], size : Int) ~ String {
+		out := "";
+		for(i := 0; i < size; i += 1;) {
+			value := chars[i]->As(Int);
+			if(value >= 0xD800 & value <= 0xDBFF & i + 1 < size) {
+				low := chars[i + 1]->As(Int);
+				if(low >= 0xDC00 & low <= 0xDFFF) {
+					value := 0x10000 + (value - 0xD800) * 1024 + (low - 0xDC00);
+					i += 1;
+				};
+			};
+			if(out->Size() > 0) {
+				out += ' ';
+			};
+			out += Hex(value);
+		};
+		return out;
+	}
+
+	function : PointsOf(text : String) ~ String {
+		if(text = Nil) {
+			return "Nil";
+		};
+		return Points(text->ToCharArray(), text->Size());
+	}
+
+	function : ByteText(bytes : Byte[]) ~ String {
+		out := "";
+		each(i : bytes) {
+			if(out->Size() > 0) {
+				out += ' ';
+			};
+			value := bytes[i]->As(Int);
+			if(value < 0) {
+				value += 256;
+			};
+			if(value < 16) {
+				out += '0';
+			};
+			out += Hex(value);
+		};
+		return out;
+	}
+
+	# the two ways a program converts bytes itself: Byte[]->ToUnicode() and String->New(Byte[], offset, length)
+	function : Decodes(name : String, hex : String, expected : String) ~ Nil {
+		bytes := Bytes(hex);
+		chars := bytes->ToUnicode();
+		got := Points(chars, chars->Size());
+		Check("{$name}: {$hex} is {$expected} (got '{$got}')", got->Equals(expected));
+
+		text := String->New(bytes, 0, bytes->Size());
+		got := PointsOf(text);
+		Check("{$name}: and as a String (got '{$got}')", got->Equals(expected));
+	}
+
+	# a file with a line that is not UTF-8 between two that are: the line is kept, and so are the others
+	function : CheckFileLines() ~ Nil {
+		name := "utf8_invalid_bytes_{$Runtime->GetProcessId()}.tmp";
+		bytes := Bytes("66 69 72 73 74 0A 63 61 66 E9 20 E2 82 AC 0A 6C 61 73 74 0A");
+		writer := FileWriter->New(name);
+		writer->WriteBuffer(0, bytes->Size(), bytes);
+		writer->Close();
+
+		reader := FileReader->New(name);
+		first := reader->ReadLine();
+		second := reader->ReadLine();
+		third := reader->ReadLine();
+		reader->Close();
+		Check("a file's line before the bad one (got '{$PointsOf(first)}')", first <> Nil & first->Equals("first"));
+		Check("a file's line with a Latin-1 byte is kept, U+FFFD for the byte (got '{$PointsOf(second)}')",
+			PointsOf(second)->Equals("63 61 66 FFFD 20 20AC"));
+		Check("a file's line after it (got '{$PointsOf(third)}')", third <> Nil & third->Equals("last"));
+
+		# the whole file as a String
+		content := FileReader->ReadFile(name);
+		Check("ReadFile keeps all of it (got '{$PointsOf(content)}')",
+			PointsOf(content)->Equals("66 69 72 73 74 A 63 61 66 FFFD 20 20AC A 6C 61 73 74 A"));
+
+		File->Delete(name);
+	}
+
+	# Chars that have no UTF-8 form: U+FFFD for each, and the rest of the text written
+	function : CheckEncode() ~ Nil {
+		half := Char->New[3];
+		half[0] := 'a'; half[1] := 0xD800->As(Char); half[2] := 'b';
+		got := ByteText(half->ToBytes());
+		Check("a high surrogate on its own is EF BF BD between the letters (got '{$got}')", got->Equals("61 EF BF BD 62"));
+
+		half[1] := 0xDC00->As(Char);
+		got := ByteText(half->ToBytes());
+		Check("a low surrogate on its own is EF BF BD between the letters (got '{$got}')", got->Equals("61 EF BF BD 62"));
+
+		pair := Char->New[4];
+		pair[0] := 'a'; pair[1] := 0xD83D->As(Char); pair[2] := 0xDE00->As(Char); pair[3] := 'b';
+		got := ByteText(pair->ToBytes());
+		Check("a high and a low surrogate together are the character they spell (got '{$got}')", got->Equals("61 F0 9F 98 80 62"));
+
+		# a String with half a pair, written to a file: the text is written
+		text := "left";
+		text += 0xD800->As(Char);
+		text += "right";
+		name := "utf8_invalid_chars_{$Runtime->GetProcessId()}.tmp";
+		writer := FileWriter->New(name);
+		writer->WriteString(text);
+		writer->Close();
+		written := FileReader->ReadBinaryFile(name);
+		File->Delete(name);
+		got := "Nil";
+		if(written <> Nil) {
+			got := ByteText(written);
+		};
+		Check("a String with half a pair is written to a file, U+FFFD for the half (got '{$got}')",
+			got->Equals("6C 65 66 74 EF BF BD 72 69 67 68 74"));
+
+		# only where a Char[] element is 32 bits can it hold a value past U+10FFFF
+		probe := Char->New[1];
+		probe[0] := 0x1F600->As(Char);
+		if(probe[0]->As(Int) = 0x1F600) {
+			past := Char->New[3];
+			past[0] := 'a'; past[1] := 0x110000->As(Char); past[2] := 'b';
+			got := ByteText(past->ToBytes());
+			Check("a value past U+10FFFF is EF BF BD between the letters (got '{$got}')", got->Equals("61 EF BF BD 62"));
+		};
+	}
+}

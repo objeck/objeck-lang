@@ -445,6 +445,15 @@ OBJK_TRAP(FILE_WRITE_PRIVATE, PARSED, RTRN, "ii")
 // swapped in at the name can lead the read outside
 // emits: function : ReadWithin(d : String, p : String, max : Int) ~ Byte[], Nil if refused
 OBJK_TRAP(FILE_READ_WITHIN, PARSED, RTRN, "iii")
+// Pipe, TCPSocket, TCPSecureSocket, UDPSocket, UDPSocketServer and DTLSSocket ->ReadLine(): the
+// line as a Char[] of exactly its characters, so one that holds a zero is whole. The *_IN_STRING
+// traps fill a buffer the caller reads up to its first zero, and end the line at a zero byte
+// emits: method : ReadLineChars() ~ Char[] (FILE_IN_LINE is the same for a file)
+OBJK_TRAP(PIPE_IN_LINE, PARSED, RTRN, "S")
+OBJK_TRAP(SOCK_TCP_IN_LINE, PARSED, RTRN, "S")
+OBJK_TRAP(SOCK_TCP_SSL_IN_LINE, PARSED, RTRN, "S")
+OBJK_TRAP(SOCK_UDP_IN_LINE, PARSED, RTRN, "S")
+OBJK_TRAP(SOCK_DTLS_IN_LINE, PARSED, RTRN, "S")
 
 #undef OBJK_TRAP_FIRST
 #undef OBJK_TRAP

@@ -1,0 +1,560 @@
+#~
+# ReadLine() returns the whole line: a zero byte is a character of it, on a file, a pipe, a TCP
+# socket, a TLS socket, a UDP socket and a DTLS socket
+#
+# A line was read into a buffer and taken up to its first zero, so a zero byte could not be part of
+# one. Of  ab 00 cd LF  a file gave "ab" and the rest of the line was gone; a pipe and a socket
+# ended the line at the zero and dropped it, so the one line came back as the two lines "ab" and
+# "cd"; a datagram was "ab" alone. ReadFile and the Byte[] reads never did that.
+#
+# The lines below are sent in one piece and read back with ReadLine():
+#   ab 00 cd LF          a zero inside a line
+#   x 00 00 CR LF        zeros at the end of a line, before a CR LF
+#   00 LF                a line that is one zero
+#   LF                   an empty line
+#   caf E9 LF            a byte that is not UTF-8: U+FFFD in its place (the line was "" off Windows)
+#   then 8190 'a', U+20AC (E2 82 AC), "tail", LF
+# The last one is longer than the 8191 bytes a pipe or a socket hands over at a time, and the cut falls
+# inside the three bytes of U+20AC: the character is whole in the first piece (it was U+FFFD and
+# then two more on Windows, and both pieces were "" elsewhere). A file's line is never cut.
+#   end CR LF            a last line
+# and, for a file, a last line with no line end, and Nil after it. A UDP and a DTLS socket are sent
+# one datagram, a line with two zeros and a byte that is not UTF-8 in it.
+# EXTRA_LIBS: net
+~#
+
+use System.Concurrency, System.IO, System.IO.Net, System.IO.Filesystem;
+
+# writes bytes to the one connection it accepts, then waits to be told to close
+class LineSender from Thread {
+	@server : TCPSocketServer;
+	@bytes : Byte[];
+	@release : Bool;
+
+	New(server : TCPSocketServer, bytes : Byte[]) {
+		Parent("line-sender");
+		@server := server;
+		@bytes := bytes;
+	}
+
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil & client->IsOpen()) {
+			client->WriteBuffer(0, @bytes->Size(), @bytes);
+			waited := 0;
+			while(<>@release & waited < 20000) {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+			client->Close();
+		};
+	}
+}
+
+# the same over TLS
+class TlsLineSender from Thread {
+	@server : TCPSecureSocketServer;
+	@bytes : Byte[];
+	@release : Bool;
+
+	New(server : TCPSecureSocketServer, bytes : Byte[]) {
+		Parent("tls-line-sender");
+		@server := server;
+		@bytes := bytes;
+	}
+
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		client := @server->Accept();
+		if(client <> Nil) {
+			client->WriteBuffer(0, @bytes->Size(), @bytes);
+			waited := 0;
+			while(<>@release & waited < 20000) {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+			client->Close();
+		};
+	}
+}
+
+# creates the pipe, writes the bytes into it once the other end is there, and waits to be told to close
+class LinePipeWriter from Thread {
+	@name : String;
+	@bytes : Byte[];
+	@release : Bool;
+
+	New(name : String, bytes : Byte[]) {
+		Parent("line-pipe-writer");
+		@name := name;
+		@bytes := bytes;
+	}
+
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		pipe := Pipe->New(@name, Pipe->Mode->CREATE);
+		if(pipe->IsOpen()) {
+			pipe->WriteBuffer(0, @bytes->Size(), @bytes);
+			waited := 0;
+			while(<>@release & waited < 20000) {
+				Thread->Sleep(10);
+				waited += 10;
+			};
+			pipe->Close();
+		};
+	}
+}
+
+# a DTLS server that sends one datagram to the client it accepts, then waits to be told to close
+class DtlsLineSender from Thread {
+	@cert : String;
+	@key : String;
+	@bytes : Byte[];
+	@port : Int;
+	@listening : Bool;
+	@finished : Bool;
+	@release : Bool;
+
+	New(cert : String, key : String, bytes : Byte[]) {
+		Parent("dtls-line-sender");
+		@cert := cert;
+		@key := key;
+		@bytes := bytes;
+	}
+
+	method : public : GetPort() ~ Int { return @port; }
+	method : public : IsListening() ~ Bool { return @listening; }
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : Release() ~ Nil { @release := true; }
+
+	method : public : Run(param : Base) ~ Nil {
+		server := DTLSSocketServer->New(@cert, @key, "", 0);
+		if(server->Listen()) {
+			@port := server->GetPort();
+			@listening := true;
+			client := server->Accept();
+			if(client <> Nil) {
+				client->WriteBuffer(0, @bytes->Size(), @bytes);
+				waited := 0;
+				while(<>@release & waited < 20000) {
+					Thread->Sleep(10);
+					waited += 10;
+				};
+				client->Close();
+			};
+			server->Close();
+		};
+		@finished := true;
+	}
+}
+
+# one ReadLine() of a datagram socket
+class DatagramLineReader from Thread {
+	@server : UDPSocketServer;
+	@line : String;
+	@finished : Bool;
+
+	New(server : UDPSocketServer) {
+		Parent("datagram-line-reader");
+		@server := server;
+	}
+
+	method : public : IsFinished() ~ Bool { return @finished; }
+	method : public : GetLine() ~ String { return @line; }
+
+	method : public : Run(param : Base) ~ Nil {
+		@line := @server->ReadLine();
+		@finished := true;
+	}
+}
+
+class ReadLineZeroByte {
+	@failed : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		@failed := 0;
+
+		only := "";
+		if(args->Size() > 0) {
+			only := args[0];
+		};
+		if(only->Size() = 0 | only->Equals("file")) {
+			"stage: file"->ErrorLine();
+			CheckFile();
+		};
+		if(only->Size() = 0 | only->Equals("pipe")) {
+			"stage: pipe"->ErrorLine();
+			CheckPipe();
+		};
+		if(only->Size() = 0 | only->Equals("tcp")) {
+			"stage: tcp"->ErrorLine();
+			CheckTcp();
+		};
+		if(only->Size() = 0 | only->Equals("tls")) {
+			"stage: tls"->ErrorLine();
+			CheckTls();
+		};
+		if(only->Size() = 0 | only->Equals("udp")) {
+			"stage: udp"->ErrorLine();
+			CheckUdp();
+		};
+		if(only->Size() = 0 | only->Equals("dtls")) {
+			"stage: dtls"->ErrorLine();
+			CheckDtls();
+		};
+
+		if(@failed > 0) {
+			"FAIL: {$@failed} ReadLine check(s) failed"->PrintLine();
+			Runtime->Exit(1);
+		};
+		"PASS: ReadLine returns the whole line, zero bytes and all"->PrintLine();
+	}
+
+	function : Check(name : String, ok : Bool) ~ Nil {
+		if(ok) {
+			"  ok: {$name}"->PrintLine();
+		}
+		else {
+			"  FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	# every character as its code point, or "Nil"; a long line as its size and its ends
+	function : Show(line : String) ~ String {
+		if(line = Nil) {
+			return "Nil";
+		};
+		out := "";
+		size := line->Size();
+		for(i := 0; i < size; i += 1;) {
+			if(size <= 24 | i < 4 | i >= size - 6) {
+				if(out->Size() > 0) {
+					out += ' ';
+				};
+				out += line->Get(i)->As(Int)->ToString();
+			}
+			else if(i = 4) {
+				out += " ..({$size})..";
+			};
+		};
+		return out;
+	}
+
+	function : Add(to : Byte[], at : Int, text : String) ~ Int {
+		bytes := text->ToByteArray();
+		each(i : bytes) {
+			to[at + i] := bytes[i];
+		};
+		return at + bytes->Size();
+	}
+
+	# the lines of the header, without the last one of a file
+	function : Stream() ~ Byte[] {
+		bytes := Byte->New[8230];
+		at := 0;
+		at := Add(bytes, at, "ab"); bytes[at] := 0; at += 1; at := Add(bytes, at, "cd\n");
+		at := Add(bytes, at, "x"); bytes[at] := 0; bytes[at + 1] := 0; at += 2; at := Add(bytes, at, "\r\n");
+		bytes[at] := 0; at += 1; at := Add(bytes, at, "\n");
+		at := Add(bytes, at, "\n");
+		at := Add(bytes, at, "caf"); bytes[at] := 0xE9; at += 1; at := Add(bytes, at, "\n");
+		for(i := 0; i < 8190; i += 1;) {
+			bytes[at] := 0x61; at += 1;
+		};
+		bytes[at] := 0xE2; bytes[at + 1] := 0x82; bytes[at + 2] := 0xAC; at += 3;
+		at := Add(bytes, at, "tail\n");
+		at := Add(bytes, at, "end\r\n");
+
+		out := Byte->New[at];
+		Runtime->Copy(out, 0, bytes, 0, at);
+		return out;
+	}
+
+	function : IsLong(line : String, size : Int) ~ Bool {
+		if(line = Nil) {
+			return false;
+		};
+		if(line->Size() <> size) {
+			return false;
+		};
+		for(i := 0; i < 8190; i += 1;) {
+			if(line->Get(i) <> 'a') {
+				return false;
+			};
+		};
+		return line->Get(8190)->As(Int) = 0x20AC;
+	}
+
+	# the first five lines, the same from every stream
+	function : CheckHead(kind : String, a : String, b : String, c : String, d : String, e : String) ~ Nil {
+		Check("{$kind}: 'ab', a zero, 'cd' is one line of five characters (got '{$Show(a)}')", Show(a)->Equals("97 98 0 99 100"));
+		Check("{$kind}: a line that ends in two zeros keeps them (got '{$Show(b)}')", Show(b)->Equals("120 0 0"));
+		Check("{$kind}: a line that is one zero is one character (got '{$Show(c)}')", Show(c)->Equals("0"));
+		Check("{$kind}: an empty line is empty (got '{$Show(d)}')", Show(d)->Equals(""));
+		Check("{$kind}: a byte that is not UTF-8 is U+FFFD and the line is kept (got '{$Show(e)}')", Show(e)->Equals("99 97 102 65533"));
+	}
+
+	# a pipe and a socket hand a longer line over in pieces: the cut is not inside a character
+	function : CheckPieces(kind : String, first : String, second : String, last : String) ~ Nil {
+		Check("{$kind}: the first 8191 bytes of a long line end with a whole U+20AC (got '{$Show(first)}')", IsLong(first, 8191));
+		Check("{$kind}: and the rest of that line follows (got '{$Show(second)}')", second <> Nil & second->Equals("tail"));
+		Check("{$kind}: and the line after it (got '{$Show(last)}')", last <> Nil & last->Equals("end"));
+	}
+
+	function : CheckFile() ~ Nil {
+		name := "read_line_zero_byte_{$Runtime->GetProcessId()}.tmp";
+		bytes := Stream();
+		writer := FileWriter->New(name);
+		writer->WriteBuffer(0, bytes->Size(), bytes);
+		# a last line with a zero in it and no line end
+		tail := Byte->New[3];
+		tail[0] := 0x70; tail[1] := 0; tail[2] := 0x71;
+		writer->WriteBuffer(0, 3, tail);
+		writer->Close();
+
+		reader := FileReader->New(name);
+		a := reader->ReadLine();
+		b := reader->ReadLine();
+		c := reader->ReadLine();
+		d := reader->ReadLine();
+		e := reader->ReadLine();
+		CheckHead("file", a, b, c, d, e);
+		whole := reader->ReadLine();
+		Check("file: a long line is one line, whole (got '{$Show(whole)}')", IsLong(whole, 8195) & whole->EndsWith("tail"));
+		after := reader->ReadLine();
+		Check("file: the line after it (got '{$Show(after)}')", after <> Nil & after->Equals("end"));
+		last := reader->ReadLine();
+		Check("file: a last line with no line end keeps its zero (got '{$Show(last)}')", Show(last)->Equals("112 0 113"));
+		Check("file: and the file has ended", reader->IsEoF());
+		Check("file: and the next line is Nil", reader->ReadLine() = Nil);
+		reader->Close();
+
+		File->Delete(name);
+	}
+
+	function : CheckPipe() ~ Nil {
+		name := "objeck-pipe-line-{$Int->Random(100000, 999999)}";
+		writer := LinePipeWriter->New(name, Stream());
+		writer->Execute(Nil);
+
+		client : Pipe;
+		opened := false;
+		for(tries := 0; <>opened & tries < 250; tries += 1;) {
+			Thread->Sleep(20);
+			client := Pipe->New(name, Pipe->Mode->OPEN);
+			opened := client->IsOpen();
+		};
+		if(<>opened) {
+			Check("the pipe connects", false);
+			writer->Release();
+			return;
+		};
+
+		a := client->ReadLine();
+		b := client->ReadLine();
+		c := client->ReadLine();
+		d := client->ReadLine();
+		e := client->ReadLine();
+		CheckHead("pipe", a, b, c, d, e);
+		first := client->ReadLine();
+		second := client->ReadLine();
+		last := client->ReadLine();
+		CheckPieces("pipe", first, second, last);
+
+		writer->Release();
+		writer->Join();
+		client->Close();
+	}
+
+	function : CheckTcp() ~ Nil {
+		server := TCPSocketServer->New(0);
+		if(<>server->Listen(5)) {
+			Check("the TCP server listens", false);
+			return;
+		};
+		sender := LineSender->New(server, Stream());
+		sender->Execute(Nil);
+
+		client := TCPSocket->New("127.0.0.1", server->GetPort());
+		if(<>client->IsOpen()) {
+			Check("the TCP client connects", false);
+			sender->Release();
+			return;
+		};
+		client->SetRecvTimeout(10000);
+
+		a := client->ReadLine();
+		b := client->ReadLine();
+		c := client->ReadLine();
+		d := client->ReadLine();
+		e := client->ReadLine();
+		CheckHead("TCP", a, b, c, d, e);
+		first := client->ReadLine();
+		second := client->ReadLine();
+		last := client->ReadLine();
+		CheckPieces("TCP", first, second, last);
+
+		sender->Release();
+		sender->Join();
+		# the peer has closed: the empty line a closed socket always gave
+		closed := client->ReadLine();
+		Check("TCP: a read after the peer closed is an empty line (got '{$Show(closed)}')", closed <> Nil & closed->Size() = 0);
+		client->Close();
+		server->Close();
+	}
+
+	function : CheckTls() ~ Nil {
+		cert := "line-zero-cert-{$(Runtime->GetProcessId())}.pem";
+		key := "line-zero-key-{$(Runtime->GetProcessId())}.pem";
+		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost,IP:127.0.0.1")) {
+			Check("openssl creates the certificate (is openssl on PATH?)", false);
+			return;
+		};
+		server := TCPSecureSocketServer->New(cert, key, "", "127.0.0.1", 0);
+		port := 0;
+		if(server->Listen()) {
+			port := server->GetPort();
+		};
+		Check("the TLS server listens", port > 0);
+		if(port > 0) {
+			sender := TlsLineSender->New(server, Stream());
+			sender->Execute(Nil);
+			client := TCPSecureSocket->New("127.0.0.1", port, cert);
+			if(client->IsOpen()) {
+				a := client->ReadLine();
+				b := client->ReadLine();
+				c := client->ReadLine();
+				d := client->ReadLine();
+				e := client->ReadLine();
+				CheckHead("TLS", a, b, c, d, e);
+				first := client->ReadLine();
+				second := client->ReadLine();
+				last := client->ReadLine();
+				CheckPieces("TLS", first, second, last);
+				client->Close();
+			}
+			else {
+				Check("the TLS client connects ('{$(TCPSecureSocket->GetLastError())}')", false);
+			};
+			sender->Release();
+			sender->Join();
+			server->Close();
+		};
+		File->Delete(cert);
+		File->Delete(key);
+	}
+
+	# a datagram is one line: all of its text, where it stopped at the first zero
+	function : CheckUdp() ~ Nil {
+		server := UDPSocketServer->New(0);
+		if(<>server->IsBound()) {
+			Check("the UDP server binds", false);
+			return;
+		};
+		port := server->GetPort();
+
+		datagram := Byte->New[9];
+		datagram[0] := 0x61; datagram[1] := 0x62; datagram[2] := 0; datagram[3] := 0x63; datagram[4] := 0xE9;
+		datagram[5] := 0x64; datagram[6] := 0; datagram[7] := 13; datagram[8] := 10;
+
+		client := UDPSocket->New("127.0.0.1", port);
+		reader := DatagramLineReader->New(server);
+		reader->Execute(Nil);
+		for(waited := 0; <>reader->IsFinished() & waited < 5000; waited += 50;) {
+			client->WriteBuffer(datagram);
+			Thread->Sleep(50);
+		};
+		heard := reader->IsFinished();
+		Check("UDP: the server hears the datagram", heard);
+		if(heard) {
+			reader->Join();
+			line := reader->GetLine();
+			Check("UDP: a datagram's line is all of it, without its line end (got '{$Show(line)}')", Show(line)->Equals("97 98 0 99 65533 100 0"));
+		}
+		else {
+			# the reader is still waiting: a datagram lets it, and the VM, end
+			for(i := 0; <>reader->IsFinished() & i < 100; i += 1;) {
+				client->WriteByte(10);
+				Thread->Sleep(50);
+			};
+			reader->Join();
+		};
+		client->Close();
+		server->Close();
+	}
+
+	# a line in one DTLS datagram: the zeros are characters of it, where the first ended the line
+	function : CheckDtls() ~ Nil {
+		cert := "line-zero-dtls-cert-{$(Runtime->GetProcessId())}.pem";
+		key := "line-zero-dtls-key-{$(Runtime->GetProcessId())}.pem";
+		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost,IP:127.0.0.1")) {
+			Check("openssl creates the certificate (is openssl on PATH?)", false);
+			return;
+		};
+
+		datagram := Byte->New[8];
+		datagram[0] := 0x61; datagram[1] := 0x62; datagram[2] := 0; datagram[3] := 0x63; datagram[4] := 0xE9;
+		datagram[5] := 0x64; datagram[6] := 0; datagram[7] := 10;
+
+		sender := DtlsLineSender->New(cert, key, datagram);
+		sender->Execute(Nil);
+		for(waited := 0; <>sender->IsListening() & <>sender->IsFinished() & waited < 5000; waited += 25;) {
+			Thread->Sleep(25);
+		};
+		Check("the DTLS server listens", sender->IsListening());
+		if(sender->IsListening()) {
+			client := DTLSSocket->New("localhost", sender->GetPort(), cert, true);
+			if(client->IsOpen()) {
+				line := client->ReadLine();
+				Check("DTLS: a line with zeros in it is whole (got '{$Show(line)}')", Show(line)->Equals("97 98 0 99 65533 100 0"));
+				sender->Release();
+				client->Close();
+			}
+			else {
+				Check("the DTLS client connects ('{$(DTLSSocket->GetLastError())}')", false);
+				sender->Release();
+				# the server is still waiting for a client: nothing ends its Accept but the VM's exit
+				File->Delete(cert);
+				File->Delete(key);
+				return;
+			};
+		};
+		sender->Join();
+		File->Delete(cert);
+		File->Delete(key);
+	}
+
+	# as tls_write_byte_result.obs: a certificate valid from 2025, not from the second it is made
+	function : MakeServerCert(cert : String, key : String, subject : String, san : String) ~ Bool {
+		dir := "{$cert}.ca";
+		Directory->Delete(dir);
+		File->Delete(cert);
+		File->Delete(key);
+		if(<>Directory->Create(dir)) {
+			return false;
+		};
+
+		cnf := FileWriter->New("{$dir}/openssl.cnf");
+		cnf->WriteString("[req]\ndistinguished_name = dn\n[dn]\n[ca]\ndefault_ca = fixture\n");
+		cnf->WriteString("[fixture]\ndatabase = {$dir}/index.txt\nserial = {$dir}/serial\nnew_certs_dir = {$dir}\n");
+		cnf->WriteString("policy = any\ndefault_md = sha256\nunique_subject = no\n[any]\ncommonName = supplied\n");
+		cnf->WriteString("[server]\nbasicConstraints = critical,CA:TRUE\nsubjectKeyIdentifier = hash\nsubjectAltName = {$san}\n");
+		cnf->Close();
+		FileWriter->New("{$dir}/index.txt")->Close();
+		serial := FileWriter->New("{$dir}/serial");
+		serial->WriteString("01\n");
+		serial->Close();
+
+		made := Runtime->Command("openssl req -new -newkey rsa:2048 -nodes -config {$dir}/openssl.cnf -subj \"{$subject}\" -keyout {$key} -out {$dir}/request.csr") = 0;
+		if(made) {
+			made := Runtime->Command("openssl ca -batch -selfsign -notext -config {$dir}/openssl.cnf -extensions server -keyfile {$key} -in {$dir}/request.csr -startdate 250101000000Z -enddate 491231235959Z -out {$cert}") = 0;
+		};
+
+		Directory->Delete(dir);
+		return made;
+	}
+}

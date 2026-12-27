@@ -3307,6 +3307,21 @@ bool TrapProcessor::ProcessTrap(StackProgram* program, size_t* inst,
   case FILE_IN_LINE:
     return FileInLine(program, inst, op_stack, stack_pos, frame);
 
+  case PIPE_IN_LINE:
+    return PipeInLine(program, inst, op_stack, stack_pos, frame);
+
+  case SOCK_TCP_IN_LINE:
+    return SockTcpInLine(program, inst, op_stack, stack_pos, frame);
+
+  case SOCK_TCP_SSL_IN_LINE:
+    return SockTcpSslInLine(program, inst, op_stack, stack_pos, frame);
+
+  case SOCK_UDP_IN_LINE:
+    return SockUdpInLine(program, inst, op_stack, stack_pos, frame);
+
+  case SOCK_DTLS_IN_LINE:
+    return SockDtlsInLine(program, inst, op_stack, stack_pos, frame);
+
   case COND_NEW:
     return CondNew(program, inst, op_stack, stack_pos, frame);
 
@@ -4761,6 +4776,32 @@ static std::wstring DecodeCharRead(const char* buf, size_t len, size_t num)
       in[num - 1] = (wchar_t)0xFFFD;
     }
   }
+  return in;
+}
+
+// ReadLine() on a pipe and on a socket (PIPE_IN_LINE, SOCK_TCP_IN_LINE, SOCK_TCP_SSL_IN_LINE,
+// SOCK_UDP_IN_LINE, SOCK_DTLS_IN_LINE), as FILE_IN_LINE is for a file
+//
+// The line is returned as a Char[] of exactly its characters. The *_IN_STRING traps these replace
+// stored the text in a buffer of the caller's, who took it up to its first zero: so a zero byte
+// could not be part of a line, and the read loops ended the line at one and dropped it. Of
+// "ab", 00, "cd", LF a socket and a pipe gave "ab" and then "cd" as two lines, and a datagram
+// "ab" alone. A zero byte is now a character of the line like any other, U+0000.
+//
+// What has not changed: a line ends at an LF, a CR LF or a CR; it is cut after MID_BUFFER_MAX - 1
+// bytes when no line end has come by then (the library's buffer was that long), and what follows is
+// the next line. The cut is now never inside a UTF-8 character (ReadUtf8Tail): its two halves were
+// two or more U+FFFD on Windows and, elsewhere, two pieces that decoded to nothing.
+//
+// The *_IN_STRING traps are kept as they were, for a program compiled before these.
+static size_t* NewCharArray(const std::wstring& value, size_t* op_stack, size_t* stack_pos);
+
+// The characters of a line's bytes, by their length: a zero byte is U+0000 and bytes that are not
+// UTF-8 are U+FFFD (BytesToUnicode, which reads a C string on Windows, a piece at a time).
+static std::wstring DecodeLine(const char* bytes, size_t length)
+{
+  std::wstring in;
+  BytesToUnicodeWithNul(std::string(bytes, length), in);
   return in;
 }
 
@@ -6780,16 +6821,27 @@ bool TrapProcessor::SockTcpOutString(StackProgram* program, size_t* inst, size_t
 
 bool TrapProcessor::SockTcpInString(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
-  size_t* array = (size_t*)PopInt(op_stack, stack_pos);
+  return SockTcpReadLine(op_stack, stack_pos, false);
+}
+
+bool TrapProcessor::SockTcpInLine(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
+{
+  return SockTcpReadLine(op_stack, stack_pos, true);
+}
+
+// whole: SOCK_TCP_IN_LINE, which takes no array and returns the line (see DecodeLine); else SOCK_TCP_IN_STRING
+bool TrapProcessor::SockTcpReadLine(size_t*& op_stack, size_t*& stack_pos, bool whole)
+{
+  size_t* array = whole ? nullptr : (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(array && instance && SocketHandle(instance) > -1) {
-    char buffer[MID_BUFFER_MAX] = {0};
+  if((whole || array) && instance && SocketHandle(instance) > -1) {
+    char buffer[MID_BUFFER_MAX + UTF8_TAIL_MAX] = {0};
     SOCKET sock = (SOCKET)SocketWord(instance);
     const TcpReadLimits limits(instance);
     int status;
 
     if((long)sock > -1) {
-      const int capacity = (int)array[0];
+      const int capacity = whole ? MID_BUFFER_MAX : (int)array[0];
       int index = 0;
       char value;
       bool end_line = false;
@@ -6808,7 +6860,7 @@ bool TrapProcessor::SockTcpInString(StackProgram* program, size_t* inst, size_t*
         if(status < 0 && error == 0) {
           error = read_error;
         }
-        if(value != '\0' && value != '\r' && value != '\n' && index < MID_BUFFER_MAX - 1 && status > 0) {
+        if((whole || value != '\0') && value != '\r' && value != '\n' && index < MID_BUFFER_MAX - 1 && status > 0) {
           buffer[index++] = value;
         }
         else {
@@ -6816,6 +6868,16 @@ bool TrapProcessor::SockTcpInString(StackProgram* program, size_t* inst, size_t*
         }
       }
       while(!end_line && index < capacity - 1);
+      if(whole && !end_line) {
+        // cut by the buffer and not by a line end: not inside a character
+        int tail_error = 0;
+        index = (int)ReadUtf8Tail(buffer, (size_t)index, [&](char& dest, unsigned char lo, unsigned char hi) {
+          return IPSocket::ReadByteInRange(dest, sock, lo, hi, tail_error, limits.deadline_ms, limits.read_ms);
+        });
+        if(error == 0) {
+          error = tail_error;
+        }
+      }
       buffer[index] = '\0';
 
       // The line's end: a CR ends the line, and an LF right after it belongs to the same line end and is
@@ -6852,11 +6914,21 @@ bool TrapProcessor::SockTcpInString(StackProgram* program, size_t* inst, size_t*
         DeferredLineFeed::SetIf(handle, [word, handle, unchecked]() { return unchecked || SocketWord(word) == handle; });
       }
 
+      if(whole) {
+        PushInt((size_t)NewCharArray(DecodeLine(buffer, (size_t)index), op_stack, stack_pos), op_stack, stack_pos);
+        return true;
+      }
+
       // copy content
       const std::wstring in = BytesToUnicode(buffer);
       // bounded by the array, whatever its length (the library passes Char->New[8192])
       StoreCharArrayText(array, 0, in);
     }
+  }
+
+  if(whole) {
+    // not a socket that can be read: Nil, which ReadLine() returns as the empty line it always was
+    PushInt(0, op_stack, stack_pos);
   }
 
   return true;
@@ -7641,16 +7713,27 @@ bool TrapProcessor::SockTcpSslOutString(StackProgram* program, size_t* inst, siz
 
 bool TrapProcessor::SockTcpSslInString(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
-  size_t* array = (size_t*)PopInt(op_stack, stack_pos);
+  return SockTcpSslReadLine(op_stack, stack_pos, false);
+}
+
+bool TrapProcessor::SockTcpSslInLine(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
+{
+  return SockTcpSslReadLine(op_stack, stack_pos, true);
+}
+
+// whole: SOCK_TCP_SSL_IN_LINE, which takes no array and returns the line (see DecodeLine); else SOCK_TCP_SSL_IN_STRING
+bool TrapProcessor::SockTcpSslReadLine(size_t*& op_stack, size_t*& stack_pos, bool whole)
+{
+  size_t* array = whole ? nullptr : (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(array && instance) {
-    char buffer[MID_BUFFER_MAX] = {0};
+  if((whole || array) && instance) {
+    char buffer[MID_BUFFER_MAX + UTF8_TAIL_MAX] = {0};
     TlsSocketUse use(instance);
     SecureSocketCtx* sctx = use.Get();
     int status;
     if(use.IsOpen() && sctx) {
       ClearTlsError();
-      const size_t capacity = array[0];
+      const size_t capacity = whole ? MID_BUFFER_MAX : array[0];
       size_t index = 0;
       char value;
       bool end_line = false;
@@ -7667,7 +7750,7 @@ bool TrapProcessor::SockTcpSslInString(StackProgram* program, size_t* inst, size
         std::lock_guard<std::mutex> reading(sctx->read_lock);
         do {
           value = IPSecureSocket::ReadByte(sctx, status);
-          if(value != '\0' && value != '\r' && value != '\n' && index < MID_BUFFER_MAX - 1 && status > 0) {
+          if((whole || value != '\0') && value != '\r' && value != '\n' && index < MID_BUFFER_MAX - 1 && status > 0) {
             buffer[index++] = value;
           }
           else {
@@ -7675,6 +7758,24 @@ bool TrapProcessor::SockTcpSslInString(StackProgram* program, size_t* inst, size
           }
         }
         while(!end_line && index + 1 < capacity);
+        if(whole && !end_line) {
+          // cut by the buffer and not by a line end: not inside a character. A byte that does not
+          // continue it is kept in the session, as in SockTcpSslInCharAry
+          // coverity[sleep] read_lock is held across the wait by design, as in SockTcpSslInCharAry
+          index = ReadUtf8Tail(buffer, index, [sctx](char& dest, unsigned char lo, unsigned char hi) {
+            int tail_status;
+            const char next = IPSecureSocket::ReadByte(sctx, tail_status);
+            if(tail_status <= 0) {
+              return false;
+            }
+            if((unsigned char)next < lo || (unsigned char)next > hi) {
+              sctx->pushback = (unsigned char)next;
+              return false;
+            }
+            dest = next;
+            return true;
+          });
+        }
         buffer[index] = '\0';
 
         // The line's end, as in SockTcpInString: after a CR only an LF is part of the line end. TLS cannot
@@ -7700,11 +7801,21 @@ bool TrapProcessor::SockTcpSslInString(StackProgram* program, size_t* inst, size
       MemoryManager::EndBlocking();
       array = (size_t*)PopInt(op_stack, stack_pos);
 
+      if(whole) {
+        PushInt((size_t)NewCharArray(DecodeLine(buffer, index), op_stack, stack_pos), op_stack, stack_pos);
+        return true;
+      }
+
       // copy content
       const std::wstring in = BytesToUnicode(buffer);
       // bounded by the array, whatever its length (the library passes Char->New[8192])
       StoreCharArrayText(array, 0, in);
     }
+  }
+
+  if(whole) {
+    // not a socket that can be read: Nil, which ReadLine() returns as the empty line it always was
+    PushInt(0, op_stack, stack_pos);
   }
 
   return true;
@@ -9871,11 +9982,21 @@ bool TrapProcessor::SockUdpOutByteAry(StackProgram* program, size_t* inst, size_
 }
 
 bool TrapProcessor::SockUdpInString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) {
-  size_t* array = (size_t*)PopInt(op_stack, stack_pos);
+  return SockUdpReadLine(op_stack, stack_pos, false);
+}
+
+bool TrapProcessor::SockUdpInLine(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame) {
+  return SockUdpReadLine(op_stack, stack_pos, true);
+}
+
+// whole: SOCK_UDP_IN_LINE, which takes no array and returns the datagram's text (see DecodeLine): all of
+// it, where SOCK_UDP_IN_STRING stops at the datagram's first zero byte
+bool TrapProcessor::SockUdpReadLine(size_t*& op_stack, size_t*& stack_pos, bool whole) {
+  size_t* array = whole ? nullptr : (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
   UdpUse use(instance);
   UdpEndpoint* ep = use.Get();
-  if(array && ep) {
+  if((whole || array) && ep) {
     char buffer[MID_BUFFER_MAX] = {0};
     int error;
     PushInt((size_t)array, op_stack, stack_pos);
@@ -9888,13 +10009,22 @@ bool TrapProcessor::SockUdpInString(StackProgram* program, size_t* inst, size_t*
       buffer[read] = '\0';
 
       // copy content
-      std::wstring in = BytesToUnicode(buffer);
+      std::wstring in = whole ? DecodeLine(buffer, (size_t)read) : BytesToUnicode(buffer);
       while(!in.empty() && (in.back() == L'\r' || in.back() == L'\n')) {
         in.pop_back();
+      }
+      if(whole) {
+        PushInt((size_t)NewCharArray(in, op_stack, stack_pos), op_stack, stack_pos);
+        return true;
       }
       // bounded by the array, whatever its length (the library passes Char->New[8192])
       StoreCharArrayText(array, 0, in);
     }
+  }
+
+  if(whole) {
+    // nothing was read: Nil, which ReadLine() returns as the empty line it always was
+    PushInt(0, op_stack, stack_pos);
   }
 
   return true;
@@ -11141,8 +11271,10 @@ bool TrapProcessor::FileInLine(StackProgram* program, size_t* inst, size_t*& op_
     line.pop_back();
   }
 
-  // a byte-order mark, as FILE_IN_STRING removes it
-  std::wstring in = BytesToUnicode(line);
+  // a byte-order mark, as FILE_IN_STRING removes it. By its length: BytesToUnicode reads a C string on
+  // Windows, where a line that held a zero byte ended at it (and the library took the characters
+  // up to the first zero on every system: it now takes all of the array)
+  std::wstring in = DecodeLine(line.data(), line.size());
   if(in.size() > 0 && (in[0] == (wchar_t)0xFEFF || in[0] == (wchar_t)0xFFFE)) {
     in.erase(in.begin(), in.begin() + 1);
   }
@@ -12106,11 +12238,22 @@ bool TrapProcessor::PipeOutCharAry(StackProgram* program, size_t* inst, size_t*&
 
 bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
 {
-  size_t* array = (size_t*)PopInt(op_stack, stack_pos);
+  return PipeReadLine(op_stack, stack_pos, false);
+}
+
+bool TrapProcessor::PipeInLine(StackProgram* program, size_t* inst, size_t*& op_stack, size_t*& stack_pos, StackFrame* frame)
+{
+  return PipeReadLine(op_stack, stack_pos, true);
+}
+
+// whole: PIPE_IN_LINE, which takes no array and returns the line (see DecodeLine); else PIPE_IN_STRING
+bool TrapProcessor::PipeReadLine(size_t*& op_stack, size_t*& stack_pos, bool whole)
+{
+  size_t* array = whole ? nullptr : (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
 
   size_t native;
-  if(array && instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native)) {
+  if((whole || array) && instance && HandleSlot::Find(PIPE_HANDLE, &instance[0], native)) {
 #ifdef _WIN32
     HANDLE pipe = (HANDLE)native;
 #else
@@ -12123,7 +12266,22 @@ bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& o
     MemoryManager::BeginBlocking();
     bool ended_at_return;
     int error;
-    std::string buffer = Pipe::ReadString(pipe, ended_at_return, error);
+    bool full = false;
+    std::string buffer = Pipe::ReadString(pipe, ended_at_return, error, whole, &full);
+    if(whole && full) {
+      // cut by the buffer and not by a line end: not inside a character (see ReadUtf8Tail)
+      char tail[4 + UTF8_TAIL_MAX];
+      const size_t have = buffer.size() < 4 ? buffer.size() : 4;
+      memcpy(tail, buffer.data() + buffer.size() - have, have);
+      int tail_error = 0;
+      const size_t with_tail = ReadUtf8Tail(tail, have, [pipe, &tail_error](char& dest, unsigned char lo, unsigned char hi) {
+        return Pipe::ReadByteInRange(dest, pipe, lo, hi, tail_error);
+      });
+      buffer.append(tail + have, with_tail - have);
+      if(!error) {
+        error = tail_error;
+      }
+    }
     MemoryManager::EndBlocking();
     instance = (size_t*)PopInt(op_stack, stack_pos);
     SetPipeError(instance, error);
@@ -12142,6 +12300,11 @@ bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& o
       DeferredLineFeed::SetIf(handle, [word, handle, unchecked]() { return unchecked || PipeWord(word) == handle; });
     }
 
+    if(whole) {
+      PushInt((size_t)NewCharArray(DecodeLine(buffer.data(), buffer.size()), op_stack, stack_pos), op_stack, stack_pos);
+      return true;
+    }
+
     if(!buffer.empty()) {
       // copy content
       std::wstring in = BytesToUnicode(buffer);
@@ -12151,6 +12314,11 @@ bool TrapProcessor::PipeInString(StackProgram* program, size_t* inst, size_t*& o
       // bounded by the array, whatever its length (the library passes Char->New[8192])
       StoreCharArrayText(array, 0, in);
     }
+  }
+
+  if(whole) {
+    // not a pipe that can be read: Nil, which ReadLine() returns as the empty line it always was
+    PushInt(0, op_stack, stack_pos);
   }
 
   return true;
@@ -14033,16 +14201,27 @@ bool TrapProcessor::SockDtlsOutString(StackProgram* program, size_t* inst, size_
 
 bool TrapProcessor::SockDtlsInString(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
 {
-  size_t* array = (size_t*)PopInt(op_stack, stack_pos);
+  return SockDtlsReadLine(op_stack, stack_pos, false);
+}
+
+bool TrapProcessor::SockDtlsInLine(StackProgram* program, size_t* inst, size_t* &op_stack, size_t* &stack_pos, StackFrame* frame)
+{
+  return SockDtlsReadLine(op_stack, stack_pos, true);
+}
+
+// whole: SOCK_DTLS_IN_LINE, which takes no array and returns the line (see DecodeLine); else SOCK_DTLS_IN_STRING
+bool TrapProcessor::SockDtlsReadLine(size_t*& op_stack, size_t*& stack_pos, bool whole)
+{
+  size_t* array = whole ? nullptr : (size_t*)PopInt(op_stack, stack_pos);
   size_t* instance = (size_t*)PopInt(op_stack, stack_pos);
-  if(array && instance) {
+  if((whole || array) && instance) {
     char buffer[MID_BUFFER_MAX] = {0};
     DtlsSocketUse use(instance);
     DtlsSocketCtx* sctx = use.Get();
     int status;
     if(use.IsOpen() && sctx) {
       ClearDtlsError();
-      const size_t capacity = array[0];
+      const size_t capacity = whole ? MID_BUFFER_MAX : array[0];
       size_t index = 0;
       char value;
       bool end_line = false;
@@ -14057,7 +14236,7 @@ bool TrapProcessor::SockDtlsInString(StackProgram* program, size_t* inst, size_t
         std::lock_guard<std::mutex> reading(sctx->read_lock);
         do {
           value = IPDtlsSocket::ReadByte(sctx, status);
-          if(value != '\0' && value != '\r' && value != '\n' && index < MID_BUFFER_MAX - 1 && status > 0) {
+          if((whole || value != '\0') && value != '\r' && value != '\n' && index < MID_BUFFER_MAX - 1 && status > 0) {
             buffer[index++] = value;
           }
           else {
@@ -14080,11 +14259,21 @@ bool TrapProcessor::SockDtlsInString(StackProgram* program, size_t* inst, size_t
       MemoryManager::EndBlocking();
       array = (size_t*)PopInt(op_stack, stack_pos);
 
+      if(whole) {
+        PushInt((size_t)NewCharArray(DecodeLine(buffer, index), op_stack, stack_pos), op_stack, stack_pos);
+        return true;
+      }
+
       // copy content
       const std::wstring in = BytesToUnicode(buffer);
       // bounded by the array, whatever its length (the library passes Char->New[8192])
       StoreCharArrayText(array, 0, in);
     }
+  }
+
+  if(whole) {
+    // not a socket that can be read: Nil, which ReadLine() returns as the empty line it always was
+    PushInt(0, op_stack, stack_pos);
   }
 
   return true;

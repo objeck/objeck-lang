@@ -199,7 +199,7 @@ inline size_t Utf8Character(const char* in, size_t len, char32_t &cp) {
 
 /**
  * The index of the first byte that is not part of a UTF-8 character, or npos if the text is UTF-8.
- * For text that has to be refused: on Windows BytesToUnicode puts U+FFFD in the place of such bytes.
+ * For text that has to be refused: BytesToUnicode puts U+FFFD in the place of such bytes.
  */
 inline size_t FindInvalidUtf8(const std::string &in) {
   char32_t cp;
@@ -265,6 +265,121 @@ inline bool WideToUtf8(const wchar_t* in, size_t len, std::string& out) {
   }
   return true;
 }
+
+/**
+ * UTF-8 to wide for text that has to be kept: bytes that are not UTF-8 become U+FFFD and everything
+ * around them is still decoded. It never fails. The strict Utf8ToWide above gave nothing at all for
+ * text with one such byte, so a line of Latin-1 read from a file or a socket came back empty here
+ * and with U+FFFD in it on Windows.
+ *
+ * Where the U+FFFD go is what MultiByteToWideChar(CP_UTF8, 0, ...) does (Windows 11, held to it
+ * over every string of one to three bytes and 69 million longer ones), so the same bytes are the same
+ * number of characters on every system:
+ *  - a byte that starts nothing (a lone continuation byte 80..BF, C0, C1, F5..FF) is one U+FFFD;
+ *  - a lead byte and the continuation bytes after it that can still belong to its character are
+ *    one U+FFFD when the character is not finished: cut short by the end of the text or by a byte
+ *    that does not continue it, which is then decoded on its own (E2 82 41 is U+FFFD, 'A');
+ *  - after E0, ED, F0 and F4 the second byte has a narrower range (an overlong form, a
+ *    surrogate, a value past U+10FFFF). A continuation byte outside it is taken with the lead
+ *    byte, the two are one U+FFFD, and each byte after that is on its own: E0 80 80 is two,
+ *    ED A0 80 is two, F0 80 80 80 and F4 90 80 80 are three.
+ * A zero byte is the character U+0000.
+ */
+inline void Utf8ToWideLossy(const char* in, size_t len, std::wstring& out) {
+  const unsigned char* b = reinterpret_cast<const unsigned char*>(in);
+  out.reserve(out.size() + len);
+  size_t i = 0;
+  while(i < len) {
+    const unsigned char lead = b[i];
+    if(lead < 0x80) {
+      out.push_back(static_cast<wchar_t>(lead));
+      ++i;
+      continue;
+    }
+
+    size_t whole;
+    char32_t cp;
+    if(lead >= 0xC2 && lead <= 0xDF) {
+      whole = 2; cp = lead & 0x1F;
+    }
+    else if(lead >= 0xE0 && lead <= 0xEF) {
+      whole = 3; cp = lead & 0x0F;
+    }
+    else if(lead >= 0xF0 && lead <= 0xF4) {
+      whole = 4; cp = lead & 0x07;
+    }
+    else {
+      out.push_back(static_cast<wchar_t>(0xFFFD));
+      ++i;
+      continue;
+    }
+
+    size_t have = 1;
+    while(have < whole && i + have < len) {
+      unsigned char lo = 0x80;
+      unsigned char hi = 0xBF;
+      if(have == 1) {
+        if(lead == 0xE0) { lo = 0xA0; }
+        else if(lead == 0xED) { hi = 0x9F; }
+        else if(lead == 0xF0) { lo = 0x90; }
+        else if(lead == 0xF4) { hi = 0x8F; }
+      }
+      const unsigned char next = b[i + have];
+      if(next < lo || next > hi) {
+        // a second byte that is a continuation byte, and not one this lead byte can have
+        if(have == 1 && (next & 0xC0) == 0x80) {
+          have = 2;
+        }
+        break;
+      }
+      cp = (cp << 6) | (next & 0x3F);
+      ++have;
+    }
+    // (after the narrow second byte 'whole' is 3 or 4, so two bytes are never a whole character)
+    out.push_back(static_cast<wchar_t>(have == whole ? cp : 0xFFFD));
+    i += have;
+  }
+}
+
+/**
+ * Wide to UTF-8 for text that has to be kept: a character that has no UTF-8 form (half of a
+ * surrogate pair, a value past U+10FFFF) is written as U+FFFD, EF BF BD, and the rest of the
+ * text with it. It never fails. The strict WideToUtf8 above gave nothing for text with one such
+ * character, so a String holding one was written to a file or a socket as no bytes at all here,
+ * and with EF BF BD in its place on Windows (WideCharToMultiByte). A high half followed by its
+ * low half is the character the two spell, as on Windows, where that is what a String holds.
+ */
+inline void WideToUtf8Lossy(const wchar_t* in, size_t len, std::string& out) {
+  for(size_t i = 0; i < len; ++i) {
+    char32_t cp = static_cast<char32_t>(in[i]);
+    if(cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len) {
+      const char32_t low = static_cast<char32_t>(in[i + 1]);
+      if(low >= 0xDC00 && low <= 0xDFFF) {
+        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+        ++i;
+      }
+    }
+    if((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) {
+      cp = 0xFFFD;
+    }
+    const wchar_t one = static_cast<wchar_t>(cp);
+    WideToUtf8(&one, 1, out);
+  }
+}
+
+/**
+ * True when every character has a UTF-8 form: for a writer that has to refuse the others, as the
+ * strict WideToUtf8 does, where UnicodeToBytes now writes U+FFFD for them.
+ */
+inline bool HasUtf8Form(const wchar_t* in, size_t len) {
+  for(size_t i = 0; i < len; ++i) {
+    const char32_t cp = static_cast<char32_t>(in[i]);
+    if((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) {
+      return false;
+    }
+  }
+  return true;
+}
 #endif
 
 /**
@@ -296,8 +411,9 @@ inline bool BytesToUnicode(const std::string &in, std::wstring &out) {
   buffer = nullptr;
 #else
   // Locale-independent UTF-8 decode (mbstowcs honors LC_CTYPE and fails outside
-  // a UTF-8 locale, e.g. when LANG is unset).
-  return Utf8ToWide(in.data(), in.size(), out);
+  // a UTF-8 locale, e.g. when LANG is unset). Bytes that are not UTF-8 are U+FFFD,
+  // placed as the Windows call above places them: the text was dropped whole.
+  Utf8ToWideLossy(in.data(), in.size(), out);
 #endif
 
   return true;
@@ -394,8 +510,9 @@ inline bool UnicodeToBytes(const std::wstring &in, std::string &out) {
   buffer = nullptr;
 #else
   // Locale-independent UTF-8 encode (wcstombs honors LC_CTYPE and fails outside
-  // a UTF-8 locale).
-  return WideToUtf8(in.data(), in.size(), out);
+  // a UTF-8 locale). A character with no UTF-8 form is U+FFFD, as the Windows
+  // call above writes it: the text was dropped whole.
+  WideToUtf8Lossy(in.data(), in.size(), out);
 #endif
 
   return true;
@@ -461,7 +578,8 @@ inline std::wstring ArgumentToUnicode(const char* arg) {
   const bool valid = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.c_str(), -1, nullptr, 0) > 0 &&
     BytesToUnicode(bytes, out);
 #else
-  const bool valid = BytesToUnicode(bytes, out);
+  // (BytesToUnicode does not fail for such bytes: it puts U+FFFD in their place)
+  const bool valid = FindInvalidUtf8(bytes) == std::string::npos && BytesToUnicode(bytes, out);
 #endif
   if(!valid) {
     out.clear();
@@ -602,6 +720,13 @@ public:
 
   inline void WriteString(const std::wstring &in) {
     std::string out;
+#ifndef _WIN32
+    // an image is refused a character with no UTF-8 form, as it was: not written as U+FFFD
+    if(!HasUtf8Form(in.data(), in.size())) {
+      std::wcerr << L">>> Unable to write unicode string <<<" << std::endl;
+      exit(1);
+    }
+#endif
     if(!UnicodeToBytesWithNul(in, out)) {
       std::wcerr << L">>> Unable to write unicode string <<<" << std::endl;
       exit(1);
@@ -637,6 +762,13 @@ public:
 
   inline void WriteChar(wchar_t value) {
     std::string buffer;
+#ifndef _WIN32
+    // as in WriteString
+    if(!HasUtf8Form(&value, 1)) {
+      std::wcerr << L">>> Unable to write character <<<" << std::endl;
+      exit(1);
+    }
+#endif
     if(!CharacterToBytes(value, buffer)) {
       std::wcerr << L">>> Unable to write character <<<" << std::endl;
       exit(1);

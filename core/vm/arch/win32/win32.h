@@ -587,9 +587,17 @@ public:
   // written for this platform alone may send its lines that way.
   //
   // ended_at_return: the line ended at a CR and no byte followed it yet (see EndLineAtReturn).
-  static std::string ReadString(HANDLE pipe, bool& ended_at_return, int& error) {
+  //
+  // whole: a zero byte is one of the line's bytes (PIPE_IN_LINE). Without it a zero ends the line and
+  // is dropped, as PIPE_IN_STRING always read it: its caller takes the text up to the first zero.
+  // full: set when the line was cut by the buffer and not by a line end or the end of what was
+  // written, so the next read goes on in it.
+  static std::string ReadString(HANDLE pipe, bool& ended_at_return, int& error, bool whole = false, bool* full = nullptr) {
     ended_at_return = false;
     error = 0;
+    if(full) {
+      *full = false;
+    }
     std::string line;
     char buffer[MID_BUFFER_MAX];
     while(line.size() < MID_BUFFER_MAX - 1) {
@@ -628,7 +636,7 @@ public:
             ended_at_return = EndLineAtReturn(pipe, error);
             break;
           }
-          if(buffer[0] == '\n' || buffer[0] == '\0') {
+          if(buffer[0] == '\n' || (!whole && buffer[0] == '\0')) {
             break;
           }
           line += buffer[0];
@@ -651,7 +659,7 @@ public:
 
       // the line's bytes, and its end when it is here
       DWORD length = 0;
-      while(length < peeked && buffer[length] != '\r' && buffer[length] != '\n' && buffer[length] != '\0') {
+      while(length < peeked && buffer[length] != '\r' && buffer[length] != '\n' && (whole || buffer[length] != '\0')) {
         ++length;
       }
       const bool ended = length < peeked;
@@ -659,6 +667,9 @@ public:
       const bool line_feed_follows = end == '\r' && length + 1 < peeked && buffer[length + 1] == '\n';
       const bool more_follows = length + 1 < peeked;
       line.append(buffer, length);
+      if(full) {
+        *full = !ended && line.size() >= MID_BUFFER_MAX - 1;
+      }
 
       // taken from the pipe: what was looked at is there, so this does not wait
       DWORD read = 0;

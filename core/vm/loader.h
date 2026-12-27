@@ -196,6 +196,14 @@ class Loader {
     buffer += size;
 
     std::wstring out;
+    // (off Windows the check is FindInvalidUtf8: the conversion itself puts U+FFFD for bytes that are
+    // not UTF-8, and an image with such bytes is refused there, as it was)
+#ifndef _WIN32
+    if(FindInvalidUtf8(in) != std::string::npos) {
+      error << L">>> Unable to read unicode std::string <<<" << std::endl;
+      LoadFailed();
+    }
+#endif
     if(!BytesToUnicodeWithNul(in, out)) {
       error << L">>> Unable to read unicode std::string <<<" << std::endl;
       LoadFailed();
@@ -216,6 +224,13 @@ class Loader {
       EnsureBytes((size_t)size);
       std::string in(buffer, size);
       buffer += size;
+#ifndef _WIN32
+      // as in ReadString
+      if(FindInvalidUtf8(in) != std::string::npos) {
+        error << L">>> Unable to read character <<<" << std::endl;
+        LoadFailed();
+      }
+#endif
       if(!BytesToCharacter(in, out)) {
         error << L">>> Unable to read character <<<" << std::endl;
         LoadFailed();

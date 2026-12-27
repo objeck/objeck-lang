@@ -307,8 +307,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `String->New(Char[])` is unchanged and still ends at the first zero, as a `Char[]` is usually a buffer with
   room to spare. A `String` holding a zero therefore does not come back from `ToCharArray()` through it; use
   `String->New(chars, 0, chars->Size())` to keep every character.
-  Bytes that are not UTF-8 convert as before: Windows puts a replacement character, and Linux and macOS
-  drop the run between zeros that holds them.
+  Bytes that are not UTF-8 are U+FFFD on every system (see "Fixed"): Linux and macOS dropped the run
+  between zeros that held them.
 - **Compiler: overrides and written type arguments are checked in full.** An override's return must match the
   virtual's around its type parameters, and may differ only as `out` and `in` allow. Type arguments written
   after a library call are the arguments of what it returns: on a `Map<String, Vector<IntRef>>`,
@@ -652,6 +652,39 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 ### Fixed
 
+- **Bytes that are not UTF-8 are U+FFFD on every system, and the text around them is kept.** On Linux and
+  macOS one such byte made the whole conversion give nothing: `String->New(bytes, 0, size)` and
+  `bytes->ToUnicode()` of a Latin-1 `caf`, `E9` were empty, a line of a file with one such byte read as an
+  empty line, and so did a line from a pipe or a socket, a program's output and an environment value. Windows
+  put U+FFFD in the byte's place. Linux and macOS now do exactly what Windows does, so the same bytes are
+  the same number of characters everywhere: a byte that starts nothing (`80`..`BF` alone, `C0`, `C1`,
+  `F5`..`FF`) is one U+FFFD; a character cut short by the end of the text or by the next character is one
+  U+FFFD for the bytes that are there, and what follows is read as itself (`E2 82 41` is U+FFFD, `A`); after
+  `E0`, `ED`, `F0` or `F4` a second byte the lead byte cannot have (an overlong form, a surrogate, a value
+  past U+10FFFF) is taken with it as one U+FFFD and each byte after it is one more (`E0 80 80` and
+  `ED A0 80` are two, `F0 80 80 80` and `F4 90 80 80` three). The rule was read off
+  `MultiByteToWideChar` on Windows 11 and the new code agrees with it on every string of one to three bytes
+  and on 69 million longer ones. The other direction had the same fault and is fixed with it: a `String`
+  holding a `Char` with no UTF-8 form (half of a surrogate pair, or a value past U+10FFFF) converted to no
+  bytes at all on Linux and macOS, so `WriteString`, `ToByteArray()` and `chars->ToBytes()` wrote nothing;
+  the `Char` is now written as U+FFFD (`EF BF BD`), and a high half followed by its low half as the
+  character the two spell, as on Windows. Not changed: source files, a file of arguments, and compiled
+  programs and libraries with bytes that are not UTF-8 are still refused on Linux and macOS, and a string
+  literal with such a `Char` is still a compile error there. Test: `utf8_invalid_bytes_substituted`.
+- **`ReadLine` returns the whole line when it holds a zero byte.** A line was read into a buffer and taken
+  up to its first zero. Of `ab`, a zero, `cd` and a line end, a `FileReader` or `FileReaderWriter` gave
+  `ab` and the rest of the line was lost; a `Pipe`, a `TCPSocket`, a `TCPSecureSocket` and a `DTLSSocket`
+  ended the line at the zero, so the one line came back as the two lines `ab` and `cd`; a `UDPSocket` or
+  `UDPSocketServer` gave `ab` and lost the rest of the datagram. A zero byte is now a character of the line
+  like any other (U+0000), also at its end, as it always was for `ReadFile` and the `Byte[]` reads. **A
+  program that used a zero byte to end a line on a pipe or a socket now gets it inside the line** and has to
+  split there itself. The line ends are unchanged: LF, CR LF or CR, a last line without one, `Nil` at the
+  end of a file, and an empty line for ever from a closed socket. A pipe and a stream socket still hand a
+  line over in pieces of 8191 bytes when it is longer, but a piece no longer ends inside a UTF-8 character:
+  the two halves were U+FFFD, twice or more, on Windows and two empty pieces elsewhere. A file's line is
+  never cut. Five traps were added for it (`PIPE_IN_LINE`, `SOCK_TCP_IN_LINE`, `SOCK_TCP_SSL_IN_LINE`,
+  `SOCK_UDP_IN_LINE`, `SOCK_DTLS_IN_LINE`); a program compiled before them keeps the old reads.
+  `Console->ReadLine` is not changed and still ends at a zero. Test: `read_line_zero_byte`.
 - **A wrong value under the JIT at the default optimization.** In `F(a ?? "x", b ?? "y")`, and other expressions where two `??` results were in use at once, the first could read as the second, with no error. Releases up to and including 2026.12.0 are likely affected; `--jit=off` or `-opt s2` avoids it there.
 - **`API.AI`: a replayed vector is never a changed one.** A registered key that is a short number could be
   masked among the digits of an embedding's values, and the replay returned zero there. Such a call now
