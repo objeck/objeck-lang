@@ -1,15 +1,15 @@
-# EXTRA_LIBS: agent,net,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,cipher,misc
 # EXPECT_COMPILE_ERROR: Undefined variable: 'agent$i'
 # EXPECT_ERROR_COUNT: 2
 #~
 The names the compiler gives an agent's settings are not a program's to read in a string interpolation. Here the
 instructions are written first, so the variable that holds them was in scope.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 
 agent Helper {
 	instructions : "Be brief.";
-	backend : ScriptedBackend->New(Nil)->Add(AgentReply->Say("{$agent$i}"));
+	backend : ScriptedModel->New(Nil)->Add(AiReply->Say("{$agent$i}"));
 	deny : "{$agent$i}";
 }
 

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 Run control for API.Agent, against a scripted fake model (no key, no network): the cancellation token
 (before the first step, between steps, between tool calls, during a slow model call, linked to a parent),
@@ -8,7 +8,7 @@ finishes after the run moved on. Waits are generous so a loaded CI machine does 
 Also: a final answer that arrives after a cancel or the deadline, a cancel while an approver is deciding,
 an observer or approver that raises, and workers that are joined.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Filesystem, System.Concurrency;
 
@@ -126,7 +126,7 @@ class CancelOnReply implements AgentObserver {
     @after_tool := after_tool;
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     if(step_index = @after_reply) {
       @token->Cancel();
     };
@@ -150,7 +150,7 @@ class TraceObserver implements AgentObserver, AgentTraceSink {
     return @kinds;
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
   }
 
   method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
@@ -163,11 +163,12 @@ class TraceObserver implements AgentObserver, AgentTraceSink {
 }
 
 # takes its time and cannot be interrupted: no deadline, no token
-class DeafBackend implements ChatBackend {
+class DeafBackend from AiModel {
   @millis : Int;
-  @reply : AgentReply;
+  @reply : AiReply;
 
-  New(millis : Int, reply : AgentReply) {
+  New(millis : Int, reply : AiReply) {
+    Parent();
     @millis := millis;
     @reply := reply;
   }
@@ -176,11 +177,11 @@ class DeafBackend implements ChatBackend {
     return "deaf";
   }
 
-  method : public : GetLastError() ~ String {
+  method : public : GetSettings() ~ String {
     return Nil;
   }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+  method : Exchange(request : AiRequest) ~ AiReply {
     Thread->Sleep(@millis);
     return @reply;
   }
@@ -201,7 +202,7 @@ class SlowYes implements AgentApprover {
     return @asked;
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     @asked += 1;
     if(@millis > 0) {
       Thread->Sleep(@millis);
@@ -218,7 +219,7 @@ class RaisingApprover implements AgentApprover {
   New() {
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     Runtime->Raise(Error->New("the approver raised"));
     return false;
   }
@@ -234,7 +235,7 @@ class RaisingObserver implements AgentObserver {
     @armed := true;
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     if(@on_reply & @armed) {
       @armed := false;
       Runtime->Raise(Error->New("the observer raised"));
@@ -250,12 +251,12 @@ class RaisingObserver implements AgentObserver {
 }
 
 # fails a number of times with a key in the message, then answers
-class FlakyBackend implements ChatBackend {
+class FlakyBackend from AiModel {
   @failures : Int;
   @asked : Int;
-  @last_error : String;
 
   New(failures : Int) {
+    Parent();
     @failures := failures;
   }
 
@@ -267,20 +268,19 @@ class FlakyBackend implements ChatBackend {
     return @asked;
   }
 
-  method : public : GetLastError() ~ String {
-    return @last_error;
+  method : public : GetSettings() ~ String {
+    return Nil;
   }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+  method : Exchange(request : AiRequest) ~ AiReply {
     @asked += 1;
     if(@asked <= @failures) {
       # built from two pieces so the source holds no key-shaped literal for a secret scanner to read
       fake_key_1 := "sk-ant-";
       fake_key_1->Append("api03-abcdefghijklmnop1234567890");
-      @last_error := "HTTP 503 for key {$fake_key_1}";
-      return Nil;
+      return AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 503 for key {$fake_key_1}");
     };
-    return AgentReply->Say("recovered");
+    return AiReply->Say("recovered");
   }
 }
 
@@ -335,25 +335,25 @@ class AgentControlTest {
     return registry;
   }
 
-  function : Ask(id : String, name : String) ~ AgentReply {
-    return AgentReply->Ask(id, name, "{}");
+  function : Ask(id : String, name : String) ~ AiReply {
+    return AiReply->Ask(id, name, "{}");
   }
 
-  function : Counted(reply : AgentReply, input : Int, output : Int) ~ AgentReply {
-    return AgentReply->New(reply->GetText(), reply->GetToolCalls(), reply->GetStopReason(), input, output);
+  function : Counted(reply : AiReply, input : Int, output : Int) ~ AiReply {
+    return AiReply->New(reply->GetText(), reply->GetToolCalls(), reply->GetStopReason(), input, output);
   }
 
-  function : FastAgent(script : Vector<AgentReply>) ~ Agent {
+  function : FastAgent(script : Vector<AiReply>) ~ Agent {
     FastHandler->Reset();
-    return Agent->New(ScriptedBackend->New(script), Registry(Tool("fast", FastHandler->New())));
+    return Agent->New(ScriptedModel->New(script), Registry(Tool("fast", FastHandler->New())));
   }
 
-  function : Script3() ~ Vector<AgentReply> {
-    script := Vector->New()<AgentReply>;
+  function : Script3() ~ Vector<AiReply> {
+    script := Vector->New()<AiReply>;
     script->AddBack(Ask("c1", "fast"));
     script->AddBack(Ask("c2", "fast"));
     script->AddBack(Ask("c3", "fast"));
-    script->AddBack(AgentReply->Say("done"));
+    script->AddBack(AiReply->Say("done"));
     return script;
   }
 
@@ -387,7 +387,7 @@ class AgentControlTest {
 
   function : TestCancelBeforeFirstStep() ~ Nil {
     "-- cancel before the first step"->PrintLine();
-    backend := ScriptedBackend->New(Script3());
+    backend := ScriptedModel->New(Script3());
     FastHandler->Reset();
     agent := Agent->New(backend, Registry(Tool("fast", FastHandler->New())));
     token := AgentCancel->New();
@@ -407,7 +407,7 @@ class AgentControlTest {
 
   function : TestCancelBetweenSteps() ~ Nil {
     "-- cancel between steps and between tool calls"->PrintLine();
-    backend := ScriptedBackend->New(Script3());
+    backend := ScriptedModel->New(Script3());
     FastHandler->Reset();
     agent := Agent->New(backend, Registry(Tool("fast", FastHandler->New())));
     token := AgentCancel->New();
@@ -419,14 +419,14 @@ class AgentControlTest {
     Check("the conversation stays valid", agent->GetConversation()->Size() = 3);
 
     # cancelled while a reply with several calls is being answered
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("a", "fast", Json("{}")));
-    calls->AddBack(AgentToolCall->New("b", "fast", Json("{}")));
-    calls->AddBack(AgentToolCall->New("c", "fast", Json("{}")));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->AskAll(calls));
-    script->AddBack(AgentReply->Say("never"));
-    backend2 := ScriptedBackend->New(script);
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("a", "fast", Json("{}")));
+    calls->AddBack(AiToolCall->New("b", "fast", Json("{}")));
+    calls->AddBack(AiToolCall->New("c", "fast", Json("{}")));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->AskAll(calls));
+    script->AddBack(AiReply->Say("never"));
+    backend2 := ScriptedModel->New(script);
     FastHandler->Reset();
     agent2 := Agent->New(backend2, Registry(Tool("fast", FastHandler->New())));
     token2 := AgentCancel->New();
@@ -439,7 +439,7 @@ class AgentControlTest {
     Check("every call is answered in the conversation", agent2->GetConversation()->Size() = 5);
 
     # cancelled after the first reply, before any tool ran
-    backend3 := ScriptedBackend->New(Script3());
+    backend3 := ScriptedModel->New(Script3());
     FastHandler->Reset();
     agent3 := Agent->New(backend3, Registry(Tool("fast", FastHandler->New())));
     token3 := AgentCancel->New();
@@ -452,9 +452,9 @@ class AgentControlTest {
   function : TestCancelDuringModelCall() ~ Nil {
     "-- cancel and deadline during a slow model call"->PrintLine();
     # a deadline-aware backend returns by itself when the run's deadline passes
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("too slow"));
-    slow := ScriptedBackend->New(script)->SetDelayMs(4000);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("too slow"));
+    slow := ScriptedModel->New(script)->SetDelayMs(4000);
     agent := Agent->New(slow, Nil);
     agent->SetBudget(AgentBudget->New()->SetMaxWallMs(250));
     timer := Now();
@@ -464,9 +464,9 @@ class AgentControlTest {
     Check("the backend was asked once", slow->GetAskedCount() = 1);
 
     # a backend that cannot be interrupted is abandoned when the model call runs on a worker
-    script2 := Vector->New()<AgentReply>;
-    script2->AddBack(AgentReply->Say("too slow"));
-    stuck := ScriptedBackend->New(script2)->SetDelayMs(1500);
+    script2 := Vector->New()<AiReply>;
+    script2->AddBack(AiReply->Say("too slow"));
+    stuck := ScriptedModel->New(script2)->SetDelayMs(1500);
     agent2 := Agent->New(stuck, Nil);
     token := AgentCancel->New();
     agent2->SetCancel(token);
@@ -479,9 +479,9 @@ class AgentControlTest {
     Check("nothing from the abandoned call reaches the transcript", result2->GetSteps()->Size() = 0 & Same(result2->GetText(), ""));
 
     # the per-call limit is an error, not a deadline
-    script3 := Vector->New()<AgentReply>;
-    script3->AddBack(AgentReply->Say("too slow"));
-    agent3 := Agent->New(ScriptedBackend->New(script3)->SetDelayMs(1500), Nil);
+    script3 := Vector->New()<AiReply>;
+    script3->AddBack(AiReply->Say("too slow"));
+    agent3 := Agent->New(ScriptedModel->New(script3)->SetDelayMs(1500), Nil);
     agent3->SetBoundedModelCalls(true);
     agent3->SetBudget(AgentBudget->New()->SetModelCallMs(150));
     timer3 := Now();
@@ -511,24 +511,24 @@ class AgentControlTest {
     skipped := result3->GetSteps()->Get(2)->GetResults()->Get(0);
     Check("tool calls: the call over budget is skipped, not run", Same(skipped->GetStatus(), "skipped"));
 
-    tokens := Vector->New()<AgentReply>;
+    tokens := Vector->New()<AiReply>;
     tokens->AddBack(Counted(Ask("t1", "fast"), 60, 50));
-    tokens->AddBack(AgentReply->Say("never"));
+    tokens->AddBack(AiReply->Say("never"));
     agent4 := FastAgent(tokens);
     agent4->SetBudget(AgentBudget->New()->SetMaxTokens(100));
     result4 := agent4->Run("go");
     Check("tokens: budget_tokens", Same(result4->GetStopReason(), "budget_tokens") & result4->GetTotalTokens() = 110 & FastHandler->GetCount() = 0);
 
-    final := Vector->New()<AgentReply>;
-    final->AddBack(Counted(AgentReply->Say("an answer is an answer"), 500, 500));
+    final := Vector->New()<AiReply>;
+    final->AddBack(Counted(AiReply->Say("an answer is an answer"), 500, 500));
     agent5 := FastAgent(final);
     agent5->SetBudget(AgentBudget->New()->SetMaxTokens(100));
     result5 := agent5->Run("go");
     Check("tokens: a final answer over budget still completes", Same(result5->GetStopReason(), "completed") & result5->IsCompleted());
 
-    cost := Vector->New()<AgentReply>;
+    cost := Vector->New()<AiReply>;
     cost->AddBack(Counted(Ask("m1", "fast"), 1000, 1000));
-    cost->AddBack(AgentReply->Say("never"));
+    cost->AddBack(AiReply->Say("never"));
     agent6 := FastAgent(cost);
     agent6->SetBudget(AgentBudget->New()->SetMaxCost(0.01)->SetPrice(3.0, 15.0));
     result6 := agent6->Run("go");
@@ -553,7 +553,7 @@ class AgentControlTest {
     result8 := plain->Run("go");
     Check("no budget, no token: a normal run completes", Same(result8->GetStopReason(), "completed") & result8->GetSteps()->Size() = 4);
 
-    failing := Agent->New(ScriptedBackend->New(Nil), Nil);
+    failing := Agent->New(ScriptedModel->New(Nil), Nil);
     result9 := failing->Run("go");
     Check("a backend failure is the error stop reason", Same(result9->GetStopReason(), "error") & Same(result9->GetStatus(), "error"));
   }
@@ -576,7 +576,7 @@ class AgentControlTest {
 
     # the run's own token is linked to the agent's, so a tool sees the deadline through it
     parent := AgentCancel->New();
-    agent3 := Agent->New(ScriptedBackend->New(Script3()), Registry(AgentTool->New("fast", "poll", EmptySchema(), PollHandler->New())));
+    agent3 := Agent->New(ScriptedModel->New(Script3()), Registry(AgentTool->New("fast", "poll", EmptySchema(), PollHandler->New())));
     agent3->SetCancel(parent);
     Canceller->New(parent, 150)->Execute(Nil);
     timer := Now();
@@ -584,7 +584,7 @@ class AgentControlTest {
     Check("a cooperative handler gets the token and stops early", PollHandler->Saw() & Same(result3->GetStopReason(), "cancelled") & Millis(timer) < 3000);
 
     # a deadline reaches a cooperative handler through the same token
-    agent4 := Agent->New(ScriptedBackend->New(Script3()), Registry(AgentTool->New("fast", "poll", EmptySchema(), PollHandler->New())));
+    agent4 := Agent->New(ScriptedModel->New(Script3()), Registry(AgentTool->New("fast", "poll", EmptySchema(), PollHandler->New())));
     agent4->SetBudget(AgentBudget->New()->SetMaxWallMs(200));
     agent4->SetToolMode(AgentTool->Mode->BOUNDED_THREAD);
     timer4 := Now();
@@ -597,14 +597,14 @@ class AgentControlTest {
 
   function : TestBoundedThread() ~ Nil {
     "-- BOUNDED_THREAD"->PrintLine();
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     script->AddBack(Ask("h1", "hang"));
     script->AddBack(Ask("f1", "fast"));
-    script->AddBack(AgentReply->Say("moved on"));
+    script->AddBack(AiReply->Say("moved on"));
     registry := ToolRegistry->New();
     registry->Add(Tool("hang", SleepHandler->New(1500, "far too late"))->SetTimeout(200)->SetMode(AgentTool->Mode->BOUNDED_THREAD));
     registry->Add(Tool("fast", FastHandler->New())->SetMode(AgentTool->Mode->BOUNDED_THREAD));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     timer := Now();
     result := agent->Run("go");
     elapsed := Millis(timer);
@@ -615,19 +615,19 @@ class AgentControlTest {
     Check("a fast tool in a worker returns its result", Same(result->GetSteps()->Get(1)->GetResults()->Get(0)->GetContent(), "fast"));
 
     # a worker thread's errors are caught like an in-thread tool's
-    script2 := Vector->New()<AgentReply>;
+    script2 := Vector->New()<AiReply>;
     script2->AddBack(Ask("x1", "boom"));
-    script2->AddBack(AgentReply->Say("fine"));
-    agent2 := Agent->New(ScriptedBackend->New(script2), Registry(Tool("boom", CrashHandler->New())));
+    script2->AddBack(AiReply->Say("fine"));
+    agent2 := Agent->New(ScriptedModel->New(script2), Registry(Tool("boom", CrashHandler->New())));
     agent2->SetToolMode(AgentTool->Mode->BOUNDED_THREAD);
     result2 := agent2->Run("go");
     Check("a fault in a worker is an error result", Same(result2->GetSteps()->Get(0)->GetResults()->Get(0)->GetStatus(), "error") & result2->IsCompleted());
 
     # the agent's default mode applies to every tool, and a limit from the agent applies too
-    script3 := Vector->New()<AgentReply>;
+    script3 := Vector->New()<AiReply>;
     script3->AddBack(Ask("s1", "slow"));
-    script3->AddBack(AgentReply->Say("ok"));
-    agent3 := Agent->New(ScriptedBackend->New(script3), Registry(Tool("slow", SleepHandler->New(1500, "late"))));
+    script3->AddBack(AiReply->Say("ok"));
+    agent3 := Agent->New(ScriptedModel->New(script3), Registry(Tool("slow", SleepHandler->New(1500, "late"))));
     agent3->SetToolMode(AgentTool->Mode->BOUNDED_THREAD);
     agent3->SetToolTimeout(150);
     timer3 := Now();
@@ -635,20 +635,20 @@ class AgentControlTest {
     Check("the agent's tool timeout bounds a worker", Same(result3->GetSteps()->Get(0)->GetResults()->Get(0)->GetStatus(), "timeout") & Millis(timer3) < 1300);
 
     # IN_THREAD is what it always was: the call finishes, then is reported as a timeout
-    script4 := Vector->New()<AgentReply>;
+    script4 := Vector->New()<AiReply>;
     script4->AddBack(Ask("s2", "slow"));
-    script4->AddBack(AgentReply->Say("ok"));
-    agent4 := Agent->New(ScriptedBackend->New(script4), Registry(Tool("slow", SleepHandler->New(300, "late"))));
+    script4->AddBack(AiReply->Say("ok"));
+    agent4 := Agent->New(ScriptedModel->New(script4), Registry(Tool("slow", SleepHandler->New(300, "late"))));
     agent4->SetToolTimeout(100);
     result4 := agent4->Run("go");
     slow := result4->GetSteps()->Get(0)->GetResults()->Get(0);
     Check("IN_THREAD still reports a timeout after the fact", Same(slow->GetStatus(), "timeout") & slow->GetMillis() >= 250);
 
     # a cancel interrupts a hung tool
-    script5 := Vector->New()<AgentReply>;
+    script5 := Vector->New()<AiReply>;
     script5->AddBack(Ask("h2", "hang"));
-    script5->AddBack(AgentReply->Say("never"));
-    agent5 := Agent->New(ScriptedBackend->New(script5), Registry(Tool("hang", SleepHandler->New(1500, "late"))->SetMode(AgentTool->Mode->BOUNDED_THREAD)));
+    script5->AddBack(AiReply->Say("never"));
+    agent5 := Agent->New(ScriptedModel->New(script5), Registry(Tool("hang", SleepHandler->New(1500, "late"))->SetMode(AgentTool->Mode->BOUNDED_THREAD)));
     token := AgentCancel->New();
     agent5->SetCancel(token);
     Canceller->New(token, 150)->Execute(Nil);
@@ -660,11 +660,11 @@ class AgentControlTest {
 
   function : TestAbandonedWorker() ~ Nil {
     "-- an abandoned worker cannot corrupt the transcript"->PrintLine();
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     script->AddBack(Ask("l1", "late"));
-    script->AddBack(AgentReply->Say("the end"));
+    script->AddBack(AiReply->Say("the end"));
     registry := Registry(Tool("late", LateHandler->New())->SetTimeout(100)->SetMode(AgentTool->Mode->BOUNDED_THREAD));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     result := agent->Run("go");
     before := result->ToString();
     size := agent->GetConversation()->Size();
@@ -678,10 +678,10 @@ class AgentControlTest {
     Check("the late result never appears", <>Has(result->ToString(), "never be seen") & <>Has(json, "never be seen"));
 
     # the same agent runs again with a clean slate for the new call
-    script2 := Vector->New()<AgentReply>;
+    script2 := Vector->New()<AiReply>;
     script2->AddBack(Ask("l2", "late"));
-    script2->AddBack(AgentReply->Say("again"));
-    agent2 := Agent->New(ScriptedBackend->New(script2), registry);
+    script2->AddBack(AiReply->Say("again"));
+    agent2 := Agent->New(ScriptedModel->New(script2), registry);
     result2 := agent2->Run("go");
     Check("another run on the same tool is independent", Has(result2->ToString(), "timeout") & result2->IsCompleted());
     Thread->Sleep(900);
@@ -691,17 +691,17 @@ class AgentControlTest {
 
   function : TestTrace() ~ Nil {
     "-- the trace"->PrintLine();
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     # built from two pieces so the source holds no key-shaped literal for a secret scanner to read
     fake_key_2 := "sk-ant-";
     fake_key_2->Append("api03-abcdefghijklmnop1234567890");
-    script->AddBack(AgentReply->Ask("k1", "fast", "{\"note\":\"key {$fake_key_2} inside\"}"));
-    script->AddBack(AgentReply->Say("traced"));
+    script->AddBack(AiReply->Ask("k1", "fast", "{\"note\":\"key {$fake_key_2} inside\"}"));
+    script->AddBack(AiReply->Say("traced"));
     schema := Json("{\"type\":\"object\",\"properties\":{\"note\":{\"type\":\"string\"}}}");
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("fast", "a test tool", schema, FastHandler->New()));
     buffer := AgentTraceBuffer->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTrace(buffer);
     agent->Run("go");
     Check("a plain run's events, in order", Same(buffer->Kinds(), "run_start,model_start,model_end,tool_start,tool_end,model_start,model_end,run_end"));
@@ -717,9 +717,9 @@ class AgentControlTest {
 
     # an observer that also takes events gets them, without a separate sink
     watcher := TraceObserver->New();
-    script3 := Vector->New()<AgentReply>;
-    script3->AddBack(AgentReply->Say("hi"));
-    agent3 := Agent->New(ScriptedBackend->New(script3), Nil);
+    script3 := Vector->New()<AiReply>;
+    script3->AddBack(AiReply->Say("hi"));
+    agent3 := Agent->New(ScriptedModel->New(script3), Nil);
     agent3->SetObserver(watcher);
     agent3->Run("go");
     Check("an AgentObserver that is also an AgentTraceSink receives the events", Same(watcher->GetKinds(), "run_start model_start model_end run_end "));
@@ -776,7 +776,7 @@ class AgentControlTest {
     "-- a reply that arrives after the cancel or the deadline"->PrintLine();
     # a backend that cannot be interrupted, called on the loop's thread: its final answer is kept
     token := AgentCancel->New();
-    agent := Agent->New(DeafBackend->New(400, AgentReply->Say("a late answer")), Nil);
+    agent := Agent->New(DeafBackend->New(400, AiReply->Say("a late answer")), Nil);
     agent->SetCancel(token);
     canceller := Canceller->New(token, 50);
     canceller->Execute(Nil);
@@ -784,7 +784,7 @@ class AgentControlTest {
     canceller->Join();
     Check("cancel: a final answer already paid for is kept", token->IsCancelled() & result->IsCompleted() & Same(result->GetText(), "a late answer"));
 
-    agent2 := Agent->New(DeafBackend->New(400, AgentReply->Say("a late answer")), Nil);
+    agent2 := Agent->New(DeafBackend->New(400, AiReply->Say("a late answer")), Nil);
     agent2->SetBudget(AgentBudget->New()->SetMaxWallMs(50));
     result2 := agent2->Run("go");
     Check("deadline: a final answer already paid for is kept", result2->IsCompleted() & Same(result2->GetText(), "a late answer") & result2->GetElapsedMs() >= 300);
@@ -807,7 +807,7 @@ class AgentControlTest {
 
     # the strict behavior is the bounded model call: the late answer is dropped
     token5 := AgentCancel->New();
-    agent5 := Agent->New(DeafBackend->New(700, AgentReply->Say("a late answer")), Nil);
+    agent5 := Agent->New(DeafBackend->New(700, AiReply->Say("a late answer")), Nil);
     agent5->SetCancel(token5);
     agent5->SetBoundedModelCalls(true);
     canceller5 := Canceller->New(token5, 50);
@@ -822,13 +822,13 @@ class AgentControlTest {
 
   function : TestCancelDuringApproval() ~ Nil {
     "-- cancel and deadline while an approver is deciding"->PrintLine();
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("a", "fast", Json("{}")));
-    calls->AddBack(AgentToolCall->New("b", "fast", Json("{}")));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->AskAll(calls));
-    script->AddBack(AgentReply->Say("never"));
-    backend := ScriptedBackend->New(script);
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("a", "fast", Json("{}")));
+    calls->AddBack(AiToolCall->New("b", "fast", Json("{}")));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->AskAll(calls));
+    script->AddBack(AiReply->Say("never"));
+    backend := ScriptedModel->New(script);
     FastHandler->Reset();
     agent := Agent->New(backend, Registry(Tool("fast", FastHandler->New())));
     token := AgentCancel->New();
@@ -848,10 +848,10 @@ class AgentControlTest {
 
     # the deadline passes while the approver is deciding
     FastHandler->Reset();
-    script2 := Vector->New()<AgentReply>;
+    script2 := Vector->New()<AiReply>;
     script2->AddBack(Ask("d1", "fast"));
-    script2->AddBack(AgentReply->Say("never"));
-    agent2 := Agent->New(ScriptedBackend->New(script2), Registry(Tool("fast", FastHandler->New())));
+    script2->AddBack(AiReply->Say("never"));
+    agent2 := Agent->New(ScriptedModel->New(script2), Registry(Tool("fast", FastHandler->New())));
     agent2->SetBudget(AgentBudget->New()->SetMaxWallMs(100));
     agent2->SetApproveAll(true);
     agent2->SetApprover(SlowYes->New(Nil, 400));
@@ -860,7 +860,7 @@ class AgentControlTest {
 
     # a call skipped this way is not a tool call for the budget
     FastHandler->Reset();
-    agent3 := Agent->New(ScriptedBackend->New(Script3()), Registry(Tool("fast", FastHandler->New())));
+    agent3 := Agent->New(ScriptedModel->New(Script3()), Registry(Tool("fast", FastHandler->New())));
     agent3->SetApproveAll(true);
     agent3->SetApprover(SlowYes->New(Nil, 0));
     agent3->SetBudget(AgentBudget->New()->SetMaxToolCalls(2));
@@ -872,7 +872,7 @@ class AgentControlTest {
 
   function : TestRaisingCallbacks() ~ Nil {
     "-- an observer or approver that raises"->PrintLine();
-    backend := ScriptedBackend->New(Script3());
+    backend := ScriptedModel->New(Script3());
     FastHandler->Reset();
     agent := Agent->New(backend, Registry(Tool("fast", FastHandler->New())));
     agent->SetObserver(RaisingObserver->New(true));
@@ -889,15 +889,15 @@ class AgentControlTest {
     again := agent->Run("go on");
     Check("OnReply: the agent runs again on a valid conversation", again->IsCompleted() & backend->GetAskedCount() = 4);
 
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("a", "fast", Json("{}")));
-    calls->AddBack(AgentToolCall->New("b", "fast", Json("{}")));
-    calls->AddBack(AgentToolCall->New("c", "fast", Json("{}")));
-    script2 := Vector->New()<AgentReply>;
-    script2->AddBack(AgentReply->AskAll(calls));
-    script2->AddBack(AgentReply->Say("carried on"));
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("a", "fast", Json("{}")));
+    calls->AddBack(AiToolCall->New("b", "fast", Json("{}")));
+    calls->AddBack(AiToolCall->New("c", "fast", Json("{}")));
+    script2 := Vector->New()<AiReply>;
+    script2->AddBack(AiReply->AskAll(calls));
+    script2->AddBack(AiReply->Say("carried on"));
     FastHandler->Reset();
-    agent2 := Agent->New(ScriptedBackend->New(script2), Registry(Tool("fast", FastHandler->New())));
+    agent2 := Agent->New(ScriptedModel->New(script2), Registry(Tool("fast", FastHandler->New())));
     agent2->SetObserver(RaisingObserver->New(false));
     message2 : String;
     try {
@@ -912,11 +912,11 @@ class AgentControlTest {
     again2 := agent2->Run("go on");
     Check("OnToolResult: the agent runs again", again2->IsCompleted() & Same(again2->GetText(), "carried on"));
 
-    script3 := Vector->New()<AgentReply>;
+    script3 := Vector->New()<AiReply>;
     script3->AddBack(Ask("p1", "fast"));
-    script3->AddBack(AgentReply->Say("carried on"));
+    script3->AddBack(AiReply->Say("carried on"));
     FastHandler->Reset();
-    agent3 := Agent->New(ScriptedBackend->New(script3), Registry(Tool("fast", FastHandler->New())));
+    agent3 := Agent->New(ScriptedModel->New(script3), Registry(Tool("fast", FastHandler->New())));
     agent3->SetApproveAll(true);
     agent3->SetApprover(RaisingApprover->New());
     message3 : String;
@@ -935,17 +935,17 @@ class AgentControlTest {
     "-- workers are joined"->PrintLine();
     # many bounded calls: each worker is joined as its result is taken (a thread that is never joined
     # keeps its stack and its handle); nothing here can see the join, only that it does no harm
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     for(i := 0; i < 40; i += 1;) {
-      calls := Vector->New()<AgentToolCall>;
+      calls := Vector->New()<AiToolCall>;
       for(j := 0; j < 10; j += 1;) {
-        calls->AddBack(AgentToolCall->New("w{$i}_{$j}", "fast", Json("{}")));
+        calls->AddBack(AiToolCall->New("w{$i}_{$j}", "fast", Json("{}")));
       };
-      script->AddBack(AgentReply->AskAll(calls));
+      script->AddBack(AiReply->AskAll(calls));
     };
-    script->AddBack(AgentReply->Say("all joined"));
+    script->AddBack(AiReply->Say("all joined"));
     FastHandler->Reset();
-    agent := Agent->New(ScriptedBackend->New(script), Registry(Tool("fast", FastHandler->New())));
+    agent := Agent->New(ScriptedModel->New(script), Registry(Tool("fast", FastHandler->New())));
     agent->SetToolMode(AgentTool->Mode->BOUNDED_THREAD);
     agent->SetBoundedModelCalls(true);
     agent->SetMaxSteps(50);
@@ -953,15 +953,15 @@ class AgentControlTest {
     Check("400 bounded tool calls and 41 bounded model calls complete", result->IsCompleted() & FastHandler->GetCount() = 400 & result->GetModelCalls() = 41 & Same(result->GetText(), "all joined"));
 
     # an abandoned worker that finishes later is joined by the agent's next run
-    script2 := Vector->New()<AgentReply>;
+    script2 := Vector->New()<AiReply>;
     script2->AddBack(Ask("l1", "late"));
-    script2->AddBack(AgentReply->Say("moved on"));
+    script2->AddBack(AiReply->Say("moved on"));
     script2->AddBack(Ask("f1", "fast"));
-    script2->AddBack(AgentReply->Say("and again"));
+    script2->AddBack(AiReply->Say("and again"));
     registry := ToolRegistry->New();
     registry->Add(Tool("late", SleepHandler->New(500, "late"))->SetTimeout(100)->SetMode(AgentTool->Mode->BOUNDED_THREAD));
     registry->Add(Tool("fast", FastHandler->New())->SetMode(AgentTool->Mode->BOUNDED_THREAD));
-    agent2 := Agent->New(ScriptedBackend->New(script2), registry);
+    agent2 := Agent->New(ScriptedModel->New(script2), registry);
     first := agent2->Run("go");
     Thread->Sleep(900);
     second := agent2->Run("go on");

@@ -1,10 +1,10 @@
 #~
-# compile: obc -src agent.obs -lib agent,json,net,cipher,misc
+# compile: obc -src agent.obs -lib agent,ai_api,json,net,cipher,misc
 # run:     obr agent.obe
 # needs:   nothing; the model is a script of fixed replies
 ~#
 
-use API.Agent, Data.JSON, Collection;
+use API.Agent, API.AI, Data.JSON, Collection;
 
 class WeatherAgent {
   function : Main(args : String[]) ~ Nil {
@@ -16,16 +16,16 @@ class WeatherAgent {
     registry->Add(AgentTool->New("get_weather", "Get the weather for a city", schema, WeatherAgent->Weather));
 
     # a stand-in model: first it asks for both tools ...
-    calls : Vector<AgentToolCall> := [
-      AgentToolCall->New("call_1", "calculator", json {"expression": "17 * 23"}),
-      AgentToolCall->New("call_2", "get_weather", json {"city": "Paris"})];
+    calls : Vector<AiToolCall> := [
+      AiToolCall->New("call_1", "calculator", json {"expression": "17 * 23"}),
+      AiToolCall->New("call_2", "get_weather", json {"city": "Paris"})];
     # ... then, having seen their results, it answers
-    script : Vector<AgentReply> := [
-      AgentReply->AskAll(calls),
-      AgentReply->Say("17 * 23 is 391, and Paris is 18C and sunny.")];
+    script : Vector<AiReply> := [
+      AiReply->AskAll(calls),
+      AiReply->Say("17 * 23 is 391, and Paris is 18C and sunny.")];
 
     # the agent is a model plus tools, with limits so a run always ends
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetBudget(AgentBudget->New()->SetMaxSteps(5)->SetMaxToolCalls(10));
     result := agent->Run("What is 17 * 23, and what is the weather in Paris?");
 

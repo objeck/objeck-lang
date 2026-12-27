@@ -11,7 +11,7 @@ machine the CPU time is the steadier of the two; with PERF_IR_PREFIX set to a co
 instructions (for example a container running `valgrind --tool=callgrind --callgrind-out-file=/dev/null`,
 or `perf stat -x, -e instructions:u`), --ir adds an instruction count, which does not move with load.
 
-  startup   obr hello.obe; obr --mcp to the answer to 'initialize'; the first agent run (ScriptedBackend)
+  startup   obr hello.obe; obr --mcp to the answer to 'initialize'; the first agent run (ScriptedModel)
   json      parse / serialize MB/s per document (gen_json.py), with Python and Node on the same files
   coll      coll_bench tests at n = 1e3 .. 1e6 with n * repetitions held constant: ns per element, and the
             ratio between the largest and smallest size (about 1 when linear)
@@ -132,7 +132,7 @@ def do_startup(ctx, opts, results):
     print("== startup and footprint (best of %d)" % ctx.runs)
     hello = compile_obs(ctx, "hello", "")
     shop = compile_obs(ctx, "mcp_shop", "gen_collect,json,net,net_server,cipher,misc,mcp")
-    agent = compile_obs(ctx, "agent_first", "agent,net,json,cipher,misc,gen_collect")
+    agent = compile_obs(ctx, "agent_first", "agent,ai_api,net,json,cipher,misc,gen_collect")
     init = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
                                   "clientInfo": {"name": "t", "version": "1"}}}) + "\n"

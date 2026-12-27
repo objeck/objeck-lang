@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 AgentTraceBuffer under threads (API.Agent).
 
@@ -8,7 +8,7 @@ locked, so concurrent appends could lose entries or corrupt the vector. Here sev
 events each, and a reader thread asks for Count, Kinds and First while they do. Required: no crash, every
 event kept (the total is exactly threads * N), and each thread's own events in the order it added them.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Collection, System.Concurrency;
 
 class Appender from Thread {

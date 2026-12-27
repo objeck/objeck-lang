@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 AgentCancel with two parents (API.Agent), against a scripted fake model (no key, no network).
 
@@ -14,7 +14,7 @@ innermost scope times the checks, makes a run, and cancels the outermost scope. 
 answers did not change: which reason is reported when both parents were cancelled, and that every scope
 of the nest is charged once for the run.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency;
 
@@ -39,7 +39,7 @@ class AgentCancelSharedParentsTest {
   @after : static : Bool;
   @reason : static : String;
   @late : static : AgentResult;
-  @backend : static : ScriptedBackend;
+  @backend : static : ScriptedModel;
 
   function : Check(name : String, ok : Bool) ~ Nil {
     if(ok) {
@@ -58,11 +58,11 @@ class AgentCancelSharedParentsTest {
   function : NewAgent() ~ Agent {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("note", "a test tool", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{}}"), NoteHandler->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "note", "{}"));
-    script->AddBack(AgentReply->Say("done"));
-    script->AddBack(AgentReply->Say("never asked for"));
-    @backend := ScriptedBackend->New(script);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "note", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    script->AddBack(AiReply->Say("never asked for"));
+    @backend := ScriptedModel->New(script);
     return Agent->New(@backend, registry);
   }
 

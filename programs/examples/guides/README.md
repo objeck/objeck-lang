@@ -52,6 +52,6 @@ obr collections_tour.obe
 | [`readme_ai.obs`](readme_ai.obs) | Minimax and tree search play Nim | `ai` | [game AI guide](../../../docs/guides/ai.md) |
 | [`ai_tictactoe.obs`](ai_tictactoe.obs) | two ways to choose a tic-tac-toe move | `ai` | [game AI guide](../../../docs/guides/ai.md) |
 | [`mcp_tool.obs`](mcp_tool.obs) | turn a function into an MCP tool: `obr --mcp mcp_tool.obe` | `gen_collect,json,net,net_server,cipher,misc,mcp` | [MCP](../../../docs/libraries/mcp.md) |
-| [`agent_local.obs`](agent_local.obs) | an agent on a local model (needs Ollama) | `gen_collect,json,net,net_server,cipher,misc,mcp,agent,mcp_agent` | [agents](../../../docs/libraries/agent.md) |
+| [`agent_local.obs`](agent_local.obs) | an agent on a local model (needs Ollama) | `gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent` | [agents](../../../docs/libraries/agent.md) |
 
 More programs: the [examples index](../README.md) and one program per [library](../libraries/).

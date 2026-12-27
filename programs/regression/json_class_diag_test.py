@@ -23,7 +23,7 @@ Left alone (each source must compile and, run, print what it should):
 import os, subprocess, sys, tempfile
 
 EXE = ".exe" if os.name == "nt" else ""
-LIBS = "gen_collect,json,regex,llm_util,net,net_server,cipher,misc,agent,agent_json,mcp"
+LIBS = "gen_collect,json,regex,llm_util,net,net_server,cipher,misc,agent,ai_api,agent_json,mcp"
 HEAD = "use API.LlmUtil, API.AgentJson, API.Agent, Data.JSON, Collection;\n\n"   # two lines
 
 

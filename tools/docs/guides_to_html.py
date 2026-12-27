@@ -534,6 +534,7 @@ LIBS = {
     "anthropic": (3, "Anthropic Messages API client."),
     "ollama": (3, "Ollama client, for models that run on your own machine."),
     "llm_util": (3, "Prompt templates, token estimates, context windows and JSON Schema validation for model calls."),
+    "ai_api": (3, "One way to ask any model: the provider-neutral model, request, reply and endpoint, with an adapter for each provider."),
     "agent": (3, "A provider-neutral tool-use loop: an agent that calls the functions you give it, with a tape to record a run and replay it."),
     "actor_agents": (3, "Run an agent as a supervised actor."),
     "mcp": (3, "Model Context Protocol server and client."),

@@ -1,10 +1,10 @@
-# EXTRA_LIBS: ai,agent,net,cipher,misc
+# EXTRA_LIBS: ai,agent,ai_api,net,cipher,misc
 #~
 'model', 'sample', 'observe', 'infer', 'using', 'agent' and the settings of an agent are words only where the syntax
 puts them. Everywhere else, also in the file and the function that use the syntax, they are ordinary names: of a
 variable, a parameter, a field, a method, a function, a loop, a lambda's parameter and in a string interpolation.
 ~#
-use System.AI, API.Agent, Collection;
+use System.AI, API.Agent, API.AI, Collection;
 
 model Coin(infer : Float, model : Bool, agent : Int, prior : Int, importance : Int) ~ Bool {
 	enumerate := infer;
@@ -14,8 +14,8 @@ model Coin(infer : Float, model : Bool, agent : Int, prior : Int, importance : I
 	return rain & budget > 0;
 }
 
-agent Helper(sample : String, observe : Int, infer : Vector<AgentReply>, model : String, agent : Int, backend : Int, steps : Int) {
-	backend : ScriptedBackend->New(infer);
+agent Helper(sample : String, observe : Int, infer : Vector<AiReply>, model : String, agent : Int, backend : Int, steps : Int) {
+	backend : ScriptedModel->New(infer);
 	instructions : "{$sample} {$observe} {$model} {$agent} {$backend}";
 	budget { steps : steps + observe; }
 }
@@ -118,8 +118,8 @@ class ModelWordsAsNamesTest {
 		tools := 2;
 		instructions := 3;
 		backend := budget + tools + instructions;
-		replies := Vector->New()<AgentReply>;
-		replies->AddBack(AgentReply->Say("fine"));
+		replies := Vector->New()<AiReply>;
+		replies->AddBack(AiReply->Say("fine"));
 		fails += Check("the agent", Helper->Build("a", 1, replies, "b", 2, backend, 3)->Run("x")->GetText()->Equals("fine"));
 
 		if(fails = 0) {

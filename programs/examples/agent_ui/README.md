@@ -36,7 +36,7 @@ Needs `obc` and `obr` on the path and `OBJECK_LIB_PATH` set, as for the other Op
 a deploy tree with `core/release/deploy_windows.cmd` / `deploy_posix.sh`). Or by hand, from this folder:
 
 ```
-obc -src agent_ui_main.obs,agent_ui.obs,agent_ui_pane.obs,agent_ui_kit.obs,agent_ui_feed.obs,agent_ui_run.obs -lib sdl2,sdl_gl,agent,net,json,cipher,misc,collect -dest agent_ui.obe
+obc -src agent_ui_main.obs,agent_ui.obs,agent_ui_pane.obs,agent_ui_kit.obs,agent_ui_feed.obs,agent_ui_run.obs -lib sdl2,sdl_gl,agent,ai_api,net,json,cipher,misc,collect -dest agent_ui.obe
 obr agent_ui.obe
 ```
 

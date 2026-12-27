@@ -1,17 +1,17 @@
 #~
-# compile: obc -src agent_local.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,mcp_agent
+# compile: obc -src agent_local.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent
 # run:     obr agent_local.obe                     (model qwen3:8b)
 #          obr agent_local.obe llama3.1:8b         (any Ollama model that supports tools)
 #
 # Requires a local Ollama server (https://ollama.com) with a tool-capable model pulled:
 #   ollama pull qwen3:8b
 # No API key and no data leaves the machine. The agent talks to http://localhost:11434;
-# OllamaBackend->SetHost("http://host:11434") points it at another machine.
+# OllamaModel->SetEndpoint(AiEndpoint->New("http://host:11434")) points it at another machine.
 #
 # An @tool function becomes an agent tool, and the agent's loop is the same one
 # the scripted examples use: only the backend differs.
 ~#
-use API.MCP, API.Agent, Collection;
+use API.MCP, API.Agent, API.AI, Collection;
 
 class LocalAgent {
 	#~
@@ -38,7 +38,7 @@ class LocalAgent {
 		registry := ToolRegistry->New();
 		McpAgentTools->AddAll(registry, client);
 
-		agent := Agent->New(OllamaBackend->New(model), registry);
+		agent := Agent->New(OllamaModel->New(model), registry);
 		agent->SetBudget(AgentBudget->New()->SetMaxSteps(6)->SetMaxWallMs(120000));
 		result := agent->Run("What is 17 plus 25? Use the add tool.");
 

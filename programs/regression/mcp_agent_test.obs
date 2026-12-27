@@ -1,4 +1,4 @@
-# EXTRA_LIBS: mcp,agent,mcp_agent,net,net_server,cipher,misc
+# EXTRA_LIBS: mcp,agent,ai_api,mcp_agent,net,net_server,cipher,misc
 #~
 Hands declared functions and MCP servers to an agent (McpAgentTools), against a scripted model, so no key and
 no network are needed:
@@ -14,7 +14,7 @@ no network are needed:
 - cancellation: the agent's token reaches the handler as McpCall->IsCancelled(), and how long it took is
   bounded.
 ~#
-use API.MCP, API.Agent, Data.JSON, Collection, System.Concurrency;
+use API.MCP, API.Agent, API.AI, Data.JSON, Collection, System.Concurrency;
 
 class Approver implements AgentApprover {
 	@answer : Bool;
@@ -33,7 +33,7 @@ class Approver implements AgentApprover {
 		return @last;
 	}
 
-	method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+	method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
 		@asked += 1;
 		@last := call->GetName();
 		return @answer;
@@ -147,15 +147,15 @@ class McpAgentTest {
 		return registry;
 	}
 
-	function : Ask(id : String, name : String, arguments : String) ~ AgentReply {
-		return AgentReply->Ask(id, name, arguments);
+	function : Ask(id : String, name : String, arguments : String) ~ AiReply {
+		return AiReply->Ask(id, name, arguments);
 	}
 
-	function : Script(first : AgentReply) ~ ScriptedBackend {
-		script := Vector->New()<AgentReply>;
+	function : Script(first : AiReply) ~ ScriptedModel {
+		script := Vector->New()<AiReply>;
 		script->AddBack(first);
-		script->AddBack(AgentReply->Say("done"));
-		return ScriptedBackend->New(script);
+		script->AddBack(AiReply->Say("done"));
+		return ScriptedModel->New(script);
 	}
 
 	function : Status(result : AgentResult) ~ String {

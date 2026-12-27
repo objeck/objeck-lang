@@ -115,7 +115,7 @@ $ obc -src stream.obs -lib openai,net,net_server,json,misc,cipher
 The [agent library](agent.md) runs the loop: the model asks for a tool, the program runs it, and the result goes back until there is an answer.
 
 ```ruby
-use API.Agent, Data.JSON;
+use API.Agent, API.AI, Data.JSON;
 
 class ToolsOpenAI {
   function : Main(args : String[]) ~ Nil {
@@ -125,7 +125,7 @@ class ToolsOpenAI {
 
     # Nil for the key: use OPENAI_API_KEY
     # current models refuse function tools here unless reasoning is off
-    backend := OpenAIBackend->New("gpt-6-luna", Nil)->SetReasoningEffort("none");
+    backend := OpenAIChatModel->New("gpt-6-luna", Nil)->SetReasoningEffort("none");
     agent := Agent->New(backend, registry);
     # the agent calls the tool, sends the result back and returns the answer
     result := agent->Run("What is 17 * 23? Use the calculator.");
@@ -140,7 +140,7 @@ class ToolsOpenAI {
 ```
 
 ```text
-$ obc -src tools.obs -lib agent,json,net,cipher,misc
+$ obc -src tools.obs -lib agent,ai_api,json,net,cipher,misc
 $ obr tools.obe
 error: no API key: pass one, set OPENAI_API_KEY, or create openai_api_key.dat
 ```

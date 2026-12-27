@@ -1,17 +1,17 @@
-# EXTRA_LIBS: ai,agent,net,cipher,misc
+# EXTRA_LIBS: ai,agent,ai_api,net,cipher,misc
 # EXPECT_COMPILE_ERROR: (15,36): 'using enumerate' takes no settings or the most runs allowed
 #~
 Values of an agent's settings that do not parse, each with something after the part that did not: every one is
 reported where it is written and none ends the compiler.
 ~#
-use API.Agent, System.AI;
+use API.Agent, API.AI, System.AI;
 
 model Coin() ~ Bool {
 	return true;
 }
 
-agent Helper(script : Vector<AgentReply>) {
-	backend : ScriptedBackend->New(script);
+agent Helper(script : Vector<AiReply>) {
+	backend : ScriptedModel->New(script);
 	instructions : infer Coin() using enumerate(1, 2) ?? "x";
 	tools : infer Coin() using ?? Nil, infer Coin->Mean(), (infer Coin() using enumerate(1, 2))[0], -infer Coin();
 	allow : infer Coin() using enumerate(1, 2) ? "a" : "b", "x"->;

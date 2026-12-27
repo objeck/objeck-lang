@@ -1,5 +1,5 @@
 #~
-# compile: obc -src agent_control_34.obs -lib agent,json,net,cipher,misc
+# compile: obc -src agent_control_34.obs -lib agent,ai_api,json,net,cipher,misc
 # run:     obr agent_control_34.obe
 #
 # An agent that calls tools in a loop needs a way to be stopped. Three kinds of
@@ -22,7 +22,7 @@
 #   hung:    completed, the slow tool was a timeout
 ~#
 
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use System.Concurrency;
 use Collection;
@@ -35,7 +35,7 @@ class StopAfterFirst implements AgentObserver {
 		@token := token;
 	}
 
-	method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+	method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
 	}
 
 	method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
@@ -62,12 +62,12 @@ class AgentControl {
 		"cancel:  {$(result->GetStopReason())} after {$(Ran(result))} tool calls ran"->PrintLine();
 
 		# 3. a hung tool: the worker is abandoned at 100 ms, and the model still gets an answer
-		script : Vector<AgentReply> := [
-			AgentReply->Ask("c1", "slow", "{}"),
-			AgentReply->Say("the tool did not answer, so I will go on without it")];
+		script : Vector<AiReply> := [
+			AiReply->Ask("c1", "slow", "{}"),
+			AiReply->Say("the tool did not answer, so I will go on without it")];
 		slow := AgentTool->New("slow", "A tool that hangs", schema, AgentControl->Slow);
 		slow->SetMode(AgentTool->Mode->BOUNDED_THREAD)->SetTimeout(100);
-		agent := Agent->New(ScriptedBackend->New(script), Registry(slow));
+		agent := Agent->New(ScriptedModel->New(script), Registry(slow));
 		result := agent->Run("use the slow tool");
 		status := result->GetSteps()->Get(0)->GetResults()->Get(0)->GetStatus();
 		"hung:    {$(result->GetStopReason())}, the slow tool was a {$status}"->PrintLine();
@@ -98,12 +98,12 @@ class AgentControl {
 	}
 
 	# a model that asks for the "work" tool on every turn, eight times
-	function : Endless() ~ ScriptedBackend {
-		script := Vector->New()<AgentReply>;
+	function : Endless() ~ ScriptedModel {
+		script := Vector->New()<AiReply>;
 		each(i : 8) {
-			script->AddBack(AgentReply->Ask("c{$i}", "work", "{}"));
+			script->AddBack(AiReply->Ask("c{$i}", "work", "{}"));
 		};
-		return ScriptedBackend->New(script);
+		return ScriptedModel->New(script);
 	}
 
 	function : Registry(tool : AgentTool) ~ ToolRegistry {

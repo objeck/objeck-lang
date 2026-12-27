@@ -114,7 +114,7 @@ $ obc -src stream.obs -lib gemini,net,net_server,json,misc,cipher
 The [agent library](agent.md) runs the loop: the model asks for a tool, the program runs it, and the result goes back until there is an answer.
 
 ```ruby
-use API.Agent, Data.JSON;
+use API.Agent, API.AI, Data.JSON;
 
 class ToolsGemini {
   function : Main(args : String[]) ~ Nil {
@@ -123,7 +123,7 @@ class ToolsGemini {
     registry->Add(AgentTools->Calculator());
 
     # Nil for the key: use the key from the environment
-    agent := Agent->New(GeminiBackend->New("gemini-3.8-flash", Nil), registry);
+    agent := Agent->New(GeminiModel->New("gemini-3.8-flash", Nil), registry);
     # the agent calls the tool, sends the result back and returns the answer
     result := agent->Run("What is 17 * 23? Use the calculator.");
     if(result->IsCompleted()) {
@@ -137,7 +137,7 @@ class ToolsGemini {
 ```
 
 ```text
-$ obc -src tools.obs -lib agent,json,net,cipher,misc
+$ obc -src tools.obs -lib agent,ai_api,json,net,cipher,misc
 $ obr tools.obe
 error: no API key: pass one, set GOOGLE_API_KEY, or create gemini_api_key.dat
 ```

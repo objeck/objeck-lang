@@ -3534,16 +3534,19 @@ accept->PrintLine();  # s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
 		Whether a request header carries credentials.
 		@param name header name, as stored by AddHeader (lower case)
 		@return true for Authorization, Proxy-Authorization, Cookie and the API-key headers
-		x-api-key, x-goog-api-key and api-key
+		x-api-key, x-goog-api-key and api-key, and for any other name that says its value is a
+		credential: one that holds "key", "token", "secret", "auth", "password", "credential" or
+		"session" (X-Auth-Token, X-Session-Token and the like). API.AI.AiEndpoint->IsCredentialName
+		goes by the same names: a header it keeps out of a recording must not follow a redirect either
 		~#
 		function : IsCredential(name : String) ~ Bool {
 			if(name = Nil) {
 				return false;
 			};
 
-			name := name->ToLower();
-			return name->Equals("authorization") | name->Equals("proxy-authorization") | name->Equals("cookie") |
-				name->Equals("x-api-key") | name->Equals("x-goog-api-key") | name->Equals("api-key");
+			name := name->Trim()->ToLower();
+			return name->Equals("cookie") | name->Equals("set-cookie") | name->Has("key") | name->Has("token") | name->Has("secret") |
+				name->Has("auth") | name->Has("password") | name->Has("credential") | name->Has("session");
 		}
 
 		function : EffectivePort(scheme : String, port : Int) ~ Int {

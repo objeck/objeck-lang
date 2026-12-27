@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 An AgentScope reaches the worker thread of a bounded tool or model call (API.Agent), against scripted fake
 models (no key, no network).
@@ -15,7 +15,7 @@ the scope reaching the second agent. Then a model call on a worker (SetBoundedMo
 runs an agent, a handler that raises on a worker, and that no thread started afterwards finds itself in
 a scope it never entered.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency;
 
@@ -52,21 +52,22 @@ class RaisingHandler implements AgentToolHandler {
 }
 
 # a model that asks a second agent before it answers
-class RelayBackend implements ChatBackend {
+class RelayBackend from AiModel {
   New() {
+    Parent();
   }
 
   method : public : GetName() ~ String {
     return "relay";
   }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-    AgentScopeBoundedWorkerTest->Second();
-    return AgentReply->Say("relayed");
+  method : public : GetSettings() ~ String {
+    return Nil;
   }
 
-  method : public : GetLastError() ~ String {
-    return Nil;
+  method : Exchange(request : AiRequest) ~ AiReply {
+    AgentScopeBoundedWorkerTest->Second();
+    return AiReply->Say("relayed");
   }
 }
 
@@ -97,8 +98,8 @@ class AgentScopeBoundedWorkerTest {
   @failures : static : Int;
   @agent : static : Agent;
   @agent2 : static : Agent;
-  @backend : static : ScriptedBackend;
-  @backend2 : static : ScriptedBackend;
+  @backend : static : ScriptedModel;
+  @backend2 : static : ScriptedModel;
   @result : static : AgentResult;
   @second : static : AgentResult;
   @saw_scope : static : Bool;
@@ -124,8 +125,8 @@ class AgentScopeBoundedWorkerTest {
     return JsonParser->TextToElement(text);
   }
 
-  function : Counted(reply : AgentReply, input : Int, output : Int) ~ AgentReply {
-    return AgentReply->New(reply->GetText(), reply->GetToolCalls(), reply->GetStopReason(), input, output);
+  function : Counted(reply : AiReply, input : Int, output : Int) ~ AiReply {
+    return AiReply->New(reply->GetText(), reply->GetToolCalls(), reply->GetStopReason(), input, output);
   }
 
   # called by the tool (or the relay model): on the loop's thread or on a worker
@@ -145,10 +146,10 @@ class AgentScopeBoundedWorkerTest {
   function : Outer(handler : AgentToolHandler, mode : AgentTool->Mode) ~ Agent {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("delegate", "runs another agent", Json("{\"type\":\"object\",\"properties\":{}}"), handler));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(Counted(AgentReply->Ask("d1", "delegate", "{}"), 10, 0));
-    script->AddBack(Counted(AgentReply->Say("outer done"), 10, 0));
-    @backend := ScriptedBackend->New(script);
+    script := Vector->New()<AiReply>;
+    script->AddBack(Counted(AiReply->Ask("d1", "delegate", "{}"), 10, 0));
+    script->AddBack(Counted(AiReply->Say("outer done"), 10, 0));
+    @backend := ScriptedModel->New(script);
     agent := Agent->New(@backend, registry);
     agent->SetToolMode(mode);
     return agent;
@@ -158,10 +159,10 @@ class AgentScopeBoundedWorkerTest {
   function : Inner() ~ Agent {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("count", "a test tool", Json("{\"type\":\"object\",\"properties\":{}}"), CountHandler->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(Counted(AgentReply->Ask("n1", "count", "{}"), 10, 0));
-    script->AddBack(Counted(AgentReply->Say("inner done"), 10, 0));
-    @backend2 := ScriptedBackend->New(script);
+    script := Vector->New()<AiReply>;
+    script->AddBack(Counted(AiReply->Ask("n1", "count", "{}"), 10, 0));
+    script->AddBack(Counted(AiReply->Say("inner done"), 10, 0));
+    @backend2 := ScriptedModel->New(script);
     return Agent->New(@backend2, registry);
   }
 

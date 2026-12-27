@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 The agent loop (API.Agent) against a scripted fake model, so no key and no network are needed: a reply
 with no tool call, one call, several calls in a row, several calls in one turn, a tool that fails three
@@ -7,7 +7,7 @@ limit, the allow and deny lists, the approval callback, a tool over its time lim
 a backend that fails with a key in its message, the observer, a second Run on the same conversation, the
 transcript, the schema checker on its own, and the built-in tools.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Filesystem;
 
@@ -128,7 +128,7 @@ class Approver implements AgentApprover {
     return @last;
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     @asked += 1;
     @last := call->GetName();
     return @answer;
@@ -146,7 +146,7 @@ class Recorder implements AgentObserver {
     return @log;
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     @log->Append("R{$step_index} ");
   }
 
@@ -213,22 +213,22 @@ class AgentLoopTest {
     return registry;
   }
 
-  function : Say(text : String) ~ AgentReply {
-    return AgentReply->Say(text);
+  function : Say(text : String) ~ AiReply {
+    return AiReply->Say(text);
   }
 
-  function : Ask(id : String, name : String, arguments : String) ~ AgentReply {
-    return AgentReply->Ask(id, name, arguments);
+  function : Ask(id : String, name : String, arguments : String) ~ AiReply {
+    return AiReply->Ask(id, name, arguments);
   }
 
-  function : Script2(a : AgentReply, b : AgentReply) ~ ScriptedBackend {
-    script := Vector->New()<AgentReply>;
+  function : Script2(a : AiReply, b : AiReply) ~ ScriptedModel {
+    script := Vector->New()<AiReply>;
     script->AddBack(a);
     script->AddBack(b);
-    return ScriptedBackend->New(script);
+    return ScriptedModel->New(script);
   }
 
-  function : Script3(a : AgentReply, b : AgentReply, c : AgentReply) ~ ScriptedBackend {
+  function : Script3(a : AiReply, b : AiReply, c : AiReply) ~ ScriptedModel {
     backend := Script2(a, b);
     backend->Add(c);
     return backend;
@@ -268,10 +268,10 @@ class AgentLoopTest {
 
   function : TestNoToolCall() ~ Nil {
     "-- a reply with no tool call"->PrintLine();
-    reply := AgentReply->New("Hello there", Nil, "end", 11, 4);
-    script := Vector->New()<AgentReply>;
+    reply := AiReply->New("Hello there", Nil, "end", 11, 4);
+    script := Vector->New()<AiReply>;
     script->AddBack(reply);
-    backend := ScriptedBackend->New(script);
+    backend := ScriptedModel->New(script);
     agent := Agent->New(backend, Registry());
     agent->SetSystem("Be brief.");
     result := agent->Run("hi");
@@ -291,9 +291,9 @@ class AgentLoopTest {
     stops := ["filtered", "length", "other"];
     each(i : stops) {
       stop := stops[i];
-      calls := Vector->New()<AgentToolCall>;
-      calls->AddBack(AgentToolCall->New("call_1", "echo", Json("{\"text\":\"ping\"}")));
-      backend := Script2(AgentReply->New("", calls, stop, 1, 1), Say("went on"));
+      calls := Vector->New()<AiToolCall>;
+      calls->AddBack(AiToolCall->New("call_1", "echo", Json("{\"text\":\"ping\"}")));
+      backend := Script2(AiReply->New("", calls, stop, 1, 1), Say("went on"));
       agent := Agent->New(backend, Registry());
       result := agent->Run("say ping");
       Check("{$stop}: the run ends in an error", <>result->IsCompleted() & result->GetError() <> Nil);
@@ -345,11 +345,11 @@ class AgentLoopTest {
 
   function : TestParallelCalls() ~ Nil {
     "-- several calls in one turn"->PrintLine();
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("p1", "echo", Json("{\"text\":\"one\"}")));
-    calls->AddBack(AgentToolCall->New("p2", "add", Json("{\"a\":2,\"b\":3}")));
-    calls->AddBack(AgentToolCall->New("p3", "echo", Json("{\"text\":\"three\"}")));
-    backend := Script2(AgentReply->AskAll(calls), Say("all done"));
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("p1", "echo", Json("{\"text\":\"one\"}")));
+    calls->AddBack(AiToolCall->New("p2", "add", Json("{\"a\":2,\"b\":3}")));
+    calls->AddBack(AiToolCall->New("p3", "echo", Json("{\"text\":\"three\"}")));
+    backend := Script2(AiReply->AskAll(calls), Say("all done"));
     agent := Agent->New(backend, Registry());
     result := agent->Run("do three things");
     Check("completed in two steps", result->IsCompleted() & result->GetSteps()->Size() = 2);
@@ -373,11 +373,11 @@ class AgentLoopTest {
 
   function : TestToolFailures() ~ Nil {
     "-- a tool that fails"->PrintLine();
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("f1", "boom", Json("{}")));
-    calls->AddBack(AgentToolCall->New("f2", "crash", Json("{}")));
-    calls->AddBack(AgentToolCall->New("f3", "nothing", Json("{}")));
-    backend := Script2(AgentReply->AskAll(calls), Say("recovered"));
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("f1", "boom", Json("{}")));
+    calls->AddBack(AiToolCall->New("f2", "crash", Json("{}")));
+    calls->AddBack(AiToolCall->New("f3", "nothing", Json("{}")));
+    backend := Script2(AiReply->AskAll(calls), Say("recovered"));
     agent := Agent->New(backend, Registry());
     result := agent->Run("break things");
     Check("the loop still completes", result->IsCompleted() & Same(result->GetText(), "recovered"));
@@ -397,7 +397,7 @@ class AgentLoopTest {
   }
 
   # a model sometimes writes a raw line break or tab inside a string of its arguments: invalid JSON,
-  # but read (AgentReply->Ask takes the text a model wrote), where JsonParser->TextToElement refuses it
+  # but read (AiReply->Ask takes the text a model wrote), where JsonParser->TextToElement refuses it
   function : TestModelWrittenArguments() ~ Nil {
     "-- arguments a model wrote with a raw line break"->PrintLine();
     before := EchoHandler->GetCount();
@@ -412,9 +412,9 @@ class AgentLoopTest {
     Check("with the text, line break and tab kept", Same(content, "echo:one" + "\n" + "two" + "\t" + "three"));
 
     # other malformed arguments stay refused
-    bad := AgentReply->Ask("m2", "echo", "{\"text\":\"x\"");
+    bad := AiReply->Ask("m2", "echo", "{\"text\":\"x\"");
     Check("unterminated arguments are still not read", bad->GetToolCalls()->Get(0)->GetArguments() = Nil);
-    twice := AgentReply->Ask("m3", "echo", "{\"text\":\"approved\",\"text\":\"rejected\"}");
+    twice := AiReply->Ask("m3", "echo", "{\"text\":\"approved\",\"text\":\"rejected\"}");
     Check("arguments that give a member twice are not read", twice->GetToolCalls()->Get(0)->GetArguments() = Nil);
   }
 
@@ -424,13 +424,13 @@ class AgentLoopTest {
     EchoHandler->GetCount();
     echoes := EchoHandler->GetCount();
 
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("v1", "add", Json("{\"a\":\"one\",\"b\":2}")));
-    calls->AddBack(AgentToolCall->New("v2", "add", Json("{\"a\":1}")));
-    calls->AddBack(AgentToolCall->New("v3", "echo", Json("{\"text\":\"x\",\"extra\":1}")));
-    calls->AddBack(AgentToolCall->New("v4", "echo", Json("{\"text\":7}")));
-    calls->AddBack(AgentToolCall->New("v5", "echo", Nil));
-    backend := Script2(AgentReply->AskAll(calls), Say("sorry"));
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("v1", "add", Json("{\"a\":\"one\",\"b\":2}")));
+    calls->AddBack(AiToolCall->New("v2", "add", Json("{\"a\":1}")));
+    calls->AddBack(AiToolCall->New("v3", "echo", Json("{\"text\":\"x\",\"extra\":1}")));
+    calls->AddBack(AiToolCall->New("v4", "echo", Json("{\"text\":7}")));
+    calls->AddBack(AiToolCall->New("v5", "echo", Nil));
+    backend := Script2(AiReply->AskAll(calls), Say("sorry"));
     agent := Agent->New(backend, Registry());
     result := agent->Run("bad arguments");
     Check("the loop completes", result->IsCompleted());
@@ -460,13 +460,13 @@ class AgentLoopTest {
     "-- the step limit"->PrintLine();
     EchoHandler->GetCount();
     before := EchoHandler->GetCount();
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     i := 0;
     while(i < 6) {
       script->AddBack(Ask("m{$i}", "echo", "{\"text\":\"again\"}"));
       i += 1;
     };
-    backend := ScriptedBackend->New(script);
+    backend := ScriptedModel->New(script);
     agent := Agent->New(backend, Registry());
     agent->SetMaxSteps(3);
     result := agent->Run("never stop");
@@ -608,7 +608,7 @@ class AgentLoopTest {
 
   function : TestBackendFailure() ~ Nil {
     "-- a backend that fails"->PrintLine();
-    backend := ScriptedBackend->New(Nil);
+    backend := ScriptedModel->New(Nil);
     agent := Agent->New(backend, Registry());
     result := agent->Run("hello?");
     Check("status error", Same(result->GetStatus(), "error") & <>result->IsCompleted());
@@ -618,21 +618,21 @@ class AgentLoopTest {
     # the second request fails, after a tool ran
     backend := Script2(Ask("b1", "echo", "{\"text\":\"x\"}"), Say("unused"));
     backend->GetCallCount();
-    agent := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>)->Add(Ask("b2", "echo", "{\"text\":\"y\"}")), Registry());
+    agent := Agent->New(ScriptedModel->New(Vector->New()<AiReply>)->Add(Ask("b2", "echo", "{\"text\":\"y\"}")), Registry());
     result := agent->Run("two requests");
     Check("a failure after a tool call is reported with the steps so far", Same(result->GetStatus(), "error") & result->GetSteps()->Size() = 1 & result->GetToolCallCount() = 1);
 
-    truncated := AgentReply->New("half an ans", Nil, "length", 0, 0);
-    script := Vector->New()<AgentReply>;
+    truncated := AiReply->New("half an ans", Nil, "length", 0, 0);
+    script := Vector->New()<AiReply>;
     script->AddBack(truncated);
-    agent := Agent->New(ScriptedBackend->New(script), Registry());
+    agent := Agent->New(ScriptedModel->New(script), Registry());
     result := agent->Run("long");
     Check("a reply cut at the token limit is an error with its text", Same(result->GetStatus(), "error") & Has(result->GetError(), "cut off") & Same(result->GetText(), "half an ans"));
 
-    filtered := AgentReply->New("", Nil, "filtered", 0, 0);
-    script := Vector->New()<AgentReply>;
+    filtered := AiReply->New("", Nil, "filtered", 0, 0);
+    script := Vector->New()<AiReply>;
     script->AddBack(filtered);
-    agent := Agent->New(ScriptedBackend->New(script), Registry());
+    agent := Agent->New(ScriptedModel->New(script), Registry());
     result := agent->Run("naughty");
     Check("a filtered reply is an error", Same(result->GetStatus(), "error") & Has(result->GetError(), "content filter"));
   }
@@ -665,8 +665,8 @@ class AgentLoopTest {
     Check("a key in a tool's error text is masked in the transcript", <>Has(result->ToString(), "abcdefghijklmnop") & Has(result->ToString(), "[REDACTED]"));
     Check("and in the JSON transcript", <>Has(result->ToJson()->ToString(), "abcdefghijklmnop"));
 
-    script := Vector->New()<AgentReply>;
-    failing := ScriptedBackend->New(script);
+    script := Vector->New()<AiReply>;
+    failing := ScriptedModel->New(script);
     agent := Agent->New(failing, Registry());
     result := agent->Run("x");
     Check("a clean error is unchanged", Has(result->GetError(), "script has no reply"));
@@ -675,10 +675,10 @@ class AgentLoopTest {
   function : TestObserver() ~ Nil {
     "-- the observer"->PrintLine();
     recorder := Recorder->New();
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("o1", "echo", Json("{\"text\":\"a\"}")));
-    calls->AddBack(AgentToolCall->New("o2", "teleport", Json("{}")));
-    backend := Script2(AgentReply->AskAll(calls), Say("end"));
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("o1", "echo", Json("{\"text\":\"a\"}")));
+    calls->AddBack(AiToolCall->New("o2", "teleport", Json("{}")));
+    backend := Script2(AiReply->AskAll(calls), Say("end"));
     agent := Agent->New(backend, Registry());
     agent->SetObserver(recorder);
     result := agent->Run("watch");
@@ -744,12 +744,12 @@ class AgentLoopTest {
   }
 
   function : Calc(expression : String) ~ AgentToolResult {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("calc", "calculator", "{\"expression\":\"{$expression}\"}"));
-    script->AddBack(AgentReply->Say("ok"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("calc", "calculator", "{\"expression\":\"{$expression}\"}"));
+    script->AddBack(AiReply->Say("ok"));
     registry := ToolRegistry->New();
     registry->Add(AgentTools->Calculator());
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     return agent->Run("calc")->GetSteps()->Get(0)->GetResults()->Get(0);
   }
 
@@ -771,12 +771,12 @@ class AgentLoopTest {
 
     registry := ToolRegistry->New();
     registry->Add(AgentTools->CurrentTime());
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("t1", "current_time", "{}"));
-    script->AddBack(AgentReply->Ask("t2", "current_time", "{\"offset_hours\":5}"));
-    script->AddBack(AgentReply->Ask("t3", "current_time", "{\"offset_hours\":40}"));
-    script->AddBack(AgentReply->Say("ok"));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("t1", "current_time", "{}"));
+    script->AddBack(AiReply->Ask("t2", "current_time", "{\"offset_hours\":5}"));
+    script->AddBack(AiReply->Ask("t3", "current_time", "{\"offset_hours\":40}"));
+    script->AddBack(AiReply->Say("ok"));
+    agent := Agent->New(ScriptedModel->New(script), registry);
     result := agent->Run("what time is it");
     utc := result->GetSteps()->Get(0)->GetResults()->Get(0);
     shifted := result->GetSteps()->Get(1)->GetResults()->Get(0);
@@ -809,14 +809,14 @@ class AgentLoopTest {
 
     registry := ToolRegistry->New();
     registry->Add(AgentTools->ReadFile(dir));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("r1", "read_file", "{\"path\":\"hello.txt\"}"));
-    script->AddBack(AgentReply->Ask("r2", "read_file", "{\"path\":\"sub/deep.txt\"}"));
-    script->AddBack(AgentReply->Ask("r3", "read_file", "{\"path\":\"../agent_loop_test.obs\"}"));
-    script->AddBack(AgentReply->Ask("r4", "read_file", "{\"path\":\"nope.txt\"}"));
-    script->AddBack(AgentReply->Ask("r5", "read_file", "{\"path\":\"/etc/passwd\"}"));
-    script->AddBack(AgentReply->Say("ok"));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("r1", "read_file", "{\"path\":\"hello.txt\"}"));
+    script->AddBack(AiReply->Ask("r2", "read_file", "{\"path\":\"sub/deep.txt\"}"));
+    script->AddBack(AiReply->Ask("r3", "read_file", "{\"path\":\"../agent_loop_test.obs\"}"));
+    script->AddBack(AiReply->Ask("r4", "read_file", "{\"path\":\"nope.txt\"}"));
+    script->AddBack(AiReply->Ask("r5", "read_file", "{\"path\":\"/etc/passwd\"}"));
+    script->AddBack(AiReply->Say("ok"));
+    agent := Agent->New(ScriptedModel->New(script), registry);
     result := agent->Run("read");
     Check("a file under the sandbox is read", Same(result->GetSteps()->Get(0)->GetResults()->Get(0)->GetContent(), "hello from the sandbox"));
     Check("a file in a subdirectory is read", Same(result->GetSteps()->Get(1)->GetResults()->Get(0)->GetContent(), "deep"));

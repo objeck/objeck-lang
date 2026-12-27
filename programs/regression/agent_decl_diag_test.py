@@ -41,9 +41,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import syntax_mutants  # noqa: E402
 
 EXE = ".exe" if os.name == "nt" else ""
-LIBS = "gen_collect,json,mcp,agent,mcp_agent,net,net_server,cipher,misc"
+LIBS = "gen_collect,json,mcp,agent,ai_api,mcp_agent,net,net_server,cipher,misc"
 
-HEAD = """use API.MCP, API.Agent, Data.JSON, Collection;
+HEAD = """use API.MCP, API.Agent, API.AI, Data.JSON, Collection;
 
 class Tools {
 \t#~
@@ -80,99 +80,99 @@ def where(text, marker, start=0):
     return text.count("\n", 0, at) + 1, at - (text.rfind("\n", 0, at) + 1) + 1
 
 
-OKB = "\tbackend : ScriptedBackend->New(script);\n"
+OKB = "\tbackend : ScriptedModel->New(script);\n"
 
 # what, the declaration (after HEAD), text the error must hold, and the text at whose first character the
 # error must point
 BAD = [
     # ---- the declaration itself ----
-    ("an unknown setting", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tmodel : \"claude\";\n}\n",
+    ("an unknown setting", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tmodel : \"claude\";\n}\n",
      ["Unknown setting 'model' in the agent 'A'", "backend, instructions, tools, mcp, allow, deny, budget and trace"], "model :"),
-    ("a setting twice", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tinstructions : \"a\";\n\tinstructions : \"b\";\n}\n",
+    ("a setting twice", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tinstructions : \"a\";\n\tinstructions : \"b\";\n}\n",
      ["The agent 'A' has 'instructions' twice"], "instructions : \"b\""),
     ("no backend", "agent Quiet {\n\tinstructions : \"a\";\n}\n",
-     ["The agent 'Quiet' has no backend", "backend : AnthropicBackend->New("], "Quiet {"),
+     ["The agent 'Quiet' has no backend", "backend : AnthropicModel->New("], "Quiet {"),
     ("an empty declaration", "agent Empty {\n}\n",
      ["The agent 'Empty' has no backend"], "Empty {"),
-    ("an empty list", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\ttools : ;\n}\n",
+    ("an empty list", "agent A(script : Vector<AiReply>) {\n" + OKB + "\ttools : ;\n}\n",
      ["Expected a value for an entry of 'tools' of the agent 'A'"], ";\n}\n"),
-    ("a list that ends in a comma", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Tools, ;\n}\n",
+    ("a list that ends in a comma", "agent A(script : Vector<AiReply>) {\n" + OKB + "\ttools : Tools, ;\n}\n",
      ["Expected a value for an entry of 'tools'"], ";\n}\n"),
-    ("a missing ';'", "agent A(script : Vector<AgentReply>) {\n\tbackend : ScriptedBackend->New(script)\n}\n",
+    ("a missing ';'", "agent A(script : Vector<AiReply>) {\n\tbackend : ScriptedModel->New(script)\n}\n",
      ["Expected ';' after 'backend' of the agent 'A', found '}'"], "}\n"),
-    ("a missing ':'", "agent A(script : Vector<AgentReply>) {\n\tbackend ScriptedBackend->New(script);\n}\n",
-     ["Expected ':' after 'backend', found identifier 'ScriptedBackend'"], "ScriptedBackend->New(script);\n}"),
-    ("a setting that is not a name", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\t\"tools\" : Tools;\n}\n",
+    ("a missing ':'", "agent A(script : Vector<AiReply>) {\n\tbackend ScriptedModel->New(script);\n}\n",
+     ["Expected ':' after 'backend', found identifier 'ScriptedModel'"], "ScriptedModel->New(script);\n}"),
+    ("a setting that is not a name", "agent A(script : Vector<AiReply>) {\n" + OKB + "\t\"tools\" : Tools;\n}\n",
      ["Expected a setting of the agent 'A'", "each written 'name : value;'"], "tools\" : Tools"),
-    ("a declaration that is not closed", "agent Open(script : Vector<AgentReply>) {\n" + OKB,
+    ("a declaration that is not closed", "agent Open(script : Vector<AiReply>) {\n" + OKB,
      ["The agent 'Open' is not closed: expected '}'"], "agent Open"),
-    ("an unknown limit", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tbudget { turns : 3; }\n}\n",
+    ("an unknown limit", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tbudget { turns : 3; }\n}\n",
      ["Unknown limit 'turns' in the budget of the agent 'A'", "steps, tokens, tool_calls, model_calls, wall_ms, model_call_ms and cost"], "turns : 3"),
-    ("a limit twice", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tbudget { steps : 3; tokens : 9; steps : 4; }\n}\n",
+    ("a limit twice", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tbudget { steps : 3; tokens : 9; steps : 4; }\n}\n",
      ["The budget of the agent 'A' has 'steps' twice"], "steps : 4"),
-    ("an empty budget", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tbudget { }\n}\n",
+    ("an empty budget", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tbudget { }\n}\n",
      ["The budget of the agent 'A' is empty"], "budget { }"),
-    ("a budget without braces", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tbudget : 8;\n}\n",
+    ("a budget without braces", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tbudget : 8;\n}\n",
      ["Expected '{' after 'budget'", "budget { steps : 8; tokens : 5000; }"], ": 8;"),
-    ("a limit with no ';'", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tbudget { steps : 3 }\n}\n",
+    ("a limit with no ';'", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tbudget { steps : 3 }\n}\n",
      ["Expected ';' after the limit 'steps', found '}'"], "}\n}\n"),
-    ("one function as a tool", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Tools->Add;\n}\n",
+    ("one function as a tool", "agent A(script : Vector<AiReply>) {\n" + OKB + "\ttools : Tools->Add;\n}\n",
      ["A tool of an agent is a class, not one function", "'allow' or 'deny'"], "Tools->Add;"),
-    ("a class with no '@tool' function as a tool", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Tools, NoTools;\n}\n",
+    ("a class with no '@tool' function as a tool", "agent A(script : Vector<AiReply>) {\n" + OKB + "\ttools : Tools, NoTools;\n}\n",
      ["The class 'NoTools', named in 'tools' of the agent 'A', has no '@tool' function"], "NoTools;"),
     # ---- the user's own text ----
     ("a backend that is not one", "agent A {\n\tbackend : \"not a backend\";\n}\n",
-     ["Invalid cast between classes: 'API.Agent.ChatBackend' and 'System.String'"], "not a backend\";"),
-    ("instructions that are a number", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tinstructions : 42;\n}\n",
+     ["Invalid cast between classes: 'API.AI.AiModel' and 'System.String'"], "not a backend\";"),
+    ("instructions that are a number", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tinstructions : 42;\n}\n",
      ["Invalid cast with classes: System.String and Int"], "42;"),
-    ("a tool that is a string", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Tools, script->Size()->ToString();\n}\n",
+    ("a tool that is a string", "agent A(script : Vector<AiReply>) {\n" + OKB + "\ttools : Tools, script->Size()->ToString();\n}\n",
      ["Invalid cast between classes: 'API.Agent.AgentTool' and 'System.String'"], "ToString();"),
-    ("a class that does not exist", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Tools, Missing;\n}\n",
+    ("a class that does not exist", "agent A(script : Vector<AiReply>) {\n" + OKB + "\ttools : Tools, Missing;\n}\n",
      ["Undefined class: 'Missing'"], "Missing;"),
-    ("an MCP server that is not one", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tmcp : script;\n}\n",
+    ("an MCP server that is not one", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tmcp : script;\n}\n",
      ["Invalid cast between classes: 'API.MCP.McpClient' and 'Collection.Vector'"], "script;\n}"),
-    ("a tool name that is a number", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tallow : \"add\", 7;\n}\n",
+    ("a tool name that is a number", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tallow : \"add\", 7;\n}\n",
      ["Invalid cast with classes: System.String and Int"], "7;"),
-    ("a limit that is a string", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tbudget { tokens : 100; steps : \"eight\"; }\n}\n",
+    ("a limit that is a string", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tbudget { tokens : 100; steps : \"eight\"; }\n}\n",
      ["Invalid cast with classes: System.Int and System.String"], "eight\";"),
-    ("a trace that is a number", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\ttrace : script->Size();\n}\n",
+    ("a trace that is a number", "agent A(script : Vector<AiReply>) {\n" + OKB + "\ttrace : script->Size();\n}\n",
      ["Invalid cast with classes: API.Agent.AgentTraceSink and Int"], "script->Size();"),
-    ("an undefined name on the second line of a value", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tinstructions : \"a\" +\n\t\t\tundefined_name;\n}\n",
+    ("an undefined name on the second line of a value", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tinstructions : \"a\" +\n\t\t\tundefined_name;\n}\n",
      ["Undefined variable: 'undefined_name'"], "undefined_name;"),
     # a word that starts a declaration is not the end of the agent when no name follows it: it is the value's mistake
-    ("a declaration's keyword used as a name in a value", "agent A(script : Vector<AgentReply>) {\n\tbackend : ScriptedBackend->New(record);\n\ttools : Tools;\n}\n",
+    ("a declaration's keyword used as a name in a value", "agent A(script : Vector<AiReply>) {\n\tbackend : ScriptedModel->New(record);\n\ttools : Tools;\n}\n",
      ["Expected expression, found keyword 'record'"], "record);"),
-    ("a declaration's keyword used as a limit", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tbudget { steps : class; }\n\ttools : Tools;\n}\n",
+    ("a declaration's keyword used as a limit", "agent A(script : Vector<AiReply>) {\n" + OKB + "\tbudget { steps : class; }\n\ttools : Tools;\n}\n",
      ["Expected expression, found keyword 'class'"], "class;"),
-    ("a parenthesis that is not closed", "agent A(script : Vector<AgentReply>) {\n\tbackend : ScriptedBackend->New(script;\n\tinstructions : \"a\";\n}\n",
+    ("a parenthesis that is not closed", "agent A(script : Vector<AiReply>) {\n\tbackend : ScriptedModel->New(script;\n\tinstructions : \"a\";\n}\n",
      ["found ';'"], ";\n\tinstructions"),
-    ("two values where one is expected", "agent A(script : Vector<AgentReply>, extra : String) {\n" + OKB + "\tinstructions : extra extra;\n}\n",
+    ("two values where one is expected", "agent A(script : Vector<AiReply>, extra : String) {\n" + OKB + "\tinstructions : extra extra;\n}\n",
      ["found identifier 'extra'"], "extra;"),
-    ("a parameter of an unknown type", "agent A(script : Vector<AgentReply>, n : Intt) {\n" + OKB + "}\n",
+    ("a parameter of an unknown type", "agent A(script : Vector<AiReply>, n : Intt) {\n" + OKB + "}\n",
      ["Undefined class or enum: 'Intt'"], "n : Intt)"),
-    ("a mistake in the second setting of a line that holds two", "agent A(script : Vector<AgentReply>) { backend : ScriptedBackend->New(script); instructions : 42; }\n",
+    ("a mistake in the second setting of a line that holds two", "agent A(script : Vector<AiReply>) { backend : ScriptedModel->New(script); instructions : 42; }\n",
      ["Invalid cast with classes: System.String and Int"], "42; }"),
-    ("a mistake in the third entry of a list on one line", "agent A(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Tools, AgentTools->Calculator(), Nope;\n}\n",
+    ("a mistake in the third entry of a list on one line", "agent A(script : Vector<AiReply>) {\n" + OKB + "\ttools : Tools, AgentTools->Calculator(), Nope;\n}\n",
      ["Undefined class: 'Nope'"], "Nope;"),
 ]
 
 # a declaration on the first line of a file, where there is no line above it for the compiler's own code
-FIRST_LINE = ("agent A(n : Intt) { backend : API.Agent.ScriptedBackend->New(Nil); }\nclass T {\n\tfunction : Main(args : String[]) ~ Nil {\n\t}\n}\n",
+FIRST_LINE = ("agent A(n : Intt) { backend : API.AI.ScriptedModel->New(Nil); }\nclass T {\n\tfunction : Main(args : String[]) ~ Nil {\n\t}\n}\n",
               "Undefined class or enum: 'Intt'", "n : Intt)")
 
 RUNTIME = [
     ("a tool that is Nil",
-     "agent A(script : Vector<AgentReply>, extra : AgentTool) {\n" + OKB + "\ttools : extra;\n}\n"
+     "agent A(script : Vector<AiReply>, extra : AgentTool) {\n" + OKB + "\ttools : extra;\n}\n"
      "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tA->Build(Nil, Nil);\n\t\t\"not reached\"->PrintLine();\n\t}\n}\n",
      "agent 'A': a tool is Nil"),
     ("an MCP server that is Nil",
-     "agent A(script : Vector<AgentReply>, remote : McpClient) {\n" + OKB + "\tmcp : remote;\n}\n"
+     "agent A(script : Vector<AiReply>, remote : McpClient) {\n" + OKB + "\tmcp : remote;\n}\n"
      "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tA->Build(Nil, Nil);\n\t\t\"not reached\"->PrintLine();\n\t}\n}\n",
      "agent 'A': an 'mcp' server is Nil"),
 ]
 
-SCRIPT = ("\t\tscript := Vector->New()<AgentReply>;\n\t\tscript->AddBack(AgentReply->Ask(\"1\", \"add\", \"{\\\"a\\\":2,\\\"b\\\":3}\"));\n"
-          "\t\tscript->AddBack(AgentReply->Say(\"done\"));\n")
+SCRIPT = ("\t\tscript := Vector->New()<AiReply>;\n\t\tscript->AddBack(AiReply->Ask(\"1\", \"add\", \"{\\\"a\\\":2,\\\"b\\\":3}\"));\n"
+          "\t\tscript->AddBack(AiReply->Say(\"done\"));\n")
 SHOW = ("\t\teach(step in result->GetSteps()) {\n\t\t\teach(r in step->GetResults()) {\n\t\t\t\t\"{$r->GetToolName()}={$r->GetContent()}\"->PrintLine();\n\t\t\t};\n\t\t};\n"
         "\t\tresult->GetText()->PrintLine();\n")
 TOOLS = "class Tools {\n\t#~\n\tAdd two integers.\n\t@tool\n\t~#\n\tfunction : Add(a : Int, b : Int) ~ Int {\n\t\treturn a + b;\n\t}\n}\n"
@@ -180,48 +180,48 @@ TOOLS = "class Tools {\n\t#~\n\tAdd two integers.\n\t@tool\n\t~#\n\tfunction : A
 # what, {file: text}, what the program prints, libraries, CRLF
 OK = [
     ("an agent in a named bundle, by its full name",
-     {"main.obs": "use API.MCP, API.Agent, Collection;\n\nbundle Shop {\n" + TOOLS + "\tagent Clerk(script : Vector<AgentReply>) {\n\t" + OKB + "\t\ttools : Tools;\n\t}\n}\n\n"
+     {"main.obs": "use API.MCP, API.Agent, API.AI, Collection;\n\nbundle Shop {\n" + TOOLS + "\tagent Clerk(script : Vector<AiReply>) {\n\t" + OKB + "\t\ttools : Tools;\n\t}\n}\n\n"
                   "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n" + SCRIPT + "\t\tresult := Shop.Clerk->Build(script)->Run(\"go\");\n" + SHOW + "\t}\n}\n"},
      "add=5\ndone\n", LIBS, False),
     ("an agent in a named bundle, through 'use'",
-     {"main.obs": "use API.MCP, API.Agent, Collection, Shop;\n\nbundle Shop {\n" + TOOLS + "\tagent Clerk(script : Vector<AgentReply>) {\n\t" + OKB + "\t\ttools : Shop.Tools;\n\t}\n}\n\n"
+     {"main.obs": "use API.MCP, API.Agent, API.AI, Collection, Shop;\n\nbundle Shop {\n" + TOOLS + "\tagent Clerk(script : Vector<AiReply>) {\n\t" + OKB + "\t\ttools : Shop.Tools;\n\t}\n}\n\n"
                   "bundle Default {\nclass Go {\n\tfunction : Main(args : String[]) ~ Nil {\n" + SCRIPT + "\t\tresult := Clerk->Build(script)->Run(\"go\");\n" + SHOW + "\t}\n}\n}\n"},
      "add=5\ndone\n", LIBS, False),
     ("an agent on the first line of a file",
-     {"main.obs": "agent First { backend : API.Agent.ScriptedBackend->New(Nil)->Add(API.Agent.AgentReply->Say(\"first\")); }\n"
+     {"main.obs": "agent First { backend : API.AI.ScriptedModel->New(Nil)->Add(API.AI.AiReply->Say(\"first\")); }\n"
                   "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tFirst->Build()->Run(\"go\")->GetText()->PrintLine();\n\t}\n}\n"},
-     "first\n", "gen_collect,json,agent,net,cipher,misc", False),
+     "first\n", "gen_collect,json,agent,ai_api,net,cipher,misc", False),
     ("a CRLF file",
-     {"main.obs": "use API.MCP, API.Agent, Collection;\n\n" + TOOLS + "\nagent Clerk(script : Vector<AgentReply>) {\n" + OKB + "\tinstructions : \"two\n lines\";\n\ttools : Tools,\n\t\tAgentTools->Calculator();\n"
+     {"main.obs": "use API.MCP, API.Agent, API.AI, Collection;\n\n" + TOOLS + "\nagent Clerk(script : Vector<AiReply>) {\n" + OKB + "\tinstructions : \"two\n lines\";\n\ttools : Tools,\n\t\tAgentTools->Calculator();\n"
                   "\tbudget {\n\t\tsteps : 4;\n\t}\n}\n\nclass Go {\n\tfunction : Main(args : String[]) ~ Nil {\n" + SCRIPT + "\t\tresult := Clerk->Build(script)->Run(\"go\");\n" + SHOW + "\t}\n}\n"},
      "add=5\ndone\n", LIBS, True),
     ("an agent whose tools class is in another file",
-     {"main.obs": "use API.MCP, API.Agent, Collection;\n\nagent Clerk(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Tools;\n}\n\n"
+     {"main.obs": "use API.MCP, API.Agent, API.AI, Collection;\n\nagent Clerk(script : Vector<AiReply>) {\n" + OKB + "\ttools : Tools;\n}\n\n"
                   "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n" + SCRIPT + "\t\tresult := Clerk->Build(script)->Run(\"go\");\n" + SHOW + "\t}\n}\n",
       "tools.obs": "use API.MCP;\n\n" + TOOLS},
      "add=5\ndone\n", LIBS, False),
     # the names the compiler writes for an agent ('agent$b', 'agent$x0', 'agent$a', ...) cannot be written by a program, so a
     # program's own 'agent__b', 'agent__x0' and 'agent__a' are ordinary names, in the parameters and the code around the agent
     ("parameters and locals named like the compiler's own names",
-     {"main.obs": "use API.MCP, API.Agent, Collection;\n\nagent Clerk(agent__b : Vector<AgentReply>, agent__x0 : Int, agent__a : Int) {\n\tbackend : ScriptedBackend->New(agent__b);\n"
+     {"main.obs": "use API.MCP, API.Agent, API.AI, Collection;\n\nagent Clerk(agent__b : Vector<AiReply>, agent__x0 : Int, agent__a : Int) {\n\tbackend : ScriptedModel->New(agent__b);\n"
                   "\ttools : Tools;\n\tbudget { steps : agent__x0 + agent__a; }\n}\n\n" + TOOLS + "\n"
                   "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n" + SCRIPT + "\t\tagent__r := 3;\n\t\tagent__g := 4;\n"
                   "\t\tresult := Clerk->Build(script, agent__r, agent__g)->Run(\"go\");\n" + SHOW + "\t}\n}\n"},
      "add=5\ndone\n", LIBS, False),
     ("an agent that needs no MCP library",
-     {"main.obs": "use API.Agent, Collection;\n\nagent Clerk(script : Vector<AgentReply>) {\n" + OKB + "\ttools : AgentTools->Calculator();\n\tbudget { steps : 2; }\n}\n\n"
-                  "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tscript := Vector->New()<AgentReply>;\n\t\tscript->AddBack(AgentReply->Say(\"no mcp\"));\n"
+     {"main.obs": "use API.Agent, API.AI, Collection;\n\nagent Clerk(script : Vector<AiReply>) {\n" + OKB + "\ttools : AgentTools->Calculator();\n\tbudget { steps : 2; }\n}\n\n"
+                  "class Go {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tscript := Vector->New()<AiReply>;\n\t\tscript->AddBack(AiReply->Say(\"no mcp\"));\n"
                   "\t\tClerk->Build(script)->Run(\"go\")->GetText()->PrintLine();\n\t}\n}\n"},
-     "no mcp\n", "gen_collect,json,agent,net,cipher,misc", False),
+     "no mcp\n", "gen_collect,json,agent,ai_api,net,cipher,misc", False),
     # the ',' between type arguments is not the end of a list entry (it was: 'Expected expression, found '->'')
     ("list entries with type arguments, nested ones, and a '<' that compares",
-     {"main.obs": "use API.MCP, API.Agent, Collection;\n\nclass Factory<K : Compare, V> {\n\tNew() {}\n\tmethod : public : MakeTool() ~ AgentTool {\n\t\treturn AgentTools->Calculator();\n\t}\n"
+     {"main.obs": "use API.MCP, API.Agent, API.AI, Collection;\n\nclass Factory<K : Compare, V> {\n\tNew() {}\n\tmethod : public : MakeTool() ~ AgentTool {\n\t\treturn AgentTools->Calculator();\n\t}\n"
                   "}\n\n"
-                  "agent One(script : Vector<AgentReply>) {\n" + OKB + "\ttools : Factory->New()<String, IntRef>->MakeTool();\n}\n\n"
-                  "agent Two(script : Vector<AgentReply>, n : Int) {\n" + OKB +
+                  "agent One(script : Vector<AiReply>) {\n" + OKB + "\ttools : Factory->New()<String, IntRef>->MakeTool();\n}\n\n"
+                  "agent Two(script : Vector<AiReply>, n : Int) {\n" + OKB +
                   "\ttools : Factory->New()<String, Vector<Pair<IntRef, String>>>->MakeTool(), Tools, Factory->New()<String, IntRef>->MakeTool();\n"
                   "\tallow : n < 3 ? \"calculator\" : \"none\", Map->New()<String, IntRef>->Size() = 0 ? \"add\" : \"none\";\n}\n\n" + TOOLS +
-                  "\nclass Go {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tscript := Vector->New()<AgentReply>;\n\t\tscript->AddBack(AgentReply->Say(\"one\"));\n"
+                  "\nclass Go {\n\tfunction : Main(args : String[]) ~ Nil {\n\t\tscript := Vector->New()<AiReply>;\n\t\tscript->AddBack(AiReply->Say(\"one\"));\n"
                   "\t\tOne->Build(script)->Run(\"go\")->GetText()->PrintLine();\n" + SCRIPT + "\t\tresult := Two->Build(script, 1)->Run(\"go\");\n" + SHOW + "\t}\n}\n"},
      "one\nadd=5\ndone\n", LIBS, False),
     ("'agent' as the name of a class, with a function called Build",
@@ -288,7 +288,7 @@ def main():
         diagnostic("first", "a parameter of an unknown type, in a declaration on the first line of a file", text, [needle], marker, False)
 
         # an error inside a declaration leaves the rest of the file checked as before: one error, not a flood
-        code, out, obe = compile_files("one", {"main.obs": HEAD + "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tmodel : \"x\";\n}\n"})
+        code, out, obe = compile_files("one", {"main.obs": HEAD + "agent A(script : Vector<AiReply>) {\n" + OKB + "\tmodel : \"x\";\n}\n"})
         errors = [l for l in out.splitlines() if ".obs:(" in l and "Warning:" not in l]
         check("one mistake in a declaration is one error", len(errors) == 1, out)
 
@@ -315,7 +315,7 @@ def main():
         check("a declaration without the agent library is an error that names its classes", code != 0 and not os.path.exists(obe) and "API.Agent." in out, out)
 
         # a mistake that ends the reading of a setting early does not flood the rest of the file with errors
-        code, out, obe = compile_files("few", {"main.obs": HEAD + "agent A(script : Vector<AgentReply>) {\n" + OKB + "\tbudget : 8;\n\tinstructions : \"a\";\n}\n"})
+        code, out, obe = compile_files("few", {"main.obs": HEAD + "agent A(script : Vector<AiReply>) {\n" + OKB + "\tbudget : 8;\n\tinstructions : \"a\";\n}\n"})
         errors = [l for l in out.splitlines() if ".obs:(" in l and "Warning:" not in l]
         check("a budget without braces is one error", len(errors) == 1, out)
 
@@ -329,11 +329,11 @@ def main():
         long_sum = " + ".join(["1"] * 2100)
         later_ok = "class Later {\n\tfunction : F() ~ Int {\n\t\tagent__x0 := 1;\n\t\tagent__x7 := 2;\n\t\treturn agent__x0 + agent__x7;\n\t}\n}\n"
         later_bad = "class Later {\n\tfunction : F() ~ Int {\n\t\tagent__x0 := 1;\n\t\treturn agent__x0 +;\n\t}\n}\n"
-        for label, setting in (("backend", "\tbackend : ScriptedBackend->New(script)->Add(AgentReply->Say((%s)->ToString()));\n" % long_sum),
+        for label, setting in (("backend", "\tbackend : ScriptedModel->New(script)->Add(AiReply->Say((%s)->ToString()));\n" % long_sum),
                                ("instructions", OKB + "\tinstructions : (%s)->ToString();\n" % long_sum),
                                ("an entry of tools", OKB + "\ttools : Tools, script->Size() = %s ? AgentTools->Calculator() : Nil;\n" % long_sum),
                                ("a limit", OKB + "\tbudget { steps : %s; }\n" % long_sum)):
-            first = HEAD + "agent Deep(script : Vector<AgentReply>) {\n" + setting + "}\n"
+            first = HEAD + "agent Deep(script : Vector<AiReply>) {\n" + setting + "}\n"
             for files, want in (({"a.obs": first}, 1), ({"a.obs": first, "b.obs": later_ok}, 1), ({"a.obs": first, "b.obs": later_bad}, 2)):
                 code, out, obe = compile_files("deep", files)
                 errors = [l for l in out.splitlines() if ".obs:(" in l and "Warning:" not in l]
@@ -366,7 +366,7 @@ def main():
             errors = [l for l in out.splitlines() if ".obs:(" in l and "Warning:" not in l]
             check("%s: the rest of the file is read as before" % label, code != 0 and len(errors) == 2 and first in out and "has no backend" in out, out)
         # brackets that do pair are still skipped whole: the ';' inside them does not end the setting
-        code, out, obe = compile_files("paired", {"main.obs": HEAD + "agent Broken { (a; b) [c; d] {e; f}; backend : API.Agent.ScriptedBackend->New(Nil); }\n" + later})
+        code, out, obe = compile_files("paired", {"main.obs": HEAD + "agent Broken { (a; b) [c; d] {e; f}; backend : API.AI.ScriptedModel->New(Nil); }\n" + later})
         errors = [l for l in out.splitlines() if ".obs:(" in l and "Warning:" not in l]
         check("paired brackets where a setting starts are skipped whole", code != 0 and len(errors) == 2 and "found '('" in out and "Expected expression" in out, out)
 

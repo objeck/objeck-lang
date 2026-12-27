@@ -1,5 +1,5 @@
 #~
-# compile: obc -src agent_33.obs -lib agent,json,net,cipher,misc
+# compile: obc -src agent_33.obs -lib agent,ai_api,json,net,cipher,misc
 # run:     obr agent_33.obe
 #
 # An agent is a loop: send the question and a list of tools to a model; if the
@@ -8,10 +8,10 @@
 #
 # A tool is an Objeck function plus a name, a description and a JSON Schema for
 # its arguments -- the model reads those to decide when to call it. Here the
-# model is a ScriptedBackend: a fixed list of replies standing in for a real
+# model is a ScriptedModel: a fixed list of replies standing in for a real
 # one, so the run needs no key and no network and prints the same thing every
-# time. To use a real model, swap in AnthropicBackend, OpenAIBackend,
-# GeminiBackend or OllamaBackend; nothing else changes.
+# time. To use a real model, swap in AnthropicModel, OpenAIChatModel,
+# GeminiModel or OllamaModel; nothing else changes.
 #
 # The trace (AgentTraceBuffer) records every step of the run, which is how you
 # see what an agent did and why it stopped.
@@ -26,7 +26,7 @@
 #   trace events: run_start,budget_check,model_start,model_end,tool_start,tool_end,tool_start,tool_end,budget_check,model_start,model_end,run_end
 ~#
 
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection;
 
@@ -40,14 +40,14 @@ class AgentTour {
 		registry->Add(AgentTool->New("get_weather", "Get the weather for a city", schema, AgentTour->Weather));
 
 		# the script: first the model asks for two tools at once, then it answers
-		calls : Vector<AgentToolCall> := [
-			AgentToolCall->New("call_1", "calculator", json {"expression": "17 * 23"}),
-			AgentToolCall->New("call_2", "get_weather", json {"city": "Paris"})];
-		script : Vector<AgentReply> := [
-			AgentReply->AskAll(calls),
-			AgentReply->Say("17 * 23 is 391, and Paris is 18C and sunny.")];
+		calls : Vector<AiToolCall> := [
+			AiToolCall->New("call_1", "calculator", json {"expression": "17 * 23"}),
+			AiToolCall->New("call_2", "get_weather", json {"city": "Paris"})];
+		script : Vector<AiReply> := [
+			AiReply->AskAll(calls),
+			AiReply->Say("17 * 23 is 391, and Paris is 18C and sunny.")];
 
-		agent := Agent->New(ScriptedBackend->New(script), registry);
+		agent := Agent->New(ScriptedModel->New(script), registry);
 		agent->SetBudget(AgentBudget->New()->SetMaxSteps(5)->SetMaxToolCalls(10));
 		trace := AgentTraceBuffer->New();
 		agent->SetTrace(trace);

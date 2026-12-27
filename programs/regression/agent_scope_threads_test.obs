@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 AgentScope and Redactor under threads (API.Agent), against scripted fake models (no key, no network).
 
@@ -17,7 +17,7 @@ moment crash the VM about one time in ten (a segmentation fault or a corrupt nat
 a scope, and not once in 60 runs after one run on the main thread. That is a VM matter with its own
 report; this test is about the counters.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency;
 
@@ -41,7 +41,7 @@ class OwnCount implements AgentToolHandler {
 class BudgetWorker from Thread {
   @scope : AgentScope;
   @agent : Agent;
-  @backend : ScriptedBackend;
+  @backend : ScriptedModel;
   @handler : OwnCount;
   @runs : Int;
   @completed : Int;
@@ -63,14 +63,14 @@ class BudgetWorker from Thread {
     @scope := scope;
     @runs := runs;
     @handler := OwnCount->New();
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     for(i := 0; i < runs; i += 1;) {
-      ask := AgentReply->Ask("c{$i}", "count", "{}");
-      script->AddBack(AgentReply->New(ask->GetText(), ask->GetToolCalls(), ask->GetStopReason(), 10, 10));
-      say := AgentReply->Say("done {$i}");
-      script->AddBack(AgentReply->New(say->GetText(), say->GetToolCalls(), say->GetStopReason(), 5, 5));
+      ask := AiReply->Ask("c{$i}", "count", "{}");
+      script->AddBack(AiReply->New(ask->GetText(), ask->GetToolCalls(), ask->GetStopReason(), 10, 10));
+      say := AiReply->Say("done {$i}");
+      script->AddBack(AiReply->New(say->GetText(), say->GetToolCalls(), say->GetStopReason(), 5, 5));
     };
-    @backend := ScriptedBackend->New(script)->SetDelayMs(delay_ms);
+    @backend := ScriptedModel->New(script)->SetDelayMs(delay_ms);
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("count", "a test tool", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{}}"), @handler));
     @agent := Agent->New(@backend, registry);

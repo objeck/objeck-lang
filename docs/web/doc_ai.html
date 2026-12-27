@@ -927,10 +927,10 @@ engine<span class="t-op">-&gt;</span>Close();
     <p>What the interface deliberately leaves out is anything only one backend has -- <code>GetModelInfo</code> on ONNX, <code>Metadata</code> and <code>DescribeRequest</code> on HTTP. Reach them through <code>GetSession()</code> or <code>GetClient()</code>; an interface that carried the union of two backends would describe neither.</p>
     <hr class="section-end">
     <h2 id="agents-apiagent">Agents (API.Agent)</h2>
-    <p><code>API.Agent</code> is a provider-neutral tool-use loop. You give a chat model Objeck functions as tools; the library sends the conversation, runs the tool calls the model asks for, sends the results back, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with <code>-lib agent,net,json,cipher,misc</code>.</p>
-    <p>The library talks to the providers itself, so it does not need the <code>anthropic</code>, <code>openai</code>, <code>gemini</code> or <code>ollama</code> libraries. Its classes have distinctive names (<code>AgentTool</code>, <code>AgentReply</code>, ...) because the compiler resolves another library's <code>Vector&lt;Tool&gt;</code> by its short name.</p>
-    <p>A tool is a name, a description the model reads, a JSON Schema for its arguments and a handler: a function <code>(JsonElement) ~ String</code> wrapped in a <code>Func2Ref</code>, or an object that implements <code>AgentToolHandler</code>. <code>ScriptedBackend</code> replays a list of replies, so a tool can be tried without a model:</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent;
+    <p><code>API.Agent</code> is a provider-neutral tool-use loop. You give a chat model Objeck functions as tools; the library sends the conversation, runs the tool calls the model asks for, sends the results back, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with <code>-lib agent,ai_api,net,json,cipher,misc</code>.</p>
+    <p>The library talks to the providers itself, so it does not need the <code>anthropic</code>, <code>openai</code>, <code>gemini</code> or <code>ollama</code> libraries. Its classes have distinctive names (<code>AgentTool</code>, <code>AiReply</code>, ...) because the compiler resolves another library's <code>Vector&lt;Tool&gt;</code> by its short name.</p>
+    <p>A tool is a name, a description the model reads, a JSON Schema for its arguments and a handler: a function <code>(JsonElement) ~ String</code> wrapped in a <code>Func2Ref</code>, or an object that implements <code>AgentToolHandler</code>. <code>ScriptedModel</code> replays a list of replies, so a tool can be tried without a model:</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, <span class="t-cls">API</span>.AI;
 <span class="t-kw">use</span> Collection;
 <span class="t-kw">use</span> <span class="t-cls">Data</span>.JSON;
 
@@ -946,11 +946,11 @@ engine<span class="t-op">-&gt;</span>Close();
     registry<span class="t-op">-&gt;</span>Add(<span class="t-cls">AgentTool</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"get_weather"</span>, <span class="t-str">"Get the weather for a city"</span>, schema, <span class="t-type">Func2Ref</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">Weather</span><span class="t-op">-&gt;</span>Get(JsonElement) <span class="t-op">~</span> <span class="t-type">String</span>)&lt;JsonElement, <span class="t-type">String</span>&gt;));
 
     <span class="t-com"># a scripted model: it asks for the tool, then answers</span>
-    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;;
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"call_1"</span>, <span class="t-str">"get_weather"</span>, <span class="t-str">"{\"city\":\"Paris\"}"</span>));
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"It is 18C and sunny in Paris."</span>));
+    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiReply&gt;;
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"call_1"</span>, <span class="t-str">"get_weather"</span>, <span class="t-str">"{\"city\":\"Paris\"}"</span>));
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"It is 18C and sunny in Paris."</span>));
 
-    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
+    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
     result <span class="t-op">:=</span> agent<span class="t-op">-&gt;</span>Run(<span class="t-str">"What is the weather in Paris?"</span>);
     result<span class="t-op">-&gt;</span>GetText()<span class="t-op">-&gt;</span>PrintLine();
     result<span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span>PrintLine();
@@ -968,14 +968,14 @@ answer: It is 18C and sunny in Paris.</pre>
       <tr><th>Backend</th><th>Constructor</th><th>Key</th></tr>
      </thead>
      <tbody>
-      <tr><td data-label="Backend"><code>AnthropicBackend</code></td><td data-label="Constructor"><code>New(model, key)</code></td><td data-label="Key"><code>ANTHROPIC_API_KEY</code>, <code>anthropic_api_key.dat</code></td></tr>
-      <tr><td data-label="Backend"><code>OpenAIBackend</code></td><td data-label="Constructor"><code>New(model, key)</code></td><td data-label="Key"><code>OPENAI_API_KEY</code>, <code>openai_api_key.dat</code> (Chat Completions; <code>SetBaseUrl</code> points it at a compatible server)</td></tr>
-      <tr><td data-label="Backend"><code>GeminiBackend</code></td><td data-label="Constructor"><code>New(model, key)</code></td><td data-label="Key"><code>GOOGLE_API_KEY</code> or <code>GEMINI_API_KEY</code>, <code>gemini_api_key.dat</code></td></tr>
-      <tr><td data-label="Backend"><code>OllamaBackend</code></td><td data-label="Constructor"><code>New(model)</code></td><td data-label="Key">none; <code>http://localhost:11434</code>, <code>SetHost</code> to change; the model must support tools</td></tr>
-      <tr><td data-label="Backend"><code>ScriptedBackend</code></td><td data-label="Constructor"><code>New(script)</code></td><td data-label="Key">none</td></tr>
+      <tr><td data-label="Backend"><code>AnthropicModel</code></td><td data-label="Constructor"><code>New(model, key)</code></td><td data-label="Key"><code>ANTHROPIC_API_KEY</code>, <code>anthropic_api_key.dat</code></td></tr>
+      <tr><td data-label="Backend"><code>OpenAIChatModel</code></td><td data-label="Constructor"><code>New(model, key)</code></td><td data-label="Key"><code>OPENAI_API_KEY</code>, <code>openai_api_key.dat</code> (Chat Completions; <code>SetEndpoint(AiEndpoint-&gt;New(url))</code> points it at a compatible server)</td></tr>
+      <tr><td data-label="Backend"><code>GeminiModel</code></td><td data-label="Constructor"><code>New(model, key)</code></td><td data-label="Key"><code>GOOGLE_API_KEY</code> or <code>GEMINI_API_KEY</code>, <code>gemini_api_key.dat</code></td></tr>
+      <tr><td data-label="Backend"><code>OllamaModel</code></td><td data-label="Constructor"><code>New(model)</code></td><td data-label="Key">none; <code>http://localhost:11434</code>, <code>SetHost</code> to change; the model must support tools</td></tr>
+      <tr><td data-label="Backend"><code>ScriptedModel</code></td><td data-label="Constructor"><code>New(script)</code></td><td data-label="Key">none</td></tr>
      </tbody>
     </table>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent;
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, <span class="t-cls">API</span>.AI;
 
 <span class="t-kw">class</span> <span class="t-cls">Live</span> {
   <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
@@ -984,11 +984,11 @@ answer: It is 18C and sunny in Paris.</pre>
     registry<span class="t-op">-&gt;</span>Add(<span class="t-cls">AgentTools</span><span class="t-op">-&gt;</span>CurrentTime());
 
     <span class="t-com"># pick one; each looks for its key in the environment or a key file</span>
-    backend : ChatBackend;
-    backend <span class="t-op">:=</span> <span class="t-cls">AnthropicBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"claude-sonnet-5-5"</span>, <span class="t-const">Nil</span>);
-    <span class="t-com"># backend := OpenAIBackend-&gt;New("gpt-6.2-sol", Nil);</span>
-    <span class="t-com"># backend := GeminiBackend-&gt;New("gemini-3.8-flash", Nil);</span>
-    <span class="t-com"># backend := OllamaBackend-&gt;New("llama3.2");</span>
+    backend : AiModel;
+    backend <span class="t-op">:=</span> <span class="t-cls">AnthropicModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"claude-sonnet-5-5"</span>, <span class="t-const">Nil</span>);
+    <span class="t-com"># backend := OpenAIChatModel-&gt;New("gpt-6.2-sol", Nil);</span>
+    <span class="t-com"># backend := GeminiModel-&gt;New("gemini-3.8-flash", Nil);</span>
+    <span class="t-com"># backend := OllamaModel-&gt;New("llama3.2");</span>
 
     agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(backend, registry);
     agent<span class="t-op">-&gt;</span>SetSystem(<span class="t-str">"Use the tools for any arithmetic or date question."</span>);
@@ -1041,11 +1041,11 @@ answer: It is 18C and sunny in Paris.</pre>
      <li><strong>Budgets.</strong> <code>AgentBudget</code> limits one <code>Run</code>; every limit is off (0) until set and the first one reached ends the run: <code>SetMaxSteps</code> (<code>budget_steps</code>), <code>SetMaxModelCalls</code> (<code>budget_model_calls</code>, retries count), <code>SetMaxToolCalls</code> (<code>budget_tool_calls</code>; the call over the limit is <code>skipped</code>), <code>SetMaxTokens</code> (<code>budget_tokens</code>), <code>SetMaxCost</code> with <code>SetPrice(in, out)</code> or <code>SetPrices(table, model)</code> (<code>budget_cost</code>; prices are currency per million tokens) and <code>SetMaxWallMs</code> (<code>deadline</code>, enforced everywhere the loop waits). Tokens and cost count only what the backend reports; a backend that reports none never trips them. A reply that crosses a token or cost limit and asks for tools ends the run before those tools run; a final answer is kept as <code>completed</code>.</li>
      <li><strong>Stop reasons.</strong> <code>result-&gt;GetStopReason()</code> is one of <code>completed</code>, <code>cancelled</code>, <code>deadline</code>, <code>budget_steps</code>, <code>budget_model_calls</code>, <code>budget_tool_calls</code>, <code>budget_tokens</code>, <code>budget_cost</code> or <code>error</code> (the backend failed after its retries, or the reply was cut off or filtered). <code>GetStatus()</code> returns the same word, so <code>IsCompleted()</code> is true only for <code>completed</code>. <code>GetModelCalls()</code>, <code>GetElapsedMs()</code>, <code>GetTotalTokens()</code> and <code>GetCost()</code> say what the run used.</li>
      <li><strong>Tool modes.</strong> <code>IN_THREAD</code> (the default) runs the handler on the loop's thread, so a limit or a cancel is seen only after it returns. <code>BOUNDED_THREAD</code> runs it on a worker and the loop stops waiting at the tool's limit (<code>SetTimeout</code>, else <code>SetToolTimeout</code>), the deadline or the cancel. Set the default with <code>agent-&gt;SetToolMode(mode)</code> and one tool's with <code>tool-&gt;SetMode(mode)</code>. An abandoned worker is a leak: a thread cannot be killed, so a handler that never returns keeps its thread until the process exits; a worker that returns is joined and leaves nothing behind. What the mode guarantees is that the run does not wait for it and that its late result never reaches the transcript. There is no separate process-isolated mode: <code>IN_THREAD</code> and <code>BOUNDED_THREAD</code> are the only two, and a fault that kills a thread outside any <code>try</code> still ends the whole process.</li>
-     <li><strong>A blocked model call.</strong> A cancel is seen between model calls. To cut a call that is blocked inside the backend, <code>agent-&gt;SetBoundedModelCalls(true)</code> runs it on a worker and abandons it at the budget's per-call limit (<code>SetModelCallMs</code>), the deadline or a cancel. A backend that implements <code>AgentDeadlineAware</code> is told its time limit before each call and returns by itself; <code>ScriptedBackend</code> does (<code>SetDelayMs</code> makes a call slow), the four provider backends do not yet. With neither, a final answer that arrives after the cancel or the deadline is kept (<code>completed</code>), as it is for the token and cost limits; a late reply that asks for tools is not acted on.</li>
+     <li><strong>A blocked model call.</strong> A cancel is seen between model calls. To cut a call that is blocked inside the backend, <code>agent-&gt;SetBoundedModelCalls(true)</code> runs it on a worker and abandons it at the budget's per-call limit (<code>SetModelCallMs</code>), the deadline or a cancel. Every model is told its time limit before each call (<code>AiModel-&gt;SetDeadlineMs</code>), and one that reads it returns by itself; <code>ScriptedModel</code> does (<code>SetDelayMs</code> makes a call slow), the four provider models do not yet. With neither, a final answer that arrives after the cancel or the deadline is kept (<code>completed</code>), as it is for the token and cost limits; a late reply that asks for tools is not acted on.</li>
      <li><strong>Trace.</strong> <code>agent-&gt;SetTrace(sink)</code> delivers one <code>AgentEvent</code> per step to an <code>AgentTraceSink</code> (an <code>AgentObserver</code> may implement it too). The events, in order: <code>run_start</code>, <code>budget_check</code> (only with a budget), <code>model_start</code>, <code>model_end</code>, <code>model_retry</code>, <code>tool_start</code>, <code>tool_end</code>, <code>halt</code> (a cancel, deadline or budget was noticed) and <code>run_end</code>; each has <code>seq</code> (from 1), <code>ms</code> and <code>step</code>. <code>AgentTraceBuffer</code> keeps them in memory (<code>GetEvents()</code>, <code>Kinds()</code>, <code>Count(kind)</code>, <code>First(kind)</code>), and <code>AgentEvent-&gt;ToString()</code> is one JSON object, so a custom sink can write its own file. Every event goes through the library's key redaction before delivery, like the transcript: registered keys and key-shaped tokens become <code>[REDACTED]</code>, and a tool's arguments are cut at 500 characters.</li>
     </ul>
-    <p>A scripted model shows all three controls with no key and no network. Compile with <code>-lib agent,net,json,cipher,misc</code>:</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent;
+    <p>A scripted model shows all three controls with no key and no network. Compile with <code>-lib agent,ai_api,net,json,cipher,misc</code>:</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, <span class="t-cls">API</span>.AI;
 <span class="t-kw">use</span> Collection;
 <span class="t-kw">use</span> <span class="t-cls">Data</span>.JSON;
 <span class="t-kw">use</span> <span class="t-cls">System</span>.Concurrency;
@@ -1095,24 +1095,24 @@ answer: It is 18C and sunny in Paris.</pre>
     <span class="t-kw">return</span> registry;
   }
 
-  <span class="t-kw">function</span> : <span class="t-fn">Script</span>(name : <span class="t-type">String</span>, count : <span class="t-type">Int</span>) <span class="t-op">~</span> Vector&lt;AgentReply&gt; {
-    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;;
+  <span class="t-kw">function</span> : <span class="t-fn">Script</span>(name : <span class="t-type">String</span>, count : <span class="t-type">Int</span>) <span class="t-op">~</span> Vector&lt;AiReply&gt; {
+    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiReply&gt;;
     <span class="t-kw">each</span>(i : count) {
-      script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"call_{$i}"</span>, name, <span class="t-str">"{}"</span>));
+      script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"call_{$i}"</span>, name, <span class="t-str">"{}"</span>));
     };
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"finished"</span>));
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"finished"</span>));
     <span class="t-kw">return</span> script;
   }
 
   <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
     <span class="t-com"># 1. a budget: the third tool call is skipped and the run stops</span>
-    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(Script(<span class="t-str">"quick"</span>, <span class="t-num">5</span>)), Tools());
+    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(Script(<span class="t-str">"quick"</span>, <span class="t-num">5</span>)), Tools());
     agent<span class="t-op">-&gt;</span>SetBudget(<span class="t-cls">AgentBudget</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()<span class="t-op">-&gt;</span>SetMaxToolCalls(<span class="t-num">2</span>));
     result <span class="t-op">:=</span> agent<span class="t-op">-&gt;</span>Run(<span class="t-str">"go"</span>);
     <span class="t-str">"budget: {$result-&gt;GetStopReason()}"</span><span class="t-op">-&gt;</span>PrintLine();
 
     <span class="t-com"># 2. a hung tool in BOUNDED_THREAD: the run waits 300 ms, not 3 s</span>
-    agent2 <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(Script(<span class="t-str">"hang"</span>, <span class="t-num">1</span>)), Tools());
+    agent2 <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(Script(<span class="t-str">"hang"</span>, <span class="t-num">1</span>)), Tools());
     trace <span class="t-op">:=</span> <span class="t-cls">AgentTraceBuffer</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
     agent2<span class="t-op">-&gt;</span>SetTrace(trace);
     result2 <span class="t-op">:=</span> agent2<span class="t-op">-&gt;</span>Run(<span class="t-str">"go"</span>);
@@ -1121,7 +1121,7 @@ answer: It is 18C and sunny in Paris.</pre>
 
     <span class="t-com"># 3. a cancel from another thread during a slow model call</span>
     cancel <span class="t-op">:=</span> <span class="t-cls">AgentCancel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
-    agent3 <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(Script(<span class="t-str">"quick"</span>, <span class="t-num">1</span>))<span class="t-op">-&gt;</span>SetDelayMs(<span class="t-num">2000</span>), Tools());
+    agent3 <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(Script(<span class="t-str">"quick"</span>, <span class="t-num">1</span>))<span class="t-op">-&gt;</span>SetDelayMs(<span class="t-num">2000</span>), Tools());
     agent3<span class="t-op">-&gt;</span>SetCancel(cancel);
     agent3<span class="t-op">-&gt;</span>SetBoundedModelCalls(<span class="t-const">true</span>);
     <span class="t-cls">Stopper</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(cancel)<span class="t-op">-&gt;</span>Execute(<span class="t-const">Nil</span>);
@@ -1139,7 +1139,7 @@ cancel: cancelled after 231 ms</pre>
     <p>A model answers differently each time, and so can a tool. <code>AgentTape</code> makes a run repeatable: it records each model reply and tool result, and a replay hands them back in order. The replayed agent asks no model, runs no tool handler and asks no approver, so a replay costs nothing and needs no key. Observers and trace sinks still run, so whatever they do happens again. A replay's trace has no <code>tool_start</code> events, as no tool starts.</p>
     <p>Before each answer is used, the replay checks that the agent asks for the same thing (system prompt, messages, tools and schemas, tool name and arguments). If it does not, the run ends with the stop reason <code>replay_mismatch</code> and <code>GetMismatch()</code> says where. So a tape also catches a change to the program that alters what the model sees; testing such a change needs a new recording.</p>
     <p>A trace sink only reads: it must not change a tool call's arguments. A recording in which one did, and a replay whose sink does, end the replay as <code>replay_mismatch</code>, and <code>GetMismatch()</code> says why. As in a recording, <code>tool_end</code> comes only for a call that reached its tool.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent;
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, <span class="t-cls">API</span>.AI;
 <span class="t-kw">use</span> <span class="t-cls">Data</span>.JSON;
 <span class="t-kw">use</span> Collection;
 
@@ -1150,11 +1150,11 @@ cancel: cancelled after 231 ms</pre>
     registry<span class="t-op">-&gt;</span>Add(<span class="t-cls">AgentTool</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"roll"</span>, <span class="t-str">"Rolls a die"</span>, schema, <span class="t-type">Func2Ref</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">Demo</span><span class="t-op">-&gt;</span>Roll(JsonElement) <span class="t-op">~</span> <span class="t-type">String</span>)&lt;JsonElement, <span class="t-type">String</span>&gt;));
 
     <span class="t-com"># record: a real model would go here; a scripted one needs no key</span>
-    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;;
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"c1"</span>, <span class="t-str">"roll"</span>, <span class="t-str">"{}"</span>));
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"You rolled it."</span>));
+    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiReply&gt;;
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"c1"</span>, <span class="t-str">"roll"</span>, <span class="t-str">"{}"</span>));
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"You rolled it."</span>));
     tape <span class="t-op">:=</span> <span class="t-cls">AgentTape</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
-    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
+    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
     agent<span class="t-op">-&gt;</span>SetTape(tape);
     Show(<span class="t-str">"recorded"</span>, agent<span class="t-op">-&gt;</span>Run(<span class="t-str">"Roll the die"</span>));
     tape<span class="t-op">-&gt;</span>Save(<span class="t-str">"die.tape"</span>);
@@ -1165,7 +1165,7 @@ cancel: cancelled after 231 ms</pre>
       <span class="t-str">"no recording, so nothing to replay"</span><span class="t-op">-&gt;</span>PrintLine();
       <span class="t-kw">return</span>;
     };
-    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;), registry);
+    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiReply&gt;), registry);
     agent<span class="t-op">-&gt;</span>SetTape(tape);
     Show(<span class="t-str">"replayed"</span>, agent<span class="t-op">-&gt;</span>Run(<span class="t-str">"Roll the die"</span>));
 
@@ -1193,12 +1193,12 @@ cancel: cancelled after 231 ms</pre>
 replayed: a 2, completed
 replay_mismatch
 model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"}, now {"role":"user","text":"Roll two dice"}</pre>
-    <p>The die lands differently on each run of the program; the replay repeats whatever was recorded. Compile with <code>-lib agent,net,json,cipher,misc</code>.</p>
+    <p>The die lands differently on each run of the program; the replay repeats whatever was recorded. Compile with <code>-lib agent,ai_api,net,json,cipher,misc</code>.</p>
     <p>What a tape covers, and what it does not:</p>
     <ul>
      <li>A clock, a random number or a file that your own code reads <strong>outside a tool</strong> goes through <code>tape-&gt;Keep("name", value)</code>, which records the value and gives it back on replay.</li>
      <li>A cancel or a passed deadline is replayed at the same step, taken from the tape and not from the clock. A live cancel, or an <code>AgentScope</code> with nothing left, does not keep a replay from starting. Step, call and token budgets are counted again. A run that a scope refused while recording, for want of a limit or after a cancel, is on the tape too, and replays as refused.</li>
-     <li>The model and its settings are compared: the provider, the model's name, the address asked, the token limit and the temperature, as the backend's <code>GetSettings()</code> gives them (the <code>ChatSettings</code> interface; a backend of your own that does not implement it is known by its <code>GetName()</code> alone). A replay with another model or setting stops with <code>replay_mismatch</code> and says both. <code>tape-&gt;SetCheckSettings(false)</code> turns the comparison off, for a tape that is replayed with a stand-in backend.</li>
+     <li>The model and its settings are compared: the provider, the model's name, the address asked, the token limit and the temperature, as the model's <code>GetSettings()</code> gives them (a method of <code>AiModel</code>; a model of your own that returns <code>Nil</code> from it is known by its <code>GetName()</code> alone). A replay with another model or setting stops with <code>replay_mismatch</code> and says both. <code>tape-&gt;SetCheckSettings(false)</code> turns the comparison off, for a tape that is replayed with a stand-in backend.</li>
      <li>Keys and key-shaped text are taken out before they are recorded. Each is replaced with a mark of its own: <code>[REDACTED:</code> and sixteen digits of a hash of the key and of a random salt the tape keeps, so the same key has the same mark all through one tape, and another key, or another tape, has another.</li>
      <li>The marks are made of the keys, and the salt is in the tape. Someone who has the tape can try candidates for a key against a mark (2,049 SHA-256 steps a try), which finds a short or guessable key. A tape also holds your prompts and tool results. Keep the file as private as those: <code>Save</code> makes it readable by its owner alone.</li>
      <li>What is taken out: a registered key wherever it is written, also in base64 (either alphabet, at any place in a longer base64 text such as the <code>user:password</code> of a <code>Basic</code> header), percent-encoded once or twice, and spelled with JSON escapes, in JSON that a string holds too; a registered key of under 8 characters where it stands alone, with no letter or digit against it; text shaped like a key (<code>sk-...</code>, <code>AIza...</code>, the token after <code>Bearer</code>); the whole value of a header line named <code>Authorization</code>, <code>Proxy-Authorization</code>, <code>Cookie</code>, <code>Set-Cookie</code>, <code>X-Api-Key</code> or <code>Api-Key</code>, whatever its scheme; and the whole value, a number too, of a JSON member whose name says it holds a credential: those header names, and a name whose last word is <code>token</code>, <code>secret</code>, <code>password</code>, <code>passwd</code>, <code>bearer</code>, <code>apikey</code> or starts with <code>credential</code>, or is <code>key</code> after <code>api</code>, <code>secret</code>, <code>private</code> or <code>access</code> (<code>access_token</code>, <code>clientSecret</code>, <code>x-api-key</code>; not <code>max_tokens</code> or <code>token_type</code>).</li>
@@ -1227,8 +1227,8 @@ model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"},
     </ul>
     <p><code>agent_replay_test</code> and <code>agent_tape_safety_test</code> in the regression suite cover these cases.</p>
     <h3 id="local-models-with-ollama">Local models with Ollama</h3>
-    <p><code>OllamaBackend</code> runs the same loop on a model served by <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a>: no API key, and no data leaves the machine. <strong>Requires a local Ollama server</strong> with a model that supports tool calls (<code>ollama pull qwen3:8b</code>); it listens on <code>http://localhost:11434</code>, and <code>SetHost("http://host:11434")</code> points the backend at another machine. This program hands an <code>@tool</code> function to the model through <code>McpAgentTools</code> (<code>programs/examples/guides/agent_local.obs</code>, compiled with <code>-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,mcp_agent</code>):</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.MCP, <span class="t-cls">API</span>.Agent, Collection;
+    <p><code>OllamaModel</code> runs the same loop on a model served by <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a>: no API key, and no data leaves the machine. <strong>Requires a local Ollama server</strong> with a model that supports tool calls (<code>ollama pull qwen3:8b</code>); it listens on <code>http://localhost:11434</code>, and <code>SetEndpoint(AiEndpoint-&gt;New("http://host:11434"))</code> points the backend at another machine. This program hands an <code>@tool</code> function to the model through <code>McpAgentTools</code> (<code>programs/examples/guides/agent_local.obs</code>, compiled with <code>-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent</code>):</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.MCP, <span class="t-cls">API</span>.Agent, <span class="t-cls">API</span>.AI, Collection;
 
 <span class="t-kw">class</span> <span class="t-cls">LocalAgent</span> {
   <span class="t-com">#~
@@ -1248,7 +1248,7 @@ model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"},
     registry <span class="t-op">:=</span> <span class="t-cls">ToolRegistry</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
     <span class="t-cls">McpAgentTools</span><span class="t-op">-&gt;</span>AddAll(registry, client);
 
-    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">OllamaBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"qwen3:8b"</span>), registry);
+    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">OllamaModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"qwen3:8b"</span>), registry);
     agent<span class="t-op">-&gt;</span>SetBudget(<span class="t-cls">AgentBudget</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()<span class="t-op">-&gt;</span>SetMaxSteps(<span class="t-num">6</span>)<span class="t-op">-&gt;</span>SetMaxWallMs(<span class="t-num">120000</span>));
     result <span class="t-op">:=</span> agent<span class="t-op">-&gt;</span>Run(<span class="t-str">"What is 17 plus 25? Use the add tool."</span>);
     <span class="t-str">"answer: {$(result-&gt;GetText())}"</span><span class="t-op">-&gt;</span>PrintLine();
@@ -1604,7 +1604,7 @@ a</pre>
 starts: 2
 stopped</pre>
     <p>The 5 sent before the failure is gone: the new incarnation answers 7, not 12.</p>
-    <p><strong>Agents as actors.</strong> <code>actor_agents</code> (<code>-lib gen_collect,concurrent,actor,actor_agents,agent,net,json,cipher,misc</code>) runs an <code>API.Agent</code> agent as an actor: <code>AgentActorFactory-&gt;New(builder, fail_on_error)</code> is the child factory and an <code>AgentBuilder</code> makes a fresh <code>Agent</code> for each start, so a restart begins a new conversation. A prompt is a <code>String</code> payload; a <code>Call</code> returns the <code>AgentResult</code>. With <code>fail_on_error</code> a run that does not complete is delivered and then fails the actor, so the supervisor restarts that agent and the others are untouched. An agent run is one blocking call: <code>Stop</code> waits for it and <code>Kill</code> cannot end it, so give agents a shutdown timeout that fits a model call and set a step limit and a tool timeout on the <code>Agent</code>. The library is blocked in the hosted playground (it links the model clients); <code>actor</code> is not.</p>
+    <p><strong>Agents as actors.</strong> <code>actor_agents</code> (<code>-lib gen_collect,concurrent,actor,actor_agents,agent,ai_api,net,json,cipher,misc</code>) runs an <code>API.Agent</code> agent as an actor: <code>AgentActorFactory-&gt;New(builder, fail_on_error)</code> is the child factory and an <code>AgentBuilder</code> makes a fresh <code>Agent</code> for each start, so a restart begins a new conversation. A prompt is a <code>String</code> payload; a <code>Call</code> returns the <code>AgentResult</code>. With <code>fail_on_error</code> a run that does not complete is delivered and then fails the actor, so the supervisor restarts that agent and the others are untouched. An agent run is one blocking call: <code>Stop</code> waits for it and <code>Kill</code> cannot end it, so give agents a shutdown timeout that fits a model call and set a step limit and a tool timeout on the <code>Agent</code>. The library is blocked in the hosted playground (it links the model clients); <code>actor</code> is not.</p>
     <p><strong>What is not guaranteed.</strong></p>
     <ul>
      <li>A blocked or looping handler cannot be interrupted. <code>Stop</code> and <code>Kill</code> are requests; a supervisor abandons such a child after the shutdown timeout and the thread leaks until the handler returns. There is no preemption, no per-handler time limit and no hang detection.</li>

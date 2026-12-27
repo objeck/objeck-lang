@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,ai_api,net,net_server,json,cipher,misc
 # TIMEOUT: 300
 #~
 One table of hostile server replies (an error after a success, a repeated JSON member, a reply that echoes
@@ -13,7 +13,7 @@ Ollama agent backend sends none). Any argument to the program prints every reaso
 The server is two loopback listeners on ports the system picks: HTTPS with a certificate made by openssl,
 and plain HTTP for the Ollama agent backend, which speaks nothing else. Every key is made up.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Net, System.IO.Filesystem;
 # for the classes the generic results hold
@@ -105,6 +105,17 @@ class Case {
 	method : public : IsGood() ~ Bool { return @good; }
 }
 
+# a tool that says it ran
+class RanTool implements AgentToolHandler {
+	New() {
+	}
+
+	method : public : Run(arguments : JsonElement) ~ String {
+		AiBadServerTest->Ran();
+		return "ran";
+	}
+}
+
 # what a call came to
 class Outcome {
 	@ok : Bool;
@@ -113,6 +124,17 @@ class Outcome {
 	@tokens : Int;           # an agent reply's output tokens
 	@arguments : String;     # the arguments an agent reply's tool call came with, Nil when it has none to run
 	@calls : String;         # every tool call of the reply, as CallText writes them
+	@ran : Bool;             # an agent given the same reply ran the tool
+	@count : Int;            # the tool calls of an agent reply
+
+	method : public : Loop(ran : Bool, count : Int) ~ Outcome {
+		@ran := ran;
+		@count := count;
+		return @self;
+	}
+
+	method : public : GetRan() ~ Bool { return @ran; }
+	method : public : GetCount() ~ Int { return @count; }
 
 	New(ok : Bool, text : String, reason : String) {
 		@ok := ok;
@@ -314,6 +336,7 @@ class AiBadServerTest {
 	@checks : static : Int;
 	@verbose : static : Bool;
 	@tls_port : static : Int;
+	@tool_ran : static : Bool;
 	@plain_port : static : Int;
 	@cert : static : String;
 
@@ -437,14 +460,26 @@ class AiBadServerTest {
 				expected := next->GetCalls();
 				if(<>calls->Equals(expected)) {
 					wrong := "the tool calls came out as '{$calls}', not '{$expected}'";
+				}
+				# what the check of wrong arguments below goes by: an agent given a good call runs its tool
+				else if(IsAgent(surface) & <>outcome->GetRan()) {
+					wrong := "an agent did not run the tool of a good call";
 				};
 			};
 		}
 		# a backend may hand on a call with no arguments, which the agent loop then refuses to run
 		else if(next->IsArguments() & IsAgent(surface) & outcome->IsOk()) {
 			arguments := outcome->GetArguments();
+			count := outcome->GetCount();
 			if(arguments <> Nil) {
 				wrong := "arguments of the wrong kind became {$arguments}, which a tool would run with";
+			}
+			# the call is still there, with arguments that are not ones: one that vanished would pass for a plain answer
+			else if(count <> 1) {
+				wrong := "the reply came out with {$count} tool calls, not the one whose arguments are wrong";
+			}
+			else if(outcome->GetRan()) {
+				wrong := "an agent ran the tool whose arguments are of the wrong kind";
 			};
 		}
 		else if(outcome->IsOk()) {
@@ -477,7 +512,7 @@ class AiBadServerTest {
 	# ---- where providers differ on purpose ----
 
 	function : SendsKey(surface : Int) ~ Bool {
-		# OllamaBackend talks plain HTTP with no headers, so it has no key to send or to strike
+		# OllamaModel talks plain HTTP with no headers, so it has no key to send or to strike
 		return surface <> Surface->AGENT_OLLAMA->As(Int);
 	}
 
@@ -486,7 +521,7 @@ class AiBadServerTest {
 			return true;
 		};
 
-		# AgentReply's counts are "0 when unknown": a backend reads a count it cannot use as unknown
+		# AiReply's counts are "0 when unknown": a backend reads a count it cannot use as unknown
 		if(next->IsCount() & IsAgent(surface)) {
 			return true;
 		};
@@ -533,7 +568,7 @@ class AiBadServerTest {
 
 	function : SurfaceName(surface : Int) ~ String {
 		names := ["OpenAI responses", "OpenAI chat", "Anthropic", "Gemini", "Ollama",
-			"OpenAIBackend", "AnthropicBackend", "GeminiBackend", "OllamaBackend",
+			"OpenAIChatModel", "AnthropicModel", "GeminiModel", "OllamaModel",
 			"OpenAI responses stream", "OpenAI chat stream", "Anthropic stream", "Gemini stream", "Ollama stream"];
 		return names[surface];
 	}
@@ -695,25 +730,25 @@ class AiBadServerTest {
 
 	function : Backend(surface : Int, key : String) ~ Outcome {
 		base := "https://localhost:{$@tls_port}";
-		backend : ChatBackend;
+		backend : AiModel;
 		if(surface = Surface->AGENT_OPENAI->As(Int)) {
-			backend := OpenAIBackend->New("m", key)->SetBaseUrl("{$base}/v1")->SetCertificate(@cert);
+			backend := OpenAIChatModel->New("m", key)->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetCertificate(@cert));
 		}
 		else if(surface = Surface->AGENT_ANTHROPIC->As(Int)) {
-			backend := AnthropicBackend->New("claude-test", key)->SetBaseUrl("{$base}/v1")->SetCertificate(@cert);
+			backend := AnthropicModel->New("claude-test", key)->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetCertificate(@cert));
 		}
 		else if(surface = Surface->AGENT_GEMINI->As(Int)) {
-			backend := GeminiBackend->New("gemini-test", key)->SetBaseUrl("{$base}/v1beta")->SetCertificate(@cert);
+			backend := GeminiModel->New("gemini-test", key)->SetEndpoint(AiEndpoint->New("{$base}/v1beta")->SetCertificate(@cert));
 		}
 		else {
-			backend := OllamaBackend->New("m")->SetHost("http://127.0.0.1:{$@plain_port}");
+			backend := OllamaModel->New("m")->SetEndpoint(AiEndpoint->New("http://127.0.0.1:{$@plain_port}"));
 		};
 
-		conversation := AgentConversation->New();
+		conversation := AiConversation->New();
 		conversation->AddUser("hi");
-		reply := backend->Chat(conversation, Nil);
-		if(reply = Nil) {
-			return Outcome->New(false, Nil, backend->GetLastError());
+		reply := backend->Generate(AiRequest->New(conversation));
+		if(<>reply->IsOk()) {
+			return Outcome->New(false, Nil, reply->GetError());
 		};
 		arguments : String;
 		made := "";
@@ -728,7 +763,25 @@ class AiBadServerTest {
 				arguments := given->ToString();
 			};
 		};
-		return Outcome->New(true, reply->GetText(), Nil)->Agent(reply->GetOutputTokens(), arguments)->Calls(made);
+		# the same reply given to an agent that has the tool: does the tool run?
+		@tool_ran := false;
+		if(calls->Size() > 0) {
+			registry := ToolRegistry->New();
+			each(i : calls) {
+				name := calls->Get(i)->GetName();
+				if(name <> Nil & registry->Find(name) = Nil) {
+					registry->Add(AgentTool->New(name, "a tool", JsonParser->TextToElement("{\"type\":\"object\"}"), RanTool->New()));
+				};
+			};
+			agent := Agent->New(backend, registry);
+			agent->SetBudget(AgentBudget->New()->SetMaxSteps(1));
+			agent->Run("hi");
+		};
+		return Outcome->New(true, reply->GetText(), Nil)->Agent(reply->GetOutputTokens(), arguments)->Calls(made)->Loop(@tool_ran, calls->Size());
+	}
+
+	function : Ran() ~ Nil {
+		@tool_ran := true;
 	}
 
 	function : OpenAiResponsesStream(key : String) ~ Outcome {

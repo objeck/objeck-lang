@@ -110,6 +110,7 @@ rm -f *.obe
 	$LIB_SRC/ollama.obs \
 	$LIB_SRC/anthropic.obs \
 	$LIB_SRC/llm_util.obs \
+	$LIB_SRC/ai_api.obs \
 	$LIB_SRC/agent.obs \
 	$LIB_SRC/actor_agents.obs \
 	$LIB_SRC/mcp.obs \

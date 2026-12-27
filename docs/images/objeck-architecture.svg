@@ -195,7 +195,7 @@ text { font-family: "Segoe UI", -apple-system, "Helvetica Neue", Arial, sans-ser
 <text x="1405" y="965" class="body" text-anchor="middle">Claude · OpenAI · Gemini</text>
 <text x="1405" y="980" class="body" text-anchor="middle">Ollama (local models)</text>
 <text x="1405" y="995" class="body" text-anchor="middle">Scripted (tests, offline demos)</text>
-<text x="1405" y="1010" class="body" text-anchor="middle">one ChatBackend interface</text>
+<text x="1405" y="1010" class="body" text-anchor="middle">one AiModel interface</text>
 <line x1="326" y1="977" x2="366.5" y2="977" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a1)"/>
 <text x="346.25" y="969" class="label" text-anchor="middle">serves</text>
 <line x1="931" y1="977" x2="971.5" y2="977" stroke="#7b8794" stroke-width="1.6" marker-end="url(#a1)"/>

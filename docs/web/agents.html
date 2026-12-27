@@ -188,8 +188,8 @@ $ obr client.obe
 12 x tea, rush delivery
 Tool price failed: no such item: coffee</pre>
     <h2 id="run-an-agent">Run an agent</h2>
-    <p><code>McpAgentTools</code> hands a server's tools to an <code>Agent</code>. The effect hints decide who approves: the read-only <code>add</code> ran without a question, the destructive <code>delete_file</code> asked, and the approver said no, so its function never ran. A budget ends a run that would not stop. The model here is a <code>ScriptedBackend</code>, which replays fixed replies; swap in <code>AnthropicBackend</code>, <code>OpenAIBackend</code>, <code>GeminiBackend</code> or <code>OllamaBackend</code> and nothing else changes.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.MCP, <span class="t-cls">API</span>.Agent, <span class="t-cls">Data</span>.JSON, Collection;
+    <p><code>McpAgentTools</code> hands a server's tools to an <code>Agent</code>. The effect hints decide who approves: the read-only <code>add</code> ran without a question, the destructive <code>delete_file</code> asked, and the approver said no, so its function never ran. A budget ends a run that would not stop. The model here is a <code>ScriptedModel</code>, which replays fixed replies; swap in <code>AnthropicModel</code>, <code>OpenAIChatModel</code>, <code>GeminiModel</code> or <code>OllamaModel</code> and nothing else changes.</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.MCP, <span class="t-cls">API</span>.Agent, <span class="t-cls">API</span>.AI, <span class="t-cls">Data</span>.JSON, Collection;
 
 <span class="t-kw">class</span> <span class="t-cls">Tools</span> {
   <span class="t-com">#~
@@ -215,7 +215,7 @@ Tool price failed: no such item: coffee</pre>
   <span class="t-kw">New</span>() {
   }
 
-  <span class="t-kw">method</span> : <span class="t-mod">public</span> : <span class="t-fn">Approve</span>(call : AgentToolCall, tool : AgentTool) <span class="t-op">~</span> <span class="t-type">Bool</span> {
+  <span class="t-kw">method</span> : <span class="t-mod">public</span> : <span class="t-fn">Approve</span>(call : AiToolCall, tool : AgentTool) <span class="t-op">~</span> <span class="t-type">Bool</span> {
     <span class="t-str">"asked about {$call-&gt;GetName()}: no"</span><span class="t-op">-&gt;</span>PrintLine();
     <span class="t-kw">return</span> <span class="t-const">false</span>;
   }
@@ -231,14 +231,14 @@ Tool price failed: no such item: coffee</pre>
     <span class="t-cls">McpAgentTools</span><span class="t-op">-&gt;</span>AddAll(registry, client);
 
     <span class="t-com"># a scripted model: no key, no network</span>
-    calls <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentToolCall&gt;;
-    calls<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentToolCall</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"1"</span>, <span class="t-str">"add"</span>, <span class="t-cls">JsonParser</span><span class="t-op">-&gt;</span>TextToElement(<span class="t-str">"{\"a\":17,\"b\":25}"</span>)));
-    calls<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentToolCall</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"2"</span>, <span class="t-str">"delete_file"</span>, <span class="t-cls">JsonParser</span><span class="t-op">-&gt;</span>TextToElement(<span class="t-str">"{\"path\":\"old.txt\"}"</span>)));
-    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;;
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>AskAll(calls));
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"The sum is 42. I left old.txt alone."</span>));
+    calls <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiToolCall&gt;;
+    calls<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiToolCall</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"1"</span>, <span class="t-str">"add"</span>, <span class="t-cls">JsonParser</span><span class="t-op">-&gt;</span>TextToElement(<span class="t-str">"{\"a\":17,\"b\":25}"</span>)));
+    calls<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiToolCall</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"2"</span>, <span class="t-str">"delete_file"</span>, <span class="t-cls">JsonParser</span><span class="t-op">-&gt;</span>TextToElement(<span class="t-str">"{\"path\":\"old.txt\"}"</span>)));
+    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiReply&gt;;
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>AskAll(calls));
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"The sum is 42. I left old.txt alone."</span>));
 
-    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
+    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
     agent<span class="t-op">-&gt;</span>SetApprover(<span class="t-cls">Cautious</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>())<span class="t-op">-&gt;</span>SetApproveUnlessReadOnly(<span class="t-const">true</span>);
     agent<span class="t-op">-&gt;</span>SetBudget(<span class="t-cls">AgentBudget</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()<span class="t-op">-&gt;</span>SetMaxSteps(<span class="t-num">5</span>)<span class="t-op">-&gt;</span>SetMaxToolCalls(<span class="t-num">4</span>));
 
@@ -252,7 +252,7 @@ Tool price failed: no such item: coffee</pre>
   }
 }
 </code></pre>
-<pre class="cmd">$ obc -src agent.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,mcp_agent
+<pre class="cmd">$ obc -src agent.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent
 $ obr agent.obe
 asked about delete_file: no
 add: ok - 42
@@ -261,22 +261,22 @@ The sum is 42. I left old.txt alone. (completed)</pre>
     <p>Every run says why it ended in one word: <code>completed</code>, <code>cancelled</code>, <code>deadline</code>, <code>budget_steps</code>, <code>budget_tool_calls</code>, <code>budget_tokens</code> and so on. An <code>AgentCancel</code> token that any thread can trip stops a run between steps, and a tool in a bounded mode is abandoned at its time limit.</p>
     <h2 id="limits-for-a-block">Limits for a block</h2>
     <p><code>AgentScope</code> puts one set of limits, one cancel switch and one trace around every agent run inside a block, so a program does not hand a budget to each agent it makes. The limits are totals: the second question gets only what the first one left, and a run with nothing left is not started, so the model is not called at all.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, <span class="t-cls">Data</span>.JSON, Collection;
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, <span class="t-cls">API</span>.AI, <span class="t-cls">Data</span>.JSON, Collection;
 
 <span class="t-kw">class</span> <span class="t-cls">Demo</span> {
   @agent : <span class="t-mod">static</span> : Agent;
 
   <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
-    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;;
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"t1"</span>, <span class="t-str">"clock"</span>, <span class="t-str">"{}"</span>));
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"It is noon."</span>));
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"never asked"</span>));
+    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiReply&gt;;
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"t1"</span>, <span class="t-str">"clock"</span>, <span class="t-str">"{}"</span>));
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"It is noon."</span>));
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"never asked"</span>));
 
     registry <span class="t-op">:=</span> <span class="t-cls">ToolRegistry</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
     schema <span class="t-op">:=</span> <span class="t-cls">JsonParser</span><span class="t-op">-&gt;</span>TextToElement(<span class="t-str">"{\"type\":\"object\",\"properties\":{}}"</span>);
     registry<span class="t-op">-&gt;</span>Add(<span class="t-cls">AgentTool</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"clock"</span>, <span class="t-str">"The time"</span>, schema,
       <span class="t-type">Func2Ref</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">Demo</span><span class="t-op">-&gt;</span>Clock(JsonElement) <span class="t-op">~</span> <span class="t-type">String</span>)&lt;JsonElement, <span class="t-type">String</span>&gt;));
-    @agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
+    @agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
 
     <span class="t-com"># two steps for everything inside the block, then no more model calls</span>
     <span class="t-cls">AgentScope</span><span class="t-op">-&gt;</span>Run(<span class="t-cls">AgentScope</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()<span class="t-op">-&gt;</span>SetMaxSteps(<span class="t-num">2</span>), Ask() <span class="t-op">~</span> <span class="t-const">Nil</span>);
@@ -294,14 +294,14 @@ The sum is 42. I left old.txt alone. (completed)</pre>
   }
 }
 </code></pre>
-<pre class="cmd">$ obc -src scope.obs -lib agent,json,net,cipher,misc
+<pre class="cmd">$ obc -src scope.obs -lib agent,ai_api,json,net,cipher,misc
 $ obr scope.obe
 question 1: completed
 question 2: budget_steps
 question 3: budget_steps</pre>
     <h2 id="record-and-replay">Record and replay</h2>
     <p>A model answers differently each time, and so can a tool. An <code>AgentTape</code> records each model reply and tool result of a run, and a replay hands them back in order, so the run repeats with no model, no tool and no key. Before it uses an answer the replay checks that the agent asks for the same thing (system prompt, messages, tools, tool name and arguments, the model and its settings). A run that differs ends as <code>replay_mismatch</code>, and <code>GetMismatch()</code> says where, so a tape also catches a change to the program that alters what the model sees.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, <span class="t-cls">Data</span>.JSON, Collection;
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, <span class="t-cls">API</span>.AI, <span class="t-cls">Data</span>.JSON, Collection;
 
 <span class="t-kw">class</span> <span class="t-cls">Demo</span> {
   @runs : <span class="t-mod">static</span> : <span class="t-type">Int</span>;
@@ -313,11 +313,11 @@ question 3: budget_steps</pre>
       <span class="t-type">Func2Ref</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">Demo</span><span class="t-op">-&gt;</span>Clock(JsonElement) <span class="t-op">~</span> <span class="t-type">String</span>)&lt;JsonElement, <span class="t-type">String</span>&gt;));
 
     <span class="t-com"># record: a real model would answer here; a scripted one needs no key</span>
-    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;;
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"t1"</span>, <span class="t-str">"clock"</span>, <span class="t-str">"{}"</span>));
-    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"It is noon."</span>));
+    script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiReply&gt;;
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"t1"</span>, <span class="t-str">"clock"</span>, <span class="t-str">"{}"</span>));
+    script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"It is noon."</span>));
     tape <span class="t-op">:=</span> <span class="t-cls">AgentTape</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
-    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
+    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script), registry);
     agent<span class="t-op">-&gt;</span>SetTape(tape);
     result <span class="t-op">:=</span> agent<span class="t-op">-&gt;</span>Run(<span class="t-str">"What time is it?"</span>);
     <span class="t-str">"recorded: {$result-&gt;GetStopReason()}, the tool ran {$@runs} time"</span><span class="t-op">-&gt;</span>PrintLine();
@@ -328,7 +328,7 @@ question 3: budget_steps</pre>
       <span class="t-str">"the recording cannot be read"</span><span class="t-op">-&gt;</span>PrintLine();
       <span class="t-kw">return</span>;
     };
-    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;), registry);
+    agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiReply&gt;), registry);
     agent<span class="t-op">-&gt;</span>SetTape(replay);
     result <span class="t-op">:=</span> agent<span class="t-op">-&gt;</span>Run(<span class="t-str">"What time is it?"</span>);
     <span class="t-str">"replayed: {$result-&gt;GetStopReason()}, the tool ran {$@runs} time"</span><span class="t-op">-&gt;</span>PrintLine();
@@ -348,7 +348,7 @@ question 3: budget_steps</pre>
   }
 }
 </code></pre>
-<pre class="cmd">$ obc -src replay.obs -lib agent,json,net,cipher,misc
+<pre class="cmd">$ obc -src replay.obs -lib agent,ai_api,json,net,cipher,misc
 $ obr replay.obe
 recorded: completed, the tool ran 1 time
 replayed: completed, the tool ran 1 time
@@ -356,24 +356,24 @@ changed: replay_mismatch
 model call 1: message 1 differs; recorded {"role":"user","text":"What time is it?"}, now {"role":"user","text":"What day is it?"}</pre>
     <p><code>tape-&gt;Save(path)</code> and <code>AgentTape-&gt;Load(path)</code> keep a tape in a file; <code>Load</code> and <code>Parse</code> return <code>Nil</code> for a tape that cannot be read or is not whole (cut short, changed, a member given twice, too large, a symbolic link), and <code>SetTape(Nil)</code> removes the tape, so check before using it. <code>Save</code> writes a file that only its owner can read, in one step. Keys and key-shaped text are taken out before they are recorded, each replaced with a mark of its own (<code>[REDACTED:</code> and digits of a salted hash), but a tape holds your prompts and tool results: keep it private. A clock, a random number or a file read outside a tool goes through <code>tape-&gt;Keep(name, value)</code>. The <a href="doc_ai.html#record-and-replay">reference</a> lists what a tape does not cover.</p>
     <h2 id="local-models-no-key">Local models, no key</h2>
-    <p><code>OllamaBackend</code> talks to a model on your own machine at <code>localhost:11434</code>. There is no key and nothing leaves the box. The program below runs the scripted model by default and a local one with <code>obr local.obe ollama</code>; the agent, the tool and the budget are the same code.</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, Collection;
+    <p><code>OllamaModel</code> talks to a model on your own machine at <code>localhost:11434</code>. There is no key and nothing leaves the box. The program below runs the scripted model by default and a local one with <code>obr local.obe ollama</code>; the agent, the tool and the budget are the same code.</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Agent, <span class="t-cls">API</span>.AI, Collection;
 
 <span class="t-kw">class</span> <span class="t-cls">Local</span> {
   <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
     registry <span class="t-op">:=</span> <span class="t-cls">ToolRegistry</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>();
     registry<span class="t-op">-&gt;</span>Add(<span class="t-cls">AgentTools</span><span class="t-op">-&gt;</span>Calculator());
 
-    backend : ChatBackend;
+    backend : AiModel;
     <span class="t-kw">if</span>(args<span class="t-op">-&gt;</span>Size() &gt; <span class="t-num">0</span> &amp; args[<span class="t-num">0</span>]<span class="t-op">-&gt;</span>Equals(<span class="t-str">"ollama"</span>)) {
       <span class="t-com"># a local model: http://localhost:11434, no key, nothing leaves the machine</span>
-      backend <span class="t-op">:=</span> <span class="t-cls">OllamaBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"llama3.2"</span>);
+      backend <span class="t-op">:=</span> <span class="t-cls">OllamaModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"llama3.2"</span>);
     }
     <span class="t-kw">else</span> {
-      script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AgentReply&gt;;
-      script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"c1"</span>, <span class="t-str">"calculator"</span>, <span class="t-str">"{\"expression\":\"17 * 23\"}"</span>));
-      script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AgentReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"17 * 23 is 391."</span>));
-      backend <span class="t-op">:=</span> <span class="t-cls">ScriptedBackend</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script);
+      script <span class="t-op">:=</span> <span class="t-cls">Vector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;AiReply&gt;;
+      script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Ask(<span class="t-str">"c1"</span>, <span class="t-str">"calculator"</span>, <span class="t-str">"{\"expression\":\"17 * 23\"}"</span>));
+      script<span class="t-op">-&gt;</span>AddBack(<span class="t-cls">AiReply</span><span class="t-op">-&gt;</span>Say(<span class="t-str">"17 * 23 is 391."</span>));
+      backend <span class="t-op">:=</span> <span class="t-cls">ScriptedModel</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(script);
     };
 
     agent <span class="t-op">:=</span> <span class="t-cls">Agent</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(backend, registry);
@@ -383,7 +383,7 @@ model call 1: message 1 differs; recorded {"role":"user","text":"What time is it
   }
 }
 </code></pre>
-<pre class="cmd">$ obc -src local.obs -lib agent,json,net,cipher,misc
+<pre class="cmd">$ obc -src local.obs -lib agent,ai_api,json,net,cipher,misc
 $ obr local.obe
 17 * 23 is 391. (completed, 1 tool call)</pre>
     <p>The Ollama branch needs a running Ollama and a model that supports tools. The default run, shown above, needs neither.</p>

@@ -1,20 +1,20 @@
-# EXTRA_LIBS: agent,net,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,cipher,misc
 #~
 A function of a library as a value: held in a variable, passed to a function and wrapped in a Func2Ref, in the long form
-and the short one. The compiler ended on any of them ('agent' is used for its AgentReply->Say(String) ~ AgentReply).
+and the short one. The compiler ended on any of them ('agent' is used for its AiReply->Say(String) ~ AiReply).
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 
 class LibraryFunctionReferenceTest {
-	function : Apply(f : (String) ~ AgentReply, text : String) ~ String {
+	function : Apply(f : (String) ~ AiReply, text : String) ~ String {
 		return f(text)->GetText();
 	}
 
 	function : Main(args : String[]) ~ Nil {
-		say : (String) ~ AgentReply := AgentReply->Say(String) ~ AgentReply;
+		say : (String) ~ AiReply := AiReply->Say(String) ~ AiReply;
 		held := say("held")->GetText();
-		passed := Apply(AgentReply->Say(String) ~ AgentReply, "passed");
-		short : Func2Ref<String, AgentReply> := AgentReply->Say;
+		passed := Apply(AiReply->Say(String) ~ AiReply, "passed");
+		short : Func2Ref<String, AiReply> := AiReply->Say;
 		func := short->Get();
 		wrapped := func("wrapped")->GetText();
 		if(held->Equals("held") & passed->Equals("passed") & wrapped->Equals("wrapped")) {

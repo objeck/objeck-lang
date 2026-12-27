@@ -1,4 +1,4 @@
-use API.MCP, API.Agent, Data.JSON, Collection;
+use API.MCP, API.Agent, API.AI, Data.JSON, Collection;
 
 class Tools {
   #~
@@ -24,7 +24,7 @@ class Cautious implements AgentApprover {
   New() {
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     "asked about {$call->GetName()}: no"->PrintLine();
     return false;
   }
@@ -40,14 +40,14 @@ class Demo {
     McpAgentTools->AddAll(registry, client);
 
     # a scripted model: no key, no network
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("1", "add", JsonParser->TextToElement("{\"a\":17,\"b\":25}")));
-    calls->AddBack(AgentToolCall->New("2", "delete_file", JsonParser->TextToElement("{\"path\":\"old.txt\"}")));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->AskAll(calls));
-    script->AddBack(AgentReply->Say("The sum is 42. I left old.txt alone."));
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("1", "add", JsonParser->TextToElement("{\"a\":17,\"b\":25}")));
+    calls->AddBack(AiToolCall->New("2", "delete_file", JsonParser->TextToElement("{\"path\":\"old.txt\"}")));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->AskAll(calls));
+    script->AddBack(AiReply->Say("The sum is 42. I left old.txt alone."));
 
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetApprover(Cautious->New())->SetApproveUnlessReadOnly(true);
     agent->SetBudget(AgentBudget->New()->SetMaxSteps(5)->SetMaxToolCalls(4));
 

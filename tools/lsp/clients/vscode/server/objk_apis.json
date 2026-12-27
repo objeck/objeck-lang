@@ -1,6 +1,647 @@
 {
 	"version": "2026.12.1",
 	"class-details": {
+		"API.AI.AiConversation": {
+			"description": "The conversation a backend turns into a request: an optional system prompt and the entries so far",
+			"functions": {
+				"AddAssistant": {
+					"descriptions": ["**Adds the model's reply, with its tool calls**\n\n```method : public : AddAssistant(reply:AiReply, provider:String) ~ Nil```\n\n\n\nreply: AiReply\n\nprovider: String\n\nreturn: Nil"]
+				},
+				"AddToolResult": {
+					"descriptions": ["**Adds the result of one tool call**\n\n```method : public : AddToolResult(call_id:String, tool_name:String, content:String, is_error:Bool) ~ Nil```\n\n\n\ncall_id: String\n\ntool_name: String\n\ncontent: String\n\nis_error: Bool\n\nreturn: Nil"]
+				},
+				"AddUser": {
+					"descriptions": ["**Adds a user message**\n\n```method : public : AddUser(text:String) ~ Nil```\n\n\n\ntext: String\n\nreturn: Nil"]
+				},
+				"Clear": {
+					"descriptions": ["**Forgets every entry; the system prompt stays**\n\n```method : public : Clear() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetEntries": {
+					"descriptions": ["**Gets the entries**\n\n```method : public : GetEntries() ~ Vector&lt;AiMessage&gt;```\n\n\n\nreturn: Vector&lt;AiMessage&gt;"]
+				},
+				"GetSystem": {
+					"descriptions": ["**Gets the system prompt**\n\n```method : public : GetSystem() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New()```\n\n"]
+				},
+				"SetSystem": {
+					"descriptions": ["**Sets the system prompt**\n\n```method : public : SetSystem(system:String) ~ Nil```\n\n\n\nsystem: String\n\nreturn: Nil"]
+				},
+				"Size": {
+					"descriptions": ["**Gets the number of entries**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
+				}
+			}
+		},
+		"API.AI.AiEndpoint": {
+			"description": "Where a model's requests go and how they are sent: the address, the key, the certificate, extra headers, the timeout and the retries. Each model has its own, so a program can ask two servers of one provider side by side. The address may be http or https for every provider. Over http a key is sent only when one was given to the model or the endpoint (the environment and key files are not read), and only to this machine (localhost, 127.x.x.x or ::1) unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1.",
+			"functions": {
+				"AddHeader": {
+					"descriptions": ["**Adds a header sent with every request, after the provider's own. A header whose name says it holds a credential (see IsCredentialName) is treated as a key: its value is registered for redaction and taken out of what the server answers, it is sent over http only to this machine unless OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, and it is left out of a model's settings and so of a recording. Over https it also stands for the provider's key when there is none, as a gateway that takes its own credential needs. A header named as one the model would send (Authorization, x-api-key, x-goog-api-key, in any case) is sent in its place. Any other header is part of the settings, with its value: it may choose a model or a deployment, and a replay through another value stops.**\n\n```method : public : AddHeader(name:String, value:String) ~ AiEndpoint```\n\n\n\nname: String\n\nvalue: String\n\nreturn: AiEndpoint"]
+				},
+				"Anthropic": {
+					"descriptions": ["**The Anthropic API**\n\n```function : Anthropic() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
+				},
+				"Gemini": {
+					"descriptions": ["**The Gemini API**\n\n```function : Gemini() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
+				},
+				"GetCertificate": {
+					"descriptions": ["**Gets the pinned certificate**\n\n```method : public : GetCertificate() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetHeaders": {
+					"descriptions": ["**Gets the extra headers**\n\n```method : public : GetHeaders() ~ Vector&lt;String&gt;```\n\n\n\nreturn: Vector&lt;String&gt;"]
+				},
+				"GetKey": {
+					"descriptions": ["**Gets the key set on this endpoint**\n\n```method : public : GetKey() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetRetries": {
+					"descriptions": ["**Gets how often a request is sent again**\n\n```method : public : GetRetries() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetTimeoutMs": {
+					"descriptions": ["**Gets the time limit of a request**\n\n```method : public : GetTimeoutMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetUrl": {
+					"descriptions": ["**Gets the address**\n\n```method : public : GetUrl() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsCredentialName": {
+					"descriptions": ["**Says whether a header's name says its value is a credential: Cookie and Set-Cookie, and any name that holds \"key\", \"token\", \"secret\", \"auth\", \"password\", \"credential\" or \"session\" (Authorization, Proxy-Authorization, X-Api-Key, x-goog-api-key, X-Auth-Token and the like), in any case**\n\n```function : IsCredentialName(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
+				},
+				"IsLoopback": {
+					"descriptions": ["**Says whether the address names this machine**\n\n```method : public : IsLoopback() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsPlain": {
+					"descriptions": ["**Says whether the address is plain http**\n\n```method : public : IsPlain() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"IsSecure": {
+					"descriptions": ["**Says whether the address is https**\n\n```method : public : IsSecure() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(url:String)```\n\n\n\nurl: String"]
+				},
+				"Ollama": {
+					"descriptions": ["**A local Ollama server**\n\n```function : Ollama() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
+				},
+				"OllamaCloud": {
+					"descriptions": ["**Ollama Cloud**\n\n```function : OllamaCloud() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
+				},
+				"OpenAI": {
+					"descriptions": ["**The OpenAI API**\n\n```function : OpenAI() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
+				},
+				"SetCertificate": {
+					"descriptions": ["**Pins the certificate a gateway or test server presents (https only)**\n\n```method : public : SetCertificate(pem:String) ~ AiEndpoint```\n\n\n\npem: String\n\nreturn: AiEndpoint"]
+				},
+				"SetKey": {
+					"descriptions": ["**Sets the API key, which is registered for redaction. An endpoint's key is used before the one given to the model's constructor.**\n\n```method : public : SetKey(key:String) ~ AiEndpoint```\n\n\n\nkey: String\n\nreturn: AiEndpoint"]
+				},
+				"SetRetries": {
+					"descriptions": ["**Sets how often a request is sent again when the server answers 429 or 503 (not for a billing error), after 1, 2, 4 ... seconds. Any other status, a 500 among them, is the answer at once. The default is 3. The transport's own retries are off, so AiStatus->GetAttempts counts every request it was asked to send; a redirect it follows inside one is not counted.**\n\n```method : public : SetRetries(retries:Int) ~ AiEndpoint```\n\n\n\nretries: Int\n\nreturn: AiEndpoint"]
+				},
+				"SetTimeoutMs": {
+					"descriptions": ["**Sets how long a request may wait to connect and to read the answer**\n\n```method : public : SetTimeoutMs(millis:Int) ~ AiEndpoint```\n\n\n\nmillis: Int\n\nreturn: AiEndpoint"]
+				}
+			}
+		},
+		"API.AI.AiMessage": {
+			"description": "One item of a conversation: what the user said, what the model said (with its tool calls), or what a tool returned",
+			"functions": {
+				"GetCallId": {
+					"descriptions": ["**Gets the id of the call a tool entry answers**\n\n```method : public : GetCallId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetProvider": {
+					"descriptions": ["**Gets the provider that made the raw payload**\n\n```method : public : GetProvider() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetRaw": {
+					"descriptions": ["**Gets the provider's own form of an assistant entry**\n\n```method : public : GetRaw() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"GetRole": {
+					"descriptions": ["**Gets the role**\n\n```method : public : GetRole() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetText": {
+					"descriptions": ["**Gets the text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetToolCalls": {
+					"descriptions": ["**Gets the tool calls of an assistant entry**\n\n```method : public : GetToolCalls() ~ Vector&lt;AiToolCall&gt;```\n\n\n\nreturn: Vector&lt;AiToolCall&gt;"]
+				},
+				"GetToolName": {
+					"descriptions": ["**Gets the name of the tool a tool entry answers**\n\n```method : public : GetToolName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsError": {
+					"descriptions": ["**Says whether a tool entry reports a failure**\n\n```method : public : IsError() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(role:String, text:String)```\n\n\n\nrole: String\n\ntext: String"]
+				}
+			}
+		},
+		"API.AI.AiModel": {
+			"description": "One model, behind the one call every provider answers. A model turns the neutral request into its provider's, sends it and turns the answer back into an AiReply. Generate does what every model shares and calls Exchange, which each model writes. To put a model of your own behind it, derive from AiModel and write GetName, GetSettings and Exchange.",
+			"functions": {
+				"Exchange": {
+					"descriptions": ["**Makes one call: this is what a model writes, and Generate is what a program calls. It must not return Nil and it reports a failure with AiReply->Failed.**\n\n```method : private : virutal : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
+				},
+				"Generate": {
+					"descriptions": ["**Sends a request and returns the model's reply**\n\n```method : public : Generate(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply", "**Sends one user message and returns the model's reply**\n\n```method : public : Generate(prompt:String) ~ AiReply```\n\n\n\nprompt: String\n\nreturn: AiReply"]
+				},
+				"GetDeadlineMs": {
+					"descriptions": ["**Gets how long the next call may take**\n\n```method : public : GetDeadlineMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetEndpoint": {
+					"descriptions": ["**Gets where requests go**\n\n```method : public : GetEndpoint() ~ AiEndpoint```\n\n\n\nreturn: AiEndpoint"]
+				},
+				"GetName": {
+					"descriptions": ["**Names the provider**\n\n```method : public : virutal : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools. A recording keeps it with each model call and a replay compares it.**\n\n```method : public : virutal : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New()```\n\n"]
+				},
+				"SetDeadlineMs": {
+					"descriptions": ["**Says how long the next call may take. An agent sets it before each model call; a model that can honor a total deadline returns promptly with a TIMEOUT failure when the time passes, and one that cannot ignores it.**\n\n```method : public : SetDeadlineMs(millis:Int) ~ Nil```\n\n\n\nmillis: Int\n\nreturn: Nil"]
+				},
+				"SetEndpoint": {
+					"descriptions": ["**Sets where requests go: the address, certificate, headers, timeout and retries, and the key when the endpoint has one (else the key given to the model's constructor stays in use)**\n\n```method : public : SetEndpoint(endpoint:AiEndpoint) ~ AiModel```\n\n\n\nendpoint: AiEndpoint\n\nreturn: AiModel"]
+				}
+			}
+		},
+		"API.AI.AiReply": {
+			"description": "What a model sent back: text, tool calls, and why it stopped; or, for a call that failed, why (IsOk, GetError, GetKind and the rest of AiStatus). An answer the provider withheld (a refusal, a content filter) is a failure of kind REFUSED whose stop reason is \"filtered\"; what text came with it can still be read.",
+			"functions": {
+				"Ask": {
+					"descriptions": ["**A reply that asks for one tool call**\n\n```function : Ask(id:String, name:String, arguments:String) ~ AiReply```\n\n\n\nid: String\n\nname: String\n\narguments: String\n\nreturn: AiReply"]
+				},
+				"AskAll": {
+					"descriptions": ["**A reply that asks for several tool calls at once**\n\n```function : AskAll(calls:Vector&lt;AiToolCall&gt;) ~ AiReply```\n\n\n\ncalls: Vector&lt;AiToolCall&gt;\n\nreturn: AiReply"]
+				},
+				"Failed": {
+					"descriptions": ["**The reply of a call that failed: no text, no tool calls and the stop reason \"error\"**\n\n```function : Failed(kind:AiStatus-&gt;Kind, error:String) ~ AiReply```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String\n\nreturn: AiReply"]
+				},
+				"GetElapsedMs": {
+					"descriptions": ["**Gets how long the call took, as AiModel->Generate measured it**\n\n```method : public : GetElapsedMs() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetInputTokens": {
+					"descriptions": ["**Gets the tokens read**\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetOutputTokens": {
+					"descriptions": ["**Gets the tokens written**\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetRaw": {
+					"descriptions": ["**Gets the provider's own form of the reply**\n\n```method : public : GetRaw() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"GetStopReason": {
+					"descriptions": ["**Gets the stop reason, in one vocabulary for every provider**\n\n```method : public : GetStopReason() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetText": {
+					"descriptions": ["**Gets the text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetToolCalls": {
+					"descriptions": ["**Gets the tool calls**\n\n```method : public : GetToolCalls() ~ Vector&lt;AiToolCall&gt;```\n\n\n\nreturn: Vector&lt;AiToolCall&gt;"]
+				},
+				"HasToolCalls": {
+					"descriptions": ["**Says whether the model asked for tools**\n\n```method : public : HasToolCalls() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(text:String, calls:Vector&lt;AiToolCall&gt;, stop:String, input_tokens:Int, output_tokens:Int)```\n\n\n\ntext: String\n\ncalls: Vector&lt;AiToolCall&gt;\n\nstop: String\n\ninput_tokens: Int\n\noutput_tokens: Int"]
+				},
+				"Say": {
+					"descriptions": ["**A reply that is plain text**\n\n```function : Say(text:String) ~ AiReply```\n\n\n\ntext: String\n\nreturn: AiReply"]
+				},
+				"SetRaw": {
+					"descriptions": ["**The provider's own form of the reply, kept so a backend can send it back exactly (Gemini needs its thought signatures returned)**\n\n```method : public : SetRaw(raw:JsonElement) ~ Nil```\n\n\n\nraw: JsonElement\n\nreturn: Nil"]
+				}
+			}
+		},
+		"API.AI.AiRequest": {
+			"description": "What one call asks a model: the conversation so far and the tools it may call",
+			"functions": {
+				"AddTool": {
+					"descriptions": ["**Offers the model a tool. A vector of a derived class (API.Agent's AgentTool) is not a vector of AiToolSpec, so tools are added one at a time.**\n\n```method : public : AddTool(tool:AiToolSpec) ~ AiRequest```\n\n\n\ntool: AiToolSpec\n\nreturn: AiRequest"]
+				},
+				"GetConversation": {
+					"descriptions": ["**Gets the conversation**\n\n```method : public : GetConversation() ~ AiConversation```\n\n\n\nreturn: AiConversation"]
+				},
+				"GetTools": {
+					"descriptions": ["**Gets the tools offered**\n\n```method : public : GetTools() ~ Vector&lt;AiToolSpec&gt;```\n\n\n\nreturn: Vector&lt;AiToolSpec&gt;"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(conversation:AiConversation)```\n\n\n\nconversation: AiConversation", "**Constructor for one user message**\n\n```New(prompt:String)```\n\n\n\nprompt: String"]
+				}
+			}
+		},
+		"API.AI.AiResult": {
+			"description": "The value of a call that gives something other than a model's reply, with how the call ended",
+			"functions": {
+				"Get": {
+					"descriptions": ["**Gets the value**\n\n```method : public : Get() ~ T```\n\n\n\nreturn: T"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, for a call that worked**\n\n```New(value:T)```\n\n\n\nvalue: T", "**Constructor, for a call that failed**\n\n```New(kind:AiStatus-&gt;Kind, error:String)```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String"]
+				}
+			}
+		},
+		"API.AI.AiStatus": {
+			"description": "How a call ended. Every call of this library returns one (AiReply for a model call, AiResult for a call that gives another value), so an error is read from what the call returned and two threads never read each other's.",
+			"functions": {
+				"GetAttempts": {
+					"descriptions": ["**Gets how many requests the call sent: the first and each retry after a 429 or a 503. A redirect the HTTP client follows inside one of them is not counted.**\n\n```method : public : GetAttempts() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetError": {
+					"descriptions": ["**Gets why the call failed**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetHttpStatus": {
+					"descriptions": ["**Gets the HTTP status of the last answer the server gave**\n\n```method : public : GetHttpStatus() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetKind": {
+					"descriptions": ["**Gets the kind of failure**\n\n```method : public : GetKind() ~ AiStatus-&gt;Kind```\n\n\n\nreturn: AiStatus-&gt;Kind"]
+				},
+				"GetKindName": {
+					"descriptions": ["**Gets the kind of failure as text, for a log or a message**\n\n```method : public : GetKindName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"IsOk": {
+					"descriptions": ["**Says whether the call worked**\n\n```method : public : IsOk() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor, for a call that worked**\n\n```New()```\n\n"]
+				},
+				"SetFailure": {
+					"descriptions": ["**Marks the call as failed. A model written outside this library uses AiReply->Failed instead.**\n\n```method : public : SetFailure(kind:AiStatus-&gt;Kind, error:String) ~ Nil```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String\n\nreturn: Nil"]
+				},
+				"SetTransport": {
+					"descriptions": ["**Records what the transport saw**\n\n```method : public : SetTransport(http_status:Int, attempts:Int) ~ Nil```\n\n\n\nhttp_status: Int\n\nattempts: Int\n\nreturn: Nil"]
+				}
+			}
+		},
+		"API.AI.AiToolCall": {
+			"description": "A tool call the model made",
+			"functions": {
+				"GetArgument": {
+					"descriptions": ["**Gets one argument as text**\n\n```method : public : GetArgument(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
+				},
+				"GetArguments": {
+					"descriptions": ["**Gets the arguments**\n\n```method : public : GetArguments() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"GetId": {
+					"descriptions": ["**Gets the call id**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the tool name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(id:String, name:String, arguments:JsonElement)```\n\n\n\nid: String\n\nname: String\n\narguments: JsonElement"]
+				},
+				"ToString": {
+					"descriptions": ["**Describes the call, for a log**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
+				}
+			}
+		},
+		"API.AI.AiToolSpec": {
+			"description": "What a model is told about a function it may call: its name, a description the model reads and a JSON Schema for the arguments. API.Agent's AgentTool derives from it and adds the handler.",
+			"functions": {
+				"GetDescription": {
+					"descriptions": ["**Gets the description**\n\n```method : public : GetDescription() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSchema": {
+					"descriptions": ["**Gets the argument schema**\n\n```method : public : GetSchema() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(name:String, description:String, schema:JsonElement)```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement"]
+				}
+			}
+		},
+		"API.AI.AnthropicModel": {
+			"description": "The Anthropic Messages API. The conversation becomes messages with content blocks: a model's tool calls are tool_use blocks, and the results of one reply's calls go back together in one user message as tool_result blocks that name the call's id. The key is the argument, else ANTHROPIC_API_KEY, else the first line of anthropic_api_key.dat in the working directory.",
+			"functions": {
+				"Assistant": {
+					"descriptions": ["**Builds an assistant message of text and tool_use blocks**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
+				},
+				"BuildBody": {
+					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the request and reads the answer**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Messages": {
+					"descriptions": ["**Builds the messages array; the results of one reply's calls share one user message**\n\n```method : private : Messages(conversation:AiConversation) ~ JsonElement```\n\n\n\nconversation: AiConversation\n\nreturn: JsonElement"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
+				},
+				"ParseBody": {
+					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
+				},
+				"ResultBlock": {
+					"descriptions": ["**Builds the tool_result block for one call**\n\n```method : private : ResultBlock(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
+				},
+				"SetMaxTokens": {
+					"descriptions": ["**Sets the most tokens a reply may use (default 4096)**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ AnthropicModel```\n\n\n\nmax_tokens: Int\n\nreturn: AnthropicModel"]
+				},
+				"SetTemperature": {
+					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ AnthropicModel```\n\n\n\ntemperature: Float\n\nreturn: AnthropicModel"]
+				}
+			}
+		},
+		"API.AI.GeminiModel": {
+			"description": "The Google Gemini API (generateContent). Tool calls are functionCall parts and results go back as functionResponse parts in one user turn. A tool schema is trimmed to the keywords Gemini's Schema knows (for one, additionalProperties is dropped) and a tool with no arguments is sent without parameters. The model's own parts are kept and sent back unchanged, which Gemini needs for its thought signatures. The key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory.",
+			"functions": {
+				"Allowed": {
+					"descriptions": ["**Tests whether Gemini's Schema keeps a keyword**\n\n```function : Allowed(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
+				},
+				"Assistant": {
+					"descriptions": ["**Builds a model turn. Parts kept from a Gemini reply are sent back unchanged, else text and function calls are rebuilt**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
+				},
+				"BuildBody": {
+					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+				},
+				"Clean": {
+					"descriptions": ["**Trims a schema to the keywords Gemini accepts, descending into properties, items and anyOf. A oneOf becomes anyOf, a const becomes a one-value enum and unknown keywords such as additionalProperties are dropped**\n\n```function : Clean(schema:JsonElement) ~ JsonElement```\n\n\n\nschema: JsonElement\n\nreturn: JsonElement"]
+				},
+				"CleanType": {
+					"descriptions": ["**Copies a type keyword into a trimmed schema**\n\n```function : CleanType(clean:JsonElement, value:JsonElement) ~ Nil```\n\n\n\nclean: JsonElement\n\nvalue: JsonElement\n\nreturn: Nil"]
+				},
+				"Contents": {
+					"descriptions": ["**Builds the contents array; the results of one reply's calls share one user turn**\n\n```method : private : Contents(conversation:AiConversation) ~ JsonElement```\n\n\n\nconversation: AiConversation\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the request and reads the answer**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"HasProperties": {
+					"descriptions": ["**Tests whether a schema declares any properties**\n\n```method : private : HasProperties(schema:JsonElement) ~ Bool```\n\n\n\nschema: JsonElement\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
+				},
+				"ParseBody": {
+					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
+				},
+				"ResponsePart": {
+					"descriptions": ["**Builds the functionResponse part for one result, as an error or a result; an id made up by this library is left out**\n\n```method : private : ResponsePart(entry:AiMessage, asked:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nasked: AiMessage\n\nreturn: JsonElement"]
+				},
+				"SetMaxTokens": {
+					"descriptions": ["**Sets the most tokens a reply may use; unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ GeminiModel```\n\n\n\nmax_tokens: Int\n\nreturn: GeminiModel"]
+				},
+				"SetTemperature": {
+					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ GeminiModel```\n\n\n\ntemperature: Float\n\nreturn: GeminiModel"]
+				},
+				"TextPart": {
+					"descriptions": ["**Makes a parts list holding one text part**\n\n```method : private : TextPart(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement"]
+				},
+				"Turn": {
+					"descriptions": ["**Makes a turn**\n\n```method : private : Turn(role:String, parts:JsonElement) ~ JsonElement```\n\n\n\nrole: String\n\nparts: JsonElement\n\nreturn: JsonElement"]
+				}
+			}
+		},
+		"API.AI.OllamaModel": {
+			"description": "A local Ollama server (POST /api/chat over plain HTTP, default http://localhost:11434). Ollama gives tool calls no ids, so one is made up for each and a result goes back as a tool message that names the tool. The model must support tools.",
+			"functions": {
+				"Assistant": {
+					"descriptions": ["**Builds an assistant message, with the tool calls as functions whose arguments are objects**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
+				},
+				"BuildBody": {
+					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the request and reads the answer. A key is sent as a bearer token when there is one: the endpoint's, or OLLAMA_API_KEY for Ollama Cloud (https://ollama.com) alone.**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Messages": {
+					"descriptions": ["**Builds the messages array, with the system prompt first and one tool message per result that names its tool**\n\n```method : private : Messages(conversation:AiConversation) ~ JsonElement```\n\n\n\nconversation: AiConversation\n\nreturn: JsonElement"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String)```\n\n\n\nmodel: String"]
+				},
+				"ParseBody": {
+					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
+				},
+				"SetMaxTokens": {
+					"descriptions": ["**Sets the most tokens a reply may use (num_predict); unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ OllamaModel```\n\n\n\nmax_tokens: Int\n\nreturn: OllamaModel"]
+				},
+				"SetTemperature": {
+					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ OllamaModel```\n\n\n\ntemperature: Float\n\nreturn: OllamaModel"]
+				}
+			}
+		},
+		"API.AI.OpenAIChatModel": {
+			"description": "The OpenAI Chat Completions API (POST /chat/completions), which many compatible servers also speak: set the base URL to use one. Tools are function tools; a model's calls arrive with string arguments that are parsed here, and each result goes back as a tool message that carries the call's id. The key is the argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory.",
+			"functions": {
+				"Assistant": {
+					"descriptions": ["**Builds an assistant message, with the tool calls as function calls whose arguments are JSON text**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
+				},
+				"BuildBody": {
+					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
+				},
+				"Exchange": {
+					"descriptions": ["**Sends the request and reads the answer**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Messages": {
+					"descriptions": ["**Builds the messages array, with the system prompt first and one tool message per result**\n\n```method : private : Messages(conversation:AiConversation) ~ JsonElement```\n\n\n\nconversation: AiConversation\n\nreturn: JsonElement"]
+				},
+				"New": {
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
+				},
+				"ParseBody": {
+					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
+				},
+				"SetMaxTokens": {
+					"descriptions": ["**Sets the most tokens a reply may use (sent as max_completion_tokens); unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ OpenAIChatModel```\n\n\n\nmax_tokens: Int\n\nreturn: OpenAIChatModel"]
+				},
+				"SetReasoningEffort": {
+					"descriptions": ["**Sets the reasoning effort sent with each request. Current OpenAI models refuse function tools on this endpoint unless it is \"none\"; older models and compatible servers reject the field, so it is unset by default**\n\n```method : public : SetReasoningEffort(effort:String) ~ OpenAIChatModel```\n\n\n\neffort: String\n\nreturn: OpenAIChatModel"]
+				},
+				"SetTemperature": {
+					"descriptions": ["**Sets the sampling temperature; unset by default because some models only accept their own**\n\n```method : public : SetTemperature(temperature:Float) ~ OpenAIChatModel```\n\n\n\ntemperature: Float\n\nreturn: OpenAIChatModel"]
+				}
+			}
+		},
+		"API.AI.Redactor": {
+			"description": "Removes API keys from text before it is logged, shown or kept in an error. Keys are found by value (every key a backend has used is registered, see Add for what is found of one) and by shape: sk-..., AIza..., the token after Bearer, and the whole value of a header line named Authorization, Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key or Api-Key, whatever its scheme. A tape (AgentTape) also takes out the whole value of a JSON member whose name says it holds a credential. Add and Scrub may be called from any thread: the list of keys is never changed in place (Add puts a new list in its place under a lock), so Scrub always reads a complete one. The lock is made on first use; call `Redactor->Init()` (or `AgentScope->Init()`) once at start up when the very first keys may be registered by several threads at the same moment.",
+			"functions": {
+				"Add": {
+					"descriptions": ["**Registers a secret so it is masked wherever it appears**\n\n```function : Add(secret:String) ~ Nil```\n\n\n\nsecret: String\n\nreturn: Nil"]
+				},
+				"ArgumentObject": {
+					"descriptions": ["**Gets the arguments of a tool call that a provider sends as an object. One that always sends it, empty for a function with no parameters, has lost it when it is missing (Gemini's is optional)**\n\n```function : ArgumentObject(elem:JsonElement) ~ JsonElement```\n\n\n\nelem: JsonElement\n\nreturn: JsonElement"]
+				},
+				"Arguments": {
+					"descriptions": ["**Parses the text of tool call arguments**\n\n```function : Arguments(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement"]
+				},
+				"Array": {
+					"descriptions": ["**Makes an empty JSON array**\n\n```function : Array() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"Child": {
+					"descriptions": ["**Gets a member of an object**\n\n```function : Child(json:JsonElement, name:String) ~ JsonElement```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: JsonElement"]
+				},
+				"Copy": {
+					"descriptions": ["**Makes an independent copy of an element by writing and parsing it again**\n\n```function : Copy(elem:JsonElement) ~ JsonElement```\n\n\n\nelem: JsonElement\n\nreturn: JsonElement"]
+				},
+				"Hold": {
+					"descriptions": ["**Adds an id to the ids seen**\n\n```function : Hold(seen:Vector&lt;String&gt;, id:String) ~ Bool```\n\n\n\nseen: Vector&lt;String&gt;\n\nid: String\n\nreturn: Bool"]
+				},
+				"Init": {
+					"descriptions": ["**Creates the lock now; call once at start up when threads may register their first keys together**\n\n```function : Init() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"IntOf": {
+					"descriptions": ["**Gets a whole-number member of an object**\n\n```function : IntOf(json:JsonElement, name:String) ~ Int```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Int"]
+				},
+				"IsArray": {
+					"descriptions": ["**Tests for a JSON array**\n\n```function : IsArray(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsFunctionType": {
+					"descriptions": ["**Tests the type a tool call may give: the protocol has one kind a tool loop runs**\n\n```function : IsFunctionType(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsName": {
+					"descriptions": ["**Tests for a string that says something: what a tool call's id and name, and a reason for ending, must be**\n\n```function : IsName(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsObject": {
+					"descriptions": ["**Tests for a JSON object**\n\n```function : IsObject(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsString": {
+					"descriptions": ["**Tests for a JSON string**\n\n```function : IsString(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsTextOrNone": {
+					"descriptions": ["**Tests that a member of a reply that holds text holds that or nothing**\n\n```function : IsTextOrNone(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"KeyChar": {
+					"descriptions": ["**Tests whether a character can be part of a key**\n\n```function : KeyChar(c:Char) ~ Bool```\n\n\n\nc: Char\n\nreturn: Bool"]
+				},
+				"Now": {
+					"descriptions": ["**Reads the steady clock**\n\n```function : Now() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Object": {
+					"descriptions": ["**Makes an empty JSON object**\n\n```function : Object() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"RoleText": {
+					"descriptions": ["**Makes a chat message**\n\n```function : RoleText(role:String, content:String) ~ JsonElement```\n\n\n\nrole: String\n\ncontent: String\n\nreturn: JsonElement"]
+				},
+				"Same": {
+					"descriptions": ["**Tests two strings for equality, where Nil equals nothing**\n\n```function : Same(a:String, b:String) ~ Bool```\n\n\n\na: String\n\nb: String\n\nreturn: Bool"]
+				},
+				"Scrub": {
+					"descriptions": ["**Masks keys in a text**\n\n```function : Scrub(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
+				},
+				"ScrubPrefix": {
+					"descriptions": ["**Replaces a prefix and the token characters after it with [REDACTED] when the token is long enough to be a key and the prefix starts a word**\n\n```function : ScrubPrefix(text:String, prefix:String, min_size:Int) ~ String```\n\n\n\ntext: String\n\nprefix: String\n\nmin_size: Int\n\nreturn: String"]
+				},
+				"SharesId": {
+					"descriptions": ["**Tests whether two calls of a reply have one id: their results could not be told apart, and one call would run twice**\n\n```function : SharesId(calls:Vector&lt;AiToolCall&gt;) ~ Bool```\n\n\n\ncalls: Vector&lt;AiToolCall&gt;\n\nreturn: Bool"]
+				},
+				"Size": {
+					"descriptions": ["**Gets how many keys are registered**\n\n```function : Size() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"Text": {
+					"descriptions": ["**Gets the text of an element**\n\n```function : Text(elem:JsonElement) ~ String```\n\n\n\nelem: JsonElement\n\nreturn: String", "**Gets the text of a member of an object**\n\n```function : Text(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
+				}
+			}
+		},
+		"API.AI.ScriptedModel": {
+			"description": "A fake model that replays a script: each call returns the next reply in the list. It is for testing tools and the loop without a network or a key, and it is what the offline demo runs on. It remembers what it was shown, so a test can check the conversation the loop built.",
+			"functions": {
+				"Add": {
+					"descriptions": ["**Adds a reply to the end of the script**\n\n```method : public : Add(reply:AiReply) ~ ScriptedModel```\n\n\n\nreply: AiReply\n\nreturn: ScriptedModel"]
+				},
+				"Body": {
+					"descriptions": ["**Reads a response body as a JSON object**\n\n```function : Body(text:String) ~ AiOutcome```\n\n\n\ntext: String\n\nreturn: AiOutcome"]
+				},
+				"Clean": {
+					"descriptions": ["**Takes what a request went out with out of the reply that was read from the answer. Post takes it out of the answer's text, where it stands in one piece; a reply's text is put together from the answer's blocks or parts, and a tool call's arguments are read from a string, so a key the server sent in two pieces, or spelled with escapes, is whole only here.**\n\n```function : Clean(reply:AiReply, endpoint:AiEndpoint, key:String) ~ AiReply```\n\n\n\nreply: AiReply\n\nendpoint: AiEndpoint\n\nkey: String\n\nreturn: AiReply"]
+				},
+				"ErrorText": {
+					"descriptions": ["**Reads the message out of an error body**\n\n```function : ErrorText(json:JsonElement) ~ String```\n\n\n\njson: JsonElement\n\nreturn: String"]
+				},
+				"Exchange": {
+					"descriptions": ["**Records the conversation and the offered tools, waits out the delay, and returns the next scripted reply**\n\n```method : private : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
+				},
+				"Failure": {
+					"descriptions": ["**Makes the reply of a request that failed**\n\n```method : public : Failure() ~ AiReply```\n\n\n\nreturn: AiReply"]
+				},
+				"Find": {
+					"descriptions": ["**Finds the API key a request goes out with and registers it for redaction**\n\n```function : Find(endpoint:AiEndpoint, given:String, env_one:String, env_two:String, file:String) ~ String```\n\n\n\nendpoint: AiEndpoint\n\ngiven: String\n\nenv_one: String\n\nenv_two: String\n\nfile: String\n\nreturn: String"]
+				},
+				"FromEnvironment": {
+					"descriptions": ["**Reads an environment variable**\n\n```function : FromEnvironment(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
+				},
+				"GetAskedCount": {
+					"descriptions": ["**Gets how many times the model was asked, including calls that ran out of time or script**\n\n```method : public : GetAskedCount() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetAttempts": {
+					"descriptions": ["**Gets how many requests were sent**\n\n```method : public : GetAttempts() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetCallCount": {
+					"descriptions": ["**Gets how many replies the model has given**\n\n```method : public : GetCallCount() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetError": {
+					"descriptions": ["**Gets the error**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetHttpStatus": {
+					"descriptions": ["**Gets the status of the last answer**\n\n```method : public : GetHttpStatus() ~ Int```\n\n\n\nreturn: Int"]
+				},
+				"GetJson": {
+					"descriptions": ["**Gets the body**\n\n```method : public : GetJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"GetLastConversation": {
+					"descriptions": ["**Gets the conversation as it was the last time the model was asked (the live object, so it keeps growing)**\n\n```method : public : GetLastConversation() ~ AiConversation```\n\n\n\nreturn: AiConversation"]
+				},
+				"GetName": {
+					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetOfferedTools": {
+					"descriptions": ["**Gets the names of the tools offered the last time the model was asked**\n\n```method : public : GetOfferedTools() ~ String```\n\n\n\nreturn: String"]
+				},
+				"GetSettings": {
+					"descriptions": ["**Says what a request is made with: a script has no settings**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+				},
+				"Headers": {
+					"descriptions": ["**Adds an endpoint's extra headers to a model's settings, since a header may choose a model or a deployment: each name in lower case with its value. A credential's header is left out, name and value. Nothing is added for an endpoint with no other header, so the settings of one are what they were.**\n\n```function : Headers(settings:JsonElement, endpoint:AiEndpoint) ~ Nil```\n\n\n\nsettings: JsonElement\n\nendpoint: AiEndpoint\n\nreturn: Nil"]
+				},
+				"IsOk": {
+					"descriptions": ["**Tests whether the request worked**\n\n```method : public : IsOk() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**Constructor**\n\n```New(script:Vector&lt;AiReply&gt;)```\n\n\n\nscript: Vector&lt;AiReply&gt;", "**Constructor for a body that was read**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement", "**Constructor for a failure**\n\n```New(kind:AiStatus-&gt;Kind, error:String)```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String"]
+				},
+				"Post": {
+					"descriptions": ["**Sends a POST with a JSON body and reads the answer**\n\n```function : Post(endpoint:AiEndpoint, url:String, headers:Vector&lt;String&gt;, body:JsonElement, who:String, key:String) ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nreturn: AiOutcome"]
+				},
+				"Refusal": {
+					"descriptions": ["**Why a key must not be sent to an endpoint, or Nil when it may be. Over https: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Over http: the host is not this machine, and there is no such OK. Ask only once there is a key to send.**\n\n```function : Refusal(endpoint:AiEndpoint) ~ String```\n\n\n\nendpoint: AiEndpoint\n\nreturn: String"]
+				},
+				"Sent": {
+					"descriptions": ["**Says what the transport saw**\n\n```method : public : Sent(http_status:Int, attempts:Int) ~ AiOutcome```\n\n\n\nhttp_status: Int\n\nattempts: Int\n\nreturn: AiOutcome"]
+				},
+				"SetDelayMs": {
+					"descriptions": ["**Makes every call take this long before it answers, to test cancellation and deadlines. The wait is in short slices, and ends early with a TIMEOUT failure when a deadline set with SetDeadlineMs passes.**\n\n```method : public : SetDelayMs(millis:Int) ~ ScriptedModel```\n\n\n\nmillis: Int\n\nreturn: ScriptedModel"]
+				},
+				"Shown": {
+					"descriptions": ["**An address as a model's settings and an error show it: without the user and password before the host and without the value of a parameter that holds a secret (token, key, signature and the like), see Web.HTTP.WebCommon->MaskedUrl. An address that holds none is written as it is.**\n\n```function : Shown(url:String) ~ String```\n\n\n\nurl: String\n\nreturn: String"]
+				}
+			}
+		},
 		"API.Agent.Agent": {
 			"description": "The loop. Run sends the prompt, runs the tool calls the model asks for and sends the results back, until the model answers without a tool call, the step limit is reached or the backend fails. The conversation is kept, so Run can be called again to carry on; Reset starts over.\n\nEvery call goes through the same gates, in order: the tool must exist (unknown otherwise), the registry's allow and deny lists must permit it (denied), the arguments must satisfy the tool's schema (invalid), a dangerous tool, a tool whose destructive hint is true, any tool when SetApproveAll is on, and any tool not known to be read-only when SetApproveUnlessReadOnly is on, must be approved (refused), and the handler runs with its errors caught (error) and its time measured (timeout). Whatever goes wrong becomes an error result the model can read and the loop carries on.",
 			"functions": {
@@ -8,7 +649,7 @@
 					"descriptions": ["**Gets the arguments of a call as text**\n\n```method : private : AllArguments() ~ String```\n\n\n\nreturn: String"]
 				},
 				"AnswerCalls": {
-					"descriptions": ["**Answers every call of a reply, so the conversation stays valid. A call that is not run, past the last step or after the run was halted, gets a skipped result**\n\n```method : private : AnswerCalls(step:AgentStep, reply:AgentReply, skip:String) ~ Nil```\n\n\n\nstep: AgentStep\n\nreply: AgentReply\n\nskip: String\n\nreturn: Nil"]
+					"descriptions": ["**Answers every call of a reply, so the conversation stays valid. A call that is not run, past the last step or after the run was halted, gets a skipped result**\n\n```method : private : AnswerCalls(step:AgentStep, reply:AiReply, skip:String) ~ Nil```\n\n\n\nstep: AgentStep\n\nreply: AiReply\n\nskip: String\n\nreturn: Nil"]
 				},
 				"AvailableNames": {
 					"descriptions": ["**Lists the tools the model may use, for the message about an unknown tool**\n\n```method : private : AvailableNames() ~ String```\n\n\n\nreturn: String"]
@@ -35,13 +676,13 @@
 					"descriptions": ["**Traces a halt when tracing is on**\n\n```method : private : EmitHalt(reason:String, step:Int) ~ Nil```\n\n\n\nreason: String\n\nstep: Int\n\nreturn: Nil"]
 				},
 				"Execute": {
-					"descriptions": ["**Runs one call through the gates: the tool must exist, be permitted, have valid arguments and be approved when it needs to be**\n\n```method : private : Execute(call:AgentToolCall) ~ AgentToolResult```\n\n\n\ncall: AgentToolCall\n\nreturn: AgentToolResult"]
+					"descriptions": ["**Runs one call through the gates: the tool must exist, be permitted, have valid arguments and be approved when it needs to be**\n\n```method : private : Execute(call:AiToolCall) ~ AgentToolResult```\n\n\n\ncall: AiToolCall\n\nreturn: AgentToolResult"]
 				},
 				"Finish": {
 					"descriptions": ["**Turns how a call ended into the result the model reads: cancelled, timeout, error, or ok with the output cut to the result size limit**\n\n```method : private : Finish(tool:AgentTool, id:String, name:String, arguments:String, output:String, failure:String, how:String, limit:Int, millis:Int) ~ AgentToolResult```\n\n\n\ntool: AgentTool\n\nid: String\n\nname: String\n\narguments: String\n\noutput: String\n\nfailure: String\n\nhow: String\n\nlimit: Int\n\nmillis: Int\n\nreturn: AgentToolResult"]
 				},
 				"GetBackend": {
-					"descriptions": ["**Gets the model the agent talks to**\n\n```method : public : GetBackend() ~ ChatBackend```\n\n\n\nreturn: ChatBackend"]
+					"descriptions": ["**Gets the model the agent talks to**\n\n```method : public : GetBackend() ~ AiModel```\n\n\n\nreturn: AiModel"]
 				},
 				"GetBudget": {
 					"descriptions": ["**Gets the budget**\n\n```method : public : GetBudget() ~ AgentBudget```\n\n\n\nreturn: AgentBudget"]
@@ -50,22 +691,22 @@
 					"descriptions": ["**Gets the cancellation token**\n\n```method : public : GetCancel() ~ AgentCancel```\n\n\n\nreturn: AgentCancel"]
 				},
 				"GetConversation": {
-					"descriptions": ["**Gets the conversation so far**\n\n```method : public : GetConversation() ~ AgentConversation```\n\n\n\nreturn: AgentConversation"]
+					"descriptions": ["**Gets the conversation so far**\n\n```method : public : GetConversation() ~ AiConversation```\n\n\n\nreturn: AiConversation"]
 				},
 				"Invoke": {
-					"descriptions": ["**Runs a tool in the loop's thread or in a worker, with the time limit and trace events**\n\n```method : private : Invoke(tool:AgentTool, call:AgentToolCall, arguments:String) ~ AgentToolResult```\n\n\n\ntool: AgentTool\n\ncall: AgentToolCall\n\narguments: String\n\nreturn: AgentToolResult"]
+					"descriptions": ["**Runs a tool in the loop's thread or in a worker, with the time limit and trace events**\n\n```method : private : Invoke(tool:AgentTool, call:AiToolCall, arguments:String) ~ AgentToolResult```\n\n\n\ntool: AgentTool\n\ncall: AiToolCall\n\narguments: String\n\nreturn: AgentToolResult"]
 				},
 				"ModeName": {
 					"descriptions": ["**Names a tool mode for the trace**\n\n```method : private : ModeName(mode:AgentTool-&gt;Mode) ~ String```\n\n\n\nmode: AgentTool-&gt;Mode\n\nreturn: String"]
 				},
 				"ModelCall": {
-					"descriptions": ["**Makes one model call and retries it up to the retry limit, pausing between attempts. Each attempt counts as a model call**\n\n```method : private : ModelCall(tools:Vector&lt;AgentTool&gt;, step_number:Int) ~ AgentReply```\n\n\n\ntools: Vector&lt;AgentTool&gt;\n\nstep_number: Int\n\nreturn: AgentReply"]
+					"descriptions": ["**Makes one model call and retries it up to the retry limit, pausing between attempts. Each attempt counts as a model call**\n\n```method : private : ModelCall(tools:Vector&lt;AgentTool&gt;, step_number:Int) ~ AiReply```\n\n\n\ntools: Vector&lt;AgentTool&gt;\n\nstep_number: Int\n\nreturn: AiReply"]
 				},
 				"NearDeadline": {
 					"descriptions": ["**Halts the run when the deadline is less than 25 ms away, because a deadline-aware backend gives up that much before the loop's own clock does**\n\n```method : private : NearDeadline() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"New": {
-					"descriptions": ["**Constructor**\n\n```New(backend:ChatBackend, registry:ToolRegistry)```\n\n\n\nbackend: ChatBackend\n\nregistry: ToolRegistry"]
+					"descriptions": ["**Constructor**\n\n```New(backend:AiModel, registry:ToolRegistry)```\n\n\n\nbackend: AiModel\n\nregistry: ToolRegistry"]
 				},
 				"OverBudget": {
 					"descriptions": ["**Tests the token and cost budgets, which are known only after a reply**\n\n```method : private : OverBudget() ~ String```\n\n\n\nreturn: String"]
@@ -125,7 +766,7 @@
 					"descriptions": ["**Sets who receives the trace events of a run**\n\n```method : public : SetTrace(sink:AgentTraceSink) ~ Agent```\n\n\n\nsink: AgentTraceSink\n\nreturn: Agent"]
 				},
 				"Snapshot": {
-					"descriptions": ["**Copies the conversation, so a worker that outlives the call does not see it change**\n\n```method : private : Snapshot() ~ AgentConversation```\n\n\n\nreturn: AgentConversation"]
+					"descriptions": ["**Copies the conversation, so a worker that outlives the call does not see it change**\n\n```method : private : Snapshot() ~ AiConversation```\n\n\n\nreturn: AiConversation"]
 				},
 				"Stop": {
 					"descriptions": ["**Ends the result with a stop reason and the sentence that explains it**\n\n```method : private : Stop(result:AgentResult, reason:String) ~ Nil```\n\n\n\nresult: AgentResult\n\nreason: String\n\nreturn: Nil"]
@@ -136,7 +777,7 @@
 			"description": "Decides whether a tool marked dangerous (or any tool, when the agent is told to ask every time) may run",
 			"functions": {
 				"Approve": {
-					"descriptions": ["**Asked after the arguments pass validation and before the handler runs**\n\n```method : public : virutal : Approve(call:AgentToolCall, tool:AgentTool) ~ Bool```\n\n\n\ncall: AgentToolCall\n\ntool: AgentTool\n\nreturn: Bool"]
+					"descriptions": ["**Asked after the arguments pass validation and before the handler runs**\n\n```method : public : virutal : Approve(call:AiToolCall, tool:AgentTool) ~ Bool```\n\n\n\ncall: AiToolCall\n\ntool: AgentTool\n\nreturn: Bool"]
 				}
 			}
 		},
@@ -227,78 +868,6 @@
 				}
 			}
 		},
-		"API.Agent.AgentConversation": {
-			"description": "The conversation a backend turns into a request: an optional system prompt and the entries so far",
-			"functions": {
-				"AddAssistant": {
-					"descriptions": ["**Adds the model's reply, with its tool calls**\n\n```method : public : AddAssistant(reply:AgentReply, provider:String) ~ Nil```\n\n\n\nreply: AgentReply\n\nprovider: String\n\nreturn: Nil"]
-				},
-				"AddToolResult": {
-					"descriptions": ["**Adds the result of one tool call**\n\n```method : public : AddToolResult(call_id:String, tool_name:String, content:String, is_error:Bool) ~ Nil```\n\n\n\ncall_id: String\n\ntool_name: String\n\ncontent: String\n\nis_error: Bool\n\nreturn: Nil"]
-				},
-				"AddUser": {
-					"descriptions": ["**Adds a user message**\n\n```method : public : AddUser(text:String) ~ Nil```\n\n\n\ntext: String\n\nreturn: Nil"]
-				},
-				"Clear": {
-					"descriptions": ["**Forgets every entry; the system prompt stays**\n\n```method : public : Clear() ~ Nil```\n\n\n\nreturn: Nil"]
-				},
-				"GetEntries": {
-					"descriptions": ["**Gets the entries**\n\n```method : public : GetEntries() ~ Vector&lt;AgentEntry&gt;```\n\n\n\nreturn: Vector&lt;AgentEntry&gt;"]
-				},
-				"GetSystem": {
-					"descriptions": ["**Gets the system prompt**\n\n```method : public : GetSystem() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New()```\n\n"]
-				},
-				"SetSystem": {
-					"descriptions": ["**Sets the system prompt**\n\n```method : public : SetSystem(system:String) ~ Nil```\n\n\n\nsystem: String\n\nreturn: Nil"]
-				},
-				"Size": {
-					"descriptions": ["**Gets the number of entries**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
-				}
-			}
-		},
-		"API.Agent.AgentDeadlineAware": {
-			"description": "An optional extension for a ChatBackend: the loop tells it how long the next call may take, and a backend that can honor a total deadline returns promptly (a Nil reply with GetLastError set) when the time passes. A backend that does not implement it is simply never told.",
-			"functions": {
-				"SetDeadlineMs": {
-					"descriptions": ["**Sets the longest the next Chat may take**\n\n```method : public : virutal : SetDeadlineMs(millis:Int) ~ Nil```\n\n\n\nmillis: Int\n\nreturn: Nil"]
-				}
-			}
-		},
-		"API.Agent.AgentEntry": {
-			"description": "One item of a conversation: what the user said, what the model said (with its tool calls), or what a tool returned",
-			"functions": {
-				"GetCallId": {
-					"descriptions": ["**Gets the id of the call a tool entry answers**\n\n```method : public : GetCallId() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetProvider": {
-					"descriptions": ["**Gets the provider that made the raw payload**\n\n```method : public : GetProvider() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetRaw": {
-					"descriptions": ["**Gets the provider's own form of an assistant entry**\n\n```method : public : GetRaw() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetRole": {
-					"descriptions": ["**Gets the role**\n\n```method : public : GetRole() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetText": {
-					"descriptions": ["**Gets the text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetToolCalls": {
-					"descriptions": ["**Gets the tool calls of an assistant entry**\n\n```method : public : GetToolCalls() ~ Vector&lt;AgentToolCall&gt;```\n\n\n\nreturn: Vector&lt;AgentToolCall&gt;"]
-				},
-				"GetToolName": {
-					"descriptions": ["**Gets the name of the tool a tool entry answers**\n\n```method : public : GetToolName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"IsError": {
-					"descriptions": ["**Says whether a tool entry reports a failure**\n\n```method : public : IsError() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(role:String, text:String)```\n\n\n\nrole: String\n\ntext: String"]
-				}
-			}
-		},
 		"API.Agent.AgentEvent": {
 			"description": "One event of a run's trace: a sequence number, the milliseconds since the run began, a kind, the step it belongs to and the kind's own fields",
 			"functions": {
@@ -335,7 +904,7 @@
 			"description": "Receives the steps of a run as they happen, for a progress display or a log",
 			"functions": {
 				"OnReply": {
-					"descriptions": ["**Called after the model answers, before its tool calls run**\n\n```method : public : virutal : OnReply(step_index:Int, reply:AgentReply) ~ Nil```\n\n\n\nstep_index: Int\n\nreply: AgentReply\n\nreturn: Nil"]
+					"descriptions": ["**Called after the model answers, before its tool calls run**\n\n```method : public : virutal : OnReply(step_index:Int, reply:AiReply) ~ Nil```\n\n\n\nstep_index: Int\n\nreply: AiReply\n\nreturn: Nil"]
 				},
 				"OnToolResult": {
 					"descriptions": ["**Called after each tool call finishes, including calls that were refused or failed**\n\n```method : public : virutal : OnToolResult(step_index:Int, result:AgentToolResult) ~ Nil```\n\n\n\nstep_index: Int\n\nresult: AgentToolResult\n\nreturn: Nil"]
@@ -362,47 +931,6 @@
 				}
 			}
 		},
-		"API.Agent.AgentReply": {
-			"description": "What a model sent back: text, tool calls, and why it stopped",
-			"functions": {
-				"Ask": {
-					"descriptions": ["**A reply that asks for one tool call**\n\n```function : Ask(id:String, name:String, arguments:String) ~ AgentReply```\n\n\n\nid: String\n\nname: String\n\narguments: String\n\nreturn: AgentReply"]
-				},
-				"AskAll": {
-					"descriptions": ["**A reply that asks for several tool calls at once**\n\n```function : AskAll(calls:Vector&lt;AgentToolCall&gt;) ~ AgentReply```\n\n\n\ncalls: Vector&lt;AgentToolCall&gt;\n\nreturn: AgentReply"]
-				},
-				"GetInputTokens": {
-					"descriptions": ["**Gets the tokens read**\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetOutputTokens": {
-					"descriptions": ["**Gets the tokens written**\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetRaw": {
-					"descriptions": ["**Gets the provider's own form of the reply**\n\n```method : public : GetRaw() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetStopReason": {
-					"descriptions": ["**Gets the stop reason, in one vocabulary for every provider**\n\n```method : public : GetStopReason() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetText": {
-					"descriptions": ["**Gets the text**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetToolCalls": {
-					"descriptions": ["**Gets the tool calls**\n\n```method : public : GetToolCalls() ~ Vector&lt;AgentToolCall&gt;```\n\n\n\nreturn: Vector&lt;AgentToolCall&gt;"]
-				},
-				"HasToolCalls": {
-					"descriptions": ["**Says whether the model asked for tools**\n\n```method : public : HasToolCalls() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(text:String, calls:Vector&lt;AgentToolCall&gt;, stop:String, input_tokens:Int, output_tokens:Int)```\n\n\n\ntext: String\n\ncalls: Vector&lt;AgentToolCall&gt;\n\nstop: String\n\ninput_tokens: Int\n\noutput_tokens: Int"]
-				},
-				"Say": {
-					"descriptions": ["**A reply that is plain text**\n\n```function : Say(text:String) ~ AgentReply```\n\n\n\ntext: String\n\nreturn: AgentReply"]
-				},
-				"SetRaw": {
-					"descriptions": ["**The provider's own form of the reply, kept so a backend can send it back exactly (Gemini needs its thought signatures returned)**\n\n```method : public : SetRaw(raw:JsonElement) ~ Nil```\n\n\n\nraw: JsonElement\n\nreturn: Nil"]
-				}
-			}
-		},
 		"API.Agent.AgentResult": {
 			"description": "The outcome of Agent->Run: the final text, how the run ended, and every step",
 			"functions": {
@@ -419,7 +947,7 @@
 					"descriptions": ["**Gets the error of a run that did not finish**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetHttpRetries": {
-					"descriptions": ["**Counts the requests the run's model calls made again after a 429 or a 503, as the backend says (see ChatHttpRetries). They are not model calls: a budget's model call limit does not count them. Those of a bounded model call that was abandoned (its time limit, a cancel or the deadline) are not known and are not counted**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
+					"descriptions": ["**Counts the requests the run's model calls made again after a 429 or a 503, as the backend says (see AiReply->GetAttempts). They are not model calls: a budget's model call limit does not count them. Those of a bounded model call that was abandoned (its time limit, a cancel or the deadline) are not known and are not counted**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetInputTokens": {
 					"descriptions": ["**Counts the tokens the run read**\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
@@ -468,11 +996,26 @@
 		"API.Agent.AgentSchema": {
 			"description": "Checks arguments against the JSON Schema of a tool. It covers the parts tool schemas use: type (one name or a list), properties, required, additionalProperties set to false, enum, const, minimum, maximum, minLength, maxLength, minItems, maxItems, items, anyOf and oneOf. Other keywords, pattern and format among them, are not checked.",
 			"functions": {
+				"ArgumentObject": {
+					"descriptions": ["**Gets the arguments of a tool call that a provider sends as an object. One that always sends it, empty for a function with no parameters, has lost it when it is missing (Gemini's is optional)**\n\n```function : ArgumentObject(elem:JsonElement) ~ JsonElement```\n\n\n\nelem: JsonElement\n\nreturn: JsonElement"]
+				},
+				"Arguments": {
+					"descriptions": ["**Parses the text of tool call arguments**\n\n```function : Arguments(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement"]
+				},
+				"Array": {
+					"descriptions": ["**Makes an empty JSON array**\n\n```function : Array() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
 				"Check": {
 					"descriptions": ["**Checks a value against a schema**\n\n```function : Check(schema:JsonElement, value:JsonElement) ~ String```\n\n\n\nschema: JsonElement\n\nvalue: JsonElement\n\nreturn: String"]
 				},
+				"Child": {
+					"descriptions": ["**Gets a member of an object**\n\n```function : Child(json:JsonElement, name:String) ~ JsonElement```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: JsonElement"]
+				},
 				"Combined": {
 					"descriptions": ["**Checks anyOf and oneOf, either of which needs at least one option to fit**\n\n```function : Combined(schema:JsonElement, value:JsonElement, path:String) ~ String```\n\n\n\nschema: JsonElement\n\nvalue: JsonElement\n\npath: String\n\nreturn: String"]
+				},
+				"Copy": {
+					"descriptions": ["**Makes an independent copy of an element by writing and parsing it again**\n\n```function : Copy(elem:JsonElement) ~ JsonElement```\n\n\n\nelem: JsonElement\n\nreturn: JsonElement"]
 				},
 				"Describe": {
 					"descriptions": ["**Names the type of a value for a message**\n\n```function : Describe(value:JsonElement) ~ String```\n\n\n\nvalue: JsonElement\n\nreturn: String"]
@@ -483,11 +1026,53 @@
 				"Expected": {
 					"descriptions": ["**Names the expected type for a message**\n\n```function : Expected(kind:JsonElement) ~ String```\n\n\n\nkind: JsonElement\n\nreturn: String"]
 				},
+				"Hold": {
+					"descriptions": ["**Adds an id to the ids seen**\n\n```function : Hold(seen:Vector&lt;String&gt;, id:String) ~ Bool```\n\n\n\nseen: Vector&lt;String&gt;\n\nid: String\n\nreturn: Bool"]
+				},
+				"IntOf": {
+					"descriptions": ["**Gets a whole-number member of an object**\n\n```function : IntOf(json:JsonElement, name:String) ~ Int```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Int"]
+				},
+				"IsArray": {
+					"descriptions": ["**Tests for a JSON array**\n\n```function : IsArray(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsFunctionType": {
+					"descriptions": ["**Tests the type a tool call may give: the protocol has one kind a tool loop runs**\n\n```function : IsFunctionType(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsName": {
+					"descriptions": ["**Tests for a string that says something: what a tool call's id and name, and a reason for ending, must be**\n\n```function : IsName(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsObject": {
+					"descriptions": ["**Tests for a JSON object**\n\n```function : IsObject(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsString": {
+					"descriptions": ["**Tests for a JSON string**\n\n```function : IsString(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
+				"IsTextOrNone": {
+					"descriptions": ["**Tests that a member of a reply that holds text holds that or nothing**\n\n```function : IsTextOrNone(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
+				},
 				"IsType": {
 					"descriptions": ["**Tests a value against one JSON Schema type name. An unknown name accepts everything**\n\n```function : IsType(name:String, value:JsonElement) ~ Bool```\n\n\n\nname: String\n\nvalue: JsonElement\n\nreturn: Bool"]
 				},
 				"IsWhole": {
 					"descriptions": ["**Tests whether the text of a number is a whole number**\n\n```function : IsWhole(text:String) ~ Bool```\n\n\n\ntext: String\n\nreturn: Bool"]
+				},
+				"NoReply": {
+					"descriptions": ["**Says whether a model call gave the loop nothing to go on with: it failed. An answer the provider withheld (a REFUSED failure whose stop reason is \"filtered\") is a reply all the same: the loop ends the run on it, with its text, and does not ask again.**\n\n```function : NoReply(reply:AiReply) ~ Bool```\n\n\n\nreply: AiReply\n\nreturn: Bool"]
+				},
+				"Object": {
+					"descriptions": ["**Makes an empty JSON object**\n\n```function : Object() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
+				},
+				"RoleText": {
+					"descriptions": ["**Makes a chat message**\n\n```function : RoleText(role:String, content:String) ~ JsonElement```\n\n\n\nrole: String\n\ncontent: String\n\nreturn: JsonElement"]
+				},
+				"Same": {
+					"descriptions": ["**Tests two strings for equality, where Nil equals nothing**\n\n```function : Same(a:String, b:String) ~ Bool```\n\n\n\na: String\n\nb: String\n\nreturn: Bool"]
+				},
+				"SharesId": {
+					"descriptions": ["**Tests whether two calls of a reply have one id: their results could not be told apart, and one call would run twice**\n\n```function : SharesId(calls:Vector&lt;AiToolCall&gt;) ~ Bool```\n\n\n\ncalls: Vector&lt;AiToolCall&gt;\n\nreturn: Bool"]
+				},
+				"Text": {
+					"descriptions": ["**Gets the text of an element**\n\n```function : Text(elem:JsonElement) ~ String```\n\n\n\nelem: JsonElement\n\nreturn: String", "**Gets the text of a member of an object**\n\n```function : Text(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
 				},
 				"TypeMatches": {
 					"descriptions": ["**Tests a value against a type keyword**\n\n```function : TypeMatches(kind:JsonElement, value:JsonElement) ~ Bool```\n\n\n\nkind: JsonElement\n\nvalue: JsonElement\n\nreturn: Bool"]
@@ -522,7 +1107,7 @@
 					"descriptions": ["**Makes a scope for a worker thread or actor whose runs are also charged to this one**\n\n```method : public : Child() ~ AgentScope```\n\n\n\nreturn: AgentScope"]
 				},
 				"Complete": {
-					"descriptions": ["**Stores what the worker produced and wakes a waiter. Nothing is stored when the slot was abandoned, but the waiter is still signalled**\n\n```method : public : Complete(text:String, failure:String, reply:AgentReply) ~ Nil```\n\n\n\ntext: String\n\nfailure: String\n\nreply: AgentReply\n\nreturn: Nil"]
+					"descriptions": ["**Stores what the worker produced and wakes a waiter. Nothing is stored when the slot was abandoned, but the waiter is still signalled**\n\n```method : public : Complete(text:String, failure:String, reply:AiReply) ~ Nil```\n\n\n\ntext: String\n\nfailure: String\n\nreply: AiReply\n\nreturn: Nil"]
 				},
 				"Current": {
 					"descriptions": ["**Gets the scope the calling thread is inside**\n\n```function : Current() ~ AgentScope```\n\n\n\nreturn: AgentScope"]
@@ -531,7 +1116,7 @@
 					"descriptions": ["**The point on the steady clock at which this much time has passed on this clock, as Ms() counts it: the one deadline of a run, which the loop's checks and its token both use**\n\n```method : public : DeadlineAt(millis:Int) ~ Int```\n\n\n\nmillis: Int\n\nreturn: Int"]
 				},
 				"ForModel": {
-					"descriptions": ["**Sets the worker up to make a model call**\n\n```method : public : ForModel(backend:ChatBackend, conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentWorker```\n\n\n\nbackend: ChatBackend\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentWorker"]
+					"descriptions": ["**Sets the worker up to make a model call**\n\n```method : public : ForModel(backend:AiModel, conversation:AiConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentWorker```\n\n\n\nbackend: AiModel\n\nconversation: AiConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentWorker"]
 				},
 				"ForTool": {
 					"descriptions": ["**Sets the worker up to run a tool call**\n\n```method : public : ForTool(tool:AgentTool, arguments:JsonElement, cancel:AgentCancel) ~ AgentWorker```\n\n\n\ntool: AgentTool\n\narguments: JsonElement\n\ncancel: AgentCancel\n\nreturn: AgentWorker"]
@@ -546,7 +1131,7 @@
 					"descriptions": ["**Gets why the first run that did not complete stopped**\n\n```method : public : GetHalt() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetReply": {
-					"descriptions": ["**Gets the model reply**\n\n```method : public : GetReply() ~ AgentReply```\n\n\n\nreturn: AgentReply"]
+					"descriptions": ["**Gets the model reply**\n\n```method : public : GetReply() ~ AiReply```\n\n\n\nreturn: AiReply"]
 				},
 				"GetRuns": {
 					"descriptions": ["**Gets the runs made so far**\n\n```method : public : GetRuns() ~ Int```\n\n\n\nreturn: Int"]
@@ -614,18 +1199,18 @@
 					"descriptions": ["**Gets the step number**\n\n```method : public : GetIndex() ~ Int```\n\n\n\nreturn: Int"]
 				},
 				"GetReply": {
-					"descriptions": ["**Gets the model's reply**\n\n```method : public : GetReply() ~ AgentReply```\n\n\n\nreturn: AgentReply"]
+					"descriptions": ["**Gets the model's reply**\n\n```method : public : GetReply() ~ AiReply```\n\n\n\nreturn: AiReply"]
 				},
 				"GetResults": {
 					"descriptions": ["**Gets the tool results of this step**\n\n```method : public : GetResults() ~ Vector&lt;AgentToolResult&gt;```\n\n\n\nreturn: Vector&lt;AgentToolResult&gt;"]
 				},
 				"New": {
-					"descriptions": ["**Constructor**\n\n```New(index:Int, reply:AgentReply)```\n\n\n\nindex: Int\n\nreply: AgentReply"]
+					"descriptions": ["**Constructor**\n\n```New(index:Int, reply:AiReply)```\n\n\n\nindex: Int\n\nreply: AiReply"]
 				}
 			}
 		},
 		"API.Agent.AgentTape": {
-			"description": "A recording of what reaches an agent from outside: each model reply, each tool result and each value the program asks it to keep. Give a new tape to Agent->SetTape and run: the tape records. Save it, and later Load it (or call Rewind() on the one just recorded) and give it to an agent again: the run is replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the run comes out the same, with no network, no cost and no side effects.\n\nBefore each recorded answer is used, the replay checks that the agent asks for the same thing: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it does not, the run ends with the stop reason \"replay_mismatch\" and GetMismatch() says where. The model's name and settings are compared too, as the backend gives them (see ChatSettings and SetCheckSettings).\n\nOnly what goes through the tape repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). Keys and key-shaped text are taken out before they are recorded (see Redactor), and each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the tape keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the tape can try candidates for a short or guessable key against them. A tape also holds prompts and tool results. Keep the file as private as those; Save() makes it readable by its owner alone. A replay takes a cancel and a deadline from the tape, not from the clock. A tape serves one agent at a time, and two tapes share nothing.\n\nA saved tape ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which.",
+			"description": "A recording of what reaches an agent from outside: each model reply, each tool result and each value the program asks it to keep. Give a new tape to Agent->SetTape and run: the tape records. Save it, and later Load it (or call Rewind() on the one just recorded) and give it to an agent again: the run is replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the run comes out the same, with no network, no cost and no side effects.\n\nBefore each recorded answer is used, the replay checks that the agent asks for the same thing: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it does not, the run ends with the stop reason \"replay_mismatch\" and GetMismatch() says where. The model's name and settings are compared too, as the backend gives them (see AiModel->GetSettings and SetCheckSettings).\n\nOnly what goes through the tape repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). Keys and key-shaped text are taken out before they are recorded (see Redactor), and each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the tape keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the tape can try candidates for a short or guessable key against them. A tape also holds prompts and tool results. Keep the file as private as those; Save() makes it readable by its owner alone. A replay takes a cancel and a deadline from the tape, not from the clock. A tape serves one agent at a time, and two tapes share nothing.\n\nA saved tape ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which.",
 			"functions": {
 				"GetMismatch": {
 					"descriptions": ["**Says where a replay stopped agreeing with the recording**\n\n```method : public : GetMismatch() ~ String```\n\n\n\nreturn: String"]
@@ -670,7 +1255,7 @@
 					"descriptions": ["**Writes the tape to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. Save deletes nothing: when the finished file cannot take the place of the one named, it is left beside it, holding the tape, and GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a tape is not saved there, and there is no setting that saves it anyway**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
 				},
 				"SetCheckSettings": {
-					"descriptions": ["**Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the backend's GetSettings() gives them (see ChatSettings). A tape recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a tape that is to be replayed with another model or a stand-in backend**\n\n```method : public : SetCheckSettings(check:Bool) ~ AgentTape```\n\n\n\ncheck: Bool\n\nreturn: AgentTape"]
+					"descriptions": ["**Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the backend's GetSettings() gives them (see AiModel->GetSettings). A tape recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a tape that is to be replayed with another model or a stand-in backend**\n\n```method : public : SetCheckSettings(check:Bool) ~ AgentTape```\n\n\n\ncheck: Bool\n\nreturn: AgentTape"]
 				},
 				"Size": {
 					"descriptions": ["**The number of recorded events: model calls, tool calls, kept values and run ends**\n\n```method : public : Size() ~ Int```\n\n\n\nreturn: Int"]
@@ -683,17 +1268,8 @@
 		"API.Agent.AgentTool": {
 			"description": "A function the model may call: its name, a description the model reads, a JSON Schema for the arguments, and the handler.",
 			"functions": {
-				"GetDescription": {
-					"descriptions": ["**Gets the description**\n\n```method : public : GetDescription() ~ String```\n\n\n\nreturn: String"]
-				},
 				"GetMode": {
 					"descriptions": ["**Gets the tool's own mode**\n\n```method : public : GetMode() ~ AgentTool-&gt;Mode```\n\n\n\nreturn: AgentTool-&gt;Mode"]
-				},
-				"GetName": {
-					"descriptions": ["**Gets the name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetSchema": {
-					"descriptions": ["**Gets the argument schema**\n\n```method : public : GetSchema() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"GetTimeout": {
 					"descriptions": ["**Gets the tool's time limit**\n\n```method : public : GetTimeout() ~ Int```\n\n\n\nreturn: Int"]
@@ -702,7 +1278,7 @@
 					"descriptions": ["**Says whether SetMode was called**\n\n```method : public : HasMode() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"Init": {
-					"descriptions": ["**Sets the fields both constructors share, and the defaults: an empty object schema when the schema is Nil, not dangerous, no time limit of its own, in-thread mode**\n\n```method : private : Init(name:String, description:String, schema:JsonElement) ~ Nil```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement\n\nreturn: Nil"]
+					"descriptions": ["**Sets the defaults the constructors share: not dangerous, no time limit of its own, in-thread mode. The name, the description and the schema (an empty object schema when it is Nil) are AiToolSpec's**\n\n```method : private : Init() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"Invoke": {
 					"descriptions": ["**Runs the handler; errors it raises are not caught here (Agent does that)**\n\n```method : public : Invoke(arguments:JsonElement) ~ String```\n\n\n\narguments: JsonElement\n\nreturn: String"]
@@ -725,6 +1301,9 @@
 				"New": {
 					"descriptions": ["**Constructor for a handler that takes the run's cancellation token**\n\n```New(name:String, description:String, schema:JsonElement, handler:AgentCancelableHandler)```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement\n\nhandler: AgentCancelableHandler", "**Constructor for a handler object**\n\n```New(name:String, description:String, schema:JsonElement, handler:AgentToolHandler)```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement\n\nhandler: AgentToolHandler", "**Constructor for a function that returns text**\n\n```New(name:String, description:String, schema:JsonElement, func:Func2Ref&lt;JsonElement,String&gt;)```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement\n\nfunc: Func2Ref&lt;JsonElement,String&gt;", "**Constructor for a function that returns JSON; the result is sent to the model as JSON text**\n\n```New(name:String, description:String, schema:JsonElement, func:Func2Ref&lt;JsonElement,JsonElement&gt;)```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement\n\nfunc: Func2Ref&lt;JsonElement,JsonElement&gt;"]
 				},
+				"Request": {
+					"descriptions": ["**Makes the request a model is sent for a conversation and a list of tools. A vector of AgentTool is not a vector of AiToolSpec, so the tools are added one at a time.**\n\n```function : Request(conversation:AiConversation, tools:Vector&lt;AgentTool&gt;) ~ AiRequest```\n\n\n\nconversation: AiConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AiRequest"]
+				},
 				"SetDangerous": {
 					"descriptions": ["**Marks the tool as dangerous: every call needs the agent's approver to say yes, and with no approver the call is refused**\n\n```method : public : SetDangerous(dangerous:Bool) ~ AgentTool```\n\n\n\ndangerous: Bool\n\nreturn: AgentTool"]
 				},
@@ -739,29 +1318,6 @@
 				},
 				"SetTimeout": {
 					"descriptions": ["**Sets the longest the tool may take, in milliseconds. In IN_THREAD mode a running handler cannot be interrupted: a call that takes longer is reported to the model as a timeout and its result is discarded. In BOUNDED_THREAD mode the loop stops waiting at the limit.**\n\n```method : public : SetTimeout(timeout_ms:Int) ~ AgentTool```\n\n\n\ntimeout_ms: Int\n\nreturn: AgentTool"]
-				}
-			}
-		},
-		"API.Agent.AgentToolCall": {
-			"description": "A tool call the model made",
-			"functions": {
-				"GetArgument": {
-					"descriptions": ["**Gets one argument as text**\n\n```method : public : GetArgument(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
-				},
-				"GetArguments": {
-					"descriptions": ["**Gets the arguments**\n\n```method : public : GetArguments() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetId": {
-					"descriptions": ["**Gets the call id**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetName": {
-					"descriptions": ["**Gets the tool name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(id:String, name:String, arguments:JsonElement)```\n\n\n\nid: String\n\nname: String\n\narguments: JsonElement"]
-				},
-				"ToString": {
-					"descriptions": ["**Describes the call, for a log**\n\n```method : public : ToString() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
@@ -892,396 +1448,6 @@
 			"functions": {
 				"OnEvent": {
 					"descriptions": ["**Called for each event, in order, on the thread that runs the loop**\n\n```method : public : virutal : OnEvent(event:AgentEvent) ~ Nil```\n\n\n\nevent: AgentEvent\n\nreturn: Nil"]
-				}
-			}
-		},
-		"API.Agent.AnthropicBackend": {
-			"description": "The Anthropic Messages API. The conversation becomes messages with content blocks: a model's tool calls are tool_use blocks, and the results of one reply's calls go back together in one user message as tool_result blocks that name the call's id. The key is the argument, else ANTHROPIC_API_KEY, else the first line of anthropic_api_key.dat in the working directory.",
-			"functions": {
-				"Assistant": {
-					"descriptions": ["**Builds an assistant message of text and tool_use blocks**\n\n```method : private : Assistant(entry:AgentEntry) ~ JsonElement```\n\n\n\nentry: AgentEntry\n\nreturn: JsonElement"]
-				},
-				"BuildRequest": {
-					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildRequest(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: JsonElement"]
-				},
-				"Chat": {
-					"descriptions": ["**Sends the conversation and reads the answer. The last error is set when there is no reply**\n\n```method : public : Chat(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentReply```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentReply"]
-				},
-				"GetHttpRetries": {
-					"descriptions": ["**Gets how often the last Chat sent its request again after a 429 or a 503**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetLastError": {
-					"descriptions": ["**Gets why the last call returned no reply**\n\n```method : public : GetLastError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetName": {
-					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetSettings": {
-					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
-				},
-				"Messages": {
-					"descriptions": ["**Builds the messages array; the results of one reply's calls share one user message**\n\n```method : private : Messages(conversation:AgentConversation) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\nreturn: JsonElement"]
-				},
-				"New": {
-					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
-				},
-				"ParseBody": {
-					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AgentReply```\n\n\n\nbody: String\n\nreturn: AgentReply"]
-				},
-				"ResultBlock": {
-					"descriptions": ["**Builds the tool_result block for one call**\n\n```method : private : ResultBlock(entry:AgentEntry) ~ JsonElement```\n\n\n\nentry: AgentEntry\n\nreturn: JsonElement"]
-				},
-				"SetBaseUrl": {
-					"descriptions": ["**Sets the API base URL, for a gateway or proxy**\n\n```method : public : SetBaseUrl(base_url:String) ~ AnthropicBackend```\n\n\n\nbase_url: String\n\nreturn: AnthropicBackend"]
-				},
-				"SetCertificate": {
-					"descriptions": ["**Pins the certificate a gateway or test server presents**\n\n```method : public : SetCertificate(pem:String) ~ AnthropicBackend```\n\n\n\npem: String\n\nreturn: AnthropicBackend"]
-				},
-				"SetMaxTokens": {
-					"descriptions": ["**Sets the most tokens a reply may use (default 4096)**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ AnthropicBackend```\n\n\n\nmax_tokens: Int\n\nreturn: AnthropicBackend"]
-				},
-				"SetTemperature": {
-					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ AnthropicBackend```\n\n\n\ntemperature: Float\n\nreturn: AnthropicBackend"]
-				}
-			}
-		},
-		"API.Agent.ChatBackend": {
-			"description": "One model, behind the one method the loop needs. A backend turns the neutral conversation and tool list into its provider's request, sends it and turns the response back into an AgentReply.",
-			"functions": {
-				"Chat": {
-					"descriptions": ["**Sends the conversation and returns the model's next reply**\n\n```method : public : virutal : Chat(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentReply```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentReply"]
-				},
-				"GetLastError": {
-					"descriptions": ["**Says why the last Chat returned Nil**\n\n```method : public : virutal : GetLastError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetName": {
-					"descriptions": ["**Names the provider**\n\n```method : public : virutal : GetName() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Agent.ChatHttpRetries": {
-			"description": "A backend that sends a request again when the server answers 429 or 503, and can say how often it did. The loop adds what it says to the run (AgentResult->GetHttpRetries), the trace and the tape. The backends of this library that send requests implement it.",
-			"functions": {
-				"GetHttpRetries": {
-					"descriptions": ["**Counts the retries of the last Chat made on the calling thread: the requests made after the first. A backend can be shared, and another thread's call does not change what this one reads**\n\n```method : public : virutal : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
-				}
-			}
-		},
-		"API.Agent.ChatSettings": {
-			"description": "A backend that can say which model it asks and with what settings. A tape records what it says with each model call, and a replay stops with \"replay_mismatch\" when it says something else: see AgentTape->SetCheckSettings. The backends of this library implement it; for one that does not, the tape records the provider's name alone.",
-			"functions": {
-				"GetSettings": {
-					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : virutal : GetSettings() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Agent.GeminiBackend": {
-			"description": "The Google Gemini API (generateContent). Tool calls are functionCall parts and results go back as functionResponse parts in one user turn. A tool schema is trimmed to the keywords Gemini's Schema knows (for one, additionalProperties is dropped) and a tool with no arguments is sent without parameters. The model's own parts are kept and sent back unchanged, which Gemini needs for its thought signatures. The key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory.",
-			"functions": {
-				"Allowed": {
-					"descriptions": ["**Tests whether Gemini's Schema keeps a keyword**\n\n```function : Allowed(name:String) ~ Bool```\n\n\n\nname: String\n\nreturn: Bool"]
-				},
-				"Assistant": {
-					"descriptions": ["**Builds a model turn. Parts kept from a Gemini reply are sent back unchanged, else text and function calls are rebuilt**\n\n```method : private : Assistant(entry:AgentEntry) ~ JsonElement```\n\n\n\nentry: AgentEntry\n\nreturn: JsonElement"]
-				},
-				"BuildRequest": {
-					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildRequest(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: JsonElement"]
-				},
-				"Chat": {
-					"descriptions": ["**Sends the conversation and reads the answer. The last error is set when there is no reply**\n\n```method : public : Chat(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentReply```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentReply"]
-				},
-				"Clean": {
-					"descriptions": ["**Trims a schema to the keywords Gemini accepts, descending into properties, items and anyOf. A oneOf becomes anyOf, a const becomes a one-value enum and unknown keywords such as additionalProperties are dropped**\n\n```function : Clean(schema:JsonElement) ~ JsonElement```\n\n\n\nschema: JsonElement\n\nreturn: JsonElement"]
-				},
-				"CleanType": {
-					"descriptions": ["**Copies a type keyword into a trimmed schema**\n\n```function : CleanType(clean:JsonElement, value:JsonElement) ~ Nil```\n\n\n\nclean: JsonElement\n\nvalue: JsonElement\n\nreturn: Nil"]
-				},
-				"Contents": {
-					"descriptions": ["**Builds the contents array; the results of one reply's calls share one user turn**\n\n```method : private : Contents(conversation:AgentConversation) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\nreturn: JsonElement"]
-				},
-				"GetHttpRetries": {
-					"descriptions": ["**Gets how often the last Chat sent its request again after a 429 or a 503**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetLastError": {
-					"descriptions": ["**Gets why the last call returned no reply**\n\n```method : public : GetLastError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetName": {
-					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetSettings": {
-					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
-				},
-				"HasProperties": {
-					"descriptions": ["**Tests whether a schema declares any properties**\n\n```method : private : HasProperties(schema:JsonElement) ~ Bool```\n\n\n\nschema: JsonElement\n\nreturn: Bool"]
-				},
-				"New": {
-					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
-				},
-				"ParseBody": {
-					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AgentReply```\n\n\n\nbody: String\n\nreturn: AgentReply"]
-				},
-				"ResponsePart": {
-					"descriptions": ["**Builds the functionResponse part for one result, as an error or a result; an id made up by this library is left out**\n\n```method : private : ResponsePart(entry:AgentEntry, asked:AgentEntry) ~ JsonElement```\n\n\n\nentry: AgentEntry\n\nasked: AgentEntry\n\nreturn: JsonElement"]
-				},
-				"SetBaseUrl": {
-					"descriptions": ["**Sets the API base URL, for a gateway or proxy**\n\n```method : public : SetBaseUrl(base_url:String) ~ GeminiBackend```\n\n\n\nbase_url: String\n\nreturn: GeminiBackend"]
-				},
-				"SetCertificate": {
-					"descriptions": ["**Pins the certificate a gateway or test server presents**\n\n```method : public : SetCertificate(pem:String) ~ GeminiBackend```\n\n\n\npem: String\n\nreturn: GeminiBackend"]
-				},
-				"SetMaxTokens": {
-					"descriptions": ["**Sets the most tokens a reply may use; unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ GeminiBackend```\n\n\n\nmax_tokens: Int\n\nreturn: GeminiBackend"]
-				},
-				"SetTemperature": {
-					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ GeminiBackend```\n\n\n\ntemperature: Float\n\nreturn: GeminiBackend"]
-				},
-				"TextPart": {
-					"descriptions": ["**Makes a parts list holding one text part**\n\n```method : private : TextPart(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement"]
-				},
-				"Turn": {
-					"descriptions": ["**Makes a turn**\n\n```method : private : Turn(role:String, parts:JsonElement) ~ JsonElement```\n\n\n\nrole: String\n\nparts: JsonElement\n\nreturn: JsonElement"]
-				}
-			}
-		},
-		"API.Agent.OllamaBackend": {
-			"description": "A local Ollama server (POST /api/chat over plain HTTP, default http://localhost:11434). Ollama gives tool calls no ids, so one is made up for each and a result goes back as a tool message that names the tool. The model must support tools.",
-			"functions": {
-				"Assistant": {
-					"descriptions": ["**Builds an assistant message, with the tool calls as functions whose arguments are objects**\n\n```method : private : Assistant(entry:AgentEntry) ~ JsonElement```\n\n\n\nentry: AgentEntry\n\nreturn: JsonElement"]
-				},
-				"BuildRequest": {
-					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildRequest(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: JsonElement"]
-				},
-				"Chat": {
-					"descriptions": ["**Sends the conversation and reads the answer. The last error is set when there is no reply**\n\n```method : public : Chat(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentReply```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentReply"]
-				},
-				"GetHttpRetries": {
-					"descriptions": ["**Gets how often the last Chat sent its request again after a 429 or a 503**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetLastError": {
-					"descriptions": ["**Gets why the last call returned no reply**\n\n```method : public : GetLastError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetName": {
-					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetSettings": {
-					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
-				},
-				"Messages": {
-					"descriptions": ["**Builds the messages array, with the system prompt first and one tool message per result that names its tool**\n\n```method : private : Messages(conversation:AgentConversation) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\nreturn: JsonElement"]
-				},
-				"New": {
-					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String)```\n\n\n\nmodel: String"]
-				},
-				"ParseBody": {
-					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AgentReply```\n\n\n\nbody: String\n\nreturn: AgentReply"]
-				},
-				"SetHost": {
-					"descriptions": ["**Sets the server address**\n\n```method : public : SetHost(host:String) ~ OllamaBackend```\n\n\n\nhost: String\n\nreturn: OllamaBackend"]
-				},
-				"SetMaxTokens": {
-					"descriptions": ["**Sets the most tokens a reply may use (num_predict); unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ OllamaBackend```\n\n\n\nmax_tokens: Int\n\nreturn: OllamaBackend"]
-				},
-				"SetTemperature": {
-					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ OllamaBackend```\n\n\n\ntemperature: Float\n\nreturn: OllamaBackend"]
-				}
-			}
-		},
-		"API.Agent.OpenAIBackend": {
-			"description": "The OpenAI Chat Completions API (POST /chat/completions), which many compatible servers also speak: set the base URL to use one. Tools are function tools; a model's calls arrive with string arguments that are parsed here, and each result goes back as a tool message that carries the call's id. The key is the argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory.",
-			"functions": {
-				"Assistant": {
-					"descriptions": ["**Builds an assistant message, with the tool calls as function calls whose arguments are JSON text**\n\n```method : private : Assistant(entry:AgentEntry) ~ JsonElement```\n\n\n\nentry: AgentEntry\n\nreturn: JsonElement"]
-				},
-				"BuildRequest": {
-					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server**\n\n```method : public : BuildRequest(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: JsonElement"]
-				},
-				"Chat": {
-					"descriptions": ["**Sends the conversation and reads the answer. The last error is set when there is no reply**\n\n```method : public : Chat(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentReply```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentReply"]
-				},
-				"GetHttpRetries": {
-					"descriptions": ["**Gets how often the last Chat sent its request again after a 429 or a 503**\n\n```method : public : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetLastError": {
-					"descriptions": ["**Gets why the last call returned no reply**\n\n```method : public : GetLastError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetName": {
-					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetSettings": {
-					"descriptions": ["**Says what a request is made with besides the conversation and the tools**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
-				},
-				"Messages": {
-					"descriptions": ["**Builds the messages array, with the system prompt first and one tool message per result**\n\n```method : private : Messages(conversation:AgentConversation) ~ JsonElement```\n\n\n\nconversation: AgentConversation\n\nreturn: JsonElement"]
-				},
-				"New": {
-					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
-				},
-				"ParseBody": {
-					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AgentReply```\n\n\n\nbody: String\n\nreturn: AgentReply"]
-				},
-				"SetBaseUrl": {
-					"descriptions": ["**Sets the API base URL, for a compatible server or gateway**\n\n```method : public : SetBaseUrl(base_url:String) ~ OpenAIBackend```\n\n\n\nbase_url: String\n\nreturn: OpenAIBackend"]
-				},
-				"SetCertificate": {
-					"descriptions": ["**Pins the certificate a gateway or test server presents**\n\n```method : public : SetCertificate(pem:String) ~ OpenAIBackend```\n\n\n\npem: String\n\nreturn: OpenAIBackend"]
-				},
-				"SetMaxTokens": {
-					"descriptions": ["**Sets the most tokens a reply may use (sent as max_completion_tokens); unset by default**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ OpenAIBackend```\n\n\n\nmax_tokens: Int\n\nreturn: OpenAIBackend"]
-				},
-				"SetReasoningEffort": {
-					"descriptions": ["**Sets the reasoning effort sent with each request. Current OpenAI models refuse function tools on this endpoint unless it is \"none\"; older models and compatible servers reject the field, so it is unset by default**\n\n```method : public : SetReasoningEffort(effort:String) ~ OpenAIBackend```\n\n\n\neffort: String\n\nreturn: OpenAIBackend"]
-				},
-				"SetTemperature": {
-					"descriptions": ["**Sets the sampling temperature; unset by default because some models only accept their own**\n\n```method : public : SetTemperature(temperature:Float) ~ OpenAIBackend```\n\n\n\ntemperature: Float\n\nreturn: OpenAIBackend"]
-				}
-			}
-		},
-		"API.Agent.Redactor": {
-			"description": "Removes API keys from text before it is logged, shown or kept in an error. Keys are found by value (every key a backend has used is registered, see Add for what is found of one) and by shape: sk-..., AIza..., the token after Bearer, and the whole value of a header line named Authorization, Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key or Api-Key, whatever its scheme. A tape (AgentTape) also takes out the whole value of a JSON member whose name says it holds a credential. Add and Scrub may be called from any thread: the list of keys is never changed in place (Add puts a new list in its place under a lock), so Scrub always reads a complete one. The lock is made on first use; call `Redactor->Init()` (or `AgentScope->Init()`) once at start up when the very first keys may be registered by several threads at the same moment.",
-			"functions": {
-				"Add": {
-					"descriptions": ["**Registers a secret so it is masked wherever it appears**\n\n```function : Add(secret:String) ~ Nil```\n\n\n\nsecret: String\n\nreturn: Nil"]
-				},
-				"ArgumentObject": {
-					"descriptions": ["**Gets the arguments of a tool call that a provider sends as an object. One that always sends it, empty for a function with no parameters, has lost it when it is missing (Gemini's is optional)**\n\n```function : ArgumentObject(elem:JsonElement) ~ JsonElement```\n\n\n\nelem: JsonElement\n\nreturn: JsonElement"]
-				},
-				"Arguments": {
-					"descriptions": ["**Parses the text of tool call arguments**\n\n```function : Arguments(text:String) ~ JsonElement```\n\n\n\ntext: String\n\nreturn: JsonElement"]
-				},
-				"Array": {
-					"descriptions": ["**Makes an empty JSON array**\n\n```function : Array() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"Child": {
-					"descriptions": ["**Gets a member of an object**\n\n```function : Child(json:JsonElement, name:String) ~ JsonElement```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: JsonElement"]
-				},
-				"Copy": {
-					"descriptions": ["**Makes an independent copy of an element by writing and parsing it again**\n\n```function : Copy(elem:JsonElement) ~ JsonElement```\n\n\n\nelem: JsonElement\n\nreturn: JsonElement"]
-				},
-				"Hold": {
-					"descriptions": ["**Adds an id to the ids seen**\n\n```function : Hold(seen:Vector&lt;String&gt;, id:String) ~ Bool```\n\n\n\nseen: Vector&lt;String&gt;\n\nid: String\n\nreturn: Bool"]
-				},
-				"Init": {
-					"descriptions": ["**Creates the lock now; call once at start up when threads may register their first keys together**\n\n```function : Init() ~ Nil```\n\n\n\nreturn: Nil"]
-				},
-				"IntOf": {
-					"descriptions": ["**Gets a whole-number member of an object**\n\n```function : IntOf(json:JsonElement, name:String) ~ Int```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: Int"]
-				},
-				"IsArray": {
-					"descriptions": ["**Tests for a JSON array**\n\n```function : IsArray(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
-				},
-				"IsFunctionType": {
-					"descriptions": ["**Tests the type a tool call may give: the protocol has one kind a tool loop runs**\n\n```function : IsFunctionType(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
-				},
-				"IsName": {
-					"descriptions": ["**Tests for a string that says something: what a tool call's id and name, and a reason for ending, must be**\n\n```function : IsName(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
-				},
-				"IsObject": {
-					"descriptions": ["**Tests for a JSON object**\n\n```function : IsObject(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
-				},
-				"IsString": {
-					"descriptions": ["**Tests for a JSON string**\n\n```function : IsString(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
-				},
-				"IsTextOrNone": {
-					"descriptions": ["**Tests that a member of a reply that holds text holds that or nothing**\n\n```function : IsTextOrNone(elem:JsonElement) ~ Bool```\n\n\n\nelem: JsonElement\n\nreturn: Bool"]
-				},
-				"KeyChar": {
-					"descriptions": ["**Tests whether a character can be part of a key**\n\n```function : KeyChar(c:Char) ~ Bool```\n\n\n\nc: Char\n\nreturn: Bool"]
-				},
-				"Object": {
-					"descriptions": ["**Makes an empty JSON object**\n\n```function : Object() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"RoleText": {
-					"descriptions": ["**Makes a chat message**\n\n```function : RoleText(role:String, content:String) ~ JsonElement```\n\n\n\nrole: String\n\ncontent: String\n\nreturn: JsonElement"]
-				},
-				"Same": {
-					"descriptions": ["**Tests two strings for equality, where Nil equals nothing**\n\n```function : Same(a:String, b:String) ~ Bool```\n\n\n\na: String\n\nb: String\n\nreturn: Bool"]
-				},
-				"Scrub": {
-					"descriptions": ["**Masks keys in a text**\n\n```function : Scrub(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
-				},
-				"ScrubPrefix": {
-					"descriptions": ["**Replaces a prefix and the token characters after it with [REDACTED] when the token is long enough to be a key and the prefix starts a word**\n\n```function : ScrubPrefix(text:String, prefix:String, min_size:Int) ~ String```\n\n\n\ntext: String\n\nprefix: String\n\nmin_size: Int\n\nreturn: String"]
-				},
-				"SharesId": {
-					"descriptions": ["**Tests whether two calls of a reply have one id: their results could not be told apart, and one call would run twice**\n\n```function : SharesId(calls:Vector&lt;AgentToolCall&gt;) ~ Bool```\n\n\n\ncalls: Vector&lt;AgentToolCall&gt;\n\nreturn: Bool"]
-				},
-				"Size": {
-					"descriptions": ["**Gets how many keys are registered**\n\n```function : Size() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"Text": {
-					"descriptions": ["**Gets the text of an element**\n\n```function : Text(elem:JsonElement) ~ String```\n\n\n\nelem: JsonElement\n\nreturn: String", "**Gets the text of a member of an object**\n\n```function : Text(json:JsonElement, name:String) ~ String```\n\n\n\njson: JsonElement\n\nname: String\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Agent.ScriptedBackend": {
-			"description": "A fake model that replays a script: each Chat call returns the next reply in the list. It is for testing tools and the loop without a network or a key, and it is what the offline demo runs on. It remembers what it was shown, so a test can check the conversation the loop built.",
-			"functions": {
-				"Add": {
-					"descriptions": ["**Adds a reply to the end of the script**\n\n```method : public : Add(reply:AgentReply) ~ ScriptedBackend```\n\n\n\nreply: AgentReply\n\nreturn: ScriptedBackend"]
-				},
-				"Body": {
-					"descriptions": ["**Reads a response body as a JSON object**\n\n```function : Body(text:String) ~ AgentOutcome```\n\n\n\ntext: String\n\nreturn: AgentOutcome"]
-				},
-				"Chat": {
-					"descriptions": ["**Records the conversation and the offered tools, waits out the delay, and returns the next scripted reply**\n\n```method : public : Chat(conversation:AgentConversation, tools:Vector&lt;AgentTool&gt;) ~ AgentReply```\n\n\n\nconversation: AgentConversation\n\ntools: Vector&lt;AgentTool&gt;\n\nreturn: AgentReply"]
-				},
-				"ErrorText": {
-					"descriptions": ["**Reads the message out of an error body**\n\n```function : ErrorText(json:JsonElement) ~ String```\n\n\n\njson: JsonElement\n\nreturn: String"]
-				},
-				"Find": {
-					"descriptions": ["**Finds an API key and registers it for redaction**\n\n```function : Find(explicit:String, env_one:String, env_two:String, file:String) ~ String```\n\n\n\nexplicit: String\n\nenv_one: String\n\nenv_two: String\n\nfile: String\n\nreturn: String"]
-				},
-				"FromEnvironment": {
-					"descriptions": ["**Reads an environment variable**\n\n```function : FromEnvironment(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
-				},
-				"GetAskedCount": {
-					"descriptions": ["**Gets how many times the model was asked, including calls that ran out of time or script**\n\n```method : public : GetAskedCount() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetCallCount": {
-					"descriptions": ["**Gets how many replies the model has given**\n\n```method : public : GetCallCount() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetError": {
-					"descriptions": ["**Gets the error**\n\n```method : public : GetError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetJson": {
-					"descriptions": ["**Gets the body**\n\n```method : public : GetJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetLastConversation": {
-					"descriptions": ["**Gets the conversation as it was the last time the model was asked (the live object, so it keeps growing)**\n\n```method : public : GetLastConversation() ~ AgentConversation```\n\n\n\nreturn: AgentConversation"]
-				},
-				"GetLastError": {
-					"descriptions": ["**Gets why the last call returned no reply**\n\n```method : public : GetLastError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetName": {
-					"descriptions": ["**Gets the backend name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetOfferedTools": {
-					"descriptions": ["**Gets the names of the tools offered the last time the model was asked**\n\n```method : public : GetOfferedTools() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetRetries": {
-					"descriptions": ["**Gets how often the request was sent again**\n\n```method : public : GetRetries() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"IsOk": {
-					"descriptions": ["**Tests whether the request worked**\n\n```method : public : IsOk() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(script:Vector&lt;AgentReply&gt;)```\n\n\n\nscript: Vector&lt;AgentReply&gt;", "**Constructor**\n\n```New(json:JsonElement, error:String)```\n\n\n\njson: JsonElement\n\nerror: String"]
-				},
-				"Post": {
-					"descriptions": ["**Sends a POST with a JSON body and reads the answer**\n\n```function : Post(url:String, headers:Vector&lt;String&gt;, body:JsonElement, pem:String, plain:Bool, who:String) ~ AgentOutcome```\n\n\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\npem: String\n\nplain: Bool\n\nwho: String\n\nreturn: AgentOutcome"]
-				},
-				"Refusal": {
-					"descriptions": ["**Why a key must not be sent to a server, or Nil when it may be: TLS checking is off in this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Ask only once there is a key to send.**\n\n```function : Refusal() ~ String```\n\n\n\nreturn: String"]
-				},
-				"Retried": {
-					"descriptions": ["**Says how often the request was sent again**\n\n```method : public : Retried(retries:Int) ~ AgentOutcome```\n\n\n\nretries: Int\n\nreturn: AgentOutcome"]
-				},
-				"SetDeadlineMs": {
-					"descriptions": ["**Sets the time the next call may take, which only matters together with SetDelayMs**\n\n```method : public : SetDeadlineMs(millis:Int) ~ Nil```\n\n\n\nmillis: Int\n\nreturn: Nil"]
-				},
-				"SetDelayMs": {
-					"descriptions": ["**Makes every call take this long before it answers, to test cancellation and deadlines. The wait is in short slices, and ends early with no reply when a deadline set with SetDeadlineMs passes.**\n\n```method : public : SetDelayMs(millis:Int) ~ ScriptedBackend```\n\n\n\nmillis: Int\n\nreturn: ScriptedBackend"]
 				}
 			}
 		},
@@ -30262,6 +30428,102 @@
 		}
 	},
 	"class-bundle-names": {
+		"AiConversation": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiEndpoint": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiMessage": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiReply": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiRequest": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiResult": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiStatus": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiToolCall": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AiToolSpec": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"AnthropicModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"GeminiModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"OllamaModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"OpenAIChatModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"Redactor": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
+		"ScriptedModel": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"Agent": [
 			{
 				"bundle": "API.Agent",
@@ -30292,24 +30554,6 @@
 				"file": "agent.obl"
 			}
 		],
-		"AgentConversation": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"AgentDeadlineAware": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"AgentEntry": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
 		"AgentEvent": [
 			{
 				"bundle": "API.Agent",
@@ -30323,12 +30567,6 @@
 			}
 		],
 		"AgentPrices": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"AgentReply": [
 			{
 				"bundle": "API.Agent",
 				"file": "agent.obl"
@@ -30370,12 +30608,6 @@
 				"file": "agent.obl"
 			}
 		],
-		"AgentToolCall": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
 		"AgentToolHandler": [
 			{
 				"bundle": "API.Agent",
@@ -30401,60 +30633,6 @@
 			}
 		],
 		"AgentTraceSink": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"AnthropicBackend": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"ChatBackend": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"ChatHttpRetries": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"ChatSettings": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"GeminiBackend": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"OllamaBackend": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"OpenAIBackend": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"Redactor": [
-			{
-				"bundle": "API.Agent",
-				"file": "agent.obl"
-			}
-		],
-		"ScriptedBackend": [
 			{
 				"bundle": "API.Agent",
 				"file": "agent.obl"
@@ -35310,6 +35488,23 @@
 		]
 	},
 	"enum-details": {
+		"API.AI.AiStatus#Kind": {
+			"name": "Kind",
+			"bundle": "API.AI",
+			"class": "API.AI.AiStatus",
+			"kind": "enum",
+			"description": "What kind of failure a status reports. NONE: the call worked. CONFIG: the program's own setup (no key, an address that is not http or https, a key that must not be sent, a script that ran out). TRANSPORT: no answer came back. TIMEOUT: the call ran out of time. HTTP: the server answered with a status that is not a success. PROTOCOL: an answer came that is not what the provider's API promises. REFUSED: the provider declined the request. UNSUPPORTED: the request asks for something this provider cannot do.",
+			"items": [
+				{ "name": "NONE", "value": "0", "description": "" },
+				{ "name": "CONFIG", "value": "1", "description": "" },
+				{ "name": "TRANSPORT", "value": "2", "description": "" },
+				{ "name": "TIMEOUT", "value": "3", "description": "" },
+				{ "name": "HTTP", "value": "4", "description": "" },
+				{ "name": "PROTOCOL", "value": "5", "description": "" },
+				{ "name": "REFUSED", "value": "6", "description": "" },
+				{ "name": "UNSUPPORTED", "value": "7", "description": "" }
+			]
+		},
 		"API.Agent.AgentTool#Mode": {
 			"name": "Mode",
 			"bundle": "API.Agent",
@@ -37731,6 +37926,7 @@
 		"GetRawValue": ["Data.XML.XmlAttribute"],
 		"GetRelativeError": ["System.AI.ProbOutcome"],
 		"GetScaled": ["System.AI.ProbOutcome"],
+		"GetSecrets": ["API.AI.AiEndpoint"],
 		"GetShare": ["System.AI.ProbOutcome"],
 		"GetText": ["API.Google.Gemini.EndPoint"],
 		"GetTrace": ["API.Agent.Agent"],
@@ -37747,7 +37943,7 @@
 		"IsErrorJson": ["Web.HTTP.KeyGuard"],
 		"IsErrorLine": ["Web.HTTP.KeyGuard"],
 		"IsExpired": ["API.Agent.AgentCancel"],
-		"IsFrom": ["API.Agent.Redactor"],
+		"IsFrom": ["API.AI.Redactor", "API.Agent.AgentSchema"],
 		"IsHeld": ["API.Agent.AgentTape"],
 		"IsLogprobEntry": ["API.OpenAI.Chat.Completion"],
 		"IsMissing": ["System.AI.ProbValue"],
@@ -37775,7 +37971,7 @@
 		"LockNumber": ["System.AI.Hub.HubClient"],
 		"LockOwner": ["System.AI.Hub.HubClient"],
 		"MakeFolder": ["System.AI.Hub.HubClient"],
-		"MarkSize": ["API.Agent.Redactor"],
+		"MarkSize": ["API.AI.Redactor"],
 		"MaskedSwap": ["API.Agent.AgentTape"],
 		"MaskedUrl": ["Web.HTTP.KeyGuard"],
 		"MaskedUrls": ["Web.HTTP.KeyGuard"],
@@ -37821,6 +38017,7 @@
 		"Pin": ["API.Agent.AgentScope"],
 		"PostJson": ["API.Google.Gemini.EndPoint"],
 		"PostOperationJson": ["API.Google.Gemini.EndPoint"],
+		"ProviderAlone": ["API.Agent.AgentTape"],
 		"RatedBlocked": ["API.Google.Gemini.Candidate"],
 		"ReadErrorBody": ["Web.HTTP.SSEStream"],
 		"ReadKind": ["API.OpenAI.EndPoint"],
@@ -37845,18 +38042,19 @@
 		"RetryDelay": ["API.OpenAI.EndPoint"],
 		"RunAgent": ["API.Agent.AgentScope"],
 		"RunScoped": ["API.Agent.Agent"],
-		"Runnable": ["API.Agent.Redactor"],
+		"Runnable": ["API.AI.Redactor", "API.Agent.AgentSchema"],
 		"Salted": ["API.Agent.AgentTape"],
 		"ScoreProduct": ["System.AI.ProbTrace"],
 		"Sent": ["API.Agent.AgentTape"],
-		"SetArguments": ["API.Agent.AgentToolCall"],
+		"SetArguments": ["API.AI.AiToolCall"],
 		"SetArmDelayMs": ["API.Agent.Agent"],
-		"SetAssistant": ["API.Agent.AgentEntry"],
+		"SetAssistant": ["API.AI.AiMessage"],
 		"SetCallDeadline": ["Web.HTTP.SSEStream"],
 		"SetDeadlineAt": ["API.Agent.AgentCancel"],
 		"SetDeadlineMs": ["API.Agent.AgentCancel"],
 		"SetDeep": ["System.AI.Posterior"],
 		"SetDetails": ["API.Google.Gemini.Candidate"],
+		"SetElapsedMs": ["API.AI.AiReply"],
 		"SetErrors": ["System.AI.Posterior"],
 		"SetFunction": ["API.OpenAI.Responses.Tool"],
 		"SetHttpRetries": ["API.Agent.AgentResult"],
@@ -37864,7 +38062,7 @@
 		"SetLastReply": ["API.OpenAI.EndPoint"],
 		"SetParent": ["API.Agent.AgentScope"],
 		"SetRelativeError": ["System.AI.ProbOutcome"],
-		"SetResult": ["API.Agent.AgentEntry"],
+		"SetResult": ["API.AI.AiMessage"],
 		"SetScaled": ["System.AI.ProbOutcome"],
 		"SetService": ["API.MCP.McpHttpHandler"],
 		"SetStats": ["API.Agent.AgentResult"],
@@ -37872,12 +38070,13 @@
 		"Settings": ["API.Agent.AgentTape"],
 		"SettleStream": ["API.Google.Gemini.Chat"],
 		"ShapeTable": ["API.MCP.McpClient"],
-		"Spans": ["API.Agent.Redactor"],
+		"Spans": ["API.AI.Redactor"],
 		"Spells": ["API.Google.Gemini.EndPoint"],
 		"SpentSteps": ["API.Agent.AgentScope"],
 		"SpentTokens": ["API.Agent.AgentScope"],
 		"Stopped": ["API.Google.Gemini.Candidate"],
 		"StreamTable": ["API.Ollama.ReplyStream"],
+		"Strike": ["API.AI.AiReply"],
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
 		"StrikeKey": ["API.Google.Gemini.EndPoint"],
 		"StrikeMessage": ["API.Google.Gemini.EndPoint"],

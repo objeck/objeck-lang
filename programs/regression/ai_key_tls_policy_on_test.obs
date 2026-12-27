@@ -1,4 +1,4 @@
-# EXTRA_LIBS: anthropic,openai,gemini,agent,net,net_server,json,cipher,misc
+# EXTRA_LIBS: anthropic,openai,gemini,agent,ai_api,net,net_server,json,cipher,misc
 #~
 Control for ai_key_tls_policy_off_test.obs: certificate checking is on at the first TLS connection
 of the process, so the AI client libraries (Anthropic, Gemini and the agent backends; OpenAI has no
@@ -9,7 +9,7 @@ library's SetCertificate where it has one (openssl on PATH makes it). The VM rea
 OBJECK_TLS_INSECURE_SKIP_VERIFY once, at its first TLS handshake, and keeps the answer for the
 process, so each order is its own process: this file and ai_key_tls_policy_off_test.obs. The keys are dummies.
 ~#
-use Collection, System.IO.Filesystem, System.IO.Net, API.Agent;
+use Collection, System.IO.Filesystem, System.IO.Net, API.Agent, API.AI;
 
 # what the https mock saw: how many requests, and how many carried any kind of key
 class Mock {
@@ -171,20 +171,24 @@ class AiKeyTlsPolicyOn {
 	function : AgentSends() ~ Bool {
 		before := Mock->Keyed();
 		url := "https://localhost:{$@secure_port}/v1";
-		conversation := AgentConversation->New();
+		conversation := AiConversation->New();
 		conversation->AddUser("hi");
-		AnthropicBackend->New("m", "sk-dummy-agent-a")->SetBaseUrl(url)->SetCertificate(@cert)->Chat(conversation, Nil);
-		GeminiBackend->New("m", "sk-dummy-agent-g")->SetBaseUrl(url)->SetCertificate(@cert)->Chat(conversation, Nil);
+		AnthropicModel->New("m", "sk-dummy-agent-a")->SetEndpoint(AiEndpoint->New(url)->SetCertificate(@cert))->Generate(AiRequest->New(conversation));
+		GeminiModel->New("m", "sk-dummy-agent-g")->SetEndpoint(AiEndpoint->New(url)->SetCertificate(@cert))->Generate(AiRequest->New(conversation));
 
 		return Mock->Keyed() > before;
 	}
 
+	# the reply of a call that was not made for want of a key: a CONFIG failure, and nothing was sent
+	function : NoKey(reply : AiReply) ~ Bool {
+		return <>reply->IsOk() & Has(reply->GetError(), "no API key") & reply->GetKind() = AiStatus->Kind->CONFIG & reply->GetAttempts() = 0;
+	}
+
 	function : AgentRefusal() ~ String {
-		conversation := AgentConversation->New();
+		conversation := AiConversation->New();
 		conversation->AddUser("hi");
-		backend := AnthropicBackend->New("m", "sk-dummy-agent-a")->SetBaseUrl("https://localhost:{$@secure_port}/v1")->SetCertificate(@cert);
-		backend->Chat(conversation, Nil);
-		return backend->GetLastError();
+		backend := AnthropicModel->New("m", "sk-dummy-agent-a")->SetEndpoint(AiEndpoint->New("https://localhost:{$@secure_port}/v1")->SetCertificate(@cert));
+		return backend->Generate(AiRequest->New(conversation))->GetError();
 	}
 
 	# the text is not one of the TLS refusals
@@ -216,14 +220,14 @@ class AiKeyTlsPolicyOn {
 		API.Google.Gemini.EndPoint->SetApiKey(Nil);
 		Check("Gemini reports no key, not a TLS refusal", API.Google.Gemini.EndPoint->GetApiKey() = Nil & NotRefusal(API.Google.Gemini.EndPoint->GetLastError()));
 
-		conversation := AgentConversation->New();
+		conversation := AiConversation->New();
 		conversation->AddUser("hi");
-		anthropic := AnthropicBackend->New("m", Nil)->SetBaseUrl(closed);
-		Check("an Anthropic agent backend reports a missing key", anthropic->Chat(conversation, Nil) = Nil & Has(anthropic->GetLastError(), "no API key"));
-		openai := OpenAIBackend->New("m", Nil)->SetBaseUrl(closed);
-		Check("an OpenAI agent backend does", openai->Chat(conversation, Nil) = Nil & Has(openai->GetLastError(), "no API key"));
-		gemini := GeminiBackend->New("m", Nil)->SetBaseUrl(closed);
-		Check("a Gemini agent backend does", gemini->Chat(conversation, Nil) = Nil & Has(gemini->GetLastError(), "no API key"));
+		anthropic := AnthropicModel->New("m", Nil)->SetEndpoint(AiEndpoint->New(closed));
+		Check("an Anthropic agent backend reports a missing key", NoKey(anthropic->Generate(AiRequest->New(conversation))));
+		openai := OpenAIChatModel->New("m", Nil)->SetEndpoint(AiEndpoint->New(closed));
+		Check("an OpenAI agent backend does", NoKey(openai->Generate(AiRequest->New(conversation))));
+		gemini := GeminiModel->New("m", Nil)->SetEndpoint(AiEndpoint->New(closed));
+		Check("a Gemini agent backend does", NoKey(gemini->Generate(AiRequest->New(conversation))));
 	}
 
 	function : Main(args : String[]) ~ Nil {

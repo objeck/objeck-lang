@@ -1,4 +1,4 @@
-# EXTRA_LIBS: gen_collect,json,regex,llm_util,net,cipher,misc,agent,agent_json
+# EXTRA_LIBS: gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api,agent_json
 #~
 The oracle for 'class Name : json' (docs/design/AGENT_SYNTAX.md): the schema the compiler derives from a
 class must equal, as JSON, the schema a person wrote by hand for the same shape. Twelve classes cover the

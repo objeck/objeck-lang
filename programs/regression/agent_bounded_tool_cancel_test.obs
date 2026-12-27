@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 A tool that cancels the run and returns still ends the run cancelled (API.Agent), against a scripted fake
 model (no key, no network).
@@ -20,7 +20,7 @@ that run is not counted, however fast the handler was before it. The test needs 
 An IN_THREAD handler that cancels the run before the deadline and returns after it is a cancel too: the
 checkpoint looks at the clock first and reports the deadline, which must not turn the cancel into an ok.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency;
 
@@ -102,10 +102,10 @@ class AgentBoundedToolCancelTest {
   function : NewAgent(tool : AgentTool, mode : AgentTool->Mode) ~ Agent {
     registry := ToolRegistry->New();
     registry->Add(tool);
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "go", "{}"));
-    script->AddBack(AgentReply->Say("never reached"));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "go", "{}"));
+    script->AddBack(AiReply->Say("never reached"));
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetToolMode(mode);
     return agent;
   }

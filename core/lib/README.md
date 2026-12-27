@@ -37,10 +37,11 @@ Each library typically consists of:
 - **gemini.obs** - Google Gemini API integration with schema support
 - **anthropic.obs** - Anthropic Messages API client (Claude): chat, tool use, streaming, structured output
 - **llm_util.obs** - LLM utilities (`API.LlmUtil`), pure Objeck: `PromptTemplate` and `PromptBuilder`, `TokenEstimator` and `ContextWindow`, `JsonSchema` validation with JSON-pointer errors, `JsonExtractor` and `JsonRepair` for chatty or damaged replies, and `StructuredCall`, which asks any `ChatFn` for JSON matching a schema and retries with the validation errors. Its own library, `llm_util.obl`, which needs `gen_collect`, `json` and `regex`; it links no client
-- **agent.obs** - Provider-neutral tool-use loop: `AgentTool`, `ToolRegistry`, `ChatBackend` adapters for Anthropic, OpenAI, Gemini and Ollama, and `Agent` (`API.Agent`); runs offline against `ScriptedBackend`
+- **ai_api.obs** - One way to ask any model (`API.AI`, `ai_api.obl`): `AiModel` with `Generate(request)`, `AiRequest`, `AiReply` (a failed call is a reply with a kind, never `Nil`), `AiEndpoint` (address, key, certificate, headers, timeout, retries; `http` or `https`), the adapters `AnthropicModel`, `OpenAIChatModel`, `GeminiModel` and `OllamaModel`, the offline `ScriptedModel`, and `Redactor`; needs `net,json,cipher,misc`
+- **agent.obs** - Provider-neutral tool-use loop over an `AiModel`: `AgentTool`, `ToolRegistry`, `AgentBudget`, `AgentTape` and `Agent` (`API.Agent`); runs offline against `ScriptedModel`; needs `ai_api,net,json,cipher,misc`
 - **mcp.obs** - Model Context Protocol (revision 2025-11-25): a server for tools, resources and prompts over stdio or streamable HTTP, a client, and a bridge that gives a server's tools to the Anthropic, OpenAI and Gemini clients
-- **mcp_agent.obs** - hands MCP tools to an `API.Agent` agent: `McpAgentTools->FromSpec` (a function declared with `McpToolSpec`) and `FromClient`/`AddAll` (the tools of a server, with their effect hints); needs `gen_collect,json,net,net_server,cipher,misc,mcp,agent`
-- **agent_json.obs** - typed answers from an agent's model for a `class Name : json` class: `AgentAsk->Value(agent, prompt, schema)` (StructuredCall over the agent's backend, with repair and retry); needs `gen_collect,json,regex,llm_util,net,cipher,misc,agent`
+- **mcp_agent.obs** - hands MCP tools to an `API.Agent` agent: `McpAgentTools->FromSpec` (a function declared with `McpToolSpec`) and `FromClient`/`AddAll` (the tools of a server, with their effect hints); needs `gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api`
+- **agent_json.obs** - typed answers from an agent's model for a `class Name : json` class: `AgentAsk->Value(agent, prompt, schema)` (StructuredCall over the agent's backend, with repair and retry); needs `gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api`
 - **ollama.obs** - Ollama local LLM integration
 - **rag.obs** - Retrieval-augmented generation kit (`System.ML.Rag`): `RagChunker` (size, paragraph, sentence), the `RagEmbedder` / `RagGenerator` interfaces, a hashing toy embedder and a stub generator for offline use, `RagIndex` (a `VectorIndex` with source and offset, `Store`/`Load`), grounded prompts that cite sources as [n], and `RagPipeline`. Needs only `gen_collect` and `ml_vector`
 - **rag_adapters.obs** - Adapters that plug BERT, CLIP, Ollama, OpenAI, Gemini and Anthropic into the RAG kit (`rag_adapters.obl`, after the libraries it links)
@@ -110,7 +111,7 @@ Each library typically consists of:
 - **regex.obs** - Regular expression support
 - **concurrent.obs** - Structured concurrency (`TaskScope`, `Task`) and a runtime `Monitor` (`System.Concurrency`)
 - **actor.obs** - Actors with supervision (`System.Actor`): `Mailbox` (bounded, two overflow policies), `Actor`, monitors and links, `Call` with a timeout, `Supervisor` (one-for-one, one-for-all, rest-for-one, restart intensity); needs `gen_collect,concurrent`
-- **actor_agents.obs** - `API.Agent` agents as supervised actors (`AgentActorFactory`, `AgentBuilder`); needs `gen_collect,concurrent,actor,agent,net,json,cipher,misc`
+- **actor_agents.obs** - `API.Agent` agents as supervised actors (`AgentActorFactory`, `AgentBuilder`); needs `gen_collect,concurrent,actor,agent,ai_api,net,json,cipher,misc`
 - **math.obs** - Exact arithmetic: `BigInt`, `Rational`, `Complex` (`System.Math`)
 - **misc.obs** - Miscellaneous utilities
 - **lang.obs** - Core language runtime support

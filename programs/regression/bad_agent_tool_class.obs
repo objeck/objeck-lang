@@ -1,4 +1,4 @@
-# EXTRA_LIBS: mcp,agent,mcp_agent,net,net_server,cipher,misc
+# EXTRA_LIBS: mcp,agent,ai_api,mcp_agent,net,net_server,cipher,misc
 # EXPECT_COMPILE_ERROR: (13,18): The class 'Plain', named in 'tools' of the agent 'Helper', has no '@tool' function
 # EXPECT_ERROR_COUNT: 1
 #~
@@ -6,10 +6,10 @@ A class named in the tools of an agent declaration must have a function marked a
 class is declared after the agent here: the check waits until the file has been read
 (docs/design/AGENT_SYNTAX.md).
 ~#
-use API.MCP, API.Agent;
+use API.MCP, API.Agent, API.AI;
 
 agent Helper {
-	backend : ScriptedBackend->New(Nil);
+	backend : ScriptedModel->New(Nil);
 	tools : Tagged, Plain;
 }
 

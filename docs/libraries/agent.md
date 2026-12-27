@@ -6,8 +6,8 @@ Let a model do things, not just talk: give it your Objeck functions as tools and
 
 | | |
 |---|---|
-| `use` | `API.Agent` |
-| Compile with | `-lib agent,json,net,cipher,misc` |
+| `use` | `API.Agent`, `API.AI` |
+| Compile with | `-lib agent,ai_api,json,net,cipher,misc` |
 | Needs | nothing for the example; a key or a local server for real models ([below](#use-a-real-model)) |
 
 ## Example
@@ -15,7 +15,7 @@ Let a model do things, not just talk: give it your Objeck functions as tools and
 A calculator and a weather function, driven by a scripted model so it runs anywhere. The program is [`agent.obs`](../../programs/examples/libraries/agent.obs):
 
 ```ruby
-use API.Agent, Data.JSON, Collection;
+use API.Agent, API.AI, Data.JSON, Collection;
 
 class WeatherAgent {
   function : Main(args : String[]) ~ Nil {
@@ -27,16 +27,16 @@ class WeatherAgent {
     registry->Add(AgentTool->New("get_weather", "Get the weather for a city", schema, WeatherAgent->Weather));
 
     # a stand-in model: first it asks for both tools ...
-    calls : Vector<AgentToolCall> := [
-      AgentToolCall->New("call_1", "calculator", json {"expression": "17 * 23"}),
-      AgentToolCall->New("call_2", "get_weather", json {"city": "Paris"})];
+    calls : Vector<AiToolCall> := [
+      AiToolCall->New("call_1", "calculator", json {"expression": "17 * 23"}),
+      AiToolCall->New("call_2", "get_weather", json {"city": "Paris"})];
     # ... then, having seen their results, it answers
-    script : Vector<AgentReply> := [
-      AgentReply->AskAll(calls),
-      AgentReply->Say("17 * 23 is 391, and Paris is 18C and sunny.")];
+    script : Vector<AiReply> := [
+      AiReply->AskAll(calls),
+      AiReply->Say("17 * 23 is 391, and Paris is 18C and sunny.")];
 
     # the agent is a model plus tools, with limits so a run always ends
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetBudget(AgentBudget->New()->SetMaxSteps(5)->SetMaxToolCalls(10));
     result := agent->Run("What is 17 * 23, and what is the weather in Paris?");
 
@@ -60,7 +60,7 @@ class WeatherAgent {
 ```
 
 ```text
-$ obc -src agent.obs -lib agent,json,net,cipher,misc
+$ obc -src agent.obs -lib agent,ai_api,json,net,cipher,misc
 $ obr agent.obe
 calculator({"expression":"17 * 23"}) -> 391
 get_weather({"city":"Paris"}) -> 18C and sunny
@@ -79,14 +79,14 @@ How it works:
 ## Ask before a tool runs
 
 ```ruby
-use API.Agent, Data.JSON, Collection;
+use API.Agent, API.AI, Data.JSON, Collection;
 
 # decides whether a tool call may run; here nothing that deletes is allowed
 class Careful implements AgentApprover {
   New() {
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     "asked to run {$(tool->GetName())}: refused"->PrintLine();
     return false;
   }
@@ -99,11 +99,11 @@ class Guarded {
     registry->Add(AgentTool->New("delete_file", "Delete a file", schema, Guarded->Delete));
 
     # a stand-in model that tries to delete, then reports back
-    script : Vector<AgentReply> := [
-      AgentReply->Ask("c1", "delete_file", "{\"path\": \"notes.txt\"}"),
-      AgentReply->Say("I was not allowed to delete the file.")];
+    script : Vector<AiReply> := [
+      AiReply->Ask("c1", "delete_file", "{\"path\": \"notes.txt\"}"),
+      AiReply->Say("I was not allowed to delete the file.")];
 
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     # ask before every tool call
     agent->SetApprover(Careful->New())->SetApproveAll(true);
     # and never let a run go on for long
@@ -121,7 +121,7 @@ class Guarded {
 ```
 
 ```text
-$ obc -src approve.obs -lib agent,json,net,cipher,misc
+$ obc -src approve.obs -lib agent,ai_api,json,net,cipher,misc
 $ obr approve.obe
 asked to run delete_file: refused
 I was not allowed to delete the file.
@@ -134,7 +134,7 @@ The approver said no, so the function never ran and the model was told the call 
 A tape keeps every model reply and tool result. A replay needs no model and no key, and stops if the program now asks something different.
 
 ```ruby
-use API.Agent, Data.JSON, Collection;
+use API.Agent, API.AI, Data.JSON, Collection;
 
 class Replay {
   function : Main(args : String[]) ~ Nil {
@@ -142,18 +142,18 @@ class Replay {
     registry->Add(AgentTools->Calculator());
 
     # record: every model reply and tool result goes onto the tape
-    script : Vector<AgentReply> := [
-      AgentReply->Ask("c1", "calculator", "{\"expression\": \"6 * 7\"}"),
-      AgentReply->Say("6 * 7 is 42.")];
+    script : Vector<AiReply> := [
+      AiReply->Ask("c1", "calculator", "{\"expression\": \"6 * 7\"}"),
+      AiReply->Say("6 * 7 is 42.")];
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     agent->Run("What is 6 * 7?")->GetText()->PrintLine();
     tape->Save("math.tape");
 
     # replay: the model has nothing to say, and is never asked
     loaded := AgentTape->Load("math.tape");
-    again := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    again := Agent->New(ScriptedModel->New(Vector->New()<AiReply>), registry);
     again->SetTape(loaded);
     result := again->Run("What is 6 * 7?");
     "replayed: {$(result->GetText())}"->PrintLine();
@@ -169,7 +169,7 @@ class Replay {
 ```
 
 ```text
-$ obc -src replay.obs -lib agent,json,net,cipher,misc
+$ obc -src replay.obs -lib agent,ai_api,json,net,cipher,misc
 $ obr replay.obe
 6 * 7 is 42.
 replayed: 6 * 7 is 42.
@@ -184,10 +184,57 @@ Only the backend passed to `Agent->New` changes:
 
 | Model | Backend | Needs | Example |
 |---|---|---|---|
-| Claude | `AnthropicBackend->New(model, Nil)` | `ANTHROPIC_API_KEY` | [Anthropic](anthropic.md) |
-| OpenAI | `OpenAIBackend->New(model, Nil)` | `OPENAI_API_KEY` | [OpenAI](openai.md#let-the-model-call-your-functions) |
-| Gemini | `GeminiBackend->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | [Gemini](gemini.md#let-the-model-call-your-functions) |
-| Ollama | `OllamaBackend->New(model)` | a local server | [Ollama](ollama.md#let-the-model-call-your-functions) |
+| Claude | `AnthropicModel->New(model, Nil)` | `ANTHROPIC_API_KEY` | [Anthropic](anthropic.md) |
+| OpenAI | `OpenAIChatModel->New(model, Nil)` | `OPENAI_API_KEY` | [OpenAI](openai.md#let-the-model-call-your-functions) |
+| Gemini | `GeminiModel->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | [Gemini](gemini.md#let-the-model-call-your-functions) |
+| Ollama | `OllamaModel->New(model)` | a local server | [Ollama](ollama.md#let-the-model-call-your-functions) |
+
+## Ask a model without an agent
+
+The models are in `API.AI` (library `ai_api`) and can be asked directly. `Generate` always returns a reply: `IsOk()` says whether the call worked, and a failed one carries the reason (`GetError()`), its kind (`GetKindName()`: `CONFIG`, `TRANSPORT`, `TIMEOUT`, `HTTP`, `PROTOCOL`, `REFUSED` or `UNSUPPORTED`), the HTTP status and the number of requests sent. An `AiEndpoint` says where a model's requests go.
+
+```ruby
+use API.AI, Collection;
+
+class Direct {
+  function : Main(args : String[]) ~ Nil {
+    # a stand-in model with one reply; a real one is AnthropicModel->New(model, Nil) and so on
+    script : Vector<AiReply> := [AiReply->Say("Paris.")];
+    model : AiModel := ScriptedModel->New(script);
+
+    # a reply always comes back: ask it whether the call worked
+    reply := model->Generate("What is the capital of France?");
+    if(reply->IsOk()) {
+      reply->GetText()->PrintLine();
+    };
+
+    # the script has run out, so this call fails; the reason is on the reply
+    reply := model->Generate("And of Italy?");
+    if(<>reply->IsOk()) {
+      "{$(reply->GetKindName())}: {$(reply->GetError())}"->PrintLine();
+    };
+
+    # another address for a provider's model: a server of your own that speaks its API
+    local := OpenAIChatModel->New("my-model", Nil);
+    local->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1")->SetTimeoutMs(30000)->SetRetries(1));
+    local->GetSettings()->PrintLine();
+  }
+}
+```
+
+```text
+$ obc -src direct.obs -lib ai_api,json,net,cipher,misc
+$ obr direct.obe
+Paris.
+CONFIG: the script has no reply number 2
+{"address":"http://localhost:8080/v1","model":"my-model","provider":"openai","reasoning_effort":null}
+```
+
+- An endpoint holds the address (`http` or `https`), a key (`SetKey`), a certificate to pin (`SetCertificate`), extra headers (`AddHeader`), a per-read timeout (`SetTimeoutMs`) and how often a 429 or a 503 is asked again (`SetRetries`, 3 unless set; a 500 is the answer at once). Each model has its own, so two servers of one provider can be asked side by side.
+- `SetEndpoint` returns the model as an `AiModel`: call a model's own setters (`SetMaxTokens`, `SetTemperature`) before it in a chain.
+- Over `http` no key is looked up in the environment, and a key you give is sent only to this machine unless `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`. A credential given with `AddHeader` (`Authorization`, `X-Api-Key` and the like) is held to the same rule and is masked like a key; a key the server quotes back is taken out of the reply. Over `https` such a header stands for the provider's key when there is none, which is what a gateway with its own credential needs, and it does not follow a redirect to another host or port. A secret in the address itself (`?token=...`, `user:password@`) is written `[redacted]` in settings, tapes and errors.
+- An answer the provider withheld (a refusal, a content filter) is a `REFUSED` failure whose text can still be read; a time limit of the transport is `TIMEOUT`.
+- A model of your own derives from `AiModel` and writes `GetName()`, `GetSettings()` (may return `Nil`) and a non-public `Exchange(request : AiRequest) ~ AiReply`; `AiReply->Failed(kind, message)` reports a failure.
 
 ## Main classes
 
@@ -198,8 +245,9 @@ Only the backend passed to `Agent->New` changes:
 | `AgentTools` | ready-made tools such as `Calculator` |
 | `AgentBudget` | cap steps, tool calls and time |
 | `AgentResult` | read what happened: `GetText`, `GetSteps`, `GetStopReason`, `GetError` |
+| `AiModel`, `AiRequest`, `AiReply`, `AiEndpoint` (`API.AI`) | ask a model directly: `Generate`, `IsOk`, `GetError`, `GetKind`, `SetEndpoint` |
 | `AgentTape` | `Save`, `Load`, `Rewind`, `GetMismatch` |
-| `ScriptedBackend` | test your agent with fixed replies |
+| `ScriptedModel` | test your agent with fixed replies |
 
 ## More
 

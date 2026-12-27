@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 Two threads that use the reaper of abandoned workers for the first time at the same moment lose no
 worker (API.Agent), against a scripted fake model (no key, no network).
@@ -22,7 +22,7 @@ worker that was handed over (nearly all of the 120) must have been joined.
 test makes sixty "first uses" in one process. A program has one, and at most one reaper more than
 it needs.)
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency;
 
@@ -99,10 +99,10 @@ class AgentReaperFirstUseTest {
   function : NewAgent() ~ Agent {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("slow", "a test tool", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{}}"), SlowHandler->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "slow", "{}"));
-    script->AddBack(AgentReply->Say("done"));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "slow", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetToolMode(AgentTool->Mode->BOUNDED_THREAD);
     return agent;
   }

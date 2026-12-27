@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 # TIMEOUT: 150
 #~
 Record and replay for API.Agent (AgentTape): a run is recorded against a scripted model and real tool
@@ -7,7 +7,7 @@ asking the model, running a tool or asking the approver, and must say so when th
 prompt, system prompt, tool description or call. Errors and retries, kept values, several runs on one
 tape, a cancelled run, secrets and awkward characters are covered too. No key and no network.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Filesystem;
 
@@ -58,7 +58,7 @@ class Yes implements AgentApprover {
     return @asked;
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     @asked += 1;
     return true;
   }
@@ -85,45 +85,49 @@ class Marker implements AgentToolHandler {
   }
 }
 
-class Rewriter implements ChatBackend {
+class Rewriter from AiModel {
   New() {
+    Parent();
   }
 
   method : public : GetName() ~ String {
     return "scripted";
   }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-    conversation->SetSystem("replacement");
-    return AgentReply->Say("about the original");
+  method : public : GetSettings() ~ String {
+    return Nil;
   }
 
-  method : public : GetLastError() ~ String {
-    return Nil;
+  method : Exchange(request : AiRequest) ~ AiReply {
+    conversation := request->GetConversation();
+    conversation->SetSystem("replacement");
+    return AiReply->Say("about the original");
   }
 }
 
-class Flaky implements ChatBackend {
+class Flaky from AiModel {
   @calls : Int;
 
   New() {
+    Parent();
   }
 
   method : public : GetName() ~ String {
     return "scripted";
   }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
+    conversation := request->GetConversation();
     @calls += 1;
     if(@calls = 1) {
       conversation->SetSystem("replacement");
-      return Nil;
+      return AiReply->Failed(AiStatus->Kind->TRANSPORT, "try again");
     };
-    return AgentReply->Say("about the replacement");
-  }
-
-  method : public : GetLastError() ~ String {
-    return "try again";
+    return AiReply->Say("about the replacement");
   }
 }
 
@@ -141,7 +145,7 @@ class Rewrites implements AgentApprover {
   New() {
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     if(call->GetName()->Equals("swap")) {
       call->GetArguments()->Insert("note", "seen");
       call->GetArguments()->Get("list")->Add(JsonElement->New("more"));
@@ -164,7 +168,7 @@ class Shapes implements AgentApprover {
     @approves := approves;
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     arguments := call->GetArguments();
     if(@writes) {
       arguments->Insert("note", "seen");
@@ -337,7 +341,7 @@ class Drops implements AgentApprover {
     @cancel := cancel;
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     call->SetArguments(Nil);
     @cancel->Cancel("enough");
     return false;
@@ -366,7 +370,7 @@ class Adds implements AgentApprover {
     @cancel := cancel;
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     call->GetArguments()->Insert("approved", true);
     @cancel->Cancel("enough");
     return true;
@@ -382,7 +386,7 @@ class Holder implements AgentObserver {
     @saw := "nothing";
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     calls := reply->GetToolCalls();
     each(i : calls) {
       @held := calls->Get(i)->GetArguments();
@@ -440,7 +444,7 @@ class Keeps implements AgentObserver {
     @saw := "nothing";
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     if(reply->GetRaw() <> Nil) {
       @raw := reply->GetRaw();
     };
@@ -470,7 +474,7 @@ class Undoes implements AgentObserver, AgentTraceSink {
     @agent := agent;
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
   }
 
   method : public : OnToolResult(step_index : Int, result : AgentToolResult) ~ Nil {
@@ -622,7 +626,7 @@ class Meddles implements AgentToolHandler, AgentObserver {
     @cancel := cancel;
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     calls := reply->GetToolCalls();
     if(@first = Nil & calls <> Nil) {
       if(calls->Size() > 0) {
@@ -653,7 +657,7 @@ class Holds implements AgentObserver {
   New() {
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     calls := reply->GetToolCalls();
     if(calls <> Nil) {
       if(calls->Size() > 0) {
@@ -678,7 +682,7 @@ class Canceller implements AgentObserver {
     @cancel := cancel;
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     if(@cancel <> Nil & step_index = 1) {
       @cancel->Cancel("stop now");
     };
@@ -698,7 +702,7 @@ class Noter implements AgentObserver {
     @name := name;
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     if(step_index = 1) {
       @tape->Keep(@name, "42");
     };
@@ -746,7 +750,7 @@ class Splits implements AgentApprover {
   New() {
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     if(call->GetId()->Equals("b")) {
       call->GetArguments()->Insert("x", JsonElement->New(2));
       call->SetArguments(JsonParser->TextToElement("{\"x\":3}"));
@@ -897,23 +901,23 @@ class AgentReplayTest {
     return registry;
   }
 
-  function : Script(zone : String) ~ ScriptedBackend {
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("c1", "clock", JsonParser->TextToElement("{\"zone\":\"{$zone}\"}")));
-    calls->AddBack(AgentToolCall->New("c2", "save", JsonParser->TextToElement("{\"note\":\"x\\nsk-argumentkey0123456789\",\"n\":1.50,\"list\":[true,null,-3]}")));
-    calls->AddBack(AgentToolCall->New("c3", "nothing", JsonParser->TextToElement("{}")));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->AskAll(calls));
-    script->AddBack(AgentReply->Say("done: \"yes\"\nsecond line, key sk-abcdefghijklmnopqrstuvwxyz"));
-    return ScriptedBackend->New(script);
+  function : Script(zone : String) ~ ScriptedModel {
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("c1", "clock", JsonParser->TextToElement("{\"zone\":\"{$zone}\"}")));
+    calls->AddBack(AiToolCall->New("c2", "save", JsonParser->TextToElement("{\"note\":\"x\\nsk-argumentkey0123456789\",\"n\":1.50,\"list\":[true,null,-3]}")));
+    calls->AddBack(AiToolCall->New("c3", "nothing", JsonParser->TextToElement("{}")));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->AskAll(calls));
+    script->AddBack(AiReply->Say("done: \"yes\"\nsecond line, key sk-abcdefghijklmnopqrstuvwxyz"));
+    return ScriptedModel->New(script);
   }
 
   # a model that must not be asked
-  function : Silent() ~ ScriptedBackend {
-    return ScriptedBackend->New(Vector->New()<AgentReply>);
+  function : Silent() ~ ScriptedModel {
+    return ScriptedModel->New(Vector->New()<AiReply>);
   }
 
-  function : NewAgent(backend : ScriptedBackend, description : String) ~ Agent {
+  function : NewAgent(backend : ScriptedModel, description : String) ~ Agent {
     agent := Agent->New(backend, Registry(description));
     agent->SetSystem("Be brief.");
     agent->SetApprover(Yes->New());
@@ -1019,10 +1023,10 @@ class AgentReplayTest {
   function : TestRetries() ~ Nil {
     "-- a failed model call and its retry"->PrintLine();
     # the script runs out after one reply, so the second run fails
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("one"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("one"));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     live->SetModelRetries(2, 1);
     live->SetTape(tape);
     live->Run("a");
@@ -1049,10 +1053,10 @@ class AgentReplayTest {
     seed := tape->Keep("seed", "41");
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("keep", "Keeps", Schema(), Keeper->New(tape)->As(AgentToolHandler)));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("k", "keep", "{}"));
-    script->AddBack(AgentReply->Say("kept"));
-    live := Agent->New(ScriptedBackend->New(script), registry);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("k", "keep", "{}"));
+    script->AddBack(AiReply->Say("kept"));
+    live := Agent->New(ScriptedModel->New(script), registry);
     live->SetTape(tape);
     live->Run("go");
     Check("a value kept by a tool is not recorded", tape->Size() = 5 & seed->Equals("41"));
@@ -1172,13 +1176,13 @@ class AgentReplayTest {
     schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"k\":{\"const\":\"sk-constvalue0123456789\"}}}");
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("use", "Uses a key", schema, Clock->New()->As(AgentToolHandler)));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("sk-callid0123456789abcdef", "use",
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("sk-callid0123456789abcdef", "use",
       "{\"k\":\"sk-constvalue0123456789\",\"sk-membername0123456789\":1}"));
-    script->AddBack(AgentReply->Say("used"));
+    script->AddBack(AiReply->Say("used"));
     tape := AgentTape->New();
     tape->Keep("sk-keptname0123456789abcd", "sk-keptvalue0123456789ab");
-    live := Agent->New(ScriptedBackend->New(script), registry);
+    live := Agent->New(ScriptedModel->New(script), registry);
     live->SetTape(tape);
     first := live->Run("go");
     text := tape->ToString();
@@ -1205,9 +1209,9 @@ class AgentReplayTest {
     Check("Nil is kept too", kept = Nil & tape->GetMismatch() = Nil & tape->IsDone());
   }
 
-  function : Raw(backend : ScriptedBackend, raw : String) ~ Agent {
+  function : Raw(backend : ScriptedModel, raw : String) ~ Agent {
     agent := Agent->New(backend, ToolRegistry->New());
-    reply := AgentReply->Say("earlier");
+    reply := AiReply->Say("earlier");
     reply->SetRaw(JsonParser->TextToElement(raw));
     agent->GetConversation()->AddAssistant(reply, "scripted");
     return agent;
@@ -1216,9 +1220,9 @@ class AgentReplayTest {
   function : TestRawAndClock() ~ Nil {
     "-- the provider's form of a reply, and the clock"->PrintLine();
     tape := AgentTape->New();
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("ok"));
-    live := Raw(ScriptedBackend->New(script), "{\"signature\":\"a\"}");
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("ok"));
+    live := Raw(ScriptedModel->New(script), "{\"signature\":\"a\"}");
     live->SetTape(tape);
     live->Run("go");
 
@@ -1242,10 +1246,10 @@ class AgentReplayTest {
     tape := AgentTape->New();
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("late", "Is slow", Schema(), Late->New(tape))->SetTimeout(100)->SetMode(AgentTool->Mode->BOUNDED_THREAD));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("l", "late", "{}"));
-    script->AddBack(AgentReply->Say("gave up"));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("l", "late", "{}"));
+    script->AddBack(AiReply->Say("gave up"));
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     agent->Run("go");
     size := tape->Size();
@@ -1277,11 +1281,11 @@ class AgentReplayTest {
 
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("notes", "Reads notes", Schema(), Notes->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("n", "notes", "{}"));
-    script->AddBack(AgentReply->Say("read"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("n", "notes", "{}"));
+    script->AddBack(AiReply->Say("read"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     agent->Run("go");
     Check("a JSON tool result is masked", tape->ToString()->Find("abcdefghijklmnop") < 0);
@@ -1290,9 +1294,9 @@ class AgentReplayTest {
   function : TestUnset() ~ Nil {
     "-- unset is not empty"->PrintLine();
     tape := AgentTape->New();
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("ok"));
-    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("ok"));
+    live := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     live->SetTape(tape);
     live->Run("go");
 
@@ -1304,14 +1308,14 @@ class AgentReplayTest {
 
     "-- whose form of a reply it is"->PrintLine();
     tape := AgentTape->New();
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("ok"));
-    live := Raw(ScriptedBackend->New(script), "{\"signature\":\"a\"}");
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("ok"));
+    live := Raw(ScriptedModel->New(script), "{\"signature\":\"a\"}");
     live->SetTape(tape);
     live->Run("go");
     tape->Rewind();
     another := Agent->New(Silent(), ToolRegistry->New());
-    reply := AgentReply->Say("earlier");
+    reply := AiReply->Say("earlier");
     reply->SetRaw(JsonParser->TextToElement("{\"signature\":\"a\"}"));
     another->GetConversation()->AddAssistant(reply, "gemini");
     another->SetTape(tape);
@@ -1370,11 +1374,11 @@ class AgentReplayTest {
     "-- a tool that changes its arguments"->PrintLine();
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("mark", "Marks what it is given", Schema(), Marker->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("m", "mark", "{\"zone\":\"a\"}"));
-    script->AddBack(AgentReply->Say("marked"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("m", "mark", "{\"zone\":\"a\"}"));
+    script->AddBack(AiReply->Say("marked"));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), registry);
+    live := Agent->New(ScriptedModel->New(script), registry);
     live->SetTape(tape);
     first := live->Run("go");
 
@@ -1392,9 +1396,9 @@ class AgentReplayTest {
     one := "sk-aaaaaaaaaaaaaaaa";
     two := "sk-bbbbbbbbbbbbbbbb";
     tape := AgentTape->New();
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("ok"));
-    live := Agent->New(ScriptedBackend->New(script), Keyed(one, two, "string"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("ok"));
+    live := Agent->New(ScriptedModel->New(script), Keyed(one, two, "string"));
     live->SetTape(tape);
     live->Run("go");
 
@@ -1509,11 +1513,11 @@ class AgentReplayTest {
     Redactor->Add("examplepassword");
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("read"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("read"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     agent->Run("go");
     text := tape->ToString();
@@ -1557,9 +1561,9 @@ class AgentReplayTest {
   function : TestSinks() ~ Nil {
     "-- a sink that changes the request, and one that keeps values"->PrintLine();
     tape := AgentTape->New();
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("done"));
-    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("done"));
+    live := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     live->SetSystem("A");
     live->SetTrace(Changer->New(live));
     live->SetTape(tape);
@@ -1585,11 +1589,11 @@ class AgentReplayTest {
   function : Marked(mark : String) ~ AgentTape {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("read"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("read"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     if(mark <> Nil) {
       agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
     };
@@ -1623,11 +1627,11 @@ class AgentReplayTest {
     "-- a sink that changes a call and changes it back"->PrintLine();
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{\"zone\":\"a\"}"));
-    script->AddBack(AgentReply->Say("read"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{\"zone\":\"a\"}"));
+    script->AddBack(AiReply->Say("read"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTrace(SinkSwap->New(agent));
     agent->SetTape(tape);
     agent->Run("go");
@@ -1638,11 +1642,11 @@ class AgentReplayTest {
     "-- what a sink sees of a tool's changes, and keys that run into key shapes"->PrintLine();
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("read"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("read"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     live := SinkLook->New(agent);
     agent->SetTrace(live);
     agent->SetTape(tape);
@@ -1676,7 +1680,7 @@ class AgentReplayTest {
     # a model that fails, and a sink that cancels at the retry
     tape := AgentTape->New();
     token := AgentCancel->New();
-    agent := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    agent := Agent->New(ScriptedModel->New(Vector->New()<AiReply>), registry);
     agent->SetModelRetries(3, 1);
     agent->SetCancel(token);
     live := SinkAt->New("model_retry", token, Nil);
@@ -1696,12 +1700,12 @@ class AgentReplayTest {
       live->Count() = 1 & again->Count() = 1);
 
     # a tool that is not there never started, so it never ends
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("u", "nothing_such", "{}"));
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("u", "nothing_such", "{}"));
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     seen := SinkAt->New("tool_end", Nil, Nil);
     agent->SetTrace(seen);
     agent->SetTape(tape);
@@ -1715,11 +1719,11 @@ class AgentReplayTest {
     Check("tool_end only for a call that ran", stop->Equals("completed") & seen->Count() = 1 & seen_again->Count() = 1);
 
     # arguments changed when the run is over
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTrace(SinkAt->New("run_end", Nil, agent));
     agent->SetTape(tape);
     agent->Run("go");
@@ -1743,13 +1747,13 @@ class AgentReplayTest {
     "-- a cancel a sink sees on a pending call, no arguments, and damaged flags"->PrintLine();
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("done"));
 
     tape := AgentTape->New();
     token := AgentCancel->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetCancel(token);
     agent->SetObserver(Canceller->New(token));
     agent->SetTrace(SinkAt->New("halt", Nil, agent));
@@ -1771,11 +1775,11 @@ class AgentReplayTest {
     stopping := AgentCancel->New();
     cancels := ToolRegistry->New();
     cancels->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Stops->New(stopping)));
-    one := Vector->New()<AgentReply>;
-    one->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    one->AddBack(AgentReply->Say("done"));
+    one := Vector->New()<AiReply>;
+    one->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    one->AddBack(AiReply->Say("done"));
     recording := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(one), cancels);
+    agent := Agent->New(ScriptedModel->New(one), cancels);
     agent->SetCancel(stopping);
     before := AgentTraceBuffer->New();
     agent->SetTrace(before);
@@ -1794,11 +1798,11 @@ class AgentReplayTest {
     stopping := AgentCancel->New();
     untraced := ToolRegistry->New();
     untraced->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Stops->New(stopping)));
-    two := Vector->New()<AgentReply>;
-    two->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    two->AddBack(AgentReply->Say("done"));
+    two := Vector->New()<AiReply>;
+    two->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    two->AddBack(AiReply->Say("done"));
     plain := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(two), untraced);
+    agent := Agent->New(ScriptedModel->New(two), untraced);
     agent->SetCancel(stopping);
     agent->SetTape(plain);
     agent->Run("go");
@@ -1816,10 +1820,10 @@ class AgentReplayTest {
     asks->Add(dangerous);
     tape := AgentTape->New();
     token := AgentCancel->New();
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("done"));
-    agent := Agent->New(ScriptedBackend->New(script), asks);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    agent := Agent->New(ScriptedModel->New(script), asks);
     agent->SetCancel(token);
     agent->SetApprover(Drops->New(token));
     agent->SetTape(tape);
@@ -1858,12 +1862,12 @@ class AgentReplayTest {
     dangerous := AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New());
     dangerous->SetDangerous(true);
     asks->Add(dangerous);
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
     token := AgentCancel->New();
-    agent := Agent->New(ScriptedBackend->New(script), asks);
+    agent := Agent->New(ScriptedModel->New(script), asks);
     agent->SetCancel(token);
     agent->SetApprover(Adds->New(token));
     live := SinkRead->New("halt", agent);
@@ -1882,11 +1886,11 @@ class AgentReplayTest {
 
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     seen := Holder->New();
     agent->SetObserver(seen);
     agent->SetTape(tape);
@@ -1905,10 +1909,10 @@ class AgentReplayTest {
     for(i := 0; i < 4500; i += 1;) {
       deep->Append("u005c");
     };
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     agent->SetTape(tape);
     agent->Run(deep);
     tape->Rewind();
@@ -1921,10 +1925,10 @@ class AgentReplayTest {
 
   function : TestNamelessCall() ~ Nil {
     "-- a reply that names no tool"->PrintLine();
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", Nil, "{}"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", Nil, "{}"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     agent->SetMaxSteps(1);
     agent->SetTape(tape);
     stop := agent->Run("go")->GetStopReason();
@@ -1952,15 +1956,15 @@ class AgentReplayTest {
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
     raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"escaped\",\"args\":{}}}]}");
     args := raw->Get("parts")->Get(0)->Get("functionCall")->Get("args");
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("e", "escaped", args));
-    asked := AgentReply->New("", calls, "tool_use", 1, 1);
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("e", "escaped", args));
+    asked := AiReply->New("", calls, "tool_use", 1, 1);
     asked->SetRaw(raw);
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     script->AddBack(asked);
-    script->AddBack(AgentReply->Say("done"));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     live := Keeps->New();
     agent->SetObserver(live);
     agent->SetTape(tape);
@@ -1977,11 +1981,11 @@ class AgentReplayTest {
 
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("read"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("read"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTrace(SinkMark->New(agent, "new", "tool_end"));
     agent->SetObserver(Undoes->New(agent));
     agent->SetTape(tape);
@@ -2063,11 +2067,11 @@ class AgentReplayTest {
   function : Swapped(name : String, asked : String, with_text : String) ~ Nil {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("set", "Sets the config", Schema(), Configures->New(with_text)));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("s1", "set", asked));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("s1", "set", asked));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     live := Holds->New();
     agent->SetObserver(live);
     agent->SetTape(tape);
@@ -2092,11 +2096,11 @@ class AgentReplayTest {
     registry->Add(AgentTool->New("set", "Sets the config", Schema(), Configures->New("{}")));
     asked := JsonElement->New(JsonElement->JsonType->OBJECT);
     asked->Insert("payload", payload);
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("s1", "set", asked->ToString()));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("s1", "set", asked->ToString()));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     agent->Run("go");
     return tape->ToString();
@@ -2108,12 +2112,12 @@ class AgentReplayTest {
     meddles := Meddles->New(stopping);
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("note", "Notes a thing", Schema(), meddles));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("m1", "note", "{\"note\":1}"));
-    script->AddBack(AgentReply->Ask("m2", "note", "{}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("m1", "note", "{\"note\":1}"));
+    script->AddBack(AiReply->Ask("m2", "note", "{}"));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetObserver(meddles);
     agent->SetCancel(stopping);
     agent->SetTape(tape);
@@ -2133,11 +2137,11 @@ class AgentReplayTest {
   function : HeaderSwapped(asked : String, with_text : String) ~ String {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("set", "Sets the config", Schema(), Configures->New(with_text)));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("s1", "set", asked));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("s1", "set", asked));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     agent->Run("go");
     return tape->ToString();
@@ -2147,11 +2151,11 @@ class AgentReplayTest {
   function : Copied() ~ AgentTape {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{\"zone\":\"a\"}"));
-    script->AddBack(AgentReply->Say("read"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{\"zone\":\"a\"}"));
+    script->AddBack(AiReply->Say("read"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTrace(SinkCopies->New(agent));
     agent->SetTape(tape);
     agent->Run("go");
@@ -2178,12 +2182,12 @@ class AgentReplayTest {
     dangerous := AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New());
     dangerous->SetDangerous(true);
     asks->Add(dangerous);
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
     token := AgentCancel->New();
-    agent := Agent->New(ScriptedBackend->New(script), asks);
+    agent := Agent->New(ScriptedModel->New(script), asks);
     agent->SetCancel(token);
     agent->SetApprover(Adds->New(token));
     live := Keeps->New();
@@ -2221,14 +2225,14 @@ class AgentReplayTest {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
     shared := JsonElement->New(JsonElement->JsonType->OBJECT);
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("a", "escaped", shared));
-    calls->AddBack(AgentToolCall->New("b", "escaped", shared));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
-    script->AddBack(AgentReply->Say("done"));
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("a", "escaped", shared));
+    calls->AddBack(AiToolCall->New("b", "escaped", shared));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->New("", calls, "tool_use", 1, 1));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     agent->Run("go");
     tape->Rewind();
@@ -2250,10 +2254,10 @@ class AgentReplayTest {
 
   # one run with a prompt, recorded and replayed with another
   function : Prompted(recorded : String, replayed : String) ~ String {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     live->SetTape(tape);
     live->Run(recorded);
     tape->Rewind();
@@ -2264,12 +2268,12 @@ class AgentReplayTest {
 
   # one run with a tool of one schema, replayed with a tool of another
   function : Schemed(recorded : String, replayed : String) ~ String {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("done"));
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(recorded), Spelled->New()));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), registry);
+    live := Agent->New(ScriptedModel->New(script), registry);
     live->SetTape(tape);
     live->Run("go");
     tape->Rewind();
@@ -2282,12 +2286,12 @@ class AgentReplayTest {
 
   # the text of a tape that recorded one run with a tool of this schema
   function : Recorded(schema : String) ~ String {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("done"));
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement(schema), Spelled->New()));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), registry);
+    live := Agent->New(ScriptedModel->New(script), registry);
     live->SetTape(tape);
     live->Run("go");
     return tape->ToString();
@@ -2311,11 +2315,11 @@ class AgentReplayTest {
   function : Asked(arguments : String) ~ String {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c", "t", arguments));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c", "t", arguments));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), registry);
+    live := Agent->New(ScriptedModel->New(script), registry);
     live->SetTape(tape);
     live->Run("go");
     if(tape->ToString()->Find("123456789012") > -1) {
@@ -2347,11 +2351,11 @@ class AgentReplayTest {
   function : Pinned() ~ String {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", Schema(), Pins->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c", "t", "{\"zone\":\"UTC\"}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c", "t", "{\"zone\":\"UTC\"}"));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), registry);
+    live := Agent->New(ScriptedModel->New(script), registry);
     live->SetTape(tape);
     live->Run("go");
     if(tape->ToString()->Find("123456789012") > -1) {
@@ -2381,13 +2385,13 @@ class AgentReplayTest {
     tape := AgentTape->New();
     stops := "";
     for(pass := 0; pass < 2; pass += 1;) {
-      script := Vector->New()<AgentReply>;
-      script->AddBack(AgentReply->Ask("c", "t", "{\"pin\":123456789012}"));
-      script->AddBack(AgentReply->Say("the token is sk-abcdefghijklmnopqrst"));
-      script->AddBack(AgentReply->Say("done"));
+      script := Vector->New()<AiReply>;
+      script->AddBack(AiReply->Ask("c", "t", "{\"pin\":123456789012}"));
+      script->AddBack(AiReply->Say("the token is sk-abcdefghijklmnopqrst"));
+      script->AddBack(AiReply->Say("done"));
       registry := ToolRegistry->New();
       registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
-      agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+      agent := Agent->New(pass = 0 ? ScriptedModel->New(script) : Silent(), registry);
       agent->SetTape(tape);
       first := agent->Run("go");
 
@@ -2429,19 +2433,19 @@ class AgentReplayTest {
   # one run after a call the program itself put in the conversation, recorded with one set of
   # arguments and replayed with another
   function : Seeded(recorded : String, replayed : String) ~ String {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("done"));
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), registry);
-    live->GetConversation()->AddAssistant(AgentReply->Ask("s", "t", recorded), "scripted");
+    live := Agent->New(ScriptedModel->New(script), registry);
+    live->GetConversation()->AddAssistant(AiReply->Ask("s", "t", recorded), "scripted");
     live->GetConversation()->AddToolResult("s", "t", "ok", false);
     live->SetTape(tape);
     live->Run("go");
     tape->Rewind();
     replay := Agent->New(Silent(), registry);
-    replay->GetConversation()->AddAssistant(AgentReply->Ask("s", "t", replayed), "scripted");
+    replay->GetConversation()->AddAssistant(AiReply->Ask("s", "t", replayed), "scripted");
     replay->GetConversation()->AddToolResult("s", "t", "ok", false);
     replay->SetTape(tape);
     return replay->Run("go")->GetStopReason();
@@ -2460,11 +2464,11 @@ class AgentReplayTest {
   function : Called(arguments : String) ~ String {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", Schema(), Spelled->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c", "t", arguments));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c", "t", arguments));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), registry);
+    live := Agent->New(ScriptedModel->New(script), registry);
     live->SetTape(tape);
     live->Run("go");
     tape->Rewind();
@@ -2784,14 +2788,14 @@ class AgentReplayTest {
     tape := AgentTape->New();
     for(pass := 0; pass < 2; pass += 1;) {
       raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"swap\",\"args\":{\"zone\":\"UTC\",\"list\":[1]}}}]}");
-      calls := Vector->New()<AgentToolCall>;
-      calls->AddBack(AgentToolCall->New("w", "swap", raw->Get("parts")->Get(0)->Get("functionCall")->Get("args")));
-      asked := AgentReply->New("", calls, "tool_use", 1, 1);
+      calls := Vector->New()<AiToolCall>;
+      calls->AddBack(AiToolCall->New("w", "swap", raw->Get("parts")->Get(0)->Get("functionCall")->Get("args")));
+      asked := AiReply->New("", calls, "tool_use", 1, 1);
       asked->SetRaw(raw);
-      script := Vector->New()<AgentReply>;
+      script := Vector->New()<AiReply>;
       script->AddBack(asked);
-      script->AddBack(AgentReply->Say("done"));
-      agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+      script->AddBack(AiReply->Say("done"));
+      agent := Agent->New(pass = 0 ? ScriptedModel->New(script) : Silent(), registry);
       agent->SetApprover(Rewrites->New());
       seen := Keeps->New();
       agent->SetObserver(seen);
@@ -2841,14 +2845,14 @@ class AgentReplayTest {
         if(<>node) {
           arguments := JsonParser->TextToElement("{\"zone\":\"UTC\",\"list\":[1]}");
         };
-        calls := Vector->New()<AgentToolCall>;
-        calls->AddBack(AgentToolCall->New("w", "swap", arguments));
-        asked := AgentReply->New("", calls, "tool_use", 1, 1);
+        calls := Vector->New()<AiToolCall>;
+        calls->AddBack(AiToolCall->New("w", "swap", arguments));
+        asked := AiReply->New("", calls, "tool_use", 1, 1);
         asked->SetRaw(raw);
-        script := Vector->New()<AgentReply>;
+        script := Vector->New()<AiReply>;
         script->AddBack(asked);
-        script->AddBack(AgentReply->Say("done"));
-        agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+        script->AddBack(AiReply->Say("done"));
+        agent := Agent->New(pass = 0 ? ScriptedModel->New(script) : Silent(), registry);
         agent->SetApprover(Shapes->New(writes, gives, approves));
         watch := Keeps->New();
         agent->SetObserver(watch);
@@ -2896,16 +2900,16 @@ class AgentReplayTest {
     out := String->New();
     out->Append(tape->Keep("stamp", "7"));
 
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("done"));
-    refused := Agent->New(live ? ScriptedBackend->New(script) : Silent(), ToolRegistry->New());
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("done"));
+    refused := Agent->New(live ? ScriptedModel->New(script) : Silent(), ToolRegistry->New());
     refused->SetTape(tape);
     stop : String;
     if(live) {
       spent := AgentScope->New()->SetMaxSteps(1);
-      unrelated := Vector->New()<AgentReply>;
-      unrelated->AddBack(AgentReply->Say("first"));
-      spent->RunAgent(Agent->New(ScriptedBackend->New(unrelated), ToolRegistry->New()), "go");
+      unrelated := Vector->New()<AiReply>;
+      unrelated->AddBack(AiReply->Say("first"));
+      spent->RunAgent(Agent->New(ScriptedModel->New(unrelated), ToolRegistry->New()), "go");
       stop := spent->RunAgent(refused, "go")->GetStopReason();
     }
     else {
@@ -2920,18 +2924,18 @@ class AgentReplayTest {
     registry->Add(Asking("read", Spelled->New()));
     raw := JsonParser->TextToElement("{\"parts\":[{\"functionCall\":{\"name\":\"escaped\",\"args\":{}}}]}");
     both := JsonParser->TextToElement("{\"zone\":\"UTC\"}");
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("e", "escaped", raw->Get("parts")->Get(0)->Get("functionCall")->Get("args")));
-    calls->AddBack(AgentToolCall->New("s", "set", JsonParser->TextToElement("{\"config\":{\"a\":1}}")));
-    calls->AddBack(AgentToolCall->New("w", "swap", JsonParser->TextToElement("{\"zone\":\"UTC\",\"list\":[1]}")));
-    calls->AddBack(AgentToolCall->New("r", "read", both));
-    calls->AddBack(AgentToolCall->New("t", "read", both));
-    asked := AgentReply->New("", calls, "tool_use", 1, 1);
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("e", "escaped", raw->Get("parts")->Get(0)->Get("functionCall")->Get("args")));
+    calls->AddBack(AiToolCall->New("s", "set", JsonParser->TextToElement("{\"config\":{\"a\":1}}")));
+    calls->AddBack(AiToolCall->New("w", "swap", JsonParser->TextToElement("{\"zone\":\"UTC\",\"list\":[1]}")));
+    calls->AddBack(AiToolCall->New("r", "read", both));
+    calls->AddBack(AiToolCall->New("t", "read", both));
+    asked := AiReply->New("", calls, "tool_use", 1, 1);
     asked->SetRaw(raw);
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     script->AddBack(asked);
-    script->AddBack(AgentReply->Say("done"));
-    agent := Agent->New(live ? ScriptedBackend->New(script) : Silent(), registry);
+    script->AddBack(AiReply->Say("done"));
+    agent := Agent->New(live ? ScriptedModel->New(script) : Silent(), registry);
     agent->SetApprover(Rewrites->New());
     agent->SetTape(tape);
     stop := agent->Run("go")->GetStopReason();
@@ -2939,11 +2943,11 @@ class AgentReplayTest {
 
     asks := ToolRegistry->New();
     asks->Add(Asking("escaped", Writes->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("done"));
     token := AgentCancel->New();
-    halted := Agent->New(live ? ScriptedBackend->New(script) : Silent(), asks);
+    halted := Agent->New(live ? ScriptedModel->New(script) : Silent(), asks);
     halted->SetCancel(token);
     halted->SetApprover(Adds->New(token));
     halted->SetTape(tape);
@@ -2953,10 +2957,10 @@ class AgentReplayTest {
     stopping := ToolRegistry->New();
     inside := AgentCancel->New();
     stopping->Add(AgentTool->New("stop", "Stops the run", Schema(), Stops->New(inside)));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("x", "stop", "{}"));
-    script->AddBack(AgentReply->Say("done"));
-    stopped := Agent->New(live ? ScriptedBackend->New(script) : Silent(), stopping);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("x", "stop", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    stopped := Agent->New(live ? ScriptedModel->New(script) : Silent(), stopping);
     stopped->SetCancel(inside);
     stopped->SetTape(tape);
     stop := stopped->Run("go")->GetStopReason();
@@ -3127,13 +3131,13 @@ class AgentReplayTest {
     "-- what two things share, and what reads alike"->PrintLine();
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("reuse", "Says which call", Schema(), Reuses->New()));
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("a", "reuse", JsonElement->New(JsonElement->JsonType->OBJECT)));
-    calls->AddBack(AgentToolCall->New("b", "reuse", JsonElement->New(JsonElement->JsonType->OBJECT)));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
-    script->AddBack(AgentReply->Say("done"));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("a", "reuse", JsonElement->New(JsonElement->JsonType->OBJECT)));
+    calls->AddBack(AiToolCall->New("b", "reuse", JsonElement->New(JsonElement->JsonType->OBJECT)));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->New("", calls, "tool_use", 1, 1));
+    script->AddBack(AiReply->Say("done"));
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->Run("go");
     said := agent->GetConversation()->GetEntries();
     results := String->New();
@@ -3148,14 +3152,14 @@ class AgentReplayTest {
     dangerous->SetDangerous(true);
     asks->Add(dangerous);
     shared := JsonParser->TextToElement("{\"x\":1}");
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("a", "t", shared));
-    calls->AddBack(AgentToolCall->New("b", "t", shared));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
-    script->AddBack(AgentReply->Say("done"));
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("a", "t", shared));
+    calls->AddBack(AiToolCall->New("b", "t", shared));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->New("", calls, "tool_use", 1, 1));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), asks);
+    live := Agent->New(ScriptedModel->New(script), asks);
     live->SetApprover(Splits->New());
     live->SetBudget(AgentBudget->New()->SetMaxSteps(1));
     live->SetTape(tape);
@@ -3290,11 +3294,11 @@ class AgentReplayTest {
     "-- under a header's name, between two secrets, and across replies"->PrintLine();
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("strip", "Removes a token", Schema(), Strips->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "strip", "{\"Authorization\":{\"token\":\"bearer abcdefghijk\"}}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "strip", "{\"Authorization\":{\"token\":\"bearer abcdefghijk\"}}"));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     agent->Run("go");
     Check("a token under the header's name is struck, also when written over", tape->ToString()->Find("abcdefghijk") < 0);
@@ -3322,22 +3326,22 @@ class AgentReplayTest {
     registry->Add(AgentTool->New("mark", "Marks", Schema(), Marks->New(token)));
     shared := JsonElement->New(JsonElement->JsonType->OBJECT);
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(Twice(shared)), registry);
+    live := Agent->New(ScriptedModel->New(Twice(shared)), registry);
     live->SetCancel(token);
     live->SetTape(tape);
     live->Run("go");
     tape->Rewind();
-    replay := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    replay := Agent->New(ScriptedModel->New(Vector->New()<AiReply>), registry);
     replay->SetTape(tape);
     return replay->Run("go")->GetStopReason();
   }
 
-  function : Twice(shared : JsonElement) ~ Vector<AgentReply> {
-    script := Vector->New()<AgentReply>;
+  function : Twice(shared : JsonElement) ~ Vector<AiReply> {
+    script := Vector->New()<AiReply>;
     each(i : 2) {
-      calls := Vector->New()<AgentToolCall>;
-      calls->AddBack(AgentToolCall->New("c{$i}", "mark", shared));
-      script->AddBack(AgentReply->New("", calls, "tool_use", 1, 1));
+      calls := Vector->New()<AiToolCall>;
+      calls->AddBack(AiToolCall->New("c{$i}", "mark", shared));
+      script->AddBack(AiReply->New("", calls, "tool_use", 1, 1));
     };
     return script;
   }
@@ -3363,16 +3367,16 @@ class AgentReplayTest {
   # a run refused by a scope, then one that runs: the replay has to see both
   function : TestRefusedRun() ~ Nil {
     "-- a run a scope refused"->PrintLine();
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    live := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     live->SetTape(tape);
     # its one step goes to another agent
     spent := AgentScope->New()->SetMaxSteps(1);
-    unrelated := Vector->New()<AgentReply>;
-    unrelated->AddBack(AgentReply->Say("first"));
-    spent->RunAgent(Agent->New(ScriptedBackend->New(unrelated), ToolRegistry->New()), "go");
+    unrelated := Vector->New()<AiReply>;
+    unrelated->AddBack(AiReply->Say("first"));
+    spent->RunAgent(Agent->New(ScriptedModel->New(unrelated), ToolRegistry->New()), "go");
     first := spent->RunAgent(live, "go")->GetStopReason();
     second := live->Run("go")->GetStopReason();
     Check("recorded as refused, then run", first->Equals("budget_steps") & second->Equals("completed"));
@@ -3408,11 +3412,11 @@ class AgentReplayTest {
   function : Changed(mark : String) ~ AgentTape {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Writes->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{}"));
-    script->AddBack(AgentReply->Say("read"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{}"));
+    script->AddBack(AiReply->Say("read"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     if(mark <> Nil) {
       agent->SetTrace(SinkMark->New(agent, mark, "tool_end"));
     };
@@ -3471,11 +3475,11 @@ class AgentReplayTest {
     Redactor->Add("123456789012");
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("escaped", "Reads a credential", Schema(), Spelled->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("e", "escaped", "{\"zone\":\"a\",\"pin\":123456789012}"));
-    script->AddBack(AgentReply->Say("read"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("e", "escaped", "{\"zone\":\"a\",\"pin\":123456789012}"));
+    script->AddBack(AiReply->Say("read"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     agent->Run("go");
     Check("a number that is a key is masked", tape->ToString()->Find("123456789012") < 0);

@@ -566,7 +566,7 @@ Developer guide: [docs/AI.md](docs/AI.md). Where to get models: [docs/MODELS.md]
 | [Gemini](docs/libraries/gemini.md) | Ask Google's models questions, and work with images and files (needs an API key) | `gemini,net,net_server,json,misc,cipher` |
 | [Anthropic](docs/libraries/anthropic.md) | Talk to the Claude models (needs a paid API key); tested against a mock server, not the live API | `anthropic,net,json,cipher,misc` |
 | [Ollama](docs/libraries/ollama.md) | Run a chat model on your own computer, with no account or key | `ollama,net,json,cipher,misc` |
-| [Agent](docs/libraries/agent.md) | Let a model call your functions to get a job done, with limits and your approval | `agent,json,net,cipher,misc` |
+| [Agent](docs/libraries/agent.md) | Let a model call your functions to get a job done, with limits and your approval | `agent,ai_api,json,net,cipher,misc` |
 | [MCP](docs/libraries/mcp.md) | Offer your functions to AI assistants such as Claude (Model Context Protocol) | `gen_collect,json,net,net_server,cipher,misc,mcp` |
 | [LLM utilities](docs/libraries/llm_util.md) | Fill in prompts and check that a model's answer has the shape you asked for | `llm_util,json,regex,gen_collect` |
 | [RAG kit](docs/libraries/rag.md) | Answer questions from your own documents and say where each answer came from | `rag,ml_vector,gen_collect` |
@@ -747,7 +747,7 @@ Full details for every release are in the [CHANGELOG](CHANGELOG.md).
   * **Smaller programs** &mdash; `json{"n": 3, "tags": [a, b]}` and `{"a": 1, "b": 2}` literals, `match` and `select` as values (an enum `match` must cover the enum), `if(value is Type name)`, `x := E ?? return V;`, `spawn { ... }` for a thread, `using(w := E) { ... }` and `assert E : "label";`, type arguments inferred where a generic class is constructed, and a method reference written `Class->Function`.
   * **Behavior changes to check** &mdash; a postfix update in a loop condition (`while(i-- > 0)`) now takes effect right after the test, as in C and Java; `Char[]` reads store whole characters; `SymbolicLink->Location` returns a `String`; a unary `-` before a parenthesis negates only the parenthesis (`-(2) + x` was `-(2 + x)`) and `-x->Abs()` on a name makes the call before the negation; bitwise `not` takes only its own operand; a Float operand of `and`, `or`, `xor`, `<<` or `>>` is a compile error; the right operand of a binary operator is evaluated first; the WebSocket clients refuse a reply that is not a valid RFC 6455 handshake; `.obe` and `.obl` files made by an earlier build of 2026.11.4 must be rebuilt. The [CHANGELOG](CHANGELOG.md) has the details and examples.
   * **A stricter loader** &mdash; the VM refuses a program file whose operand stack, traps, function values or classes are not what the compiler wrote (a file changed after it was compiled), and a library whose magic number is from an earlier build. The [security model](docs/SECURITY_MODEL.md) lists what this does and does not cover.
-  * **Agents on a local model** &mdash; `OllamaBackend` runs the same agent loop on a model served by Ollama (tried with `qwen3:8b`): no API key, and no data leaves the machine. Requires a local Ollama server. See [Local models with Ollama](docs/AI.md#local-models-with-ollama).
+  * **Agents on a local model** &mdash; `OllamaModel` runs the same agent loop on a model served by Ollama (tried with `qwen3:8b`): no API key, and no data leaves the machine. Requires a local Ollama server. See [Local models with Ollama](docs/AI.md#local-models-with-ollama).
   * **OpenAI tool calls** &mdash; `Completion->CompleteWithTools` sends a `tools` array to Chat Completions and `Choice->GetToolCalls()` returns the calls the model asked for, so the OpenAI client takes part in the same tool loop as the other providers.
   * **Boosting and forecasting** &mdash; `System.ML.Boost` is gradient boosting (regressor and classifier, early stopping, feature importances) and `System.ML.TimeSeries` is forecasting (imputation, differencing, ACF, an ADF test, exponential smoothing), both in pure Objeck.
   * **ONNX on the GPU** &mdash; `DeviceTensor` and `BoundSession` keep tensors in the provider's memory (ResNet-34, batch 32, RTX 4090: 48.9 ms per `Session->Run`, 6.1 ms with the data resident), `ep=tensorrt` adds an engine cache and CUDA graphs, `Half`, `BFloat16` and `Quantization` convert exactly for FP16 and INT8 models, and an inference no longer holds up the garbage collector or a session shared by threads.
@@ -785,7 +785,7 @@ $ obr --mcp mcp_tool.obe        # one JSON-RPC message per line on standard inpu
 The same agent loop on a model on your own machine (requires a local Ollama server; `agent_local.obs`):
 
 ```ruby
-agent := Agent->New(OllamaBackend->New("qwen3:8b"), registry);
+agent := Agent->New(OllamaModel->New("qwen3:8b"), registry);
 agent->SetBudget(AgentBudget->New()->SetMaxSteps(6)->SetMaxWallMs(120000));
 result := agent->Run("What is 17 plus 25? Use the add tool.");
 # answer: The sum of 17 and 25 is **42**.

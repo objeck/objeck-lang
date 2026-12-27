@@ -122,7 +122,7 @@ note: ok - noted: the sum is 42
 delete_file: refused - Error: the user declined to run 'delete_file'</pre>
     <p>The read-only <code>add</code> ran without a question, the unmarked <code>note</code> asked, and the destructive <code>delete_file</code> asked and was refused before its function ran.</p>
     <h2 id="5-with-a-local-model">5. With a local model</h2>
-    <p>The agent loop of section 4 does not care which model sits behind it. <code>OllamaBackend</code> runs it on a model served by <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> on your own machine, with no key. <strong>Requires a local Ollama server</strong>; <code>programs/examples/guides/agent_local.obs</code> hands an <code>@tool</code> function to <code>qwen3:8b</code>:</p>
+    <p>The agent loop of section 4 does not care which model sits behind it. <code>OllamaModel</code> runs it on a model served by <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a> on your own machine, with no key. <strong>Requires a local Ollama server</strong>; <code>programs/examples/guides/agent_local.obs</code> hands an <code>@tool</code> function to <code>qwen3:8b</code>:</p>
 <pre class="plain">$ obr agent_local.obe
 answer: The sum of 17 and 25 is **42**.
 tool: add({"a":17,"b":25}) -&gt; 42

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 The four provider adapters of API.Agent, run against recorded response bodies and the requests they build,
 so no key and no network are needed. For each of Anthropic, OpenAI, Gemini and Ollama: a plain reply, a reply
@@ -8,72 +8,68 @@ The bodies follow the providers' published API reference. Then each adapter driv
 through a replay wrapper that builds the real request and reads the recorded reply, and the second request is
 checked for the provider's own shape of a tool result.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection;
 
 # Builds the real request and reads a recorded reply, so the loop runs through an adapter without a network
-class Replay implements ChatBackend {
+class Replay from AiModel {
   @kind : String;
-  @anthropic : AnthropicBackend;
-  @openai : OpenAIBackend;
-  @gemini : GeminiBackend;
-  @ollama : OllamaBackend;
+  @anthropic : AnthropicModel;
+  @openai : OpenAIChatModel;
+  @gemini : GeminiModel;
+  @ollama : OllamaModel;
   @bodies : Vector<String>;
   @requests : Vector<JsonElement>;
   @used : Int;
-  @last_error : String;
 
   New(kind : String, bodies : Vector<String>) {
+    Parent();
     @kind := kind;
     @bodies := bodies;
     @requests := Vector->New()<JsonElement>;
-    @anthropic := AnthropicBackend->New("claude-sonnet-5-5", "test-key");
-    @openai := OpenAIBackend->New("gpt-5", "test-key");
-    @gemini := GeminiBackend->New("gemini-2.5-flash", "test-key");
-    @ollama := OllamaBackend->New("llama3.2");
+    @anthropic := AnthropicModel->New("claude-sonnet-5-5", "test-key");
+    @openai := OpenAIChatModel->New("gpt-5", "test-key");
+    @gemini := GeminiModel->New("gemini-2.5-flash", "test-key");
+    @ollama := OllamaModel->New("llama3.2");
   }
 
   method : public : GetName() ~ String {
     return @kind;
   }
 
-  method : public : GetLastError() ~ String {
-    return @last_error;
-  }
-
   method : public : GetRequests() ~ Vector<JsonElement> {
     return @requests;
   }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-    request : JsonElement;
-    reply : AgentReply;
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
+    built : JsonElement;
+    reply : AiReply;
     body := @bodies->Get(@used);
     @used += 1;
     if(@kind->Equals("anthropic")) {
-      request := @anthropic->BuildRequest(conversation, tools);
+      built := @anthropic->BuildBody(request);
       reply := @anthropic->ParseBody(body);
-      @last_error := @anthropic->GetLastError();
     }
     else if(@kind->Equals("openai")) {
-      request := @openai->BuildRequest(conversation, tools);
+      built := @openai->BuildBody(request);
       reply := @openai->ParseBody(body);
-      @last_error := @openai->GetLastError();
     }
     else if(@kind->Equals("gemini")) {
-      request := @gemini->BuildRequest(conversation, tools);
+      built := @gemini->BuildBody(request);
       reply := @gemini->ParseBody(body);
-      @last_error := @gemini->GetLastError();
     }
     else {
-      request := @ollama->BuildRequest(conversation, tools);
+      built := @ollama->BuildBody(request);
       reply := @ollama->ParseBody(body);
-      @last_error := @ollama->GetLastError();
     };
 
     # keep the request as text, so later edits to the conversation cannot change it
-    @requests->AddBack(JsonParser->TextToElement(request->ToString()));
+    @requests->AddBack(JsonParser->TextToElement(built->ToString()));
     return reply;
   }
 }
@@ -181,20 +177,20 @@ class AgentBackendTest {
   }
 
   # user, a reply with two calls and some text, a result and an error result, then a follow-up user message
-  function : Conversation() ~ AgentConversation {
-    conversation := AgentConversation->New();
+  function : Conversation() ~ AiConversation {
+    conversation := AiConversation->New();
     conversation->SetSystem("You are a weather bot.");
     conversation->AddUser("Weather in Paris and Rome?");
 
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("call_1", "get_weather", Json("{\"location\":\"Paris\"}")));
-    calls->AddBack(AgentToolCall->New("call_2", "get_weather", Json("{\"location\":\"Rome\"}")));
-    reply := AgentReply->New("Checking both.", calls, "tool_calls", 0, 0);
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("call_1", "get_weather", Json("{\"location\":\"Paris\"}")));
+    calls->AddBack(AiToolCall->New("call_2", "get_weather", Json("{\"location\":\"Rome\"}")));
+    reply := AiReply->New("Checking both.", calls, "tool_calls", 0, 0);
     conversation->AddAssistant(reply, "other");
 
     conversation->AddToolResult("call_1", "get_weather", "18C and sunny", false);
     conversation->AddToolResult("call_2", "get_weather", "the service is down", true);
-    conversation->AddAssistant(AgentReply->Say("Paris is 18C; Rome is unavailable."), "other");
+    conversation->AddAssistant(AiReply->Say("Paris is 18C; Rome is unavailable."), "other");
     conversation->AddUser("Thanks.");
     return conversation;
   }
@@ -231,7 +227,7 @@ class AgentBackendTest {
 
   # what a model's tool call came with, "none" when it has no arguments to run with
   # one tool call's members, each given each kind of JSON value: '#' marks where the value goes
-  function : AllRefused(backend : ChatBackend, body : String, anthropic : Bool) ~ Bool {
+  function : AllRefused(backend : AiModel, body : String, anthropic : Bool) ~ Bool {
     values := ["42", "true", "[]", "{}", "[\"a\"]", "\"\"", "null"];
     refused := true;
     each(i : values) {
@@ -244,27 +240,27 @@ class AgentBackendTest {
     return refused;
   }
 
-  function : Read(backend : ChatBackend, body : String) ~ AgentReply {
-    reply : AgentReply;
+  function : Read(backend : AiModel, body : String) ~ AiReply {
+    reply : AiReply;
     name := backend->GetName();
     if(name->Equals("openai")) {
-      reply := backend->As(OpenAIBackend)->ParseBody(body);
+      reply := backend->As(OpenAIChatModel)->ParseBody(body);
     }
     else if(name->Equals("anthropic")) {
-      reply := backend->As(AnthropicBackend)->ParseBody(body);
+      reply := backend->As(AnthropicModel)->ParseBody(body);
     }
     else if(name->Equals("gemini")) {
-      reply := backend->As(GeminiBackend)->ParseBody(body);
+      reply := backend->As(GeminiModel)->ParseBody(body);
     }
     else {
-      reply := backend->As(OllamaBackend)->ParseBody(body);
+      reply := backend->As(OllamaModel)->ParseBody(body);
     };
     return reply;
   }
 
-  function : Parsed(backend : ChatBackend, body : String) ~ String {
+  function : Parsed(backend : AiModel, body : String) ~ String {
     reply := Read(backend, body);
-    if(reply = Nil) {
+    if(<>reply->IsOk()) {
       return "refused";
     };
     calls := reply->GetToolCalls();
@@ -278,7 +274,7 @@ class AgentBackendTest {
 
   function : TestToolCallFields() ~ Nil {
     "-- a tool call's id, name and type are what the protocol says, or the reply is refused"->PrintLine();
-    openai := OpenAIBackend->New("m", "k");
+    openai := OpenAIChatModel->New("m", "k");
     body := "{\"choices\":[{\"message\":{\"tool_calls\":[{\"id\":@1,\"type\":@2,\"function\":{\"name\":@3,\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
     good := body->ReplaceAll("@1", "\"c1\"")->ReplaceAll("@2", "\"function\"")->ReplaceAll("@3", "\"f\"");
     Check("OpenAI: the good call", Parsed(openai, good)->Equals("c1|f"));
@@ -290,14 +286,14 @@ class AgentBackendTest {
       & Parsed(openai, good->ReplaceAll("\"type\":\"function\"", "\"type\":null"))->Equals("c1|f")
       & Parsed(openai, good->ReplaceAll("\"type\":\"function\",", ""))->Equals("c1|f"));
 
-    anthropic := AnthropicBackend->New("m", "k");
+    anthropic := AnthropicModel->New("m", "k");
     good := "{\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"f\",\"input\":{}}],\"stop_reason\":\"tool_use\"}";
     Check("Anthropic: the good call", Parsed(anthropic, good)->Equals("c1|f"));
     Check("Anthropic: the id is a string that says something", AllRefused(anthropic, good->ReplaceAll("\"c1\"", "#"), true));
     Check("Anthropic: and the name", AllRefused(anthropic, good->ReplaceAll("\"f\"", "#"), true));
     Check("Anthropic: and the block's type", AllRefused(anthropic, good->ReplaceAll("\"tool_use\",\"id\"", "#,\"id\""), true));
 
-    gemini := GeminiBackend->New("m", "k");
+    gemini := GeminiModel->New("m", "k");
     good := "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"f\"}}]},\"finishReason\":\"STOP\"}]}";
     Check("Gemini: the good call", Parsed(gemini, good)->Equals("c1|f"));
     Check("Gemini: the name is a string that says something", AllRefused(gemini, good->ReplaceAll("\"f\"", "#"), false));
@@ -306,7 +302,7 @@ class AgentBackendTest {
       & Parsed(gemini, good->ReplaceAll("\"c1\"", "null"))->StartsWith("gemini_call_") & Parsed(gemini, good->ReplaceAll("\"c1\"", "\"\""))->StartsWith("gemini_call_")
       & Parsed(gemini, good->ReplaceAll("\"id\":\"c1\",", ""))->StartsWith("gemini_call_"));
 
-    ollama := OllamaBackend->New("m");
+    ollama := OllamaModel->New("m");
     good := "{\"message\":{\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":{}}}]},\"done\":true}";
     Check("Ollama: the good call", Parsed(ollama, good)->EndsWith("|f"));
     Check("Ollama: the name is a string that says something", AllRefused(ollama, good->ReplaceAll("\"f\"", "#"), false));
@@ -315,20 +311,20 @@ class AgentBackendTest {
       & Parsed(ollama, good->ReplaceAll("\"c1\"", "null"))->EndsWith("|f") & Parsed(ollama, good->ReplaceAll("\"id\":\"c1\",\"type\":\"function\",", ""))->EndsWith("|f"));
 
     "-- a reply that says it called a tool and holds no call is no answer"->PrintLine();
-    Check("OpenAI", openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\"},\"finish_reason\":\"tool_calls\"}]}") = Nil
-      & openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\",\"tool_calls\":[]},\"finish_reason\":\"function_call\"}]}") = Nil);
-    Check("Anthropic", anthropic->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"a\"}],\"stop_reason\":\"tool_use\"}") = Nil);
-    Check("Anthropic: a block's type says something", anthropic->ParseBody("{\"content\":[{\"type\":\"\",\"text\":\"a\"}],\"stop_reason\":\"end_turn\"}") = Nil);
-    Check("a reason that is empty text is no reason", anthropic->ParseBody("{\"content\":[],\"stop_reason\":\"\"}") = Nil
-      & openai->ParseBody("{\"choices\":[{\"message\":{},\"finish_reason\":\"\"}]}") = Nil
-      & gemini->ParseBody("{\"candidates\":[{\"finishReason\":\"\"}]}") = Nil
-      & ollama->ParseBody("{\"message\":{},\"done_reason\":\"\",\"done\":true}") = Nil);
+    Check("OpenAI", openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\"},\"finish_reason\":\"tool_calls\"}]}")->IsOk() = false
+      & openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\",\"tool_calls\":[]},\"finish_reason\":\"function_call\"}]}")->IsOk() = false);
+    Check("Anthropic", anthropic->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"a\"}],\"stop_reason\":\"tool_use\"}")->IsOk() = false);
+    Check("Anthropic: a block's type says something", anthropic->ParseBody("{\"content\":[{\"type\":\"\",\"text\":\"a\"}],\"stop_reason\":\"end_turn\"}")->IsOk() = false);
+    Check("a reason that is empty text is no reason", anthropic->ParseBody("{\"content\":[],\"stop_reason\":\"\"}")->IsOk() = false
+      & openai->ParseBody("{\"choices\":[{\"message\":{},\"finish_reason\":\"\"}]}")->IsOk() = false
+      & gemini->ParseBody("{\"candidates\":[{\"finishReason\":\"\"}]}")->IsOk() = false
+      & ollama->ParseBody("{\"message\":{},\"done_reason\":\"\",\"done\":true}")->IsOk() = false);
   }
 
   # the ids of the calls a backend hands out, or "refused"
-  function : Ids(backend : ChatBackend, body : String) ~ String {
+  function : Ids(backend : AiModel, body : String) ~ String {
     reply := Read(backend, body);
-    if(reply = Nil) {
+    if(<>reply->IsOk()) {
       return "refused";
     };
     ids := "";
@@ -342,84 +338,84 @@ class AgentBackendTest {
 
   function : TestRepeatedIds() ~ Nil {
     "-- two calls with one id cannot each be answered"->PrintLine();
-    openai := OpenAIBackend->New("m", "k");
+    openai := OpenAIChatModel->New("m", "k");
     call := "{\"id\":\"@\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}";
     body := "{\"choices\":[{\"message\":{\"tool_calls\":[#1,#2]},\"finish_reason\":\"tool_calls\"}]}";
     first := call->ReplaceAll("@", "c1");
     Check("OpenAI", Ids(openai, body->ReplaceAll("#1", first)->ReplaceAll("#2", first))->Equals("refused")
       & Ids(openai, body->ReplaceAll("#1", first)->ReplaceAll("#2", call->ReplaceAll("@", "c2")))->Equals("[c1][c2]"));
 
-    anthropic := AnthropicBackend->New("m", "k");
+    anthropic := AnthropicModel->New("m", "k");
     call := "{\"type\":\"tool_use\",\"id\":\"@\",\"name\":\"f\",\"input\":{}}";
     body := "{\"content\":[#1,#2],\"stop_reason\":\"tool_use\"}";
     first := call->ReplaceAll("@", "c1");
     Check("Anthropic", Ids(anthropic, body->ReplaceAll("#1", first)->ReplaceAll("#2", first))->Equals("refused")
       & Ids(anthropic, body->ReplaceAll("#1", first)->ReplaceAll("#2", call->ReplaceAll("@", "c2")))->Equals("[c1][c2]"));
 
-    gemini := GeminiBackend->New("m", "k");
+    gemini := GeminiModel->New("m", "k");
     call := "{\"functionCall\":{\"id\":\"@\",\"name\":\"f\"}}";
     body := "{\"candidates\":[{\"content\":{\"parts\":[#1,#2]},\"finishReason\":\"STOP\"}]}";
     first := call->ReplaceAll("@", "c1");
     Check("Gemini, ids given", Ids(gemini, body->ReplaceAll("#1", first)->ReplaceAll("#2", first))->Equals("refused")
       & Ids(gemini, body->ReplaceAll("#1", first)->ReplaceAll("#2", call->ReplaceAll("@", "c2")))->Equals("[c1][c2]"));
     bare := "{\"functionCall\":{\"name\":\"f\"}}";
-    Check("Gemini, none given: the same call twice is two calls", Ids(GeminiBackend->New("m", "k"), body->ReplaceAll("#1", bare)->ReplaceAll("#2", bare))->Equals("[gemini_call_1][gemini_call_2]"));
+    Check("Gemini, none given: the same call twice is two calls", Ids(GeminiModel->New("m", "k"), body->ReplaceAll("#1", bare)->ReplaceAll("#2", bare))->Equals("[gemini_call_1][gemini_call_2]"));
 
-    ollama := OllamaBackend->New("m");
+    ollama := OllamaModel->New("m");
     call := "{\"id\":\"@\",\"function\":{\"name\":\"f\",\"arguments\":{}}}";
     body := "{\"message\":{\"tool_calls\":[#1,#2]},\"done\":true}";
     first := call->ReplaceAll("@", "c1");
     Check("Ollama, ids given", Ids(ollama, body->ReplaceAll("#1", first)->ReplaceAll("#2", first))->Equals("refused")
       & <>Ids(ollama, body->ReplaceAll("#1", first)->ReplaceAll("#2", call->ReplaceAll("@", "c2")))->Equals("refused"));
     bare := "{\"function\":{\"name\":\"f\",\"arguments\":{}}}";
-    Check("Ollama, none given", Ids(OllamaBackend->New("m"), body->ReplaceAll("#1", bare)->ReplaceAll("#2", bare))->Equals("[ollama_call_1][ollama_call_2]"));
+    Check("Ollama, none given", Ids(OllamaModel->New("m"), body->ReplaceAll("#1", bare)->ReplaceAll("#2", bare))->Equals("[ollama_call_1][ollama_call_2]"));
 
     "-- Gemini's unspecified reason is no reason"->PrintLine();
-    gemini := GeminiBackend->New("m", "k");
-    Check("nothing with it is no answer", gemini->ParseBody("{\"candidates\":[{\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"}]}") = Nil
-      & gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]},\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"}]}") = Nil);
+    gemini := GeminiModel->New("m", "k");
+    Check("nothing with it is no answer", gemini->ParseBody("{\"candidates\":[{\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"}]}")->IsOk() = false
+      & gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]},\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"}]}")->IsOk() = false);
     reply := gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]},\"finishReason\":\"FINISH_REASON_UNSPECIFIED\"}]}");
-    Check("and text with it reads as text with none", reply <> Nil & Same(reply->GetStopReason(), "end"));
+    Check("and text with it reads as text with none", reply->IsOk() & Same(reply->GetStopReason(), "end"));
   }
 
   function : TestSpeakers() ~ Nil {
     "-- a reply is the assistant's, or says nothing of whose it is"->PrintLine();
-    openai := OpenAIBackend->New("m", "k");
+    openai := OpenAIChatModel->New("m", "k");
     body := "{\"choices\":[{\"message\":{#\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
     Check("OpenAI", Spoken(openai, body, "assistant"));
-    anthropic := AnthropicBackend->New("m", "k");
+    anthropic := AnthropicModel->New("m", "k");
     body := "{#\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"f\",\"input\":{}}],\"stop_reason\":\"tool_use\"}";
     Check("Anthropic", Spoken(anthropic, body, "assistant"));
-    gemini := GeminiBackend->New("m", "k");
+    gemini := GeminiModel->New("m", "k");
     body := "{\"candidates\":[{\"content\":{#\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"f\"}}]},\"finishReason\":\"STOP\"}]}";
     Check("Gemini", Spoken(gemini, body, "model") & Ids(gemini, body->ReplaceAll("#", "\"role\":\"assistant\","))->Equals("refused"));
-    ollama := OllamaBackend->New("m");
+    ollama := OllamaModel->New("m");
     body := "{\"message\":{#\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}]},\"done\":true}";
     Check("Ollama", Spoken(ollama, body, "assistant"));
 
     "-- an empty refusal is no refusal"->PrintLine();
     reply := openai->ParseBody("{\"choices\":[{\"message\":{\"content\":null,\"refusal\":\"\"},\"finish_reason\":\"stop\"}]}");
-    Check("one with a reason ends for that reason", reply <> Nil & Same(reply->GetStopReason(), "end"));
-    Check("one with none holds nothing", openai->ParseBody("{\"choices\":[{\"message\":{\"refusal\":\"\"}}]}") = Nil);
-    Check("another object is not a completion", openai->ParseBody("{\"object\":\"chat.completion.chunk\",\"choices\":[{\"message\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}") = Nil);
+    Check("one with a reason ends for that reason", reply->IsOk() & Same(reply->GetStopReason(), "end"));
+    Check("one with none holds nothing", openai->ParseBody("{\"choices\":[{\"message\":{\"refusal\":\"\"}}]}")->IsOk() = false);
+    Check("another object is not a completion", openai->ParseBody("{\"object\":\"chat.completion.chunk\",\"choices\":[{\"message\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}")->IsOk() = false);
 
     "-- Gemini: an id given is the provider's, whatever it looks like"->PrintLine();
     body := "{\"candidates\":[{\"content\":{\"parts\":[#1,#2]},\"finishReason\":\"STOP\"}]}";
     bare := "{\"functionCall\":{\"name\":\"f\"}}";
     given := "{\"functionCall\":{\"id\":\"gemini_call_1\",\"name\":\"f\"}}";
-    Check("none is made that the reply uses, given second", Ids(GeminiBackend->New("m", "k"), body->ReplaceAll("#1", bare)->ReplaceAll("#2", given))->Equals("[gemini_call_2][gemini_call_1]"));
-    Check("nor given first", Ids(GeminiBackend->New("m", "k"), body->ReplaceAll("#1", given)->ReplaceAll("#2", bare))->Equals("[gemini_call_1][gemini_call_2]"));
-    backend := GeminiBackend->New("m", "k");
+    Check("none is made that the reply uses, given second", Ids(GeminiModel->New("m", "k"), body->ReplaceAll("#1", bare)->ReplaceAll("#2", given))->Equals("[gemini_call_2][gemini_call_1]"));
+    Check("nor given first", Ids(GeminiModel->New("m", "k"), body->ReplaceAll("#1", given)->ReplaceAll("#2", bare))->Equals("[gemini_call_1][gemini_call_2]"));
+    backend := GeminiModel->New("m", "k");
     reply := backend->ParseBody(body->ReplaceAll("#1", bare)->ReplaceAll("#2", given));
-    if(reply <> Nil) {
-      conversation := AgentConversation->New();
+    if(reply->IsOk()) {
+      conversation := AiConversation->New();
       conversation->AddUser("hi");
       conversation->AddAssistant(reply, "gemini");
       calls := reply->GetToolCalls();
       each(i : calls) {
         conversation->AddToolResult(calls->Get(i)->GetId(), "f", "ok", false);
       };
-      request := backend->BuildRequest(conversation, Nil);
+      request := backend->BuildBody(AiRequest->New(conversation));
       Check("the id given goes back with its result", Same(Str(request, "contents.2.parts.1.functionResponse.id"), "gemini_call_1"));
       Check("and the one made here does not", Dig(request, "contents.2.parts.0.functionResponse.id") = Nil);
     }
@@ -429,9 +425,11 @@ class AgentBackendTest {
   }
 
   # how many calls a reply hands out and why it says it stopped, or "refused"
-  function : Outcome(backend : ChatBackend, body : String) ~ String {
+  function : Outcome(backend : AiModel, body : String) ~ String {
     reply := Read(backend, body);
-    if(reply = Nil) {
+    # an answer the provider withheld is a REFUSED failure that is read all the same; any other failure is not a reply
+    withheld := reply->GetKind() = AiStatus->Kind->REFUSED & Same(reply->GetStopReason(), "filtered");
+    if(<>reply->IsOk() & <>withheld) {
       return "refused";
     };
     count := reply->GetToolCalls()->Size();
@@ -440,7 +438,7 @@ class AgentBackendTest {
   }
 
   # each reason in the place of '@' (the member it is given in, or none of it) comes out as said
-  function : Reasons(backend : ChatBackend, body : String, member : String, reasons : String, expected : String) ~ Nil {
+  function : Reasons(backend : AiModel, body : String, member : String, reasons : String, expected : String) ~ Nil {
     name := backend->GetName();
     parts := reasons->Split(" ");
     each(i : parts) {
@@ -453,7 +451,7 @@ class AgentBackendTest {
 
   function : TestCutOff() ~ Nil {
     "-- a reply that was filtered, refused, blocked or cut off hands out no call"->PrintLine();
-    openai := OpenAIBackend->New("m", "k");
+    openai := OpenAIChatModel->New("m", "k");
     body := "{\"choices\":[{\"message\":{\"content\":\"a\",\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]}@}]}";
     Reasons(openai, body, "finish_reason", "- tool_calls stop function_call", "1|tool_calls");
     Reasons(openai, body, "finish_reason", "content_filter", "0|filtered");
@@ -462,18 +460,18 @@ class AgentBackendTest {
     refused := "{\"choices\":[{\"message\":{\"refusal\":\"no\",\"tool_calls\":[{\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}";
     Check("openai: a refusal beside a call", Outcome(openai, refused)->Equals("0|filtered"));
 
-    anthropic := AnthropicBackend->New("m", "k");
+    anthropic := AnthropicModel->New("m", "k");
     body := "{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"f\",\"input\":{}}]@}";
     Reasons(anthropic, body, "stop_reason", "- tool_use end_turn stop_sequence", "1|tool_calls");
     Reasons(anthropic, body, "stop_reason", "pause_turn", "refused");
     paused := "{\"content\":[{\"type\":\"text\",\"text\":\"Let me look.\"}],\"stop_reason\":\"pause_turn\"}";
-    Check("anthropic: a paused turn with no call is not a finished answer", anthropic->ParseBody(paused) = Nil
-      & anthropic->GetLastError()->Find("paused") > -1);
+    Check("anthropic: a paused turn with no call is not a finished answer", anthropic->ParseBody(paused)->IsOk() = false
+      & anthropic->ParseBody(paused)->GetError()->Find("paused") > -1);
     Reasons(anthropic, body, "stop_reason", "refusal", "0|filtered");
     Reasons(anthropic, body, "stop_reason", "max_tokens model_context_window_exceeded", "0|length");
     Reasons(anthropic, body, "stop_reason", "something_new", "refused");
 
-    gemini := GeminiBackend->New("m", "k");
+    gemini := GeminiModel->New("m", "k");
     body := "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"},{\"functionCall\":{\"id\":\"c1\",\"name\":\"f\"}}]}@}]}";
     Reasons(gemini, body, "finishReason", "- STOP FINISH_REASON_UNSPECIFIED", "1|tool_calls");
     Reasons(gemini, body, "finishReason", "SAFETY RECITATION BLOCKLIST PROHIBITED_CONTENT SPII LANGUAGE IMAGE_SAFETY IMAGE_PROHIBITED_CONTENT IMAGE_RECITATION", "0|filtered");
@@ -490,19 +488,19 @@ class AgentBackendTest {
 
     # the call that was withheld does not go back either, or the provider would wait for its result
     reply := gemini->ParseBody(body->ReplaceAll("@", ",\"finishReason\":\"SAFETY\""));
-    if(reply <> Nil) {
-      conversation := AgentConversation->New();
+    if(reply->GetKind() = AiStatus->Kind->REFUSED & Same(reply->GetStopReason(), "filtered")) {
+      conversation := AiConversation->New();
       conversation->AddUser("hi");
       conversation->AddAssistant(reply, "gemini");
       conversation->AddUser("again");
-      request := gemini->BuildRequest(conversation, Nil);
+      request := gemini->BuildBody(AiRequest->New(conversation));
       Check("gemini: a withheld call is not sent back", request->ToString()->Find("functionCall") < 0);
     }
     else {
       Check("gemini: the stopped reply is read", false);
     };
 
-    ollama := OllamaBackend->New("m");
+    ollama := OllamaModel->New("m");
     body := "{\"message\":{\"content\":\"a\",\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}]},\"done\":true@}";
     Reasons(ollama, body, "done_reason", "- stop", "1|tool_calls");
     Reasons(ollama, body, "done_reason", "length", "0|length");
@@ -513,7 +511,7 @@ class AgentBackendTest {
   }
 
   # whether a call is handed out for the speaker the provider names, or for none, and for no other
-  function : Spoken(backend : ChatBackend, body : String, name : String) ~ Bool {
+  function : Spoken(backend : AiModel, body : String, name : String) ~ Bool {
     allowed := ["", "\"role\":\"{$name}\",", "\"role\":\"\",", "\"role\":null,"];
     each(i : allowed) {
       if(Ids(backend, body->ReplaceAll("#", allowed[i]))->Equals("refused")) {
@@ -529,8 +527,8 @@ class AgentBackendTest {
     return true;
   }
 
-  function : GivenArguments(reply : AgentReply) ~ String {
-    if(reply = Nil) {
+  function : GivenArguments(reply : AiReply) ~ String {
+    if(<>reply->IsOk()) {
       return "no reply";
     };
     given := reply->GetToolCalls()->Get(0)->GetArguments();
@@ -538,8 +536,8 @@ class AgentBackendTest {
   }
 
   # a conversation that sends the reply's call back, with the refusal a loop answers it with
-  function : SentBack(reply : AgentReply, provider : String) ~ AgentConversation {
-    conversation := AgentConversation->New();
+  function : SentBack(reply : AiReply, provider : String) ~ AiConversation {
+    conversation := AiConversation->New();
     conversation->AddUser("hi");
     conversation->AddAssistant(reply, provider);
     conversation->AddToolResult("c1", "f", "Error: the arguments were not an object", true);
@@ -551,15 +549,15 @@ class AgentBackendTest {
   #
   function : TestWrongKinds() ~ Nil {
     "-- tool arguments of the wrong kind"->PrintLine();
-    anthropic := AnthropicBackend->New("m", "k");
+    anthropic := AnthropicModel->New("m", "k");
     body := "{\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"f\"@}],\"stop_reason\":\"tool_use\"}";
     Check("Anthropic: absent and null input are none", GivenArguments(anthropic->ParseBody(body->ReplaceAll("@", "")))->Equals("none")
       & GivenArguments(anthropic->ParseBody(body->ReplaceAll("@", ",\"input\":null")))->Equals("none"));
     reply := anthropic->ParseBody(body->ReplaceAll("@", ",\"input\":[1]"));
     Check("and another kind is none", GivenArguments(reply)->Equals("none"));
-    Check("which goes back as an empty input", Same(Str(anthropic->BuildRequest(SentBack(reply, "anthropic"), Nil), "messages.1.content.0.input"), "{}"));
+    Check("which goes back as an empty input", Same(Str(anthropic->BuildBody(AiRequest->New(SentBack(reply, "anthropic"))), "messages.1.content.0.input"), "{}"));
 
-    gemini := GeminiBackend->New("m", "k");
+    gemini := GeminiModel->New("m", "k");
     body := "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"f\"@}}]}}]}";
     # Gemini differs from the other three: FunctionCall's args is optional in its API, so a call with none
     # is a call with empty ones, where the others always send their member and a missing one is a loss
@@ -567,18 +565,18 @@ class AgentBackendTest {
       & GivenArguments(gemini->ParseBody(body->ReplaceAll("@", ",\"args\":null")))->Equals("{}"));
     reply := gemini->ParseBody(body->ReplaceAll("@", ",\"args\":7"));
     Check("and another kind is none", GivenArguments(reply)->Equals("none"));
-    Check("the turn goes back as the model wrote it", Same(Str(gemini->BuildRequest(SentBack(reply, "gemini"), Nil), "contents.1.parts.0.functionCall.args"), "7"));
-    Check("and rebuilt for another provider's turn, with empty args", Same(Str(gemini->BuildRequest(SentBack(reply, "openai"), Nil), "contents.1.parts.0.functionCall.args"), "{}"));
+    Check("the turn goes back as the model wrote it", Same(Str(gemini->BuildBody(AiRequest->New(SentBack(reply, "gemini"))), "contents.1.parts.0.functionCall.args"), "7"));
+    Check("and rebuilt for another provider's turn, with empty args", Same(Str(gemini->BuildBody(AiRequest->New(SentBack(reply, "openai"))), "contents.1.parts.0.functionCall.args"), "{}"));
 
-    ollama := OllamaBackend->New("m");
+    ollama := OllamaModel->New("m");
     body := "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"f\"@}}]}}";
     Check("Ollama: absent and null arguments are none", GivenArguments(ollama->ParseBody(body->ReplaceAll("@", "")))->Equals("none")
       & GivenArguments(ollama->ParseBody(body->ReplaceAll("@", ",\"arguments\":null")))->Equals("none"));
     reply := ollama->ParseBody(body->ReplaceAll("@", ",\"arguments\":true"));
     Check("and another kind is none", GivenArguments(reply)->Equals("none"));
-    Check("which goes back as empty arguments", Same(Str(ollama->BuildRequest(SentBack(reply, "ollama"), Nil), "messages.1.tool_calls.0.function.arguments"), "{}"));
+    Check("which goes back as empty arguments", Same(Str(ollama->BuildBody(AiRequest->New(SentBack(reply, "ollama"))), "messages.1.tool_calls.0.function.arguments"), "{}"));
 
-    openai := OpenAIBackend->New("m", "k");
+    openai := OpenAIChatModel->New("m", "k");
     body := "{\"choices\":[{\"message\":{\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\"@}}]}}]}";
     Check("OpenAI: absent, null and empty arguments are none", GivenArguments(openai->ParseBody(body->ReplaceAll("@", "")))->Equals("none")
       & GivenArguments(openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":null")))->Equals("none")
@@ -587,36 +585,36 @@ class AgentBackendTest {
     reply := openai->ParseBody(body->ReplaceAll("@", ",\"arguments\":\"{}\""));
     Check("an empty object in a string is the empty arguments", GivenArguments(reply)->Equals("{}"));
     reply := openai->ParseBody(body->ReplaceAll("@", ""));
-    Check("and none goes back as an empty object in a string", Same(Str(openai->BuildRequest(SentBack(reply, "openai"), Nil), "messages.1.tool_calls.0.function.arguments"), "{}"));
+    Check("and none goes back as an empty object in a string", Same(Str(openai->BuildBody(AiRequest->New(SentBack(reply, "openai"))), "messages.1.tool_calls.0.function.arguments"), "{}"));
 
     body := "{\"choices\":[{\"message\":{\"content\":\"a\",\"tool_calls\":@}}]}";
-    Check("tool_calls may be null", openai->ParseBody(body->ReplaceAll("@", "null")) <> Nil
-      & ollama->ParseBody("{\"message\":{\"content\":\"a\",\"tool_calls\":null}}") <> Nil);
-    Check("but not another kind than a list", openai->ParseBody(body->ReplaceAll("@", "{}")) = Nil
-      & ollama->ParseBody("{\"message\":{\"content\":\"a\",\"tool_calls\":{}}}") = Nil);
-    Check("a message with no type is still read, and one of another type is not", anthropic->ParseBody("{\"content\":[],\"stop_reason\":\"end_turn\"}") <> Nil
-      & anthropic->ParseBody("{\"type\":\"message\",\"content\":[],\"stop_reason\":\"end_turn\"}") <> Nil
-      & anthropic->ParseBody("{\"type\":\"ping\",\"content\":[],\"stop_reason\":\"end_turn\"}") = Nil);
+    Check("tool_calls may be null", openai->ParseBody(body->ReplaceAll("@", "null"))->IsOk()
+      & ollama->ParseBody("{\"message\":{\"content\":\"a\",\"tool_calls\":null}}")->IsOk());
+    Check("but not another kind than a list", openai->ParseBody(body->ReplaceAll("@", "{}"))->IsOk() = false
+      & ollama->ParseBody("{\"message\":{\"content\":\"a\",\"tool_calls\":{}}}")->IsOk() = false);
+    Check("a message with no type is still read, and one of another type is not", anthropic->ParseBody("{\"content\":[],\"stop_reason\":\"end_turn\"}")->IsOk()
+      & anthropic->ParseBody("{\"type\":\"message\",\"content\":[],\"stop_reason\":\"end_turn\"}")->IsOk()
+      & anthropic->ParseBody("{\"type\":\"ping\",\"content\":[],\"stop_reason\":\"end_turn\"}")->IsOk() = false);
 
     "-- a reply with nothing in it that does not say why is no answer"->PrintLine();
-    Check("Anthropic: no blocks and no stop reason", anthropic->ParseBody("{\"content\":[]}") = Nil
-      & anthropic->ParseBody("{\"content\":[],\"stop_reason\":null}") = Nil & anthropic->ParseBody("{\"content\":[],\"stop_reason\":42}") = Nil);
+    Check("Anthropic: no blocks and no stop reason", anthropic->ParseBody("{\"content\":[]}")->IsOk() = false
+      & anthropic->ParseBody("{\"content\":[],\"stop_reason\":null}")->IsOk() = false & anthropic->ParseBody("{\"content\":[],\"stop_reason\":42}")->IsOk() = false);
     body := "{\"content\":[@],\"stop_reason\":\"end_turn\"}";
-    Check("Anthropic: a block needs a type that is text", anthropic->ParseBody(body->ReplaceAll("@", "{\"type\":42}")) = Nil
-      & anthropic->ParseBody(body->ReplaceAll("@", "{}")) = Nil & anthropic->ParseBody(body->ReplaceAll("@", "{\"text\":\"a\"}")) = Nil);
-    Check("Anthropic: and a text block its text", anthropic->ParseBody(body->ReplaceAll("@", "{\"type\":\"text\"}")) = Nil);
-    Check("Gemini: a candidate with neither content nor finishReason", gemini->ParseBody("{\"candidates\":[{}]}") = Nil
-      & gemini->ParseBody("{\"candidates\":[{\"content\":{}}]}") = Nil & gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[]}}]}") = Nil
-      & gemini->ParseBody("{\"candidates\":[{\"finishReason\":42}]}") = Nil);
+    Check("Anthropic: a block needs a type that is text", anthropic->ParseBody(body->ReplaceAll("@", "{\"type\":42}"))->IsOk() = false
+      & anthropic->ParseBody(body->ReplaceAll("@", "{}"))->IsOk() = false & anthropic->ParseBody(body->ReplaceAll("@", "{\"text\":\"a\"}"))->IsOk() = false);
+    Check("Anthropic: and a text block its text", anthropic->ParseBody(body->ReplaceAll("@", "{\"type\":\"text\"}"))->IsOk() = false);
+    Check("Gemini: a candidate with neither content nor finishReason", gemini->ParseBody("{\"candidates\":[{}]}")->IsOk() = false
+      & gemini->ParseBody("{\"candidates\":[{\"content\":{}}]}")->IsOk() = false & gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[]}}]}")->IsOk() = false
+      & gemini->ParseBody("{\"candidates\":[{\"finishReason\":42}]}")->IsOk() = false);
     reply := gemini->ParseBody("{\"candidates\":[{\"finishReason\":\"SAFETY\"}]}");
-    Check("Gemini: a safety stop with no content is a reply", reply <> Nil & Same(reply->GetStopReason(), "filtered"));
-    Check("OpenAI: a message with nothing and no finish_reason", openai->ParseBody("{\"choices\":[{\"message\":{}}]}") = Nil
-      & openai->ParseBody("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null}}]}") = Nil);
+    Check("Gemini: a safety stop with no content is a reply", reply->GetKind() = AiStatus->Kind->REFUSED & Same(reply->GetStopReason(), "filtered"));
+    Check("OpenAI: a message with nothing and no finish_reason", openai->ParseBody("{\"choices\":[{\"message\":{}}]}")->IsOk() = false
+      & openai->ParseBody("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null}}]}")->IsOk() = false);
     reply := openai->ParseBody("{\"choices\":[{\"message\":{\"content\":null},\"finish_reason\":\"content_filter\"}]}");
-    Check("OpenAI: a filtered reply with no content is a reply", reply <> Nil & Same(reply->GetStopReason(), "filtered"));
-    Check("Ollama: a message with nothing and no done_reason", ollama->ParseBody("{\"message\":{}}") = Nil
-      & ollama->ParseBody("{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}") = Nil);
-    Check("Ollama: one that says why is a reply", ollama->ParseBody("{\"message\":{\"content\":\"\"},\"done_reason\":\"length\",\"done\":true}") <> Nil);
+    Check("OpenAI: a filtered reply with no content is a reply", reply->GetKind() = AiStatus->Kind->REFUSED & Same(reply->GetStopReason(), "filtered"));
+    Check("Ollama: a message with nothing and no done_reason", ollama->ParseBody("{\"message\":{}}")->IsOk() = false
+      & ollama->ParseBody("{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}")->IsOk() = false);
+    Check("Ollama: one that says why is a reply", ollama->ParseBody("{\"message\":{\"content\":\"\"},\"done_reason\":\"length\",\"done\":true}")->IsOk());
 
     "-- a negative token count is unknown, and does not lower what is charged"->PrintLine();
     reply := anthropic->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"a\"}],\"usage\":{\"input_tokens\":-500,\"output_tokens\":-7}}");
@@ -627,39 +625,39 @@ class AgentBackendTest {
     Check("Gemini", Counts(reply, 0, 0));
     reply := ollama->ParseBody("{\"message\":{\"content\":\"a\"},\"prompt_eval_count\":-500,\"eval_count\":-7}");
     Check("Ollama", Counts(reply, 0, 0));
-    Check("a backend of one's own", Counts(AgentReply->New("a", Nil, "end", -1, -2), 0, 0));
-    huge := AgentReply->New("a", Nil, "end", 9223372036854775807, 9223372036854775807);
+    Check("a backend of one's own", Counts(AiReply->New("a", Nil, "end", -1, -2), 0, 0));
+    huge := AiReply->New("a", Nil, "end", 9223372036854775807, 9223372036854775807);
     Check("two counts too big to add do not add to less than 0", huge->GetInputTokens() + huge->GetOutputTokens() > 0);
 
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->New("", CallTo("nothing"), "tool_calls", 60, 40));
-    script->AddBack(AgentReply->New("", CallTo("nothing"), "tool_calls", -60, -40));
-    script->AddBack(AgentReply->New("done", Nil, "end", 0, 0));
-    result := Agent->New(ScriptedBackend->New(script), ToolRegistry->New())->Run("x");
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->New("", CallTo("nothing"), "tool_calls", 60, 40));
+    script->AddBack(AiReply->New("", CallTo("nothing"), "tool_calls", -60, -40));
+    script->AddBack(AiReply->New("done", Nil, "end", 0, 0));
+    result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("x");
     Check("a run's total is not lowered", result->GetInputTokens() = 60 & result->GetOutputTokens() = 40);
   }
 
-  function : CallTo(name : String) ~ Vector<AgentToolCall> {
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("c1", name, AgentReply->Ask("c1", name, "{}")->GetToolCalls()->Get(0)->GetArguments()));
+  function : CallTo(name : String) ~ Vector<AiToolCall> {
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("c1", name, AiReply->Ask("c1", name, "{}")->GetToolCalls()->Get(0)->GetArguments()));
     return calls;
   }
 
-  function : Counts(reply : AgentReply, input : Int, output : Int) ~ Bool {
-    return reply <> Nil & reply->GetInputTokens() = input & reply->GetOutputTokens() = output;
+  function : Counts(reply : AiReply, input : Int, output : Int) ~ Bool {
+    return reply->IsOk() & reply->GetInputTokens() = input & reply->GetOutputTokens() = output;
   }
 
   function : TestAnthropicParse() ~ Nil {
     "-- Anthropic: responses"->PrintLine();
-    backend := AnthropicBackend->New("claude-sonnet-5-5", "k");
+    backend := AnthropicModel->New("claude-sonnet-5-5", "k");
     Check("the name", Same(backend->GetName(), "anthropic"));
 
     reply := backend->ParseBody("{\"id\":\"msg_01\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"},{\"type\":\"text\",\"text\":\" world\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":12,\"output_tokens\":5}}");
-    Check("text blocks join", reply <> Nil & Same(reply->GetText(), "Hello world") & <>reply->HasToolCalls());
+    Check("text blocks join", reply->IsOk() & Same(reply->GetText(), "Hello world") & <>reply->HasToolCalls());
     Check("end_turn is end, with token counts", Same(reply->GetStopReason(), "end") & reply->GetInputTokens() = 12 & reply->GetOutputTokens() = 5);
 
     reply := backend->ParseBody("{\"id\":\"msg_01Aq9w938a90dw8q\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":472,\"output_tokens\":89},\"content\":[{\"type\":\"text\",\"text\":\"I'll check the weather.\"},{\"type\":\"tool_use\",\"id\":\"toolu_01A09q90qw90lq917835lq9\",\"name\":\"get_weather\",\"input\":{\"location\":\"San Francisco, CA\"}},{\"type\":\"tool_use\",\"id\":\"toolu_02B\",\"name\":\"get_weather\",\"input\":{\"location\":\"Oslo\",\"unit\":\"celsius\"}}]}");
-    Check("tool_use is tool_calls", reply <> Nil & Same(reply->GetStopReason(), "tool_calls") & reply->HasToolCalls());
+    Check("tool_use is tool_calls", reply->IsOk() & Same(reply->GetStopReason(), "tool_calls") & reply->HasToolCalls());
     Check("text beside the calls is kept", Same(reply->GetText(), "I'll check the weather."));
     calls := reply->GetToolCalls();
     Check("two calls", calls->Size() = 2);
@@ -672,19 +670,23 @@ class AgentBackendTest {
     Check("refusal is filtered", Same(reply->GetStopReason(), "filtered") & reply->GetText()->Size() = 0);
 
     reply := backend->ParseBody("{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}");
-    Check("the error object is a failure", reply = Nil & Has(backend->GetLastError(), "authentication_error") & Has(backend->GetLastError(), "invalid x-api-key"));
+    Check("the error object is a failure", <>reply->IsOk() & Has(reply->GetError(), "authentication_error") & Has(reply->GetError(), "invalid x-api-key"));
     reply := backend->ParseBody("not json");
-    Check("a body that is not JSON is a failure", reply = Nil & Has(backend->GetLastError(), "not JSON"));
+    Check("a body that is not JSON is a failure", <>reply->IsOk() & Has(reply->GetError(), "not JSON"));
     reply := backend->ParseBody("{\"id\":\"m\"}");
-    Check("a body with no content is a failure", reply = Nil & Has(backend->GetLastError(), "content"));
+    Check("a body with no content is a failure", <>reply->IsOk() & Has(reply->GetError(), "content"));
     reply := backend->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"}");
-    Check("the error is cleared by a good body", reply <> Nil & backend->GetLastError() = Nil);
+    Check("a good body after a bad one is a reply with no error", reply->IsOk() & reply->GetError() = Nil & reply->GetKind() = AiStatus->Kind->NONE);
+    bad := backend->ParseBody("not json");
+    Check("the failure is on the reply it belongs to, and stays there", <>bad->IsOk() & reply->IsOk() & Has(bad->GetError(), "not JSON"));
+    Check("a failed reply has its kind, no text, no calls and the stop reason error", bad->GetKind() = AiStatus->Kind->PROTOCOL & Same(bad->GetKindName(), "PROTOCOL") & bad->GetText()->Size() = 0 & <>bad->HasToolCalls() & Same(bad->GetStopReason(), "error"));
+    Check("a body that was only read sent nothing", bad->GetAttempts() = 0 & bad->GetHttpStatus() = 0);
   }
 
   function : TestAnthropicRequest() ~ Nil {
     "-- Anthropic: request"->PrintLine();
-    backend := AnthropicBackend->New("claude-sonnet-5-5", "k");
-    request := backend->BuildRequest(Conversation(), Weather());
+    backend := AnthropicModel->New("claude-sonnet-5-5", "k");
+    request := backend->BuildBody(AgentTool->Request(Conversation(), Weather()));
     Check("model, max_tokens and system", Same(Str(request, "model"), "claude-sonnet-5-5") & Same(Str(request, "max_tokens"), "4096") & Same(Str(request, "system"), "You are a weather bot."));
     Check("the system prompt is not a message", Dig(request, "messages")->Size() = 5);
     Check("user message", Same(Str(request, "messages.0.role"), "user") & Same(Str(request, "messages.0.content"), "Weather in Paris and Rome?"));
@@ -699,41 +701,41 @@ class AgentBackendTest {
     Check("a tool with no schema still sends an object schema", Same(Str(request, "tools.1.input_schema.type"), "object"));
     Check("the request is JSON a server could parse", JsonParser->TextToElement(request->ToString()) <> Nil);
 
-    request := backend->SetTemperature(0.25)->SetMaxTokens(512)->BuildRequest(Conversation(), Nil);
+    request := backend->SetTemperature(0.25)->SetMaxTokens(512)->BuildBody(AiRequest->New(Conversation()));
     Check("max tokens and temperature are settable", Same(Str(request, "max_tokens"), "512") & Dig(request, "temperature") <> Nil);
     Check("with no tools there is no tools field", Dig(request, "tools") = Nil);
 
-    plain := AgentConversation->New();
+    plain := AiConversation->New();
     plain->AddUser("hi");
-    request := AnthropicBackend->New("m", "k")->BuildRequest(plain, Nil);
+    request := AnthropicModel->New("m", "k")->BuildBody(AiRequest->New(plain));
     Check("no system prompt, no system field", Dig(request, "system") = Nil);
 
-    empty := AgentConversation->New();
+    empty := AiConversation->New();
     empty->AddUser("hi");
-    empty->AddAssistant(AgentReply->Say(""), "x");
+    empty->AddAssistant(AiReply->Say(""), "x");
     empty->AddUser("again");
-    request := AnthropicBackend->New("m", "k")->BuildRequest(empty, Nil);
+    request := AnthropicModel->New("m", "k")->BuildBody(AiRequest->New(empty));
     Check("an empty reply is left out, since the API rejects empty content", Dig(request, "messages")->Size() = 2);
   }
 
   function : TestOpenAIParse() ~ Nil {
     "-- OpenAI: responses"->PrintLine();
-    backend := OpenAIBackend->New("gpt-5", "k");
+    backend := OpenAIChatModel->New("gpt-5", "k");
     Check("the name", Same(backend->GetName(), "openai"));
 
     reply := backend->ParseBody("{\"id\":\"chatcmpl-123\",\"object\":\"chat.completion\",\"created\":1677652288,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Hello there, how may I assist you today?\"},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":12,\"total_tokens\":21}}");
-    Check("plain reply", reply <> Nil & Same(reply->GetText(), "Hello there, how may I assist you today?") & <>reply->HasToolCalls());
+    Check("plain reply", reply->IsOk() & Same(reply->GetText(), "Hello there, how may I assist you today?") & <>reply->HasToolCalls());
     Check("stop is end, with token counts", Same(reply->GetStopReason(), "end") & reply->GetInputTokens() = 9 & reply->GetOutputTokens() = 12);
 
     reply := backend->ParseBody("{\"id\":\"chatcmpl-abc123\",\"object\":\"chat.completion\",\"created\":1699896916,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_abc123\",\"type\":\"function\",\"function\":{\"name\":\"get_current_weather\",\"arguments\":\"{\\n\\\"location\\\": \\\"Boston, MA\\\"\\n}\"}},{\"id\":\"call_def456\",\"type\":\"function\",\"function\":{\"name\":\"get_current_weather\",\"arguments\":\"{\\\"location\\\":\\\"Oslo\\\",\\\"unit\\\":\\\"celsius\\\"}\"}}]},\"logprobs\":null,\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":82,\"completion_tokens\":17,\"total_tokens\":99}}");
-    Check("tool calls", reply <> Nil & reply->HasToolCalls() & Same(reply->GetStopReason(), "tool_calls") & reply->GetToolCalls()->Size() = 2);
+    Check("tool calls", reply->IsOk() & reply->HasToolCalls() & Same(reply->GetStopReason(), "tool_calls") & reply->GetToolCalls()->Size() = 2);
     Check("null content is empty text", Same(reply->GetText(), ""));
     calls := reply->GetToolCalls();
     Check("the string arguments are parsed into an object", Same(calls->Get(0)->GetId(), "call_abc123") & Same(calls->Get(0)->GetName(), "get_current_weather") & Same(calls->Get(0)->GetArgument("location"), "Boston, MA"));
     Check("the second call", Same(calls->Get(1)->GetId(), "call_def456") & Same(calls->Get(1)->GetArgument("unit"), "celsius"));
 
     reply := backend->ParseBody("{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_x\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{oops\"}}]},\"finish_reason\":\"tool_calls\"}]}");
-    Check("arguments that are not JSON come through as Nil, for the schema check to reject", reply <> Nil & reply->GetToolCalls()->Get(0)->GetArguments() = Nil);
+    Check("arguments that are not JSON come through as Nil, for the schema check to reject", reply->IsOk() & reply->GetToolCalls()->Get(0)->GetArguments() = Nil);
 
     reply := backend->ParseBody("{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":\"length\"}]}");
     Check("length", Same(reply->GetStopReason(), "length") & Same(reply->GetText(), "partial"));
@@ -746,16 +748,16 @@ class AgentBackendTest {
     fake_key_1 := "sk-";
     fake_key_1->Append("proj-abcdefghijklmnopqrstu");
     reply := backend->ParseBody("{\"error\":{\"message\":\"Incorrect API key provided: {$fake_key_1}. You can find your API key at https://platform.openai.com/account/api-keys.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_api_key\"}}");
-    Check("the error object is a failure", reply = Nil & Has(backend->GetLastError(), "invalid_request_error") & Has(backend->GetLastError(), "Incorrect API key"));
-    Check("a key echoed in an error is masked", <>Has(backend->GetLastError(), "abcdefghijklmnop"));
+    Check("the error object is a failure", <>reply->IsOk() & Has(reply->GetError(), "invalid_request_error") & Has(reply->GetError(), "Incorrect API key"));
+    Check("a key echoed in an error is masked", <>Has(reply->GetError(), "abcdefghijklmnop"));
     reply := backend->ParseBody("{\"choices\":[]}");
-    Check("no choice is a failure", reply = Nil & Has(backend->GetLastError(), "choice"));
+    Check("no choice is a failure", <>reply->IsOk() & Has(reply->GetError(), "choice"));
   }
 
   function : TestOpenAIRequest() ~ Nil {
     "-- OpenAI: request"->PrintLine();
-    backend := OpenAIBackend->New("gpt-5", "k");
-    request := backend->BuildRequest(Conversation(), Weather());
+    backend := OpenAIChatModel->New("gpt-5", "k");
+    request := backend->BuildBody(AgentTool->Request(Conversation(), Weather()));
     Check("model", Same(Str(request, "model"), "gpt-5"));
     Check("the system prompt is the first message", Same(Str(request, "messages.0.role"), "system") & Same(Str(request, "messages.0.content"), "You are a weather bot."));
     Check("user message", Same(Str(request, "messages.1.role"), "user"));
@@ -767,28 +769,28 @@ class AgentBackendTest {
     Check("then the answer and the follow-up", Same(Str(request, "messages.5.role"), "assistant") & Same(Str(request, "messages.6.role"), "user") & Dig(request, "messages")->Size() = 7);
     Check("tools are function tools", Dig(request, "tools")->Size() = 2 & Same(Str(request, "tools.0.type"), "function") & Same(Str(request, "tools.0.function.name"), "get_weather") & Same(Str(request, "tools.0.function.parameters.type"), "object"));
     Check("no token limit unless one is set", Dig(request, "max_completion_tokens") = Nil & Dig(request, "temperature") = Nil & Dig(request, "reasoning_effort") = Nil);
-    effort_request := OpenAIBackend->New("gpt-6-luna", "k")->SetReasoningEffort("none")->BuildRequest(Conversation(), Weather());
+    effort_request := OpenAIChatModel->New("gpt-6-luna", "k")->SetReasoningEffort("none")->BuildBody(AgentTool->Request(Conversation(), Weather()));
     Check("reasoning effort is sent only when set", Same(Str(effort_request, "reasoning_effort"), "none"));
 
-    call_only := AgentConversation->New();
+    call_only := AiConversation->New();
     call_only->AddUser("go");
-    call_only->AddAssistant(AgentReply->Ask("c9", "ping", "{}"), "x");
-    request := backend->SetMaxTokens(300)->BuildRequest(call_only, Nil);
+    call_only->AddAssistant(AiReply->Ask("c9", "ping", "{}"), "x");
+    request := backend->SetMaxTokens(300)->BuildBody(AiRequest->New(call_only));
     Check("an assistant turn with only calls has no content field", Dig(request, "messages.1.content") = Nil & Dig(request, "messages.1.tool_calls") <> Nil);
     Check("max_completion_tokens when set", Same(Str(request, "max_completion_tokens"), "300"));
   }
 
   function : TestGeminiParse() ~ Nil {
     "-- Gemini: responses"->PrintLine();
-    backend := GeminiBackend->New("models/gemini-2.5-flash", "k");
+    backend := GeminiModel->New("models/gemini-2.5-flash", "k");
     Check("the name", Same(backend->GetName(), "gemini"));
 
     reply := backend->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello! \"},{\"text\":\"How can I help?\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":9,\"totalTokenCount\":13}}");
-    Check("text parts join", reply <> Nil & Same(reply->GetText(), "Hello! How can I help?") & <>reply->HasToolCalls());
+    Check("text parts join", reply->IsOk() & Same(reply->GetText(), "Hello! How can I help?") & <>reply->HasToolCalls());
     Check("STOP is end, with token counts", Same(reply->GetStopReason(), "end") & reply->GetInputTokens() = 4 & reply->GetOutputTokens() = 9);
 
     reply := backend->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"get_current_weather\",\"args\":{\"location\":\"Boston\"}},\"thoughtSignature\":\"CiQBsig\"},{\"functionCall\":{\"name\":\"get_current_weather\",\"args\":{\"location\":\"Oslo\",\"unit\":\"celsius\"},\"id\":\"fc_77\"}}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":42,\"candidatesTokenCount\":8,\"totalTokenCount\":50}}");
-    Check("function calls", reply <> Nil & reply->HasToolCalls() & Same(reply->GetStopReason(), "tool_calls") & reply->GetToolCalls()->Size() = 2);
+    Check("function calls", reply->IsOk() & reply->HasToolCalls() & Same(reply->GetStopReason(), "tool_calls") & reply->GetToolCalls()->Size() = 2);
     calls := reply->GetToolCalls();
     Check("name and args", Same(calls->Get(0)->GetName(), "get_current_weather") & Same(calls->Get(0)->GetArgument("location"), "Boston") & Same(calls->Get(1)->GetArgument("unit"), "celsius"));
     Check("a call with no id is given one", calls->Get(0)->GetId() <> Nil & calls->Get(0)->GetId()->StartsWith("gemini_call_"));
@@ -800,18 +802,19 @@ class AgentBackendTest {
     reply := backend->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"cut\"}]},\"finishReason\":\"MAX_TOKENS\"}]}");
     Check("MAX_TOKENS is length", Same(reply->GetStopReason(), "length"));
     reply := backend->ParseBody("{\"candidates\":[{\"finishReason\":\"SAFETY\"}]}");
-    Check("SAFETY is filtered even with no content", reply <> Nil & Same(reply->GetStopReason(), "filtered"));
+    Check("SAFETY is filtered even with no content", reply->GetKind() = AiStatus->Kind->REFUSED & Same(reply->GetStopReason(), "filtered"));
 
     reply := backend->ParseBody("{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}");
-    Check("a blocked prompt is a failure that says so", reply = Nil & Has(backend->GetLastError(), "blocked") & Has(backend->GetLastError(), "SAFETY"));
+    Check("a blocked prompt is a failure that says so", <>reply->IsOk() & Has(reply->GetError(), "blocked") & Has(reply->GetError(), "SAFETY"));
+    Check("and its kind is REFUSED", reply->GetKind() = AiStatus->Kind->REFUSED & Same(reply->GetKindName(), "REFUSED"));
     reply := backend->ParseBody("{\"error\":{\"code\":400,\"message\":\"API key not valid. Please pass a valid API key.\",\"status\":\"INVALID_ARGUMENT\"}}");
-    Check("the error object is a failure", reply = Nil & Has(backend->GetLastError(), "INVALID_ARGUMENT") & Has(backend->GetLastError(), "API key not valid"));
+    Check("the error object is a failure", <>reply->IsOk() & Has(reply->GetError(), "INVALID_ARGUMENT") & Has(reply->GetError(), "API key not valid"));
   }
 
   function : TestGeminiRequest() ~ Nil {
     "-- Gemini: request"->PrintLine();
-    backend := GeminiBackend->New("gemini-2.5-flash", "k");
-    request := backend->BuildRequest(Conversation(), Weather());
+    backend := GeminiModel->New("gemini-2.5-flash", "k");
+    request := backend->BuildBody(AgentTool->Request(Conversation(), Weather()));
     Check("the system prompt is systemInstruction", Same(Str(request, "systemInstruction.parts.0.text"), "You are a weather bot.") & Dig(request, "contents")->Size() = 5);
     Check("user turn", Same(Str(request, "contents.0.role"), "user") & Same(Str(request, "contents.0.parts.0.text"), "Weather in Paris and Rome?"));
     Check("the model turn has a text part and functionCall parts", Same(Str(request, "contents.1.role"), "model") & Same(Str(request, "contents.1.parts.0.text"), "Checking both.") & Same(Str(request, "contents.1.parts.1.functionCall.name"), "get_weather") & Same(Str(request, "contents.1.parts.1.functionCall.args.location"), "Paris") & Same(Str(request, "contents.1.parts.2.functionCall.args.location"), "Rome"));
@@ -826,45 +829,45 @@ class AgentBackendTest {
     Check("no limits unless set", Dig(request, "generationConfig") = Nil);
 
     # the model's own parts, thought signature and all, go back unchanged
-    parsed := GeminiBackend->New("g", "k");
+    parsed := GeminiModel->New("g", "k");
     reply := parsed->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"ping\",\"args\":{}},\"thoughtSignature\":\"SIG123\"}]},\"finishReason\":\"STOP\"}]}");
-    conversation := AgentConversation->New();
+    conversation := AiConversation->New();
     conversation->AddUser("go");
     conversation->AddAssistant(reply, "gemini");
     conversation->AddToolResult(reply->GetToolCalls()->Get(0)->GetId(), "ping", "pong", false);
-    request := backend->SetMaxTokens(200)->BuildRequest(conversation, Nil);
+    request := backend->SetMaxTokens(200)->BuildBody(AiRequest->New(conversation));
     Check("the thought signature is sent back", Same(Str(request, "contents.1.parts.0.thoughtSignature"), "SIG123"));
     Check("an id made up here is not sent, since Gemini never had it", Dig(request, "contents.2.parts.0.functionResponse.id") = Nil);
     Check("generationConfig when a limit is set", Same(Str(request, "generationConfig.maxOutputTokens"), "200"));
 
     # a call that carries Gemini's own id gets it back on the response
     reply := parsed->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"ping\",\"args\":{},\"id\":\"fc_9\"}}]},\"finishReason\":\"STOP\"}]}");
-    conversation := AgentConversation->New();
+    conversation := AiConversation->New();
     conversation->AddUser("go");
     conversation->AddAssistant(reply, "gemini");
     conversation->AddToolResult("fc_9", "ping", "pong", false);
-    request := backend->BuildRequest(conversation, Nil);
+    request := backend->BuildBody(AiRequest->New(conversation));
     Check("Gemini's own call id is echoed", Same(Str(request, "contents.2.parts.0.functionResponse.id"), "fc_9"));
 
     # a reply from another backend has no Gemini parts to send back, so it is rebuilt
-    foreign := AgentConversation->New();
+    foreign := AiConversation->New();
     foreign->AddUser("go");
-    foreign->AddAssistant(AgentReply->Ask("x1", "ping", "{}"), "anthropic");
-    request := backend->BuildRequest(foreign, Nil);
+    foreign->AddAssistant(AiReply->Ask("x1", "ping", "{}"), "anthropic");
+    request := backend->BuildBody(AiRequest->New(foreign));
     Check("a turn from another provider is rebuilt as functionCall", Same(Str(request, "contents.1.parts.0.functionCall.name"), "ping"));
   }
 
   function : TestOllamaParse() ~ Nil {
     "-- Ollama: responses"->PrintLine();
-    backend := OllamaBackend->New("llama3.2");
+    backend := OllamaModel->New("llama3.2");
     Check("the name", Same(backend->GetName(), "ollama"));
 
     reply := backend->ParseBody("{\"model\":\"llama3.2\",\"created_at\":\"2025-07-07T20:32:53.844124Z\",\"message\":{\"role\":\"assistant\",\"content\":\"Hello!\"},\"done_reason\":\"stop\",\"done\":true,\"total_duration\":1234,\"prompt_eval_count\":26,\"eval_count\":298}");
-    Check("plain reply", reply <> Nil & Same(reply->GetText(), "Hello!") & <>reply->HasToolCalls());
+    Check("plain reply", reply->IsOk() & Same(reply->GetText(), "Hello!") & <>reply->HasToolCalls());
     Check("stop is end, with token counts", Same(reply->GetStopReason(), "end") & reply->GetInputTokens() = 26 & reply->GetOutputTokens() = 298);
 
     reply := backend->ParseBody("{\"model\":\"llama3.2\",\"created_at\":\"2025-07-07T20:32:53.844124Z\",\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"function\":{\"name\":\"get_current_weather\",\"arguments\":{\"format\":\"celsius\",\"location\":\"Paris, FR\"}}},{\"function\":{\"name\":\"get_current_weather\",\"arguments\":{\"location\":\"Oslo\"}}}]},\"done_reason\":\"stop\",\"done\":true,\"prompt_eval_count\":211,\"eval_count\":28}");
-    Check("tool calls, though done_reason says stop", reply <> Nil & reply->HasToolCalls() & Same(reply->GetStopReason(), "tool_calls") & reply->GetToolCalls()->Size() = 2);
+    Check("tool calls, though done_reason says stop", reply->IsOk() & reply->HasToolCalls() & Same(reply->GetStopReason(), "tool_calls") & reply->GetToolCalls()->Size() = 2);
     calls := reply->GetToolCalls();
     Check("name and object arguments", Same(calls->Get(0)->GetName(), "get_current_weather") & Same(calls->Get(0)->GetArgument("location"), "Paris, FR") & Same(calls->Get(0)->GetArgument("format"), "celsius"));
     Check("ids are made up and differ", calls->Get(0)->GetId() <> Nil & calls->Get(0)->GetId()->StartsWith("ollama_call_") & <>Same(calls->Get(0)->GetId(), calls->Get(1)->GetId()));
@@ -872,15 +875,15 @@ class AgentBackendTest {
     reply := backend->ParseBody("{\"message\":{\"role\":\"assistant\",\"content\":\"cut\"},\"done_reason\":\"length\",\"done\":true}");
     Check("length", Same(reply->GetStopReason(), "length"));
     reply := backend->ParseBody("{\"error\":\"model 'nope' not found\"}");
-    Check("the error string is a failure", reply = Nil & Has(backend->GetLastError(), "not found"));
+    Check("the error string is a failure", <>reply->IsOk() & Has(reply->GetError(), "not found"));
     reply := backend->ParseBody("{\"done\":true}");
-    Check("a body with no message is a failure", reply = Nil & Has(backend->GetLastError(), "message"));
+    Check("a body with no message is a failure", <>reply->IsOk() & Has(reply->GetError(), "message"));
   }
 
   function : TestOllamaRequest() ~ Nil {
     "-- Ollama: request"->PrintLine();
-    backend := OllamaBackend->New("llama3.2");
-    request := backend->BuildRequest(Conversation(), Weather());
+    backend := OllamaModel->New("llama3.2");
+    request := backend->BuildBody(AgentTool->Request(Conversation(), Weather()));
     Check("model and no streaming", Same(Str(request, "model"), "llama3.2") & Same(Str(request, "stream"), "false"));
     Check("the system prompt is the first message", Same(Str(request, "messages.0.role"), "system") & Same(Str(request, "messages.0.content"), "You are a weather bot."));
     Check("assistant message carries calls with object arguments", Same(Str(request, "messages.2.role"), "assistant") & Same(Str(request, "messages.2.tool_calls.0.function.name"), "get_weather") & Same(Str(request, "messages.2.tool_calls.0.function.arguments.location"), "Paris"));
@@ -888,7 +891,7 @@ class AgentBackendTest {
     Check("then the answer and the follow-up", Dig(request, "messages")->Size() = 7);
     Check("tools are function tools", Dig(request, "tools")->Size() = 2 & Same(Str(request, "tools.0.type"), "function") & Same(Str(request, "tools.0.function.name"), "get_weather") & Same(Str(request, "tools.0.function.parameters.type"), "object"));
     Check("no options unless set", Dig(request, "options") = Nil);
-    request := backend->SetMaxTokens(64)->SetTemperature(0.5)->BuildRequest(Conversation(), Nil);
+    request := backend->SetMaxTokens(64)->SetTemperature(0.5)->BuildBody(AiRequest->New(Conversation()));
     Check("num_predict and temperature are options", Same(Str(request, "options.num_predict"), "64") & Dig(request, "options.temperature") <> Nil);
   }
 
@@ -1010,11 +1013,12 @@ class AgentBackendTest {
     # with no key anywhere the backend refuses before sending; the message says where a key can come from
     saved := System.Runtime->GetEnvironmentVariable("ANTHROPIC_API_KEY");
     if(saved = Nil | saved->Size() = 0) {
-      backend := AnthropicBackend->New("claude-sonnet-5-5", Nil);
-      plain := AgentConversation->New();
+      backend := AnthropicModel->New("claude-sonnet-5-5", Nil);
+      plain := AiConversation->New();
       plain->AddUser("hi");
-      reply := backend->Chat(plain, Nil);
-      Check("no key, no request", reply = Nil & Has(backend->GetLastError(), "no API key") & Has(backend->GetLastError(), "ANTHROPIC_API_KEY"));
+      reply := backend->Generate(AiRequest->New(plain));
+      Check("no key, no request", <>reply->IsOk() & Has(reply->GetError(), "no API key") & Has(reply->GetError(), "ANTHROPIC_API_KEY"));
+      Check("it is the program's setup that is wrong, and nothing was sent", reply->GetKind() = AiStatus->Kind->CONFIG & reply->GetAttempts() = 0);
     }
     else {
       Check("skipped: ANTHROPIC_API_KEY is set here", true);

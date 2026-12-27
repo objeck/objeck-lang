@@ -1,15 +1,15 @@
 ## Agents (tool use across providers)
 
-`API.Agent` is a provider-neutral tool-use loop. You hand a chat model a set of Objeck functions as tools and get the final answer back: the library sends the conversation, runs the tool calls the model asks for, sends the results, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,net,json,cipher,misc`.
+`API.Agent` is a provider-neutral tool-use loop. You hand a chat model a set of Objeck functions as tools and get the final answer back: the library sends the conversation, runs the tool calls the model asks for, sends the results, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,ai_api,net,json,cipher,misc`.
 
-The library speaks to the providers directly over HTTPS (HTTP for a local Ollama), so it does not need the `anthropic`, `openai`, `gemini` or `ollama` libraries and can be linked next to any of them. Those clients each name their tool class `Tool`, and the compiler resolves another library's `Vector<Tool>` by its short name, so a library that linked two of them would break; every class here has a distinctive name (`AgentTool`, `AgentToolCall`, `AgentStep`, ...) for the same reason.
+The library speaks to the providers directly over HTTPS (HTTP for a local Ollama), so it does not need the `anthropic`, `openai`, `gemini` or `ollama` libraries and can be linked next to any of them. Those clients each name their tool class `Tool`, and the compiler resolves another library's `Vector<Tool>` by its short name, so a library that linked two of them would break; every class here has a distinctive name (`AgentTool`, `AiToolCall`, `AgentStep`, ...) for the same reason.
 
 ### The smallest agent
 
 A tool is a name, a description the model reads, a JSON Schema for its arguments and a handler. A handler is a function `(JsonElement) ~ String` wrapped in a `Func2Ref`, or an object that implements `AgentToolHandler`.
 
 ```ruby
-use API.Agent;
+use API.Agent, API.AI;
 use Collection;
 use Data.JSON;
 
@@ -25,11 +25,11 @@ class Weather {
     registry->Add(AgentTool->New("get_weather", "Get the weather for a city", schema, Func2Ref->New(Weather->Get(JsonElement) ~ String)<JsonElement, String>));
 
     # a scripted model: it asks for the tool, then answers
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("call_1", "get_weather", "{\"city\":\"Paris\"}"));
-    script->AddBack(AgentReply->Say("It is 18C and sunny in Paris."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("call_1", "get_weather", "{\"city\":\"Paris\"}"));
+    script->AddBack(AiReply->Say("It is 18C and sunny in Paris."));
 
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     result := agent->Run("What is the weather in Paris?");
     result->GetText()->PrintLine();
     result->ToString()->PrintLine();
@@ -47,7 +47,7 @@ result: completed
 answer: It is 18C and sunny in Paris.
 ```
 
-`ScriptedBackend` replays a list of replies, so tools and guards can be tested without a model. `AgentReply->Say(text)` is a final answer, `AgentReply->Ask(id, name, json_arguments)` a request for one tool and `AgentReply->AskAll(calls)` a request for several in one turn.
+`ScriptedModel` replays a list of replies, so tools and guards can be tested without a model. `AiReply->Say(text)` is a final answer, `AiReply->Ask(id, name, json_arguments)` a request for one tool and `AiReply->AskAll(calls)` a request for several in one turn.
 
 ### A real model
 
@@ -55,14 +55,14 @@ Swap the backend. Each one looks for its key in this order: the argument, an env
 
 | Backend | Constructor | Key | Wire format |
 |---|---|---|---|
-| `AnthropicBackend` | `New(model, key)` | `ANTHROPIC_API_KEY`, `anthropic_api_key.dat` | Messages API: `tool_use` blocks, results as `tool_result` blocks in one user message |
-| `OpenAIBackend` | `New(model, key)` | `OPENAI_API_KEY`, `openai_api_key.dat` | Chat Completions (`/chat/completions`): `tool_calls` with string arguments, one `tool` message per result. `SetBaseUrl` points it at a compatible server |
-| `GeminiBackend` | `New(model, key)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY`, `gemini_api_key.dat` | `generateContent`: `functionCall` and `functionResponse` parts; the key goes in the `x-goog-api-key` header, not the URL |
-| `OllamaBackend` | `New(model)` | none | `/api/chat` on `http://localhost:11434` (`SetHost` to change); the model must support tools |
-| `ScriptedBackend` | `New(script)` | none | a fake for tests and offline demos |
+| `AnthropicModel` | `New(model, key)` | `ANTHROPIC_API_KEY`, `anthropic_api_key.dat` | Messages API: `tool_use` blocks, results as `tool_result` blocks in one user message |
+| `OpenAIChatModel` | `New(model, key)` | `OPENAI_API_KEY`, `openai_api_key.dat` | Chat Completions (`/chat/completions`): `tool_calls` with string arguments, one `tool` message per result. `SetEndpoint(AiEndpoint->New(url))` points it at a compatible server |
+| `GeminiModel` | `New(model, key)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY`, `gemini_api_key.dat` | `generateContent`: `functionCall` and `functionResponse` parts; the key goes in the `x-goog-api-key` header, not the URL |
+| `OllamaModel` | `New(model)` | none | `/api/chat` on `http://localhost:11434` (`SetHost` to change); the model must support tools |
+| `ScriptedModel` | `New(script)` | none | a fake for tests and offline demos |
 
 ```ruby
-use API.Agent;
+use API.Agent, API.AI;
 
 class Live {
   function : Main(args : String[]) ~ Nil {
@@ -71,11 +71,11 @@ class Live {
     registry->Add(AgentTools->CurrentTime());
 
     # pick one; each looks for its key in the environment or a key file
-    backend : ChatBackend;
-    backend := AnthropicBackend->New("claude-sonnet-5-5", Nil);
-    # backend := OpenAIBackend->New("gpt-5", Nil);
-    # backend := GeminiBackend->New("gemini-2.5-flash", Nil);
-    # backend := OllamaBackend->New("llama3.2");
+    backend : AiModel;
+    backend := AnthropicModel->New("claude-sonnet-5-5", Nil);
+    # backend := OpenAIChatModel->New("gpt-5", Nil);
+    # backend := GeminiModel->New("gemini-2.5-flash", Nil);
+    # backend := OllamaModel->New("llama3.2");
 
     agent := Agent->New(backend, registry);
     agent->SetSystem("Use the tools for any arithmetic or date question.");
@@ -90,12 +90,12 @@ class Live {
 }
 ```
 
-Without a key this prints `run failed (error): no API key: pass one, set ANTHROPIC_API_KEY, or create anthropic_api_key.dat`. The backends also take `SetBaseUrl`, `SetCertificate` (pin a gateway's certificate), `SetMaxTokens` and `SetTemperature`.
+Without a key this prints `run failed (error): no API key: pass one, set ANTHROPIC_API_KEY, or create anthropic_api_key.dat`. The backends also take `SetMaxTokens` and `SetTemperature`, and `SetEndpoint(AiEndpoint->New(url))` for another address: the endpoint holds the URL (`http` or `https`), a key (`SetKey`), a certificate to pin (`SetCertificate`), extra headers (`AddHeader`), a per-read timeout (`SetTimeoutMs`) and the retries of a 429 or a 503 (`SetRetries`, 3 unless set). `SetEndpoint` returns the model as an `AiModel`, so call it last in a chain. Over `http` a key is sent only to this machine, unless `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`.
 
 The demo program takes a provider, a model and a question, and runs offline when it gets none:
 
 ```
-obc -src programs/examples/agent_demo.obs -lib agent,net,json,cipher,misc -dest agent_demo.obe
+obc -src programs/examples/agent_demo.obs -lib agent,ai_api,net,json,cipher,misc -dest agent_demo.obe
 obr agent_demo.obe                                              # scripted model, no key
 export ANTHROPIC_API_KEY=...
 obr agent_demo.obe anthropic claude-sonnet-5-5 "What is 17 * 23, and what is the weather in Paris?"
@@ -106,14 +106,14 @@ obr agent_demo.obe ollama llama3.2 "..."
 
 ### Local models with Ollama
 
-`OllamaBackend` runs the same loop on a model served by [Ollama](https://ollama.com): no API key, and no data
+`OllamaModel` runs the same loop on a model served by [Ollama](https://ollama.com): no API key, and no data
 leaves the machine. **Requires a local Ollama server** with a model that supports tool calls
-(`ollama pull qwen3:8b`); it listens on `http://localhost:11434`, and `SetHost("http://host:11434")` points the
-backend at another machine. This program hands an `@tool` function to the model through `McpAgentTools`
-(`programs/examples/guides/agent_local.obs`, compiled with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,mcp_agent`):
+(`ollama pull qwen3:8b`); it listens on `http://localhost:11434`, and `SetEndpoint(AiEndpoint->New("http://host:11434"))`
+points the backend at another machine. This program hands an `@tool` function to the model through `McpAgentTools`
+(`programs/examples/guides/agent_local.obs`, compiled with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent`):
 
 ```ruby
-use API.MCP, API.Agent, Collection;
+use API.MCP, API.Agent, API.AI, Collection;
 
 class LocalAgent {
   #~
@@ -133,7 +133,7 @@ class LocalAgent {
     registry := ToolRegistry->New();
     McpAgentTools->AddAll(registry, client);
 
-    agent := Agent->New(OllamaBackend->New("qwen3:8b"), registry);
+    agent := Agent->New(OllamaModel->New("qwen3:8b"), registry);
     agent->SetBudget(AgentBudget->New()->SetMaxSteps(6)->SetMaxWallMs(120000));
     result := agent->Run("What is 17 plus 25? Use the add tool.");
     "answer: {$(result->GetText())}"->PrintLine();
@@ -164,7 +164,7 @@ model can loop, and the wall-clock limit is what ends it. Without a server the r
 | `skipped` | the step limit was reached before the call could run |
 | `ok` | the handler's result went back to the model |
 
-`Run` returns an `AgentResult`: `IsCompleted()`, `GetText()` (the final answer), `GetStatus()` (`completed`, `max_steps` or `error`), `GetError()`, `GetSteps()` (each `AgentStep` holds the model's `AgentReply` and its `AgentToolResult`s), `GetToolCallCount()`, token totals, `ToString()` (a readable transcript) and `ToJson()`. The conversation is kept, so a second `Run` carries on; `Reset()` forgets it.
+`Run` returns an `AgentResult`: `IsCompleted()`, `GetText()` (the final answer), `GetStatus()` (`completed`, `max_steps` or `error`), `GetError()`, `GetSteps()` (each `AgentStep` holds the model's `AiReply` and its `AgentToolResult`s), `GetToolCallCount()`, token totals, `ToString()` (a readable transcript) and `ToJson()`. The conversation is kept, so a second `Run` carries on; `Reset()` forgets it.
 
 A handler fails by raising an error, which the loop catches and shows to the model:
 
@@ -177,7 +177,7 @@ Runtime->Raise(Error->New("negative steps are not allowed"));
 This program runs all of them against a scripted model that makes seven calls in one turn.
 
 ```ruby
-use API.Agent;
+use API.Agent, API.AI;
 use Collection;
 use Data.JSON;
 
@@ -205,7 +205,7 @@ class Careful implements AgentApprover {
   New() {
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     return call->GetArgument("count")->ToInt() <= 3;
   }
 }
@@ -223,7 +223,7 @@ class Watcher implements AgentObserver {
   New() {
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     "step {$step_index}: {$(reply->GetToolCalls()->Size())} tool call(s)"->PrintLine();
   }
 
@@ -240,19 +240,19 @@ class Guarded {
     registry->Add(AgentTool->New("format_disk", "Wipes the disk", Nil, Remover->New()));
     registry->Deny("format_disk");
 
-    script := Vector->New()<AgentReply>;
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("a", "count", JsonParser->TextToElement("{\"by\":2}")));
-    calls->AddBack(AgentToolCall->New("b", "count", JsonParser->TextToElement("{\"by\":-1}")));
-    calls->AddBack(AgentToolCall->New("c", "count", JsonParser->TextToElement("{\"by\":99}")));
-    calls->AddBack(AgentToolCall->New("d", "remove_files", JsonParser->TextToElement("{\"count\":2}")));
-    calls->AddBack(AgentToolCall->New("e", "remove_files", JsonParser->TextToElement("{\"count\":500}")));
-    calls->AddBack(AgentToolCall->New("f", "format_disk", JsonParser->TextToElement("{}")));
-    calls->AddBack(AgentToolCall->New("g", "teleport", JsonParser->TextToElement("{}")));
-    script->AddBack(AgentReply->AskAll(calls));
-    script->AddBack(AgentReply->Say("Done, with some refusals."));
+    script := Vector->New()<AiReply>;
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("a", "count", JsonParser->TextToElement("{\"by\":2}")));
+    calls->AddBack(AiToolCall->New("b", "count", JsonParser->TextToElement("{\"by\":-1}")));
+    calls->AddBack(AiToolCall->New("c", "count", JsonParser->TextToElement("{\"by\":99}")));
+    calls->AddBack(AiToolCall->New("d", "remove_files", JsonParser->TextToElement("{\"count\":2}")));
+    calls->AddBack(AiToolCall->New("e", "remove_files", JsonParser->TextToElement("{\"count\":500}")));
+    calls->AddBack(AiToolCall->New("f", "format_disk", JsonParser->TextToElement("{}")));
+    calls->AddBack(AiToolCall->New("g", "teleport", JsonParser->TextToElement("{}")));
+    script->AddBack(AiReply->AskAll(calls));
+    script->AddBack(AiReply->Say("Done, with some refusals."));
 
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetApprover(Careful->New());
     agent->SetObserver(Watcher->New());
     agent->SetMaxSteps(5);
@@ -302,7 +302,7 @@ The observer's `OnReply` and `OnToolResult` run as each step happens, so a progr
 An agent declaration states the model, the instructions, the tools and the limits in one place. It stands where a class does:
 
 ```ruby
-use API.MCP, API.Agent, Collection;
+use API.MCP, API.Agent, API.AI, Collection;
 
 class Calendar {
   #~
@@ -326,8 +326,8 @@ class Calendar {
   }
 }
 
-agent Scheduler(script : Vector<AgentReply>, owner : String) {
-  backend : ScriptedBackend->New(script);
+agent Scheduler(script : Vector<AiReply>, owner : String) {
+  backend : ScriptedModel->New(script);
   instructions : "You keep the calendar of {$owner}. Answer in one sentence.";
   tools : Calendar, AgentTools->Calculator();
   budget { steps : 6; tokens : 4000; }
@@ -336,10 +336,10 @@ agent Scheduler(script : Vector<AgentReply>, owner : String) {
 
 class Example {
   function : Main(args : String[]) ~ Nil {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("1", "weekday", "{\"date\":\"2026-11-27\"}"));
-    script->AddBack(AgentReply->Ask("2", "book", "{\"date\":\"2026-11-27\",\"title\":\"Review\"}"));
-    script->AddBack(AgentReply->Say("Booked the review for Friday."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("1", "weekday", "{\"date\":\"2026-11-27\"}"));
+    script->AddBack(AiReply->Ask("2", "book", "{\"date\":\"2026-11-27\",\"title\":\"Review\"}"));
+    script->AddBack(AiReply->Say("Booked the review for Friday."));
 
     scheduler := Scheduler->Build(script, "Ada");
     result := scheduler->Run("Book a review on 2026-11-27 if it is a weekday.");
@@ -363,13 +363,13 @@ completed, 3 of 6 steps
 You keep the calendar of Ada. Answer in one sentence.
 ```
 
-Compile with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,mcp_agent` (without `mcp,net_server,mcp_agent` when no class is named in `tools` and `mcp` is not used). The model here is a `ScriptedBackend`; for a real one change one line, for example `backend : AnthropicBackend->New("claude-sonnet-5-5", Nil);`.
+Compile with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent` (without `mcp,net_server,mcp_agent` when no class is named in `tools` and `mcp` is not used). The model here is a `ScriptedModel`; for a real one change one line, for example `backend : AnthropicModel->New("claude-sonnet-5-5", Nil);`.
 
 `agent Scheduler(...) { ... }` declares a class `Scheduler` with one function, `Build`, which takes the declaration's parameters and returns a new `Agent` each time it is called. The parameter list may be left out (`agent Plain { backend : ...; }` gives `Plain->Build()`). Nothing is evaluated until `Build` is called; the settings are then evaluated in the order they are written, once per call.
 
 | Setting | Value | Does |
 |---|---|---|
-| `backend : value;` | a `ChatBackend`; required | the model the agent talks to |
+| `backend : value;` | a `AiModel`; required | the model the agent talks to |
 | `instructions : value;` | a `String` | the system prompt (`SetSystem`); a prompt literal's `ToString()` fits here |
 | `tools : entry, entry, ...;` | a class name, or an `AgentTool` | a class gives every `@tool` function of it, with the schema the compiler derives (see [MCP](mcp.md)); a value is added as it is |
 | `mcp : value, ...;` | an initialized `McpClient` | every tool of that server |
@@ -395,7 +395,7 @@ Tests: `agent_decl_test` (what a declared agent offers, runs, denies and is stop
 ### Safety notes
 
 - **Offer the least.** `ToolRegistry->Allow(name)` restricts the model to the listed tools (once the list has a name, only listed tools are offered or run); `Deny(name)` always wins over `Allow`. A tool the lists exclude is not shown to the model, and a call to it anyway is answered `denied` and the handler never runs.
-- **Dangerous tools need a human or a policy.** `AgentTool->SetDangerous(true)` makes every call to the tool go through the `AgentApprover` after the arguments pass validation (an invalid call is not worth asking about). With no approver the call is refused, so forgetting to configure one fails closed. `Agent->SetApproveAll(true)` asks about every call. The approver sees the `AgentToolCall` (name and arguments), so it can approve by content, as `Careful` does above.
+- **Dangerous tools need a human or a policy.** `AgentTool->SetDangerous(true)` makes every call to the tool go through the `AgentApprover` after the arguments pass validation (an invalid call is not worth asking about). With no approver the call is refused, so forgetting to configure one fails closed. `Agent->SetApproveAll(true)` asks about every call. The approver sees the `AiToolCall` (name and arguments), so it can approve by content, as `Careful` does above.
 - **Arguments are checked before the handler runs.** The model's arguments are untrusted input. `AgentSchema` checks them against the tool's schema; write schemas with `required`, `enum`, bounds and `"additionalProperties": false` so a handler can rely on them. A handler should still treat a string as a string: a path, a command line or a SQL fragment is checked by the handler, not by the schema.
 - **Model output is untrusted, tool output is too.** A file the model reads may contain instructions aimed at the model. Keep tools narrow, keep dangerous ones behind the approver, and do not give an agent both a tool that reads untrusted content and a tool that can send or delete without approval.
 - **API keys are masked.** Every error message, `AgentResult->ToString()` and `ToJson()` pass through `Redactor`, which removes every key a backend has used, also written in base64 or percent-encoded, anything shaped like one (`sk-...`, `AIza...`, the token after `Bearer`) and the whole value of an `Authorization`, `Cookie` or `X-Api-Key` header line. `Redactor->Add(secret)` registers a key of any length; one under 8 characters is masked where it stands alone. A provider that echoes a bad key in its error message does not leak it into the transcript. The backends refuse to send a key while `OBJECK_TLS_INSECURE_SKIP_VERIFY` has certificate checking off, as the other clients do. Call `Redactor->Scrub(text)` on anything else you log.
@@ -410,7 +410,7 @@ Tests: `agent_decl_test` (what a declared agent offers, runs, denies and is stop
 - **A step is one model call.** `SetMaxSteps(n)` (default 10) allows n model calls in one `Run`. If the model is still asking for tools on call n, its calls are answered `skipped` (so the conversation stays valid and the agent can be `Run` again) and the result is `max_steps`.
 - **Timeouts are not interruptions.** `SetToolTimeout(ms)` and `AgentTool->SetTimeout(ms)` measure how long a handler took; a handler that overruns is reported as `timeout` and its result is discarded, but Objeck cannot stop a running handler, so one that never returns still hangs the run. Set the tool's mode to `BOUNDED_THREAD` to stop waiting at the limit; see `agent_control.md`.
 - **Calls run one after another**, in the order the model gave them, even when the model asks for several at once. Tool results over 20000 characters are cut (`SetMaxResultChars`).
-- **The schema checker covers what tool schemas use**: `type` (one name or a list), `properties`, `required`, `additionalProperties`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`, `items`, `anyOf` and `oneOf`. `pattern`, `format` and `$ref` are not checked. Gemini's function schema is a smaller language than JSON Schema, so `GeminiBackend` trims a schema to the keywords it accepts (it drops `additionalProperties`; the loop still enforces it) and sends a tool with no properties without parameters.
+- **The schema checker covers what tool schemas use**: `type` (one name or a list), `properties`, `required`, `additionalProperties`, `enum`, `const`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`, `items`, `anyOf` and `oneOf`. `pattern`, `format` and `$ref` are not checked. Gemini's function schema is a smaller language than JSON Schema, so `GeminiModel` trims a schema to the keywords it accepts (it drops `additionalProperties`; the loop still enforces it) and sends a tool with no properties without parameters.
 - **OpenAI uses Chat Completions, not the Responses API**, so servers that copy the older interface work; reasoning items from the Responses API are not replayed. Gemini's `thoughtSignature` parts are kept and sent back unchanged. Ollama has no tool call ids, so the library makes one up for each call and matches the result by tool name.
 - **No token streaming.** Steps stream through the observer; the model's text arrives whole when a reply completes.
 - **Tested without the live services.** `agent_loop_test` runs the loop against a scripted model (no call, one call, sequential calls, parallel calls, a tool that fails three ways, invalid arguments, an unknown tool, the step limit, allow and deny, approval, timeouts, key masking). `agent_backend_test` checks each adapter against recorded response bodies in the providers' documented shapes and against the requests it builds, and runs the whole loop through each adapter. `agent_http_test` runs the Anthropic, OpenAI and Gemini adapters against a local HTTPS server and checks the key headers. Nothing was run against api.anthropic.com, api.openai.com, Google's API or a real Ollama; if a provider sends a field this library does not expect, add a recorded case to `agent_backend_test`.
@@ -425,11 +425,14 @@ Tests: `agent_decl_test` (what a declared agent offers, runs, denies and is stop
 | `AgentToolHandler` | interface: `Run(arguments : JsonElement) ~ String` (return `Nil` or raise an error to fail) |
 | `AgentApprover` | interface: `Approve(call, tool) ~ Bool` |
 | `AgentObserver` | interface: `OnReply(step_index, reply)`, `OnToolResult(step_index, result)` |
-| `ChatBackend` | interface a model sits behind: `GetName()`, `Chat(conversation, tools) ~ AgentReply`, `GetLastError()` |
-| `AnthropicBackend`, `OpenAIBackend`, `GeminiBackend`, `OllamaBackend` | the adapters; each also has `BuildRequest(conversation, tools)` and `ParseBody(text)` so requests and recorded responses can be inspected without a network |
-| `ScriptedBackend` | a fake model that replays a list of `AgentReply` values |
-| `AgentReply`, `AgentToolCall` | what a model sent back: text, tool calls (id, name, arguments), stop reason (`end`, `tool_calls`, `length`, `filtered`, `other`), token counts |
-| `AgentConversation`, `AgentEntry` | the neutral conversation a backend turns into a request |
+| `AiModel` | the class a model derives from (`API.AI`, library `ai_api`): `Generate(request) ~ AiReply` and `Generate(prompt)`, which never return `Nil`; `SetEndpoint`, `GetEndpoint`, `SetDeadlineMs`. A model of your own writes `GetName()`, `GetSettings()` (may return `Nil`) and a non-public `Exchange(request : AiRequest) ~ AiReply` |
+| `AiRequest`, `AiToolSpec` | what a model is asked: a conversation and the tools it may call (`AiRequest->New(conversation)` or `New(prompt)`, `AddTool`). `AgentTool` derives from `AiToolSpec`; `AgentTool->Request(conversation, tools)` builds the request the loop sends |
+| `AiEndpoint` | where a model's requests go: `New(url)`, `Anthropic()`, `OpenAI()`, `Gemini()`, `Ollama()`, `OllamaCloud()`; `SetKey`, `SetCertificate`, `AddHeader`, `SetTimeoutMs`, `SetRetries` |
+| `AiStatus` | how a call ended, the base of `AiReply` and `AiResult<T>`: `IsOk()`, `GetError()`, `GetKind()` (`CONFIG`, `TRANSPORT`, `TIMEOUT`, `HTTP`, `PROTOCOL`, `REFUSED`, `UNSUPPORTED`), `GetKindName()`, `GetHttpStatus()`, `GetAttempts()` |
+| `AnthropicModel`, `OpenAIChatModel`, `GeminiModel`, `OllamaModel` | the adapters; each also has `BuildBody(request)` and `ParseBody(text)` so requests and recorded responses can be inspected without a network |
+| `ScriptedModel` | a fake model that replays a list of `AiReply` values |
+| `AiReply`, `AiToolCall` | what a model sent back: text, tool calls (id, name, arguments), stop reason (`end`, `tool_calls`, `length`, `filtered`, `other`, and `error` for a call that failed), token counts, `GetElapsedMs()`; a failed call is a reply too (`IsOk()` is false, `GetError()` says why), built by `AiReply->Failed(kind, message)` |
+| `AiConversation`, `AiMessage` | the neutral conversation a backend turns into a request |
 | `AgentResult`, `AgentStep`, `AgentToolResult` | the transcript |
 | `AgentSchema` | `Check(schema, value) ~ String`: `Nil` when the value fits, else a message naming the first problem |
 | `AgentTools` | `Calculator()`, `CurrentTime()`, `ReadFile(directory)`, `AddAll(registry, directory)`, `SafePath(directory, path)` |

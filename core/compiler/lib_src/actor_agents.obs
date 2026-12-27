@@ -2,13 +2,13 @@
 Copyright (c) 2026 Randy Hollines
 ~~#
 
-use Collection, API.Agent, System.Actor;
+use Collection, API.Agent, API.AI, System.Actor;
 
 #~
 Runs an API.Agent agent as an actor, so a supervised team of agents is a list of ChildSpec. It is a
 separate library from actor because it links agent.obl (and so the HTTPS stack); the actor library
 itself links nothing heavy. It uses only the public API of API.Agent. Compile with
--lib gen_collect,concurrent,actor,actor_agents,agent,net,json,cipher,misc.
+-lib gen_collect,concurrent,actor,actor_agents,agent,ai_api,net,json,cipher,misc.
 ~#
 bundle System.Actor {
 	#~

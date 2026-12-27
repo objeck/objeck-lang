@@ -1,0 +1,964 @@
+# EXTRA_LIBS: agent,ai_api,net,net_server,cipher,misc
+#~
+The provider-neutral model layer, API.AI (library ai_api), without a provider: no key is real and nothing
+leaves loopback.
+
+What a call returns: Generate never returns Nil, and a failure is on the reply it belongs to (IsOk, GetError,
+the kind, the HTTP status, the requests sent), never on the model. A model of the program's own derives from
+AiModel and writes a non-public Exchange, in another library than the base class. AiResult is a generic class
+over the plain AiStatus, here with a nested generic as its value. ScriptedModel fails with CONFIG when its
+script runs out and TIMEOUT when its deadline passes.
+
+Where a call goes: an AiEndpoint per model, so two servers of one provider are asked side by side; plain http
+for a provider that used to speak https alone; the endpoint's key before the constructor's; extra headers; the
+retries of a 429 as the endpoint sets them, each request counted; a key refused over http to another machine;
+an address that is neither http nor https refused. Each refusal is checked to have sent nothing.
+~#
+use API.Agent, API.AI;
+use Data.JSON;
+use Collection, System.IO.Net, System.IO.Filesystem, System.Concurrency;
+
+# a model of the program's own: Exchange is not public
+class Echo from AiModel {
+  @mode : String;
+  @asked : Int;
+
+  New(mode : String) {
+    Parent();
+    @mode := mode;
+  }
+
+  method : public : GetName() ~ String {
+    return "echo";
+  }
+
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : public : GetAsked() ~ Int {
+    return @asked;
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
+    @asked += 1;
+    if(@mode->Equals("nil")) {
+      return Nil;
+    };
+    if(@mode->Equals("fail")) {
+      # built from two pieces so the source holds no key-shaped literal for a secret scanner to read
+      shaped := "sk-ant-";
+      shaped->Append("api03-abcdefghijklmnop1234567890");
+      return AiReply->Failed(AiStatus->Kind->TRANSPORT, "the line is down for {$shaped}");
+    };
+    if(@mode->Equals("slow")) {
+      Thread->Sleep(60);
+    };
+
+    entries := request->GetConversation()->GetEntries();
+    last := entries->Get(entries->Size() - 1)->GetText();
+    tools := request->GetTools()->Size();
+    return AiReply->Say("{$last}|{$tools}");
+  }
+}
+
+# calls a model from another thread and keeps the reply
+class Caller from Thread {
+  @model : AiModel;
+  @reply : AiReply;
+
+  New(model : AiModel) {
+    Parent();
+    @model := model;
+  }
+
+  method : public : Run(arg : System.Base) ~ Nil {
+    @reply := @model->Generate("from the other thread");
+  }
+
+  method : public : GetReply() ~ AiReply {
+    return @reply;
+  }
+}
+
+# A plain HTTP server in the shapes of an OpenAI-compatible server (/v1/chat/completions) and a local Ollama
+# (/api/chat). The answer's text reports the path and the headers the request came with
+class Mock from Thread {
+  @server : TCPSocketServer;
+  @hits : static : Int;
+  @refuse : static : Int;
+  @code : static : Int;
+  @seen : static : String;
+  @seen_other : static : String;
+  @other_port : static : Int;
+  @second : Bool;
+
+  New(server : TCPSocketServer) {
+    Parent();
+    @server := server;
+  }
+
+  # a second server, at another port: what it is sent is kept apart
+  New(server : TCPSocketServer, second : Bool) {
+    Parent();
+    @server := server;
+    @second := second;
+    @other_port := server->GetPort();
+  }
+
+  # whether the last request to the second server held this text in one of its header lines
+  function : OtherSaw(part : String) ~ Bool {
+    return @seen_other <> Nil & @seen_other->Find(part) > -1;
+  }
+
+  function : ForgetOther() ~ Nil {
+    @seen_other := Nil;
+  }
+
+  function : GetHits() ~ Int {
+    return @hits;
+  }
+
+  # the next 'times' requests answer 429
+  function : Refuse(times : Int) ~ Nil {
+    Refuse(times, 429);
+  }
+
+  # the next 'times' requests answer 'code'
+  function : Refuse(times : Int, code : Int) ~ Nil {
+    @hits := 0;
+    @refuse := times;
+    @code := code;
+  }
+
+  # whether the last request held this text in one of its header lines
+  function : Saw(part : String) ~ Bool {
+    return @seen <> Nil & @seen->Find(part) > -1;
+  }
+
+  method : public : Run(arg : System.Base) ~ Nil {
+    while(true) {
+      client := @server->Accept();
+      if(client = Nil) {
+        return;
+      };
+
+      path := "";
+      auth := "none";
+      extra := "none";
+      length := 0;
+      first := true;
+      lines := "";
+      line := client->ReadLine();
+      while(line <> Nil & line->Size() > 0) {
+        lower := line->ToLower();
+        lines += line;
+        lines += "\n";
+        if(first) {
+          parts := line->Split(" ");
+          if(parts->Size() > 1) {
+            path := parts[1];
+          };
+          first := false;
+        }
+        else if(lower->StartsWith("content-length:")) {
+          length := line->SubString(15, line->Size() - 15)->Trim()->ToInt();
+        }
+        else if(lower->StartsWith("authorization:")) {
+          auth := line->SubString(14, line->Size() - 14)->Trim();
+        }
+        else if(lower->StartsWith("x-api-key:")) {
+          auth := line->SubString(10, line->Size() - 10)->Trim();
+        }
+        else if(lower->StartsWith("x-goog-api-key:")) {
+          auth := line->SubString(15, line->Size() - 15)->Trim();
+        }
+        else if(lower->StartsWith("x-extra:")) {
+          extra := line->SubString(8, line->Size() - 8)->Trim();
+        };
+        line := client->ReadLine();
+      };
+      if(length > 0) {
+        request := Byte->New[length];
+        read := 0;
+        count := 1;
+        while(read < length & count > 0) {
+          count := client->ReadBuffer(read, length - read, request);
+          read += count > 0 ? count : 0;
+        };
+      };
+
+      if(@second) {
+        @seen_other := lines;
+      }
+      else {
+        @seen := lines;
+      };
+      @hits += 1;
+      # a request to /hop/... is sent on to the second server
+      if(path->Has("/hop/") & <>@second) {
+        onward := path->ReplaceAll("/hop/", "/");
+        target := "http://127.0.0.1:{$@other_port}{$onward}";
+        client->WriteString("HTTP/1.1 307 Temporary Redirect\r\nLocation: {$target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        client->Flush();
+        client->CloseGracefully();
+        continue;
+      };
+      # a server that takes its time
+      if(path->Has("/slow/")) {
+        Thread->Sleep(1500);
+      };
+      filtered := path->Has("/filter/");
+      status := "200 OK";
+      text := "path={$path} auth={$auth} extra={$extra}";
+      body := "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"{$text}\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4}}";
+      if(path->EndsWith("/api/chat")) {
+        body := "{\"message\":{\"role\":\"assistant\",\"content\":\"{$text}\"},\"done_reason\":\"stop\",\"done\":true,\"prompt_eval_count\":3,\"eval_count\":4}";
+      }
+      else if(path->Has("/split/") & path->EndsWith("/messages")) {
+        # the key in two text blocks
+        half := auth->Size() / 2;
+        left := auth->SubString(half);
+        right := auth->SubString(half, auth->Size() - half);
+        body := "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"auth={$left}\"},{\"type\":\"text\",\"text\":\"{$right} end\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}";
+      }
+      else if(path->Has("/split/") & path->EndsWith(":generateContent")) {
+        half := auth->Size() / 2;
+        left := auth->SubString(half);
+        right := auth->SubString(half, auth->Size() - half);
+        body := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"auth={$left}\"},{\"text\":\"{$right} end\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":4}}";
+      }
+      else if(path->EndsWith("/messages")) {
+        body := "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"{$text}\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}";
+      }
+      else if(path->EndsWith(":generateContent")) {
+        body := "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"{$text}\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":4}}";
+      }
+      else if(filtered) {
+        body := "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":\"content_filter\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4}}";
+      }
+      else if(path->Has("/tool/")) {
+        body := "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"echo\",\"arguments\":\"{\\\"echo\\\":\\\"{$auth}\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4}}";
+      };
+      if(@refuse > 0) {
+        @refuse -= 1;
+        status := "{$@code} Busy";
+        body := "{\"error\":{\"message\":\"try later\",\"type\":\"rate_limit_error\"}}";
+      };
+      size := body->Size();
+      client->WriteString("HTTP/1.1 {$status}\r\nContent-Type: application/json\r\nContent-Length: {$size}\r\nConnection: close\r\n\r\n{$body}");
+      client->Flush();
+      client->CloseGracefully();
+    };
+  }
+}
+
+class AiModelTest {
+  @failures : static : Int;
+
+  function : Check(name : String, ok : Bool) ~ Nil {
+    if(ok) {
+      "  [PASS] {$name}"->PrintLine();
+    }
+    else {
+      "  [FAIL] {$name}"->PrintLine();
+      @failures += 1;
+    };
+  }
+
+  function : Has(text : String, part : String) ~ Bool {
+    return text <> Nil & text->Find(part) > -1;
+  }
+
+  function : Same(a : String, b : String) ~ Bool {
+    return a <> Nil & b <> Nil & a->Equals(b);
+  }
+
+  function : Main(args : String[]) ~ Nil {
+    TestReply();
+    TestOwnModel();
+    TestResult();
+    TestRequest();
+    TestScripted();
+    TestEndpointValues();
+    TestOldTapes();
+    TestRefusals();
+    TestWire();
+
+    if(@failures = 0) {
+      "ALL PASSED"->PrintLine();
+    }
+    else {
+      "FAIL: {$@failures} check(s)"->PrintLine();
+      Runtime->Exit(1);
+    };
+  }
+
+  function : TestReply() ~ Nil {
+    "-- a reply says how its call ended"->PrintLine();
+    good := AiReply->Say("fine");
+    Check("a reply that worked: ok, no error, kind NONE", good->IsOk() & good->GetError() = Nil & good->GetKind() = AiStatus->Kind->NONE & Same(good->GetKindName(), "NONE"));
+    Check("nothing was sent for it", good->GetAttempts() = 0 & good->GetHttpStatus() = 0 & good->GetElapsedMs() = 0);
+
+    # built from two pieces so the source holds no key-shaped literal for a secret scanner to read
+    shaped := "sk-ant-";
+    shaped->Append("api03-abcdefghijklmnop1234567890");
+    bad := AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 401 for {$shaped}");
+    Check("a failed reply is never Nil and is not ok", bad <> Nil & <>bad->IsOk());
+    Check("it has no text, no calls and the stop reason error", bad->GetText()->Size() = 0 & <>bad->HasToolCalls() & Same(bad->GetStopReason(), "error"));
+    Check("its error has the key taken out", Has(bad->GetError(), "HTTP 401") & <>Has(bad->GetError(), "abcdefghijklmnop"));
+    Check("its kind is what it was given", bad->GetKind() = AiStatus->Kind->HTTP & Same(bad->GetKindName(), "HTTP"));
+
+    names := "";
+    kinds := [AiStatus->Kind->CONFIG, AiStatus->Kind->TRANSPORT, AiStatus->Kind->TIMEOUT, AiStatus->Kind->HTTP, AiStatus->Kind->PROTOCOL, AiStatus->Kind->REFUSED, AiStatus->Kind->UNSUPPORTED];
+    each(i : kinds) {
+      names += AiReply->Failed(kinds[i], "x")->GetKindName();
+      names += " ";
+    };
+    Check("the seven kinds have their names", Same(names, "CONFIG TRANSPORT TIMEOUT HTTP PROTOCOL REFUSED UNSUPPORTED "));
+
+    vague := AiReply->Failed(AiStatus->Kind->NONE, Nil);
+    Check("a failure with no kind and no message is still a failure", <>vague->IsOk() & vague->GetKind() = AiStatus->Kind->PROTOCOL & vague->GetError() <> Nil);
+
+    bad->SetTransport(-5, -1);
+    Check("a count below 0 is 0", bad->GetHttpStatus() = 0 & bad->GetAttempts() = 0);
+  }
+
+  function : TestOwnModel() ~ Nil {
+    "-- a model of the program's own, behind AiModel"->PrintLine();
+    echo : AiModel := Echo->New("say");
+    reply := echo->Generate("hello");
+    Check("Generate(prompt) reaches the model's Exchange", reply->IsOk() & Same(reply->GetText(), "hello|0"));
+
+    request := AiRequest->New("with tools");
+    request->AddTool(AiToolSpec->New("one", "the first", Nil))->AddTool(Nil)->AddTool(AiToolSpec->New("two", Nil, Nil));
+    reply := echo->Generate(request);
+    Check("Generate(request) hands the request over; a Nil tool is not one", Same(reply->GetText(), "with tools|2"));
+
+    none : AiRequest;
+    reply := echo->Generate(none);
+    Check("no request is a CONFIG failure, and the model is not asked", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & echo->As(Echo)->GetAsked() = 2);
+
+    silent := Echo->New("nil");
+    reply := silent->Generate("anyone?");
+    Check("a model that returns Nil gives a failed reply, not Nil", reply <> Nil & <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL & Has(reply->GetError(), "no reply"));
+
+    down := Echo->New("fail");
+    first := down->Generate("one");
+    second := echo->Generate("two");
+    Check("a failure is on its reply, with the key taken out", <>first->IsOk() & first->GetKind() = AiStatus->Kind->TRANSPORT & Has(first->GetError(), "the line is down") & <>Has(first->GetError(), "abcdefghijklmnop"));
+    Check("and a later call that works does not clear it", second->IsOk() & <>first->IsOk() & Has(first->GetError(), "the line is down"));
+
+    slow := Echo->New("slow");
+    reply := slow->Generate("wait");
+    Check("the time a call took is on the reply", reply->IsOk() & reply->GetElapsedMs() >= 40 & reply->GetElapsedMs() < 30000);
+
+    # one model, two threads: each reads its own reply
+    shared := Echo->New("fail");
+    caller := Caller->New(Echo->New("say"));
+    mine := shared->Generate("here");
+    caller->Execute(Nil);
+    caller->Join();
+    Check("another thread's good call leaves this thread's failure alone", <>mine->IsOk() & caller->GetReply() <> Nil & caller->GetReply()->IsOk());
+
+    Check("no deadline until one is set", echo->GetDeadlineMs() = 0);
+    echo->SetDeadlineMs(250);
+    Check("a deadline is kept for a model that can use it", echo->GetDeadlineMs() = 250);
+    echo->SetDeadlineMs(-1);
+    Check("one below 0 is none", echo->GetDeadlineMs() = 0);
+
+    # an agent runs on it like on any other
+    result := Agent->New(Echo->New("say"), ToolRegistry->New())->Run("to the loop");
+    Check("an agent runs on a model of the program's own", result->IsCompleted() & Same(result->GetText(), "to the loop|0"));
+    result := Agent->New(Echo->New("fail"), ToolRegistry->New())->Run("to the loop");
+    Check("and its failure ends the run with the model's message, masked", Same(result->GetStatus(), "error") & Has(result->GetError(), "the line is down") & <>Has(result->GetError(), "abcdefghijklmnop"));
+  }
+
+  function : TestResult() ~ Nil {
+    "-- AiResult: a generic value over the plain AiStatus"->PrintLine();
+    rows := Vector->New()<Map<String, IntRef>>;
+    row := Map->New()<String, IntRef>;
+    row->Insert("seven", IntRef->New(7));
+    rows->AddBack(row);
+    made := AiResult->New(rows)<Vector<Map<String, IntRef>>>;
+    Check("a nested generic comes back as it went in", made->IsOk() & made->Get()->Size() = 1 & made->Get()->Get(0)->Find("seven")->Get() = 7);
+
+    status : AiStatus := made;
+    Check("it is an AiStatus", status->IsOk() & status->GetKind() = AiStatus->Kind->NONE);
+
+    failed := AiResult->New(AiStatus->Kind->UNSUPPORTED, "this provider has no seed")<String>;
+    Check("one that failed has no value, a kind and a message", <>failed->IsOk() & failed->Get() = Nil & failed->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(failed->GetError(), "seed"));
+  }
+
+  function : TestRequest() ~ Nil {
+    "-- the request: a conversation and tools"->PrintLine();
+    request := AiRequest->New("first");
+    Check("a prompt is a conversation of one user message", request->GetConversation()->Size() = 1 & Same(request->GetConversation()->GetEntries()->Get(0)->GetRole(), "user") & request->GetTools()->Size() = 0);
+
+    bare := AiToolSpec->New("ping", "Takes nothing", Nil);
+    Check("a tool with no schema has an empty object schema", Same(bare->GetName(), "ping") & Same(bare->GetDescription(), "Takes nothing") & Same(bare->GetSchema()->Get("type")->GetString(), "object") & bare->GetSchema()->Get("properties") <> Nil & bare->GetSchema()->Get("properties")->Size() = 0);
+
+    # an agent's tool is a tool description, and a list of them becomes a request one tool at a time
+    tools := Vector->New()<AgentTool>;
+    tools->AddBack(AgentTools->Calculator());
+    tools->AddBack(AgentTools->CurrentTime());
+    conversation := AiConversation->New();
+    conversation->SetSystem("Be exact.");
+    conversation->AddUser("6 * 7?");
+    built := AgentTool->Request(conversation, tools);
+    spec : AiToolSpec := tools->Get(0);
+    Check("an AgentTool is an AiToolSpec", Same(spec->GetName(), "calculator") & spec->GetSchema() <> Nil);
+    Check("a list of agent tools becomes a request", built->GetTools()->Size() = 2 & Same(built->GetTools()->Get(1)->GetName(), tools->Get(1)->GetName()) & Same(built->GetConversation()->GetSystem(), "Be exact."));
+    Check("no list is no tools", AgentTool->Request(conversation, Nil)->GetTools()->Size() = 0);
+
+    # the body a provider is sent can be built from a request without a server
+    body := AnthropicModel->New("claude-test", "k")->BuildBody(built);
+    Check("a provider model builds its body from the request", Same(body->Get("system")->GetString(), "Be exact.") & body->Get("tools")->Size() = 2 & Same(body->Get("tools")->Get(0)->Get("name")->GetString(), "calculator"));
+  }
+
+  function : TestScripted() ~ Nil {
+    "-- the scripted model"->PrintLine();
+    script := ScriptedModel->New(Nil)->Add(AiReply->Say("only one"));
+    first := script->Generate("a");
+    second := script->Generate("b");
+    Check("a scripted reply comes back", first->IsOk() & Same(first->GetText(), "only one"));
+    Check("a script that ran out is a CONFIG failure", <>second->IsOk() & second->GetKind() = AiStatus->Kind->CONFIG & Has(second->GetError(), "no reply number 2"));
+    Check("and the reply before it is untouched", first->IsOk() & script->GetCallCount() = 1 & script->GetAskedCount() = 2);
+
+    late := ScriptedModel->New(Nil)->Add(AiReply->Say("too late"))->SetDelayMs(2000);
+    late->SetDeadlineMs(30);
+    reply := late->Generate("hurry");
+    Check("a passed deadline is a TIMEOUT failure, promptly", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TIMEOUT & Has(reply->GetError(), "deadline") & reply->GetElapsedMs() < 1500);
+
+    failing := ScriptedModel->New(Nil)->Add(AiReply->Failed(AiStatus->Kind->HTTP, "HTTP 500"))->Add(AiReply->Say("after"));
+    result := Agent->New(failing, ToolRegistry->New())->SetModelRetries(1, 0)->Run("go");
+    Check("a scripted failure reaches the loop, which asks again", result->IsCompleted() & Same(result->GetText(), "after") & failing->GetAskedCount() = 2);
+
+    Check("a scripted model has no settings, a provider model has", script->GetSettings() = Nil & Has(OllamaModel->New("llama3.2")->GetSettings(), "\"provider\":\"ollama\""));
+  }
+
+  function : TestEndpointValues() ~ Nil {
+    "-- an endpoint's values"->PrintLine();
+    Check("the providers' own addresses", Same(AiEndpoint->Anthropic()->GetUrl(), "https://api.anthropic.com/v1") & Same(AiEndpoint->OpenAI()->GetUrl(), "https://api.openai.com/v1")
+      & Same(AiEndpoint->Gemini()->GetUrl(), "https://generativelanguage.googleapis.com/v1beta") & Same(AiEndpoint->Ollama()->GetUrl(), "http://localhost:11434")
+      & Same(AiEndpoint->OllamaCloud()->GetUrl(), "https://ollama.com"));
+    Check("http or https", AiEndpoint->Ollama()->IsPlain() & <>AiEndpoint->Ollama()->IsSecure() & AiEndpoint->OpenAI()->IsSecure() & <>AiEndpoint->OpenAI()->IsPlain());
+    odd := AiEndpoint->New("ftp://files.example/v1");
+    Check("another scheme is neither", <>odd->IsPlain() & <>odd->IsSecure());
+    none : String;
+    Check("no address is neither, and is not this machine", <>AiEndpoint->New(none)->IsPlain() & <>AiEndpoint->New(none)->IsSecure() & <>AiEndpoint->New(none)->IsLoopback());
+    Check("this machine by name and by address", AiEndpoint->New("http://localhost:8080/v1")->IsLoopback() & AiEndpoint->New("http://127.0.0.1:8080")->IsLoopback() & AiEndpoint->New("https://LOCALHOST/v1")->IsLoopback());
+    Check("a host that only starts or ends like it is another machine", <>AiEndpoint->New("http://localhost.example.com/v1")->IsLoopback() & <>AiEndpoint->New("http://example.com/localhost")->IsLoopback()
+      & <>AiEndpoint->New("http://notlocalhost:1")->IsLoopback() & <>AiEndpoint->New("http://10.0.0.7:11434")->IsLoopback());
+
+    Check("a name that starts like the loopback addresses is another machine", <>AiEndpoint->New("http://127.gateway.example:8080/v1")->IsLoopback() & <>AiEndpoint->New("http://127.0.0.1.example.com/v1")->IsLoopback()
+      & <>AiEndpoint->New("http://127.0.0.1x:8080")->IsLoopback() & <>AiEndpoint->New("http://127.0.0.256:8080")->IsLoopback() & <>AiEndpoint->New("http://127.0.0:8080")->IsLoopback());
+    Check("every address of 127.0.0.0/8 and ::1 is this machine", AiEndpoint->New("http://127.255.0.9:8080")->IsLoopback() & AiEndpoint->New("http://127.0.0.1/v1")->IsLoopback() & AiEndpoint->New("http://[::1]/v1")->IsLoopback() & AiEndpoint->New("http://LocalHost:11434")->IsLoopback());
+
+    endpoint := AiEndpoint->New("https://gateway.example/v1");
+    Check("defaults: three retries, no timeout, no key, no certificate, no headers", endpoint->GetRetries() = 3 & endpoint->GetTimeoutMs() = 0 & endpoint->GetKey() = Nil & endpoint->GetCertificate() = Nil & endpoint->GetHeaders()->Size() = 0);
+    endpoint->SetRetries(-4)->SetTimeoutMs(-1);
+    Check("retries and a timeout below 0 are 0", endpoint->GetRetries() = 0 & endpoint->GetTimeoutMs() = 0);
+    endpoint->SetRetries(5000)->SetTimeoutMs(1500)->SetCertificate("ca.pem")->AddHeader("X-One", "1")->AddHeader(Nil, "x")->AddHeader("X-Nil", Nil);
+    Check("retries stop at 10", endpoint->GetRetries() = 10);
+    Check("the rest is kept, and a header needs a name and a value", endpoint->GetTimeoutMs() = 1500 & Same(endpoint->GetCertificate(), "ca.pem") & endpoint->GetHeaders()->Size() = 2 & Same(endpoint->GetHeaders()->Get(0), "X-One"));
+
+    model := OpenAIChatModel->New("gpt-test", "k");
+    Check("a model has no endpoint of the program's until one is set", model->GetEndpoint() = Nil & Has(model->GetSettings(), "\"address\":\"https://api.openai.com/v1\""));
+    model->SetEndpoint(endpoint);
+    Check("the settings name the address asked, never a key", Has(model->GetSettings(), "\"address\":\"https://gateway.example/v1\"") & <>Has(model->GetSettings(), "\"k\""));
+    model->SetEndpoint(Nil);
+    Check("Nil puts the provider's own address back", Has(model->GetSettings(), "\"address\":\"https://api.openai.com/v1\""));
+  }
+
+  function : TestRefusals() ~ Nil {
+    "-- what is refused before anything is sent"->PrintLine();
+    Mock->Refuse(0);
+
+    model := OpenAIChatModel->New("m", "local-key-1");
+    model->SetEndpoint(AiEndpoint->New("ftp://127.0.0.1:1/v1"));
+    reply := model->Generate("hi");
+    Check("an address that is neither http nor https is a CONFIG failure", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "http:// or https://") & reply->GetAttempts() = 0);
+
+    allow := Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
+    if(allow <> Nil & allow->Trim()->Equals("1")) {
+      Check("skipped: OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1 here, which allows a key over http", true);
+    }
+    else {
+      # the name does not resolve; the call is refused before it is looked up
+      model := OpenAIChatModel->New("m", "local-key-1");
+      model->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:8080/v1"));
+      reply := model->Generate("hi");
+      Check("a key over http to another machine is refused", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "over http") & reply->GetAttempts() = 0);
+      Check("the refusal does not say the key", <>Has(reply->GetError(), "local-key-1"));
+
+      keyed := AnthropicModel->New("m", Nil);
+      keyed->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:8080/v1")->SetKey("local-key-2"));
+      reply := keyed->Generate("hi");
+      Check("so is the endpoint's own key", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & reply->GetAttempts() = 0);
+
+      near := OpenAIChatModel->New("m", "local-key-1");
+      near->SetEndpoint(AiEndpoint->New("http://127.gateway.example.invalid:8080/v1")->SetRetries(0)->SetTimeoutMs(2000));
+      reply := near->Generate("hi");
+      Check("and to a machine whose name starts with 127.", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "over http") & reply->GetAttempts() = 0);
+
+      cloud := OllamaModel->New("m");
+      cloud->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:11434")->SetKey("local-key-3"));
+      reply := cloud->Generate("hi");
+      Check("and a key given for an Ollama server", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & reply->GetAttempts() = 0);
+    };
+
+    closed := GeminiModel->New("m", Nil);
+    closed->SetEndpoint(AiEndpoint->New("https://localhost:1/v1beta")->SetRetries(0));
+    saved := Runtime->GetEnvironmentVariable("GOOGLE_API_KEY");
+    second_key := Runtime->GetEnvironmentVariable("GEMINI_API_KEY");
+    if((saved = Nil | saved->Trim()->Size() = 0) & (second_key = Nil | second_key->Trim()->Size() = 0)) {
+      reply := closed->Generate("hi");
+      Check("over https a model with no key anywhere is a CONFIG failure", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "no API key") & reply->GetAttempts() = 0);
+    }
+    else {
+      Check("skipped: a Gemini key is set here", true);
+    };
+    Check("nothing reached the server", Mock->GetHits() = 0);
+  }
+
+  function : TestWire() ~ Nil {
+    "-- over the wire, to a plain HTTP server on this machine"->PrintLine();
+    server := TCPSocketServer->New("127.0.0.1", 0);
+    if(<>server->Listen(8)) {
+      Check("the plain server listens", false);
+      return;
+    };
+    Mock->New(server)->Execute(Nil);
+    base := "http://127.0.0.1:{$server->GetPort()}";
+
+    # the OpenAI Chat Completions model spoke https alone
+    Mock->Refuse(0);
+    openai := OpenAIChatModel->New("m", "local-key-1");
+    openai->SetEndpoint(AiEndpoint->New("{$base}/v1"));
+    reply := openai->Generate("hi");
+    Check("a provider model speaks plain http to this machine", reply->IsOk() & Has(reply->GetText(), "path=/v1/chat/completions"));
+    Check("with the key it was given", Mock->Saw("Bearer local-key-1"));
+    Check("the key the server wrote into its answer is not in the reply", Has(reply->GetText(), "auth=") & <>Has(reply->GetText(), "local-key-1"));
+    Check("the reply says what the transport saw: 200, one request", reply->GetHttpStatus() = 200 & reply->GetAttempts() = 1 & reply->GetInputTokens() = 3 & reply->GetOutputTokens() = 4);
+
+    # the endpoint's key comes before the constructor's, and its headers are sent
+    openai->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetKey("local-key-2")->AddHeader("X-Extra", "from-the-endpoint"));
+    reply := openai->Generate("hi");
+    Check("the endpoint's key is used before the model's", reply->IsOk() & Mock->Saw("Bearer local-key-2") & <>Mock->Saw("local-key-1"));
+    Check("an extra header is sent", Has(reply->GetText(), "extra=from-the-endpoint"));
+
+    # no key was given: over http none is looked for, and none is sent
+    unkeyed := OpenAIChatModel->New("m", Nil);
+    unkeyed->SetEndpoint(AiEndpoint->New("{$base}/v1"));
+    reply := unkeyed->Generate("hi");
+    Check("over http a model with no key asks without one, whatever the environment holds", reply->IsOk() & Has(reply->GetText(), "auth=none"));
+
+    # two servers of one provider, side by side: nothing is set for the process
+    left := OpenAIChatModel->New("m", "left-key");
+    left->SetEndpoint(AiEndpoint->New("{$base}/v1"));
+    right := OpenAIChatModel->New("m", "right-key");
+    right->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("X-Extra", "right"));
+    first := left->Generate("hi");
+    kept := Mock->Saw("Bearer left-key");
+    second := right->Generate("hi");
+    kept := kept & Mock->Saw("Bearer right-key");
+    third := left->Generate("hi");
+    kept := kept & Mock->Saw("Bearer left-key");
+    Check("two endpoints of one provider keep their own key and headers", kept & Has(first->GetText(), "extra=none") & Has(second->GetText(), "extra=right") & Has(third->GetText(), "extra=none"));
+
+    # Ollama: no key unless the endpoint has one
+    ollama := OllamaModel->New("llama-test");
+    ollama->SetEndpoint(AiEndpoint->New(base));
+    reply := ollama->Generate("hi");
+    Check("Ollama asks without a key", reply->IsOk() & Has(reply->GetText(), "path=/api/chat auth=none"));
+    ollama->SetEndpoint(AiEndpoint->New(base)->SetKey("local-key-3"));
+    reply := ollama->Generate("hi");
+    Check("and with the endpoint's key as a bearer token when it has one", reply->IsOk() & Mock->Saw("Bearer local-key-3") & <>Has(reply->GetText(), "local-key-3"));
+
+    # retries are the endpoint's, and every request is counted
+    Mock->Refuse(1);
+    none := OpenAIChatModel->New("m", "local-key-1");
+    none->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(0));
+    reply := none->Generate("hi");
+    Check("with no retries a 429 is the answer: HTTP, 429, one request", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->HTTP & reply->GetHttpStatus() = 429 & reply->GetAttempts() = 1 & Mock->GetHits() = 1);
+    Check("the server's message is in the error", Has(reply->GetError(), "rate_limit_error") & Has(reply->GetError(), "HTTP 429"));
+
+    Mock->Refuse(1);
+    once := OpenAIChatModel->New("m", "local-key-1");
+    once->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(1));
+    reply := once->Generate("hi");
+    Check("with one retry the second request is answered: two requests, 200", reply->IsOk() & reply->GetAttempts() = 2 & reply->GetHttpStatus() = 200 & Mock->GetHits() = 2);
+    Check("the wait before the retry is in the time the call took", reply->GetElapsedMs() >= 900);
+
+    Mock->Refuse(2);
+    reply := once->Generate("hi");
+    Check("one retry is not two: the second 429 is the answer", <>reply->IsOk() & reply->GetHttpStatus() = 429 & reply->GetAttempts() = 2 & Mock->GetHits() = 2);
+    Mock->Refuse(0);
+
+    # an agent counts what the replies say
+    Mock->Refuse(1);
+    agent := Agent->New(once, ToolRegistry->New());
+    result := agent->Run("hi");
+    Check("an agent adds the retries its replies report", result->IsCompleted() & result->GetHttpRetries() = 1 & result->GetSteps()->Get(0)->GetReply()->GetAttempts() = 2);
+    Mock->Refuse(0);
+
+    gone := OllamaModel->New("m");
+    gone->SetEndpoint(AiEndpoint->New("http://127.0.0.1:1")->SetRetries(0));
+    reply := gone->Generate("hi");
+    Check("a server that is not there is a TRANSPORT failure with no status", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT & reply->GetHttpStatus() = 0 & reply->GetAttempts() = 1);
+
+    TestEcho(base);
+    TestSplit(base);
+    TestRedirect(base);
+    TestUrlSecrets(base);
+    TestHeaderCredentials(base);
+    TestRefused(base);
+    TestSnakeCase();
+    TestWhichRetried(base);
+    TestTape(base);
+    TestTimeout(base);
+  }
+
+  function : TestEcho(base : String) ~ Nil {
+    "-- a key the server sends back is not in the reply"->PrintLine();
+    Mock->Refuse(0);
+    openai := OpenAIChatModel->New("m", "local-key-1");
+    openai->SetEndpoint(AiEndpoint->New("{$base}/tool/v1"));
+    reply := openai->Generate("hi");
+    arguments := reply->HasToolCalls() ? reply->GetToolCalls()->Get(0)->GetArguments()->ToString() : "";
+    Check("the server was sent the key and put it in a tool call", reply->IsOk() & Mock->Saw("Bearer local-key-1") & Has(arguments, "echo"));
+    Check("the tool call's arguments do not hold it", <>Has(arguments, "local-key-1"));
+
+    gemini := GeminiModel->New("g", "local-key-4");
+    gemini->SetEndpoint(AiEndpoint->New("{$base}/v1beta"));
+    reply := gemini->Generate("hi");
+    raw := reply->GetRaw() <> Nil ? reply->GetRaw()->ToString() : "";
+    Check("Gemini: sent, and neither in the text nor in the provider's own form of the reply", reply->IsOk() & Mock->Saw("local-key-4") & Has(raw, "auth=") & <>Has(raw, "local-key-4") & Has(reply->GetText(), "auth=") & <>Has(reply->GetText(), "local-key-4"));
+
+    anthropic := AnthropicModel->New("c", "local-key-5");
+    anthropic->SetEndpoint(AiEndpoint->New("{$base}/v1"));
+    reply := anthropic->Generate("hi");
+    Check("Anthropic: sent, and not in the text", reply->IsOk() & Mock->Saw("local-key-5") & Has(reply->GetText(), "path=/v1/messages") & <>Has(reply->GetText(), "local-key-5"));
+
+    ollama := OllamaModel->New("o");
+    ollama->SetEndpoint(AiEndpoint->New(base)->SetKey("local-key-6"));
+    reply := ollama->Generate("hi");
+    Check("Ollama: sent, and not in the text", reply->IsOk() & Mock->Saw("local-key-6") & Has(reply->GetText(), "path=/api/chat") & <>Has(reply->GetText(), "local-key-6"));
+
+    # a placeholder of a few characters is taken out where it stands alone, not out of the middle of a word
+    brief := OpenAIChatModel->New("m", "q7");
+    brief->SetEndpoint(AiEndpoint->New("{$base}/xq7x/v1"));
+    reply := brief->Generate("hi");
+    Check("a short key is taken out only where it stands as a word", reply->IsOk() & Mock->Saw("Bearer q7") & Has(reply->GetText(), "path=/xq7x/v1/chat/completions") & <>Has(reply->GetText(), "Bearer q7"));
+  }
+
+  function : TestSplit(base : String) ~ Nil {
+    "-- a key the server sends back in pieces"->PrintLine();
+    Mock->Refuse(0);
+    anthropic := AnthropicModel->New("c", "local-split-key-0007");
+    anthropic->SetEndpoint(AiEndpoint->New("{$base}/split/v1"));
+    reply := anthropic->Generate("hi");
+    Check("Anthropic: a key in two text blocks is not in the text they make", reply->IsOk() & Mock->Saw("local-split-key-0007") & Has(reply->GetText(), "auth=") & Has(reply->GetText(), " end") & <>Has(reply->GetText(), "local-split-key-0007"));
+
+    gemini := GeminiModel->New("g", "local-split-key-0008");
+    gemini->SetEndpoint(AiEndpoint->New("{$base}/split/v1beta"));
+    reply := gemini->Generate("hi");
+    Check("Gemini: a key in two parts is not in the text they make", reply->IsOk() & Mock->Saw("local-split-key-0008") & Has(reply->GetText(), "auth=") & Has(reply->GetText(), " end") & <>Has(reply->GetText(), "local-split-key-0008"));
+  }
+
+  function : TestRedirect(base : String) ~ Nil {
+    "-- a redirect to another server"->PrintLine();
+    Mock->Refuse(0);
+    second := TCPSocketServer->New("127.0.0.1", 0);
+    if(<>second->Listen(8)) {
+      Check("the second server listens", false);
+      return;
+    };
+    Mock->New(second, true)->Execute(Nil);
+    Mock->ForgetOther();
+
+    model := OpenAIChatModel->New("m", "hop-key-0001");
+    model->SetEndpoint(AiEndpoint->New("{$base}/hop/v1")->AddHeader("X-Auth-Token", "hop-secret-0001")->AddHeader("X-Session-Token", "hop-secret-0002")
+      ->AddHeader("X-Tenant-Secret", "hop-secret-0003")->AddHeader("X-Extra", "may-cross"));
+    reply := model->Generate("hi");
+    Check("the first server was sent the key and the credential headers", Mock->Saw("hop-key-0001") & Mock->Saw("hop-secret-0001") & Mock->Saw("hop-secret-0002") & Mock->Saw("hop-secret-0003"));
+    Check("the redirect was followed to the second server", reply->IsOk() & Mock->OtherSaw("may-cross") & Has(reply->GetText(), "path=/v1/chat/completions"));
+    Check("the key did not go with it", <>Mock->OtherSaw("hop-key-0001"));
+    Check("nor did a header the endpoint holds to be a credential", <>Mock->OtherSaw("hop-secret-0001") & <>Mock->OtherSaw("hop-secret-0002") & <>Mock->OtherSaw("hop-secret-0003"));
+  }
+
+  function : TestUrlSecrets(base : String) ~ Nil {
+    "-- a secret in the address"->PrintLine();
+    ollama := OllamaModel->New("m");
+    ollama->SetEndpoint(AiEndpoint->New("http://127.0.0.1:1/x?token=url-secret-0001&region=eu")->SetRetries(0));
+    settings := ollama->GetSettings();
+    Check("the settings do not hold a token of the address", <>Has(settings, "url-secret-0001"));
+    Check("they keep the rest of it", Has(settings, "http://127.0.0.1:1/x?token=") & Has(settings, "region=eu"));
+    named := OllamaModel->New("m");
+    named->SetEndpoint(AiEndpoint->New("http://userx:url-secret-0002@127.0.0.1:1/x"));
+    Check("nor a user and a password before the host", <>Has(named->GetSettings(), "url-secret-0002") & <>Has(named->GetSettings(), "userx") & Has(named->GetSettings(), "@127.0.0.1:1/x"));
+    reply := ollama->Generate("hi");
+    Check("an error that names the server does not hold it either", <>reply->IsOk() & Has(reply->GetError(), "127.0.0.1:1") & <>Has(reply->GetError(), "url-secret-0001"));
+
+    openai := OpenAIChatModel->New("m", Nil);
+    openai->SetEndpoint(AiEndpoint->New("{$base}/v1?api_key=url-secret-0003"));
+    Check("so for a provider model", <>Has(openai->GetSettings(), "url-secret-0003") & Has(openai->GetSettings(), "{$base}/v1"));
+    tape := AgentTape->New();
+    agent := Agent->New(openai, ToolRegistry->New());
+    agent->SetTape(tape);
+    result := agent->Run("hi");
+    Check("nor does a tape, or a run's error", <>Has(tape->ToString(), "url-secret-0003") & (result->GetError() = Nil | <>Has(result->GetError(), "url-secret-0003")));
+
+    plain := OpenAIChatModel->New("m", Nil);
+    plain->SetEndpoint(AiEndpoint->New("{$base}/v1?region=eu"));
+    Check("an address with nothing secret in it is written as it is", Has(plain->GetSettings(), "\"address\":\"{$base}/v1?region=eu\""));
+  }
+
+  function : TestOldTapes() ~ Nil {
+    "-- tapes recorded before the models moved to API.AI replay"->PrintLine();
+    # data/agent_tapes_v2: one run per provider, recorded with the libraries of commit d41699b0f5 (ChatBackend,
+    # AnthropicBackend and the rest) against the local servers of agent_http_test: a tool call, its result and
+    # the answer, so the second model call sends the first reply back as the provider gave it. Nobody listens
+    # at these addresses now: a replay that asked the model would fail
+    names := ["anthropic", "openai", "gemini", "ollama"];
+    models := AiModel->New[4];
+    models[0] := AnthropicModel->New("claude-sonnet-5-5", "replay-key-0000001")->SetEndpoint(AiEndpoint->New("https://localhost:48217/v1"));
+    models[1] := OpenAIChatModel->New("gpt-5", "replay-key-0000001")->SetEndpoint(AiEndpoint->New("https://localhost:48217/v1"));
+    models[2] := GeminiModel->New("gemini-x", "replay-key-0000001")->SetEndpoint(AiEndpoint->New("https://localhost:48217/v1beta"));
+    models[3] := OllamaModel->New("llama3.2")->SetEndpoint(AiEndpoint->New("http://127.0.0.1:48218"));
+    each(i : names) {
+      name := names[i];
+      text := FileReader->ReadFile("data/agent_tapes_v2/{$name}.tape");
+      tape : AgentTape;
+      if(text <> Nil) {
+        tape := AgentTape->Parse(text->ReplaceAll("\r\n", "\n"));
+      };
+      if(tape = Nil) {
+        Check("{$name}: the tape of the earlier build is read", false);
+      }
+      else {
+        registry := ToolRegistry->New();
+        registry->Add(AgentTools->Calculator());
+        agent := Agent->New(models[i], registry);
+        agent->SetTape(tape);
+        result := agent->Run("What is 6 * 7?");
+        Check("{$name}: the tape of the earlier build replays: two model calls, the tool, the answer",
+          result->IsCompleted() & result->GetModelCalls() = 2 & result->GetToolCallCount() = 1 & Has(result->GetText(), "{$name} ok"));
+        if(<>result->IsCompleted()) {
+          "    {$(result->GetStopReason())}: {$(result->GetError())}"->PrintLine();
+        };
+      };
+    };
+  }
+
+  function : TestHeaderCredentials(base : String) ~ Nil {
+    "-- a credential given as a header is a key"->PrintLine();
+    Mock->Refuse(0);
+    allow := Runtime->GetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS");
+    if(allow <> Nil & allow->Trim()->Equals("1")) {
+      Check("skipped: OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1 here, which allows a key over http", true);
+    }
+    else {
+      names := ["Authorization", "x-api-key", "X-Goog-Api-Key", "Proxy-Authorization", "X-Auth-Token", "Cookie"];
+      each(i : names) {
+        name := names[i];
+        model := OpenAIChatModel->New("m", Nil);
+        model->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:8080/v1")->AddHeader(name, "Bearer header-secret-0001")->SetRetries(0)->SetTimeoutMs(2000));
+        reply := model->Generate("hi");
+        Check("{$name} over http to another machine is refused before anything is sent", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & Has(reply->GetError(), "over http") & reply->GetAttempts() = 0);
+      };
+      keyless := OllamaModel->New("m");
+      keyless->SetEndpoint(AiEndpoint->New("http://gateway.example.invalid:11434")->AddHeader("Authorization", "Bearer header-secret-0001")->SetRetries(0)->SetTimeoutMs(2000));
+      reply := keyless->Generate("hi");
+      Check("so it is for a model that has no key of its own", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->CONFIG & reply->GetAttempts() = 0);
+    };
+    Check("a header credential is registered for redaction, with and without its scheme", <>Has(Redactor->Scrub("it was header-secret-0001"), "header-secret-0001") & <>Has(Redactor->Scrub("Bearer header-secret-0001"), "header-secret"));
+
+    plain := AiEndpoint->New("http://gateway.example.invalid:8080/v1")->AddHeader("X-Extra", "not-a-credential-0009");
+    Check("a header that is no credential is not registered", Has(Redactor->Scrub("it was not-a-credential-0009"), "not-a-credential-0009") & plain->GetHeaders()->Size() = 2);
+
+    model := OpenAIChatModel->New("m", Nil);
+    model->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("Authorization", "Bearer header-secret-0002"));
+    reply := model->Generate("hi");
+    Check("to this machine it is sent", reply->IsOk() & Mock->Saw("Bearer header-secret-0002"));
+    Check("and what the server wrote of it is not in the reply", Has(reply->GetText(), "auth=") & <>Has(reply->GetText(), "header-secret-0002"));
+  }
+
+  function : TestRefused(base : String) ~ Nil {
+    "-- an answer the provider withheld is not a success"->PrintLine();
+    Mock->Refuse(0);
+    made := AiReply->New("so far", Nil, "filtered", 0, 0);
+    Check("a filtered reply is a REFUSED failure that keeps its text", <>made->IsOk() & made->GetKind() = AiStatus->Kind->REFUSED & Same(made->GetText(), "so far") & Same(made->GetStopReason(), "filtered") & made->GetError() <> Nil);
+
+    refusal := AnthropicModel->New("c", "k")->ParseBody("{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"I cannot help with that\"}],\"stop_reason\":\"refusal\"}");
+    Check("Anthropic's refusal", <>refusal->IsOk() & refusal->GetKind() = AiStatus->Kind->REFUSED & Same(refusal->GetText(), "I cannot help with that"));
+
+    safety := GeminiModel->New("g", "k")->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"half an\"}]},\"finishReason\":\"SAFETY\"}]}");
+    Check("Gemini's filtered candidate", <>safety->IsOk() & safety->GetKind() = AiStatus->Kind->REFUSED & Same(safety->GetText(), "half an"));
+
+    declined := OpenAIChatModel->New("m", "k")->ParseBody("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,\"refusal\":\"No.\"},\"finish_reason\":\"stop\"}]}");
+    Check("OpenAI's refusal message", <>declined->IsOk() & declined->GetKind() = AiStatus->Kind->REFUSED & Same(declined->GetText(), "No."));
+
+    good := OpenAIChatModel->New("m", "k")->ParseBody("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"fine\"},\"finish_reason\":\"stop\"}]}");
+    cut := OpenAIChatModel->New("m", "k")->ParseBody("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"fi\"},\"finish_reason\":\"length\"}]}");
+    Check("an answer that ended, or was cut at the token limit, is still a reply", good->IsOk() & cut->IsOk() & Same(cut->GetStopReason(), "length"));
+
+    model := OpenAIChatModel->New("m", Nil);
+    model->SetEndpoint(AiEndpoint->New("{$base}/filter/v1"));
+    reply := model->Generate("hi");
+    Check("OpenAI's content filter, over the wire: REFUSED, with what the transport saw", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->REFUSED & reply->GetHttpStatus() = 200 & reply->GetAttempts() = 1 & Same(reply->GetText(), "partial"));
+
+    # the loop ends as it did: an error that says so, the text kept, and no second call
+    result := Agent->New(model, ToolRegistry->New())->SetModelRetries(2, 0)->Run("hi");
+    Check("an agent ends the run with the filter's message and the text, and does not ask again", Same(result->GetStatus(), "error") & Has(result->GetError(), "content filter") & Same(result->GetText(), "partial") & result->GetModelCalls() = 1);
+
+    script := ScriptedModel->New(Nil)->Add(AiReply->New("scripted half", Nil, "filtered", 0, 0))->Add(AiReply->Say("never asked"));
+    result := Agent->New(script, ToolRegistry->New())->SetModelRetries(2, 0)->Run("hi");
+    Check("and so for a scripted one", Same(result->GetStatus(), "error") & Has(result->GetError(), "content filter") & Same(result->GetText(), "scripted half") & script->GetAskedCount() = 1);
+  }
+
+  function : TestSnakeCase() ~ Nil {
+    "-- Gemini's function call in the other spelling"->PrintLine();
+    gemini := GeminiModel->New("g", "k");
+    reply := gemini->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"calling\"},{\"function_call\":{\"name\":\"f\",\"args\":{\"a\":1}}}]},\"finishReason\":\"STOP\"}]}");
+    Check("a function_call part beside text is a tool call", reply->IsOk() & reply->GetToolCalls()->Size() = 1 & Same(reply->GetStopReason(), "tool_calls") & Same(reply->GetText(), "calling"));
+    if(reply->GetToolCalls()->Size() = 1) {
+      call := reply->GetToolCalls()->Get(0);
+      Check("with its name and its arguments", Same(call->GetName(), "f") & Same(call->GetArguments()->ToString(), "{\"a\":1}"));
+      conversation := AiConversation->New();
+      conversation->AddUser("hi");
+      conversation->AddAssistant(reply, "gemini");
+      conversation->AddToolResult(call->GetId(), "f", "done", false);
+      body := gemini->BuildBody(AiRequest->New(conversation))->ToString();
+      Check("and it goes back to the model with its result", Has(body, "function") & Has(body, "\"name\":\"f\"") & Has(body, "functionResponse"));
+    };
+    alone := gemini->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"function_call\":{\"name\":\"f\"}}]},\"finishReason\":\"STOP\"}]}");
+    Check("alone, with no arguments, it is a call too", alone->IsOk() & alone->GetToolCalls()->Size() = 1);
+    wrong := gemini->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"calling\"},{\"function_call\":\"f\"}]},\"finishReason\":\"STOP\"}]}");
+    Check("one that is not an object is a failure, not text alone", <>wrong->IsOk() & wrong->GetKind() = AiStatus->Kind->PROTOCOL);
+    both := gemini->ParseBody("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"f\"},\"function_call\":{\"name\":\"g\"}}]},\"finishReason\":\"STOP\"}]}");
+    Check("a part that gives both spellings is a failure", <>both->IsOk() & both->GetKind() = AiStatus->Kind->PROTOCOL);
+  }
+
+  function : TestWhichRetried(base : String) ~ Nil {
+    "-- which answers are asked again"->PrintLine();
+    model := OpenAIChatModel->New("m", Nil);
+    model->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetRetries(1));
+    Mock->Refuse(1, 500);
+    reply := model->Generate("hi");
+    Check("a 500 is the answer at once", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->HTTP & reply->GetHttpStatus() = 500 & reply->GetAttempts() = 1 & Mock->GetHits() = 1);
+    Mock->Refuse(1, 503);
+    reply := model->Generate("hi");
+    Check("a 503 is asked again", reply->IsOk() & reply->GetAttempts() = 2 & Mock->GetHits() = 2);
+    Mock->Refuse(0);
+  }
+
+  # a tape's text closed again after an edit by hand
+  function : Sealed(text : String) ~ String {
+    out := String->New();
+    lines := text->Split("\n");
+    count := 0;
+    each(i : lines) {
+      line := lines[i]->Trim();
+      if(line->Size() > 0 & <>line->Has("\"event\":\"sealed\"")) {
+        out->Append(line);
+        out->Append('\n');
+        count += 1;
+      };
+    };
+    count -= 1;
+    check := Cipher.Hash->SHA256(out->ToByteArray())->ToHexString()->ToLower();
+    out->Append("{\"check\":\"{$check}\",\"event\":\"sealed\",\"events\":{$count}}\n");
+    return out;
+  }
+
+  function : TestTape(base : String) ~ Nil {
+    "-- what a tape says of the model"->PrintLine();
+    Mock->Refuse(0);
+
+    # a model of the program's own that names no settings
+    tape := AgentTape->New();
+    agent := Agent->New(Echo->New("say"), ToolRegistry->New());
+    agent->SetTape(tape);
+    agent->Run("first");
+    text := tape->ToString();
+    loaded := AgentTape->Parse(text);
+    again := Agent->New(Echo->New("nil"), ToolRegistry->New());
+    again->SetTape(loaded);
+    result := again->Run("first");
+    Check("a tape of a model with no settings replays", loaded <> Nil & result->IsCompleted() & Same(result->GetText(), "first|0"));
+
+    # the same tape as an earlier release wrote it for a backend whose settings were Nil: with no settings at all
+    member := "\"settings\":\"{\\\"provider\\\":\\\"echo\\\"}\",";
+    earlier := Sealed(text->ReplaceAll(member, ""));
+    loaded := AgentTape->Parse(earlier);
+    Check("the tape names the provider alone, and the earlier form has no settings", text->Has(member) & <>earlier->Has("settings") & loaded <> Nil);
+    if(loaded <> Nil) {
+      again := Agent->New(Echo->New("nil"), ToolRegistry->New());
+      again->SetTape(loaded);
+      result := again->Run("first");
+      Check("a tape from before, with no settings, replays on a model with none", result->IsCompleted() & Same(result->GetText(), "first|0"));
+
+      loaded->Rewind();
+      real := Agent->New(OllamaModel->New("llama-test"), ToolRegistry->New());
+      real->SetTape(loaded);
+      result := real->Run("first");
+      Check("and not on a model that has settings", Same(result->GetStopReason(), "replay_mismatch"));
+    };
+
+    # headers that choose a deployment are part of what was asked; a credential is never written
+    blue := OpenAIChatModel->New("m", Nil);
+    blue->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("X-Deployment", "blue")->AddHeader("Authorization", "Bearer header-secret-0003"));
+    settings := blue->GetSettings();
+    Check("the settings name a header that is no credential, with its value", Has(settings, "x-deployment") & Has(settings, "blue"));
+    Check("and nothing of a credential header", <>Has(settings, "uthorization") & <>Has(settings, "header-secret-0003") & <>Has(settings, "Bearer"));
+    keyed := OpenAIChatModel->New("m", Nil);
+    keyed->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("Authorization", "Bearer header-secret-0003"));
+    Check("a credential header alone leaves the settings as they were", <>Has(keyed->GetSettings(), "headers"));
+    bare := OpenAIChatModel->New("m", Nil);
+    bare->SetEndpoint(AiEndpoint->New("{$base}/v1"));
+    Check("a model with no extra header has the settings it had", Same(bare->GetSettings(), "{\"address\":\"{$base}/v1\",\"model\":\"m\",\"provider\":\"openai\",\"reasoning_effort\":null}"));
+
+    tape := AgentTape->New();
+    agent := Agent->New(blue, ToolRegistry->New());
+    agent->SetTape(tape);
+    result := agent->Run("hi");
+    text := tape->ToString();
+    Check("a run through the headers is recorded, and the credential is not on the tape", result->IsCompleted() & Mock->Saw("Bearer header-secret-0003") & <>Has(text, "header-secret-0003"));
+
+    green := OpenAIChatModel->New("m", Nil);
+    green->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("X-Deployment", "green")->AddHeader("Authorization", "Bearer header-secret-0003"));
+    loaded := AgentTape->Parse(text);
+    second_agent := Agent->New(green, ToolRegistry->New());
+    second_agent->SetTape(loaded);
+    result := second_agent->Run("hi");
+    Check("another deployment does not get the recorded answer", Same(result->GetStopReason(), "replay_mismatch") & Has(result->GetError(), "settings"));
+
+    rotated := OpenAIChatModel->New("m", Nil);
+    rotated->SetEndpoint(AiEndpoint->New("{$base}/v1")->AddHeader("x-deployment", "blue")->AddHeader("Authorization", "Bearer header-secret-0004"));
+    loaded->Rewind();
+    same := Agent->New(rotated, ToolRegistry->New());
+    same->SetTape(loaded);
+    hits := Mock->GetHits();
+    result := same->Run("hi");
+    Check("the same deployment with another credential replays, and asks nobody", result->IsCompleted() & Mock->GetHits() = hits);
+  }
+
+  function : TestTimeout(base : String) ~ Nil {
+    "-- a server that does not answer in time"->PrintLine();
+    Mock->Refuse(0);
+    slow := OpenAIChatModel->New("m", Nil);
+    slow->SetEndpoint(AiEndpoint->New("{$base}/slow/v1")->SetTimeoutMs(300)->SetRetries(0));
+    reply := slow->Generate("hi");
+    Check("a read that waits past the endpoint's limit is a TIMEOUT failure", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TIMEOUT & reply->GetHttpStatus() = 0 & reply->GetAttempts() = 1);
+    Check("its message says what was waited for and how long", Has(reply->GetError(), "the OpenAI API") & Has(reply->GetError(), "300 ms"));
+    Check("and it comes back at the limit, not when the server is done", reply->GetElapsedMs() >= 250 & reply->GetElapsedMs() < 1300);
+
+    # the server is still writing its late answer; the next request waits for it and is answered
+    patient := OpenAIChatModel->New("m", Nil);
+    patient->SetEndpoint(AiEndpoint->New("{$base}/v1")->SetTimeoutMs(10000));
+    reply := patient->Generate("hi");
+    Check("a server that answers within the limit is not a timeout", reply->IsOk());
+  }
+}

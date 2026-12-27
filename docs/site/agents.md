@@ -34,7 +34,7 @@ Standard output carries the protocol, so a tool logs with `ErrorLine()`, which g
 
 ## Run an agent
 
-`McpAgentTools` hands a server's tools to an `Agent`. The effect hints decide who approves: the read-only `add` ran without a question, the destructive `delete_file` asked, and the approver said no, so its function never ran. A budget ends a run that would not stop. The model here is a `ScriptedBackend`, which replays fixed replies; swap in `AnthropicBackend`, `OpenAIBackend`, `GeminiBackend` or `OllamaBackend` and nothing else changes.
+`McpAgentTools` hands a server's tools to an `Agent`. The effect hints decide who approves: the read-only `add` ran without a question, the destructive `delete_file` asked, and the approver said no, so its function never ran. A budget ends a run that would not stop. The model here is a `ScriptedModel`, which replays fixed replies; swap in `AnthropicModel`, `OpenAIChatModel`, `GeminiModel` or `OllamaModel` and nothing else changes.
 
 {{example:agent}}
 
@@ -56,7 +56,7 @@ A model answers differently each time, and so can a tool. An `AgentTape` records
 
 ## Local models, no key
 
-`OllamaBackend` talks to a model on your own machine at `localhost:11434`. There is no key and nothing leaves the box. The program below runs the scripted model by default and a local one with `obr local.obe ollama`; the agent, the tool and the budget are the same code.
+`OllamaModel` talks to a model on your own machine at `localhost:11434`. There is no key and nothing leaves the box. The program below runs the scripted model by default and a local one with `obr local.obe ollama`; the agent, the tool and the budget are the same code.
 
 {{example:local}}
 

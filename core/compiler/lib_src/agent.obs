@@ -2,20 +2,21 @@
 Copyright (c) 2026 Randy Hollines
 ~~#
 
-use Web.HTTP, Collection, Data.JSON, System.Concurrency, System.IO.Filesystem;
+use Web.HTTP, Collection, Data.JSON, System.Concurrency, System.IO.Filesystem, API.AI;
 
 #~
 A provider-neutral tool-use loop (an agent). A program hands a chat model a set of Objeck functions
 as tools and gets the final answer back: AgentTool describes one function (name, description, a JSON
-Schema for its arguments, and the handler), ToolRegistry holds them, ChatBackend is the one interface a
-model sits behind (AnthropicBackend, OpenAIBackend, GeminiBackend and OllamaBackend translate to each
-provider's wire format; ScriptedBackend is a fake for tests), and Agent runs the loop: send the
+Schema for its arguments, and the handler), ToolRegistry holds them, AiModel is the one class a
+model sits behind (library ai_api, bundle API.AI: AnthropicModel, OpenAIChatModel, GeminiModel and
+OllamaModel translate to each provider's wire format; ScriptedModel is a fake for tests), and Agent
+runs the loop: send the
 conversation, run the tool calls the model asks for, send the results, repeat until a plain answer.
 The loop checks each call's arguments against the tool's schema before the handler runs, turns a
 failing handler into an error result the model can read, enforces a step limit, an allow list, a deny
 list and an optional approval callback, and returns the whole transcript as an AgentResult. The
-backends speak to the providers directly over HTTPS (or HTTP for a local Ollama), so this library does
-not need the provider client libraries. Compile with -lib agent,net,json,cipher,misc.
+models speak to the providers directly over HTTPS or HTTP, so this library does not need the provider
+client libraries. Compile with -lib agent,ai_api,net,json,cipher,misc.
 
 A run can be controlled from outside: AgentCancel is a token any thread may cancel (the loop checks it before
 every step and between tool calls and passes it to handlers that take one), AgentBudget caps a run's steps,
@@ -53,7 +54,7 @@ bundle API.Agent {
 		@param tool the tool it names
 		@return true to run it, false to refuse; the model is told the call was declined
 		~#
-		method : virtual : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool;
+		method : virtual : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool;
 	}
 
 	#~
@@ -65,7 +66,7 @@ bundle API.Agent {
 		@param step_index step number, from 1
 		@param reply the model's reply
 		~#
-		method : virtual : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil;
+		method : virtual : public : OnReply(step_index : Int, reply : AiReply) ~ Nil;
 
 		#~
 		Called after each tool call finishes, including calls that were refused or failed
@@ -102,478 +103,6 @@ bundle API.Agent {
 	}
 
 	#~
-	An optional extension for a ChatBackend: the loop tells it how long the next call may take, and a
-	backend that can honor a total deadline returns promptly (a Nil reply with GetLastError set) when the
-	time passes. A backend that does not implement it is simply never told.
-	~#
-	interface AgentDeadlineAware {
-		#~
-		Sets the longest the next Chat may take
-		@param millis limit in milliseconds, 0 for none
-		~#
-		method : virtual : public : SetDeadlineMs(millis : Int) ~ Nil;
-	}
-
-	#~
-	A backend that can say which model it asks and with what settings. A tape records what it
-	says with each model call, and a replay stops with "replay_mismatch" when it says something
-	else: see AgentTape->SetCheckSettings. The backends of this library implement it; for one
-	that does not, the tape records the provider's name alone.
-	~#
-	interface ChatSettings {
-		#~
-		Says what a request is made with besides the conversation and the tools
-		@return one line of JSON with the provider, the model's name, the address asked and each sampling setting that is set; never a key
-		~#
-		method : virtual : public : GetSettings() ~ String;
-	}
-
-	#~
-	A backend that sends a request again when the server answers 429 or 503, and can say how often it did.
-	The loop adds what it says to the run (AgentResult->GetHttpRetries), the trace and the tape. The backends
-	of this library that send requests implement it.
-	~#
-	interface ChatHttpRetries {
-		#~
-		Counts the retries of the last Chat made on the calling thread: the requests made after the first. A
-		backend can be shared, and another thread's call does not change what this one reads
-		@return 0 to 3, and 0 when nothing was sent
-		~#
-		method : virtual : public : GetHttpRetries() ~ Int;
-	}
-
-	#~
-	One model, behind the one method the loop needs. A backend turns the neutral conversation and tool
-	list into its provider's request, sends it and turns the response back into an AgentReply.
-	~#
-	interface ChatBackend {
-		#~
-		Names the provider
-		@return anthropic, openai, gemini, ollama or scripted
-		~#
-		method : virtual : public : GetName() ~ String;
-
-		#~
-		Sends the conversation and returns the model's next reply
-		@param conversation the conversation so far
-		@param tools the tools the model may call, or Nil for none
-		@return the reply, or Nil with GetLastError() set
-		~#
-		method : virtual : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply;
-
-		#~
-		Says why the last Chat returned Nil
-		@return the error, or Nil
-		~#
-		method : virtual : public : GetLastError() ~ String;
-	}
-
-	#~
-	A tool call the model made
-	~#
-	class AgentToolCall {
-		@id : String;
-		@name : String;
-		@arguments : JsonElement;
-
-		#~
-		Constructor
-		@param id the call's id, which the result must carry back
-		@param name name of the tool
-		@param arguments the arguments as a JSON object, or Nil when the model sent text that was not JSON
-		~#
-		New(id : String, name : String, arguments : JsonElement) {
-			@id := id;
-			@name := name;
-			@arguments := arguments;
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : SetArguments(arguments : JsonElement) ~ Nil {
-			@arguments := arguments;
-		}
-
-		#~
-		Gets the call id
-		@return id
-		~#
-		method : public : GetId() ~ String {
-			return @id;
-		}
-
-		#~
-		Gets the tool name
-		@return name
-		~#
-		method : public : GetName() ~ String {
-			return @name;
-		}
-
-		#~
-		Gets the arguments
-		@return a JSON object, or Nil when the model's arguments were not JSON
-		~#
-		method : public : GetArguments() ~ JsonElement {
-			return @arguments;
-		}
-
-		#~
-		Gets one argument as text
-		@param name argument name
-		@return the value as text, or Nil when it is missing
-		~#
-		method : public : GetArgument(name : String) ~ String {
-			return AgentJs->Text(@arguments, name);
-		}
-
-		#~
-		Describes the call, for a log
-		@return name(arguments), with API keys removed
-		~#
-		method : public : ToString() ~ String {
-			text := String->New();
-			text->Append(@name);
-			text->Append('(');
-			if(@arguments <> Nil) {
-				text->Append(@arguments->ToString());
-			};
-			text->Append(')');
-			return Redactor->Scrub(text);
-		}
-	}
-
-	#~
-	What a model sent back: text, tool calls, and why it stopped
-	~#
-	class AgentReply {
-		@text : String;
-		@calls : Vector<AgentToolCall>;
-		@stop : String;
-		@input_tokens : Int;
-		@output_tokens : Int;
-		@raw : JsonElement;
-
-		#~
-		Constructor
-		@param text the reply text, "" for none
-		@param calls tool calls, or Nil for none
-		@param stop why it stopped: end, tool_calls, length, filtered or other
-		@param input_tokens tokens read, 0 when unknown; a count below 0 is unknown
-		@param output_tokens tokens written, 0 when unknown; a count below 0 is unknown
-		~#
-		New(text : String, calls : Vector<AgentToolCall>, stop : String, input_tokens : Int, output_tokens : Int) {
-			@text := text;
-			@text := @text ?? "";
-			@calls := calls;
-			@calls := @calls ?? Vector->New()<AgentToolCall>;
-			@stop := stop;
-			@input_tokens := TokenCount(input_tokens);
-			@output_tokens := TokenCount(output_tokens);
-		}
-
-		# a count as it is charged: below 0 it would take from what was spent, and one past a million million,
-		# which no model writes, would do the same when a sum wraps
-		function : private : TokenCount(count : Int) ~ Int {
-			if(count < 0) {
-				return 0;
-			};
-			return count < 1000000000000 ? count : 1000000000000;
-		}
-
-		#~
-		A reply that is plain text
-		@param text the answer
-		@return reply
-		~#
-		function : Say(text : String) ~ AgentReply {
-			return AgentReply->New(text, Nil, "end", 0, 0);
-		}
-
-		#~
-		A reply that asks for one tool call
-		@param id call id
-		@param name tool name
-		@param arguments arguments as JSON text
-		@return reply
-		~#
-		function : Ask(id : String, name : String, arguments : String) ~ AgentReply {
-			calls := Vector->New()<AgentToolCall>;
-			calls->AddBack(AgentToolCall->New(id, name, AgentJs->Arguments(arguments)));
-			return AgentReply->New("", calls, "tool_calls", 0, 0);
-		}
-
-		#~
-		A reply that asks for several tool calls at once
-		@param calls the calls
-		@return reply
-		~#
-		function : AskAll(calls : Vector<AgentToolCall>) ~ AgentReply {
-			return AgentReply->New("", calls, "tool_calls", 0, 0);
-		}
-
-		#~
-		Gets the text
-		@return text, "" when the reply has none
-		~#
-		method : public : GetText() ~ String {
-			return @text;
-		}
-
-		#~
-		Gets the tool calls
-		@return calls, empty for a plain answer
-		~#
-		method : public : GetToolCalls() ~ Vector<AgentToolCall> {
-			return @calls;
-		}
-
-		#~
-		Says whether the model asked for tools
-		@return true when there is at least one call
-		~#
-		method : public : HasToolCalls() ~ Bool {
-			return @calls->Size() > 0;
-		}
-
-		#~
-		Gets the stop reason, in one vocabulary for every provider
-		@return end, tool_calls, length, filtered or other
-		~#
-		method : public : GetStopReason() ~ String {
-			return @stop;
-		}
-
-		#~
-		Gets the tokens read
-		@return count, 0 when unknown
-		~#
-		method : public : GetInputTokens() ~ Int {
-			return @input_tokens;
-		}
-
-		#~
-		Gets the tokens written
-		@return count, 0 when unknown
-		~#
-		method : public : GetOutputTokens() ~ Int {
-			return @output_tokens;
-		}
-
-		#~
-		The provider's own form of the reply, kept so a backend can send it back exactly (Gemini needs
-		its thought signatures returned)
-		@param raw provider payload
-		~#
-		method : public : SetRaw(raw : JsonElement) ~ Nil {
-			@raw := raw;
-		}
-
-		#~
-		Gets the provider's own form of the reply
-		@return payload, or Nil
-		~#
-		method : public : GetRaw() ~ JsonElement {
-			return @raw;
-		}
-	}
-
-	#~
-	One item of a conversation: what the user said, what the model said (with its tool calls), or what a tool returned
-	~#
-	class AgentEntry {
-		@role : String;
-		@text : String;
-		@calls : Vector<AgentToolCall>;
-		@raw : JsonElement;
-		@provider : String;
-		@call_id : String;
-		@tool_name : String;
-		@is_error : Bool;
-
-		#~
-		Constructor
-		@param role user, assistant or tool
-		@param text the text, or a tool's result
-		~#
-		New(role : String, text : String) {
-			@role := role;
-			@text := text;
-			@text := @text ?? "";
-			@calls := Vector->New()<AgentToolCall>;
-		}
-
-		#~
-		Gets the role
-		@return user, assistant or tool
-		~#
-		method : public : GetRole() ~ String {
-			return @role;
-		}
-
-		#~
-		Gets the text
-		@return text, or a tool's result
-		~#
-		method : public : GetText() ~ String {
-			return @text;
-		}
-
-		#~
-		Gets the tool calls of an assistant entry
-		@return calls, empty for other roles
-		~#
-		method : public : GetToolCalls() ~ Vector<AgentToolCall> {
-			return @calls;
-		}
-
-		#~
-		Gets the provider's own form of an assistant entry
-		@return payload, or Nil
-		~#
-		method : public : GetRaw() ~ JsonElement {
-			return @raw;
-		}
-
-		#~
-		Gets the provider that made the raw payload
-		@return provider name, or Nil
-		~#
-		method : public : GetProvider() ~ String {
-			return @provider;
-		}
-
-		#~
-		Gets the id of the call a tool entry answers
-		@return call id
-		~#
-		method : public : GetCallId() ~ String {
-			return @call_id;
-		}
-
-		#~
-		Gets the name of the tool a tool entry answers
-		@return tool name
-		~#
-		method : public : GetToolName() ~ String {
-			return @tool_name;
-		}
-
-		#~
-		Says whether a tool entry reports a failure
-		@return true for an error result
-		~#
-		method : public : IsError() ~ Bool {
-			return @is_error;
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : SetAssistant(reply : AgentReply, provider : String) ~ Nil {
-			@calls := reply->GetToolCalls();
-			@raw := reply->GetRaw();
-			@provider := provider;
-		}
-
-		#~
-		@hidden
-		~#
-		method : public : SetResult(call_id : String, tool_name : String, is_error : Bool) ~ Nil {
-			@call_id := call_id;
-			@tool_name := tool_name;
-			@is_error := is_error;
-		}
-	}
-
-	#~
-	The conversation a backend turns into a request: an optional system prompt and the entries so far
-	~#
-	class AgentConversation {
-		@system : String;
-		@entries : Vector<AgentEntry>;
-
-		#~
-		Constructor
-		~#
-		New() {
-			@entries := Vector->New()<AgentEntry>;
-		}
-
-		#~
-		Sets the system prompt
-		@param system prompt, or Nil for none
-		~#
-		method : public : SetSystem(system : String) ~ Nil {
-			@system := system;
-		}
-
-		#~
-		Gets the system prompt
-		@return prompt, or Nil
-		~#
-		method : public : GetSystem() ~ String {
-			return @system;
-		}
-
-		#~
-		Adds a user message
-		@param text the message
-		~#
-		method : public : AddUser(text : String) ~ Nil {
-			@entries->AddBack(AgentEntry->New("user", text));
-		}
-
-		#~
-		Adds the model's reply, with its tool calls
-		@param reply the reply
-		@param provider the backend that made it
-		~#
-		method : public : AddAssistant(reply : AgentReply, provider : String) ~ Nil {
-			entry := AgentEntry->New("assistant", reply->GetText());
-			entry->SetAssistant(reply, provider);
-			@entries->AddBack(entry);
-		}
-
-		#~
-		Adds the result of one tool call
-		@param call_id id of the call it answers
-		@param tool_name name of the tool
-		@param content the result, or the error text
-		@param is_error true when the call failed
-		~#
-		method : public : AddToolResult(call_id : String, tool_name : String, content : String, is_error : Bool) ~ Nil {
-			entry := AgentEntry->New("tool", content);
-			entry->SetResult(call_id, tool_name, is_error);
-			@entries->AddBack(entry);
-		}
-
-		#~
-		Gets the entries
-		@return entries, oldest first
-		~#
-		method : public : GetEntries() ~ Vector<AgentEntry> {
-			return @entries;
-		}
-
-		#~
-		Gets the number of entries
-		@return count
-		~#
-		method : public : Size() ~ Int {
-			return @entries->Size();
-		}
-
-		#~
-		Forgets every entry; the system prompt stays
-		~#
-		method : public : Clear() ~ Nil {
-			@entries := Vector->New()<AgentEntry>;
-		}
-	}
-
-	#~
 	A function the model may call: its name, a description the model reads, a JSON Schema for the
 	arguments, and the handler.
 
@@ -582,10 +111,7 @@ schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city
 tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func2Ref->New(Weather->Get(JsonElement) ~ String)<JsonElement, String>);
 ```
 	~#
-	class AgentTool {
-		@name : String;
-		@description : String;
-		@schema : JsonElement;
+	class AgentTool from AiToolSpec {
 		@handler : AgentToolHandler;
 		@func : Func2Ref<JsonElement, String>;
 		@json_func : Func2Ref<JsonElement, JsonElement>;
@@ -617,7 +143,8 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		@param handler runs the tool
 		~#
 		New(name : String, description : String, schema : JsonElement, handler : AgentCancelableHandler) {
-			Init(name, description, schema);
+			Parent(name, description, schema);
+			Init();
 			@cancel_handler := handler;
 		}
 
@@ -629,7 +156,8 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		@param handler runs the tool
 		~#
 		New(name : String, description : String, schema : JsonElement, handler : AgentToolHandler) {
-			Init(name, description, schema);
+			Parent(name, description, schema);
+			Init();
 			@handler := handler;
 		}
 
@@ -641,7 +169,8 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		@param func function taking the arguments and returning the result text, or Nil on failure
 		~#
 		New(name : String, description : String, schema : JsonElement, func : Func2Ref<JsonElement, String>) {
-			Init(name, description, schema);
+			Parent(name, description, schema);
+			Init();
 			@func := func;
 		}
 
@@ -653,48 +182,35 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		@param func function taking the arguments and returning a JSON result, or Nil on failure
 		~#
 		New(name : String, description : String, schema : JsonElement, func : Func2Ref<JsonElement, JsonElement>) {
-			Init(name, description, schema);
+			Parent(name, description, schema);
+			Init();
 			@json_func := func;
 		}
 
 		#~
-		Sets the fields both constructors share, and the defaults: an empty object schema when the schema is Nil, not dangerous, no time limit of its own, in-thread mode
-		@param name tool name
-		@param description what the tool does
-		@param schema JSON Schema of the arguments, or Nil for a tool with no arguments
+		Sets the defaults the constructors share: not dangerous, no time limit of its own, in-thread mode. The name, the description and the schema (an empty object schema when it is Nil) are AiToolSpec's
 		~#
-		method : Init(name : String, description : String, schema : JsonElement) ~ Nil {
-			@name := name;
-			@description := description;
-			@schema := schema;
-			@schema := @schema ?? AgentJs->Arguments("{\"type\":\"object\",\"properties\":{}}");
+		method : Init() ~ Nil {
 			@dangerous := false;
 			@timeout_ms := 0;
 			@mode := AgentTool->Mode->IN_THREAD;
 		}
 
 		#~
-		Gets the name
-		@return name
+		Makes the request a model is sent for a conversation and a list of tools. A vector of AgentTool is
+		not a vector of AiToolSpec, so the tools are added one at a time.
+		@param conversation the conversation
+		@param tools the tools to offer, or Nil for none
+		@return the request
 		~#
-		method : public : GetName() ~ String {
-			return @name;
-		}
-
-		#~
-		Gets the description
-		@return description
-		~#
-		method : public : GetDescription() ~ String {
-			return @description;
-		}
-
-		#~
-		Gets the argument schema
-		@return JSON Schema
-		~#
-		method : public : GetSchema() ~ JsonElement {
-			return @schema;
+		function : Request(conversation : AiConversation, tools : Vector<AgentTool>) ~ AiRequest {
+			request := AiRequest->New(conversation);
+			if(tools <> Nil) {
+				each(i : tools) {
+					request->AddTool(tools->Get(i));
+				};
+			};
+			return request;
 		}
 
 		#~
@@ -1121,7 +637,7 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 	~#
 	class AgentStep {
 		@index : Int;
-		@reply : AgentReply;
+		@reply : AiReply;
 		@results : Vector<AgentToolResult>;
 
 		#~
@@ -1129,7 +645,7 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		@param index step number, from 1
 		@param reply the model's reply
 		~#
-		New(index : Int, reply : AgentReply) {
+		New(index : Int, reply : AiReply) {
 			@index := index;
 			@reply := reply;
 			@results := Vector->New()<AgentToolResult>;
@@ -1147,7 +663,7 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 		Gets the model's reply
 		@return reply
 		~#
-		method : public : GetReply() ~ AgentReply {
+		method : public : GetReply() ~ AiReply {
 			return @reply;
 		}
 
@@ -1212,7 +728,7 @@ tool := AgentTool->New("get_weather", "Get the weather for a city", schema, Func
 
 		#~
 		Counts the requests the run's model calls made again after a 429 or a 503, as the backend says (see
-		ChatHttpRetries). They are not model calls: a budget's model call limit does not count them. Those of a
+		AiReply->GetAttempts). They are not model calls: a budget's model call limit does not count them. Those of a
 		bounded model call that was abandoned (its time limit, a cancel or the deadline) are not known and are
 		not counted
 		@return retries made
@@ -3354,7 +2870,7 @@ scope->GetStepsUsed()->PrintLine();
 		@finished : Bool;
 		@text : String;
 		@failure : String;
-		@reply : AgentReply;
+		@reply : AiReply;
 		@retries : Int;
 		#~
 		Constructor; the slot starts empty, not done and not abandoned
@@ -3370,7 +2886,7 @@ scope->GetStepsUsed()->PrintLine();
 		@param failure the error message, or Nil when the call worked
 		@param reply a model's reply, or Nil
 		~#
-		method : public : Complete(text : String, failure : String, reply : AgentReply) ~ Nil {
+		method : public : Complete(text : String, failure : String, reply : AiReply) ~ Nil {
 			critical(@mutex) {
 				if(<>@abandoned) {
 					@text := text;
@@ -3466,7 +2982,7 @@ scope->GetStepsUsed()->PrintLine();
 		Gets the model reply
 		@return reply, or Nil
 		~#
-		method : public : GetReply() ~ AgentReply {
+		method : public : GetReply() ~ AiReply {
 			return @reply;
 		}
 	}
@@ -3478,8 +2994,8 @@ scope->GetStepsUsed()->PrintLine();
 		@tool : AgentTool;
 		@arguments : JsonElement;
 		@cancel : AgentCancel;
-		@backend : ChatBackend;
-		@conversation : AgentConversation;
+		@backend : AiModel;
+		@conversation : AiConversation;
 		@tools : Vector<AgentTool>;
 		@scope : AgentScope;
 		@thread_id : Int;
@@ -3537,7 +3053,7 @@ scope->GetStepsUsed()->PrintLine();
 		@param tools the tools to offer
 		@return self for chaining
 		~#
-		method : public : ForModel(backend : ChatBackend, conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentWorker {
+		method : public : ForModel(backend : AiModel, conversation : AiConversation, tools : Vector<AgentTool>) ~ AgentWorker {
 			@kind := 1;
 			@backend := backend;
 			@conversation := conversation;
@@ -3568,7 +3084,7 @@ scope->GetStepsUsed()->PrintLine();
 		method : public : Run(param : System.Base) ~ Nil {
 			text : String;
 			failure : String;
-			reply : AgentReply;
+			reply : AiReply;
 			entered := false;
 			# the number of this thread, for IsOver; 0 until the thread has started
 			@thread_id := Thread->GetCurrentId();
@@ -3595,13 +3111,12 @@ scope->GetStepsUsed()->PrintLine();
 					text := @tool->InvokeWith(@arguments, @cancel);
 				}
 				else if(@kind = 1) {
-					reply := @backend->Chat(@conversation, @tools);
-					if(@backend->TypeOf(ChatHttpRetries)) {
-						@slot->SetRetries(@backend->As(ChatHttpRetries)->GetHttpRetries());
-					};
-					if(reply = Nil) {
-						failure := @backend->GetLastError();
+					reply := @backend->Generate(AgentTool->Request(@conversation, @tools));
+					@slot->SetRetries(reply->GetAttempts() - 1);
+					if(AgentJs->NoReply(reply)) {
+						failure := reply->GetError();
 						failure := failure ?? "the backend returned no reply";
+						reply := Nil;
 					};
 				};
 			}
@@ -3842,15 +3357,15 @@ scope->GetStepsUsed()->PrintLine();
 ```
 registry := ToolRegistry->New();
 registry->Add(AgentTools->Calculator());
-agent := Agent->New(AnthropicBackend->New("claude-sonnet-5-5", Nil), registry);
+agent := Agent->New(AnthropicModel->New("claude-sonnet-5-5", Nil), registry);
 result := agent->Run("What is 17 * 23?");
 result->GetText()->PrintLine();
 ```
 	~#
 	class Agent {
-		@backend : ChatBackend;
+		@backend : AiModel;
 		@registry : ToolRegistry;
-		@conversation : AgentConversation;
+		@conversation : AiConversation;
 		@max_steps : Int;
 		@tool_timeout_ms : Int;
 		@max_result_chars : Int;
@@ -3902,11 +3417,11 @@ result->GetText()->PrintLine();
 		@param backend the model
 		@param registry the tools
 		~#
-		New(backend : ChatBackend, registry : ToolRegistry) {
+		New(backend : AiModel, registry : ToolRegistry) {
 			@backend := backend;
 			@registry := registry;
 			@registry := @registry ?? ToolRegistry->New();
-			@conversation := AgentConversation->New();
+			@conversation := AiConversation->New();
 			@max_steps := 10;
 			@tool_timeout_ms := 0;
 			@max_result_chars := 20000;
@@ -4050,7 +3565,7 @@ result->GetText()->PrintLine();
 		Gets the conversation so far
 		@return conversation
 		~#
-		method : public : GetConversation() ~ AgentConversation {
+		method : public : GetConversation() ~ AiConversation {
 			return @conversation;
 		}
 
@@ -4076,7 +3591,7 @@ result->GetText()->PrintLine();
 		Gets the model the agent talks to
 		@return the backend
 		~#
-		method : public : GetBackend() ~ ChatBackend {
+		method : public : GetBackend() ~ AiModel {
 			return @backend;
 		}
 
@@ -4325,7 +3840,7 @@ result->GetText()->PrintLine();
 					# Under a scope the step is taken before the model is asked, check and charge in one move, so
 					# runs on other threads that share the scope can not all take the last one. A call that brings
 					# no reply (an error, an abandoned call, a raise) gives the step back.
-					reply : AgentReply;
+					reply : AiReply;
 					if(@scope = Nil) {
 						reply := ModelCall(tools, step_number + 1);
 					}
@@ -4742,8 +4257,8 @@ result->GetText()->PrintLine();
 		@return the reply, or Nil when the run was halted or the backend failed, in which case the last error says why
 		~#
 		# one model call, with retries; Nil when the run was halted (@halt) or the backend failed (@last_error)
-		method : ModelCall(tools : Vector<AgentTool>, step_number : Int) ~ AgentReply {
-			reply : AgentReply;
+		method : ModelCall(tools : Vector<AgentTool>, step_number : Int) ~ AiReply {
+			reply : AiReply;
 			attempt := 0;
 			finished := false;
 			@last_error := Nil;
@@ -4762,20 +4277,21 @@ result->GetText()->PrintLine();
 				reply := Nil;
 				@last_error := Nil;
 				http_retries := 0;
-				if(<>@replaying & @backend->TypeOf(AgentDeadlineAware)) {
-					@backend->As(AgentDeadlineAware)->SetDeadlineMs(limit);
+				if(<>@replaying) {
+					@backend->SetDeadlineMs(limit);
 				};
 
 				# read before every attempt and after the trace has seen it start, which is where a
 				# replay compares it: a sink, or a backend that fails, may have changed the request
 				if(@tape <> Nil) {
-					if(@backend->TypeOf(ChatSettings)) {
-						@tape->Settings(@backend->As(ChatSettings)->GetSettings());
+					settings := @backend->GetSettings();
+					if(settings <> Nil) {
+						@tape->Settings(settings);
 					}
 					else {
 						provider := JsonElement->New(JsonElement->JsonType->OBJECT);
 						provider->Insert("provider", @backend->GetName());
-						@tape->Settings(provider->ToString());
+						@tape->ProviderAlone(provider->ToString());
 					};
 				};
 				if(@tape <> Nil & <>@replaying) {
@@ -4827,12 +4343,11 @@ result->GetText()->PrintLine();
 					};
 				}
 				else {
-					reply := @backend->Chat(@conversation, tools);
-					if(@backend->TypeOf(ChatHttpRetries)) {
-						http_retries := @backend->As(ChatHttpRetries)->GetHttpRetries();
-					};
-					if(reply = Nil) {
-						@last_error := Redactor->Scrub(@backend->GetLastError());
+					reply := @backend->Generate(AgentTool->Request(@conversation, tools));
+					http_retries := reply->GetAttempts() - 1;
+					if(AgentJs->NoReply(reply)) {
+						@last_error := Redactor->Scrub(reply->GetError());
+						reply := Nil;
 					};
 				};
 				# what a backend or a tape reports is held to a count a call can have, so the run's total cannot wrap
@@ -4945,8 +4460,8 @@ result->GetText()->PrintLine();
 		@return the copy, with the same system prompt and entries
 		~#
 		# a copy of the conversation for a worker that may outlive the call
-		method : Snapshot() ~ AgentConversation {
-			copy := AgentConversation->New();
+		method : Snapshot() ~ AiConversation {
+			copy := AiConversation->New();
 			copy->SetSystem(@conversation->GetSystem());
 			entries := @conversation->GetEntries();
 			i := 0;
@@ -5089,7 +4604,7 @@ result->GetText()->PrintLine();
 
 		# the text of the arguments of every call but this one, and but those that share its object,
 		# whose changes are replayed with its own
-		method : private : OtherArguments(own : AgentToolCall, arguments : JsonElement, batch : Vector<AgentToolCall>) ~ String {
+		method : private : OtherArguments(own : AiToolCall, arguments : JsonElement, batch : Vector<AiToolCall>) ~ String {
 			text := String->New();
 			entries := @conversation->GetEntries();
 			each(i : entries) {
@@ -5118,7 +4633,7 @@ result->GetText()->PrintLine();
 			return text;
 		}
 
-		method : private : Holds(calls : Vector<AgentToolCall>, call : AgentToolCall) ~ Bool {
+		method : private : Holds(calls : Vector<AiToolCall>, call : AiToolCall) ~ Bool {
 			each(i : calls) {
 				if(calls->Get(i) = call) {
 					return true;
@@ -5129,7 +4644,7 @@ result->GetText()->PrintLine();
 		}
 
 		# whether another call holds the same arguments object
-		method : private : Shared(own : AgentToolCall, arguments : JsonElement) ~ Bool {
+		method : private : Shared(own : AiToolCall, arguments : JsonElement) ~ Bool {
 			if(arguments = Nil) {
 				return false;
 			};
@@ -5221,7 +4736,7 @@ result->GetText()->PrintLine();
 		~#
 		# answers every call of a reply; calls that are not run (past the last step, or after the run was
 		# halted) are still answered so the conversation stays valid
-		method : AnswerCalls(step : AgentStep, reply : AgentReply, skip : String) ~ Nil {
+		method : AnswerCalls(step : AgentStep, reply : AiReply, skip : String) ~ Nil {
 			calls := reply->GetToolCalls();
 			i := 0;
 			while(i < calls->Size()) {
@@ -5385,7 +4900,7 @@ result->GetText()->PrintLine();
 
 		# after an error raised out of a step: the calls of the reply that have no result yet get one, so the
 		# conversation stays valid for the next Run. Nobody is told; the error is on its way to the caller.
-		method : SkipUnanswered(step : AgentStep, reply : AgentReply) ~ Nil {
+		method : SkipUnanswered(step : AgentStep, reply : AiReply) ~ Nil {
 			calls := reply->GetToolCalls();
 			i := step->GetResults()->Size();
 			while(i < calls->Size()) {
@@ -5420,7 +4935,7 @@ result->GetText()->PrintLine();
 		}
 
 		# gives a replayed call what the tool or its approver made of its arguments
-		method : private : Restore(call : AgentToolCall, event : JsonElement) ~ Nil {
+		method : private : Restore(call : AiToolCall, event : JsonElement) ~ Nil {
 			# the arguments were written into and then replaced: the first object, which the raw
 			# reply may hold, is written into as it was, before the call is given the other
 			left := AgentJs->Text(event, "left");
@@ -5661,7 +5176,7 @@ result->GetText()->PrintLine();
 			};
 		}
 
-		method : ArgumentText(call : AgentToolCall) ~ String {
+		method : ArgumentText(call : AiToolCall) ~ String {
 			if(call->GetArguments() = Nil) {
 				return "null";
 			};
@@ -5674,7 +5189,7 @@ result->GetText()->PrintLine();
 		@return the result, with a status that says how the call ended
 		~#
 		# runs one call through the gates
-		method : Execute(call : AgentToolCall) ~ AgentToolResult {
+		method : Execute(call : AiToolCall) ~ AgentToolResult {
 			id := call->GetId();
 			name := call->GetName();
 			# a replayed call has what the recorded tool made of its arguments already
@@ -5743,7 +5258,7 @@ result->GetText()->PrintLine();
 		}
 
 		# the recorded answer of a model call, in place of asking the backend
-		method : ReplayModel(tools : Vector<AgentTool>, step_number : Int) ~ AgentReply {
+		method : ReplayModel(tools : Vector<AgentTool>, step_number : Int) ~ AiReply {
 			@replayed_http_retries := 0;
 			event := @tape->NextModel(@conversation, tools);
 			if(event = Nil) {
@@ -5769,7 +5284,7 @@ result->GetText()->PrintLine();
 			nodes := Vector->New()<JsonElement>;
 			AgentTape->Nodes(parsed, nodes);
 
-			calls := Vector->New()<AgentToolCall>;
+			calls := Vector->New()<AiToolCall>;
 			list := AgentJs->Child(event, "calls");
 			node_texts := String->New[nodes->Size()];
 			call_texts := Hash->New()<IntRef, String>;
@@ -5811,12 +5326,12 @@ result->GetText()->PrintLine();
 							};
 						};
 					};
-					calls->AddBack(AgentToolCall->New(AgentJs->Text(one, "id"), AgentJs->Text(one, "name"), arguments));
+					calls->AddBack(AiToolCall->New(AgentJs->Text(one, "id"), AgentJs->Text(one, "name"), arguments));
 				};
 			};
 
 			@replayed_provider := AgentJs->Text(event, "provider");
-			reply := AgentReply->New(AgentJs->Text(event, "text"), calls, AgentJs->Text(event, "stop"),
+			reply := AiReply->New(AgentJs->Text(event, "text"), calls, AgentJs->Text(event, "stop"),
 				AgentJs->IntOf(event, "input_tokens"), AgentJs->IntOf(event, "output_tokens"));
 			if(raw <> Nil) {
 				reply->SetRaw(parsed);
@@ -5896,7 +5411,7 @@ result->GetText()->PrintLine();
 		@param arguments the arguments as text, for the result
 		@return the result
 		~#
-		method : Invoke(tool : AgentTool, call : AgentToolCall, arguments : String) ~ AgentToolResult {
+		method : Invoke(tool : AgentTool, call : AiToolCall, arguments : String) ~ AgentToolResult {
 			@invoked := true;
 			id := call->GetId();
 			name := call->GetName();
@@ -6440,743 +5955,24 @@ result->GetText()->PrintLine();
 		}
 	}
 
-	#~
-	Removes API keys from text before it is logged, shown or kept in an error. Keys are found by value
-	(every key a backend has used is registered, see Add for what is found of one) and by shape: sk-...,
-	AIza..., the token after Bearer, and the whole value of a header line named Authorization,
-	Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key or Api-Key, whatever its scheme. A tape (AgentTape)
-	also takes out the whole value of a JSON member whose name says it holds a credential.
-	Add and Scrub may be called from any thread: the list of keys is never changed in place (Add puts a new
-	list in its place under a lock), so Scrub always reads a complete one. The lock is made on first use;
-	call `Redactor->Init()` (or `AgentScope->Init()`) once at start up when the very first keys may be
-	registered by several threads at the same moment.
-	~#
-	class Redactor {
-		@secrets : static : Vector<String>;
-		@short : static : Vector<String>;   # under 8 characters: masked where they stand alone
-		@forms : static : Vector<String>;   # what is constant of each key's base64, see Forms
-		@lock : static : ThreadMutex;
-
-		#~
-		Creates the lock now; call once at start up when threads may register their first keys together
-		~#
-		function : Init() ~ Nil {
-			if(@lock = Nil) {
-				@lock := ThreadMutex->New("agent_redactor");
-			};
-		}
-
-		#~
-		Registers a secret so it is masked wherever it appears
-		@param secret the key. One of 8 characters or more is masked wherever it is written, inside a longer word too, and so is its base64 (in either alphabet, at any place in a longer base64 text, such as the user:password of a Basic header) and its percent-encoding. A shorter one, down to a single character, is masked only where it stands alone, with no letter or digit against it, so that registering "abc" does not take the middle out of other words; one of 4 to 7 characters is also found in base64 and percent-encoding
-		~#
-		function : Add(secret : String) ~ Nil {
-			if(secret = Nil | secret->Size() = 0) {
-				return;
-			};
-
-			Init();
-			if(secret->Size() < 8) {
-				critical(@lock) {
-					old := @short;
-					known := false;
-					next := Vector->New()<String>;
-					if(old <> Nil) {
-						each(i : old) {
-							known := known | old->Get(i)->Equals(secret);
-							next->AddBack(old->Get(i));
-						};
-					};
-					if(<>known) {
-						next->AddBack(secret);
-						if(secret->Size() > 3) {
-							AddForms(secret);
-						};
-						@short := next;
-					};
-				};
-				return;
-			};
-
-			critical(@lock) {
-				# a new list replaces the old one, which a Scrub on another thread may be reading
-				old := @secrets;
-				known := false;
-				next := Vector->New()<String>;
-				if(old <> Nil) {
-					i := 0;
-					while(i < old->Size()) {
-						if(old->Get(i)->Equals(secret)) {
-							known := true;
-						};
-						next->AddBack(old->Get(i));
-						i += 1;
-					};
-				};
-
-				if(<>known) {
-					next->AddBack(secret);
-					AddForms(secret);
-					@secrets := next;
-				};
-			};
-		}
-
-		# under the lock: a new list of forms with this key's added
-		function : private : AddForms(secret : String) ~ Nil {
-			next := Vector->New()<String>;
-			old := @forms;
-			if(old <> Nil) {
-				each(i : old) {
-					next->AddBack(old->Get(i));
-				};
-			};
-			Forms(secret, next);
-			@forms := next;
-		}
-
-		# base64 writes three bytes as four characters, so how a key reads inside a longer base64
-		# text depends on where it starts, by threes, and its first and last characters also carry
-		# bits of its neighbours. What is left, for each of the three starts, is the same in every
-		# text that holds the key: these are looked for as they are, in both alphabets
-		function : private : Forms(secret : String, forms : Vector<String>) ~ Nil {
-			bytes := secret->ToByteArray();
-			size := bytes->Size();
-			for(lead := 0; lead < 3; lead += 1;) {
-				padded := Byte->New[lead + size];
-				for(i := 0; i < size; i += 1;) {
-					padded[lead + i] := bytes[i];
-				};
-				written := Cipher.Encrypt->Base64(padded);
-				if(written <> Nil) {
-					written := written->Trim();
-					# the characters that hold a byte before the key, and those that hold one after
-					first := lead = 0 ? 0 : lead + 1;
-					last := ((lead + size) * 8) / 6;
-					if(last > written->Size()) {
-						last := written->Size();
-					};
-					if(last - first >= 4) {
-						form := written->SubString(first, last - first);
-						forms->AddBack(form);
-						safe := form->ReplaceAll("+", "-")->ReplaceAll("/", "_");
-						if(<>safe->Equals(form)) {
-							forms->AddBack(safe);
-						};
-					};
-				};
-			};
-		}
-
-		#~
-		Gets how many keys are registered
-		@return the number of keys
-		~#
-		function : Size() ~ Int {
-			secrets := @secrets;
-			if(secrets = Nil) {
-				return 0;
-			};
-			return secrets->Size();
-		}
-
-		#~
-		Masks keys in a text
-		@param text any text
-		@return the text with every registered key and every key-shaped token replaced by [REDACTED]
-		~#
-		function : Scrub(text : String) ~ String {
-			if(text = Nil) {
-				return Nil;
-			};
-
-			until := Reaches(text);
-			if(until = Nil) {
-				return text;
-			};
-			return Struck(text, until);
-		}
-
-		# which characters of a text Scrub would take out: true for each one that is part of a key
-		#~
-		@hidden
-		~#
-		function : Spans(text : String) ~ Bool[] {
-			marks := Bool->New[text->Size()];
-			until := Reaches(text);
-			if(until <> Nil) {
-				covered := 0;
-				for(i := 0; i < text->Size(); i += 1;) {
-					if(until[i] > covered) {
-						covered := until[i];
-					};
-					marks[i] := i < covered;
-				};
-			};
-			return marks;
-		}
-
-		# for each position where a key starts, how far it reaches; Nil when the text holds none.
-		# Everything is looked for in the text as it is: a key taken out first would hide another
-		# that holds it or runs into it
-		function : private : Reaches(text : String) ~ Int[] {
-			until := Int->New[text->Size()];
-			found := false;
-			secrets := @secrets;
-			if(secrets <> Nil) {
-				i := 0;
-				while(i < secrets->Size()) {
-					secret := secrets->Get(i);
-					found := MarkKey(text, secret, until) | found;
-					# inside JSON that is held in a string, a key with a quote or a backslash is written
-					# with escapes, twice over when that JSON holds JSON
-					once := Escaped(secret);
-					if(<>once->Equals(secret)) {
-						found := MarkKey(text, once, until) | found;
-						found := MarkKey(text, Escaped(once), until) | found;
-					};
-					i += 1;
-				};
-			};
-
-			brief := @short;
-			if(brief <> Nil) {
-				each(i : brief) {
-					found := MarkWord(text, brief->Get(i), until) | found;
-				};
-			};
-			found := MarkHeaders(text, until) | found;
-			found := MarkBase64(text, until) | found;
-			if(text->Has('%')) {
-				found := MarkPercent(text, until) | found;
-			};
-
-			# which characters those keys take: a token right after one starts a word
-			taken := Bool->New[text->Size()];
-			covered := 0;
-			for(i := 0; i < text->Size(); i += 1;) {
-				if(until[i] > covered) {
-					covered := until[i];
-				};
-				taken[i] := i < covered;
-			};
-
-			found := MarkPrefix(text, "sk-", 16, until, taken) | found;
-			found := MarkPrefix(text, "AIza", 16, until, taken) | found;
-			found := MarkBearer(text, until, taken) | found;
-			return found ? until : Nil;
-		}
-
-		# a short key, where no letter or digit stands against it
-		function : private : MarkWord(text : String, key : String, until : Int[]) ~ Bool {
-			found := false;
-			at := text->Find(0, key);
-			while(at > -1) {
-				end := at + key->Size();
-				alone := at = 0;
-				if(<>alone) {
-					alone := <>WordChar(text->Get(at - 1)) | AfterEscape(text, at);
-				};
-				if(alone & end < text->Size()) {
-					alone := <>WordChar(text->Get(end));
-				};
-				if(alone) {
-					if(end > until[at]) {
-						until[at] := end;
-					};
-					found := true;
-				};
-				at := text->Find(at + 1, key);
-			};
-			return found;
-		}
-
-		function : private : WordChar(c : Char) ~ Bool {
-			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9');
-		}
-
-		# how long the mark is that starts here, or 0: "[REDACTED]", or the mark a tape writes,
-		# "[REDACTED:" and 16 hexadecimal digits and "]"
-		#~
-		@hidden
-		~#
-		function : MarkSize(text : String, at : Int) ~ Int {
-			if(at + 10 > text->Size() | text->Get(at) <> '[') {
-				return 0;
-			};
-			if(text->Find(at, "[REDACTED") <> at) {
-				return 0;
-			};
-			if(text->Get(at + 9) = ']') {
-				return 10;
-			};
-			if(text->Get(at + 9) <> ':' | at + 27 > text->Size()) {
-				return 0;
-			};
-			if(text->Get(at + 26) <> ']') {
-				return 0;
-			};
-			for(i := at + 10; i < at + 26; i += 1;) {
-				c := text->Get(i);
-				if(<>((c >= '0' & c <= '9') | (c >= 'a' & c <= 'f'))) {
-					return 0;
-				};
-			};
-			return 27;
-		}
-
-		# the value of a header that carries a credential, whatever its scheme: Basic, Digest,
-		# Bearer, Token, AWS4 or one of a service's own. All of it goes, to the end of the line or
-		# to the quote that closes it. A value that is a mark already is left as it is
-		function : private : MarkHeaders(text : String, until : Int[]) ~ Bool {
-			lower := text->ToLower();
-			if(<>(lower->Has("authorization") | lower->Has("cookie") | lower->Has("api-key"))) {
-				return false;
-			};
-
-			found := false;
-			names := ["authorization", "cookie", "api-key"];
-			each(n : names) {
-				name := names[n];
-				at := lower->Find(0, name);
-				while(at > -1) {
-					starts := at = 0;
-					if(<>starts) {
-						before := lower->Get(at - 1);
-						starts := <>((before >= 'a' & before <= 'z') | (before >= '0' & before <= '9')) | AfterEscape(text, at);
-					};
-					i := at + name->Size();
-					# the quote that ends a name written as a JSON member, inside a string too
-					while(i < text->Size() & (text->Get(i) = '"' | text->Get(i) = '\'' | text->Get(i) = '\\' | text->Get(i) = ' ' | text->Get(i) = '\t')) {
-						i += 1;
-					};
-					if(starts & i < text->Size() & text->Get(i) = ':') {
-						i += 1;
-						quoted := false;
-						while(i < text->Size() & (text->Get(i) = '"' | text->Get(i) = '\'' | text->Get(i) = '\\' | text->Get(i) = ' ' | text->Get(i) = '\t')) {
-							quoted := quoted | text->Get(i) = '"' | text->Get(i) = '\'';
-							i += 1;
-						};
-						end := i;
-						done := false;
-						while(end < text->Size() & <>done) {
-							c := text->Get(end);
-							if(c = '\r' | c = '\n' | c = '"' | (quoted & c = '\'')) {
-								done := true;
-							}
-							else if(c = '\\' & end + 1 < text->Size()) {
-								next := text->Get(end + 1);
-								# a line's end or a quote, written as an escape
-								if(next = 'n' | next = 'r' | next = '"' | next = '\\') {
-									done := true;
-								}
-								else {
-									end += 1;
-								};
-							}
-							else {
-								end += 1;
-							};
-						};
-						while(end > i & (text->Get(end - 1) = ' ' | text->Get(end - 1) = '\t')) {
-							end -= 1;
-						};
-						# marks alone are what masking left
-						marks := end > i;
-						k := i;
-						while(marks & k < end) {
-							size := MarkSize(text, k);
-							if(size > 0) {
-								k += size;
-							}
-							else if(text->Get(k) = ' ') {
-								k += 1;
-							}
-							else {
-								marks := false;
-							};
-						};
-						first := i < end ? text->Get(i) : ' ';
-						scalar := first <> '{' & first <> '[';
-						if(end > i & <>marks & scalar) {
-							if(end > until[i]) {
-								until[i] := end;
-							};
-							found := true;
-						};
-					};
-					at := lower->Find(at + 1, name);
-				};
-			};
-			return found;
-		}
-
-		# a key written in base64: the whole stretch of base64 it is in goes
-		function : private : MarkBase64(text : String, until : Int[]) ~ Bool {
-			forms := @forms;
-			if(forms = Nil) {
-				return false;
-			};
-			found := false;
-			each(f : forms) {
-				form := forms->Get(f);
-				at := text->Find(0, form);
-				while(at > -1) {
-					first := at;
-					while(first > 0 & Base64Char(text->Get(first - 1))) {
-						first -= 1;
-					};
-					end := at + form->Size();
-					while(end < text->Size() & (Base64Char(text->Get(end)) | text->Get(end) = '=')) {
-						end += 1;
-					};
-					if(end > until[first]) {
-						until[first] := end;
-					};
-					found := true;
-					at := end < text->Size() ? text->Find(end, form) : -1;
-				};
-			};
-			return found;
-		}
-
-		function : private : Base64Char(c : Char) ~ Bool {
-			return WordChar(c) | c = '+' | c = '/' | c = '-' | c = '_';
-		}
-
-		# a key written with percent escapes, as in a URL, once or twice over
-		function : private : MarkPercent(text : String, until : Int[]) ~ Bool {
-			size := text->Size();
-			begins := Int->New[size];
-			ends := Int->New[size];
-			for(i := 0; i < size; i += 1;) {
-				begins[i] := i;
-				ends[i] := i + 1;
-			};
-			found := false;
-			plain := text;
-			for(level := 0; level < 2; level += 1;) {
-				out := String->New();
-				next_begins := Int->New[plain->Size()];
-				next_ends := Int->New[plain->Size()];
-				changed := false;
-				i := 0;
-				while(i < plain->Size()) {
-					c := plain->Get(i);
-					width := 1;
-					if(c = '%' & i + 2 < plain->Size()) {
-						high := HexDigit(plain->Get(i + 1));
-						low := HexDigit(plain->Get(i + 2));
-						if(high > -1 & low > -1) {
-							c := (high * 16 + low)->As(Char);
-							width := 3;
-							changed := true;
-						};
-					};
-					next_begins[out->Size()] := begins[i];
-					next_ends[out->Size()] := ends[i + width - 1];
-					out->Append(c);
-					i += width;
-				};
-				if(<>changed) {
-					return found;
-				};
-				plain := out;
-				begins := next_begins;
-				ends := next_ends;
-
-				for(kind := 0; kind < 2; kind += 1;) {
-					keys := kind = 0 ? @secrets : @short;
-					if(keys <> Nil) {
-						each(k : keys) {
-							key := keys->Get(k);
-							if(kind = 0 | key->Size() > 3) {
-								at := plain->Find(0, key);
-								while(at > -1) {
-									first := begins[at];
-									to := ends[at + key->Size() - 1];
-									# as it is written it was found already; here an escape is part of it
-									if(to - first > key->Size()) {
-										if(to > until[first]) {
-											until[first] := to;
-										};
-										found := true;
-									};
-									at := plain->Find(at + 1, key);
-								};
-							};
-						};
-					};
-				};
-			};
-			return found;
-		}
-
-		function : private : HexDigit(c : Char) ~ Int {
-			if(c >= '0' & c <= '9') {
-				return c->As(Int) - '0'->As(Int);
-			};
-			if(c >= 'a' & c <= 'f') {
-				return c->As(Int) - 'a'->As(Int) + 10;
-			};
-			if(c >= 'A' & c <= 'F') {
-				return c->As(Int) - 'A'->As(Int) + 10;
-			};
-			return -1;
-		}
-
-		# notes, where the key starts, how far it reaches
-		function : private : MarkKey(text : String, key : String, until : Int[]) ~ Bool {
-			found := false;
-			at := text->Find(0, key);
-			while(at > -1) {
-				if(at + key->Size() > until[at]) {
-					until[at] := at + key->Size();
-				};
-				found := true;
-				at := text->Find(at + 1, key);
-			};
-			return found;
-		}
-
-		# the text with each marked stretch replaced: keys that overlap are one stretch
-		function : private : Struck(text : String, until : Int[]) ~ String {
-			out := String->New();
-			covered := 0;
-			for(i := 0; i < text->Size(); i += 1;) {
-				if(until[i] > 0) {
-					if(i >= covered) {
-						out->Append("[REDACTED]");
-					};
-					if(until[i] > covered) {
-						covered := until[i];
-					};
-				};
-				if(i >= covered) {
-					out->Append(text->Get(i));
-				};
-			};
-			return out;
-		}
-
-		# marks what ScrubPrefix would replace, leaving a token that is already taken out whole
-		function : private : MarkPrefix(text : String, prefix : String, min_size : Int, until : Int[], taken : Bool[]) ~ Bool {
-			found := false;
-			end := 0;
-			at := text->Find(0, prefix);
-			while(at > -1) {
-				# where the run of token characters ends is the same for every start inside it
-				if(end < at + prefix->Size()) {
-					end := at + prefix->Size();
-					while(end < text->Size() & TokenChar(text->Get(end), prefix)) {
-						end += 1;
-					};
-				};
-
-				starts_word := at = 0;
-				if(<>starts_word) {
-					starts_word := <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at) | taken[at - 1];
-				};
-				next := at + 1;
-				if(starts_word & end - at - prefix->Size() >= min_size) {
-					if(until[at + prefix->Size()] < end & end > until[at]) {
-						until[at] := end;
-						found := true;
-					};
-					next := end;
-				};
-				at := next < text->Size() ? text->Find(next, prefix) : -1;
-			};
-			return found;
-		}
-
-		# marks a bearer scheme and its token, of 8 characters or more. The scheme is matched in any
-		# case, with any amount of space before the token. Spelled other than "Bearer", a plain word
-		# after it is prose, unless it is long or an Authorization header is being given
-		function : private : MarkBearer(text : String, until : Int[], taken : Bool[]) ~ Bool {
-			found := false;
-			lower := text->ToLower();
-			at := lower->Find(0, "bearer");
-			while(at > -1) {
-				start := at + 6;
-				while(start < text->Size() & (text->Get(start) = ' ' | text->Get(start) = '\t')) {
-					start += 1;
-				};
-
-				starts_word := at = 0;
-				if(<>starts_word) {
-					starts_word := <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at) | taken[at - 1];
-				};
-				if(starts_word & start > at + 6) {
-					end := start;
-					while(end < text->Size() & TokenChar(text->Get(end), "Bearer ")) {
-						end += 1;
-					};
-					if(end - start >= 8) {
-						prose := false;
-						if(end - start < 16 & <>text->SubString(at, 6)->Equals("Bearer")) {
-							prose := PlainWord(text, start, end) & <>Headed(lower, at);
-						};
-						# a token already taken out whole leaves the scheme to be read
-						if(<>prose & until[start] < end & end > until[at]) {
-							until[at] := end;
-							found := true;
-						};
-					};
-				};
-				at := lower->Find(at + 1, "bearer");
-			};
-			return found;
-		}
-
-		# letters alone, cased as a word is: all small, all capitals, or a capital first
-		function : private : PlainWord(text : String, start : Int, end : Int) ~ Bool {
-			small := 0;
-			capital := 0;
-			for(i := start; i < end; i += 1;) {
-				c := text->Get(i);
-				if(c >= 'a' & c <= 'z') {
-					small += 1;
-				}
-				else if(c >= 'A' & c <= 'Z') {
-					capital += 1;
-				}
-				else {
-					return false;
-				};
-			};
-			if(small = 0 | capital = 0) {
-				return true;
-			};
-			first := text->Get(start);
-			return capital = 1 & first >= 'A' & first <= 'Z';
-		}
-
-		# whether "authorization" is named just before, in the lowercased text
-		function : private : Headed(lower : String, at : Int) ~ Bool {
-			last := at;
-			while(last > 0) {
-				c := lower->Get(last - 1);
-				if(c <> ' ' & c <> '\t' & c <> '\r' & c <> '\n' & c <> '"' & c <> '\'' & c <> ':' & c <> '=' & c <> '\\' & c <> '[' & c <> '{') {
-					break;
-				};
-				last -= 1;
-			};
-			first := last > 24 ? last - 24 : 0;
-			return lower->SubString(first, last - first)->Has("authorization");
-		}
-
-		#~
-		Replaces a prefix and the token characters after it with [REDACTED] when the token is long enough to be a key and the prefix starts a word
-		@param text the text
-		@param prefix the prefix that starts a key
-		@param min_size fewest token characters that make it a key
-		@return the scrubbed text
-		~#
-		# replaces prefix plus the token characters after it when the token is long enough to be a key
-		function : ScrubPrefix(text : String, prefix : String, min_size : Int) ~ String {
-			if(<>text->Has(prefix)) {
-				return text;
-			};
-
-			out := String->New();
-			pos := 0;
-			searching := true;
-			while(searching) {
-				at := text->Find(pos, prefix);
-				if(at < 0) {
-					out->Append(text->SubString(pos, text->Size() - pos));
-					searching := false;
-				}
-				else {
-					start := at + prefix->Size();
-					end := start;
-					while(end < text->Size() & TokenChar(text->Get(end), prefix)) {
-						end += 1;
-					};
-
-					out->Append(text->SubString(pos, at - pos));
-					starts_word := at = 0 | <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at);
-					if(starts_word & end - start >= min_size) {
-						out->Append("[REDACTED]");
-					}
-					else {
-						out->Append(text->SubString(at, end - at));
-					};
-					pos := end;
-					if(pos >= text->Size()) {
-						searching := false;
-					};
-				};
-			};
-			return out;
-		}
-
-		# a text as it is written inside a JSON string
-		function : private : Escaped(text : String) ~ String {
-			quoted := JsonElement->New(text)->ToString();
-			return quoted->SubString(1, quoted->Size() - 2);
-		}
-
-		# whether the characters before `at` are an escape, as in JSON held in a string: the n of \n is
-		# not part of the word that follows it
-		function : private : AfterEscape(text : String, at : Int) ~ Bool {
-			if(at >= 2 & text->Get(at - 2) = '\\') {
-				c := text->Get(at - 1);
-				return c = 'n' | c = 'r' | c = 't' | c = 'b' | c = 'f';
-			};
-
-			if(at < 6) {
-				return false;
-			};
-			if(text->Get(at - 6) <> '\\' | text->Get(at - 5) <> 'u') {
-				return false;
-			};
-
-			# an escape that spells a letter or digit is part of the word, as that character would be
-			value := 0;
-			for(i := at - 4; i < at; i += 1;) {
-				c := text->Get(i);
-				digit := -1;
-				if(c >= '0' & c <= '9') {
-					digit := c->As(Int) - '0'->As(Int);
-				}
-				else if(c >= 'a' & c <= 'f') {
-					digit := c->As(Int) - 'a'->As(Int) + 10;
-				}
-				else if(c >= 'A' & c <= 'F') {
-					digit := c->As(Int) - 'A'->As(Int) + 10;
-				};
-				if(digit < 0) {
-					return false;
-				};
-				value := value * 16 + digit;
-			};
-
-			return value > 127 | <>KeyChar(value->As(Char));
-		}
-
-		# whether a character continues the token after a prefix: a bearer token may also hold + / = ~
-		function : private : TokenChar(c : Char, prefix : String) ~ Bool {
-			if(KeyChar(c)) {
-				return true;
-			};
-
-			return prefix->Equals("Bearer ") & (c = '+' | c = '/' | c = '=' | c = '~');
-		}
-
-		#~
-		Tests whether a character can be part of a key
-		@param c the character
-		@return true for letters, digits, underscore, hyphen and period
-		~#
-		function : KeyChar(c : Char) ~ Bool {
-			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9') | c = '_' | c = '-' | c = '.';
-		}
-	}
-
 	# JSON helpers
 	class : private : AgentJs {
+		#~
+		Says whether a model call gave the loop nothing to go on with: it failed. An answer the provider
+		withheld (a REFUSED failure whose stop reason is "filtered") is a reply all the same: the loop ends
+		the run on it, with its text, and does not ask again.
+		@param reply what Generate returned
+		@return true for a failure the loop may retry
+		~#
+		function : NoReply(reply : AiReply) ~ Bool {
+			if(reply->IsOk()) {
+				return false;
+			};
+
+			stop := reply->GetStopReason();
+			return <>(reply->GetKind() = AiStatus->Kind->REFUSED & stop <> Nil & stop->Equals("filtered"));
+		}
+
 		#~
 		Makes an empty JSON object
 		@return the object
@@ -7261,14 +6057,14 @@ result->GetText()->PrintLine();
 		# the calls a reply may hand out, given why it says it stopped. All of them when it stopped for them; none when it was
 		# filtered, refused, blocked or cut off, though the call looks whole ('{}' is what is left of many); and Nil when the
 		# reason says neither, for the reply to be refused: it would otherwise read as a finished one with nothing to do
-		function : Runnable(calls : Vector<AgentToolCall>, stop : String) ~ Vector<AgentToolCall> {
+		function : Runnable(calls : Vector<AiToolCall>, stop : String) ~ Vector<AiToolCall> {
 			if(calls->Size() = 0 | stop->Equals("tool_calls")) {
 				return calls;
 			};
 			if(stop->Equals("other")) {
 				return Nil;
 			};
-			return Vector->New()<AgentToolCall>;
+			return Vector->New()<AiToolCall>;
 		}
 
 		#~
@@ -7276,7 +6072,7 @@ result->GetText()->PrintLine();
 		@param calls the calls of a reply
 		@return true when an id is there twice
 		~#
-		function : SharesId(calls : Vector<AgentToolCall>) ~ Bool {
+		function : SharesId(calls : Vector<AiToolCall>) ~ Bool {
 			seen := Vector->New()<String>;
 			each(i : calls) {
 				id := calls->Get(i)->GetId();
@@ -7453,7 +6249,7 @@ result->GetText()->PrintLine();
 	Before each recorded answer is used, the replay checks that the agent asks for the same thing: the
 	system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it does
 	not, the run ends with the stop reason "replay_mismatch" and GetMismatch() says where. The model's
-	name and settings are compared too, as the backend gives them (see ChatSettings and SetCheckSettings).
+	name and settings are compared too, as the backend gives them (see AiModel->GetSettings and SetCheckSettings).
 
 	Only what goes through the tape repeats. A clock, a random number or a file that your own code reads
 	outside a tool goes through Keep(). Keys and key-shaped text are taken out before they are recorded
@@ -7497,6 +6293,7 @@ if(tape->GetMismatch() <> Nil) {
 		@next : Int;
 		@gave_up : Int;                  # how often masking could not keep two texts apart
 		@settings : String;              # what the backend says it asks with, masked
+		@settings_alone : Bool;          # the backend names no settings: @settings is its provider alone
 		@loose : Bool;                   # a replay does not compare it
 		@salt : String;                  # what this tape's marks are made with, see Mark
 		@tags : Hash<String, String>;    # the mark made for each text taken out
@@ -7951,7 +6748,7 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		#~
-		Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the backend's GetSettings() gives them (see ChatSettings). A tape recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a tape that is to be replayed with another model or a stand-in backend
+		Says whether a replay compares the model and its settings with the recorded ones: the provider, the model's name, the address asked, the token limit, the temperature and OpenAI's reasoning effort, as the backend's GetSettings() gives them (see AiModel->GetSettings). A tape recorded before the reasoning effort was among them replays with any effort. It does unless this is called with false, for a tape that is to be replayed with another model or a stand-in backend
 		@param check false to replay whatever the backend is
 		@return this tape
 		~#
@@ -7965,7 +6762,21 @@ if(tape->GetMismatch() <> Nil) {
 		~#
 		method : public : Settings(settings : String) ~ Nil {
 			if(Thread->GetCurrentId() = @owner) {
-				@settings := settings = Nil ? Nil : MaskedString(settings);
+				# a model of the program's own may write its address as it is: what is secret in one is struck here too
+				@settings := settings = Nil ? Nil : MaskedString(Web.HTTP.WebCommon->MaskedUrls(settings, Nil));
+				@settings_alone := false;
+			};
+		}
+
+		# the settings of a model that names none: its provider alone. An earlier release wrote no settings
+		# at all for a backend whose settings were Nil, and such a recording still replays on one
+		#~
+		@hidden
+		~#
+		method : public : ProviderAlone(settings : String) ~ Nil {
+			if(Thread->GetCurrentId() = @owner) {
+				@settings := MaskedString(settings);
+				@settings_alone := true;
 			};
 		}
 
@@ -9320,7 +8131,7 @@ if(tape->GetMismatch() <> Nil) {
 			return scrubbed;
 		}
 
-		method : Head(conversation : AgentConversation, tools : Vector<AgentTool>) ~ String {
+		method : Head(conversation : AiConversation, tools : Vector<AgentTool>) ~ String {
 			head := AgentJs->Object();
 			# left out when unset: a provider is sent an empty system prompt, and no unset one
 			system := conversation->GetSystem();
@@ -9349,7 +8160,7 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		# one message of the conversation, as one string to compare
-		method : Describe(entry : AgentEntry) ~ String {
+		method : Describe(entry : AiMessage) ~ String {
 			item := AgentJs->Object();
 			item->Insert("role", entry->GetRole());
 			item->Insert("text", entry->GetText());
@@ -9395,7 +8206,7 @@ if(tape->GetMismatch() <> Nil) {
 		}
 
 		# the conversation now, and how many of its messages the last model call already had
-		method : Messages(conversation : AgentConversation, same : Int[]) ~ Vector<String> {
+		method : Messages(conversation : AiConversation, same : Int[]) ~ Vector<String> {
 			entries := conversation->GetEntries();
 			messages := Vector->New()<String>;
 			same[0] := 0;
@@ -9418,7 +8229,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : Sent(conversation : AgentConversation, tools : Vector<AgentTool>) ~ Nil {
+		method : public : Sent(conversation : AiConversation, tools : Vector<AgentTool>) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -9431,14 +8242,14 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : RecordModel(reply : AgentReply, provider : String, failure : String, halt : String, why : String) ~ Nil {
+		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String) ~ Nil {
 			RecordModel(reply, provider, failure, halt, why, 0);
 		}
 
 		#~
 		@hidden
 		~#
-		method : public : RecordModel(reply : AgentReply, provider : String, failure : String, halt : String, why : String, http_retries : Int) ~ Nil {
+		method : public : RecordModel(reply : AiReply, provider : String, failure : String, halt : String, why : String, http_retries : Int) ~ Nil {
 			if(@held | Thread->GetCurrentId() <> @owner) {
 				return;
 			};
@@ -9748,7 +8559,7 @@ if(tape->GetMismatch() <> Nil) {
 		#~
 		@hidden
 		~#
-		method : public : NextModel(conversation : AgentConversation, tools : Vector<AgentTool>) ~ JsonElement {
+		method : public : NextModel(conversation : AiConversation, tools : Vector<AgentTool>) ~ JsonElement {
 			@asked += 1;
 			call := @asked;
 			event := Take("model", "the agent asks the model (call {$call})");
@@ -9774,7 +8585,8 @@ if(tape->GetMismatch() <> Nil) {
 			if(<>@loose) {
 				recorded := AgentJs->Text(event, "settings") ?? "none";
 				now := @settings ?? "none";
-				if(<>SameSettings(recorded, now)) {
+				unnamed := @settings_alone & <>event->Has("settings");
+				if(<>unnamed & <>SameSettings(recorded, now)) {
 					Fail("model call {$call}: the model or its settings differ from the recording; recorded {$recorded}, now {$now}");
 					return Nil;
 				};
@@ -9815,6 +8627,10 @@ if(tape->GetMismatch() <> Nil) {
 		# A tape recorded since always has the member, null for no effort
 		method : SameSettings(recorded : String, now : String) ~ Bool {
 			if(recorded->Equals(now)) {
+				return true;
+			};
+			# a tape of an earlier build holds the address as it was given; now it is written with its secrets struck
+			if(Web.HTTP.WebCommon->MaskedUrls(recorded, Nil)->Equals(now)) {
 				return true;
 			};
 
@@ -10115,2322 +8931,6 @@ if(tape->GetMismatch() <> Nil) {
 					Fail("the run made {$model_calls} model and {$tool_calls} tool calls, recorded {$models} and {$tools}");
 				};
 			};
-		}
-	}
-
-	#~
-	A fake model that replays a script: each Chat call returns the next reply in the list. It is for
-	testing tools and the loop without a network or a key, and it is what the offline demo runs on.
-	It remembers what it was shown, so a test can check the conversation the loop built.
-
-```
-script := Vector->New()<AgentReply>;
-script->AddBack(AgentReply->Ask("c1", "calculator", "{\"expression\":\"6*7\"}"));
-script->AddBack(AgentReply->Say("The answer is 42."));
-backend := ScriptedBackend->New(script);
-```
-	~#
-	class ScriptedBackend implements ChatBackend, AgentDeadlineAware {
-		@script : Vector<AgentReply>;
-		@used : Int;
-		@asked : Int;
-		@delay_ms : Int;
-		@deadline_ms : Int;
-		@last_error : String;
-		@last_conversation : AgentConversation;
-		@offered : String;
-
-		#~
-		Constructor
-		@param script the replies, in the order they are given
-		~#
-		New(script : Vector<AgentReply>) {
-			@script := script;
-			@script := @script ?? Vector->New()<AgentReply>;
-		}
-
-		#~
-		Adds a reply to the end of the script
-		@param reply the reply
-		@return self for chaining
-		~#
-		method : public : Add(reply : AgentReply) ~ ScriptedBackend {
-			@script->AddBack(reply);
-			return @self;
-		}
-
-		#~
-		Gets the backend name
-		@return scripted
-		~#
-		method : public : GetName() ~ String {
-			return "scripted";
-		}
-
-		#~
-		Gets why the last call returned no reply
-		@return message, or Nil when the last call worked
-		~#
-		method : public : GetLastError() ~ String {
-			return @last_error;
-		}
-
-		#~
-		Gets how many replies the model has given
-		@return count
-		~#
-		method : public : GetCallCount() ~ Int {
-			return @used;
-		}
-
-		#~
-		Gets how many times the model was asked, including calls that ran out of time or script
-		@return count
-		~#
-		method : public : GetAskedCount() ~ Int {
-			return @asked;
-		}
-
-		#~
-		Makes every call take this long before it answers, to test cancellation and deadlines. The wait is
-		in short slices, and ends early with no reply when a deadline set with SetDeadlineMs passes.
-		@param millis delay in milliseconds, 0 for none
-		@return self for chaining
-		~#
-		method : public : SetDelayMs(millis : Int) ~ ScriptedBackend {
-			@delay_ms := millis;
-			return @self;
-		}
-
-		#~
-		Sets the time the next call may take, which only matters together with SetDelayMs
-		@param millis deadline in milliseconds, 0 for none
-		~#
-		method : public : SetDeadlineMs(millis : Int) ~ Nil {
-			@deadline_ms := millis;
-		}
-
-		#~
-		Gets the conversation as it was the last time the model was asked (the live object, so it keeps growing)
-		@return conversation, or Nil before the first call
-		~#
-		method : public : GetLastConversation() ~ AgentConversation {
-			return @last_conversation;
-		}
-
-		#~
-		Gets the names of the tools offered the last time the model was asked
-		@return names separated by commas, "" for none
-		~#
-		method : public : GetOfferedTools() ~ String {
-			return @offered;
-		}
-
-		#~
-		Records the conversation and the offered tools, waits out the delay, and returns the next scripted reply
-		@param conversation the conversation
-		@param tools the tools offered, or Nil
-		@return the next reply, or Nil when the script ran out or the deadline passed, with the last error set
-		~#
-		method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-			@last_error := Nil;
-			@asked += 1;
-			@last_conversation := conversation;
-			@offered := "";
-			if(tools <> Nil) {
-				i := 0;
-				while(i < tools->Size()) {
-					if(i > 0) {
-						@offered->Append(',');
-					};
-					@offered->Append(tools->Get(i)->GetName());
-					i += 1;
-				};
-			};
-
-			waited := 0;
-			while(waited < @delay_ms) {
-				if(@deadline_ms > 0 & waited >= @deadline_ms) {
-					@last_error := Redactor->Scrub("the model call passed its deadline of {$@deadline_ms} ms");
-					return Nil;
-				};
-				System.Concurrency.Thread->Sleep(10);
-				waited += 10;
-			};
-
-			if(@used >= @script->Size()) {
-				@last_error := Redactor->Scrub("the script has no reply number {$(@used + 1)}");
-				return Nil;
-			};
-
-			reply := @script->Get(@used);
-			@used += 1;
-			return reply;
-		}
-	}
-
-	# The outcome of a request: a parsed JSON body or an error message
-	class : private : AgentOutcome {
-		@json : JsonElement;
-		@error : String;
-		@retries : Int;
-
-		#~
-		Constructor
-		@param json the response body, or Nil
-		@param error the error message, or Nil when the request worked
-		~#
-		New(json : JsonElement, error : String) {
-			@json := json;
-			@error := error;
-		}
-
-		#~
-		Tests whether the request worked
-		@return true when there is no error
-		~#
-		method : public : IsOk() ~ Bool {
-			return @error = Nil;
-		}
-
-		#~
-		Gets the body
-		@return the JSON object, or Nil on error
-		~#
-		method : public : GetJson() ~ JsonElement {
-			return @json;
-		}
-
-		#~
-		Gets the error
-		@return message, or Nil when the request worked
-		~#
-		method : public : GetError() ~ String {
-			return @error;
-		}
-
-		#~
-		Says how often the request was sent again
-		@param retries retries made
-		@return self
-		~#
-		method : public : Retried(retries : Int) ~ AgentOutcome {
-			@retries := retries;
-			return @self;
-		}
-
-		#~
-		Gets how often the request was sent again
-		@return retries made
-		~#
-		method : public : GetRetries() ~ Int {
-			return @retries;
-		}
-	}
-
-	# HTTP requests and response bodies, shared by the four provider backends
-	class : private : AgentWire {
-		#~
-		Reads the message out of an error body
-		@param json the body
-		@return the message, prefixed with its type or status when there is one, or Nil when the body carries no error
-		~#
-		# the message of an error body ({"error":{"message":...,"type"|"status":...}} or {"error":"..."}), or Nil
-		function : ErrorText(json : JsonElement) ~ String {
-			if(<>AgentJs->IsObject(json)) {
-				return Nil;
-			};
-
-			error_json := json->Get("error");
-			if(error_json = Nil | error_json->IsNull()) {
-				return Nil;
-			};
-
-			if(error_json->GetType() = JsonElement->JsonType->STRING) {
-				return error_json->GetString();
-			};
-
-			message := AgentJs->Text(error_json, "message");
-			kind := AgentJs->Text(error_json, "type");
-			kind := kind ?? AgentJs->Text(error_json, "status");
-
-			message := message ?? "the API returned an error";
-			if(kind <> Nil) {
-				message := "{$kind}: {$message}";
-			};
-			return message;
-		}
-
-		#~
-		Reads a response body as a JSON object
-		@param text the body, may be Nil
-		@return the outcome: the object, or the error the body carries, or an error for text that is not JSON
-		~#
-		# a response body read as a JSON object, or the error it carries
-		function : Body(text : String) ~ AgentOutcome {
-			json : JsonElement;
-			if(text <> Nil & text->Size() > 0) {
-				json := System.Utility.StrictJson->Parse(text);
-			};
-
-			if(<>AgentJs->IsObject(json)) {
-				return AgentOutcome->New(Nil, "the response was not JSON");
-			};
-
-			message := ErrorText(json);
-			if(message <> Nil) {
-				return AgentOutcome->New(Nil, message);
-			};
-			return AgentOutcome->New(json, Nil);
-		}
-
-		#~
-		Sends a POST with a JSON body and reads the answer
-		@param url the address
-		@param headers name and value pairs, one after the other, for HTTPS
-		@param body the request body
-		@param pem PEM file used as the trust anchor for HTTPS, or Nil for the system store
-		@param plain true for plain HTTP, which sends no headers
-		@param who the server's name for error messages
-		@return the outcome: the body of a successful answer, else an error for no response, a failure status or a body that is not JSON
-		~#
-		# POST a JSON body; headers holds name, value, name, value, ...; plain true uses HTTP (a local Ollama)
-		# A 429 or a 503 that is not about billing is retried up to three times, after 1, 2 and 4 seconds, as the
-		# HTTP clients do on their own. It is done here, with their retries off, so that it can be counted
-		function : Post(url : String, headers : Vector<String>, body : JsonElement, pem : String, plain : Bool, who : String) ~ AgentOutcome {
-			response : Response;
-			data := body->ToString()->ToByteArray();
-			address := Url->New(url);
-			retries := 0;
-			delay := 1000;
-			if(plain) {
-				client := HttpClient->New();
-				client->SetRetry(0, 0);
-				response := client->Post(address, data, "application/json");
-				while(retries < 3 & Busy(response)) {
-					System.Concurrency.Thread->Sleep(delay);
-					response := client->Post(address, data, "application/json");
-					delay *= 2;
-					retries += 1;
-				};
-			}
-			else {
-				client := HttpsClient->New();
-				client->SetRetry(0, 0);
-				i := 0;
-				while(i + 1 < headers->Size()) {
-					client->AddHeader(headers->Get(i), headers->Get(i + 1));
-					i += 2;
-				};
-				response := client->Post(address, data, "application/json", pem);
-				while(retries < 3 & Busy(response)) {
-					System.Concurrency.Thread->Sleep(delay);
-					response := client->Post(address, data, "application/json", pem);
-					delay *= 2;
-					retries += 1;
-				};
-			};
-
-			return Answer(response, who)->Retried(retries);
-		}
-
-		# whether an answer asks for the request to be sent again
-		function : private : Busy(response : Response) ~ Bool {
-			if(response = Nil) {
-				return false;
-			};
-
-			code := response->GetCode();
-			return (code = 429 | code = 503) & <>Web.HTTP.WebCommon->IsBillingResponse(response);
-		}
-
-		# the outcome of the last answer to a request
-		function : private : Answer(response : Response, who : String) ~ AgentOutcome {
-			if(response = Nil | response->GetCode() = 0) {
-				return AgentOutcome->New(Nil, "no response from {$who}");
-			};
-
-			code := response->GetCode();
-			text : String;
-			content := response->GetContent();
-			if(content <> Nil) {
-				text := JsonParser->BytesToReplyText(content);
-				if(text = Nil) {
-					return AgentOutcome->New(Nil, "the response from {$who} holds a NUL byte or bytes that are not UTF-8");
-				};
-			};
-
-			json : JsonElement;
-			if(text <> Nil & text->Size() > 0) {
-				json := System.Utility.StrictJson->Parse(text);
-			};
-
-			if(code < 200 | code > 299) {
-				message := ErrorText(json);
-				if(message = Nil) {
-					return AgentOutcome->New(Nil, "{$who} answered HTTP {$code}");
-				};
-				return AgentOutcome->New(Nil, "HTTP {$code}, {$message}");
-			};
-
-			if(<>AgentJs->IsObject(json)) {
-				if(text <> Nil & System.Utility.StrictJson->Repeated(text) <> Nil) {
-					return AgentOutcome->New(Nil, "the response from {$who} has an object with a member twice (HTTP {$code})");
-				};
-				return AgentOutcome->New(Nil, "the response was not JSON (HTTP {$code})");
-			};
-
-			message := ErrorText(json);
-			if(message <> Nil) {
-				return AgentOutcome->New(Nil, message);
-			};
-			return AgentOutcome->New(json, Nil);
-		}
-	}
-
-	# API keys: where they come from, and the guard against sending one over an unchecked connection
-	class : private : AgentKeys {
-		#~
-		Why a key must not be sent to a server, or Nil when it may be: TLS checking is off in this process
-		without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM made its
-		first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard. Ask
-		only once there is a key to send.
-		@return the reason, or Nil
-		~#
-		function : Refusal() ~ String {
-			return Web.HTTP.KeyGuard->Refusal();
-		}
-
-		#~
-		Finds an API key and registers it for redaction
-		@param explicit the key passed in, or Nil
-		@param env_one first environment variable to try
-		@param env_two second environment variable, or Nil
-		@param file key file, of which the first line is used
-		@return the key, or Nil when there is none
-		~#
-		# the key passed in, else the first environment variable that is set, else the first line of the key file; registered for redaction
-		function : Find(explicit : String, env_one : String, env_two : String, file : String) ~ String {
-			if(explicit <> Nil & explicit->Size() > 0) {
-				Redactor->Add(explicit);
-				return explicit;
-			};
-
-			value := FromEnvironment(env_one);
-			if(value = Nil & env_two <> Nil) {
-				value := FromEnvironment(env_two);
-			};
-
-			if(value = Nil) {
-				# a key file is a line: one that is a directory, or larger than a key can be, is not read
-				text : String;
-				if(file <> Nil) {
-					if(<>Directory->Exists(file)) {
-						size := File->Size(file);
-						if(size > 0 & size <= 65536) {
-							text := System.IO.Filesystem.FileReader->ReadFile(file);
-						};
-					};
-				};
-				if(text <> Nil) {
-					value := text->Trim();
-					line_end := value->Find('\n');
-					if(line_end > -1) {
-						value := value->SubString(line_end)->Trim();
-					};
-					if(value->IsEmpty()) {
-						value := Nil;
-					};
-				};
-			};
-
-			Redactor->Add(value);
-			return value;
-		}
-
-		#~
-		Reads an environment variable
-		@param name variable name
-		@return its trimmed value, or Nil when it is unset or empty
-		~#
-		function : FromEnvironment(name : String) ~ String {
-			value := System.Runtime->GetEnvironmentVariable(name);
-			if(value <> Nil) {
-				value := value->Trim();
-				if(value->Size() > 0) {
-					return value;
-				};
-			};
-			return Nil;
-		}
-
-	}
-
-	# the retry count of the last Chat each thread made on a backend: a backend can be shared by agents, and
-	# one call's count must not be read as another's, or reset by it
-	class : private : AgentRetryCounts {
-		@lock : ThreadMutex;
-		@counts : Map<IntRef, IntRef>;
-
-		New() {
-			@lock := ThreadMutex->New("agent_retries");
-			@counts := Map->New()<IntRef, IntRef>;
-		}
-
-		# only a count above 0 is kept, and those of threads that have ended are dropped
-		method : public : Set(retries : Int) ~ Nil {
-			thread := Thread->GetCurrentId();
-			critical(@lock) {
-				@counts->Remove(thread);
-				if(retries > 0) {
-					threads := @counts->GetKeys()<IntRef>;
-					each(i : threads) {
-						if(<>Thread->IsAlive(threads->Get(i)->Get())) {
-							@counts->Remove(threads->Get(i));
-						};
-					};
-					@counts->Insert(thread, retries);
-				};
-			};
-		}
-
-		method : public : Get() ~ Int {
-			count : IntRef;
-			critical(@lock) {
-				count := @counts->Find(Thread->GetCurrentId());
-			};
-			return count <> Nil ? count->Get() : 0;
-		}
-	}
-
-	#~
-	The Anthropic Messages API. The conversation becomes messages with content blocks: a model's tool calls
-	are tool_use blocks, and the results of one reply's calls go back together in one user message as
-	tool_result blocks that name the call's id. The key is the argument, else ANTHROPIC_API_KEY, else the first
-	line of anthropic_api_key.dat in the working directory.
-	~#
-	class AnthropicBackend implements ChatBackend, ChatSettings, ChatHttpRetries {
-		@model : String;
-		@key : String;
-		@base_url : String;
-		@pem : String;
-		@max_tokens : Int;
-		@temperature : Float;
-		@has_temperature : Bool;
-		@last_error : String;
-		@http_retries : AgentRetryCounts;
-
-		#~
-		Constructor; it does not contact the server
-		@param model model id, i.e. claude-sonnet-5-5
-		@param key API key, or Nil to look for one
-		~#
-		New(model : String, key : String) {
-			@model := model;
-			@key := key;
-			@max_tokens := 4096;
-			@base_url := "https://api.anthropic.com/v1";
-			@http_retries := AgentRetryCounts->New();
-		}
-
-		#~
-		Sets the API base URL, for a gateway or proxy
-		@param base_url URL without a trailing slash; it must be https
-		@return self for chaining
-		~#
-		method : public : SetBaseUrl(base_url : String) ~ AnthropicBackend {
-			@base_url := base_url;
-			return @self;
-		}
-
-		#~
-		Pins the certificate a gateway or test server presents
-		@param pem PEM file used as the trust anchor, or Nil for the system store
-		@return self for chaining
-		~#
-		method : public : SetCertificate(pem : String) ~ AnthropicBackend {
-			@pem := pem;
-			return @self;
-		}
-
-		#~
-		Sets the most tokens a reply may use (default 4096)
-		@param max_tokens limit
-		@return self for chaining
-		~#
-		method : public : SetMaxTokens(max_tokens : Int) ~ AnthropicBackend {
-			@max_tokens := max_tokens;
-			return @self;
-		}
-
-		#~
-		Sets the sampling temperature
-		@param temperature between 0 and 1
-		@return self for chaining
-		~#
-		method : public : SetTemperature(temperature : Float) ~ AnthropicBackend {
-			@temperature := temperature;
-			@has_temperature := true;
-			return @self;
-		}
-
-		#~
-		Gets the backend name
-		@return anthropic
-		~#
-		method : public : GetName() ~ String {
-			return "anthropic";
-		}
-
-		#~
-		Says what a request is made with besides the conversation and the tools
-		@return one line of JSON: the provider, the model, the address and the settings that are set
-		~#
-		method : public : GetSettings() ~ String {
-			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
-			settings->Insert("provider", GetName());
-			settings->Insert("model", @model ?? "");
-			settings->Insert("address", @base_url ?? "");
-			if(@max_tokens > 0) {
-				settings->Insert("max_tokens", @max_tokens);
-			};
-			if(@has_temperature) {
-				settings->Insert("temperature", JsonElement->New(@temperature));
-			};
-			return settings->ToString();
-		}
-
-		#~
-		Gets how often the last Chat sent its request again after a 429 or a 503
-		@return 0 to 3
-		~#
-		method : public : GetHttpRetries() ~ Int {
-			return @http_retries->Get();
-		}
-
-		#~
-		Gets why the last call returned no reply
-		@return message, or Nil when the last call worked
-		~#
-		method : public : GetLastError() ~ String {
-			return @last_error;
-		}
-
-		#~
-		Builds the request body for a conversation, public so it can be inspected without a server
-		@param conversation the conversation
-		@param tools the tools to offer, or Nil
-		@return request JSON
-		~#
-		method : public : BuildRequest(conversation : AgentConversation, tools : Vector<AgentTool>) ~ JsonElement {
-			request := AgentJs->Object();
-			request->Insert("model", @model);
-			request->Insert("max_tokens", @max_tokens);
-			if(conversation->GetSystem() <> Nil) {
-				request->Insert("system", conversation->GetSystem());
-			};
-			if(@has_temperature) {
-				request->Insert("temperature", @temperature);
-			};
-			request->Insert("messages", Messages(conversation));
-
-			if(tools <> Nil & tools->Size() > 0) {
-				tools_json := AgentJs->Array();
-				i := 0;
-				while(i < tools->Size()) {
-					tool := tools->Get(i);
-					tool_json := AgentJs->Object();
-					tool_json->Insert("name", tool->GetName());
-					if(tool->GetDescription() <> Nil) {
-						tool_json->Insert("description", tool->GetDescription());
-					};
-					tool_json->Insert("input_schema", tool->GetSchema());
-					tools_json->Add(tool_json);
-					i += 1;
-				};
-				request->Insert("tools", tools_json);
-			};
-			return request;
-		}
-
-		#~
-		Builds the messages array; the results of one reply's calls share one user message
-		@param conversation the conversation
-		@return array of messages
-		~#
-		method : Messages(conversation : AgentConversation) ~ JsonElement {
-			messages := AgentJs->Array();
-			entries := conversation->GetEntries();
-			i := 0;
-			while(i < entries->Size()) {
-				entry := entries->Get(i);
-				role := entry->GetRole();
-				if(role->Equals("user")) {
-					messages->Add(AgentJs->RoleText("user", entry->GetText()));
-					i += 1;
-				}
-				else if(role->Equals("assistant")) {
-					message := Assistant(entry);
-					if(message <> Nil) {
-						messages->Add(message);
-					};
-					i += 1;
-				}
-				else {
-					# the results of one reply's calls share one user message
-					blocks := AgentJs->Array();
-					while(i < entries->Size() & entries->Get(i)->GetRole()->Equals("tool")) {
-						blocks->Add(ResultBlock(entries->Get(i)));
-						i += 1;
-					};
-					message := AgentJs->Object();
-					message->Insert("role", "user");
-					message->Insert("content", blocks);
-					messages->Add(message);
-				};
-			};
-			return messages;
-		}
-
-		#~
-		Builds an assistant message of text and tool_use blocks
-		@param entry the assistant entry
-		@return the message, or Nil when the entry has neither text nor calls
-		~#
-		method : Assistant(entry : AgentEntry) ~ JsonElement {
-			blocks := AgentJs->Array();
-			if(entry->GetText()->Size() > 0) {
-				block := AgentJs->Object();
-				block->Insert("type", "text");
-				block->Insert("text", entry->GetText());
-				blocks->Add(block);
-			};
-
-			calls := entry->GetToolCalls();
-			i := 0;
-			while(i < calls->Size()) {
-				call := calls->Get(i);
-				call_block := AgentJs->Object();
-				call_block->Insert("type", "tool_use");
-				call_block->Insert("id", call->GetId());
-				call_block->Insert("name", call->GetName());
-				if(call->GetArguments() <> Nil) {
-					call_block->Insert("input", call->GetArguments());
-				}
-				else {
-					call_block->Insert("input", AgentJs->Object());
-				};
-				blocks->Add(call_block);
-				i += 1;
-			};
-
-			if(blocks->Size() = 0) {
-				return Nil;
-			};
-
-			message := AgentJs->Object();
-			message->Insert("role", "assistant");
-			message->Insert("content", blocks);
-			return message;
-		}
-
-		#~
-		Builds the tool_result block for one call
-		@param entry a tool entry
-		@return the block, marked is_error for a failed call
-		~#
-		method : ResultBlock(entry : AgentEntry) ~ JsonElement {
-			block := AgentJs->Object();
-			block->Insert("type", "tool_result");
-			block->Insert("tool_use_id", entry->GetCallId());
-			block->Insert("content", entry->GetText());
-			if(entry->IsError()) {
-				block->Insert("is_error", true);
-			};
-			return block;
-		}
-
-		#~
-		Reads a response body without a server, for tests and for replaying recorded responses
-		@param body response text
-		@return reply, or Nil with the last error set
-		~#
-		method : public : ParseBody(body : String) ~ AgentReply {
-			@last_error := Nil;
-			outcome := AgentWire->Body(body);
-			if(<>outcome->IsOk()) {
-				@last_error := Redactor->Scrub(outcome->GetError());
-				return Nil;
-			};
-
-			json := outcome->GetJson();
-			# a body that says it is something else is not read as a message; one that says nothing is
-			type := AgentJs->Child(json, "type");
-			if(type <> Nil & <>AgentJs->Same(AgentJs->Text(type), "message")) {
-				@last_error := "the response was not a message";
-				return Nil;
-			};
-			if(<>AgentJs->IsFrom(json, "assistant")) {
-				@last_error := "the response held a message that is not the assistant's";
-				return Nil;
-			};
-			content := json->Get("content");
-			if(<>AgentJs->IsArray(content)) {
-				@last_error := "the response did not contain a content list";
-				return Nil;
-			};
-
-			text := String->New();
-			calls := Vector->New()<AgentToolCall>;
-			i := 0;
-			while(i < content->Size()) {
-				block := content->Get(i);
-				if(<>AgentJs->IsObject(block)) {
-					@last_error := "the response held a content block that is not an object";
-					return Nil;
-				};
-				if(<>AgentJs->IsName(AgentJs->Child(block, "type"))) {
-					@last_error := "the response held a content block with no type";
-					return Nil;
-				};
-				kind := AgentJs->Text(block, "type");
-				if(AgentJs->Same(kind, "text")) {
-					if(<>AgentJs->IsString(AgentJs->Child(block, "text"))) {
-						@last_error := "the response held a text block with no text";
-						return Nil;
-					};
-					piece := AgentJs->Text(block, "text");
-					if(piece <> Nil) {
-						text->Append(piece);
-					};
-				}
-				else if(AgentJs->Same(kind, "tool_use")) {
-					if(<>AgentJs->IsName(AgentJs->Child(block, "id")) | <>AgentJs->IsName(AgentJs->Child(block, "name"))) {
-						@last_error := "the response held a tool call whose id or name is missing or not text";
-						return Nil;
-					};
-					input := AgentJs->ArgumentObject(AgentJs->Child(block, "input"));
-					calls->AddBack(AgentToolCall->New(AgentJs->Text(block, "id"), AgentJs->Text(block, "name"), input));
-				};
-				i += 1;
-			};
-
-			if(AgentJs->SharesId(calls)) {
-				@last_error := "the response held two tool calls with one id";
-				return Nil;
-			};
-			raw := AgentJs->Text(json, "stop_reason");
-			# a paused turn is a piece of an answer, to be sent back and continued, which this backend does not do
-			if(AgentJs->Same(raw, "pause_turn")) {
-				@last_error := "the model paused its turn before finishing, and this backend does not continue a paused turn";
-				return Nil;
-			};
-			if(calls->Size() = 0 & AgentJs->Same(raw, "tool_use")) {
-				@last_error := "the response said it called a tool, and held no call";
-				return Nil;
-			};
-			if(text->Size() = 0 & calls->Size() = 0 & <>AgentJs->IsName(AgentJs->Child(json, "stop_reason"))) {
-				@last_error := "the response held nothing, and no reason for that";
-				return Nil;
-			};
-			stop := "other";
-			if(AgentJs->Same(raw, "max_tokens") | AgentJs->Same(raw, "model_context_window_exceeded")) {
-				stop := "length";
-			}
-			else if(AgentJs->Same(raw, "refusal")) {
-				stop := "filtered";
-			}
-			else if(calls->Size() > 0) {
-				if(raw = Nil | AgentJs->Same(raw, "tool_use") | AgentJs->Same(raw, "end_turn") | AgentJs->Same(raw, "stop_sequence")) {
-					stop := "tool_calls";
-				};
-			}
-			else if(raw = Nil | AgentJs->Same(raw, "end_turn") | AgentJs->Same(raw, "stop_sequence")) {
-				stop := "end";
-			};
-			calls := AgentJs->Runnable(calls, stop);
-			if(calls = Nil) {
-				# (the reason is not quoted: it is the server's text)
-				@last_error := "the response stopped for a reason that does not let its tool call run";
-				return Nil;
-			};
-
-			usage := AgentJs->Child(json, "usage");
-			return AgentReply->New(text, calls, stop, AgentJs->IntOf(usage, "input_tokens"), AgentJs->IntOf(usage, "output_tokens"));
-		}
-
-		#~
-		Sends the conversation and reads the answer. The last error is set when there is no reply
-		@param conversation the conversation
-		@param tools the tools to offer, or Nil
-		@return the reply, or Nil when there is no key, the request failed or the answer could not be read
-		~#
-		method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-			@last_error := Nil;
-			@http_retries->Set(0);
-			key := AgentKeys->Find(@key, "ANTHROPIC_API_KEY", Nil, "anthropic_api_key.dat");
-			if(key = Nil) {
-				@last_error := "no API key: pass one, set ANTHROPIC_API_KEY, or create anthropic_api_key.dat";
-				return Nil;
-			};
-
-			# only a key that is about to go out needs the check
-			refusal := AgentKeys->Refusal();
-			if(refusal <> Nil) {
-				@last_error := Redactor->Scrub(refusal);
-				return Nil;
-			};
-
-			headers := Vector->New()<String>;
-			headers->AddBack("x-api-key");
-			headers->AddBack(key);
-			headers->AddBack("anthropic-version");
-			headers->AddBack("2023-06-01");
-
-			outcome := AgentWire->Post("{$@base_url}/messages", headers, BuildRequest(conversation, tools), @pem, false, "the Anthropic API");
-			@http_retries->Set(outcome->GetRetries());
-			if(<>outcome->IsOk()) {
-				@last_error := Redactor->Scrub(outcome->GetError());
-				return Nil;
-			};
-			return ParseBody(outcome->GetJson()->ToString());
-		}
-	}
-
-	#~
-	The OpenAI Chat Completions API (POST /chat/completions), which many compatible servers also speak: set
-	the base URL to use one. Tools are function tools; a model's calls arrive with string arguments that are
-	parsed here, and each result goes back as a tool message that carries the call's id. The key is the
-	argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory.
-	~#
-	class OpenAIBackend implements ChatBackend, ChatSettings, ChatHttpRetries {
-		@model : String;
-		@key : String;
-		@base_url : String;
-		@pem : String;
-		@max_tokens : Int;
-		@temperature : Float;
-		@has_temperature : Bool;
-		@reasoning_effort : String;
-		@last_error : String;
-		@http_retries : AgentRetryCounts;
-
-		#~
-		Constructor; it does not contact the server
-		@param model model id, i.e. gpt-5
-		@param key API key, or Nil to look for one
-		~#
-		New(model : String, key : String) {
-			@model := model;
-			@key := key;
-			@base_url := "https://api.openai.com/v1";
-			@http_retries := AgentRetryCounts->New();
-		}
-
-		#~
-		Sets the API base URL, for a compatible server or gateway
-		@param base_url URL without a trailing slash; it must be https
-		@return self for chaining
-		~#
-		method : public : SetBaseUrl(base_url : String) ~ OpenAIBackend {
-			@base_url := base_url;
-			return @self;
-		}
-
-		#~
-		Pins the certificate a gateway or test server presents
-		@param pem PEM file used as the trust anchor, or Nil for the system store
-		@return self for chaining
-		~#
-		method : public : SetCertificate(pem : String) ~ OpenAIBackend {
-			@pem := pem;
-			return @self;
-		}
-
-		#~
-		Sets the most tokens a reply may use (sent as max_completion_tokens); unset by default
-		@param max_tokens limit
-		@return self for chaining
-		~#
-		method : public : SetMaxTokens(max_tokens : Int) ~ OpenAIBackend {
-			@max_tokens := max_tokens;
-			return @self;
-		}
-
-		#~
-		Sets the sampling temperature; unset by default because some models only accept their own
-		@param temperature value
-		@return self for chaining
-		~#
-		method : public : SetTemperature(temperature : Float) ~ OpenAIBackend {
-			@temperature := temperature;
-			@has_temperature := true;
-			return @self;
-		}
-
-		#~
-		Sets the reasoning effort sent with each request. Current OpenAI models refuse function tools on this
-		endpoint unless it is "none"; older models and compatible servers reject the field, so it is unset by default
-		@param effort none, minimal, low, medium, high or xhigh; Nil to omit it
-		@return self for chaining
-		~#
-		method : public : SetReasoningEffort(effort : String) ~ OpenAIBackend {
-			@reasoning_effort := effort;
-			return @self;
-		}
-
-		#~
-		Gets the backend name
-		@return openai
-		~#
-		method : public : GetName() ~ String {
-			return "openai";
-		}
-
-		#~
-		Says what a request is made with besides the conversation and the tools
-		@return one line of JSON: the provider, the model, the address and the settings that are set
-		~#
-		method : public : GetSettings() ~ String {
-			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
-			settings->Insert("provider", GetName());
-			settings->Insert("model", @model ?? "");
-			settings->Insert("address", @base_url ?? "");
-			if(@max_tokens > 0) {
-				settings->Insert("max_tokens", @max_tokens);
-			};
-			if(@has_temperature) {
-				settings->Insert("temperature", JsonElement->New(@temperature));
-			};
-			# always there, null when unset: a tape without it is from before it was recorded
-			if(@reasoning_effort <> Nil) {
-				settings->Insert("reasoning_effort", @reasoning_effort);
-			}
-			else {
-				settings->Insert("reasoning_effort", JsonElement->New(JsonElement->JsonType->NULL));
-			};
-			return settings->ToString();
-		}
-
-		#~
-		Gets how often the last Chat sent its request again after a 429 or a 503
-		@return 0 to 3
-		~#
-		method : public : GetHttpRetries() ~ Int {
-			return @http_retries->Get();
-		}
-
-		#~
-		Gets why the last call returned no reply
-		@return message, or Nil when the last call worked
-		~#
-		method : public : GetLastError() ~ String {
-			return @last_error;
-		}
-
-		#~
-		Builds the request body for a conversation, public so it can be inspected without a server
-		@param conversation the conversation
-		@param tools the tools to offer, or Nil
-		@return request JSON
-		~#
-		method : public : BuildRequest(conversation : AgentConversation, tools : Vector<AgentTool>) ~ JsonElement {
-			request := AgentJs->Object();
-			request->Insert("model", @model);
-			request->Insert("messages", Messages(conversation));
-			if(@max_tokens > 0) {
-				request->Insert("max_completion_tokens", @max_tokens);
-			};
-			if(@has_temperature) {
-				request->Insert("temperature", @temperature);
-			};
-			if(@reasoning_effort <> Nil) {
-				request->Insert("reasoning_effort", @reasoning_effort);
-			};
-
-			if(tools <> Nil & tools->Size() > 0) {
-				tools_json := AgentJs->Array();
-				i := 0;
-				while(i < tools->Size()) {
-					tool := tools->Get(i);
-					function_json := AgentJs->Object();
-					function_json->Insert("name", tool->GetName());
-					if(tool->GetDescription() <> Nil) {
-						function_json->Insert("description", tool->GetDescription());
-					};
-					function_json->Insert("parameters", tool->GetSchema());
-
-					tool_json := AgentJs->Object();
-					tool_json->Insert("type", "function");
-					tool_json->Insert("function", function_json);
-					tools_json->Add(tool_json);
-					i += 1;
-				};
-				request->Insert("tools", tools_json);
-			};
-			return request;
-		}
-
-		#~
-		Builds the messages array, with the system prompt first and one tool message per result
-		@param conversation the conversation
-		@return array of messages
-		~#
-		method : Messages(conversation : AgentConversation) ~ JsonElement {
-			messages := AgentJs->Array();
-			if(conversation->GetSystem() <> Nil) {
-				messages->Add(AgentJs->RoleText("system", conversation->GetSystem()));
-			};
-
-			entries := conversation->GetEntries();
-			i := 0;
-			while(i < entries->Size()) {
-				entry := entries->Get(i);
-				role := entry->GetRole();
-				if(role->Equals("user")) {
-					messages->Add(AgentJs->RoleText("user", entry->GetText()));
-				}
-				else if(role->Equals("assistant")) {
-					messages->Add(Assistant(entry));
-				}
-				else {
-					message := AgentJs->Object();
-					message->Insert("role", "tool");
-					message->Insert("tool_call_id", entry->GetCallId());
-					message->Insert("content", entry->GetText());
-					messages->Add(message);
-				};
-				i += 1;
-			};
-			return messages;
-		}
-
-		#~
-		Builds an assistant message, with the tool calls as function calls whose arguments are JSON text
-		@param entry the assistant entry
-		@return the message
-		~#
-		method : Assistant(entry : AgentEntry) ~ JsonElement {
-			message := AgentJs->Object();
-			message->Insert("role", "assistant");
-			calls := entry->GetToolCalls();
-			if(entry->GetText()->Size() > 0 | calls->IsEmpty()) {
-				message->Insert("content", entry->GetText());
-			};
-
-			if(calls->Size() > 0) {
-				calls_json := AgentJs->Array();
-				i := 0;
-				while(i < calls->Size()) {
-					call := calls->Get(i);
-					function_json := AgentJs->Object();
-					function_json->Insert("name", call->GetName());
-					if(call->GetArguments() <> Nil) {
-						function_json->Insert("arguments", call->GetArguments()->ToString());
-					}
-					else {
-						function_json->Insert("arguments", "{}");
-					};
-
-					call_json := AgentJs->Object();
-					call_json->Insert("id", call->GetId());
-					call_json->Insert("type", "function");
-					call_json->Insert("function", function_json);
-					calls_json->Add(call_json);
-					i += 1;
-				};
-				message->Insert("tool_calls", calls_json);
-			};
-			return message;
-		}
-
-		#~
-		Reads a response body without a server, for tests and for replaying recorded responses
-		@param body response text
-		@return reply, or Nil with the last error set
-		~#
-		method : public : ParseBody(body : String) ~ AgentReply {
-			@last_error := Nil;
-			outcome := AgentWire->Body(body);
-			if(<>outcome->IsOk()) {
-				@last_error := Redactor->Scrub(outcome->GetError());
-				return Nil;
-			};
-
-			json := outcome->GetJson();
-			# a body that says it is something else (a piece of a stream) is not read as a completion
-			object := AgentJs->Child(json, "object");
-			if(object <> Nil & <>object->IsNull() & <>AgentJs->Same(AgentJs->Text(object), "chat.completion")) {
-				@last_error := "the response was not a chat completion";
-				return Nil;
-			};
-			choices := json->Get("choices");
-			if(<>AgentJs->IsArray(choices) | choices->Size() = 0) {
-				@last_error := "the response did not contain a choice";
-				return Nil;
-			};
-
-			choice := choices->Get(0);
-			message := AgentJs->Child(choice, "message");
-			if(<>AgentJs->IsObject(message)) {
-				@last_error := "the response did not contain a message";
-				return Nil;
-			};
-			if(<>AgentJs->IsFrom(message, "assistant")) {
-				@last_error := "the response held a message that is not the assistant's";
-				return Nil;
-			};
-
-			if(<>AgentJs->IsTextOrNone(AgentJs->Child(message, "content")) | <>AgentJs->IsTextOrNone(AgentJs->Child(message, "refusal"))) {
-				@last_error := "the response held text that is not a string";
-				return Nil;
-			};
-			text := AgentJs->Text(message, "content");
-			text := text ?? "";
-
-			refusal := AgentJs->Text(message, "refusal");
-			# an empty one refuses nothing
-			if(refusal <> Nil) {
-				if(refusal->Size() = 0) {
-					refusal := Nil;
-				};
-			};
-			calls := Vector->New()<AgentToolCall>;
-			made := AgentJs->Child(message, "tool_calls");
-			if(made <> Nil & <>made->IsNull() & <>AgentJs->IsArray(made)) {
-				@last_error := "the response held tool calls that are not a list";
-				return Nil;
-			};
-			if(AgentJs->IsArray(made)) {
-				i := 0;
-				while(i < made->Size()) {
-					function_json := AgentJs->Child(made->Get(i), "function");
-					if(<>AgentJs->IsObject(function_json)) {
-						@last_error := "the response held a tool call with no function object";
-						return Nil;
-					};
-					if(<>AgentJs->IsName(AgentJs->Child(made->Get(i), "id")) | <>AgentJs->IsName(AgentJs->Child(function_json, "name"))) {
-						@last_error := "the response held a tool call whose id or name is missing or not text";
-						return Nil;
-					};
-					if(<>AgentJs->IsFunctionType(AgentJs->Child(made->Get(i), "type"))) {
-						@last_error := "the response held a tool call that is not a function call";
-						return Nil;
-					};
-					# the arguments are text that holds an object; an object sent in its place is refused
-					given := AgentJs->Child(function_json, "arguments");
-					args : JsonElement := Nil;
-					if(AgentJs->IsString(given)) {
-						written := given->GetString();
-						if(written->Trim()->Size() > 0) {
-							args := AgentJs->Arguments(written);
-						};
-					};
-					calls->AddBack(AgentToolCall->New(AgentJs->Text(made->Get(i), "id"), AgentJs->Text(function_json, "name"), args));
-					i += 1;
-				};
-			};
-
-			if(AgentJs->SharesId(calls)) {
-				@last_error := "the response held two tool calls with one id";
-				return Nil;
-			};
-			raw := AgentJs->Text(choice, "finish_reason");
-			if(calls->Size() = 0 & (AgentJs->Same(raw, "tool_calls") | AgentJs->Same(raw, "function_call"))) {
-				@last_error := "the response said it called a tool, and held no call";
-				return Nil;
-			};
-			if(text->Size() = 0 & refusal = Nil & calls->Size() = 0 & <>AgentJs->IsName(AgentJs->Child(choice, "finish_reason"))) {
-				@last_error := "the response held nothing, and no reason for that";
-				return Nil;
-			};
-			stop := "other";
-			if(AgentJs->Same(raw, "length")) {
-				stop := "length";
-			}
-			else if(AgentJs->Same(raw, "content_filter")) {
-				stop := "filtered";
-			}
-			else if(calls->Size() > 0) {
-				# a named tool that was asked for is reported as "stop"
-				if(raw = Nil | AgentJs->Same(raw, "") | AgentJs->Same(raw, "stop") | AgentJs->Same(raw, "tool_calls")
-						| AgentJs->Same(raw, "function_call")) {
-					stop := "tool_calls";
-				};
-			}
-			else if(AgentJs->Same(raw, "stop") | raw = Nil) {
-				stop := "end";
-			};
-
-			# a refusal runs nothing; with nothing else said, it is the text
-			if(refusal <> Nil & (text->IsEmpty() | calls->Size() > 0)) {
-				if(text->IsEmpty()) {
-					text := refusal;
-				};
-				stop := "filtered";
-			};
-			calls := AgentJs->Runnable(calls, stop);
-			if(calls = Nil) {
-				# (the reason is not quoted: it is the server's text)
-				@last_error := "the response stopped for a reason that does not let its tool call run";
-				return Nil;
-			};
-
-			usage := AgentJs->Child(json, "usage");
-			return AgentReply->New(text, calls, stop, AgentJs->IntOf(usage, "prompt_tokens"), AgentJs->IntOf(usage, "completion_tokens"));
-		}
-
-		#~
-		Sends the conversation and reads the answer. The last error is set when there is no reply
-		@param conversation the conversation
-		@param tools the tools to offer, or Nil
-		@return the reply, or Nil when there is no key, the request failed or the answer could not be read
-		~#
-		method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-			@last_error := Nil;
-			@http_retries->Set(0);
-			key := AgentKeys->Find(@key, "OPENAI_API_KEY", Nil, "openai_api_key.dat");
-			if(key = Nil) {
-				@last_error := "no API key: pass one, set OPENAI_API_KEY, or create openai_api_key.dat";
-				return Nil;
-			};
-
-			# only a key that is about to go out needs the check
-			refusal := AgentKeys->Refusal();
-			if(refusal <> Nil) {
-				@last_error := Redactor->Scrub(refusal);
-				return Nil;
-			};
-
-			headers := Vector->New()<String>;
-			headers->AddBack("Authorization");
-			headers->AddBack("Bearer {$key}");
-
-			outcome := AgentWire->Post("{$@base_url}/chat/completions", headers, BuildRequest(conversation, tools), @pem, false, "the OpenAI API");
-			@http_retries->Set(outcome->GetRetries());
-			if(<>outcome->IsOk()) {
-				@last_error := Redactor->Scrub(outcome->GetError());
-				return Nil;
-			};
-			return ParseBody(outcome->GetJson()->ToString());
-		}
-	}
-
-	#~
-	The Google Gemini API (generateContent). Tool calls are functionCall parts and results go back as
-	functionResponse parts in one user turn. A tool schema is trimmed to the keywords Gemini's Schema knows
-	(for one, additionalProperties is dropped) and a tool with no arguments is sent without parameters. The
-	model's own parts are kept and sent back unchanged, which Gemini needs for its thought signatures. The
-	key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or
-	GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory.
-	~#
-	class GeminiBackend implements ChatBackend, ChatSettings, ChatHttpRetries {
-		@model : String;
-		@key : String;
-		@base_url : String;
-		@pem : String;
-		@max_tokens : Int;
-		@temperature : Float;
-		@has_temperature : Bool;
-		@made_ids : Int;
-		@last_error : String;
-		@http_retries : AgentRetryCounts;
-
-		#~
-		Constructor; it does not contact the server
-		@param model model id, i.e. gemini-2.5-flash (a leading models/ is accepted)
-		@param key API key, or Nil to look for one
-		~#
-		New(model : String, key : String) {
-			@model := model;
-			if(@model <> Nil & @model->StartsWith("models/")) {
-				@model := @model->SubString(7, @model->Size() - 7);
-			};
-			@key := key;
-			@base_url := "https://generativelanguage.googleapis.com/v1beta";
-			@http_retries := AgentRetryCounts->New();
-		}
-
-		#~
-		Sets the API base URL, for a gateway or proxy
-		@param base_url URL without a trailing slash; it must be https
-		@return self for chaining
-		~#
-		method : public : SetBaseUrl(base_url : String) ~ GeminiBackend {
-			@base_url := base_url;
-			return @self;
-		}
-
-		#~
-		Pins the certificate a gateway or test server presents
-		@param pem PEM file used as the trust anchor, or Nil for the system store
-		@return self for chaining
-		~#
-		method : public : SetCertificate(pem : String) ~ GeminiBackend {
-			@pem := pem;
-			return @self;
-		}
-
-		#~
-		Sets the most tokens a reply may use; unset by default
-		@param max_tokens limit
-		@return self for chaining
-		~#
-		method : public : SetMaxTokens(max_tokens : Int) ~ GeminiBackend {
-			@max_tokens := max_tokens;
-			return @self;
-		}
-
-		#~
-		Sets the sampling temperature
-		@param temperature value
-		@return self for chaining
-		~#
-		method : public : SetTemperature(temperature : Float) ~ GeminiBackend {
-			@temperature := temperature;
-			@has_temperature := true;
-			return @self;
-		}
-
-		#~
-		Gets the backend name
-		@return gemini
-		~#
-		method : public : GetName() ~ String {
-			return "gemini";
-		}
-
-		#~
-		Says what a request is made with besides the conversation and the tools
-		@return one line of JSON: the provider, the model, the address and the settings that are set
-		~#
-		method : public : GetSettings() ~ String {
-			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
-			settings->Insert("provider", GetName());
-			settings->Insert("model", @model ?? "");
-			settings->Insert("address", @base_url ?? "");
-			if(@max_tokens > 0) {
-				settings->Insert("max_tokens", @max_tokens);
-			};
-			if(@has_temperature) {
-				settings->Insert("temperature", JsonElement->New(@temperature));
-			};
-			return settings->ToString();
-		}
-
-		#~
-		Gets how often the last Chat sent its request again after a 429 or a 503
-		@return 0 to 3
-		~#
-		method : public : GetHttpRetries() ~ Int {
-			return @http_retries->Get();
-		}
-
-		#~
-		Gets why the last call returned no reply
-		@return message, or Nil when the last call worked
-		~#
-		method : public : GetLastError() ~ String {
-			return @last_error;
-		}
-
-		#~
-		Builds the request body for a conversation, public so it can be inspected without a server
-		@param conversation the conversation
-		@param tools the tools to offer, or Nil
-		@return request JSON
-		~#
-		method : public : BuildRequest(conversation : AgentConversation, tools : Vector<AgentTool>) ~ JsonElement {
-			request := AgentJs->Object();
-			request->Insert("contents", Contents(conversation));
-			if(conversation->GetSystem() <> Nil) {
-				part := AgentJs->Object();
-				part->Insert("text", conversation->GetSystem());
-				parts := AgentJs->Array();
-				parts->Add(part);
-				system_json := AgentJs->Object();
-				system_json->Insert("parts", parts);
-				request->Insert("systemInstruction", system_json);
-			};
-
-			if(@max_tokens > 0 | @has_temperature) {
-				config := AgentJs->Object();
-				if(@max_tokens > 0) {
-					config->Insert("maxOutputTokens", @max_tokens);
-				};
-				if(@has_temperature) {
-					config->Insert("temperature", @temperature);
-				};
-				request->Insert("generationConfig", config);
-			};
-
-			if(tools <> Nil & tools->Size() > 0) {
-				declarations := AgentJs->Array();
-				i := 0;
-				while(i < tools->Size()) {
-					tool := tools->Get(i);
-					declaration := AgentJs->Object();
-					declaration->Insert("name", tool->GetName());
-					if(tool->GetDescription() <> Nil) {
-						declaration->Insert("description", tool->GetDescription());
-					};
-					if(HasProperties(tool->GetSchema())) {
-						declaration->Insert("parameters", GeminiSchema->Clean(tool->GetSchema()));
-					};
-					declarations->Add(declaration);
-					i += 1;
-				};
-
-				group := AgentJs->Object();
-				group->Insert("functionDeclarations", declarations);
-				tools_json := AgentJs->Array();
-				tools_json->Add(group);
-				request->Insert("tools", tools_json);
-			};
-			return request;
-		}
-
-		#~
-		Tests whether a schema declares any properties
-		@param schema the tool's argument schema
-		@return true when properties is a non-empty object
-		~#
-		method : HasProperties(schema : JsonElement) ~ Bool {
-			properties := AgentJs->Child(schema, "properties");
-			return AgentJs->IsObject(properties) & properties->Size() > 0;
-		}
-
-		#~
-		Builds the contents array; the results of one reply's calls share one user turn
-		@param conversation the conversation
-		@return array of turns
-		~#
-		method : Contents(conversation : AgentConversation) ~ JsonElement {
-			contents := AgentJs->Array();
-			entries := conversation->GetEntries();
-			i := 0;
-			asked : AgentEntry := Nil;
-			while(i < entries->Size()) {
-				entry := entries->Get(i);
-				role := entry->GetRole();
-				if(role->Equals("user")) {
-					contents->Add(Turn("user", TextPart(entry->GetText())));
-					i += 1;
-				}
-				else if(role->Equals("assistant")) {
-					asked := entry;
-					model_turn := Assistant(entry);
-					if(model_turn <> Nil) {
-						contents->Add(model_turn);
-					};
-					i += 1;
-				}
-				else {
-					# the results of one reply's calls share one user turn
-					parts := AgentJs->Array();
-					while(i < entries->Size() & entries->Get(i)->GetRole()->Equals("tool")) {
-						parts->Add(ResponsePart(entries->Get(i), asked));
-						i += 1;
-					};
-					turn := AgentJs->Object();
-					turn->Insert("role", "user");
-					turn->Insert("parts", parts);
-					contents->Add(turn);
-				};
-			};
-			return contents;
-		}
-
-		#~
-		Makes a parts list holding one text part
-		@param text the text
-		@return the parts array
-		~#
-		method : TextPart(text : String) ~ JsonElement {
-			part := AgentJs->Object();
-			part->Insert("text", text);
-			parts := AgentJs->Array();
-			parts->Add(part);
-			return parts;
-		}
-
-		#~
-		Makes a turn
-		@param role user or model
-		@param parts the parts array
-		@return the turn
-		~#
-		method : Turn(role : String, parts : JsonElement) ~ JsonElement {
-			turn := AgentJs->Object();
-			turn->Insert("role", role);
-			turn->Insert("parts", parts);
-			return turn;
-		}
-
-		#~
-		Builds a model turn. Parts kept from a Gemini reply are sent back unchanged, else text and function calls are rebuilt
-		@param entry the assistant entry
-		@return the turn, or Nil when the entry has neither text nor calls
-		~#
-		method : Assistant(entry : AgentEntry) ~ JsonElement {
-			# the model's own parts go back unchanged
-			if(AgentJs->Same(entry->GetProvider(), "gemini") & AgentJs->IsArray(entry->GetRaw()) & entry->GetRaw()->Size() > 0) {
-				return Turn("model", entry->GetRaw());
-			};
-
-			parts := AgentJs->Array();
-			if(entry->GetText()->Size() > 0) {
-				part := AgentJs->Object();
-				part->Insert("text", entry->GetText());
-				parts->Add(part);
-			};
-
-			calls := entry->GetToolCalls();
-			i := 0;
-			while(i < calls->Size()) {
-				call := calls->Get(i);
-				function_json := AgentJs->Object();
-				function_json->Insert("name", call->GetName());
-				if(call->GetArguments() <> Nil) {
-					function_json->Insert("args", call->GetArguments());
-				}
-				else {
-					function_json->Insert("args", AgentJs->Object());
-				};
-
-				part := AgentJs->Object();
-				part->Insert("functionCall", function_json);
-				parts->Add(part);
-				i += 1;
-			};
-
-			if(parts->Size() = 0) {
-				return Nil;
-			};
-			return Turn("model", parts);
-		}
-
-		#~
-		Builds the functionResponse part for one result, as an error or a result; an id made up by this library is left out
-		@param entry a tool entry
-		@param asked the assistant entry whose call it answers, or Nil
-		@return the part
-		~#
-		method : ResponsePart(entry : AgentEntry, asked : AgentEntry) ~ JsonElement {
-			content := AgentJs->Object();
-			if(entry->IsError()) {
-				content->Insert("error", entry->GetText());
-			}
-			else {
-				content->Insert("result", entry->GetText());
-			};
-
-			function_json := AgentJs->Object();
-			function_json->Insert("name", entry->GetToolName());
-			# an id made up here is not Gemini's, so it is not sent. What tells them apart is the reply that was kept, not the
-			# look of the id: Gemini's own may be spelled as one made here is
-			id := entry->GetCallId();
-			if(id <> Nil) {
-				if(Knows(asked, id)) {
-					function_json->Insert("id", id);
-				};
-			};
-			function_json->Insert("response", content);
-
-			part := AgentJs->Object();
-			part->Insert("functionResponse", function_json);
-			return part;
-		}
-
-		# the call ids the parts of a kept reply give
-		method : GivenIds(parts : JsonElement) ~ Vector<String> {
-			ids := Vector->New()<String>;
-			i := 0;
-			while(i < parts->Size()) {
-				id := AgentJs->Text(AgentJs->Child(parts->Get(i), "functionCall"), "id");
-				if(id <> Nil) {
-					if(id->Size() > 0) {
-						ids->AddBack(id);
-					};
-				};
-				i += 1;
-			};
-			return ids;
-		}
-
-		method : Among(ids : Vector<String>, id : String) ~ Bool {
-			each(i : ids) {
-				if(ids->Get(i)->Equals(id)) {
-					return true;
-				};
-			};
-			return false;
-		}
-
-		# whether the call under this id goes to Gemini with it. A kept reply goes back as it came, so the ids it gives are
-		# Gemini's and it knows no others. A turn rebuilt from another backend's reply has only the conversation's ids
-		method : Knows(asked : AgentEntry, id : String) ~ Bool {
-			if(asked = Nil) {
-				return true;
-			};
-			if(<>(AgentJs->Same(asked->GetProvider(), "gemini") & AgentJs->IsArray(asked->GetRaw()) & asked->GetRaw()->Size() > 0)) {
-				return true;
-			};
-			return Among(GivenIds(asked->GetRaw()), id);
-		}
-
-		#~
-		Reads a response body without a server, for tests and for replaying recorded responses
-		@param body response text
-		@return reply, or Nil with the last error set
-		~#
-		method : public : ParseBody(body : String) ~ AgentReply {
-			@last_error := Nil;
-			outcome := AgentWire->Body(body);
-			if(<>outcome->IsOk()) {
-				@last_error := Redactor->Scrub(outcome->GetError());
-				return Nil;
-			};
-
-			json := outcome->GetJson();
-			candidates := json->Get("candidates");
-			if(<>AgentJs->IsArray(candidates) | candidates->Size() = 0) {
-				reason := AgentJs->Text(AgentJs->Child(json, "promptFeedback"), "blockReason");
-				if(reason <> Nil) {
-					@last_error := Redactor->Scrub("the prompt was blocked: {$reason}");
-				}
-				else {
-					@last_error := "the response did not contain a candidate";
-				};
-				return Nil;
-			};
-
-			candidate := candidates->Get(0);
-			if(<>AgentJs->IsObject(candidate)) {
-				@last_error := "the response held a candidate that is not an object";
-				return Nil;
-			};
-			# a candidate that was stopped may have no content or no parts; one of another kind is not an empty answer
-			content := AgentJs->Child(candidate, "content");
-			if(content <> Nil & <>content->IsNull() & <>AgentJs->IsObject(content)) {
-				@last_error := "the response held content that is not an object";
-				return Nil;
-			};
-			if(<>AgentJs->IsFrom(content, "model")) {
-				@last_error := "the response held content that is not the model's";
-				return Nil;
-			};
-			parts := AgentJs->Child(content, "parts");
-			if(parts <> Nil & <>parts->IsNull() & <>AgentJs->IsArray(parts)) {
-				@last_error := "the response held parts that are not a list";
-				return Nil;
-			};
-			text := String->New();
-			calls := Vector->New()<AgentToolCall>;
-			if(AgentJs->IsArray(parts)) {
-				# the ids the reply gives, so that none of them is made for a call that has none
-				given_ids := GivenIds(parts);
-				i := 0;
-				while(i < parts->Size()) {
-					part := parts->Get(i);
-					if(<>AgentJs->IsObject(part)) {
-						@last_error := "the response held a part that is not an object";
-						return Nil;
-					};
-					function_json := AgentJs->Child(part, "functionCall");
-					if(function_json <> Nil & <>function_json->IsNull() & <>AgentJs->IsObject(function_json)) {
-						@last_error := "the response held a function call that is not an object";
-						return Nil;
-					};
-					if(AgentJs->IsObject(function_json)) {
-						# args is optional in Gemini's FunctionCall, unlike the other providers' arguments: a call
-						# without it has empty ones, and a tool that needs a parameter is refused by its schema
-						given := AgentJs->Child(function_json, "args");
-						args : JsonElement;
-						if(given = Nil | given->IsNull()) {
-							args := AgentJs->Object();
-						}
-						else {
-							args := AgentJs->ArgumentObject(given);
-						};
-						if(<>AgentJs->IsName(AgentJs->Child(function_json, "name"))) {
-							@last_error := "the response held a function call whose name is missing or not text";
-							return Nil;
-						};
-						given_id := AgentJs->Child(function_json, "id");
-						if(<>AgentJs->IsTextOrNone(given_id)) {
-							@last_error := "the response held a function call whose id is not text";
-							return Nil;
-						};
-						id := AgentJs->Text(function_json, "id");
-						if(id = Nil | id->Size() = 0) {
-							# the provider numbers no calls: this backend does, so that what one agent
-							# is handed does not depend on what another one asked
-							do {
-								@made_ids += 1;
-								id := "gemini_call_{$@made_ids}";
-							}
-							while(Among(given_ids, id));
-						};
-						calls->AddBack(AgentToolCall->New(id, AgentJs->Text(function_json, "name"), args));
-					}
-					else {
-						# a thought summary is not part of the answer
-						if(<>AgentJs->IsTextOrNone(AgentJs->Child(part, "text"))) {
-							@last_error := "the response held text that is not a string";
-							return Nil;
-						};
-						thought := AgentJs->Child(part, "thought");
-						piece := AgentJs->Text(part, "text");
-						if(piece <> Nil & (thought = Nil | thought->GetType() <> JsonElement->JsonType->TRUE)) {
-							text->Append(piece);
-						};
-					};
-					i += 1;
-				};
-			};
-
-			if(AgentJs->SharesId(calls)) {
-				@last_error := "the response held two function calls with one id";
-				return Nil;
-			};
-			raw := AgentJs->Text(candidate, "finishReason");
-			# the unspecified reason is the API's default value: it says no more than no reason at all
-			stated := AgentJs->IsName(AgentJs->Child(candidate, "finishReason"));
-			if(AgentJs->Same(raw, "FINISH_REASON_UNSPECIFIED")) {
-				raw := Nil;
-				stated := false;
-			};
-			# a candidate that was stopped says why; one with nothing in it and no reason is not an answer
-			if(text->Size() = 0 & calls->Size() = 0 & <>stated) {
-				@last_error := "the response held nothing, and no reason for that";
-				return Nil;
-			};
-			# a prompt marked blocked stops the reply whatever the candidate says of itself
-			block := AgentJs->Text(AgentJs->Child(json, "promptFeedback"), "blockReason");
-			blocked := false;
-			if(block <> Nil) {
-				blocked := block->Size() > 0 & <>block->Equals("BLOCK_REASON_UNSPECIFIED");
-			};
-			# so does a rating that says it blocked, the prompt's or the candidate's, whatever the
-			# finish reason says
-			rated := [AgentJs->Child(json, "promptFeedback"), candidate];
-			each(j : rated) {
-				ratings := AgentJs->Child(rated[j], "safetyRatings");
-				if(AgentJs->IsArray(ratings)) {
-					i := 0;
-					while(i < ratings->Size()) {
-						mark := AgentJs->Child(ratings->Get(i), "blocked");
-						if(mark <> Nil) {
-							if(mark->GetType() = JsonElement->JsonType->TRUE) {
-								blocked := true;
-							};
-						};
-						i += 1;
-					};
-				};
-			};
-			stop := "other";
-			if(blocked | AgentJs->Same(raw, "SAFETY") | AgentJs->Same(raw, "RECITATION") | AgentJs->Same(raw, "BLOCKLIST")
-					| AgentJs->Same(raw, "PROHIBITED_CONTENT") | AgentJs->Same(raw, "SPII") | AgentJs->Same(raw, "LANGUAGE")
-					| AgentJs->Same(raw, "IMAGE_SAFETY") | AgentJs->Same(raw, "IMAGE_PROHIBITED_CONTENT") | AgentJs->Same(raw, "IMAGE_RECITATION")) {
-				stop := "filtered";
-			}
-			else if(AgentJs->Same(raw, "MAX_TOKENS")) {
-				stop := "length";
-			}
-			else if(raw = Nil | AgentJs->Same(raw, "STOP")) {
-				stop := calls->Size() > 0 ? "tool_calls" : "end";
-			};
-			asked := calls->Size();
-			calls := AgentJs->Runnable(calls, stop);
-			if(calls = Nil) {
-				# (the reason is not quoted: it is the server's text)
-				@last_error := "the response stopped for a reason that does not let its tool call run";
-				return Nil;
-			};
-
-			usage := AgentJs->Child(json, "usageMetadata");
-			reply := AgentReply->New(text, calls, stop, AgentJs->IntOf(usage, "promptTokenCount"), AgentJs->IntOf(usage, "candidatesTokenCount"));
-			# a call that was withheld must not go back with the parts: Gemini would wait for its result
-			if(AgentJs->IsArray(parts) & asked = calls->Size()) {
-				reply->SetRaw(parts);
-			};
-			return reply;
-		}
-
-		#~
-		Sends the conversation and reads the answer. The last error is set when there is no reply
-		@param conversation the conversation
-		@param tools the tools to offer, or Nil
-		@return the reply, or Nil when there is no key, the request failed or the answer could not be read
-		~#
-		method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-			@last_error := Nil;
-			@http_retries->Set(0);
-			key := AgentKeys->Find(@key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat");
-			if(key = Nil) {
-				@last_error := "no API key: pass one, set GOOGLE_API_KEY, or create gemini_api_key.dat";
-				return Nil;
-			};
-
-			# only a key that is about to go out needs the check
-			refusal := AgentKeys->Refusal();
-			if(refusal <> Nil) {
-				@last_error := Redactor->Scrub(refusal);
-				return Nil;
-			};
-
-			headers := Vector->New()<String>;
-			headers->AddBack("x-goog-api-key");
-			headers->AddBack(key);
-
-			outcome := AgentWire->Post("{$@base_url}/models/{$@model}:generateContent", headers, BuildRequest(conversation, tools), @pem, false, "the Gemini API");
-			@http_retries->Set(outcome->GetRetries());
-			if(<>outcome->IsOk()) {
-				@last_error := Redactor->Scrub(outcome->GetError());
-				return Nil;
-			};
-			return ParseBody(outcome->GetJson()->ToString());
-		}
-	}
-
-	# Trims a JSON Schema to the keywords Gemini's function Schema accepts
-	class : private : GeminiSchema {
-		#~
-		Trims a schema to the keywords Gemini accepts, descending into properties, items and anyOf. A oneOf becomes anyOf, a const becomes a one-value enum and unknown keywords such as additionalProperties are dropped
-		@param schema the JSON Schema
-		@return the trimmed copy, or the value itself when it is not an object
-		~#
-		function : Clean(schema : JsonElement) ~ JsonElement {
-			if(<>AgentJs->IsObject(schema)) {
-				return schema;
-			};
-
-			clean := AgentJs->Object();
-			names := schema->GetNames();
-			i := 0;
-			while(i < names->Size()) {
-				name := names->Get(i);
-				value := schema->Get(name);
-				if(name->Equals("type")) {
-					CleanType(clean, value);
-				}
-				else if(name->Equals("properties")) {
-					if(AgentJs->IsObject(value)) {
-						properties := AgentJs->Object();
-						keys := value->GetNames();
-						j := 0;
-						while(j < keys->Size()) {
-							properties->Insert(keys->Get(j), Clean(value->Get(keys->Get(j))));
-							j += 1;
-						};
-						clean->Insert("properties", properties);
-					};
-				}
-				else if(name->Equals("items")) {
-					clean->Insert("items", Clean(value));
-				}
-				else if(name->Equals("anyOf") | name->Equals("oneOf")) {
-					if(AgentJs->IsArray(value) & <>clean->Has("anyOf")) {
-						options := AgentJs->Array();
-						k := 0;
-						while(k < value->Size()) {
-							options->Add(Clean(value->Get(k)));
-							k += 1;
-						};
-						clean->Insert("anyOf", options);
-					};
-				}
-				else if(name->Equals("const")) {
-					if(<>schema->Has("enum")) {
-						values := AgentJs->Array();
-						values->Add(value);
-						clean->Insert("enum", values);
-					};
-				}
-				else if(Allowed(name)) {
-					clean->Insert(name, value);
-				};
-				i += 1;
-			};
-			return clean;
-		}
-
-		#~
-		Tests whether Gemini's Schema keeps a keyword
-		@param name keyword
-		@return true when it is kept as it is
-		~#
-		function : Allowed(name : String) ~ Bool {
-			return name->Equals("format") | name->Equals("title") | name->Equals("description") | name->Equals("nullable") |
-				name->Equals("enum") | name->Equals("required") | name->Equals("minItems") | name->Equals("maxItems") |
-				name->Equals("minimum") | name->Equals("maximum") | name->Equals("minLength") | name->Equals("maxLength") |
-				name->Equals("pattern") | name->Equals("propertyOrdering");
-		}
-
-		#~
-		Copies a type keyword into a trimmed schema
-		@param clean the schema being built
-		@param value a type name, or a list: null makes the schema nullable and the first other name is the type
-		~#
-		# a list of types such as ["string","null"] becomes one type and nullable
-		function : CleanType(clean : JsonElement, value : JsonElement) ~ Nil {
-			if(value = Nil) {
-				return;
-			};
-
-			if(value->GetType() = JsonElement->JsonType->STRING) {
-				clean->Insert("type", value);
-			}
-			else if(AgentJs->IsArray(value)) {
-				nullable := false;
-				i := 0;
-				while(i < value->Size()) {
-					kind := AgentJs->Text(value->Get(i));
-					if(kind <> Nil & kind->Equals("null")) {
-						nullable := true;
-					}
-					else if(kind <> Nil & <>clean->Has("type")) {
-						clean->Insert("type", kind);
-					};
-					i += 1;
-				};
-
-				if(nullable) {
-					clean->Insert("nullable", true);
-				};
-			};
-		}
-	}
-
-	#~
-	A local Ollama server (POST /api/chat over plain HTTP, default http://localhost:11434). Ollama gives
-	tool calls no ids, so one is made up for each and a result goes back as a tool message that names the tool.
-	The model must support tools.
-	~#
-	class OllamaBackend implements ChatBackend, ChatSettings, ChatHttpRetries {
-		@model : String;
-		@host : String;
-		@max_tokens : Int;
-		@temperature : Float;
-		@has_temperature : Bool;
-		@made_ids : Int;
-		@last_error : String;
-		@http_retries : AgentRetryCounts;
-
-		#~
-		Constructor; it does not contact the server
-		@param model model name, i.e. llama3.2
-		~#
-		New(model : String) {
-			@model := model;
-			@host := "http://localhost:11434";
-			@http_retries := AgentRetryCounts->New();
-		}
-
-		#~
-		Sets the server address
-		@param host URL without a trailing slash
-		@return self for chaining
-		~#
-		method : public : SetHost(host : String) ~ OllamaBackend {
-			@host := host;
-			return @self;
-		}
-
-		#~
-		Sets the most tokens a reply may use (num_predict); unset by default
-		@param max_tokens limit
-		@return self for chaining
-		~#
-		method : public : SetMaxTokens(max_tokens : Int) ~ OllamaBackend {
-			@max_tokens := max_tokens;
-			return @self;
-		}
-
-		#~
-		Sets the sampling temperature
-		@param temperature value
-		@return self for chaining
-		~#
-		method : public : SetTemperature(temperature : Float) ~ OllamaBackend {
-			@temperature := temperature;
-			@has_temperature := true;
-			return @self;
-		}
-
-		#~
-		Gets the backend name
-		@return ollama
-		~#
-		method : public : GetName() ~ String {
-			return "ollama";
-		}
-
-		#~
-		Says what a request is made with besides the conversation and the tools
-		@return one line of JSON: the provider, the model, the address and the settings that are set
-		~#
-		method : public : GetSettings() ~ String {
-			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
-			settings->Insert("provider", GetName());
-			settings->Insert("model", @model ?? "");
-			settings->Insert("address", @host ?? "");
-			if(@max_tokens > 0) {
-				settings->Insert("max_tokens", @max_tokens);
-			};
-			if(@has_temperature) {
-				settings->Insert("temperature", JsonElement->New(@temperature));
-			};
-			return settings->ToString();
-		}
-
-		#~
-		Gets how often the last Chat sent its request again after a 429 or a 503
-		@return 0 to 3
-		~#
-		method : public : GetHttpRetries() ~ Int {
-			return @http_retries->Get();
-		}
-
-		#~
-		Gets why the last call returned no reply
-		@return message, or Nil when the last call worked
-		~#
-		method : public : GetLastError() ~ String {
-			return @last_error;
-		}
-
-		#~
-		Builds the request body for a conversation, public so it can be inspected without a server
-		@param conversation the conversation
-		@param tools the tools to offer, or Nil
-		@return request JSON
-		~#
-		method : public : BuildRequest(conversation : AgentConversation, tools : Vector<AgentTool>) ~ JsonElement {
-			request := AgentJs->Object();
-			request->Insert("model", @model);
-			request->Insert("messages", Messages(conversation));
-			request->Insert("stream", false);
-
-			if(tools <> Nil & tools->Size() > 0) {
-				tools_json := AgentJs->Array();
-				i := 0;
-				while(i < tools->Size()) {
-					tool := tools->Get(i);
-					function_json := AgentJs->Object();
-					function_json->Insert("name", tool->GetName());
-					if(tool->GetDescription() <> Nil) {
-						function_json->Insert("description", tool->GetDescription());
-					};
-					function_json->Insert("parameters", tool->GetSchema());
-
-					tool_json := AgentJs->Object();
-					tool_json->Insert("type", "function");
-					tool_json->Insert("function", function_json);
-					tools_json->Add(tool_json);
-					i += 1;
-				};
-				request->Insert("tools", tools_json);
-			};
-
-			if(@max_tokens > 0 | @has_temperature) {
-				options := AgentJs->Object();
-				if(@max_tokens > 0) {
-					options->Insert("num_predict", @max_tokens);
-				};
-				if(@has_temperature) {
-					options->Insert("temperature", @temperature);
-				};
-				request->Insert("options", options);
-			};
-			return request;
-		}
-
-		#~
-		Builds the messages array, with the system prompt first and one tool message per result that names its tool
-		@param conversation the conversation
-		@return array of messages
-		~#
-		method : Messages(conversation : AgentConversation) ~ JsonElement {
-			messages := AgentJs->Array();
-			if(conversation->GetSystem() <> Nil) {
-				messages->Add(AgentJs->RoleText("system", conversation->GetSystem()));
-			};
-
-			entries := conversation->GetEntries();
-			i := 0;
-			while(i < entries->Size()) {
-				entry := entries->Get(i);
-				role := entry->GetRole();
-				if(role->Equals("user")) {
-					messages->Add(AgentJs->RoleText("user", entry->GetText()));
-				}
-				else if(role->Equals("assistant")) {
-					messages->Add(Assistant(entry));
-				}
-				else {
-					message := AgentJs->RoleText("tool", entry->GetText());
-					message->Insert("tool_name", entry->GetToolName());
-					messages->Add(message);
-				};
-				i += 1;
-			};
-			return messages;
-		}
-
-		#~
-		Builds an assistant message, with the tool calls as functions whose arguments are objects
-		@param entry the assistant entry
-		@return the message
-		~#
-		method : Assistant(entry : AgentEntry) ~ JsonElement {
-			message := AgentJs->RoleText("assistant", entry->GetText());
-			calls := entry->GetToolCalls();
-			if(calls->Size() > 0) {
-				calls_json := AgentJs->Array();
-				i := 0;
-				while(i < calls->Size()) {
-					call := calls->Get(i);
-					function_json := AgentJs->Object();
-					function_json->Insert("name", call->GetName());
-					if(call->GetArguments() <> Nil) {
-						function_json->Insert("arguments", call->GetArguments());
-					}
-					else {
-						function_json->Insert("arguments", AgentJs->Object());
-					};
-
-					call_json := AgentJs->Object();
-					call_json->Insert("function", function_json);
-					calls_json->Add(call_json);
-					i += 1;
-				};
-				message->Insert("tool_calls", calls_json);
-			};
-			return message;
-		}
-
-		#~
-		Reads a response body without a server, for tests and for replaying recorded responses
-		@param body response text
-		@return reply, or Nil with the last error set
-		~#
-		method : public : ParseBody(body : String) ~ AgentReply {
-			@last_error := Nil;
-			outcome := AgentWire->Body(body);
-			if(<>outcome->IsOk()) {
-				@last_error := Redactor->Scrub(outcome->GetError());
-				return Nil;
-			};
-
-			json := outcome->GetJson();
-			# the request asks for the whole reply: one that says more is to come is not it
-			done := AgentJs->Child(json, "done");
-			if(done <> Nil & done->GetType() <> JsonElement->JsonType->TRUE) {
-				@last_error := "the response was not complete";
-				return Nil;
-			};
-			message := AgentJs->Child(json, "message");
-			if(<>AgentJs->IsObject(message)) {
-				@last_error := "the response did not contain a message";
-				return Nil;
-			};
-			if(<>AgentJs->IsFrom(message, "assistant")) {
-				@last_error := "the response held a message that is not the assistant's";
-				return Nil;
-			};
-
-			if(<>AgentJs->IsTextOrNone(AgentJs->Child(message, "content"))) {
-				@last_error := "the response held text that is not a string";
-				return Nil;
-			};
-			text := AgentJs->Text(message, "content");
-			text := text ?? "";
-
-			calls := Vector->New()<AgentToolCall>;
-			given_ids := Vector->New()<String>;
-			made := AgentJs->Child(message, "tool_calls");
-			if(made <> Nil & <>made->IsNull() & <>AgentJs->IsArray(made)) {
-				@last_error := "the response held tool calls that are not a list";
-				return Nil;
-			};
-			if(AgentJs->IsArray(made)) {
-				i := 0;
-				while(i < made->Size()) {
-					function_json := AgentJs->Child(made->Get(i), "function");
-					if(<>AgentJs->IsObject(function_json)) {
-						@last_error := "the response held a tool call with no function object";
-						return Nil;
-					};
-					# the server's id is in either place; two calls under one are one call given twice
-					given_id := AgentJs->Text(made->Get(i), "id");
-					given_id := given_id ?? AgentJs->Text(function_json, "id");
-					if(<>AgentJs->Hold(given_ids, given_id)) {
-						@last_error := "the response held two tool calls with one id";
-						return Nil;
-					};
-					if(<>AgentJs->IsName(AgentJs->Child(function_json, "name"))) {
-						@last_error := "the response held a tool call whose name is missing or not text";
-						return Nil;
-					};
-					# this backend numbers the calls itself; an id or a type the server gives is still held to its kind
-					if(<>AgentJs->IsTextOrNone(AgentJs->Child(made->Get(i), "id")) | <>AgentJs->IsTextOrNone(AgentJs->Child(function_json, "id"))
-							| <>AgentJs->IsFunctionType(AgentJs->Child(made->Get(i), "type"))) {
-						@last_error := "the response held a tool call whose id or type is not what the protocol says";
-						return Nil;
-					};
-					args := AgentJs->ArgumentObject(AgentJs->Child(function_json, "arguments"));
-					@made_ids += 1;
-					calls->AddBack(AgentToolCall->New("ollama_call_{$@made_ids}", AgentJs->Text(function_json, "name"), args));
-					i += 1;
-				};
-			};
-
-			raw := AgentJs->Text(json, "done_reason");
-			if(text->Size() = 0 & calls->Size() = 0 & <>AgentJs->IsName(AgentJs->Child(json, "done_reason"))) {
-				@last_error := "the response held nothing, and no reason for that";
-				return Nil;
-			};
-			stop := "other";
-			if(AgentJs->Same(raw, "length")) {
-				stop := "length";
-			}
-			else if(calls->Size() > 0) {
-				if(raw = Nil | AgentJs->Same(raw, "") | AgentJs->Same(raw, "stop")) {
-					stop := "tool_calls";
-				};
-			}
-			else if(raw = Nil | AgentJs->Same(raw, "stop")) {
-				stop := "end";
-			};
-			calls := AgentJs->Runnable(calls, stop);
-			if(calls = Nil) {
-				# (the reason is not quoted: it is the server's text)
-				@last_error := "the response stopped for a reason that does not let its tool call run";
-				return Nil;
-			};
-
-			return AgentReply->New(text, calls, stop, AgentJs->IntOf(json, "prompt_eval_count"), AgentJs->IntOf(json, "eval_count"));
-		}
-
-		#~
-		Sends the conversation and reads the answer. The last error is set when there is no reply
-		@param conversation the conversation
-		@param tools the tools to offer, or Nil
-		@return the reply, or Nil when the request failed or the answer could not be read
-		~#
-		method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-			@last_error := Nil;
-			@http_retries->Set(0);
-			outcome := AgentWire->Post("{$@host}/api/chat", Nil, BuildRequest(conversation, tools), Nil, true, "the Ollama server at {$@host}");
-			@http_retries->Set(outcome->GetRetries());
-			if(<>outcome->IsOk()) {
-				@last_error := Redactor->Scrub(outcome->GetError());
-				return Nil;
-			};
-			return ParseBody(outcome->GetJson()->ToString());
 		}
 	}
 

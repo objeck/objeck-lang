@@ -1,4 +1,4 @@
-# EXTRA_LIBS: mcp,agent,mcp_agent,net,net_server,cipher,misc
+# EXTRA_LIBS: mcp,agent,ai_api,mcp_agent,net,net_server,cipher,misc
 #~
 The run's deadline reaches a tool that runs on the loop's own thread (API.Agent, API.MCP), against a
 scripted model, so no key and no network are needed.
@@ -14,7 +14,7 @@ Each handler here works until its token says stop, with a limit of its own of 20
 failed check and not a hung test. The run has a deadline of 1 s (300 ms for the scope) and must be back in
 under 5 s, with the stop reason deadline.
 ~#
-use API.MCP, API.Agent, Data.JSON, Collection, System.Concurrency;
+use API.MCP, API.Agent, API.AI, Data.JSON, Collection, System.Concurrency;
 
 # works until the token is cancelled
 class Polite implements AgentCancelableHandler {
@@ -79,10 +79,10 @@ class McpAgentDeadlineTest {
 	}
 
 	function : NewAgent(tool : String) ~ Agent {
-		script := Vector->New()<AgentReply>;
-		script->AddBack(AgentReply->Ask("c1", tool, "{}"));
-		script->AddBack(AgentReply->Say("done"));
-		return Agent->New(ScriptedBackend->New(script), Registry());
+		script := Vector->New()<AiReply>;
+		script->AddBack(AiReply->Ask("c1", tool, "{}"));
+		script->AddBack(AiReply->Say("done"));
+		return Agent->New(ScriptedModel->New(script), Registry());
 	}
 
 	function : Status(result : AgentResult) ~ String {

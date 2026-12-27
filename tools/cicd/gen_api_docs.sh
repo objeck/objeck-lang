@@ -113,6 +113,7 @@ set -o pipefail
   "$SRC/ollama.obs" \
   "$SRC/anthropic.obs" \
   "$SRC/llm_util.obs" \
+  "$SRC/ai_api.obs" \
   "$SRC/agent.obs" \
   "$SRC/actor_agents.obs" \
   "$SRC/mcp.obs" \

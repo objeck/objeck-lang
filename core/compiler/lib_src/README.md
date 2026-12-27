@@ -56,6 +56,7 @@ Full class and method reference: <https://www.objeck.org/api/latest/>
 | `anthropic.obs` | `anthropic` | [Anthropic](../../../docs/libraries/anthropic.md) |
 | `ollama.obs` | `ollama` | [Ollama](../../../docs/libraries/ollama.md) |
 | `llm_util.obs` | `llm_util` | [LLM utilities](../../../docs/libraries/llm_util.md) |
+| `ai_api.obs` | `ai_api` (the provider-neutral model, request, reply and endpoint, and the four provider adapters) | [agents](../../../docs/libraries/agent.md) |
 | `agent.obs`, `agent_json.obs`, `mcp_agent.obs` | `agent`, `agent_json`, `mcp_agent` | [agents](../../../docs/libraries/agent.md) |
 | `mcp.obs` | `mcp` | [MCP](../../../docs/libraries/mcp.md) |
 | `rag.obs`, `rag_adapters.obs` | `rag`, `rag_adapters` | [RAG](../../../docs/libraries/rag.md) |

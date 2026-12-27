@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 AgentScope (API.Agent): limits for every agent run inside a block, against a scripted fake model (no key,
 no network). Totals across runs (steps, tokens, tool calls), a run that is not started when nothing is left,
@@ -11,7 +11,7 @@ Child() entered inside a scope that is not its parent (limited by both, each cha
 cancel stops it, no loop through the second edge) and a Child() whose parent is not entered (the parent's
 left-over cancel token is not inherited, the parent's counters still add up).
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency;
 
@@ -74,7 +74,7 @@ class NestOnReply implements AgentObserver {
   New() {
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     if(step_index = 1) {
       AgentScopeTest->Second();
     };
@@ -113,7 +113,7 @@ class RaiseOnce implements AgentObserver {
     @armed := true;
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     if(@on_reply & @armed) {
       @armed := false;
       Runtime->Raise(Error->New("the observer raised"));
@@ -136,12 +136,12 @@ class AgentScopeTest {
   @second : static : AgentResult;
   @mid_steps : static : Int;
   @mid_tools : static : Int;
-  @backend2 : static : ScriptedBackend;
+  @backend2 : static : ScriptedModel;
   @agent : static : Agent;
   @agent2 : static : Agent;
   @results : static : Vector<AgentResult>;
   @inner : static : AgentScope;
-  @backend : static : ScriptedBackend;
+  @backend : static : ScriptedModel;
 
   function : Check(name : String, ok : Bool) ~ Nil {
     if(ok) {
@@ -167,22 +167,22 @@ class AgentScopeTest {
     return registry;
   }
 
-  function : Counted(reply : AgentReply, input : Int, output : Int) ~ AgentReply {
-    return AgentReply->New(reply->GetText(), reply->GetToolCalls(), reply->GetStopReason(), input, output);
+  function : Counted(reply : AiReply, input : Int, output : Int) ~ AiReply {
+    return AiReply->New(reply->GetText(), reply->GetToolCalls(), reply->GetStopReason(), input, output);
   }
 
   # n runs' worth of "one tool call, then an answer": 2 steps, 1 tool call and 30 tokens each
-  function : Script(runs : Int) ~ Vector<AgentReply> {
-    script := Vector->New()<AgentReply>;
+  function : Script(runs : Int) ~ Vector<AiReply> {
+    script := Vector->New()<AiReply>;
     for(i := 0; i < runs; i += 1;) {
-      script->AddBack(Counted(AgentReply->Ask("c{$i}", "count", "{}"), 10, 10));
-      script->AddBack(Counted(AgentReply->Say("done {$i}"), 5, 5));
+      script->AddBack(Counted(AiReply->Ask("c{$i}", "count", "{}"), 10, 10));
+      script->AddBack(Counted(AiReply->Say("done {$i}"), 5, 5));
     };
     return script;
   }
 
   function : NewAgent(runs : Int) ~ Agent {
-    @backend := ScriptedBackend->New(Script(runs));
+    @backend := ScriptedModel->New(Script(runs));
     return Agent->New(@backend, Registry());
   }
 
@@ -509,10 +509,10 @@ class AgentScopeTest {
 
   # ---- a run started from inside another run
 
-  function : Counted2(first : Int, second : Int) ~ Vector<AgentReply> {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(Counted(AgentReply->Ask("n1", "count", "{}"), first, 0));
-    script->AddBack(Counted(AgentReply->Say("inner done"), second, 0));
+  function : Counted2(first : Int, second : Int) ~ Vector<AiReply> {
+    script := Vector->New()<AiReply>;
+    script->AddBack(Counted(AiReply->Ask("n1", "count", "{}"), first, 0));
+    script->AddBack(Counted(AiReply->Say("inner done"), second, 0));
     return script;
   }
 
@@ -520,15 +520,15 @@ class AgentScopeTest {
   function : Delegating(scoped : Bool, tokens : Int) ~ Agent {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("delegate", "runs another agent", Json("{\"type\":\"object\",\"properties\":{}}"), SubAgentHandler->New(scoped)));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(Counted(AgentReply->Ask("d1", "delegate", "{}"), tokens, 0));
-    script->AddBack(Counted(AgentReply->Say("outer done"), tokens, 0));
-    @backend := ScriptedBackend->New(script);
+    script := Vector->New()<AiReply>;
+    script->AddBack(Counted(AiReply->Ask("d1", "delegate", "{}"), tokens, 0));
+    script->AddBack(Counted(AiReply->Say("outer done"), tokens, 0));
+    @backend := ScriptedModel->New(script);
     return Agent->New(@backend, registry);
   }
 
   function : Inner(first : Int, second : Int) ~ Agent {
-    @backend2 := ScriptedBackend->New(Counted2(first, second));
+    @backend2 := ScriptedModel->New(Counted2(first, second));
     return Agent->New(@backend2, Registry());
   }
 
@@ -632,13 +632,13 @@ class AgentScopeTest {
 
     # raised from a tool result: the call that ran keeps its result, the rest are answered
     CountHandler->Reset();
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("a", "count", Json("{}")));
-    calls->AddBack(AgentToolCall->New("b", "count", Json("{}")));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->AskAll(calls));
-    script->AddBack(AgentReply->Say("carried on"));
-    @backend := ScriptedBackend->New(script);
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("a", "count", Json("{}")));
+    calls->AddBack(AiToolCall->New("b", "count", Json("{}")));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->AskAll(calls));
+    script->AddBack(AiReply->Say("carried on"));
+    @backend := ScriptedModel->New(script);
     @agent := Agent->New(@backend, Registry());
     @agent->SetObserver(RaiseOnce->New(false));
     @results := Vector->New()<AgentResult>;
@@ -663,14 +663,14 @@ class AgentScopeTest {
   function : TestSkippedCalls() ~ Nil {
     "skipped calls:"->PrintLine();
     CountHandler->Reset();
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("a", "count", Json("{}")));
-    calls->AddBack(AgentToolCall->New("b", "count", Json("{}")));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->AskAll(calls));
-    script->AddBack(AgentReply->Ask("c", "count", "{}"));
-    script->AddBack(AgentReply->Say("done"));
-    @backend := ScriptedBackend->New(script);
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("a", "count", Json("{}")));
+    calls->AddBack(AiToolCall->New("b", "count", Json("{}")));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->AskAll(calls));
+    script->AddBack(AiReply->Ask("c", "count", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    @backend := ScriptedModel->New(script);
     @agent := Agent->New(@backend, Registry());
     @agent->SetMaxSteps(1);
     @results := Vector->New()<AgentResult>;

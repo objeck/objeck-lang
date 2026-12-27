@@ -6,13 +6,14 @@ turn what happens into UiEvents on a bus, and the window drains the bus once per
 this file touches OpenGL, and nothing in the window touches the agent: the bus is the only thing
 the two threads share.
 
-The model is a StoryModel by default: a scripted ChatBackend that waits like a real model would and
+The model is a StoryModel by default: a scripted AiModel that waits like a real model would and
 replies with a fixed story. The TOOLS are real -- the loop validates their arguments, asks the
 approver before the dangerous one, times them, and turns failures into error results -- so the
 screen shows the actual machinery, with no key and no network.
 ~#
 use System.Concurrency;
 use API.Agent;
+use API.AI;
 use Data.JSON;
 use Collection;
 
@@ -214,7 +215,7 @@ class UiObserver implements AgentObserver, AgentTraceSink {
     };
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     calls := reply->GetToolCalls();
     @bus->Post(UiEvent->New("reply")->Step(step_index)->Text(reply->GetText())->Count(calls->Size())->Tokens(reply->GetInputTokens(), reply->GetOutputTokens()));
 
@@ -261,7 +262,7 @@ class UiApprover implements AgentApprover {
     @gate := gate;
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     # forget any answer left over from an earlier question, then ask
     @bus->TakeDecision();
     @bus->Post(UiEvent->New("approval")->Id(call->GetId())->Name(call->GetName())->Text(call->GetArguments()->ToString()));
@@ -303,18 +304,18 @@ class Gate {
 #~
 A scripted model that behaves like a slow one: each reply comes after its own delay
 ~#
-class StoryModel implements ChatBackend {
-  @replies : Vector<AgentReply>;
+class StoryModel from AiModel {
+  @replies : Vector<AiReply>;
   @delays : Vector<IntRef>;
   @used : Int;
   @bus : EventBus;
   @gate : Gate;
-  @if_declined : AgentReply;
-  @last_error : String;
+  @if_declined : AiReply;
   @quicker : Bool;
 
   New(bus : EventBus, gate : Gate) {
-    @replies := Vector->New()<AgentReply>;
+    Parent();
+    @replies := Vector->New()<AiReply>;
     @delays := Vector->New()<IntRef>;
     @bus := bus;
     @gate := gate;
@@ -328,7 +329,7 @@ class StoryModel implements ChatBackend {
     return @self;
   }
 
-  method : public : Then(delay_ms : Int, reply : AgentReply) ~ StoryModel {
+  method : public : Then(delay_ms : Int, reply : AiReply) ~ StoryModel {
     @replies->AddBack(reply);
     if(@quicker) {
       delay_ms := delay_ms * 3 / 4;
@@ -340,7 +341,7 @@ class StoryModel implements ChatBackend {
   #~
   Replaces the LAST reply when the person declined something
   ~#
-  method : public : IfDeclined(reply : AgentReply) ~ StoryModel {
+  method : public : IfDeclined(reply : AiReply) ~ StoryModel {
     @if_declined := reply;
     return @self;
   }
@@ -349,23 +350,20 @@ class StoryModel implements ChatBackend {
     return "scripted";
   }
 
-  method : public : GetLastError() ~ String {
-    return @last_error;
+  method : public : GetSettings() ~ String {
+    return Nil;
   }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-    @last_error := Nil;
+  method : Exchange(request : AiRequest) ~ AiReply {
     if(@used >= @replies->Size()) {
-      @last_error := "the story has no reply number {$(@used + 1)}";
-      return Nil;
+      return AiReply->Failed(AiStatus->Kind->CONFIG, "the story has no reply number {$(@used + 1)}");
     };
 
     waited := 0;
     delay := @delays->Get(@used)->Get();
     while(waited < delay) {
       if(@bus->IsStopping()) {
-        @last_error := "stopped";
-        return Nil;
+        return AiReply->Failed(AiStatus->Kind->TIMEOUT, "stopped");
       };
       waited += Pace->Sleep(20);
     };
@@ -456,8 +454,8 @@ class Stories {
     return registry;
   }
 
-  function : Calls(a : AgentToolCall, b : AgentToolCall, c : AgentToolCall) ~ Vector<AgentToolCall> {
-    calls := Vector->New()<AgentToolCall>;
+  function : Calls(a : AiToolCall, b : AiToolCall, c : AiToolCall) ~ Vector<AiToolCall> {
+    calls := Vector->New()<AiToolCall>;
     calls->AddBack(a);
     if(b <> Nil) {
       calls->AddBack(b);
@@ -469,11 +467,11 @@ class Stories {
     return calls;
   }
 
-  function : Call(id : String, name : String, json : String) ~ AgentToolCall {
-    return AgentToolCall->New(id, name, JsonParser->TextToElement(json));
+  function : Call(id : String, name : String, json : String) ~ AiToolCall {
+    return AiToolCall->New(id, name, JsonParser->TextToElement(json));
   }
 
-  function : Reply(text : String, calls : Vector<AgentToolCall>, tokens_in : Int, tokens_out : Int) ~ AgentReply {
+  function : Reply(text : String, calls : Vector<AiToolCall>, tokens_in : Int, tokens_out : Int) ~ AiReply {
     stop := "end";
     if(calls <> Nil) {
       stop := "tool_calls";
@@ -482,7 +480,7 @@ class Stories {
       };
     };
 
-    return AgentReply->New(text, calls, stop, tokens_in, tokens_out);
+    return AiReply->New(text, calls, stop, tokens_in, tokens_out);
   }
 
   #~
@@ -710,23 +708,23 @@ class Session {
   }
 
   # a real model: the key comes from the environment or a key file, as in agent_demo.obs
-  method : Backend(story : Int, gate : Gate) ~ ChatBackend {
+  method : Backend(story : Int, gate : Gate) ~ AiModel {
     if(<>@live) {
       return Stories->Model(story, @bus, gate, @variant);
     };
 
     if(@provider->Equals("anthropic")) {
-      return AnthropicBackend->New(@model, Nil);
+      return AnthropicModel->New(@model, Nil);
     };
     if(@provider->Equals("openai")) {
       # current models take function tools on chat completions only with reasoning off
-      return OpenAIBackend->New(@model, Nil)->SetReasoningEffort("none");
+      return OpenAIChatModel->New(@model, Nil)->SetReasoningEffort("none");
     };
     if(@provider->Equals("gemini")) {
-      return GeminiBackend->New(@model, Nil);
+      return GeminiModel->New(@model, Nil);
     };
 
-    return OllamaBackend->New(@model);
+    return OllamaModel->New(@model);
   }
 
   #~

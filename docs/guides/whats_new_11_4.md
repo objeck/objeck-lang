@@ -109,13 +109,18 @@ The full walkthrough is the [MCP walkthrough](../MCP_WALKTHROUGH.md).
 
 ## An agent on a local model
 
-`OllamaBackend` runs the agent loop on a model served by [Ollama](https://ollama.com): no API key, and no
+> **Renamed in v2026.12.1.** In v2026.11.4 this class was `OllamaBackend` and its address was set with
+> `SetHost(url)`. The text and the code below use the names of v2026.12.1 and compile with it: `OllamaModel`,
+> in `API.AI` (add `use API.AI;` and `ai_api` to `-lib`), and `SetEndpoint(AiEndpoint->New(url))`. The
+> [CHANGELOG](../../CHANGELOG.md) has the full table of names.
+
+`OllamaModel` runs the agent loop on a model served by [Ollama](https://ollama.com): no API key, and no
 data leaves the machine. **Requires a local Ollama server** (`ollama pull qwen3:8b`) listening on
-`http://localhost:11434`; `SetHost` points it elsewhere. `agent_local.obs` hands an `@tool` function to the
+`http://localhost:11434`; `SetEndpoint` points it elsewhere. `agent_local.obs` hands an `@tool` function to the
 model:
 
 ```ruby
-agent := Agent->New(OllamaBackend->New("qwen3:8b"), registry);
+agent := Agent->New(OllamaModel->New("qwen3:8b"), registry);
 agent->SetBudget(AgentBudget->New()->SetMaxSteps(6)->SetMaxWallMs(120000));
 result := agent->Run("What is 17 plus 25? Use the add tool.");
 ```

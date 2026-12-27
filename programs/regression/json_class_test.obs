@@ -1,4 +1,4 @@
-# EXTRA_LIBS: gen_collect,json,regex,llm_util,net,cipher,misc,agent,agent_json
+# EXTRA_LIBS: gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api,agent_json
 #~
 'class Name : json' (docs/design/AGENT_SYNTAX.md): the compiler writes JsonSchema, JsonFill, FromJson and Ask
 from a class's fields. Against a scripted model, so no key and no network: a reply that is valid, one with a
@@ -7,7 +7,7 @@ that fails; FromJson on missing, mistyped and null fields; optional fields; nest
 array fields; an enum; the agent's system prompt; two classes in one file; a class with an @tool-style name
 clash is a compile error (json_class_diag_test.py).
 ~#
-use API.Agent, API.LlmUtil, API.AgentJson, Data.JSON, Collection;
+use API.Agent, API.AI, API.LlmUtil, API.AgentJson, Data.JSON, Collection;
 
 enum Sky { CLEAR, CLOUDY, RAIN }
 
@@ -154,11 +154,11 @@ class JsonClassTest {
   }
 
   function : Scripted(replies : Vector<String>, system : String) ~ Agent {
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     for(i := 0; i < replies->Size(); i += 1;) {
-      script->AddBack(AgentReply->Say(replies->Get(i)));
+      script->AddBack(AiReply->Say(replies->Get(i)));
     };
-    agent := Agent->New(ScriptedBackend->New(script), Nil);
+    agent := Agent->New(ScriptedModel->New(script), Nil);
     if(system <> Nil) {
       agent->SetSystem(system);
     };
@@ -303,28 +303,30 @@ class JsonClassTest {
   }
 }
 
-class FailingBackend implements ChatBackend {
+class FailingBackend from AiModel {
   New() {
+    Parent();
   }
 
   method : public : GetName() ~ String {
     return "failing";
   }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+  method : public : GetSettings() ~ String {
     return Nil;
   }
 
-  method : public : GetLastError() ~ String {
-    return "the backend is down";
+  method : Exchange(request : AiRequest) ~ AiReply {
+    return AiReply->Failed(AiStatus->Kind->TRANSPORT, "the backend is down");
   }
 }
 
-class RecordingBackend implements ChatBackend {
+class RecordingBackend from AiModel {
   @reply : String;
   @system : String;
 
   New(reply : String) {
+    Parent();
     @reply := reply;
   }
 
@@ -336,12 +338,13 @@ class RecordingBackend implements ChatBackend {
     return "recording";
   }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-    @system := conversation->GetSystem();
-    return AgentReply->Say(@reply);
+  method : public : GetSettings() ~ String {
+    return Nil;
   }
 
-  method : public : GetLastError() ~ String {
-    return Nil;
+  method : Exchange(request : AiRequest) ~ AiReply {
+    conversation := request->GetConversation();
+    @system := conversation->GetSystem();
+    return AiReply->Say(@reply);
   }
 }

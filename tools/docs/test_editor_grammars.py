@@ -108,7 +108,7 @@ WORDS = {
         ("model Rain(p : Float) ~ Bool {", True), ("model Coin ~ Bool {", True), ("model Coin {", True),
         ("model (1);", False), ("model(1);", False), ("model := 3;", False), ("model->Run();", False), ("model : String;", False), ("remodel Rain(1) {", False)),
     "agent": (
-        ("agent Helper(script : Vector<AgentReply>) {", True), ("agent Plain {", True),
+        ("agent Helper(script : Vector<AiReply>) {", True), ("agent Plain {", True),
         ("agent (1);", False), ("agent(budget, tools);", False), ("agent := 3;", False), ("agent->Run(x);", False), ("agent : Agent;", False), ("agents Helper {", False)),
 }
 # words that need not be the first of their statement
@@ -212,13 +212,13 @@ def word_checks():
 
 
 def agent_checks(label, head, settings, limits, budget):
-    found = head.search("agent Helper(script : Vector<AgentReply>) {")
+    found = head.search("agent Helper(script : Vector<AiReply>) {")
     check("%s: an agent declaration" % label, found is not None and found.group(1) == "agent" and found.group(2) == "Helper")
     check("%s: an agent declaration without parameters, indented" % label, head.search("  agent Plain {") is not None)
     check("%s: a variable called agent is left alone" % label, head.search("    agent := 3;") is None and head.search('agent->Run("x");') is None)
     check("%s: a call of a function called agent is left alone" % label, head.search("    agent(budget, tools)->PrintLine();") is None)
     check("%s: 'agent' in the middle of a line is left alone" % label, head.search("x := agent Helper {") is None)
-    check("%s: a setting name before ':'" % label, settings.search("  backend : ScriptedBackend->New(script);") is not None and
+    check("%s: a setting name before ':'" % label, settings.search("  backend : ScriptedModel->New(script);") is not None and
           settings.search("  tools : Tools;") is not None)
     check("%s: a setting name that is assigned is a variable" % label, settings.search("  tools := 3;") is None)
     check("%s: a limit name before ':'" % label, limits.search("budget { steps : 8; }") is not None and limits.search("tool_calls : 20;") is not None)
@@ -274,8 +274,8 @@ class Foo {
     observe := 2;
     observe->Add(1);
   }
-  agent Helper(script : Vector<AgentReply>) {
-    backend : ScriptedBackend->New(script);
+  agent Helper(script : Vector<AiReply>) {
+    backend : ScriptedModel->New(script);
     tools := 3;
     budget { steps : 8; }
     instructions : prompt "Hi {name} {count : Int} {{lit}} {$x}";
@@ -427,8 +427,8 @@ class Main {
 		prompt := 1;
 	}
 }
-agent Helper(script : Vector<AgentReply>) {
-	backend : ScriptedBackend->New(script);
+agent Helper(script : Vector<AiReply>) {
+	backend : ScriptedModel->New(script);
 	tools := 3;
 	budget { steps : 8; }
 }

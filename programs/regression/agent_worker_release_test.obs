@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 A bounded worker is not lost when the wait for it ends in an error (API.Agent), against a scripted fake
 model (no key, no network).
@@ -15,7 +15,7 @@ must stay valid, and the memory mappings of the process must not grow with the r
 keeps at least one). The mapping count is read from /proc/self/maps, so that check is Linux only;
 elsewhere the runs are made and the check is skipped.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency, System.IO.Filesystem;
 
@@ -127,12 +127,12 @@ class AgentWorkerReleaseTest {
 
   function : Tool(runs : Int) ~ Nil {
     "a tool on a worker, cancelled {$runs} times with a sink that raises:"->PrintLine();
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     for(i := 0; i < runs + 10; i += 1;) {
-      script->AddBack(AgentReply->Ask("c{$i}", "slow", "{}"));
+      script->AddBack(AiReply->Ask("c{$i}", "slow", "{}"));
     };
-    script->AddBack(AgentReply->Say("done"));
-    backend := ScriptedBackend->New(script);
+    script->AddBack(AiReply->Say("done"));
+    backend := ScriptedModel->New(script);
     agent := Agent->New(backend, Registry());
     agent->SetToolMode(AgentTool->Mode->BOUNDED_THREAD);
     sink := RaisingSink->New("tool_start");
@@ -168,11 +168,11 @@ class AgentWorkerReleaseTest {
 
   function : Model(runs : Int) ~ Nil {
     "a model call on a worker, cancelled {$runs} times with a sink that raises:"->PrintLine();
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     for(i := 0; i < runs + 40; i += 1;) {
-      script->AddBack(AgentReply->Say("reply {$i}"));
+      script->AddBack(AiReply->Say("reply {$i}"));
     };
-    backend := ScriptedBackend->New(script);
+    backend := ScriptedModel->New(script);
     backend->SetDelayMs(60);
     agent := Agent->New(backend, Registry());
     agent->SetBoundedModelCalls(true);

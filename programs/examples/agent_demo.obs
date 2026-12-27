@@ -4,7 +4,7 @@ Agent demo: give a chat model Objeck functions as tools and get the final answer
 Offline, no key and no network: a scripted fake model asks for tools, the loop runs them, and the program
 prints each step as it happens.
 
-  obc -src agent_demo.obs -lib agent,net,json,cipher,misc -dest agent_demo.obe
+  obc -src agent_demo.obs -lib agent,ai_api,net,json,cipher,misc -dest agent_demo.obe
   obr agent_demo.obe
 
 Against a real model: name the provider and the model, then the question. The key comes from the
@@ -19,7 +19,7 @@ environment (ANTHROPIC_API_KEY, OPENAI_API_KEY, GOOGLE_API_KEY) or a key file in
 
 The send_email tool only prints; it is marked dangerous, so the loop asks the approver before it runs.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection;
 
@@ -28,7 +28,7 @@ class Printer implements AgentObserver {
   New() {
   }
 
-  method : public : OnReply(step_index : Int, reply : AgentReply) ~ Nil {
+  method : public : OnReply(step_index : Int, reply : AiReply) ~ Nil {
     if(reply->GetText()->Size() > 0) {
       text := reply->GetText();
       "  [{$step_index}] model: {$text}"->PrintLine();
@@ -56,7 +56,7 @@ class MailApprover implements AgentApprover {
   New() {
   }
 
-  method : public : Approve(call : AgentToolCall, tool : AgentTool) ~ Bool {
+  method : public : Approve(call : AiToolCall, tool : AgentTool) ~ Bool {
     to := call->GetArgument("to");
     allowed := to <> Nil & to->EndsWith("@example.com");
     verdict := "declined";
@@ -117,29 +117,29 @@ class AgentDemo {
   # a scripted model, so the demo runs anywhere
   function : Offline() ~ Nil {
     "== Offline: a scripted model asks for two tools at once"->PrintLine();
-    calls := Vector->New()<AgentToolCall>;
-    calls->AddBack(AgentToolCall->New("call_1", "calculator", JsonParser->TextToElement("{\"expression\":\"17 * 23\"}")));
-    calls->AddBack(AgentToolCall->New("call_2", "get_weather", JsonParser->TextToElement("{\"city\":\"Paris\"}")));
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("call_1", "calculator", JsonParser->TextToElement("{\"expression\":\"17 * 23\"}")));
+    calls->AddBack(AiToolCall->New("call_2", "get_weather", JsonParser->TextToElement("{\"city\":\"Paris\"}")));
 
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->AskAll(calls));
-    script->AddBack(AgentReply->Say("17 * 23 is 391, and Paris is 18C and sunny."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->AskAll(calls));
+    script->AddBack(AiReply->Say("17 * 23 is 391, and Paris is 18C and sunny."));
 
-    agent := Agent->New(ScriptedBackend->New(script), Tools());
+    agent := Agent->New(ScriptedModel->New(script), Tools());
     agent->SetObserver(Printer->New());
     result := agent->Run("What is 17 * 23, and what is the weather in Paris?");
     "answer: {$(result->GetText())}"->PrintLine();
 
     "== Offline: a failing tool, a bad call and an email nobody approved"->PrintLine();
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("call_1", "get_weather", "{\"city\":\"Atlantis\"}"));
-    script->AddBack(AgentReply->Ask("call_2", "calculator", "{\"expression\":\"1 / 0\"}"));
-    script->AddBack(AgentReply->Ask("call_3", "get_weather", "{\"town\":\"Oslo\"}"));
-    script->AddBack(AgentReply->Ask("call_4", "send_email", "{\"to\":\"boss@elsewhere.org\",\"body\":\"hi\"}"));
-    script->AddBack(AgentReply->Ask("call_5", "send_email", "{\"to\":\"ada@example.com\",\"body\":\"hello\"}"));
-    script->AddBack(AgentReply->Say("Atlantis has no weather station, 1/0 is undefined, and the email to ada@example.com went out."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("call_1", "get_weather", "{\"city\":\"Atlantis\"}"));
+    script->AddBack(AiReply->Ask("call_2", "calculator", "{\"expression\":\"1 / 0\"}"));
+    script->AddBack(AiReply->Ask("call_3", "get_weather", "{\"town\":\"Oslo\"}"));
+    script->AddBack(AiReply->Ask("call_4", "send_email", "{\"to\":\"boss@elsewhere.org\",\"body\":\"hi\"}"));
+    script->AddBack(AiReply->Ask("call_5", "send_email", "{\"to\":\"ada@example.com\",\"body\":\"hello\"}"));
+    script->AddBack(AiReply->Say("Atlantis has no weather station, 1/0 is undefined, and the email to ada@example.com went out."));
 
-    agent := Agent->New(ScriptedBackend->New(script), Tools());
+    agent := Agent->New(ScriptedModel->New(script), Tools());
     agent->SetObserver(Printer->New());
     agent->SetApprover(MailApprover->New());
     result := agent->Run("Try a few things.");
@@ -152,19 +152,19 @@ class AgentDemo {
 
   # a real model: provider, model, question
   function : Live(provider : String, model : String, question : String) ~ Nil {
-    backend : ChatBackend;
+    backend : AiModel;
     if(provider->Equals("anthropic")) {
-      backend := AnthropicBackend->New(model, Nil);
+      backend := AnthropicModel->New(model, Nil);
     }
     else if(provider->Equals("openai")) {
       # current models take function tools on chat completions only with reasoning off
-      backend := OpenAIBackend->New(model, Nil)->SetReasoningEffort("none");
+      backend := OpenAIChatModel->New(model, Nil)->SetReasoningEffort("none");
     }
     else if(provider->Equals("gemini")) {
-      backend := GeminiBackend->New(model, Nil);
+      backend := GeminiModel->New(model, Nil);
     }
     else if(provider->Equals("ollama")) {
-      backend := OllamaBackend->New(model);
+      backend := OllamaModel->New(model);
     }
     else {
       "unknown provider '{$provider}': use anthropic, openai, gemini or ollama"->ErrorLine();

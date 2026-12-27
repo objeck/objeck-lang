@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,ai_api,net,net_server,json,cipher,misc
 # TIMEOUT: 300
 #~
 Every good reply of ai_bad_server_test, whole and streamed, with every JSON node of it changed in turn:
@@ -29,7 +29,7 @@ client gets them. The other whole replies are read by the parsers their clients 
 public ParseResponse and ParseCompletion are not swept: they read a well-made body that holds nothing, which
 openai_parse_test expects of them.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Net, System.IO.Filesystem;
 # for the classes the generic results hold
@@ -1015,7 +1015,7 @@ class AiMutationTest {
 
 	function : SurfaceName(surface : Int) ~ String {
 		names := ["OpenAI responses", "OpenAI chat", "Anthropic", "Gemini", "Ollama",
-			"OpenAIBackend", "AnthropicBackend", "GeminiBackend", "OllamaBackend",
+			"OpenAIChatModel", "AnthropicModel", "GeminiModel", "OllamaModel",
 			"OpenAI responses stream", "OpenAI chat stream", "Anthropic stream", "Gemini stream", "Ollama stream"];
 		return names[surface];
 	}
@@ -1068,31 +1068,26 @@ class AiMutationTest {
 	}
 
 	function : Backend(surface : Int, body : String) ~ Seen {
-		reply : AgentReply;
-		error : String;
+		reply : AiReply;
 		if(surface = Surface->AGENT_OPENAI->As(Int)) {
-			backend := OpenAIBackend->New("m", "k");
+			backend := OpenAIChatModel->New("m", "k");
 			reply := backend->ParseBody(body);
-			error := backend->GetLastError();
 		}
 		else if(surface = Surface->AGENT_ANTHROPIC->As(Int)) {
-			backend := AnthropicBackend->New("m", "k");
+			backend := AnthropicModel->New("m", "k");
 			reply := backend->ParseBody(body);
-			error := backend->GetLastError();
 		}
 		else if(surface = Surface->AGENT_GEMINI->As(Int)) {
-			backend := GeminiBackend->New("m", "k");
+			backend := GeminiModel->New("m", "k");
 			reply := backend->ParseBody(body);
-			error := backend->GetLastError();
 		}
 		else {
-			backend := OllamaBackend->New("m");
+			backend := OllamaModel->New("m");
 			reply := backend->ParseBody(body);
-			error := backend->GetLastError();
 		};
 
-		if(reply = Nil) {
-			return Seen->New(error);
+		if(<>reply->IsOk()) {
+			return Seen->New(reply->GetError());
 		};
 		seen := Seen->New(reply->GetText(), reply->GetStopReason(), reply->GetInputTokens(), reply->GetOutputTokens());
 		calls := reply->GetToolCalls();

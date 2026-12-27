@@ -1,5 +1,5 @@
 #~
-# compile: obc -src json_class_46.obs -lib gen_collect,json,regex,llm_util,net,cipher,misc,agent,agent_json
+# compile: obc -src json_class_46.obs -lib gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api,agent_json
 # run:     obr json_class_46.obe
 #
 # A class declared `class Weather : json` is its own JSON Schema and its own reader: the compiler writes
@@ -9,8 +9,8 @@
 # Ask puts the schema in the system prompt, checks the reply, repairs trailing commas and code fences, and sends an
 # invalid reply back with the problems for a second try (see API.LlmUtil.StructuredCall).
 #
-# Here the model is a ScriptedBackend (fixed replies; no key, no network): its first reply is wrong (a string where
-# a number belongs), so you see the retry. Swap in AnthropicBackend, OpenAIBackend, GeminiBackend or OllamaBackend
+# Here the model is a ScriptedModel (fixed replies; no key, no network): its first reply is wrong (a string where
+# a number belongs), so you see the retry. Swap in AnthropicModel, OpenAIChatModel, GeminiModel or OllamaModel
 # for a real one; nothing else changes.
 #
 # output:
@@ -20,7 +20,7 @@
 #   bad value: Weather: /temp_c: expected number, got string
 ~#
 
-use API.Agent, API.LlmUtil, API.AgentJson, Data.JSON, Collection;
+use API.Agent, API.AI, API.LlmUtil, API.AgentJson, Data.JSON, Collection;
 
 enum Sky {
 	CLEAR, CLOUDY, RAIN
@@ -51,10 +51,10 @@ class JsonClassDemo {
 		"schema required: {$names}"->PrintLine();
 
 		# a model whose first answer is wrong and whose second is right
-		script : Vector<AgentReply> := [
-			AgentReply->Say(json {"city": "Paris", "temp_c": "warm", "sky": "RAIN", "tags": ["wet", "mild"]}->ToString()),
-			AgentReply->Say(json {"city": "Paris", "temp_c": 18.5, "sky": "RAIN", "tags": ["wet", "mild"]}->ToString())];
-		backend := ScriptedBackend->New(script);
+		script : Vector<AiReply> := [
+			AiReply->Say(json {"city": "Paris", "temp_c": "warm", "sky": "RAIN", "tags": ["wet", "mild"]}->ToString()),
+			AiReply->Say(json {"city": "Paris", "temp_c": 18.5, "sky": "RAIN", "tags": ["wet", "mild"]}->ToString())];
+		backend := ScriptedModel->New(script);
 		agent := Agent->New(backend, Nil);
 
 		w := Weather->Ask(agent, "What is the weather in Paris?");

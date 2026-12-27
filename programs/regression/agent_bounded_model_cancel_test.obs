@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 A bounded model call hands back no reply after a cancel, however fast the reply was (API.Agent), against a
 scripted fake model (no key, no network).
@@ -17,7 +17,7 @@ up longer than that. Here the outcome does not depend on the machine: the model 
 reply is always there before the loop's first look. A trace sink cancels the run's token on the
 model_start event, before the worker exists.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency;
 
@@ -76,10 +76,10 @@ class AgentBoundedModelCancelTest {
 
   # an agent whose model answers at once, with a final answer
   function : NewAgent(bounded : Bool) ~ Agent {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("the answer"));
-    script->AddBack(AgentReply->Say("a second answer"));
-    agent := Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("the answer"));
+    script->AddBack(AiReply->Say("a second answer"));
+    agent := Agent->New(ScriptedModel->New(script), ToolRegistry->New());
     agent->SetBoundedModelCalls(bounded);
     return agent;
   }

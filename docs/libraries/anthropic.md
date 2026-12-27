@@ -142,7 +142,7 @@ $ obr json.obe
 request failed: no API key: call SetApiKey, set ANTHROPIC_API_KEY, or create anthropic_api_key.dat
 ```
 
-`SendJson` makes the model fill in your schema, so there is no prose to strip. Without a key you get the message above. To give the model tools that run your functions, use the [agent library](agent.md) with `AnthropicBackend`.
+`SendJson` makes the model fill in your schema, so there is no prose to strip. Without a key you get the message above. To give the model tools that run your functions, use the [agent library](agent.md) with `AnthropicModel`.
 
 ## Main classes
 
@@ -157,6 +157,6 @@ request failed: no API key: call SetApiKey, set ANTHROPIC_API_KEY, or create ant
 ## More
 
 - [AI guide: Anthropic](../AI.md#anthropic-claude)
-- [Agents](agent.md) with `AnthropicBackend`
+- [Agents](agent.md) with `AnthropicModel`
 - [API reference: `Chat`](https://www.objeck.org/api/latest/api.anthropic-chat.html)
 - Source: [`anthropic.obs`](../../core/compiler/lib_src/anthropic.obs)

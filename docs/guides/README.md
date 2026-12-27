@@ -35,7 +35,7 @@ every release.
 | [`sugar_flow.obs`](../../programs/examples/guides/sugar_flow.obs) | none |
 | [`ai_tictactoe.obs`](../../programs/examples/guides/ai_tictactoe.obs) | `ai` |
 | [`mcp_tool.obs`](../../programs/examples/guides/mcp_tool.obs) | `gen_collect,json,net,net_server,cipher,misc,mcp` |
-| [`agent_local.obs`](../../programs/examples/guides/agent_local.obs) | `gen_collect,json,net,net_server,cipher,misc,mcp,agent,mcp_agent` (needs a local Ollama server) |
+| [`agent_local.obs`](../../programs/examples/guides/agent_local.obs) | `gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent` (needs a local Ollama server) |
 | [`new_in_11_4.obs`](../../programs/examples/guides/new_in_11_4.obs) | none |
 | [`eof_lines.obs`](../../programs/examples/guides/eof_lines.obs) | none |
 

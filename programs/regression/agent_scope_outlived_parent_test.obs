@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 A child scope that outlives the scope above it keeps the limits further up (API.Agent), against a
 scripted fake model (no key, no network).
@@ -13,7 +13,7 @@ The cases: the one above; A left as well before the worker runs (its limit still
 charged); A left and entered again (a new block: the old child neither charges it nor is limited by it,
 as before); and the worker entering A again inside its own child after A was left (allowed, as before).
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency;
 
@@ -43,7 +43,7 @@ class AgentScopeOutlivedParentTest {
   @a : static : AgentScope;
   @b : static : AgentScope;
   @worker : static : Lingerer;
-  @backend : static : ScriptedBackend;
+  @backend : static : ScriptedModel;
   @agent : static : Agent;
   @entered : static : Bool;
   @go : static : Bool;
@@ -121,10 +121,10 @@ class AgentScopeOutlivedParentTest {
   function : Setup(reenter : Bool) ~ Nil {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("note", "a test tool", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{}}"), NoteHandler->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "note", "{}"));
-    script->AddBack(AgentReply->Say("done"));
-    @backend := ScriptedBackend->New(script);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "note", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    @backend := ScriptedModel->New(script);
     @agent := Agent->New(@backend, registry);
     @a := AgentScope->New()->SetMaxSteps(1);
     @b := AgentScope->New();

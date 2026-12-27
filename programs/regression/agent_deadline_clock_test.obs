@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 A run's deadline is a point on the clock, however often the token is polled (API.Agent), against a
 scripted fake model (no key, no network).
@@ -17,7 +17,7 @@ started once (before the deadline is armed) and read once says when the token fi
 deadline. Then the same through a run: a handler on the loop's thread that polls its token without a
 pause, and a run whose loop clock is read many times before the deadline.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency;
 
@@ -99,10 +99,10 @@ class AgentDeadlineClockTest {
     "a handler on the loop's thread that polls its token without a pause:"->PrintLine();
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("spin", "polls its token", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{}}"), Spinner->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "spin", "{}"));
-    script->AddBack(AgentReply->Say("done"));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "spin", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetBudget(AgentBudget->New()->SetMaxWallMs(400));
 
     watch := System.Time.Timer->New(true);

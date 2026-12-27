@@ -129,7 +129,7 @@ asked and was refused before its function ran.
 
 ## 5. With a local model
 
-The agent loop of section 4 does not care which model sits behind it. `OllamaBackend` runs it on a model served
+The agent loop of section 4 does not care which model sits behind it. `OllamaModel` runs it on a model served
 by [Ollama](https://ollama.com) on your own machine, with no key. **Requires a local Ollama server**;
 `programs/examples/guides/agent_local.obs` hands an `@tool` function to `qwen3:8b`:
 

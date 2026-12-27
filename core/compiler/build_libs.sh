@@ -77,15 +77,18 @@ $OBC -src lib_src/ollama.obs -lib net,json,cipher,misc -tar lib -opt s3 -dest ..
 $OBC -src lib_src/anthropic.obs -lib net,json,cipher,misc -tar lib -opt s3 -dest ../lib/anthropic.obl
 # LLM utilities: prompt templates, token estimation, JSON Schema validation, structured calls with retry. Pure Objeck; needs only gen_collect, json and regex, and links no client
 $OBC -src lib_src/llm_util.obs -lib gen_collect,json,regex -tar lib -opt s3 -dest ../lib/llm_util.obl
-$OBC -src lib_src/agent.obs -lib net,json,cipher,misc -tar lib -opt s3 -dest ../lib/agent.obl
+# One provider-neutral way to call a chat model (API.AI): AiModel and its provider models, the request and
+# reply types, AiEndpoint and Redactor. Before agent, which builds its loop on it
+$OBC -src lib_src/ai_api.obs -lib net,json,cipher,misc -tar lib -opt s3 -dest ../lib/ai_api.obl
+$OBC -src lib_src/agent.obs -lib net,json,cipher,misc,ai_api -tar lib -opt s3 -dest ../lib/agent.obl
 # API.Agent agents as supervised actors; kept apart from actor so actor itself links nothing heavy
-$OBC -src lib_src/actor_agents.obs -lib gen_collect,concurrent,actor,agent,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/actor_agents.obl
+$OBC -src lib_src/actor_agents.obs -lib gen_collect,concurrent,actor,agent,ai_api,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/actor_agents.obl
 # Model Context Protocol server (stdio and streamable HTTP) and client, and the bridge that hands a server's tools to the AI clients. After net_server, whose HTTP handler it extends
 $OBC -src lib_src/mcp.obs -lib json,net,net_server,cipher,misc -tar lib -opt s3 -dest ../lib/mcp.obl
 # Hands MCP tools to an API.Agent agent (declared functions and the tools of a server). After mcp and agent, which it links; kept apart so neither links the other
-$OBC -src lib_src/mcp_agent.obs -lib net,net_server,json,cipher,misc,mcp,agent -tar lib -opt s3 -dest ../lib/mcp_agent.obl
+$OBC -src lib_src/mcp_agent.obs -lib net,net_server,json,cipher,misc,mcp,agent,ai_api -tar lib -opt s3 -dest ../lib/mcp_agent.obl
 # Typed answers from an agent's model for a `class Name : json` class. After agent and llm_util, which it links; kept apart so neither links the other
-$OBC -src lib_src/agent_json.obs -lib gen_collect,json,regex,llm_util,net,cipher,misc,agent -tar lib -opt s3 -dest ../lib/agent_json.obl
+$OBC -src lib_src/agent_json.obs -lib gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api -tar lib -opt s3 -dest ../lib/agent_json.obl
 $OBC -src lib_src/inference.obs -lib models,net,json,cipher,gen_collect -tar lib -opt s3 -dest ../lib/inference.obl
 # Hugging Face Hub downloads and the model cache (docs/AI_FOUNDATION_DESIGN.md sec. 7.3)
 $OBC -src lib_src/ai_hub.obs -lib gen_collect,cipher,json,net -tar lib -opt s3 -dest ../lib/ai_hub.obl

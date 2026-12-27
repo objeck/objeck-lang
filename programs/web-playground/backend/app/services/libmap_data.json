@@ -9,19 +9,19 @@
    }
   },
   "actor_agents": {
-   "deps": ["gen_collect", "concurrent", "actor", "agent", "net", "json", "cipher", "misc"],
+   "deps": ["gen_collect", "concurrent", "actor", "agent", "ai_api", "net", "json", "cipher", "misc"],
    "bundles": {
     "System.Actor": ["AgentActorBehavior", "AgentActorFactory", "AgentBuilder"]
    }
   },
   "agent": {
-   "deps": ["net", "json", "cipher", "misc"],
+   "deps": ["net", "json", "cipher", "misc", "ai_api"],
    "bundles": {
-    "API.Agent": ["Agent", "AgentApprover", "AgentBudget", "AgentCancel", "AgentCancelableHandler", "AgentConversation", "AgentDeadlineAware", "AgentEntry", "AgentEvent", "AgentObserver", "AgentPrices", "AgentReply", "AgentResult", "AgentSchema", "AgentScope", "AgentStep", "AgentTape", "AgentTool", "AgentToolCall", "AgentToolHandler", "AgentToolResult", "AgentTools", "AgentTraceBuffer", "AgentTraceSink", "AnthropicBackend", "ChatBackend", "ChatHttpRetries", "ChatSettings", "GeminiBackend", "OllamaBackend", "OpenAIBackend", "Redactor", "ScriptedBackend", "ToolRegistry"]
+    "API.Agent": ["Agent", "AgentApprover", "AgentBudget", "AgentCancel", "AgentCancelableHandler", "AgentEvent", "AgentObserver", "AgentPrices", "AgentResult", "AgentSchema", "AgentScope", "AgentStep", "AgentTape", "AgentTool", "AgentToolHandler", "AgentToolResult", "AgentTools", "AgentTraceBuffer", "AgentTraceSink", "ToolRegistry"]
    }
   },
   "agent_json": {
-   "deps": ["gen_collect", "json", "regex", "llm_util", "net", "cipher", "misc", "agent"],
+   "deps": ["gen_collect", "json", "regex", "llm_util", "net", "cipher", "misc", "agent", "ai_api"],
    "bundles": {
     "API.AgentJson": ["AgentAsk"]
    }
@@ -30,6 +30,12 @@
    "deps": ["gen_collect"],
    "bundles": {
     "System.AI": ["AStar", "Bernoulli", "Beta", "Binomial", "BreadthFirst", "Categorical", "DepthFirst", "Dijkstra", "EnergyFunction", "Environment", "Exponential", "FitnessFunction", "GameState", "GeneticAlgorithm", "Graph", "HillClimbing", "Infer", "MarkovDecisionProcess", "Minimax", "MonteCarloTreeSearch", "Normal", "Poisson", "Posterior", "ProbBands", "ProbError", "ProbModel", "ProbOutcome", "ProbRandom", "ProbShare", "ProbSum", "ProbTable", "ProbTrace", "ProbValue", "QLearning", "Sarsa", "SearchResult", "SimulatedAnnealing", "StepResult", "Uniform", "UniformInt"]
+   }
+  },
+  "ai_api": {
+   "deps": ["net", "json", "cipher", "misc"],
+   "bundles": {
+    "API.AI": ["AiConversation", "AiEndpoint", "AiMessage", "AiModel", "AiReply", "AiRequest", "AiResult", "AiStatus", "AiToolCall", "AiToolSpec", "AnthropicModel", "GeminiModel", "OllamaModel", "OpenAIChatModel", "Redactor", "ScriptedModel"]
    }
   },
   "ai_hub": {
@@ -151,7 +157,7 @@
    }
   },
   "mcp_agent": {
-   "deps": ["net", "net_server", "json", "cipher", "misc", "mcp", "agent"],
+   "deps": ["net", "net_server", "json", "cipher", "misc", "mcp", "agent", "ai_api"],
    "bundles": {
     "API.MCP": ["McpAgentTools"]
    }

@@ -1993,6 +1993,7 @@ jobs:
           ../../../compiler/lib_src/ollama.obs \
           ../../../compiler/lib_src/anthropic.obs \
           ../../../compiler/lib_src/llm_util.obs \
+          ../../../compiler/lib_src/ai_api.obs \
           ../../../compiler/lib_src/agent.obs \
           ../../../compiler/lib_src/actor_agents.obs \
           ../../../compiler/lib_src/mcp.obs \

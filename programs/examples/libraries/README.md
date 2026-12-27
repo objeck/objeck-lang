@@ -49,7 +49,7 @@ Run them from this folder. The first lines of each file say how to compile and r
 | [`anthropic.obs`](anthropic.obs) | Ask a Claude model. | `anthropic,net,json,cipher,misc` | API key to send | [anthropic](../../../docs/libraries/anthropic.md) |
 | [`ollama.obs`](ollama.obs) | Ask a model running on your machine. | `ollama,net,json,cipher,misc` | an Ollama server | [ollama](../../../docs/libraries/ollama.md) |
 | [`llm_util.obs`](llm_util.obs) | Helpers around any model: budgets, retries, checked output. | `llm_util,json,regex,gen_collect` | nothing | [llm_util](../../../docs/libraries/llm_util.md) |
-| [`agent.obs`](agent.obs) | A model that calls your functions as tools. | `agent,json,net,cipher,misc` | nothing | [agent](../../../docs/libraries/agent.md) |
+| [`agent.obs`](agent.obs) | A model that calls your functions as tools. | `agent,ai_api,json,net,cipher,misc` | nothing | [agent](../../../docs/libraries/agent.md) |
 | [`mcp.obs`](mcp.obs) | Offer tools over the Model Context Protocol, and call them. | `gen_collect,json,net,net_server,cipher,misc,mcp` | nothing | [mcp](../../../docs/libraries/mcp.md) |
 | [`rag.obs`](rag.obs) | Answer questions from your own documents. | `rag,ml_vector,gen_collect` | nothing | [rag](../../../docs/libraries/rag.md) |
 | [`probabilistic.obs`](probabilistic.obs) | Sample from a probabilistic program. | `ai,gen_collect` | nothing | [probabilistic](../../../docs/libraries/probabilistic.md) |

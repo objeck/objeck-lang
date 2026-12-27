@@ -104,7 +104,7 @@ That is without a server. With one, the text prints as the model produces it.
 The [agent library](agent.md) runs the tool loop. Pick a model that supports tools.
 
 ```ruby
-use API.Agent, Data.JSON;
+use API.Agent, API.AI, Data.JSON;
 
 class ToolsOllama {
   function : Main(args : String[]) ~ Nil {
@@ -112,9 +112,9 @@ class ToolsOllama {
     registry := ToolRegistry->New();
     registry->Add(AgentTools->Calculator());
 
-    # pick a model that supports tools; SetHost names a server elsewhere
-    backend := OllamaBackend->New("qwen3:8b");
-    backend->SetHost("http://localhost:11434");
+    # pick a model that supports tools; SetEndpoint names a server elsewhere
+    backend := OllamaModel->New("qwen3:8b");
+    backend->SetEndpoint(AiEndpoint->New("http://localhost:11434"));
 
     agent := Agent->New(backend, registry);
     result := agent->Run("What is 17 * 23? Use the calculator.");
@@ -129,7 +129,7 @@ class ToolsOllama {
 ```
 
 ```text
-$ obc -src tools.obs -lib agent,json,net,cipher,misc
+$ obc -src tools.obs -lib agent,ai_api,json,net,cipher,misc
 $ obr tools.obe
 error: no response from the Ollama server at http://localhost:11434
 ```

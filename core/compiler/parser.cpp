@@ -10689,8 +10689,8 @@ PARSER_NO_INLINE Expression* Parser::ParsePromptLiteral(int depth)
 /****************************************************************************
  * Agent declarations (docs/design/AGENT_SYNTAX.md, section 3).
  *
- *   agent Helper(script : Vector<AgentReply>) {
- *     backend : ScriptedBackend->New(script);
+ *   agent Helper(script : Vector<AiReply>) {
+ *     backend : ScriptedModel->New(script);
  *     instructions : "Answer in one sentence.";
  *     tools : Tools, AgentTools->Calculator();
  *     budget { steps : 8; }
@@ -10699,7 +10699,7 @@ PARSER_NO_INLINE Expression* Parser::ParsePromptLiteral(int depth)
  * 'agent' is a word only as the first token of a declaration at class level, before a name and '(' or '{'.
  * The declaration becomes the class a person would write, parsed by this same parser as the '@tool' code is:
  *
- *   class Helper { function : Build(script : Vector<AgentReply>) ~ API.Agent.Agent { ... return agent$a; } }
+ *   class Helper { function : Build(script : Vector<AiReply>) ~ API.Agent.Agent { ... return agent$a; } }
  *
  * The user's own text (the parameter list, each expression) is not copied into that source. The written class
  * has a placeholder name where a piece belongs, and when the parser meets one it reads the piece with a second
@@ -11360,7 +11360,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
   NextToken();
 
   if(std::find(seen.begin(), seen.end(), std::wstring(L"backend")) == seen.end()) {
-    fail(name_line, name_pos, L"The agent '" + name + L"' has no backend: say which model it talks to, as in 'backend : AnthropicBackend->New(model, Nil);'");
+    fail(name_line, name_pos, L"The agent '" + name + L"' has no backend: say which model it talks to, as in 'backend : AnthropicModel->New(model, Nil);'");
   }
   if(!ok) {
     return nullptr;
@@ -11407,7 +11407,7 @@ Class* Parser::ParseAgent(const std::wstring& bundle_name, int depth)
       code.Add(placed + (item.key == L"cost" ? L" : Float := " : L" : Int := ") + value + L"; agent$g->" + AgentLimitSetter(item.key) + L"(agent$l" + n + L");");
     }
     else if(item.key == L"backend") {
-      code.Add(placed + L" : API.Agent.ChatBackend := " + value + L";");
+      code.Add(placed + L" : API.AI.AiModel := " + value + L";");
     }
     else if(item.key == L"instructions") {
       code.Add(placed + L" : System.String := " + value + L";");

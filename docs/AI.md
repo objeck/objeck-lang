@@ -1203,14 +1203,14 @@ two backends would describe neither.
 
 ## Agents (API.Agent)
 
-`API.Agent` is a provider-neutral tool-use loop. You give a chat model Objeck functions as tools; the library sends the conversation, runs the tool calls the model asks for, sends the results back, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,net,json,cipher,misc`.
+`API.Agent` is a provider-neutral tool-use loop. You give a chat model Objeck functions as tools; the library sends the conversation, runs the tool calls the model asks for, sends the results back, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,ai_api,net,json,cipher,misc`.
 
-The library talks to the providers itself, so it does not need the `anthropic`, `openai`, `gemini` or `ollama` libraries. Its classes have distinctive names (`AgentTool`, `AgentReply`, ...) because the compiler resolves another library's `Vector<Tool>` by its short name.
+The library talks to the providers itself, so it does not need the `anthropic`, `openai`, `gemini` or `ollama` libraries. Its classes have distinctive names (`AgentTool`, `AiReply`, ...) because the compiler resolves another library's `Vector<Tool>` by its short name.
 
-A tool is a name, a description the model reads, a JSON Schema for its arguments and a handler: a function `(JsonElement) ~ String` wrapped in a `Func2Ref`, or an object that implements `AgentToolHandler`. `ScriptedBackend` replays a list of replies, so a tool can be tried without a model:
+A tool is a name, a description the model reads, a JSON Schema for its arguments and a handler: a function `(JsonElement) ~ String` wrapped in a `Func2Ref`, or an object that implements `AgentToolHandler`. `ScriptedModel` replays a list of replies, so a tool can be tried without a model:
 
 ```ruby
-use API.Agent;
+use API.Agent, API.AI;
 use Collection;
 use Data.JSON;
 
@@ -1226,11 +1226,11 @@ class Weather {
     registry->Add(AgentTool->New("get_weather", "Get the weather for a city", schema, Func2Ref->New(Weather->Get(JsonElement) ~ String)<JsonElement, String>));
 
     # a scripted model: it asks for the tool, then answers
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("call_1", "get_weather", "{\"city\":\"Paris\"}"));
-    script->AddBack(AgentReply->Say("It is 18C and sunny in Paris."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("call_1", "get_weather", "{\"city\":\"Paris\"}"));
+    script->AddBack(AiReply->Say("It is 18C and sunny in Paris."));
 
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     result := agent->Run("What is the weather in Paris?");
     result->GetText()->PrintLine();
     result->ToString()->PrintLine();
@@ -1250,14 +1250,14 @@ To use a real model, swap the backend. Each looks for its key in the argument, t
 
 | Backend | Constructor | Key |
 |---|---|---|
-| `AnthropicBackend` | `New(model, key)` | `ANTHROPIC_API_KEY`, `anthropic_api_key.dat` |
-| `OpenAIBackend` | `New(model, key)` | `OPENAI_API_KEY`, `openai_api_key.dat` (Chat Completions; `SetBaseUrl` points it at a compatible server) |
-| `GeminiBackend` | `New(model, key)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY`, `gemini_api_key.dat` |
-| `OllamaBackend` | `New(model)` | none; `http://localhost:11434`, `SetHost` to change; the model must support tools |
-| `ScriptedBackend` | `New(script)` | none |
+| `AnthropicModel` | `New(model, key)` | `ANTHROPIC_API_KEY`, `anthropic_api_key.dat` |
+| `OpenAIChatModel` | `New(model, key)` | `OPENAI_API_KEY`, `openai_api_key.dat` (Chat Completions; `SetEndpoint(AiEndpoint->New(url))` points it at a compatible server) |
+| `GeminiModel` | `New(model, key)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY`, `gemini_api_key.dat` |
+| `OllamaModel` | `New(model)` | none; `http://localhost:11434`, `SetHost` to change; the model must support tools |
+| `ScriptedModel` | `New(script)` | none |
 
 ```ruby
-use API.Agent;
+use API.Agent, API.AI;
 
 class Live {
   function : Main(args : String[]) ~ Nil {
@@ -1266,11 +1266,11 @@ class Live {
     registry->Add(AgentTools->CurrentTime());
 
     # pick one; each looks for its key in the environment or a key file
-    backend : ChatBackend;
-    backend := AnthropicBackend->New("claude-sonnet-5-5", Nil);
-    # backend := OpenAIBackend->New("gpt-6.2-sol", Nil);
-    # backend := GeminiBackend->New("gemini-3.8-flash", Nil);
-    # backend := OllamaBackend->New("llama3.2");
+    backend : AiModel;
+    backend := AnthropicModel->New("claude-sonnet-5-5", Nil);
+    # backend := OpenAIChatModel->New("gpt-6.2-sol", Nil);
+    # backend := GeminiModel->New("gemini-3.8-flash", Nil);
+    # backend := OllamaModel->New("llama3.2");
 
     agent := Agent->New(backend, registry);
     agent->SetSystem("Use the tools for any arithmetic or date question.");
@@ -1323,13 +1323,13 @@ class Live {
 - **Budgets.** `AgentBudget` limits one `Run`; every limit is off (0) until set and the first one reached ends the run: `SetMaxSteps` (`budget_steps`), `SetMaxModelCalls` (`budget_model_calls`, retries count), `SetMaxToolCalls` (`budget_tool_calls`; the call over the limit is `skipped`), `SetMaxTokens` (`budget_tokens`), `SetMaxCost` with `SetPrice(in, out)` or `SetPrices(table, model)` (`budget_cost`; prices are currency per million tokens) and `SetMaxWallMs` (`deadline`, enforced everywhere the loop waits). Tokens and cost count only what the backend reports; a backend that reports none never trips them. A reply that crosses a token or cost limit and asks for tools ends the run before those tools run; a final answer is kept as `completed`.
 - **Stop reasons.** `result->GetStopReason()` is one of `completed`, `cancelled`, `deadline`, `budget_steps`, `budget_model_calls`, `budget_tool_calls`, `budget_tokens`, `budget_cost` or `error` (the backend failed after its retries, or the reply was cut off or filtered). `GetStatus()` returns the same word, so `IsCompleted()` is true only for `completed`. `GetModelCalls()`, `GetElapsedMs()`, `GetTotalTokens()` and `GetCost()` say what the run used.
 - **Tool modes.** `IN_THREAD` (the default) runs the handler on the loop's thread, so a limit or a cancel is seen only after it returns. `BOUNDED_THREAD` runs it on a worker and the loop stops waiting at the tool's limit (`SetTimeout`, else `SetToolTimeout`), the deadline or the cancel. Set the default with `agent->SetToolMode(mode)` and one tool's with `tool->SetMode(mode)`. An abandoned worker is a leak: a thread cannot be killed, so a handler that never returns keeps its thread until the process exits; a worker that returns is joined and leaves nothing behind. What the mode guarantees is that the run does not wait for it and that its late result never reaches the transcript. There is no separate process-isolated mode: `IN_THREAD` and `BOUNDED_THREAD` are the only two, and a fault that kills a thread outside any `try` still ends the whole process.
-- **A blocked model call.** A cancel is seen between model calls. To cut a call that is blocked inside the backend, `agent->SetBoundedModelCalls(true)` runs it on a worker and abandons it at the budget's per-call limit (`SetModelCallMs`), the deadline or a cancel. A backend that implements `AgentDeadlineAware` is told its time limit before each call and returns by itself; `ScriptedBackend` does (`SetDelayMs` makes a call slow), the four provider backends do not yet. With neither, a final answer that arrives after the cancel or the deadline is kept (`completed`), as it is for the token and cost limits; a late reply that asks for tools is not acted on.
+- **A blocked model call.** A cancel is seen between model calls. To cut a call that is blocked inside the backend, `agent->SetBoundedModelCalls(true)` runs it on a worker and abandons it at the budget's per-call limit (`SetModelCallMs`), the deadline or a cancel. Every model is told its time limit before each call (`AiModel->SetDeadlineMs`), and one that reads it returns by itself; `ScriptedModel` does (`SetDelayMs` makes a call slow), the four provider models do not yet. With neither, a final answer that arrives after the cancel or the deadline is kept (`completed`), as it is for the token and cost limits; a late reply that asks for tools is not acted on.
 - **Trace.** `agent->SetTrace(sink)` delivers one `AgentEvent` per step to an `AgentTraceSink` (an `AgentObserver` may implement it too). The events, in order: `run_start`, `budget_check` (only with a budget), `model_start`, `model_end`, `model_retry`, `tool_start`, `tool_end`, `halt` (a cancel, deadline or budget was noticed) and `run_end`; each has `seq` (from 1), `ms` and `step`. `AgentTraceBuffer` keeps them in memory (`GetEvents()`, `Kinds()`, `Count(kind)`, `First(kind)`), and `AgentEvent->ToString()` is one JSON object, so a custom sink can write its own file. Every event goes through the library's key redaction before delivery, like the transcript: registered keys and key-shaped tokens become `[REDACTED]`, and a tool's arguments are cut at 500 characters.
 
-A scripted model shows all three controls with no key and no network. Compile with `-lib agent,net,json,cipher,misc`:
+A scripted model shows all three controls with no key and no network. Compile with `-lib agent,ai_api,net,json,cipher,misc`:
 
 ```ruby
-use API.Agent;
+use API.Agent, API.AI;
 use Collection;
 use Data.JSON;
 use System.Concurrency;
@@ -1379,24 +1379,24 @@ class Control {
     return registry;
   }
 
-  function : Script(name : String, count : Int) ~ Vector<AgentReply> {
-    script := Vector->New()<AgentReply>;
+  function : Script(name : String, count : Int) ~ Vector<AiReply> {
+    script := Vector->New()<AiReply>;
     each(i : count) {
-      script->AddBack(AgentReply->Ask("call_{$i}", name, "{}"));
+      script->AddBack(AiReply->Ask("call_{$i}", name, "{}"));
     };
-    script->AddBack(AgentReply->Say("finished"));
+    script->AddBack(AiReply->Say("finished"));
     return script;
   }
 
   function : Main(args : String[]) ~ Nil {
     # 1. a budget: the third tool call is skipped and the run stops
-    agent := Agent->New(ScriptedBackend->New(Script("quick", 5)), Tools());
+    agent := Agent->New(ScriptedModel->New(Script("quick", 5)), Tools());
     agent->SetBudget(AgentBudget->New()->SetMaxToolCalls(2));
     result := agent->Run("go");
     "budget: {$result->GetStopReason()}"->PrintLine();
 
     # 2. a hung tool in BOUNDED_THREAD: the run waits 300 ms, not 3 s
-    agent2 := Agent->New(ScriptedBackend->New(Script("hang", 1)), Tools());
+    agent2 := Agent->New(ScriptedModel->New(Script("hang", 1)), Tools());
     trace := AgentTraceBuffer->New();
     agent2->SetTrace(trace);
     result2 := agent2->Run("go");
@@ -1405,7 +1405,7 @@ class Control {
 
     # 3. a cancel from another thread during a slow model call
     cancel := AgentCancel->New();
-    agent3 := Agent->New(ScriptedBackend->New(Script("quick", 1))->SetDelayMs(2000), Tools());
+    agent3 := Agent->New(ScriptedModel->New(Script("quick", 1))->SetDelayMs(2000), Tools());
     agent3->SetCancel(cancel);
     agent3->SetBoundedModelCalls(true);
     Stopper->New(cancel)->Execute(Nil);
@@ -1442,7 +1442,7 @@ replay whose sink does, end the replay as `replay_mismatch`, and `GetMismatch()`
 recording, `tool_end` comes only for a call that reached its tool.
 
 ```ruby
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection;
 
@@ -1453,11 +1453,11 @@ class Demo {
     registry->Add(AgentTool->New("roll", "Rolls a die", schema, Func2Ref->New(Demo->Roll(JsonElement) ~ String)<JsonElement, String>));
 
     # record: a real model would go here; a scripted one needs no key
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "roll", "{}"));
-    script->AddBack(AgentReply->Say("You rolled it."));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "roll", "{}"));
+    script->AddBack(AiReply->Say("You rolled it."));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     Show("recorded", agent->Run("Roll the die"));
     tape->Save("die.tape");
@@ -1468,7 +1468,7 @@ class Demo {
       "no recording, so nothing to replay"->PrintLine();
       return;
     };
-    agent := Agent->New(ScriptedBackend->New(Vector->New()<AgentReply>), registry);
+    agent := Agent->New(ScriptedModel->New(Vector->New()<AiReply>), registry);
     agent->SetTape(tape);
     Show("replayed", agent->Run("Roll the die"));
 
@@ -1501,7 +1501,7 @@ model call 1: message 1 differs; recorded {"role":"user","text":"Roll the die"},
 ```
 
 The die lands differently on each run of the program; the replay repeats whatever was recorded. Compile
-with `-lib agent,net,json,cipher,misc`.
+with `-lib agent,ai_api,net,json,cipher,misc`.
 
 What a tape covers, and what it does not:
 
@@ -1512,8 +1512,8 @@ What a tape covers, and what it does not:
   token budgets are counted again. A run that a scope refused while recording, for want of a
   limit or after a cancel, is on the tape too, and replays as refused.
 - The model and its settings are compared: the provider, the model's name, the address asked, the token
-  limit and the temperature, as the backend's `GetSettings()` gives them (the `ChatSettings` interface; a
-  backend of your own that does not implement it is known by its `GetName()` alone). A replay with another
+  limit and the temperature, as the model's `GetSettings()` gives them (a method of `AiModel`; a
+  model of your own that returns `Nil` from it is known by its `GetName()` alone). A replay with another
   model or setting stops with `replay_mismatch` and says both. `tape->SetCheckSettings(false)` turns the
   comparison off, for a tape that is replayed with a stand-in backend.
 - Keys and key-shaped text are taken out before they are recorded. Each is replaced with a mark of its
@@ -1621,14 +1621,14 @@ What a tape covers, and what it does not:
 
 ### Local models with Ollama
 
-`OllamaBackend` runs the same loop on a model served by [Ollama](https://ollama.com): no API key, and no data
+`OllamaModel` runs the same loop on a model served by [Ollama](https://ollama.com): no API key, and no data
 leaves the machine. **Requires a local Ollama server** with a model that supports tool calls
-(`ollama pull qwen3:8b`); it listens on `http://localhost:11434`, and `SetHost("http://host:11434")` points the
-backend at another machine. This program hands an `@tool` function to the model through `McpAgentTools`
-(`programs/examples/guides/agent_local.obs`, compiled with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,mcp_agent`):
+(`ollama pull qwen3:8b`); it listens on `http://localhost:11434`, and `SetEndpoint(AiEndpoint->New("http://host:11434"))`
+points the backend at another machine. This program hands an `@tool` function to the model through `McpAgentTools`
+(`programs/examples/guides/agent_local.obs`, compiled with `-lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent`):
 
 ```ruby
-use API.MCP, API.Agent, Collection;
+use API.MCP, API.Agent, API.AI, Collection;
 
 class LocalAgent {
   #~
@@ -1648,7 +1648,7 @@ class LocalAgent {
     registry := ToolRegistry->New();
     McpAgentTools->AddAll(registry, client);
 
-    agent := Agent->New(OllamaBackend->New("qwen3:8b"), registry);
+    agent := Agent->New(OllamaModel->New("qwen3:8b"), registry);
     agent->SetBudget(AgentBudget->New()->SetMaxSteps(6)->SetMaxWallMs(120000));
     result := agent->Run("What is 17 plus 25? Use the add tool.");
     "answer: {$(result->GetText())}"->PrintLine();
@@ -2073,7 +2073,7 @@ stopped
 
 The 5 sent before the failure is gone: the new incarnation answers 7, not 12.
 
-**Agents as actors.** `actor_agents` (`-lib gen_collect,concurrent,actor,actor_agents,agent,net,json,cipher,misc`) runs an `API.Agent` agent as an actor: `AgentActorFactory->New(builder, fail_on_error)` is the child factory and an `AgentBuilder` makes a fresh `Agent` for each start, so a restart begins a new conversation. A prompt is a `String` payload; a `Call` returns the `AgentResult`. With `fail_on_error` a run that does not complete is delivered and then fails the actor, so the supervisor restarts that agent and the others are untouched. An agent run is one blocking call: `Stop` waits for it and `Kill` cannot end it, so give agents a shutdown timeout that fits a model call and set a step limit and a tool timeout on the `Agent`. The library is blocked in the hosted playground (it links the model clients); `actor` is not.
+**Agents as actors.** `actor_agents` (`-lib gen_collect,concurrent,actor,actor_agents,agent,ai_api,net,json,cipher,misc`) runs an `API.Agent` agent as an actor: `AgentActorFactory->New(builder, fail_on_error)` is the child factory and an `AgentBuilder` makes a fresh `Agent` for each start, so a restart begins a new conversation. A prompt is a `String` payload; a `Call` returns the `AgentResult`. With `fail_on_error` a run that does not complete is delivered and then fails the actor, so the supervisor restarts that agent and the others are untouched. An agent run is one blocking call: `Stop` waits for it and `Kill` cannot end it, so give agents a shutdown timeout that fits a model call and set a step limit and a tool timeout on the `Agent`. The library is blocked in the hosted playground (it links the model clients); `actor` is not.
 
 **What is not guaranteed.**
 

@@ -1,5 +1,5 @@
 #~
-# compile: obc -src agent_scope_45.obs -lib agent,json,net,cipher,misc
+# compile: obc -src agent_scope_45.obs -lib agent,ai_api,json,net,cipher,misc
 # run:     obr agent_scope_45.obe
 #
 # AgentScope puts one set of limits, one cancel switch and one trace around
@@ -8,8 +8,8 @@
 # second question below gets only what the first one left, and a run with
 # nothing left is not started (the model is not called at all).
 #
-# The model is a ScriptedBackend (fixed replies, no key, no network). Swap in
-# AnthropicBackend, OpenAIBackend, GeminiBackend or OllamaBackend for a real one.
+# The model is a ScriptedModel (fixed replies, no key, no network). Swap in
+# AnthropicModel, OpenAIChatModel, GeminiModel or OllamaModel for a real one.
 #
 # output:
 #   scope: 2 steps allowed
@@ -20,7 +20,7 @@
 #   outside the block: no scope (true)
 ~#
 
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection;
 
@@ -28,15 +28,15 @@ class Demo {
 	@agent : static : Agent;
 
 	function : Main(args : String[]) ~ Nil {
-		script : Vector<AgentReply> := [
-			Counted(AgentReply->Ask("t1", "clock", "{}"), 10, 10),
-			Counted(AgentReply->Say("It is noon."), 5, 5),
-			AgentReply->Say("never asked")];
+		script : Vector<AiReply> := [
+			Counted(AiReply->Ask("t1", "clock", "{}"), 10, 10),
+			Counted(AiReply->Say("It is noon."), 5, 5),
+			AiReply->Say("never asked")];
 
 		registry := ToolRegistry->New();
 		schema := json {"type": "object", "properties": {}};
 		registry->Add(AgentTool->New("clock", "Tells the time", schema, Demo->Clock));
-		@agent := Agent->New(ScriptedBackend->New(script), registry);
+		@agent := Agent->New(ScriptedModel->New(script), registry);
 
 		scope := AgentScope->New()->SetMaxSteps(2)->SetTrace(true)->SetPrintTrace(true);
 		"scope: 2 steps allowed"->PrintLine();
@@ -51,8 +51,8 @@ class Demo {
 		};
 	}
 
-	function : Counted(reply : AgentReply, input : Int, output : Int) ~ AgentReply {
-		return AgentReply->New(reply->GetText(), reply->GetToolCalls(), reply->GetStopReason(), input, output);
+	function : Counted(reply : AiReply, input : Int, output : Int) ~ AiReply {
+		return AiReply->New(reply->GetText(), reply->GetToolCalls(), reply->GetStopReason(), input, output);
 	}
 
 	function : Clock(args : JsonElement) ~ String {

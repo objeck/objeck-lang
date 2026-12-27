@@ -147,7 +147,7 @@ For a supervised actor, set the same limit with `ChildSpec->SetMailbox(capacity,
 The `actor_agents` library puts an [agent](agent.md) behind an actor, so a team of agents gets supervision.
 
 ```ruby
-use System.Actor, API.Agent, Collection;
+use System.Actor, API.Agent, API.AI, Collection;
 
 # makes the agent an actor runs; a restart calls this again
 class Writer implements AgentBuilder {
@@ -156,8 +156,8 @@ class Writer implements AgentBuilder {
 
   method : public : Build() ~ Agent {
     # a stand-in model; use a real backend here
-    script : Vector<AgentReply> := [AgentReply->Say("Draft ready.")];
-    return Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    script : Vector<AiReply> := [AiReply->Say("Draft ready.")];
+    return Agent->New(ScriptedModel->New(script), ToolRegistry->New());
   }
 }
 
@@ -180,7 +180,7 @@ class Crew {
 ```
 
 ```text
-$ obc -src crew.obs -lib gen_collect,concurrent,actor,actor_agents,agent,net,json,cipher,misc
+$ obc -src crew.obs -lib gen_collect,concurrent,actor,actor_agents,agent,ai_api,net,json,cipher,misc
 $ obr crew.obe
 Draft ready.
 ```

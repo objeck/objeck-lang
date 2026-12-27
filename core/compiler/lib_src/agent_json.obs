@@ -2,7 +2,7 @@
 Copyright (c) 2026 Randy Hollines
 ~~#
 
-use Collection, Data.JSON, API.Agent, API.LlmUtil;
+use Collection, Data.JSON, API.Agent, API.AI, API.LlmUtil;
 
 #~
 Typed answers from an agent's model: the run-time half of `class Name : json`. Kept apart from agent and
@@ -18,7 +18,7 @@ schema problems of the last reply). A class declared `class Weather : json { ...
 The call goes to the agent's backend directly (the agent's system prompt is kept); it does not run the agent's
 tool loop and it is not counted by an AgentScope.
 
-Compile with -lib gen_collect,json,regex,llm_util,net,cipher,misc,agent,agent_json and `use API.AgentJson;`.
+Compile with -lib gen_collect,json,regex,llm_util,net,cipher,misc,agent,ai_api,agent_json and `use API.AgentJson;`.
 A complete program is programs/deploy/json_class_46.obs.
 ~#
 bundle API.AgentJson {
@@ -26,7 +26,7 @@ bundle API.AgentJson {
 	Asks an agent's model for a JSON value that matches a schema; the call behind the Ask function of a json class
 
 	```
-	agent := Agent->New(AnthropicBackend->New("claude-haiku-4-5", Nil), Nil);
+	agent := Agent->New(AnthropicModel->New("claude-haiku-4-5", Nil), Nil);
 	weather := Weather->Ask(agent, "Weather in Paris today?");
 	weather->GetCity()->PrintLine();
 	```
@@ -88,35 +88,32 @@ bundle API.AgentJson {
 
 	# one chat backend as the ChatFn a StructuredCall asks
 	class : private : AgentBackendChat implements ChatFn {
-		@backend : ChatBackend;
+		@backend : AiModel;
 		@error : String;
 
-		New(backend : ChatBackend) {
+		New(backend : AiModel) {
 			@backend := backend;
 		}
 
 		method : public : Complete(turns : Vector<PromptTurn>) ~ String {
 			@error := Nil;
-			conversation := AgentConversation->New();
+			conversation := AiConversation->New();
 			for(i := 0; i < turns->Size(); i += 1;) {
 				turn := turns->Get(i);
 				if(turn->GetRole()->Equals("system")) {
 					conversation->SetSystem(turn->GetText());
 				}
 				else if(turn->GetRole()->Equals("assistant")) {
-					conversation->AddAssistant(AgentReply->Say(turn->GetText()), @backend->GetName());
+					conversation->AddAssistant(AiReply->Say(turn->GetText()), @backend->GetName());
 				}
 				else {
 					conversation->AddUser(turn->GetText());
 				};
 			};
 
-			reply := @backend->Chat(conversation, Nil);
-			if(reply = Nil) {
-				@error := @backend->GetLastError();
-				if(@error = Nil) {
-					@error := "the backend returned no reply";
-				};
+			reply := @backend->Generate(AiRequest->New(conversation));
+			if(<>reply->IsOk()) {
+				@error := reply->GetError();
 				return Nil;
 			};
 			return reply->GetText();

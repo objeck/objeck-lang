@@ -368,7 +368,7 @@ The demos run offline unless the note says otherwise.
 
 | Program | What it does | `-lib` |
 |---|---|---|
-| [`agent_demo`](agent_demo.obs) | Give a model Objeck functions as tools; scripted fake model by default. | `agent,net,json,cipher,misc` |
+| [`agent_demo`](agent_demo.obs) | Give a model Objeck functions as tools; scripted fake model by default. | `agent,ai_api,net,json,cipher,misc` |
 | [`actor_supervision_demo`](actor_supervision_demo.obs) | Actors under a supervisor that restarts a failed one. | `gen_collect,concurrent,actor` |
 | [`mcp_server_demo`](mcp_server_demo.obs) | An MCP server (calculator, file reading) for Claude and other clients. | `gen_collect,json,net,net_server,cipher,misc,mcp` |
 | [`mcp_canvas`](mcp_canvas.obs) | Two agents paint one canvas over MCP; `--demo` needs no key, live mode needs API keys ([notes](mcp_canvas.md)). | `gen_collect,json,net,net_server,cipher,misc,mcp,anthropic,openai,sdl2` |

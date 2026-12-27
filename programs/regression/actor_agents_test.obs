@@ -1,12 +1,12 @@
-# EXTRA_LIBS: gen_collect,concurrent,actor,actor_agents,agent,net,json,cipher,misc
+# EXTRA_LIBS: gen_collect,concurrent,actor,actor_agents,agent,ai_api,net,json,cipher,misc
 #~
-Agents as actors (actor_agents): an API.Agent agent behind a ScriptedBackend, so no key and no
+Agents as actors (actor_agents): an API.Agent agent behind a ScriptedModel, so no key and no
 network are involved. A Call returns the AgentResult; a prompt sent by an actor is answered to it; the
 conversation carries over between prompts; with fail_on_error a run that does not complete fails
 the actor and its supervisor restarts it with a fresh agent (new conversation); in a team of two
 agents under one supervisor, one agent's failure leaves the other's conversation alone.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use System.Actor;
 use System.Concurrency;
 use Collection;
@@ -76,14 +76,14 @@ class CalcBuilder implements AgentBuilder {
 
   method : public : Build() ~ Agent {
     @builds->Add();
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "calculator", "{\"expression\":\"6*7\"}"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "calculator", "{\"expression\":\"6*7\"}"));
     each(i : @answers) {
-      script->AddBack(AgentReply->Say(@answers->Get(i)));
+      script->AddBack(AiReply->Say(@answers->Get(i)));
     };
     registry := ToolRegistry->New();
     registry->Add(AgentTools->Calculator());
-    return Agent->New(ScriptedBackend->New(script), registry);
+    return Agent->New(ScriptedModel->New(script), registry);
   }
 }
 
@@ -98,11 +98,11 @@ class FlakyBuilder implements AgentBuilder {
 
   method : public : Build() ~ Agent {
     n := @builds->Add();
-    script := Vector->New()<AgentReply>;
+    script := Vector->New()<AiReply>;
     if(n > 1) {
-      script->AddBack(AgentReply->Say("recovered, build {$n}"));
+      script->AddBack(AiReply->Say("recovered, build {$n}"));
     };
-    return Agent->New(ScriptedBackend->New(script), ToolRegistry->New());
+    return Agent->New(ScriptedModel->New(script), ToolRegistry->New());
   }
 }
 

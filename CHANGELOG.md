@@ -13,6 +13,87 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   program that uses them, replace `use System.NLP.Onnx;` with `use API.LocalModels;` and compile with
   `-lib @local_models` (or `@vision`); in an explicit `-lib` list for `rag_adapters`, replace `nlp_onnx` with
   `local_models,ai_hub`.
+- **Agents: the models an agent runs on moved to a new library, `ai_api` (`API.AI`), and were renamed.** A
+  program that uses `API.Agent` must add `use API.AI;` and `ai_api` to its `-lib` list (`-lib @ml` already
+  names it). Nothing old is kept beside the new names.
+
+  | Before (`API.Agent`, library `agent`) | Now (`API.AI`, library `ai_api`) |
+  |---|---|
+  | `ChatBackend` (interface) | `AiModel` (class to derive from) |
+  | `ChatSettings`, `ChatHttpRetries`, `AgentDeadlineAware` (interfaces) | methods of `AiModel`: `GetSettings`, `SetDeadlineMs`; the retries are on the reply |
+  | `OpenAIBackend` | `OpenAIChatModel` |
+  | `AnthropicBackend`, `GeminiBackend`, `OllamaBackend`, `ScriptedBackend` | `AnthropicModel`, `GeminiModel`, `OllamaModel`, `ScriptedModel` |
+  | `AgentReply`, `AgentToolCall` | `AiReply`, `AiToolCall` |
+  | `AgentConversation`, `AgentEntry` | `AiConversation`, `AiMessage` |
+  | `Redactor` | `Redactor` (moved, unchanged) |
+  | `backend->Chat(conversation, tools)` | `model->Generate(request)`, with `AiRequest->New(conversation)` and `AddTool`, or `AgentTool->Request(conversation, tools)`; `Generate(prompt)` for one question |
+  | `backend->BuildRequest(conversation, tools)` | `model->BuildBody(request)` |
+  | `SetBaseUrl(url)`, `SetCertificate(path)`, Ollama `SetHost(url)` | `SetEndpoint(AiEndpoint->New(url)->SetCertificate(path))` |
+  | `backend->GetLastError()` | `reply->GetError()` |
+  | `backend->GetHttpRetries()` | `reply->GetAttempts() - 1` |
+
+  `Agent`, `AgentTool`, `ToolRegistry`, `AgentResult`, `AgentBudget`, `AgentTape` and the rest of `API.Agent`
+  keep their names, as do `Agent->GetBackend()` and the `backend :` line of an `agent` declaration, whose
+  value must now be an `API.AI.AiModel`. What behaves differently:
+  - **A failed model call is a reply, never `Nil`.** `Generate` and `ParseBody` always return an `AiReply`:
+    `IsOk()` is false, `GetError()` says why (keys masked), `GetKind()` is `CONFIG`, `TRANSPORT`, `TIMEOUT`,
+    `HTTP`, `PROTOCOL`, `REFUSED` or `UNSUPPORTED`, with `GetHttpStatus()`, `GetAttempts()` and
+    `GetElapsedMs()`; its stop reason is `error`. The error is no longer kept on the model, so one model
+    used from two threads no longer mixes their errors up. Code that tested the reply against `Nil` must
+    test `IsOk()`.
+  - **A model of your own derives from `AiModel`** (`class Mine from AiModel`, with `Parent();` in its
+    constructor) and writes `GetName()`, `GetSettings()` (may return `Nil`) and a non-public
+    `Exchange(request : AiRequest) ~ AiReply`; it reports a failure with
+    `AiReply->Failed(AiStatus->Kind->TRANSPORT, message)` instead of returning `Nil`. If it does return
+    `Nil`, the caller gets a failed reply, "the model returned no reply". A class that says
+    `implements ChatBackend` no longer compiles.
+  - **`SetEndpoint` returns the model as an `AiModel`,** so in a chain a model's own setters
+    (`SetMaxTokens`, `SetTemperature`, `SetReasoningEffort`) come before it.
+  - **Every provider model accepts an `http://` address,** not only Ollama's. Over `http` no key is looked up
+    in the environment or a key file, none is required, and a key the program gives is sent only to this
+    machine (`localhost`, an address of `127.0.0.0/8` written in full, `::1`; a name that only starts with
+    `127.` is another machine); to another machine the call fails with kind `CONFIG` unless
+    `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`. An address that is neither `http` nor `https` is a `CONFIG`
+    failure. `OllamaModel` sends an endpoint's key as a bearer token; `OLLAMA_API_KEY` is read only for
+    `https://ollama.com`.
+  - **The retries of a 429 or a 503 are the endpoint's** (`AiEndpoint->SetRetries`, 3 unless set, 10 at most),
+    not a fixed three. As before, a billing refusal is not retried, and any other status, a 500 among them,
+    is the answer at once. `GetAttempts()` counts those requests; a redirect the HTTP client follows inside
+    one is not counted.
+  - **An answer the provider withheld is not a success.** Anthropic's `refusal` stop reason, OpenAI's
+    `content_filter` finish reason or refusal message and a Gemini candidate stopped for safety give a reply
+    whose `IsOk()` is false and whose kind is `REFUSED`; its stop reason is still `filtered` and the text
+    that came with it can still be read. `AgentAsk` no longer takes such text as the answer. An agent ends
+    the run as it did: status `error`, "the reply was blocked by the provider's content filter", the text
+    kept, and no retry.
+  - **A time limit of the transport is `TIMEOUT`,** not `TRANSPORT`: the connect or a read that waits past
+    `AiEndpoint->SetTimeoutMs`. The message says which and how long.
+  - **A key the server quotes back is taken out of a good answer too,** not only out of an error: the
+    reply's text, its tool calls' arguments and the provider's own form of it. A key of one to three
+    characters is taken out only where it stands as a word of its own. The text and the arguments are
+    struck again once they are put together, so a key sent in two text blocks or parts does not come back
+    whole.
+  - **A credential given with `AiEndpoint->AddHeader` is a key.** A header whose name holds `key`, `token`,
+    `secret`, `auth`, `password`, `credential` or `session`, or is `Cookie`, is registered for redaction,
+    taken out of answers, and sent over `http` only to this machine unless
+    `OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1`. It is left out of a model's settings; every other extra header
+    is in them with its value, so a recording made through one deployment header does not replay through
+    another. Over `https` such a header stands for the provider's key when there is none (a gateway that
+    takes its own credential no longer fails with "no API key"), and a header named as one the model would
+    send (`Authorization`, `x-api-key`, `x-goog-api-key`) is sent in its place.
+  - **A header whose name says it is a credential does not follow a redirect to another origin,** in
+    `HttpClient` and `HttpsClient` and so in every library on them: besides `Authorization`,
+    `Proxy-Authorization`, `Cookie`, `x-api-key`, `x-goog-api-key` and `api-key`, any name that holds `key`,
+    `token`, `secret`, `auth`, `password`, `credential` or `session` (`X-Auth-Token`, `X-Session-Token`) is
+    dropped. A program that relied on such a header reaching the other host must ask that host itself.
+  - **A secret in an endpoint's address is not shown or recorded.** The user and password before the host
+    and the value of a query parameter named for a secret (`token`, `api_key`, `signature` and the like)
+    are written `[redacted]` in a model's settings, in a tape and in an error, and are taken out of what the
+    server answers. A tape recorded before this with such an address still replays.
+  - **A Gemini `function_call` part (snake case) is a tool call,** as `functionCall` is; it was dropped and
+    the text beside it returned as a whole answer. A part with both spellings is a `PROTOCOL` failure.
+  - **Every model is told the agent's time limit** (`SetDeadlineMs`) before a call, not only one that
+    implemented `AgentDeadlineAware`; the provider models still do not act on it.
 - **OpenAI, removed:** `Assistant`, `Thread`, `Contents`, `Message`, `Run`, `Chat.Conversation`, `Image->Variation`, `Models->O3`, `O3_MINI` and `O4_MINI`, and the DALL-E-only `Size` values.
 - **OpenAI, changed:** new default Realtime voice and image model; `File->LoadOrCreate` no longer ends the program; `File->Retrieve`, `Translate` and `Speak` return `Nil` on HTTP errors; requests are retried twice by default.
 - **Gemini, removed:** `API.Google.Gemini.Tuning`, `Model->BuildContentResponse`, and the 1.5, 2.0 and `GEMINI_PRO*` model constants.

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 #~
 A child scope is limited by what its parent was inside when the child was entered, not by what the parent
 is inside later (API.Agent), against a scripted fake model (no key, no network).
@@ -15,7 +15,7 @@ The worker is held at a gate until B is inside C, so the order is forced. The ol
 complete (two model calls) and leave C's counters alone; a child of B that is entered while B is inside
 C must still be stopped by C.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.Concurrency;
 
@@ -46,9 +46,9 @@ class AgentScopeReenteredParentTest {
   @b : static : AgentScope;
   @c : static : AgentScope;
   @worker : static : Lingerer;
-  @backend : static : ScriptedBackend;
+  @backend : static : ScriptedModel;
   @agent : static : Agent;
-  @backend3 : static : ScriptedBackend;
+  @backend3 : static : ScriptedModel;
   @entered : static : Bool;
   @go : static : Bool;
   @finished : static : Bool;
@@ -98,10 +98,10 @@ class AgentScopeReenteredParentTest {
   function : NewAgent() ~ Agent {
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("note", "a test tool", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{}}"), NoteHandler->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "note", "{}"));
-    script->AddBack(AgentReply->Say("done"));
-    @backend := ScriptedBackend->New(script);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "note", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    @backend := ScriptedModel->New(script);
     return Agent->New(@backend, registry);
   }
 
@@ -129,9 +129,9 @@ class AgentScopeReenteredParentTest {
 
   # a child of B entered now, while B is inside C
   function : Third() ~ Nil {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("never"));
-    @backend3 := ScriptedBackend->New(script);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("never"));
+    @backend3 := ScriptedModel->New(script);
     @third := Agent->New(@backend3, ToolRegistry->New())->Run("third");
   }
 
@@ -148,9 +148,9 @@ class AgentScopeReenteredParentTest {
 
   # C's body: its one step is used, then B is entered inside it
   function : InsideC() ~ Nil {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say("C's step"));
-    @spent := Agent->New(ScriptedBackend->New(script), ToolRegistry->New())->Run("use C");
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say("C's step"));
+    @spent := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("use C");
     AgentScope->Run(@b, SecondEntry() ~ Nil);
   }
 

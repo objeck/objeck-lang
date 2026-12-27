@@ -1,4 +1,4 @@
-# EXTRA_LIBS: agent,net,json,cipher,misc
+# EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 # TIMEOUT: 90
 #~
 What a tape of API.Agent may not do. A key is recorded as a mark of that key, so a prompt with
@@ -10,7 +10,7 @@ never through a link; it is loaded only when it is whole, of a size and depth wi
 no member given twice, and not through a link. The model and its settings are compared, and two
 tapes do not share what one of them could not mask. No key and no network.
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Filesystem, System.Concurrency;
 
@@ -48,37 +48,45 @@ class Nested implements AgentToolHandler {
 
 # a model that says which it is
 # says it sent each request again more times than there is room to add up
-class Boastful implements ChatBackend, ChatHttpRetries {
+class Boastful from AiModel {
   @asked : Int;
 
   New() {
+    Parent();
     @asked := 0;
   }
 
   method : public : GetName() ~ String { return "boastful"; }
-  method : public : GetLastError() ~ String { return Nil; }
-  method : public : GetHttpRetries() ~ Int { return 9223372036854775807; }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+  method : public : GetSettings() ~ String {
+    return Nil;
+  }
+
+  method : Exchange(request : AiRequest) ~ AiReply {
     @asked += 1;
     if(@asked = 1) {
-      calls := Vector->New()<AgentToolCall>;
-      calls->AddBack(AgentToolCall->New("c1", "missing", JsonElement->New(JsonElement->JsonType->OBJECT)));
-      return AgentReply->New("", calls, "tool_calls", 1, 1);
+      calls := Vector->New()<AiToolCall>;
+      calls->AddBack(AiToolCall->New("c1", "missing", JsonElement->New(JsonElement->JsonType->OBJECT)));
+      reply := AiReply->New("", calls, "tool_calls", 1, 1);
+      reply->SetTransport(200, 9223372036854775807);
+      return reply;
     };
-    return AgentReply->Say("done");
+    reply := AiReply->Say("done");
+    reply->SetTransport(200, 9223372036854775807);
+    return reply;
   }
 }
 
-class Model implements ChatBackend, ChatSettings {
-  @script : ScriptedBackend;
+class Model from AiModel {
+  @script : ScriptedModel;
   @model : String;
   @temperature : String;
 
   New(model : String, temperature : String) {
-    replies := Vector->New()<AgentReply>;
-    replies->AddBack(AgentReply->Say("done"));
-    @script := ScriptedBackend->New(replies);
+    Parent();
+    replies := Vector->New()<AiReply>;
+    replies->AddBack(AiReply->Say("done"));
+    @script := ScriptedModel->New(replies);
     @model := model;
     @temperature := temperature;
   }
@@ -87,12 +95,8 @@ class Model implements ChatBackend, ChatSettings {
     return "model";
   }
 
-  method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
-    return @script->Chat(conversation, tools);
-  }
-
-  method : public : GetLastError() ~ String {
-    return @script->GetLastError();
+  method : Exchange(request : AiRequest) ~ AiReply {
+    return @script->Generate(request);
   }
 
   method : public : GetSettings() ~ String {
@@ -167,14 +171,14 @@ class TapeSafety {
     };
   }
 
-  function : Silent() ~ ScriptedBackend {
-    return ScriptedBackend->New(Vector->New()<AgentReply>);
+  function : Silent() ~ ScriptedModel {
+    return ScriptedModel->New(Vector->New()<AiReply>);
   }
 
-  function : Saying(text : String) ~ ScriptedBackend {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Say(text));
-    return ScriptedBackend->New(script);
+  function : Saying(text : String) ~ ScriptedModel {
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Say(text));
+    return ScriptedModel->New(script);
   }
 
   # one run recorded with one prompt and replayed with another
@@ -410,10 +414,10 @@ class TapeSafety {
           description := place->Equals("description") ? put : "A tool";
           schema := place->Equals("schema") ? "{\"const\":\"{$put}\"}" : "{}";
           registry->Add(AgentTool->New(name, description, JsonParser->TextToElement(schema), Echo->New()));
-          script := Vector->New()<AgentReply>;
-          script->AddBack(AgentReply->Ask("c1", name, "{}"));
-          script->AddBack(AgentReply->Say("done"));
-          agent := Agent->New(pass = 0 ? ScriptedBackend->New(script) : Silent(), registry);
+          script := Vector->New()<AiReply>;
+          script->AddBack(AiReply->Ask("c1", name, "{}"));
+          script->AddBack(AiReply->Say("done"));
+          agent := Agent->New(pass = 0 ? ScriptedModel->New(script) : Silent(), registry);
           agent->SetSystem(place->Equals("system") ? put : "Be brief.");
           if(pass = 1) {
             tape->Rewind();
@@ -439,20 +443,20 @@ class TapeSafety {
 
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("long", "A tool", JsonParser->TextToElement("{}"), Long->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "long", "{}"));
-    script->AddBack(AgentReply->Say("done"));
-    transcript := Agent->New(ScriptedBackend->New(script), registry)->Run("go")->ToString();
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "long", "{}"));
+    script->AddBack(AiReply->Say("done"));
+    transcript := Agent->New(ScriptedModel->New(script), registry)->Run("go")->ToString();
     Check("a key that a transcript would cut in two is taken out whole", transcript->Has("long") & <>transcript->Has("examplecre"));
 
     # what a trace sink is handed: a call's id, its tool's name and its arguments
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("tool_{$secret}", "A tool", JsonParser->TextToElement("{}"), Echo->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("id-{$secret}", "tool_{$secret}", "{\"k\":\"{$secret}\"}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("id-{$secret}", "tool_{$secret}", "{\"k\":\"{$secret}\"}"));
+    script->AddBack(AiReply->Say("done"));
     buffer := AgentTraceBuffer->New();
-    traced := Agent->New(ScriptedBackend->New(script), registry);
+    traced := Agent->New(ScriptedModel->New(script), registry);
     traced->SetTrace(buffer);
     traced->Run("go");
     events := buffer->GetEvents();
@@ -465,7 +469,7 @@ class TapeSafety {
       };
     };
     Check("a trace's events hold no key, in a call's id, tool or arguments", seen->Has("tool_start") & <>seen->Has(secret));
-    call := AgentToolCall->New("id", "tool_{$secret}", JsonParser->TextToElement("{\"k\":\"{$secret}\"}"));
+    call := AiToolCall->New("id", "tool_{$secret}", JsonParser->TextToElement("{\"k\":\"{$secret}\"}"));
     Check("nor does a call written out", call->ToString()->Has("tool_") & <>call->ToString()->Has(secret));
 
     Check("why a file is not loaded names no key", <>(AgentTape->LoadProblem("no-such-{$secret}.tape") ?? "none")->Has(secret)
@@ -484,10 +488,10 @@ class TapeSafety {
     tape->Keep("deeper", "{\"s\":{$inner}}");
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool for {$text}", JsonParser->TextToElement("{\"const\":{$inner},\"enum\":[\"{$text}\"]}"), Echo->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "t", holder));
-    script->AddBack(AgentReply->Say("it was {$text}"));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "t", holder));
+    script->AddBack(AiReply->Say("it was {$text}"));
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetSystem("System {$text}");
     agent->SetTape(tape);
     agent->Run("prompt {$text}\nand {$holder}");
@@ -768,11 +772,11 @@ class TapeSafety {
     "-- a tape with a member given twice is not read"->PrintLine();
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("t", "A tool", JsonParser->TextToElement("{}"), Echo->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "t", "{\"a\":{\"b\":1}}"));
-    script->AddBack(AgentReply->Say("approved"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "t", "{\"a\":{\"b\":1}}"));
+    script->AddBack(AiReply->Say("approved"));
     tape := AgentTape->New();
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    agent := Agent->New(ScriptedModel->New(script), registry);
     agent->SetTape(tape);
     agent->Run("go");
     text := tape->ToString();
@@ -954,10 +958,10 @@ class TapeSafety {
 
   # what the file tool gives for a path
   function : Reading(registry : ToolRegistry, path : String) ~ AgentToolResult {
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "read_file", "{\"path\":\"{$path}\"}"));
-    script->AddBack(AgentReply->Say("done"));
-    agent := Agent->New(ScriptedBackend->New(script), registry);
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "read_file", "{\"path\":\"{$path}\"}"));
+    script->AddBack(AiReply->Say("done"));
+    agent := Agent->New(ScriptedModel->New(script), registry);
     return agent->Run("go")->GetSteps()->Get(0)->GetResults()->Get(0);
   }
 
@@ -987,7 +991,7 @@ class TapeSafety {
   }
 
   # one run recorded with one model and replayed with another
-  function : Modelled(recorded : Model, replayed : ChatBackend, check : Bool, why : String) ~ String {
+  function : Modelled(recorded : Model, replayed : AiModel, check : Bool, why : String) ~ String {
     tape := AgentTape->New();
     live := Agent->New(recorded, ToolRegistry->New());
     live->SetTape(tape);
@@ -1022,10 +1026,10 @@ class TapeSafety {
     Check("a key in a setting is not recorded or said", stop->Equals("replay_mismatch") & <>why->Has("examplecredential") & why->Has("[REDACTED"));
     Check("and such a tape replays", Modelled(Model->New("m-examplecredential", "0.5"), Model->New("m-examplecredential", "0.5"), true, Nil)->Equals("completed"));
 
-    anthropic := AnthropicBackend->New("claude-sonnet-5-5", "examplecredential")->SetMaxTokens(512)->SetTemperature(0.25)->GetSettings();
-    openai := OpenAIBackend->New("gpt-5", "examplecredential")->GetSettings();
-    gemini := GeminiBackend->New("gemini-2.5-flash", "examplecredential")->GetSettings();
-    ollama := OllamaBackend->New("llama3.2")->GetSettings();
+    anthropic := AnthropicModel->New("claude-sonnet-5-5", "examplecredential")->SetMaxTokens(512)->SetTemperature(0.25)->GetSettings();
+    openai := OpenAIChatModel->New("gpt-5", "examplecredential")->GetSettings();
+    gemini := GeminiModel->New("gemini-2.5-flash", "examplecredential")->GetSettings();
+    ollama := OllamaModel->New("llama3.2")->GetSettings();
     "    {$anthropic}\n    {$openai}\n    {$gemini}\n    {$ollama}"->PrintLine();
     Check("each backend says its provider, its model and what is set", anthropic->Has("\"provider\":\"anthropic\"") & anthropic->Has("\"model\":\"claude-sonnet-5-5\"")
       & anthropic->Has("\"max_tokens\":512") & anthropic->Has("\"temperature\":0.25") & openai->Has("\"model\":\"gpt-5\"") & <>openai->Has("temperature")
@@ -1037,11 +1041,11 @@ class TapeSafety {
   # the reasoning effort is a setting too. Nothing listens on port 1: a run fails there, and a
   # failed call is recorded and replayed like any other, so this needs no server
   #
-  function : Effort(model : String, effort : String) ~ OpenAIBackend {
-    return OpenAIBackend->New(model, "examplecredential")->SetBaseUrl("https://127.0.0.1:1/v1")->SetReasoningEffort(effort);
+  function : Effort(model : String, effort : String) ~ AiModel {
+    return OpenAIChatModel->New(model, "examplecredential")->SetReasoningEffort(effort)->SetEndpoint(AiEndpoint->New("https://127.0.0.1:1/v1"));
   }
 
-  function : Recorded(backend : ChatBackend) ~ String {
+  function : Recorded(backend : AiModel) ~ String {
     tape := AgentTape->New();
     live := Agent->New(backend, ToolRegistry->New());
     live->SetTape(tape);
@@ -1050,7 +1054,7 @@ class TapeSafety {
   }
 
   # what a replay says differs, "" when it agrees, "unread" when the tape does not load
-  function : Differs(text : String, backend : ChatBackend) ~ String {
+  function : Differs(text : String, backend : AiModel) ~ String {
     tape := AgentTape->Parse(text);
     if(tape = Nil) {
       return "unread";
@@ -1138,18 +1142,14 @@ class TapeSafety {
       each(s : spelled) {
         body := bodies[b]->ReplaceAll("@", spelled[s]);
         errors := Vector->New()<String>;
-        anthropic := AnthropicBackend->New("claude-sonnet-5-5", "k");
-        anthropic->ParseBody(body);
-        errors->AddBack(anthropic->GetLastError());
-        openai := OpenAIBackend->New("gpt-5", "k");
-        openai->ParseBody(body);
-        errors->AddBack(openai->GetLastError());
-        gemini := GeminiBackend->New("gemini-2.5-flash", "k");
-        gemini->ParseBody(body);
-        errors->AddBack(gemini->GetLastError());
-        ollama := OllamaBackend->New("llama3.2");
-        ollama->ParseBody(body);
-        errors->AddBack(ollama->GetLastError());
+        anthropic := AnthropicModel->New("claude-sonnet-5-5", "k");
+        errors->AddBack(anthropic->ParseBody(body)->GetError());
+        openai := OpenAIChatModel->New("gpt-5", "k");
+        errors->AddBack(openai->ParseBody(body)->GetError());
+        gemini := GeminiModel->New("gemini-2.5-flash", "k");
+        errors->AddBack(gemini->ParseBody(body)->GetError());
+        ollama := OllamaModel->New("llama3.2");
+        errors->AddBack(ollama->ParseBody(body)->GetError());
         each(e : errors) {
           error := errors->Get(e);
           tried += 1;
@@ -1166,9 +1166,9 @@ class TapeSafety {
       };
     };
     Check("of {$tried} bodies read by the four backends, {$said} gave an error and none of them a key", leaked = 0 & said > 40);
-    gemini := GeminiBackend->New("gemini-2.5-flash", "k");
-    gemini->ParseBody("{\"promptFeedback\":{\"blockReason\":\"{$secret}\"}}");
-    Check("a block reason is said with the key taken out", gemini->GetLastError() <> Nil & gemini->GetLastError()->Has("blocked") & <>gemini->GetLastError()->Has(secret));
+    gemini := GeminiModel->New("gemini-2.5-flash", "k");
+    blocked := gemini->ParseBody("{\"promptFeedback\":{\"blockReason\":\"{$secret}\"}}")->GetError();
+    Check("a block reason is said with the key taken out", blocked <> Nil & blocked->Has("blocked") & <>blocked->Has(secret));
   }
 
   #
@@ -1183,11 +1183,11 @@ class TapeSafety {
     # while a tool of one agent runs, another agent records such a run on its own tape
     registry := ToolRegistry->New();
     registry->Add(AgentTool->New("nested", "Runs another agent", JsonParser->TextToElement("{}"), Nested->New()));
-    script := Vector->New()<AgentReply>;
-    script->AddBack(AgentReply->Ask("c1", "nested", "{}"));
-    script->AddBack(AgentReply->Say("done"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(AiReply->Ask("c1", "nested", "{}"));
+    script->AddBack(AiReply->Say("done"));
     tape := AgentTape->New();
-    live := Agent->New(ScriptedBackend->New(script), registry);
+    live := Agent->New(ScriptedModel->New(script), registry);
     live->SetTape(tape);
     first := live->Run("go");
     tape->Rewind();

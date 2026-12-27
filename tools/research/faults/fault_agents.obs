@@ -10,12 +10,12 @@ reproducible whatever the thread interleaving. Output is one line per finished u
 
   fault    none | tool_exception | tool_fault | tool_timeout | tool_huge | tool_hang | cancel_coop |
            cancel_uncoop | thread_fault | thread_exit | stdin
-  backend  scripted, or the base URL of fake_llm.py (OllamaBackend over plain HTTP)
+  backend  scripted, or the base URL of fake_llm.py (OllamaModel over plain HTTP)
   tool_limit_ms  Agent->SetToolTimeout (0 = none): the library's only timeout mitigation
 
-EXTRA_LIBS: agent,net,json,cipher,misc
+EXTRA_LIBS: agent,ai_api,net,json,cipher,misc
 ~#
-use API.Agent;
+use API.Agent, API.AI;
 use Collection;
 use Data.JSON;
 use System.Concurrency;
@@ -220,12 +220,12 @@ class WorkHandler implements AgentToolHandler {
 }
 
 # Wraps a backend: once the flag is set the next model call is refused (cooperative cancellation)
-class CancellableBackend implements ChatBackend {
-	@inner : ChatBackend;
+class CancellableBackend from AiModel {
+	@inner : AiModel;
 	@flag : CancelFlag;
-	@last_error : String;
 
-	New(inner : ChatBackend, flag : CancelFlag) {
+	New(inner : AiModel, flag : CancelFlag) {
+		Parent();
 		@inner := inner;
 		@flag := flag;
 	}
@@ -234,20 +234,15 @@ class CancellableBackend implements ChatBackend {
 		return @inner->GetName();
 	}
 
-	method : public : GetLastError() ~ String {
-		if(@last_error <> Nil) {
-			return @last_error;
-		};
-		return @inner->GetLastError();
+	method : public : GetSettings() ~ String {
+		return @inner->GetSettings();
 	}
 
-	method : public : Chat(conversation : AgentConversation, tools : Vector<AgentTool>) ~ AgentReply {
+	method : Exchange(request : AiRequest) ~ AiReply {
 		if(@flag->IsSet()) {
-			@last_error := "cancelled before the model call";
-			return Nil;
+			return AiReply->Failed(AiStatus->Kind->CONFIG, "cancelled before the model call");
 		};
-		@last_error := Nil;
-		return @inner->Chat(conversation, tools);
+		return @inner->Generate(request);
 	}
 }
 
@@ -293,16 +288,16 @@ class FaultWorker from Thread {
 			@board->Start(@id, r);
 			flag := CancelFlag->New();
 			handler->Begin(r, flag);
-			inner : ChatBackend;
+			inner : AiModel;
 			if(@backend_url->Equals("scripted")) {
-				script := Vector->New()<AgentReply>;
-				script->AddBack(AgentReply->Ask("c1", "work", "{\"n\":{$(Faults->CallArg(@id, r, 0))}}"));
-				script->AddBack(AgentReply->Ask("c2", "work", "{\"n\":{$(Faults->CallArg(@id, r, 1))}}"));
-				script->AddBack(AgentReply->Say(Faults->Answer(@id, r)));
-				inner := ScriptedBackend->New(script);
+				script := Vector->New()<AiReply>;
+				script->AddBack(AiReply->Ask("c1", "work", "{\"n\":{$(Faults->CallArg(@id, r, 0))}}"));
+				script->AddBack(AiReply->Ask("c2", "work", "{\"n\":{$(Faults->CallArg(@id, r, 1))}}"));
+				script->AddBack(AiReply->Say(Faults->Answer(@id, r)));
+				inner := ScriptedModel->New(script);
 			}
 			else {
-				inner := OllamaBackend->New("fake")->SetHost(@backend_url);
+				inner := OllamaModel->New("fake")->SetEndpoint(AiEndpoint->New(@backend_url));
 			};
 
 			agent := Agent->New(CancellableBackend->New(inner, flag), registry);
@@ -486,10 +481,10 @@ class FaultAgents {
 				empty += 1;
 			}
 			else {
-				script := Vector->New()<AgentReply>;
-				script->AddBack(AgentReply->Ask("c1", "work", "{\"n\":3}"));
-				script->AddBack(AgentReply->Say("done"));
-				agent := Agent->New(ScriptedBackend->New(script), registry);
+				script := Vector->New()<AiReply>;
+				script->AddBack(AiReply->Ask("c1", "work", "{\"n\":3}"));
+				script->AddBack(AiReply->Say("done"));
+				agent := Agent->New(ScriptedModel->New(script), registry);
 				handler->Begin(served, CancelFlag->New());
 				agent->Run(line);
 				served += 1;

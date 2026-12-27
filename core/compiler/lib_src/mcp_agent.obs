@@ -2,7 +2,7 @@
 Copyright (c) 2026 Randy Hollines
 ~~#
 
-use Collection, Data.JSON, System.Concurrency, API.Agent;
+use Collection, Data.JSON, System.Concurrency, API.Agent, API.AI;
 
 #~
 Hands MCP tools to an API.Agent agent. Kept apart from mcp and agent so that neither links the other.
@@ -14,7 +14,7 @@ reached through an McpClient are registered with FromClient and AddAll: the sche
 the effect hints (readOnlyHint, destructiveHint) come from tools/list, and the agent's approval rules read
 them (AgentTool->NeedsApproval, Agent->SetApproveUnlessReadOnly).
 
-Compile with -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,mcp_agent.
+Compile with -lib gen_collect,json,net,net_server,cipher,misc,mcp,agent,ai_api,mcp_agent.
 ~#
 bundle API.MCP {
 	#~

@@ -1,10 +1,10 @@
-# EXTRA_LIBS: mcp,agent,mcp_agent,llm_util,regex,net,net_server,cipher,misc
+# EXTRA_LIBS: mcp,agent,ai_api,mcp_agent,llm_util,regex,net,net_server,cipher,misc
 #~
 The names in the class an 'agent' becomes are classes, whatever the agent's own parameters are called: here they have
 the names of the classes the compiler writes there, and of the agent itself. The arithmetic tool and the step limit
 show that the agent built is the one declared.
 ~#
-use API.MCP, API.Agent, API.LlmUtil, Data.JSON, Collection;
+use API.MCP, API.Agent, API.AI, API.LlmUtil, Data.JSON, Collection;
 
 class Wrapper {
 	New() {
@@ -35,10 +35,10 @@ class Arithmetic {
 	}
 }
 
-agent Helper(script : Vector<AgentReply>, Runtime : Wrapper, Error : Wrapper, String : Wrapper, Agent : Wrapper, ToolRegistry : Wrapper,
+agent Helper(script : Vector<AiReply>, Runtime : Wrapper, Error : Wrapper, String : Wrapper, Agent : Wrapper, ToolRegistry : Wrapper,
              AgentBudget : Wrapper, McpService : Wrapper, McpAgentTools : Wrapper, McpClient : Wrapper, Helper : Wrapper,
              backend : Int, tools : Int, budget : Int, trace : Int, instructions : Int) {
-	backend : ScriptedBackend->New(script);
+	backend : ScriptedModel->New(script);
 	instructions : prompt "Add."->ToString();
 	tools : Arithmetic;
 	budget { steps : backend + tools + budget + trace + instructions; }
@@ -47,8 +47,8 @@ agent Helper(script : Vector<AgentReply>, Runtime : Wrapper, Error : Wrapper, St
 
 class AgentShadowedNamesTest {
 	function : Main(args : String[]) ~ Nil {
-		script := Vector->New()<AgentReply>;
-		script->AddBack(AgentReply->Say("five"));
+		script := Vector->New()<AiReply>;
+		script->AddBack(AiReply->Say("five"));
 		w := Wrapper->New();
 		Helper := w;
 		helper := Helper->Is() ? AgentShadowedNamesTest->Make(script, w) : Nil;
@@ -62,7 +62,7 @@ class AgentShadowedNamesTest {
 		};
 	}
 
-	function : Make(script : Vector<AgentReply>, w : Wrapper) ~ Agent {
+	function : Make(script : Vector<AiReply>, w : Wrapper) ~ Agent {
 		return Helper->Build(script, w, w, w, w, w, w, w, w, w, w, 1, 1, 1, 1, 1);
 	}
 }

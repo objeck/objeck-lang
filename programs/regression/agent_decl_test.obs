@@ -1,4 +1,4 @@
-# EXTRA_LIBS: mcp,agent,mcp_agent,llm_util,regex,net,net_server,cipher,misc
+# EXTRA_LIBS: mcp,agent,ai_api,mcp_agent,llm_util,regex,net,net_server,cipher,misc
 #~
 Agent declarations (docs/design/AGENT_SYNTAX.md, section 3): 'agent Name(...) { backend : ...; ... }'
 against a scripted model, so no key and no network. Every check compares against what the
@@ -9,11 +9,11 @@ Build is a new agent, that a scope still limits a declared agent, and that 'agen
 'tools' and the other words stay ordinary names.
 ~#
 
-use API.MCP, API.Agent, API.LlmUtil, Data.JSON, Collection;
+use API.MCP, API.Agent, API.AI, API.LlmUtil, Data.JSON, Collection;
 
 # declared before the classes it names: the order of declarations in a file does not matter
-agent Helper(script : Vector<AgentReply>, role : String) {
-  backend : ScriptedBackend->New(script);
+agent Helper(script : Vector<AiReply>, role : String) {
+  backend : ScriptedModel->New(script);
   instructions : "You are {$role}. Answer in one sentence.";
   tools : Arithmetic, AgentTools->CurrentTime(), Files;
   deny : "delete_file";
@@ -22,21 +22,21 @@ agent Helper(script : Vector<AgentReply>, role : String) {
 }
 
 # the model is a parameter, so the test can ask it which tools it was offered
-agent Offered(model : ScriptedBackend) {
+agent Offered(model : ScriptedModel) {
   backend : model;
   tools : Files, AgentTools->CurrentTime(), Arithmetic;
   deny : "delete_file";
 }
 
 agent Plain {
-  backend : ScriptedBackend->New(Nil)->Add(AgentReply->Say("plain answer"));
+  backend : ScriptedModel->New(Nil)->Add(AiReply->Say("plain answer"));
 }
 
 agent OneLine { backend : AgentDeclTest->Echo("one"); instructions : "terse"; budget { steps : 1; } }
 
 # every limit; values are expressions and may use the parameters
-agent Limited(script : Vector<AgentReply>, steps : Int, spend : Float) {
-  backend : ScriptedBackend->New(script);
+agent Limited(script : Vector<AiReply>, steps : Int, spend : Float) {
+  backend : ScriptedModel->New(script);
   tools : Arithmetic;
   budget {
     steps : steps;
@@ -50,7 +50,7 @@ agent Limited(script : Vector<AgentReply>, steps : Int, spend : Float) {
 }
 
 # the settings in another order, lists of several entries, a comment and a value over several lines
-agent Picky(script : Vector<AgentReply>, extra : AgentTool, remote : McpClient) {
+agent Picky(script : Vector<AiReply>, extra : AgentTool, remote : McpClient) {
   trace : AgentDeclTest->Note("trace", AgentTraceBuffer->New())->As(AgentTraceBuffer);
   allow : AgentDeclTest->Name("allow", "add"), "echo",
           "shout";            # the last entry of the list
@@ -62,8 +62,8 @@ agent Picky(script : Vector<AgentReply>, extra : AgentTool, remote : McpClient) 
 }
 
 # a prompt literal as the instructions, with a parameter in a hole, and a lambda in a setting
-agent Briefed(script : Vector<AgentReply>, audience : String, limit : Int) {
-  backend : ScriptedBackend->New(script);
+agent Briefed(script : Vector<AiReply>, audience : String, limit : Int) {
+  backend : ScriptedModel->New(script);
   instructions : prompt "Write for {audience} in at most {limit : Int} words."->ToString();
   budget { steps : AgentDeclTest->Apply(\(Int) ~ Int : (n) => n * 2, limit); }
 }
@@ -161,21 +161,21 @@ class AgentDeclTest {
     return text;
   }
 
-  function : Backend(what : String, script : Vector<AgentReply>) ~ ChatBackend {
+  function : Backend(what : String, script : Vector<AiReply>) ~ AiModel {
     @order += what + ";";
-    return ScriptedBackend->New(script);
+    return ScriptedModel->New(script);
   }
 
-  function : Echo(text : String) ~ ChatBackend {
-    return ScriptedBackend->New(Nil)->Add(AgentReply->Say(text));
+  function : Echo(text : String) ~ AiModel {
+    return ScriptedModel->New(Nil)->Add(AiReply->Say(text));
   }
 
   function : Apply(f : (Int) ~ Int, value : Int) ~ Int {
     return f(value);
   }
 
-  function : Script(replies : AgentReply[]) ~ Vector<AgentReply> {
-    script := Vector->New()<AgentReply>;
+  function : Script(replies : AiReply[]) ~ Vector<AiReply> {
+    script := Vector->New()<AiReply>;
     each(reply in replies) {
       script->AddBack(reply);
     };
@@ -211,8 +211,8 @@ class AgentDeclTest {
 
   function : TestHelper() ~ Nil {
     "-- a declared agent"->PrintLine();
-    script := Script([AgentReply->Ask("1", "add", "{\"a\":17,\"b\":25}"), AgentReply->Ask("2", "delete_file", "{\"path\":\"old.txt\"}"),
-                      AgentReply->Ask("3", "multiply", "{\"a\":6,\"b\":7}"), AgentReply->Say("The sum is 42.")]);
+    script := Script([AiReply->Ask("1", "add", "{\"a\":17,\"b\":25}"), AiReply->Ask("2", "delete_file", "{\"path\":\"old.txt\"}"),
+                      AiReply->Ask("3", "multiply", "{\"a\":6,\"b\":7}"), AiReply->Say("The sum is 42.")]);
     helper := Helper->Build(script, "a clerk");
     Check("Build returns an Agent", helper->TypeOf(Agent));
 
@@ -233,11 +233,11 @@ class AgentDeclTest {
     Check("the trace has the run", trace <> Nil & trace->Count("run_start") = 1 & trace->Count("run_end") = 1 & trace->Count("tool_start") = 2);
 
     # the entries in the order written, the tools of a class in the order of the class; a denied tool is not offered
-    model := ScriptedBackend->New(Script([AgentReply->Say("ok")]));
+    model := ScriptedModel->New(Script([AiReply->Say("ok")]));
     Offered->Build(model)->Run("which tools?");
     Same("the tools the model is offered, in order", model->GetOfferedTools(), "current_time,add,multiply");
 
-    second := Helper->Build(Script([AgentReply->Say("other")]), "a judge");
+    second := Helper->Build(Script([AiReply->Say("other")]), "a judge");
     Check("each Build is a new agent", second <> helper & second->GetConversation()->Size() = 0 & helper->GetConversation()->Size() > 0);
     Same("with its own instructions", second->GetConversation()->GetSystem(), "You are a judge. Answer in one sentence.");
     Check("and its own trace", second->GetTrace() <> helper->GetTrace());
@@ -254,13 +254,13 @@ class AgentDeclTest {
 
   function : TestLimits() ~ Nil {
     "-- the budget"->PrintLine();
-    limited := Limited->Build(Script([AgentReply->Say("unused")]), 3, 0.25);
+    limited := Limited->Build(Script([AiReply->Say("unused")]), 3, 0.25);
     budget := limited->GetBudget();
     Check("every limit is set from its expression", budget->GetMaxSteps() = 3 & budget->GetMaxTokens() = 1000 & budget->GetMaxToolCalls() = 4 &
           budget->GetMaxModelCalls() = 12 & budget->GetMaxWallMs() = 60000 & budget->GetModelCallMs() = 5000 & budget->GetMaxCost() = 0.25);
 
     # one step allowed, and the model asks for a tool: the run is stopped by the budget, not by the answer
-    script := Script([AgentReply->Ask("1", "add", "{\"a\":1,\"b\":2}"), AgentReply->Ask("2", "add", "{\"a\":3,\"b\":4}"), AgentReply->Say("never")]);
+    script := Script([AiReply->Ask("1", "add", "{\"a\":1,\"b\":2}"), AiReply->Ask("2", "add", "{\"a\":3,\"b\":4}"), AiReply->Say("never")]);
     stopped := Limited->Build(script, 1, 0.0)->Run("keep adding");
     Same("a run over its step limit is halted", stopped->GetStopReason(), "budget_steps");
     Same("after the one step it was allowed", Results(stopped), "add=ok:3;");
@@ -277,9 +277,9 @@ class AgentDeclTest {
     extra := AgentTool->New("noon", "Tells the time", schema, Func2Ref->New(AgentDeclTest->Noon(JsonElement) ~ String)<JsonElement, String>);
 
     @order := "";
-    script := Script([AgentReply->Ask("1", "echo", "{\"text\":\"hi\"}"), AgentReply->Ask("2", "shout", "{\"text\":\"hi\"}"),
-                      AgentReply->Ask("3", "add", "{\"a\":2,\"b\":3}"), AgentReply->Ask("4", "multiply", "{\"a\":2,\"b\":3}"),
-                      AgentReply->Ask("5", "noon", "{}"), AgentReply->Say("done")]);
+    script := Script([AiReply->Ask("1", "echo", "{\"text\":\"hi\"}"), AiReply->Ask("2", "shout", "{\"text\":\"hi\"}"),
+                      AiReply->Ask("3", "add", "{\"a\":2,\"b\":3}"), AiReply->Ask("4", "multiply", "{\"a\":2,\"b\":3}"),
+                      AiReply->Ask("5", "noon", "{}"), AiReply->Say("done")]);
     picky := Picky->Build(script, extra, remote);
     Same("the settings are evaluated in the order they are written, once", @order, "trace;allow;instructions;backend;");
 
@@ -289,8 +289,8 @@ class AgentDeclTest {
     Same("the instructions from a value over two lines", picky->GetConversation()->GetSystem(), "Use the tools.");
 
     @order := "";
-    Picky->Build(Script([AgentReply->Say("x")]), extra, remote);
-    Picky->Build(Script([AgentReply->Say("y")]), extra, remote);
+    Picky->Build(Script([AiReply->Say("x")]), extra, remote);
+    Picky->Build(Script([AiReply->Say("y")]), extra, remote);
     Same("each Build evaluates them again", @order, "trace;allow;instructions;backend;trace;allow;instructions;backend;");
   }
 
@@ -300,14 +300,14 @@ class AgentDeclTest {
 
   function : TestPrompt() ~ Nil {
     "-- a prompt literal and a lambda in a declaration"->PrintLine();
-    briefed := Briefed->Build(Script([AgentReply->Say("ok")]), "new readers", 40);
+    briefed := Briefed->Build(Script([AiReply->Say("ok")]), "new readers", 40);
     Same("a hole filled from a parameter", briefed->GetConversation()->GetSystem(), "Write for <audience>new readers</audience> in at most 40 words.");
     Check("a lambda in a limit", briefed->GetBudget()->GetMaxSteps() = 80);
   }
 
   function : TestScope() ~ Nil {
     "-- a scope around a declared agent"->PrintLine();
-    script := Script([AgentReply->Ask("1", "add", "{\"a\":1,\"b\":1}"), AgentReply->Say("two"), AgentReply->Say("unused")]);
+    script := Script([AiReply->Ask("1", "add", "{\"a\":1,\"b\":1}"), AiReply->Say("two"), AiReply->Say("unused")]);
     # the agent's own budget allows 8 steps; the scope allows 2 for everything in it
     @scoped := Limited->Build(script, 8, 0.0);
     @scoped_stops := "";

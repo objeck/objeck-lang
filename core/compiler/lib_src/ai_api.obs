@@ -1,0 +1,4564 @@
+#~~
+Copyright (c) 2026 Randy Hollines
+~~#
+
+use Web.HTTP, Collection, Data.JSON, System.Concurrency, System.IO.Filesystem;
+
+#~
+One provider-neutral way to call a chat model. AiModel is the base class every model sits behind:
+AnthropicModel, OpenAIChatModel, GeminiModel and OllamaModel translate to each provider's wire format,
+and ScriptedModel is a fake for tests. A call takes an AiRequest (an AiConversation and the tools the
+model may call, each an AiToolSpec) and returns an AiReply. Generate never returns Nil and nothing is
+kept as a "last error": a reply that failed says so itself (IsOk, GetError), with the kind of failure
+(AiStatus->Kind), the HTTP status when there was one and how many requests were sent. AiEndpoint
+holds where a model's requests go: the address (http or https), the key, the certificate, extra
+headers, the timeout and the retries, per model and not for the process. Redactor takes API keys out
+of text. The models speak to the providers directly, so this library needs no provider client library.
+API.Agent builds its tool-use loop on it. Compile with -lib ai_api,net,json,cipher,misc.
+~#
+bundle API.AI {
+	#~
+	How a call ended. Every call of this library returns one (AiReply for a model call, AiResult for a
+	call that gives another value), so an error is read from what the call returned and two threads
+	never read each other's.
+	~#
+	class AiStatus {
+		@error : String;
+		@kind : AiStatus->Kind;
+		@http_status : Int;
+		@attempts : Int;
+
+		#~
+		What kind of failure a status reports. NONE: the call worked. CONFIG: the program's own setup (no
+		key, an address that is not http or https, a key that must not be sent, a script that ran out).
+		TRANSPORT: no answer came back. TIMEOUT: the call ran out of time. HTTP: the server answered with
+		a status that is not a success. PROTOCOL: an answer came that is not what the provider's API
+		promises. REFUSED: the provider declined the request. UNSUPPORTED: the request asks for something
+		this provider cannot do.
+		~#
+		enum Kind {
+			NONE,
+			CONFIG,
+			TRANSPORT,
+			TIMEOUT,
+			HTTP,
+			PROTOCOL,
+			REFUSED,
+			UNSUPPORTED
+		}
+
+		#~
+		Constructor, for a call that worked
+		~#
+		New() {
+			@kind := AiStatus->Kind->NONE;
+		}
+
+		#~
+		Says whether the call worked
+		@return true when there is no error
+		~#
+		method : public : IsOk() ~ Bool {
+			return @error = Nil;
+		}
+
+		#~
+		Gets why the call failed
+		@return the message, with API keys removed, or Nil when the call worked
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Gets the kind of failure
+		@return the kind, NONE when the call worked
+		~#
+		method : public : GetKind() ~ AiStatus->Kind {
+			return @kind;
+		}
+
+		#~
+		Gets the kind of failure as text, for a log or a message
+		@return NONE, CONFIG, TRANSPORT, TIMEOUT, HTTP, PROTOCOL, REFUSED or UNSUPPORTED
+		~#
+		method : public : GetKindName() ~ String {
+			select(@kind) {
+				label AiStatus->Kind->CONFIG {
+					return "CONFIG";
+				}
+
+				label AiStatus->Kind->TRANSPORT {
+					return "TRANSPORT";
+				}
+
+				label AiStatus->Kind->TIMEOUT {
+					return "TIMEOUT";
+				}
+
+				label AiStatus->Kind->HTTP {
+					return "HTTP";
+				}
+
+				label AiStatus->Kind->PROTOCOL {
+					return "PROTOCOL";
+				}
+
+				label AiStatus->Kind->REFUSED {
+					return "REFUSED";
+				}
+
+				label AiStatus->Kind->UNSUPPORTED {
+					return "UNSUPPORTED";
+				}
+			};
+			return "NONE";
+		}
+
+		#~
+		Gets the HTTP status of the last answer the server gave
+		@return the status, 0 when no request was sent or no answer came
+		~#
+		method : public : GetHttpStatus() ~ Int {
+			return @http_status;
+		}
+
+		#~
+		Gets how many requests the call sent: the first and each retry after a 429 or a 503. A redirect
+		the HTTP client follows inside one of them is not counted.
+		@return the count, 0 when nothing was sent
+		~#
+		method : public : GetAttempts() ~ Int {
+			return @attempts;
+		}
+
+		#~
+		Marks the call as failed. A model written outside this library uses AiReply->Failed instead.
+		@param kind the kind of failure; NONE is recorded as PROTOCOL
+		@param error why, which is kept with API keys removed; Nil is recorded as "the call failed"
+		~#
+		method : public : SetFailure(kind : AiStatus->Kind, error : String) ~ Nil {
+			@kind := kind = AiStatus->Kind->NONE ? AiStatus->Kind->PROTOCOL : kind;
+			@error := Redactor->Scrub(error ?? "the call failed");
+		}
+
+		#~
+		Records what the transport saw
+		@param http_status the status of the last answer, 0 for none
+		@param attempts the requests sent
+		~#
+		method : public : SetTransport(http_status : Int, attempts : Int) ~ Nil {
+			@http_status := http_status < 0 ? 0 : http_status;
+			@attempts := attempts < 0 ? 0 : attempts;
+		}
+	}
+
+	#~
+	The value of a call that gives something other than a model's reply, with how the call ended
+	~#
+	class AiResult<T> from AiStatus {
+		@value : T;
+
+		#~
+		Constructor, for a call that worked
+		@param value the value
+		~#
+		New(value : T) {
+			Parent();
+			@value := value;
+		}
+
+		#~
+		Constructor, for a call that failed
+		@param kind the kind of failure
+		@param error why
+		~#
+		New(kind : AiStatus->Kind, error : String) {
+			Parent();
+			SetFailure(kind, error);
+		}
+
+		#~
+		Gets the value
+		@return the value, Nil when the call failed
+		~#
+		method : public : Get() ~ T {
+			return @value;
+		}
+	}
+
+	#~
+	A tool call the model made
+	~#
+	class AiToolCall {
+		@id : String;
+		@name : String;
+		@arguments : JsonElement;
+
+		#~
+		Constructor
+		@param id the call's id, which the result must carry back
+		@param name name of the tool
+		@param arguments the arguments as a JSON object, or Nil when the model sent text that was not JSON
+		~#
+		New(id : String, name : String, arguments : JsonElement) {
+			@id := id;
+			@name := name;
+			@arguments := arguments;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetArguments(arguments : JsonElement) ~ Nil {
+			@arguments := arguments;
+		}
+
+		#~
+		Gets the call id
+		@return id
+		~#
+		method : public : GetId() ~ String {
+			return @id;
+		}
+
+		#~
+		Gets the tool name
+		@return name
+		~#
+		method : public : GetName() ~ String {
+			return @name;
+		}
+
+		#~
+		Gets the arguments
+		@return a JSON object, or Nil when the model's arguments were not JSON
+		~#
+		method : public : GetArguments() ~ JsonElement {
+			return @arguments;
+		}
+
+		#~
+		Gets one argument as text
+		@param name argument name
+		@return the value as text, or Nil when it is missing
+		~#
+		method : public : GetArgument(name : String) ~ String {
+			return AiJs->Text(@arguments, name);
+		}
+
+		#~
+		Describes the call, for a log
+		@return name(arguments), with API keys removed
+		~#
+		method : public : ToString() ~ String {
+			text := String->New();
+			text->Append(@name);
+			text->Append('(');
+			if(@arguments <> Nil) {
+				text->Append(@arguments->ToString());
+			};
+			text->Append(')');
+			return Redactor->Scrub(text);
+		}
+	}
+
+	#~
+	What a model sent back: text, tool calls, and why it stopped; or, for a call that failed, why
+	(IsOk, GetError, GetKind and the rest of AiStatus). An answer the provider withheld (a refusal, a
+	content filter) is a failure of kind REFUSED whose stop reason is "filtered"; what text came with it
+	can still be read.
+	~#
+	class AiReply from AiStatus {
+		@text : String;
+		@calls : Vector<AiToolCall>;
+		@stop : String;
+		@input_tokens : Int;
+		@output_tokens : Int;
+		@raw : JsonElement;
+		@elapsed_ms : Int;
+
+		#~
+		Constructor
+		@param text the reply text, "" for none
+		@param calls tool calls, or Nil for none
+		@param stop why it stopped: end, tool_calls, length, filtered or other. A filtered reply is not a success: IsOk() is false and its kind is REFUSED
+		@param input_tokens tokens read, 0 when unknown; a count below 0 is unknown
+		@param output_tokens tokens written, 0 when unknown; a count below 0 is unknown
+		~#
+		New(text : String, calls : Vector<AiToolCall>, stop : String, input_tokens : Int, output_tokens : Int) {
+			Parent();
+			@text := text;
+			@text := @text ?? "";
+			@calls := calls;
+			@calls := @calls ?? Vector->New()<AiToolCall>;
+			@stop := stop;
+			@input_tokens := TokenCount(input_tokens);
+			@output_tokens := TokenCount(output_tokens);
+			if(@stop <> Nil & @stop->Equals("filtered")) {
+				SetFailure(AiStatus->Kind->REFUSED, "the reply was blocked by the provider's content filter");
+			};
+		}
+
+		# a count as it is charged: below 0 it would take from what was spent, and one past a million million,
+		# which no model writes, would do the same when a sum wraps
+		function : private : TokenCount(count : Int) ~ Int {
+			if(count < 0) {
+				return 0;
+			};
+			return count < 1000000000000 ? count : 1000000000000;
+		}
+
+		#~
+		The reply of a call that failed: no text, no tool calls and the stop reason "error"
+		@param kind the kind of failure
+		@param error why, which is kept with API keys removed
+		@return reply
+		~#
+		function : Failed(kind : AiStatus->Kind, error : String) ~ AiReply {
+			reply := AiReply->New("", Nil, "error", 0, 0);
+			reply->SetFailure(kind, error);
+			return reply;
+		}
+
+		#~
+		A reply that is plain text
+		@param text the answer
+		@return reply
+		~#
+		function : Say(text : String) ~ AiReply {
+			return AiReply->New(text, Nil, "end", 0, 0);
+		}
+
+		#~
+		A reply that asks for one tool call
+		@param id call id
+		@param name tool name
+		@param arguments arguments as JSON text
+		@return reply
+		~#
+		function : Ask(id : String, name : String, arguments : String) ~ AiReply {
+			calls := Vector->New()<AiToolCall>;
+			calls->AddBack(AiToolCall->New(id, name, AiJs->Arguments(arguments)));
+			return AiReply->New("", calls, "tool_calls", 0, 0);
+		}
+
+		#~
+		A reply that asks for several tool calls at once
+		@param calls the calls
+		@return reply
+		~#
+		function : AskAll(calls : Vector<AiToolCall>) ~ AiReply {
+			return AiReply->New("", calls, "tool_calls", 0, 0);
+		}
+
+		#~
+		Gets the text
+		@return text, "" when the reply has none
+		~#
+		method : public : GetText() ~ String {
+			return @text;
+		}
+
+		#~
+		Gets the tool calls
+		@return calls, empty for a plain answer
+		~#
+		method : public : GetToolCalls() ~ Vector<AiToolCall> {
+			return @calls;
+		}
+
+		#~
+		Says whether the model asked for tools
+		@return true when there is at least one call
+		~#
+		method : public : HasToolCalls() ~ Bool {
+			return @calls->Size() > 0;
+		}
+
+		#~
+		Gets the stop reason, in one vocabulary for every provider
+		@return end, tool_calls, length, filtered or other; error for a call that failed. A filtered reply is a REFUSED failure too
+		~#
+		method : public : GetStopReason() ~ String {
+			return @stop;
+		}
+
+		#~
+		Gets the tokens read
+		@return count, 0 when unknown
+		~#
+		method : public : GetInputTokens() ~ Int {
+			return @input_tokens;
+		}
+
+		#~
+		Gets the tokens written
+		@return count, 0 when unknown
+		~#
+		method : public : GetOutputTokens() ~ Int {
+			return @output_tokens;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Strike(secrets : Vector<String>) ~ Nil {
+			each(i : secrets) {
+				secret := secrets->Get(i);
+				@text := Web.HTTP.WebCommon->Without(@text, secret);
+				each(j : @calls) {
+					call := @calls->Get(j);
+					arguments := call->GetArguments();
+					if(arguments <> Nil) {
+						written := arguments->ToString();
+						struck := Web.HTTP.WebCommon->Without(written, secret);
+						if(<>struck->Equals(written)) {
+							call->SetArguments(JsonParser->TextToElement(struck));
+						};
+					};
+				};
+			};
+		}
+
+		#~
+		The provider's own form of the reply, kept so a backend can send it back exactly (Gemini needs
+		its thought signatures returned)
+		@param raw provider payload
+		~#
+		method : public : SetRaw(raw : JsonElement) ~ Nil {
+			@raw := raw;
+		}
+
+		#~
+		Gets the provider's own form of the reply
+		@return payload, or Nil
+		~#
+		method : public : GetRaw() ~ JsonElement {
+			return @raw;
+		}
+
+		#~
+		Gets how long the call took, as AiModel->Generate measured it
+		@return whole milliseconds, 0 for a reply that did not come from Generate
+		~#
+		method : public : GetElapsedMs() ~ Int {
+			return @elapsed_ms;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetElapsedMs(elapsed_ms : Int) ~ Nil {
+			@elapsed_ms := elapsed_ms < 0 ? 0 : elapsed_ms;
+		}
+	}
+
+	#~
+	One item of a conversation: what the user said, what the model said (with its tool calls), or what a tool returned
+	~#
+	class AiMessage {
+		@role : String;
+		@text : String;
+		@calls : Vector<AiToolCall>;
+		@raw : JsonElement;
+		@provider : String;
+		@call_id : String;
+		@tool_name : String;
+		@is_error : Bool;
+
+		#~
+		Constructor
+		@param role user, assistant or tool
+		@param text the text, or a tool's result
+		~#
+		New(role : String, text : String) {
+			@role := role;
+			@text := text;
+			@text := @text ?? "";
+			@calls := Vector->New()<AiToolCall>;
+		}
+
+		#~
+		Gets the role
+		@return user, assistant or tool
+		~#
+		method : public : GetRole() ~ String {
+			return @role;
+		}
+
+		#~
+		Gets the text
+		@return text, or a tool's result
+		~#
+		method : public : GetText() ~ String {
+			return @text;
+		}
+
+		#~
+		Gets the tool calls of an assistant entry
+		@return calls, empty for other roles
+		~#
+		method : public : GetToolCalls() ~ Vector<AiToolCall> {
+			return @calls;
+		}
+
+		#~
+		Gets the provider's own form of an assistant entry
+		@return payload, or Nil
+		~#
+		method : public : GetRaw() ~ JsonElement {
+			return @raw;
+		}
+
+		#~
+		Gets the provider that made the raw payload
+		@return provider name, or Nil
+		~#
+		method : public : GetProvider() ~ String {
+			return @provider;
+		}
+
+		#~
+		Gets the id of the call a tool entry answers
+		@return call id
+		~#
+		method : public : GetCallId() ~ String {
+			return @call_id;
+		}
+
+		#~
+		Gets the name of the tool a tool entry answers
+		@return tool name
+		~#
+		method : public : GetToolName() ~ String {
+			return @tool_name;
+		}
+
+		#~
+		Says whether a tool entry reports a failure
+		@return true for an error result
+		~#
+		method : public : IsError() ~ Bool {
+			return @is_error;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetAssistant(reply : AiReply, provider : String) ~ Nil {
+			@calls := reply->GetToolCalls();
+			@raw := reply->GetRaw();
+			@provider := provider;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : SetResult(call_id : String, tool_name : String, is_error : Bool) ~ Nil {
+			@call_id := call_id;
+			@tool_name := tool_name;
+			@is_error := is_error;
+		}
+	}
+
+	#~
+	The conversation a backend turns into a request: an optional system prompt and the entries so far
+	~#
+	class AiConversation {
+		@system : String;
+		@entries : Vector<AiMessage>;
+
+		#~
+		Constructor
+		~#
+		New() {
+			@entries := Vector->New()<AiMessage>;
+		}
+
+		#~
+		Sets the system prompt
+		@param system prompt, or Nil for none
+		~#
+		method : public : SetSystem(system : String) ~ Nil {
+			@system := system;
+		}
+
+		#~
+		Gets the system prompt
+		@return prompt, or Nil
+		~#
+		method : public : GetSystem() ~ String {
+			return @system;
+		}
+
+		#~
+		Adds a user message
+		@param text the message
+		~#
+		method : public : AddUser(text : String) ~ Nil {
+			@entries->AddBack(AiMessage->New("user", text));
+		}
+
+		#~
+		Adds the model's reply, with its tool calls
+		@param reply the reply
+		@param provider the backend that made it
+		~#
+		method : public : AddAssistant(reply : AiReply, provider : String) ~ Nil {
+			entry := AiMessage->New("assistant", reply->GetText());
+			entry->SetAssistant(reply, provider);
+			@entries->AddBack(entry);
+		}
+
+		#~
+		Adds the result of one tool call
+		@param call_id id of the call it answers
+		@param tool_name name of the tool
+		@param content the result, or the error text
+		@param is_error true when the call failed
+		~#
+		method : public : AddToolResult(call_id : String, tool_name : String, content : String, is_error : Bool) ~ Nil {
+			entry := AiMessage->New("tool", content);
+			entry->SetResult(call_id, tool_name, is_error);
+			@entries->AddBack(entry);
+		}
+
+		#~
+		Gets the entries
+		@return entries, oldest first
+		~#
+		method : public : GetEntries() ~ Vector<AiMessage> {
+			return @entries;
+		}
+
+		#~
+		Gets the number of entries
+		@return count
+		~#
+		method : public : Size() ~ Int {
+			return @entries->Size();
+		}
+
+		#~
+		Forgets every entry; the system prompt stays
+		~#
+		method : public : Clear() ~ Nil {
+			@entries := Vector->New()<AiMessage>;
+		}
+	}
+
+	#~
+	What a model is told about a function it may call: its name, a description the model reads and a
+	JSON Schema for the arguments. API.Agent's AgentTool derives from it and adds the handler.
+	~#
+	class AiToolSpec {
+		@name : String;
+		@description : String;
+		@schema : JsonElement;
+
+		#~
+		Constructor
+		@param name tool name, letters, digits, underscores and hyphens (the providers require this)
+		@param description what the tool does and when to use it
+		@param schema JSON Schema of the arguments, an object schema; Nil means no arguments
+		~#
+		New(name : String, description : String, schema : JsonElement) {
+			@name := name;
+			@description := description;
+			@schema := schema;
+			@schema := @schema ?? AiJs->Arguments("{\"type\":\"object\",\"properties\":{}}");
+		}
+
+		#~
+		Gets the name
+		@return name
+		~#
+		method : public : GetName() ~ String {
+			return @name;
+		}
+
+		#~
+		Gets the description
+		@return description
+		~#
+		method : public : GetDescription() ~ String {
+			return @description;
+		}
+
+		#~
+		Gets the argument schema
+		@return JSON Schema
+		~#
+		method : public : GetSchema() ~ JsonElement {
+			return @schema;
+		}
+	}
+
+	#~
+	What one call asks a model: the conversation so far and the tools it may call
+
+```
+request := AiRequest->New("What is the weather in Oslo?");
+request->AddTool(AiToolSpec->New("get_weather", "Get the weather for a city", schema));
+reply := model->Generate(request);
+```
+	~#
+	class AiRequest {
+		@conversation : AiConversation;
+		@tools : Vector<AiToolSpec>;
+
+		#~
+		Constructor
+		@param conversation the conversation to send
+		~#
+		New(conversation : AiConversation) {
+			@conversation := conversation;
+			@tools := Vector->New()<AiToolSpec>;
+		}
+
+		#~
+		Constructor for one user message
+		@param prompt the message
+		~#
+		New(prompt : String) {
+			@conversation := AiConversation->New();
+			@conversation->AddUser(prompt);
+			@tools := Vector->New()<AiToolSpec>;
+		}
+
+		#~
+		Offers the model a tool. A vector of a derived class (API.Agent's AgentTool) is not a vector of
+		AiToolSpec, so tools are added one at a time.
+		@param tool the tool; Nil is ignored
+		@return self for chaining
+		~#
+		method : public : AddTool(tool : AiToolSpec) ~ AiRequest {
+			if(tool <> Nil) {
+				@tools->AddBack(tool);
+			};
+			return @self;
+		}
+
+		#~
+		Gets the conversation
+		@return conversation
+		~#
+		method : public : GetConversation() ~ AiConversation {
+			return @conversation;
+		}
+
+		#~
+		Gets the tools offered
+		@return tools, empty for none
+		~#
+		method : public : GetTools() ~ Vector<AiToolSpec> {
+			return @tools;
+		}
+	}
+
+	#~
+	Where a model's requests go and how they are sent: the address, the key, the certificate, extra
+	headers, the timeout and the retries. Each model has its own, so a program can ask two servers of
+	one provider side by side. The address may be http or https for every provider. Over http a key is
+	sent only when one was given to the model or the endpoint (the environment and key files are not
+	read), and only to this machine (localhost, 127.x.x.x or ::1) unless
+	OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1.
+
+```
+model := OpenAIChatModel->New("local-model", Nil);
+model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
+```
+	~#
+	class AiEndpoint {
+		@url : String;
+		@key : String;
+		@pem : String;
+		@headers : Vector<String>;
+		@secrets : Vector<String>;
+		@timeout_ms : Int;
+		@retries : Int;
+
+		#~
+		Constructor
+		@param url the API base URL without a trailing slash, http or https
+		~#
+		New(url : String) {
+			@url := url;
+			@headers := Vector->New()<String>;
+			@secrets := Vector->New()<String>;
+			@retries := 3;
+		}
+
+		#~
+		The Anthropic API
+		@return an endpoint for https://api.anthropic.com/v1
+		~#
+		function : Anthropic() ~ AiEndpoint {
+			return AiEndpoint->New("https://api.anthropic.com/v1");
+		}
+
+		#~
+		The OpenAI API
+		@return an endpoint for https://api.openai.com/v1
+		~#
+		function : OpenAI() ~ AiEndpoint {
+			return AiEndpoint->New("https://api.openai.com/v1");
+		}
+
+		#~
+		The Gemini API
+		@return an endpoint for https://generativelanguage.googleapis.com/v1beta
+		~#
+		function : Gemini() ~ AiEndpoint {
+			return AiEndpoint->New("https://generativelanguage.googleapis.com/v1beta");
+		}
+
+		#~
+		A local Ollama server
+		@return an endpoint for http://localhost:11434
+		~#
+		function : Ollama() ~ AiEndpoint {
+			return AiEndpoint->New("http://localhost:11434");
+		}
+
+		#~
+		Ollama Cloud
+		@return an endpoint for https://ollama.com
+		~#
+		function : OllamaCloud() ~ AiEndpoint {
+			return AiEndpoint->New("https://ollama.com");
+		}
+
+		#~
+		Sets the API key, which is registered for redaction. An endpoint's key is used before the one
+		given to the model's constructor.
+		@param key the key, or Nil for none
+		@return self for chaining
+		~#
+		method : public : SetKey(key : String) ~ AiEndpoint {
+			@key := key;
+			if(key <> Nil & key->Size() > 0) {
+				Redactor->Add(key);
+			};
+			return @self;
+		}
+
+		#~
+		Pins the certificate a gateway or test server presents (https only)
+		@param pem PEM file used as the trust anchor, or Nil for the system store
+		@return self for chaining
+		~#
+		method : public : SetCertificate(pem : String) ~ AiEndpoint {
+			@pem := pem;
+			return @self;
+		}
+
+		#~
+		Adds a header sent with every request, after the provider's own. A header whose name says it holds
+		a credential (see IsCredentialName) is treated as a key: its value is registered for redaction and
+		taken out of what the server answers, it is sent over http only to this machine unless
+		OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, and it is left out of a model's settings and so of a
+		recording. Over https it also stands for the provider's key when there is none, as a gateway that takes
+		its own credential needs. A header named as one the model would send (Authorization, x-api-key,
+		x-goog-api-key, in any case) is sent in its place. Any other header is part of the settings, with its
+		value: it may choose a model or a deployment, and a replay through another value stops.
+		@param name header name
+		@param value header value
+		@return self for chaining
+		~#
+		method : public : AddHeader(name : String, value : String) ~ AiEndpoint {
+			if(name <> Nil & value <> Nil) {
+				@headers->AddBack(name);
+				@headers->AddBack(value);
+				if(IsCredentialName(name) & value->Trim()->Size() > 0) {
+					whole := value->Trim();
+					Redactor->Add(whole);
+					@secrets->AddBack(whole);
+					# "Bearer abc": the token is a secret without its scheme too
+					space := whole->FindLast(' ');
+					if(space > -1 & space + 1 < whole->Size()) {
+						token := whole->SubString(space + 1, whole->Size() - space - 1);
+						Redactor->Add(token);
+						@secrets->AddBack(token);
+					};
+				};
+			};
+			return @self;
+		}
+
+		#~
+		Says whether a header's name says its value is a credential: Cookie and Set-Cookie, and any name
+		that holds "key", "token", "secret", "auth", "password", "credential" or "session" (Authorization,
+		Proxy-Authorization, X-Api-Key, x-goog-api-key, X-Auth-Token and the like), in any case
+		@param name header name
+		@return true for a credential's header
+		~#
+		function : IsCredentialName(name : String) ~ Bool {
+			if(name = Nil) {
+				return false;
+			};
+
+			lower := name->Trim()->ToLower();
+			return lower->Equals("cookie") | lower->Equals("set-cookie") | lower->Has("key") | lower->Has("token") | lower->Has("secret")
+				| lower->Has("auth") | lower->Has("password") | lower->Has("credential") | lower->Has("session");
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : GetSecrets() ~ Vector<String> {
+			return @secrets;
+		}
+
+		#~
+		Sets how long a request may wait to connect and to read the answer
+		@param millis limit in milliseconds, 0 for the HTTP client's default
+		@return self for chaining
+		~#
+		method : public : SetTimeoutMs(millis : Int) ~ AiEndpoint {
+			@timeout_ms := millis < 0 ? 0 : millis;
+			return @self;
+		}
+
+		#~
+		Sets how often a request is sent again when the server answers 429 or 503 (not for a billing
+		error), after 1, 2, 4 ... seconds. Any other status, a 500 among them, is the answer at once. The
+		default is 3. The transport's own retries are off, so AiStatus->GetAttempts counts every request it
+		was asked to send; a redirect it follows inside one is not counted.
+		@param retries 0 for none, at most 10
+		@return self for chaining
+		~#
+		method : public : SetRetries(retries : Int) ~ AiEndpoint {
+			if(retries < 0) {
+				retries := 0;
+			};
+			@retries := retries > 10 ? 10 : retries;
+			return @self;
+		}
+
+		#~
+		Gets the address
+		@return the base URL
+		~#
+		method : public : GetUrl() ~ String {
+			return @url;
+		}
+
+		#~
+		Gets the key set on this endpoint
+		@return the key, or Nil
+		~#
+		method : public : GetKey() ~ String {
+			return @key;
+		}
+
+		#~
+		Gets the pinned certificate
+		@return PEM file, or Nil for the system store
+		~#
+		method : public : GetCertificate() ~ String {
+			return @pem;
+		}
+
+		#~
+		Gets the extra headers
+		@return name, value, name, value, ...
+		~#
+		method : public : GetHeaders() ~ Vector<String> {
+			return @headers;
+		}
+
+		#~
+		Gets the time limit of a request
+		@return milliseconds, 0 for the HTTP client's default
+		~#
+		method : public : GetTimeoutMs() ~ Int {
+			return @timeout_ms;
+		}
+
+		#~
+		Gets how often a request is sent again
+		@return retries
+		~#
+		method : public : GetRetries() ~ Int {
+			return @retries;
+		}
+
+		#~
+		Says whether the address is plain http
+		@return true for an address that starts with http://
+		~#
+		method : public : IsPlain() ~ Bool {
+			return @url <> Nil & @url->ToLower()->StartsWith("http://");
+		}
+
+		#~
+		Says whether the address is https
+		@return true for an address that starts with https://
+		~#
+		method : public : IsSecure() ~ Bool {
+			return @url <> Nil & @url->ToLower()->StartsWith("https://");
+		}
+
+		#~
+		Says whether the address names this machine
+		@return true for the hosts localhost, ::1 and an address 127.x.x.x written in full; false for a name that only starts with 127.
+		~#
+		method : public : IsLoopback() ~ Bool {
+			if(@url = Nil) {
+				return false;
+			};
+
+			parsed := Url->New(@url);
+			if(<>parsed->Parsed() | parsed->GetHost() = Nil) {
+				return false;
+			};
+
+			host := parsed->GetHost()->ToLower();
+			return host->Equals("localhost") | host->Equals("::1") | host->Equals("[::1]") | IsLoopbackAddress(host);
+		}
+
+		# an IPv4 address of 127.0.0.0/8 written in full: four numbers of one to three digits, none above 255, the
+		# first of them 127. A name that only starts so (127.example.com, 127.0.0.1.example.com) is another machine
+		function : private : IsLoopbackAddress(host : String) ~ Bool {
+			parts := 0;
+			digits := 0;
+			value := 0;
+			each(i : host) {
+				next := host->Get(i);
+				if(next = '.') {
+					if(digits = 0 | (parts = 0 & value <> 127)) {
+						return false;
+					};
+					parts += 1;
+					digits := 0;
+					value := 0;
+				}
+				else if(next >= '0' & next <= '9') {
+					digits += 1;
+					value := value * 10 + (next - '0')->As(Int);
+					if(digits > 3 | value > 255) {
+						return false;
+					};
+				}
+				else {
+					return false;
+				};
+			};
+			return parts = 3 & digits > 0;
+		}
+	}
+
+	#~
+	One model, behind the one call every provider answers. A model turns the neutral request into its
+	provider's, sends it and turns the answer back into an AiReply. Generate does what every model
+	shares and calls Exchange, which each model writes. To put a model of your own behind it, derive
+	from AiModel and write GetName, GetSettings and Exchange.
+
+```
+class Echo from AiModel {
+  New() { Parent(); }
+  method : public : GetName() ~ String { return "echo"; }
+  method : public : GetSettings() ~ String { return Nil; }
+  method : Exchange(request : AiRequest) ~ AiReply {
+    return AiReply->Say("you said nothing new");
+  }
+}
+```
+	~#
+	class AiModel {
+		@endpoint : AiEndpoint;
+		@deadline_ms : Int;
+
+		#~
+		Constructor
+		~#
+		New() {
+		}
+
+		#~
+		Names the provider
+		@return anthropic, openai, gemini, ollama or scripted, or a name of your own
+		~#
+		method : virtual : public : GetName() ~ String;
+
+		#~
+		Says what a request is made with besides the conversation and the tools. A recording keeps it
+		with each model call and a replay compares it.
+		@return one line of JSON with the provider, the model's name, the address asked, the endpoint's extra headers (never a credential's) and each sampling setting that is set, never a key; or Nil for the provider's name alone
+		~#
+		method : virtual : public : GetSettings() ~ String;
+
+		#~
+		Makes one call: this is what a model writes, and Generate is what a program calls. It must not
+		return Nil and it reports a failure with AiReply->Failed.
+		@param request the conversation and the tools, never Nil
+		@return the reply
+		~#
+		method : virtual : Exchange(request : AiRequest) ~ AiReply;
+
+		#~
+		Sends a request and returns the model's reply
+		@param request the conversation and the tools
+		@return the reply, never Nil: IsOk() says whether the call worked and GetError() why it did not
+		~#
+		method : public : Generate(request : AiRequest) ~ AiReply {
+			if(request = Nil | request->GetConversation() = Nil) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "there is no request to send");
+			};
+
+			started := AiJs->Now();
+			reply := Exchange(request);
+			reply := reply ?? AiReply->Failed(AiStatus->Kind->PROTOCOL, "the model returned no reply");
+			reply->SetElapsedMs(AiJs->Now() - started);
+			return reply;
+		}
+
+		#~
+		Sends one user message and returns the model's reply
+		@param prompt the message
+		@return the reply, never Nil
+		~#
+		method : public : Generate(prompt : String) ~ AiReply {
+			return Generate(AiRequest->New(prompt));
+		}
+
+		#~
+		Sets where requests go: the address, certificate, headers, timeout and retries, and the key when
+		the endpoint has one (else the key given to the model's constructor stays in use)
+		@param endpoint the endpoint; Nil puts the provider's default back
+		@return self for chaining
+		~#
+		method : public : SetEndpoint(endpoint : AiEndpoint) ~ AiModel {
+			@endpoint := endpoint;
+			return @self;
+		}
+
+		#~
+		Gets where requests go
+		@return the endpoint set with SetEndpoint, or Nil for the provider's default
+		~#
+		method : public : GetEndpoint() ~ AiEndpoint {
+			return @endpoint;
+		}
+
+		#~
+		Says how long the next call may take. An agent sets it before each model call; a model that can
+		honor a total deadline returns promptly with a TIMEOUT failure when the time passes, and one
+		that cannot ignores it.
+		@param millis limit in milliseconds, 0 for none
+		~#
+		method : public : SetDeadlineMs(millis : Int) ~ Nil {
+			@deadline_ms := millis < 0 ? 0 : millis;
+		}
+
+		#~
+		Gets how long the next call may take
+		@return limit in milliseconds, 0 for none
+		~#
+		method : public : GetDeadlineMs() ~ Int {
+			return @deadline_ms;
+		}
+	}
+
+	#~
+	Removes API keys from text before it is logged, shown or kept in an error. Keys are found by value
+	(every key a backend has used is registered, see Add for what is found of one) and by shape: sk-...,
+	AIza..., the token after Bearer, and the whole value of a header line named Authorization,
+	Proxy-Authorization, Cookie, Set-Cookie, X-Api-Key or Api-Key, whatever its scheme. A tape (AgentTape)
+	also takes out the whole value of a JSON member whose name says it holds a credential.
+	Add and Scrub may be called from any thread: the list of keys is never changed in place (Add puts a new
+	list in its place under a lock), so Scrub always reads a complete one. The lock is made on first use;
+	call `Redactor->Init()` (or `AgentScope->Init()`) once at start up when the very first keys may be
+	registered by several threads at the same moment.
+	~#
+	class Redactor {
+		@secrets : static : Vector<String>;
+		@short : static : Vector<String>;   # under 8 characters: masked where they stand alone
+		@forms : static : Vector<String>;   # what is constant of each key's base64, see Forms
+		@lock : static : ThreadMutex;
+
+		#~
+		Creates the lock now; call once at start up when threads may register their first keys together
+		~#
+		function : Init() ~ Nil {
+			if(@lock = Nil) {
+				@lock := ThreadMutex->New("agent_redactor");
+			};
+		}
+
+		#~
+		Registers a secret so it is masked wherever it appears
+		@param secret the key. One of 8 characters or more is masked wherever it is written, inside a longer word too, and so is its base64 (in either alphabet, at any place in a longer base64 text, such as the user:password of a Basic header) and its percent-encoding. A shorter one, down to a single character, is masked only where it stands alone, with no letter or digit against it, so that registering "abc" does not take the middle out of other words; one of 4 to 7 characters is also found in base64 and percent-encoding
+		~#
+		function : Add(secret : String) ~ Nil {
+			if(secret = Nil | secret->Size() = 0) {
+				return;
+			};
+
+			Init();
+			if(secret->Size() < 8) {
+				critical(@lock) {
+					old := @short;
+					known := false;
+					next := Vector->New()<String>;
+					if(old <> Nil) {
+						each(i : old) {
+							known := known | old->Get(i)->Equals(secret);
+							next->AddBack(old->Get(i));
+						};
+					};
+					if(<>known) {
+						next->AddBack(secret);
+						if(secret->Size() > 3) {
+							AddForms(secret);
+						};
+						@short := next;
+					};
+				};
+				return;
+			};
+
+			critical(@lock) {
+				# a new list replaces the old one, which a Scrub on another thread may be reading
+				old := @secrets;
+				known := false;
+				next := Vector->New()<String>;
+				if(old <> Nil) {
+					i := 0;
+					while(i < old->Size()) {
+						if(old->Get(i)->Equals(secret)) {
+							known := true;
+						};
+						next->AddBack(old->Get(i));
+						i += 1;
+					};
+				};
+
+				if(<>known) {
+					next->AddBack(secret);
+					AddForms(secret);
+					@secrets := next;
+				};
+			};
+		}
+
+		# under the lock: a new list of forms with this key's added
+		function : private : AddForms(secret : String) ~ Nil {
+			next := Vector->New()<String>;
+			old := @forms;
+			if(old <> Nil) {
+				each(i : old) {
+					next->AddBack(old->Get(i));
+				};
+			};
+			Forms(secret, next);
+			@forms := next;
+		}
+
+		# base64 writes three bytes as four characters, so how a key reads inside a longer base64
+		# text depends on where it starts, by threes, and its first and last characters also carry
+		# bits of its neighbours. What is left, for each of the three starts, is the same in every
+		# text that holds the key: these are looked for as they are, in both alphabets
+		function : private : Forms(secret : String, forms : Vector<String>) ~ Nil {
+			bytes := secret->ToByteArray();
+			size := bytes->Size();
+			for(lead := 0; lead < 3; lead += 1;) {
+				padded := Byte->New[lead + size];
+				for(i := 0; i < size; i += 1;) {
+					padded[lead + i] := bytes[i];
+				};
+				written := Cipher.Encrypt->Base64(padded);
+				if(written <> Nil) {
+					written := written->Trim();
+					# the characters that hold a byte before the key, and those that hold one after
+					first := lead = 0 ? 0 : lead + 1;
+					last := ((lead + size) * 8) / 6;
+					if(last > written->Size()) {
+						last := written->Size();
+					};
+					if(last - first >= 4) {
+						form := written->SubString(first, last - first);
+						forms->AddBack(form);
+						safe := form->ReplaceAll("+", "-")->ReplaceAll("/", "_");
+						if(<>safe->Equals(form)) {
+							forms->AddBack(safe);
+						};
+					};
+				};
+			};
+		}
+
+		#~
+		Gets how many keys are registered
+		@return the number of keys
+		~#
+		function : Size() ~ Int {
+			secrets := @secrets;
+			if(secrets = Nil) {
+				return 0;
+			};
+			return secrets->Size();
+		}
+
+		#~
+		Masks keys in a text
+		@param text any text
+		@return the text with every registered key and every key-shaped token replaced by [REDACTED]
+		~#
+		function : Scrub(text : String) ~ String {
+			if(text = Nil) {
+				return Nil;
+			};
+
+			until := Reaches(text);
+			if(until = Nil) {
+				return text;
+			};
+			return Struck(text, until);
+		}
+
+		# which characters of a text Scrub would take out: true for each one that is part of a key
+		#~
+		@hidden
+		~#
+		function : Spans(text : String) ~ Bool[] {
+			marks := Bool->New[text->Size()];
+			until := Reaches(text);
+			if(until <> Nil) {
+				covered := 0;
+				for(i := 0; i < text->Size(); i += 1;) {
+					if(until[i] > covered) {
+						covered := until[i];
+					};
+					marks[i] := i < covered;
+				};
+			};
+			return marks;
+		}
+
+		# for each position where a key starts, how far it reaches; Nil when the text holds none.
+		# Everything is looked for in the text as it is: a key taken out first would hide another
+		# that holds it or runs into it
+		function : private : Reaches(text : String) ~ Int[] {
+			until := Int->New[text->Size()];
+			found := false;
+			secrets := @secrets;
+			if(secrets <> Nil) {
+				i := 0;
+				while(i < secrets->Size()) {
+					secret := secrets->Get(i);
+					found := MarkKey(text, secret, until) | found;
+					# inside JSON that is held in a string, a key with a quote or a backslash is written
+					# with escapes, twice over when that JSON holds JSON
+					once := Escaped(secret);
+					if(<>once->Equals(secret)) {
+						found := MarkKey(text, once, until) | found;
+						found := MarkKey(text, Escaped(once), until) | found;
+					};
+					i += 1;
+				};
+			};
+
+			brief := @short;
+			if(brief <> Nil) {
+				each(i : brief) {
+					found := MarkWord(text, brief->Get(i), until) | found;
+				};
+			};
+			found := MarkHeaders(text, until) | found;
+			found := MarkBase64(text, until) | found;
+			if(text->Has('%')) {
+				found := MarkPercent(text, until) | found;
+			};
+
+			# which characters those keys take: a token right after one starts a word
+			taken := Bool->New[text->Size()];
+			covered := 0;
+			for(i := 0; i < text->Size(); i += 1;) {
+				if(until[i] > covered) {
+					covered := until[i];
+				};
+				taken[i] := i < covered;
+			};
+
+			found := MarkPrefix(text, "sk-", 16, until, taken) | found;
+			found := MarkPrefix(text, "AIza", 16, until, taken) | found;
+			found := MarkBearer(text, until, taken) | found;
+			return found ? until : Nil;
+		}
+
+		# a short key, where no letter or digit stands against it
+		function : private : MarkWord(text : String, key : String, until : Int[]) ~ Bool {
+			found := false;
+			at := text->Find(0, key);
+			while(at > -1) {
+				end := at + key->Size();
+				alone := at = 0;
+				if(<>alone) {
+					alone := <>WordChar(text->Get(at - 1)) | AfterEscape(text, at);
+				};
+				if(alone & end < text->Size()) {
+					alone := <>WordChar(text->Get(end));
+				};
+				if(alone) {
+					if(end > until[at]) {
+						until[at] := end;
+					};
+					found := true;
+				};
+				at := text->Find(at + 1, key);
+			};
+			return found;
+		}
+
+		function : private : WordChar(c : Char) ~ Bool {
+			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9');
+		}
+
+		# how long the mark is that starts here, or 0: "[REDACTED]", or the mark a tape writes,
+		# "[REDACTED:" and 16 hexadecimal digits and "]"
+		#~
+		@hidden
+		~#
+		function : MarkSize(text : String, at : Int) ~ Int {
+			if(at + 10 > text->Size() | text->Get(at) <> '[') {
+				return 0;
+			};
+			if(text->Find(at, "[REDACTED") <> at) {
+				return 0;
+			};
+			if(text->Get(at + 9) = ']') {
+				return 10;
+			};
+			if(text->Get(at + 9) <> ':' | at + 27 > text->Size()) {
+				return 0;
+			};
+			if(text->Get(at + 26) <> ']') {
+				return 0;
+			};
+			for(i := at + 10; i < at + 26; i += 1;) {
+				c := text->Get(i);
+				if(<>((c >= '0' & c <= '9') | (c >= 'a' & c <= 'f'))) {
+					return 0;
+				};
+			};
+			return 27;
+		}
+
+		# the value of a header that carries a credential, whatever its scheme: Basic, Digest,
+		# Bearer, Token, AWS4 or one of a service's own. All of it goes, to the end of the line or
+		# to the quote that closes it. A value that is a mark already is left as it is
+		function : private : MarkHeaders(text : String, until : Int[]) ~ Bool {
+			lower := text->ToLower();
+			if(<>(lower->Has("authorization") | lower->Has("cookie") | lower->Has("api-key"))) {
+				return false;
+			};
+
+			found := false;
+			names := ["authorization", "cookie", "api-key"];
+			each(n : names) {
+				name := names[n];
+				at := lower->Find(0, name);
+				while(at > -1) {
+					starts := at = 0;
+					if(<>starts) {
+						before := lower->Get(at - 1);
+						starts := <>((before >= 'a' & before <= 'z') | (before >= '0' & before <= '9')) | AfterEscape(text, at);
+					};
+					i := at + name->Size();
+					# the quote that ends a name written as a JSON member, inside a string too
+					while(i < text->Size() & (text->Get(i) = '"' | text->Get(i) = '\'' | text->Get(i) = '\\' | text->Get(i) = ' ' | text->Get(i) = '\t')) {
+						i += 1;
+					};
+					if(starts & i < text->Size() & text->Get(i) = ':') {
+						i += 1;
+						quoted := false;
+						while(i < text->Size() & (text->Get(i) = '"' | text->Get(i) = '\'' | text->Get(i) = '\\' | text->Get(i) = ' ' | text->Get(i) = '\t')) {
+							quoted := quoted | text->Get(i) = '"' | text->Get(i) = '\'';
+							i += 1;
+						};
+						end := i;
+						done := false;
+						while(end < text->Size() & <>done) {
+							c := text->Get(end);
+							if(c = '\r' | c = '\n' | c = '"' | (quoted & c = '\'')) {
+								done := true;
+							}
+							else if(c = '\\' & end + 1 < text->Size()) {
+								next := text->Get(end + 1);
+								# a line's end or a quote, written as an escape
+								if(next = 'n' | next = 'r' | next = '"' | next = '\\') {
+									done := true;
+								}
+								else {
+									end += 1;
+								};
+							}
+							else {
+								end += 1;
+							};
+						};
+						while(end > i & (text->Get(end - 1) = ' ' | text->Get(end - 1) = '\t')) {
+							end -= 1;
+						};
+						# marks alone are what masking left
+						marks := end > i;
+						k := i;
+						while(marks & k < end) {
+							size := MarkSize(text, k);
+							if(size > 0) {
+								k += size;
+							}
+							else if(text->Get(k) = ' ') {
+								k += 1;
+							}
+							else {
+								marks := false;
+							};
+						};
+						first := i < end ? text->Get(i) : ' ';
+						scalar := first <> '{' & first <> '[';
+						if(end > i & <>marks & scalar) {
+							if(end > until[i]) {
+								until[i] := end;
+							};
+							found := true;
+						};
+					};
+					at := lower->Find(at + 1, name);
+				};
+			};
+			return found;
+		}
+
+		# a key written in base64: the whole stretch of base64 it is in goes
+		function : private : MarkBase64(text : String, until : Int[]) ~ Bool {
+			forms := @forms;
+			if(forms = Nil) {
+				return false;
+			};
+			found := false;
+			each(f : forms) {
+				form := forms->Get(f);
+				at := text->Find(0, form);
+				while(at > -1) {
+					first := at;
+					while(first > 0 & Base64Char(text->Get(first - 1))) {
+						first -= 1;
+					};
+					end := at + form->Size();
+					while(end < text->Size() & (Base64Char(text->Get(end)) | text->Get(end) = '=')) {
+						end += 1;
+					};
+					if(end > until[first]) {
+						until[first] := end;
+					};
+					found := true;
+					at := end < text->Size() ? text->Find(end, form) : -1;
+				};
+			};
+			return found;
+		}
+
+		function : private : Base64Char(c : Char) ~ Bool {
+			return WordChar(c) | c = '+' | c = '/' | c = '-' | c = '_';
+		}
+
+		# a key written with percent escapes, as in a URL, once or twice over
+		function : private : MarkPercent(text : String, until : Int[]) ~ Bool {
+			size := text->Size();
+			begins := Int->New[size];
+			ends := Int->New[size];
+			for(i := 0; i < size; i += 1;) {
+				begins[i] := i;
+				ends[i] := i + 1;
+			};
+			found := false;
+			plain := text;
+			for(level := 0; level < 2; level += 1;) {
+				out := String->New();
+				next_begins := Int->New[plain->Size()];
+				next_ends := Int->New[plain->Size()];
+				changed := false;
+				i := 0;
+				while(i < plain->Size()) {
+					c := plain->Get(i);
+					width := 1;
+					if(c = '%' & i + 2 < plain->Size()) {
+						high := HexDigit(plain->Get(i + 1));
+						low := HexDigit(plain->Get(i + 2));
+						if(high > -1 & low > -1) {
+							c := (high * 16 + low)->As(Char);
+							width := 3;
+							changed := true;
+						};
+					};
+					next_begins[out->Size()] := begins[i];
+					next_ends[out->Size()] := ends[i + width - 1];
+					out->Append(c);
+					i += width;
+				};
+				if(<>changed) {
+					return found;
+				};
+				plain := out;
+				begins := next_begins;
+				ends := next_ends;
+
+				for(kind := 0; kind < 2; kind += 1;) {
+					keys := kind = 0 ? @secrets : @short;
+					if(keys <> Nil) {
+						each(k : keys) {
+							key := keys->Get(k);
+							if(kind = 0 | key->Size() > 3) {
+								at := plain->Find(0, key);
+								while(at > -1) {
+									first := begins[at];
+									to := ends[at + key->Size() - 1];
+									# as it is written it was found already; here an escape is part of it
+									if(to - first > key->Size()) {
+										if(to > until[first]) {
+											until[first] := to;
+										};
+										found := true;
+									};
+									at := plain->Find(at + 1, key);
+								};
+							};
+						};
+					};
+				};
+			};
+			return found;
+		}
+
+		function : private : HexDigit(c : Char) ~ Int {
+			if(c >= '0' & c <= '9') {
+				return c->As(Int) - '0'->As(Int);
+			};
+			if(c >= 'a' & c <= 'f') {
+				return c->As(Int) - 'a'->As(Int) + 10;
+			};
+			if(c >= 'A' & c <= 'F') {
+				return c->As(Int) - 'A'->As(Int) + 10;
+			};
+			return -1;
+		}
+
+		# notes, where the key starts, how far it reaches
+		function : private : MarkKey(text : String, key : String, until : Int[]) ~ Bool {
+			found := false;
+			at := text->Find(0, key);
+			while(at > -1) {
+				if(at + key->Size() > until[at]) {
+					until[at] := at + key->Size();
+				};
+				found := true;
+				at := text->Find(at + 1, key);
+			};
+			return found;
+		}
+
+		# the text with each marked stretch replaced: keys that overlap are one stretch
+		function : private : Struck(text : String, until : Int[]) ~ String {
+			out := String->New();
+			covered := 0;
+			for(i := 0; i < text->Size(); i += 1;) {
+				if(until[i] > 0) {
+					if(i >= covered) {
+						out->Append("[REDACTED]");
+					};
+					if(until[i] > covered) {
+						covered := until[i];
+					};
+				};
+				if(i >= covered) {
+					out->Append(text->Get(i));
+				};
+			};
+			return out;
+		}
+
+		# marks what ScrubPrefix would replace, leaving a token that is already taken out whole
+		function : private : MarkPrefix(text : String, prefix : String, min_size : Int, until : Int[], taken : Bool[]) ~ Bool {
+			found := false;
+			end := 0;
+			at := text->Find(0, prefix);
+			while(at > -1) {
+				# where the run of token characters ends is the same for every start inside it
+				if(end < at + prefix->Size()) {
+					end := at + prefix->Size();
+					while(end < text->Size() & TokenChar(text->Get(end), prefix)) {
+						end += 1;
+					};
+				};
+
+				starts_word := at = 0;
+				if(<>starts_word) {
+					starts_word := <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at) | taken[at - 1];
+				};
+				next := at + 1;
+				if(starts_word & end - at - prefix->Size() >= min_size) {
+					if(until[at + prefix->Size()] < end & end > until[at]) {
+						until[at] := end;
+						found := true;
+					};
+					next := end;
+				};
+				at := next < text->Size() ? text->Find(next, prefix) : -1;
+			};
+			return found;
+		}
+
+		# marks a bearer scheme and its token, of 8 characters or more. The scheme is matched in any
+		# case, with any amount of space before the token. Spelled other than "Bearer", a plain word
+		# after it is prose, unless it is long or an Authorization header is being given
+		function : private : MarkBearer(text : String, until : Int[], taken : Bool[]) ~ Bool {
+			found := false;
+			lower := text->ToLower();
+			at := lower->Find(0, "bearer");
+			while(at > -1) {
+				start := at + 6;
+				while(start < text->Size() & (text->Get(start) = ' ' | text->Get(start) = '\t')) {
+					start += 1;
+				};
+
+				starts_word := at = 0;
+				if(<>starts_word) {
+					starts_word := <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at) | taken[at - 1];
+				};
+				if(starts_word & start > at + 6) {
+					end := start;
+					while(end < text->Size() & TokenChar(text->Get(end), "Bearer ")) {
+						end += 1;
+					};
+					if(end - start >= 8) {
+						prose := false;
+						if(end - start < 16 & <>text->SubString(at, 6)->Equals("Bearer")) {
+							prose := PlainWord(text, start, end) & <>Headed(lower, at);
+						};
+						# a token already taken out whole leaves the scheme to be read
+						if(<>prose & until[start] < end & end > until[at]) {
+							until[at] := end;
+							found := true;
+						};
+					};
+				};
+				at := lower->Find(at + 1, "bearer");
+			};
+			return found;
+		}
+
+		# letters alone, cased as a word is: all small, all capitals, or a capital first
+		function : private : PlainWord(text : String, start : Int, end : Int) ~ Bool {
+			small := 0;
+			capital := 0;
+			for(i := start; i < end; i += 1;) {
+				c := text->Get(i);
+				if(c >= 'a' & c <= 'z') {
+					small += 1;
+				}
+				else if(c >= 'A' & c <= 'Z') {
+					capital += 1;
+				}
+				else {
+					return false;
+				};
+			};
+			if(small = 0 | capital = 0) {
+				return true;
+			};
+			first := text->Get(start);
+			return capital = 1 & first >= 'A' & first <= 'Z';
+		}
+
+		# whether "authorization" is named just before, in the lowercased text
+		function : private : Headed(lower : String, at : Int) ~ Bool {
+			last := at;
+			while(last > 0) {
+				c := lower->Get(last - 1);
+				if(c <> ' ' & c <> '\t' & c <> '\r' & c <> '\n' & c <> '"' & c <> '\'' & c <> ':' & c <> '=' & c <> '\\' & c <> '[' & c <> '{') {
+					break;
+				};
+				last -= 1;
+			};
+			first := last > 24 ? last - 24 : 0;
+			return lower->SubString(first, last - first)->Has("authorization");
+		}
+
+		#~
+		Replaces a prefix and the token characters after it with [REDACTED] when the token is long enough to be a key and the prefix starts a word
+		@param text the text
+		@param prefix the prefix that starts a key
+		@param min_size fewest token characters that make it a key
+		@return the scrubbed text
+		~#
+		# replaces prefix plus the token characters after it when the token is long enough to be a key
+		function : ScrubPrefix(text : String, prefix : String, min_size : Int) ~ String {
+			if(<>text->Has(prefix)) {
+				return text;
+			};
+
+			out := String->New();
+			pos := 0;
+			searching := true;
+			while(searching) {
+				at := text->Find(pos, prefix);
+				if(at < 0) {
+					out->Append(text->SubString(pos, text->Size() - pos));
+					searching := false;
+				}
+				else {
+					start := at + prefix->Size();
+					end := start;
+					while(end < text->Size() & TokenChar(text->Get(end), prefix)) {
+						end += 1;
+					};
+
+					out->Append(text->SubString(pos, at - pos));
+					starts_word := at = 0 | <>KeyChar(text->Get(at - 1)) | AfterEscape(text, at);
+					if(starts_word & end - start >= min_size) {
+						out->Append("[REDACTED]");
+					}
+					else {
+						out->Append(text->SubString(at, end - at));
+					};
+					pos := end;
+					if(pos >= text->Size()) {
+						searching := false;
+					};
+				};
+			};
+			return out;
+		}
+
+		# a text as it is written inside a JSON string
+		function : private : Escaped(text : String) ~ String {
+			quoted := JsonElement->New(text)->ToString();
+			return quoted->SubString(1, quoted->Size() - 2);
+		}
+
+		# whether the characters before `at` are an escape, as in JSON held in a string: the n of \n is
+		# not part of the word that follows it
+		function : private : AfterEscape(text : String, at : Int) ~ Bool {
+			if(at >= 2 & text->Get(at - 2) = '\\') {
+				c := text->Get(at - 1);
+				return c = 'n' | c = 'r' | c = 't' | c = 'b' | c = 'f';
+			};
+
+			if(at < 6) {
+				return false;
+			};
+			if(text->Get(at - 6) <> '\\' | text->Get(at - 5) <> 'u') {
+				return false;
+			};
+
+			# an escape that spells a letter or digit is part of the word, as that character would be
+			value := 0;
+			for(i := at - 4; i < at; i += 1;) {
+				c := text->Get(i);
+				digit := -1;
+				if(c >= '0' & c <= '9') {
+					digit := c->As(Int) - '0'->As(Int);
+				}
+				else if(c >= 'a' & c <= 'f') {
+					digit := c->As(Int) - 'a'->As(Int) + 10;
+				}
+				else if(c >= 'A' & c <= 'F') {
+					digit := c->As(Int) - 'A'->As(Int) + 10;
+				};
+				if(digit < 0) {
+					return false;
+				};
+				value := value * 16 + digit;
+			};
+
+			return value > 127 | <>KeyChar(value->As(Char));
+		}
+
+		# whether a character continues the token after a prefix: a bearer token may also hold + / = ~
+		function : private : TokenChar(c : Char, prefix : String) ~ Bool {
+			if(KeyChar(c)) {
+				return true;
+			};
+
+			return prefix->Equals("Bearer ") & (c = '+' | c = '/' | c = '=' | c = '~');
+		}
+
+		#~
+		Tests whether a character can be part of a key
+		@param c the character
+		@return true for letters, digits, underscore, hyphen and period
+		~#
+		function : KeyChar(c : Char) ~ Bool {
+			return (c >= 'a' & c <= 'z') | (c >= 'A' & c <= 'Z') | (c >= '0' & c <= '9') | c = '_' | c = '-' | c = '.';
+		}
+	}
+
+	# JSON helpers, and the steady clock
+	class : private : AiJs {
+		#~
+		Reads the steady clock
+		@return whole milliseconds since the runtime started; 0 if the runtime does not report it
+		~#
+		function : Now() ~ Int {
+			text := Runtime->GetProperty("runtime.uptime_ms");
+			if(text = Nil | text->IsEmpty()) {
+				return 0;
+			};
+			return text->ToInt();
+		}
+
+
+		#~
+		Makes an empty JSON object
+		@return the object
+		~#
+		function : Object() ~ JsonElement {
+			return JsonElement->New(JsonElement->JsonType->OBJECT);
+		}
+
+		#~
+		Makes an empty JSON array
+		@return the array
+		~#
+		function : Array() ~ JsonElement {
+			return JsonElement->New(JsonElement->JsonType->ARRAY);
+		}
+
+		#~
+		Tests for a JSON object
+		@param elem the element, may be Nil
+		@return true when it is an object
+		~#
+		function : IsObject(elem : JsonElement) ~ Bool {
+			return elem <> Nil & elem->GetType() = JsonElement->JsonType->OBJECT;
+		}
+
+		#~
+		Tests for a JSON array
+		@param elem the element, may be Nil
+		@return true when it is an array
+		~#
+		function : IsArray(elem : JsonElement) ~ Bool {
+			return elem <> Nil & elem->GetType() = JsonElement->JsonType->ARRAY;
+		}
+
+		#~
+		Tests for a JSON string
+		@param elem the element, may be Nil
+		@return true when it is a string
+		~#
+		function : IsString(elem : JsonElement) ~ Bool {
+			return elem <> Nil & elem->GetType() = JsonElement->JsonType->STRING;
+		}
+
+		#~
+		Tests for a string that says something: what a tool call's id and name, and a reason for ending, must be
+		@param elem the element, may be Nil
+		@return true when it is a string that is not empty
+		~#
+		function : IsName(elem : JsonElement) ~ Bool {
+			return IsString(elem) & elem->GetString()->Size() > 0;
+		}
+
+		#~
+		Tests the type a tool call may give: the protocol has one kind a tool loop runs
+		@param elem the member, may be Nil
+		@return true when it is absent, null or "function"
+		~#
+		function : IsFunctionType(elem : JsonElement) ~ Bool {
+			return elem = Nil | elem->IsNull() | (IsString(elem) & elem->GetString()->Equals("function"));
+		}
+
+		#~
+		@hidden
+		~#
+		# whether a reply's message is the model's (under the name the provider gives it), or says nothing of whose it is: a
+		# call in another's message is not one the model made
+		function : IsFrom(message : JsonElement, name : String) ~ Bool {
+			role := Child(message, "role");
+			if(role = Nil | role->IsNull()) {
+				return true;
+			};
+			if(<>IsString(role)) {
+				return false;
+			};
+			spoken := role->GetString();
+			return spoken->Size() = 0 | spoken->Equals(name);
+		}
+
+		#~
+		@hidden
+		~#
+		# the calls a reply may hand out, given why it says it stopped. All of them when it stopped for them; none when it was
+		# filtered, refused, blocked or cut off, though the call looks whole ('{}' is what is left of many); and Nil when the
+		# reason says neither, for the reply to be refused: it would otherwise read as a finished one with nothing to do
+		function : Runnable(calls : Vector<AiToolCall>, stop : String) ~ Vector<AiToolCall> {
+			if(calls->Size() = 0 | stop->Equals("tool_calls")) {
+				return calls;
+			};
+			if(stop->Equals("other")) {
+				return Nil;
+			};
+			return Vector->New()<AiToolCall>;
+		}
+
+		#~
+		Tests whether two calls of a reply have one id: their results could not be told apart, and one call would run twice
+		@param calls the calls of a reply
+		@return true when an id is there twice
+		~#
+		function : SharesId(calls : Vector<AiToolCall>) ~ Bool {
+			seen := Vector->New()<String>;
+			each(i : calls) {
+				id := calls->Get(i)->GetId();
+				if(<>Hold(seen, id)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		#~
+		Adds an id to the ids seen
+		@param seen the ids seen
+		@param id the id, may be Nil or empty, which is no id
+		@return false when it was there already
+		~#
+		function : Hold(seen : Vector<String>, id : String) ~ Bool {
+			if(id = Nil) {
+				return true;
+			};
+			if(id->Size() = 0) {
+				return true;
+			};
+			each(i : seen) {
+				held := seen->Get(i);
+				if(held->Equals(id)) {
+					return false;
+				};
+			};
+			seen->AddBack(id);
+			return true;
+		}
+
+		#~
+		Tests that a member of a reply that holds text holds that or nothing
+		@param elem the member, may be Nil
+		@return true when it is a string, null or absent
+		~#
+		function : IsTextOrNone(elem : JsonElement) ~ Bool {
+			return elem = Nil | elem->IsNull() | elem->GetType() = JsonElement->JsonType->STRING;
+		}
+
+		#~
+		Gets the arguments of a tool call that a provider sends as an object. One that always sends it, empty
+		for a function with no parameters, has lost it when it is missing (Gemini's is optional)
+		@param elem the member that holds them, may be Nil
+		@return the object, or Nil when the member is null, absent or anything else: the loop then refuses
+		the call rather than running the tool with no arguments
+		~#
+		function : ArgumentObject(elem : JsonElement) ~ JsonElement {
+			return IsObject(elem) ? elem : Nil;
+		}
+
+		#~
+		Tests two strings for equality, where Nil equals nothing
+		@param a first string
+		@param b second string
+		@return true when both are set and equal
+		~#
+		function : Same(a : String, b : String) ~ Bool {
+			return a <> Nil & b <> Nil & a->Equals(b);
+		}
+
+		#~
+		Gets the text of an element
+		@param elem the element, may be Nil
+		@return the decoded string value, the JSON text of another kind of value, or Nil when absent or null
+		~#
+		# decoded string value, or Nil when absent or null
+		function : Text(elem : JsonElement) ~ String {
+			if(elem = Nil | elem->IsNull()) {
+				return Nil;
+			};
+
+			if(elem->GetType() = JsonElement->JsonType->STRING) {
+				return elem->GetString();
+			};
+			return elem->ToString();
+		}
+
+		#~
+		Gets the text of a member of an object
+		@param json the object
+		@param name member name
+		@return the text, or Nil when json is not an object or the member is missing or null
+		~#
+		function : Text(json : JsonElement, name : String) ~ String {
+			if(<>IsObject(json)) {
+				return Nil;
+			};
+			return Text(json->Get(name));
+		}
+
+		#~
+		Gets a member of an object
+		@param json the object
+		@param name member name
+		@return the member, or Nil when json is not an object or has no such member
+		~#
+		function : Child(json : JsonElement, name : String) ~ JsonElement {
+			if(<>IsObject(json)) {
+				return Nil;
+			};
+			return json->Get(name);
+		}
+
+		#~
+		Gets a whole-number member of an object
+		@param json the object
+		@param name member name
+		@return the number, or 0 when it is missing or not a number
+		~#
+		function : IntOf(json : JsonElement, name : String) ~ Int {
+			elem := Child(json, name);
+			if(elem = Nil | elem->GetType() <> JsonElement->JsonType->NUMBER) {
+				return 0;
+			};
+			return elem->GetInt();
+		}
+
+		#~
+		Parses the text of tool call arguments
+		@param text JSON text, Nil or empty for no arguments
+		@return the object, the empty object for empty text, or Nil when the text is not a JSON object
+		~#
+		# a parsed JSON object, or Nil when the text is not one; empty text is the empty object
+		function : Arguments(text : String) ~ JsonElement {
+			if(text = Nil | text->Trim()->Size() = 0) {
+				return Object();
+			};
+
+			# the text a model wrote: a raw control character in a string is read
+			json := System.Utility.StrictJson->ParseLenient(text);
+			if(IsObject(json)) {
+				return json;
+			};
+			return Nil;
+		}
+
+		#~
+		Makes a chat message
+		@param role message role
+		@param content message text
+		@return an object with role and content
+		~#
+		function : RoleText(role : String, content : String) ~ JsonElement {
+			item := Object();
+			item->Insert("role", role);
+			item->Insert("content", content);
+			return item;
+		}
+
+		#~
+		Makes an independent copy of an element by writing and parsing it again
+		@param elem the element
+		@return the copy, or Nil when elem is Nil
+		~#
+		# the schema with no keyword a provider's validator would reject for being unknown to it
+		function : Copy(elem : JsonElement) ~ JsonElement {
+			if(elem = Nil) {
+				return Nil;
+			};
+			return JsonParser->TextToElement(elem->ToString());
+		}
+	}
+
+	#~
+	A fake model that replays a script: each call returns the next reply in the list. It is for
+	testing tools and the loop without a network or a key, and it is what the offline demo runs on.
+	It remembers what it was shown, so a test can check the conversation the loop built.
+
+```
+script := Vector->New()<AiReply>;
+script->AddBack(AiReply->Ask("c1", "calculator", "{\"expression\":\"6*7\"}"));
+script->AddBack(AiReply->Say("The answer is 42."));
+model := ScriptedModel->New(script);
+```
+	~#
+	class ScriptedModel from AiModel {
+		@script : Vector<AiReply>;
+		@used : Int;
+		@asked : Int;
+		@delay_ms : Int;
+		@last_conversation : AiConversation;
+		@offered : String;
+
+		#~
+		Constructor
+		@param script the replies, in the order they are given
+		~#
+		New(script : Vector<AiReply>) {
+			Parent();
+			@script := script;
+			@script := @script ?? Vector->New()<AiReply>;
+		}
+
+		#~
+		Adds a reply to the end of the script
+		@param reply the reply
+		@return self for chaining
+		~#
+		method : public : Add(reply : AiReply) ~ ScriptedModel {
+			@script->AddBack(reply);
+			return @self;
+		}
+
+		#~
+		Gets the provider name
+		@return scripted
+		~#
+		method : public : GetName() ~ String {
+			return "scripted";
+		}
+
+		#~
+		Says what a request is made with: a script has no settings
+		@return Nil, for the provider's name alone
+		~#
+		method : public : GetSettings() ~ String {
+			return Nil;
+		}
+
+		#~
+		Gets how many replies the model has given
+		@return count
+		~#
+		method : public : GetCallCount() ~ Int {
+			return @used;
+		}
+
+		#~
+		Gets how many times the model was asked, including calls that ran out of time or script
+		@return count
+		~#
+		method : public : GetAskedCount() ~ Int {
+			return @asked;
+		}
+
+		#~
+		Makes every call take this long before it answers, to test cancellation and deadlines. The wait is
+		in short slices, and ends early with a TIMEOUT failure when a deadline set with SetDeadlineMs passes.
+		@param millis delay in milliseconds, 0 for none
+		@return self for chaining
+		~#
+		method : public : SetDelayMs(millis : Int) ~ ScriptedModel {
+			@delay_ms := millis;
+			return @self;
+		}
+
+		#~
+		Gets the conversation as it was the last time the model was asked (the live object, so it keeps growing)
+		@return conversation, or Nil before the first call
+		~#
+		method : public : GetLastConversation() ~ AiConversation {
+			return @last_conversation;
+		}
+
+		#~
+		Gets the names of the tools offered the last time the model was asked
+		@return names separated by commas, "" for none
+		~#
+		method : public : GetOfferedTools() ~ String {
+			return @offered;
+		}
+
+		#~
+		Records the conversation and the offered tools, waits out the delay, and returns the next scripted reply
+		@param request the conversation and the tools offered
+		@return the next reply; a failure when the script ran out (CONFIG) or the deadline passed (TIMEOUT)
+		~#
+		method : Exchange(request : AiRequest) ~ AiReply {
+			@asked += 1;
+			@last_conversation := request->GetConversation();
+			@offered := "";
+			tools := request->GetTools();
+			i := 0;
+			while(i < tools->Size()) {
+				if(i > 0) {
+					@offered->Append(',');
+				};
+				@offered->Append(tools->Get(i)->GetName());
+				i += 1;
+			};
+
+			deadline_ms := GetDeadlineMs();
+			waited := 0;
+			while(waited < @delay_ms) {
+				if(deadline_ms > 0 & waited >= deadline_ms) {
+					return AiReply->Failed(AiStatus->Kind->TIMEOUT, "the model call passed its deadline of {$deadline_ms} ms");
+				};
+				System.Concurrency.Thread->Sleep(10);
+				waited += 10;
+			};
+
+			if(@used >= @script->Size()) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "the script has no reply number {$(@used + 1)}");
+			};
+
+			reply := @script->Get(@used);
+			@used += 1;
+			return reply;
+		}
+	}
+
+	# The outcome of a request: a parsed JSON body, or an error with its kind; and what the transport saw
+	class : private : AiOutcome {
+		@json : JsonElement;
+		@error : String;
+		@kind : AiStatus->Kind;
+		@http_status : Int;
+		@attempts : Int;
+
+		#~
+		Constructor for a body that was read
+		@param json the response body
+		~#
+		New(json : JsonElement) {
+			@json := json;
+			@kind := AiStatus->Kind->NONE;
+		}
+
+		#~
+		Constructor for a failure
+		@param kind the kind of failure
+		@param error the error message
+		~#
+		New(kind : AiStatus->Kind, error : String) {
+			@kind := kind;
+			@error := error;
+		}
+
+		#~
+		Tests whether the request worked
+		@return true when there is no error
+		~#
+		method : public : IsOk() ~ Bool {
+			return @error = Nil;
+		}
+
+		#~
+		Gets the body
+		@return the JSON object, or Nil on error
+		~#
+		method : public : GetJson() ~ JsonElement {
+			return @json;
+		}
+
+		#~
+		Gets the error
+		@return message, or Nil when the request worked
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Says what the transport saw
+		@param http_status the status of the last answer, 0 for none
+		@param attempts the requests sent
+		@return self
+		~#
+		method : public : Sent(http_status : Int, attempts : Int) ~ AiOutcome {
+			@http_status := http_status;
+			@attempts := attempts;
+			return @self;
+		}
+
+		#~
+		Gets the status of the last answer
+		@return HTTP status, 0 for none
+		~#
+		method : public : GetHttpStatus() ~ Int {
+			return @http_status;
+		}
+
+		#~
+		Gets how many requests were sent
+		@return the count
+		~#
+		method : public : GetAttempts() ~ Int {
+			return @attempts;
+		}
+
+		#~
+		Makes the reply of a request that failed
+		@return a failed reply with the kind, the message, the status and the attempts
+		~#
+		method : public : Failure() ~ AiReply {
+			reply := AiReply->Failed(@kind, @error);
+			reply->SetTransport(@http_status, @attempts);
+			return reply;
+		}
+	}
+
+	# HTTP requests and response bodies, shared by the four provider models
+	class : private : AiWire {
+		#~
+		Adds an endpoint's extra headers to a model's settings, since a header may choose a model or a
+		deployment: each name in lower case with its value. A credential's header is left out, name and
+		value. Nothing is added for an endpoint with no other header, so the settings of one are what
+		they were.
+		@param settings the settings object
+		@param endpoint the endpoint
+		~#
+		function : Headers(settings : JsonElement, endpoint : AiEndpoint) ~ Nil {
+			extra := endpoint->GetHeaders();
+			if(extra->Size() < 2) {
+				return;
+			};
+
+			named := JsonElement->New(JsonElement->JsonType->OBJECT);
+			count := 0;
+			i := 0;
+			while(i + 1 < extra->Size()) {
+				name := extra->Get(i)->Trim()->ToLower();
+				if(<>AiEndpoint->IsCredentialName(name)) {
+					named->Insert(name, Redactor->Scrub(extra->Get(i + 1)));
+					count += 1;
+				};
+				i += 2;
+			};
+			if(count > 0) {
+				settings->Insert("headers", named);
+			};
+		}
+
+		#~
+		Reads the message out of an error body
+		@param json the body
+		@return the message, prefixed with its type or status when there is one, or Nil when the body carries no error
+		~#
+		# the message of an error body ({"error":{"message":...,"type"|"status":...}} or {"error":"..."}), or Nil
+		function : ErrorText(json : JsonElement) ~ String {
+			if(<>AiJs->IsObject(json)) {
+				return Nil;
+			};
+
+			error_json := json->Get("error");
+			if(error_json = Nil | error_json->IsNull()) {
+				return Nil;
+			};
+
+			if(error_json->GetType() = JsonElement->JsonType->STRING) {
+				return error_json->GetString();
+			};
+
+			message := AiJs->Text(error_json, "message");
+			kind := AiJs->Text(error_json, "type");
+			kind := kind ?? AiJs->Text(error_json, "status");
+
+			message := message ?? "the API returned an error";
+			if(kind <> Nil) {
+				message := "{$kind}: {$message}";
+			};
+			return message;
+		}
+
+		#~
+		Reads a response body as a JSON object
+		@param text the body, may be Nil
+		@return the outcome: the object, or the error the body carries, or an error for text that is not JSON
+		~#
+		# a response body read as a JSON object, or the error it carries
+		function : Body(text : String) ~ AiOutcome {
+			json : JsonElement;
+			if(text <> Nil & text->Size() > 0) {
+				json := System.Utility.StrictJson->Parse(text);
+			};
+
+			if(<>AiJs->IsObject(json)) {
+				return AiOutcome->New(AiStatus->Kind->PROTOCOL, "the response was not JSON");
+			};
+
+			message := ErrorText(json);
+			if(message <> Nil) {
+				return AiOutcome->New(AiStatus->Kind->PROTOCOL, message);
+			};
+			return AiOutcome->New(json);
+		}
+
+		#~
+		Sends a POST with a JSON body and reads the answer
+		@param endpoint where and how to send: the scheme of its address picks plain HTTP or HTTPS, and it gives the certificate, the extra headers, the timeout and the retries
+		@param url the full address of the call
+		@param headers the provider's own headers as name and value pairs, one after the other; may be Nil. One that the endpoint's extra headers also name is left out: the endpoint's is sent
+		@param body the request body
+		@param who the server's name for error messages
+		@param key the key the request goes out with, or Nil; it is taken out of the answer, as are the endpoint's header credentials
+		@return the outcome: the body of a successful answer, else an error for no response, a time limit, a failure status or a body that is not JSON
+		~#
+		# POST a JSON body; headers holds name, value, name, value, ...
+		# A 429 or a 503 that is not about billing is retried as often as the endpoint says (three times unless
+		# it is told otherwise), after 1, 2 and 4 seconds, as the HTTP clients do on their own. It is done here,
+		# with their retries off, so that it can be counted
+		function : Post(endpoint : AiEndpoint, url : String, headers : Vector<String>, body : JsonElement, who : String, key : String) ~ AiOutcome {
+			plain := endpoint->IsPlain();
+			if(<>plain & <>endpoint->IsSecure()) {
+				return AiOutcome->New(AiStatus->Kind->CONFIG, "the address of {$who} must start with http:// or https://");
+			};
+			# a credential given as a header is a key: it goes where a key may go
+			if(endpoint->GetSecrets()->Size() > 0) {
+				refusal := AiKeys->Refusal(endpoint);
+				if(refusal <> Nil) {
+					return AiOutcome->New(AiStatus->Kind->CONFIG, refusal);
+				};
+			};
+			# what the server must not hand back: it may quote what it was sent
+			sent := Sent(endpoint, key);
+			limit : String;
+
+			response : Response;
+			data := body->ToString()->ToByteArray();
+			address := Url->New(url);
+			most := endpoint->GetRetries();
+			timeout_ms := endpoint->GetTimeoutMs();
+			extra := endpoint->GetHeaders();
+			retries := 0;
+			delay := 1000;
+			if(plain) {
+				client := HttpClient->New();
+				client->SetRetry(0, 0);
+				if(timeout_ms > 0) {
+					client->SetConnectTimeout(timeout_ms);
+					client->SetReadTimeout(timeout_ms);
+				};
+				i := 0;
+				while(headers <> Nil & i + 1 < headers->Size()) {
+					# a header the endpoint names is the program's: the model's own of that name is not sent
+					if(<>Named(extra, headers->Get(i))) {
+						client->AddHeader(headers->Get(i), headers->Get(i + 1));
+					};
+					i += 2;
+				};
+				i := 0;
+				while(i + 1 < extra->Size()) {
+					client->AddHeader(extra->Get(i), extra->Get(i + 1));
+					i += 2;
+				};
+				response := client->Post(address, data, "application/json");
+				while(retries < most & Busy(response)) {
+					System.Concurrency.Thread->Sleep(delay);
+					response := client->Post(address, data, "application/json");
+					delay *= 2;
+					retries += 1;
+				};
+				if(client->GetErrorCode() <> 0) {
+					limit := client->GetError();
+				};
+			}
+			else {
+				client := HttpsClient->New();
+				client->SetRetry(0, 0);
+				if(timeout_ms > 0) {
+					client->SetConnectTimeout(timeout_ms);
+					client->SetReadTimeout(timeout_ms);
+				};
+				i := 0;
+				while(headers <> Nil & i + 1 < headers->Size()) {
+					# a header the endpoint names is the program's: the model's own of that name is not sent
+					if(<>Named(extra, headers->Get(i))) {
+						client->AddHeader(headers->Get(i), headers->Get(i + 1));
+					};
+					i += 2;
+				};
+				i := 0;
+				while(i + 1 < extra->Size()) {
+					client->AddHeader(extra->Get(i), extra->Get(i + 1));
+					i += 2;
+				};
+				pem := endpoint->GetCertificate();
+				response := client->Post(address, data, "application/json", pem);
+				while(retries < most & Busy(response)) {
+					System.Concurrency.Thread->Sleep(delay);
+					response := client->Post(address, data, "application/json", pem);
+					delay *= 2;
+					retries += 1;
+				};
+				if(client->GetErrorCode() <> 0) {
+					limit := client->GetError();
+				};
+			};
+
+			status := response <> Nil ? response->GetCode() : 0;
+			# the transport gave up waiting: the connect, a read, or its deadline
+			if(status = 0 & limit <> Nil) {
+				return AiOutcome->New(AiStatus->Kind->TIMEOUT, "no response from {$who}: {$limit}")->Sent(0, retries + 1);
+			};
+			return Answer(response, who, sent)->Sent(status, retries + 1);
+		}
+
+		# what a request goes out with that the answer must not hand back: the key and the endpoint's header credentials
+		function : private : Sent(endpoint : AiEndpoint, key : String) ~ Vector<String> {
+			sent := Vector->New()<String>;
+			if(key <> Nil & key->Size() > 0) {
+				sent->AddBack(key);
+			};
+			secrets := endpoint->GetSecrets();
+			each(i : secrets) {
+				sent->AddBack(secrets->Get(i));
+			};
+			# a server may quote the address it was asked at, in an error above all
+			held := UrlSecrets(endpoint->GetUrl());
+			each(i : held) {
+				Redactor->Add(held->Get(i));
+				sent->AddBack(held->Get(i));
+			};
+			return sent;
+		}
+
+		# what an address holds that is secret, as Web.HTTP.WebCommon->MaskedUrl judges it: the user and password
+		# before the host, and the value of each parameter of the query that it strikes
+		function : private : UrlSecrets(url : String) ~ Vector<String> {
+			found := Vector->New()<String>;
+			if(url = Nil) {
+				return found;
+			};
+
+			scheme := url->Find("://");
+			start := scheme > -1 ? scheme + 3 : 0;
+			finish := start;
+			at := -1;
+			while(finish < url->Size() & url->Get(finish) <> '/' & url->Get(finish) <> '?' & url->Get(finish) <> '#') {
+				if(url->Get(finish) = '@') {
+					at := finish;
+				};
+				finish += 1;
+			};
+			if(at > start) {
+				user := url->SubString(start, at - start);
+				found->AddBack(user);
+				colon := user->Find(':');
+				if(colon > -1 & colon + 1 < user->Size()) {
+					found->AddBack(user->SubString(colon + 1, user->Size() - colon - 1));
+				};
+			};
+
+			query := url->Find('?');
+			if(query > -1) {
+				begin := query + 1;
+				for(i := begin; i <= url->Size(); i += 1;) {
+					if(i = url->Size() | url->Get(i) = '&' | url->Get(i) = ';' | url->Get(i) = '#') {
+						piece := url->SubString(begin, i - begin);
+						equals := piece->Find('=');
+						if(equals > -1 & equals + 1 < piece->Size()) {
+							shown := Web.HTTP.WebCommon->MaskedUrl("http://h/?{$piece}", Nil);
+							if(<>shown->EndsWith(piece)) {
+								found->AddBack(piece->SubString(equals + 1, piece->Size() - equals - 1));
+							};
+						};
+						begin := i + 1;
+						if(i < url->Size() & url->Get(i) = '#') {
+							break;
+						};
+					};
+				};
+			};
+			return found;
+		}
+
+		#~
+		Takes what a request went out with out of the reply that was read from the answer. Post takes it out of
+		the answer's text, where it stands in one piece; a reply's text is put together from the answer's blocks
+		or parts, and a tool call's arguments are read from a string, so a key the server sent in two pieces, or
+		spelled with escapes, is whole only here.
+		@param reply the reply
+		@param endpoint where the request went
+		@param key the key it went with, or Nil
+		@return the reply
+		~#
+		function : Clean(reply : AiReply, endpoint : AiEndpoint, key : String) ~ AiReply {
+			reply->Strike(Sent(endpoint, key));
+			return reply;
+		}
+
+		#~
+		An address as a model's settings and an error show it: without the user and password before the host and
+		without the value of a parameter that holds a secret (token, key, signature and the like), see
+		Web.HTTP.WebCommon->MaskedUrl. An address that holds none is written as it is.
+		@param url the address
+		@return the address to show, "" for none
+		~#
+		function : Shown(url : String) ~ String {
+			if(url = Nil) {
+				return "";
+			};
+			return Web.HTTP.WebCommon->MaskedUrl(url, Nil);
+		}
+
+		# whether the endpoint's own headers name this one, in any case
+		function : private : Named(extra : Vector<String>, name : String) ~ Bool {
+			i := 0;
+			while(i + 1 < extra->Size()) {
+				if(extra->Get(i)->Trim()->ToLower()->Equals(name->Trim()->ToLower())) {
+					return true;
+				};
+				i += 2;
+			};
+			return false;
+		}
+
+		# whether an answer asks for the request to be sent again
+		function : private : Busy(response : Response) ~ Bool {
+			if(response = Nil) {
+				return false;
+			};
+
+			code := response->GetCode();
+			return (code = 429 | code = 503) & <>Web.HTTP.WebCommon->IsBillingResponse(response);
+		}
+
+		# the outcome of the last answer to a request
+		function : private : Answer(response : Response, who : String, sent : Vector<String>) ~ AiOutcome {
+			if(response = Nil | response->GetCode() = 0) {
+				return AiOutcome->New(AiStatus->Kind->TRANSPORT, "no response from {$who}");
+			};
+
+			code := response->GetCode();
+			text : String;
+			content := response->GetContent();
+			if(content <> Nil) {
+				text := JsonParser->BytesToReplyText(content);
+				if(text = Nil) {
+					return AiOutcome->New(AiStatus->Kind->PROTOCOL, "the response from {$who} holds a NUL byte or bytes that are not UTF-8");
+				};
+				# a key the server quotes back is taken out of a good answer too, before it is read: the text, the
+				# tool calls and the provider's own form of the reply are made from what is left. A key of a few
+				# characters is taken out only where it stands as a word of its own
+				each(i : sent) {
+					text := Web.HTTP.WebCommon->Without(text, sent->Get(i));
+				};
+			};
+
+			json : JsonElement;
+			if(text <> Nil & text->Size() > 0) {
+				json := System.Utility.StrictJson->Parse(text);
+			};
+
+			if(code < 200 | code > 299) {
+				message := ErrorText(json);
+				if(message = Nil) {
+					return AiOutcome->New(AiStatus->Kind->HTTP, "{$who} answered HTTP {$code}");
+				};
+				return AiOutcome->New(AiStatus->Kind->HTTP, "HTTP {$code}, {$message}");
+			};
+
+			if(<>AiJs->IsObject(json)) {
+				if(text <> Nil & System.Utility.StrictJson->Repeated(text) <> Nil) {
+					return AiOutcome->New(AiStatus->Kind->PROTOCOL, "the response from {$who} has an object with a member twice (HTTP {$code})");
+				};
+				return AiOutcome->New(AiStatus->Kind->PROTOCOL, "the response was not JSON (HTTP {$code})");
+			};
+
+			message := ErrorText(json);
+			if(message <> Nil) {
+				return AiOutcome->New(AiStatus->Kind->PROTOCOL, message);
+			};
+			return AiOutcome->New(json);
+		}
+	}
+
+	# API keys: where they come from, and the guards against sending one over a connection that is not checked or not encrypted
+	class : private : AiKeys {
+		#~
+		Why a key must not be sent to an endpoint, or Nil when it may be. Over https: TLS checking is off in
+		this process without an explicit OK for keys (OBJECK_TLS_INSECURE_SKIP_VERIFY, set now or when the VM
+		made its first TLS connection, and OBJECK_TLS_INSECURE_ALLOW_API_KEYS not 1), see Web.HTTP.KeyGuard.
+		Over http: the host is not this machine, and there is no such OK. Ask only once there is a key to send.
+		@param endpoint where the key would go
+		@return the reason, or Nil
+		~#
+		function : Refusal(endpoint : AiEndpoint) ~ String {
+			if(endpoint->IsPlain()) {
+				if(endpoint->IsLoopback() | Web.HTTP.KeyGuard->IsAllowed()) {
+					return Nil;
+				};
+				return "refusing to send an API key over http to another machine, where anyone on the way can read it: use an https address (set OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 to allow it for testing)";
+			};
+			return Web.HTTP.KeyGuard->Refusal();
+		}
+
+		#~
+		Finds the API key a request goes out with and registers it for redaction
+		@param endpoint where the request goes; its key comes first
+		@param given the key given to the model, or Nil
+		@param env_one first environment variable to try, or Nil for none
+		@param env_two second environment variable, or Nil
+		@param file key file, of which the first line is used, or Nil for none
+		@return the key, or Nil when there is none
+		~#
+		# the endpoint's key, else the model's. Over https, when neither is set: the first environment variable that is
+		# set, else the first line of the key file. Over http only a key that was given is used: one the program never
+		# named is not sent where it can be read
+		function : Find(endpoint : AiEndpoint, given : String, env_one : String, env_two : String, file : String) ~ String {
+			explicit := endpoint->GetKey();
+			if(explicit = Nil | explicit->Size() = 0) {
+				explicit := given;
+			};
+			if(explicit <> Nil & explicit->Size() > 0) {
+				Redactor->Add(explicit);
+				return explicit;
+			};
+			if(endpoint->IsPlain()) {
+				return Nil;
+			};
+
+			value : String;
+			if(env_one <> Nil) {
+				value := FromEnvironment(env_one);
+			};
+			if(value = Nil & env_two <> Nil) {
+				value := FromEnvironment(env_two);
+			};
+
+			if(value = Nil) {
+				# a key file is a line: one that is a directory, or larger than a key can be, is not read
+				text : String;
+				if(file <> Nil) {
+					if(<>Directory->Exists(file)) {
+						size := File->Size(file);
+						if(size > 0 & size <= 65536) {
+							text := System.IO.Filesystem.FileReader->ReadFile(file);
+						};
+					};
+				};
+				if(text <> Nil) {
+					value := text->Trim();
+					line_end := value->Find('\n');
+					if(line_end > -1) {
+						value := value->SubString(line_end)->Trim();
+					};
+					if(value->IsEmpty()) {
+						value := Nil;
+					};
+				};
+			};
+
+			Redactor->Add(value);
+			return value;
+		}
+
+		#~
+		Reads an environment variable
+		@param name variable name
+		@return its trimmed value, or Nil when it is unset or empty
+		~#
+		function : FromEnvironment(name : String) ~ String {
+			value := System.Runtime->GetEnvironmentVariable(name);
+			if(value <> Nil) {
+				value := value->Trim();
+				if(value->Size() > 0) {
+					return value;
+				};
+			};
+			return Nil;
+		}
+	}
+
+	#~
+	The Anthropic Messages API. The conversation becomes messages with content blocks: a model's tool calls
+	are tool_use blocks, and the results of one reply's calls go back together in one user message as
+	tool_result blocks that name the call's id. The key is the argument, else ANTHROPIC_API_KEY, else the first
+	line of anthropic_api_key.dat in the working directory.
+	~#
+	class AnthropicModel from AiModel {
+		@model : String;
+		@key : String;
+		@standard : AiEndpoint;
+		@max_tokens : Int;
+		@temperature : Float;
+		@has_temperature : Bool;
+
+		#~
+		Constructor; it does not contact the server
+		@param model model id, i.e. claude-sonnet-5-5
+		@param key API key, or Nil to look for one
+		~#
+		New(model : String, key : String) {
+			Parent();
+			@model := model;
+			@key := key;
+			@standard := AiEndpoint->Anthropic();
+			@max_tokens := 4096;
+		}
+
+		#~
+		Sets the most tokens a reply may use (default 4096)
+		@param max_tokens limit
+		@return self for chaining
+		~#
+		method : public : SetMaxTokens(max_tokens : Int) ~ AnthropicModel {
+			@max_tokens := max_tokens;
+			return @self;
+		}
+
+		#~
+		Sets the sampling temperature
+		@param temperature between 0 and 1
+		@return self for chaining
+		~#
+		method : public : SetTemperature(temperature : Float) ~ AnthropicModel {
+			@temperature := temperature;
+			@has_temperature := true;
+			return @self;
+		}
+
+		#~
+		Gets the backend name
+		@return anthropic
+		~#
+		method : public : GetName() ~ String {
+			return "anthropic";
+		}
+
+		#~
+		Says what a request is made with besides the conversation and the tools
+		@return one line of JSON: the provider, the model, the address and the settings that are set
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			settings->Insert("provider", GetName());
+			settings->Insert("model", @model ?? "");
+			settings->Insert("address", AiWire->Shown(Target()->GetUrl()));
+			AiWire->Headers(settings, Target());
+			if(@max_tokens > 0) {
+				settings->Insert("max_tokens", @max_tokens);
+			};
+			if(@has_temperature) {
+				settings->Insert("temperature", JsonElement->New(@temperature));
+			};
+			return settings->ToString();
+		}
+
+		#~
+		Builds the request body for a conversation, public so it can be inspected without a server
+		@param request the conversation and the tools to offer
+		@return request JSON
+		~#
+		method : public : BuildBody(request : AiRequest) ~ JsonElement {
+			conversation := request->GetConversation();
+			tools := request->GetTools();
+			body := AiJs->Object();
+			body->Insert("model", @model);
+			body->Insert("max_tokens", @max_tokens);
+			if(conversation->GetSystem() <> Nil) {
+				body->Insert("system", conversation->GetSystem());
+			};
+			if(@has_temperature) {
+				body->Insert("temperature", @temperature);
+			};
+			body->Insert("messages", Messages(conversation));
+
+			if(tools <> Nil & tools->Size() > 0) {
+				tools_json := AiJs->Array();
+				i := 0;
+				while(i < tools->Size()) {
+					tool := tools->Get(i);
+					tool_json := AiJs->Object();
+					tool_json->Insert("name", tool->GetName());
+					if(tool->GetDescription() <> Nil) {
+						tool_json->Insert("description", tool->GetDescription());
+					};
+					tool_json->Insert("input_schema", tool->GetSchema());
+					tools_json->Add(tool_json);
+					i += 1;
+				};
+				body->Insert("tools", tools_json);
+			};
+			return body;
+		}
+
+		#~
+		Builds the messages array; the results of one reply's calls share one user message
+		@param conversation the conversation
+		@return array of messages
+		~#
+		method : Messages(conversation : AiConversation) ~ JsonElement {
+			messages := AiJs->Array();
+			entries := conversation->GetEntries();
+			i := 0;
+			while(i < entries->Size()) {
+				entry := entries->Get(i);
+				role := entry->GetRole();
+				if(role->Equals("user")) {
+					messages->Add(AiJs->RoleText("user", entry->GetText()));
+					i += 1;
+				}
+				else if(role->Equals("assistant")) {
+					message := Assistant(entry);
+					if(message <> Nil) {
+						messages->Add(message);
+					};
+					i += 1;
+				}
+				else {
+					# the results of one reply's calls share one user message
+					blocks := AiJs->Array();
+					while(i < entries->Size() & entries->Get(i)->GetRole()->Equals("tool")) {
+						blocks->Add(ResultBlock(entries->Get(i)));
+						i += 1;
+					};
+					message := AiJs->Object();
+					message->Insert("role", "user");
+					message->Insert("content", blocks);
+					messages->Add(message);
+				};
+			};
+			return messages;
+		}
+
+		#~
+		Builds an assistant message of text and tool_use blocks
+		@param entry the assistant entry
+		@return the message, or Nil when the entry has neither text nor calls
+		~#
+		method : Assistant(entry : AiMessage) ~ JsonElement {
+			blocks := AiJs->Array();
+			if(entry->GetText()->Size() > 0) {
+				block := AiJs->Object();
+				block->Insert("type", "text");
+				block->Insert("text", entry->GetText());
+				blocks->Add(block);
+			};
+
+			calls := entry->GetToolCalls();
+			i := 0;
+			while(i < calls->Size()) {
+				call := calls->Get(i);
+				call_block := AiJs->Object();
+				call_block->Insert("type", "tool_use");
+				call_block->Insert("id", call->GetId());
+				call_block->Insert("name", call->GetName());
+				if(call->GetArguments() <> Nil) {
+					call_block->Insert("input", call->GetArguments());
+				}
+				else {
+					call_block->Insert("input", AiJs->Object());
+				};
+				blocks->Add(call_block);
+				i += 1;
+			};
+
+			if(blocks->Size() = 0) {
+				return Nil;
+			};
+
+			message := AiJs->Object();
+			message->Insert("role", "assistant");
+			message->Insert("content", blocks);
+			return message;
+		}
+
+		#~
+		Builds the tool_result block for one call
+		@param entry a tool entry
+		@return the block, marked is_error for a failed call
+		~#
+		method : ResultBlock(entry : AiMessage) ~ JsonElement {
+			block := AiJs->Object();
+			block->Insert("type", "tool_result");
+			block->Insert("tool_use_id", entry->GetCallId());
+			block->Insert("content", entry->GetText());
+			if(entry->IsError()) {
+				block->Insert("is_error", true);
+			};
+			return block;
+		}
+
+		#~
+		Reads a response body without a server, for tests and for replaying recorded responses
+		@param body response text
+		the reply; a PROTOCOL failure (REFUSED for a request the provider declined) when the body is not a reply
+		~#
+		method : public : ParseBody(body : String) ~ AiReply {
+			outcome := AiWire->Body(body);
+			if(<>outcome->IsOk()) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError());
+			};
+
+			json := outcome->GetJson();
+			# a body that says it is something else is not read as a message; one that says nothing is
+			type := AiJs->Child(json, "type");
+			if(type <> Nil & <>AiJs->Same(AiJs->Text(type), "message")) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response was not a message");
+			};
+			if(<>AiJs->IsFrom(json, "assistant")) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a message that is not the assistant's");
+			};
+			content := json->Get("content");
+			if(<>AiJs->IsArray(content)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response did not contain a content list");
+			};
+
+			text := String->New();
+			calls := Vector->New()<AiToolCall>;
+			i := 0;
+			while(i < content->Size()) {
+				block := content->Get(i);
+				if(<>AiJs->IsObject(block)) {
+					return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a content block that is not an object");
+				};
+				if(<>AiJs->IsName(AiJs->Child(block, "type"))) {
+					return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a content block with no type");
+				};
+				kind := AiJs->Text(block, "type");
+				if(AiJs->Same(kind, "text")) {
+					if(<>AiJs->IsString(AiJs->Child(block, "text"))) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a text block with no text");
+					};
+					piece := AiJs->Text(block, "text");
+					if(piece <> Nil) {
+						text->Append(piece);
+					};
+				}
+				else if(AiJs->Same(kind, "tool_use")) {
+					if(<>AiJs->IsName(AiJs->Child(block, "id")) | <>AiJs->IsName(AiJs->Child(block, "name"))) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call whose id or name is missing or not text");
+					};
+					input := AiJs->ArgumentObject(AiJs->Child(block, "input"));
+					calls->AddBack(AiToolCall->New(AiJs->Text(block, "id"), AiJs->Text(block, "name"), input));
+				};
+				i += 1;
+			};
+
+			if(AiJs->SharesId(calls)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held two tool calls with one id");
+			};
+			raw := AiJs->Text(json, "stop_reason");
+			# a paused turn is a piece of an answer, to be sent back and continued, which this backend does not do
+			if(AiJs->Same(raw, "pause_turn")) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the model paused its turn before finishing, and this backend does not continue a paused turn");
+			};
+			if(calls->Size() = 0 & AiJs->Same(raw, "tool_use")) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response said it called a tool, and held no call");
+			};
+			if(text->Size() = 0 & calls->Size() = 0 & <>AiJs->IsName(AiJs->Child(json, "stop_reason"))) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held nothing, and no reason for that");
+			};
+			stop := "other";
+			if(AiJs->Same(raw, "max_tokens") | AiJs->Same(raw, "model_context_window_exceeded")) {
+				stop := "length";
+			}
+			else if(AiJs->Same(raw, "refusal")) {
+				stop := "filtered";
+			}
+			else if(calls->Size() > 0) {
+				if(raw = Nil | AiJs->Same(raw, "tool_use") | AiJs->Same(raw, "end_turn") | AiJs->Same(raw, "stop_sequence")) {
+					stop := "tool_calls";
+				};
+			}
+			else if(raw = Nil | AiJs->Same(raw, "end_turn") | AiJs->Same(raw, "stop_sequence")) {
+				stop := "end";
+			};
+			calls := AiJs->Runnable(calls, stop);
+			if(calls = Nil) {
+				# (the reason is not quoted: it is the server's text)
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response stopped for a reason that does not let its tool call run");
+			};
+
+			usage := AiJs->Child(json, "usage");
+			return AiReply->New(text, calls, stop, AiJs->IntOf(usage, "input_tokens"), AiJs->IntOf(usage, "output_tokens"));
+		}
+
+		#~
+		Sends the request and reads the answer
+		@param request the conversation and the tools to offer
+		@return the reply; a failure when there is no key, the request failed or the answer could not be read
+		~#
+		method : Exchange(request : AiRequest) ~ AiReply {
+			endpoint := Target();
+			key := AiKeys->Find(endpoint, @key, "ANTHROPIC_API_KEY", Nil, "anthropic_api_key.dat");
+			# over http a server on this machine may want no key; over https there has to be one, or a credential
+			# among the endpoint's headers, which is what a gateway takes
+			if(key = Nil & <>endpoint->IsPlain() & endpoint->GetSecrets()->Size() = 0) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "no API key: pass one, set ANTHROPIC_API_KEY, or create anthropic_api_key.dat");
+			};
+
+			headers := Vector->New()<String>;
+			if(key <> Nil) {
+				# only a key that is about to go out needs the check
+				refusal := AiKeys->Refusal(endpoint);
+				if(refusal <> Nil) {
+					return AiReply->Failed(AiStatus->Kind->CONFIG, refusal);
+				};
+				headers->AddBack("x-api-key");
+				headers->AddBack(key);
+			};
+			headers->AddBack("anthropic-version");
+			headers->AddBack("2023-06-01");
+
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/messages", headers, BuildBody(request), "the Anthropic API", key);
+			if(<>outcome->IsOk()) {
+				return outcome->Failure();
+			};
+
+			reply := AiWire->Clean(ParseBody(outcome->GetJson()->ToString()), endpoint, key);
+			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			return reply;
+		}
+
+		# where requests go: the endpoint the program set, else the provider's own
+		method : Target() ~ AiEndpoint {
+			endpoint := GetEndpoint();
+			return endpoint ?? @standard;
+		}
+	}
+
+	#~
+	The OpenAI Chat Completions API (POST /chat/completions), which many compatible servers also speak: set
+	the base URL to use one. Tools are function tools; a model's calls arrive with string arguments that are
+	parsed here, and each result goes back as a tool message that carries the call's id. The key is the
+	argument, else OPENAI_API_KEY, else the first line of openai_api_key.dat in the working directory.
+	~#
+	class OpenAIChatModel from AiModel {
+		@model : String;
+		@key : String;
+		@standard : AiEndpoint;
+		@max_tokens : Int;
+		@temperature : Float;
+		@has_temperature : Bool;
+		@reasoning_effort : String;
+
+		#~
+		Constructor; it does not contact the server
+		@param model model id, i.e. gpt-5
+		@param key API key, or Nil to look for one
+		~#
+		New(model : String, key : String) {
+			Parent();
+			@model := model;
+			@key := key;
+			@standard := AiEndpoint->OpenAI();
+		}
+
+		#~
+		Sets the most tokens a reply may use (sent as max_completion_tokens); unset by default
+		@param max_tokens limit
+		@return self for chaining
+		~#
+		method : public : SetMaxTokens(max_tokens : Int) ~ OpenAIChatModel {
+			@max_tokens := max_tokens;
+			return @self;
+		}
+
+		#~
+		Sets the sampling temperature; unset by default because some models only accept their own
+		@param temperature value
+		@return self for chaining
+		~#
+		method : public : SetTemperature(temperature : Float) ~ OpenAIChatModel {
+			@temperature := temperature;
+			@has_temperature := true;
+			return @self;
+		}
+
+		#~
+		Sets the reasoning effort sent with each request. Current OpenAI models refuse function tools on this
+		endpoint unless it is "none"; older models and compatible servers reject the field, so it is unset by default
+		@param effort none, minimal, low, medium, high or xhigh; Nil to omit it
+		@return self for chaining
+		~#
+		method : public : SetReasoningEffort(effort : String) ~ OpenAIChatModel {
+			@reasoning_effort := effort;
+			return @self;
+		}
+
+		#~
+		Gets the backend name
+		@return openai
+		~#
+		method : public : GetName() ~ String {
+			return "openai";
+		}
+
+		#~
+		Says what a request is made with besides the conversation and the tools
+		@return one line of JSON: the provider, the model, the address and the settings that are set
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			settings->Insert("provider", GetName());
+			settings->Insert("model", @model ?? "");
+			settings->Insert("address", AiWire->Shown(Target()->GetUrl()));
+			AiWire->Headers(settings, Target());
+			if(@max_tokens > 0) {
+				settings->Insert("max_tokens", @max_tokens);
+			};
+			if(@has_temperature) {
+				settings->Insert("temperature", JsonElement->New(@temperature));
+			};
+			# always there, null when unset: a tape without it is from before it was recorded
+			if(@reasoning_effort <> Nil) {
+				settings->Insert("reasoning_effort", @reasoning_effort);
+			}
+			else {
+				settings->Insert("reasoning_effort", JsonElement->New(JsonElement->JsonType->NULL));
+			};
+			return settings->ToString();
+		}
+
+		#~
+		Builds the request body for a conversation, public so it can be inspected without a server
+		@param request the conversation and the tools to offer
+		@return request JSON
+		~#
+		method : public : BuildBody(request : AiRequest) ~ JsonElement {
+			conversation := request->GetConversation();
+			tools := request->GetTools();
+			body := AiJs->Object();
+			body->Insert("model", @model);
+			body->Insert("messages", Messages(conversation));
+			if(@max_tokens > 0) {
+				body->Insert("max_completion_tokens", @max_tokens);
+			};
+			if(@has_temperature) {
+				body->Insert("temperature", @temperature);
+			};
+			if(@reasoning_effort <> Nil) {
+				body->Insert("reasoning_effort", @reasoning_effort);
+			};
+
+			if(tools <> Nil & tools->Size() > 0) {
+				tools_json := AiJs->Array();
+				i := 0;
+				while(i < tools->Size()) {
+					tool := tools->Get(i);
+					function_json := AiJs->Object();
+					function_json->Insert("name", tool->GetName());
+					if(tool->GetDescription() <> Nil) {
+						function_json->Insert("description", tool->GetDescription());
+					};
+					function_json->Insert("parameters", tool->GetSchema());
+
+					tool_json := AiJs->Object();
+					tool_json->Insert("type", "function");
+					tool_json->Insert("function", function_json);
+					tools_json->Add(tool_json);
+					i += 1;
+				};
+				body->Insert("tools", tools_json);
+			};
+			return body;
+		}
+
+		#~
+		Builds the messages array, with the system prompt first and one tool message per result
+		@param conversation the conversation
+		@return array of messages
+		~#
+		method : Messages(conversation : AiConversation) ~ JsonElement {
+			messages := AiJs->Array();
+			if(conversation->GetSystem() <> Nil) {
+				messages->Add(AiJs->RoleText("system", conversation->GetSystem()));
+			};
+
+			entries := conversation->GetEntries();
+			i := 0;
+			while(i < entries->Size()) {
+				entry := entries->Get(i);
+				role := entry->GetRole();
+				if(role->Equals("user")) {
+					messages->Add(AiJs->RoleText("user", entry->GetText()));
+				}
+				else if(role->Equals("assistant")) {
+					messages->Add(Assistant(entry));
+				}
+				else {
+					message := AiJs->Object();
+					message->Insert("role", "tool");
+					message->Insert("tool_call_id", entry->GetCallId());
+					message->Insert("content", entry->GetText());
+					messages->Add(message);
+				};
+				i += 1;
+			};
+			return messages;
+		}
+
+		#~
+		Builds an assistant message, with the tool calls as function calls whose arguments are JSON text
+		@param entry the assistant entry
+		@return the message
+		~#
+		method : Assistant(entry : AiMessage) ~ JsonElement {
+			message := AiJs->Object();
+			message->Insert("role", "assistant");
+			calls := entry->GetToolCalls();
+			if(entry->GetText()->Size() > 0 | calls->IsEmpty()) {
+				message->Insert("content", entry->GetText());
+			};
+
+			if(calls->Size() > 0) {
+				calls_json := AiJs->Array();
+				i := 0;
+				while(i < calls->Size()) {
+					call := calls->Get(i);
+					function_json := AiJs->Object();
+					function_json->Insert("name", call->GetName());
+					if(call->GetArguments() <> Nil) {
+						function_json->Insert("arguments", call->GetArguments()->ToString());
+					}
+					else {
+						function_json->Insert("arguments", "{}");
+					};
+
+					call_json := AiJs->Object();
+					call_json->Insert("id", call->GetId());
+					call_json->Insert("type", "function");
+					call_json->Insert("function", function_json);
+					calls_json->Add(call_json);
+					i += 1;
+				};
+				message->Insert("tool_calls", calls_json);
+			};
+			return message;
+		}
+
+		#~
+		Reads a response body without a server, for tests and for replaying recorded responses
+		@param body response text
+		the reply; a PROTOCOL failure (REFUSED for a request the provider declined) when the body is not a reply
+		~#
+		method : public : ParseBody(body : String) ~ AiReply {
+			outcome := AiWire->Body(body);
+			if(<>outcome->IsOk()) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError());
+			};
+
+			json := outcome->GetJson();
+			# a body that says it is something else (a piece of a stream) is not read as a completion
+			object := AiJs->Child(json, "object");
+			if(object <> Nil & <>object->IsNull() & <>AiJs->Same(AiJs->Text(object), "chat.completion")) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response was not a chat completion");
+			};
+			choices := json->Get("choices");
+			if(<>AiJs->IsArray(choices) | choices->Size() = 0) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response did not contain a choice");
+			};
+
+			choice := choices->Get(0);
+			message := AiJs->Child(choice, "message");
+			if(<>AiJs->IsObject(message)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response did not contain a message");
+			};
+			if(<>AiJs->IsFrom(message, "assistant")) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a message that is not the assistant's");
+			};
+
+			if(<>AiJs->IsTextOrNone(AiJs->Child(message, "content")) | <>AiJs->IsTextOrNone(AiJs->Child(message, "refusal"))) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held text that is not a string");
+			};
+			text := AiJs->Text(message, "content");
+			text := text ?? "";
+
+			refusal := AiJs->Text(message, "refusal");
+			# an empty one refuses nothing
+			if(refusal <> Nil) {
+				if(refusal->Size() = 0) {
+					refusal := Nil;
+				};
+			};
+			calls := Vector->New()<AiToolCall>;
+			made := AiJs->Child(message, "tool_calls");
+			if(made <> Nil & <>made->IsNull() & <>AiJs->IsArray(made)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held tool calls that are not a list");
+			};
+			if(AiJs->IsArray(made)) {
+				i := 0;
+				while(i < made->Size()) {
+					function_json := AiJs->Child(made->Get(i), "function");
+					if(<>AiJs->IsObject(function_json)) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call with no function object");
+					};
+					if(<>AiJs->IsName(AiJs->Child(made->Get(i), "id")) | <>AiJs->IsName(AiJs->Child(function_json, "name"))) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call whose id or name is missing or not text");
+					};
+					if(<>AiJs->IsFunctionType(AiJs->Child(made->Get(i), "type"))) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call that is not a function call");
+					};
+					# the arguments are text that holds an object; an object sent in its place is refused
+					given := AiJs->Child(function_json, "arguments");
+					args : JsonElement := Nil;
+					if(AiJs->IsString(given)) {
+						written := given->GetString();
+						if(written->Trim()->Size() > 0) {
+							args := AiJs->Arguments(written);
+						};
+					};
+					calls->AddBack(AiToolCall->New(AiJs->Text(made->Get(i), "id"), AiJs->Text(function_json, "name"), args));
+					i += 1;
+				};
+			};
+
+			if(AiJs->SharesId(calls)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held two tool calls with one id");
+			};
+			raw := AiJs->Text(choice, "finish_reason");
+			if(calls->Size() = 0 & (AiJs->Same(raw, "tool_calls") | AiJs->Same(raw, "function_call"))) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response said it called a tool, and held no call");
+			};
+			if(text->Size() = 0 & refusal = Nil & calls->Size() = 0 & <>AiJs->IsName(AiJs->Child(choice, "finish_reason"))) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held nothing, and no reason for that");
+			};
+			stop := "other";
+			if(AiJs->Same(raw, "length")) {
+				stop := "length";
+			}
+			else if(AiJs->Same(raw, "content_filter")) {
+				stop := "filtered";
+			}
+			else if(calls->Size() > 0) {
+				# a named tool that was asked for is reported as "stop"
+				if(raw = Nil | AiJs->Same(raw, "") | AiJs->Same(raw, "stop") | AiJs->Same(raw, "tool_calls")
+						| AiJs->Same(raw, "function_call")) {
+					stop := "tool_calls";
+				};
+			}
+			else if(AiJs->Same(raw, "stop") | raw = Nil) {
+				stop := "end";
+			};
+
+			# a refusal runs nothing; with nothing else said, it is the text
+			if(refusal <> Nil & (text->IsEmpty() | calls->Size() > 0)) {
+				if(text->IsEmpty()) {
+					text := refusal;
+				};
+				stop := "filtered";
+			};
+			calls := AiJs->Runnable(calls, stop);
+			if(calls = Nil) {
+				# (the reason is not quoted: it is the server's text)
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response stopped for a reason that does not let its tool call run");
+			};
+
+			usage := AiJs->Child(json, "usage");
+			return AiReply->New(text, calls, stop, AiJs->IntOf(usage, "prompt_tokens"), AiJs->IntOf(usage, "completion_tokens"));
+		}
+
+		#~
+		Sends the request and reads the answer
+		@param request the conversation and the tools to offer
+		@return the reply; a failure when there is no key, the request failed or the answer could not be read
+		~#
+		method : Exchange(request : AiRequest) ~ AiReply {
+			endpoint := Target();
+			key := AiKeys->Find(endpoint, @key, "OPENAI_API_KEY", Nil, "openai_api_key.dat");
+			# over http a server on this machine may want no key; over https there has to be one, or a credential
+			# among the endpoint's headers, which is what a gateway takes
+			if(key = Nil & <>endpoint->IsPlain() & endpoint->GetSecrets()->Size() = 0) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "no API key: pass one, set OPENAI_API_KEY, or create openai_api_key.dat");
+			};
+
+			headers := Vector->New()<String>;
+			if(key <> Nil) {
+				# only a key that is about to go out needs the check
+				refusal := AiKeys->Refusal(endpoint);
+				if(refusal <> Nil) {
+					return AiReply->Failed(AiStatus->Kind->CONFIG, refusal);
+				};
+				headers->AddBack("Authorization");
+				headers->AddBack("Bearer {$key}");
+			};
+
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/chat/completions", headers, BuildBody(request), "the OpenAI API", key);
+			if(<>outcome->IsOk()) {
+				return outcome->Failure();
+			};
+
+			reply := AiWire->Clean(ParseBody(outcome->GetJson()->ToString()), endpoint, key);
+			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			return reply;
+		}
+
+		# where requests go: the endpoint the program set, else the provider's own
+		method : Target() ~ AiEndpoint {
+			endpoint := GetEndpoint();
+			return endpoint ?? @standard;
+		}
+	}
+
+	#~
+	The Google Gemini API (generateContent). Tool calls are functionCall parts and results go back as
+	functionResponse parts in one user turn. A tool schema is trimmed to the keywords Gemini's Schema knows
+	(for one, additionalProperties is dropped) and a tool with no arguments is sent without parameters. The
+	model's own parts are kept and sent back unchanged, which Gemini needs for its thought signatures. The
+	key travels in the x-goog-api-key header, not the URL, and comes from the argument, else GOOGLE_API_KEY or
+	GEMINI_API_KEY, else the first line of gemini_api_key.dat in the working directory.
+	~#
+	class GeminiModel from AiModel {
+		@model : String;
+		@key : String;
+		@standard : AiEndpoint;
+		@max_tokens : Int;
+		@temperature : Float;
+		@has_temperature : Bool;
+		@made_ids : Int;
+
+		#~
+		Constructor; it does not contact the server
+		@param model model id, i.e. gemini-2.5-flash (a leading models/ is accepted)
+		@param key API key, or Nil to look for one
+		~#
+		New(model : String, key : String) {
+			Parent();
+			@model := model;
+			if(@model <> Nil & @model->StartsWith("models/")) {
+				@model := @model->SubString(7, @model->Size() - 7);
+			};
+			@key := key;
+			@standard := AiEndpoint->Gemini();
+		}
+
+		#~
+		Sets the most tokens a reply may use; unset by default
+		@param max_tokens limit
+		@return self for chaining
+		~#
+		method : public : SetMaxTokens(max_tokens : Int) ~ GeminiModel {
+			@max_tokens := max_tokens;
+			return @self;
+		}
+
+		#~
+		Sets the sampling temperature
+		@param temperature value
+		@return self for chaining
+		~#
+		method : public : SetTemperature(temperature : Float) ~ GeminiModel {
+			@temperature := temperature;
+			@has_temperature := true;
+			return @self;
+		}
+
+		#~
+		Gets the backend name
+		@return gemini
+		~#
+		method : public : GetName() ~ String {
+			return "gemini";
+		}
+
+		#~
+		Says what a request is made with besides the conversation and the tools
+		@return one line of JSON: the provider, the model, the address and the settings that are set
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			settings->Insert("provider", GetName());
+			settings->Insert("model", @model ?? "");
+			settings->Insert("address", AiWire->Shown(Target()->GetUrl()));
+			AiWire->Headers(settings, Target());
+			if(@max_tokens > 0) {
+				settings->Insert("max_tokens", @max_tokens);
+			};
+			if(@has_temperature) {
+				settings->Insert("temperature", JsonElement->New(@temperature));
+			};
+			return settings->ToString();
+		}
+
+		#~
+		Builds the request body for a conversation, public so it can be inspected without a server
+		@param request the conversation and the tools to offer
+		@return request JSON
+		~#
+		method : public : BuildBody(request : AiRequest) ~ JsonElement {
+			conversation := request->GetConversation();
+			tools := request->GetTools();
+			body := AiJs->Object();
+			body->Insert("contents", Contents(conversation));
+			if(conversation->GetSystem() <> Nil) {
+				part := AiJs->Object();
+				part->Insert("text", conversation->GetSystem());
+				parts := AiJs->Array();
+				parts->Add(part);
+				system_json := AiJs->Object();
+				system_json->Insert("parts", parts);
+				body->Insert("systemInstruction", system_json);
+			};
+
+			if(@max_tokens > 0 | @has_temperature) {
+				config := AiJs->Object();
+				if(@max_tokens > 0) {
+					config->Insert("maxOutputTokens", @max_tokens);
+				};
+				if(@has_temperature) {
+					config->Insert("temperature", @temperature);
+				};
+				body->Insert("generationConfig", config);
+			};
+
+			if(tools <> Nil & tools->Size() > 0) {
+				declarations := AiJs->Array();
+				i := 0;
+				while(i < tools->Size()) {
+					tool := tools->Get(i);
+					declaration := AiJs->Object();
+					declaration->Insert("name", tool->GetName());
+					if(tool->GetDescription() <> Nil) {
+						declaration->Insert("description", tool->GetDescription());
+					};
+					if(HasProperties(tool->GetSchema())) {
+						declaration->Insert("parameters", GeminiSchema->Clean(tool->GetSchema()));
+					};
+					declarations->Add(declaration);
+					i += 1;
+				};
+
+				group := AiJs->Object();
+				group->Insert("functionDeclarations", declarations);
+				tools_json := AiJs->Array();
+				tools_json->Add(group);
+				body->Insert("tools", tools_json);
+			};
+			return body;
+		}
+
+		#~
+		Tests whether a schema declares any properties
+		@param schema the tool's argument schema
+		@return true when properties is a non-empty object
+		~#
+		method : HasProperties(schema : JsonElement) ~ Bool {
+			properties := AiJs->Child(schema, "properties");
+			return AiJs->IsObject(properties) & properties->Size() > 0;
+		}
+
+		#~
+		Builds the contents array; the results of one reply's calls share one user turn
+		@param conversation the conversation
+		@return array of turns
+		~#
+		method : Contents(conversation : AiConversation) ~ JsonElement {
+			contents := AiJs->Array();
+			entries := conversation->GetEntries();
+			i := 0;
+			asked : AiMessage := Nil;
+			while(i < entries->Size()) {
+				entry := entries->Get(i);
+				role := entry->GetRole();
+				if(role->Equals("user")) {
+					contents->Add(Turn("user", TextPart(entry->GetText())));
+					i += 1;
+				}
+				else if(role->Equals("assistant")) {
+					asked := entry;
+					model_turn := Assistant(entry);
+					if(model_turn <> Nil) {
+						contents->Add(model_turn);
+					};
+					i += 1;
+				}
+				else {
+					# the results of one reply's calls share one user turn
+					parts := AiJs->Array();
+					while(i < entries->Size() & entries->Get(i)->GetRole()->Equals("tool")) {
+						parts->Add(ResponsePart(entries->Get(i), asked));
+						i += 1;
+					};
+					turn := AiJs->Object();
+					turn->Insert("role", "user");
+					turn->Insert("parts", parts);
+					contents->Add(turn);
+				};
+			};
+			return contents;
+		}
+
+		#~
+		Makes a parts list holding one text part
+		@param text the text
+		@return the parts array
+		~#
+		method : TextPart(text : String) ~ JsonElement {
+			part := AiJs->Object();
+			part->Insert("text", text);
+			parts := AiJs->Array();
+			parts->Add(part);
+			return parts;
+		}
+
+		#~
+		Makes a turn
+		@param role user or model
+		@param parts the parts array
+		@return the turn
+		~#
+		method : Turn(role : String, parts : JsonElement) ~ JsonElement {
+			turn := AiJs->Object();
+			turn->Insert("role", role);
+			turn->Insert("parts", parts);
+			return turn;
+		}
+
+		#~
+		Builds a model turn. Parts kept from a Gemini reply are sent back unchanged, else text and function calls are rebuilt
+		@param entry the assistant entry
+		@return the turn, or Nil when the entry has neither text nor calls
+		~#
+		method : Assistant(entry : AiMessage) ~ JsonElement {
+			# the model's own parts go back unchanged
+			if(AiJs->Same(entry->GetProvider(), "gemini") & AiJs->IsArray(entry->GetRaw()) & entry->GetRaw()->Size() > 0) {
+				return Turn("model", entry->GetRaw());
+			};
+
+			parts := AiJs->Array();
+			if(entry->GetText()->Size() > 0) {
+				part := AiJs->Object();
+				part->Insert("text", entry->GetText());
+				parts->Add(part);
+			};
+
+			calls := entry->GetToolCalls();
+			i := 0;
+			while(i < calls->Size()) {
+				call := calls->Get(i);
+				function_json := AiJs->Object();
+				function_json->Insert("name", call->GetName());
+				if(call->GetArguments() <> Nil) {
+					function_json->Insert("args", call->GetArguments());
+				}
+				else {
+					function_json->Insert("args", AiJs->Object());
+				};
+
+				part := AiJs->Object();
+				part->Insert("functionCall", function_json);
+				parts->Add(part);
+				i += 1;
+			};
+
+			if(parts->Size() = 0) {
+				return Nil;
+			};
+			return Turn("model", parts);
+		}
+
+		#~
+		Builds the functionResponse part for one result, as an error or a result; an id made up by this library is left out
+		@param entry a tool entry
+		@param asked the assistant entry whose call it answers, or Nil
+		@return the part
+		~#
+		method : ResponsePart(entry : AiMessage, asked : AiMessage) ~ JsonElement {
+			content := AiJs->Object();
+			if(entry->IsError()) {
+				content->Insert("error", entry->GetText());
+			}
+			else {
+				content->Insert("result", entry->GetText());
+			};
+
+			function_json := AiJs->Object();
+			function_json->Insert("name", entry->GetToolName());
+			# an id made up here is not Gemini's, so it is not sent. What tells them apart is the reply that was kept, not the
+			# look of the id: Gemini's own may be spelled as one made here is
+			id := entry->GetCallId();
+			if(id <> Nil) {
+				if(Knows(asked, id)) {
+					function_json->Insert("id", id);
+				};
+			};
+			function_json->Insert("response", content);
+
+			part := AiJs->Object();
+			part->Insert("functionResponse", function_json);
+			return part;
+		}
+
+		# a part's function call: functionCall, or function_call as the API's other spelling has it. Nil when the part
+		# has neither
+		function : private : CallOf(part : JsonElement) ~ JsonElement {
+			call := AiJs->Child(part, "functionCall");
+			if(call = Nil) {
+				call := AiJs->Child(part, "function_call");
+			};
+			return call;
+		}
+
+		# the call ids the parts of a kept reply give
+		method : GivenIds(parts : JsonElement) ~ Vector<String> {
+			ids := Vector->New()<String>;
+			i := 0;
+			while(i < parts->Size()) {
+				id := AiJs->Text(CallOf(parts->Get(i)), "id");
+				if(id <> Nil) {
+					if(id->Size() > 0) {
+						ids->AddBack(id);
+					};
+				};
+				i += 1;
+			};
+			return ids;
+		}
+
+		method : Among(ids : Vector<String>, id : String) ~ Bool {
+			each(i : ids) {
+				if(ids->Get(i)->Equals(id)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# whether the call under this id goes to Gemini with it. A kept reply goes back as it came, so the ids it gives are
+		# Gemini's and it knows no others. A turn rebuilt from another backend's reply has only the conversation's ids
+		method : Knows(asked : AiMessage, id : String) ~ Bool {
+			if(asked = Nil) {
+				return true;
+			};
+			if(<>(AiJs->Same(asked->GetProvider(), "gemini") & AiJs->IsArray(asked->GetRaw()) & asked->GetRaw()->Size() > 0)) {
+				return true;
+			};
+			return Among(GivenIds(asked->GetRaw()), id);
+		}
+
+		#~
+		Reads a response body without a server, for tests and for replaying recorded responses
+		@param body response text
+		the reply; a PROTOCOL failure (REFUSED for a request the provider declined) when the body is not a reply
+		~#
+		method : public : ParseBody(body : String) ~ AiReply {
+			outcome := AiWire->Body(body);
+			if(<>outcome->IsOk()) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError());
+			};
+
+			json := outcome->GetJson();
+			candidates := json->Get("candidates");
+			if(<>AiJs->IsArray(candidates) | candidates->Size() = 0) {
+				reason := AiJs->Text(AiJs->Child(json, "promptFeedback"), "blockReason");
+				if(reason <> Nil) {
+					return AiReply->Failed(AiStatus->Kind->REFUSED, "the prompt was blocked: {$reason}");
+				};
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response did not contain a candidate");
+			};
+
+			candidate := candidates->Get(0);
+			if(<>AiJs->IsObject(candidate)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a candidate that is not an object");
+			};
+			# a candidate that was stopped may have no content or no parts; one of another kind is not an empty answer
+			content := AiJs->Child(candidate, "content");
+			if(content <> Nil & <>content->IsNull() & <>AiJs->IsObject(content)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held content that is not an object");
+			};
+			if(<>AiJs->IsFrom(content, "model")) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held content that is not the model's");
+			};
+			parts := AiJs->Child(content, "parts");
+			if(parts <> Nil & <>parts->IsNull() & <>AiJs->IsArray(parts)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held parts that are not a list");
+			};
+			text := String->New();
+			calls := Vector->New()<AiToolCall>;
+			if(AiJs->IsArray(parts)) {
+				# the ids the reply gives, so that none of them is made for a call that has none
+				given_ids := GivenIds(parts);
+				i := 0;
+				while(i < parts->Size()) {
+					part := parts->Get(i);
+					if(<>AiJs->IsObject(part)) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a part that is not an object");
+					};
+					# either spelling is a call: one that was counted and dropped would leave an answer that looks whole
+					if(AiJs->Child(part, "functionCall") <> Nil & AiJs->Child(part, "function_call") <> Nil) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a part with a function call in both spellings");
+					};
+					function_json := CallOf(part);
+					if(function_json <> Nil & <>function_json->IsNull() & <>AiJs->IsObject(function_json)) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a function call that is not an object");
+					};
+					if(AiJs->IsObject(function_json)) {
+						# args is optional in Gemini's FunctionCall, unlike the other providers' arguments: a call
+						# without it has empty ones, and a tool that needs a parameter is refused by its schema
+						given := AiJs->Child(function_json, "args");
+						args : JsonElement;
+						if(given = Nil | given->IsNull()) {
+							args := AiJs->Object();
+						}
+						else {
+							args := AiJs->ArgumentObject(given);
+						};
+						if(<>AiJs->IsName(AiJs->Child(function_json, "name"))) {
+							return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a function call whose name is missing or not text");
+						};
+						given_id := AiJs->Child(function_json, "id");
+						if(<>AiJs->IsTextOrNone(given_id)) {
+							return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a function call whose id is not text");
+						};
+						id := AiJs->Text(function_json, "id");
+						if(id = Nil | id->Size() = 0) {
+							# the provider numbers no calls: this backend does, so that what one agent
+							# is handed does not depend on what another one asked
+							do {
+								@made_ids += 1;
+								id := "gemini_call_{$@made_ids}";
+							}
+							while(Among(given_ids, id));
+						};
+						calls->AddBack(AiToolCall->New(id, AiJs->Text(function_json, "name"), args));
+					}
+					else {
+						# a thought summary is not part of the answer
+						if(<>AiJs->IsTextOrNone(AiJs->Child(part, "text"))) {
+							return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held text that is not a string");
+						};
+						thought := AiJs->Child(part, "thought");
+						piece := AiJs->Text(part, "text");
+						if(piece <> Nil & (thought = Nil | thought->GetType() <> JsonElement->JsonType->TRUE)) {
+							text->Append(piece);
+						};
+					};
+					i += 1;
+				};
+			};
+
+			if(AiJs->SharesId(calls)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held two function calls with one id");
+			};
+			raw := AiJs->Text(candidate, "finishReason");
+			# the unspecified reason is the API's default value: it says no more than no reason at all
+			stated := AiJs->IsName(AiJs->Child(candidate, "finishReason"));
+			if(AiJs->Same(raw, "FINISH_REASON_UNSPECIFIED")) {
+				raw := Nil;
+				stated := false;
+			};
+			# a candidate that was stopped says why; one with nothing in it and no reason is not an answer
+			if(text->Size() = 0 & calls->Size() = 0 & <>stated) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held nothing, and no reason for that");
+			};
+			# a prompt marked blocked stops the reply whatever the candidate says of itself
+			block := AiJs->Text(AiJs->Child(json, "promptFeedback"), "blockReason");
+			blocked := false;
+			if(block <> Nil) {
+				blocked := block->Size() > 0 & <>block->Equals("BLOCK_REASON_UNSPECIFIED");
+			};
+			# so does a rating that says it blocked, the prompt's or the candidate's, whatever the
+			# finish reason says
+			rated := [AiJs->Child(json, "promptFeedback"), candidate];
+			each(j : rated) {
+				ratings := AiJs->Child(rated[j], "safetyRatings");
+				if(AiJs->IsArray(ratings)) {
+					i := 0;
+					while(i < ratings->Size()) {
+						mark := AiJs->Child(ratings->Get(i), "blocked");
+						if(mark <> Nil) {
+							if(mark->GetType() = JsonElement->JsonType->TRUE) {
+								blocked := true;
+							};
+						};
+						i += 1;
+					};
+				};
+			};
+			stop := "other";
+			if(blocked | AiJs->Same(raw, "SAFETY") | AiJs->Same(raw, "RECITATION") | AiJs->Same(raw, "BLOCKLIST")
+					| AiJs->Same(raw, "PROHIBITED_CONTENT") | AiJs->Same(raw, "SPII") | AiJs->Same(raw, "LANGUAGE")
+					| AiJs->Same(raw, "IMAGE_SAFETY") | AiJs->Same(raw, "IMAGE_PROHIBITED_CONTENT") | AiJs->Same(raw, "IMAGE_RECITATION")) {
+				stop := "filtered";
+			}
+			else if(AiJs->Same(raw, "MAX_TOKENS")) {
+				stop := "length";
+			}
+			else if(raw = Nil | AiJs->Same(raw, "STOP")) {
+				stop := calls->Size() > 0 ? "tool_calls" : "end";
+			};
+			asked := calls->Size();
+			calls := AiJs->Runnable(calls, stop);
+			if(calls = Nil) {
+				# (the reason is not quoted: it is the server's text)
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response stopped for a reason that does not let its tool call run");
+			};
+
+			usage := AiJs->Child(json, "usageMetadata");
+			reply := AiReply->New(text, calls, stop, AiJs->IntOf(usage, "promptTokenCount"), AiJs->IntOf(usage, "candidatesTokenCount"));
+			# a call that was withheld must not go back with the parts: Gemini would wait for its result
+			if(AiJs->IsArray(parts) & asked = calls->Size()) {
+				reply->SetRaw(parts);
+			};
+			return reply;
+		}
+
+		#~
+		Sends the request and reads the answer
+		@param request the conversation and the tools to offer
+		@return the reply; a failure when there is no key, the request failed or the answer could not be read
+		~#
+		method : Exchange(request : AiRequest) ~ AiReply {
+			endpoint := Target();
+			key := AiKeys->Find(endpoint, @key, "GOOGLE_API_KEY", "GEMINI_API_KEY", "gemini_api_key.dat");
+			# over http a server on this machine may want no key; over https there has to be one, or a credential
+			# among the endpoint's headers, which is what a gateway takes
+			if(key = Nil & <>endpoint->IsPlain() & endpoint->GetSecrets()->Size() = 0) {
+				return AiReply->Failed(AiStatus->Kind->CONFIG, "no API key: pass one, set GOOGLE_API_KEY, or create gemini_api_key.dat");
+			};
+
+			headers := Vector->New()<String>;
+			if(key <> Nil) {
+				# only a key that is about to go out needs the check
+				refusal := AiKeys->Refusal(endpoint);
+				if(refusal <> Nil) {
+					return AiReply->Failed(AiStatus->Kind->CONFIG, refusal);
+				};
+				headers->AddBack("x-goog-api-key");
+				headers->AddBack(key);
+			};
+
+			outcome := AiWire->Post(endpoint, "{$endpoint->GetUrl()}/models/{$@model}:generateContent", headers, BuildBody(request), "the Gemini API", key);
+			if(<>outcome->IsOk()) {
+				return outcome->Failure();
+			};
+
+			reply := AiWire->Clean(ParseBody(outcome->GetJson()->ToString()), endpoint, key);
+			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			return reply;
+		}
+
+		# where requests go: the endpoint the program set, else the provider's own
+		method : Target() ~ AiEndpoint {
+			endpoint := GetEndpoint();
+			return endpoint ?? @standard;
+		}
+	}
+
+	# Trims a JSON Schema to the keywords Gemini's function Schema accepts
+	class : private : GeminiSchema {
+		#~
+		Trims a schema to the keywords Gemini accepts, descending into properties, items and anyOf. A oneOf becomes anyOf, a const becomes a one-value enum and unknown keywords such as additionalProperties are dropped
+		@param schema the JSON Schema
+		@return the trimmed copy, or the value itself when it is not an object
+		~#
+		function : Clean(schema : JsonElement) ~ JsonElement {
+			if(<>AiJs->IsObject(schema)) {
+				return schema;
+			};
+
+			clean := AiJs->Object();
+			names := schema->GetNames();
+			i := 0;
+			while(i < names->Size()) {
+				name := names->Get(i);
+				value := schema->Get(name);
+				if(name->Equals("type")) {
+					CleanType(clean, value);
+				}
+				else if(name->Equals("properties")) {
+					if(AiJs->IsObject(value)) {
+						properties := AiJs->Object();
+						keys := value->GetNames();
+						j := 0;
+						while(j < keys->Size()) {
+							properties->Insert(keys->Get(j), Clean(value->Get(keys->Get(j))));
+							j += 1;
+						};
+						clean->Insert("properties", properties);
+					};
+				}
+				else if(name->Equals("items")) {
+					clean->Insert("items", Clean(value));
+				}
+				else if(name->Equals("anyOf") | name->Equals("oneOf")) {
+					if(AiJs->IsArray(value) & <>clean->Has("anyOf")) {
+						options := AiJs->Array();
+						k := 0;
+						while(k < value->Size()) {
+							options->Add(Clean(value->Get(k)));
+							k += 1;
+						};
+						clean->Insert("anyOf", options);
+					};
+				}
+				else if(name->Equals("const")) {
+					if(<>schema->Has("enum")) {
+						values := AiJs->Array();
+						values->Add(value);
+						clean->Insert("enum", values);
+					};
+				}
+				else if(Allowed(name)) {
+					clean->Insert(name, value);
+				};
+				i += 1;
+			};
+			return clean;
+		}
+
+		#~
+		Tests whether Gemini's Schema keeps a keyword
+		@param name keyword
+		@return true when it is kept as it is
+		~#
+		function : Allowed(name : String) ~ Bool {
+			return name->Equals("format") | name->Equals("title") | name->Equals("description") | name->Equals("nullable") |
+				name->Equals("enum") | name->Equals("required") | name->Equals("minItems") | name->Equals("maxItems") |
+				name->Equals("minimum") | name->Equals("maximum") | name->Equals("minLength") | name->Equals("maxLength") |
+				name->Equals("pattern") | name->Equals("propertyOrdering");
+		}
+
+		#~
+		Copies a type keyword into a trimmed schema
+		@param clean the schema being built
+		@param value a type name, or a list: null makes the schema nullable and the first other name is the type
+		~#
+		# a list of types such as ["string","null"] becomes one type and nullable
+		function : CleanType(clean : JsonElement, value : JsonElement) ~ Nil {
+			if(value = Nil) {
+				return;
+			};
+
+			if(value->GetType() = JsonElement->JsonType->STRING) {
+				clean->Insert("type", value);
+			}
+			else if(AiJs->IsArray(value)) {
+				nullable := false;
+				i := 0;
+				while(i < value->Size()) {
+					kind := AiJs->Text(value->Get(i));
+					if(kind <> Nil & kind->Equals("null")) {
+						nullable := true;
+					}
+					else if(kind <> Nil & <>clean->Has("type")) {
+						clean->Insert("type", kind);
+					};
+					i += 1;
+				};
+
+				if(nullable) {
+					clean->Insert("nullable", true);
+				};
+			};
+		}
+	}
+
+	#~
+	A local Ollama server (POST /api/chat over plain HTTP, default http://localhost:11434). Ollama gives
+	tool calls no ids, so one is made up for each and a result goes back as a tool message that names the tool.
+	The model must support tools.
+	~#
+	class OllamaModel from AiModel {
+		@model : String;
+		@standard : AiEndpoint;
+		@max_tokens : Int;
+		@temperature : Float;
+		@has_temperature : Bool;
+		@made_ids : Int;
+
+		#~
+		Constructor; it does not contact the server
+		@param model model name, i.e. llama3.2
+		~#
+		New(model : String) {
+			Parent();
+			@model := model;
+			@standard := AiEndpoint->Ollama();
+		}
+
+		#~
+		Sets the most tokens a reply may use (num_predict); unset by default
+		@param max_tokens limit
+		@return self for chaining
+		~#
+		method : public : SetMaxTokens(max_tokens : Int) ~ OllamaModel {
+			@max_tokens := max_tokens;
+			return @self;
+		}
+
+		#~
+		Sets the sampling temperature
+		@param temperature value
+		@return self for chaining
+		~#
+		method : public : SetTemperature(temperature : Float) ~ OllamaModel {
+			@temperature := temperature;
+			@has_temperature := true;
+			return @self;
+		}
+
+		#~
+		Gets the backend name
+		@return ollama
+		~#
+		method : public : GetName() ~ String {
+			return "ollama";
+		}
+
+		#~
+		Says what a request is made with besides the conversation and the tools
+		@return one line of JSON: the provider, the model, the address and the settings that are set
+		~#
+		method : public : GetSettings() ~ String {
+			settings := JsonElement->New(JsonElement->JsonType->OBJECT);
+			settings->Insert("provider", GetName());
+			settings->Insert("model", @model ?? "");
+			settings->Insert("address", AiWire->Shown(Target()->GetUrl()));
+			AiWire->Headers(settings, Target());
+			if(@max_tokens > 0) {
+				settings->Insert("max_tokens", @max_tokens);
+			};
+			if(@has_temperature) {
+				settings->Insert("temperature", JsonElement->New(@temperature));
+			};
+			return settings->ToString();
+		}
+
+		#~
+		Builds the request body for a conversation, public so it can be inspected without a server
+		@param request the conversation and the tools to offer
+		@return request JSON
+		~#
+		method : public : BuildBody(request : AiRequest) ~ JsonElement {
+			conversation := request->GetConversation();
+			tools := request->GetTools();
+			body := AiJs->Object();
+			body->Insert("model", @model);
+			body->Insert("messages", Messages(conversation));
+			body->Insert("stream", false);
+
+			if(tools <> Nil & tools->Size() > 0) {
+				tools_json := AiJs->Array();
+				i := 0;
+				while(i < tools->Size()) {
+					tool := tools->Get(i);
+					function_json := AiJs->Object();
+					function_json->Insert("name", tool->GetName());
+					if(tool->GetDescription() <> Nil) {
+						function_json->Insert("description", tool->GetDescription());
+					};
+					function_json->Insert("parameters", tool->GetSchema());
+
+					tool_json := AiJs->Object();
+					tool_json->Insert("type", "function");
+					tool_json->Insert("function", function_json);
+					tools_json->Add(tool_json);
+					i += 1;
+				};
+				body->Insert("tools", tools_json);
+			};
+
+			if(@max_tokens > 0 | @has_temperature) {
+				options := AiJs->Object();
+				if(@max_tokens > 0) {
+					options->Insert("num_predict", @max_tokens);
+				};
+				if(@has_temperature) {
+					options->Insert("temperature", @temperature);
+				};
+				body->Insert("options", options);
+			};
+			return body;
+		}
+
+		#~
+		Builds the messages array, with the system prompt first and one tool message per result that names its tool
+		@param conversation the conversation
+		@return array of messages
+		~#
+		method : Messages(conversation : AiConversation) ~ JsonElement {
+			messages := AiJs->Array();
+			if(conversation->GetSystem() <> Nil) {
+				messages->Add(AiJs->RoleText("system", conversation->GetSystem()));
+			};
+
+			entries := conversation->GetEntries();
+			i := 0;
+			while(i < entries->Size()) {
+				entry := entries->Get(i);
+				role := entry->GetRole();
+				if(role->Equals("user")) {
+					messages->Add(AiJs->RoleText("user", entry->GetText()));
+				}
+				else if(role->Equals("assistant")) {
+					messages->Add(Assistant(entry));
+				}
+				else {
+					message := AiJs->RoleText("tool", entry->GetText());
+					message->Insert("tool_name", entry->GetToolName());
+					messages->Add(message);
+				};
+				i += 1;
+			};
+			return messages;
+		}
+
+		#~
+		Builds an assistant message, with the tool calls as functions whose arguments are objects
+		@param entry the assistant entry
+		@return the message
+		~#
+		method : Assistant(entry : AiMessage) ~ JsonElement {
+			message := AiJs->RoleText("assistant", entry->GetText());
+			calls := entry->GetToolCalls();
+			if(calls->Size() > 0) {
+				calls_json := AiJs->Array();
+				i := 0;
+				while(i < calls->Size()) {
+					call := calls->Get(i);
+					function_json := AiJs->Object();
+					function_json->Insert("name", call->GetName());
+					if(call->GetArguments() <> Nil) {
+						function_json->Insert("arguments", call->GetArguments());
+					}
+					else {
+						function_json->Insert("arguments", AiJs->Object());
+					};
+
+					call_json := AiJs->Object();
+					call_json->Insert("function", function_json);
+					calls_json->Add(call_json);
+					i += 1;
+				};
+				message->Insert("tool_calls", calls_json);
+			};
+			return message;
+		}
+
+		#~
+		Reads a response body without a server, for tests and for replaying recorded responses
+		@param body response text
+		the reply; a PROTOCOL failure (REFUSED for a request the provider declined) when the body is not a reply
+		~#
+		method : public : ParseBody(body : String) ~ AiReply {
+			outcome := AiWire->Body(body);
+			if(<>outcome->IsOk()) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, outcome->GetError());
+			};
+
+			json := outcome->GetJson();
+			# the request asks for the whole reply: one that says more is to come is not it
+			done := AiJs->Child(json, "done");
+			if(done <> Nil & done->GetType() <> JsonElement->JsonType->TRUE) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response was not complete");
+			};
+			message := AiJs->Child(json, "message");
+			if(<>AiJs->IsObject(message)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response did not contain a message");
+			};
+			if(<>AiJs->IsFrom(message, "assistant")) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a message that is not the assistant's");
+			};
+
+			if(<>AiJs->IsTextOrNone(AiJs->Child(message, "content"))) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held text that is not a string");
+			};
+			text := AiJs->Text(message, "content");
+			text := text ?? "";
+
+			calls := Vector->New()<AiToolCall>;
+			given_ids := Vector->New()<String>;
+			made := AiJs->Child(message, "tool_calls");
+			if(made <> Nil & <>made->IsNull() & <>AiJs->IsArray(made)) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held tool calls that are not a list");
+			};
+			if(AiJs->IsArray(made)) {
+				i := 0;
+				while(i < made->Size()) {
+					function_json := AiJs->Child(made->Get(i), "function");
+					if(<>AiJs->IsObject(function_json)) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call with no function object");
+					};
+					# the server's id is in either place; two calls under one are one call given twice
+					given_id := AiJs->Text(made->Get(i), "id");
+					given_id := given_id ?? AiJs->Text(function_json, "id");
+					if(<>AiJs->Hold(given_ids, given_id)) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held two tool calls with one id");
+					};
+					if(<>AiJs->IsName(AiJs->Child(function_json, "name"))) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call whose name is missing or not text");
+					};
+					# this backend numbers the calls itself; an id or a type the server gives is still held to its kind
+					if(<>AiJs->IsTextOrNone(AiJs->Child(made->Get(i), "id")) | <>AiJs->IsTextOrNone(AiJs->Child(function_json, "id"))
+							| <>AiJs->IsFunctionType(AiJs->Child(made->Get(i), "type"))) {
+						return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held a tool call whose id or type is not what the protocol says");
+					};
+					args := AiJs->ArgumentObject(AiJs->Child(function_json, "arguments"));
+					@made_ids += 1;
+					calls->AddBack(AiToolCall->New("ollama_call_{$@made_ids}", AiJs->Text(function_json, "name"), args));
+					i += 1;
+				};
+			};
+
+			raw := AiJs->Text(json, "done_reason");
+			if(text->Size() = 0 & calls->Size() = 0 & <>AiJs->IsName(AiJs->Child(json, "done_reason"))) {
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response held nothing, and no reason for that");
+			};
+			stop := "other";
+			if(AiJs->Same(raw, "length")) {
+				stop := "length";
+			}
+			else if(calls->Size() > 0) {
+				if(raw = Nil | AiJs->Same(raw, "") | AiJs->Same(raw, "stop")) {
+					stop := "tool_calls";
+				};
+			}
+			else if(raw = Nil | AiJs->Same(raw, "stop")) {
+				stop := "end";
+			};
+			calls := AiJs->Runnable(calls, stop);
+			if(calls = Nil) {
+				# (the reason is not quoted: it is the server's text)
+				return AiReply->Failed(AiStatus->Kind->PROTOCOL, "the response stopped for a reason that does not let its tool call run");
+			};
+
+			return AiReply->New(text, calls, stop, AiJs->IntOf(json, "prompt_eval_count"), AiJs->IntOf(json, "eval_count"));
+		}
+
+		#~
+		Sends the request and reads the answer. A key is sent as a bearer token when there is one: the
+		endpoint's, or OLLAMA_API_KEY for Ollama Cloud (https://ollama.com) alone.
+		@param request the conversation and the tools to offer
+		@return the reply; a failure when the request failed or the answer could not be read
+		~#
+		method : Exchange(request : AiRequest) ~ AiReply {
+			endpoint := Target();
+			url := endpoint->GetUrl();
+			# the environment's key is Ollama Cloud's: it goes to no other server
+			cloud : String;
+			if(url <> Nil & (url->Equals("https://ollama.com") | url->StartsWith("https://ollama.com/"))) {
+				cloud := "OLLAMA_API_KEY";
+			};
+			key := AiKeys->Find(endpoint, Nil, cloud, Nil, Nil);
+
+			headers := Vector->New()<String>;
+			if(key <> Nil) {
+				# only a key that is about to go out needs the check
+				refusal := AiKeys->Refusal(endpoint);
+				if(refusal <> Nil) {
+					return AiReply->Failed(AiStatus->Kind->CONFIG, refusal);
+				};
+				headers->AddBack("Authorization");
+				headers->AddBack("Bearer {$key}");
+			};
+
+			outcome := AiWire->Post(endpoint, "{$url}/api/chat", headers, BuildBody(request), "the Ollama server at {$AiWire->Shown(url)}", key);
+			if(<>outcome->IsOk()) {
+				return outcome->Failure();
+			};
+
+			reply := AiWire->Clean(ParseBody(outcome->GetJson()->ToString()), endpoint, key);
+			reply->SetTransport(outcome->GetHttpStatus(), outcome->GetAttempts());
+			return reply;
+		}
+
+		# where requests go: the endpoint the program set, else the provider's own
+		method : Target() ~ AiEndpoint {
+			endpoint := GetEndpoint();
+			return endpoint ?? @standard;
+		}
+	}
+
+}

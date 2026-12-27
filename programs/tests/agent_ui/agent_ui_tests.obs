@@ -8,6 +8,7 @@ compiles the window code with it: so a change that breaks the window's build fai
 ~#
 
 use API.Agent;
+use API.AI;
 use Collection;
 use Data.JSON;
 use System.Concurrency;

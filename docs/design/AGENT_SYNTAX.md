@@ -9,7 +9,7 @@ a program that does not use a feature compiles to a byte-identical `.obe`.
 ## 0. What the real sources say (facts that shape the design)
 
 * Libraries exist on master: `lib_src/agent.obs` (`Agent`, `ToolRegistry`, `AgentTool`, `AgentBudget`,
-  `AgentCancel`, `AgentTraceBuffer`, `ScriptedBackend`, `AgentSchema`) and `lib_src/llm_util.obs`
+  `AgentCancel`, `AgentTraceBuffer`, `ScriptedModel`, `AgentSchema`) and `lib_src/llm_util.obs`
   (`JsonSchema`, `StructuredCall`, `PromptTemplate`, `PromptVars`, `PromptBuilder`, `TokenEstimator`,
   `JsonRepair`). `StructuredCall->New(chat : ChatFn, schema : JsonElement)` validates and repairs; there is
   no Agent-level `Ask`, so lowering targets `StructuredCall` over a `ChatFn` adapter for the backend.
@@ -141,8 +141,8 @@ model is visible at the hole; format specifiers; a hole for a list (use `{$...}`
 ## 3. `agent` declarations (IMPLEMENTED, v2026.11.4)
 
 ```
-agent Helper(script : Vector<AgentReply>, remote : McpClient) {
-  backend : ScriptedBackend->New(script);
+agent Helper(script : Vector<AiReply>, remote : McpClient) {
+  backend : ScriptedModel->New(script);
   instructions : "Answer in one sentence.";
   tools : Tools, AgentTools->Calculator();
   mcp : remote;
@@ -163,7 +163,7 @@ are written.
 
 | Setting | Value | Lowers to |
 |---|---|---|
-| `backend : e;` (required) | a `ChatBackend`: `AnthropicBackend->New(model, Nil)`, `OpenAIBackend`, `GeminiBackend`, `OllamaBackend`, `ScriptedBackend` | `Agent->New(e, registry)` |
+| `backend : e;` (required) | a `AiModel`: `AnthropicModel->New(model, Nil)`, `OpenAIChatModel`, `GeminiModel`, `OllamaModel`, `ScriptedModel` | `Agent->New(e, registry)` |
 | `instructions : e;` | a `String` (the system prompt) | `SetSystem(e)` |
 | `tools : a, b, ...;` | each entry is a class name (every `@tool` function of the class, with the schema the MCP stack derives) or an expression of type `AgentTool` | `Class->McpTools(service)` + `McpAgentTools->AddAll`, or `registry->Add(e)` |
 | `mcp : c, ...;` | `McpClient` expressions: every tool of each server | `McpAgentTools->AddAll(registry, c)` |
@@ -206,9 +206,9 @@ error for a tool or MCP server that is `Nil`, and for a server whose tools canno
 a person would write and parsed by the same parser, as the MCP stack does for `@tool`:
 
 ```
-class Helper { function : Build(script : Vector<AgentReply>, remote : McpClient) ~ API.Agent.Agent {
+class Helper { function : Build(script : Vector<AiReply>, remote : McpClient) ~ API.Agent.Agent {
   agent$r := API.Agent.ToolRegistry->New();
-  agent$b : API.Agent.ChatBackend := ScriptedBackend->New(script);
+  agent$b : API.AI.AiModel := ScriptedModel->New(script);
   agent$i : System.String := "Answer in one sentence.";
   agent$s2 := API.MCP.McpService->New("Tools", "1.0"); Tools->McpTools(agent$s2);
   agent$c2 := API.MCP.McpClient->InProcess(agent$s2); agent$c2->Initialize("Helper", "1.0");
@@ -236,7 +236,7 @@ by a name and `(` or `{`; an identifier there was a syntax error before. The set
 (`backend`, `budget`, `steps`, ...) are compared as text inside the block only and are reserved nowhere.
 `agent`, `budget`, `tools`, `trace` ... as variables, parameters, methods and classes compile as before (tested).
 
-**Needs** `-lib agent,json,net,cipher,misc` (+ `gen_collect`), and `mcp,net_server,mcp_agent` when `tools`
+**Needs** `-lib agent,ai_api,json,net,cipher,misc` (+ `gen_collect`), and `mcp,net_server,mcp_agent` when `tools`
 names a class or `mcp` is used. The declaration's own file needs no `use` for it (the written class names the
 library classes in full); the user's expressions resolve names with the file's `use` lines as anywhere else.
 
@@ -265,7 +265,7 @@ syntax alone does not solve:
 
 ## 5. Tests and gates (per feature)
 
-`programs/regression/*.obs` with ScriptedBackend (auto-picked-up); a test per error case, compile-error
+`programs/regression/*.obs` with ScriptedModel (auto-picked-up); a test per error case, compile-error
 cases via a checker wired into ci-build.yml, ci-windows.yml and `tools/cicd/local_ci.py`; `.obe` byte
 identity at -opt s0/s3; compile-time medians; both JIT modes; WSL2; fuzz smoke; docs; CHANGELOG under
 v2026.11.4 and regenerated doc_changelog.html; deploy samples agent_scope_45, json_class_46, prompt_literal_47, agent_decl_48; editor grammars (the words are contextual, so the language server's reserved-word list is unchanged).
