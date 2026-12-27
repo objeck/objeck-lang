@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,anthropic,ollama,gemini,json,net,net_server,cipher,misc
+# EXTRA_LIBS: openai,ollama,gemini,json,net,net_server,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 120
 #~
 A member that an object gives twice (gate 79). The shared JSON parser keeps the last of two members of one name, so a
@@ -111,11 +111,12 @@ class JsonDuplicatesTest {
 
 	function : TestReaders() ~ Nil {
 		"-- the readers of whole replies and of error bodies"->PrintLine();
-		Check("Anthropic: a member twice", API.Anthropic.Reply->Parse(Q("{'id':'a','id':'b','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}")) = Nil);
-		Check("Anthropic: a member twice, in the usage", API.Anthropic.Reply->Parse(Q("{'id':'a','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'input_tokens':3,'output_tokens':2}}")) = Nil);
-		Check("Anthropic: a member twice, in a block", API.Anthropic.Reply->Parse(Q("{'id':'a','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi','text':'Yo'}],'usage':{'input_tokens':1,'output_tokens':2}}")) = Nil);
-		Check("Anthropic: the same body with no duplicate stands", API.Anthropic.Reply->Parse(Q("{'id':'a','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}")) <> Nil);
-		Check("Anthropic: an error body that repeats a member", API.Anthropic.Reply->Parse(Q("{'type':'error','error':{'type':'x','message':'a','message':'b'}}")) = Nil);
+		claude := API.AI.AnthropicModel->New("m", "k");
+		Check("Anthropic: a member twice", <>claude->ParseBody(Q("{'id':'a','id':'b','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}"))->IsOk());
+		Check("Anthropic: a member twice, in the usage", <>claude->ParseBody(Q("{'id':'a','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'input_tokens':3,'output_tokens':2}}"))->IsOk());
+		Check("Anthropic: a member twice, in a block", <>claude->ParseBody(Q("{'id':'a','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi','text':'Yo'}],'usage':{'input_tokens':1,'output_tokens':2}}"))->IsOk());
+		Check("Anthropic: the same body with no duplicate stands", claude->ParseBody(Q("{'id':'a','type':'message','role':'assistant','model':'m','stop_reason':'end_turn','content':[{'type':'text','text':'Hi'}],'usage':{'input_tokens':1,'output_tokens':2}}"))->IsOk());
+		Check("Anthropic: an error body that repeats a member", <>claude->ParseBody(Q("{'type':'error','error':{'type':'x','message':'a','message':'b'}}"))->IsOk());
 
 		Check("Ollama: a member twice", API.Ollama.Reply->Parse(Q("{'model':'m','response':'A','response':'B','done':true}")) = Nil);
 		Check("Ollama: a member twice, in a message", API.Ollama.Reply->Parse(Q("{'model':'m','message':{'role':'assistant','content':'A','content':'B'},'done':true}")) = Nil);

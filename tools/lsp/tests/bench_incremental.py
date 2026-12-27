@@ -50,7 +50,8 @@ SERVER_SRC = os.path.join(REPO_ROOT, "tools", "lsp", "server")
 SERVER_FILES = ["frameworks.obs", "proxy.obs", "server.obs", "inline_completion.obs",
                 "format_code/scanner.obs", "format_code/formatter.obs"]
 SERVER_LIBS = ["gen_collect.obl", "diags.obl", "net.obl", "json.obl", "regex.obl", "cipher.obl",
-               "ollama.obl", "anthropic.obl", "openai.obl", "gemini.obl"]
+               "misc.obl",
+               "ollama.obl", "ai_api.obl", "llm_util.obl", "openai.obl", "gemini.obl"]
 
 TINY_MAIN = """class Tiny {
 	function : Main(args : String[]) ~ Nil {

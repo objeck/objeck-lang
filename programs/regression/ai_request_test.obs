@@ -374,12 +374,18 @@ class AiRequestTest {
     return request;
   }
 
-  function : Refuses(model : AiModel, takes_effort : Bool) ~ Nil {
+  # 'takes' are the fields the model sends, between spaces; every other must be refused
+  function : Refuses(model : AiModel, takes : String) ~ Nil {
     wrong := 0;
     for(which := 0; which < 28; which += 1;) {
       name := String->New[1];
       request := Feature(which, name);
-      if(<>(takes_effort & which = 27)) {
+      sends := takes->Has(" {$(name[0])} ");
+      if(sends & <>model->Supports(name[0])) {
+        "    {$(model->GetName())} does not say it takes {$(name[0])}"->PrintLine();
+        wrong += 1;
+      };
+      if(<>sends) {
         reply := model->Generate(request);
         if(<>(Failed(reply, AiStatus->Kind->UNSUPPORTED, name[0]) & reply->GetAttempts() = 0 & <>model->Supports(name[0]))) {
           "    {$(model->GetName())} did not refuse {$(name[0])}: {$(reply->GetKindName())}"->PrintLine();
@@ -390,7 +396,14 @@ class AiRequestTest {
     provider := model->GetName();
     Check("{$provider} refuses every field it does not send", wrong = 0);
     stream := model->Stream("hello");
-    Check("{$provider} refuses to stream", Failed(stream->GetReply(), AiStatus->Kind->UNSUPPORTED, "stream") & <>stream->HasNext() & stream->Next() = Nil);
+    if(takes->Has(" stream ")) {
+      # it goes out, to where nothing listens
+      kind := stream->GetReply()->GetKind();
+      Check("{$provider} streams", model->Supports("stream") & <>stream->HasNext() & (kind = AiStatus->Kind->TRANSPORT | kind = AiStatus->Kind->TIMEOUT));
+    }
+    else {
+      Check("{$provider} refuses to stream", Failed(stream->GetReply(), AiStatus->Kind->UNSUPPORTED, "stream") & <>stream->HasNext() & stream->Next() = Nil);
+    };
   }
 
   function : TestProviders() ~ Nil {
@@ -405,10 +418,10 @@ class AiRequestTest {
     openai->SetEndpoint(endpoint);
     gemini->SetEndpoint(endpoint);
     ollama->SetEndpoint(endpoint);
-    Refuses(anthropic, false);
-    Refuses(openai, true);
-    Refuses(gemini, false);
-    Refuses(ollama, false);
+    Refuses(anthropic, " top_p top_k stop thinking thinking_budget service_tier tool_choice parallel_tool_calls schema set:extra parts items hosted_tools strict_tools effort stream ");
+    Refuses(openai, " effort ");
+    Refuses(gemini, " ");
+    Refuses(ollama, " ");
   }
 
   function : TestProviderOptions() ~ Nil {

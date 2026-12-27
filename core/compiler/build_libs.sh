@@ -74,7 +74,6 @@ $OBC -src lib_src/query_odbc.obs -tar lib -lib gen_collect,odbc,net,regex,csv,xm
 $OBC -src lib_src/openai.obs -lib json,net,net_server,cipher,misc -tar lib -opt s3 -dest ../lib/openai.obl
 $OBC -src lib_src/gemini.obs -lib misc,json,net,net_server,cipher -tar lib -opt s3 -dest ../lib/gemini.obl
 $OBC -src lib_src/ollama.obs -lib net,json,cipher,misc -tar lib -opt s3 -dest ../lib/ollama.obl
-$OBC -src lib_src/anthropic.obs -lib net,json,cipher,misc -tar lib -opt s3 -dest ../lib/anthropic.obl
 # LLM utilities: prompt templates, token estimation, JSON Schema validation, structured calls with retry. Pure Objeck; needs only gen_collect, json and regex, and links no client
 $OBC -src lib_src/llm_util.obs -lib gen_collect,json,regex -tar lib -opt s3 -dest ../lib/llm_util.obl
 # One provider-neutral way to call a chat model (API.AI): AiModel and its provider models, the request and

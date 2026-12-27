@@ -35,19 +35,13 @@
   "ai_api": {
    "deps": ["net", "json", "cipher", "misc", "llm_util", "regex"],
    "bundles": {
-    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiResult", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
+    "API.AI": ["AiChat", "AiCitation", "AiConversation", "AiEmbedRequest", "AiEmbedder", "AiEmbeddings", "AiEndpoint", "AiHostedTool", "AiLog", "AiLogprob", "AiMessage", "AiModel", "AiOptions", "AiPart", "AiReply", "AiRequest", "AiResult", "AiSource", "AiStatus", "AiStream", "AiToolCall", "AiToolSpec", "AiWidth", "AnthropicModel", "GeminiEmbedder", "GeminiModel", "OllamaEmbedder", "OllamaModel", "OpenAIChatModel", "OpenAIEmbedder", "Redactor", "ScriptedModel", "StructuredCall", "StructuredOutcome"]
    }
   },
   "ai_hub": {
    "deps": ["gen_collect", "cipher", "json", "net"],
    "bundles": {
     "System.AI.Hub": ["HubClient", "HubManifest"]
-   }
-  },
-  "anthropic": {
-   "deps": ["net", "json", "cipher", "misc"],
-   "bundles": {
-    "API.Anthropic": ["Chat", "EndPoint", "Reply", "ReplyStream", "StreamAssembler", "Tool", "ToolUse"]
    }
   },
   "cipher": {

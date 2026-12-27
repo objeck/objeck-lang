@@ -1,8 +1,8 @@
-# EXTRA_LIBS: anthropic,net,net_server,json,cipher,misc
+# EXTRA_LIBS: ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 120
 #~
-A getter-differential oracle over the parsers of Anthropic records, whole replies and listings (the lines of a stream are read in
-reader_conservation_test, leaf by leaf).
+A getter-differential oracle over AnthropicModel's reading of a whole reply (the lines of a stream are read in
+reader_conservation_test, leaf by leaf). GetRaw() hands the whole message back.
 
 For each sample (a reply that is whole) the oracle writes down the fingerprint: what every public getter of the result, and of every
 record in it, says (the //ORACLE-CLASS lines name the classes and the getters; tools/cicd/check_oracle_getters.py fails when a public getter
@@ -27,9 +27,12 @@ written: a date, a name), '^path' (a null in it is a null of a getter that hands
 ~#
 use Collection;
 use Data.JSON;
-use API.Anthropic;
-# ORACLE-CLASS anthropic.obs ToolUse GetId,GetName,GetInput
-# ORACLE-CLASS anthropic.obs Reply GetUsageJson,GetContainer,GetStopDetails,GetDiagnostics,GetContainerId,GetId,GetModel,GetStopReason,GetText,GetThinking,HasToolUses,GetToolUses,GetContent,GetInputTokens,GetOutputTokens,GetStopSequence,GetCacheCreationTokens,GetCacheReadTokens
+use API.AI;
+# ORACLE-CLASS ai_api.obs AiReply GetAttempts,GetCacheReadTokens,GetCacheWriteTokens,GetCandidates,GetCitations,GetDropped,GetElapsedMs,GetEndpoint,GetError,GetFingerprint,GetHttpStatus,GetId,GetInputTokens,GetJson,GetJsonError,GetKindName,GetLogprobs,GetMedia,GetModel,GetOutputTokens,GetPartial,GetParts,GetRaw,GetRawStopReason,GetReasoningTokens,GetRequestBody,GetRequestedModel,GetResponseBody,GetSource,GetStopReason,GetText,GetThinking,GetToolCalls,HasToolCalls,IsOk,IsPlain,Itemized
+# ORACLE-CLASS ai_api.obs AiToolCall GetArguments,GetId,GetName
+# ORACLE-CLASS ai_api.obs AiPart GetCall,GetCallId,GetData,GetFileId,GetKindName,GetMediaType,GetParts,GetSignature,GetText,GetTitle,GetToolName,GetUrl,IsContent,IsError,Problem
+# ORACLE-CLASS ai_api.obs AiCitation GetEnd,GetSource,GetStart,GetText,GetTitle,GetUrl
+# ORACLE-CLASS ai_api.obs AiLogprob GetAlternatives,GetLogprob,GetToken
 class Node {
 	@kind : Int;      # 0 text, 1 number, 2 Boolean, 3 null, 4 object, 5 list
 	@whole : Bool;
@@ -718,63 +721,122 @@ class Oracle {
 	}
 
 	function : RawKeys() ~ String {
-		return "reply.GetContent,reply.GetUsageJson";
+		return "reply.GetRaw";
 	}
-	function : FpToolUse(b : String, p : String, o : API.Anthropic.ToolUse) ~ Nil {
+	function : FpCall(b : String, p : String, o : AiToolCall) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
 		};
 		Fp(b, p + ".GetId", o->GetId());
 		Fp(b, p + ".GetName", o->GetName());
-		FpRaw(b, p + ".GetInput", Js(o->GetInput()));
+		FpRaw(b, p + ".GetArguments", Js(o->GetArguments()));
 	}
 
-	function : FpReply(b : String, p : String, o : API.Anthropic.Reply) ~ Nil {
+	function : FpCitation(b : String, p : String, o : AiCitation) ~ Nil {
+		Fp(b, p + ".GetStart", o->GetStart()->ToString());
+		Fp(b, p + ".GetEnd", o->GetEnd()->ToString());
+		Fp(b, p + ".GetSource", o->GetSource());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetUrl", o->GetUrl());
+	}
+
+	function : FpPart(b : String, p : String, o : AiPart) ~ Nil {
 		if(o = Nil) {
 			Fp(b, p, Nil);
 			return;
 		};
-		FpRaw(b, p + ".GetUsageJson", Js(o->GetUsageJson()));
-		FpRaw(b, p + ".GetContainer", Js(o->GetContainer()));
-		FpRaw(b, p + ".GetStopDetails", Js(o->GetStopDetails()));
-		FpRaw(b, p + ".GetDiagnostics", Js(o->GetDiagnostics()));
-		Fp(b, p + ".GetContainerId", o->GetContainerId());
+		Fp(b, p + ".GetCallId", o->GetCallId());
+		Fp(b, p + ".GetFileId", o->GetFileId());
+		Fp(b, p + ".GetKindName", o->GetKindName());
+		Fp(b, p + ".GetMediaType", o->GetMediaType());
+		Fp(b, p + ".GetSignature", o->GetSignature());
+		Fp(b, p + ".GetText", o->GetText());
+		Fp(b, p + ".GetTitle", o->GetTitle());
+		Fp(b, p + ".GetToolName", o->GetToolName());
+		Fp(b, p + ".GetUrl", o->GetUrl());
+		Fp(b, p + ".IsContent", o->IsContent()->ToString());
+		Fp(b, p + ".IsError", o->IsError()->ToString());
+		Fp(b, p + ".Problem", o->Problem());
+		data := o->GetData();
+		Fp(b, p + ".GetData", data = Nil ? Nil : "{$data->Size()}");
+		FpCall(b, p + ".GetCall", o->GetCall());
+		FpParts(b, p + ".GetParts", o->GetParts());
+	}
+
+	function : FpParts(b : String, p : String, o : Vector<AiPart>) ~ Nil {
+		if(o = Nil) {
+			Fp(b, p, Nil);
+			return;
+		};
+		Fp(b, p + ".Size", o->Size()->ToString());
+		each(i : o) {
+			FpPart(b, p + "[{$i}]", o->Get(i));
+		};
+	}
+
+	function : FpReply(b : String, p : String, o : AiReply) ~ Nil {
+		Fp(b, p + ".GetAttempts", o->GetAttempts()->ToString());
+		Fp(b, p + ".GetCacheReadTokens", o->GetCacheReadTokens()->ToString());
+		Fp(b, p + ".GetCacheWriteTokens", o->GetCacheWriteTokens()->ToString());
+		Fp(b, p + ".GetElapsedMs", o->GetElapsedMs()->ToString());
+		Fp(b, p + ".GetHttpStatus", o->GetHttpStatus()->ToString());
+		Fp(b, p + ".GetInputTokens", o->GetInputTokens()->ToString());
+		Fp(b, p + ".GetOutputTokens", o->GetOutputTokens()->ToString());
+		Fp(b, p + ".GetReasoningTokens", o->GetReasoningTokens()->ToString());
+		Fp(b, p + ".HasToolCalls", o->HasToolCalls()->ToString());
+		Fp(b, p + ".IsOk", o->IsOk()->ToString());
+		Fp(b, p + ".IsPlain", o->IsPlain()->ToString());
+		Fp(b, p + ".Itemized", o->Itemized()->ToString());
+		Fp(b, p + ".GetEndpoint", o->GetEndpoint());
+		Fp(b, p + ".GetError", o->GetError());
+		Fp(b, p + ".GetFingerprint", o->GetFingerprint());
 		Fp(b, p + ".GetId", o->GetId());
+		Fp(b, p + ".GetJsonError", o->GetJsonError());
+		Fp(b, p + ".GetKindName", o->GetKindName());
 		Fp(b, p + ".GetModel", o->GetModel());
+		Fp(b, p + ".GetRawStopReason", o->GetRawStopReason());
+		Fp(b, p + ".GetRequestBody", o->GetRequestBody());
+		Fp(b, p + ".GetRequestedModel", o->GetRequestedModel());
+		Fp(b, p + ".GetResponseBody", o->GetResponseBody());
 		Fp(b, p + ".GetStopReason", o->GetStopReason());
 		Fp(b, p + ".GetText", o->GetText());
 		Fp(b, p + ".GetThinking", o->GetThinking());
-		Fp(b, p + ".HasToolUses", o->HasToolUses()->ToString());
-		v_GetToolUses := o->GetToolUses();
-		if(v_GetToolUses <> Nil) {
-			Fp(b, p + ".GetToolUses.Size", v_GetToolUses->Size()->ToString());
-			each(i : v_GetToolUses) {
-				FpToolUse(b, p + ".GetToolUses[{$i}]", v_GetToolUses->Get(i));
-			};
-		}
-		else {
-			Fp(b, p + ".GetToolUses", Nil);
+		Fp(b, p + ".GetDropped", Strs(o->GetDropped()));
+		Fp(b, p + ".GetSource", o->GetSource() = Nil ? Nil : "a source");
+		Fp(b, p + ".GetCandidates.Size", o->GetCandidates()->Size()->ToString());
+		Fp(b, p + ".GetLogprobs.Size", o->GetLogprobs()->Size()->ToString());
+		odds := o->GetLogprobs();
+		each(i : odds) {
+			one := odds->Get(i);
+			Fp(b, p + ".GetToken", one->GetToken());
+			Fp(b, p + ".GetLogprob", one->GetLogprob()->ToString());
+			Fp(b, p + ".GetAlternatives.Size", one->GetAlternatives()->Size()->ToString());
 		};
-		FpRaw(b, p + ".GetContent", Js(o->GetContent()));
-		Fp(b, p + ".GetInputTokens", o->GetInputTokens()->ToString());
-		Fp(b, p + ".GetOutputTokens", o->GetOutputTokens()->ToString());
-		Fp(b, p + ".GetStopSequence", o->GetStopSequence());
-		Fp(b, p + ".GetCacheCreationTokens", o->GetCacheCreationTokens()->ToString());
-		Fp(b, p + ".GetCacheReadTokens", o->GetCacheReadTokens()->ToString());
+		FpRaw(b, p + ".GetJson", Js(o->GetJson()));
+		FpRaw(b, p + ".GetRaw", Js(o->GetRaw()));
+		FpParts(b, p + ".GetParts", o->GetParts());
+		FpParts(b, p + ".GetPartial", o->GetPartial());
+		FpParts(b, p + ".GetMedia", o->GetMedia());
+		cited := o->GetCitations();
+		Fp(b, p + ".GetCitations.Size", cited->Size()->ToString());
+		each(i : cited) {
+			FpCitation(b, p + ".GetCitations[{$i}]", cited->Get(i));
+		};
+		calls := o->GetToolCalls();
+		Fp(b, p + ".GetToolCalls.Size", calls->Size()->ToString());
+		each(i : calls) {
+			FpCall(b, p + ".GetToolCalls[{$i}]", calls->Get(i));
+		};
 	}
 
 	function : Parse(kind : Int, text : String) ~ String {
-		API.Anthropic.EndPoint->SetLastError(Nil);
 		b := String->New();
 		if(kind = 0) {
-			one0 := API.Anthropic.Reply->Parse(text);
-			if(one0 = Nil) { return Nil; };
-			FpReply(b, "reply", one0);
-			uses := one0->GetToolUses();
-			if(uses <> Nil) {
-				each(i : uses) { FpToolUse(b, "use[{$i}]", uses->Get(i)); };
-			};
+			reply := AnthropicModel->New("m", "k")->ParseBody(text);
+			if(<>reply->IsOk()) { return Nil; };
+			FpReply(b, "reply", reply);
 		};
 
 		return b;
@@ -782,7 +844,7 @@ class Oracle {
 
 	function : Samples() ~ Vector<Sample> {
 		list := Vector->New()<Sample>;
-		list->AddBack(Sample->New("Anthropic message", 0, "{'id':'msg_1','type':'message','role':'assistant','model':'claude-x','content':[{'type':'thinking','thinking':'t','signature':'s'},{'type':'text','text':'hi'},{'type':'tool_use','id':'tu_1','name':'f','input':{'a':1}}],'stop_reason':'tool_use','stop_sequence':null,'usage':{'input_tokens':10,'output_tokens':5,'cache_creation_input_tokens':2,'cache_read_input_tokens':3,'cache_creation':{'ephemeral_5m_input_tokens':2,'ephemeral_1h_input_tokens':0},'server_tool_use':{'web_search_requests':1},'service_tier':'standard'}}", "", "=.content[0],=.content[1],=.content[2],=.usage,=.usage.cache_creation,=.usage.server_tool_use,.content[2].input,=.content[2].input,-.role,-.stop_sequence,-.type"));
+		list->AddBack(Sample->New("Anthropic message", 0, "{'id':'msg_1','type':'message','role':'assistant','model':'claude-x','content':[{'type':'thinking','thinking':'t','signature':'s'},{'type':'text','text':'hi'},{'type':'tool_use','id':'tu_1','name':'f','input':{'a':1}}],'stop_reason':'tool_use','stop_sequence':null,'usage':{'input_tokens':10,'output_tokens':5,'cache_creation_input_tokens':2,'cache_read_input_tokens':3,'cache_creation':{'ephemeral_5m_input_tokens':2,'ephemeral_1h_input_tokens':0},'server_tool_use':{'web_search_requests':1},'service_tier':'standard'}}", "", "=.content[0],=.content[1],=.content[2],=.usage,=.usage.cache_creation,=.usage.server_tool_use,.content[2].input,=.content[2].input,-.role,-.stop_sequence,-.type,~.usage.input_tokens"));
 		return list;
 	}
 

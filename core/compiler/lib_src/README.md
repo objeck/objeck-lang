@@ -53,7 +53,6 @@ Full class and method reference: <https://www.objeck.org/api/latest/>
 | `rss.obs` | `rss` | [RSS](../../../docs/libraries/rss.md) |
 | `openai.obs` | `openai` | [OpenAI](../../../docs/libraries/openai.md) |
 | `gemini.obs` | `gemini` | [Gemini](../../../docs/libraries/gemini.md) |
-| `anthropic.obs` | `anthropic` | [Anthropic](../../../docs/libraries/anthropic.md) |
 | `ollama.obs` | `ollama` | [Ollama](../../../docs/libraries/ollama.md) |
 | `llm_util.obs` | `llm_util` | [LLM utilities](../../../docs/libraries/llm_util.md) |
 | `ai_api.obs` | `ai_api` (the provider-neutral model, request, reply and endpoint, and the four provider adapters) | [agents](../../../docs/libraries/agent.md) |

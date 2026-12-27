@@ -1,10 +1,10 @@
 #~
-# compile: obc -src anthropic.obs -lib anthropic,net,json,cipher,misc
+# compile: obc -src anthropic.obs -lib ai_api,llm_util,regex,json,net,cipher,misc
 # run:     obr anthropic.obe ["your question"]
 # needs:   an API key in ANTHROPIC_API_KEY to send; without one it prints the request
 ~#
 
-use API.Anthropic;
+use API.AI;
 
 class AskClaude {
   function : Main(args : String[]) ~ Nil {
@@ -14,27 +14,37 @@ class AskClaude {
       question := args[0];
     };
 
-    # a Chat keeps the history; Nil for the key means "use ANTHROPIC_API_KEY"
-    chat := Chat->New("claude-sonnet-5-6", Nil);
+    # Nil for the key means "use ANTHROPIC_API_KEY"
+    model := AnthropicModel->New("claude-sonnet-5-6", Nil);
     # the system prompt steers every reply; the token limit bounds its length
-    chat->SetSystem("Answer briefly.")->SetMaxTokens(200);
-    chat->AddMessage("user", question);
+    conversation := AiConversation->New();
+    conversation->SetSystem("Answer briefly.");
+    conversation->AddUser(question);
+    request := AiRequest->New(conversation);
+    request->GetOptions()->SetMaxTokens(200);
 
     # without a key, show what would be sent instead of failing
     key := Runtime->GetEnvironmentVariable("ANTHROPIC_API_KEY");
     if(key = Nil | key->Trim()->IsEmpty()) {
       "ANTHROPIC_API_KEY is not set. This is the request that would be sent:"->PrintLine();
-      chat->BuildRequest(Nil, false)->ToString()->PrintLine();
+      model->BuildBody(request)->ToString()->PrintLine();
       return;
     };
 
-    # the question is already in the history, so send with no new message
-    reply := chat->SendReply(Nil, Nil);
-    if(reply = Nil) {
-      "request failed: {$(EndPoint->GetLastError())}"->ErrorLine();
-      return;
+    # the reply's text as it arrives
+    stream := model->Stream(request);
+    while(stream->HasNext()) {
+      piece := stream->Next();
+      if(piece->GetKindName()->Equals("text")) {
+        piece->GetText()->Print();
+      };
     };
-    # the reply's text; it is also kept in the history for the next turn
-    reply->GetText()->PrintLine();
+    ""->PrintLine();
+
+    # the whole reply, which says whether the call worked
+    reply := stream->GetReply();
+    if(<>reply->IsOk()) {
+      "request failed: {$(reply->GetError())}"->ErrorLine();
+    };
   }
 }

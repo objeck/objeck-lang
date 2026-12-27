@@ -16,12 +16,12 @@ painters only touch the canvas through the MCP tools.
 
 Offline, no keys and no network (two scripted painters through the same MCP client):
 
-    obc -src mcp_canvas.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,anthropic,openai,sdl2 -dest mcp_canvas.obe
+    obc -src mcp_canvas.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,openai,sdl2 -dest mcp_canvas.obe
     obr mcp_canvas.obe --demo
 
-Live: Claude (`claude-sonnet-5-5`, `API.Anthropic`) paints a sunset while an OpenAI
+Live: Claude (`claude-sonnet-5-5`, `API.AI`'s `AnthropicModel`) paints a sunset while an OpenAI
 model (`gpt-5.4-mini`, `API.OpenAI.Chat.Completion->CompleteWithTools`) adds a boat,
-birds and an island. Both get the tools from `McpToolBridge` (`ToAnthropicJson` /
+birds and an island. Both get the tools from `McpToolBridge` (`GetTools` /
 `ToOpenAiJson`, `bridge->Run`):
 
     obr mcp_canvas.obe                       # keys: ANTHROPIC_API_KEY / OPENAI_API_KEY, or

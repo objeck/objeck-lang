@@ -20,7 +20,6 @@ Some libraries are documented by a guide rather than a page here; the table link
 |---|---|---|
 | [OpenAI](openai.md) | Ask OpenAI's models questions, and work with images and audio (needs a paid API key) | `openai,net,net_server,json,misc,cipher` |
 | [Gemini](gemini.md) | Ask Google's models questions, and work with images and files (needs an API key) | `gemini,net,net_server,json,misc,cipher` |
-| [Anthropic](anthropic.md) | Talk to the Claude models (needs a paid API key); tested against a mock server, not the live API | `anthropic,net,json,cipher,misc` |
 | [Ollama](ollama.md) | Run a chat model on your own computer, with no account or key | `ollama,net,json,cipher,misc` |
 | [AI models](ai_api.md) | Ask Claude, OpenAI, Gemini, Ollama or a stand-in model the same way, and record and replay the calls | `ai_api,llm_util,regex,json,net,cipher,misc` |
 | [Agent](agent.md) | Let a model call your functions to get a job done, with limits and your approval | `agent,ai_api,llm_util,regex,json,net,cipher,misc` |

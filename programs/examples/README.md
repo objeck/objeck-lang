@@ -371,7 +371,7 @@ The demos run offline unless the note says otherwise.
 | [`agent_demo`](agent_demo.obs) | Give a model Objeck functions as tools; scripted fake model by default. | `agent,ai_api,llm_util,regex,net,json,cipher,misc` |
 | [`actor_supervision_demo`](actor_supervision_demo.obs) | Actors under a supervisor that restarts a failed one. | `gen_collect,concurrent,actor` |
 | [`mcp_server_demo`](mcp_server_demo.obs) | An MCP server (calculator, file reading) for Claude and other clients. | `gen_collect,json,net,net_server,cipher,misc,mcp` |
-| [`mcp_canvas`](mcp_canvas.obs) | Two agents paint one canvas over MCP; `--demo` needs no key, live mode needs API keys ([notes](mcp_canvas.md)). | `gen_collect,json,net,net_server,cipher,misc,mcp,anthropic,openai,sdl2` |
+| [`mcp_canvas`](mcp_canvas.obs) | Two agents paint one canvas over MCP; `--demo` needs no key, live mode needs API keys ([notes](mcp_canvas.md)). | `gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,openai,sdl2` |
 | [`rag_demo`](rag_demo.obs) | Retrieval-augmented generation with a stand-in model. | `rag,ml_vector,@ai_api` |
 | [`telemetry_demo`](telemetry_demo.obs) | Time and compare two implementations of one job. | `telemetry,gen_collect,json` |
 | [`telemetry_onnx`](telemetry_onnx.obs) | Profile an ONNX model by device and batch size (needs a model file). | `onnx,models,opencv,cipher,json,gen_collect,telemetry` |

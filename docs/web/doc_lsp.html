@@ -287,7 +287,7 @@ export OBJECK_STDIO=binary</pre>
      <tbody>
       <tr><td data-label="Provider"><code>none</code> (default)</td><td data-label="Where the code goes">nowhere</td><td data-label="Key">none</td></tr>
       <tr><td data-label="Provider"><code>ollama</code></td><td data-label="Where the code goes">a local Ollama server, <code>http://localhost:11434</code> unless <code>ollamaHost</code> says otherwise (a host that is not this machine receives the code)</td><td data-label="Key">none</td></tr>
-      <tr><td data-label="Provider"><code>anthropic</code></td><td data-label="Where the code goes">Anthropic's API</td><td data-label="Key"><code>ANTHROPIC_API_KEY</code> or <code>anthropic_api_key.dat</code>, as the <code>API.Anthropic</code> library reads it</td></tr>
+      <tr><td data-label="Provider"><code>anthropic</code></td><td data-label="Where the code goes">Anthropic's API</td><td data-label="Key"><code>ANTHROPIC_API_KEY</code> or <code>anthropic_api_key.dat</code>, as <code>API.AI</code>'s <code>AnthropicModel</code> reads them</td></tr>
       <tr><td data-label="Provider"><code>openai</code></td><td data-label="Where the code goes">OpenAI's API</td><td data-label="Key"><code>openai_api_key.dat</code>, as <code>API.OpenAI</code> reads it</td></tr>
       <tr><td data-label="Provider"><code>gemini</code></td><td data-label="Where the code goes">Google's API</td><td data-label="Key">the key file <code>API.Google.Gemini</code> reads</td></tr>
      </tbody>
@@ -312,7 +312,7 @@ cd clients/vscode &amp;&amp; npm run compile</pre>
     <p><strong>Building the LSP server</strong> (requires <a href="https://github.com/objeck/objeck-lang" target="_blank" rel="noopener">Objeck</a>):</p>
 <pre class="cmd">cd server
 obc -src frameworks.obs,proxy.obs,server.obs,inline_completion.obs,format_code/scanner.obs,format_code/formatter.obs \
-    -lib diags,net,json,regex,cipher,net_server,misc,ollama,anthropic,openai,gemini -dest objeck_lsp.obe</pre>
+    -lib diags,net,json,regex,cipher,net_server,misc,ollama,ai_api,llm_util,openai,gemini -dest objeck_lsp.obe</pre>
     <p><strong>Testing the server:</strong> <code>python tests/run_lsp_tests.py &lt;objeck&gt;/bin [server_dir]</code>. The server keeps each parsed and analyzed program until a document changes; set <code>OBJECK_LSP_NO_CACHE=1</code> to parse afresh for every request instead, and compare the two when a result looks wrong.</p>
     <h2 id="resources">Resources</h2>
     <ul>

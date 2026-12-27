@@ -2,21 +2,21 @@
 LIVE test of the typed stub behind a real model (manual; needs an API key; not part of CI).
 
 A shop server (three functions marked @tool) runs in this process. The model is given the tool
-definitions by McpToolBridge (ToAnthropicJson / ToOpenAiJson), and every tool call it makes is executed through
+definitions by McpToolBridge (GetTools / ToOpenAiJson), and every tool call it makes is executed through
 ShopClient, the typed client that mcp_stubs generated from the server: the model's JSON arguments are read into
 typed values and the call is an ordinary method call, price(String), restock(String, Int, Bool),
 searchJson(String[]). The server counts each call (McpService->EnableStats), and the run reports calls, turns,
 tokens and time.
 
-  obc -src mcp_live_stub.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,anthropic,openai -dest mcp_live_stub.obe
-  obr mcp_live_stub.obe claude [model]     claude-sonnet-5-5 through API.Anthropic.Chat
+  obc -src mcp_live_stub.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,openai -dest mcp_live_stub.obe
+  obr mcp_live_stub.obe claude [model]     claude-sonnet-5-5 through API.AI's AnthropicModel
   obr mcp_live_stub.obe openai [model]     gpt-5.4-mini through Completion->CompleteWithTools
 
 The key is read by the library itself (ANTHROPIC_API_KEY / OPENAI_API_KEY, or anthropic_api_key.dat /
 openai_api_key.dat in the working directory); this program never reads or prints it. OpenAI's Completion
 exposes no token counts, so only Claude's are reported.
 ~#
-use API.MCP, API.Anthropic, Data.JSON, Collection;
+use API.MCP, API.AI, Data.JSON, Collection;
 
 # the server: three plain functions, each marked @tool (see mcp_declare_40)
 class Shop {
@@ -127,42 +127,40 @@ class LiveStub {
 	}
 
 	function : RunClaude(shop : ShopClient, bridge : McpToolBridge, model : String) ~ String {
-		if(API.Anthropic.EndPoint->GetApiKey() = Nil) {
-			return "no Anthropic key available";
+		chat := AiChat->New(AnthropicModel->New(model, Nil)->SetMaxTokens(1500));
+		tools := bridge->GetTools();
+		each(i : tools) {
+			tool := tools->Get(i);
+			chat->AddTool(AiToolSpec->New(tool->GetName(), tool->GetDescription(), tool->GetInputSchema()));
 		};
 
-		tools := Vector->New()<Tool>;
-		each(t in bridge->GetTools()) {
-			tools->AddBack(Tool->New(t->GetName(), t->GetDescription(), t->GetInputSchema()));
-		};
-
-		chat := API.Anthropic.Chat->New(model, Nil);
-		chat->SetMaxTokens(1500);
-		msg := Prompt();
-		answer : String;
-		done := false;
-		while(<>done & @turns < 8) {
-			reply := chat->SendReply(msg, tools);
-			msg := Nil;
-			@turns += 1;
-			if(reply = Nil) {
-				failure := API.Anthropic.EndPoint->GetLastError();
+		reply := chat->Send(Prompt());
+		while(true) {
+			# a missing key is a CONFIG failure, and nothing was sent
+			if(<>reply->IsOk()) {
+				failure := reply->GetError();
 				return "request failed: {$failure}";
 			};
+			@turns += 1;
 			@in_tokens += reply->GetInputTokens();
 			@out_tokens += reply->GetOutputTokens();
-			if(reply->HasToolUses()) {
-				each(u in reply->GetToolUses()) {
-					out := Dispatch(shop, u->GetName(), u->GetInput());
-					chat->AddToolResult(u->GetId(), out, out->StartsWith("error:"));
-				};
-			}
-			else {
-				done := true;
-				answer := reply->GetText();
+			if(<>reply->HasToolCalls()) {
+				return reply->GetText();
 			};
+
+			calls := reply->GetToolCalls();
+			each(i : calls) {
+				call := calls->Get(i);
+				out := Dispatch(shop, call->GetName(), call->GetArguments());
+				chat->AddToolResult(call->GetId(), call->GetName(), out, out->StartsWith("error:"));
+			};
+			if(@turns >= 8) {
+				return Nil;
+			};
+			reply := chat->Send();
 		};
-		return answer;
+
+		return Nil;
 	}
 
 	function : RunOpenAi(shop : ShopClient, bridge : McpToolBridge, model : String) ~ String {

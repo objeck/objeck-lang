@@ -1,4 +1,4 @@
-# EXTRA_LIBS: anthropic,openai,gemini,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 #~
 Control for ai_key_tls_policy_off_test.obs: certificate checking is on at the first TLS connection
 of the process, so the AI client libraries (Anthropic, Gemini and the agent backends; OpenAI has no
@@ -163,9 +163,27 @@ class AiKeyTlsPolicyOn {
 	}
 
 	# the keys each library hands out, or Nil: one entry per library
-	function : Anthropic() ~ String { return API.Anthropic.EndPoint->GetApiKey(); }
 
 	function : Gemini() ~ String { return API.Google.Gemini.EndPoint->GetApiKey(); }
+
+	# a call with a key set on the endpoint, as a program gives one; true from AnthropicSends when the mock saw it
+	function : AnthropicCall(url : String, key : String) ~ AiReply {
+		endpoint := AiEndpoint->New(url)->SetCertificate(@cert);
+		conversation := AiConversation->New();
+		conversation->AddUser("hi");
+		return AnthropicModel->New("m", key)->SetEndpoint(endpoint)->Generate(AiRequest->New(conversation));
+	}
+
+	function : AnthropicSends() ~ Bool {
+		before := Mock->Keyed();
+		AnthropicCall("https://localhost:{$@secure_port}/v1", "sk-dummy-anthropic");
+		return Mock->Keyed() > before;
+	}
+
+	# the reason a call with a key gives, or Nil
+	function : AnthropicRefusal() ~ String {
+		return AnthropicCall("https://localhost:{$@secure_port}/v1", "sk-dummy-anthropic")->GetError();
+	}
 
 	# does an agent backend send its key? true when the mock saw one
 	function : AgentSends() ~ Bool {
@@ -208,9 +226,6 @@ class AiKeyTlsPolicyOn {
 		Runtime->SetEnvironmentVariable("GEMINI_API_KEY", "");
 		closed := "https://localhost:1/v1";
 
-		API.Anthropic.EndPoint->SetBaseUrl(closed);
-		API.Anthropic.EndPoint->SetApiKey(Nil);
-		Check("Anthropic reports a missing key", API.Anthropic.EndPoint->GetApiKey() = Nil & Has(API.Anthropic.EndPoint->GetLastError(), "no API key"));
 
 		API.OpenAI.EndPoint->SetBaseUrl(closed);
 		API.OpenAI.EndPoint->SetApiKey(Nil);
@@ -249,9 +264,6 @@ class AiKeyTlsPolicyOn {
 		NoKeyNoProbe();
 
 		url := "https://localhost:{$@secure_port}/v1";
-		API.Anthropic.EndPoint->SetBaseUrl(url);
-		API.Anthropic.EndPoint->SetCertificate(@cert);
-		API.Anthropic.EndPoint->SetApiKey("sk-dummy-anthropic");
 
 		API.Google.Gemini.EndPoint->SetBaseUrl(url);
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
@@ -275,23 +287,21 @@ class AiKeyTlsPolicyOn {
 		Check("the first TLS connection is made, verified", FirstConnection());
 
 		# the policy is asked of the VM, not learned by connecting: the request reports its own failure
-		url := API.Anthropic.EndPoint->GetBaseUrl();
-		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:1/v1");
-		Check("an unreachable server is not refused its key", Anthropic() <> Nil);
-		API.Anthropic.EndPoint->SetBaseUrl(url);
+		Check("an unreachable server is not refused its key", NotRefusal(AnthropicCall("https://localhost:1/v1", "sk-dummy-anthropic")->GetError()));
 
-		Check("Anthropic hands its key out", Anthropic() <> Nil);
+		Check("Anthropic sends its key", AnthropicSends());
 		Check("Gemini hands its key out", Gemini() <> Nil);
 		Check("an agent backend sends its key", AgentSends());
 
 		# the variable now: the old rule, still enforced
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "1");
-		Check("Anthropic refuses while the variable is set", Anthropic() = Nil & Has(API.Anthropic.EndPoint->GetLastError(), "refusing to use an API key"));
+		sent := Mock->Keyed();
+		Check("Anthropic refuses while the variable is set", Has(AnthropicRefusal(), "refusing to use an API key") & Mock->Keyed() = sent);
 		Check("Gemini refuses while the variable is set", Gemini() = Nil);
 		sent_before := Mock->Keyed();
 		Check("an agent backend refuses while the variable is set", <>AgentSends() & Mock->Keyed() = sent_before);
 
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_SKIP_VERIFY", "");
-		Check("clearing it lets the key go again", Anthropic() <> Nil & Gemini() <> Nil & AgentSends());
+		Check("clearing it lets the key go again", AnthropicSends() & Gemini() <> Nil & AgentSends());
 	}
 }

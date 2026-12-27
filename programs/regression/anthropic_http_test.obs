@@ -1,17 +1,19 @@
-# EXTRA_LIBS: anthropic,net,net_server,json,cipher,misc
+# EXTRA_LIBS: ai_api,llm_util,regex,net,net_server,json,cipher,misc
 #~
-The Anthropic client over the wire, against a local HTTPS server that speaks the
-Messages API shape: the headers a request carries (x-api-key, anthropic-version),
-the JSON body, a plain reply, a 401 error object, a tool-use round trip, a forced
-tool for structured output, and a streamed reply read as server-sent events.
-anthropic_parse_test covers the parsing of recorded bodies; this covers the
-request path no recorded body can: that the client sends what the API requires and
-reads what it sends back, with no key and no network beyond loopback.
+AnthropicModel over the wire, against a local HTTPS server that speaks the
+Messages API shape: the headers a request carries (x-api-key, anthropic-version,
+anthropic-beta), a plain reply, a 401 error object, a tool-use round trip,
+structured output, streams read as server-sent events as they arrive (right,
+wrong, cut off, out of order and oversized ones), retries, refusals, a paused
+turn, a key quoted back, and a streamed call recorded and replayed.
+anthropic_parse_test covers the request body and the parsing of recorded bodies;
+this covers the request path no recorded body can, with no key and no network
+beyond loopback.
 
 The server presents a self-signed certificate for DNS:localhost, pinned with
-EndPoint->SetCertificate, the same fixture tls_verify_test uses (openssl on PATH).
+AiEndpoint->SetCertificate, the same fixture tls_verify_test uses (openssl on PATH).
 ~#
-use API.Anthropic;
+use API.AI;
 use Data.JSON;
 use Collection, System.IO.Filesystem, Web.HTTP.Server;
 
@@ -73,8 +75,10 @@ class AnthropicMock from HttpsRequestHandler {
 				response->SetCodeContent(429, "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}");
 				return false;
 			};
-			response->SetCodeContent(200, "{\"id\":\"msg_b\",\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
-			return false;
+			if(body->Find("\"stream\"") < 0) {
+				response->SetCodeContent(200, "{\"id\":\"msg_b\",\"type\":\"message\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"OK\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}");
+				return false;
+			};
 		};
 
 		# a failing status that carries a message instead of an error object
@@ -231,6 +235,70 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		if(key->Equals("split-key-zzzzzz") & body->Find("\"stream\"") > -1) {
+			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_k\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"the key is split-k\"}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ey-zzzzzz, or split\"}}\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n";
+			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+			return false;
+		};
+
+		# thinking, a hosted search and its result, cited text and the program's tool, in one stream
+		if(key->Equals("rich-key") & body->Find("\"stream\"") > -1) {
+			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_r\",\"model\":\"claude-test\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":4,\"cache_read_input_tokens\":6,\"output_tokens\":1}}}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Let me \"}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"look.\"}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"c2lnbmVk\"}}\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\",\"input\":{}}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"query\\\":\\\"tides\\\"}\"}}\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"srvtoolu_1\",\"content\":[{\"type\":\"web_search_result\",\"url\":\"https://example.org/t\",\"title\":\"Tides\",\"encrypted_content\":\"ZW5j\"}]}}\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":2}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"text\",\"text\":\"\",\"citations\":[]}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"citations_delta\",\"citation\":{\"type\":\"web_search_result_location\",\"url\":\"https://example.org/t\",\"title\":\"Tides\",\"cited_text\":\"twice a day\",\"encrypted_index\":\"aWR4\"}}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"text_delta\",\"text\":\"Twice a day.\"}}\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":3}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":4,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_r\",\"name\":\"note\",\"input\":{}}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":4,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"text\\\":\\\"ti\"}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":4,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"des\\\"}\"}}\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":4}\n\n";
+			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":30,\"output_tokens_details\":{\"thinking_tokens\":12}}}\n\n";
+			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+			return false;
+		};
+
+		# a tool's input the output limit cut off, or one that is not JSON in a reply that ran to its end
+		if((key->Equals("cut-input") | key->Equals("bad-input")) & body->Find("\"stream\"") > -1) {
+			reason := key->Equals("cut-input") ? "max_tokens" : "tool_use";
+			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_c\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"Noting.\"}}\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_c\",\"name\":\"note\",\"input\":{}}}\n\n";
+			events += "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"text\\\":\\\"cu\"}}\n\n";
+			events += "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n";
+			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"{$reason}\"},\"usage\":{\"output_tokens\":4096}}\n\n";
+			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+			return false;
+		};
+
+		# a turn the server paused, and its end
+		if(key->Equals("pause-key")) {
+			if(body->Find("srvtoolu_p") > -1) {
+				response->SetCodeContent(200, "{\"id\":\"msg_q\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Done searching.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+				return false;
+			};
+			response->SetCodeContent(200, "{\"id\":\"msg_p\",\"model\":\"m\",\"content\":[{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_p\",\"name\":\"web_search\",\"input\":{\"query\":\"q\"}}],\"stop_reason\":\"pause_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
+
 		if(key->Equals("mid-fail") & body->Find("\"stream\"") > -1) {
 			events := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_m\",\"model\":\"m\",\"usage\":{\"input_tokens\":7,\"output_tokens\":1}}}\n\n";
 			events += "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
@@ -254,6 +322,11 @@ class AnthropicMock from HttpsRequestHandler {
 			return false;
 		};
 
+		if(body->Find("\"json_schema\"") > -1) {
+			response->SetCodeContent(200, "{\"id\":\"msg_j\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"{\\\"city\\\":\\\"Rome\\\",\\\"temp\\\":18}\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
+			return false;
+		};
+
 		if(body->Find("\"tool_choice\"") > -1 & body->Find("\"thinking\"") > -1) {
 			response->SetCodeContent(400, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"thinking may not be enabled when tool_choice forces tool use\"}}");
 			return false;
@@ -269,6 +342,14 @@ class AnthropicMock from HttpsRequestHandler {
 			events += "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n";
 			events += "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 			response->SetCodeTypeContent(200, "text/event-stream", events->ToByteArray());
+			return false;
+		};
+
+		# a request that offers an MCP server's tools: says which beta header came with it
+		if(body->Find("mcp_toolset") > -1) {
+			beta := request->GetHeader("anthropic-beta");
+			beta := beta ?? "none";
+			response->SetCodeContent(200, "{\"id\":\"msg_m\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"beta={$beta}\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}");
 			return false;
 		};
 
@@ -300,7 +381,11 @@ class AnthropicMock from HttpsRequestHandler {
 		};
 
 		# a plain reply that reports what the request carried
-		text := "key={$key} version={$version}";
+		beta := request->GetHeader("anthropic-beta");
+		beta := beta ?? "none";
+		# (a key quoted back in a reply is struck from it, so the server only says whether it was the right one)
+		shown := key->Equals("test-key") ? "right" : "other";
+		text := "key={$shown} version={$version} beta={$beta}";
 		if(body->Find("\"system\":\"Be brief.\"") > -1) {
 			text += " system=yes";
 		};
@@ -308,10 +393,10 @@ class AnthropicMock from HttpsRequestHandler {
 		return false;
 	}
 
-	# an event over SSEStream's line limit, 1 MiB
+	# an event over the reader's line limit, 16 MiB
 	function : LongData() ~ String {
 		text := "x";
-		while(text->Size() < 1100000) {
+		while(text->Size() < 16777216) {
 			text := text + text;
 		};
 		return "data: " + text + "\n\n";
@@ -444,6 +529,7 @@ class RawStreamMock from System.Concurrency.Thread {
 
 class AnthropicHttpTest {
 	@port : static : Int;
+	@cert : static : String;
 	@failures : static : Int;
 
 	function : Port() ~ Int { return @port; }
@@ -500,51 +586,53 @@ class AnthropicHttpTest {
 	}
 
 
-	# the server quotes back the key each request sent, which is not the one SetApiKey holds
-	function : TestEchoedKeys() ~ Nil {
-		"-- a reply that quotes the key"->PrintLine();
-		key := "echo-key-7Qp2x9";
-		chat := Chat->New("claude-sonnet-5-5", key);
-		EndPoint->SetLastError(Nil);
-		text := chat->Send("hello");
-		err := EndPoint->GetLastError();
-		Check("a refusal's copy of the key is struck", text = Nil & err <> Nil & err->Find(key) < 0 & err->Find("[redacted]") > -1);
+	function : Model(key : String) ~ AiModel {
+		model := AnthropicModel->New("claude-sonnet-5-5", key);
+		return model->SetEndpoint(AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert));
+	}
 
-		key := "echo-stream-5Rt8w1";
-		chat := Chat->New("claude-sonnet-5-5", key);
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("hello", Nil);
-		if(stream <> Nil) {
-			while(stream->HasNext()) {
-				stream->Next();
+	function : Chat(key : String) ~ AiChat {
+		return AiChat->New(Model(key));
+	}
+
+	function : Size(chat : AiChat) ~ Int {
+		return chat->GetConversation()->Size();
+	}
+
+	function : Has(text : String, part : String) ~ Bool {
+		return text <> Nil & text->Find(part) > -1;
+	}
+
+	# the text of the text pieces of a stream, read to its end
+	function : Pieces(stream : AiStream) ~ String {
+		pieces := "";
+		while(stream->HasNext()) {
+			part := stream->Next();
+			if(part->GetKind() = AiPart->Kind->TEXT) {
+				pieces += part->GetText();
 			};
 		};
-		err := EndPoint->GetLastError();
-		Check("and a stream event's", stream <> Nil & err <> Nil & err->Find(key) < 0 & err->Find("[redacted]") > -1);
+		return pieces;
+	}
 
-		key := "echo-encoding-9Zk3m2";
-		chat := Chat->New("claude-sonnet-5-5", key);
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("hello", Nil);
-		if(stream <> Nil) {
-			while(stream->HasNext()) {
-				stream->Next();
-			};
-			stream->GetReply();
-		};
-		err := EndPoint->GetLastError();
-		Check("and what the reader says of the encoding", err <> Nil & err->Find(key) < 0);
+	function : Drain(stream : AiStream) ~ AiReply {
+		Pieces(stream);
+		return stream->GetReply();
+	}
+
+	function : NoteTool() ~ AiToolSpec {
+		return AiToolSpec->New("note", "Takes a note", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}"));
 	}
 
 	function : Main(args : String[]) ~ Nil {
 		@failures := 0;
 		@port := 0;
-		cert := "anthropic-http-{$Runtime->GetProcessId()}-cert.pem";
+		@cert := "anthropic-http-{$Runtime->GetProcessId()}-cert.pem";
 		key := "anthropic-http-{$Runtime->GetProcessId()}-key.pem";
-		File->Delete(cert);
+		File->Delete(@cert);
 		File->Delete(key);
 
-		if(<>MakeServerCert(cert, key, "/CN=localhost", "DNS:localhost")) {
+		if(<>MakeServerCert(@cert, key, "/CN=localhost", "DNS:localhost")) {
 			"  [FAIL] openssl could not create the TLS fixture -- is openssl on PATH?"->PrintLine();
 			Runtime->Exit(1);
 		};
@@ -568,25 +656,26 @@ class AnthropicHttpTest {
 			Runtime->Exit(1);
 		};
 
-		EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
-		EndPoint->SetCertificate(cert);
-
 		TestPlain();
 		TestError();
 		TestTools();
-		TestJson();
+		TestStructured();
 		TestLenientToolInput();
 		TestStream();
+		TestRichStream();
+		TestCutInput();
 		TestStreamError();
 		TestStreamShapes();
 		TestStreamHistory();
 		TestRefusedAndEmpty();
 		TestRetries();
 		TestThinking();
-		TestCutAfterStop(cert, key);
+		TestPausedTurn();
+		TestRecordedStream();
+		TestCutAfterStop(key);
 		TestEchoedKeys();
 
-		File->Delete(cert);
+		File->Delete(@cert);
 		File->Delete(key);
 
 		if(@failures > 0) {
@@ -598,248 +687,331 @@ class AnthropicHttpTest {
 		Runtime->Exit(0);
 	}
 
+	# the server quotes back the key each request sent
+	function : TestEchoedKeys() ~ Nil {
+		"-- a reply that quotes the key"->PrintLine();
+		key := "echo-key-7Qp2x9";
+		reply := Chat(key)->Send("hello");
+		err := reply->GetError();
+		Check("a refusal's copy of the key is struck", <>reply->IsOk() & <>Has(err, key) & Has(err, "[redacted]"));
+
+		key := "echo-stream-5Rt8w1";
+		reply := Drain(Chat(key)->Stream("hello"));
+		err := reply->GetError();
+		Check("and a stream event's", <>reply->IsOk() & <>Has(err, key) & Has(err, "[redacted]"));
+
+		key := "echo-encoding-9Zk3m2";
+		reply := Drain(Chat(key)->Stream("hello"));
+		err := reply->GetError();
+		Check("and what the reader says of the encoding", <>reply->IsOk() & <>Has(err, key));
+
+		# the key in two deltas: neither piece holds a half of it, and the reply holds none
+		key := "split-key-zzzzzz";
+		stream := Chat(key)->Stream("hello");
+		pieces := Pieces(stream);
+		reply := stream->GetReply();
+		Check("a key split over two deltas is struck from the pieces", <>Has(pieces, "split-k") & <>Has(pieces, "zzzzzz") & Has(pieces, "[redacted]"));
+		Check("and from the reply", reply->IsOk() & <>Has(reply->GetText(), "zzzzzz") & Has(reply->GetText(), ", or split"));
+		Check("and from the raw message", reply->IsOk() & <>Has(reply->GetRaw()->ToString(), "zzzzzz"));
+		Check("the text around it arrives whole", Same(pieces, "the key is [redacted], or split"));
+	}
+
 	function : TestPlain() ~ Nil {
 		"-- plain request: the headers and the body"->PrintLine();
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
+		chat := Chat("test-key");
 		chat->SetSystem("Be brief.");
-		text := chat->Send("hello");
-		Check("a reply comes back", text <> Nil);
-		Check("the API key goes in x-api-key", text <> Nil & text->Find("key=test-key") > -1);
-		Check("the API version goes in anthropic-version", text <> Nil & text->Find("version=2023-06-01") > -1);
-		Check("the system prompt is in the body", text <> Nil & text->Find("system=yes") > -1);
-		reply := chat->GetLastReply();
-		Check("usage is read", reply <> Nil & reply->GetInputTokens() = 2 & reply->GetOutputTokens() = 3);
-		Check("the exchange is in the history", chat->GetMessages()->Size() = 2);
-		Check("a second turn works", chat->Send("again") <> Nil & chat->GetMessages()->Size() = 4);
+		reply := chat->Send("hello");
+		text := reply->GetText();
+		Check("a reply comes back", reply->IsOk());
+		Check("the API key goes in x-api-key", Has(text, "key=right"));
+		Check("the API version goes in anthropic-version", Has(text, "version=2023-06-01"));
+		Check("no beta header without a tool that needs one", Has(text, "beta=none"));
+		Check("the system prompt is in the body", Has(text, "system=yes"));
+		Check("usage is read", reply->GetInputTokens() = 2 & reply->GetOutputTokens() = 3);
+		Check("the model and the id that answered", Same(reply->GetModel(), "m") & Same(reply->GetId(), "msg_p"));
+		Check("the exchange is in the history", Size(chat) = 2);
+		Check("a second turn works", chat->Send("again")->IsOk() & Size(chat) = 4);
+
+		"-- a header of the endpoint's in place of the model's"->PrintLine();
+		model := AnthropicModel->New("claude-sonnet-5-5", "test-key");
+		model->SetEndpoint(AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert)->AddHeader("anthropic-version", "2026-10-21"));
+		reply := model->Generate("hello");
+		Check("the version header can be replaced", reply->IsOk() & Has(reply->GetText(), "version=2026-10-21"));
+
+		"-- the beta header of an MCP server"->PrintLine();
+		chat := Chat("test-key");
+		chat->AddHostedTool(AiHostedTool->McpServer("docs", "https://mcp.example.org/sse"));
+		reply := chat->Send("hello, no tools answer");
+		Check("an MCP server asks for its beta", reply->IsOk() & Has(reply->GetText(), "beta=mcp-client-2026-11-21"));
 	}
 
 	function : TestError() ~ Nil {
 		"-- an error response"->PrintLine();
-		chat := Chat->New("claude-sonnet-5-5", "bad-key");
-		EndPoint->SetLastError(Nil);
-		text := chat->Send("hello");
-		Check("a 401 yields Nil", text = Nil);
-		err := EndPoint->GetLastError();
-		Check("the error names its type and message", err <> Nil & err->Find("authentication_error") > -1 & err->Find("invalid x-api-key") > -1);
-		Check("the failed message is not kept", chat->GetMessages()->Size() = 0);
+		chat := Chat("bad-key");
+		reply := chat->Send("hello");
+		Check("a 401 is a failed reply", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->HTTP & reply->GetHttpStatus() = 401);
+		err := reply->GetError();
+		Check("the error names its type and message", Has(err, "authentication_error") & Has(err, "invalid x-api-key"));
+		Check("the failed message is not kept", Size(chat) = 0);
 	}
 
 	function : TestTools() ~ Nil {
 		"-- tool use round trip"->PrintLine();
 		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
-		tools := Vector->New()<Tool>;
-		tools->AddBack(Tool->New("get_weather", "Get the weather", schema));
+		chat := Chat("test-key");
+		chat->AddTool(AiToolSpec->New("get_weather", "Get the weather", schema));
 
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		reply := chat->SendReply("weather in Paris?", tools);
-		Check("the first reply asks for a tool", reply <> Nil & reply->HasToolUses());
-		if(reply = Nil | <>reply->HasToolUses()) {
+		reply := chat->Send("weather in Paris?");
+		Check("the first reply asks for a tool", reply->IsOk() & reply->HasToolCalls());
+		if(<>reply->HasToolCalls()) {
 			return;
 		};
-		call := reply->GetToolUses()->Get(0);
+		call := reply->GetToolCalls()->Get(0);
 		Check("the call names the tool and its input", Same(call->GetName(), "get_weather") & Same(call->GetArgument("city"), "Paris"));
-		Check("the stop reason is tool_use", Same(reply->GetStopReason(), "tool_use"));
+		Check("the stop reason is tool_calls, tool_use as the API says it", Same(reply->GetStopReason(), "tool_calls") & Same(reply->GetRawStopReason(), "tool_use"));
 
-		chat->AddToolResult(call->GetId(), "18C and sunny");
-		final := chat->SendReply(Nil, tools);
-		Check("the tool result is sent and answered", final <> Nil & Same(final->GetText(), "The weather is 18C."));
-		Check("no more tool calls", final <> Nil & <>final->HasToolUses());
-		Check("history: user, assistant (tool_use), user (tool_result), assistant", chat->GetMessages()->Size() = 4);
+		chat->AddToolResult(call->GetId(), "get_weather", "18C and sunny", false);
+		final := chat->Send();
+		Check("the tool result is sent and answered", final->IsOk() & Same(final->GetText(), "The weather is 18C."));
+		Check("no more tool calls", <>final->HasToolCalls());
+		Check("history: user, assistant (tool_use), tool, assistant", Size(chat) = 4);
 	}
 
 	# the arguments of a tool call are model text: a raw line break or tab inside one of their
 	# strings is read, where a document from a server would be refused
 	function : TestLenientToolInput() ~ Nil {
 		"-- a streamed tool call with a raw newline inside its arguments"->PrintLine();
-		tools := Vector->New()<Tool>;
-		tools->AddBack(Tool->New("note", "Takes a note", JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}")));
-		chat := Chat->New("claude-sonnet-5-5", "tool-newline");
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("take a note", tools);
-		while(stream <> Nil & stream->HasNext()) {
-			stream->Next();
+		chat := Chat("tool-newline");
+		chat->AddTool(NoteTool());
+		stream := chat->Stream("take a note");
+		calls := 0;
+		while(stream->HasNext()) {
+			if(stream->Next()->GetKind() = AiPart->Kind->TOOL_CALL) {
+				calls += 1;
+			};
 		};
-		reply := stream = Nil ? Nil : stream->GetReply();
-		Check("the reply arrives", reply <> Nil & reply->HasToolUses());
-		if(reply <> Nil & reply->HasToolUses()) {
-			text := reply->GetToolUses()->Get(0)->GetArgument("text");
+		reply := stream->GetReply();
+		Check("the reply arrives, its call as a piece", reply->IsOk() & reply->HasToolCalls() & calls = 1);
+		if(reply->HasToolCalls()) {
+			text := reply->GetToolCalls()->Get(0)->GetArgument("text");
 			Check("the line break and the tab are in the argument", Same(text, "line one\nline two\t(tabbed)"));
 		}
 		else {
-			err := EndPoint->GetLastError();
+			err := reply->GetError();
 			"    error: {$err}"->PrintLine();
 		};
 	}
 
-	function : TestJson() ~ Nil {
-		"-- structured output through a forced tool"->PrintLine();
-		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"temp\":{\"type\":\"integer\"}},\"required\":[\"city\",\"temp\"]}");
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		answer := chat->SendJson("Where is it 18 degrees?", "answer", schema);
-		Check("the answer comes back as JSON", answer <> Nil);
-		if(answer = Nil) {
-			return;
+	function : TestStructured() ~ Nil {
+		"-- structured output and forced tools"->PrintLine();
+		schema := JsonParser->TextToElement("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"city\":{\"type\":\"string\"},\"temp\":{\"type\":\"integer\"}},\"required\":[\"city\",\"temp\"]}");
+		call := StructuredCall->New(Model("test-key"), schema)->SetNativeSchema(true)->SetMaxRetries(0);
+		outcome := call->Ask("Where is it 18 degrees?");
+		Check("the answer comes back as JSON", outcome->IsOk());
+		if(outcome->IsOk()) {
+			answer := outcome->GetValue();
+			Check("a string field and a number field", Same(answer->Get("city")->GetString(), "Rome") & answer->Get("temp")->GetInt() = 18);
 		};
-		Check("a string field", Same(answer->Get("city")->GetString(), "Rome"));
-		Check("a number field", answer->Get("temp")->GetInt() = 18);
-		Check("a one-shot question leaves the history alone", chat->GetMessages()->Size() = 0);
 
-		EndPoint->SetLastError(Nil);
-		cut := chat->SendJson("cut off mid answer", "answer", schema);
-		Check("a cut-off answer is not returned", cut = Nil);
-		why := EndPoint->GetLastError();
-		Check("and the error names the reason", why <> Nil & why->Find("max_tokens") > -1);
+		model := Model("test-key");
+		forced := AiOptions->New()->SetToolChoice("answer");
+		tool := AiToolSpec->New("answer", "The answer", schema);
+		request := AiRequest->New("cut off mid answer");
+		request->AddTool(tool);
+		reply := model->Generate(request->With(forced));
+		Check("a cut-off call is not handed out", reply->IsOk() & <>reply->HasToolCalls() & Same(reply->GetStopReason(), "length"));
 
-		EndPoint->SetLastError(Nil);
-		paused := chat->SendJson("paused mid answer", "answer", schema);
-		why := EndPoint->GetLastError();
-		Check("nor the answer of a paused turn", paused = Nil & why <> Nil & why->Find("pause_turn") > -1);
+		request := AiRequest->New("paused mid answer");
+		request->AddTool(tool);
+		reply := model->Generate(request->With(forced));
+		Check("nor the call of a paused turn", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL & <>reply->HasToolCalls());
 	}
 
-	# message_stop is not the end of the body: a framed body is read to its declared end, however
-	# late that comes (up to the client's read timeout), so a cut or an error that arrives after
-	# two seconds is seen too; a body that runs to the close cannot be checked and is let go
-	function : TestCutAfterStop(cert : String, key : String) ~ Nil {
+	function : TestCutAfterStop(key : String) ~ Nil {
 		"-- the end of the body after message_stop"->PrintLine();
-		raw := System.IO.Net.TCPSecureSocketServer->New(cert, key, "", 0);
+		raw := System.IO.Net.TCPSecureSocketServer->New(@cert, key, "", 0);
 		if(<>raw->Listen()) {
 			Check("the raw server listens", false);
 			return;
 		};
 		RawStreamMock->New(raw)->Execute(Nil);
-		port := raw->GetPort();
-		EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
+		port := @port;
+		@port := raw->GetPort();
 
 		RawStreamMock->SetMode("short-closed");
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("hello", Nil);
-		reply := stream = Nil ? Nil : stream->GetReply();
-		Check("message_stop, then short of the length: no reply", stream <> Nil & reply = Nil);
-		err := EndPoint->GetLastError();
-		Check("and says why", err <> Nil & err->Find("Content-Length") > -1);
-		Check("and the exchange is not kept", chat->GetMessages()->Size() = 0);
+		chat := Chat("test-key");
+		reply := Drain(chat->Stream("hello"));
+		Check("message_stop, then short of the length: no reply", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT);
+		Check("and says why", Has(reply->GetError(), "before its body did"));
+		Check("and the exchange is not kept", Size(chat) = 0);
 
 		# the connection is cut after 2.6 s, later than the two seconds this was once held to
 		RawStreamMock->SetMode("short-late");
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("hello", Nil);
+		chat := Chat("test-key");
 		timer := System.Time.Timer->New(true);
-		reply := stream = Nil ? Nil : stream->GetReply();
-		Check("message_stop, then cut after 2.6 s: no reply", stream <> Nil & reply = Nil & timer->GetElapsedTime() > 2.0);
-		err := EndPoint->GetLastError();
-		Check("and says why", err <> Nil & err->Find("Content-Length") > -1);
-		Check("and the exchange is not kept", chat->GetMessages()->Size() = 0);
+		reply := Drain(chat->Stream("hello"));
+		Check("message_stop, then cut after 2.6 s: no reply", <>reply->IsOk() & timer->GetElapsedTime() > 2.0);
+		Check("and says why", Has(reply->GetError(), "before its body did"));
+		Check("and the exchange is not kept", Size(chat) = 0);
+
+		# the text is there before the body is over
+		RawStreamMock->SetMode("short-late");
+		stream := Chat("test-key")->Stream("hello");
+		timer := System.Time.Timer->New(true);
+		Check("a piece is handed out as it arrives, before the body ends", stream->HasNext() & Same(stream->Next()->GetText(), "Hi") & timer->GetElapsedTime() < 2.0);
+		stream->Close();
 
 		# an event the body ends in the middle of after message_stop: an error one fails the reply
 		modes := ["pend-err", "pend-errcut", "pend-plain", "pend-bad", "pend-badcut", "pend-trunc"];
 		each(i : modes) {
 			mode := modes[i];
 			RawStreamMock->SetMode(mode);
-			chat := Chat->New("claude-sonnet-5-5", "test-key");
-			EndPoint->SetLastError(Nil);
-			stream := chat->Stream("hello", Nil);
-			reply := stream = Nil ? Nil : stream->GetReply();
+			reply := Drain(Chat("test-key")->Stream("hello"));
 			if(mode->Equals("pend-plain")) {
-				Check("message_stop, then an unterminated ping: a reply", reply <> Nil & Same(reply->GetText(), "Hi"));
+				Check("message_stop, then an unterminated ping: a reply", reply->IsOk() & Same(reply->GetText(), "Hi"));
 			}
 			else {
-				Check("message_stop, then {$mode}: no reply", stream <> Nil & reply = Nil);
-				Check("message_stop, then {$mode}: an error is set", EndPoint->GetLastError() <> Nil);
+				Check("message_stop, then {$mode}: no reply", <>reply->IsOk());
 			};
 		};
 
 		# the body ends in the middle of an error event with no message_stop before it: the reason is the error
 		RawStreamMock->SetMode("pend-nostop-err");
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("hello", Nil);
-		reply := stream = Nil ? Nil : stream->GetReply();
-		err := EndPoint->GetLastError();
-		Check("an unterminated error event, no message_stop: no reply", stream <> Nil & reply = Nil);
-		Check("an unterminated error event, no message_stop: the reason says an error was reported", err <> Nil & err->Find("reported an error") > -1);
+		reply := Drain(Chat("test-key")->Stream("hello"));
+		Check("an unterminated error event, no message_stop: the reason is the error", <>reply->IsOk() & Has(reply->GetError(), "overloaded_error"));
 
 		# every byte there, the connection kept open: the framed end is known, so no waiting
 		RawStreamMock->SetMode("whole-open");
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		stream := chat->Stream("hello", Nil);
+		chat := Chat("test-key");
 		timer := System.Time.Timer->New(true);
-		reply := stream = Nil ? Nil : stream->GetReply();
-		Check("a whole body, kept open: a reply", reply <> Nil & Same(reply->GetText(), "Hi"));
+		reply := Drain(chat->Stream("hello"));
+		Check("a whole body, kept open: a reply", reply->IsOk() & Same(reply->GetText(), "Hi"));
 		Check("a whole body, kept open: returned at once", timer->GetElapsedTime() < 2.0);
-		Check("and the exchange is kept", chat->GetMessages()->Size() = 2);
+		Check("and the exchange is kept", Size(chat) = 2);
 
 		# a keep-alive comment 2.6 s after message_stop completes the length: slow but whole
 		RawStreamMock->SetMode("late-ping");
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		stream := chat->Stream("hello", Nil);
+		chat := Chat("test-key");
 		timer := System.Time.Timer->New(true);
-		reply := stream = Nil ? Nil : stream->GetReply();
-		Check("a slow tail that ends whole: a reply", reply <> Nil & Same(reply->GetText(), "Hi"));
+		reply := Drain(chat->Stream("hello"));
+		Check("a slow tail that ends whole: a reply", reply->IsOk() & Same(reply->GetText(), "Hi"));
 		Check("a slow tail that ends whole: waited for", timer->GetElapsedTime() > 2.0);
-		Check("and the exchange is kept", chat->GetMessages()->Size() = 2);
+		Check("and the exchange is kept", Size(chat) = 2);
 
 		# an error event 2.6 s after message_stop, inside the length
 		RawStreamMock->SetMode("late-error");
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("hello", Nil);
+		chat := Chat("test-key");
 		timer := System.Time.Timer->New(true);
-		reply := stream = Nil ? Nil : stream->GetReply();
-		Check("an error event 2.6 s late: no reply", stream <> Nil & reply = Nil & timer->GetElapsedTime() > 2.0);
-		err := EndPoint->GetLastError();
-		Check("an error event 2.6 s late: reported", err <> Nil & err->Find("error after the end of the reply") > -1);
-		Check("and the exchange is not kept", chat->GetMessages()->Size() = 0);
+		reply := Drain(chat->Stream("hello"));
+		Check("an error event 2.6 s late: no reply", <>reply->IsOk() & timer->GetElapsedTime() > 2.0);
+		Check("an error event 2.6 s late: reported", Has(reply->GetError(), "error after the end of the reply"));
+		Check("and the exchange is not kept", Size(chat) = 0);
 
 		# no length and no chunking: the body runs to the close, its end shows nothing, a server
 		# that holds it open is let go and the reply stands
 		RawStreamMock->SetMode("close-open");
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		stream := chat->Stream("hello", Nil);
+		chat := Chat("test-key");
 		timer := System.Time.Timer->New(true);
-		reply := stream = Nil ? Nil : stream->GetReply();
-		Check("a body that runs to the close, kept open: a reply", reply <> Nil & Same(reply->GetText(), "Hi"));
+		reply := Drain(chat->Stream("hello"));
+		Check("a body that runs to the close, kept open: a reply", reply->IsOk() & Same(reply->GetText(), "Hi"));
 		Check("a body that runs to the close, kept open: let go", timer->GetElapsedTime() < 6.0);
-		Check("and the exchange is kept", chat->GetMessages()->Size() = 2);
+		Check("and the exchange is kept", Size(chat) = 2);
 
-		EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
+		@port := port;
 	}
 
 	function : TestStream() ~ Nil {
 		"-- streaming"->PrintLine();
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		stream := chat->Stream("hello", Nil);
-		Check("a stream opens", stream <> Nil);
-		if(stream = Nil) {
-			return;
-		};
-
+		chat := Chat("test-key");
+		stream := chat->Stream("hello");
 		pieces := "";
 		count := 0;
 		while(stream->HasNext()) {
-			pieces += stream->Next();
+			pieces += stream->Next()->GetText();
 			count += 1;
 		};
-		Check("the text arrives in pieces", count = 2);
+		Check("the text arrives in pieces, as the server cut it", count = 2);
 		Check("the pieces join into the reply", Same(pieces, "Hello"));
 		reply := stream->GetReply();
-		Check("the whole reply is available at the end", reply <> Nil & Same(reply->GetText(), "Hello"));
-		Check("with its stop reason", reply <> Nil & Same(reply->GetStopReason(), "end_turn"));
-		Check("and its token counts", reply <> Nil & reply->GetInputTokens() = 7 & reply->GetOutputTokens() = 2);
-		Check("the exchange joins the history", chat->GetMessages()->Size() = 2);
+		Check("the whole reply is available at the end", reply->IsOk() & Same(reply->GetText(), "Hello"));
+		Check("with its stop reason", Same(reply->GetStopReason(), "end") & Same(reply->GetRawStopReason(), "end_turn"));
+		Check("and its token counts", reply->GetInputTokens() = 7 & reply->GetOutputTokens() = 2);
+		Check("and what answered", Same(reply->GetId(), "msg_s") & Same(reply->GetModel(), "m") & reply->GetHttpStatus() = 200);
+		Check("the exchange joins the history", Size(chat) = 2);
+		Check("the next turn goes out after it", chat->Send("again")->IsOk() & Size(chat) = 4);
+
+		"-- a chat call while a stream is open reads it first"->PrintLine();
+		chat := Chat("test-key");
+		stream := chat->Stream("hello");
+		reply := chat->Send("again");
+		Check("both exchanges are kept, in order", reply->IsOk() & Size(chat) = 4 & Same(chat->GetConversation()->GetEntries()->Get(1)->GetText(), "Hello"));
+		Check("the first stream still gives its pieces", Same(Pieces(stream), "Hello"));
+	}
+
+	function : TestRichStream() ~ Nil {
+		"-- thinking, a hosted search, a citation and a call in one stream"->PrintLine();
+		chat := Chat("rich-key");
+		chat->AddTool(NoteTool());
+		chat->AddHostedTool(AiHostedTool->WebSearch());
+		stream := chat->Stream("when are the tides?");
+		kinds := "";
+		thought := "";
+		while(stream->HasNext()) {
+			part := stream->Next();
+			select(part->GetKind()) {
+				label AiPart->Kind->THINKING { kinds += "T"; thought += part->GetText(); }
+				label AiPart->Kind->HOSTED_CALL { kinds += "H"; }
+				label AiPart->Kind->TOOL_RESULT { kinds += "R"; }
+				label AiPart->Kind->TEXT { kinds += "t"; }
+				label AiPart->Kind->TOOL_CALL { kinds += "C"; }
+				other { kinds += "?"; }
+			};
+		};
+		reply := stream->GetReply();
+		if(<>reply->IsOk()) {
+			err := reply->GetError();
+			"    error: {$err}"->PrintLine();
+		};
+		Check("the pieces arrive in the order of the blocks, the call last", Same(kinds, "TTHRtC"));
+		Check("the thinking arrives in pieces", Same(thought, "Let me look.") & Same(reply->GetThinking(), "Let me look."));
+		Check("the reply holds the call and its arguments", reply->HasToolCalls() & Same(reply->GetToolCalls()->Get(0)->GetArgument("text"), "tides"));
+		Check("and the text", Same(reply->GetText(), "Twice a day."));
+		citations := reply->GetCitations();
+		Check("and the citation", citations->Size() = 1 & Same(citations->Get(0)->GetUrl(), "https://example.org/t"));
+		Check("the input tokens count the cache", reply->GetInputTokens() = 20 & reply->GetCacheReadTokens() = 6 & reply->GetCacheWriteTokens() = 4);
+		Check("and the thinking tokens", reply->GetReasoningTokens() = 12 & reply->GetOutputTokens() = 30);
+
+		# the turn goes back with its blocks as they came: the signature and the search's result with it
+		body := AnthropicModel->New("m", "k")->BuildBody(AiRequest->New(chat->GetConversation()))->ToString();
+		Check("the thinking goes back signed", Has(body, "c2lnbmVk") & Has(body, "Let me look."));
+		Check("with the hosted call and its result", Has(body, "server_tool_use") & Has(body, "web_search_tool_result") & Has(body, "ZW5j"));
+		Check("and the arguments as an object", Has(body, "\"input\":{\"text\":\"tides\"}"));
+	}
+
+	function : TestCutInput() ~ Nil {
+		"-- a tool's input cut off in a stream"->PrintLine();
+		chat := Chat("cut-input");
+		chat->AddTool(NoteTool());
+		reply := Drain(chat->Stream("note it"));
+		Check("cut by the output limit: the reply, without the call", reply->IsOk() & <>reply->HasToolCalls() & Same(reply->GetStopReason(), "length") & Same(reply->GetText(), "Noting."));
+		body := AnthropicModel->New("m", "k")->BuildBody(AiRequest->New(chat->GetConversation()))->ToString();
+		Check("and the history holds no half call", <>Has(body, "toolu_c"));
+
+		chat := Chat("bad-input");
+		chat->AddTool(NoteTool());
+		reply := Drain(chat->Stream("note it"));
+		Check("not JSON in a reply that ran to its end: refused", <>reply->IsOk() & Has(reply->GetError(), "cut off or is not JSON") & <>reply->HasToolCalls());
 	}
 
 	function : TestStreamError() ~ Nil {
 		"-- a stream refused with HTTP 401"->PrintLine();
-		chat := Chat->New("claude-sonnet-5-5", "bad-key");
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("hello", Nil);
-		Check("no stream is returned", stream = Nil);
-		err := EndPoint->GetLastError();
-		Check("the status is reported", err <> Nil & err->Find("401") > -1);
-		Check("with what it means, since the refused body is not read", err <> Nil & err->Find("authentication_error") > -1);
-		Check("the message is not kept", chat->GetMessages()->Size() = 0);
+		chat := Chat("bad-key");
+		stream := chat->Stream("hello");
+		Check("there are no pieces", <>stream->HasNext());
+		reply := stream->GetReply();
+		Check("the status is reported", <>reply->IsOk() & reply->GetHttpStatus() = 401);
+		Check("with what the body says", Has(reply->GetError(), "authentication_error"));
+		Check("the message is not kept", Size(chat) = 0);
 	}
 
 	function : TestStreamShapes() ~ Nil {
@@ -848,131 +1020,158 @@ class AnthropicHttpTest {
 			"odd-blank", "odd-failed", "odd-carried", "odd-nodata"];
 		each(i : keys) {
 			key := keys[i];
-			chat := Chat->New("claude-sonnet-5-5", key);
-			EndPoint->SetLastError(Nil);
-			stream := chat->Stream("hello", Nil);
-			while(stream <> Nil & stream->HasNext()) {
-				stream->Next();
-			};
-			reply := stream = Nil ? Nil : stream->GetReply();
-			Check("{$key}: no reply", stream <> Nil & reply = Nil & EndPoint->GetLastError() <> Nil);
+			chat := Chat(key);
+			reply := Drain(chat->Stream("hello"));
+			Check("{$key}: no reply", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->PROTOCOL & <>reply->HasToolCalls() & Size(chat) = 0);
 		};
 	}
 
 	function : TestStreamHistory() ~ Nil {
 		"-- a stream settles into the history by itself"->PrintLine();
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		stream := chat->Stream("hello", Nil);
-		count := 0;
-		while(stream <> Nil & stream->HasNext()) {
-			count += 1;
+		chat := Chat("test-key");
+		stream := chat->Stream("hello");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		Check("reading the text to the end joins the exchange without asking for the reply", chat->GetMessages()->Size() = 2);
+		Check("reading the pieces to the end joins the exchange", Size(chat) = 2);
 		first := stream->GetReply();
 		second := stream->GetReply();
-		Check("GetReply is idempotent", first <> Nil & Same(first->GetText(), "Hello") & second <> Nil & Same(second->GetText(), "Hello"));
-		Check("and does not add the assistant turn twice", chat->GetMessages()->Size() = 2);
+		Check("GetReply is idempotent", Same(first->GetText(), "Hello") & Same(second->GetText(), "Hello"));
+		Check("and does not add the assistant turn twice", Size(chat) = 2);
 
 		"-- a stream that fails part-way"->PrintLine();
-		chat := Chat->New("claude-sonnet-5-5", "mid-fail");
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("hello", Nil);
-		Check("it opens", stream <> Nil);
-		if(stream = Nil) {
-			return;
-		};
-		pieces := "";
-		while(stream->HasNext()) {
-			pieces += stream->Next();
-		};
+		chat := Chat("mid-fail");
+		stream := chat->Stream("hello");
+		pieces := Pieces(stream);
 		Check("the text before the error arrives", Same(pieces, "Hel"));
-		Check("GetReply is Nil after an error event", stream->GetReply() = Nil);
-		err := EndPoint->GetLastError();
-		Check("the error carries its type", err <> Nil & err->Find("overloaded_error") > -1);
-		Check("the user message is rolled back", chat->GetMessages()->Size() = 0);
+		reply := stream->GetReply();
+		Check("the reply failed", <>reply->IsOk());
+		Check("the error carries its type", Has(reply->GetError(), "overloaded_error"));
+		Check("the user message is rolled back", Size(chat) = 0);
 
 		"-- a stream with an event that is not JSON"->PrintLine();
-		chat := Chat->New("claude-sonnet-5-5", "bad-event");
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("hello", Nil);
-		Check("it opens as well", stream <> Nil);
-		if(stream <> Nil) {
-			Check("there is no reply from it", stream->GetReply() = Nil);
-			err := EndPoint->GetLastError();
-			Check("the error says the event was not JSON", err <> Nil & err->Find("not JSON") > -1);
-		};
+		reply := Drain(Chat("bad-event")->Stream("hello"));
+		Check("there is no reply from it", <>reply->IsOk());
+		Check("the error says the event was not JSON", Has(reply->GetError(), "not JSON"));
 
 		"-- a stream the reader cuts off"->PrintLine();
-		chat := Chat->New("claude-sonnet-5-5", "long-key");
-		EndPoint->SetLastError(Nil);
-		stream := chat->Stream("hello", Nil);
-		Check("it opens too", stream <> Nil);
-		if(stream <> Nil) {
-			while(stream->HasNext()) {
-			};
-			Check("there is no reply", stream->GetReply() = Nil);
-			err := EndPoint->GetLastError();
-			Check("the error says the message was not finished", err <> Nil & err->Find("ended before message_stop") > -1);
-			Check("and why", err <> Nil & err->Find("longer than the limit") > -1);
-			Check("and the user message is rolled back too", chat->GetMessages()->Size() = 0);
-		};
+		chat := Chat("long-key");
+		reply := Drain(chat->Stream("hello"));
+		Check("there is no reply", <>reply->IsOk());
+		Check("the error says the message was not finished", Has(reply->GetError(), "ended before message_stop"));
+		Check("and why", Has(reply->GetError(), "longer than the limit"));
+		Check("and the user message is rolled back too", Size(chat) = 0);
 
 		"-- a stream closed early"->PrintLine();
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		stream := chat->Stream("hello", Nil);
-		if(stream <> Nil) {
-			stream->HasNext();
-			stream->Close();
-		};
-		Check("an early close drops the exchange", chat->GetMessages()->Size() = 0);
+		chat := Chat("test-key");
+		stream := chat->Stream("hello");
+		stream->HasNext();
+		stream->Close();
+		Check("an early close drops the exchange", Size(chat) = 0);
+		reply := stream->GetReply();
+		Check("and says so", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT & Has(reply->GetError(), "closed") & <>stream->HasNext());
 	}
 
 	function : TestRefusedAndEmpty() ~ Nil {
 		"-- a refusal and an empty reply"->PrintLine();
-		chat := Chat->New("claude-sonnet-5-5", "refuse-key");
-		reply := chat->SendReply("do the bad thing", Nil);
-		Check("the refusal is returned", reply <> Nil & Same(reply->GetStopReason(), "refusal"));
-		Check("and neither turn is kept, so the chat is not wedged", chat->GetMessages()->Size() = 0);
+		chat := Chat("refuse-key");
+		reply := chat->Send("do the bad thing");
+		Check("the refusal is a REFUSED failure", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->REFUSED & Same(reply->GetRawStopReason(), "refusal"));
+		Check("and neither turn is kept, so the chat is not wedged", Size(chat) = 0);
 
 		# a message under a failing status is not a reply to what was asked
-		chat := Chat->New("claude-sonnet-5-5", "status-key");
+		chat := Chat("status-key");
 		AnthropicMock->ResetBusy();
-		reply := chat->SendReply("is this a reply?", Nil);
-		Check("a message under HTTP 503 is not a reply", reply = Nil & chat->GetMessages()->Size() = 0);
-		Check("it was asked four times, and the three retries are counted", AnthropicMock->GetBusy() = 4 & EndPoint->GetHttpRetries() = 3);
+		reply := chat->Send("is this a reply?");
+		Check("a message under HTTP 503 is not a reply", <>reply->IsOk() & reply->GetHttpStatus() = 503 & Size(chat) = 0);
+		Check("it was asked four times, and the three retries are counted", AnthropicMock->GetBusy() = 4 & reply->GetAttempts() = 4);
 
-		chat := Chat->New("claude-sonnet-5-5", "empty-key");
-		reply := chat->SendReply("say nothing", Nil);
-		Check("an empty reply is returned", reply <> Nil);
-		Check("and not kept, since the API rejects an empty turn on replay", chat->GetMessages()->Size() = 1);
+		chat := Chat("empty-key");
+		reply := chat->Send("say nothing");
+		Check("an empty reply is returned", reply->IsOk() & Same(reply->GetText(), ""));
+		body := AnthropicModel->New("m", "k")->BuildBody(AiRequest->New(chat->GetConversation()))->ToString();
+		Check("and no empty text block goes back", <>Has(body, "\"text\":\"\""));
 	}
 
 	function : TestRetries() ~ Nil {
 		"-- a 429 is retried, and the retries are counted"->PrintLine();
 		AnthropicMock->ResetBusy();
-		chat := Chat->New("claude-sonnet-5-5", "busy-key");
-		reply := chat->SendReply("hello", Nil);
-		Check("two 429s, then the reply", reply <> Nil & AnthropicMock->GetBusy() = 3);
-		Check("the client says it sent the request twice more", EndPoint->GetHttpRetries() = 2);
-
-		chat->SendReply("again", Nil);
-		Check("a request that needs none counts none", EndPoint->GetHttpRetries() = 0);
+		chat := Chat("busy-key");
+		reply := chat->Send("hello");
+		Check("two 429s, then the reply", reply->IsOk() & AnthropicMock->GetBusy() = 3);
+		Check("the reply says it was sent three times", reply->GetAttempts() = 3);
+		Check("a request that needs no retry counts one", chat->Send("again")->GetAttempts() = 1);
 
 		AnthropicMock->ResetBusy();
-		chat->SendReply("busy once more", Nil);
-		stream := chat->Stream("hello", Nil);
-		if(stream <> Nil) {
-			stream->Close();
-		};
-		Check("a stream, which is not retried, counts none", EndPoint->GetHttpRetries() = 0);
+		reply := Drain(chat->Stream("hello"));
+		Check("a stream is retried the same way", reply->IsOk() & reply->GetAttempts() = 3 & AnthropicMock->GetBusy() = 3);
 	}
 
 	function : TestThinking() ~ Nil {
 		"-- thinking and a forced tool"->PrintLine();
-		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"temp\":{\"type\":\"integer\"}},\"required\":[\"city\",\"temp\"]}");
-		chat := Chat->New("claude-sonnet-5-5", "test-key");
-		chat->SetMaxTokens(3000)->SetThinking(2000);
-		answer := chat->SendJson("Where is it 18 degrees?", "answer", schema);
-		Check("SendJson leaves thinking off for its request, which the API would reject", answer <> Nil & Same(answer->Get("city")->GetString(), "Rome"));
+		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}");
+		request := AiRequest->New("Where is it 18 degrees?");
+		request->AddTool(AiToolSpec->New("answer", "The answer", schema));
+		options := AiOptions->New()->SetThinkingBudget(2000)->SetMaxTokens(3000)->SetToolChoice("answer");
+		reply := Model("test-key")->Generate(request->With(options));
+		Check("what is asked for is sent, and the API's refusal of it comes back", <>reply->IsOk() & reply->GetHttpStatus() = 400 & Has(reply->GetError(), "thinking may not be enabled"));
+	}
+
+	function : TestPausedTurn() ~ Nil {
+		"-- a paused turn goes on"->PrintLine();
+		model := Model("pause-key");
+		conversation := AiConversation->New();
+		conversation->AddUser("search");
+		request := AiRequest->New(conversation);
+		request->AddHostedTool(AiHostedTool->WebSearch());
+		reply := model->Generate(request);
+		Check("a paused turn is a reply", reply->IsOk() & Same(reply->GetStopReason(), "other") & Same(reply->GetRawStopReason(), "pause_turn"));
+		conversation->AddAssistant(reply, "anthropic");
+		reply := model->Generate(request);
+		Check("sent back, it goes on to its end", reply->IsOk() & Same(reply->GetText(), "Done searching."));
+	}
+
+	function : TestRecordedStream() ~ Nil {
+		"-- a streamed call is recorded and replayed"->PrintLine();
+		model := Model("test-key");
+		log := AiLog->New();
+		model->SetLog(log);
+		reply := Drain(model->Stream("hello"));
+		Check("the recorded stream works", reply->IsOk());
+		failing := Model("mid-fail");
+		failing->SetLog(log);
+		reply := Drain(failing->Stream("fail"));
+		Check("and the one that fails", <>reply->IsOk());
+
+		# a stream left open is read before the next call of the log, so they are recorded in order
+		open := model->Stream("open");
+		meanwhile := model->Generate("next");
+		Check("a call made while a stream is open", meanwhile->IsOk() & open->GetReply()->IsOk());
+
+		saved := "anthropic-http-{$Runtime->GetProcessId()}-log.jsonl";
+		Check("the log is saved", log->Save(saved));
+		again := AiLog->Load(saved);
+		File->Delete(saved);
+		Check("and loaded", again <> Nil);
+		if(again = Nil) {
+			return;
+		};
+		# nothing listens on this port: a replay sends nothing
+		replayed := AnthropicModel->New("claude-sonnet-5-5", "test-key");
+		replayed->SetEndpoint(AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert));
+		replayed->SetLog(again);
+		stream := replayed->Stream("hello");
+		pieces := Pieces(stream);
+		reply := stream->GetReply();
+		Check("the replay gives the same text and reply", reply->IsOk() & Same(pieces, "Hello") & Same(reply->GetText(), "Hello") & Same(reply->GetRawStopReason(), "end_turn"));
+
+		stream := replayed->Stream("fail");
+		pieces := Pieces(stream);
+		reply := stream->GetReply();
+		Check("a failed stream replays what it had handed out, then the failure", Same(pieces, "Hel") & <>reply->IsOk() & Has(reply->GetError(), "overloaded_error"));
+
+		first := Drain(replayed->Stream("open"));
+		second := replayed->Generate("next");
+		Check("and the calls in the order they were made", first->IsOk() & second->IsOk() & again->IsDone() & again->GetMismatch() = Nil);
 	}
 }

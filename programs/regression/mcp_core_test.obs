@@ -691,8 +691,8 @@ class McpCoreTest {
 		bridge := McpToolBridge->New(client);
 		Check("the bridge lists the tools", bridge->GetTools()->Size() = 7);
 
-		anthropic := bridge->ToAnthropicJson();
-		Check("Anthropic tool definitions: name, description, input_schema", anthropic->Get(0)->Get("name")->GetString()->Equals("add") & anthropic->Get(0)->Get("input_schema")->Get("type")->GetString()->Equals("object") & anthropic->Get(0)->Get("description")->GetString()->Equals("Add two integers"));
+		tool := bridge->GetTools()->Get(0);
+		Check("a tool holds what a definition is made of: name, description, input schema", tool->GetName()->Equals("add") & tool->GetInputSchema()->Get("type")->GetString()->Equals("object") & tool->GetDescription()->Equals("Add two integers"));
 		openai := bridge->ToOpenAiJson();
 		Check("OpenAI tool definitions: type function, parameters", openai->Get(0)->Get("type")->GetString()->Equals("function") & openai->Get(0)->Get("function")->Get("parameters")->Get("required")->Size() = 2);
 

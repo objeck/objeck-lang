@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,ollama,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 300
 #~
 Every good reply of ai_bad_server_test, whole and streamed, with every JSON node of it changed in turn:
@@ -33,7 +33,7 @@ use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Net, System.IO.Filesystem;
 # for the classes the generic results hold
-use API.Google.Gemini, API.OpenAI.Chat, API.Anthropic;
+use API.Google.Gemini, API.OpenAI.Chat;
 
 # what a reply came to
 class Seen {
@@ -358,8 +358,6 @@ class AiMutationTest {
 
 		port := @port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetCertificate(@cert);
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 		API.Ollama.EndPoint->SetHost("https://localhost:{$port}");
@@ -1023,7 +1021,6 @@ class AiMutationTest {
 	# a whole reply, read
 	function : Whole(surface : Int, body : String) ~ Seen {
 		API.OpenAI.EndPoint->SetLastError(Nil);
-		API.Anthropic.EndPoint->SetLastError(Nil);
 		API.Google.Gemini.EndPoint->SetLastError(Nil);
 		API.Ollama.EndPoint->SetLastError(Nil);
 
@@ -1044,12 +1041,10 @@ class AiMutationTest {
 			};
 			return OfCompletion(completion);
 		};
+		# the adapter through a conversation; the AnthropicModel surface parses the body alone
 		if(surface = Surface->ANTHROPIC->As(Int)) {
-			reply : API.Anthropic.Reply := API.Anthropic.Reply->Parse(body);
-			if(reply = Nil) {
-				return Seen->New(API.Anthropic.EndPoint->GetLastError());
-			};
-			return OfAnthropic(reply);
+			Served->Set("application/json", body);
+			return OfReply(AiChat->New(Claude())->Send("hi"));
 		};
 		if(surface = Surface->GEMINI->As(Int)) {
 			candidates := API.Google.Gemini.Model->ParseCandidates(body);
@@ -1174,11 +1169,20 @@ class AiMutationTest {
 		return seen;
 	}
 
-	function : OfAnthropic(reply : API.Anthropic.Reply) ~ Seen {
-		seen := Seen->New(reply->GetText(), reply->GetStopReason(), reply->GetInputTokens(), reply->GetOutputTokens());
-		made := reply->GetToolUses();
+	function : Claude() ~ AiModel {
+		endpoint := AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert);
+		return AnthropicModel->New("claude-test", "k")->SetEndpoint(endpoint);
+	}
+
+	# an AiReply of the Anthropic adapter, with the provider's own word for why it stopped
+	function : OfReply(reply : AiReply) ~ Seen {
+		if(<>reply->IsOk()) {
+			return Seen->New(reply->GetError());
+		};
+		seen := Seen->New(reply->GetText(), reply->GetRawStopReason(), reply->GetInputTokens(), reply->GetOutputTokens());
+		made := reply->GetToolCalls();
 		each(i : made) {
-			given := made->Get(i)->GetInput();
+			given := made->Get(i)->GetArguments();
 			arguments : String := Nil;
 			if(given <> Nil) {
 				arguments := given->ToString();
@@ -1254,7 +1258,6 @@ class AiMutationTest {
 	# a streamed reply, read to its end
 	function : Streamed(surface : Int, body : String) ~ Seen {
 		API.OpenAI.EndPoint->SetLastError(Nil);
-		API.Anthropic.EndPoint->SetLastError(Nil);
 		API.Google.Gemini.EndPoint->SetLastError(Nil);
 		API.Ollama.EndPoint->SetLastError(Nil);
 		type := surface = Surface->STREAM_OLLAMA->As(Int) ? "application/x-ndjson" : "text/event-stream";
@@ -1285,15 +1288,11 @@ class AiMutationTest {
 			return OfCompletion(completion);
 		};
 		if(surface = Surface->STREAM_ANTHROPIC->As(Int)) {
-			stream := API.Anthropic.Chat->New("claude-test", "k")->Stream("hi", Nil);
-			if(stream = Nil) {
-				return Seen->New(API.Anthropic.EndPoint->GetLastError());
+			stream := Claude()->Stream("hi");
+			while(stream->HasNext()) {
+				stream->Next();
 			};
-			reply : API.Anthropic.Reply := stream->GetReply();
-			if(reply = Nil) {
-				return Seen->New(API.Anthropic.EndPoint->GetLastError());
-			};
-			return OfAnthropic(reply);
+			return OfReply(stream->GetReply());
 		};
 		if(surface = Surface->STREAM_GEMINI->As(Int)) {
 			content := API.Google.Gemini.Content->New("user");

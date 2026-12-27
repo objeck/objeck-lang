@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,ollama,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 240
 #~
 After the event that completes a reply, the rest of a framed body is read to its end and checked, and
@@ -251,16 +251,12 @@ class PostCompletionEventsTest {
 	}
 
 	function : Anthropic() ~ Bool {
-		API.Anthropic.EndPoint->SetLastError(Nil);
-		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
-		stream := chat->Stream("hello", Nil);
-		if(stream = Nil) {
-			return false;
-		};
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		stream := API.AI.AnthropicModel->New("claude-sonnet-5-5", "test-key")->SetEndpoint(endpoint)->Stream("hello");
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		return stream->GetReply() <> Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : GeminiContent() ~ Bool {
@@ -619,8 +615,6 @@ class PostCompletionEventsTest {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetCertificate(@cert);
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 		plain_port := @plain_port;

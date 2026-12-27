@@ -63,7 +63,7 @@ goes on. Remove an entry in the change that fixes it.
 | The key-echo test does not check that a short key inside a longer word is left alone | Nothing visible | |
 | No test feeds the speech calls malformed or repeated-member JSON that only `IsJsonObject` would catch | Nothing visible | |
 | The repeated-member transcript test does not inspect the reply body for the short key | Nothing visible | |
-| The older `openai`, `anthropic`, `gemini` and `ollama` libraries, the RAG adapters and `HubClient->SetToken` likely drop a key or token with a trailing space or newline (read from code, not tested) | The call goes out without it and is refused | Trim the value |
+| The older `openai`, `gemini` and `ollama` libraries, the RAG adapters and `HubClient->SetToken` likely drop a key or token with a trailing space or newline (read from code, not tested) | The call goes out without it and is refused | Trim the value |
 | The save race test, the old-header replay checks and the `HTTPS://` test accept more than they should (stale file, any reply text, a connection with no request) | Nothing visible | |
 | The `ai_request_test` credential-echo and strict-tool checks can pass with broken behaviour | Nothing visible | |
 

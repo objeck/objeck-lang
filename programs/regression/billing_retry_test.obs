@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,ollama,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 120
 #~
 A reply of HTTP 429 or 503 is sent again after a wait, unless its body says the refusal is for want of money
@@ -255,7 +255,8 @@ class BillingRetryTest {
 			API.OpenAI.Responses.ResponseRequest->New("m", "x")->Send("test-key");
 		}
 		else if(provider = 2) {
-			API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key")->Send("hello");
+			endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+			API.AI.AnthropicModel->New("claude-sonnet-5-5", "test-key")->SetEndpoint(endpoint)->Generate("hello");
 		}
 		else if(provider = 3) {
 			content := API.Google.Gemini.Content->New("user")->AddPart(API.Google.Gemini.TextPart->New("hi"));
@@ -315,8 +316,6 @@ class BillingRetryTest {
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
 		API.OpenAI.EndPoint->SetMaxRetries(2);
-		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetCertificate(@cert);
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 		plain_port := @plain_port;

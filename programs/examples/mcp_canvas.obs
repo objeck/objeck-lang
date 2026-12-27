@@ -16,16 +16,16 @@ mcp_stubs generated from the tool list (`obr mcp_canvas.obe --stub` prints it ag
 the same tools through McpToolBridge, as JSON.
 
 Live (needs keys; each painter falls back to the scripted painter without its key):
-  painter A  Claude  (API.Anthropic, claude-sonnet-5-5)           "sunset over the sea"
+  painter A  Claude  (API.AI AnthropicModel, claude-sonnet-5-5)   "sunset over the sea"
   painter B  OpenAI  (API.OpenAI.Chat, gpt-5.4-mini)              "a boat, birds, an island"
-  The LLM gets the tools through McpToolBridge (ToAnthropicJson / ToOpenAiJson,
+  The LLM gets the tools through McpToolBridge (GetTools / ToOpenAiJson,
   bridge->Run). Keys: ANTHROPIC_API_KEY / OPENAI_API_KEY, or anthropic_api_key.dat /
   openai_api_key.dat in the working directory.
 
 Offline (no keys, no network): --demo runs two scripted painters through the same
 in-process MCP client, and --selftest checks the tools without a window.
 
-Build:  obc -src mcp_canvas.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,anthropic,openai,sdl2 -dest mcp_canvas.obe
+Build:  obc -src mcp_canvas.obs -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex,openai,sdl2 -dest mcp_canvas.obe
 Run:    obr mcp_canvas.obe --demo
         obr mcp_canvas.obe                        (live: Claude + OpenAI)
         obr mcp_canvas.obe --selftest             (no window, no network)
@@ -38,7 +38,7 @@ Options: --claude MODEL  --openai MODEL  --turns N  --prompt-a TEXT  --prompt-b 
          --shot-after N (calls before the mid screenshot, default 18)  --seconds N (cap, default 240)
 ESC or closing the window quits.
 ~#
-use API.MCP, API.Anthropic, Collection, Data.JSON, Game.SDL2;
+use API.MCP, API.AI, Collection, Data.JSON, Game.SDL2;
 
 #~ the 17 colors of the canvas: one letter each, as `look` prints them ~#
 class Palette {
@@ -785,42 +785,49 @@ class Painter {
 		};
 	}
 
-	# --- Claude: Chat + Tool built from the bridge's tool list ---
+	# --- Claude: an AiChat with the bridge's tools ---
 	method : RunClaude() ~ Nil {
-		if(API.Anthropic.EndPoint->GetApiKey() = Nil) {
+		# Nil for the key: ANTHROPIC_API_KEY, else anthropic_api_key.dat
+		chat := AiChat->New(AnthropicModel->New(@model, Nil)->SetMaxTokens(2500));
+		chat->SetSystem(@system);
+		tools := @bridge->GetTools();
+		each(i : tools) {
+			tool := tools->Get(i);
+			chat->AddTool(AiToolSpec->New(tool->GetName(), tool->GetDescription(), tool->GetInputSchema()));
+		};
+
+		@state := "thinking";
+		reply := chat->Send(@prompt);
+		# a call that could not be set up, such as one with no key, sent nothing
+		if(reply->GetKind() = AiStatus->Kind->CONFIG) {
 			Board->Note(@pid, "no Anthropic key: scripted painter instead");
 			@kind := "script";
 			RunScript();
 			return;
 		};
 
-		tools := Vector->New()<Tool>;
-		each(t in @bridge->GetTools()) {
-			tools->AddBack(Tool->New(t->GetName(), t->GetDescription(), t->GetInputSchema()));
-		};
-
-		chat := API.Anthropic.Chat->New(@model, Nil);
-		chat->SetMaxTokens(2500);
-		chat->SetSystem(@system);
-		msg := @prompt;
 		done := false;
-		while(<>done & @turn < @max_turns & <>Board->IsQuit()) {
-			@state := "thinking";
-			reply := chat->SendReply(msg, tools);
-			msg := Nil;
+		while(<>done) {
 			@turn += 1;
-			if(reply = Nil) {
-				@error := API.Anthropic.EndPoint->GetLastError();
+			if(<>reply->IsOk()) {
+				@error := reply->GetError();
 				return;
 			};
 			@in_tok += reply->GetInputTokens();
 			@out_tok += reply->GetOutputTokens();
-			if(reply->HasToolUses()) {
+			if(reply->HasToolCalls()) {
 				@state := "painting";
-				each(u in reply->GetToolUses()) {
-					out := CallBridge(u->GetName(), u->GetInput());
-					chat->AddToolResult(u->GetId(), out, out->StartsWith("error:"));
+				calls := reply->GetToolCalls();
+				each(i : calls) {
+					call := calls->Get(i);
+					out := CallBridge(call->GetName(), call->GetArguments());
+					chat->AddToolResult(call->GetId(), call->GetName(), out, out->StartsWith("error:"));
 					System.Concurrency.Thread->Sleep(120);
+				};
+				done := @turn >= @max_turns | Board->IsQuit();
+				if(<>done) {
+					@state := "thinking";
+					reply := chat->Send();
 				};
 			}
 			else {
@@ -1784,7 +1791,7 @@ class McpCanvas {
 
 		Board->SetCurrent(0);
 		bridge := McpToolBridge->New(ca);
-		Gate->Check(bridge->ToAnthropicJson()->Size() = 8 & bridge->ToOpenAiJson()->Size() = 8, "the bridge hands 8 tools to both LLM clients");
+		Gate->Check(bridge->GetTools()->Size() = 8 & bridge->ToOpenAiJson()->Size() = 8, "the bridge hands 8 tools to both LLM clients");
 		input := JsonElement->New(JsonElement->JsonType->OBJECT);
 		input->Insert("x", 2);
 		input->Insert("y", 22);

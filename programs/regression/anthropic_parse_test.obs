@@ -1,12 +1,13 @@
-# EXTRA_LIBS: anthropic,net,json,cipher,misc
+# EXTRA_LIBS: ai_api,llm_util,regex,net,json,cipher,misc
 #~
-The Anthropic client's response handling, request building and stream assembly, run
-against recorded payloads so no server or key is needed: Reply->Parse, the error
-object, tool calls, the request body a Chat builds, tool results sharing one user
-message, and StreamAssembler replaying a recorded server-sent-event stream.
+AnthropicModel's request body and its reading of replies, run against recorded
+payloads so no server or key is needed: ParseBody, the error object, tool calls,
+the body BuildBody writes (messages, tool results sharing one user message,
+media, hosted tools, options), and ParseStream reading recorded server-sent
+events, right and wrong ones. anthropic_http_test covers the same over the wire.
 ~#
 
-use API.Anthropic;
+use API.AI;
 use Data.JSON;
 use Collection;
 
@@ -27,15 +28,44 @@ class AnthropicParseTest {
     return a <> Nil & b <> Nil & a->Equals(b);
   }
 
+  function : Has(text : String, part : String) ~ Bool {
+    return text <> Nil & text->Find(part) > -1;
+  }
+
+  function : Model() ~ AnthropicModel {
+    return AnthropicModel->New("claude-sonnet-5-5", "k");
+  }
+
+  function : Body(request : AiRequest) ~ JsonElement {
+    return Model()->BuildBody(request);
+  }
+
+  function : Body(conversation : AiConversation) ~ JsonElement {
+    return Body(AiRequest->New(conversation));
+  }
+
+  function : Body(options : AiOptions) ~ JsonElement {
+    request := AiRequest->New("hi");
+    return Body(request->With(options));
+  }
+
+  function : Json(text : String) ~ JsonElement {
+    return JsonParser->TextToElement(text);
+  }
+
   function : Main(args : String[]) ~ Nil {
     @failures := 0;
     TestText();
     TestToolUse();
     TestThinking();
-    TestThinkingForms();
+    TestPausedAndStops();
     TestErrors();
     TestRequest();
+    TestOptions();
+    TestMedia();
+    TestHostedTools();
     TestToolResults();
+    TestSentBack();
     TestStream();
     TestStreamError();
     TestStreamMissingPiece();
@@ -43,8 +73,6 @@ class AnthropicParseTest {
     TestStreamToolCalls();
     TestStreamUsage();
     TestStreamReplay();
-    TestThinkingRequest();
-    TestHistoryRules();
     TestStreamStrict();
     TestStreamAccepted();
     TestReplyStrict();
@@ -59,340 +87,388 @@ class AnthropicParseTest {
 
   function : TestText() ~ Nil {
     "-- plain text reply"->PrintLine();
-    body := "{\"id\":\"msg_01\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"},{\"type\":\"text\",\"text\":\" world\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":12,\"output_tokens\":5}}";
-    reply := Reply->Parse(body);
-    Check("the body parses", reply <> Nil);
-    if(reply = Nil) {
-      return;
-    };
+    body := "{\"id\":\"msg_01\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"},{\"type\":\"text\",\"text\":\" world\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":12,\"output_tokens\":5,\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":30}}";
+    reply := Model()->ParseBody(body);
+    Check("the body parses", reply->IsOk());
     Check("text blocks join", Same(reply->GetText(), "Hello world"));
-    Check("stop reason", Same(reply->GetStopReason(), "end_turn"));
-    Check("id", Same(reply->GetId(), "msg_01"));
-    Check("model", Same(reply->GetModel(), "claude-sonnet-5-5"));
-    Check("input tokens", reply->GetInputTokens() = 12);
+    Check("stop reason", Same(reply->GetStopReason(), "end") & Same(reply->GetRawStopReason(), "end_turn"));
+    Check("the message is kept as it came", Same(reply->GetRaw()->Get("id")->GetString(), "msg_01") & Same(reply->GetRaw()->Get("model")->GetString(), "claude-sonnet-5-5"));
+    Check("input tokens count what the cache read and wrote", reply->GetInputTokens() = 142 & reply->GetCacheReadTokens() = 30 & reply->GetCacheWriteTokens() = 100);
     Check("output tokens", reply->GetOutputTokens() = 5);
-    Check("no tool uses", <>reply->HasToolUses());
+    Check("no tool calls", <>reply->HasToolCalls());
     Check("no thinking", reply->GetThinking()->Size() = 0);
   }
 
   function : TestToolUse() ~ Nil {
     "-- tool use"->PrintLine();
     body := "{\"id\":\"msg_02\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"Checking.\"},{\"type\":\"tool_use\",\"id\":\"toolu_01\",\"name\":\"get_weather\",\"input\":{\"city\":\"Paris\",\"days\":3}}],\"stop_reason\":\"tool_use\",\"usage\":{\"input_tokens\":50,\"output_tokens\":30}}";
-    reply := Reply->Parse(body);
-    Check("the body parses", reply <> Nil);
-    if(reply = Nil) {
+    reply := Model()->ParseBody(body);
+    Check("the body parses", reply->IsOk());
+    Check("one tool call", reply->HasToolCalls() & reply->GetToolCalls()->Size() = 1);
+    if(<>reply->HasToolCalls()) {
       return;
     };
-    Check("has tool uses", reply->HasToolUses());
-    Check("one tool use", reply->GetToolUses()->Size() = 1);
-    call := reply->GetToolUses()->Get(0);
+    call := reply->GetToolCalls()->Get(0);
     Check("tool name", Same(call->GetName(), "get_weather"));
     Check("tool use id", Same(call->GetId(), "toolu_01"));
     Check("a string argument", Same(call->GetArgument("city"), "Paris"));
     Check("a number argument keeps its JSON form", Same(call->GetArgument("days"), "3"));
     Check("a missing argument is Nil", call->GetArgument("nope") = Nil);
-    Check("stop reason is tool_use", Same(reply->GetStopReason(), "tool_use"));
+    Check("stop reason is tool_calls", Same(reply->GetStopReason(), "tool_calls") & Same(reply->GetRawStopReason(), "tool_use"));
     Check("the text beside the call is kept", Same(reply->GetText(), "Checking."));
-  }
-
-  # the form of thinking a request sends (gate 77): the current models refuse "enabled", and take "adaptive" and an effort
-  function : Request(model : String, setup : Int) ~ JsonElement {
-    chat := Chat->New(model, "k");
-    chat->SetMaxTokens(4000)->SetTemperature(0.5);
-    if(setup = 1) {
-      chat->SetThinking(2000);
-    }
-    else if(setup = 2) {
-      chat->SetAdaptiveThinking();
-    }
-    else if(setup = 3) {
-      chat->SetBudgetThinking(2000);
-    }
-    else if(setup = 4) {
-      chat->SetThinking(2000)->SetEffort("high")->SetThinkingDisplay("omitted");
-    }
-    else if(setup = 5) {
-      chat->SetEffort("max");
-    }
-    else if(setup = 6) {
-      chat->SetThinking(2000)->SetThinking(0);
-    }
-    else if(setup = 7) {
-      chat->SetThinking(2000)->SetEffort("low")->SetEffort(Nil);
-    };
-    chat->AddMessage("user", "hi");
-    return chat->BuildRequest(Nil, false);
-  }
-
-  function : TestThinkingForms() ~ Nil {
-    "-- the form of thinking and effort"->PrintLine();
-    # the models that refuse the budget form get the adaptive one from SetThinking
-    current := ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-fable-5-2", "claude-new-model-9"];
-    each(i : current) {
-      model := current[i];
-      json := Request(model, 1);
-      thinking := json->Get("thinking");
-      Check("{$model}: SetThinking sends adaptive", thinking <> Nil & thinking->Get("type")->GetString()->Equals("adaptive") & <>thinking->Has("budget_tokens"));
-      Check("{$model}: and no sampling", <>json->Has("temperature"));
-      Check("{$model}: and no effort unless it is set", <>json->Has("output_config"));
-    };
-    # the ones that take a budget keep it
-    older := ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-opus-4-5-20251101", "claude-sonnet-4-5", "claude-3-7-sonnet-20250219", "claude-mythos-preview"];
-    each(i : older) {
-      model := older[i];
-      json := Request(model, 1);
-      thinking := json->Get("thinking");
-      Check("{$model}: SetThinking sends the budget", thinking <> Nil & thinking->Get("type")->GetString()->Equals("enabled") & thinking->Get("budget_tokens")->GetInt() = 2000);
-      Check("{$model}: it takes the budget form", Chat->TakesThinkingBudget(model));
-    };
-    Check("a current model does not take it", <>Chat->TakesThinkingBudget("claude-sonnet-5-5") & <>Chat->TakesThinkingBudget("claude-opus-4-8") & <>Chat->TakesThinkingBudget(Nil));
-
-    # the form chosen by hand
-    json := Request("claude-opus-4-6", 2);
-    Check("adaptive on a model that takes a budget", json->Get("thinking")->Get("type")->GetString()->Equals("adaptive") & <>json->Has("temperature"));
-    json := Request("claude-sonnet-5-5", 3);
-    Check("a budget on a model that refuses it, on request", json->Get("thinking")->Get("type")->GetString()->Equals("enabled") & json->Get("thinking")->Get("budget_tokens")->GetInt() = 2000);
-
-    # effort and display
-    json := Request("claude-sonnet-5-5", 4);
-    Check("effort goes in output_config", json->Get("output_config")->Get("effort")->GetString()->Equals("high"));
-    Check("display goes in thinking", json->Get("thinking")->Get("display")->GetString()->Equals("omitted") & json->Get("thinking")->Get("type")->GetString()->Equals("adaptive"));
-    json := Request("claude-sonnet-5-5", 5);
-    Check("effort without thinking", json->Get("output_config")->Get("effort")->GetString()->Equals("max") & <>json->Has("thinking") & json->Has("temperature"));
-    json := Request("claude-sonnet-5-5", 6);
-    Check("thinking turned off again", <>json->Has("thinking") & json->Has("temperature"));
-    json := Request("claude-sonnet-5-5", 7);
-    Check("effort taken out again", <>json->Has("output_config") & json->Has("thinking"));
-    json := Request("claude-sonnet-5-5", 0);
-    Check("none of it by default", <>json->Has("thinking") & <>json->Has("output_config"));
   }
 
   function : TestThinking() ~ Nil {
     "-- thinking"->PrintLine();
-    body := "{\"id\":\"msg_t\",\"model\":\"m\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Let me see.\",\"signature\":\"sig\"},{\"type\":\"text\",\"text\":\"Done.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}";
-    reply := Reply->Parse(body);
-    Check("the body parses", reply <> Nil);
-    if(reply = Nil) {
-      return;
-    };
+    body := "{\"id\":\"msg_t\",\"model\":\"m\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Let me see.\",\"signature\":\"sig\"},{\"type\":\"redacted_thinking\",\"data\":\"EmwK\"},{\"type\":\"text\",\"text\":\"Done.\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"output_tokens_details\":{\"thinking_tokens\":1}}}";
+    reply := Model()->ParseBody(body);
+    Check("the body parses", reply->IsOk());
     Check("thinking text", Same(reply->GetThinking(), "Let me see."));
     Check("answer text excludes thinking", Same(reply->GetText(), "Done."));
-    Check("both blocks are kept for replay", reply->GetContent()->Size() = 2);
+    parts := reply->GetParts();
+    Check("the blocks are the reply's parts, in order", parts->Size() = 3 & parts->Get(0)->GetKind() = AiPart->Kind->THINKING & Same(parts->Get(0)->GetSignature(), "sig") & Same(parts->Get(1)->GetSignature(), "EmwK") & parts->Get(2)->GetKind() = AiPart->Kind->TEXT);
+    Check("thinking tokens", reply->GetReasoningTokens() = 1);
+  }
+
+  function : TestPausedAndStops() ~ Nil {
+    "-- why a reply stopped"->PrintLine();
+    reply := Model()->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"so far\"}],\"stop_reason\":\"pause_turn\"}");
+    Check("a paused turn is a reply that stopped for another reason", reply->IsOk() & Same(reply->GetStopReason(), "other") & Same(reply->GetRawStopReason(), "pause_turn"));
+    reply := Model()->ParseBody("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}],\"stop_reason\":\"pause_turn\"}");
+    Check("one that holds a call of the program's is refused: it may not run", <>reply->IsOk() & <>reply->HasToolCalls());
+    reply := Model()->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"cut\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}],\"stop_reason\":\"max_tokens\"}");
+    Check("a cut-off reply hands no call to run", reply->IsOk() & <>reply->HasToolCalls() & Same(reply->GetStopReason(), "length"));
+    Check("and keeps none to send back", <>Has(reply->GetRaw()->ToString(), "tool_use"));
+    reply := Model()->ParseBody("{\"content\":[],\"stop_reason\":\"model_context_window_exceeded\"}");
+    Check("a full context window is a length stop", reply->IsOk() & Same(reply->GetStopReason(), "length"));
+    reply := Model()->ParseBody("{\"content\":[],\"stop_reason\":\"refusal\",\"stop_details\":{\"type\":\"refusal\",\"category\":\"cyber\"}}");
+    Check("a refusal is a REFUSED failure", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->REFUSED);
+    reply := Model()->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"{\"}],\"stop_reason\":\"schema_enforcement_failed\"}");
+    Check("a reply that did not fit the schema is not one to read", <>reply->IsOk() & Has(reply->GetError(), "schema"));
+  }
+
+  function : Unparsed(body : String, why : String, what : String) ~ Nil {
+    reply := Model()->ParseBody(body);
+    Check("refused: {$what}", <>reply->IsOk() & Has(reply->GetError(), why));
   }
 
   function : TestErrors() ~ Nil {
     "-- errors"->PrintLine();
-    EndPoint->SetLastError(Nil);
-    reply := Reply->Parse("{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}");
-    Check("an error object yields Nil", reply = Nil);
-    err := EndPoint->GetLastError();
-    Check("the error names its type and message", err <> Nil & err->Find("overloaded_error") > -1 & err->Find("Overloaded") > -1);
-
-    EndPoint->SetLastError(Nil);
-    reply := Reply->Parse("this is not json");
-    Check("a non-JSON body yields Nil", reply = Nil);
-    Check("and sets the last error", EndPoint->GetLastError() <> Nil);
-
-    EndPoint->SetLastError(Nil);
-    reply := Reply->Parse(Nil);
-    Check("a Nil body yields Nil", reply = Nil);
-    Check("and sets the last error", EndPoint->GetLastError() <> Nil);
-
-    EndPoint->SetLastError(Nil);
-    reply := Reply->Parse("{\"id\":\"x\",\"type\":\"message\"}");
-    Check("a body without content yields Nil", reply = Nil);
-    Check("and sets the last error", EndPoint->GetLastError() <> Nil);
-
-    reply := Reply->Parse("[1,2,3]");
-    Check("a JSON array yields Nil without crashing", reply = Nil);
-
-    # a message that carries an error is not a reply
-    EndPoint->SetLastError(Nil);
-    reply := Reply->Parse("{\"type\":\"message\",\"content\":[],\"stop_reason\":\"end_turn\",\"error\":{\"message\":\"Request failed\"}}");
-    err := EndPoint->GetLastError();
-    Check("a message with an error yields Nil", reply = Nil);
-    Check("and says what the error said", err <> Nil & err->Find("Request failed") > -1);
+    reply := Model()->ParseBody("{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}");
+    Check("an error object is a failure that names its type and message", <>reply->IsOk() & Has(reply->GetError(), "overloaded_error") & Has(reply->GetError(), "Overloaded"));
+    Check("a non-JSON body is a failure", <>Model()->ParseBody("this is not json")->IsOk());
+    Check("so is no body", <>Model()->ParseBody(Nil)->IsOk());
+    Check("and one without content", <>Model()->ParseBody("{\"id\":\"x\",\"type\":\"message\"}")->IsOk());
+    Check("and a JSON array", <>Model()->ParseBody("[1,2,3]")->IsOk());
+    Unparsed("{\"type\":\"message\",\"content\":[],\"stop_reason\":\"end_turn\",\"error\":{\"message\":\"Request failed\"}}", "Request failed", "a message that carries an error");
 
     # a repeated member is not named: its name may be the key the request went out with
-    EndPoint->SetLastError(Nil);
-    assembler := StreamAssembler->New("qa-secret-123456");
-    assembler->Apply("message_start", "{\"qa-secret-123456\":1,\"qa-secret-123456\":2}");
-    err := EndPoint->GetLastError();
-    Check("a repeated member in an event is refused", err <> Nil & err->Find("twice") > -1);
-    Check("without the key in the message", err <> Nil & err->Find("qa-secret") < 0);
-
-    EndPoint->SetLastError(Nil);
-    reply := Reply->Parse("{\"qa-secret-123456\":1,\"qa-secret-123456\":2}");
-    err := EndPoint->GetLastError();
-    Check("nor in a whole reply's", reply = Nil & err <> Nil & err->Find("qa-secret") < 0);
+    secret := AnthropicModel->New("m", "qa-secret-123456");
+    reply := secret->ParseStream("event: message_start\ndata: {\"qa-secret-123456\":1,\"qa-secret-123456\":2}\n\n")->GetReply();
+    Check("a repeated member in an event is refused", <>reply->IsOk() & Has(reply->GetError(), "twice"));
+    reply := secret->ParseBody("{\"qa-secret-123456\":1,\"qa-secret-123456\":2}");
+    Check("and one in a whole reply", <>reply->IsOk());
   }
 
   function : TestRequest() ~ Nil {
     "-- request body"->PrintLine();
-    chat := Chat->New("claude-sonnet-5-5", "test-key");
-    chat->SetSystem("Be brief.")->SetMaxTokens(100)->SetTemperature(0.5);
-    chat->AddMessage("user", "hi");
+    model := Model();
+    model->SetMaxTokens(100)->SetTemperature(0.5);
+    conversation := AiConversation->New();
+    conversation->SetSystem("Be brief.");
+    conversation->AddUser("hi");
 
-    request := chat->BuildRequest(Nil, false);
-    Check("model", Same(request->Get("model")->GetString(), "claude-sonnet-5-5"));
-    Check("max_tokens", request->Get("max_tokens")->GetInt() = 100);
-    Check("system prompt", Same(request->Get("system")->GetString(), "Be brief."));
-    Check("temperature", request->Has("temperature"));
-    Check("one message", request->Get("messages")->Size() = 1);
-    Check("message role", Same(request->Get("messages")->Get(0)->Get("role")->GetString(), "user"));
-    Check("message text", Same(request->Get("messages")->Get(0)->Get("content")->GetString(), "hi"));
-    Check("no stream flag by default", <>request->Has("stream"));
-    Check("no tools by default", <>request->Has("tools"));
+    request := AiRequest->New(conversation);
+    body := model->BuildBody(request);
+    Check("model", Same(body->Get("model")->GetString(), "claude-sonnet-5-5"));
+    Check("max_tokens", body->Get("max_tokens")->GetInt() = 100);
+    Check("system prompt", Same(body->Get("system")->GetString(), "Be brief."));
+    Check("temperature", body->Has("temperature"));
+    Check("one message", body->Get("messages")->Size() = 1);
+    Check("message role", Same(body->Get("messages")->Get(0)->Get("role")->GetString(), "user"));
+    Check("message text", Same(body->Get("messages")->Get(0)->Get("content")->GetString(), "hi"));
+    Check("no stream flag by default", <>body->Has("stream"));
+    Check("no tools by default", <>body->Has("tools"));
 
-    schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
-    tools := Vector->New()<Tool>;
-    tools->AddBack(Tool->New("get_weather", "Get the weather", schema));
-    request := chat->BuildRequest(tools, true);
-    Check("stream flag", request->Has("stream"));
-    Check("tools are listed", request->Get("tools")->Size() = 1);
-    tool_json := request->Get("tools")->Get(0);
+    request->AddTool(AiToolSpec->New("get_weather", "Get the weather", Json("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}")));
+    body := model->BuildBody(request->Streamed());
+    Check("stream flag for a stream", body->Has("stream"));
+    Check("tools are listed", body->Get("tools")->Size() = 1);
+    tool_json := body->Get("tools")->Get(0);
     Check("tool name", Same(tool_json->Get("name")->GetString(), "get_weather"));
     Check("tool description", Same(tool_json->Get("description")->GetString(), "Get the weather"));
     Check("tool input_schema", Same(tool_json->Get("input_schema")->Get("type")->GetString(), "object"));
 
-    plain := Chat->New("m", "k");
-    request := plain->BuildRequest(Nil, false);
-    Check("no system prompt unless set", <>request->Has("system"));
-    Check("default max_tokens", request->Get("max_tokens")->GetInt() = 4096);
-    Check("no sampling settings unless set", <>request->Has("temperature") & <>request->Has("top_p") & <>request->Has("top_k"));
+    plain := AnthropicModel->New("m", "k");
+    body := plain->BuildBody(AiRequest->New("hi"));
+    Check("default max_tokens", body->Get("max_tokens")->GetInt() = 4096);
+    Check("nothing else unless set", <>body->Has("system") & <>body->Has("temperature") & <>body->Has("top_p") & <>body->Has("top_k") & <>body->Has("thinking") & <>body->Has("output_config") & <>body->Has("tool_choice"));
+  }
 
-    sampled := Chat->New("m", "k");
-    sampled->SetTemperature(0.0)->SetTopP(0.9)->SetTopK(40)->AddMessage("user", "hi");
-    request := sampled->BuildRequest(Nil, false);
-    Check("temperature 0 is sent", request->Has("temperature") & request->Get("temperature")->GetFloat() = 0.0);
-    Check("top_p is sent", request->Has("top_p") & request->Get("top_p")->GetFloat() = 0.9);
-    Check("top_k is sent", request->Has("top_k") & request->Get("top_k")->GetInt() = 40);
+  function : TestOptions() ~ Nil {
+    "-- options"->PrintLine();
+    body := Body(AiOptions->New()->SetTemperature(0.0)->SetTopP(0.9)->SetTopK(40)->SetStop(["END"])->SetServiceTier("standard_only"));
+    Check("temperature 0 is sent", body->Has("temperature") & body->Get("temperature")->GetFloat() = 0.0);
+    Check("top_p and top_k", body->Get("top_p")->GetFloat() = 0.9 & body->Get("top_k")->GetInt() = 40);
+    Check("stop sequences and the service tier", Same(body->Get("stop_sequences")->Get(0)->GetString(), "END") & Same(body->Get("service_tier")->GetString(), "standard_only"));
 
-    thinking := Chat->New("m", "k");
-    thinking->SetTemperature(0.5)->SetTopP(0.9)->SetTopK(40)->SetMaxTokens(4000)->SetThinking(2000)->AddMessage("user", "hi");
-    request := thinking->BuildRequest(Nil, false);
-    Check("thinking leaves the sampling settings out", <>request->Has("temperature") & <>request->Has("top_p") & <>request->Has("top_k"));
+    body := Body(AiOptions->New()->SetThinking(true)->SetEffort("high")->Set("thinking", Json("{\"display\":\"summarized\"}")));
+    Check("thinking is adaptive, with what Set adds to it", Same(body->Get("thinking")->Get("type")->GetString(), "adaptive") & Same(body->Get("thinking")->Get("display")->GetString(), "summarized") & <>body->Get("thinking")->Has("budget_tokens"));
+    Check("effort goes in output_config", Same(body->Get("output_config")->Get("effort")->GetString(), "high"));
+    Check("thinking off", Same(Body(AiOptions->New()->SetThinking(false))->Get("thinking")->Get("type")->GetString(), "disabled"));
+    body := Body(AiOptions->New()->SetThinkingBudget(2000)->SetTemperature(0.5));
+    Check("a budget asks for the budget form", Same(body->Get("thinking")->Get("type")->GetString(), "enabled") & body->Get("thinking")->Get("budget_tokens")->GetInt() = 2000);
+    Check("and what else was asked for is not dropped", body->Has("temperature"));
+    Check("a budget of 0 turns thinking off", Same(Body(AiOptions->New()->SetThinkingBudget(0))->Get("thinking")->Get("type")->GetString(), "disabled"));
+
+    schema := Json("{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{}}");
+    body := Body(AiOptions->New()->SetSchema("answer", schema)->SetEffort("low"));
+    format := body->Get("output_config")->Get("format");
+    Check("a schema goes in output_config", Same(format->Get("type")->GetString(), "json_schema") & Same(format->Get("schema")->Get("type")->GetString(), "object") & Same(body->Get("output_config")->Get("effort")->GetString(), "low"));
+
+    tool := AiToolSpec->New("note", "Takes a note", Json("{\"type\":\"object\"}"));
+    request := AiRequest->New("hi");
+    request->AddTool(tool);
+    Check("auto", Same(Body(request->With(AiOptions->New()->SetToolChoice(AiOptions->ToolChoice->AUTO)))->Get("tool_choice")->Get("type")->GetString(), "auto"));
+    Check("none", Same(Body(request->With(AiOptions->New()->SetToolChoice(AiOptions->ToolChoice->NONE)))->Get("tool_choice")->Get("type")->GetString(), "none"));
+    Check("required is any", Same(Body(request->With(AiOptions->New()->SetToolChoice(AiOptions->ToolChoice->REQUIRED)))->Get("tool_choice")->Get("type")->GetString(), "any"));
+    choice := Body(request->With(AiOptions->New()->SetToolChoice("note")->SetParallelToolCalls(false)))->Get("tool_choice");
+    Check("a named tool, one call at a time", Same(choice->Get("type")->GetString(), "tool") & Same(choice->Get("name")->GetString(), "note") & choice->Get("disable_parallel_tool_use")->GetType() = JsonElement->JsonType->TRUE);
+    choice := Body(request->With(AiOptions->New()->SetParallelToolCalls(false)))->Get("tool_choice");
+    Check("one call at a time without a choice", choice <> Nil & Same(choice->Get("type")->GetString(), "auto"));
+
+    body := Body(AiOptions->New()->Set("metadata", Json("{\"user_id\":\"u1\"}"))->Set("container", JsonElement->New("container_1")));
+    Check("Set writes other members of the body", Same(body->Get("metadata")->Get("user_id")->GetString(), "u1") & Same(body->Get("container")->GetString(), "container_1"));
+
+    # what the API has no form for fails the call before anything is sent
+    reply := Model()->Generate(AiRequest->New("hi")->With(AiOptions->New()->SetSeed(1)));
+    Check("an option the API lacks fails the call", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(reply->GetError(), "seed"));
+  }
+
+  function : TestMedia() ~ Nil {
+    "-- media"->PrintLine();
+    data := "abc"->ToByteArray();
+    parts := Vector->New()<AiPart>;
+    parts->AddBack(AiPart->Text("what is this?"));
+    parts->AddBack(AiPart->Image("image/png", data));
+    parts->AddBack(AiPart->ImageUrl("https://example.org/a.png"));
+    pdf := AiPart->Document("application/pdf", data);
+    pdf->SetTitle("The report");
+    parts->AddBack(pdf);
+    parts->AddBack(AiPart->Document("text/markdown", "# Title"->ToByteArray()));
+    parts->AddBack(AiPart->DocumentUrl("https://example.org/a.pdf"));
+    parts->AddBack(AiPart->FileRef("file_1", "image/jpeg"));
+    parts->AddBack(AiPart->FileRef("file_2", "application/pdf"));
+    conversation := AiConversation->New();
+    conversation->AddUserParts(parts);
+    content := Body(conversation)->Get("messages")->Get(0)->Get("content");
+    Check("one block a part", content->Size() = 8);
+    if(content->Size() <> 8) {
+      return;
+    };
+    Check("an image as base64", Same(content->Get(1)->Get("type")->GetString(), "image") & Same(content->Get(1)->Get("source")->Get("type")->GetString(), "base64") & Same(content->Get(1)->Get("source")->Get("data")->GetString(), "YWJj") & Same(content->Get(1)->Get("source")->Get("media_type")->GetString(), "image/png"));
+    Check("an image by address", Same(content->Get(2)->Get("source")->Get("type")->GetString(), "url"));
+    Check("a PDF with its title", Same(content->Get(3)->Get("type")->GetString(), "document") & Same(content->Get(3)->Get("title")->GetString(), "The report") & Same(content->Get(3)->Get("source")->Get("media_type")->GetString(), "application/pdf"));
+    Check("a text document as text", Same(content->Get(4)->Get("source")->Get("type")->GetString(), "text") & Same(content->Get(4)->Get("source")->Get("media_type")->GetString(), "text/plain") & Same(content->Get(4)->Get("source")->Get("data")->GetString(), "# Title"));
+    Check("a PDF by address", Same(content->Get(5)->Get("source")->Get("url")->GetString(), "https://example.org/a.pdf"));
+    Check("uploaded files", Same(content->Get(6)->Get("type")->GetString(), "image") & Same(content->Get(6)->Get("source")->Get("file_id")->GetString(), "file_1") & Same(content->Get(7)->Get("type")->GetString(), "document"));
+
+    reply := Model()->Generate(AiRequest->New(Parts(AiPart->Audio("audio/wav", data))));
+    Check("audio is refused before anything is sent", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(reply->GetError(), "audio"));
+    reply := Model()->Generate(AiRequest->New(Parts(AiPart->Document("application/zip", data))));
+    Check("and a document that is neither PDF nor text", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->UNSUPPORTED);
+  }
+
+  function : Parts(part : AiPart) ~ AiConversation {
+    parts := Vector->New()<AiPart>;
+    parts->AddBack(part);
+    conversation := AiConversation->New();
+    conversation->AddUserParts(parts);
+    return conversation;
+  }
+
+  function : TestHostedTools() ~ Nil {
+    "-- hosted tools"->PrintLine();
+    request := AiRequest->New("hi");
+    request->AddHostedTool(AiHostedTool->WebSearch()->Set("max_uses", JsonElement->New(2)));
+    request->AddHostedTool(AiHostedTool->UrlContext());
+    request->AddHostedTool(AiHostedTool->CodeExecution()->Set("type", JsonElement->New("code_execution_20260521")));
+    request->AddHostedTool(AiHostedTool->ComputerUse(1024, 768));
+    request->AddHostedTool(AiHostedTool->ComputerUse(1024, 768)->Set("type", JsonElement->New("computer_20251124")));
+    request->AddHostedTool(AiHostedTool->McpServer("docs", "https://mcp.example.org/sse"));
+    body := Body(request);
+    tools := body->Get("tools");
+    Check("one entry a tool", tools->Size() = 6);
+    if(tools->Size() <> 6) {
+      return;
+    };
+    Check("web search, with what Set wrote", Same(tools->Get(0)->Get("type")->GetString(), "web_search_20250305") & Same(tools->Get(0)->Get("name")->GetString(), "web_search") & tools->Get(0)->Get("max_uses")->GetInt() = 2);
+    Check("web fetch", Same(tools->Get(1)->Get("type")->GetString(), "web_fetch_20250910") & Same(tools->Get(1)->Get("name")->GetString(), "web_fetch"));
+    Check("a newer version by its type", Same(tools->Get(2)->Get("type")->GetString(), "code_execution_20260521"));
+    Check("the computer toolset takes no screen size", Same(tools->Get(3)->Get("type")->GetString(), "computer_toolset_20260801") & <>tools->Get(3)->Has("display_width_px"));
+    Check("the older computer tool does", Same(tools->Get(4)->Get("type")->GetString(), "computer_20251124") & Same(tools->Get(4)->Get("name")->GetString(), "computer") & tools->Get(4)->Get("display_width_px")->GetInt() = 1024 & tools->Get(4)->Get("display_height_px")->GetInt() = 768);
+    server := body->Get("mcp_servers")->Get(0);
+    Check("an MCP server is named in the body and offered as a toolset", Same(server->Get("url")->GetString(), "https://mcp.example.org/sse") & Same(server->Get("name")->GetString(), "docs") & Same(tools->Get(5)->Get("type")->GetString(), "mcp_toolset") & Same(tools->Get(5)->Get("mcp_server_name")->GetString(), "docs"));
+
+    request := AiRequest->New("hi");
+    request->AddHostedTool(AiHostedTool->FileSearch(["vs_1"]));
+    reply := Model()->Generate(request);
+    Check("file search is refused", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->UNSUPPORTED);
+    request := AiRequest->New("hi");
+    request->AddHostedTool(AiHostedTool->McpServer("docs", "https://mcp.example.org/sse")->AddHeader("X-Team", "a"));
+    reply := Model()->Generate(request);
+    Check("so are headers for an MCP server", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->UNSUPPORTED & Has(reply->GetError(), "headers"));
   }
 
   function : TestToolResults() ~ Nil {
     "-- tool results share one user message"->PrintLine();
-    chat := Chat->New("m", "k");
-    chat->AddMessage("user", "weather in two cities");
-    chat->AddMessage("assistant", "calling");
-    chat->AddToolResult("toolu_a", "18C");
-    chat->AddToolResult("toolu_b", "could not reach the service", true);
+    conversation := AiConversation->New();
+    conversation->AddUser("weather in two cities");
+    calls := Vector->New()<AiToolCall>;
+    calls->AddBack(AiToolCall->New("toolu_a", "weather", Json("{}")));
+    calls->AddBack(AiToolCall->New("toolu_b", "weather", Json("{}")));
+    conversation->AddAssistant(AiReply->New("calling", calls, "tool_calls", 1, 1), "anthropic");
+    conversation->AddToolResult("toolu_a", "weather", "18C", false);
+    conversation->AddToolResult("toolu_b", "weather", "could not reach the service", true);
 
-    messages := chat->GetMessages();
+    messages := Body(conversation)->Get("messages");
     Check("user, assistant and one result message", messages->Size() = 3);
+    Check("the calls are tool_use blocks", Same(messages->Get(1)->Get("content")->Get(1)->Get("type")->GetString(), "tool_use"));
     results := messages->Get(2);
     Check("the result message is from the user", Same(results->Get("role")->GetString(), "user"));
     blocks := results->Get("content");
     Check("both results are in it", blocks->Size() = 2);
-    Check("first result type", Same(blocks->Get(0)->Get("type")->GetString(), "tool_result"));
-    Check("first result id", Same(blocks->Get(0)->Get("tool_use_id")->GetString(), "toolu_a"));
-    Check("first result is not an error", <>blocks->Get(0)->Has("is_error"));
-    Check("second result id", Same(blocks->Get(1)->Get("tool_use_id")->GetString(), "toolu_b"));
-    Check("second result is marked as an error", blocks->Get(1)->Has("is_error"));
+    Check("first result", Same(blocks->Get(0)->Get("type")->GetString(), "tool_result") & Same(blocks->Get(0)->Get("tool_use_id")->GetString(), "toolu_a") & <>blocks->Get(0)->Has("is_error"));
+    Check("the second is marked as an error", Same(blocks->Get(1)->Get("tool_use_id")->GetString(), "toolu_b") & blocks->Get(1)->Has("is_error"));
 
-    chat->AddMessage("user", "thanks");
-    chat->AddToolResult("toolu_c", "late");
-    Check("a result after a plain message starts a new message", chat->GetMessages()->Size() = 5);
+    conversation->AddUser("thanks");
+    conversation->AddToolResult("toolu_c", "late", "x", false);
+    Check("a result after a plain message starts a new message", Body(conversation)->Get("messages")->Size() = 5);
+
+    # a result with a picture
+    image := AiPart->ToolResult("toolu_a", "weather", "a map", false);
+    image->AddPart(AiPart->Image("image/png", "abc"->ToByteArray()));
+    conversation := AiConversation->New();
+    conversation->AddUser("map?");
+    conversation->AddToolResult(image);
+    content := Body(conversation)->Get("messages")->Get(1)->Get("content")->Get(0)->Get("content");
+    Check("its media follow its text", content->Size() = 2 & Same(content->Get(0)->Get("type")->GetString(), "text") & Same(content->Get(1)->Get("type")->GetString(), "image"));
   }
 
-  function : Feed(assembler : StreamAssembler, event : String, data : String, expected : String, what : String) ~ Nil {
-    text := assembler->Apply(event, data);
-    if(expected = Nil) {
-      Check(what, text = Nil);
-    }
-    else {
-      Check(what, Same(text, expected));
+  # what a reply was made of goes back as it came
+  function : TestSentBack() ~ Nil {
+    "-- a reply goes back as it came"->PrintLine();
+    body := "{\"id\":\"msg_c\",\"model\":\"m\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hm\",\"signature\":\"sig\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"tool_use\",\"id\":\"toolu_s\",\"name\":\"computer\",\"toolset_name\":\"computer\",\"input\":{\"action\":\"screenshot\"}}],\"stop_reason\":\"tool_use\"}";
+    reply := Model()->ParseBody(body);
+    Check("the body parses", reply->IsOk() & reply->HasToolCalls());
+    conversation := AiConversation->New();
+    conversation->AddUser("look");
+    conversation->AddAssistant(reply, "anthropic");
+    conversation->AddToolResult("toolu_s", "computer", "done", false);
+    messages := Body(conversation)->Get("messages");
+    content := messages->Get(1)->Get("content");
+    Check("its blocks, but the empty text one", content->Size() = 2 & Same(content->Get(0)->Get("signature")->GetString(), "sig") & Same(content->Get(1)->Get("toolset_name")->GetString(), "computer"));
+    Check("the result of a toolset's call names the toolset", Same(messages->Get(2)->Get("content")->Get(0)->Get("toolset_name")->GetString(), "computer"));
+
+    # another provider's model is given the parts, without this one's thinking
+    conversation := AiConversation->New();
+    conversation->AddUser("look");
+    conversation->AddAssistant(reply, "gemini");
+    content := Body(conversation)->Get("messages")->Get(1)->Get("content");
+    Check("another provider's turn keeps the call and no signature", <>Has(content->ToString(), "sig") & Has(content->ToString(), "toolu_s"));
+
+    # an item of the program's own
+    conversation := AiConversation->New();
+    conversation->AddUser("hi");
+    conversation->AddItem(Json("{\"type\":\"search_result\",\"source\":\"s\",\"title\":\"t\",\"content\":[]}"));
+    conversation->AddItem(Json("{\"role\":\"system\",\"content\":\"Be brief.\"}"));
+    messages := Body(conversation)->Get("messages");
+    Check("an item is a block of a user message, or a message of its own", messages->Size() = 3 & Same(messages->Get(1)->Get("role")->GetString(), "user") & Same(messages->Get(1)->Get("content")->Get(0)->Get("type")->GetString(), "search_result") & Same(messages->Get(2)->Get("role")->GetString(), "system"));
+  }
+
+  # the body of a stream that holds these events, each a name and its data
+  function : Sse(events : String[]) ~ String {
+    text := String->New();
+    i := 0;
+    while(i + 1 < events->Size()) {
+      text->Append("event: ");
+      text->Append(events[i]);
+      text->Append("\ndata: ");
+      text->Append(events[i + 1]);
+      text->Append("\n\n");
+      i += 2;
     };
+    return text;
   }
 
-  function : Started(block : String) ~ StreamAssembler {
-    assembler := StreamAssembler->New();
-    assembler->Apply("message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}");
-    assembler->Apply("content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{$block}}");
-    return assembler;
+  function : Replay(events : String[]) ~ AiReply {
+    return Model()->ParseStream(Sse(events))->GetReply();
+  }
+
+  function : Start() ~ String {
+    return "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}";
+  }
+
+  # a whole message of one block and its deltas
+  function : Message(block : String, deltas : String[], reason : String) ~ AiReply {
+    events := Vector->New()<String>;
+    events->AddBack("message_start");
+    events->AddBack(Start());
+    events->AddBack("content_block_start");
+    events->AddBack("{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{$block}}");
+    each(i : deltas) {
+      events->AddBack("content_block_delta");
+      delta := deltas[i];
+      events->AddBack("{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{$delta}}");
+    };
+    events->AddBack("content_block_stop");
+    events->AddBack("{\"type\":\"content_block_stop\",\"index\":0}");
+    events->AddBack("message_delta");
+    events->AddBack("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"{$reason}\"},\"usage\":{\"output_tokens\":1}}");
+    events->AddBack("message_stop");
+    events->AddBack("{\"type\":\"message_stop\"}");
+    list := String->New[events->Size()];
+    each(i : events) {
+      list[i] := events->Get(i);
+    };
+    return Replay(list);
   }
 
   function : TestStreamUsage() ~ Nil {
-    assembler := StreamAssembler->New();
-    assembler->Apply("message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{\"input_tokens\":2679,\"output_tokens\":3}}}");
-    assembler->Apply("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":10682,\"output_tokens\":510}}");
-    assembler->Apply("message_stop", "{\"type\":\"message_stop\"}");
-    reply := assembler->GetReply();
-    counted := false;
-    if(reply <> Nil) {
-      counted := reply->GetInputTokens() = 10682 & reply->GetOutputTokens() = 510;
-    };
-    Check("the input count grows with what the server tools read", counted);
+    reply := Replay(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{\"input_tokens\":2679,\"output_tokens\":3}}}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":10682,\"output_tokens\":510}}",
+      "message_stop", "{\"type\":\"message_stop\"}"]);
+    Check("the input count grows with what the server tools read", reply->IsOk() & reply->GetInputTokens() = 10682 & reply->GetOutputTokens() = 510);
   }
 
   function : TestStreamToolCalls() ~ Nil {
     "-- a tool call must be whole"->PrintLine();
-    stop := "{\"type\":\"content_block_stop\",\"index\":0}";
-    end := "{\"type\":\"message_stop\"}";
-    why := "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}";
-
+    none := String->New[0];
     blocks := ["{\"type\":\"tool_use\",\"name\":\"n\",\"input\":{}}", "{\"type\":\"tool_use\",\"id\":\"t\",\"input\":{}}",
       "{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":[]}"];
     each(i : blocks) {
-      assembler := Started(blocks[i]);
-      assembler->Apply("content_block_stop", stop);
-      Check("a call that cannot be run fails: {$i}", assembler->IsFailed());
+      Check("a call that cannot be run fails: {$i}", <>Message(blocks[i], none, "tool_use")->IsOk());
     };
 
-    assembler := Started("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}");
-    assembler->Apply("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"[]\"}}");
-    assembler->Apply("content_block_stop", stop);
-    Check("so does input that is a list", assembler->IsFailed());
+    # arguments of the wrong kind reach the caller as none, as from a whole reply
+    reply := Message("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}", ["{\"type\":\"input_json_delta\",\"partial_json\":\"[]\"}"], "tool_use");
+    Check("input that is a list is handed on as no arguments", reply->IsOk() & reply->HasToolCalls() & reply->GetToolCalls()->Get(0)->GetArguments() = Nil);
 
-    assembler := Started("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{\"city\":\"Paris\"}}");
-    assembler->Apply("content_block_stop", stop);
-    assembler->Apply("message_delta", why);
-    assembler->Apply("message_stop", end);
-    reply := assembler->GetReply();
-    kept := false;
-    if(reply <> Nil & reply->HasToolUses()) {
-      kept := Same(reply->GetToolUses()->Get(0)->GetArgument("city"), "Paris");
-    };
-    Check("input that came with the start is kept", kept);
+    reply := Message("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{\"city\":\"Paris\"}}", none, "tool_use");
+    Check("input that came with the start is kept", reply->IsOk() & reply->HasToolCalls() & Same(reply->GetToolCalls()->Get(0)->GetArgument("city"), "Paris"));
 
-    assembler := Started("{\"type\":\"thinking\",\"thinking\":\"first\",\"signature\":\"sig\"}");
-    assembler->Apply("content_block_stop", stop);
-    assembler->Apply("message_delta", why);
-    assembler->Apply("message_stop", end);
-    reply := assembler->GetReply();
-    thought := false;
-    if(reply <> Nil) {
-      thought := Same(reply->GetThinking(), "first");
-    };
-    Check("thinking that came with the start is kept", thought);
-  }
-
-  # each case is events in pairs of name and data
-  function : Replay(events : String[]) ~ StreamAssembler {
-    assembler := StreamAssembler->New();
-    i := 0;
-    while(i + 1 < events->Size()) {
-      assembler->Apply(events[i], events[i + 1]);
-      i += 2;
-    };
-    return assembler;
+    reply := Message("{\"type\":\"thinking\",\"thinking\":\"first\",\"signature\":\"sig\"}", none, "end_turn");
+    Check("thinking that came with the start is kept", reply->IsOk() & Same(reply->GetThinking(), "first"));
   }
 
   function : Refuses(events : String[], why : String, what : String) ~ Nil {
-    EndPoint->SetLastError(Nil);
-    assembler := Replay(events);
-    error := EndPoint->GetLastError();
-    Check("refused: {$what}", assembler->IsFailed() & assembler->GetReply() = Nil & error <> Nil & error->Find(why) > -1);
+    reply := Replay(events);
+    Check("refused: {$what}", <>reply->IsOk() & Has(reply->GetError(), why));
   }
 
   function : Accepts(events : String[], what : String) ~ Nil {
-    EndPoint->SetLastError(Nil);
-    assembler := Replay(events);
-    Check("accepted: {$what}", <>assembler->IsFailed() & assembler->GetReply() <> Nil);
+    reply := Replay(events);
+    Check("accepted: {$what}", reply->IsOk());
   }
 
   function : TestStreamStrict() ~ Nil {
@@ -536,15 +612,8 @@ class AnthropicParseTest {
     Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"fallback\",\"model\":\"m\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "a kind of block added later");
     Accepts(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\"}}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"s\",\"name\":\"web_search\",\"input\":{}}}", "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"web_search_tool_result\",\"tool_use_id\":\"s\",\"content\":{\"type\":\"web_search_tool_result_error\",\"error_code\":\"unavailable\"}}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":1}", "content_block_start", "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"mcp_tool_result\",\"tool_use_id\":\"m\",\"content\":\"done\"}}", "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":2}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", "message_stop", "{\"type\":\"message_stop\"}"], "server tool blocks");
 
-    reply := Replay(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{\"input_tokens\":25}}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":40}}", "message_delta", "{\"delta\":{},\"usage\":{}}", "message_delta", "{\"delta\":{},\"usage\":{}}", "message_stop", "{\"type\":\"message_stop\"}"])->GetReply();
-    Check("a later message_delta without counts keeps them", reply <> Nil & reply->GetInputTokens() = 25 & reply->GetOutputTokens() = 40);
-  }
-
-  function : Unparsed(body : String, why : String, what : String) ~ Nil {
-    EndPoint->SetLastError(Nil);
-    reply := Reply->Parse(body);
-    error := EndPoint->GetLastError();
-    Check("refused: {$what}", reply = Nil & error <> Nil & error->Find(why) > -1);
+    reply := Replay(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{\"input_tokens\":25}}}", "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":40}}", "message_delta", "{\"delta\":{},\"usage\":{}}", "message_delta", "{\"delta\":{},\"usage\":{}}", "message_stop", "{\"type\":\"message_stop\"}"]);
+    Check("a later message_delta without counts keeps them", reply->IsOk() & reply->GetInputTokens() = 25 & reply->GetOutputTokens() = 40);
   }
 
   function : TestReplyStrict() ~ Nil {
@@ -552,7 +621,7 @@ class AnthropicParseTest {
     Unparsed("{\"id\":5,\"content\":[]}", "id is not text", "a numeric id");
     Unparsed("{\"model\":{},\"content\":[]}", "model is not text", "an object model");
     Unparsed("{\"type\":\"completion\",\"content\":[]}", "not a message", "another type");
-    Unparsed("{\"role\":\"user\",\"content\":[]}", "not from the assistant", "a user role");
+    Unparsed("{\"role\":\"user\",\"content\":[]}", "not the assistant's", "a user role");
     Unparsed("{\"stop_reason\":5,\"content\":[]}", "stop reason is not text", "a numeric stop reason");
     Unparsed("{\"stop_sequence\":5,\"content\":[]}", "stop sequence is not text", "a numeric stop sequence");
     Unparsed("{\"usage\":[],\"content\":[]}", "usage is not an object", "a usage list");
@@ -560,23 +629,26 @@ class AnthropicParseTest {
     Unparsed("{\"content\":[7]}", "not an object", "a block that is a number");
     Unparsed("{\"content\":[{}]}", "no type", "a block without a type");
     Unparsed("{\"content\":[{\"type\":7}]}", "no type", "a numeric block type");
-    Unparsed("{\"content\":[{\"type\":\"text\",\"text\":5}]}", "text is not text", "a numeric text");
+    Unparsed("{\"content\":[{\"type\":\"text\",\"text\":5}]}", "with no text", "a numeric text");
     Unparsed("{\"content\":[{\"type\":\"tool_use\",\"name\":\"n\",\"input\":{}}]}", "id or name", "a call without an id");
     Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"\",\"input\":{}}]}", "id or name", "a call with an empty name");
-    Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":[]}]}", "not an object", "a call whose input is a list");
     Unparsed("{\"content\":[{\"type\":\"redacted_thinking\"}]}", "without its data", "redacted thinking without data");
 
-    reply := Reply->Parse("{\"id\":null,\"model\":null,\"type\":null,\"role\":null,\"stop_reason\":null,\"stop_sequence\":null,\"usage\":null,\"content\":[{\"type\":\"text\",\"text\":\"\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}]}");
+    reply := Model()->ParseBody("{\"id\":null,\"model\":null,\"type\":null,\"role\":null,\"stop_reason\":null,\"stop_sequence\":null,\"usage\":null,\"content\":[{\"type\":\"text\",\"text\":\"\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}]}");
     whole := false;
-    if(reply <> Nil & reply->HasToolUses()) {
-      input := reply->GetToolUses()->Get(0)->GetInput();
+    if(reply->IsOk() & reply->HasToolCalls()) {
+      input := reply->GetToolCalls()->Get(0)->GetArguments();
       whole := input <> Nil & input->GetType() = JsonElement->JsonType->OBJECT;
     };
     Check("accepted: null fields, and an empty input is an empty object", whole);
-    # a call with no input is not a call with an empty one: the input it had may have been lost
-    Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\"}]}", "without its input", "a call with no input");
-    Unparsed("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":null}]}", "without its input", "a call whose input is null");
-    Unparsed("{\"content\":[{\"type\":\"server_tool_use\",\"id\":\"t\",\"name\":\"n\"}]}", "without its input", "a server call with no input");
+    # arguments that are missing or of the wrong kind are the caller's to answer: the call is handed on with none
+    inputs := ["", ",\"input\":null", ",\"input\":[1]", ",\"input\":\"a=1\""];
+    each(i : inputs) {
+      input := inputs[i];
+      reply := Model()->ParseBody("{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\"{$input}}],\"stop_reason\":\"tool_use\"}");
+      Check("a call without arguments it can be run with is handed on: {$i}", reply->IsOk() & reply->HasToolCalls() & reply->GetToolCalls()->Get(0)->GetArguments() = Nil & Has(reply->GetRaw()->ToString(), "\"input\":{}"));
+    };
+    Unparsed("{\"content\":[{\"type\":\"server_tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":7}]}", "not an object", "a server call whose input is a number");
   }
 
   function : TestStreamMissingPiece() ~ Nil {
@@ -584,226 +656,148 @@ class AnthropicParseTest {
     deltas := ["null", "{\"text\":\"x\"}", "{\"type\":\"text_delta\"}", "{\"type\":\"input_json_delta\",\"partial_json\":null}",
       "{\"type\":\"thinking_delta\",\"thinking\":1}", "{\"type\":\"signature_delta\"}"];
     each(i : deltas) {
-      delta := deltas[i];
-      assembler := StreamAssembler->New();
-      Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}}", Nil, "a tool block starts");
-      Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{$delta}}", Nil, "a lost piece adds no text");
-      Check("and fails the stream: {$i}", assembler->IsFailed());
+      reply := Message("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}", [deltas[i]], "tool_use");
+      Check("a lost piece fails the stream: {$i}", <>reply->IsOk() & <>reply->HasToolCalls());
     };
 
-    assembler := StreamAssembler->New();
-    Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", Nil, "a text block starts");
-    Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"citation\":{}}}", Nil, "a kind not read here adds no text");
-    Check("and is let by", <>assembler->IsFailed());
+    reply := Message("{\"type\":\"text\",\"text\":\"a\"}", ["{\"type\":\"citations_delta\",\"citation\":{}}"], "end_turn");
+    Check("a citation with nothing in it is let by", reply->IsOk() & Same(reply->GetText(), "a"));
   }
 
   # what a stream says in more than one place has to agree, and what it cites is kept
   function : TestStreamAgreement() ~ Nil {
     "-- a stream's citations, and what it says twice"->PrintLine();
     start := "{\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}";
-    cite := "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"citation\":{\"type\":\"char_location\",\"cited_text\":\"Rome\",\"document_index\":0}}}";
-    text := "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}";
-    said := "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Rome\"}}";
-    stop := "{\"type\":\"content_block_stop\",\"index\":0}";
-    last := "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}";
+    cite := "{\"type\":\"citations_delta\",\"citation\":{\"type\":\"char_location\",\"cited_text\":\"Rome\",\"document_index\":0,\"document_title\":\"Cities\"}}";
 
-    assembler := StreamAssembler->New();
-    assembler->Apply("message_start", start);
-    assembler->Apply("content_block_start", text);
-    assembler->Apply("content_block_delta", said);
-    assembler->Apply("content_block_delta", cite);
-    assembler->Apply("content_block_stop", stop);
-    assembler->Apply("message_delta", last);
-    assembler->Apply("message_stop", "{\"type\":\"message_stop\"}");
-    Check("a citation delta does not fail the stream", <>assembler->IsFailed() & assembler->IsDone());
-    reply := assembler->GetReply();
-    Check("the reply builds", reply <> Nil);
-    if(reply <> Nil) {
-      block := reply->GetContent()->Get(0);
-      cited := block->Get("citations");
-      Check("the citation is kept on its text block", cited <> Nil & cited->Size() = 1);
-      Check("as the API sent it", cited <> Nil & Same(cited->Get(0)->Get("cited_text")->GetString(), "Rome"));
-    };
+    reply := Message("{\"type\":\"text\",\"text\":\"\"}", ["{\"type\":\"text_delta\",\"text\":\"Rome\"}", cite], "end_turn");
+    Check("a citation delta does not fail the stream", reply->IsOk() & Same(reply->GetText(), "Rome"));
+    citations := reply->GetCitations();
+    Check("the citation is one of the reply's", citations->Size() = 1 & Same(citations->Get(0)->GetText(), "Rome") & Same(citations->Get(0)->GetTitle(), "Cities"));
+    block := reply->GetRaw()->Get("content")->Get(0);
+    Check("and is kept on its text block, as the API sent it", block->Has("citations") & Same(block->Get("citations")->Get(0)->Get("cited_text")->GetString(), "Rome"));
 
     # a citation of a block that is not text has nothing to be kept on
-    assembler := Started("{\"type\":\"thinking\",\"thinking\":\"\"}");
-    assembler->Apply("content_block_delta", cite);
-    Check("a citation in a thinking block fails the stream", assembler->IsFailed());
+    Check("a citation in a thinking block fails the stream", <>Message("{\"type\":\"thinking\",\"thinking\":\"\"}", [cite], "end_turn")->IsOk());
 
     # a tool block given its input whole and then in pieces says it twice
-    assembler := Started("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{\"a\":1}}");
-    assembler->Apply("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}}");
-    Check("input given with the block and in pieces fails the stream", assembler->IsFailed());
-
-    assembler := Started("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}");
-    assembler->Apply("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\\\":1}\"}}");
-    Check("an empty input given with the block, then pieces, is not said twice", <>assembler->IsFailed());
+    Check("input given with the block and in pieces fails the stream", <>Message("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{\"a\":1}}", ["{\"type\":\"input_json_delta\",\"partial_json\":\"{}\"}"], "tool_use")->IsOk());
+    Check("an empty input given with the block, then pieces, is not said twice", Message("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}", ["{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\\\":1}\"}"], "tool_use")->IsOk());
 
     # counts that go down
-    assembler := StreamAssembler->New();
-    assembler->Apply("message_start", start);
-    assembler->Apply("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}");
-    assembler->Apply("message_delta", "{\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":4}}");
-    Check("output tokens that go down fail the stream", assembler->IsFailed());
-
-    assembler := StreamAssembler->New();
-    assembler->Apply("message_start", start);
-    assembler->Apply("message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}");
-    assembler->Apply("message_delta", "{\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":4}}");
-    Check("output tokens that stay are let by", <>assembler->IsFailed());
+    Refuses(["message_start", start, "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":4}}"], "went down", "output tokens that go down");
+    Accepts(["message_start", start, "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":4}}", "message_stop", "{\"type\":\"message_stop\"}"], "output tokens that stay");
 
     # kinds that have not been invented yet are let by, as the API adds them
-    assembler := StreamAssembler->New();
-    assembler->Apply("message_start", start);
-    assembler->Apply("a_future_event", "{\"type\":\"a_future_event\",\"x\":1}");
-    assembler->Apply("content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"a_future_block\",\"x\":1}}");
-    assembler->Apply("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"a_future_delta\",\"x\":1}}");
-    Check("an event, a block and a delta of a kind not read are let by", <>assembler->IsFailed());
+    Accepts(["message_start", start, "a_future_event", "{\"type\":\"a_future_event\",\"x\":1}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"a_future_block\",\"x\":1}}",
+      "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"a_future_delta\",\"x\":1}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}",
+      "message_stop", "{\"type\":\"message_stop\"}"], "an event, a block and a delta of a kind not read");
   }
 
   function : TestStream() ~ Nil {
     "-- stream assembly"->PrintLine();
-    assembler := StreamAssembler->New();
-    Check("not done at the start", <>assembler->IsDone());
-    Check("no reply before the end", assembler->GetReply() = Nil);
-
-    assembler := StreamAssembler->New();
-    Feed(assembler, "message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_03\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}}", Nil, "message_start adds no text");
-    Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", Nil, "an empty text block start adds no text");
-    Feed(assembler, "ping", "{\"type\":\"ping\"}", Nil, "ping adds no text");
-    Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}", "Hel", "first text delta");
-    Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"lo\"}}", "lo", "second text delta");
-    Feed(assembler, "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", Nil, "block stop adds no text");
-    Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_02\",\"name\":\"get_weather\",\"input\":{}}}", Nil, "a tool block start adds no text");
-    Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\": \"}}", Nil, "partial JSON adds no text");
-    Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"Rome\\\"}\"}}", Nil, "more partial JSON adds no text");
-    Feed(assembler, "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":1}", Nil, "tool block stop");
-    Feed(assembler, "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":40}}", Nil, "message_delta");
-    Check("not done before message_stop", <>assembler->IsDone());
-    Check("still no reply before message_stop", assembler->GetReply() = Nil);
-    Feed(assembler, "message_stop", "{\"type\":\"message_stop\"}", Nil, "message_stop");
-    Check("done after message_stop", assembler->IsDone());
-    Check("not failed", <>assembler->IsFailed());
-
-    reply := assembler->GetReply();
-    Check("the reply builds", reply <> Nil);
-    if(reply = Nil) {
-      return;
+    events := ["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_03\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+      "ping", "{\"type\":\"ping\"}",
+      "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}",
+      "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"lo\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_02\",\"name\":\"get_weather\",\"input\":{}}}",
+      "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\": \"}}",
+      "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"Rome\\\"}\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":1}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":40}}",
+      "message_stop", "{\"type\":\"message_stop\"}"];
+    stream := Model()->ParseStream(Sse(events));
+    pieces := "";
+    calls := 0;
+    while(stream->HasNext()) {
+      part := stream->Next();
+      if(part->GetKind() = AiPart->Kind->TEXT) {
+        pieces += "[" + part->GetText() + "]";
+      }
+      else if(part->GetKind() = AiPart->Kind->TOOL_CALL) {
+        calls += 1;
+      };
     };
-    Check("reply text", Same(reply->GetText(), "Hello"));
-    Check("reply id", Same(reply->GetId(), "msg_03"));
-    Check("reply stop reason", Same(reply->GetStopReason(), "tool_use"));
-    Check("input tokens from message_start", reply->GetInputTokens() = 25);
-    Check("output tokens from message_delta", reply->GetOutputTokens() = 40);
-    Check("two content blocks", reply->GetContent()->Size() = 2);
-    Check("one tool use", reply->HasToolUses());
-    call := reply->GetToolUses()->Get(0);
-    Check("tool use id", Same(call->GetId(), "toolu_02"));
-    Check("tool use name", Same(call->GetName(), "get_weather"));
-    Check("tool input assembled from the fragments", Same(call->GetArgument("city"), "Rome"));
+    Check("the pieces are the deltas, then the call", Same(pieces, "[Hel][lo]") & calls = 1);
+    reply := stream->GetReply();
+    Check("the reply builds", reply->IsOk());
+    Check("reply text, id and model", Same(reply->GetText(), "Hello") & Same(reply->GetId(), "msg_03") & Same(reply->GetModel(), "m"));
+    Check("reply stop reason", Same(reply->GetStopReason(), "tool_calls") & Same(reply->GetRawStopReason(), "tool_use"));
+    Check("input tokens from message_start, output from message_delta", reply->GetInputTokens() = 25 & reply->GetOutputTokens() = 40);
+    Check("two content blocks", reply->GetRaw()->Get("content")->Size() = 2);
+    Check("one tool call", reply->HasToolCalls());
+    if(reply->HasToolCalls()) {
+      call := reply->GetToolCalls()->Get(0);
+      Check("its id, name and input from the fragments", Same(call->GetId(), "toolu_02") & Same(call->GetName(), "get_weather") & Same(call->GetArgument("city"), "Rome"));
+    };
 
-    chat := Chat->New("m", "k");
-    chat->AddMessage("user", "weather?");
-    kept := chat->FinishStream(assembler);
-    Check("the finished stream joins the history", kept <> Nil & chat->GetMessages()->Size() = 2);
-    last := chat->GetMessages()->Get(1);
-    Check("as an assistant message", Same(last->Get("role")->GetString(), "assistant"));
-    Check("with its content blocks", last->Get("content")->Size() = 2);
+    # the same bytes with CR LF line endings
+    wired := Sse(events)->ReplaceAll("\n", "\r\n");
+    reply := Model()->ParseStream(wired)->GetReply();
+    Check("CR LF line endings read the same", reply->IsOk() & Same(reply->GetText(), "Hello"));
+
+    # cut off at every place short of message_stop
+    cut := Sse(events);
+    reply := Model()->ParseStream(cut->SubString(cut->Size() / 2))->GetReply();
+    Check("half a stream is not a reply", <>reply->IsOk() & reply->GetKind() = AiStatus->Kind->TRANSPORT & <>reply->HasToolCalls());
+    reply := Model()->ParseStream("")->GetReply();
+    Check("nor is an empty one", <>reply->IsOk());
+    reply := Model()->ParseStream(Nil)->GetReply();
+    Check("nor none at all", <>reply->IsOk());
   }
 
   function : TestStreamError() ~ Nil {
     "-- stream error"->PrintLine();
-    EndPoint->SetLastError(Nil);
-    assembler := StreamAssembler->New();
-    Feed(assembler, "message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}", Nil, "message_start");
-    Feed(assembler, "error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", Nil, "an error event adds no text");
-    Check("failed", assembler->IsFailed());
-    Check("no reply", assembler->GetReply() = Nil);
-    err := EndPoint->GetLastError();
-    Check("the last error carries the message", err <> Nil & err->Find("Overloaded") > -1);
+    stream := Model()->ParseStream(Sse(["message_start", Start(),
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"so far\"}}",
+      "error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"]));
+    pieces := "";
+    while(stream->HasNext()) {
+      pieces += stream->Next()->GetText();
+    };
+    reply := stream->GetReply();
+    Check("the text before the error was handed out", Same(pieces, "so far"));
+    Check("the reply is the failure", <>reply->IsOk() & Has(reply->GetError(), "overloaded_error") & Has(reply->GetError(), "Overloaded"));
+    Check("and holds no text of its own", Same(reply->GetText(), ""));
 
-    junk := StreamAssembler->New();
-    Check("an event with Nil data is ignored", junk->Apply("content_block_delta", Nil) = Nil);
-    Check("an event with non-JSON data is ignored", junk->Apply("content_block_delta", "not json") = Nil);
-    Check("a Nil event name is ignored", junk->Apply(Nil, "{}") = Nil);
+    Refuses(["content_block_delta", "not json"], "not JSON", "an event that is not JSON");
+    Check("a page in place of a stream is not a reply", <>Model()->ParseStream("<html><body>Bad gateway</body></html>\n")->GetReply()->IsOk());
+    Check("nor is an error document", Has(Model()->ParseStream("{\"error\":{\"message\":\"nope\"}}\n")->GetReply()->GetError(), "error"));
   }
 
   function : TestStreamReplay() ~ Nil {
     "-- streamed blocks replay as they arrived"->PrintLine();
-    assembler := StreamAssembler->New();
-    Feed(assembler, "message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_r\",\"model\":\"m\",\"usage\":{\"input_tokens\":4,\"output_tokens\":1}}}", Nil, "message_start");
-    Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"EmwKAhgB\"}}", Nil, "a redacted_thinking block starts");
-    Feed(assembler, "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", Nil, "and stops");
-    Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", Nil, "an empty text block starts");
-    Feed(assembler, "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":1}", Nil, "and gets no text");
-    Feed(assembler, "content_block_start", "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", Nil, "a text block starts");
-    Feed(assembler, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}", "Hi", "it gets text");
-    Feed(assembler, "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":2}", Nil, "and stops");
-    Feed(assembler, "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}", Nil, "message_delta");
-    Feed(assembler, "message_stop", "{\"type\":\"message_stop\"}", Nil, "message_stop");
-    reply := assembler->GetReply();
-    Check("the reply builds", reply <> Nil);
-    if(reply = Nil) {
+    reply := Replay(["message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_r\",\"model\":\"m\",\"usage\":{\"input_tokens\":4,\"output_tokens\":1}}}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"EmwKAhgB\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":1}",
+      "content_block_start", "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+      "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}",
+      "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":2}",
+      "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}",
+      "message_stop", "{\"type\":\"message_stop\"}"]);
+    Check("the reply builds", reply->IsOk());
+    if(<>reply->IsOk()) {
       return;
     };
-    content := reply->GetContent();
+    content := reply->GetRaw()->Get("content");
     Check("the empty text block is dropped, the other two are kept", content->Size() = 2);
-    Check("the redacted_thinking block keeps its type", Same(content->Get(0)->Get("type")->GetString(), "redacted_thinking"));
-    Check("and its data, which the API needs on replay", content->Get(0)->Has("data") & Same(content->Get(0)->Get("data")->GetString(), "EmwKAhgB"));
+    Check("the redacted_thinking block keeps its type and data", Same(content->Get(0)->Get("type")->GetString(), "redacted_thinking") & Same(content->Get(0)->Get("data")->GetString(), "EmwKAhgB"));
     Check("the answer text is Hi", Same(reply->GetText(), "Hi"));
 
-    "-- a cut-off tool input fails the stream"->PrintLine();
-    EndPoint->SetLastError(Nil);
-    cut := StreamAssembler->New();
-    Feed(cut, "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_x\",\"name\":\"t\",\"input\":{}}}", Nil, "a tool block starts");
-    Feed(cut, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\": \\\"Ro\"}}", Nil, "half of its input arrives");
-    Feed(cut, "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}", Nil, "and the block stops");
-    Check("the stream is marked failed", cut->IsFailed());
-    err := EndPoint->GetLastError();
-    Check("the error says the input was cut off", err <> Nil & err->Find("cut off") > -1);
-
-    "-- a streamed error keeps its type"->PrintLine();
-    EndPoint->SetLastError(Nil);
-    typed := StreamAssembler->New();
-    Feed(typed, "error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", Nil, "an error event");
-    err := EndPoint->GetLastError();
-    Check("the message carries the error type", err <> Nil & err->Find("overloaded_error") > -1 & err->Find("Overloaded") > -1);
-  }
-
-  function : TestThinkingRequest() ~ Nil {
-    "-- extended thinking in the request"->PrintLine();
-    chat := Chat->New("claude-opus-4-6", "k");
-    chat->SetMaxTokens(3000)->SetTemperature(0.5)->SetThinking(2000);
-    chat->AddMessage("user", "hi");
-    request := chat->BuildRequest(Nil, false);
-    Check("thinking is enabled with its budget", request->Has("thinking") & Same(request->Get("thinking")->Get("type")->GetString(), "enabled") & request->Get("thinking")->Get("budget_tokens")->GetInt() = 2000);
-    Check("temperature is not sent beside thinking", <>request->Has("temperature"));
-    chat->SetThinking(0);
-    request := chat->BuildRequest(Nil, false);
-    Check("thinking off sends no thinking field", <>request->Has("thinking"));
-    Check("and the temperature comes back", request->Has("temperature"));
-  }
-
-  function : TestHistoryRules() ~ Nil {
-    "-- what joins the history"->PrintLine();
-    chat := Chat->New("m", "k");
-    chat->AddMessage("user", "q");
-    refused := StreamAssembler->New();
-    Feed(refused, "message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"a\",\"model\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}", Nil, "message_start");
-    Feed(refused, "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"},\"usage\":{\"output_tokens\":1}}", Nil, "a refusal");
-    Feed(refused, "message_stop", "{\"type\":\"message_stop\"}", Nil, "stop");
-    reply := chat->FinishStream(refused);
-    Check("a refused reply is returned", reply <> Nil & Same(reply->GetStopReason(), "refusal"));
-    Check("and not kept in the history", chat->GetMessages()->Size() = 1);
-
-    chat := Chat->New("m", "k");
-    chat->AddMessage("user", "q");
-    empty := StreamAssembler->New();
-    Feed(empty, "message_start", "{\"type\":\"message_start\",\"message\":{\"id\":\"b\",\"model\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}", Nil, "message_start");
-    Feed(empty, "message_delta", "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}", Nil, "an empty turn");
-    Feed(empty, "message_stop", "{\"type\":\"message_stop\"}", Nil, "stop");
-    reply := chat->FinishStream(empty);
-    Check("an empty reply is returned", reply <> Nil);
-    Check("and not kept, since the API rejects an empty turn on replay", chat->GetMessages()->Size() = 1);
+    block := "{\"type\":\"tool_use\",\"id\":\"toolu_x\",\"name\":\"t\",\"input\":{}}";
+    half := "{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\": \\\"Ro\"}";
+    reply := Message(block, [half], "tool_use");
+    Check("a cut-off tool input fails the stream", <>reply->IsOk() & Has(reply->GetError(), "cut off"));
+    reply := Message(block, [half], "max_tokens");
+    Check("cut by the output limit, the reply stands without the call", reply->IsOk() & <>reply->HasToolCalls() & Same(reply->GetStopReason(), "length"));
   }
 }

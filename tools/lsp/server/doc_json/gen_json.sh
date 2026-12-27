@@ -108,7 +108,6 @@ rm -f *.obe
 	$LIB_SRC/openai.obs \
 	$LIB_SRC/gemini.obs \
 	$LIB_SRC/ollama.obs \
-	$LIB_SRC/anthropic.obs \
 	$LIB_SRC/llm_util.obs \
 	$LIB_SRC/ai_api.obs \
 	$LIB_SRC/agent.obs \

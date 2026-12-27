@@ -10,8 +10,8 @@ has chosen a provider:
 
   ollama     a local Ollama server (http://localhost:11434 unless 'ollamaHost' says
              otherwise: a remote host receives the code too)
-  anthropic  Anthropic's API, through API.Anthropic; needs ANTHROPIC_API_KEY or
-             anthropic_api_key.dat, as the library already reads it
+  anthropic  Anthropic's API, through API.AI's AnthropicModel; needs
+             ANTHROPIC_API_KEY or anthropic_api_key.dat, as the model reads them
   openai     OpenAI's API, through API.OpenAI; needs openai_api_key.dat
   gemini     Google's API, through API.Google.Gemini; needs the Gemini key file
 
@@ -272,9 +272,13 @@ bundle LSP {
 				}
 
 				label "anthropic" {
-					chat := API.Anthropic.Chat->New(model, Nil);
-					chat->SetMaxTokens(128)->SetTemperature(0.2);
-					return chat->Send(prompt);
+					request := API.AI.AiRequest->New(prompt);
+					request->GetOptions()->SetMaxTokens(128)->SetTemperature(0.2);
+					reply := API.AI.AnthropicModel->New(model, Nil)->Generate(request);
+					if(<>reply->IsOk()) {
+						return Nil;
+					};
+					return reply->GetText();
 				}
 
 				label "openai" {

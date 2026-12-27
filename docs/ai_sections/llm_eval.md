@@ -117,7 +117,7 @@ obr verify_references.obe tools/llm_eval/tasks
 **Compile and run (Anthropic):**
 
 ```
-obc -src tools/llm_eval/llm_eval.obs,tools/llm_eval/eval.obs,tools/llm_eval/adapter_anthropic.obs -lib ml,csv,json,gen_collect,net,cipher,misc,anthropic -dest eval_anthropic.obe
+obc -src tools/llm_eval/llm_eval.obs,tools/llm_eval/eval.obs,tools/llm_eval/adapter_anthropic.obs -lib ml,csv,json,gen_collect,net,cipher,misc,ai_api,llm_util,regex -dest eval_anthropic.obe
 export ANTHROPIC_API_KEY=...        # or create anthropic_api_key.dat
 obr eval_anthropic.obe --tasks tools/llm_eval/tasks --model claude-sonnet-5-5 --n 5 --k 1,5 --out claude
 ```
@@ -126,7 +126,7 @@ The other providers differ in the adapter file, the `-lib` list and the key:
 
 | Provider | Adapter | Add to `-lib` | Key |
 |----------|---------|---------------|-----|
-| Anthropic | `adapter_anthropic.obs` | `net,cipher,misc,anthropic` | `ANTHROPIC_API_KEY` or `anthropic_api_key.dat` |
+| Anthropic | `adapter_anthropic.obs` | `net,cipher,misc,ai_api,llm_util,regex` | `ANTHROPIC_API_KEY` or `anthropic_api_key.dat` |
 | OpenAI | `adapter_openai.obs` | `net,net_server,cipher,misc,openai` | `OPENAI_API_KEY` or `openai_api_key.dat` |
 | Gemini | `adapter_gemini.obs` | `net,net_server,cipher,misc,gemini` | `GEMINI_API_KEY` or `gemini_api_key.dat` |
 | Ollama | `adapter_ollama.obs` | `net,cipher,misc,ollama` | none (a local server) |

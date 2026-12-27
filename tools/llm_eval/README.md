@@ -41,7 +41,7 @@ Pick an adapter and compile it in:
 
 | Model | Adapter and extra libraries | Needs |
 |---|---|---|
-| Claude | `adapter_anthropic.obs`, `net,cipher,misc,anthropic` | `ANTHROPIC_API_KEY` |
+| Claude | `adapter_anthropic.obs`, `net,cipher,misc,ai_api,llm_util,regex` | `ANTHROPIC_API_KEY` |
 | OpenAI | `adapter_openai.obs`, `net,net_server,cipher,misc,openai` | `OPENAI_API_KEY` |
 | Gemini | `adapter_gemini.obs`, `net,net_server,cipher,misc,gemini` | `GEMINI_API_KEY` |
 | Ollama | `adapter_ollama.obs`, `net,cipher,misc,ollama` | a local server |

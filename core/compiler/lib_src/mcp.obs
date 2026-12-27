@@ -4704,15 +4704,15 @@ bundle API.MCP {
 	}
 
 	#~
-	Turns the tools of a connected server into the tool definitions the Anthropic, OpenAI and Gemini clients take, and runs the calls those models make through the server
+	Turns the tools of a connected server into the tool definitions the OpenAI and Gemini clients take, and runs the calls a model makes through the server. For the models of API.AI, an agent takes the server's tools with API.Agent.McpAgentTools
 	```
 	client := McpClient->Http("http://127.0.0.1:8080/mcp");
 	client->Initialize("agent", "1.0");
 	bridge := McpToolBridge->New(client);
 
-	# Anthropic: API.Anthropic.Tool->New(name, description, schema) for each
+	# API.AI: one AiToolSpec for each
 	each(tool in bridge->GetTools()) {
-	  anthropic_tool := API.Anthropic.Tool->New(tool->GetName(), tool->GetDescription(), tool->GetInputSchema());
+	  chat->AddTool(API.AI.AiToolSpec->New(tool->GetName(), tool->GetDescription(), tool->GetInputSchema()));
 	};
 
 	# Gemini and OpenAI: the same map their GenerateContent and Chat calls take
@@ -4742,24 +4742,6 @@ bundle API.MCP {
 		~#
 		method : public : GetTools() ~ Vector<McpTool> {
 			return @tools;
-		}
-
-		#~
-		Gets the tool definitions as the JSON array the Anthropic Messages API takes ({"name","description","input_schema"})
-		@return JSON array
-		~#
-		method : public : ToAnthropicJson() ~ JsonElement {
-			list := JsonElement->New(JsonElement->JsonType->ARRAY);
-			each(tool in @tools) {
-				item := JsonElement->New(JsonElement->JsonType->OBJECT);
-				item->Insert("name", tool->GetName());
-				if(tool->GetDescription() <> Nil) {
-					item->Insert("description", tool->GetDescription());
-				};
-				item->Insert("input_schema", tool->GetInputSchema());
-				list->Add(item);
-			};
-			return list;
 		}
 
 		#~

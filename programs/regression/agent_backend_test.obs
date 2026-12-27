@@ -465,8 +465,14 @@ class AgentBackendTest {
     Reasons(anthropic, body, "stop_reason", "- tool_use end_turn stop_sequence", "1|tool_calls");
     Reasons(anthropic, body, "stop_reason", "pause_turn", "refused");
     paused := "{\"content\":[{\"type\":\"text\",\"text\":\"Let me look.\"}],\"stop_reason\":\"pause_turn\"}";
-    Check("anthropic: a paused turn with no call is not a finished answer", anthropic->ParseBody(paused)->IsOk() = false
-      & anthropic->ParseBody(paused)->GetError()->Find("paused") > -1);
+    # the reply is one to send back for the model to go on; an agent's run does not take it for its answer
+    reply := anthropic->ParseBody(paused);
+    Check("anthropic: a paused turn with no call is a reply that stopped for another reason", reply->IsOk()
+      & Same(reply->GetStopReason(), "other") & Same(reply->GetRawStopReason(), "pause_turn"));
+    script := Vector->New()<AiReply>;
+    script->AddBack(reply);
+    result := Agent->New(ScriptedModel->New(script), ToolRegistry->New())->Run("look");
+    Check("and an agent does not take it for a finished answer", Same(result->GetStopReason(), "error") & result->GetError() <> Nil & result->GetError()->Find("paused") > -1);
     Reasons(anthropic, body, "stop_reason", "refusal", "0|filtered");
     Reasons(anthropic, body, "stop_reason", "max_tokens model_context_window_exceeded", "0|length");
     Reasons(anthropic, body, "stop_reason", "something_new", "refused");
@@ -618,7 +624,8 @@ class AgentBackendTest {
 
     "-- a negative token count is unknown, and does not lower what is charged"->PrintLine();
     reply := anthropic->ParseBody("{\"content\":[{\"type\":\"text\",\"text\":\"a\"}],\"usage\":{\"input_tokens\":-500,\"output_tokens\":-7}}");
-    Check("Anthropic", Counts(reply, 0, 0));
+    # Anthropic's adapter has its library's stricter reading: such a reply is not one
+    Check("Anthropic refuses it", <>reply->IsOk() & reply->GetError()->Find("token count") > -1);
     reply := openai->ParseBody("{\"choices\":[{\"message\":{\"content\":\"a\"}}],\"usage\":{\"prompt_tokens\":-500,\"completion_tokens\":-7}}");
     Check("OpenAI", Counts(reply, 0, 0));
     reply := gemini->ParseBody("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"}]}}],\"usageMetadata\":{\"promptTokenCount\":-500,\"candidatesTokenCount\":-7}}");

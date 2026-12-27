@@ -40,7 +40,7 @@ from the variable above and skips without it. `ollama_live` also reads `OLLAMA_M
 | 8 | Gemini | `EmbedContent` | a vector comes back |
 | 9 | Ollama | Chat and generate streaming | text arrives in pieces and ends cleanly |
 | 10 | Ollama | A tool loop | the call id is accepted and a final reply follows |
-| 11 | Anthropic | `Stream` with a tool | unchanged since v2026.12.0 except the key rule and error text |
+| 11 | Anthropic | `AnthropicModel` (library `ai_api`): a streamed chat with a tool | the call is received, answered, and a final reply follows; the adapter replaces the `anthropic` library |
 
 ## Should pass (new features, lower risk to existing users)
 

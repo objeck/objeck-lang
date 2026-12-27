@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,anthropic,gemini,ollama,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,ollama,agent,ai_api,llm_util,regex,net,net_server,json,cipher,misc
 # TIMEOUT: 300
 #~
 One table of hostile server replies (an error after a success, a repeated JSON member, a reply that echoes
@@ -17,7 +17,7 @@ use API.Agent, API.AI;
 use Data.JSON;
 use Collection, System.IO.Net, System.IO.Filesystem;
 # for the classes the generic results hold
-use API.Google.Gemini, API.OpenAI.Chat, API.Anthropic;
+use API.Google.Gemini, API.OpenAI.Chat;
 
 # one row of the table: what the server sends
 class Case {
@@ -374,8 +374,6 @@ class AiBadServerTest {
 		# every client is pointed at loopback before any call is made
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetCertificate(@cert);
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 		API.Ollama.EndPoint->SetHost("https://localhost:{$port}");
@@ -450,7 +448,7 @@ class AiBadServerTest {
 			else if(text = Nil | <>text->Equals("Hello")) {
 				wrong := "accepted the reply and lost its text";
 			}
-			else if(next->IsCount() & IsAgent(surface) & outcome->GetTokens() <> 0) {
+			else if(next->IsCount() & IsAdapter(surface) & outcome->GetTokens() <> 0) {
 				tokens := outcome->GetTokens();
 				wrong := "a count it cannot read came out as {$tokens}, not 0";
 			}
@@ -468,7 +466,7 @@ class AiBadServerTest {
 			};
 		}
 		# a backend may hand on a call with no arguments, which the agent loop then refuses to run
-		else if(next->IsArguments() & IsAgent(surface) & outcome->IsOk()) {
+		else if(next->IsArguments() & IsAdapter(surface) & outcome->IsOk()) {
 			arguments := outcome->GetArguments();
 			count := outcome->GetCount();
 			if(arguments <> Nil) {
@@ -521,13 +519,20 @@ class AiBadServerTest {
 			return true;
 		};
 
-		# AiReply's counts are "0 when unknown": a backend reads a count it cannot use as unknown
-		if(next->IsCount() & IsAgent(surface)) {
+		# AiReply's counts are "0 when unknown": a backend reads a count it cannot use as unknown. Anthropic's adapter
+		# has its library's stricter reading and refuses the reply
+		if(next->IsCount() & IsAdapter(surface) & DialectOf(surface) <> Dialect->ANTHROPIC->As(Int)) {
 			return true;
 		};
 
 		# Google writes a 64-bit count as a string, and its library takes a string of digits
 		return next->IsDigits() & surface = Surface->GEMINI->As(Int);
+	}
+
+	# read by an AiModel adapter, asked for one reply: those of the agent backends, and Anthropic's library,
+	# which is its adapter
+	function : IsAdapter(surface : Int) ~ Bool {
+		return IsAgent(surface) | surface = Surface->ANTHROPIC->As(Int);
 	}
 
 	function : IsAgent(surface : Int) ~ Bool {
@@ -576,7 +581,6 @@ class AiBadServerTest {
 	function : Call(surface : Int, key : String) ~ Outcome {
 		# a reason left by an earlier call never counts for this one
 		API.OpenAI.EndPoint->SetLastError(Nil);
-		API.Anthropic.EndPoint->SetLastError(Nil);
 		API.Google.Gemini.EndPoint->SetLastError(Nil);
 		API.Ollama.EndPoint->SetLastError(Nil);
 		API.Ollama.EndPoint->SetApiKey(key);
@@ -669,20 +673,34 @@ class AiBadServerTest {
 		return Outcome->New(true, text, Nil)->Calls(calls);
 	}
 
+	function : Claude(key : String) ~ AiModel {
+		endpoint := AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		return AnthropicModel->New("claude-test", key)->SetEndpoint(endpoint);
+	}
+
+	# the adapter through a conversation; the AnthropicModel surface below asks it for one reply
 	function : Anthropic(key : String) ~ Outcome {
-		# Send and then GetLastReply: SendReply's signature names Tool, a name three of these libraries have
-		chat := API.Anthropic.Chat->New("claude-test", key);
-		text := chat->Send("hi");
-		if(text = Nil) {
-			return Outcome->New(false, Nil, API.Anthropic.EndPoint->GetLastError());
+		return FromReply(AiChat->New(Claude(key))->Send("hi"));
+	}
+
+	function : FromReply(reply : AiReply) ~ Outcome {
+		if(<>reply->IsOk()) {
+			return Outcome->New(false, Nil, reply->GetError());
 		};
-		reply : API.Anthropic.Reply := chat->GetLastReply();
 		calls := "";
-		made := reply->GetToolUses();
+		made := reply->GetToolCalls();
 		each(i : made) {
-			calls += CallText(made->Get(i)->GetName(), made->Get(i)->GetInput()->ToString());
+			given := made->Get(i)->GetArguments();
+			calls += CallText(made->Get(i)->GetName(), given <> Nil ? given->ToString() : "(none)");
 		};
-		return Outcome->New(true, text, Nil)->Calls(calls);
+		arguments : String;
+		if(made->Size() > 0) {
+			given := made->Get(0)->GetArguments();
+			if(given <> Nil) {
+				arguments := given->ToString();
+			};
+		};
+		return Outcome->New(true, reply->GetText(), Nil)->Agent(reply->GetOutputTokens(), arguments)->Calls(calls)->Loop(false, made->Size());
 	}
 
 	function : GeminiContent() ~ API.Google.Gemini.Content {
@@ -813,16 +831,11 @@ class AiBadServerTest {
 	}
 
 	function : AnthropicStream(key : String) ~ Outcome {
-		stream := API.Anthropic.Chat->New("claude-test", key)->Stream("hi", Nil);
-		if(stream = Nil) {
-			return Outcome->New(false, Nil, API.Anthropic.EndPoint->GetLastError());
+		stream := Claude(key)->Stream("hi");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-
-		reply := stream->GetReply();
-		if(reply = Nil) {
-			return Outcome->New(false, Nil, API.Anthropic.EndPoint->GetLastError());
-		};
-		return Outcome->New(true, reply->GetText(), Nil);
+		return FromReply(stream->GetReply());
 	}
 
 	function : GeminiStream(key : String) ~ Outcome {

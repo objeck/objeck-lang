@@ -1,7 +1,7 @@
-# Live check of the Anthropic library. It calls the real service and costs money.
+# Live check of AnthropicModel (library ai_api). It calls the real service and costs money.
 # The number is that of docs/testing/AI_LIVE_TESTS.md. The key comes from
 # ANTHROPIC_API_KEY.
-use API.Anthropic;
+use API.AI;
 use Data.JSON;
 use Collection;
 
@@ -14,41 +14,35 @@ class AnthropicLive {
 		};
 
 		schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
-		tools := Vector->New()<Tool>;
-		tools->AddBack(Tool->New("get_weather", "Get the weather", schema));
+		chat := AiChat->New(AnthropicModel->New("claude-haiku-5-5", key)->SetMaxTokens(1024));
+		chat->AddTool(AiToolSpec->New("get_weather", "Get the weather", schema));
 
-		chat := Chat->New("claude-haiku-5-5", key);
-		chat->SetMaxTokens(1024);
-		stream := chat->Stream("What is the weather in Paris? Use the get_weather tool.", tools);
-		if(stream = Nil) {
-			Fail("no stream");
-		};
+		stream := chat->Stream("What is the weather in Paris? Use the get_weather tool.");
 		while(stream->HasNext()) {
 			stream->Next();
 		};
 		reply := stream->GetReply();
-		if(reply = Nil) {
-			Fail("no reply from the stream");
+		if(<>reply->IsOk()) {
+			Fail("the stream failed", reply->GetError());
 		};
-		if(<>reply->HasToolUses()) {
-			Fail("the stream asked for no tool");
+		if(<>reply->HasToolCalls()) {
+			Fail("the stream asked for no tool", Nil);
 		};
-		call := reply->GetToolUses()->Get(0);
-		chat->AddToolResult(call->GetId(), "18 degrees and sunny");
-		final := chat->SendReply(Nil, tools);
-		if(final = Nil) {
-			Fail("the tool result was refused");
+		call := reply->GetToolCalls()->Get(0);
+		chat->AddToolResult(call->GetId(), call->GetName(), "18 degrees and sunny", false);
+		final := chat->Send();
+		if(<>final->IsOk()) {
+			Fail("the tool result was refused", final->GetError());
 		};
 		text := final->GetText();
 		if(text = Nil | text->Find("18") = -1) {
-			Fail("final reply: {$text}");
+			Fail("final reply: {$text}", Nil);
 		};
 		"PASS 11 Anthropic Stream with a tool"->PrintLine();
 	}
 
-	function : Fail(detail : String) ~ Nil {
-		error := EndPoint->GetLastError();
-		line := "FAIL 11 Anthropic Stream with a tool: {$detail} | last error: {$error}";
+	function : Fail(detail : String, error : String) ~ Nil {
+		line := "FAIL 11 Anthropic Stream with a tool: {$detail} | error: {$error}";
 		# a provider may echo the key it was sent, in the reply or in the error
 		key := System.Runtime->GetEnvironmentVariable("ANTHROPIC_API_KEY");
 		if(key <> Nil & <>key->IsEmpty()) {

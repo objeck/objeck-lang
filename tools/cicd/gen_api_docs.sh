@@ -111,7 +111,6 @@ set -o pipefail
   "$SRC/openai.obs" \
   "$SRC/gemini.obs" \
   "$SRC/ollama.obs" \
-  "$SRC/anthropic.obs" \
   "$SRC/llm_util.obs" \
   "$SRC/ai_api.obs" \
   "$SRC/agent.obs" \

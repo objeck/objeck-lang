@@ -4019,6 +4019,10 @@ result->GetText()->PrintLine();
 								}
 								else if(reply->GetStopReason() <> Nil & reply->GetStopReason()->Equals("filtered")) {
 									result->Finish(reply->GetText(), "error", "the reply was blocked by the provider's content filter");
+								}
+								# a turn a provider paused in the middle of its own tools is not an answer
+								else if(reply->GetRawStopReason() <> Nil & reply->GetRawStopReason()->Equals("pause_turn")) {
+									result->Finish(reply->GetText(), "error", "the model paused its turn before finishing");
 								};
 								running := false;
 							};

@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,anthropic,mcp,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,ollama,mcp,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 120
 #~
 What the AI libraries and the MCP client keep, print or return of a failure holds neither the key that was in use
@@ -80,13 +80,12 @@ class MaskingProvidersTest {
 		Check("OpenAI: an error that is a document quoting the key", err <> Nil & err->Find(key) < 0);
 	}
 
+	# API.AI keeps its error on the reply, so the text comes as a server's error body
 	function : Anthropic() ~ Nil {
 		"-- Anthropic"->PrintLine();
-		key := "abcdefghijkl";
-		API.Anthropic.EndPoint->SetApiKey(key);
-		API.Anthropic.EndPoint->SetLastError(Message());
-		Masked("Anthropic", API.Anthropic.EndPoint->GetLastError());
-		Read("Anthropic", API.Anthropic.EndPoint->Struck(Document(key), key), key);
+		body := "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"{$Message()}\"}}";
+		reply := API.AI.AnthropicModel->New("m", "abcdefghijkl")->ParseBody(body);
+		Masked("Anthropic", reply->GetError());
 	}
 
 	function : Gemini() ~ Nil {

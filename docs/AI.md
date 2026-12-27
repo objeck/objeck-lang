@@ -89,7 +89,7 @@ token := EndPoint->GetApiKey();
 ```
 
 ### Anthropic
-Set the `ANTHROPIC_API_KEY` environment variable, or create `anthropic_api_key.dat` in your working directory, or call `EndPoint->SetApiKey(key)`. `Chat->New(model, Nil)` reads the key with `EndPoint->GetApiKey()`; pass a key as the second argument to override it for one chat.
+Set the `ANTHROPIC_API_KEY` environment variable, or create `anthropic_api_key.dat` in your working directory: `AnthropicModel->New(model, Nil)` reads them, for Anthropic's own address only. Pass a key as the second argument to override them, or set one on an `AiEndpoint` for another address.
 
 ### Gemini
 Create `gemini_api_key.dat` in your working directory. Use the static helper:
@@ -468,81 +468,85 @@ Booleans and nulls (for example `done`) are protocol state that the strict membe
 
 ## Anthropic (Claude)
 
-`API.Anthropic` is a client for the Anthropic Messages API: chat with a system prompt, tool use, streaming over server-sent events, structured output, and extended-thinking blocks. Compile with `-lib anthropic`. A failed call returns `Nil`, and `EndPoint->GetLastError()` says why, as in the other clients. Requests go over HTTPS; `EndPoint->SetBaseUrl` points the client at a gateway and `EndPoint->SetCertificate` pins its certificate.
+Claude is `AnthropicModel` in `API.AI` (library `ai_api`, compile with `-lib @ai_api`). It takes the same requests and gives the same replies as the other models, described in [Requests and replies](#requests-and-replies-apiai). What is Claude's own (streaming as the text is written, thinking, hosted tools, cache counts, the API version and how to move from the `anthropic` library, which is gone) is on the [library page](libraries/ai_api.md#claude).
 
 ### Chat and system prompts
 
-A `Chat` keeps the message history. `SetSystem`, `SetMaxTokens` (default 4096) and `SetTemperature` return the chat, so they chain.
-
 ```ruby
-use API.Anthropic;
+use API.AI;
 
-chat := Chat->New("claude-sonnet-5-5", Nil);
+chat := AiChat->New(AnthropicModel->New("claude-sonnet-5-5", Nil));
 chat->SetSystem("Answer in one sentence.");
-chat->Send("Why is the sky blue?")->PrintLine();
-chat->Send("And at sunset?")->PrintLine();
+chat->Send("Why is the sky blue?")->GetText()->PrintLine();
+chat->Send("And at sunset?")->GetText()->PrintLine();
 ```
 
-`SendReply(message, tools)` returns the whole `Reply`: `GetText()`, `GetThinking()`, `GetStopReason()`, `GetInputTokens()`, `GetOutputTokens()`, and the tool calls. Pass `Nil` as the message to send the history as it stands.
-
-`SetThinking(budget_tokens)` turns thinking on in the form the model takes. The current models (the 5.x family, Opus 4.7 and 4.8) refuse a token budget (`"thinking":{"type":"enabled"}` answers HTTP 400) and think adaptively, so for them it sends `"thinking":{"type":"adaptive"}` and the budget is not used; Opus 4.5 and 4.6, Sonnet 4.5 and 4.6, Haiku 4.5, Mythos Preview and the earlier Claude 3.7 and 4 models get the budget (at least 1024 tokens and a `SetMaxTokens` above it); a model the library does not know gets the adaptive form (`Chat->TakesThinkingBudget(model)` says which). `SetAdaptiveThinking()` and `SetBudgetThinking(budget_tokens)` choose the form yourself. `SetEffort("low" | "medium" | "high" | "xhigh" | "max")` sends `"output_config":{"effort":...}`, with or without thinking, and is the way to steer how hard an adaptive model thinks; `SetThinkingDisplay("omitted")` (or `"summarized"`) sets which text thinking blocks hold (a model that omits its thinking text sends blocks with only a signature, and `GetThinking()` is empty). While thinking is on the temperature, top_p and top_k are not sent, and `SendJson` leaves thinking off for its one request, because the API rejects a forced tool with thinking.
-
-What joins the history, so a chat never wedges: a reply that fails is dropped together with the message that asked for it; a refusal (`stop_reason` `refusal`) and an empty reply are returned to you but not kept, as the API advises; an empty text block is removed from a turn before it is replayed; thinking blocks, including redacted ones, are replayed whole.
+A call that fails leaves the history as it was. `Send` returns an `AiReply`: `IsOk()`, `GetError()`, `GetText()`, `GetThinking()`, `GetStopReason()`, the token counts and the tool calls.
 
 ### Tool use
 
-Describe each tool with a name, a description and a JSON schema. When a reply has tool uses, run them, return each result with `AddToolResult(use_id, text)` and send again. Results for one reply share one user message, as the API requires. Mark a failed tool with `AddToolResult(id, text, true)`.
-
 ```ruby
-use API.Anthropic;
-use Collection;
-use Data.JSON;
+use API.AI, Collection, Data.JSON;
 
-schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}");
-tools := Vector->New()<Tool>;
-tools->AddBack(Tool->New("get_weather", "Get the weather for a city", schema));
+chat := AiChat->New(AnthropicModel->New("claude-sonnet-5-5", Nil));
+chat->AddTool(AiToolSpec->New("get_weather", "Get the weather for a city",
+  json {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}));
 
-chat := Chat->New("claude-sonnet-5-5", Nil);
-reply := chat->SendReply("What is the weather in Paris?", tools);
-while(reply <> Nil & reply->HasToolUses()) {
-  uses := reply->GetToolUses();
-  each(i : uses) {
-    call := uses->Get(i);
+reply := chat->Send("What is the weather in Paris?");
+while(reply->IsOk() & reply->HasToolCalls()) {
+  calls := reply->GetToolCalls();
+  each(i : calls) {
+    call := calls->Get(i);
     city := call->GetArgument("city");
-    chat->AddToolResult(call->GetId(), "18C and sunny in {$city}");
+    chat->AddToolResult(call->GetId(), call->GetName(), "18C and sunny in {$city}", false);
   };
-  reply := chat->SendReply(Nil, tools);
+  reply := chat->Send();
 };
 reply->GetText()->PrintLine();
 ```
 
-`Tool->New(func)` also takes the `FunctionType` the other clients use.
+The results of one reply's calls go back together in one message, as the API requires. A reply that was cut off, refused or paused hands you no call to run.
 
 ### Structured JSON output
 
-`SendJson(question, name, schema)` makes the model call a tool whose input schema is the one you give, and returns that input as JSON. It is one-shot: neither the question nor the answer joins the history.
+`SetSchema` asks Claude for JSON of a shape (the API wants `"additionalProperties": false` on every object), and `GetJson` reads it and checks it in your program.
 
 ```ruby
-schema := JsonParser->TextToElement("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"temp\":{\"type\":\"integer\"}},\"required\":[\"city\",\"temp\"]}");
-answer := chat->SendJson("Name a city where it is 18 degrees.", "answer", schema);
-answer->Get("city")->GetString()->PrintLine();
+use API.AI, Data.JSON;
+
+fields := json {"city": {"type": "string"}, "temp": {"type": "integer"}};
+schema := json {"type": "object", "properties": fields, "required": ["city", "temp"], "additionalProperties": false};
+request := AiRequest->New("Name a city where it is 18 degrees.");
+request->GetOptions()->SetSchema("answer", schema);
+
+reply := AnthropicModel->New("claude-sonnet-5-5", Nil)->Generate(request);
+answer := reply->GetJson();
+if(answer <> Nil) {
+  answer->Get("city")->GetString()->PrintLine();
+}
+else {
+  reply->GetJsonError()->PrintLine();
+};
 ```
 
 ### Streaming
 
-`Stream(message, tools)` returns a `ReplyStream`. Read it piece by piece; the exchange joins the history when the stream ends, whether or not you ask for the whole reply, and `GetReply()` can be called more than once. `Close()` before the end, an error event and a tool input that was cut off by `max_tokens` all drop the exchange from the history.
-
 ```ruby
-stream := chat->Stream("Write a haiku about rivers.", Nil);
-while(stream <> Nil & stream->HasNext()) {
+use API.AI;
+
+stream := AnthropicModel->New("claude-sonnet-5-5", Nil)->Stream("Write a haiku about rivers.");
+while(stream->HasNext()) {
   stream->Next()->Print();
 };
 reply := stream->GetReply();
+if(<>reply->IsOk()) {
+  reply->GetError()->ErrorLine();
+};
 ```
 
-Streaming works over HTTPS only. A refused request (a bad key, a rate limit) returns `Nil` with the status and what it usually means in `GetLastError()`; the body of a refused stream is not read, so the API's own message is not shown there.
+The pieces arrive as the server writes them. `GetReply()` gives the whole reply, the one `Generate` would have given.
 
-**Tested against a local mock, not the live service.** `anthropic_parse_test` replays recorded response bodies and event streams, and `anthropic_http_test` runs the client against a local HTTPS server that speaks the same message shapes, checking the `x-api-key` and `anthropic-version` headers, errors, a tool round trip, structured output and streaming. Neither calls api.anthropic.com. If a field or event the live API sends is not handled, the parse test is where to add a recorded case.
+**Tested against local servers, not the live service.** `anthropic_parse_test` reads recorded response bodies and event streams, `anthropic_http_test` runs the model against a local HTTPS server that speaks the same message shapes, and `ai_bad_server_test` and `ai_mutation_test` send it wrong, cut-off, out-of-order and oversized data. None calls api.anthropic.com. If a field or event the live API sends is not handled, the parse test is where to add a recorded case.
 
 ---
 
@@ -1234,10 +1238,11 @@ else {
 the results not yet sent; the system prompt stays. `GetConversation()->Clear()` empties the history alone, so
 a call that was waiting for its result still is, and the next `Send` fails.
 
-**What the provider models send.** The API is wider than the four provider models are so far.
-`AnthropicModel`, `GeminiModel` and `OllamaModel` send text, function tools, `max_tokens` and `temperature`;
-`OpenAIChatModel` sends those and `effort`. Anything else on a request (parts, hosted tools, other options,
-state, completion, streaming) fails the call with `UNSUPPORTED`, names what was asked and sends nothing.
+**What the provider models send.** The API is wider than some provider models are so far.
+`AnthropicModel` sends parts, items, function and hosted tools, the options Claude has, and streams
+([library page](libraries/ai_api.md#claude)). `GeminiModel` and `OllamaModel` send text, function tools,
+`max_tokens` and `temperature`; `OpenAIChatModel` sends those and `effort`. Anything a model does not send
+fails the call with `UNSUPPORTED`, names what was asked and sends nothing.
 `ScriptedModel` accepts all of it, so a program can be written and tested against the whole surface.
 
 **Embeddings.** `OpenAIEmbedder`, `GeminiEmbedder` and `OllamaEmbedder` follow the models' rules for keys,
@@ -1259,7 +1264,7 @@ tool the provider ran is a `hosted_call` part and is not one of them.
 
 `API.Agent` is a provider-neutral tool-use loop. You give a chat model Objeck functions as tools; the library sends the conversation, runs the tool calls the model asks for, sends the results back, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,ai_api,llm_util,regex,net,json,cipher,misc`.
 
-The library talks to the providers itself, so it does not need the `anthropic`, `openai`, `gemini` or `ollama` libraries. Its classes have distinctive names (`AgentTool`, `AiReply`, ...) because the compiler resolves another library's `Vector<Tool>` by its short name.
+The library talks to the providers itself, so it does not need the `openai`, `gemini` or `ollama` libraries. Its classes have distinctive names (`AgentTool`, `AiReply`, ...) because the compiler resolves another library's `Vector<Tool>` by its short name.
 
 A tool is a name, a description the model reads, a JSON Schema for its arguments and a handler: a function `(JsonElement) ~ String` wrapped in a `Func2Ref`, or an object that implements `AgentToolHandler`. `ScriptedModel` replays a list of replies, so a tool can be tried without a model:
 
@@ -1945,40 +1950,43 @@ A client reaches a server through a transport: `McpClient->Http(url)` (streamabl
 
 ### Giving a server's tools to Claude, OpenAI and Gemini
 
-`McpToolBridge->New(client)` lists a connected server's tools and converts them: `ToAnthropicJson()` and `ToOpenAiJson()` are the `tools` arrays those APIs take, `GetFunctions()` is the map `API.Google.Gemini.Model->GenerateContent` takes, and `Run(name, input)` runs the call a model asked for and returns the text to give back (`"error: ..."` for a tool that failed). With Claude:
+`McpToolBridge->New(client)` lists a connected server's tools and converts them: `GetTools()` gives each tool's name, description and input schema, which `AiToolSpec->New` takes as they are, `ToOpenAiJson()` is the `tools` array of the OpenAI API, `GetFunctions()` is the map `API.Google.Gemini.Model->GenerateContent` takes, and `Run(name, input)` runs the call a model asked for and returns the text to give back (`"error: ..."` for a tool that failed). With Claude:
 
 ```ruby
-use API.MCP, API.Anthropic, Collection, Data.JSON;
+use API.MCP, API.AI, Collection, Data.JSON;
 
-# compile with -lib anthropic,gen_collect,json,net,net_server,cipher,misc,mcp
+# compile with -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex
 class AskWithTools {
   function : Main(args : String[]) ~ Nil {
     client := McpClient->Http("http://127.0.0.1:8080/mcp");
     client->Initialize("agent", "1.0");
     bridge := McpToolBridge->New(client);
 
-    tools := Vector->New()<Tool>;
-    each(tool in bridge->GetTools()) {
-      tools->AddBack(Tool->New(tool->GetName(), tool->GetDescription(), tool->GetInputSchema()));
+    chat := AiChat->New(AnthropicModel->New("claude-sonnet-5-5", Nil));
+    tools := bridge->GetTools();
+    each(i : tools) {
+      tool := tools->Get(i);
+      chat->AddTool(AiToolSpec->New(tool->GetName(), tool->GetDescription(), tool->GetInputSchema()));
     };
 
-    chat := Chat->New("claude-sonnet-5-5", Nil);
-    reply := chat->SendReply("What is (2 + 3) * 4? Use the calculator.", tools);
-    while(reply <> Nil & reply->HasToolUses()) {
-      uses := reply->GetToolUses();
-      each(i : uses) {
-        call := uses->Get(i);
-        text := bridge->Run(call->GetName(), call->GetInput());
-        chat->AddToolResult(call->GetId(), text, text->StartsWith("error: "));
+    reply := chat->Send("What is (2 + 3) * 4? Use the calculator.");
+    while(reply->IsOk() & reply->HasToolCalls()) {
+      calls := reply->GetToolCalls();
+      each(i : calls) {
+        call := calls->Get(i);
+        text := bridge->Run(call->GetName(), call->GetArguments());
+        chat->AddToolResult(call->GetId(), call->GetName(), text, text->StartsWith("error: "));
       };
-      reply := chat->SendReply(Nil, tools);
+      reply := chat->Send();
     };
     reply->GetText()->PrintLine();
   }
 }
 ```
 
-The bridge is tested against a local server (`mcp_core_test`). On 2026-11-25 the Claude and OpenAI hand-offs were run live. A program connected to the demo server over HTTP, passed the bridge's tools to the model, the model called `calculate` with `17 + 25`, `bridge->Run` returned `42`, and the model answered `42` in two turns. Claude: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` through `Chat->SendReply` (the same 1,404 input and 55 output tokens each time); the MCP `inputSchema` went into `Tool->New` unchanged. OpenAI: `gpt-4.1-mini`, `gpt-5.4-mini` and `gpt-5.5` through `Completion->CompleteWithTools`, `Choice->GetToolCalls`, `Choice->GetMessageJson` and `Completion->ToolResultMessage`. Two OpenAI models could not take part: `gpt-5.3-codex` is served only by the Responses API, and `gpt-5.6-sol` rejects function tools on Chat Completions unless `reasoning_effort` is `none`; this library has no Responses API client. The Gemini hand-off was not run live.
+An agent does this loop itself: `McpAgentTools` (library `mcp_agent`) makes agent tools of a server's.
+
+The bridge is tested against a local server (`mcp_core_test`). On 2026-11-25 the Claude and OpenAI hand-offs were run live. A program connected to the demo server over HTTP, passed the bridge's tools to the model, the model called `calculate` with `17 + 25`, `bridge->Run` returned `42`, and the model answered `42` in two turns. Claude: `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` through the `anthropic` library of that time (the same 1,404 input and 55 output tokens each time); the MCP `inputSchema` went to the API unchanged. `AnthropicModel` has not been run live. OpenAI: `gpt-4.1-mini`, `gpt-5.4-mini` and `gpt-5.5` through `Completion->CompleteWithTools`, `Choice->GetToolCalls`, `Choice->GetMessageJson` and `Completion->ToolResultMessage`. Two OpenAI models could not take part: `gpt-5.3-codex` is served only by the Responses API, and `gpt-5.6-sol` rejects function tools on Chat Completions unless `reasoning_effort` is `none`; this library has no Responses API client. The Gemini hand-off was not run live.
 
 ### Limits
 
@@ -2602,7 +2610,7 @@ undefined_variable: 1 (Undefined variable: '_')
 **Against a real model.** `tools/llm_eval/eval.obs` is the ready-to-run program; add one adapter file and the provider's libraries. The key is read by the provider's client (an environment variable or a `*_api_key.dat` file), never taken from the command line, never printed and never stored in the results.
 
 ```
-obc -src tools/llm_eval/llm_eval.obs,tools/llm_eval/eval.obs,tools/llm_eval/adapter_anthropic.obs -lib ml,csv,json,gen_collect,net,cipher,misc,anthropic -dest eval_anthropic.obe
+obc -src tools/llm_eval/llm_eval.obs,tools/llm_eval/eval.obs,tools/llm_eval/adapter_anthropic.obs -lib ml,csv,json,gen_collect,net,cipher,misc,ai_api,llm_util,regex -dest eval_anthropic.obe
 obr eval_anthropic.obe --tasks tools/llm_eval/tasks --model claude-sonnet-5-5 --n 5 --k 1,5 --out claude
 ```
 

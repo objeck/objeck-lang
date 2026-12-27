@@ -2,7 +2,7 @@
 
 `API.Agent` is a provider-neutral tool-use loop. You hand a chat model a set of Objeck functions as tools and get the final answer back: the library sends the conversation, runs the tool calls the model asks for, sends the results, and repeats until the model answers in plain text. The same program runs against Anthropic, OpenAI, Gemini or a local Ollama by changing one line, and against a scripted fake model with no key and no network. Compile with `-lib agent,ai_api,llm_util,regex,net,json,cipher,misc`.
 
-The library speaks to the providers directly over HTTPS (HTTP for a local Ollama), so it does not need the `anthropic`, `openai`, `gemini` or `ollama` libraries and can be linked next to any of them. Those clients each name their tool class `Tool`, and the compiler resolves another library's `Vector<Tool>` by its short name, so a library that linked two of them would break; every class here has a distinctive name (`AgentTool`, `AiToolCall`, `AgentStep`, ...) for the same reason.
+The library speaks to the providers directly over HTTPS (HTTP for a local Ollama), so it does not need the `openai`, `gemini` or `ollama` libraries and can be linked next to any of them. Those clients each name their tool class `Tool`, and the compiler resolves another library's `Vector<Tool>` by its short name, so a library that linked two of them would break; every class here has a distinctive name (`AgentTool`, `AiToolCall`, `AgentStep`, ...) for the same reason.
 
 ### The smallest agent
 

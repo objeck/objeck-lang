@@ -13,6 +13,9 @@
 				"AddToolResult": {
 					"descriptions": ["**Gives the result of one tool call of the last reply**\n\n```method : public : AddToolResult(call_id:String, tool_name:String, content:String, is_error:Bool) ~ Bool```\n\n\n\ncall_id: String\n\ntool_name: String\n\ncontent: String\n\nis_error: Bool\n\nreturn: Bool", "**Gives the result of one tool call with media**\n\n```method : public : AddToolResult(result:AiPart) ~ Bool```\n\n\n\nresult: AiPart\n\nreturn: Bool"]
 				},
+				"Clear": {
+					"descriptions": ["**Forgets the exchange: the history (the system prompt stays), the tool calls that still want a result and the results not yet sent. Use this to start over: GetConversation()->Clear() empties the history alone, and a call that was waiting for a result still is**\n\n```method : public : Clear() ~ AiChat```\n\n\n\nreturn: AiChat"]
+				},
 				"GetConversation": {
 					"descriptions": ["**Gets the history, the live object**\n\n```method : public : GetConversation() ~ AiConversation```\n\n\n\nreturn: AiConversation"]
 				},
@@ -38,10 +41,10 @@
 					"descriptions": ["**Sets the system prompt**\n\n```method : public : SetSystem(system:String) ~ AiChat```\n\n\n\nsystem: String\n\nreturn: AiChat"]
 				},
 				"Stream": {
-					"descriptions": ["**Sends a message and returns the reply a piece at a time. The exchange is kept as Send keeps it, when the stream is opened.**\n\n```method : public : Stream(prompt:String) ~ AiStream```\n\n\n\nprompt: String\n\nreturn: AiStream", "**Sends the results of the tools the last reply asked for, as Send() does, and returns the reply a piece at a time**\n\n```method : public : Stream() ~ AiStream```\n\n\n\nreturn: AiStream"]
+					"descriptions": ["**Sends a message and returns the reply a piece at a time. The exchange is kept as Send keeps it, once the reply is all here: see AiStream. The next call of this chat reads what is left first**\n\n```method : public : Stream(prompt:String) ~ AiStream```\n\n\n\nprompt: String\n\nreturn: AiStream", "**Sends the results of the tools the last reply asked for, as Send() does, and returns the reply a piece at a time**\n\n```method : public : Stream() ~ AiStream```\n\n\n\nreturn: AiStream"]
 				},
 				"StreamParts": {
-					"descriptions": ["**Sends a message of several parts and returns the reply a piece at a time. The exchange is kept as SendParts keeps it, when the stream is opened.**\n\n```method : public : StreamParts(parts:Vector&lt;AiPart&gt;) ~ AiStream```\n\n\n\nparts: Vector&lt;AiPart&gt;\n\nreturn: AiStream"]
+					"descriptions": ["**Sends a message of several parts and returns the reply a piece at a time, as Stream does**\n\n```method : public : StreamParts(parts:Vector&lt;AiPart&gt;) ~ AiStream```\n\n\n\nparts: Vector&lt;AiPart&gt;\n\nreturn: AiStream"]
 				}
 			}
 		},
@@ -372,7 +375,7 @@
 			}
 		},
 		"API.AI.AiLog": {
-			"description": "One log that records and replays. It holds each call of a model (the request, the reply, and what was asked with), and for an agent's run each tool result and each value the program asks it to keep. Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the program comes out the same, with no network, no key, no cost and no side effects. A call is written once, also when a model and the agent that runs on it share the log: the agent writes it. What an observer, a trace sink or another callback asks a model or an embedder itself while a run is on is not written; while the run replays, such a call on a model or an embedder that has this log fails with the kind CONFIG and nothing is sent. Give it a log of its own to record and replay it.\n\nBefore each recorded answer is used, the replay checks that the same thing is asked: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not, an agent's run ends with the stop reason \"replay_mismatch\", a direct call fails with the kind CONFIG, and GetMismatch() says where. The model's name and settings are compared too, as the model gives them (see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded; SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program that calls from several threads.\n\nEach model call is kept with the time, the address, the model asked for and the one that answered, the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the text of the request and of the answer as they went over the wire. No header value is written: a header that is no credential is named among the settings with a salted hash of its value, a credential's header not at all. An address is written without its secrets, and keys and key-shaped text are taken out of every string before it is recorded (see Redactor): each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the log keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the log can try candidates for a short or guessable key against them. A log also holds prompts, replies and tool results in full. Keep the file as private as those; Save() makes it readable by its owner alone.\n\nOnly what goes through the log repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the clock. A log serves one agent at a time, direct calls may come from several threads but not while an agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs share nothing. Save() writes the whole file, so what was not saved is lost in a crash: SetAutoSave(path, every) saves as the log grows.\n\nA saved log ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2, which an AgentTape of an earlier build wrote, loads and replays as it is.",
+			"description": "One log that records and replays. It holds each call of a model (the request, the reply, and what was asked with), and for an agent's run each tool result and each value the program asks it to keep. Give a new log to AiModel->SetLog for the calls a program makes itself, or to Agent->SetLog for whole runs: the log records. Save it, and later Load it (or call Rewind() on the one just recorded) and set it again: the calls are replayed. A replay asks no model, runs no tool handler and asks no approver; the recorded answers are handed back in order, so the program comes out the same, with no network, no key, no cost and no side effects. A call is written once, also when a model and the agent that runs on it share the log: the agent writes it. What an observer, a trace sink or another callback asks a model or an embedder itself while a run is on is not written; while the run replays, such a call on a model or an embedder that has this log fails with the kind CONFIG and nothing is sent. Give it a log of its own to record and replay it.\n\nBefore each recorded answer is used, the replay checks that the same thing is asked: the system prompt, the messages, the tools and their schemas, the tool's name and arguments. When it is not, an agent's run ends with the stop reason \"replay_mismatch\", a direct call fails with the kind CONFIG, and GetMismatch() says where. The model's name and settings are compared too, as the model gives them (see AiModel->GetSettings and SetCheckSettings). Calls are matched in the order they were recorded; SetUnordered(true) matches each direct call to the first unused one that asked the same, for a program that calls from several threads.\n\nEach model call is kept with the time, the address, the model asked for and the one that answered, the provider's ids, the HTTP status, the requests sent, how long it took, the kind of failure and the text of the request and of the answer as they went over the wire. No header value is written: a header that is no credential is named among the settings with a salted hash of its value, a credential's header not at all. An address is written without its secrets, and keys and key-shaped text are taken out of every string before it is recorded (see Redactor): each is replaced with a mark of its own, \"[REDACTED:\" and sixteen digits of a hash of the key and of a random salt the log keeps. So a request with another key, or with the text \"[REDACTED]\" where the key was, is another request and does not replay, and a secret added with Redactor->Add has to be added for the replay too. The marks are made of the keys: someone who has the log can try candidates for a short or guessable key against them. A log also holds prompts, replies and tool results in full. Keep the file as private as those; Save() makes it readable by its owner alone.\n\nA credential in a link is taken out too, registered or not: the user and password before the host and the value of a parameter named for one (code, sig, pwd, auth, or a name ending in key, token, secret and the like, such as api_key). A prompt that held one replays, and with another one is another prompt. A call whose reply held one can't be replayed, since the reply is not kept as it was; a replay says so. A value given to Keep() is written as it is, links included.\n\nOnly what goes through the log repeats. A clock, a random number or a file that your own code reads outside a tool goes through Keep(). A replay takes a cancel and a deadline from the log, not from the clock. A log serves one agent at a time, direct calls may come from several threads but not while an agent runs on the log (a model call made then, inside a tool for one, is not recorded), and two logs share nothing. Save() writes the whole file, so what was not saved is lost in a crash: SetAutoSave(path, every) saves as the log grows.\n\nA saved log ends with a line that counts its events and gives their checksum, and Load() and Parse() return Nil for one that is cut short, added to or changed, that gives a member twice, that is nested more than 64 deep, that holds more than MaxEvents() events, or whose file is larger than MaxBytes() or is a symbolic link. LoadProblem() and Problem() say which. The format is version 3; a tape of version 2, which an AgentTape of an earlier build wrote, loads and replays as it is.",
 			"functions": {
 				"GetMismatch": {
 					"descriptions": ["**Says where a replay stopped agreeing with the recording**\n\n```method : public : GetMismatch() ~ String```\n\n\n\nreturn: String"]
@@ -417,7 +420,7 @@
 					"descriptions": ["**Starts replaying from the first event**\n\n```method : public : Rewind() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"Save": {
-					"descriptions": ["**Writes the log to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. Save deletes nothing: when the finished file cannot take the place of the one named, it is left beside it, holding the log, and GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a log is not saved there, and there is no setting that saves it anyway**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
+					"descriptions": ["**Writes the log to a file, one JSON object per line. The text is written to a new file beside the one named, which only its owner can read (mode 0600; on Windows an access list for the owner and SYSTEM alone), and that file then takes the place of the one named in one step: a save that fails leaves the old file as it was. When another program has that file open and the system will not replace it (Windows), Save tries for about a second first. Save deletes nothing: when the finished file cannot take the place of the one named, it is left beside it, holding the log, and GetSaveError() names it. A path that is a symbolic link or a directory is refused, and so is a directory on a file system that cannot keep a file to its owner (FAT32, exFAT, a Windows drive under WSL without metadata, some network shares): a log is not saved there, and there is no setting that saves it anyway**\n\n```method : public : Save(path:String) ~ Bool```\n\n\n\npath: String\n\nreturn: Bool"]
 				},
 				"SetAutoSave": {
 					"descriptions": ["**Saves the log as it grows: Save(path) is called each time another 'every' events have been recorded. Each save writes the whole file, sealed, in place of the last one. Call Save yourself at the end for the events since. GetSaveError() says why a save failed.**\n\n```method : public : SetAutoSave(path:String, every:Int) ~ AiLog```\n\n\n\npath: String\n\nevery: Int\n\nreturn: AiLog"]
@@ -498,7 +501,7 @@
 			}
 		},
 		"API.AI.AiModel": {
-			"description": "One model, behind the one call every provider answers. A model turns the neutral request into its provider's, sends it and turns the answer back into an AiReply. Generate does what every model shares and calls Exchange, which each model writes. To put a model of your own behind it, derive from AiModel and write GetName, GetSettings and Exchange; to take options or parts too, name them to the constructor, as in Parent([\"temperature\", \"seed\"]).",
+			"description": "One model, behind the one call every provider answers. A model turns the neutral request into its provider's, sends it and turns the answer back into an AiReply. Generate does what every model shares and calls Exchange, which each model writes. To put a model of your own behind it, derive from AiModel and write GetName, GetSettings and Exchange; to take options or parts too, name them to the constructor, as in Parent([\"temperature\", \"seed\"]). A model that streams names \"stream\" and, for a request whose IsStreamed() is true, returns AiReply->Streaming from Exchange.",
 			"functions": {
 				"Exchange": {
 					"descriptions": ["**Makes one call: this is what a model writes, and Generate is what a program calls. It must not return Nil and it reports a failure with AiReply->Failed. request->GetOptions() holds the options in effect, the model's with the request's over them; there is nothing in them, or in the request, that Supports says no to.**\n\n```method : private : virutal : Exchange(request:AiRequest) ~ AiReply```\n\n\n\nrequest: AiRequest\n\nreturn: AiReply"]
@@ -543,7 +546,7 @@
 					"descriptions": ["**Sets how the model answers every call: see AiOptions. What a request sets itself is used in place of these, and these in place of what the model's own setters (SetMaxTokens, SetTemperature) say.**\n\n```method : public : SetOptions(options:AiOptions) ~ AiModel```\n\n\n\noptions: AiOptions\n\nreturn: AiModel"]
 				},
 				"Stream": {
-					"descriptions": ["**Sends a request and returns the reply a piece at a time: see AiStream. It is the call Generate makes, checked, recorded and replayed as that one is; a model that does not support \"stream\" gives a stream that has failed with kind UNSUPPORTED.**\n\n```method : public : Stream(request:AiRequest) ~ AiStream```\n\n\n\nrequest: AiRequest\n\nreturn: AiStream", "**Sends one user message and returns the reply a piece at a time**\n\n```method : public : Stream(prompt:String) ~ AiStream```\n\n\n\nprompt: String\n\nreturn: AiStream"]
+					"descriptions": ["**Sends a request and returns the reply a piece at a time: see AiStream. It is checked as a Generate call is, and recorded and replayed as one; a model that does not support \"stream\" gives a stream that has failed with kind UNSUPPORTED.**\n\n```method : public : Stream(request:AiRequest) ~ AiStream```\n\n\n\nrequest: AiRequest\n\nreturn: AiStream", "**Sends one user message and returns the reply a piece at a time**\n\n```method : public : Stream(prompt:String) ~ AiStream```\n\n\n\nprompt: String\n\nreturn: AiStream"]
 				},
 				"Supports": {
 					"descriptions": ["**Says whether the model takes a thing that only some do. A call that asks for one the model does not take fails with kind UNSUPPORTED before anything is sent, or, for an option on a request that is lenient (AiOptions->SetLenient), is sent without it.\n\nThe names are the options (max_tokens, temperature, top_p, top_k, seed, stop, effort, thinking, thinking_budget, verbosity, frequency_penalty, presence_penalty, logprobs, candidate_count, service_tier, tool_choice, parallel_tool_calls, schema, and set:<name> for AiOptions->Set, which a model that names \"set\" takes all of), and parts, items, hosted_tools, strict_tools, grammar_tools, previous_reply_id, store, background, conversation_id, cached_content, completion and stream. What a model takes is what its constructor named: none of them unless it did.**\n\n```method : public : Supports(field:String) ~ Bool```\n\n\n\nfield: String\n\nreturn: Bool"]
@@ -868,6 +871,9 @@
 				},
 				"SetWire": {
 					"descriptions": ["**Says what went over the wire. A model written outside this library may call it on the reply it returns.**\n\n```method : public : SetWire(endpoint:String, model:String, request:String, response:String) ~ Nil```\n\n\n\nendpoint: String\n\nmodel: String\n\nrequest: String\n\nresponse: String\n\nreturn: Nil"]
+				},
+				"Streaming": {
+					"descriptions": ["**A reply that is still arriving, for a model of your own that streams: what Exchange returns for a request whose IsStreamed() is true. The source hands out the pieces and then the whole reply.**\n\n```function : Streaming(source:AiSource) ~ AiReply```\n\n\n\nsource: AiSource\n\nreturn: AiReply"]
 				}
 			}
 		},
@@ -928,6 +934,9 @@
 				"IsStore": {
 					"descriptions": ["**Gets what SetStore was given**\n\n```method : public : IsStore() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
+				"IsStreamed": {
+					"descriptions": ["**Says whether the reply is wanted as it arrives. A model that streams then returns AiReply->Streaming from its Exchange**\n\n```method : public : IsStreamed() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(conversation:AiConversation)```\n\n\n\nconversation: AiConversation", "**Constructor for one user message**\n\n```New(prompt:String)```\n\n\n\nprompt: String"]
 				},
@@ -971,6 +980,20 @@
 				}
 			}
 		},
+		"API.AI.AiSource": {
+			"description": "A reply while it is arriving: what a model that streams gives AiReply->Streaming. The models of this library that stream read their connection through one; a model of your own does the same. It is read by one thread.",
+			"functions": {
+				"Close": {
+					"descriptions": ["**Lets the connection go**\n\n```method : public : virutal : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+				},
+				"GetReply": {
+					"descriptions": ["**Gets the whole reply, asked for once Next has given Nil**\n\n```method : public : virutal : GetReply() ~ AiReply```\n\n\n\nreturn: AiReply"]
+				},
+				"Next": {
+					"descriptions": ["**Waits for the next piece: a text, thinking, tool call or media part**\n\n```method : public : virutal : Next() ~ AiPart```\n\n\n\nreturn: AiPart"]
+				}
+			}
+		},
 		"API.AI.AiStatus": {
 			"description": "How a call ended. Every call of this library returns one (AiReply for a model call, AiResult for a call that gives another value), so an error is read from what the call returned and two threads never read each other's.",
 			"functions": {
@@ -1004,16 +1027,16 @@
 			}
 		},
 		"API.AI.AiStream": {
-			"description": "A reply a piece at a time: its parts in order (AiReply->GetParts), the text cut into pieces, so pieces of text, the model's thinking, tool calls and so on, each an AiPart. AiModel->Stream gives one. The call is made as Generate makes it, so it is checked, recorded and replayed alike, and GetReply() is the whole reply.\n\nThe models of this library do not stream yet: ScriptedModel does, and hands out a reply that it has in full. A stream from a model without \"stream\" support has no pieces, and its reply says so.",
+			"description": "A reply a piece at a time: text and thinking as they are written, the calls and results of tools the provider runs, media, and the calls of the program's tools, each an AiPart. AiModel->Stream gives one. The pieces are read as they arrive: HasNext() waits for the next one, and GetReply() reads to the end and gives the whole reply, which is the one Generate would give. A call of the program's tool is handed out only when the reply has said that it stopped to call it, so after the text.\n\nA stream is finished when its last piece has been asked for, or by GetReply() or Close(). It is then written to the model's log, if it has one, as one call; a replay gives the same text, in pieces that need not be cut at the same places, and for a stream that failed, the text it had handed out and then the failure. Calling a model with the same log while a stream is open reads that stream to its end first. A model without \"stream\" support gives a stream with no pieces whose reply says so.",
 			"functions": {
 				"Close": {
-					"descriptions": ["**Stops the stream: no more pieces are given**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
+					"descriptions": ["**Stops the stream: no more pieces are given. Closed before the reply was complete, the connection is dropped and the reply is a TRANSPORT failure**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
 				},
 				"GetReply": {
-					"descriptions": ["**Gets the whole reply**\n\n```method : public : GetReply() ~ AiReply```\n\n\n\nreturn: AiReply"]
+					"descriptions": ["**Gets the whole reply, reading what is left of it**\n\n```method : public : GetReply() ~ AiReply```\n\n\n\nreturn: AiReply"]
 				},
 				"HasNext": {
-					"descriptions": ["**Says whether there is another piece**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
+					"descriptions": ["**Says whether there is another piece, waiting for it to arrive**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"Next": {
 					"descriptions": ["**Gets the next piece**\n\n```method : public : Next() ~ AiPart```\n\n\n\nreturn: AiPart"]
@@ -1079,10 +1102,10 @@
 			}
 		},
 		"API.AI.AnthropicModel": {
-			"description": "The Anthropic Messages API. The conversation becomes messages with content blocks: a model's tool calls are tool_use blocks, and the results of one reply's calls go back together in one user message as tool_result blocks that name the call's id. The key is the argument, else ANTHROPIC_API_KEY, else the first line of anthropic_api_key.dat in the working directory; those two are used only for https://api.anthropic.com, so for any other address pass the key or set it on the endpoint.",
+			"description": "The Anthropic Messages API (POST /v1/messages), whole replies and streams. The conversation becomes messages with content blocks: a model's tool calls are tool_use blocks, and the results of one reply's calls go back together in one user message as tool_result blocks that name the call's id. A reply that came from this provider goes back as its content blocks came (thinking with its signature, the calls and results of hosted tools), so a tool loop with thinking on is accepted by the API.\n\nThe key is the argument, else ANTHROPIC_API_KEY, else the first line of anthropic_api_key.dat in the working directory; those two are used only for https://api.anthropic.com, so for any other address pass the key or set it on the endpoint.\n\nThe model takes (AiModel->Supports) max_tokens (4096 unless set: the API needs one), temperature, top_p, top_k, stop, effort, thinking, thinking_budget, service_tier, tool_choice, parallel_tool_calls, schema, set:<name>, parts, items, hosted_tools, strict_tools and stream. Newer models refuse some of these in their own words: see the provider's documentation for the model in use.\n\n- thinking: true asks for adaptive thinking, false turns it off; thinking_budget asks for a fixed budget (0 turns thinking off), which only older models take\n- effort: output_config.effort (low, medium, high, xhigh, max)\n- schema: output_config.format; the API wants \"additionalProperties\": false on every object\n- set:<name>: a member of the request body, merged over what the model writes\n- parts: text, images (bytes, address or uploaded file), documents (PDF or text bytes, a PDF's address, an uploaded file) and tool results with such media; audio is refused\n- items (AiConversation->AddItem): a JSON object with \"role\" is sent as a message of its own, any other as one content block of a user message\n- hosted tools: web search, URL context (web fetch), code execution, computer use and remote MCP servers. File search and maps are refused, and so are headers for an MCP server. AiHostedTool->Set writes a member of the tool's entry, \"type\" included, for a newer version of it. Computer use asks for the computer toolset (computer_toolset_20260801), which takes no screen size; Set(\"type\", \"computer_20251124\") asks for the older tool, which does\n\nGetRaw() of a reply is the message as the API gave it (content, stop_reason, stop_details, usage, container and the rest), and GetInputTokens() counts the whole prompt, what was read from and written to the cache included. A reply whose stop reason is \"pause_turn\" (a long turn of hosted tools) has GetStopReason() \"other\": add it to the conversation (AiConversation->AddAssistant) and send the conversation again, with no new user message, for the model to go on.\n\nThe request names API version 2023-06-01; an endpoint header replaces it, as in AiEndpoint->Anthropic()->AddHeader(\"anthropic-version\", \"2026-10-21\"). An endpoint header \"anthropic-beta\" replaces the one the model writes for MCP servers and older computer use.",
 			"functions": {
 				"Assistant": {
-					"descriptions": ["**Builds an assistant message of text and tool_use blocks**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
+					"descriptions": ["**The content of an assistant turn: the blocks this provider gave, when the reply held them, else the turn's parts or its text and calls**\n\n```method : private : Assistant(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
 				},
 				"BuildBody": {
 					"descriptions": ["**Builds the request body for a conversation, public so it can be inspected without a server. It holds the options the model takes (Supports); what it does not take is not in it, and Generate fails a call that asks for that.**\n\n```method : public : BuildBody(request:AiRequest) ~ JsonElement```\n\n\n\nrequest: AiRequest\n\nreturn: JsonElement"]
@@ -1100,13 +1123,13 @@
 					"descriptions": ["**Builds the messages array; the results of one reply's calls share one user message**\n\n```method : private : Messages(conversation:AiConversation) ~ JsonElement```\n\n\n\nconversation: AiConversation\n\nreturn: JsonElement"]
 				},
 				"New": {
-					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
+					"descriptions": ["**Constructor; it does not contact the server**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String", "**Constructor for a key from the environment or the key file**\n\n```New(model:String)```\n\n\n\nmodel: String"]
 				},
 				"ParseBody": {
-					"descriptions": ["**Reads a response body without a server, for tests and for replaying recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
+					"descriptions": ["**Reads a response body without a server, for tests and for reading recorded responses**\n\n```method : public : ParseBody(body:String) ~ AiReply```\n\n\n\nbody: String\n\nreturn: AiReply"]
 				},
-				"ResultBlock": {
-					"descriptions": ["**Builds the tool_result block for one call**\n\n```method : private : ResultBlock(entry:AiMessage) ~ JsonElement```\n\n\n\nentry: AiMessage\n\nreturn: JsonElement"]
+				"ParseStream": {
+					"descriptions": ["**Reads a recorded stream without a server: the text of a server-sent event body, as ParseBody reads a whole one. The stream it gives is the one Stream would have given for those events**\n\n```method : public : ParseStream(events:String) ~ AiStream```\n\n\n\nevents: String\n\nreturn: AiStream"]
 				},
 				"SetMaxTokens": {
 					"descriptions": ["**Sets the most tokens a reply may use (default 4096)**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ AnthropicModel```\n\n\n\nmax_tokens: Int\n\nreturn: AnthropicModel"]
@@ -1489,6 +1512,9 @@
 				},
 				"New": {
 					"descriptions": ["**Constructor**\n\n```New(script:Vector&lt;AiReply&gt;)```\n\n\n\nscript: Vector&lt;AiReply&gt;", "**Constructor for a body that was read**\n\n```New(json:JsonElement)```\n\n\n\njson: JsonElement", "**Constructor for a failure**\n\n```New(kind:AiStatus-&gt;Kind, error:String)```\n\n\n\nkind: AiStatus-&gt;Kind\n\nerror: String"]
+				},
+				"Open": {
+					"descriptions": ["**POSTs a JSON body and leaves a good answer to be read as it arrives. The checks, the headers, the retries and what an answer that failed says are those of Post**\n\n```function : Open() ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nkeep: Bool\n\nreturn: AiOutcome"]
 				},
 				"Post": {
 					"descriptions": ["**Sends a POST with a JSON body and reads the answer**\n\n```function : Post(endpoint:AiEndpoint, url:String, headers:Vector&lt;String&gt;, body:JsonElement, who:String, key:String, keep:Bool) ~ AiOutcome```\n\n\n\nendpoint: AiEndpoint\n\nurl: String\n\nheaders: Vector&lt;String&gt;\n\nbody: JsonElement\n\nwho: String\n\nkey: String\n\nkeep: Bool\n\nreturn: AiOutcome"]
@@ -2355,251 +2381,6 @@
 			"functions": {
 				"Value": {
 					"descriptions": ["**Asks the agent's model for a JSON value that matches a schema**\n\n```function : Value(agent:Agent, prompt:String, schema:JsonElement) ~ JsonElement```\n\n\n\nagent: Agent\n\nprompt: String\n\nschema: JsonElement\n\nreturn: JsonElement", "**Asks the agent's model for a JSON value that matches a schema, with a number of retries**\n\n```function : Value(agent:Agent, prompt:String, schema:JsonElement, retries:Int) ~ JsonElement```\n\n\n\nagent: Agent\n\nprompt: String\n\nschema: JsonElement\n\nretries: Int\n\nreturn: JsonElement"]
-				}
-			}
-		},
-		"API.Anthropic.Chat": {
-			"description": "A chat session. It keeps the message history, including tool calls and results.",
-			"functions": {
-				"AddMessage": {
-					"descriptions": ["**Adds a message to the history without sending it**\n\n```method : public : AddMessage(role:String, content:String) ~ Chat```\n\n\n\nrole: String\n\ncontent: String\n\nreturn: Chat"]
-				},
-				"AddToolResult": {
-					"descriptions": ["**Adds the result of a tool call to the history. Results for one reply share one user message, as the API requires, so call this once per ToolUse and then SendReply(Nil, tools).**\n\n```method : public : AddToolResult(tool_use_id:String, content:String) ~ Chat```\n\n\n\ntool_use_id: String\n\ncontent: String\n\nreturn: Chat", "**Adds the result of a tool call, marking it as a failure when the tool could not run**\n\n```method : public : AddToolResult(tool_use_id:String, content:String, is_error:Bool) ~ Chat```\n\n\n\ntool_use_id: String\n\ncontent: String\n\nis_error: Bool\n\nreturn: Chat"]
-				},
-				"BuildRequest": {
-					"descriptions": ["**Builds the request body for the history as it stands, public so it can be inspected without a server**\n\n```method : public : BuildRequest(tools:Vector&lt;Tool&gt;, stream:Bool) ~ JsonElement```\n\n\n\ntools: Vector&lt;Tool&gt;\n\nstream: Bool\n\nreturn: JsonElement"]
-				},
-				"GetLastReply": {
-					"descriptions": ["**Get the last reply received**\n\n```method : public : GetLastReply() ~ Reply```\n\n\n\nreturn: Reply"]
-				},
-				"GetMessages": {
-					"descriptions": ["**Get the message history**\n\n```method : public : GetMessages() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetModel": {
-					"descriptions": ["**Get the model id**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(model:String, key:String)```\n\n\n\nmodel: String\n\nkey: String"]
-				},
-				"Send": {
-					"descriptions": ["**Sends a message and returns the reply text**\n\n```method : public : Send(message:String) ~ String```\n\n\n\nmessage: String\n\nreturn: String"]
-				},
-				"SendJson": {
-					"descriptions": ["**Asks for an answer in a given shape. The model is made to call a tool whose input schema is the one you give, and its input is the answer. One-shot: neither the question nor the answer joins the history.**\n\n```method : public : SendJson(message:String, name:String, schema:JsonElement) ~ JsonElement```\n\n\n\nmessage: String\n\nname: String\n\nschema: JsonElement\n\nreturn: JsonElement"]
-				},
-				"SendReply": {
-					"descriptions": ["**Sends a message and returns the full reply, including tool calls. When the reply has tool uses, run them, add each result with AddToolResult and call SendReply(Nil, tools) again.**\n\n```method : public : SendReply(message:String, tools:Vector&lt;Tool&gt;) ~ Reply```\n\n\n\nmessage: String\n\ntools: Vector&lt;Tool&gt;\n\nreturn: Reply\n\n```\ntools := Vector->New()<Tool>;\ntools->AddBack(Tool->New(\"get_weather\", \"Get the weather for a city\", JsonParser->TextToElement(\"{\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"city\\\":{\\\"type\\\":\\\"string\\\"}},\\\"required\\\":[\\\"city\\\"]}\")));\n\nchat := Chat->New(\"claude-sonnet-5-5\", Nil);\nreply := chat->SendReply(\"What is the weather in Paris?\", tools);\nwhile(reply <> Nil & reply->HasToolUses()) {\n  uses := reply->GetToolUses();\n  each(i : uses) {\n    call := uses->Get(i);\n    city := call->GetArgument(\"city\");\n    chat->AddToolResult(call->GetId(), \"18C and sunny in {$city}\");\n  };\n  reply := chat->SendReply(Nil, tools);\n};\nreply->GetText()->PrintLine();\n```"]
-				},
-				"SetAdaptiveThinking": {
-					"descriptions": ["**Turns adaptive thinking on whatever the model: \"thinking\":{\"type\":\"adaptive\"}. Claude decides whether and how much to think; SetEffort says how hard. Older models (Opus 4.5, Haiku 4.5) refuse it. Streaming, the blocks of a reply and GetThinking are the same as with a budget; a model that omits its thinking text by default (see SetThinkingDisplay) sends thinking blocks with only their signature.**\n\n```method : public : SetAdaptiveThinking() ~ Chat```\n\n\n\nreturn: Chat"]
-				},
-				"SetBudgetThinking": {
-					"descriptions": ["**Turns thinking on with a budget whatever the model: \"thinking\":{\"type\":\"enabled\",\"budget_tokens\":n}. Only the older models take it (see TakesThinkingBudget); the current ones answer HTTP 400.**\n\n```method : public : SetBudgetThinking(budget_tokens:Int) ~ Chat```\n\n\n\nbudget_tokens: Int\n\nreturn: Chat"]
-				},
-				"SetEffort": {
-					"descriptions": ["**Sets how much effort the model puts into the whole reply (thinking, tool calls and text): \"output_config\":{\"effort\":...}. The levels are \"low\", \"medium\", \"high\", \"xhigh\" and \"max\" (which a model takes is the API's to say); it is sent with or without thinking. Nil or empty takes it back out.**\n\n```method : public : SetEffort(effort:String) ~ Chat```\n\n\n\neffort: String\n\nreturn: Chat"]
-				},
-				"SetMaxTokens": {
-					"descriptions": ["**Sets the most tokens a reply may use (default 4096)**\n\n```method : public : SetMaxTokens(max_tokens:Int) ~ Chat```\n\n\n\nmax_tokens: Int\n\nreturn: Chat"]
-				},
-				"SetSystem": {
-					"descriptions": ["**Sets the system prompt**\n\n```method : public : SetSystem(system:String) ~ Chat```\n\n\n\nsystem: String\n\nreturn: Chat"]
-				},
-				"SetTemperature": {
-					"descriptions": ["**Sets the sampling temperature**\n\n```method : public : SetTemperature(temperature:Float) ~ Chat```\n\n\n\ntemperature: Float\n\nreturn: Chat"]
-				},
-				"SetThinking": {
-					"descriptions": ["**Turns thinking on, in the form the model takes. The current models (the 5.x family, Opus 4.7 and 4.8) refuse the budget form, \"thinking\":{\"type\":\"enabled\"} (HTTP 400), and think adaptively: for those, this sends \"thinking\":{\"type\":\"adaptive\"} and the budget is not sent (the model decides how much to think; steer it with SetEffort). A model that takes a budget (Opus 4.5 and 4.6, Sonnet 4.5 and 4.6, Haiku 4.5, Mythos Preview, and the earlier Claude 3.7 and 4 models, see TakesThinkingBudget) gets the budget form, which needs at least 1024 tokens and a max_tokens above it, so call SetMaxTokens too. A model this library does not know gets the adaptive form. SetAdaptiveThinking and SetBudgetThinking choose the form yourself. While thinking is on, the temperature, top_p and top_k are not sent (the API rejects them together), and SendJson leaves thinking off for its one request because a forced tool is rejected with it.**\n\n```method : public : SetThinking(budget_tokens:Int) ~ Chat```\n\n\n\nbudget_tokens: Int\n\nreturn: Chat"]
-				},
-				"SetThinkingDisplay": {
-					"descriptions": ["**Sets which text a thinking block holds: \"summarized\", \"omitted\" (no text, only the signature, so the answer starts sooner) and the like; sent with thinking, as \"thinking\":{\"display\":...}. Nil or empty leaves it to the model.**\n\n```method : public : SetThinkingDisplay(display:String) ~ Chat```\n\n\n\ndisplay: String\n\nreturn: Chat"]
-				},
-				"SetTopK": {
-					"descriptions": ["**Sets top-k sampling: only the k most likely tokens are considered. Unset by default.**\n\n```method : public : SetTopK(top_k:Int) ~ Chat```\n\n\n\ntop_k: Int\n\nreturn: Chat"]
-				},
-				"SetTopP": {
-					"descriptions": ["**Sets nucleus sampling: only the smallest set of tokens whose probability adds up to top_p is considered. Unset by default, so the API's default applies. Some models refuse a request that sets both the temperature and top_p; change one of them, not both.**\n\n```method : public : SetTopP(top_p:Float) ~ Chat```\n\n\n\ntop_p: Float\n\nreturn: Chat"]
-				},
-				"Stream": {
-					"descriptions": ["**Sends a message and streams the reply as it is generated**\n\n```method : public : Stream(message:String, tools:Vector&lt;Tool&gt;) ~ ReplyStream```\n\n\n\nmessage: String\n\ntools: Vector&lt;Tool&gt;\n\nreturn: ReplyStream"]
-				},
-				"TakesThinkingBudget": {
-					"descriptions": ["**Whether a model takes thinking with a token budget (\"enabled\"): the earlier families, which are Claude 3.7, Sonnet 4 and 4.5 and 4.6, Opus 4, 4.1, 4.5 and 4.6, Haiku 4.5 and Mythos Preview. Any other model, the current ones among them, takes the adaptive form only.**\n\n```function : TakesThinkingBudget(model:String) ~ Bool```\n\n\n\nmodel: String\n\nreturn: Bool"]
-				}
-			}
-		},
-		"API.Anthropic.EndPoint": {
-			"description": "Anthropic endpoint settings, the API key and the last error",
-			"functions": {
-				"GetApiKey": {
-					"descriptions": ["**Gets the API key: the one set with SetApiKey, else the ANTHROPIC_API_KEY environment variable, else the first line of anthropic_api_key.dat in the working directory.**\n\n```function : GetApiKey() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetBaseUrl": {
-					"descriptions": ["**Gets the API base URL**\n\n```function : GetBaseUrl() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetCertificate": {
-					"descriptions": ["**Gets the pinned certificate file**\n\n```function : GetCertificate() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetHttpRetries": {
-					"descriptions": ["**Gets how often the last request was sent again after a 429 or a 503. Send, SendReply and SendJson retry up to three times; Stream does not retry. Like GetLastError, it is one value for the process**\n\n```function : GetHttpRetries() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetLastError": {
-					"descriptions": ["**Get the last error**\n\n```function : GetLastError() ~ String```\n\n\n\nreturn: String"]
-				},
-				"InsecureTlsBlocksKey": {
-					"descriptions": ["**True when the process runs with TLS certificate checking off and nothing says that sending an API key that way is intended, see KeyRefusal**\n\n```function : InsecureTlsBlocksKey() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"KeyRefusal": {
-					"descriptions": ["**Why the API key must not be handed out, or Nil when it may be: certificate checking is off in this process (OBJECK_TLS_INSECURE_SKIP_VERIFY, whether set now or when the VM made its first TLS connection) and nothing says that sending a key that way is intended. Setting OBJECK_TLS_INSECURE_ALLOW_API_KEYS=1 as well is that statement: it is for testing against a local server, never for a real key. The rule is Web.HTTP.KeyGuard's, and holds for a key passed to a request as well as for one GetApiKey hands out.**\n\n```function : KeyRefusal() ~ String```\n\n\n\nreturn: String"]
-				},
-				"MaySend": {
-					"descriptions": ["**Whether a request may carry an API key now, asked where one is about to be sent, so a key the caller passed in is held to the same rule as one GetApiKey handed out**\n\n```function : MaySend() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"ParseBody": {
-					"descriptions": ["**Parse a response body. Nil, with the last error set, when the body is not JSON or is an error object ({\"type\":\"error\",\"error\":{\"type\":...,\"message\":...}}).**\n\n```function : ParseBody(body:String) ~ JsonElement```\n\n\n\nbody: String\n\nreturn: JsonElement"]
-				},
-				"SetApiKey": {
-					"descriptions": ["**Sets the API key, overriding the environment and the key file**\n\n```function : SetApiKey(api_key:String) ~ Nil```\n\n\n\napi_key: String\n\nreturn: Nil"]
-				},
-				"SetBaseUrl": {
-					"descriptions": ["**Sets the API base URL (default https://api.anthropic.com/v1), for a gateway or proxy**\n\n```function : SetBaseUrl(base_url:String) ~ Nil```\n\n\n\nbase_url: String\n\nreturn: Nil"]
-				},
-				"SetCertificate": {
-					"descriptions": ["**Pins the certificate a gateway or test server presents, a PEM file used as the trust anchor in place of the system store. Leave it unset for api.anthropic.com.**\n\n```function : SetCertificate(pem:String) ~ Nil```\n\n\n\npem: String\n\nreturn: Nil"]
-				}
-			}
-		},
-		"API.Anthropic.Reply": {
-			"description": "A model reply: its text, tool calls, thinking, stop reason and token counts",
-			"functions": {
-				"GetCacheCreationTokens": {
-					"descriptions": ["**Get the input tokens written to the prompt cache**\n\n```method : public : GetCacheCreationTokens() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetCacheReadTokens": {
-					"descriptions": ["**Get the input tokens read from the prompt cache**\n\n```method : public : GetCacheReadTokens() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetContainer": {
-					"descriptions": ["**Get the container the reply ran its code in, as the API gave it (its \"id\" and when it \"expires_at\"), which a later request names to carry the work on in the same container**\n\n```method : public : GetContainer() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetContainerId": {
-					"descriptions": ["**Get the id of the container the reply ran its code in**\n\n```method : public : GetContainerId() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetContent": {
-					"descriptions": ["**Get the content blocks as the API returned them**\n\n```method : public : GetContent() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetDiagnostics": {
-					"descriptions": ["**Get the diagnostics the API attached to the reply, as it gave them**\n\n```method : public : GetDiagnostics() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetId": {
-					"descriptions": ["**Get the message id**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetInputTokens": {
-					"descriptions": ["**Get the tokens the prompt used**\n\n```method : public : GetInputTokens() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetModel": {
-					"descriptions": ["**Get the model that answered**\n\n```method : public : GetModel() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetOutputTokens": {
-					"descriptions": ["**Get the tokens the reply used**\n\n```method : public : GetOutputTokens() ~ Int```\n\n\n\nreturn: Int"]
-				},
-				"GetStopDetails": {
-					"descriptions": ["**Get the details of why the model stopped, as the API gave them (a stop that has more to say than its reason)**\n\n```method : public : GetStopDetails() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetStopReason": {
-					"descriptions": ["**Get why the model stopped: end_turn, max_tokens, stop_sequence, tool_use or refusal**\n\n```method : public : GetStopReason() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetStopSequence": {
-					"descriptions": ["**Get the stop sequence that ended the reply, when the stop reason is stop_sequence**\n\n```method : public : GetStopSequence() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetText": {
-					"descriptions": ["**Get the reply text, every text block joined**\n\n```method : public : GetText() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetThinking": {
-					"descriptions": ["**Get the thinking text, when extended thinking was on**\n\n```method : public : GetThinking() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetToolUses": {
-					"descriptions": ["**Get the tool calls**\n\n```method : public : GetToolUses() ~ Vector&lt;ToolUse&gt;```\n\n\n\nreturn: Vector&lt;ToolUse&gt;"]
-				},
-				"GetUsageJson": {
-					"descriptions": ["**Get the whole usage object the reply came with: the counts above, and with them the cache breakdowns, the server tool counts, the service tier and whatever else the API gave**\n\n```method : public : GetUsageJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"HasToolUses": {
-					"descriptions": ["**Check for tool calls**\n\n```method : public : HasToolUses() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"Parse": {
-					"descriptions": ["**Parses a response body without a server, for tests and for replaying recorded responses**\n\n```function : Parse(body:String) ~ Reply```\n\n\n\nbody: String\n\nreturn: Reply"]
-				}
-			}
-		},
-		"API.Anthropic.ReplyStream": {
-			"description": "A streamed reply. Read it text first, then ask for the whole reply:",
-			"functions": {
-				"Close": {
-					"descriptions": ["**Closes the connection early. The exchange is then dropped from the history, as a failed one is.**\n\n```method : public : Close() ~ Nil```\n\n\n\nreturn: Nil"]
-				},
-				"GetReply": {
-					"descriptions": ["**Reads any remaining events and returns the whole reply; the exchange then joins the chat history**\n\n```method : public : GetReply() ~ Reply```\n\n\n\nreturn: Reply"]
-				},
-				"HasNext": {
-					"descriptions": ["**Reads on until there is text to return**\n\n```method : public : HasNext() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"Next": {
-					"descriptions": ["**Get the text HasNext() found**\n\n```method : public : Next() ~ String```\n\n\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Anthropic.StreamAssembler": {
-			"description": "Builds a reply from the server-sent events of a streamed response. Feed every event to Apply; it returns the text that event added. Public so a recorded stream can be replayed without a server.",
-			"functions": {
-				"Apply": {
-					"descriptions": ["**Handles one event**\n\n```method : public : Apply(event:String, data:String) ~ String```\n\n\n\nevent: String\n\ndata: String\n\nreturn: String"]
-				},
-				"Fail": {
-					"descriptions": ["**Marks the stream failed for a reason found outside its events, such as a body cut short after message_stop**\n\n```method : public : Fail(message:String) ~ Nil```\n\n\n\nmessage: String\n\nreturn: Nil"]
-				},
-				"GetReply": {
-					"descriptions": ["**Builds the reply from what has been applied**\n\n```method : public : GetReply() ~ Reply```\n\n\n\nreturn: Reply"]
-				},
-				"IsDone": {
-					"descriptions": ["**Check for the end of the message**\n\n```method : public : IsDone() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"IsFailed": {
-					"descriptions": ["**Check for an error event**\n\n```method : public : IsFailed() ~ Bool```\n\n\n\nreturn: Bool"]
-				},
-				"Strike": {
-					"descriptions": ["**Text with the key the request sent struck from it, for what the server or the reader reports**\n\n```method : public : Strike(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
-				}
-			}
-		},
-		"API.Anthropic.Tool": {
-			"description": "A tool the model may call: a name, a description and a JSON schema for its input",
-			"functions": {
-				"GetName": {
-					"descriptions": ["**Get the tool name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
-				},
-				"New": {
-					"descriptions": ["**Constructor**\n\n```New(name:String, description:String, schema:JsonElement)```\n\n\n\nname: String\n\ndescription: String\n\nschema: JsonElement", "**Constructor from a function definition, the form the other AI client libraries use**\n\n```New(func:FunctionType)```\n\n\n\nfunc: FunctionType"]
-				},
-				"ToJson": {
-					"descriptions": ["**Converts the tool to JSON for the request**\n\n```method : public : ToJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				}
-			}
-		},
-		"API.Anthropic.ToolUse": {
-			"description": "A tool call the model asked for. Run it, then return the result with Chat->AddToolResult using GetId().",
-			"functions": {
-				"GetArgument": {
-					"descriptions": ["**Get one input value as text (a number or boolean in its JSON form)**\n\n```method : public : GetArgument(name:String) ~ String```\n\n\n\nname: String\n\nreturn: String"]
-				},
-				"GetId": {
-					"descriptions": ["**Get the id the result must carry**\n\n```method : public : GetId() ~ String```\n\n\n\nreturn: String"]
-				},
-				"GetInput": {
-					"descriptions": ["**Get the call's input, an object keyed by parameter name**\n\n```method : public : GetInput() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
-				},
-				"GetName": {
-					"descriptions": ["**Get the name of the tool to run**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				}
 			}
 		},
@@ -5565,7 +5346,7 @@
 			}
 		},
 		"API.MCP.McpToolBridge": {
-			"description": "Turns the tools of a connected server into the tool definitions the Anthropic, OpenAI and Gemini clients take, and runs the calls those models make through the server",
+			"description": "Turns the tools of a connected server into the tool definitions the OpenAI and Gemini clients take, and runs the calls a model makes through the server. For the models of API.AI, an agent takes the server's tools with API.Agent.McpAgentTools",
 			"functions": {
 				"GetFunctions": {
 					"descriptions": ["**Gets the tools as the map of function type and function the Gemini GenerateContent and the OpenAI chat calls take: each function takes the model's arguments as JSON, calls the tool on the server, and returns {\"result\": text} or, for a tool that failed, {\"error\": text}**\n\n```method : public : GetFunctions() ~ Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;```\n\n\n\nreturn: Map&lt;String,Pair&lt;FunctionType,Func2Ref&lt;JsonElement,JsonElement&gt;&gt;&gt;"]
@@ -5584,9 +5365,6 @@
 				},
 				"Run": {
 					"descriptions": ["**Runs a tool call a model asked for**\n\n```method : public : Run(name:String, input:JsonElement) ~ String```\n\n\n\nname: String\n\ninput: JsonElement\n\nreturn: String"]
-				},
-				"ToAnthropicJson": {
-					"descriptions": ["**Gets the tool definitions as the JSON array the Anthropic Messages API takes ({\"name\",\"description\",\"input_schema\"})**\n\n```method : public : ToAnthropicJson() ~ JsonElement```\n\n\n\nreturn: JsonElement"]
 				},
 				"ToFunctionType": {
 					"descriptions": ["**Gets one tool as a FunctionType, which the OpenAI and Gemini clients take with a function that runs it. The properties of the input schema are mapped to their types (string, number, integer, boolean, object; an array property is mapped to its item type as an array)**\n\n```method : public : ToFunctionType(tool:McpTool) ~ FunctionType```\n\n\n\ntool: McpTool\n\nreturn: FunctionType"]
@@ -31179,6 +30957,12 @@
 				"file": "ai_api.obl"
 			}
 		],
+		"AiSource": [
+			{
+				"bundle": "API.AI",
+				"file": "ai_api.obl"
+			}
+		],
 		"AiStatus": [
 			{
 				"bundle": "API.AI",
@@ -31389,88 +31173,6 @@
 				"file": "agent_json.obl"
 			}
 		],
-		"Chat": [
-			{
-				"bundle": "API.Anthropic",
-				"file": "anthropic.obl"
-			},
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			},
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			}
-		],
-		"EndPoint": [
-			{
-				"bundle": "API.Anthropic",
-				"file": "anthropic.obl"
-			},
-			{
-				"bundle": "API.Google.Gemini",
-				"file": "gemini.obl"
-			},
-			{
-				"bundle": "API.Models",
-				"file": "models.obl"
-			},
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			},
-			{
-				"bundle": "API.OpenAI",
-				"file": "openai.obl"
-			}
-		],
-		"Reply": [
-			{
-				"bundle": "API.Anthropic",
-				"file": "anthropic.obl"
-			},
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			}
-		],
-		"ReplyStream": [
-			{
-				"bundle": "API.Anthropic",
-				"file": "anthropic.obl"
-			},
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			}
-		],
-		"StreamAssembler": [
-			{
-				"bundle": "API.Anthropic",
-				"file": "anthropic.obl"
-			}
-		],
-		"Tool": [
-			{
-				"bundle": "API.Anthropic",
-				"file": "anthropic.obl"
-			},
-			{
-				"bundle": "API.Ollama",
-				"file": "ollama.obl"
-			},
-			{
-				"bundle": "API.OpenAI.Responses",
-				"file": "openai.obl"
-			}
-		],
-		"ToolUse": [
-			{
-				"bundle": "API.Anthropic",
-				"file": "anthropic.obl"
-			}
-		],
 		"AudioPart": [
 			{
 				"bundle": "API.Google.Gemini",
@@ -31499,6 +31201,16 @@
 			{
 				"bundle": "API.Google.Gemini",
 				"file": "gemini.obl"
+			}
+		],
+		"Chat": [
+			{
+				"bundle": "API.Google.Gemini",
+				"file": "gemini.obl"
+			},
+			{
+				"bundle": "API.Ollama",
+				"file": "ollama.obl"
 			}
 		],
 		"Citation": [
@@ -31539,6 +31251,24 @@
 			{
 				"bundle": "API.Google.Gemini",
 				"file": "gemini.obl"
+			}
+		],
+		"EndPoint": [
+			{
+				"bundle": "API.Google.Gemini",
+				"file": "gemini.obl"
+			},
+			{
+				"bundle": "API.Models",
+				"file": "models.obl"
+			},
+			{
+				"bundle": "API.Ollama",
+				"file": "ollama.obl"
+			},
+			{
+				"bundle": "API.OpenAI",
+				"file": "openai.obl"
 			}
 		],
 		"ExecutableCodePart": [
@@ -32125,6 +31855,28 @@
 			{
 				"bundle": "API.Ollama",
 				"file": "ollama.obl"
+			}
+		],
+		"Reply": [
+			{
+				"bundle": "API.Ollama",
+				"file": "ollama.obl"
+			}
+		],
+		"ReplyStream": [
+			{
+				"bundle": "API.Ollama",
+				"file": "ollama.obl"
+			}
+		],
+		"Tool": [
+			{
+				"bundle": "API.Ollama",
+				"file": "ollama.obl"
+			},
+			{
+				"bundle": "API.OpenAI.Responses",
+				"file": "openai.obl"
 			}
 		],
 		"ToolCall": [
@@ -38610,7 +38362,7 @@
 		}
 	},
 	"hidden-functions": {
-		"AbortStream": ["API.Anthropic.Chat", "API.Ollama.Chat"],
+		"AbortStream": ["API.Ollama.Chat"],
 		"AddDeepPath": ["System.AI.ProbOutcome"],
 		"AddField": ["API.OpenAI.EndPoint"],
 		"AddFilePart": ["API.OpenAI.EndPoint"],
@@ -38628,7 +38380,7 @@
 		"Asks": ["API.AI.AiLog"],
 		"Beside": ["API.LocalModels.ModelStore"],
 		"Beyond": ["System.AI.ProbTrace"],
-		"BlockTable": ["API.Anthropic.StreamAssembler"],
+		"BlockTable": ["API.AI.AnthropicModel"],
 		"Blocked": ["API.Google.Gemini.Candidate"],
 		"BytesToText": ["Web.HTTP.KeyGuard"],
 		"Cancel": ["API.Google.Gemini.Candidate", "API.MCP.McpCall", "API.OpenAI.Chat.Completion"],
@@ -38637,7 +38389,6 @@
 		"ChooseTable": ["System.AI.ProbTrace"],
 		"ChunkTable": ["API.OpenAI.Chat.ChatStream"],
 		"ChunkingStrategy": ["API.OpenAI.VectorStore"],
-		"CitationFault": ["API.Anthropic.EndPoint"],
 		"Clean": ["API.Google.Gemini.EndPoint"],
 		"Compare": ["System.AI.ProbValue"],
 		"ComparesFiles": ["API.AI.AiEmbedder"],
@@ -38645,7 +38396,7 @@
 		"CopyInto": ["API.AI.AiRequest"],
 		"DebugText": ["API.OpenAI.EndPoint"],
 		"DeletePath": ["API.Google.Gemini.EndPoint"],
-		"DeltaTable": ["API.Anthropic.StreamAssembler"],
+		"DeltaTable": ["API.AI.AnthropicModel"],
 		"Dispatch": ["API.Google.Gemini.Model"],
 		"DropLock": ["System.AI.Hub.HubClient"],
 		"Effective": ["API.AI.AiModel"],
@@ -38654,15 +38405,15 @@
 		"ErrorBody": ["API.OpenAI.EndPoint"],
 		"ErrorText": ["API.Google.Gemini.EndPoint"],
 		"Errs": ["API.Ollama.EndPoint"],
-		"EventTable": ["API.Anthropic.StreamAssembler", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
+		"EventTable": ["API.AI.AnthropicModel", "API.Google.Gemini.InteractionStream", "API.OpenAI.Responses.ResponseStream"],
 		"Expect": ["API.AI.AiReply"],
 		"Fail": ["API.AI.AiLog", "API.AI.StructuredOutcome"],
 		"Features": ["API.AI.AiEmbedRequest", "API.AI.AiRequest"],
 		"Feed": ["API.OpenAI.Responses.ResponseStream"],
 		"Final": ["API.Agent.AgentScope"],
-		"Finish": ["API.Agent.AgentResult"],
-		"FinishStream": ["API.Anthropic.Chat", "API.Ollama.Chat"],
-		"FromJson": ["API.Anthropic.Reply", "API.Google.Gemini.Candidate"],
+		"Finish": ["API.AI.AiModel", "API.Agent.AgentResult"],
+		"FinishStream": ["API.Ollama.Chat"],
+		"FromJson": ["API.Google.Gemini.Candidate"],
 		"FromTheModel": ["API.Google.Gemini.Candidate"],
 		"GaveUp": ["API.AI.AiLog"],
 		"GetExplicitReason": ["API.Agent.AgentCancel"],
@@ -38674,6 +38425,7 @@
 		"GetJson": ["API.Google.Gemini.EndPoint"],
 		"GetMaxFunctionRounds": ["API.Google.Gemini.ContentRequest"],
 		"GetOperationJson": ["API.Google.Gemini.EndPoint"],
+		"GetPartial": ["API.AI.AiReply"],
 		"GetRawLog": ["System.AI.ProbOutcome"],
 		"GetRawValue": ["Data.XML.XmlAttribute"],
 		"GetRecorder": ["API.AI.AiRequest"],
@@ -38681,10 +38433,13 @@
 		"GetScaled": ["System.AI.ProbOutcome"],
 		"GetSecrets": ["API.AI.AiEndpoint"],
 		"GetShare": ["System.AI.ProbOutcome"],
+		"GetSource": ["API.AI.AiReply"],
 		"GetText": ["API.Google.Gemini.EndPoint"],
+		"GetThread": ["API.AI.AiStream"],
 		"GetTrace": ["API.Agent.Agent"],
 		"GetWeight": ["System.AI.ProbTrace"],
 		"GetWidth": ["System.ML.Rag.RagBertEmbedder"],
+		"Given": ["API.AI.AiStream"],
 		"Guard": ["API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream"],
 		"Halt": ["API.Agent.AgentResult"],
 		"HandleReserved": ["API.MCP.McpService"],
@@ -38692,6 +38447,8 @@
 		"HasSession": ["API.MCP.McpService"],
 		"HighestLock": ["System.AI.Hub.HubClient"],
 		"Hold": ["API.AI.AiLog", "API.AI.ScriptedModel"],
+		"HoldLink": ["API.AI.ScriptedModel"],
+		"Into": ["API.AI.AiHostedTool"],
 		"IsBeyond": ["System.AI.ProbTrace"],
 		"IsBillingError": ["Web.HTTP.KeyGuard"],
 		"IsBillingResponse": ["Web.HTTP.KeyGuard"],
@@ -38702,6 +38459,7 @@
 		"IsFrom": ["API.AI.Redactor"],
 		"IsHeaderName": ["API.AI.AiLog"],
 		"IsHeld": ["API.AI.AiLog"],
+		"IsLinkSecretName": ["Web.HTTP.KeyGuard"],
 		"IsLogprobEntry": ["API.OpenAI.Chat.Completion"],
 		"IsMissing": ["System.AI.ProbValue"],
 		"IsOptionalKind": ["API.OpenAI.Responses.Response"],
@@ -38722,9 +38480,13 @@
 		"JsonInt": ["API.Google.Gemini.EndPoint"],
 		"JsonString": ["API.Google.Gemini.EndPoint"],
 		"JsonStrings": ["API.Google.Gemini.EndPoint"],
+		"Keep": ["API.AI.AiChat"],
+		"KeepPartial": ["API.AI.AiReply"],
+		"Keeps": ["API.AI.AiStream"],
 		"LeaveWorker": ["API.Agent.AgentScope"],
 		"Limit": ["System.AI.ProbTrace"],
 		"LimitDraws": ["System.AI.ProbTrace"],
+		"LinkCredentials": ["Web.HTTP.KeyGuard"],
 		"Load": ["API.MCP.McpPromptResult", "API.MCP.McpToolResult"],
 		"Locations": ["API.LocalModels.ModelStore"],
 		"LockBusy": ["System.AI.Hub.HubClient"],
@@ -38733,13 +38495,15 @@
 		"LockOwner": ["System.AI.Hub.HubClient"],
 		"MakeFolder": ["System.AI.Hub.HubClient"],
 		"MarkSize": ["API.AI.Redactor"],
+		"Masked": ["API.AI.AnthropicModel"],
+		"MaskedLinks": ["Web.HTTP.KeyGuard"],
 		"MaskedSwap": ["API.AI.AiLog"],
 		"MaskedUrl": ["Web.HTTP.KeyGuard"],
 		"MaskedUrls": ["Web.HTTP.KeyGuard"],
-		"MessageTable": ["API.Anthropic.StreamAssembler"],
+		"MessageTable": ["API.AI.AnthropicModel"],
 		"Meter": ["API.Agent.AgentScope"],
 		"MostRetries": ["API.AI.AiLog"],
-		"New": ["API.AI.AiStream", "API.Anthropic.ReplyStream", "API.Anthropic.StreamAssembler", "API.Anthropic.ToolUse", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
+		"New": ["API.AI.AiStream", "API.Google.Gemini.ContentStream", "API.Google.Gemini.InteractionStream", "API.LocalModels.CachedModel", "API.MCP.McpCall", "API.Ollama.ProgressStream", "API.Ollama.ReplyStream", "API.OpenAI.Chat.ChatStream", "API.OpenAI.Responses.ResponseStream", "System.ML.Rag.RagAdded", "System.ML.Rag.RagRetrieved"],
 		"NewArray": ["API.Google.Gemini.EndPoint"],
 		"NewObject": ["API.Google.Gemini.EndPoint"],
 		"NewSession": ["API.MCP.McpService"],
@@ -38748,7 +38512,7 @@
 		"NextModel": ["API.AI.AiLog"],
 		"NextRefused": ["API.AI.AiLog"],
 		"NextTool": ["API.AI.AiLog"],
-		"Open": ["API.OpenAI.Responses.ResponseStream"],
+		"Open": ["API.AI.AiLog", "API.OpenAI.Responses.ResponseStream"],
 		"OpenEvents": ["API.Google.Gemini.EndPoint"],
 		"OpenStream": ["API.Google.Gemini.Model"],
 		"Own": ["API.AI.AiLog"],
@@ -38784,7 +38548,7 @@
 		"Problems": ["API.AI.AiOptions"],
 		"ProviderAlone": ["API.AI.AiLog"],
 		"RatedBlocked": ["API.Google.Gemini.Candidate"],
-		"Read": ["API.AI.AiPart", "API.AI.StructuredOutcome"],
+		"Read": ["API.AI.AiPart", "API.AI.AnthropicModel", "API.AI.StructuredOutcome"],
 		"ReadErrorBody": ["Web.HTTP.SSEStream"],
 		"ReadKind": ["API.OpenAI.EndPoint"],
 		"ReaperTest": ["API.Agent.Agent"],
@@ -38806,7 +38570,6 @@
 		"ReplyTable": ["API.Ollama.EndPoint"],
 		"ReportsError": ["API.OpenAI.EndPoint"],
 		"ReserveForTest": ["API.MCP.McpService"],
-		"ResetHttpRetries": ["API.Anthropic.EndPoint"],
 		"ResourceName": ["API.Google.Gemini.EndPoint"],
 		"ResourceTable": ["API.Google.Gemini.EndPoint"],
 		"ResponseTextOf": ["API.OpenAI.EndPoint"],
@@ -38848,6 +38611,7 @@
 		"SetStats": ["API.Agent.AgentResult"],
 		"SetWorkerTestDelays": ["API.Agent.Agent"],
 		"Settings": ["API.AI.AiLog"],
+		"Settle": ["API.AI.AiLog"],
 		"SettleStream": ["API.Google.Gemini.Chat"],
 		"ShapeTable": ["API.MCP.McpClient"],
 		"Sized": ["API.AI.AiEmbedder"],
@@ -38858,13 +38622,14 @@
 		"SpentTokens": ["API.Agent.AgentScope"],
 		"Stopped": ["API.Google.Gemini.Candidate"],
 		"StreamTable": ["API.Ollama.ReplyStream"],
+		"Streamed": ["API.AI.AiRequest"],
 		"Strike": ["API.AI.AiCitation", "API.AI.AiEmbeddings", "API.AI.AiLogprob", "API.AI.AiPart", "API.AI.AiReply", "API.AI.AiToolCall"],
 		"StrikeJson": ["Web.HTTP.KeyGuard"],
 		"StrikeKey": ["API.Google.Gemini.EndPoint"],
 		"StrikeMessage": ["API.Google.Gemini.EndPoint"],
 		"StrikeShortKey": ["Web.HTTP.KeyGuard"],
 		"StrikeSpelled": ["Web.HTTP.KeyGuard"],
-		"Struck": ["API.Anthropic.EndPoint", "API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
+		"Struck": ["API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
 		"StruckHeaders": ["API.OpenAI.EndPoint"],
 		"StruckReply": ["API.Ollama.EndPoint", "API.OpenAI.EndPoint"],
 		"Succeed": ["API.AI.StructuredOutcome"],
@@ -38882,10 +38647,12 @@
 		"Under": ["API.AI.AiOptions"],
 		"UndoEscapes": ["Web.HTTP.KeyGuard"],
 		"Unspelled": ["Web.HTTP.KeyGuard"],
+		"Unsplit": ["API.AI.AnthropicModel"],
 		"UploadResumable": ["API.Google.Gemini.EndPoint"],
 		"UsesSessions": ["API.MCP.McpService"],
 		"Values": ["API.AI.AiOptions"],
 		"Versioned": ["API.AI.AiLog"],
+		"Waits": ["API.AI.AiStream"],
 		"Walk": ["API.LocalModels.ModelCache"],
 		"WholeTable": ["API.OpenAI.Chat.Completion"],
 		"WholeValue": ["System.AI.ProbValue"],

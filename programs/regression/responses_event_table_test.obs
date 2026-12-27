@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,ollama,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 450
 #~
 Every kind of event that the OpenAI Responses reader recognises (gate 76). The reader publishes the table of
@@ -273,16 +273,12 @@ class StreamEventsStrictTest {
 	}
 
 	function : Anthropic() ~ Bool {
-		API.Anthropic.EndPoint->SetLastError(Nil);
-		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
-		stream := chat->Stream("hello", Nil);
-		if(stream = Nil) {
-			return false;
-		};
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		stream := API.AI.AnthropicModel->New("claude-sonnet-5-5", "test-key")->SetEndpoint(endpoint)->Stream("hello");
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		return stream->GetReply() <> Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : GeminiContent() ~ Bool {

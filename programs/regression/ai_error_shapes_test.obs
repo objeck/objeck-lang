@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,anthropic,gemini,ollama,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,ollama,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 1200
 #~
 The shapes in which a server's error can arrive in a body that was received whole, run through
@@ -780,14 +780,12 @@ class AiErrorShapesTest {
 	}
 
 	function : RunAnthropic() ~ Bool {
-		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$@port}/v1");
-		API.Anthropic.EndPoint->SetCertificate(@cert);
-		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
-		stream := chat->Stream("hello", Nil);
-		if(stream = Nil) {
-			return false;
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@port}/v1")->SetCertificate(@cert);
+		stream := API.AI.AnthropicModel->New("claude-sonnet-5-5", "test-key")->SetEndpoint(endpoint)->Stream("hello");
+		while(stream->HasNext()) {
+			stream->Next();
 		};
-		return stream->GetReply() <> Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : RunGeminiContent() ~ Bool {

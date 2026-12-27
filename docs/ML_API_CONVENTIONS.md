@@ -143,7 +143,7 @@ r := RandomForestClassifier->New(100, 8, 2, 42); # trees, depth, min_samples, se
 
 ### C11. Naming, documentation, tests and registration
 
-- A class short name is unique across `core/compiler/lib_src` (the compiler resolves generic arguments such as `Vector<Tool>` by short name, and `Tool` is defined by `anthropic`, `ollama` and `openai`; `Proxy` and `TreeNode` are the standing exceptions, section "Short names").
+- A class short name is unique across `core/compiler/lib_src` (the compiler resolves generic arguments such as `Vector<Tool>` by short name, and `Tool` is defined by `ollama` and `openai`; `Proxy` and `TreeNode` are the standing exceptions, section "Short names").
 - A doc comment follows `description`, `@param`, `@return`, then at most one fenced example last (`tools/cicd/check_doc_fences.py` fails otherwise, because the API reference silently drops the member). `@return` names the failure value and where the reason is read, the way `Ollama`'s and `EmbeddingClassifier`'s do.
 - A class that can fail says "nothing here ends the program" or says what it raises, in its first paragraph.
 - A regression test is `programs/regression/<library>_<topic>.obs` with an `# EXTRA_LIBS:` line, contains a `Runtime->Exit(` on its failure path (`check_test_exit_codes.py`), and compares against values from an independent script that is committed beside it.

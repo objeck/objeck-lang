@@ -1,4 +1,4 @@
-# EXTRA_LIBS: json_stream,json_rpc,openai,gemini,ollama,anthropic,query,regex,csv,xml,net,net_server,misc,json,cipher
+# EXTRA_LIBS: json_stream,json_rpc,openai,gemini,ollama,query,regex,csv,xml,net,net_server,misc,json,cipher,ai_api,llm_util
 # TIMEOUT: 240
 #~
 Bytes that are turned into text before they are read as JSON must hold no NUL and be UTF-8 (gate 72).
@@ -479,9 +479,9 @@ class JsonBytesTest {
 	}
 
 	function : Anthropic(body : Byte[]) ~ Bool {
-		API.Anthropic.EndPoint->SetLastError(Nil);
-		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
-		return chat->Send("hello") <> Nil;
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		model := API.AI.AnthropicModel->New("claude-sonnet-5-5", "test-key")->SetEndpoint(endpoint);
+		return model->Generate("hello")->IsOk();
 	}
 
 	function : Gemini(body : Byte[]) ~ Bool {
@@ -614,8 +614,6 @@ class JsonBytesTest {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetCertificate(@cert);
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 		plain_port := @plain_port;

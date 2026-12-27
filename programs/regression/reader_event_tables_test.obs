@@ -1,4 +1,4 @@
-# EXTRA_LIBS: openai,gemini,ollama,anthropic,net,net_server,json,cipher,misc
+# EXTRA_LIBS: openai,gemini,ollama,net,net_server,json,cipher,misc,ai_api,llm_util,regex
 # TIMEOUT: 510
 #~
 The kinds of event, step, part and member that the Anthropic, Gemini, Ollama and OpenAI chat readers recognise
@@ -284,16 +284,12 @@ class StreamEventsStrictTest {
 	}
 
 	function : Anthropic() ~ Bool {
-		API.Anthropic.EndPoint->SetLastError(Nil);
-		chat := API.Anthropic.Chat->New("claude-sonnet-5-5", "test-key");
-		stream := chat->Stream("hello", Nil);
-		if(stream = Nil) {
-			return false;
-		};
+		endpoint := API.AI.AiEndpoint->New("https://localhost:{$@tls_port}/v1")->SetCertificate(@cert);
+		stream := API.AI.AnthropicModel->New("claude-sonnet-5-5", "test-key")->SetEndpoint(endpoint)->Stream("hello");
 		while(stream->HasNext()) {
 			stream->Next();
 		};
-		return stream->GetReply() <> Nil;
+		return stream->GetReply()->IsOk();
 	}
 
 	function : GeminiContent() ~ Bool {
@@ -747,16 +743,16 @@ class StreamEventsStrictTest {
 
 	function : TableOf(name : String) ~ String[] {
 		if(name->Equals("anthropic.event")) {
-			return API.Anthropic.StreamAssembler->EventTable();
+			return API.AI.AnthropicModel->EventTable();
 		};
 		if(name->Equals("anthropic.message")) {
-			return API.Anthropic.StreamAssembler->MessageTable();
+			return API.AI.AnthropicModel->MessageTable();
 		};
 		if(name->Equals("anthropic.block")) {
-			return API.Anthropic.StreamAssembler->BlockTable();
+			return API.AI.AnthropicModel->BlockTable();
 		};
 		if(name->Equals("anthropic.delta")) {
-			return API.Anthropic.StreamAssembler->DeltaTable();
+			return API.AI.AnthropicModel->DeltaTable();
 		};
 		if(name->Equals("gemini.content")) {
 			return API.Google.Gemini.ContentStream->PartTable();
@@ -1087,8 +1083,6 @@ class StreamEventsStrictTest {
 		Runtime->SetEnvironmentVariable("OBJECK_TLS_INSECURE_ALLOW_API_KEYS", "1");
 		port := @tls_port;
 		API.OpenAI.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetBaseUrl("https://localhost:{$port}/v1");
-		API.Anthropic.EndPoint->SetCertificate(@cert);
 		API.Google.Gemini.EndPoint->SetBaseUrl("https://localhost:{$port}");
 		API.Google.Gemini.EndPoint->SetCertificate(@cert);
 		plain_port := @plain_port;

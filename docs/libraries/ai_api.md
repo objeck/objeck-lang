@@ -70,19 +70,77 @@ UNSUPPORTED: the anthropic model does not support seed: nothing was sent (AiOpti
 
 ## What works with which model
 
-The request has more in it than the four provider models send today. A call that asks for something a model does not send fails with the kind `UNSUPPORTED`, names what it can't send, and sends nothing.
+The request has more in it than some provider models send today. A call that asks for something a model does not send fails with the kind `UNSUPPORTED`, names what it can't send, and sends nothing.
 
 | Model | Class | Needs | Sends |
 |---|---|---|---|
-| Claude | `AnthropicModel->New(model, Nil)` | `ANTHROPIC_API_KEY` | text, function tools, `max_tokens`, `temperature` |
+| Claude | `AnthropicModel->New(model, Nil)` | `ANTHROPIC_API_KEY` | text, images, documents, function and hosted tools, thinking, JSON schema, streaming ([below](#claude)) |
 | OpenAI and compatible servers | `OpenAIChatModel->New(model, Nil)` | `OPENAI_API_KEY` | text, function tools, `max_tokens`, `temperature`, `effort` |
 | Gemini | `GeminiModel->New(model, Nil)` | `GOOGLE_API_KEY` or `GEMINI_API_KEY` | text, function tools, `max_tokens`, `temperature` |
 | Ollama | `OllamaModel->New(model)` | a local server | text, function tools, `max_tokens`, `temperature` |
 | Stand-in | `ScriptedModel->New(script)` | nothing | accepts all of it |
 
-Images, audio, documents, hosted tools, the other options and streaming from the provider as it writes are not sent by the four provider models yet. For those, use the provider's own library for now: [Anthropic](anthropic.md), [OpenAI](openai.md), [Gemini](gemini.md), [Ollama](ollama.md).
+Images, audio, documents, hosted tools, the other options and streaming from the provider as it writes are not sent by the OpenAI, Gemini and Ollama models yet. For those, use the provider's own library for now: [OpenAI](openai.md), [Gemini](gemini.md), [Ollama](ollama.md).
 
 `model->Supports("seed")` answers for one name before you ask. The names are those of the options (`max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, `effort`, `thinking`, `thinking_budget`, `verbosity`, `frequency_penalty`, `presence_penalty`, `logprobs`, `candidate_count`, `service_tier`, `tool_choice`, `parallel_tool_calls`, `schema`, and `set` for anything given with `Set`), and `parts`, `items` (entries added with `AddItem`), `hosted_tools`, `strict_tools`, `grammar_tools`, `previous_reply_id`, `store`, `background`, `conversation_id`, `cached_content`, `completion` and `stream`.
+
+## Claude
+
+`AnthropicModel` speaks the Messages API, whole replies and streams. It replaces the `anthropic` library.
+
+```ruby
+use API.AI;
+
+class AskClaude {
+  function : Main(args : String[]) ~ Nil {
+    # Nil for the key: ANTHROPIC_API_KEY, else anthropic_api_key.dat
+    model := AnthropicModel->New("claude-sonnet-5-6", Nil);
+    request := AiRequest->New("Why is the sky blue?");
+    request->GetOptions()->SetMaxTokens(200);
+
+    # the text as it arrives, then the whole reply
+    stream := model->Stream(request);
+    while(stream->HasNext()) {
+      piece := stream->Next();
+      if(piece->GetKindName()->Equals("text")) {
+        piece->GetText()->Print();
+      };
+    };
+    ""->PrintLine();
+
+    reply := stream->GetReply();
+    if(<>reply->IsOk()) {
+      reply->GetError()->ErrorLine();
+    };
+  }
+}
+```
+
+- **Options.** `max_tokens` (4096 unless set: the API needs one), `temperature`, `top_p`, `top_k`, `stop`, `effort`, `thinking`, `thinking_budget`, `service_tier`, `tool_choice`, `parallel_tool_calls`, `schema`, strict tools, and `Set(name, value)` for anything else of the request body. `seed`, the penalties, `logprobs`, `verbosity` and `candidate_count` are not sent. Newer models refuse some settings the model sends; their message comes back on the reply.
+- **Parts.** Text, images (bytes, an address or an uploaded file), PDF and text documents, and tool results that hold such media. Audio is refused.
+- **Hosted tools.** Web search, URL context (web fetch), code execution, computer use and remote MCP servers. `AiHostedTool->Set` writes a member of the tool's entry, `"type"` included, for another version of a tool. Computer use asks for the toolset `computer_toolset_20260801`, which takes no screen size; `Set("type", "computer_20251124")` asks for the older tool, which does.
+- **Thinking.** `SetThinking(true)` asks for adaptive thinking. `GetThinking()` reads it, and a reply added back to the conversation carries its signature, so a tool loop with thinking on is accepted.
+- **Tokens.** `GetInputTokens()` counts the whole prompt, what was read from and written to the cache included; `GetCacheReadTokens()` and `GetCacheWriteTokens()` say how much of it that was. A usage with a count that is not a whole number fails the reply.
+- **Cut off, refused, paused.** A reply that was cut off, refused or paused hands you no tool call to run. `GetStopReason()` is `other` for a paused turn (`GetRawStopReason()` is `pause_turn`, a long turn of hosted tools): add the reply with `conversation->AddAssistant(reply, "anthropic")` and send the conversation again for the model to go on.
+- **The whole message.** `GetRaw()` is the message as the API gave it: `stop_details`, `usage`, `container` and the rest.
+- **API version.** Requests name `2023-06-01`. An endpoint header replaces it: `AiEndpoint->Anthropic()->AddHeader("anthropic-version", "2026-10-21")`. Version `2026-10-21` refuses `temperature`, `top_p` and `top_k`.
+- **Long thinking.** A read that waits longer than 30 seconds times out; `AiEndpoint->SetTimeoutMs` raises that.
+
+### Moving from the `anthropic` library
+
+| Was (`API.Anthropic`) | Write now (`API.AI`) |
+|---|---|
+| `-lib anthropic,net,json,cipher,misc` | `-lib @ai_api` |
+| `Chat->New(model, key)` | `AiChat->New(AnthropicModel->New(model, key))` |
+| `chat->SetSystem`, `SetMaxTokens` | `chat->SetSystem`; `AnthropicModel->SetMaxTokens` |
+| `chat->Send(message)`, `SendReply(message, tools)` | `chat->Send(message)`, which returns an `AiReply`; offer tools with `chat->AddTool` |
+| `Tool->New(name, description, schema)` | `AiToolSpec->New(name, description, schema)` |
+| `reply->HasToolUses()`, `GetToolUses()`, `ToolUse->GetInput()` | `reply->HasToolCalls()`, `GetToolCalls()`, `AiToolCall->GetArguments()` |
+| `chat->AddToolResult(id, content, is_error)` | `chat->AddToolResult(id, tool_name, content, is_error)`, then `chat->Send()` |
+| `chat->Stream(message, tools)` | `chat->Stream(message)` |
+| `chat->SetThinking`, `SetEffort`, `SetStopSequences`, structured output | `AiOptions`: `SetThinking`, `SetEffort`, `SetStop`, `SetSchema` |
+| `Nil` on failure and `EndPoint->GetLastError()` | the reply is never `Nil`: `IsOk()`, `GetError()`, `GetKind()` |
+| `EndPoint->SetBaseUrl`, `SetApiKey`, `SetCertificate` | `model->SetEndpoint(AiEndpoint->New(url)->SetKey(key)->SetCertificate(path))` |
 
 ## Errors
 
@@ -159,7 +217,9 @@ An [agent](agent.md) does this loop for you, with limits and your approval.
 
 ## Streaming
 
-`model->Stream(request)` and, in a chat, `Stream(prompt)`, `StreamParts(parts)` and `Stream()` (after tool results) return an `AiStream`: read it with `HasNext()` and `Next()`, which gives one part at a time, and get the whole reply, with its errors and token counts, from `GetReply()`. Today the reply is complete before the first piece is handed out, and of the models here only `ScriptedModel` accepts a stream; the provider models refuse it as `UNSUPPORTED`.
+`model->Stream(request)` and, in a chat, `Stream(prompt)`, `StreamParts(parts)` and `Stream()` (after tool results) return an `AiStream`: read it with `HasNext()` and `Next()`, which gives one part at a time, and get the whole reply, with its errors and token counts, from `GetReply()`. `AnthropicModel` hands out each piece as the server writes it, and a call of your tool only once the reply has said that it stopped for it. `ScriptedModel` hands out its reply in pieces of `SetChunkSize` characters. The OpenAI, Gemini and Ollama models refuse a stream as `UNSUPPORTED`.
+
+A recorded stream replays with the same text, in pieces that need not be cut at the same places. A stream that failed replays the text it had handed out and then the failure.
 
 ## Embeddings
 

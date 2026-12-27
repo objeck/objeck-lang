@@ -242,7 +242,6 @@ class HttpTour {
 
     # the server's tools as the AI clients take them
     bridge := McpToolBridge->New(client);
-    "Anthropic: {$bridge->ToAnthropicJson()->ToString()}"->PrintLine();
     "OpenAI:    {$bridge->ToOpenAiJson()->ToString()}"->PrintLine();
     answer := bridge->Run("add", JsonParser->TextToElement("{\"a\":40,\"b\":2}"));
     "a model asked for add(40, 2): {$answer}"->PrintLine();
@@ -259,36 +258,36 @@ class HttpTour {
 ```
 
 ```
-Anthropic: [{"description":"Add two integers","input_schema":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"},"name":"add"}]
 OpenAI:    [{"function":{"description":"Add two integers","name":"add","parameters":{"properties":{"a":{"type":"integer"},"b":{"type":"integer"}},"required":["a","b"],"type":"object"}},"type":"function"}]
 a model asked for add(40, 2): 42
 ```
 
-* **Claude.** `API.Anthropic.Tool->New(name, description, schema)` takes the three parts straight from a `McpTool`, and `bridge->Run(name, input)` runs the call the model made and returns the text to give back with `AddToolResult` (`"error: ..."` for a tool that failed, so pass `text->StartsWith("error: ")` as the error flag):
+* **Claude.** `AiToolSpec->New(name, description, schema)` takes the three parts straight from a `McpTool`, and `bridge->Run(name, arguments)` runs the call the model made and returns the text to give back with `AddToolResult` (`"error: ..."` for a tool that failed, so pass `text->StartsWith("error: ")` as the error flag):
 
   ```ruby
-  use API.MCP, API.Anthropic, Collection, Data.JSON;
+  use API.MCP, API.AI, Collection, Data.JSON;
 
-  # compile with -lib anthropic,gen_collect,json,net,net_server,cipher,misc,mcp
+  # compile with -lib gen_collect,json,net,net_server,cipher,misc,mcp,ai_api,llm_util,regex
   client := McpClient->Http("http://127.0.0.1:8080/mcp");
   client->Initialize("agent", "1.0");
   bridge := McpToolBridge->New(client);
 
-  tools := Vector->New()<Tool>;
-  each(tool in bridge->GetTools()) {
-    tools->AddBack(Tool->New(tool->GetName(), tool->GetDescription(), tool->GetInputSchema()));
+  chat := AiChat->New(AnthropicModel->New("claude-sonnet-5-5", Nil));
+  tools := bridge->GetTools();
+  each(i : tools) {
+    tool := tools->Get(i);
+    chat->AddTool(AiToolSpec->New(tool->GetName(), tool->GetDescription(), tool->GetInputSchema()));
   };
 
-  chat := Chat->New("claude-sonnet-5-5", Nil);
-  reply := chat->SendReply("What is (2 + 3) * 4? Use the calculator.", tools);
-  while(reply <> Nil & reply->HasToolUses()) {
-    uses := reply->GetToolUses();
-    each(i : uses) {
-      call := uses->Get(i);
-      text := bridge->Run(call->GetName(), call->GetInput());
-      chat->AddToolResult(call->GetId(), text, text->StartsWith("error: "));
+  reply := chat->Send("What is (2 + 3) * 4? Use the calculator.");
+  while(reply->IsOk() & reply->HasToolCalls()) {
+    calls := reply->GetToolCalls();
+    each(i : calls) {
+      call := calls->Get(i);
+      text := bridge->Run(call->GetName(), call->GetArguments());
+      chat->AddToolResult(call->GetId(), call->GetName(), text, text->StartsWith("error: "));
     };
-    reply := chat->SendReply(Nil, tools);
+    reply := chat->Send();
   };
   reply->GetText()->PrintLine();
   ```
@@ -476,7 +475,7 @@ The agent reads the hints. A tool whose `destructiveHint` is true needs the appr
 | `McpCall` | what a handler receives: the arguments, `IsCancelled`, `ReportProgress` |
 | `McpToolResult`, `McpContents`, `McpPromptResult` | what a handler returns |
 | `McpClient` | `Initialize`, `Ping`, `ListTools`, `CallTool`, `Cancel`, `ListResources`, `ListResourceTemplates`, `ReadResource`, `ListPrompts`, `GetPrompt`, `Close`, `GetError`, `GetErrorCode` |
-| `McpToolBridge` | `GetTools`, `ToAnthropicJson`, `ToOpenAiJson`, `ToFunctionType`, `GetFunctions`, `Run` |
+| `McpToolBridge` | `GetTools`, `ToOpenAiJson`, `ToFunctionType`, `GetFunctions`, `Run` |
 | `McpToolSpec` | declare a tool from its types: `Add`, `AddOptional`, `ReadOnly`, `Destructive`, `Idempotent`, `OpenWorld`, `Returns`, `GetSchema`, `ToTool`, `AddTo`; `SchemaFor`, `Known`, `Same` |
 | `McpStubGenerator` | `Generate(server, version, tools, class)`: the source of a typed client (the `mcp_stubs` tool is a command line around it) |
 | `McpAgentTools` (library `mcp_agent`) | `FromSpec`, `FromTool`, `FromClient`, `AddAll`: agent tools from a declared function or a server |
