@@ -1,0 +1,137 @@
+#~~
+# An enum or consts item that is converted and then called, and an item's
+# call used as a value.
+#
+# 'Tone->HIGH->As(Float)->Pow(3.0)' was 0: with a call after it the item is
+# held by that call, and the item's own conversion was looked for there, so
+# the Int went to the Float's method unconverted (a PrintLine printed
+# 1.4822e-323). The other way round, 'Tone->HIGH->Pow(2)->As(Float)'
+# converted the item before the Int's method and the program was refused
+# when it was loaded. A library's item, 'Runtime->ErrorKind->NONE->As(Float)',
+# was not converted at all.
+#
+# An item's call was a receiver in a statement only: 'x := Tone->LOW->Pow(3)'
+# was "Undefined class: 'Tone#LOW'", and a library's "Undefined enum item".
+~~#
+
+enum Tone := 1 { LOW, MID, HIGH }
+
+enum Big := 300 { A, B }
+
+consts Limit { SMALL := 2, LARGE := 5 }
+
+class Holder {
+	enum Inner := 4 { P, Q }
+}
+
+class EnumItemCastCall {
+	enum Mine := 7 { Y, Z }
+
+	@pass : static : Int;
+	@fail : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		# the item converted, then called
+		CheckF("item, As(Float)->Pow", Tone->HIGH->As(Float)->Pow(3.0), 27.0);
+		CheckF("item, As(Float)->Pow, another item", Tone->MID->As(Float)->Pow(3.0), 8.0);
+		f := Tone->HIGH->As(Float)->Pow(3.0);
+		CheckF("item, As(Float)->Pow, stored", f, 27.0);
+		CheckF("item, As(Float)->Sqrt->Pow", Tone->HIGH->As(Float)->Pow(2.0)->Sqrt(), 3.0);
+		CheckF("item, As(Float)->Max", Tone->LOW->As(Float)->Max(1.5), 1.5);
+		CheckF("item, As(Float) in a sum", Tone->HIGH->As(Float)->Pow(2.0) + 0.5, 9.5);
+		CheckF("item, As(Float) as an argument", Float->Max(Tone->HIGH->As(Float)->Pow(2.0), 1.5), 9.0);
+		Check("item, As(Float)->ToString", Tone->HIGH->As(Float)->ToString()->ToFloat()->As(Int), 3);
+		Check("item, As(Float)->Pow->As(Int)", Tone->HIGH->As(Float)->Pow(2.0)->As(Int), 9);
+		Check("item, As(Float) in a test", Tone->HIGH->As(Float)->Pow(2.0) > 8.5 ? 1 : 0, 1);
+		Check("item, As(Int)->Pow", Tone->HIGH->As(Int)->Pow(3), 27);
+		bb := Big->B->As(Byte);
+		Check("item, As(Byte)", bb->As(Int), 45);
+		fs := [Tone->HIGH->As(Float), Tone->MID->As(Float)->Pow(2.0)];
+		CheckF("item, As(Float) in an array literal", fs[0] + fs[1], 7.0);
+
+		# the conversion is of the call's result, not of the item
+		CheckF("item, Pow->As(Float)", Tone->HIGH->Pow(2)->As(Float) / 2.0, 4.5);
+		CheckF("item, Pow->As(Float)->Sqrt", Tone->HIGH->Pow(2)->As(Float)->Sqrt(), 3.0);
+
+		# a consts item, a class's enum and the class's own
+		CheckF("consts item, As(Float)->Pow", Limit->LARGE->As(Float)->Pow(2.0), 25.0);
+		CheckF("consts item, As(Float)->Sqrt", Limit->SMALL->As(Float)->Pow(2.0)->Sqrt(), 2.0);
+		CheckF("class enum item, As(Float)->Pow", Holder->Inner->Q->As(Float)->Pow(2.0), 25.0);
+		CheckF("own enum item, As(Float)->Pow", Mine->Z->As(Float)->Pow(2.0), 64.0);
+		CheckF("own enum item by class, As(Float)->Pow", EnumItemCastCall->Mine->Z->As(Float)->Pow(2.0), 64.0);
+
+		# a library's item (Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS is 2)
+		lf := Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->As(Float);
+		CheckF("library item, As(Float)", lf, 2.0);
+		CheckF("library item, As(Float) in a sum", Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->As(Float) + 0.5, 2.5);
+		CheckF("library item, As(Float)->Pow", Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->As(Float)->Pow(3.0), 8.0);
+		Check("library item, Pow", Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->Pow(3), 8);
+		Check("library item, Pow in a sum", 1 + Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->Pow(3), 9);
+		Check("library item, Max", Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->Max(1), 2);
+		Check("library item, ToString", Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->ToString()->Size(), 1);
+
+		# an item's call as a value
+		x := Tone->HIGH->Pow(3);
+		Check("item call, stored", x, 27);
+		Check("item call, argument", Tone->HIGH->Pow(3), 27);
+		Check("item call, second argument", Sub(1, Tone->HIGH->Pow(3)), -26);
+		Check("item call, left operand", Tone->HIGH->Pow(3) + 1, 28);
+		Check("item call, right operand", 1 + Tone->HIGH->Pow(3), 28);
+		Check("item call, two calls", Tone->HIGH->Pow(2)->Pow(2), 81);
+		Check("item call, Max", Tone->HIGH->Max(1), 3);
+		Check("item call, in a test", Tone->HIGH->Pow(3) > 26 ? 1 : 0, 1);
+		Check("item call, returned", Cube(), 27);
+		Check("item call, ToString", Tone->HIGH->ToString()->Size(), 1);
+		s := Tone->HIGH->ToString();
+		Check("item call, ToString stored", s->Equals("3") ? 1 : 0, 1);
+		Check("consts item call", Limit->LARGE->Pow(2), 25);
+		Check("class enum item call", Holder->Inner->Q->Pow(2), 25);
+		Check("own enum item call", Mine->Z->Pow(2), 64);
+		ns := [Tone->HIGH->Pow(2), 1];
+		Check("item call, in an array literal", ns[0] + ns[1], 10);
+		ts := [Tone->HIGH->ToString(), "ab"];
+		Check("item call, a String in an array literal", ts[0]->Size() + ts[1]->Size(), 3);
+
+		# statements, as before
+		Tone->HIGH->As(Float)->Pow(3.0)->PrintLine();
+		Tone->HIGH->As(Float)->PrintLine();
+		Tone->HIGH->Pow(2)->As(Float)->PrintLine();
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Cube() ~ Int {
+		return Tone->HIGH->Pow(3);
+	}
+
+	function : Sub(a : Int, b : Int) ~ Int {
+		return a - b;
+	}
+
+	function : Check(name : String, got : Int, want : Int) ~ Nil {
+		if(got = want) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: got {$got}, want {$want}"->PrintLine();
+		};
+	}
+
+	function : CheckF(name : String, got : Float, want : Float) ~ Nil {
+		if((got - want)->Abs() < 0.0001) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}: got {$got}, want {$want}"->PrintLine();
+		};
+	}
+}

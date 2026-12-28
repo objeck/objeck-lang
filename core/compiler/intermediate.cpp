@@ -7742,14 +7742,22 @@ void IntermediateEmitter::EmitMethodCallParameters(MethodCall* method_call)
   }
   // enum call
   else if(method_call->GetCallType() == ENUM_CALL) {
+    // The item's own conversion, 'Tone->HIGH->As(Float)', is written on this node. With a call after
+    // it, 'Tone->HIGH->As(Float)->Pow(3.0)', the item is held by that call (AnalyzeEnumCall), whose
+    // conversion is of its result: read there, the item went to a Float's method as an Int (0 for
+    // the Pow, and 1.4822e-323 for a PrintLine), and in 'Tone->HIGH->Pow(2)->As(Float)' it went to
+    // an Int's method as a Float (refused when the program was loaded).
+    // An item converted to a Byte keeps its low 8 bits, as any value does (#1176): 'b :=
+    // Big->B->As(Byte)' for an item of 301 stored 301.
+    frontend::Type* item_cast = method_call->GetCastType();
     if(method_call->GetMethodCall() && method_call->GetMethodCall()->GetCallType() != ENUM_CALL) {
       method_call = method_call->GetMethodCall();
     }
 
     if(method_call->GetEnumItem()) {
-      const INT64_VALUE value = method_call->GetEnumItem()->GetId();
+      const INT64_VALUE value = IsScalarByte(item_cast) ? (method_call->GetEnumItem()->GetId() & 0xff) : method_call->GetEnumItem()->GetId();
       imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, value));
-      if(method_call->GetCastType() && method_call->GetCastType()->GetType() == frontend::FLOAT_TYPE) {
+      if(item_cast && item_cast->GetType() == frontend::FLOAT_TYPE && item_cast->GetDimension() == 0) {
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, I2F));
       }
     }
@@ -7759,8 +7767,12 @@ void IntermediateEmitter::EmitMethodCallParameters(MethodCall* method_call)
         EmitVariable(method_call->GetVariable());
       }
       else if(method_call->GetLibraryEnumItem()) {
-        const INT64_VALUE value = method_call->GetLibraryEnumItem()->GetId();
+        const INT64_VALUE value = IsScalarByte(item_cast) ? (method_call->GetLibraryEnumItem()->GetId() & 0xff) : method_call->GetLibraryEnumItem()->GetId();
         imm_block->AddInstruction(IntermediateFactory::Instance()->MakeIntLitInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, value));
+        // a library's item, 'Runtime->ErrorKind->NIL_DEREFERENCE->As(Float)', as a program's
+        if(item_cast && item_cast->GetType() == frontend::FLOAT_TYPE && item_cast->GetDimension() == 0) {
+          imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, static_cast<Expression*>(method_call), cur_line_num, I2F));
+        }
       }
     }
     is_new_inst = false;

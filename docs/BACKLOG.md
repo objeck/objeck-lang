@@ -28,8 +28,8 @@ goes on. Remove an entry in the change that fixes it.
 | `Runtime->Copy` between arrays of different classes reports "Undefined function/method call" | Unclear message | Copy arrays of one class |
 | An array that fits no overload reports "Undefined function/method call" from source, but the array message from a library | Unclear message | |
 | A named call counts an overload that its generic bound rules out | Compile error, "more than one overload" | Pass the arguments by position |
-| An enum item's call cannot be an operand or an argument: `x := Tone->LOW->Pow(3)` is "Undefined class: 'Tone#LOW'". The statement `Tone->LOW->Pow(3)->PrintLine()` compiles | Compile error | Assign the item to a local first |
-| `Tone->LOW->As(Float)->Pow(3.0)` is 0 | A wrong result | Cast a variable, not the item |
+| The item of a class's enum, named with its class and converted, cannot start a statement: `Holder->Inner->Q->As(Float)->PrintLine();` is "Undefined enum item: ''" (a library's too, `Runtime->ErrorKind->NONE->As(Float)->PrintLine();`). As a value it compiles | Compile error | Assign it to a local first |
+| A minus before an enum or consts item, `x := -Tone->LOW` or `x := -Tone->LOW->Pow(3)`, is "Expected '('" | Compile error | Write `-(Tone->LOW->Pow(3))` or `-1 * Tone->LOW->Pow(3)` |
 | An element of a call's result, `Items()[0]->Pick(y)`, is called through the first bound of `T` that takes the call, where a variable of type `T` chooses among all its bounds (and refuses a tie). Making the two agree changes which method runs in programs that compile today | The first bound's method runs | Store the element in a `T` local first |
 | For an element of a call's result, a method of the first bound with a type parameter of several bounds, `Pick<U : Named & Aged>(x : U)`, is checked against the first of them only: for a value that is `Named` and not `Aged` the call stops at the first bound, and the second bound's `Pick(NameOnly)` is not looked at (as before 2026.12.1) | Compile error, "Type parameter 'U': 'NameOnly' does not meet its bound 'Aged'" | Store the element in a `T` local first |
 | The JIT releases the base register before loading the value in a copy to instance or class memory (both back ends); no compiler output is known to emit it | A crash, if it did | None known |
@@ -281,13 +281,6 @@ goes on. Remove an entry in the change that fixes it.
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
 | `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |
-
-## Compiler batch
-
-| Issue | What a user sees | Workaround |
-|---|---|---|
-| A lambda whose callback type names both a scoped enum and a class type parameter is refused | A compile error that 2026.12.0 did not give | Put the enum and the type parameter in separate parameters |
-| The standalone enum regression does not check the value of a direct enum item call | Nothing today; the checker script covers it |  |
 
 ## Vision
 

@@ -5671,14 +5671,30 @@ Expression* Parser::ParseSimpleExpression(int depth)
     case TOKEN_OPEN_PAREN:
       // class->enum reference
       if(!Match(TOKEN_AS_ID, SECOND_INDEX) && !Match(TOKEN_TYPE_OF_ID, SECOND_INDEX)) {
+        std::wstring item_ident;
         if(Match(TOKEN_ASSESSOR) && Match(TOKEN_IDENT, SECOND_INDEX) && Match(TOKEN_ASSESSOR, THIRD_INDEX)) {
           NextToken();
-          ident += L'#' + scanner->GetToken()->GetIdentifier();
+          item_ident = scanner->GetToken()->GetIdentifier();
           NextToken();
         }
 
-        IdentifierContext ident_context(ident, line_num, line_pos);
-        expression = ParseMethodCall(ident_context, depth + 1);
+        // An enum or consts item's call, 'x := Tone->LOW->Pow(3)': the item is the head of the
+        // chain, as it is for the statement 'Tone->LOW->Pow(3)->PrintLine();' and for
+        // 'Tone->LOW->As(Int)->Pow(3)'. Glued to 'Tone#LOW' and handed on as the name before the
+        // call, it was looked up as a class ("Undefined class: 'Tone#LOW'").
+        if(!item_ident.empty() && Match(TOKEN_IDENT, SECOND_INDEX) && Match(TOKEN_OPEN_PAREN, THIRD_INDEX)) {
+          MethodCall* item_call = TreeFactory::Instance()->MakeMethodCall(file_name, line_num, line_pos, GetLineNumber(), GetLinePosition(),
+                                                                         ident, item_ident);
+          ParseMethodCall(static_cast<Expression*>(item_call), depth + 1);
+          expression = item_call;
+        }
+        else {
+          if(!item_ident.empty()) {
+            ident += L'#' + item_ident;
+          }
+          IdentifierContext ident_context(ident, line_num, line_pos);
+          expression = ParseMethodCall(ident_context, depth + 1);
+        }
       }
       else {
         IdentifierContext ident_context(ident, line_num, line_pos);
