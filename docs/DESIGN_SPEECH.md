@@ -1,7 +1,7 @@
 # Speech support: design
 
-For 2026.12.1. Approved by the owner on 2026-12-28. Built so far: the native part of S3, with no library
-wiring yet ([what is built](#built-the-native-part-of-s3)), and stages V1, V2 and V4 of
+For 2026.12.1. Approved by the owner on 2026-12-28. Built so far: stage S3
+([what is built](#built-s3-audio-input-and-whisper-rules)), and stages V1 to V4 of
 [local speech output](#local-speech-output).
 
 Two interfaces shaped like `AiEmbedder`, one to transcribe and one to speak, with cloud adapters, then a local
@@ -185,22 +185,38 @@ resident after a 40-second sentence).
 | V5 | `AiSynthesizer` adapter and log |
 | V6 | Parity with a Python loop over the same graphs, documentation, platforms |
 
-V1 and V4 are built, and tested on Windows x64. V2 is built (`voice_generator.h`, `voice_rules.h`, tiny graphs),
-with nothing calling it yet. `TextTokenizer` gives the same ids and decoded text as
+V1 to V4 are built, and tested on Windows x64. `TextTokenizer` gives the same ids and decoded text as
 Hugging Face `tokenizers` 0.22.2 and 0.23.3 for Phonon 31M's `tokenizer.json` over about 235,000 generated
 texts; 1.0.1 agrees on the texts of 3,000 characters or less and gives up on some longer ones. The pattern
 subset is in `local_models_pattern.obs`, the normaliser is `TextNormalizer` in
-`local_models_normalizer.obs`. Nothing calls the normaliser yet: V3 or V5 wires it in.
+`local_models_normalizer.obs`.
+
+**V3 as built.** `VoiceSynthesizer`, `VoiceReply` and `VoiceInfo` are in `local_models_voice.obs`. They sit on
+`API.Onnx.VoiceGenerator`, the thin class over the native loop (`onnx_voice_new`, `_set`, `_speak`, `_close`),
+which takes token ids and gives PCM. Text is normalised and split at sentence ends and line breaks. Whole sentences
+share a chunk while it holds no more than 50 tokens, as the export's model card describes; a longer sentence
+has chunks of its own, split at commas, semicolons, colons and dashes and then between words. Each chunk starts
+the graphs afresh. On Phonon 31M (Windows x64, runtime 1.22.1, CPU) four texts gave the same ids and sample counts
+as a Python loop over the same graphs, and audio within one 16-bit step of it, one of them sampled at
+temperature 0.3 with a seed (`programs/tests/local_models/voice_parity.obs`).
 
 ## To check early
 
 Whether `TextTokenizer` accepts Whisper's `tokenizer.json`; whether a second source file in `ai_api` can use its
 private classes; the exact tensor names of the merged decoder; each provider's accepted formats and size limits.
 
-## Built: the native part of S3
+## Built: S3, audio input and Whisper rules
 
-Two headers in `core/lib/onnx/eq`, with no VM, ONNX Runtime or OpenCV code in them, and nothing calling them
-yet. Every function returns `false` with a reason; none reads outside the buffer it is given.
+Two headers in `core/lib/onnx/eq`, with no VM, ONNX Runtime or OpenCV code in them. Every function returns
+`false` with a reason; none reads outside the buffer it is given.
+
+**The wiring.** `audio_entries.h` holds an `Audio` behind a handle, and `API.Onnx.AudioInput` is the class over
+it: `New(wav)` or `New(data, rate, channels, bits, is_float)`, then `Features(first, mels)` for a window, as a
+`Tensor` named `input_features`. The handle's samples are never changed, the bytes are copied before the thread
+is parked, and the mel filters are made again for each window. The rules are reached through
+`TokenGenerator->SetWhisperRules`: the generator applies them to the scores of every step, after the repetition
+penalty and before the draw, with the tokens given to `Start` as the prompt. Nothing runs a Whisper decoder
+with them until S4 gives the generator its cross-attention cache.
 
 **`audio_input.h`** (namespace `audio_input`)
 
@@ -215,7 +231,7 @@ yet. Every function returns `false` with a reason; none reads outside the buffer
 | Features | `log_mel_window` | `WhisperFeatureExtractor` for the 30 seconds from a sample: `mels` x 3000 floats |
 
 `decode_wav` and `decode_pcm` give an `Audio`: one channel at 16 kHz as floats, with the source's rate,
-channels, sample size and length. That is what the handle of the wiring will hold.
+channels, sample size and length. That is what the handle of the wiring holds.
 
 Limits, each a refusal with a reason:
 

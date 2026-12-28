@@ -149,6 +149,35 @@ For pictures, faces and text there is no need to build tensors: [`API.LocalModel
 
 The deprecated classes still work in 2026.12.1 and are removed in the release after. [Moving from the `API.Onnx` classes](local_models.md#moving-from-the-apionnx-classes) lists what replaces each call, and why the numbers differ a little.
 
+## Audio input
+
+`AudioInput` decodes a WAV file, or raw PCM, to one channel at 16 kHz and holds it in the native library, so a long recording never becomes a large `Float[]`. `Features` gives the input of a Whisper encoder for one 30 second window: the log-mel features, computed as Hugging Face's extractor computes them.
+
+```ruby
+use API.Onnx, System.IO.Filesystem;
+
+class Hear {
+  function : Main(args : String[]) ~ Nil {
+    audio := AudioInput->New(FileReader->ReadBinaryFile(args[0]));
+    if(<>audio->IsOpen()) {
+      audio->GetError()->ErrorLine();
+      return;
+    };
+    leaving { audio->Close(); };
+
+    "{$(audio->GetDurationMs())} ms at {$(audio->GetSampleRate())} Hz"->PrintLine();
+    features := audio->Features(0, 80);   # [1,80,3000], named input_features
+    if(features <> Nil) {
+      "{$(features->GetCount())} features"->PrintLine();
+    };
+  }
+}
+```
+
+WAV files of 8, 16, 24 and 32 bit integer and 32 and 64 bit floating point samples are read, of up to 32 channels, 1000 to 384000 Hz and 4 hours; MP3 and compressed WAV formats are not. Channels are averaged, and another rate is resampled as `torchaudio.functional.resample` does it. A window starts at any sample below `GetSampleCount` and is silence past the end. [What is restated, and how closely](../DESIGN_SPEECH.md#built-s3-audio-input-and-whisper-rules).
+
+`TokenGenerator->SetWhisperRules` applies a Whisper decoder's suppressed tokens and timestamp rules, with the ids of the folder's `generation_config.json`, before each token is chosen. There is no speech recognition yet: the generator does not feed an encoder's values to a decoder.
+
 ## Main classes
 
 | Class | What you do with it |
@@ -157,6 +186,8 @@ The deprecated classes still work in 2026.12.1 and are removed in the release af
 | `Tensor` (`API.Models`) | build inputs; `GetName`, `GetShape`, `GetFloats`, `GetInts` |
 | `ModelInfo` | `GetInputNames`, `GetOutputNames`, `GetInputs`, `GetOutputs` |
 | `OnnxRuntime` | `GetProviders`, `GetDefaultProvider`, `HasProvider` |
+| `AudioInput` | decode WAV or PCM; `Features` of a 30 second window |
+| `VoiceGenerator`, `VoiceAudio` | a speech model's two graphs: token ids and a voice in, PCM out; `VoiceSynthesizer` of [`local_models`](local_models.md#speech-output) does the text |
 | `YoloSession` and the other sessions above | `Inference` on image bytes, or `Generate` text |
 
 ## More

@@ -1,0 +1,660 @@
+# SKIP_ALLOWED: libobjk_onnx is not deployed
+#~
+# VoiceSynthesizer and API.Onnx.VoiceGenerator on a tiny voice model whose audio can be
+# worked out by hand. The graphs are data/voice's (made by gen_tiny_voice.py there, which
+# says what they compute); the test builds a model folder around them with a tokenizer of one
+# token a character.
+#
+# What the tiny model says of a chunk of text: it ends at the frame numbered as the sum of
+# the chunk's token ids, plus 100 for the second voice, and the samples of its first frames
+# say that sum, the frame's index and the noise. So the lengths checked here are right only
+# when the text was split into the chunks expected and each was tokenized as expected.
+#
+# Covered: the settings read from the folder, the samples, the voices and voices.jsonl, the
+# normaliser, splitting into sentences and into chunks of at most 50 tokens, seeds and the
+# temperature, the frame limit, the WAV the reply gives, and the refusals.
+#
+# Every session is on the CPU provider: speech output runs nowhere else.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use API.Onnx;
+use Collection;
+use System.IO.Filesystem;
+
+class LocalModelsVoice {
+	@passed : static : Int;
+	@failed : static : Int;
+	@folder : static : String;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Same(name : String, got : String, want : String) ~ Nil {
+		same := false;
+		if(got <> Nil) {
+			same := got->Equals(want);
+		};
+		if(<>same) {
+			"got '{$got}', wanted '{$want}'"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : Count(name : String, got : Int, want : Int) ~ Nil {
+		if(got <> want) {
+			"got {$got}, wanted {$want}"->PrintLine();
+		};
+		Report(name, got = want);
+	}
+
+	function : LibraryPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		base := "{$dir}native/libobjk_onnx";
+		return File->Exists("{$base}.dll") | File->Exists("{$base}.so") | File->Exists("{$base}.dylib");
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibraryPresent()) {
+			"SKIP: libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/voice/flow.onnx")) {
+			"FAIL: data/voice/flow.onnx not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		@folder := "local_models_test_voice_{$Runtime->GetProcessId()}";
+		Build();
+
+		synthesizer := VoiceSynthesizer->New(@folder);
+		if(<>synthesizer->IsOpen()) {
+			error := synthesizer->GetError();
+			"FAIL: the tiny voice model did not open: {$error}"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Samples(synthesizer);
+		Chunks(synthesizer);
+		Voices(synthesizer);
+		Normalized(synthesizer);
+		Seeds(synthesizer);
+		Limits(synthesizer);
+		Wav(synthesizer);
+		synthesizer->Close();
+		Closed(synthesizer);
+
+		Settings();
+		LowLevel();
+		Refusals();
+
+		Remove();
+		"passed={$@passed}, failed={$@failed}"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+
+	# --- the folder ---
+
+	# one token a character: the specials of a Phonon folder, the word mark, punctuation, the
+	# digits and the letters. A character's id is its place in this list, after the mark's 7
+	function : Characters() ~ String {
+		return ".,!?0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+	}
+
+	function : Tokenizer() ~ String {
+		mark := String->New();
+		mark->Append(0x2581->As(Char));
+		characters := Characters();
+
+		vocab := String->New("[[\"<unk>\",0.0],[\"<s>\",0.0],[\"</s>\",0.0],[\"<pad>\",0.0]");
+		vocab->Append(",[\"<|audio_bos|>\",0.0],[\"<|audio_prompt|>\",0.0],[\"<|audio_latent|>\",0.0]");
+		vocab->Append(",[\"{$mark}\",-2.0]");
+		each(i : characters) {
+			letter := String->New();
+			letter->Append(characters->Get(i));
+			vocab->Append(",[\"{$letter}\",-1.0]");
+		};
+		vocab->Append("]");
+
+		added := String->New("[");
+		names := ["<|audio_bos|>", "<|audio_prompt|>", "<|audio_latent|>"];
+		each(i : names) {
+			if(i > 0) {
+				added->Append(",");
+			};
+			id := i + 4;
+			added->Append("{\"id\":{$id},\"content\":\"");
+			added->Append(names[i]);
+			added->Append("\",\"single_word\":false,\"lstrip\":false,\"rstrip\":false,\"normalized\":false,\"special\":true}");
+		};
+		added->Append("]");
+
+		space := "{\"type\":\"Metaspace\",\"replacement\":\"{$mark}\",\"prepend_scheme\":\"always\",\"split\":true}";
+		json := String->New("{\"version\":\"1.0\",\"added_tokens\":");
+		json->Append(added);
+		json->Append(",\"normalizer\":null,\"pre_tokenizer\":");
+		json->Append(space);
+		json->Append(",\"decoder\":");
+		json->Append(space);
+		json->Append(",\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"byte_fallback\":false,\"vocab\":");
+		json->Append(vocab);
+		json->Append("}}");
+		return json;
+	}
+
+	# the ids' sum for a text of single spaces between words, as the tokenizer reads it
+	function : Sum(text : String) ~ Int {
+		characters := Characters();
+		sum := 7;
+		each(i : text) {
+			c := text->Get(i);
+			if(c = ' ') {
+				sum += 7;
+			}
+			else {
+				sum += 8 + characters->Find(c);
+			};
+		};
+		return sum;
+	}
+
+	function : Words(text : String) ~ Int {
+		words := text->SplitWhitespace();
+		return words->Size();
+	}
+
+	# the frames of a chunk: to the frame numbered as the sum, then 1 more, or 3 for a text of
+	# up to four words, and the frame that ended it
+	function : Frames(text : String) ~ Int {
+		tail := Words(text) <= 4 ? 3 : 1;
+		return Sum(text) + tail + 1;
+	}
+
+	function : Write(path : String, text : String) ~ Nil {
+		File->Delete(path);
+		writer := FileWriter->New(path);
+		if(writer->IsOpen()) {
+			writer->WriteString(text);
+			writer->Close();
+		};
+	}
+
+	function : Config(model_type : String) ~ String {
+		return "{\"model_type\":\"{$model_type}\",\"vocab_size\":74,\"frame_rate\":1000.0,\"audio_bos_token_id\":4,\"audio_prompt_token_id\":5,\"audio_latent_token_id\":6,\"mimi\":{\"sample_rate\":4000}}";
+	}
+
+	function : Generation(least : Int) ~ String {
+		return "{\"do_sample\":true,\"temperature\":0.5,\"eos_threshold\":4.0,\"min_frames_before_eos\":{$least}}";
+	}
+
+	function : Processor(fade : String) ~ String {
+		return "{\"frames_after_eos\":1,\"frames_after_eos_short_text\":3,\"short_text_max_words\":4,\"fade_in_duration\":{$fade}}";
+	}
+
+	function : Build() ~ Nil {
+		Directory->Create(@folder);
+		Directory->Create("{$@folder}/onnx");
+		Directory->Create("{$@folder}/voices");
+		File->Copy("data/voice/flow.onnx", "{$@folder}/onnx/model.onnx");
+		File->Copy("data/voice/decoder.onnx", "{$@folder}/onnx/mimi_decoder.onnx");
+		File->Copy("data/voice/voice.bin", "{$@folder}/voices/default.bin");
+
+		# the second voice is the first with its 4 frames twice: [4 values, 8 frames], whose
+		# first values sum to 200 where the first voice's sum to 100
+		one := FileReader->ReadBinaryFile("data/voice/voice.bin");
+		two := Byte->New[128];
+		for(row := 0; row < 4; row += 1;) {
+			Runtime->Copy(two, row * 32, one, row * 16, 16);
+			Runtime->Copy(two, row * 32 + 16, one, row * 16, 16);
+		};
+		FileWriter->WriteFile("{$@folder}/voices/second.bin", two);
+		FileWriter->WriteFile("{$@folder}/voices/short.bin", Byte->New[10]);
+
+		list := String->New("{\"filename\":\"voices/second.bin\",\"name\":\"Second\",\"voice_id\":\"second\",\"gender\":\"female\",\"locale\":\"en-us\",\"age\":\"Adult\",\"description\":\"Twice as long\"}\n");
+		list->Append("{\"filename\":\"voices/ghost.bin\",\"name\":\"Ghost\",\"voice_id\":\"ghost\"}\n");
+		list->Append("{\"filename\":\"voices/short.bin\",\"name\":\"Short\",\"voice_id\":\"short\"}\n");
+		Write("{$@folder}/voices/voices.jsonl", list);
+
+		Write("{$@folder}/tokenizer.json", Tokenizer());
+		Write("{$@folder}/config.json", Config("gradium_phonon_tts"));
+		Write("{$@folder}/generation_config.json", Generation(0));
+		Write("{$@folder}/processor_config.json", Processor("0.0"));
+	}
+
+	function : Remove() ~ Nil {
+		names := ["onnx/model.onnx", "onnx/mimi_decoder.onnx", "onnx/flow_lm.onnx", "voices/default.bin",
+			"voices/second.bin", "voices/short.bin", "voices/voices.jsonl", "tokenizer.json", "config.json",
+			"generation_config.json", "processor_config.json", "speech.wav"];
+		each(i : names) {
+			File->Delete("{$@folder}/{$names[i]}");
+		};
+		Directory->Delete("{$@folder}/onnx");
+		Directory->Delete("{$@folder}/voices");
+		Directory->Delete(@folder);
+	}
+
+	# --- the audio ---
+
+	function : Pcm(pcm : Byte[], sample : Int) ~ Int {
+		low := pcm[sample * 2]->As(Int);
+		low := low and 0xff;
+		high := pcm[sample * 2 + 1]->As(Int);
+		high := high and 0xff;
+		value := low + high * 256;
+		if(value >= 32768) {
+			value -= 65536;
+		};
+		return value;
+	}
+
+	function : Near(pcm : Byte[], sample : Int, value : Float) ~ Bool {
+		if(value > 1.0) {
+			value := 1.0;
+		};
+		want := (value * 32767.0 + 0.5)->Floor()->As(Int);
+		return (Pcm(pcm, sample) - want)->Abs() <= 1;
+	}
+
+	# the first frames of "hi." with the default voice and no noise
+	function : Right(pcm : Byte[]) ~ Bool {
+		key := Sum("hi.") + 100;
+		a := key->As(Float) * 0.5 + 1.0;
+		right := true;
+		b := 0.0;
+		for(frame := 0; frame < 3; frame += 1;) {
+			b := frame->As(Float) * 0.5 + 1.0;
+			right := right & Near(pcm, frame * 4, a / 100.0);
+			right := right & Near(pcm, frame * 4 + 1, b / 100.0);
+			right := right & Near(pcm, frame * 4 + 2, 0.1);
+			right := right & Near(pcm, frame * 4 + 3, (a + b + 1.0) / 1000.0);
+		};
+		return right;
+	}
+
+	function : Samples(synthesizer : VoiceSynthesizer) ~ Nil {
+		Count("the sample rate", synthesizer->GetSampleRate(), 4000);
+		Same("the default voice", synthesizer->GetVoice(), "default");
+		Report("the folder's temperature", synthesizer->GetTemperature() = 0.5);
+		Report("no noise", synthesizer->SetTemperature(0.0));
+
+		reply := synthesizer->Speak("hi.");
+		Report("a text is spoken", reply <> Nil);
+		if(reply = Nil) {
+			synthesizer->GetError()->PrintLine();
+			return;
+		};
+		Report("with no error", synthesizer->GetError() = Nil);
+		Count("frames: the sum of the ids, the tail of a short text and the last", reply->GetFrames(), Frames("hi."));
+		Count("four samples a frame, two bytes a sample", reply->GetPcm()->Size(), Frames("hi.") * 8);
+		Report("the samples", Right(reply->GetPcm()));
+		Count("the rate", reply->GetSampleRate(), 4000);
+		Count("the length in milliseconds", reply->GetDurationMs(), Frames("hi.") * 4 * 1000 / 4000);
+		Report("not cut", <>reply->IsCapped());
+		chunks := reply->GetSentences();
+		Count("one chunk", chunks->Size(), 1);
+		Same("of the text", chunks[0], "hi.");
+
+		again := synthesizer->Speak("aa bb cc dd ee.");
+		Report("five words", again <> Nil);
+		Count("take the tail of a long text", again->GetFrames(), Frames("aa bb cc dd ee."));
+	}
+
+	# 'word' 'count' times, with spaces between
+	function : Repeat(word : String, count : Int) ~ String {
+		text := String->New(word);
+		for(i := 1; i < count; i += 1;) {
+			text->Append(" ");
+			text->Append(word);
+		};
+		return text;
+	}
+
+	function : Chunked(name : String, synthesizer : VoiceSynthesizer, text : String, want : String[]) ~ Nil {
+		reply := synthesizer->Speak(text);
+		if(reply = Nil) {
+			synthesizer->GetError()->PrintLine();
+			Report(name, false);
+			return;
+		};
+		chunks := reply->GetSentences();
+		Count("{$name}: chunks", chunks->Size(), want->Size());
+		if(chunks->Size() = want->Size()) {
+			frames := 0;
+			each(i : want) {
+				Same("{$name}: chunk {$i}", chunks[i], want[i]);
+				frames += Frames(want[i]);
+			};
+			Count("{$name}: the frames of the chunks, one after another", reply->GetFrames(), frames);
+			Count("{$name}: their samples", reply->GetPcm()->Size(), frames * 8);
+		};
+	}
+
+	function : Chunks(synthesizer : VoiceSynthesizer) ~ Nil {
+		Chunked("short sentences share a chunk", synthesizer, "hi.  go!", ["hi. go!"]);
+		Chunked("a line break ends a sentence", synthesizer, "hi\ngo", ["hi go"]);
+
+		# 36 tokens each: 7 words of the mark and four letters, and the point
+		one := Repeat("aaaa", 7);
+		one->Append(".");
+		Chunked("two sentences past 50 tokens are two chunks", synthesizer, "{$one} {$one}", [one, one]);
+
+		# 31 tokens a clause, 62 in the sentence
+		first := Repeat("aaaa", 6);
+		first->Append(",");
+		second := Repeat("aaaa", 6);
+		second->Append(".");
+		Chunked("a long sentence is split at its comma", synthesizer, "{$first} {$second}", [first, second]);
+
+		Chunked("a long sentence does not share a chunk with the one before it", synthesizer,
+			"hi. {$first} {$second}", ["hi.", first, second]);
+		Chunked("nor with the one after it", synthesizer, "{$first} {$second} hi.", [first, second, "hi."]);
+
+		# 5 tokens a word: ten words a chunk
+		Chunked("and one with no punctuation between words", synthesizer, Repeat("bbbb", 12),
+			[Repeat("bbbb", 10), Repeat("bbbb", 2)]);
+
+		Chunked("what says nothing is left out", synthesizer, "... hi. !!", ["hi."]);
+		# a chunk's text goes to the model without the audio tokens written in it
+		reply := synthesizer->Speak("<|audio_bos|>hi.");
+		Report("an audio token in the text", reply <> Nil);
+		Count("is not fed to the model", reply->GetFrames(), Frames("hi."));
+
+		Report("no text is refused", synthesizer->Speak(Nil) = Nil);
+		Says("saying so", synthesizer->GetError(), "no text");
+		Report("an empty text is refused", synthesizer->Speak("") = Nil);
+		Says("as having nothing to speak", synthesizer->GetError(), "nothing to speak");
+		Report("punctuation is refused", synthesizer->Speak(" ... ?! ") = Nil);
+		Says("the same way", synthesizer->GetError(), "nothing to speak");
+	}
+
+	function : Ids(voices : Vector<VoiceInfo>) ~ String {
+		ids := String->New();
+		for(i := 0; i < voices->Size(); i += 1;) {
+			if(i > 0) {
+				ids->Append(",");
+			};
+			voice := voices->Get(i);
+			ids->Append(voice->GetId());
+		};
+		return ids;
+	}
+
+	function : Voices(synthesizer : VoiceSynthesizer) ~ Nil {
+		voices := synthesizer->GetVoices();
+		# those listed whose file is there, then the files voices.jsonl does not list
+		Same("the voices there are", Ids(voices), "second,short,default");
+		second := voices->Get(0);
+		Same("a voice's name", second->GetName(), "Second");
+		Same("its gender", second->GetGender(), "female");
+		Same("its locale", second->GetLocale(), "en-us");
+		Same("its age", second->GetAge(), "Adult");
+		Same("its description", second->GetDescription(), "Twice as long");
+
+		Report("a voice by name, in any case", synthesizer->SetVoice("SECOND"));
+		Same("is the voice", synthesizer->GetVoice(), "second");
+		reply := synthesizer->Speak("hi.");
+		Count("and is spoken with", reply->GetFrames(), Frames("hi.") + 100);
+
+		Report("a voice that is listed and not there", <>synthesizer->SetVoice("Ghost"));
+		Says("is named with its file", synthesizer->GetError(), "voices/ghost.bin");
+		Report("a voice that is not one", <>synthesizer->SetVoice("nobody"));
+		Says("is named", synthesizer->GetError(), "nobody");
+		Report("a voice file that is not a voice", <>synthesizer->SetVoice("short"));
+		Says("says what is wrong", synthesizer->GetError(), "32-bit");
+		Report("Nil is no voice", <>synthesizer->SetVoice(Nil));
+		Same("a refusal keeps the voice there was", synthesizer->GetVoice(), "second");
+		reply := synthesizer->Speak("hi.");
+		Count("still", reply->GetFrames(), Frames("hi.") + 100);
+
+		Report("back by id", synthesizer->SetVoice("default"));
+		reply := synthesizer->Speak("hi.");
+		Count("to the first", reply->GetFrames(), Frames("hi."));
+	}
+
+	function : Normalized(synthesizer : VoiceSynthesizer) ~ Nil {
+		reply := synthesizer->Speak("2 cats.");
+		Report("a number", reply <> Nil);
+		chunks := reply->GetSentences();
+		Same("is written as it is said", chunks[0], "two cats.");
+		Count("and spoken so", reply->GetFrames(), Frames("two cats."));
+
+		normalizer := synthesizer->GetNormalizer();
+		normalizer->SetEnabled(false);
+		reply := synthesizer->Speak("cats 2.");
+		chunks := reply->GetSentences();
+		Same("with the normalizer off it is left", chunks[0], "cats 2.");
+		normalizer->SetEnabled(true);
+	}
+
+	function : Equal(left : Byte[], right : Byte[]) ~ Bool {
+		if(left->Size() <> right->Size()) {
+			return false;
+		};
+		for(i := 0; i < left->Size(); i += 1;) {
+			if(left[i] <> right[i]) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : Seeds(synthesizer : VoiceSynthesizer) ~ Nil {
+		Report("a temperature", synthesizer->SetTemperature(0.5));
+		Report("is kept", synthesizer->GetTemperature() = 0.5);
+		Report("and a seed", synthesizer->SetSeed(7));
+		Count("is kept", synthesizer->GetSeed(), 7);
+		first := synthesizer->Speak("hi.");
+		again := synthesizer->Speak("hi.");
+		Report("one seed gives the same audio", Equal(first->GetPcm(), again->GetPcm()));
+		Report("which has noise", <>Right(first->GetPcm()));
+		synthesizer->SetSeed(8);
+		changed := synthesizer->Speak("hi.");
+		Report("another seed gives other audio", <>Equal(first->GetPcm(), changed->GetPcm()));
+		synthesizer->SetSeed(7);
+		back := synthesizer->Speak("hi.");
+		Report("and the first seed the first audio", Equal(first->GetPcm(), back->GetPcm()));
+
+		Report("a temperature below 0 is refused", <>synthesizer->SetTemperature(-0.1));
+		Says("saying so", synthesizer->GetError(), "temperature");
+		Report("one above 4 is refused", <>synthesizer->SetTemperature(4.5));
+		Report("the temperature is unchanged", synthesizer->GetTemperature() = 0.5);
+		synthesizer->SetTemperature(0.0);
+		reply := synthesizer->Speak("hi.");
+		Report("no noise again", Right(reply->GetPcm()));
+	}
+
+	function : Limits(synthesizer : VoiceSynthesizer) ~ Nil {
+		Report("a frame limit", synthesizer->SetMaxFrames(10));
+		reply := synthesizer->Speak("hi.");
+		Count("cuts the speech there", reply->GetFrames(), 10);
+		Report("and says so", reply->IsCapped());
+		Report("a negative limit is refused", <>synthesizer->SetMaxFrames(-1));
+		Report("one past 4096 is refused", <>synthesizer->SetMaxFrames(4097));
+		Says("saying so", synthesizer->GetError(), "4096");
+		Report("0 is the budget by the text", synthesizer->SetMaxFrames(0));
+		reply := synthesizer->Speak("hi.");
+		Count("which is enough", reply->GetFrames(), Frames("hi."));
+		Report("and not cut", <>reply->IsCapped());
+	}
+
+	function : Wav(synthesizer : VoiceSynthesizer) ~ Nil {
+		reply := synthesizer->Speak("hi.");
+		pcm := reply->GetPcm();
+		wav := reply->GetWav();
+		Count("a WAV file has a 44 byte header", wav->Size(), pcm->Size() + 44);
+		path := "{$@folder}/speech.wav";
+		Report("it is saved", reply->Save(path));
+		saved := FileReader->ReadBinaryFile(path);
+		Report("as it is", saved <> Nil & Equal(saved, wav));
+
+		# read back by the decoder of speech input, which resamples 4000 Hz to 16000
+		audio := AudioInput->New(wav);
+		Report("and is a WAV file", audio->IsOpen());
+		Count("at the rate", audio->GetSampleRate(), 4000);
+		Count("of one channel", audio->GetChannels(), 1);
+		Count("16 bits", audio->GetBits(), 16);
+		Count("with every sample", audio->GetSampleCount(), pcm->Size() / 2 * 4);
+		audio->Close();
+		Report("saving nowhere fails", <>reply->Save("{$@folder}/no/such/folder.wav"));
+	}
+
+	function : Closed(synthesizer : VoiceSynthesizer) ~ Nil {
+		Report("closed: not open", <>synthesizer->IsOpen());
+		Report("closed: nothing is spoken", synthesizer->Speak("hi.") = Nil);
+		Says("closed: saying why", synthesizer->GetError(), "not open");
+		Report("closed: no voice is set", <>synthesizer->SetVoice("default"));
+		Report("closed: no seed is set", <>synthesizer->SetSeed(1));
+		synthesizer->Close();
+	}
+
+	# the settings that are read when the folder is opened
+	function : Settings() ~ Nil {
+		Write("{$@folder}/generation_config.json", Generation(100));
+		Write("{$@folder}/processor_config.json", Processor("0.001"));
+		synthesizer := VoiceSynthesizer->New(@folder);
+		Report("a folder with other settings opens", synthesizer->IsOpen());
+		synthesizer->SetTemperature(0.0);
+		reply := synthesizer->Speak("hi.");
+		Count("min_frames_before_eos holds the end back", reply->GetFrames(), 100 + 3 + 1);
+		pcm := reply->GetPcm();
+		Report("fade_in_duration fades the start in", Pcm(pcm, 0) = 0 & Pcm(pcm, 2) <> 0);
+		synthesizer->Close();
+		Write("{$@folder}/generation_config.json", Generation(0));
+		Write("{$@folder}/processor_config.json", Processor("0.0"));
+
+		# a folder with no voice of its own name asks for one
+		default_voice := FileReader->ReadBinaryFile("{$@folder}/voices/default.bin");
+		File->Delete("{$@folder}/voices/default.bin");
+		synthesizer := VoiceSynthesizer->New(@folder);
+		Report("a folder with no default voice opens", synthesizer->IsOpen());
+		Report("with none set", synthesizer->GetVoice() = Nil);
+		Report("and speaks nothing", synthesizer->Speak("hi.") = Nil);
+		Says("until one is", synthesizer->GetError(), "SetVoice");
+		Report("one is", synthesizer->SetVoice("second"));
+		Report("and then it speaks", synthesizer->Speak("hi.") <> Nil);
+		synthesizer->Close();
+		FileWriter->WriteFile("{$@folder}/voices/default.bin", default_voice);
+	}
+
+	function : Cpu() ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		return config;
+	}
+
+	function : LowLevel() ~ Nil {
+		flow := Session->New("data/voice/flow.onnx", Cpu());
+		decoder := Session->New("data/voice/decoder.onnx", Cpu());
+		voice := VoiceGenerator->New(flow, decoder, 0.0, 4.0, 0, 1000.0, 4, 0, 74);
+		Report("a voice generator opens on two sessions", voice->IsOpen());
+		Count("with the graph's voice size", voice->GetVoiceSize(), 4);
+		ids := [7, 29, 30, 8];
+		Report("nothing is spoken with no voice", voice->Speak(ids, 3, 0) = Nil);
+		Report("saying why", voice->GetError() <> Nil);
+		Report("the voice is set", voice->SetVoice(FileReader->ReadBinaryFile("data/voice/voice.bin")));
+		audio := voice->Speak(ids, 3, 0);
+		Report("ids are spoken", audio <> Nil);
+		Count("to the frame of their sum and the tail", audio->GetFrames(), 74 + 3 + 1);
+		Report("with the samples of those ids", Right(audio->GetPcm()));
+		Report("an id past the vocabulary is refused", voice->Speak([74], 3, 0) = Nil);
+		Says("naming it", voice->GetError(), "74");
+		Report("a negative tail is refused", voice->Speak(ids, -1, 0) = Nil);
+		Report("no ids are refused", voice->Speak(Int->New[0], 3, 0) = Nil);
+		Report("Nil ids are refused", voice->Speak(Nil, 3, 0) = Nil);
+		voice->Close();
+		Report("a closed generator speaks nothing", voice->Speak(ids, 3, 0) = Nil & <>voice->IsOpen());
+		voice->Close();
+
+		same := VoiceGenerator->New(flow, flow, 0.0, 4.0, 0, 1000.0, 4, 0, 74);
+		Report("one session is not two graphs", <>same->IsOpen());
+		Says("saying so", same->GetError(), "the same session");
+		none := VoiceGenerator->New(Nil, decoder, 0.0, 4.0, 0, 1000.0, 4, 0, 74);
+		Report("Nil is no session", <>none->IsOpen());
+		hot := VoiceGenerator->New(flow, decoder, 9.0, 4.0, 0, 1000.0, 4, 0, 74);
+		Says("a temperature out of range is refused", hot->GetError(), "temperature");
+		flow->Close();
+		decoder->Close();
+	}
+
+	function : NotOpened(name : String, synthesizer : VoiceSynthesizer, part : String) ~ Nil {
+		Report(name, <>synthesizer->IsOpen());
+		Says("{$name}: why", synthesizer->GetError(), part);
+		Report("{$name}: nothing is spoken", synthesizer->Speak("hi.") = Nil);
+		synthesizer->Close();
+	}
+
+	function : With(key : String, value : String) ~ VoiceSynthesizer {
+		config := Map->New()<String, String>;
+		config->Insert(key, value);
+		return VoiceSynthesizer->New(@folder, config);
+	}
+
+	function : Refusals() ~ Nil {
+		NotOpened("a folder that is not there", VoiceSynthesizer->New("data/no_such_folder"), "does not exist");
+		none : String;
+		NotOpened("Nil", VoiceSynthesizer->New(none), "no model folder");
+		NotOpened("an empty name", VoiceSynthesizer->New(""), "no model folder");
+
+		NotOpened("another provider", With("ep", "dml"), "CPU");
+		NotOpened("a speed", With("speed", "1.5"), "speed");
+		NotOpened("a language", With("Language", "fr"), "English");
+		NotOpened("no CPU arena", With("cpu_mem_arena", "off"), "cpu_mem_arena");
+		kept := With("ep", "cpu");
+		Report("ep=cpu is what there is", kept->IsOpen());
+		kept->Close();
+
+		Write("{$@folder}/config.json", Config("whisper"));
+		NotOpened("another kind of model", VoiceSynthesizer->New(@folder), "whisper");
+		Write("{$@folder}/config.json", "not json");
+		NotOpened("a config that is not JSON", VoiceSynthesizer->New(@folder), "config.json");
+		File->Delete("{$@folder}/config.json");
+		NotOpened("no config", VoiceSynthesizer->New(@folder), "config.json");
+		Write("{$@folder}/config.json", Config("gradium_phonon_tts"));
+
+		list := FileReader->ReadFile("{$@folder}/voices/voices.jsonl");
+		Write("{$@folder}/voices/voices.jsonl", "{\"name\":\"no id\"}\n");
+		NotOpened("a voice list with a line that is not a voice", VoiceSynthesizer->New(@folder), "line 1");
+		Write("{$@folder}/voices/voices.jsonl", list);
+		Write("{$@folder}/generation_config.json", "{\"temperature\":\"warm\"}");
+		NotOpened("a temperature that is not a number", VoiceSynthesizer->New(@folder), "temperature");
+		Write("{$@folder}/generation_config.json", Generation(0));
+
+		File->Delete("{$@folder}/tokenizer.json");
+		NotOpened("no tokenizer", VoiceSynthesizer->New(@folder), "tokenizer");
+		Write("{$@folder}/tokenizer.json", Tokenizer());
+
+		File->Delete("{$@folder}/onnx/model.onnx");
+		NotOpened("no flow graph", VoiceSynthesizer->New(@folder), "onnx/model.onnx");
+		File->Copy("data/voice/flow.onnx", "{$@folder}/onnx/flow_lm.onnx");
+		NotOpened("another export's layout", VoiceSynthesizer->New(@folder), "flow_lm.onnx");
+		File->Delete("{$@folder}/onnx/flow_lm.onnx");
+
+		File->Copy("data/voice/flow_bad_no_noise.onnx", "{$@folder}/onnx/model.onnx");
+		NotOpened("a flow graph that cannot be run", VoiceSynthesizer->New(@folder), "noise");
+	}
+}

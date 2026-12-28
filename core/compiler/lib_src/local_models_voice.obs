@@ -1,0 +1,1152 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# Speech output from a model folder: Gradium's Phonon 31M in ONNX form, on the CPU. The
+# folder's settings, voices and tokenizer are read, text is normalised and split into chunks
+# of sentences, and API.Onnx.VoiceGenerator speaks each.
+~~#
+
+use API.Onnx;
+use API.Models;
+use Collection;
+use Data.JSON;
+use System.IO.Filesystem;
+
+bundle API.LocalModels {
+	#~
+	Speaks text with a voice model that runs on this machine: Gradium's Phonon 31M English, in the
+	ONNX export with the graphs onnx/model.onnx and onnx/mimi_decoder.onnx, on the CPU. The folder
+	holds those, config.json, generation_config.json, processor_config.json, tokenizer.json and
+	voices/, each voice a .bin file, with their names in voices.jsonl.
+
+	The text is normalised first (numbers, dates, money and the like; GetNormalizer turns that
+	off), split into sentences, and spoken in chunks of at most 50 tokens, one after another (a single
+	word longer than that is spoken whole). The
+	audio is 16-bit PCM, one channel, at the model's rate (24 kHz). English only, with no speed
+	control. One thread at a time uses a synthesizer.
+
+	The model's training data and the origin of its voices are not disclosed by its publisher.
+
+	```
+	synthesizer := VoiceSynthesizer->New("models/phonon-31m-en");
+	if(<>synthesizer->IsOpen()) {
+	   synthesizer->GetError()->ErrorLine();
+	   return;
+	};
+	leaving { synthesizer->Close(); };
+
+	reply := synthesizer->Speak("Hello from Objeck.");
+	if(reply <> Nil) {
+	   reply->Save("hello.wav");
+	};
+	```
+	~#
+	class VoiceSynthesizer {
+		@folder : String;
+		@files : ModelFolder;
+		@error : String;
+		@open : Bool;
+
+		@tokenizer : TextTokenizer;
+		@normalizer : TextNormalizer;
+		@flow : Session;
+		@decoder : Session;
+		@generator : VoiceGenerator;
+
+		# what the folder says
+		@sample_rate : Int;
+		@frame_rate : Float;
+		@frame_samples : Int;
+		@vocabulary : Int;
+		@audio_ids : Int[];
+		@end_threshold : Float;
+		@frames_before_end : Int;
+		@frames_after : Int;
+		@frames_after_short : Int;
+		@short_words : Int;
+		@fade_in : Int;
+
+		# what the program says
+		@temperature : Float;
+		@seed : Int;
+		@seeded : Bool;
+		@max_frames : Int;
+		@voices : Vector<VoiceInfo>;
+		@absent : Vector<VoiceInfo>;
+		@voice : String;
+		@voice_bytes : Byte[];
+
+		#~
+		Opens a model folder. Test IsOpen before using it.
+		@param folder the folder
+		~#
+		New(folder : String) {
+			Open(folder, Nil);
+			# whatever stopped the open, what it had opened is not kept
+			if(<>@open) {
+				Release();
+			};
+		}
+
+		#~
+		Opens a model folder with settings for its two sessions, such as "intra_op_threads"
+		(see API.Onnx.Session). The sessions run on the CPU: "ep" can only be "cpu", and
+		"cpu_mem_arena" cannot be off.
+		@param folder the folder
+		@param config the session settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Open(folder, config);
+			if(<>@open) {
+				Release();
+			};
+		}
+
+		method : private : Fail(error : String) ~ Bool {
+			@error := error;
+			return false;
+		}
+
+		method : private : Open(folder : String, config : Map<String, String>) ~ Nil {
+			if(folder = Nil) {
+				@error := "no model folder";
+				return;
+			};
+			# an empty name would be the current directory
+			if(folder->Size() = 0) {
+				@error := "no model folder";
+				return;
+			};
+			@folder := folder;
+			@files := ModelFolder->New(folder);
+			if(<>@files->Exists()) {
+				@error := @files->GetError();
+				return;
+			};
+
+			options := SessionOptions(config);
+			if(options = Nil) {
+				return;
+			};
+			if(<>Settings()) {
+				return;
+			};
+
+			if(<>File->Exists(@files->Path("tokenizer.json"))) {
+				@error := "no tokenizer.json in '{$@folder}'";
+				return;
+			};
+			@tokenizer := TextTokenizer->New(@folder);
+			if(<>@tokenizer->IsOpen()) {
+				@error := @tokenizer->GetError();
+				return;
+			};
+			@normalizer := TextNormalizer->New();
+
+			if(<>Graphs(options)) {
+				return;
+			};
+			# the graphs are checked here: a folder that opens can be spoken with
+			if(<>MakeGenerator()) {
+				return;
+			};
+			if(<>Voices()) {
+				return;
+			};
+
+			# default.bin is the voice until another is set; a folder without one asks for one
+			each(i : @voices) {
+				info := @voices->Get(i);
+				if(info->GetId()->Equals("default")) {
+					if(<>UseVoice(info)) {
+						return;
+					};
+				};
+			};
+			@open := true;
+		}
+
+		# the sessions' settings, on the CPU; Nil with the reason in @error for one that is not taken
+		method : private : SessionOptions(config : Map<String, String>) ~ Map<String, String> {
+			options := Map->New()<String, String>;
+			if(config <> Nil) {
+				pairs := config->GetKeyValues()<Pair<String, String>>;
+				each(pair in pairs) {
+					key := pair->GetFirst();
+					value := pair->GetSecond();
+					name := key->ToLower();
+					if(name->Equals("speed")) {
+						@error := "there is no speed control: Phonon speaks at its own pace";
+						return Nil;
+					};
+					if(name->Equals("language")) {
+						@error := "there is no language setting: Phonon 31M speaks English only";
+						return Nil;
+					};
+					if(name->Equals("ep")) {
+						lower := value->ToLower();
+						if(<>lower->Equals("cpu")) {
+							@error := "speech output runs on the CPU only, not on '{$value}'";
+							return Nil;
+						};
+					}
+					else {
+						if(name->Equals("cpu_mem_arena")) {
+							lower := value->ToLower();
+							if(<>(lower->Equals("1") | lower->Equals("true") | lower->Equals("on") | lower->Equals("yes"))) {
+								@error := "cpu_mem_arena cannot be off: every run asks ONNX Runtime to shrink that arena";
+								return Nil;
+							};
+						};
+						options->Insert(key, value);
+					};
+				};
+			};
+			options->Insert("ep", "cpu");
+			return options;
+		}
+
+		# a JSON file of the folder; Nil with no error when it is not there
+		method : private : Read(name : String) ~ JsonElement {
+			path := @files->Path(name);
+			if(<>File->Exists(path)) {
+				return Nil;
+			};
+			if(File->Size(path) > 16 * 1024 * 1024) {
+				@error := "'{$path}' is larger than 16 MiB";
+				return Nil;
+			};
+			root := @files->ReadJson(name);
+			if(root = Nil) {
+				@error := @files->GetError();
+			};
+			return root;
+		}
+
+		# config.json, generation_config.json and processor_config.json
+		method : private : Settings() ~ Bool {
+			config := Read("config.json");
+			if(config = Nil) {
+				if(@error = Nil) {
+					@error := "no config.json in '{$@folder}'";
+				};
+				return false;
+			};
+			type := Text(config, "model_type");
+			if(type = Nil) {
+				return Fail("config.json has no model_type");
+			};
+			if(<>type->Equals("gradium_phonon_tts")) {
+				return Fail("config.json's model_type is '{$type}'; this speaks with Gradium's Phonon (gradium_phonon_tts)");
+			};
+
+			@vocabulary := Whole(config, "config.json", "vocab_size", 0);
+			@frame_rate := Real(config, "config.json", "frame_rate", 12.5);
+			codec := Member(config, "mimi");
+			@sample_rate := Whole(codec, "config.json", "sample_rate", 24000);
+			if(@error <> Nil) {
+				return false;
+			};
+			if(@frame_rate < 1.0 | @frame_rate > 1000.0 | @sample_rate < 1000 | @sample_rate > 384000) {
+				return Fail("config.json's frame_rate or sample_rate is out of range");
+			};
+			# the decoder gives this many samples for a frame, and is held to it
+			@frame_samples := (@sample_rate->ToFloat() / @frame_rate + 0.5)->Floor()->As(Int);
+
+			# tokens that stand for audio are not fed to the model with the text
+			names := ["audio_prompt_token_id", "audio_bos_token_id", "audio_latent_token_id"];
+			@audio_ids := Int->New[names->Size()];
+			each(i : names) {
+				@audio_ids[i] := Whole(config, "config.json", names[i], -1);
+			};
+
+			generation := Read("generation_config.json");
+			if(@error <> Nil) {
+				return false;
+			};
+			@temperature := Real(generation, "generation_config.json", "temperature", Real(config, "config.json", "temp", 0.7));
+			sample := Member(generation, "do_sample");
+			if(sample <> Nil) {
+				if(sample->GetType() = JsonElement->JsonType->FALSE) {
+					@temperature := 0.0;
+				};
+			};
+			@end_threshold := Real(generation, "generation_config.json", "eos_threshold",
+				Real(config, "config.json", "eos_threshold", 4.0));
+			@frames_before_end := Whole(generation, "generation_config.json", "min_frames_before_eos", 0);
+
+			name := "processor_config.json";
+			processor := Read(name);
+			if(processor = Nil & @error = Nil) {
+				name := "preprocessor_config.json";
+				processor := Read(name);
+			};
+			if(@error <> Nil) {
+				return false;
+			};
+			@frames_after := Whole(processor, name, "frames_after_eos", 1);
+			@frames_after_short := Whole(processor, name, "frames_after_eos_short_text", 3);
+			@short_words := Whole(processor, name, "short_text_max_words", 4);
+			fade := Real(processor, name, "fade_in_duration", 0.0);
+			if(@error <> Nil) {
+				return false;
+			};
+			if(fade < 0.0 | fade > 10.0) {
+				return Fail("{$name}: fade_in_duration is out of range");
+			};
+			@fade_in := (fade * @sample_rate->ToFloat() + 0.5)->Floor()->As(Int);
+			return true;
+		}
+
+		method : private : Graphs(options : Map<String, String>) ~ Bool {
+			flow_path := @files->Path("onnx/model.onnx");
+			decoder_path := @files->Path("onnx/mimi_decoder.onnx");
+			if(<>File->Exists(flow_path)) {
+				if(File->Exists(@files->Path("onnx/flow_lm.onnx"))) {
+					return Fail("'{$@folder}' holds the export with onnx/flow_lm.onnx, which is not read; the graphs read are onnx/model.onnx and onnx/mimi_decoder.onnx");
+				};
+				return Fail("no onnx/model.onnx in '{$@folder}'");
+			};
+			if(<>File->Exists(decoder_path)) {
+				return Fail("no onnx/mimi_decoder.onnx in '{$@folder}'");
+			};
+
+			@flow := Session->New(flow_path, options);
+			if(<>@flow->IsOpen()) {
+				return Fail("onnx/model.onnx did not open (the reason is on standard error)");
+			};
+			@decoder := Session->New(decoder_path, options);
+			if(<>@decoder->IsOpen()) {
+				return Fail("onnx/mimi_decoder.onnx did not open (the reason is on standard error)");
+			};
+			return true;
+		}
+
+		# a generator with the temperature and seed there are now, in the voice that is set
+		method : private : MakeGenerator() ~ Bool {
+			made : VoiceGenerator;
+			if(@seeded) {
+				made := VoiceGenerator->New(@flow, @decoder, @temperature, @end_threshold, @frames_before_end, @frame_rate,
+					@frame_samples, @fade_in, @vocabulary, @seed);
+			}
+			else {
+				made := VoiceGenerator->New(@flow, @decoder, @temperature, @end_threshold, @frames_before_end, @frame_rate,
+					@frame_samples, @fade_in, @vocabulary);
+			};
+			if(<>made->IsOpen()) {
+				return Fail(made->GetError());
+			};
+			if(@voice_bytes <> Nil) {
+				if(<>made->SetVoice(@voice_bytes)) {
+					error := made->GetError();
+					made->Close();
+					return Fail(error);
+				};
+			};
+
+			if(@generator <> Nil) {
+				@generator->Close();
+			};
+			@generator := made;
+			# a seed that was drawn is kept: a new temperature speaks with the same noise
+			@seed := made->GetSeed();
+			@seeded := true;
+			return true;
+		}
+
+		# The voices of the folder: those voices.jsonl lists whose file is there, in its order,
+		# then the .bin files it does not list. Those listed and not there are kept by name too
+		method : private : Voices() ~ Bool {
+			@voices := Vector->New()<VoiceInfo>;
+			@absent := Vector->New()<VoiceInfo>;
+			listed := Map->New()<String, String>;
+
+			path := @files->Path("voices/voices.jsonl");
+			if(File->Exists(path)) {
+				if(File->Size(path) > 16 * 1024 * 1024) {
+					return Fail("'{$path}' is larger than 16 MiB");
+				};
+				text := FileReader->ReadFile(path);
+				if(text = Nil) {
+					return Fail("'{$path}' cannot be read");
+				};
+				lines := text->Split("\n");
+				each(i : lines) {
+					words := lines[i]->SplitWhitespace();
+					if(words->Size() > 0) {
+						entry := JsonParser->TextToElement(lines[i]);
+						id := Text(entry, "voice_id");
+						if(id = Nil) {
+							number := i + 1;
+							return Fail("voices/voices.jsonl line {$number} is not a voice");
+						};
+						# the id is the file's name, from a download: no path in it
+						if(IsFileName(id)) {
+							info := VoiceInfo->New(id, Text(entry, "name"), Text(entry, "locale"), Text(entry, "gender"),
+								Text(entry, "age"), Text(entry, "description"));
+							listed->Insert(id, id);
+							if(File->Exists(@files->Path("voices/{$id}.bin"))) {
+								@voices->AddBack(info);
+							}
+							else {
+								@absent->AddBack(info);
+							};
+						};
+					};
+				};
+			};
+
+			directory := @files->Path("voices");
+			if(Directory->Exists(directory)) {
+				names := Directory->List(directory);
+				each(i : names) {
+					name := names[i];
+					if(name->EndsWith(".bin") & name->Size() > 4) {
+						id := name->SubString(name->Size() - 4);
+						if(listed->Find(id) = Nil) {
+							@voices->AddBack(VoiceInfo->New(id, id, Nil, Nil, Nil, Nil));
+						};
+					};
+				};
+			};
+			return true;
+		}
+
+		function : private : IsFileName(name : String) ~ Bool {
+			if(name->Size() = 0 | name->Size() > 128) {
+				return false;
+			};
+			return <>(name->Has('/') | name->Has('\\') | name->Has(':') | name->Has(".."));
+		}
+
+		method : private : UseVoice(info : VoiceInfo) ~ Bool {
+			id := info->GetId();
+			path := @files->Path("voices/{$id}.bin");
+			# 2048 frames of 2048 values is the most a voice may be
+			if(File->Size(path) > 16 * 1024 * 1024) {
+				return Fail("the voice file '{$path}' is too large to be a voice");
+			};
+			bytes := FileReader->ReadBinaryFile(path);
+			if(bytes = Nil) {
+				return Fail("the voice file '{$path}' cannot be read");
+			};
+			if(<>@generator->SetVoice(bytes)) {
+				error := @generator->GetError();
+				return Fail("voices/{$id}.bin: {$error}");
+			};
+			@voice := id;
+			@voice_bytes := bytes;
+			return true;
+		}
+
+		#~
+		Whether the folder opened.
+		@return true when Speak can be called
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @open;
+		}
+
+		#~
+		Why the folder did not open, or why the last call failed.
+		@return the reason, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		The rate of the audio.
+		@return samples a second: 24000 for Phonon 31M
+		~#
+		method : public : GetSampleRate() ~ Int {
+			return @sample_rate;
+		}
+
+		#~
+		The voices whose files are in the folder.
+		@return the voices; empty when the folder did not open
+		~#
+		method : public : GetVoices() ~ Vector<VoiceInfo> {
+			voices := Vector->New()<VoiceInfo>;
+			if(@open) {
+				each(i : @voices) {
+					voices->AddBack(@voices->Get(i));
+				};
+			};
+			return voices;
+		}
+
+		#~
+		Sets the voice, by its id or, in any case, by its name.
+		@param voice the voice
+		@return true when it is set; a voice that is refused leaves the last one
+		~#
+		method : public : SetVoice(voice : String) ~ Bool {
+			@error := Nil;
+			if(<>@open) {
+				return Fail("the synthesizer is not open");
+			};
+			if(voice = Nil) {
+				return Fail("no voice");
+			};
+
+			found := Find(@voices, voice);
+			if(found <> Nil) {
+				return UseVoice(found);
+			};
+			found := Find(@absent, voice);
+			if(found <> Nil) {
+				id := found->GetId();
+				return Fail("the voice '{$voice}' is listed in voices.jsonl, and its file voices/{$id}.bin is not in the folder");
+			};
+			return Fail("the folder has no voice '{$voice}'");
+		}
+
+		# the voice of this id, else the first of this name
+		method : private : Find(voices : Vector<VoiceInfo>, voice : String) ~ VoiceInfo {
+			each(i : voices) {
+				info := voices->Get(i);
+				if(info->GetId()->Equals(voice)) {
+					return info;
+				};
+			};
+			lower := voice->ToLower();
+			each(i : voices) {
+				info := voices->Get(i);
+				name := info->GetName();
+				if(name <> Nil) {
+					folded := name->ToLower();
+					if(folded->Equals(lower)) {
+						return info;
+					};
+				};
+			};
+			return Nil;
+		}
+
+		#~
+		The voice that is set.
+		@return its id; Nil when none is
+		~#
+		method : public : GetVoice() ~ String {
+			return @voice;
+		}
+
+		#~
+		Sets how much the noise the speech is drawn from varies: 0 for none, which gives the same
+		audio for a text whatever the seed. The folder's generation_config.json gives the default.
+		@param temperature from 0 to 4
+		@return true when it is set
+		~#
+		method : public : SetTemperature(temperature : Float) ~ Bool {
+			@error := Nil;
+			if(<>@open) {
+				return Fail("the synthesizer is not open");
+			};
+			if(<>(temperature >= 0.0 & temperature <= 4.0)) {
+				return Fail("the temperature is not between 0 and 4");
+			};
+			before := @temperature;
+			@temperature := temperature;
+			if(<>MakeGenerator()) {
+				@temperature := before;
+				return false;
+			};
+			return true;
+		}
+
+		#~
+		The noise's temperature.
+		@return the temperature
+		~#
+		method : public : GetTemperature() ~ Float {
+			return @temperature;
+		}
+
+		#~
+		Sets the seed of the noise. One seed gives the same audio for a text and voice, on the
+		same ONNX Runtime and thread count.
+		@param seed the seed
+		@return true when it is set
+		~#
+		method : public : SetSeed(seed : Int) ~ Bool {
+			@error := Nil;
+			if(<>@open) {
+				return Fail("the synthesizer is not open");
+			};
+			before := @seed;
+			@seed := seed;
+			if(<>MakeGenerator()) {
+				@seed := before;
+				return false;
+			};
+			return true;
+		}
+
+		#~
+		The seed of the noise: the one set, or the one drawn when the folder was opened.
+		@return the seed
+		~#
+		method : public : GetSeed() ~ Int {
+			return @seed;
+		}
+
+		#~
+		Limits the frames a chunk of text may take (80 ms each for Phonon). A chunk that reaches
+		the limit is cut there, and the reply says so.
+		@param frames the limit, at most 4096; 0 for a budget by the text's length
+		@return true when it is set
+		~#
+		method : public : SetMaxFrames(frames : Int) ~ Bool {
+			@error := Nil;
+			if(frames < 0 | frames > 4096) {
+				return Fail("the frame limit is not between 0 and 4096");
+			};
+			@max_frames := frames;
+			return true;
+		}
+
+		#~
+		The normaliser the text passes through before it is spoken: SetEnabled(false) turns it
+		off, and SetDayFirst says how a date of numbers is read.
+		@return the normaliser; Nil when the folder did not open
+		~#
+		method : public : GetNormalizer() ~ TextNormalizer {
+			return @normalizer;
+		}
+
+		#~
+		Speaks a text in the voice set.
+		@param text English text
+		@return the audio; Nil on failure (see GetError)
+		~#
+		method : public : Speak(text : String) ~ VoiceReply {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the synthesizer is not open";
+				return Nil;
+			};
+			if(text = Nil) {
+				@error := "no text";
+				return Nil;
+			};
+			if(@voice = Nil) {
+				@error := "no voice is set: the folder has no voices/default.bin, so call SetVoice";
+				return Nil;
+			};
+
+			chunks := Chunks(@normalizer->Normalize(text));
+			if(chunks = Nil) {
+				return Nil;
+			};
+			if(chunks->Size() = 0) {
+				@error := "the text has nothing to speak";
+				return Nil;
+			};
+
+			parts := Vector->New()<VoiceAudio>;
+			sentences := String->New[chunks->Size()];
+			size := 0;
+			frames := 0;
+			capped := false;
+			each(i : chunks) {
+				chunk := chunks->Get(i);
+				sentences[i] := chunk;
+				ids := Ids(chunk);
+				if(ids = Nil) {
+					return Nil;
+				};
+				written := @tokenizer->Decode(ids);
+				words := written->SplitWhitespace();
+				tail := words->Size() <= @short_words ? @frames_after_short : @frames_after;
+				audio := @generator->Speak(ids, tail, @max_frames);
+				if(audio = Nil) {
+					@error := @generator->GetError();
+					return Nil;
+				};
+				parts->AddBack(audio);
+				part := audio->GetPcm();
+				size += part->Size();
+				frames += audio->GetFrames();
+				capped := capped | audio->IsCapped();
+			};
+
+			pcm := Byte->New[size];
+			at := 0;
+			each(i : parts) {
+				audio := parts->Get(i);
+				part := audio->GetPcm();
+				Runtime->Copy(pcm, at, part, 0, part->Size());
+				at += part->Size();
+			};
+			return VoiceReply->New(pcm, @sample_rate, frames, capped, sentences);
+		}
+
+		# the text's ids, without those that stand for audio; Nil with the reason in @error
+		method : private : Ids(text : String) ~ Int[] {
+			encoded := @tokenizer->Encode(text, false);
+			if(encoded = Nil) {
+				@error := @tokenizer->GetError();
+				return Nil;
+			};
+			kept := IntVector->New();
+			each(i : encoded) {
+				id := encoded[i];
+				audio := false;
+				each(j : @audio_ids) {
+					audio := audio | (id = @audio_ids[j]);
+				};
+				if(<>audio) {
+					kept->AddBack(id);
+				};
+			};
+			return kept->ToArray();
+		}
+
+		# The chunks a text is spoken in. Whole sentences share a chunk while it holds no more than
+		# 50 tokens. A sentence of more has chunks of its own: it is split at its commas, and between
+		# words where that is not enough. Nil with the reason in @error
+		method : private : Chunks(text : String) ~ Vector<String> {
+			sentences := Sentences(text);
+			chunks := Vector->New()<String>;
+			short := Vector->New()<String>;
+			each(i : sentences) {
+				sentence := sentences->Get(i);
+				ids := Ids(sentence);
+				if(ids = Nil) {
+					return Nil;
+				};
+				if(ids->Size() <= 50) {
+					short->AddBack(sentence);
+				}
+				else {
+					if(<>Join(short->ToArray(), chunks)) {
+						return Nil;
+					};
+					short := Vector->New()<String>;
+
+					pieces := Vector->New()<String>;
+					clauses := Clauses(sentence);
+					each(j : clauses) {
+						if(<>Join(clauses->Get(j)->SplitWhitespace(), pieces)) {
+							return Nil;
+						};
+					};
+					if(<>Join(pieces->ToArray(), chunks)) {
+						return Nil;
+					};
+				};
+			};
+
+			if(<>Join(short->ToArray(), chunks)) {
+				return Nil;
+			};
+			return chunks;
+		}
+
+		# Joins 'parts' with spaces, as many in one as 50 tokens hold, and adds each to 'out'. A
+		# part that is longer by itself is left whole. False with the reason in @error
+		method : private : Join(parts : String[], out : Vector<String>) ~ Bool {
+			held : String;
+			each(i : parts) {
+				part := parts[i];
+				if(held = Nil) {
+					held := part->Clone();
+				}
+				else {
+					longer := held->Clone();
+					longer->Append(" ");
+					longer->Append(part);
+					ids := Ids(longer);
+					if(ids = Nil) {
+						return false;
+					};
+					if(ids->Size() <= 50) {
+						held := longer;
+					}
+					else {
+						out->AddBack(held);
+						held := part->Clone();
+					};
+				};
+			};
+			if(held <> Nil) {
+				out->AddBack(held);
+			};
+			return true;
+		}
+
+		# The sentences that say something: a sentence ends at '.', '!', '?' or an ellipsis, with
+		# any quote or bracket that closes after it, where a space or the text's end follows; and
+		# at the end of a line. One space is left between words
+		function : private : Sentences(text : String) ~ Vector<String> {
+			sentences := Vector->New()<String>;
+			current := String->New();
+			ended := false;
+			code := 0;
+			c := ' ';
+			each(i : text) {
+				c := text->Get(i);
+				code := c->As(Int);
+				if(c = '\n' | c = '\r' | (ended & (c = ' ' | c = '\t'))) {
+					Keep(current, sentences);
+					current := String->New();
+					ended := false;
+				}
+				else {
+					current->Append(c);
+					if(c = '.' | c = '!' | c = '?' | code = 0x2026) {
+						ended := true;
+					}
+					# a quote or a bracket that closes keeps the end it follows
+					else if(<>(c = '"' | c = '\'' | c = ')' | c = ']' | code = 0x2019 | code = 0x201D)) {
+						ended := false;
+					};
+				};
+			};
+			Keep(current, sentences);
+			return sentences;
+		}
+
+		function : private : Keep(sentence : String, sentences : Vector<String>) ~ Nil {
+			# a letter or a digit: punctuation alone is not spoken
+			says := false;
+			code := 0;
+			c := ' ';
+			each(i : sentence) {
+				c := sentence->Get(i);
+				code := c->As(Int);
+				says := says | c->IsDigit() | c->IsChar() | (code >= 0xC0 & (code < 0x2000 | code > 0x2BFF));
+			};
+			if(says) {
+				words := sentence->SplitWhitespace();
+				spaced := String->New();
+				each(j : words) {
+					if(j > 0) {
+						spaced->Append(" ");
+					};
+					spaced->Append(words[j]);
+				};
+				sentences->AddBack(spaced);
+			};
+		}
+
+		# a sentence cut after each word that ends in a comma, a semicolon, a colon or a dash
+		function : private : Clauses(sentence : String) ~ Vector<String> {
+			clauses := Vector->New()<String>;
+			words := sentence->SplitWhitespace();
+			current := String->New();
+			last := ' ';
+			code := 0;
+			each(i : words) {
+				word := words[i];
+				if(current->Size() > 0) {
+					current->Append(" ");
+				};
+				current->Append(word);
+				last := word->Get(word->Size() - 1);
+				code := last->As(Int);
+				if(last = ',' | last = ';' | last = ':' | word->Equals("-") | code = 0x2013 | code = 0x2014) {
+					clauses->AddBack(current);
+					current := String->New();
+				};
+			};
+			if(current->Size() > 0) {
+				clauses->AddBack(current);
+			};
+			return clauses;
+		}
+
+		method : private : Release() ~ Nil {
+			if(@generator <> Nil) {
+				@generator->Close();
+				@generator := Nil;
+			};
+			if(@flow <> Nil) {
+				@flow->Close();
+				@flow := Nil;
+			};
+			if(@decoder <> Nil) {
+				@decoder->Close();
+				@decoder := Nil;
+			};
+		}
+
+		#~
+		Frees the model. Nothing more can be spoken.
+		~#
+		method : public : Close() ~ Nil {
+			Release();
+			@open := false;
+		}
+
+		function : private : Member(element : JsonElement, name : String) ~ JsonElement {
+			if(element = Nil) {
+				return Nil;
+			};
+			if(element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			value := element->Get(name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() = JsonElement->JsonType->NULL) {
+				return Nil;
+			};
+			return value;
+		}
+
+		function : private : Text(element : JsonElement, name : String) ~ String {
+			value := Member(element, name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+			return value->GetString();
+		}
+
+		# a number of a folder's file, whatever the locale's decimal point; 'otherwise' when it is
+		# not there, and @error set when it is not a number
+		method : private : Real(element : JsonElement, file : String, name : String, otherwise : Float) ~ Float {
+			value := Member(element, name);
+			if(value = Nil) {
+				return otherwise;
+			};
+			if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+				@error := "{$file}: {$name} is not a number";
+				return otherwise;
+			};
+			number := value->GetString();
+			if(<>("0.5"->ToFloat() = 0.5)) {
+				comma := "0,5"->ToFloat() = 0.5;
+				number := number->ReplaceAll('.', comma ? ',' : 0x066B->As(Char));
+			};
+			return number->ToFloat();
+		}
+
+		# a whole number from 0 to 1048576
+		method : private : Whole(element : JsonElement, file : String, name : String, otherwise : Int) ~ Int {
+			value := Member(element, name);
+			if(value = Nil) {
+				return otherwise;
+			};
+			number := Real(element, file, name, -1.0);
+			whole := number->Floor()->As(Int);
+			if(number < 0.0 | number > 1048576.0 | whole->ToFloat() <> number) {
+				@error := "{$file}: {$name} is not a whole number from 0 to 1048576";
+				return otherwise;
+			};
+			return whole;
+		}
+	}
+
+	#~
+	A voice of a VoiceSynthesizer's folder, as voices.jsonl describes it; a .bin file that is not
+	listed has its file's name for its id and name, and no more.
+
+	```
+	voices := synthesizer->GetVoices();
+	each(i : voices) {
+	   voice := voices->Get(i);
+	   "{$(voice->GetId())}: {$(voice->GetName())}"->PrintLine();
+	};
+	```
+	~#
+	class VoiceInfo {
+		@id : String;
+		@name : String;
+		@locale : String;
+		@gender : String;
+		@age : String;
+		@description : String;
+
+		New(id : String, name : String, locale : String, gender : String, age : String, description : String) {
+			Parent();
+			@id := id;
+			@name := name = Nil ? id : name;
+			@locale := locale;
+			@gender := gender;
+			@age := age;
+			@description := description;
+		}
+
+		#~
+		The voice's id, which is its file's name.
+		@return the id
+		~#
+		method : public : GetId() ~ String {
+			return @id;
+		}
+
+		#~
+		The voice's name.
+		@return the name
+		~#
+		method : public : GetName() ~ String {
+			return @name;
+		}
+
+		#~
+		The accent it speaks with, such as "en-us".
+		@return the locale, or Nil
+		~#
+		method : public : GetLocale() ~ String {
+			return @locale;
+		}
+
+		#~
+		The voice's gender.
+		@return as the folder says it, or Nil
+		~#
+		method : public : GetGender() ~ String {
+			return @gender;
+		}
+
+		#~
+		The speaker's age.
+		@return as the folder says it, or Nil
+		~#
+		method : public : GetAge() ~ String {
+			return @age;
+		}
+
+		#~
+		What the folder says the voice is like.
+		@return the description, or Nil
+		~#
+		method : public : GetDescription() ~ String {
+			return @description;
+		}
+	}
+
+	#~
+	What VoiceSynthesizer->Speak gives: the audio, and the chunks the text was spoken in.
+
+	```
+	reply := synthesizer->Speak("One. Two.");
+	if(reply <> Nil) {
+	   "{$(reply->GetDurationMs())} ms"->PrintLine();
+	   reply->Save("count.wav");
+	};
+	```
+	~#
+	class VoiceReply {
+		@pcm : Byte[];
+		@sample_rate : Int;
+		@frames : Int;
+		@capped : Bool;
+		@sentences : String[];
+
+		New(pcm : Byte[], sample_rate : Int, frames : Int, capped : Bool, sentences : String[]) {
+			Parent();
+			@pcm := pcm;
+			@sample_rate := sample_rate;
+			@frames := frames;
+			@capped := capped;
+			@sentences := sentences;
+		}
+
+		#~
+		The samples.
+		@return 16-bit little-endian PCM, one channel
+		~#
+		method : public : GetPcm() ~ Byte[] {
+			return @pcm;
+		}
+
+		#~
+		The audio's rate.
+		@return samples a second
+		~#
+		method : public : GetSampleRate() ~ Int {
+			return @sample_rate;
+		}
+
+		#~
+		The audio's length.
+		@return milliseconds
+		~#
+		method : public : GetDurationMs() ~ Int {
+			return @pcm->Size() / 2 * 1000 / @sample_rate;
+		}
+
+		#~
+		The frames spoken.
+		@return the count
+		~#
+		method : public : GetFrames() ~ Int {
+			return @frames;
+		}
+
+		#~
+		Whether a chunk reached its frame limit, the model never having said it was over.
+		@return true when the speech may be cut
+		~#
+		method : public : IsCapped() ~ Bool {
+			return @capped;
+		}
+
+		#~
+		The chunks the text was spoken in, as written after it was normalised.
+		@return the chunks
+		~#
+		method : public : GetSentences() ~ String[] {
+			return @sentences;
+		}
+
+		#~
+		The audio as a WAV file.
+		@return the file's bytes
+		~#
+		method : public : GetWav() ~ Byte[] {
+			size := @pcm->Size();
+			wav := Byte->New[size + 44];
+			Tag(wav, 0, "RIFF");
+			Number(wav, 4, 4, size + 36);
+			Tag(wav, 8, "WAVE");
+			Tag(wav, 12, "fmt ");
+			Number(wav, 16, 4, 16);
+			Number(wav, 20, 2, 1);
+			Number(wav, 22, 2, 1);
+			Number(wav, 24, 4, @sample_rate);
+			Number(wav, 28, 4, @sample_rate * 2);
+			Number(wav, 32, 2, 2);
+			Number(wav, 34, 2, 16);
+			Tag(wav, 36, "data");
+			Number(wav, 40, 4, size);
+			Runtime->Copy(wav, 44, @pcm, 0, size);
+			return wav;
+		}
+
+		function : private : Tag(wav : Byte[], at : Int, tag : String) ~ Nil {
+			each(i : tag) {
+				wav[at + i] := tag->Get(i)->As(Byte);
+			};
+		}
+
+		# little-endian
+		function : private : Number(wav : Byte[], at : Int, count : Int, value : Int) ~ Nil {
+			low := 0;
+			for(i := 0; i < count; i += 1;) {
+				low := value % 256;
+				wav[at + i] := low->As(Byte);
+				value /= 256;
+			};
+		}
+
+		#~
+		Writes the audio to a WAV file.
+		@param path the file
+		@return true when it was written
+		~#
+		method : public : Save(path : String) ~ Bool {
+			if(path = Nil) {
+				return false;
+			};
+			return FileWriter->WriteFile(path, GetWav());
+		}
+	}
+}
