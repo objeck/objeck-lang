@@ -871,6 +871,11 @@ reply->GetText()->PrintLine();
 					};
 				};
 			};
+			# CoreML's cache on disk is keyed by the graph's path, so a replaced model would run what was
+			# compiled from the earlier one. Off, unless the caller names a directory
+			if(Provider(config)->Has("coreml") & <>options->Has("ModelCacheDirectory")) {
+				options->Insert("ModelCacheDirectory", "");
+			};
 			@session := Session->New(graph, options);
 			if(<>@session->IsOpen()) {
 				@error := "the graph '{$graph}' did not open; the reason was written to the error stream";
@@ -1219,8 +1224,14 @@ reply->GetText()->PrintLine();
 			return Nil;
 		}
 
-		# whether the session would run on DirectML: the "ep" setting, else the library's default
+		# whether the session would run on DirectML
 		function : private : OnDirectML(config : Map<String, String>) ~ Bool {
+			provider := Provider(config);
+			return provider->Has("dml") | provider->Has("directml");
+		}
+
+		# the provider a session is opened with, in lower case: the "ep" setting, else the library's default
+		function : private : Provider(config : Map<String, String>) ~ String {
 			provider : String;
 			if(config <> Nil) {
 				keys := config->GetKeys()<String>;
@@ -1230,14 +1241,14 @@ reply->GetText()->PrintLine();
 					};
 				};
 			};
-			if(provider = Nil) {
+			named := false;
+			if(provider <> Nil) {
+				named := provider->Trim()->Size() > 0;
+			};
+			if(<>named) {
 				provider := OnnxRuntime->GetDefaultProvider();
 			};
-			if(provider = Nil) {
-				return false;
-			};
-			provider := provider->ToLower();
-			return provider->Has("dml") | provider->Has("directml");
+			return provider = Nil ? "" : provider->ToLower();
 		}
 
 		function : private : IsRooted(path : String) ~ Bool {

@@ -155,6 +155,7 @@ class LocalModelsAiModel {
 		Replays();
 		Moved();
 		Configured();
+		Redacted();
 		model->Close();
 
 		"{$@passed} passed, {$@failed} failed"->PrintLine();
@@ -598,18 +599,19 @@ class LocalModelsAiModel {
 		path := "local_models_test_ai_tokens_{$(Runtime->GetProcessId())}.jsonl";
 		log := AiLog->New();
 		model->SetLog(log);
-		model->SetChatTemplate(source);
+		Report("a template is taken", model->SetChatTemplate(source));
 		Answers("recorded with the folder's token", model->Generate("go"), "lo, world!");
 		log->Save(path);
 
 		Write(file, "{\"eos_token\": \"<|im_end|>\", \"bos_token\": \"U\"}");
 		model->SetLog(AiLog->New());
-		model->SetChatTemplate(source);
+		Report("not once the token files changed", <>model->SetChatTemplate(source));
 		Fails("changed since the open, it is not recorded", model->Generate("go"), AiStatus->Kind->CONFIG, "changed since");
 		model->SetLog(AiLog->Load(path));
 		Fails("nor replayed", model->Generate("go"), AiStatus->Kind->CONFIG, "differ");
 		model->SetLog(Nil);
-		Report("without a log it still answers", model->Generate("go")->IsOk());
+		# with the template it had, and the token it was opened with
+		Answers("without a log it still answers", model->Generate("go"), "lo, world!");
 		model->Close();
 		File->Delete(path);
 		Discard(folder);
@@ -1061,7 +1063,7 @@ class LocalModelsAiModel {
 		model->SetLog(log);
 		reply := model->Generate(Text("H"));
 		Says("the log keeps the prompt", reply->GetRequestBody(), "\"prompt\":\"H\"");
-		Says("and the token ids", reply->GetResponseBody(), "\"token_ids\":[101,");
+		Says("and the answer", reply->GetResponseBody(), "\"text\":\"ello, world!\"");
 		request := Text("R");
 		request->GetOptions()->SetTemperature(1.0)->SetTopK(2)->SetMaxTokens(12);
 		drawn := model->Generate(request)->GetText();
@@ -1337,6 +1339,38 @@ class LocalModelsAiModel {
 			"this system tells MODEL.ONNX from model.onnx"->PrintLine();
 		};
 		Discard(copy);
+	}
+
+	# a key the model writes is taken out of the log, and nothing that decodes back to it is kept.
+	# Last: what is registered with the Redactor stays for the whole run
+	function : Redacted() ~ Nil {
+		path := "local_models_test_redact_{$(Runtime->GetProcessId())}.jsonl";
+		secret := "lo, world";
+		Redactor->Add(secret);
+		model := Open();
+		log := AiLog->New();
+		model->SetLog(log);
+		reply := model->Generate(Text("H"));
+		Answers("the program has the reply as written", reply, "ello, world!");
+		stream := model->Stream(Text("H"));
+		Same("and a stream does", Read(stream, IntRef->New(0)), "ello, world!");
+		stream->Close();
+		Report("the redacted log is saved", log->Save(path));
+		saved := System.IO.Filesystem.FileReader->ReadFile(path);
+		Report("the saved log has no key", saved <> Nil & <>saved->Has(secret));
+		Report("and no token ids", saved <> Nil & <>saved->Has("token_ids") & <>saved->Has("101,"));
+		Report("but the rest of the answer", saved <> Nil & saved->Has("stop_reason") & saved->Has("[REDACTED:"));
+		model->Close();
+
+		again := Open();
+		again->Close();
+		loaded := AiLog->Load(path);
+		again->SetLog(loaded);
+		replayed := again->Generate(Text("H"));
+		# the replay succeeds, with the text as the log holds it: the mark where the key was
+		Report("a replay gives the marked text", replayed->IsOk() & replayed->GetText()->StartsWith("el[REDACTED:")
+			& replayed->GetText()->EndsWith("]!"));
+		File->Delete(path);
 	}
 
 	# a setting of the session, an endpoint, and a setting with no value

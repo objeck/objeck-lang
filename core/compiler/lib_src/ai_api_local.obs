@@ -298,15 +298,19 @@ reply->GetText()->PrintLine();
 		Uses a chat template of the caller's in place of the folder's, see
 		TextGenerator->SetChatTemplate
 		@param source the Jinja source
-		@return false when the model is not open or the template is refused; the one before is kept
+		@return false when the model is not open, the template is refused, or a file of the folder's special
+		 tokens, which the template is given, has changed since the open; the one before is kept
 		~#
 		method : public : SetChatTemplate(source : String) ~ Bool {
 			set := false;
 			critical(@lock) {
-				set := @generator->SetChatTemplate(source);
-				if(set) {
-					@template_hash := HashText(source);
-					Reread();
+				if(<>Reread()) {
+					set := @generator->SetChatTemplate(source);
+					if(set) {
+						@template_hash := HashText(source);
+						# changed while they were read
+						set := <>Reread();
+					};
 				};
 			};
 			return set;
@@ -895,13 +899,15 @@ reply->GetText()->PrintLine();
 
 		# SetChatTemplate reads the folder's special tokens again: a file of them that is not the one of
 		# the open leaves no log able to say which model answers from here on
-		method : private : Reread() ~ Nil {
+		method : private : Reread() ~ Bool {
+			changed := false;
 			if(@graph_folder = Nil) {
-				return;
+				return changed;
 			};
 			names := ["tokenizer_config.json", "special_tokens_map.json"];
 			each(i : names) {
 				if(<>@tokens->Find(names[i])->Equals(Held("{$@home}{$(names[i])}"))) {
+					changed := true;
 					@stale := "'{$(names[i])}' cannot be read as the model opened it: it has changed since it was opened";
 					if(@identity <> Nil) {
 						if(<>@identity->Has("changed")) {
@@ -910,6 +916,7 @@ reply->GetText()->PrintLine();
 					};
 				};
 			};
+			return changed;
 		}
 
 		# what a file holds, "none" when it is not there. By its words, not its size and time, which a
@@ -1267,13 +1274,8 @@ reply->GetText()->PrintLine();
 
 				if(generated <> Nil) {
 					written := JsonElement->New(JsonElement->JsonType->OBJECT);
+					# no token ids: a log takes keys out of the text, and the ids would write them again
 					written->Insert("text", generated->GetText());
-					ids := generated->GetTokenIds();
-					list := JsonElement->New(JsonElement->JsonType->ARRAY);
-					each(i : ids) {
-						list->Add(JsonElement->New(ids[i]));
-					};
-					written->Insert("token_ids", list);
 					written->Insert("stop_reason", generated->GetStopReason());
 					written->Insert("seed", generated->GetSeed());
 					response := written->ToString();

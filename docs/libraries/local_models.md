@@ -365,6 +365,7 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 
 - **On the CPU with a DirectML build (the Windows release),** set `intra_op_threads` to the number of physical cores, as `config->Insert("intra_op_threads", "16")`. The default uses every logical processor, which was three times slower on a 16-core machine with Phi-3 Mini.
 - **DirectML and in-place KV buffers.** A folder whose `genai_config.json` says `past_present_share_buffer`, as Microsoft's Phi-3 ONNX folders do, is refused on DirectML: the generator does not write its KV cache in place, and without that those graphs fail or write wrong text there. Open them with `ep` set to `cpu`.
+- **CoreML compiles the graph at each open.** `TextGenerator` turns off the cache of compiled models that other ONNX sessions keep on disk: it is keyed by the graph's path, so a replaced `model.onnx` would run what was compiled from the earlier one. A `ModelCacheDirectory` of your own in the settings is used; clear it when the model's files change.
 - **One thread per generator.** Its tokenizer caches what it has merged.
 - **One reply or many.** Each call has its own KV cache, freed when the reply is done or the stream is closed.
 - **It replaces `Phi3Session`,** `Phi3Result` and `Phi3Tokenizer` of `API.Onnx`, which still work in 2026.12.1 and are removed in the release after.
@@ -426,7 +427,9 @@ A generation that breaks is a `PROTOCOL` failure, never a short reply that looks
 
 One model can be shared by several threads; their tokens are written one at a time.
 
-**Which model answered.** `GetSettings()`, which an `AiLog` records, identifies the model by the SHA-256 of the graph, of the files the graph names as holding its weights, and of the tokenizer and configuration files; a snapshot that `ModelStore` fetched has its repository and commit too. The execution provider, the session's other settings and whether an endpoint is set are recorded beside it. Which files the model is made of is settled when it opens, so changing the current folder afterwards does no harm. They are read the first time a call is recorded or replayed (some seconds for a model of a few GB), and if one has changed since the model opened, that call fails. A replay needs the same files in place and does not run the model. `SetChatTemplate` reads the folder's special tokens again; if their files have changed, recorded and replayed calls fail from then on.
+**Which model answered.** `GetSettings()`, which an `AiLog` records, identifies the model by the SHA-256 of the graph, of the files the graph names as holding its weights, and of the tokenizer and configuration files; a snapshot that `ModelStore` fetched has its repository and commit too. The execution provider, the session's other settings and whether an endpoint is set are recorded beside it. Which files the model is made of is settled when it opens, so changing the current folder afterwards does no harm. They are read the first time a call is recorded or replayed (some seconds for a model of a few GB), and if one has changed since the model opened, that call fails. A replay needs the same files in place and does not run the model. `SetChatTemplate` reads the folder's special tokens again; if their files have changed since the open, it returns false, keeps the template it had, and recorded and replayed calls fail from then on.
+
+**What a log holds of a reply.** `GetResponseBody()`, kept while a log records, holds the text, the stop reason and the seed, but no token ids: a log takes [keys](ai_api.md) out of the text, and the ids would spell them out again. A replay of a call whose reply held a key succeeds, with the text as the log holds it: a `[REDACTED:...]` mark where the key was.
 
 ## Main classes
 

@@ -136,6 +136,7 @@ goes on. Remove an entry in the change that fixes it.
 | `LocalTextModel` notes its files' sizes and times when it opens and hashes them at the first recorded or replayed call | A file rewritten between the two with the same size and time (to the second) is named as the model in memory | Do not change a model folder while it is open |
 | Finding the weight files a graph names reads the whole graph, which for one that holds its weights (786 MB) took 5 s, and 69 s with `--jit=off` | The first recorded or replayed call is slow | None needed; it is done once for a model |
 | A `LocalTextModel` log records the session's settings as given, thread counts and any paths among them | It replays strictly only with the same values | `AiLog->SetCheckSettings(false)` |
+| On macOS, ONNX sessions other than text generation (vision, embeddings, `Phi3Session`) keep CoreML's compiled models on disk, keyed by the model's path | A model file replaced in place can run what was compiled from the earlier one | Clear `~/Library/Caches/objeck-onnx`, or pass an empty `ModelCacheDirectory` |
 | `LocalTextModel` refuses a chat template that changes a turn's words other than as `tojson` or a `</think>` cut does, or that writes other text around a turn depending on what it says | A conversation fails that the template would render with `TextGenerator` | Send a completion, or set a template that writes the words as they are |
 
 ## Text generation (`API.LocalModels`, `API.Onnx`)

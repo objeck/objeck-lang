@@ -7,8 +7,9 @@ part of the regression suite, which needs no download:
   obc -src ai_model_real.obs -lib cipher,collect,xml,json,@ai_api_local,agent -dest ai_model_real.obe
   obr ai_model_real.obe <model folder> cases.json [cpu|cuda|dml]
 
-For each case the prompt the model was given, its token ids, its text, its stop reason and the
-text of its stream must be the reference's. Then the model is used as a program would use it: a
+For each case the prompt the model was given, how many tokens it was given and wrote, its text,
+its stop reason and the text of its stream must be the reference's (the ids themselves are
+generator_parity.obs's to compare: a reply does not carry them). Then the model is used as a program would use it: a
 chat, an agent, a structured call, a stop string, a log that is replayed with the model closed,
 and a deadline. What a model says there is printed and not judged, except where the call itself
 must work or fail. It exits with 1 when a check fails.
@@ -131,18 +132,9 @@ class AiModelReal {
 			if(reply->GetInputTokens() <> one->Get("ids")->Size()) {
 				differs->Append(" input-tokens");
 			};
-			ids := JsonParser->TextToElement(reply->GetResponseBody())->Get("token_ids");
-			expected := one->Get("written");
-			same := ids->Size() = expected->Size();
-			if(same) {
-				for(k := 0; k < ids->Size(); k += 1;) {
-					if(ids->Get(k)->GetInt() <> expected->Get(k)->GetInt()) {
-						same := false;
-					};
-				};
-			};
-			if(<>same) {
-				differs->Append(" ids");
+			# the reply has no token ids: how many were written, and the text below
+			if(reply->GetOutputTokens() <> one->Get("written")->Size()) {
+				differs->Append(" output-tokens");
 			};
 			if(<>reply->GetText()->Equals(one->Get("text")->GetString())) {
 				differs->Append(" text");
@@ -298,7 +290,12 @@ class AiModelReal {
 		Show("replayed with the model closed", replayed);
 		same := false;
 		if(replayed->IsOk() & recorded->IsOk()) {
-			same := replayed->GetText()->Equals(recorded->GetText());
+			same := replayed->GetText()->Equals(recorded->GetText()) &
+				replayed->GetRawStopReason()->Equals(recorded->GetRawStopReason()) &
+				replayed->GetInputTokens() = recorded->GetInputTokens() &
+				replayed->GetOutputTokens() = recorded->GetOutputTokens() &
+				JsonParser->TextToElement(replayed->GetResponseBody())->Get("seed")->ToString()->Equals(
+					JsonParser->TextToElement(recorded->GetResponseBody())->Get("seed")->ToString());
 		};
 		Check("a replay gives what was recorded", same);
 	}

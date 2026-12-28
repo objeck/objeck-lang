@@ -462,9 +462,16 @@ extern "C" {
          // Users can override with their own path or pass an empty string to
          // disable. Note (per the ORT header): the cache key hashes the model
          // path — replacing a model file in place requires clearing the cache.
-         const bool caller_options = !provider_options.empty();
+         // TextGenerator passes the empty string for that reason.
+         // An empty one only turns the cache off: it is not an option of CoreML's, so
+         // it does not count against the fallback below.
          auto cache_opt = provider_options.find("ModelCacheDirectory");
-         if(cache_opt == provider_options.end()) {
+         const bool no_cache = cache_opt != provider_options.end() && cache_opt->second.empty();
+         if(no_cache) {
+            provider_options.erase(cache_opt);
+         }
+         const bool caller_options = !provider_options.empty();
+         if(!no_cache && provider_options.find("ModelCacheDirectory") == provider_options.end()) {
             const char* home = getenv("HOME");
             if(home) {
                const std::string cache_dir = std::string(home) + "/Library/Caches/objeck-onnx";
@@ -474,9 +481,6 @@ extern "C" {
                   provider_options["ModelCacheDirectory"] = cache_dir;
                }
             }
-         }
-         else if(cache_opt->second.empty()) {
-            provider_options.erase(cache_opt);
          }
 
          // Try CoreML first, fall back to CPU if it fails

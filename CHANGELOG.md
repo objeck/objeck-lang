@@ -791,10 +791,14 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   model, as do `top_p` and `top_k` at a temperature of 0, a cpu session asked for a provider's option (the model
   does not open), and a conversation whose words the model's chat
   template does not write whole and unchanged. A log identifies the model by the SHA-256 of its graph, weight
-  and configuration files, and a cached one by its repository and commit too. Compile with `-lib @ai_api_local`.
+  and configuration files, and a cached one by its repository and commit too. A log holds no token ids, so a
+  key taken out of a reply's text is not in it. Compile with `-lib @ai_api_local`.
   `TextGenerator` gains `StreamCompletion`, `RenderChat`, `HasChatTemplate` and `GetGraphPath`, and
   `TextStream` gains `GetPrompt`. Guide: docs/libraries/local_models.md; example `local_model.obs`; test
   `local_models_ai_model`.
+
+- **Text generation does not use CoreML's cache on disk** (ONNX, macOS): it is keyed by the model's path, so a
+  replaced model would run the earlier one's compiled graph. A `ModelCacheDirectory` you name is used.
 
 - **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
   chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as
