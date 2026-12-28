@@ -152,6 +152,8 @@ goes on. Remove an entry in the change that fixes it.
 | A contrived pre-tokenizer multiplies its pieces without limit | A `Sequence` of 40 `Metaspace` steps that alternate two replacement characters, each adding its prefix and splitting, makes over 100 million pieces from one letter. Nesting depth is bounded, the number of pieces is not | Do not load such a file |
 | Cents of two currencies sound alike | "US fee: $0.50, EU fee: €0.50." reads "fifty cents" for both: the number is right, the currency is not said | Write the currency's name |
 | A very wide `Sequence` of regular-expression `Replace` steps is accepted and slow | 10,000 steps that map `a` to `a` read a 100,000 character input about a billion positions in all; each step is within the pattern and growth limits | Do not load such a file |
+| Streaming loses a character a contrived decoder chain keeps | With `ByteLevel` then `Metaspace` whose replacement is U+FFFD and `prepend_scheme: always`, `Decode` of the tokens `Ã` and `©` gives `é`; a `TokenizerStream` gives nothing: the window closes on the provisional U+FFFD that Metaspace removes | Use `Decode` |
+| `TextNormalizer` sees a foreign currency only in the amount's own sentence | "Prices are in MXN. The fee is $5." reads "five dollars" | Name the currency in the amount's sentence, or turn the normaliser off |
 | The long-input tests check one size, a time limit and a count of ids | A change that makes time quadratic, or gives wrong ids in the right number, can pass | None needed |
 
 ## Generic cast check tests

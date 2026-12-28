@@ -34,7 +34,9 @@ bundle API.LocalModels {
 	  code it is left as written. So is "¥", which may be yen or yuan.
 	- A sentence with money, a scale somewhere and a number without one of its own ("$5 to
 	  $10 million", "$5, 10, and 20 million", "In 2024 they raised $5 million") keeps all its
-	  numbers as written; a percentage cannot take a scale, and does not count. A sentence ends at a blank line, or at ".", "!" or "?" before a
+	  numbers as written; a percentage cannot take a scale, and does not count.
+	- In a sentence that names another currency than the US dollar ("MXN", "pesos",
+	  "Canadian dollars", "HK$"), "$" amounts are left, as they may be that currency's. A sentence ends at a blank line, or at ".", "!" or "?" before a
 	  capital.
 	- Times, with the hour 0 to 23: "10:05 pm" and "7am"; and H:MM on its own only when the hour
 	  is written "09" or "UTC" or "GMT" follows. Otherwise it may be a score or a ratio, also
@@ -44,14 +46,13 @@ bundle API.LocalModels {
 	  A slash date is month first unless its first number cannot be a month; SetDayFirst
 	  reverses that. A capitalized month followed by a number from 1 to 31 is read as a
 	  date, but for "March", "April", "May", "June", "August", "Jan" and "Mar", which need "5th",
-	  a year or "on" before them. A month and its day, a title and its name, and "No." and its
-	  number are read together only on one line. A numeric date that does not exist is left as written.
+	  a year or "on" before them. A month and its day, and a title and its name, are
+	  read together only on one line. A numeric date that does not exist is left as written.
 	- Units after a number, attached or after a space on the same line (as "million" after
 	  a price must be): km, cm, mm, kg, mg, lb, lbs, oz, ft,
 	  mph, kph, km/h, KB, MB, GB, TB, Hz, kHz, MHz, GHz, ms, sec, min, hr, hrs, kW, MW, kWh,
 	  ml, mL, °C, °F.
-	- Abbreviations: "e.g.", "i.e.", "etc.", "vs.", "approx.", "No. 5" right after a plain
-	  word, and "Dr.", "Mr.", "Mrs.", "Prof." before a capitalized name ("Dr." is left after
+	- Abbreviations: "e.g.", "i.e.", "etc.", "vs.", "approx.", and "Dr.", "Mr.", "Mrs.", "Prof." before a capitalized name ("Dr." is left after
 	  a capitalized word or a number, which may be a street's name).
 	- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com,
 	  .org, .net, .edu, .gov, .io, .dev or .ai), spoken with "dot", "at" and "slash".
@@ -76,6 +77,8 @@ bundle API.LocalModels {
 		@unranged : Int;
 		# the chunks of sentences whose numbers are all left as written
 		@held : Bool[];
+		# the chunks of sentences that name a currency other than the US dollar
+		@abroad : Bool[];
 
 		# the words of numbers, units and months, built when first needed
 		@ones : String[];
@@ -243,6 +246,9 @@ bundle API.LocalModels {
 					return 0;
 				};
 			};
+			if(@abroad[i] & word->Has('$')) {
+				return 0;
+			};
 
 			used := Ranged(i);
 			if(used > 0) {
@@ -330,12 +336,18 @@ bundle API.LocalModels {
 			};
 			Load();
 			@held := Bool->New[count];
+			@abroad := Bool->New[count];
 			first := 0;
 			for(i := 0; i < count; i += 1;) {
 				if(Ends(i)) {
 					if(Shares(first, i) | Dashed(first, i)) {
 						for(j := first; j <= i; j += 1;) {
 							@held[j] := true;
+						};
+					};
+					if(Abroad(first, i)) {
+						for(j := first; j <= i; j += 1;) {
+							@abroad[j] := true;
 						};
 					};
 					first := i + 1;
@@ -449,6 +461,73 @@ bundle API.LocalModels {
 				};
 			};
 			return false;
+		}
+
+		# whether the chunks from first to last have a "$" and name another currency than the
+		# US dollar, in any punctuation: "(MXN):", "HK$", "Canadian dollars", "in pesos". The
+		# "$" may then be that currency's
+		method : private : Abroad(first : Int, last : Int) ~ Bool {
+			dollar := false;
+			for(i := first; i <= last & <>dollar; i += 1;) {
+				dollar := @words->Get(i)->Has('$');
+			};
+			if(<>dollar) {
+				return false;
+			};
+
+			# each run of letters, and the one before it
+			previous := "";
+			for(i := first; i <= last; i += 1;) {
+				word := @words->Get(i);
+				size := word->Size();
+				start := 0;
+				for(at := 0; at <= size; at += 1;) {
+					split := at = size;
+					if(<>split) {
+						c := word->Get(at);
+						split := <>(IsUpper(c) | IsLower(c));
+					};
+					if(split) {
+						if(at > start) {
+							run := Part(word, start, at);
+							# "C$5", "HK$", but not "US$" or "U.S.$"
+							if(at < size) {
+								if(word->Get(at) = '$' & <>run->Equals("US") & <>run->Equals("USD") &
+										<>(previous->Equals("U") & run->Equals("S"))) {
+									return true;
+								};
+							};
+							if(Elsewhere(run, previous)) {
+								return true;
+							};
+							previous := run;
+						};
+						start := at + 1;
+					};
+				};
+			};
+			return false;
+		}
+
+		# whether a word, after the one before it, names a currency other than the US dollar
+		function : private : Elsewhere(word : String, before : String) ~ Bool {
+			lower := word->ToLower();
+			if(IsCode(word)) {
+				return <>lower->Equals("usd");
+			};
+			if(lower->Equals("dollar") | lower->Equals("dollars")) {
+				others := ["canadian", "australian", "aussie", "zealand", "kong", "singapore", "singaporean",
+					"taiwan", "taiwanese", "jamaican", "bermuda", "bermudian", "bahamian", "barbadian",
+					"belize", "brunei", "cayman", "caribbean", "fijian", "guyanese", "liberian", "namibian",
+					"surinamese", "tobago", "zimbabwean", "hk", "nz", "au", "ca", "nt"];
+				return IsOneOf(before->ToLower(), others);
+			};
+			currencies := ["pound", "pounds", "sterling", "pence", "euro", "euros", "yen", "yuan", "renminbi",
+				"peso", "pesos", "franc", "francs", "rupee", "rupees", "rouble", "roubles", "ruble", "rubles",
+				"krona", "kronor", "krone", "kroner", "koruna", "forint", "reais", "rand", "shekel",
+				"shekels", "dirham", "dirhams", "dinar", "dinars", "riyal", "riyals", "ringgit", "rupiah",
+				"naira", "shilling", "shillings", "baht", "lira", "zloty"];
+			return IsOneOf(lower, currencies);
 		}
 
 		# whether the chunk at i holds a number in digits: "$5", "(212)", "US$5", "5km", and
@@ -1660,7 +1739,10 @@ bundle API.LocalModels {
 			codes := ["usd", "gbp", "eur", "jpy", "cny", "cad", "aud", "nzd", "hkd", "chf", "mxn", "inr"];
 			# these are words too in small letters
 			capitals := ["SGD", "BRL", "SEK", "NOK", "DKK", "ZAR", "KRW", "RUB", "TRY", "PLN", "THB", "ILS",
-				"AED", "SAR", "ARS", "CLP", "COP", "PHP", "IDR", "MYR", "TWD", "VND"];
+				"AED", "SAR", "ARS", "CLP", "COP", "PHP", "IDR", "MYR", "TWD", "VND", "CZK", "HUF", "RON",
+				"BGN", "ISK", "UAH", "KZT", "NGN", "KES", "GHS", "EGP", "PKR", "BDT", "LKR", "QAR", "KWD",
+				"BHD", "OMR", "JOD", "UYU", "BOB", "PYG", "CRC", "GTQ", "DOP", "VES", "MAD", "DZD", "TND",
+				"XOF", "XAF"];
 			return IsOneOf(word->ToLower(), codes) | IsOneOf(word, capitals);
 		}
 
@@ -2407,13 +2489,6 @@ bundle API.LocalModels {
 				return 0;
 			};
 			next := @words->Get(i + 1);
-			# "No." alone may be an answer: it is "number" only right after a plain word
-			if(core->Equals("No") & IsDigit(next->Get(0)) & lead->Size() = 0 & AfterWord(i)) {
-				out->Append(lead);
-				out->Append("number");
-				return 1;
-			};
-
 			if(core->Equals("Dr") & <>Titled(i)) {
 				return 0;
 			};
@@ -2452,26 +2527,6 @@ bundle API.LocalModels {
 				return true;
 			};
 			return IsLower(head->Get(0));
-		}
-
-		# whether a plain word stands right before the chunk at i, on its line: letters, with
-		# no punctuation or markup
-		method : private : AfterWord(i : Int) ~ Bool {
-			if(i < 1 | <>SameLine(i)) {
-				return false;
-			};
-			word := @words->Get(i - 1);
-			size := word->Size();
-			each(j : size) {
-				c := word->Get(j);
-				if(<>(IsUpper(c) | IsLower(c))) {
-					inner := j > 0 & j + 1 < size;
-					if(<>(inner & (c = '\'' | c->As(Int) = 0x2019 | c = '-'))) {
-						return false;
-					};
-				};
-			};
-			return true;
 		}
 
 		# whether nothing but quotes and brackets that close is here

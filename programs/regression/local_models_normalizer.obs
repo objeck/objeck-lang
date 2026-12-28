@@ -160,6 +160,9 @@ class Test {
 		Reads("She said, \u201CNo. 5 is too many.\u201D", "She said, \u201CNo. five is too many.\u201D");
 		Reads("January 5,\n2400", "January fifth,\ntwenty-four hundred");
 		Kept("Funding scenarios: $5, 10, and 20 million.");
+		Kept("Total (MXN): $500.00.");
+		Reads("Select No. 5 minutes later, you\u2019ll get a confirmation.",
+			"Select No. five minutes later, you\u2019ll get a confirmation.");
 		Reads("> No. 5 rooms are still available.", "> No. five rooms are still available.");
 		# which currency's cents is not said: in docs/BACKLOG.md
 		Reads("US fee: $0.50, EU fee: \u20AC0.50.", "US fee: fifty cents, EU fee: fifty cents.");
@@ -186,6 +189,19 @@ class Test {
 		Reads("$5 million for one and $10 million for the other.", "five million dollars for one and ten million dollars for the other.");
 		Reads("It costs $5. The fund holds $10 million.", "It costs five dollars. The fund holds ten million dollars.");
 		Reads("It costs $5!\n\n10 million saw it", "It costs five dollars!\n\nten million saw it");
+		# another currency anywhere in the sentence: "$" may be its own
+		Kept("Total [CAD]: $5, and $6 in MXN-denominated notes.");
+		Kept("All prices in pesos! $5 and $10.");
+		Kept("The fee, $5, is payable in Canadian dollars.");
+		Kept("Hong Kong dollar rates start at $5, (in AUD) $10.");
+		Kept("C$5 or $4, HK$5 or $4, A$ 5 or $4.");
+		Kept("EUR/USD: $1.08, and a yen-based $5 fee.");
+		Kept("Sterling and $ 5 won't mix.");
+		# US dollars are what "$" is read as; other symbols and sentences are not touched
+		Reads("Total (USD): $500.00.", "Total (USD): five hundred dollars.");
+		Reads("The U.S. dollar rose by $5 and 2 cents.", "The U.S. dollar rose by five dollars and two cents.");
+		Reads("Pay \u00A35 or \u20AC6, not 10 pesos.", "Pay five pounds or six euros, not ten pesos.");
+		Reads("Prices are in MXN. The fee is $5.", "Prices are in MXN. The fee is five dollars.");
 		Reads("Tickets are $5, $10 and $20.", "Tickets are five dollars, ten dollars and twenty dollars.");
 		Reads("It is 5 km to the shop.", "It is five kilometers to the shop.");
 
@@ -193,7 +209,8 @@ class Test {
 		Kept("The S&P 500 -2% today.");
 		Reads("From -10 to -5. Then it fell -3%.", "From minus ten to minus five. Then it fell minus three percent.");
 
-		Reads("Gate No. 7 and door No. 8", "Gate number seven and door number eight");
+		# "No." is left wherever it stands: it may be the answer
+		Reads("Gate No. 7 and door No. 8", "Gate No. seven and door No. eight");
 		Reads("(No. 5) - No. 5 **No.** 5", "(No. five) - No. five **No.** five");
 		Reads("Yes, No. 5. **Gate** No. 5", "Yes, No. five. **Gate** No. five");
 
@@ -230,7 +247,7 @@ class Test {
 		# another currency's word or code, wherever the rule can tell that it is the amount's
 		Kept("$5 MXN, $5 usd, $5 Usd, £3 EUR, $5 (USD), $5 (dollars), ($5) dollars");
 		Kept("$5 more dollars, $5 extra dollars, $5 Mexican pesos, $5 Swiss francs, $5 yuan");
-		Reads("$5 in euros, $5 a dollar", "five dollars in euros, five dollars a dollar");
+		Kept("$5 in euros, $5 a dollar");
 
 		# the code before the amount, a scale after "more", a hyphen on the scale
 		Kept("USD $50 million, CAD $5, GBP £3 and usd $2");
@@ -291,10 +308,13 @@ class Test {
 		Reads("$1 dollar and $5 dollars.", "one dollar and five dollars.");
 		Reads("£5 million pounds sterling, €2bn euros!", "five million pounds sterling, two billion euros!");
 		Kept("¥500 yen");
-		Reads("($5 Dollars) and a €5 euro note", "(five Dollars) and a five euro note");
+		Reads("($5 Dollars)", "(five Dollars)");
+		Reads("a €5 euro note", "a five euro note");
 		Reads("a $5 dollar bill", "a five dollar bill");
 		Reads("a $5 million dollar contract", "a five million dollar contract");
-		Reads("£0.99 pence, $.50 cents, $5.50 dollars.", "ninety-nine pence, fifty cents, five dollars and fifty cents.");
+		Reads("$.50 cents, $5.50 dollars.", "fifty cents, five dollars and fifty cents.");
+		# "pence" is not the dollar's
+		Reads("£0.99 pence, $.50 cents.", "ninety-nine pence, $.50 cents.");
 		Reads("$5.00 dollars", "five dollars");
 		# another currency's word is not the same word: the amount is not read
 		Kept("$5 million euros, $5 cents, $5 pesos, £3 yen");
@@ -377,7 +397,7 @@ class Test {
 			"She said, \"Bring pens, paper, et cetera.\" Then she left.");
 		Reads("(pens, etc.) Then", "(pens, et cetera.) Then");
 		Reads("\"etc.\", he said, \"etc.\" and more", "\"et cetera\", he said, \"et cetera\" and more");
-		Reads("approx. 5 at No. 7", "approximately five at number seven");
+		Reads("approx. 5 at No. 7", "approximately five at No. seven");
 		# no name after it
 		Kept("Elm Dr. The end. Say No. Ask the Dr.");
 		Kept("St. Ives, Main St.");
@@ -564,7 +584,7 @@ class Test {
 		Reads("October 3", "October third");
 
 		Reads("Are you in? No. 5 of us are.", "Are you in? No. five of us are.");
-		Reads("Gate No. 7", "Gate number seven");
+		Reads("Gate No. 7", "Gate No. seven");
 		# a quote starts what is said, and a sentence may end inside one
 		Reads("She said, \u201CNo. 5 is too many.\u201D", "She said, \u201CNo. five is too many.\u201D");
 		Reads("She said, \"No. 5 is too many.\" He said, 'No. 5' and \u2018No. 5\u2019 too",

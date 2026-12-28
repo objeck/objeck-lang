@@ -434,6 +434,8 @@ class Test {
 		longer := Repeated("a", 257);
 		tokenizer := Cleaner(Literal(longest));
 		Check("a Replace of 256 characters", tokenizer->IsOpen());
+		# "b" is the byte 0x62, the id after it
+		Gives(tokenizer, "a Replace of 256 characters replaces", longest, "99");
 		Refused("a Replace of 257 characters", Cleaner(Literal(longer)), "Replace");
 		replace := Literal(longer);
 		Refused("a decoder's Replace of 257 characters",
