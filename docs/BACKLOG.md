@@ -159,3 +159,11 @@ goes on. Remove an entry in the change that fixes it.
 | On ARM64 the three OpenCV-linear cases of `local_models_vision_image` compare two sums, not the bytes | A wrong tensor that keeps both sums would pass there | |
 | The face smoke test `test_face_detector.obs` checks each landmark only to be near its box | A detector that put all five at the box's centre would pass it | `parity_vision.obs` compares the positions |
 | The rotated-face case of `local_models_vision_tasks` takes its expected pixels from `AlignPoints`, which warps with the code `FaceEmbedder` uses | A border filled black instead of reflected would pass both | |
+
+## Vision: later review
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| The shared KV cache check compares element counts, not shapes | Nothing with published Phi-3 models; a hand-made decoder could be read in the wrong layout |  |
+| The image embedding parity check passes when every vector is zero | Nothing today; a test gap |  |
+| The detection parity check passes when neither path finds anything | Nothing today; a test gap |  |
