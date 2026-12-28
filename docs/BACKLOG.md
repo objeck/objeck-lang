@@ -146,3 +146,10 @@ goes on. Remove an entry in the change that fixes it.
 | A `\\?\` cache folder gets `/` in file paths | Downloads into it fail, as before | Use a plain path |
 | `HubClient` re-reads Git-backed files to write its manifest on every call | Slower repeat calls for large text files |  |
 | `ModelStore` does not check the external weight files of an `.ort` model, only of `.onnx` | A changed weight file of an `.ort` model could change answers | Use the `.onnx` form, or list the weights in the lock |
+
+## Compiler batch
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| A lambda whose callback type names both a scoped enum and a class type parameter is refused | A compile error that 2026.12.0 did not give | Put the enum and the type parameter in separate parameters |
+| The standalone enum regression does not check the value of a direct enum item call | Nothing today; the checker script covers it |  |
