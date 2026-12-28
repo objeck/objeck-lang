@@ -36478,6 +36478,23 @@ class Qr3602 { function : Run<T : Named & Aged>(box : Qr3601<T>) ~ Int { return 
      r'''''',
      r'''    p := Pup->New("p"); PYx->Les(1, p, p)->PrintLine();''',
      '2', False),
+    # What a call returns is cast to a type parameter of the class, as a
+    # variable is: 'c->Get()->As(T)' was "Undefined class: 'T'". (It was kept
+    # refused while a cast to a type parameter was checked against the bound
+    # alone; the cast is held to the instance's type argument when it runs,
+    # generic_cast_to_parameter.obs.)
+    ('r41_cast_result',
+     r'''class Qr4112<T : Mammal> { New() {} method : public : Run(c : Cell<Base>) ~ T { return c->Get()->As(T); } }''',
+     r'''    b : Base := Pup->New("p"); Qr4112->New()<Pup>->Run(Cell->New(b)<Base>)->Name()->PrintLine();''',
+     'p', False),
+    ('r41_cast_result_call',
+     r'''class Qr4113<T : Mammal> { New() {} method : public : Run(c : Cell<Base>) ~ String { return c->Get()->As(T)->Name(); } }''',
+     r'''    b : Base := Pup->New("p"); Qr4113->New()<Pup>->Run(Cell->New(b)<Base>)->PrintLine();''',
+     'p', False),
+    ('r41_cast_own_result',
+     r'''class Qr4114<T : Mammal> { New() {} method : public : Id(b : Base) ~ Base { return b; } method : public : Run(b : Base) ~ T { t : T := Id(b)->As(T); return t; } }''',
+     r'''    b : Base := Pup->New("p"); Qr4114->New()<Pup>->Run(b)->Name()->PrintLine();''',
+     'p', False),
 ]
 
 # (name, classes of its own, statements, the error from source, the error with the classes of the library --
@@ -52681,24 +52698,8 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      r'''"x"->PrintLine();''',
      "Undefined function/method call: 'Bark(..)'",
      "Undefined function/method call: 'Bark(..)'"),
-    # What a call returns is not cast to a type parameter: the cast is
-    # checked against the bound alone when it runs, so a 'Box<Dog>' would
-    # hand out an Animal as its 'T'. It is refused, as it was.
-    ('r34_cast_result_refused',
-     r'''class Qr3412<T : Mammal> { New() {} method : public : Run(c : Cell<Base>) ~ T { return c->Get()->As(T); } }''',
-     r'''"x"->PrintLine();''',
-     "Undefined class: 'T'",
-     "Undefined class: 'T'"),
-    ('r34_cast_result_call_refused',
-     r'''class Qr3413<T : Mammal> { New() {} method : public : Run(c : Cell<Base>) ~ String { return c->Get()->As(T)->Name(); } }''',
-     r'''"x"->PrintLine();''',
-     "Undefined class: 'T'",
-     "Undefined class: 'T'"),
-    ('r34_cast_own_result_refused',
-     r'''class Qr3414<T : Mammal> { New() {} method : public : Id(b : Base) ~ Base { return b; } method : public : Run(b : Base) ~ T { t : T := Id(b)->As(T); return t; } }''',
-     r'''"x"->PrintLine();''',
-     "Undefined class: 'T'",
-     "Undefined class: 'T'"),
+    # (what a call returns, cast to a type parameter, was refused here: it
+    # compiles, as a variable's cast does -- 'r41_cast_result' in VALID)
     # A lambda's type parameter of the class is that one: not its bound, a
     # class, or another parameter with the same bound.
     ('r35_lambda_as_bound_refused',

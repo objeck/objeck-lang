@@ -1,0 +1,79 @@
+#~~
+# Two enum values converted to numbers and compared: 'm1->As(Int) < m2->As(Int)'.
+#
+# The order of two enum values is not compared, and the test for that did not
+# look at the conversion: with both sides converted the comparison was
+# "Invalid mathematical operation", where '+' and a comparison with a number
+# compiled.
+~~#
+
+enum Mode := 1 { A, B, C }
+
+consts Limit { SMALL := 2, LARGE := 5 }
+
+class Holder {
+	@mode : Mode;
+	New(mode : Mode) { @mode := mode; }
+	method : public : Get() ~ Mode { return @mode; }
+}
+
+class EnumConvertedCompare {
+	@pass : static : Int;
+	@fail : static : Int;
+
+	function : Main(args : String[]) ~ Nil {
+		m1 := Mode->A;
+		m2 := Mode->C;
+		modes := [Mode->B, Mode->C];
+		h1 := Holder->New(Mode->A);
+		h2 := Holder->New(Mode->C);
+
+		Check("variables, <", m1->As(Int) < m2->As(Int), true);
+		Check("variables, >", m1->As(Int) > m2->As(Int), false);
+		Check("variables, <=", m1->As(Int) <= m2->As(Int), true);
+		Check("variables, >=", m1->As(Int) >= m2->As(Int), false);
+		Check("variables, <=, equal", m2->As(Int) <= m2->As(Int), true);
+		Check("variables, As(Float)", m1->As(Float) < m2->As(Float), true);
+		Check("variables, Int and Float", m1->As(Int) < m2->As(Float), true);
+		Check("items", Mode->A->As(Int) < Mode->C->As(Int), true);
+		Check("items, >", Mode->A->As(Int) > Mode->C->As(Int), false);
+		Check("item and variable", Mode->B->As(Int) < m2->As(Int), true);
+		Check("elements", modes[0]->As(Int) < modes[1]->As(Int), true);
+		Check("call results", h1->Get()->As(Int) < h2->Get()->As(Int), true);
+		Check("call results, >=", h1->Get()->As(Int) >= h2->Get()->As(Int), false);
+		Check("consts items", Limit->SMALL->As(Int) < Limit->LARGE->As(Int), true);
+		Check("library values", Runtime->ErrorKind->NONE->As(Int) < Runtime->ErrorKind->INDEX_OUT_OF_BOUNDS->As(Int), true);
+		x := m1->As(Int) < m2->As(Int);
+		Check("stored", x, true);
+		if(m1->As(Int) < m2->As(Int)) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: in an if"->PrintLine();
+		};
+
+		# as before: one side a number, and the sum
+		Check("a number", m1->As(Int) < 3, true);
+		Check("sum", m1->As(Int) + m2->As(Int) = 4, true);
+
+		"\n  Results: {$@pass} passed, {$@fail} failed"->PrintLine();
+		if(@fail = 0) {
+			"PASSED"->PrintLine();
+		}
+		else {
+			"FAILED"->PrintLine();
+			Runtime->Exit(1);
+		};
+	}
+
+	function : Check(name : String, got : Bool, want : Bool) ~ Nil {
+		if(got = want) {
+			@pass += 1;
+		}
+		else {
+			@fail += 1;
+			"  FAIL: {$name}"->PrintLine();
+		};
+	}
+}
