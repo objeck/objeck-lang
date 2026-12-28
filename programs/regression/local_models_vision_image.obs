@@ -1,0 +1,1055 @@
+# SKIP_ALLOWED: libobjk_opencv or libobjk_onnx is not deployed
+#~
+# How an image becomes a vision model's input: API.OpenCV's LoadColor, Resample, Pad,
+# ToTensor and AlignPoints, API.LocalModels' ImagePreprocessor, and the reading of
+# preprocessor_config.json.
+#
+# The reference numbers in data/vision come from the code the library has to agree with
+# (gen_tiny_vision.py there): Pillow's resize filters, Hugging Face's image processors with
+# their Pillow backend, and OpenCV's letterbox as Ultralytics makes it. A graph that gives
+# its input back (identity.onnx) shows what a model folder's settings fed it.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use API.Models;
+use API.Onnx;
+use API.OpenCV;
+use Collection;
+use System.IO.Filesystem;
+
+class LocalModelsVisionImage {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		onnx := "{$dir}native/libobjk_onnx";
+		opencv := "{$dir}native/libobjk_opencv";
+		return (File->Exists("{$onnx}.dll") | File->Exists("{$onnx}.so") | File->Exists("{$onnx}.dylib")) &
+			(File->Exists("{$opencv}.dll") | File->Exists("{$opencv}.so") | File->Exists("{$opencv}.dylib"));
+	}
+
+	function : Bytes(name : String) ~ Byte[] {
+		return FileReader->ReadBinaryFile("data/vision/pictures/{$name}.png");
+	}
+
+	function : Numbers(path : String) ~ Float[] {
+		text := FileReader->ReadFile("data/vision/{$path}");
+		if(text = Nil) {
+			return Float->New[0];
+		};
+		values := Vector->New()<FloatRef>;
+		lines := text->Split("\n");
+		each(line in lines) {
+			trimmed := line->Trim();
+			if(trimmed->Size() > 0) {
+				values->AddBack(trimmed->ToFloat());
+			};
+		};
+		numbers := Float->New[values->Size()];
+		each(i : numbers) {
+			numbers[i] := values->Get(i)->Get();
+		};
+		return numbers;
+	}
+
+	# the two have one length and no number further apart than 'within'
+	function : Near(name : String, got : Float[], want : Float[], within : Float) ~ Nil {
+		if(got = Nil | want = Nil) {
+			"{$name}: nothing to compare"->PrintLine();
+			Report(name, false);
+			return;
+		};
+		if(got->Size() <> want->Size() | want->Size() = 0) {
+			got_size := got->Size();
+			want_size := want->Size();
+			"{$name}: {$got_size} numbers, wanted {$want_size}"->PrintLine();
+			Report(name, false);
+			return;
+		};
+		worst := 0.0;
+		at := 0;
+		each(i : got) {
+			apart := (got[i] - want[i])->Abs();
+			if(<>(apart <= worst)) {
+				worst := apart;
+				at := i;
+			};
+		};
+		if(<>(worst <= within)) {
+			a := got[at];
+			b := want[at];
+			"{$name}: number {$at} is {$a}, wanted {$b}"->PrintLine();
+		};
+		Report(name, worst <= within);
+	}
+
+	function : Raw(image : Image, rgb : Bool, planar : Bool) ~ Float[] {
+		if(image = Nil) {
+			return Nil;
+		};
+		return image->ToTensor(rgb, planar, 1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+	}
+
+	# a WebP's EXIF orientation is applied, as Pillow's exif_transpose does it
+	function : Oriented() ~ Nil {
+		for(i := 1; i <= 8; i += 1;) {
+			webp := Image->LoadColor(FileReader->ReadBinaryFile("data/vision/pictures/webp_o{$i}.webp"));
+			want := Image->LoadColor(Bytes("webp_o{$i}"));
+			Report("WebP orientation {$i} is read", webp <> Nil & want <> Nil);
+			if(webp <> Nil & want <> Nil) {
+				Report("its size", webp->Columns() = want->Columns() & webp->Rows() = want->Rows());
+				Near("its pixels", Raw(webp, true, true), Raw(want, true, true), 0.0);
+			};
+		};
+	}
+
+	# 16 bits a channel: what Pillow's convert("RGB") makes of a PNG (gen_tiny_vision.py), and
+	# nothing else deeper than 8 bits is read
+	function : Deep() ~ Nil {
+		names := ["gray16", "graya16", "rgb16"];
+		wanted := [
+			[0.0, 4.0, 200.0, 255.0, 255.0, 255.0, 255.0, 255.0],
+			[0.0, 0.0, 0.0, 0.0, 1.0, 4.0, 128.0, 255.0],
+			[0.0, 0.0, 0.0, 0.0, 1.0, 4.0, 128.0, 255.0]];
+		plain := ImagePreprocessor->New()->SetNormalization(1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+		each(i : names) {
+			name := names[i];
+			want := Float->New[8];
+			each(j : want) {
+				want[j] := wanted[i, j];
+			};
+			Pixels("{$name}, loaded", Raw(Image->LoadColor(Bytes(name)), true, true), want);
+			made := plain->Prepare(Bytes(name));
+			Report("{$name} is prepared", made <> Nil);
+			if(made <> Nil) {
+				Pixels("{$name}, prepared", made->GetData(), want);
+			};
+		};
+
+		files := ["deep.tif", "deep.pgm"];
+		each(i : files) {
+			file := files[i];
+			bytes := FileReader->ReadBinaryFile("data/vision/pictures/{$file}");
+			Report("{$file} is there", bytes <> Nil);
+			Report("{$file} is not loaded", Image->LoadColor(bytes) = Nil);
+			Report("{$file} is not prepared", plain->Prepare(bytes) = Nil);
+			Says("{$file}: why", plain->GetError(), "PNG");
+		};
+	}
+
+	# the first channel's pixels
+	function : Pixels(name : String, got : Float[], want : Float[]) ~ Nil {
+		same := got <> Nil;
+		if(same) {
+			same := got->Size() >= want->Size();
+		};
+		if(same) {
+			each(i : want) {
+				if(got[i] <> want[i]) {
+					value := got[i];
+					"{$name}: pixel {$i} is {$value}"->PrintLine();
+					same := false;
+				};
+			};
+		};
+		Report(name, same);
+	}
+
+	# the model that gives its input back, fed as a description says
+	function : Fed(folder : String, model : String, description : String, picture : String) ~ Float[] {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		config->Insert("model", model);
+		config->Insert("description", description);
+		classifier := ImageClassifier->New(folder, config);
+		if(<>classifier->IsOpen()) {
+			reason := classifier->GetError();
+			"{$folder} {$description} did not open: {$reason}"->PrintLine();
+			return Nil;
+		};
+		hit := classifier->Classify(Bytes(picture));
+		values : Float[];
+		if(hit = Nil) {
+			reason := classifier->GetError();
+			"{$folder} {$description}: {$reason}"->PrintLine();
+		}
+		else {
+			values := hit->GetScores();
+		};
+		classifier->Close();
+		return values;
+	}
+
+	# ------------------------------------------------------------------------ Pillow's filters
+	function : Resampled() ~ Nil {
+		filters := [ResampleFilter->NEAREST, ResampleFilter->LANCZOS, ResampleFilter->BILINEAR,
+			ResampleFilter->BICUBIC, ResampleFilter->BOX, ResampleFilter->HAMMING];
+		names := ["nearest", "lanczos", "bilinear", "bicubic", "box", "hamming"];
+		widths := [13, 53, 11];
+		heights := [9, 41, 40];
+
+		source := Image->LoadColor(Bytes("wide"));
+		Report("wide.png is read", source <> Nil);
+		if(source = Nil) {
+			return;
+		};
+		each(f : filters) {
+			name := names[f];
+			each(s : widths) {
+				width := widths[s];
+				height := heights[s];
+				made := source->Resample(width, height, filters[f]);
+				Near("Pillow {$name} {$width}x{$height}", Raw(made, true, false),
+					Numbers("resample/{$name}_{$width}x{$height}.txt"), 0.0);
+			};
+		};
+		# height shrinking far more than width: the columns are resampled first
+		tall := Image->LoadColor(Bytes("tall"));
+		each(f : filters) {
+			name := names[f];
+			Near("Pillow {$name} tall to 17x5", Raw(tall->Resample(17, 5, filters[f]), true, false),
+				Numbers("resample/tall_{$name}_17x5.txt"), 0.0);
+		};
+		Report("resample refuses a width of 0", source->Resample(0, 9, ResampleFilter->BICUBIC) = Nil);
+		Report("resample refuses a huge size", source->Resample(100000, 100000, ResampleFilter->BICUBIC) = Nil);
+
+		# the same through a description's "filter", planar this time
+		each(f : filters) {
+			name := names[f];
+			got := Fed("data/vision", "identity.onnx", "resample/{$name}_13x9.json", "wide");
+			want := Numbers("resample/{$name}_13x9.txt");
+			planar : Float[];
+			if(want->Size() = 351) {
+				planar := Float->New[351];
+				for(y := 0; y < 9; y += 1;) {
+					for(x := 0; x < 13; x += 1;) {
+						for(c := 0; c < 3; c += 1;) {
+							planar[c * 117 + y * 13 + x] := want[(y * 13 + x) * 3 + c];
+						};
+					};
+				};
+			};
+			Near("a description's {$name} filter", got, planar, 0.0);
+		};
+	}
+
+	# ------------------------------------------------------------------------ preprocessor_config.json
+	function : Processors() ~ Nil {
+		names := ["vit", "deit", "convnext", "clip", "mobilevit"];
+		pictures := ["wide", "tall", "small"];
+		each(n : names) {
+			name := names[n];
+			each(p : pictures) {
+				picture := pictures[p];
+				got := Fed("data/vision/processors/{$name}", "../../identity.onnx", "../../none.json", picture);
+				Near("{$name}'s processor on {$picture}", got, Numbers("processors/{$name}/{$picture}.txt"),
+					0.000001);
+			};
+		};
+
+		# with no "resample", or a null one, each processor's own filter
+		sparse := ["vit", "siglip", "deit", "convnext", "clip", "mobilevit", "mobilenet"];
+		each(n : sparse) {
+			name := sparse[n];
+			each(p : pictures) {
+				picture := pictures[p];
+				got := Fed("data/vision/processors/sparse_{$name}", "../../identity.onnx", "../../none.json", picture);
+				Near("{$name} without resample on {$picture}", got,
+					Numbers("processors/sparse_{$name}/{$picture}.txt"), 0.000001);
+			};
+		};
+
+		# a graph that fixes no dimension, as Hugging Face's exports are: the config's models
+		# take the colors first
+		open_graph := Fed("data/vision/processors/vit", "../../open.onnx", "../../none.json", "wide");
+		Near("an export with every dimension open", open_graph, Numbers("processors/vit/wide.txt"), 0.000001);
+
+		# a ConvNext of 384 and more is stretched, not cropped: one row of it is kept
+		got := Fed("data/vision/processors/convnext_large", "../../identity.onnx", "../../none.json", "tall");
+		row : Float[];
+		if(got <> Nil) {
+			if(got->Size() = 3 * 384 * 384) {
+				row := Float->New[3 * 384];
+				for(c := 0; c < 3; c += 1;) {
+					for(x := 0; x < 384; x += 1;) {
+						row[c * 384 + x] := got[c * 384 * 384 + 100 * 384 + x];
+					};
+				};
+			};
+		};
+		Near("a large ConvNext's processor", row, Numbers("processors/convnext_large/tall.txt"), 0.000001);
+
+		flag := ImageClassifier->New("data/vision/processors/bad_flag", Options("../../identity.onnx"));
+		Report("a switch that is a string does not open", <>flag->IsOpen());
+		Says("the switch is named", flag->GetError(), "do_resize");
+		# one number is all three channels', and a null is the default it would be if left out
+		same := ["one_number", "null_switches"];
+		each(i : same) {
+			name := same[i];
+			got := Fed("data/vision/processors/{$name}", "../../identity.onnx", "../../none.json", "wide");
+			Near("the processor '{$name}' reads as ViT's", got, Numbers("processors/vit/wide.txt"), 0.000001);
+		};
+
+		# a value that is wrong is an error, also when the description says how to resize
+		wrong := ["bad_flag", "bad_mean", "bad_resample"];
+		said := ["do_resize", "image_mean", "resample"];
+		each(i : wrong) {
+			name := wrong[i];
+			config := Options("../../identity.onnx");
+			config->Insert("description", "../../stands_alone.json");
+			refused := ImageClassifier->New("data/vision/processors/{$name}", config);
+			Report("'{$name}' with a description that resizes does not open", <>refused->IsOpen());
+			Says("'{$name}' is named", refused->GetError(), said[i]);
+		};
+
+		# a processor that is not one of those read is what such a description stands in for
+		config := Options("../identity.onnx");
+		config->Insert("description", "../stands_alone.json");
+		described := ImageClassifier->New("data/vision/processors/../unknown", config);
+		Report("a description stands in for an unknown processor", described->IsOpen());
+		described->Close();
+
+		unknown := ImageClassifier->New("data/vision/processors/../unknown", Options("../identity.onnx"));
+		Report("an unknown processor does not open", <>unknown->IsOpen());
+		Says("an unknown processor is named", unknown->GetError(), "DonutImageProcessor");
+		no_std := ImageClassifier->New("data/vision/no_std", Options("../identity.onnx"));
+		Report("a processor short of a fact does not open", <>no_std->IsOpen());
+		Says("the missing fact is named", no_std->GetError(), "image_std");
+	}
+
+	function : Options(model : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		config->Insert("model", model);
+		return config;
+	}
+
+	# ------------------------------------------------------------------------ letterbox
+	function : Letterboxed() ~ Nil {
+		pictures := ["wide", "tall"];
+		each(p : pictures) {
+			picture := pictures[p];
+			got := Fed("data/vision", "identity.onnx", "identity_letterbox.json", picture);
+			Near("a letterbox of {$picture}", got, Numbers("letterbox/{$picture}.txt"), 0.000001);
+		};
+
+		preprocessor := ImagePreprocessor->New()->SetLetterbox(16, 16, 114);
+		input := preprocessor->Prepare(Bytes("wide"));
+		Report("a letterbox is made", input <> Nil);
+		if(input <> Nil) {
+			shape := input->GetShape();
+			Report("its shape", shape->Size() = 4 & shape[0] = 1 & shape[1] = 3 & shape[2] = 16 & shape[3] = 16);
+			Report("its sizes", input->GetWidth() = 16 & input->GetHeight() = 16 & input->GetImageWidth() = 37 &
+				input->GetImageHeight() = 23);
+			# 37x23 into 16x16: a ratio of 16/37, 10 rows and 3 above them
+			Report("its left edge is the image's", input->ToImageX(0.0)->Abs() < 0.0001 &
+				(input->ToImageX(16.0) - 37.0)->Abs() < 0.0001);
+			Report("its rows map back", input->ToImageY(3.0)->Abs() < 0.0001 &
+				(input->ToImageY(13.0) - 23.0)->Abs() < 0.0001);
+		};
+
+		# the other way to lay the numbers out
+		last := ImagePreprocessor->New()->SetPlanar(false)->Prepare(Bytes("small"));
+		Report("channels last is made", last <> Nil);
+		if(last <> Nil) {
+			shape := last->GetShape();
+			Report("channels last shape", shape[1] = 6 & shape[2] = 5 & shape[3] = 3);
+		};
+	}
+
+	# ------------------------------------------------------------------------ preprocessor by hand
+	function : ByHand() ~ Nil {
+		# a crop larger than the picture is filled with black, the odd pixel before the image
+		cropped := ImagePreprocessor->New()->SetCenterCrop(8, 9)->Prepare(Bytes("small"));
+		Report("a padded crop is made", cropped <> Nil);
+		if(cropped <> Nil) {
+			Report("its size", cropped->GetWidth() = 8 & cropped->GetHeight() = 9);
+			# 5 wide into 8: 2 before, 1 after; 6 high into 9: 2 before, 1 after
+			Report("its offset", (cropped->ToImageX(2.0))->Abs() < 0.0001 & (cropped->ToImageY(2.0))->Abs() < 0.0001);
+			data := cropped->GetData();
+			Report("its corner is black", data[0] = 0.0);
+		};
+
+		bad := ImagePreprocessor->New()->SetNormalization(1.0, [0.0, 0.0, 0.0], [1.0, 0.0, 1.0]);
+		Report("a std of 0 makes nothing", bad->Prepare(Bytes("small")) = Nil);
+		Says("a std of 0 is said", bad->GetError(), "std");
+		# not 0 as a Float, and 0 as the FP32 the tensor is made in
+		tiny := ImagePreprocessor->New()->SetNormalization(1.0, [0.0, 0.0, 0.0], [1.0, 1.0e-50, 1.0]);
+		Report("a std too small for FP32 makes nothing", tiny->Prepare(Bytes("small")) = Nil);
+		Says("and is said", tiny->GetError(), "std");
+		huge := ImagePreprocessor->New()->SetNormalization(1.0, [1.0e300, 0.0, 0.0], [1.0, 1.0, 1.0]);
+		Report("a mean too large for FP32 makes nothing", huge->Prepare(Bytes("small")) = Nil);
+		Says("a mean is said", huge->GetError(), "mean");
+		# each number fits FP32 and a pixel made with them does not
+		over := ImagePreprocessor->New()->SetNormalization(1.0e38, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+		Report("a scale that overflows a pixel makes nothing", over->Prepare(Bytes("small")) = Nil);
+		Says("an overflow is said", over->GetError(), "FP32");
+		sizeless := ImagePreprocessor->New()->SetStretch(0, 4);
+		Report("a width of 0 makes nothing", sizeless->Prepare(Bytes("small")) = Nil);
+		Says("a width of 0 is said", sizeless->GetError(), "out of range");
+		plain := ImagePreprocessor->New();
+		Report("a broken file makes nothing", plain->Prepare(Bytes("broken")) = Nil);
+		Says("a broken file is said", plain->GetError(), "not an image");
+		Report("no bytes make nothing", plain->Prepare(Byte->New[0]) = Nil);
+		Report("an error is cleared by the next call", plain->Prepare(Bytes("small")) <> Nil & plain->GetError() = Nil);
+	}
+
+	# ------------------------------------------------------------------------ API.OpenCV
+	function : Loaded() ~ Nil {
+		red := Image->LoadColor(Bytes("red"));
+		Report("red.png is read", red <> Nil);
+		if(red <> Nil) {
+			blue_first := Raw(red, false, false);
+			Report("BGR order", blue_first[0] = 10.0 & blue_first[1] = 20.0 & blue_first[2] = 250.0);
+			red_first := Raw(red, true, true);
+			Report("RGB order, planar", red_first[0] = 250.0 & red_first[64] = 20.0 & red_first[128] = 10.0);
+		};
+
+		# whatever the file holds, three channels of 8 bits
+		gray := Raw(Image->LoadColor(Bytes("gray")), true, false);
+		Report("gray is three channels", gray <> Nil & gray->Size() = 48);
+		if(gray <> Nil) {
+			Report("gray's channels are equal", gray[3] = 16.0 & gray[4] = 16.0 & gray[5] = 16.0);
+		};
+		rgba := Raw(Image->LoadColor(Bytes("rgba")), true, false);
+		Report("alpha is dropped", rgba <> Nil & rgba->Size() = 48);
+		if(rgba <> Nil) {
+			Report("the colors stay", rgba[0] = 200.0 & rgba[1] = 100.0 & rgba[2] = 50.0);
+		};
+		Deep();
+		Oriented();
+		sixteen := Raw(Image->LoadColor(Bytes("sixteen")), true, false);
+		Report("16 bits become 8", sixteen <> Nil & sixteen->Size() = 48);
+		if(sixteen <> Nil) {
+			Report("16 bits are scaled", sixteen[0] >= 127.0 & sixteen[0] <= 129.0);
+		};
+		Report("a broken file is not an image", Image->LoadColor(Bytes("broken")) = Nil);
+		Report("Nil is not an image", Image->LoadColor(Nil) = Nil);
+
+		if(red <> Nil) {
+			padded := red->Pad(1, 2, 3, 4, 9);
+			Report("a pad grows the image", padded <> Nil);
+			if(padded <> Nil) {
+				Report("its size", padded->Columns() = 12 & padded->Rows() = 14);
+				values := Raw(padded, true, false);
+				Report("its border", values[0] = 9.0 & values[1] = 9.0 & values[2] = 9.0);
+			};
+			Report("a pad refuses a negative side", red->Pad(-1, 0, 0, 0, 0) = Nil);
+			Report("a tensor needs three means", red->ToTensor(true, true, 1.0, [0.0], [1.0, 1.0, 1.0]) = Nil);
+			Report("a tensor refuses a std of 0", red->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [0.0, 1.0, 1.0]) = Nil);
+			Report("and one that is 0 as FP32", red->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0e-50]) = Nil);
+			Report("and a mean FP32 does not hold", red->ToTensor(true, true, 1.0, [0.0, 1.0e300, 0.0], [1.0, 1.0, 1.0]) = Nil);
+			Report("and a scale that makes an infinite pixel",
+				red->ToTensor(true, true, 1.0e38, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]) = Nil);
+			Report("or a std that does",
+				red->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [1.0, 2.0e-38, 1.0]) = Nil);
+			Report("or a mean and a scale that do together",
+				red->ToTensor(true, true, 1.0e36, [0.0, 0.0, -3.0e38], [1.0, 1.0, 1.0]) = Nil);
+			Report("and large ones that make finite pixels are used",
+				red->ToTensor(true, true, 1.0e36, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]) <> Nil);
+			Report("a std below 0 is one", red->ToTensor(true, true, 1.0, [0.0, 0.0, 0.0], [-1.0, -1.0, -1.0]) <> Nil);
+		};
+
+		# points moved by 10 across and 6 down: the pixels from there, unchanged
+		wide := Image->LoadColor(Bytes("wide"));
+		if(wide <> Nil) {
+			to := [2.0, 2.0, 5.0, 2.0, 3.5, 4.0, 2.0, 6.0, 5.0, 6.0];
+			points := [12.0, 8.0, 15.0, 8.0, 13.5, 10.0, 12.0, 12.0, 15.0, 12.0];
+			aligned := Raw(wide->AlignPoints(points, to, 8, 8), true, true);
+			whole := Raw(wide, true, true);
+			want := Float->New[192];
+			for(c := 0; c < 3; c += 1;) {
+				for(y := 0; y < 8; y += 1;) {
+					for(x := 0; x < 8; x += 1;) {
+						want[c * 64 + y * 8 + x] := whole[c * 37 * 23 + (y + 6) * 37 + (x + 10)];
+					};
+				};
+			};
+			Near("points moved without turning or scaling", aligned, want, 0.0);
+			same := [4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0];
+			Report("points at one place align nothing", wide->AlignPoints(same, to, 8, 8) = Nil);
+		};
+	}
+
+	# ------------------------------------------------------------------------ sizes and settings
+	# a picture of the size asked for, PNG, made of red.png and black
+	function : Canvas(width : Int, height : Int) ~ Byte[] {
+		picture := Image->LoadColor(Bytes("red"))->Pad(0, 0, width - 8, height - 8, 0);
+		return picture->Convert(Image->Format->PNG);
+	}
+
+	function : Limits() ~ Nil {
+		# one column more than 4096x4096: three numbers a pixel is past what an input can have
+		big := Image->LoadColor(Bytes("red"))->Pad(0, 0, 4089, 4089, 0);
+		Report("a large picture is made", big <> Nil);
+		if(big <> Nil) {
+			Report("a tensor of more than 16777216 pixels is not made", Raw(big, true, true) = Nil);
+			preprocessor := ImagePreprocessor->New();
+			Report("nor is it an input", preprocessor->Prepare(big->Convert(Image->Format->PNG)) = Nil);
+			Says("and the size is said", preprocessor->GetError(), "4097x4097");
+		};
+
+		# half of 9 is 4.5: Python rounds it to the even 4, and 4 rows have 2 above them
+		wide := ImagePreprocessor->New()->SetLetterbox(8, 8, 114)->Prepare(Canvas(16, 9));
+		Report("a letterbox of 16x9 is made", wide <> Nil);
+		if(wide <> Nil) {
+			Report("its rows round as Python's", wide->ToImageY(2.0)->Abs() < 0.0001 & (wide->ToImageY(6.0) - 9.0)->Abs() < 0.0001);
+		};
+		tall := ImagePreprocessor->New()->SetLetterbox(8, 8, 114)->Prepare(Canvas(9, 16));
+		Report("a letterbox of 9x16 is made", tall <> Nil);
+		if(tall <> Nil) {
+			Report("its columns round as Python's", tall->ToImageX(2.0)->Abs() < 0.0001 & (tall->ToImageX(6.0) - 9.0)->Abs() < 0.0001);
+		};
+
+		picture := Image->LoadColor(Bytes("wide"));
+		Report("targets at one place align nothing",
+			picture->AlignPoints([1.0, 1.0, 3.0, 1.0, 2.0, 3.0], [4.0, 4.0, 4.0, 4.0, 4.0, 4.0], 8, 8) = Nil);
+	}
+
+	function : Unresized() ~ Nil {
+		# a processor that does not resize, and crops to what the graph takes
+		middle := Raw(Image->LoadColor(Bytes("wide"))->Crop(Rect->New(16, 9, 4, 4)), true, true);
+		cropped := Fed("data/vision/processors/noresize_crop", "../../fixed.onnx", "../../none.json", "wide");
+		Near("do_resize false, then a crop", cropped, middle, 0.0);
+
+		# one that does nothing to the size: a picture of the graph's size is taken as it is
+		whole := Raw(Image->LoadColor(Bytes("gray")), true, true);
+		asis := Fed("data/vision/processors/noresize", "../../fixed.onnx", "../../none.json", "gray");
+		Near("do_resize false, a picture of the graph's size", asis, whole, 0.0);
+		said := Fed("data/vision", "fixed.onnx", "none_resize.json", "gray");
+		Near("\"resize\": \"none\", a picture of the graph's size", said, whole, 0.0);
+
+		# and another size is refused by the call
+		config := Options("fixed.onnx");
+		config->Insert("description", "none_resize.json");
+		classifier := ImageClassifier->New("data/vision", config);
+		Report("\"resize\": \"none\" opens a graph of one size", classifier->IsOpen());
+		if(classifier->IsOpen()) {
+			Report("a picture of another size is refused", classifier->Classify(Bytes("wide")) = Nil);
+			Says("both sizes are said", classifier->GetError(), "4x4");
+			Says("the picture's", classifier->GetError(), "37x23");
+		};
+		classifier->Close();
+
+		# a description's "resize" leaves the processor's crop
+		want := ImagePreprocessor->New()->SetStretch(8, 8)->SetFilter(ResampleFilter->BILINEAR)->SetCenterCrop(4, 4)
+			->SetNormalization(1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])->Prepare(Bytes("wide"));
+		over := Fed("data/vision/processors/resize_crop", "../../fixed.onnx", "../../over_crop.json", "wide");
+		Near("a description's resize keeps the processor's crop", over, want->GetData(), 0.0);
+
+		# a "size" that would set nothing is refused, never passed over
+		Sized("data/vision/processors/resize_crop", "../../fixed.onnx", "../../sized_cropped.json", false);
+		Sized("data/vision/processors/resize_crop", "../../fixed.onnx", "../../sized_as_crop.json", true);
+		Sized("data/vision", "fixed.onnx", "sized_edge.json", false);
+	}
+
+	function : Sized(folder : String, model : String, description : String, opens : Bool) ~ Nil {
+		config := Options(model);
+		config->Insert("description", description);
+		classifier := ImageClassifier->New(folder, config);
+		if(opens) {
+			Report("{$description}: a \"size\" that is the crop opens", classifier->IsOpen());
+		}
+		else {
+			Report("{$description} is refused", <>classifier->IsOpen());
+			Says("for its \"size\"", classifier->GetError(), "\"size\"");
+		};
+		classifier->Close();
+	}
+
+	# ------------------------------------------------------------------------ one native call
+	# A preprocessor and a run make their inputs in one native call, the only code that does.
+	# data/vision/onecall.txt holds what each case of each picture gave before there was one
+	# (the library at 2272cdb747, which resized, padded and cropped with API.OpenCV's
+	# operations one at a time): width, height, the numbers' sum and their sum weighted by place.
+	# 'settings': mode, width, height, shortest edge, crop width, crop height, pad, filter
+	# (-1 for OpenCV's), rgb, planar
+	function : Preprocessor(settings : Int[], scale : Float, mean : Float[], std : Float[]) ~ ImagePreprocessor {
+		preprocessor := ImagePreprocessor->New()->SetRgb(settings[8] = 1)->SetPlanar(settings[9] = 1)
+			->SetNormalization(scale, mean, std);
+		if(settings[0] = 1) {
+			preprocessor->SetStretch(settings[1], settings[2]);
+		}
+		else if(settings[0] = 2) {
+			preprocessor->SetLetterbox(settings[1], settings[2], settings[6]);
+		}
+		else if(settings[0] = 3) {
+			preprocessor->SetShortestEdge(settings[3]);
+		};
+		if(settings[4] > 0) {
+			preprocessor->SetCenterCrop(settings[4], settings[5]);
+		};
+		if(settings[7] = 2) {
+			preprocessor->SetFilter(ResampleFilter->BILINEAR);
+		}
+		else if(settings[7] = 3) {
+			preprocessor->SetFilter(ResampleFilter->BICUBIC);
+		}
+		else if(settings[7] = 1) {
+			preprocessor->SetFilter(ResampleFilter->LANCZOS);
+		};
+		return preprocessor;
+	}
+
+	# the input back from a run that is given the image's bytes, and from a run that is given
+	# the tensor
+	function : Ran(session : Session, preprocessor : ImagePreprocessor, bytes : Byte[], placed : Float[]) ~ Float[] {
+		outputs := session->RunImage(bytes, preprocessor->Settings(0, 0, 0, 0), preprocessor->Factors(),
+			Float->New[0], "pixel_values", String->New[0], placed);
+		if(outputs = Nil) {
+			return Nil;
+		};
+		return outputs->Get(0)->GetFloats();
+	}
+
+	function : Fed(session : Session, input : ImageInput) ~ Float[] {
+		tensors := Vector->New()<Tensor>;
+		tensors->AddBack(Tensor->New("pixel_values", input->GetShape(), input->GetData()));
+		outputs := session->Run(tensors);
+		if(outputs = Nil) {
+			return Nil;
+		};
+		return outputs->Get(0)->GetFloats();
+	}
+
+	# mode, width, height, edge, crop width, crop height, pad, filter, rgb, planar
+	function : Case(number : Int) ~ Int[] {
+		select(number) {
+			label 0: {
+				return [0, 0, 0, 0, 0, 0, 0, -1, 1, 1];
+			}
+			label 1: {
+				return [1, 16, 12, 0, 0, 0, 0, -1, 0, 1];
+			}
+			label 2: {
+				return [1, 16, 12, 0, 0, 0, 0, 3, 1, 0];
+			}
+			label 3: {
+				return [2, 16, 16, 0, 0, 0, 114, -1, 1, 1];
+			}
+			label 4: {
+				return [2, 20, 12, 0, 0, 0, 7, 1, 0, 0];
+			}
+			label 5: {
+				return [3, 0, 0, 10, 8, 8, 0, 2, 1, 1];
+			}
+			label 6: {
+				return [0, 0, 0, 0, 12, 12, 0, -1, 1, 1];
+			}
+			label 7: {
+				return [3, 0, 0, 7, 10, 4, 0, -1, 0, 1];
+			}
+		};
+		return [2, 14, 14, 0, 9, 11, 200, 2, 1, 0];
+	}
+
+	# sizes no input can have, given straight to the native: each is refused before anything is
+	# computed from it
+	function : Absurd() ~ Nil {
+		# mode, width, height, edge, crop width, crop height, and the status; one case after another
+		cases := [
+			1, 9223372036854775807, 9223372036854775807, 0, 0, 0, 2,
+			2, 9223372036854775807, 9223372036854775807, 0, 0, 0, 2,
+			2, 9223372036854775807, 16, 0, 0, 0, 2,
+			2, 40000, 16, 0, 0, 0, 2,
+			3, 0, 0, 9223372036854775807, 0, 0, 2,
+			0, 0, 0, 0, 9223372036854775807, 9223372036854775807, 6,
+			0, 0, 0, 0, 8, 9223372036854775807, 6];
+		bytes := Bytes("wide");
+		factors := [1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+		for(i := 0; i < cases->Size() / 7; i += 1;) {
+			at := i * 7;
+			settings := Int->New[14];
+			for(k := 0; k < 6; k += 1;) {
+				settings[k] := cases[at + k];
+			};
+			# the filter (OpenCV's), the color order and the layout
+			settings[7] := -1;
+			settings[8] := 1;
+			settings[9] := 1;
+			placed := Float->New[9];
+			input := Image->InputFrom(bytes, settings, factors, placed);
+			status := placed[0]->As(Int);
+			want := cases[at + 6];
+			if(status <> want) {
+				"absurd size {$i}: status {$status}, wanted {$want}"->PrintLine();
+			};
+			Report("absurd size {$i} is refused", input = Nil & status = want);
+		};
+	}
+
+	function : OneCall() ~ Nil {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		session := Session->New("data/vision/open.onnx", config);
+		half := Session->New("data/vision/open_fp16.onnx", config);
+		bytes_in := Session->New("data/vision/open_uint8.onnx", config);
+		Report("the graphs that give their input back open", session->IsOpen() & half->IsOpen() & bytes_in->IsOpen());
+		if(<>(session->IsOpen() & half->IsOpen() & bytes_in->IsOpen())) {
+			return;
+		};
+
+		pictures := Vector->New()<ByteArrayRef>;
+		names := ["small", "wide", "tall", "red", "gray"];
+		each(n : names) {
+			pictures->AddBack(ByteArrayRef->New(Bytes(names[n])));
+		};
+		pictures->AddBack(ByteArrayRef->New(Canvas(9, 16)));
+		pictures->AddBack(ByteArrayRef->New(Canvas(16, 9)));
+
+		# for each input as it was before the one call: width, height, two sums, and the SHA-256
+		# of the tensor's bytes
+		before := FileReader->ReadFile("data/vision/onecall.txt")->Trim()->Split("\n");
+		Report("the inputs as they were are there", before->Size() = 9 * pictures->Size());
+		if(before->Size() <> 9 * pictures->Size()) {
+			return;
+		};
+		exact := IsX64();
+
+		for(c := 0; c < 9; c += 1;) {
+			settings := Case(c);
+			which := c % 3;
+			scale := 1.0;
+			mean := [0.0, 0.0, 0.0];
+			std := [1.0, 1.0, 1.0];
+			if(which = 1) {
+				scale := 1.0 / 255.0;
+				mean := [0.485, 0.456, 0.406];
+				std := [0.229, 0.224, 0.225];
+			}
+			else if(which = 2) {
+				scale := 1.0 / 127.5;
+				mean := [1.0, 1.0, 1.0];
+			};
+			preprocessor := Preprocessor(settings, scale, mean, std);
+			differ := 0;
+			each(p : pictures) {
+				bytes := pictures->Get(p)->Get();
+				made := preprocessor->Prepare(bytes);
+				decoded := preprocessor->Prepare(Image->LoadColor(bytes));
+				placed := ImagePreprocessor->Placed();
+				ran := Ran(session, preprocessor, bytes, placed);
+				if(made = Nil | decoded = Nil | ran = Nil) {
+					differ += 1;
+					continue;
+				};
+				want := made->GetData();
+				if(<>(Same(decoded->GetData(), want) & Same(ran, want))) {
+					differ += 1;
+				};
+				was := before[c * pictures->Size() + p]->Trim()->Split(" ");
+				# The same bytes, on any machine, where the arithmetic is the library's own. OpenCV's
+				# linear filter (cases 1, 3 and 7) gives the same bytes in its x86-64 builds, checked
+				# with 4.6 and 4.12; other processors' builds bring resizers of their own, which may
+				# differ by a level in a few numbers, so there the two sums are compared, loosely
+				if(exact | <>(c = 1 | c = 3 | c = 7)) {
+					if(<>Hashed(made, was)) {
+						differ += 1;
+					};
+				}
+				else {
+					least := std[0] < std[2] ? std[0] : std[2];
+					if(<>Summed(made, was, scale / least * (want->Size()->ToFloat() * 0.005 + 1.0))) {
+						differ += 1;
+					};
+				};
+				if(<>(placed[1]->As(Int) = made->GetWidth() & placed[2]->As(Int) = made->GetHeight())) {
+					differ += 1;
+				};
+				# and the geometry is the same by either way
+				rebuilt := preprocessor->Input(Nil, placed);
+				if(<>(rebuilt->ToImageX(3.0) = made->ToImageX(3.0) & rebuilt->ToImageY(3.0) = made->ToImageY(3.0) &
+						rebuilt->GetImageWidth() = made->GetImageWidth())) {
+					differ += 1;
+				};
+				# FP16, converted from the same numbers as a run of the tensor converts them
+				sixteen := Ran(half, preprocessor, bytes, ImagePreprocessor->Placed());
+				if(<>Same(sixteen, Fed(half, made))) {
+					differ += 1;
+				};
+			};
+			Report("one call gives what it gave before, case {$c}", differ = 0);
+		};
+
+		# whole pixels, as they are
+		raw := Preprocessor([1, 6, 5, 0, 0, 0, 0, 2, 1, 1], 1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+		picture := Bytes("wide");
+		Report("a UINT8 input is the same", Same(Ran(bytes_in, raw, picture, ImagePreprocessor->Placed()),
+			Fed(bytes_in, raw->Prepare(picture))));
+
+		# what a run is refused for
+		placed := ImagePreprocessor->Placed();
+		Report("a broken file runs nothing", Ran(session, raw, Bytes("broken"), placed) = Nil);
+		Report("and is said", placed[0]->As(Int) = 1);
+		session->Close();
+		half->Close();
+		bytes_in->Close();
+	}
+
+	function : IsX64() ~ Bool {
+		# Windows says it in the environment, the others in the platform's name
+		machine := System.Runtime->GetEnvironmentVariable("PROCESSOR_ARCHITECTURE");
+		if(<>machine->IsEmpty()) {
+			return machine->Equals("AMD64");
+		};
+		platform := System.Runtime->GetPlatform();
+		return platform->Has("x86_64") | platform->Has("amd64");
+	}
+
+	function : Hashed(input : ImageInput, was : String[]) ~ Bool {
+		hash := Cipher.Hash->SHA256(Float->ToBytes(input->GetData()))->ToHexString();
+		return was->Size() = 5 & input->GetWidth() = was[0]->ToInt() & input->GetHeight() = was[1]->ToInt() &
+			hash->Equals(was[4]);
+	}
+
+	function : Summed(input : ImageInput, was : String[], loose : Float) ~ Bool {
+		data := input->GetData();
+		sum := 0.0;
+		# by place, so that two numbers that change places are seen wherever they are
+		weighted := 0.0;
+		each(i : data) {
+			sum += data[i];
+			weighted += data[i] * (i + 1)->ToFloat() / data->Size()->ToFloat();
+		};
+		return was->Size() = 5 & input->GetWidth() = was[0]->ToInt() & input->GetHeight() = was[1]->ToInt() &
+			(sum - was[2]->ToFloat())->Abs() <= loose & (weighted - was[3]->ToFloat())->Abs() <= loose;
+	}
+
+	# ------------------------------------------------------------------------ back to the picture
+	function : Put(bytes : Byte[], at : Int, value : Int) ~ Nil {
+		for(i := 0; i < 4; i += 1;) {
+			bytes[at + i] := (value >> (i * 8)) and 255;
+		};
+	}
+
+	# a BMP of 24-bit pixels. With 'places' each pixel says where it is: red and green the low
+	# bytes of x and y, blue the high ones; else it is black
+	function : Picture(width : Int, height : Int, places : Bool) ~ Byte[] {
+		row := (width * 3 + 3) / 4 * 4;
+		bytes := Byte->New[54 + row * height];
+		bytes[0] := 'B';
+		bytes[1] := 'M';
+		Put(bytes, 2, bytes->Size());
+		Put(bytes, 10, 54);
+		Put(bytes, 14, 40);
+		Put(bytes, 18, width);
+		Put(bytes, 22, height);
+		bytes[26] := 1;
+		bytes[28] := 24;
+		if(places) {
+			for(y := 0; y < height; y += 1;) {
+				at := 54 + (height - 1 - y) * row;
+				for(x := 0; x < width; x += 1;) {
+					bytes[at + x * 3] := (x >> 8) or ((y >> 8) << 4);
+					bytes[at + x * 3 + 1] := y and 255;
+					bytes[at + x * 3 + 2] := x and 255;
+				};
+			};
+		};
+		return bytes;
+	}
+
+	# mode, width, height, shortest edge, crop width, crop height
+	function : Way(number : Int) ~ Int[] {
+		select(number) {
+			label 0: {
+				return [0, 0, 0, 0, 0, 0];
+			}
+			label 1: {
+				return [0, 0, 0, 0, 24, 24];
+			}
+			label 2: {
+				return [0, 0, 0, 0, 5, 301];
+			}
+			label 3: {
+				return [1, 32, 24, 0, 0, 0];
+			}
+			label 4: {
+				return [2, 64, 64, 0, 0, 0];
+			}
+			label 5: {
+				return [2, 31, 17, 0, 0, 0];
+			}
+			label 6: {
+				return [3, 0, 0, 32, 0, 0];
+			}
+			label 7: {
+				return [3, 0, 0, 32, 28, 28];
+			}
+		};
+		return [2, 40, 40, 0, 33, 48];
+	}
+
+	# Forward and back. Each pixel of the input, its centre mapped back, lies within the
+	# picture's pixel that nearest-neighbour resampling put there, so within half a picture
+	# pixel of its centre; and a centre mapped outside the picture holds padding.
+	function : Mapping() ~ Nil {
+		# width and height, in pairs: odd, ties, very narrow and very wide, smaller and larger
+		# than the inputs
+		sizes := [1, 1, 2, 3, 37, 23, 23, 37, 1, 40, 40, 1, 3, 200, 200, 3, 101, 51, 80, 60, 427, 640, 641, 427,
+			333, 500, 1023, 767];
+		for(m := 0; m < 9; m += 1;) {
+			way := Way(m);
+			preprocessor := ImagePreprocessor->New()->SetFilter(ResampleFilter->NEAREST);
+			if(way[0] = 1) {
+				preprocessor->SetStretch(way[1], way[2]);
+			}
+			else if(way[0] = 2) {
+				preprocessor->SetLetterbox(way[1], way[2], 7);
+			}
+			else if(way[0] = 3) {
+				preprocessor->SetShortestEdge(way[3]);
+			};
+			if(way[4] > 0) {
+				preprocessor->SetCenterCrop(way[4], way[5]);
+			};
+
+			wrong := 0;
+			seen := 0;
+			for(s := 0; s + 1 < sizes->Size(); s += 2;) {
+				width := sizes[s];
+				height := sizes[s + 1];
+				input := preprocessor->Prepare(Picture(width, height, true));
+				if(input = Nil) {
+					reason := preprocessor->GetError();
+					"way {$m}, {$width}x{$height}: {$reason}"->PrintLine();
+					wrong += 1;
+					continue;
+				};
+				data := input->GetData();
+				across := input->GetWidth();
+				down := input->GetHeight();
+				area := across * down;
+				for(j := 0; j < down; j += 1;) {
+					v := input->ToImageY(j->ToFloat() + 0.5);
+					for(i := 0; i < across; i += 1;) {
+						u := input->ToImageX(i->ToFloat() + 0.5);
+						red := data[j * across + i]->As(Int);
+						green := data[area + j * across + i]->As(Int);
+						blue := data[area * 2 + j * across + i]->As(Int);
+						right := false;
+						if(u >= 0.0 & u < width->ToFloat() & v >= 0.0 & v < height->ToFloat()) {
+							x := red + (blue % 16) * 256;
+							y := green + (blue / 16) * 256;
+							right := (u - (x->ToFloat() + 0.5))->Abs() <= 0.500001 & (v - (y->ToFloat() + 0.5))->Abs() <= 0.500001;
+							seen += 1;
+						}
+						else {
+							# a letterbox's padding, or what a crop filled
+							right := red = green & green = blue & (red = 0 | red = (way[0] = 2 ? 7 : 0));
+						};
+						if(<>right) {
+							if(wrong = 0) {
+								"way {$m}, {$width}x{$height} into {$across}x{$down}: pixel {$i},{$j} maps to {$u},{$v} and holds {$red} {$green} {$blue}"->PrintLine();
+							};
+							wrong += 1;
+						};
+					};
+				};
+			};
+			Report("an input pixel maps back to where it came from, way {$m}", wrong = 0 & seen > 0);
+		};
+	}
+
+	# What Ultralytics 8.4 makes of points of a 640x640 letterbox (ops.letterbox_span and
+	# ops.scale_boxes, run once). A row: the picture's width and height, two points of the
+	# input, and where Ultralytics puts them in the picture.
+	function : Ultralytics() ~ Nil {
+		rows := [
+			1500.0, 2250.0, 212.75, 160.0, 479.625, 560.0, 375.0, 562.5, 1312.5, 1968.75,
+			2250.0, 1500.0, 160.0, 212.75, 560.0, 479.625, 562.5, 375.0, 1968.75, 1312.5,
+			427.0, 640.0, 212.75, 160.0, 479.625, 560.0, 106.75, 160.0, 373.625, 560.0,
+			333.0, 500.0, 213.5, 160.0, 479.75, 560.0, 83.25, 125.0, 291.375, 437.5,
+			1023.0, 767.0, 160.0, 200.0, 560.0, 500.0, 255.75, 191.75, 895.125, 671.125,
+			101.0, 51.0, 160.0, 238.75, 560.0, 440.625, 25.25, 12.75, 88.375, 44.625,
+			37.0, 23.0, 160.0, 220.5, 560.0, 469.25, 9.25, 5.75, 32.375, 20.125,
+			720.0, 1281.0, 230.0, 160.0, 455.0, 560.0, 180.0, 320.25, 630.0, 1120.875,
+			1279.0, 721.0, 160.0, 229.25, 560.0, 454.875, 319.75, 180.25, 1119.125, 630.875,
+			80.0, 60.0, 160.0, 200.0, 560.0, 500.0, 20.0, 15.0, 70.0, 52.5,
+			641.0, 3.0, 160.0, 318.75, 560.0, 320.625, 160.25, 0.75, 560.875, 2.625];
+		preprocessor := ImagePreprocessor->New()->SetLetterbox(640, 640, 114);
+		for(r := 0; r + 9 < rows->Size(); r += 10;) {
+			width := rows[r]->As(Int);
+			height := rows[r + 1]->As(Int);
+			input := preprocessor->Prepare(Picture(width, height, false));
+			same := false;
+			if(input <> Nil) {
+				same := (input->ToImageX(rows[r + 2]) - rows[r + 6])->Abs() < 0.000001 &
+					(input->ToImageY(rows[r + 3]) - rows[r + 7])->Abs() < 0.000001 &
+					(input->ToImageX(rows[r + 4]) - rows[r + 8])->Abs() < 0.000001 &
+					(input->ToImageY(rows[r + 5]) - rows[r + 9])->Abs() < 0.000001;
+			};
+			Report("as Ultralytics maps {$width}x{$height}", same);
+		};
+	}
+
+	function : Same(a : Float[], b : Float[]) ~ Bool {
+		if(a = Nil | b = Nil) {
+			return false;
+		};
+		if(a->Size() <> b->Size() | a->Size() = 0) {
+			return false;
+		};
+		each(i : a) {
+			if(<>(a[i] = b[i])) {
+				return false;
+			};
+		};
+		return true;
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
+			return;
+		};
+		if(<>File->Exists("data/vision/identity.onnx")) {
+			"FAIL: data/vision/identity.onnx not found; run from programs/regression"->ErrorLine();
+			Runtime->Exit(1);
+		};
+
+		Loaded();
+		Resampled();
+		Processors();
+		Letterboxed();
+		ByHand();
+		Limits();
+		Unresized();
+		OneCall();
+		Absurd();
+		Mapping();
+		Ultralytics();
+
+		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
+		if(@failed > 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

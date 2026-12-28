@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     # blocked as well, so a new .obl is unavailable until someone decides.
     blocked_libs: set[str] = {
         "net_h2", "net_quic", "net_server", "web_server", "odbc", "query_odbc",
-        "query_server", "query_vision", "sdl2", "sdl_game", "sdl_gl", "plot_sdl", "lame",
+        "query_server", "query_vision", "query_vision_local", "sdl2", "sdl_game", "sdl_gl", "plot_sdl", "lame",
         "json_rpc", "json_stream", "rss", "gemini", "ollama", "openai", "mcp", "mcp_agent", "agent_json", "agent", "actor_agents", "rag_adapters",
         "inference", "models", "onnx", "opencv", "local_models", "ai_hub", "ml_cnn", "ml_clip", "telemetry",
     }

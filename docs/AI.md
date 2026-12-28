@@ -27,10 +27,9 @@ All AI and ML capabilities are **standard library** — no third-party packages,
   - [Files and context caching](#files-and-context-caching)
 - [Ollama (Local Models)](#ollama-local-models)
 - [ONNX Local Inference](#onnx-local-inference)
+  - [Pictures: classification, detection and faces](#pictures-classification-detection-and-faces)
   - [Face Recognition](#face-recognition)
-  - [Object Detection (YOLO)](#object-detection-yolo)
   - [Phi-3 / Phi-3 Vision](#phi-3--phi-3-vision)
-  - [Image Classification (ResNet)](#image-classification-resnet)
   - [Any Model (generic run)](#any-model-generic-run)
   - [GPU inference: IO binding, half precision, shared sessions](#gpu-inference-io-binding-half-precision-shared-sessions)
     - [TensorRT and the engine cache](#tensorrt-and-the-engine-cache)
@@ -750,7 +749,7 @@ config := Map->New()<String, String>;
 if(OnnxRuntime->HasProvider("cuda")) {
   config->Insert("ep", "cuda");                       # other keys, such as "device_id", are provider options
 };
-session := YoloSession->New("yolo11n.onnx", config);
+session := Session->New("model.onnx", config);
 if(<>session->IsOpen()) {
   "session did not open, the reason was printed above"->PrintLine();
 };
@@ -758,65 +757,58 @@ if(<>session->IsOpen()) {
 
 **Compile:** `obc -src your.obs -lib models,net,json,cipher,opencv,onnx`
 
+### Pictures: classification, detection and faces
+
+[`API.LocalModels`](libraries/local_models.md#pictures-classification-detection-and-faces) (`-lib @local_models`) opens a model folder, prepares the picture as the folder says and reads the answer. A folder from a Hugging Face export needs nothing more for classification; another model gets a short [description](libraries/local_models.md#a-model-description).
+
+```ruby
+use API.LocalModels, Collection, System.IO.Filesystem;
+
+bytes := FileReader->ReadBinaryFile("street.jpg");
+
+classifier := ImageClassifier->New("models/resnet-50");
+if(classifier->IsOpen()) {
+  each(hit in classifier->Classify(bytes, 5)) {
+    hit->ToString()->PrintLine();
+  };
+};
+classifier->Close();
+
+detector := ObjectDetector->New("models/yolo11n");
+if(detector->IsOpen()) {
+  boxes := detector->Detect(bytes, 0.5);
+  if(boxes <> Nil) {
+    each(box in boxes) {
+      box->ToString()->PrintLine();     # label, score and [x, y, width, height]
+    };
+  };
+};
+detector->Close();
+```
+
 ### Face Recognition
 
-Uses [InsightFace buffalo_l](https://github.com/deepinsight/insightface): SCRFD 10G-KPS detector + ArcFace R50 (512-dim embeddings).
+Uses [InsightFace buffalo_l](https://github.com/deepinsight/insightface): SCRFD 10G-KPS detector + ArcFace R50 (512-dim embeddings), both published for non-commercial research. [Face recognition](libraries/face_recognition.md) compares two photographs in full.
 
 ```ruby
-use API.Onnx, System.IO.Filesystem;
+use API.LocalModels, Collection, System.IO.Filesystem;
 
-session := FaceSession->New("det_10g.onnx", "w600k_r50.onnx");
+# buffalo_l ships no configuration: det.json and rec.json, in its folder, say what each
+# model takes (docs/libraries/face_recognition.md has both)
+config := Map->New()<String, String>;
+config->Insert("description", "det.json");
+detector := FaceDetector->New("buffalo_l", config);
 
-img1 := FileReader->ReadBinaryFile("person_a.jpg");
-img2 := FileReader->ReadBinaryFile("person_b.jpg");
-
-r1 := session->Recognize(img1, 0.5);
-r2 := session->Recognize(img2, 0.5);
-
-if(r1->GetSize() > 0 & r2->GetSize() > 0) {
-    emb1 := r1->GetResults()[0]->GetEmbedding();
-    emb2 := r2->GetResults()[0]->GetEmbedding();
-
-    sim := FaceSession->Compare(emb1, emb2);
-    "Similarity: {$sim}"->PrintLine();
-    same := sim > 0.35;
-    "Same person: {$same}"->PrintLine();
+bytes := FileReader->ReadBinaryFile("group.jpg");
+faces := detector->Detect(bytes, 0.5);
+if(faces <> Nil) {
+  "Faces detected: {$(faces->Size())}"->PrintLine();
 };
-
-session->Close();
+detector->Close();
 ```
 
-```ruby
-# Detection only (no embedding)
-session := FaceSession->New("det_10g.onnx");
-result := session->Detect(img_bytes, 0.5);
-count := result->GetSize();
-"Faces detected: {$count}"->PrintLine();
-```
-
----
-
-### Object Detection (YOLO)
-
-```ruby
-use API.Onnx, System.IO.Filesystem;
-
-labels := String->New[80];   # COCO labels
-labels[0] := "person"; labels[1] := "bicycle"; # ... fill all 80
-
-session := YoloSession->New("yolov8n.onnx");
-img := FileReader->ReadBinaryFile("street.jpg");
-
-result := session->Inference(img, 640, 640, 0.5, labels);
-detections := result->GetClassifications();
-each(d in detections) {
-    name := d->GetName();
-    conf := d->GetConfidence();
-    "{$name}: {$conf}"->PrintLine();
-};
-
-session->Close();
-```
+`YoloSession`, `ResNetSession` and `FaceSession` of `API.Onnx` are deprecated: they work in 2026.12.1 and are
+removed in the release after ([what replaces each call](libraries/local_models.md#moving-from-the-apionnx-classes)).
 
 ---
 
@@ -871,27 +863,10 @@ vision->Close();
 
 ---
 
-### Image Classification (ResNet)
-
-```ruby
-use API.Onnx, System.IO.Filesystem;
-
-labels := FileReader->ReadFile("imagenet_labels.txt")->Split("\n");
-session := ResNetSession->New("resnet50.onnx");
-img     := FileReader->ReadBinaryFile("cat.jpg");
-
-result := session->Inference(img, 224, 224, labels);
-top  := result->GetName();
-conf := result->GetConfidence();
-"Predicted: {$top} ({$conf})"->PrintLine();
-
-session->Close();
-```
-
 ### Any Model (generic run)
 
-`YoloSession`, `ResNetSession`, `DeepLabSession`, `OpenPoseSession`, `Phi3Session`,
-`Phi3VisionSession` and `FaceSession` each handle one model family. For anything they do not
+`DeepLabSession`, `OpenPoseSession` and `Phi3VisionSession` each handle one model family, and
+`API.LocalModels` handles pictures, faces and text by the model folder. For anything they do not
 cover -- a model with several inputs, a text or audio model, or a model whose
 output you want to decode yourself -- `Session` runs any ONNX graph. Ask it what
 the model wants, build the tensors, run it:
@@ -2593,24 +2568,33 @@ edges->Save("edges.jpg");
 ```
 
 ```ruby
-use API.OpenCV, API.Onnx, System.IO.Filesystem;
+use API.OpenCV, API.LocalModels, Collection, System.IO.Filesystem;
 
-# Face detection: the OpenCV bundle has no cascade classifier, so detect faces
-# with the ONNX FaceSession (add onnx to -lib) and draw the boxes with OpenCV
-bytes   := FileReader->ReadBinaryFile("group.jpg");
-session := FaceSession->New("det_10g.onnx");
-faces   := session->Detect(bytes, 0.5);
-count   := faces->GetSize();
-"Faces: {$count}"->PrintLine();
-
-image := Image->Load(bytes);
-green := Scalar->New(0.0, 255.0, 0.0);
-detections := faces->GetDetections();
-each(face in detections) {
-    image := image->DrawRectangle(face->GetBounds(), green, 2);
+# Face detection: the OpenCV bundle has no cascade classifier, so detect faces with an
+# ONNX model (compile with -lib @local_models) and draw the boxes with OpenCV
+config := Map->New()<String, String>;
+config->Insert("description", "det.json");       # docs/libraries/face_recognition.md
+detector := FaceDetector->New("buffalo_l", config);
+if(<>detector->IsOpen()) {
+    detector->GetError()->ErrorLine();
+    return;
 };
-image->Save("faces.jpg");
-session->Close();
+
+bytes := FileReader->ReadBinaryFile("group.jpg");
+faces := detector->Detect(bytes, 0.5);
+if(faces <> Nil) {
+    "Faces: {$(faces->Size())}"->PrintLine();
+
+    image := Image->Load("group.jpg");
+    green := Scalar->New(0.0, 255.0, 0.0);
+    each(face in faces) {
+        area := Rect->New(face->GetX()->As(Int), face->GetY()->As(Int),
+            face->GetWidth()->As(Int), face->GetHeight()->As(Int));
+        image := image->DrawRectangle(area, green, 2);
+    };
+    image->Save("faces.jpg");
+};
+detector->Close();
 ```
 
 ```ruby
@@ -3955,10 +3939,10 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 | Context caching | `CachedContent` | `gemini` | Gemini |
 | Local chat models | `OllamaModel` | `@ai_api` | None |
 | Local embeddings | `OllamaEmbedder` | `@ai_api` | None |
-| Face recognition | `FaceSession` | `onnx` | None |
-| Object detection | `YoloSession` | `onnx` | None |
+| Face recognition | `FaceDetector`, `FaceEmbedder` | `local_models` | None |
+| Object detection | `ObjectDetector` | `local_models` | None |
 | Local SLM | `TextGenerator` | `local_models` | None |
-| Image classification | `ResNetSession` | `onnx` | None |
+| Image classification | `ImageClassifier` | `local_models` | None |
 | Pose estimation | `OpenPoseSession` | `onnx` | None |
 | Segmentation | `DeepLabSession` | `onnx` | None |
 | Any ONNX model | `Session`, `Tensor` | `models`, `onnx` | None |

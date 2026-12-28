@@ -144,12 +144,25 @@ bundle API.Onnx {
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ObjectDetector, which reads the input size, preprocessing,
+	labels and output format from the model folder. This class is removed in the release after
+	2026.12.1.
+
 	YOLO inference session for object detection (v8 and above).
 	Supports YOLO11/YOLO12 with fused head, letterbox preprocessing,
 	and automatic FP16/FP32 input handling.
 
+	Each class's score is taken for its probability, as a standard Ultralytics export gives it. A
+	model that gives logits needs API.LocalModels' ObjectDetector with a DetectionDecoder of the
+	program's own, or an export with its sigmoid.
+
+	Every class the model has is read. The labels name the classes in the model's order, and one
+	past them is "LABEL_" and its number. A head of 5 + classes is read as YOLOv5's, with its
+	objectness: the classes are counted by the model's "names" metadata, else by the labels.
+
 	```
-	labels := ["person", "bicycle", "car"];
+	# the model's classes in order, one a line
+	labels := System.IO.Filesystem.FileReader->ReadFile("coco.names")->Split("\n");
 	session := YoloSession->New("yolo11n.onnx");
 	result := session->Inference(image_bytes, 640, 640, 0.5, labels);
 	if(result <> Nil) {   # Nil when the image or the session is bad
@@ -262,10 +275,11 @@ bundle API.Onnx {
 		@param height image height
 		@param image width width
 		@param conf_threshold confidence threshold
-		@param labels classification labels
+		@param labels the model's class names, in its order
 
 ```
-labels := ["person", "car", "dog"];
+# the model's classes in order, one a line
+labels := System.IO.Filesystem.FileReader->ReadFile("coco.names")->Split("\n");
 session := YoloSession->New("yolo11n.onnx");
 image := FileReader->ReadBinaryFile("photo.jpg");
 result := session->Inference(image, 640, 640, 0.5, labels);
@@ -312,6 +326,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ObjectDetector, whose Detect returns ObjectBox[]. This class is
+	removed with YoloSession, in the release after 2026.12.1.
+
 	YOLO inference result containing raw output, shape, dimensions and classifications
 	~#
 	class YoloResult {
@@ -474,6 +491,9 @@ each(cls in result->GetClassifications()) {
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ObjectBox. This class is removed with YoloSession, in the
+	release after 2026.12.1.
+
 	YOLO classification result for a single detected object
 	~#
 	class YoloClassification {
@@ -543,6 +563,9 @@ each(cls in result->GetClassifications()) {
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ImageClassifier, which reads the input size, preprocessing and
+	labels from the model folder. This class is removed in the release after 2026.12.1.
+
 	ResNet inference session for image classification.
 	Performs ImageNet-style classification with softmax probability normalization.
 
@@ -703,6 +726,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' Prediction, what ImageClassifier returns. This class is removed
+	with ResNetSession, in the release after 2026.12.1.
+
 	ResNet classification results containing per-class confidences and top-1 prediction
 	~#
 	class ResNetResult {
@@ -2480,6 +2506,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' FaceDetector, whose Detect returns ObjectBox[]. This class is
+	removed with FaceSession, in the release after 2026.12.1.
+
 	Collection of face detections returned by FaceSession->Detect().
 	Mirrors the OpenPoseResult pattern - C++ fills the detections field directly.
 	~#
@@ -2507,6 +2536,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' FaceDetector and FaceEmbedder. This class is removed with
+	FaceSession, in the release after 2026.12.1.
+
 	Collection of face recognition results returned by FaceSession->Recognize().
 	Each entry contains a FaceDetection plus a 512-dim ArcFace embedding.
 	~#
@@ -2534,6 +2566,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ObjectBox, which carries a face's five landmarks. This class is
+	removed with FaceSession, in the release after 2026.12.1.
+
 	Single face detection result from SCRFD, containing the bounding box,
 	confidence score, and five facial landmarks.
 	~#
@@ -2581,6 +2616,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' FaceEmbedder, which returns the embedding of an ObjectBox. This
+	class is removed with FaceSession, in the release after 2026.12.1.
+
 	Face recognition result: detection plus 512-dim ArcFace embedding.
 	Use FaceSession->Compare() to measure similarity between two embeddings.
 	~#
@@ -2618,6 +2656,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' FaceDetector and FaceEmbedder, which read the model's settings
+	from its folder. This class is removed in the release after 2026.12.1.
+
 	Face recognition session wrapping an SCRFD detector and an ArcFace recognizer.
 	Detect() returns bounding boxes and landmarks; Recognize() additionally extracts
 	512-dim embeddings for identity comparison via Compare().
@@ -3129,6 +3170,7 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 		@fn_onnx_close_session : static : String;
 		@fn_onnx_model_info : static : String;
 		@fn_onnx_run : static : String;
+		@fn_onnx_image_run : static : String;
 		@session : Int;
 		@info : ModelInfo;
 
@@ -3266,6 +3308,43 @@ sim := FaceSession->Compare(r1->GetResults()[0]->GetEmbedding(), r2->GetResults(
 				return Nil;
 			};
 
+			return result->GetTensors();
+		}
+
+		#~
+		@hidden
+		~#
+		# A vision model run on an image file's bytes in one call, for API.LocalModels: the
+		# native side makes the input, so neither the pixels nor the tensor pass through the VM's
+		# memory. 'placed' receives why not, or how the image was placed. With 'alignment' the
+		# model is run once for each face and the outputs are stacked, face by row
+		method : public : RunImage(image : Byte[], settings : Int[], factors : Float[], alignment : Float[],
+				input_name : String, output_names : String[], placed : Float[]) ~ Vector<Tensor> {
+			if(@session = 0) {
+				">>> ONNX: run on a session that is not open. <<<"->ErrorLine();
+				return Nil;
+			};
+
+			array_args := Base->New[9];
+			array_args[0] := Nil;
+			array_args[1] := IntRef->New(@session);
+			array_args[2] := ByteArrayRef->New(image);
+			array_args[3] := IntArrayRef->New(settings);
+			array_args[4] := FloatArrayRef->New(factors);
+			array_args[5] := FloatArrayRef->New(alignment);
+			array_args[6] := input_name;
+			array_args[7] := StringArrayRef->New(output_names);
+			array_args[8] := FloatArrayRef->New(placed);
+
+			# the name is made, and seen made, under the library's lock (Proxy->Lock)
+			lib_lock := Proxy->Lock();
+			critical(lib_lock) { if(@fn_onnx_image_run = Nil) { @fn_onnx_image_run := "onnx_image_run"; }; };
+			Proxy->GetDllProxy()->CallFunction(@fn_onnx_image_run, array_args);
+
+			result := array_args[0]->As(API.Onnx.RunResult);
+			if(result = Nil) {
+				return Nil;
+			};
 			return result->GetTensors();
 		}
 

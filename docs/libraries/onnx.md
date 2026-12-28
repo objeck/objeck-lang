@@ -2,7 +2,7 @@
 
 **In plain words:** ONNX is a file format for trained models. This opens such a file and runs it on your computer. New to Objeck? [Start here](../GETTING_STARTED.md).
 
-Run a trained model on your own machine: detect objects, classify pictures, recognise faces, answer questions, or feed any other ONNX file its inputs and read its outputs. The library wraps [ONNX Runtime](https://onnxruntime.ai/), using a GPU or NPU where the platform offers one.
+Run a trained model on your own machine: feed any ONNX file its inputs and read its outputs. For pictures, faces and text, [`local_models`](local_models.md) does the preparing and reading for you. The library wraps [ONNX Runtime](https://onnxruntime.ai/), using a GPU or NPU where the platform offers one.
 
 | | |
 |---|---|
@@ -131,55 +131,20 @@ The names are `cpu`, `cuda`, `dml`, `qnn`, `vitisai` and `coreml`. See [choosing
 
 ## Use a ready-made vision or language session
 
-For common kinds of model there is no need to build tensors: the session class does the preparation and reads the answer.
+For pictures, faces and text there is no need to build tensors: [`API.LocalModels`](local_models.md) opens a model folder, prepares the input as the folder says and reads the answer, with `ImageClassifier`, `ImageEmbedder`, `ObjectDetector`, `FaceDetector`, `FaceEmbedder` and `TextGenerator`. The session classes below are tied to one family of models each.
 
 | Class | Model | What you get |
 |---|---|---|
-| `YoloSession` | YOLO v8 and later | the objects in a picture, with boxes |
-| `ResNetSession` | ResNet | what the picture is of |
+| `YoloSession` | YOLO v8 and later | deprecated: use [`ObjectDetector`](local_models.md#pictures-classification-detection-and-faces) |
+| `ResNetSession` | ResNet | deprecated: use [`ImageClassifier`](local_models.md#pictures-classification-detection-and-faces) |
 | `DeepLabSession` | DeepLabV3 | a label for every pixel |
 | `OpenPoseSession` | OpenPose | where the joints of a body are |
-| `FaceSession` | SCRFD and ArcFace | [faces, and whose they are](face_recognition.md) |
+| `FaceSession` | SCRFD and ArcFace | deprecated: use [`FaceDetector` and `FaceEmbedder`](face_recognition.md) |
 | `TokenGenerator` | any text decoder with a KV cache | token ids, one at a time; `TextGenerator` of [`local_models`](local_models.md#text-generation) does the text |
 | `Phi3Session` | Phi-3 Mini | deprecated: use [`TextGenerator`](phi3.md) |
 | `Phi3VisionSession` | Phi-3 Vision | a description of a picture |
 
-Object detection looks like this:
-
-```ruby
-use API.Onnx, API.OpenCV;
-
-class Detect {
-  function : Main(args : String[]) ~ Nil {
-    # your YOLO model and the class names it was trained on, in order
-    session := YoloSession->New("yolo11n.onnx");
-    if(<>session->IsOpen()) {
-      "could not open the model"->ErrorLine();
-      return;
-    };
-    leaving { session->Close(); };
-    labels := ["person", "bicycle", "car"];
-
-    photo := Image->Load("street.jpg");
-    if(photo = Nil | photo->IsEmpty()) {
-      "could not read street.jpg"->ErrorLine();
-      return;
-    };
-
-    # 640x640 is the model's input size; 0.5 drops weaker detections
-    result := session->Inference(photo->Convert(Image->Format->JPEG), 640, 640, 0.5, labels);
-    if(result = Nil) {
-      "inference failed"->ErrorLine();
-      return;
-    };
-    each(found in result->GetClassifications()) {
-      "{$(found->GetName())}: {$(found->GetConfidence()):.2}"->PrintLine();
-    };
-  }
-}
-```
-
-It compiles with this release; running it needs a YOLO model and a photograph, so no output is shown. [Download Models](../MODELS.md#download-models) says how to get the model.
+The deprecated classes still work in 2026.12.1 and are removed in the release after. [Moving from the `API.Onnx` classes](local_models.md#moving-from-the-apionnx-classes) lists what replaces each call, and why the numbers differ a little.
 
 ## Main classes
 
@@ -196,5 +161,5 @@ It compiles with this release; running it needs a YOLO model and a photograph, s
 - [ONNX library notes](../../core/lib/onnx/README.md): providers, building, keeping tensors on the GPU
 - [Models and where to get them](../MODELS.md#onnx-models)
 - Longer programs: [`programs/frameworks/opencv_onnx/`](../../programs/frameworks/opencv_onnx/)
-- [API reference: `YoloSession`](https://www.objeck.org/api/latest/api.onnx-yolosession.html)
+- [API reference: `Session`](https://www.objeck.org/api/latest/api.onnx-session.html)
 - Source: [`onnx.obs`](../../core/compiler/lib_src/onnx.obs)

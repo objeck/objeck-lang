@@ -602,27 +602,42 @@
      </tbody>
     </table>
     <h3 id="face-recognition-example">Face Recognition Example</h3>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenCV, <span class="t-cls">API</span>.Onnx;
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.LocalModels, Collection, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
 
 <span class="t-kw">class</span> <span class="t-cls">FaceDemo</span> {
   <span class="t-kw">function</span> : <span class="t-fn">Main</span>(args : <span class="t-type">String</span>[]) <span class="t-op">~</span> <span class="t-const">Nil</span> {
-    session <span class="t-op">:=</span> <span class="t-cls">FaceSession</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"det_10g.onnx"</span>, <span class="t-str">"w600k_r50.onnx"</span>);
+    <span class="t-com"># det.json and rec.json, in the folder, say what each model takes</span>
+    detector <span class="t-op">:=</span> <span class="t-cls">FaceDetector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"buffalo_l"</span>, Described(<span class="t-str">"det.json"</span>));
+    embedder <span class="t-op">:=</span> <span class="t-cls">FaceEmbedder</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"buffalo_l"</span>, Described(<span class="t-str">"rec.json"</span>));
+    <span class="t-kw">if</span>(<span class="t-op">&lt;&gt;</span>detector<span class="t-op">-&gt;</span>IsOpen() | <span class="t-op">&lt;&gt;</span>embedder<span class="t-op">-&gt;</span>IsOpen()) {
+      <span class="t-kw">return</span>;
+    };
+    <span class="t-kw">leaving</span> { detector<span class="t-op">-&gt;</span>Close(); embedder<span class="t-op">-&gt;</span>Close(); };
 
-    img1 <span class="t-op">:=</span> <span class="t-cls">Image</span><span class="t-op">-&gt;</span>Load(<span class="t-str">"person_a.jpg"</span>)<span class="t-op">-&gt;</span>Convert(<span class="t-cls">Image</span><span class="t-op">-&gt;</span><span class="t-cls">Format</span><span class="t-op">-&gt;</span>JPEG);
-    img2 <span class="t-op">:=</span> <span class="t-cls">Image</span><span class="t-op">-&gt;</span>Load(<span class="t-str">"person_b.jpg"</span>)<span class="t-op">-&gt;</span>Convert(<span class="t-cls">Image</span><span class="t-op">-&gt;</span><span class="t-cls">Format</span><span class="t-op">-&gt;</span>JPEG);
+    a <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"person_a.jpg"</span>);
+    b <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"person_b.jpg"</span>);
+    first <span class="t-op">:=</span> detector<span class="t-op">-&gt;</span>Detect(a, <span class="t-num">0.5</span>);
+    second <span class="t-op">:=</span> detector<span class="t-op">-&gt;</span>Detect(b, <span class="t-num">0.5</span>);
+    <span class="t-kw">if</span>(first <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; second <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
+      <span class="t-kw">if</span>(first<span class="t-op">-&gt;</span>Size() &gt; <span class="t-num">0</span> &amp; second<span class="t-op">-&gt;</span>Size() &gt; <span class="t-num">0</span>) {
+        x <span class="t-op">:=</span> embedder<span class="t-op">-&gt;</span>Embed(a, first[<span class="t-num">0</span>]);
+        y <span class="t-op">:=</span> embedder<span class="t-op">-&gt;</span>Embed(b, second[<span class="t-num">0</span>]);
+        <span class="t-kw">if</span>(x <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span> &amp; y <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
+          similarity <span class="t-op">:=</span> <span class="t-cls">FaceEmbedder</span><span class="t-op">-&gt;</span>Similarity(x, y);    <span class="t-com"># &gt;0.35 = same person</span>
+          <span class="t-str">"Similarity: {$similarity}"</span><span class="t-op">-&gt;</span>PrintLine();
+        };
+      };
+    };
+  }
 
-    r1 <span class="t-op">:=</span> session<span class="t-op">-&gt;</span>Recognize(img1, <span class="t-num">0.5</span>);
-    r2 <span class="t-op">:=</span> session<span class="t-op">-&gt;</span>Recognize(img2, <span class="t-num">0.5</span>);
-
-    faces1 <span class="t-op">:=</span> r1<span class="t-op">-&gt;</span>GetResults();
-    faces2 <span class="t-op">:=</span> r2<span class="t-op">-&gt;</span>GetResults();
-    sim <span class="t-op">:=</span> <span class="t-cls">FaceSession</span><span class="t-op">-&gt;</span>Compare(faces1[<span class="t-num">0</span>]<span class="t-op">-&gt;</span>GetEmbedding(), faces2[<span class="t-num">0</span>]<span class="t-op">-&gt;</span>GetEmbedding());
-    <span class="t-str">"Similarity: {$sim}"</span><span class="t-op">-&gt;</span>PrintLine();   <span class="t-com"># &gt;0.35 = same person</span>
-    session<span class="t-op">-&gt;</span>Close();
+  <span class="t-kw">function</span> : <span class="t-fn">Described</span>(name : <span class="t-type">String</span>) <span class="t-op">~</span> Map&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt; {
+    config <span class="t-op">:=</span> <span class="t-cls">Map</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;;
+    config<span class="t-op">-&gt;</span>Insert(<span class="t-str">"description"</span>, name);
+    <span class="t-kw">return</span> config;
   }
 }
 </code></pre>
-    <p>Uses SCRFD 10G-KPS detector + ArcFace R50 recognizer from InsightFace buffalo_l. Runs on DirectML (Windows), CPU/CUDA (Linux), CoreML (macOS).</p>
+    <p>Uses SCRFD 10G-KPS detector + ArcFace R50 recognizer from InsightFace buffalo_l, through <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/face_recognition.md" target="_blank" rel="noopener"><code>local_models</code></a>. Runs on DirectML (Windows), CPU/CUDA (Linux), CoreML (macOS).</p>
     <p><strong>Source Files:</strong></p>
     <ul>
      <li><code>core/compiler/lib_src/*.obs</code> - Library source code</li>

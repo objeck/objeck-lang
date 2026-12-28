@@ -1,0 +1,23 @@
+{
+ "size": {
+  "height": 12,
+  "width": 12
+ },
+ "resample": 3,
+ "do_center_crop": true,
+ "crop_size": {
+  "height": 8,
+  "width": 8
+ },
+ "image_mean": [
+  0.485,
+  0.456,
+  0.406
+ ],
+ "image_std": [
+  0.229,
+  0.224,
+  0.225
+ ],
+ "image_processor_type": "DeiTImageProcessor"
+}

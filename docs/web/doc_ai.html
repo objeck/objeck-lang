@@ -594,62 +594,55 @@ config <span class="t-op">:=</span> <span class="t-cls">Map</span><span class="t
 <span class="t-kw">if</span>(<span class="t-cls">OnnxRuntime</span><span class="t-op">-&gt;</span>HasProvider(<span class="t-str">"cuda"</span>)) {
   config<span class="t-op">-&gt;</span>Insert(<span class="t-str">"ep"</span>, <span class="t-str">"cuda"</span>);                       <span class="t-com"># other keys, such as "device_id", are provider options</span>
 };
-session <span class="t-op">:=</span> <span class="t-cls">YoloSession</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"yolo11n.onnx"</span>, config);
+session <span class="t-op">:=</span> <span class="t-cls">Session</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"model.onnx"</span>, config);
 <span class="t-kw">if</span>(<span class="t-op">&lt;&gt;</span>session<span class="t-op">-&gt;</span>IsOpen()) {
   <span class="t-str">"session did not open, the reason was printed above"</span><span class="t-op">-&gt;</span>PrintLine();
 };
 </code></pre>
     <p><strong>Compile:</strong> <code>obc -src your.obs -lib models,net,json,cipher,opencv,onnx</code></p>
+    <h3 id="pictures-classification-detection-and-faces">Pictures: classification, detection and faces</h3>
+    <p><a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/local_models.md#pictures-classification-detection-and-faces" target="_blank" rel="noopener"><code>API.LocalModels</code></a> (<code>-lib @local_models</code>) opens a model folder, prepares the picture as the folder says and reads the answer. A folder from a Hugging Face export needs nothing more for classification; another model gets a short <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/local_models.md#a-model-description" target="_blank" rel="noopener">description</a>.</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.LocalModels, Collection, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
+
+bytes <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"street.jpg"</span>);
+
+classifier <span class="t-op">:=</span> <span class="t-cls">ImageClassifier</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"models/resnet-50"</span>);
+<span class="t-kw">if</span>(classifier<span class="t-op">-&gt;</span>IsOpen()) {
+  <span class="t-kw">each</span>(hit <span class="t-kw">in</span> classifier<span class="t-op">-&gt;</span>Classify(bytes, <span class="t-num">5</span>)) {
+    hit<span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span>PrintLine();
+  };
+};
+classifier<span class="t-op">-&gt;</span>Close();
+
+detector <span class="t-op">:=</span> <span class="t-cls">ObjectDetector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"models/yolo11n"</span>);
+<span class="t-kw">if</span>(detector<span class="t-op">-&gt;</span>IsOpen()) {
+  boxes <span class="t-op">:=</span> detector<span class="t-op">-&gt;</span>Detect(bytes, <span class="t-num">0.5</span>);
+  <span class="t-kw">if</span>(boxes <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
+    <span class="t-kw">each</span>(box <span class="t-kw">in</span> boxes) {
+      box<span class="t-op">-&gt;</span>ToString()<span class="t-op">-&gt;</span>PrintLine();     <span class="t-com"># label, score and [x, y, width, height]</span>
+    };
+  };
+};
+detector<span class="t-op">-&gt;</span>Close();
+</code></pre>
     <h3 id="face-recognition">Face Recognition</h3>
-    <p>Uses <a href="https://github.com/deepinsight/insightface" target="_blank" rel="noopener">InsightFace buffalo_l</a>: SCRFD 10G-KPS detector + ArcFace R50 (512-dim embeddings).</p>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Onnx, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
+    <p>Uses <a href="https://github.com/deepinsight/insightface" target="_blank" rel="noopener">InsightFace buffalo_l</a>: SCRFD 10G-KPS detector + ArcFace R50 (512-dim embeddings), both published for non-commercial research. <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/face_recognition.md" target="_blank" rel="noopener">Face recognition</a> compares two photographs in full.</p>
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.LocalModels, Collection, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
 
-session <span class="t-op">:=</span> <span class="t-cls">FaceSession</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"det_10g.onnx"</span>, <span class="t-str">"w600k_r50.onnx"</span>);
+<span class="t-com"># buffalo_l ships no configuration: det.json and rec.json, in its folder, say what each</span>
+<span class="t-com"># model takes (docs/libraries/face_recognition.md has both)</span>
+config <span class="t-op">:=</span> <span class="t-cls">Map</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;;
+config<span class="t-op">-&gt;</span>Insert(<span class="t-str">"description"</span>, <span class="t-str">"det.json"</span>);
+detector <span class="t-op">:=</span> <span class="t-cls">FaceDetector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"buffalo_l"</span>, config);
 
-img1 <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"person_a.jpg"</span>);
-img2 <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"person_b.jpg"</span>);
-
-r1 <span class="t-op">:=</span> session<span class="t-op">-&gt;</span>Recognize(img1, <span class="t-num">0.5</span>);
-r2 <span class="t-op">:=</span> session<span class="t-op">-&gt;</span>Recognize(img2, <span class="t-num">0.5</span>);
-
-<span class="t-kw">if</span>(r1<span class="t-op">-&gt;</span>GetSize() &gt; <span class="t-num">0</span> &amp; r2<span class="t-op">-&gt;</span>GetSize() &gt; <span class="t-num">0</span>) {
-    emb1 <span class="t-op">:=</span> r1<span class="t-op">-&gt;</span>GetResults()[<span class="t-num">0</span>]<span class="t-op">-&gt;</span>GetEmbedding();
-    emb2 <span class="t-op">:=</span> r2<span class="t-op">-&gt;</span>GetResults()[<span class="t-num">0</span>]<span class="t-op">-&gt;</span>GetEmbedding();
-
-    sim <span class="t-op">:=</span> <span class="t-cls">FaceSession</span><span class="t-op">-&gt;</span>Compare(emb1, emb2);
-    <span class="t-str">"Similarity: {$sim}"</span><span class="t-op">-&gt;</span>PrintLine();
-    same <span class="t-op">:=</span> sim &gt; <span class="t-num">0.35</span>;
-    <span class="t-str">"Same person: {$same}"</span><span class="t-op">-&gt;</span>PrintLine();
+bytes <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"group.jpg"</span>);
+faces <span class="t-op">:=</span> detector<span class="t-op">-&gt;</span>Detect(bytes, <span class="t-num">0.5</span>);
+<span class="t-kw">if</span>(faces <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
+  <span class="t-str">"Faces detected: {$(faces-&gt;Size())}"</span><span class="t-op">-&gt;</span>PrintLine();
 };
-
-session<span class="t-op">-&gt;</span>Close();
+detector<span class="t-op">-&gt;</span>Close();
 </code></pre>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Detection only (no embedding)</span>
-session <span class="t-op">:=</span> <span class="t-cls">FaceSession</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"det_10g.onnx"</span>);
-result <span class="t-op">:=</span> session<span class="t-op">-&gt;</span>Detect(img_bytes, <span class="t-num">0.5</span>);
-count <span class="t-op">:=</span> result<span class="t-op">-&gt;</span>GetSize();
-<span class="t-str">"Faces detected: {$count}"</span><span class="t-op">-&gt;</span>PrintLine();
-</code></pre>
-    <hr class="section-end">
-    <h3 id="object-detection-yolo">Object Detection (YOLO)</h3>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Onnx, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
-
-labels <span class="t-op">:=</span> <span class="t-type">String</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>[<span class="t-num">80</span>];   <span class="t-com"># COCO labels</span>
-labels[<span class="t-num">0</span>] <span class="t-op">:=</span> <span class="t-str">"person"</span>; labels[<span class="t-num">1</span>] <span class="t-op">:=</span> <span class="t-str">"bicycle"</span>; <span class="t-com"># ... fill all 80</span>
-
-session <span class="t-op">:=</span> <span class="t-cls">YoloSession</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"yolov8n.onnx"</span>);
-img <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"street.jpg"</span>);
-
-result <span class="t-op">:=</span> session<span class="t-op">-&gt;</span>Inference(img, <span class="t-num">640</span>, <span class="t-num">640</span>, <span class="t-num">0.5</span>, labels);
-detections <span class="t-op">:=</span> result<span class="t-op">-&gt;</span>GetClassifications();
-<span class="t-kw">each</span>(d <span class="t-kw">in</span> detections) {
-    name <span class="t-op">:=</span> d<span class="t-op">-&gt;</span>GetName();
-    conf <span class="t-op">:=</span> d<span class="t-op">-&gt;</span>GetConfidence();
-    <span class="t-str">"{$name}: {$conf}"</span><span class="t-op">-&gt;</span>PrintLine();
-};
-
-session<span class="t-op">-&gt;</span>Close();
-</code></pre>
+    <p><code>YoloSession</code>, <code>ResNetSession</code> and <code>FaceSession</code> of <code>API.Onnx</code> are deprecated: they work in 2026.12.1 and are removed in the release after (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/local_models.md#moving-from-the-apionnx-classes" target="_blank" rel="noopener">what replaces each call</a>).</p>
     <hr class="section-end">
     <h3 id="phi-3--phi-3-vision">Phi-3 / Phi-3 Vision</h3>
     <p>Run Microsoft's Phi-3 SLM locally for text or vision tasks. Text goes through <a href="https://github.com/objeck/objeck-lang/blob/master/docs/libraries/local_models.md#text-generation" target="_blank" rel="noopener"><code>TextGenerator</code></a> (<code>-lib @local_models</code>), which also runs other decoders such as Qwen2.5:</p>
@@ -691,22 +684,8 @@ tokenizer<span class="t-op">-&gt;</span>Decode(result<span class="t-op">-&gt;</s
 vision<span class="t-op">-&gt;</span>Close();
 </code></pre>
     <hr class="section-end">
-    <h3 id="image-classification-resnet">Image Classification (ResNet)</h3>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Onnx, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
-
-labels <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadFile(<span class="t-str">"imagenet_labels.txt"</span>)<span class="t-op">-&gt;</span>Split(<span class="t-str">"\n"</span>);
-session <span class="t-op">:=</span> <span class="t-cls">ResNetSession</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"resnet50.onnx"</span>);
-img     <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"cat.jpg"</span>);
-
-result <span class="t-op">:=</span> session<span class="t-op">-&gt;</span>Inference(img, <span class="t-num">224</span>, <span class="t-num">224</span>, labels);
-top  <span class="t-op">:=</span> result<span class="t-op">-&gt;</span>GetName();
-conf <span class="t-op">:=</span> result<span class="t-op">-&gt;</span>GetConfidence();
-<span class="t-str">"Predicted: {$top} ({$conf})"</span><span class="t-op">-&gt;</span>PrintLine();
-
-session<span class="t-op">-&gt;</span>Close();
-</code></pre>
     <h3 id="any-model-generic-run">Any Model (generic run)</h3>
-    <p><code>YoloSession</code>, <code>ResNetSession</code>, <code>DeepLabSession</code>, <code>OpenPoseSession</code>, <code>Phi3Session</code>, <code>Phi3VisionSession</code> and <code>FaceSession</code> each handle one model family. For anything they do not cover -- a model with several inputs, a text or audio model, or a model whose output you want to decode yourself -- <code>Session</code> runs any ONNX graph. Ask it what the model wants, build the tensors, run it:</p>
+    <p><code>DeepLabSession</code>, <code>OpenPoseSession</code> and <code>Phi3VisionSession</code> each handle one model family, and <code>API.LocalModels</code> handles pictures, faces and text by the model folder. For anything they do not cover -- a model with several inputs, a text or audio model, or a model whose output you want to decode yourself -- <code>Session</code> runs any ONNX graph. Ask it what the model wants, build the tensors, run it:</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Onnx, <span class="t-cls">API</span>.Models, Collection;
 
 session <span class="t-op">:=</span> <span class="t-cls">Session</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"model.onnx"</span>);
@@ -1975,24 +1954,33 @@ blurred <span class="t-op">:=</span> gray<span class="t-op">-&gt;</span>Gaussian
 edges   <span class="t-op">:=</span> blurred<span class="t-op">-&gt;</span>Canny(<span class="t-num">50</span>, <span class="t-num">150</span>);
 edges<span class="t-op">-&gt;</span>Save(<span class="t-str">"edges.jpg"</span>);
 </code></pre>
-<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenCV, <span class="t-cls">API</span>.Onnx, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
+<pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.OpenCV, <span class="t-cls">API</span>.LocalModels, Collection, <span class="t-cls">System</span>.<span class="t-cls">IO</span>.Filesystem;
 
-<span class="t-com"># Face detection: the OpenCV bundle has no cascade classifier, so detect faces</span>
-<span class="t-com"># with the ONNX FaceSession (add onnx to -lib) and draw the boxes with OpenCV</span>
-bytes   <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"group.jpg"</span>);
-session <span class="t-op">:=</span> <span class="t-cls">FaceSession</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"det_10g.onnx"</span>);
-faces   <span class="t-op">:=</span> session<span class="t-op">-&gt;</span>Detect(bytes, <span class="t-num">0.5</span>);
-count   <span class="t-op">:=</span> faces<span class="t-op">-&gt;</span>GetSize();
-<span class="t-str">"Faces: {$count}"</span><span class="t-op">-&gt;</span>PrintLine();
-
-image <span class="t-op">:=</span> <span class="t-cls">Image</span><span class="t-op">-&gt;</span>Load(bytes);
-green <span class="t-op">:=</span> <span class="t-cls">Scalar</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-num">0.0</span>, <span class="t-num">255.0</span>, <span class="t-num">0.0</span>);
-detections <span class="t-op">:=</span> faces<span class="t-op">-&gt;</span>GetDetections();
-<span class="t-kw">each</span>(face <span class="t-kw">in</span> detections) {
-    image <span class="t-op">:=</span> image<span class="t-op">-&gt;</span>DrawRectangle(face<span class="t-op">-&gt;</span>GetBounds(), green, <span class="t-num">2</span>);
+<span class="t-com"># Face detection: the OpenCV bundle has no cascade classifier, so detect faces with an</span>
+<span class="t-com"># ONNX model (compile with -lib @local_models) and draw the boxes with OpenCV</span>
+config <span class="t-op">:=</span> <span class="t-cls">Map</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>()&lt;<span class="t-type">String</span>, <span class="t-type">String</span>&gt;;
+config<span class="t-op">-&gt;</span>Insert(<span class="t-str">"description"</span>, <span class="t-str">"det.json"</span>);       <span class="t-com"># docs/libraries/face_recognition.md</span>
+detector <span class="t-op">:=</span> <span class="t-cls">FaceDetector</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"buffalo_l"</span>, config);
+<span class="t-kw">if</span>(<span class="t-op">&lt;&gt;</span>detector<span class="t-op">-&gt;</span>IsOpen()) {
+    detector<span class="t-op">-&gt;</span>GetError()<span class="t-op">-&gt;</span>ErrorLine();
+    <span class="t-kw">return</span>;
 };
-image<span class="t-op">-&gt;</span>Save(<span class="t-str">"faces.jpg"</span>);
-session<span class="t-op">-&gt;</span>Close();
+
+bytes <span class="t-op">:=</span> <span class="t-cls">FileReader</span><span class="t-op">-&gt;</span>ReadBinaryFile(<span class="t-str">"group.jpg"</span>);
+faces <span class="t-op">:=</span> detector<span class="t-op">-&gt;</span>Detect(bytes, <span class="t-num">0.5</span>);
+<span class="t-kw">if</span>(faces <span class="t-op">&lt;&gt;</span> <span class="t-const">Nil</span>) {
+    <span class="t-str">"Faces: {$(faces-&gt;Size())}"</span><span class="t-op">-&gt;</span>PrintLine();
+
+    image <span class="t-op">:=</span> <span class="t-cls">Image</span><span class="t-op">-&gt;</span>Load(<span class="t-str">"group.jpg"</span>);
+    green <span class="t-op">:=</span> <span class="t-cls">Scalar</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-num">0.0</span>, <span class="t-num">255.0</span>, <span class="t-num">0.0</span>);
+    <span class="t-kw">each</span>(face <span class="t-kw">in</span> faces) {
+        area <span class="t-op">:=</span> <span class="t-cls">Rect</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(face<span class="t-op">-&gt;</span>GetX()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>), face<span class="t-op">-&gt;</span>GetY()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>),
+            face<span class="t-op">-&gt;</span>GetWidth()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>), face<span class="t-op">-&gt;</span>GetHeight()<span class="t-op">-&gt;</span><span class="t-kw">As</span>(<span class="t-type">Int</span>));
+        image <span class="t-op">:=</span> image<span class="t-op">-&gt;</span>DrawRectangle(area, green, <span class="t-num">2</span>);
+    };
+    image<span class="t-op">-&gt;</span>Save(<span class="t-str">"faces.jpg"</span>);
+};
+detector<span class="t-op">-&gt;</span>Close();
 </code></pre>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-com"># Resize and color conversion</span>
 resized <span class="t-op">:=</span> image<span class="t-op">-&gt;</span>Resize(<span class="t-cls">Size</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-num">320</span>, <span class="t-num">240</span>));
@@ -3057,10 +3045,10 @@ values <span class="t-op">:=</span> mdp<span class="t-op">-&gt;</span>GetValues(
       <tr><td data-label="Capability">Context caching</td><td data-label="Class"><code>CachedContent</code></td><td data-label="Library"><code>gemini</code></td><td data-label="Key">Gemini</td></tr>
       <tr><td data-label="Capability">Local chat models</td><td data-label="Class"><code>OllamaModel</code></td><td data-label="Library"><code>@ai_api</code></td><td data-label="Key">None</td></tr>
       <tr><td data-label="Capability">Local embeddings</td><td data-label="Class"><code>OllamaEmbedder</code></td><td data-label="Library"><code>@ai_api</code></td><td data-label="Key">None</td></tr>
-      <tr><td data-label="Capability">Face recognition</td><td data-label="Class"><code>FaceSession</code></td><td data-label="Library"><code>onnx</code></td><td data-label="Key">None</td></tr>
-      <tr><td data-label="Capability">Object detection</td><td data-label="Class"><code>YoloSession</code></td><td data-label="Library"><code>onnx</code></td><td data-label="Key">None</td></tr>
+      <tr><td data-label="Capability">Face recognition</td><td data-label="Class"><code>FaceDetector</code>, <code>FaceEmbedder</code></td><td data-label="Library"><code>local_models</code></td><td data-label="Key">None</td></tr>
+      <tr><td data-label="Capability">Object detection</td><td data-label="Class"><code>ObjectDetector</code></td><td data-label="Library"><code>local_models</code></td><td data-label="Key">None</td></tr>
       <tr><td data-label="Capability">Local SLM</td><td data-label="Class"><code>TextGenerator</code></td><td data-label="Library"><code>local_models</code></td><td data-label="Key">None</td></tr>
-      <tr><td data-label="Capability">Image classification</td><td data-label="Class"><code>ResNetSession</code></td><td data-label="Library"><code>onnx</code></td><td data-label="Key">None</td></tr>
+      <tr><td data-label="Capability">Image classification</td><td data-label="Class"><code>ImageClassifier</code></td><td data-label="Library"><code>local_models</code></td><td data-label="Key">None</td></tr>
       <tr><td data-label="Capability">Pose estimation</td><td data-label="Class"><code>OpenPoseSession</code></td><td data-label="Library"><code>onnx</code></td><td data-label="Key">None</td></tr>
       <tr><td data-label="Capability">Segmentation</td><td data-label="Class"><code>DeepLabSession</code></td><td data-label="Library"><code>onnx</code></td><td data-label="Key">None</td></tr>
       <tr><td data-label="Capability">Any ONNX model</td><td data-label="Class"><code>Session</code>, <code>Tensor</code></td><td data-label="Library"><code>models</code>, <code>onnx</code></td><td data-label="Key">None</td></tr>

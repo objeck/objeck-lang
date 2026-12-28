@@ -1,0 +1,2414 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# Vision with a model that runs on this machine: image classification and embedding, object
+# detection, and face detection and embedding, each opened from a model folder. The image
+# work is in local_models_image.obs.
+~~#
+
+use Collection;
+use API.Models;
+use API.Onnx;
+use API.OpenCV;
+use Data.JSON;
+use System.IO.Filesystem;
+
+# The bundle's description is in local_models_store.obs
+bundle API.LocalModels {
+	#~
+	One thing found in an image: what it is, how sure the model is, and the box around it in
+	the image's own pixels. A face also has its five landmarks.
+	~#
+	class ObjectBox {
+		@label : String;
+		@class_id : Int;
+		@score : Float;
+		@x : Float;
+		@y : Float;
+		@width : Float;
+		@height : Float;
+		@landmarks : Float[];
+
+		#~
+		A box, as a DetectionDecoder makes it.
+		@param class_id the class, an index into the labels
+		@param score how sure the model is, from 0 to 1
+		@param x the left edge
+		@param y the top edge
+		@param width the width
+		@param height the height
+		~#
+		New(class_id : Int, score : Float, x : Float, y : Float, width : Float, height : Float) {
+			@class_id := class_id;
+			@score := score;
+			@x := x;
+			@y := y;
+			@width := width;
+			@height := height;
+		}
+
+		#~
+		A box with landmarks, as a face decoder makes it.
+		@param class_id the class
+		@param score how sure the model is, from 0 to 1
+		@param x the left edge
+		@param y the top edge
+		@param width the width
+		@param height the height
+		@param landmarks points of the object, x then y for each
+		~#
+		New(class_id : Int, score : Float, x : Float, y : Float, width : Float, height : Float,
+				landmarks : Float[]) {
+			@class_id := class_id;
+			@score := score;
+			@x := x;
+			@y := y;
+			@width := width;
+			@height := height;
+			@landmarks := landmarks;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Name(name : String) ~ ObjectBox {
+			@label := name;
+			return @self;
+		}
+
+		#~
+		@return the class's name; Nil for a box a decoder has just made
+		~#
+		method : public : GetLabel() ~ String {
+			return @label;
+		}
+
+		#~
+		@return the class's index
+		~#
+		method : public : GetClassId() ~ Int {
+			return @class_id;
+		}
+
+		#~
+		@return how sure the model is, from 0 to 1
+		~#
+		method : public : GetScore() ~ Float {
+			return @score;
+		}
+
+		#~
+		@return the left edge, in pixels
+		~#
+		method : public : GetX() ~ Float {
+			return @x;
+		}
+
+		#~
+		@return the top edge, in pixels
+		~#
+		method : public : GetY() ~ Float {
+			return @y;
+		}
+
+		#~
+		@return the width, in pixels
+		~#
+		method : public : GetWidth() ~ Float {
+			return @width;
+		}
+
+		#~
+		@return the height, in pixels
+		~#
+		method : public : GetHeight() ~ Float {
+			return @height;
+		}
+
+		#~
+		A face's five points, x then y for each: left eye, right eye, nose, left and right
+		corner of the mouth, as seen in the image.
+		@return the points; Nil for a box with none
+		~#
+		method : public : GetLandmarks() ~ Float[] {
+			return @landmarks;
+		}
+
+		#~
+		@return the label, score and box, e.g. "dog 0.91 [12, 40, 200, 150]"
+		~#
+		method : public : ToString() ~ String {
+			name := @label;
+			name := name ?? "{$@class_id}";
+			x := @x->Round()->As(Int);
+			y := @y->Round()->As(Int);
+			width := @width->Round()->As(Int);
+			height := @height->Round()->As(Int);
+			return "{$name} {$@score} [{$x}, {$y}, {$width}, {$height}]";
+		}
+	}
+
+	#~
+	Turns a detection graph's outputs into boxes. ObjectDetector and FaceDetector read the
+	outputs of the models they know with decoders of their own ("yolo-v8" and "scrfd" in a
+	model description); a program writes one of these for any other.
+
+	A decoder says what the model found, in the pixels of the model's input. The detector maps
+	the boxes onto the image, drops the overlapping ones of a class and names them.
+
+```
+class OneBox implements DetectionDecoder {
+  New() {}
+  method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+      threshold : Float) ~ ObjectBox[] {
+    values := outputs->Get(0)->GetFloats();   # [1, n, 5]: score, x, y, width, height
+    boxes := Vector->New()<ObjectBox>;
+    for(i := 0; i + 5 <= values->Size(); i += 5;) {
+      if(values[i] >= threshold) {
+        boxes->AddBack(ObjectBox->New(0, values[i], values[i + 1], values[i + 2], values[i + 3],
+          values[i + 4]));
+      };
+    };
+    result := ObjectBox->New[boxes->Size()];
+    each(j : result) {
+      result[j] := boxes->Get(j);
+    };
+    return result;
+  }
+  method : public : GetError() ~ String {
+    return Nil;
+  }
+}
+```
+	~#
+	interface DetectionDecoder {
+		#~
+		Reads one image's outputs.
+		@param outputs the graph's outputs, in the graph's order
+		@param input_width the width of the model's input
+		@param input_height the height of the model's input
+		@param threshold boxes with a lower score are left out
+		@return the boxes, in the input's pixels; an empty array for none; Nil on failure
+		~#
+		method : virtual : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+			threshold : Float) ~ ObjectBox[];
+
+		#~
+		@return why the last Decode returned Nil
+		~#
+		method : virtual : public : GetError() ~ String;
+	}
+
+	# The output of an Ultralytics export of YOLOv8 or later: [1, 4 + classes, candidates], or
+	# the two last turned round. Each candidate is the box's middle and size in input pixels,
+	# then a probability for each class
+	class : private : YoloV8Decoder implements DetectionDecoder {
+		@classes : Int;
+		@error : String;
+
+		# classes: how many the labels name, or 0
+		New(classes : Int) {
+			@classes := classes;
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+				threshold : Float) ~ ObjectBox[] {
+			@error := Nil;
+			if(outputs->Size() <> 1) {
+				count := outputs->Size();
+				@error := "the yolo-v8 decoder reads one output, and the graph gives {$count}";
+				return Nil;
+			};
+			output := outputs->Get(0);
+			shape := output->GetShape();
+			got := output->ToString();
+			if(shape->Size() <> 3) {
+				@error := "the yolo-v8 decoder reads [1, 4 + classes, candidates], and the graph gives {$got}";
+				return Nil;
+			};
+			if(shape[0] <> 1) {
+				@error := "the yolo-v8 decoder reads one image's output, and the graph gives {$got}";
+				return Nil;
+			};
+
+			first := shape[1];
+			second := shape[2];
+			values := output->GetFloats();
+			values := values ?? output->AsFloats();
+			if(second = 6 & values <> Nil) {
+				if(values->Size() = first * second & Suppressed(values)) {
+					@error := "the graph's output {$got} is an end-to-end or NMS export's boxes, which the yolo-v8 decoder does not read: export the model without NMS";
+					return Nil;
+				};
+			};
+
+			# Which of the two dimensions holds a candidate's numbers: the one the labels name,
+			# then one that can hold a box and a score, then the one whose scores are
+			# probabilities. A head both can be read from is refused, never guessed at.
+			# Labels may name only the first of the model's classes: both dimensions then have
+			# room for more
+			named := @classes > 0 & (first = @classes + 4 | second = @classes + 4);
+			if(@classes > 0 & <>named & (first < @classes + 4 | second < @classes + 4)) {
+				@error := "the labels name {$@classes} classes, and neither dimension of {$got} is 4 more: a model of other classes, or not a YOLOv8 export";
+				return Nil;
+			};
+			least := @classes > 0 ? @classes + 4 : 5;
+			# [false]: a candidate's numbers are the first dimension; [true]: the second
+			can_hold := Bool->New[2];
+			can_hold[0] := named ? first = @classes + 4 : first >= least;
+			can_hold[1] := named ? second = @classes + 4 : second >= least;
+			if(<>(can_hold[0] | can_hold[1])) {
+				@error := "the yolo-v8 decoder reads a box and a score for each class, and the graph gives {$got}";
+				return Nil;
+			};
+
+			if(values = Nil) {
+				@error := "the graph's output {$got} holds no numbers";
+				return Nil;
+			};
+			if(values->Size() <> first * second) {
+				@error := "the graph's output {$got} does not hold what its shape says";
+				return Nil;
+			};
+
+			# read each way that can be: 'across' when a candidate's numbers are side by side,
+			# which they are as the second dimension
+			readings := 0;
+			across := false;
+			best_scores : Float[];
+			best_classes : Int[];
+			for(way := 0; way < 2; way += 1;) {
+				if(can_hold[way]) {
+					turned := way = 1;
+					count := turned ? first : second;
+					scores := Float->New[count];
+					ids := Int->New[count];
+					if(Best(values, count, (turned ? second : first) - 4, turned, scores, ids)) {
+						readings += 1;
+						across := turned;
+						best_scores := scores;
+						best_classes := ids;
+					};
+				};
+			};
+			if(readings = 0) {
+				@error := "the yolo-v8 decoder expects each class's probability, and the graph gives numbers outside 0 to 1: export the model with its sigmoid, as Ultralytics does";
+				return Nil;
+			};
+			if(readings > 1) {
+				remedy := named ? "" : ": name all its classes, as \"labels\" in the description";
+				@error := "the yolo-v8 decoder cannot tell which dimension of {$got} holds a candidate's numbers, both read as scores{$remedy}";
+				return Nil;
+			};
+			numbers := across ? second : first;
+			candidates := across ? first : second;
+
+			kept := Vector->New()<ObjectBox>;
+			for(i := 0; i < candidates; i += 1;) {
+				score := best_scores[i];
+				if(score >= threshold) {
+					cx := values[across ? i * numbers : i];
+					cy := values[across ? i * numbers + 1 : candidates + i];
+					width := values[across ? i * numbers + 2 : 2 * candidates + i];
+					height := values[across ? i * numbers + 3 : 3 * candidates + i];
+					kept->AddBack(ObjectBox->New(best_classes[i], score, cx - width * 0.5, cy - height * 0.5,
+						width, height));
+				};
+			};
+
+			boxes := ObjectBox->New[kept->Size()];
+			each(j : boxes) {
+				boxes[j] := kept->Get(j);
+			};
+			return boxes;
+		}
+
+		# whether rows of six are an end-to-end or NMS export's boxes (two corners, a score and a
+		# class number) and not a raw head turned round: in every row the second corner is not
+		# before the first, and the last number is whole. A raw head has sizes where these have the
+		# second corner, smaller than the middle for candidates far from the origin, and
+		# probabilities last
+		function : Suppressed(values : Float[]) ~ Bool {
+			for(i := 0; i + 6 <= values->Size(); i += 6;) {
+				last := values[i + 5];
+				if(<>((values[i + 2] >= values[i]) & (values[i + 3] >= values[i + 1]) & (last >= 0.0) &
+						(last = last->Floor()))) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# each candidate's likeliest class; false when a score is not a probability
+		function : native : Best(values : Float[], candidates : Int, classes : Int, across : Bool,
+				scores : Float[], ids : Int[]) ~ Bool {
+			numbers := classes + 4;
+			for(i := 0; i < candidates; i += 1;) {
+				best := 0;
+				top := -1.0;
+				for(c := 0; c < classes; c += 1;) {
+					at := across ? i * numbers + 4 + c : (4 + c) * candidates + i;
+					value := values[at];
+					if(<>(value >= -0.000001 & value <= 1.000001)) {
+						return false;
+					};
+					if(value > top) {
+						top := value;
+						best := c;
+					};
+				};
+				scores[i] := top;
+				ids[i] := best;
+			};
+			return true;
+		}
+	}
+
+	# The outputs of an InsightFace SCRFD export: for the strides 8, 16 and 32 a score [n, 1],
+	# the distances to a box's sides [n, 4] and five landmarks [n, 10], n being the grid's
+	# cells times its anchors
+	class : private : ScrfdDecoder implements DetectionDecoder {
+		@error : String;
+
+		New() {
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+				threshold : Float) ~ ObjectBox[] {
+			@error := Nil;
+			count := outputs->Size();
+			if(count <> 9) {
+				@error := "the scrfd decoder reads 9 outputs (scores, boxes and landmarks for 3 strides), and the graph gives {$count}: a model without landmarks is not read";
+				return Nil;
+			};
+
+			# A grid is the input over its stride only when the division is exact: 24 pixels make
+			# 2 cells at stride 16 in a convolution and 1 by dividing
+			if(input_width < 32 | input_height < 32 | input_width % 32 <> 0 | input_height % 32 <> 0) {
+				@error := "the scrfd decoder needs an input whose width and height are multiples of 32, not {$input_width}x{$input_height}: set \"size\" of the description's \"image\", as [640, 640]";
+				return Nil;
+			};
+
+			strides := [8, 16, 32];
+			anchors := 0;
+			kept := Vector->New()<ObjectBox>;
+			each(s : strides) {
+				stride := strides[s];
+				grid_width := input_width / stride;
+				grid_height := input_height / stride;
+				cells := grid_width * grid_height;
+
+				scores := Stride(outputs, 1, cells, s);
+				distances := Stride(outputs, 4, cells, s);
+				points := Stride(outputs, 10, cells, s);
+				if(scores = Nil | distances = Nil | points = Nil) {
+					@error := "the scrfd decoder finds no scores, boxes and landmarks for stride {$stride} of a {$input_width}x{$input_height} input";
+					return Nil;
+				};
+				per_cell := scores->Size() / cells;
+				if(anchors = 0) {
+					anchors := per_cell;
+				};
+				if(per_cell < 1 | per_cell <> anchors | scores->Size() <> cells * per_cell |
+						distances->Size() <> scores->Size() * 4 | points->Size() <> scores->Size() * 10) {
+					@error := "the scrfd outputs of stride {$stride} do not agree with a {$input_width}x{$input_height} input";
+					return Nil;
+				};
+
+				index := 0;
+				for(y := 0; y < grid_height; y += 1;) {
+					for(x := 0; x < grid_width; x += 1;) {
+						for(a := 0; a < per_cell; a += 1;) {
+							score := scores[index];
+							if(score >= threshold) {
+								cx := (x * stride)->ToFloat();
+								cy := (y * stride)->ToFloat();
+								step := stride->ToFloat();
+								left := cx - distances[index * 4] * step;
+								top := cy - distances[index * 4 + 1] * step;
+								right := cx + distances[index * 4 + 2] * step;
+								bottom := cy + distances[index * 4 + 3] * step;
+								marks := Float->New[10];
+								for(k := 0; k < 5; k += 1;) {
+									marks[k * 2] := cx + points[index * 10 + k * 2] * step;
+									marks[k * 2 + 1] := cy + points[index * 10 + k * 2 + 1] * step;
+								};
+								kept->AddBack(ObjectBox->New(0, score, left, top, right - left, bottom - top, marks));
+							};
+							index += 1;
+						};
+					};
+				};
+			};
+
+			boxes := ObjectBox->New[kept->Size()];
+			each(j : boxes) {
+				boxes[j] := kept->Get(j);
+			};
+			return boxes;
+		}
+
+		# the numbers of the output with 'columns' numbers a row for the stride of that rank:
+		# the finest stride has the most rows
+		method : private : Stride(outputs : Vector<Tensor>, columns : Int, cells : Int, rank : Int) ~ Float[] {
+			found := Vector->New()<Tensor>;
+			each(output in outputs) {
+				shape := output->GetShape();
+				size := shape->Size();
+				if(size >= 2) {
+					if(shape[size - 1] = columns) {
+						found->AddBack(output);
+					};
+				};
+			};
+			if(found->Size() <> 3) {
+				return Nil;
+			};
+
+			# the one with exactly 'rank' outputs of more rows than its own
+			each(candidate in found) {
+				rows := Rows(candidate);
+				larger := 0;
+				each(rival in found) {
+					if(Rows(rival) > rows) {
+						larger += 1;
+					};
+				};
+				if(larger = rank) {
+					values := candidate->GetFloats();
+					return values ?? candidate->AsFloats();
+				};
+			};
+			return Nil;
+		}
+
+		method : private : Rows(output : Tensor) ~ Int {
+			shape := output->GetShape();
+			return shape[shape->Size() - 2];
+		}
+	}
+
+	# A vision model's folder, opened: its description, its graph and how an image becomes the
+	# graph's input. Shared by the task classes; not API.
+	class : private : VisionModel {
+		@folder : String;
+		@files : ModelFolder;
+		@description : JsonElement;
+		@description_name : String;
+		@model_config : JsonElement;
+		@session : Session;
+		@input_name : String;
+		@preprocessor : ImagePreprocessor;
+		@input_width : Int;
+		@input_height : Int;
+		# the sides the graph fixes, where nothing resizes: an image must have them; else 0
+		@only_width : Int;
+		@only_height : Int;
+		@error : String;
+
+		New() {
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : public : GetSession() ~ Session {
+			return @session;
+		}
+
+		method : public : GetInputWidth() ~ Int {
+			return @input_width;
+		}
+
+		method : public : GetInputHeight() ~ Int {
+			return @input_height;
+		}
+
+		method : public : GetDescription() ~ JsonElement {
+			return @description;
+		}
+
+		method : public : GetDescriptionName() ~ String {
+			return @description_name;
+		}
+
+		method : public : GetModelConfig() ~ JsonElement {
+			return @model_config;
+		}
+
+		method : public : Fail(reason : String) ~ Bool {
+			@error := reason;
+			return false;
+		}
+
+		method : public : Close() ~ Nil {
+			if(@session <> Nil) {
+				@session->Close();
+			};
+		}
+
+		# reads the folder's files: 'keys' are the description's settings this task takes
+		method : public : Read(folder : String, config : Map<String, String>, task : String, keys : String[]) ~ Bool {
+			if(folder = Nil) {
+				return Fail("no model folder");
+			};
+			if(folder->Size() = 0) {
+				return Fail("no model folder");
+			};
+			@folder := folder->Clone();
+			@files := ModelFolder->New(@folder);
+			if(<>@files->Exists()) {
+				return Fail(@files->GetError());
+			};
+
+			# the description: the file the caller names, else the folder's own, else none
+			path : String;
+			if(config <> Nil) {
+				named := config->Find("description");
+				if(named <> Nil) {
+					path := IsRooted(named) ? named : @files->Path(named);
+					if(<>File->Exists(path)) {
+						return Fail("the \"description\" option names '{$path}', which is not there");
+					};
+					@description_name := path;
+				};
+			};
+			if(path = Nil) {
+				own := @files->Path("objeck_model.json");
+				if(File->Exists(own)) {
+					path := own;
+					@description_name := "objeck_model.json";
+				};
+			};
+			if(path <> Nil) {
+				text := File->Size(path) <= 1048576 ? JsonParser->FileToText(path) : Nil;
+				if(text <> Nil) {
+					parser := JsonParser->New(text);
+					if(parser->Parse()) {
+						@description := parser->GetRoot();
+					};
+				};
+				if(@description = Nil) {
+					return Fail("'{$path}' is not a JSON object, or is larger than 1 MiB");
+				};
+				if(@description->GetType() <> JsonElement->JsonType->OBJECT) {
+					return Fail("'{$path}' is not a JSON object");
+				};
+
+				said := ImageSettings->Member(@description, "task");
+				if(said <> Nil) {
+					word := ImageSettings->Text(@description, "task");
+					word := word ?? "?";
+					if(<>word->Equals(task)) {
+						return Fail("{$@description_name} is for the {$word} task, not {$task}");
+					};
+				};
+
+				names := @description->GetNames();
+				each(name in names) {
+					if(<>name->Equals("task") & <>name->Equals("model") & <>name->Equals("image") &
+							<>ImageSettings->Contains(keys, name)) {
+						return Fail("{$@description_name} has a setting \"{$name}\", which the {$task} task does not take");
+					};
+				};
+			};
+
+			@model_config := @files->ReadJson("config.json");
+			if(@files->GetError() <> Nil) {
+				return Fail(@files->GetError());
+			};
+			return true;
+		}
+
+		# opens the graph and settles how an image becomes its input. With 'resized' false the
+		# caller gives pixels of the input's own size, as an aligned face is
+		method : public : Open(config : Map<String, String>, resized : Bool) ~ Bool {
+			settings := Settings(resized);
+			if(settings = Nil) {
+				return false;
+			};
+
+			# the graph: the "model" option, else the description's, else model.onnx
+			named : String;
+			if(config <> Nil) {
+				named := config->Find("model");
+			};
+			if(named = Nil & ImageSettings->Member(@description, "model") <> Nil) {
+				named := ImageSettings->Text(@description, "model");
+				if(named = Nil) {
+					return Fail("{$@description_name}: \"model\" is not a file name");
+				};
+				if(<>Within(named)) {
+					return Fail("{$@description_name}: \"model\" names '{$named}', which is not a file of the folder");
+				};
+			};
+			graph := @files->FindModel(named);
+			if(graph = Nil) {
+				return Fail(@files->GetError());
+			};
+
+			options := Map->New()<String, String>;
+			if(config <> Nil) {
+				pairs := config->GetKeyValues()<Pair<String, String>>;
+				each(pair in pairs) {
+					if(<>pair->GetFirst()->Equals("model") & <>pair->GetFirst()->Equals("description")) {
+						options->Insert(pair->GetFirst(), pair->GetSecond());
+					};
+				};
+			};
+			@session := Session->New(graph, options);
+			# The build's own provider -- DirectML on Windows, CoreML on macOS -- can fail where
+			# the CPU would not. With no setting of the session asked for, try the CPU.
+			if(<>@session->IsOpen() & options->Size() = 0) {
+				options->Insert("ep", "cpu");
+				@session := Session->New(graph, options);
+			};
+			if(<>@session->IsOpen()) {
+				return Fail("the graph '{$graph}' did not open; the reason was written to the error stream");
+			};
+
+			if(<>Signature(graph, settings, resized)) {
+				@session->Close();
+				return false;
+			};
+			return true;
+		}
+
+		# preprocessor_config.json, then the description's "image", which overrides it
+		method : private : Settings(resized : Bool) ~ ImageSettings {
+			settings := ImageSettings->New();
+			image := ImageSettings->Member(@description, "image");
+
+			# (an aligned face has no processor to read)
+			if(resized) {
+				processor := @files->ReadJson("preprocessor_config.json");
+				if(@files->GetError() <> Nil) {
+					Fail(@files->GetError());
+					return Nil;
+				};
+				if(processor <> Nil) {
+					if(<>settings->ReadProcessorConfig(processor)) {
+						# a description that says how to resize stands in for a processor that is not
+						# one of those read, and never for one with a value that is wrong
+						if(<>settings->IsUnread() | ImageSettings->Member(image, "resize") = Nil) {
+							Fail(settings->GetError());
+							return Nil;
+						};
+						settings := ImageSettings->New();
+					};
+				};
+			};
+
+			if(image <> Nil) {
+				if(<>settings->ReadDescription(image, @description_name)) {
+					Fail(settings->GetError());
+					return Nil;
+				};
+			};
+			return settings;
+		}
+
+		# what the graph takes, and whether the settings can feed it
+		method : private : Signature(graph : String, settings : ImageSettings, resized : Bool) ~ Bool {
+			info := @session->GetModelInfo();
+			if(info = Nil) {
+				return Fail("the graph '{$graph}' reported no signature");
+			};
+			inputs := info->GetInputs();
+			if(inputs->Size() <> 1) {
+				names := "";
+				each(spec in inputs) {
+					name := spec->GetName();
+					names += " '{$name}'";
+				};
+				return Fail("a vision graph takes one image, and '{$graph}' has the inputs{$names}");
+			};
+			spec := inputs->Get(0);
+			@input_name := spec->GetName();
+			shape := spec->GetShape();
+			got := spec->ToString();
+			if(shape->Size() <> 4) {
+				return Fail("a vision graph takes [batch, 3, height, width] or [batch, height, width, 3], and '{$graph}' takes {$got}");
+			};
+			if(shape[0] > 1) {
+				return Fail("the graph '{$graph}' wants a fixed batch of more than one image: {$got}");
+			};
+
+			layout := settings->GetLayout();
+			if(layout = 0) {
+				if(shape[1] = 3 & shape[3] <> 3) {
+					layout := 1;
+				}
+				else if(shape[3] = 3 & shape[1] <> 3) {
+					layout := 2;
+				}
+				else if(shape[1] < 0 & shape[3] < 0 & settings->IsFromProcessor()) {
+					# a Hugging Face export leaves every dimension open
+					layout := 1;
+				}
+				else {
+					return Fail("the graph's input {$got} does not say where the colors are: \"layout\" of objeck_model.json's \"image\", \"nchw\" or \"nhwc\"");
+				};
+			};
+			planar := layout = 1;
+			channels := planar ? shape[1] : shape[3];
+			if(channels > 0 & channels <> 3) {
+				return Fail("the graph '{$graph}' takes {$channels} channels, not 3: {$got}");
+			};
+			height := planar ? shape[2] : shape[1];
+			width := planar ? shape[3] : shape[2];
+			graph_width := width > 0 ? width : 0;
+			graph_height := height > 0 ? height : 0;
+
+			@preprocessor := settings->Build(graph_width, graph_height, planar, resized);
+			if(@preprocessor = Nil) {
+				return Fail(settings->GetError());
+			};
+			size := @preprocessor->FixedSize();
+			if(size <> Nil) {
+				made_width := size[0];
+				made_height := size[1];
+				if((graph_width > 0 & made_width <> graph_width) | (graph_height > 0 & made_height <> graph_height)) {
+					return Fail("the graph takes images of {$graph_width}x{$graph_height} and the folder's settings make {$made_width}x{$made_height}");
+				};
+				@input_width := made_width;
+				@input_height := made_height;
+			}
+			else if(graph_width > 0 | graph_height > 0) {
+				# A shortest edge makes an image's lesser side that long, so two fixed sides are
+				# reached by some images when the lesser is it, and by none otherwise. With one
+				# side open it can give the other, image by image
+				if(graph_width > 0 & graph_height > 0 & <>@preprocessor->KeepsSize()) {
+					edge := @preprocessor->GetShortestEdge();
+					lesser := graph_width < graph_height ? graph_width : graph_height;
+					if(edge <> lesser) {
+						return Fail("the graph takes images of one size ({$got}), which a shortest edge of {$edge} never gives: add a \"crop\" or another \"resize\"");
+					};
+				};
+				# each image has to come to the size the graph fixes
+				@only_width := graph_width;
+				@only_height := graph_height;
+			};
+
+			datatype := spec->GetDatatype();
+			if(datatype->Equals("UINT8")) {
+				if(<>@preprocessor->IsRawPixels()) {
+					return Fail("the graph takes whole pixels (UINT8), so \"scale\" must be 1 with no \"mean\" or \"std\"");
+				};
+			}
+			else if(<>datatype->Equals("FP32") & <>datatype->Equals("FP16") & <>datatype->Equals("BF16")) {
+				return Fail("the graph's input is {$datatype}, which is not FP32, FP16 or UINT8");
+			};
+			if(datatype->Equals("FP16") & @preprocessor->Largest() > 65504.0) {
+				return Fail("scale, mean and std make pixels past 65504, the largest the graph's FP16 input holds");
+			};
+			return true;
+		}
+
+		# runs one image; 'input' receives how it was resized, without its numbers, which never
+		# leave the native code
+		method : public : Run(image : Byte[], outputs : String[], input : ImageInput[]) ~ Vector<Tensor> {
+			placed := ImagePreprocessor->Placed();
+			results := RunNative(image, outputs, Float->New[0], placed);
+			if(results <> Nil & input <> Nil) {
+				input[0] := @preprocessor->Input(Nil, placed);
+			};
+			return results;
+		}
+
+		# runs the model once for each face of one image, aligned: 'alignment' is ten numbers of
+		# where the model sees the five landmarks, then ten a face of where they are. The outputs
+		# are face by row
+		method : public : RunFaces(image : Byte[], alignment : Float[], outputs : String[]) ~ Vector<Tensor> {
+			return RunNative(image, outputs, alignment, ImagePreprocessor->Placed());
+		}
+
+		# the image to the model's outputs, the pixels and the tensor never in the VM's memory
+		method : private : RunNative(image : Byte[], outputs : String[], alignment : Float[], placed : Float[]) ~ Vector<Tensor> {
+			@error := Nil;
+			problem := @preprocessor->Problem();
+			if(problem <> Nil) {
+				Fail(problem);
+				return Nil;
+			};
+			readable := image <> Nil;
+			if(readable) {
+				readable := image->Size() > 0;
+			};
+			if(<>readable) {
+				Fail(@preprocessor->Reason(placed));
+				return Nil;
+			};
+			if(outputs = Nil) {
+				outputs := String->New[0];
+			};
+			# what a run is refused for without saying is the model's, not the picture's
+			placed[0] := 10.0;
+			align_width := alignment->Size() > 0 ? @input_width : 0;
+			align_height := alignment->Size() > 0 ? @input_height : 0;
+			settings := @preprocessor->Settings(@only_width, @only_height, align_width, align_height);
+			results := @session->RunImage(image, settings, @preprocessor->Factors(), alignment, @input_name, outputs, placed);
+			if(results = Nil) {
+				status := placed[0]->As(Int);
+				if(status = 8) {
+					Fail(OtherSize(placed[1]->As(Int), placed[2]->As(Int)));
+				}
+				else {
+					# placed, and yet no outputs
+					if(status = 0) {
+						placed[0] := 10.0;
+					};
+					Fail(@preprocessor->Reason(placed));
+				};
+				return Nil;
+			};
+			if(results->IsEmpty()) {
+				Fail("the model run gave no outputs");
+				return Nil;
+			};
+			return results;
+		}
+
+		method : private : OtherSize(width : Int, height : Int) ~ String {
+			takes_width := @only_width > 0 ? "{$@only_width}" : "any";
+			takes_height := @only_height > 0 ? "{$@only_height}" : "any";
+			if(@preprocessor->KeepsSize()) {
+				return "the model takes images of {$takes_width}x{$takes_height} and this one is {$width}x{$height}, which nothing resizes: give a \"resize\" in objeck_model.json's \"image\"";
+			};
+			return "the model takes images of {$takes_width}x{$takes_height} (width x height) and the folder's settings make this one {$width}x{$height}: add a \"crop\" or use another \"resize\" in objeck_model.json's \"image\"";
+		}
+
+		method : public : RunPixels(decoded : Image, outputs : String[], input : ImageInput[]) ~ Vector<Tensor> {
+			@error := Nil;
+			made := @preprocessor->Prepare(decoded);
+			if(made = Nil) {
+				Fail(@preprocessor->GetError());
+				return Nil;
+			};
+			width := made->GetWidth();
+			height := made->GetHeight();
+			if((@only_width > 0 & width <> @only_width) | (@only_height > 0 & height <> @only_height)) {
+				Fail(OtherSize(width, height));
+				return Nil;
+			};
+			if(input <> Nil) {
+				input[0] := made;
+			};
+			tensors := Vector->New()<Tensor>;
+			tensors->AddBack(Tensor->New(@input_name, made->GetShape(), made->GetData()));
+			results := outputs = Nil ? @session->Run(tensors) : @session->Run(tensors, outputs);
+			if(results = Nil) {
+				Fail("the model run failed; ONNX Runtime's reason is on standard error");
+				return Nil;
+			};
+			if(results->IsEmpty()) {
+				Fail("the model run gave no outputs");
+				return Nil;
+			};
+			return results;
+		}
+
+		# the labels: the description's "labels", else config.json's id2label, else Nil.
+		# False when what is there is not a list of labels
+		method : public : Labels(found : Vector<String>) ~ Bool {
+			value := ImageSettings->Member(@description, "labels");
+			if(value <> Nil) {
+				if(value->GetType() = JsonElement->JsonType->ARRAY) {
+					for(i := 0; i < value->Size(); i += 1;) {
+						item := value->Get(i);
+						if(item->GetType() <> JsonElement->JsonType->STRING) {
+							return Fail("{$@description_name}: \"labels\" has an item that is not a string");
+						};
+						found->AddBack(item->GetString());
+					};
+				}
+				else if(value->GetType() = JsonElement->JsonType->STRING) {
+					name := value->GetString();
+					if(<>Within(name) & @description_name->Equals("objeck_model.json")) {
+						return Fail("{$@description_name}: \"labels\" names '{$name}', which is not a file of the folder");
+					};
+					path := IsRooted(name) ? name : @files->Path(name);
+					text : String;
+					if(File->Exists(path)) {
+						if(File->Size(path) <= 16777216) {
+							text := JsonParser->FileToText(path);
+						};
+					};
+					if(text = Nil) {
+						return Fail("{$@description_name}: the labels file '{$path}' cannot be read");
+					};
+					lines := text->Split("\n");
+					last := lines->Size();
+					while(last > 0 & lines[last - 1]->Trim()->Size() = 0) {
+						last -= 1;
+					};
+					for(i := 0; i < last; i += 1;) {
+						found->AddBack(lines[i]->Trim());
+					};
+				}
+				else {
+					return Fail("{$@description_name}: \"labels\" is not a list of names or a file of them");
+				};
+				if(found->Size() = 0) {
+					return Fail("{$@description_name}: \"labels\" names no labels");
+				};
+				return true;
+			};
+
+			id2label := ImageSettings->Member(@model_config, "id2label");
+			if(id2label <> Nil) {
+				if(id2label->GetType() <> JsonElement->JsonType->OBJECT) {
+					return Fail("config.json: id2label is not an object");
+				};
+				count := id2label->GetNames()->Size();
+				for(i := 0; i < count; i += 1;) {
+					name := ImageSettings->Text(id2label, "{$i}");
+					if(name = Nil) {
+						return Fail("config.json: id2label has no name for {$i} of its {$count} labels");
+					};
+					found->AddBack(name);
+				};
+			};
+			return true;
+		}
+
+		# whether a name stays inside the folder
+		function : private : Within(name : String) ~ Bool {
+			return name->Size() > 0 & <>name->Has("..") & <>IsRooted(name);
+		}
+
+		function : private : IsRooted(path : String) ~ Bool {
+			return path->StartsWith('/') | path->StartsWith('\\') | path->Has(':');
+		}
+
+		# the output of one row of numbers an embedding or a classification is: the one the
+		# description's "output" names, else the graph's only one, else the first of 'usual'
+		method : public : PickOutput(usual : String[]) ~ String {
+			names := @session->GetModelInfo()->GetOutputNames();
+			said := ImageSettings->Member(@description, "output");
+			if(said <> Nil) {
+				word := ImageSettings->Text(@description, "output");
+				if(word <> Nil) {
+					if(ImageSettings->Contains(names, word)) {
+						return word;
+					};
+				};
+				Fail("{$@description_name}: \"output\" is not one of the graph's outputs: {$Listed(names)}");
+				return Nil;
+			};
+			if(names->Size() = 1) {
+				return names[0];
+			};
+			each(i : usual) {
+				if(ImageSettings->Contains(names, usual[i])) {
+					return usual[i];
+				};
+			};
+			Fail("the graph has the outputs {$Listed(names)}: name one with \"output\" in objeck_model.json");
+			return Nil;
+		}
+
+		function : private : Listed(names : String[]) ~ String {
+			list := "";
+			each(i : names) {
+				name := names[i];
+				list += i = 0 ? "'{$name}'" : ", '{$name}'";
+			};
+			return list;
+		}
+
+		#~
+		@hidden
+		~#
+		# Why a setting that is about one output's numbers cannot be used when the graph has
+		# several and "output" names none; else Nil
+		method : public : Unsaid(setting : String) ~ String {
+			names := @session->GetModelInfo()->GetOutputNames();
+			if(ImageSettings->Member(@description, "output") <> Nil | names->Size() < 2) {
+				return Nil;
+			};
+			return "{$@description_name}: \"{$setting}\" is set and the graph has the outputs {$Listed(names)}: name the one to pool with \"output\"";
+		}
+
+		#~
+		@hidden
+		~#
+		# the row of numbers of a [1, n] output, or [n], or [1, n, 1, 1]
+		method : public : Row(output : Tensor) ~ Float[] {
+			shape := output->GetShape();
+			got := output->ToString();
+			values := output->GetFloats();
+			values := values ?? output->AsFloats();
+			if(values = Nil) {
+				Fail("the graph's output {$got} holds no numbers");
+				return Nil;
+			};
+			count := values->Size();
+			wide := 0;
+			each(i : shape) {
+				if(shape[i] > 1) {
+					wide += 1;
+				};
+			};
+			if(count < 1 | wide > 1 | (shape->Size() > 1 & shape[0] <> 1)) {
+				Fail("the graph gives {$got}, not one row of numbers for the image");
+				return Nil;
+			};
+			return values;
+		}
+	}
+
+	#~
+	Names what is in a picture, with a model in a folder. It runs on this machine through ONNX
+	Runtime and reads from the folder what it needs:
+
+	| what | from |
+	|---|---|
+	| the graph | the "model" option, else the description's "model", else model.onnx, else onnx/model.onnx |
+	| how an image becomes the input | preprocessor_config.json; the description's "image" overrides it |
+	| where the colors are | the description's "layout", else the graph's shape, else (with a preprocessor_config.json) before the height |
+	| the labels | the description's "labels", else config.json's id2label, else LABEL_0, LABEL_1, ... |
+	| how logits become scores | the description's "activation", else softmax; a sigmoid where config.json's problem_type says multi-label or there is one score |
+
+	A folder a Hugging Face export wrote needs nothing more. A model with no such files, as the
+	ONNX Model Zoo's, needs a description, objeck_model.json in the folder (or the file the
+	"description" option names):
+
+```
+{
+  "task": "image-classification",
+  "model": "resnet34-v1-7.onnx",
+  "labels": "resnet_labels.txt",
+  "image": { "size": [224, 224], "resize": "stretch", "color": "rgb",
+             "scale": 0.00392156862745098, "mean": [0.485, 0.456, 0.406],
+             "std": [0.229, 0.224, 0.225] }
+}
+```
+
+	What no file says is an error that names it, never a default of one model family. Any
+	other option is a session option, such as "ep" for the execution provider.
+
+```
+classifier := ImageClassifier->New(folder);
+if(<>classifier->IsOpen()) {
+  classifier->GetError()->ErrorLine();
+  return;
+};
+leaving { classifier->Close(); };
+
+hits := classifier->Classify(System.IO.Filesystem.FileReader->ReadBinaryFile("photo.jpg"), 5);
+if(hits <> Nil) {
+  each(hit in hits) {
+    hit->ToString()->PrintLine();
+  };
+};
+```
+	~#
+	class ImageClassifier {
+		@model : VisionModel;
+		@labels : String[];
+		@output : String;
+		# 0 softmax, 1 sigmoid, 2 none
+		@activation : Int;
+		@open : Bool;
+		@error : String;
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it.
+		@param folder the model folder
+		~#
+		New(folder : String) {
+			Open(folder, Nil);
+		}
+
+		#~
+		Opens the model of a folder with settings. "model" names the graph and "description" a
+		model description, each relative to the folder; every other entry is a session option.
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Open(folder, config);
+		}
+
+		method : private : Open(folder : String, config : Map<String, String>) ~ Nil {
+			@model := VisionModel->New();
+			if(<>@model->Read(folder, config, "image-classification", ["labels", "activation", "output"])) {
+				@error := @model->GetError();
+				return;
+			};
+			names := Vector->New()<String>;
+			if(<>@model->Labels(names)) {
+				@error := @model->GetError();
+				return;
+			};
+			said := ImageSettings->Member(@model->GetDescription(), "activation");
+			@activation := -1;
+			if(said <> Nil) {
+				words := ["softmax", "sigmoid", "none"];
+				word := ImageSettings->Text(@model->GetDescription(), "activation");
+				each(i : words) {
+					if(word <> Nil) {
+						if(words[i]->Equals(word)) {
+							@activation := i;
+						};
+					};
+				};
+				if(@activation < 0) {
+					name := @model->GetDescriptionName();
+					@error := "{$name}: \"activation\" is not \"softmax\", \"sigmoid\" or \"none\"";
+					return;
+				};
+			};
+
+			if(<>@model->Open(config, true)) {
+				@error := @model->GetError();
+				return;
+			};
+			@output := @model->PickOutput(["logits"]);
+			if(@output = Nil) {
+				@error := @model->GetError();
+				@model->Close();
+				return;
+			};
+
+			if(names->Size() > 0) {
+				@labels := String->New[names->Size()];
+				each(i : @labels) {
+					@labels[i] := names->Get(i);
+				};
+			};
+			if(@activation < 0) {
+				# as transformers' pipeline does; -1 is left for the output to say, one score
+				# being a sigmoid's
+				problem := ImageSettings->Text(@model->GetModelConfig(), "problem_type");
+				if(problem <> Nil) {
+					if(problem->Equals("multi_label_classification")) {
+						@activation := 1;
+					};
+				};
+			};
+			@open := true;
+		}
+
+		#~
+		@return true when the model opened
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @open;
+		}
+
+		#~
+		@return why the model did not open, or why the last call returned Nil; else Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		@return the labels, in the order of the model's numbers; Nil when the folder names none
+		(until the first Classify, which makes up LABEL_0, LABEL_1, ...)
+		~#
+		method : public : GetLabels() ~ String[] {
+			return @labels;
+		}
+
+		#~
+		Closes the model.
+		~#
+		method : public : Close() ~ Nil {
+			if(@model <> Nil) {
+				@model->Close();
+			};
+			@open := false;
+		}
+
+		#~
+		The likeliest label of an image.
+		@param image the bytes of an image file
+		@return the label, its index and score, and every label's score; Nil on failure (see
+		GetError)
+		~#
+		method : public : Classify(image : Byte[]) ~ Prediction {
+			best := Classify(image, 1);
+			if(best = Nil) {
+				return Nil;
+			};
+			return best[0];
+		}
+
+		#~
+		The likeliest labels of an image, best first.
+		@param image the bytes of an image file
+		@param top_k how many, 1 or more; no more than the model has
+		@return the predictions; Nil on failure (see GetError)
+		~#
+		method : public : Classify(image : Byte[], top_k : Int) ~ Prediction[] {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			if(top_k < 1) {
+				@error := "top_k must be 1 or more, not {$top_k}";
+				return Nil;
+			};
+			outputs := @model->Run(image, [@output], Nil);
+			if(outputs = Nil) {
+				@error := @model->GetError();
+				return Nil;
+			};
+			row := @model->Row(outputs->Get(0));
+			if(row = Nil) {
+				@error := @model->GetError();
+				return Nil;
+			};
+			count := row->Size();
+			labels := @labels;
+			if(labels = Nil) {
+				labels := String->New[count];
+				each(i : labels) {
+					labels[i] := "LABEL_{$i}";
+				};
+				@labels := labels;
+			};
+			if(labels->Size() <> count) {
+				named := labels->Size();
+				@error := "the model gave {$count} scores and the folder names {$named} labels";
+				return Nil;
+			};
+
+			activation := @activation;
+			if(activation < 0) {
+				activation := count = 1 ? 1 : 0;
+			};
+			scores := Activate(row, activation);
+			if(scores = Nil) {
+				@error := "the model gave scores that are not numbers";
+				return Nil;
+			};
+
+			wanted := top_k < count ? top_k : count;
+			taken := Bool->New[count];
+			predictions := Prediction->New[wanted];
+			each(p : predictions) {
+				best := -1;
+				each(i : scores) {
+					if(<>taken[i]) {
+						if(best < 0) {
+							best := i;
+						}
+						else if(row[i] > row[best]) {
+							best := i;
+						};
+					};
+				};
+				taken[best] := true;
+				predictions[p] := Prediction->New(labels[best], best, scores[best], scores, false);
+			};
+			return predictions;
+		}
+
+		function : private : Activate(row : Float[], activation : Int) ~ Float[] {
+			count := row->Size();
+			scores := Float->New[count];
+			top := row[0];
+			each(i : row) {
+				value := row[i];
+				if(<>(value >= -1.0e308 & value <= 1.0e308)) {
+					return Nil;
+				};
+				if(value > top) {
+					top := value;
+				};
+			};
+
+			if(activation = 2) {
+				each(i : row) {
+					scores[i] := row[i];
+				};
+			}
+			else if(activation = 1) {
+				each(i : row) {
+					z := row[i];
+					if(z >= 0.0) {
+						scores[i] := 1.0 / (1.0 + (0.0 - z)->Exp());
+					}
+					else {
+						e := z->Exp();
+						scores[i] := e / (1.0 + e);
+					};
+				};
+			}
+			else {
+				sum := 0.0;
+				each(i : row) {
+					scores[i] := (row[i] - top)->Exp();
+					sum += scores[i];
+				};
+				each(i : scores) {
+					scores[i] := scores[i] / sum;
+				};
+			};
+			return scores;
+		}
+	}
+
+	#~
+	A picture as a list of numbers that is near another's when the two are alike, with a model
+	in a folder (CLIP's or SigLIP's image tower, DINOv2 and the like).
+
+	The folder says what it says for ImageClassifier. The description may also name the
+	graph's "output" (without it: the only one, else image_embeds, pooler_output or
+	embeddings) and set "normalize" to false, to keep the numbers as the model gives them
+	rather than scaled to length 1. An output with a row for each patch, [1, patches, size],
+	as the last_hidden_state of a ViT or DINOv2 export, needs "pooling": "cls" for the first
+	row, or "mean" for the mean of the rows.
+
+```
+embedder := ImageEmbedder->New(folder);
+if(embedder->IsOpen()) {
+  a := embedder->Embed(first);
+  b := embedder->Embed(second);
+  if(a <> Nil & b <> Nil) {
+    ImageEmbedder->Similarity(a, b)->PrintLine();
+  };
+};
+embedder->Close();
+```
+	~#
+	class ImageEmbedder {
+		@model : VisionModel;
+		@output : String;
+		@normalize : Bool;
+		# how rows are made one: 0 not said, 1 the first, 2 their mean
+		@pooling : Int;
+		@open : Bool;
+		@error : String;
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it.
+		@param folder the model folder
+		~#
+		New(folder : String) {
+			Open(folder, Nil);
+		}
+
+		#~
+		Opens the model of a folder with settings, as ImageClassifier takes them.
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Open(folder, config);
+		}
+
+		method : private : Open(folder : String, config : Map<String, String>) ~ Nil {
+			@model := VisionModel->New();
+			if(<>@model->Read(folder, config, "image-embedding", ["output", "normalize", "pooling"])) {
+				@error := @model->GetError();
+				return;
+			};
+			if(ImageSettings->BadSwitch(@model->GetDescription(), "normalize")) {
+				name := @model->GetDescriptionName();
+				@error := "{$name}: \"normalize\" is not true or false";
+				return;
+			};
+			@normalize := ImageSettings->Flag(@model->GetDescription(), "normalize", true);
+			if(ImageSettings->Member(@model->GetDescription(), "pooling") <> Nil) {
+				word := ImageSettings->Text(@model->GetDescription(), "pooling");
+				word := word ?? "?";
+				if(word->Equals("cls")) {
+					@pooling := 1;
+				}
+				else if(word->Equals("mean")) {
+					@pooling := 2;
+				}
+				else {
+					name := @model->GetDescriptionName();
+					@error := "{$name}: \"pooling\" is not \"cls\" or \"mean\"";
+					return;
+				};
+			};
+			if(<>@model->Open(config, true)) {
+				@error := @model->GetError();
+				return;
+			};
+			if(@pooling <> 0) {
+				@error := @model->Unsaid("pooling");
+				if(@error <> Nil) {
+					@model->Close();
+					return;
+				};
+			};
+			@output := @model->PickOutput(["image_embeds", "pooler_output", "embeddings"]);
+			if(@output = Nil) {
+				@error := @model->GetError();
+				@model->Close();
+				return;
+			};
+			@open := true;
+		}
+
+		#~
+		@return true when the model opened
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @open;
+		}
+
+		#~
+		@return why the model did not open, or why the last call returned Nil; else Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Closes the model.
+		~#
+		method : public : Close() ~ Nil {
+			if(@model <> Nil) {
+				@model->Close();
+			};
+			@open := false;
+		}
+
+		#~
+		The embedding of an image.
+		@param image the bytes of an image file
+		@return the numbers; Nil on failure (see GetError)
+		~#
+		method : public : Embed(image : Byte[]) ~ Float[] {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			outputs := @model->Run(image, [@output], Nil);
+			if(outputs = Nil) {
+				@error := @model->GetError();
+				return Nil;
+			};
+			row := Pooled(outputs->Get(0));
+			if(row = Nil) {
+				return Nil;
+			};
+			if(<>Vectors->Finite(row)) {
+				@error := "the model gave numbers that are not finite";
+				return Nil;
+			};
+			if(@normalize) {
+				Vectors->Normalize(row);
+			};
+			return row;
+		}
+
+		# one row of the output, or the row "pooling" makes of its rows. Without "pooling" a side
+		# of 1 makes [1, a, b] one row; with it the middle dimension is the rows, however narrow
+		method : private : Pooled(output : Tensor) ~ Float[] {
+			shape := output->GetShape();
+			rows := 0;
+			size := 0;
+			if(shape->Size() = 3) {
+				if(shape[0] = 1 & ((@pooling <> 0 & shape[1] > 0) | (shape[1] > 1 & shape[2] > 1))) {
+					rows := shape[1];
+					size := shape[2];
+				};
+			};
+			if(rows = 0) {
+				row := @model->Row(output);
+				if(row = Nil) {
+					@error := @model->GetError();
+				};
+				return row;
+			};
+
+			got := output->ToString();
+			if(@pooling = 0) {
+				@error := "the graph gives a row for each patch, {$got}: \"pooling\" of objeck_model.json, \"cls\" or \"mean\"";
+				return Nil;
+			};
+			values := output->GetFloats();
+			values := values ?? output->AsFloats();
+			if(values = Nil) {
+				@error := "the graph's output {$got} holds no numbers";
+				return Nil;
+			};
+			if(values->Size() <> rows * size) {
+				@error := "the graph's output {$got} does not hold what its shape says";
+				return Nil;
+			};
+			pooled := Float->New[size];
+			taken := @pooling = 1 ? 1 : rows;
+			for(i := 0; i < taken; i += 1;) {
+				for(j := 0; j < size; j += 1;) {
+					pooled[j] += values[i * size + j];
+				};
+			};
+			each(j : pooled) {
+				pooled[j] := pooled[j] / taken->ToFloat();
+			};
+			return pooled;
+		}
+
+		#~
+		How alike two embeddings are: the cosine of the angle between them.
+		@param a an embedding
+		@param b another of the same model
+		@return from -1 to 1, higher for more alike; 0 when the two cannot be compared
+		~#
+		function : Similarity(a : Float[], b : Float[]) ~ Float {
+			return Vectors->Cosine(a, b);
+		}
+	}
+
+	# arithmetic on embeddings; not API
+	class : private : Vectors {
+		function : public : Finite(values : Float[]) ~ Bool {
+			each(i : values) {
+				if(<>(values[i] >= -1.0e308 & values[i] <= 1.0e308)) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# scales to length 1; all zeros stay
+		function : public : Normalize(values : Float[]) ~ Nil {
+			sum := 0.0;
+			each(i : values) {
+				sum += values[i] * values[i];
+			};
+			length := sum->Sqrt();
+			if(length > 0.000001) {
+				each(i : values) {
+					values[i] := values[i] / length;
+				};
+			};
+		}
+
+		function : public : Cosine(a : Float[], b : Float[]) ~ Float {
+			if(a = Nil | b = Nil) {
+				return 0.0;
+			};
+			if(a->Size() <> b->Size()) {
+				return 0.0;
+			};
+			dot := 0.0;
+			left := 0.0;
+			right := 0.0;
+			each(i : a) {
+				dot += a[i] * b[i];
+				left += a[i] * a[i];
+				right += b[i] * b[i];
+			};
+			if(left <= 0.0 | right <= 0.0) {
+				return 0.0;
+			};
+			cosine := dot / (left->Sqrt() * right->Sqrt());
+			# an infinity or what is no number among them
+			if(<>(cosine >= -2.0 & cosine <= 2.0)) {
+				return 0.0;
+			};
+			return cosine;
+		}
+	}
+
+	# A detection model opened: the decoder, the labels and the overlap rule. Shared by
+	# ObjectDetector and FaceDetector; not API
+	class : private : Detecting {
+		@model : VisionModel;
+		@decoder : DetectionDecoder;
+		@labels : String[];
+		@iou : Float;
+		@agnostic : Bool;
+		@open : Bool;
+		@error : String;
+
+		New() {
+		}
+
+		method : public : IsOpen() ~ Bool {
+			return @open;
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : public : GetLabels() ~ String[] {
+			return @labels;
+		}
+
+		method : public : Close() ~ Nil {
+			if(@model <> Nil) {
+				@model->Close();
+			};
+			@open := false;
+		}
+
+		# 'face' is the label of a face detector's boxes, or Nil for an object detector
+		method : public : Open(folder : String, config : Map<String, String>, decoder : DetectionDecoder, face : String) ~ Nil {
+			@model := VisionModel->New();
+			task := face = Nil ? "object-detection" : "face-detection";
+			keys := face = Nil ? ["labels", "decoder", "iou", "class_agnostic"] : ["decoder", "iou"];
+			if(<>@model->Read(folder, config, task, keys)) {
+				@error := @model->GetError();
+				return;
+			};
+			description := @model->GetDescription();
+
+			names := Vector->New()<String>;
+			if(face = Nil) {
+				if(<>@model->Labels(names)) {
+					@error := @model->GetError();
+					return;
+				};
+				if(names->Size() > 0) {
+					@labels := String->New[names->Size()];
+					each(i : @labels) {
+						@labels[i] := names->Get(i);
+					};
+				};
+			}
+			else {
+				@labels := [face];
+			};
+
+			# the decoder: the caller's, else the one the description names
+			@decoder := decoder;
+			kind := ImageSettings->Text(description, "decoder");
+			if(kind = Nil & ImageSettings->Member(description, "decoder") <> Nil) {
+				name := @model->GetDescriptionName();
+				@error := "{$name}: \"decoder\" is not a name";
+				return;
+			};
+			if(@decoder = Nil) {
+				if(kind = Nil) {
+					known := face = Nil ? "yolo-v8" : "scrfd";
+					@error := "nothing says how the graph's outputs are read: \"decoder\" of objeck_model.json (\"{$known}\"), or a DetectionDecoder of the program's own";
+					return;
+				};
+				if(face = Nil & kind->Equals("yolo-v8")) {
+					@decoder := YoloV8Decoder->New(names->Size());
+				}
+				else if(face <> Nil & kind->Equals("scrfd")) {
+					@decoder := ScrfdDecoder->New();
+				}
+				else {
+					@error := "the decoder '{$kind}' is not one {$task} has (yolo-v8 for objects, scrfd for faces): give a DetectionDecoder of the program's own";
+					return;
+				};
+			};
+
+			# overlapping boxes: YOLO's usual rule, SCRFD's, or the description's
+			@iou := 0.45;
+			if(face <> Nil) {
+				@iou := 0.4;
+			};
+			if(ImageSettings->Member(description, "iou") <> Nil) {
+				@iou := ImageSettings->Number(description, "iou");
+				if(<>(@iou >= 0.0 & @iou <= 1.0)) {
+					name := @model->GetDescriptionName();
+					@error := "{$name}: \"iou\" is not a number from 0 to 1";
+					return;
+				};
+			};
+			if(ImageSettings->BadSwitch(description, "class_agnostic")) {
+				name := @model->GetDescriptionName();
+				@error := "{$name}: \"class_agnostic\" is not true or false";
+				return;
+			};
+			@agnostic := ImageSettings->Flag(description, "class_agnostic", false);
+
+			if(<>@model->Open(config, true)) {
+				@error := @model->GetError();
+				return;
+			};
+			@open := true;
+		}
+
+		method : public : Detect(image : Byte[], threshold : Float) ~ ObjectBox[] {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			if(<>(threshold >= 0.0 & threshold <= 1.0)) {
+				@error := "the threshold must be from 0 to 1, not {$threshold}";
+				return Nil;
+			};
+
+			input := ImageInput->New[1];
+			outputs := @model->Run(image, Nil, input);
+			if(outputs = Nil) {
+				@error := @model->GetError();
+				return Nil;
+			};
+			found := @decoder->Decode(outputs, input[0]->GetWidth(), input[0]->GetHeight(), threshold);
+			if(found = Nil) {
+				@error := @decoder->GetError();
+				@error := @error ?? "the decoder gave nothing";
+				return Nil;
+			};
+
+			# onto the image. Which boxes overlap is settled as the model gave them, as the
+			# reference decoders do, and only then are they held to the picture: cut first, two
+			# that reach past one edge can look like one
+			mapped := Vector->New()<ObjectBox>;
+			each(i : found) {
+				box := found[i];
+				if(box <> Nil) {
+					left := input[0]->ToImageX(box->GetX());
+					top := input[0]->ToImageY(box->GetY());
+					right := input[0]->ToImageX(box->GetX() + box->GetWidth());
+					bottom := input[0]->ToImageY(box->GetY() + box->GetHeight());
+					if(right > left & bottom > top) {
+						marks := box->GetLandmarks();
+						if(marks <> Nil) {
+							moved := Float->New[marks->Size()];
+							for(k := 0; k + 1 < marks->Size(); k += 2;) {
+								moved[k] := input[0]->ToImageX(marks[k]);
+								moved[k + 1] := input[0]->ToImageY(marks[k + 1]);
+							};
+							marks := moved;
+						};
+						mapped->AddBack(ObjectBox->New(box->GetClassId(), box->GetScore(), left, top, right - left,
+							bottom - top, marks));
+					};
+				};
+			};
+
+			wide := input[0]->GetImageWidth()->ToFloat();
+			high := input[0]->GetImageHeight()->ToFloat();
+			kept := Vector->New()<ObjectBox>;
+			suppressed := Suppress(mapped);
+			each(i : suppressed) {
+				box := suppressed[i];
+				left := Clip(box->GetX(), wide);
+				top := Clip(box->GetY(), high);
+				right := Clip(box->GetX() + box->GetWidth(), wide);
+				bottom := Clip(box->GetY() + box->GetHeight(), high);
+				if(right > left & bottom > top) {
+					class_id := box->GetClassId();
+					held := ObjectBox->New(class_id, box->GetScore(), left, top, right - left, bottom - top,
+						box->GetLandmarks());
+					kept->AddBack(held->Name(Label(class_id)));
+				};
+			};
+
+			result := ObjectBox->New[kept->Size()];
+			each(k : result) {
+				result[k] := kept->Get(k);
+			};
+			return result;
+		}
+
+		function : private : Clip(value : Float, most : Float) ~ Float {
+			if(value < 0.0) {
+				return 0.0;
+			};
+			return value > most ? most : value;
+		}
+
+		method : private : Label(class_id : Int) ~ String {
+			if(@labels <> Nil) {
+				if(class_id >= 0 & class_id < @labels->Size()) {
+					return @labels[class_id];
+				};
+			};
+			return "LABEL_{$class_id}";
+		}
+
+		# non-maximum suppression: best first, each box dropping the later ones of its class
+		# that overlap it more than the rule allows
+		method : private : Suppress(boxes : Vector<ObjectBox>) ~ ObjectBox[] {
+			count := boxes->Size();
+			order := Int->New[count];
+			scores := Float->New[count];
+			each(i : order) {
+				order[i] := i;
+				scores[i] := boxes->Get(i)->GetScore();
+			};
+			Sort(order, scores, Int->New[count], 0, count);
+
+			dropped := Bool->New[count];
+			kept := Vector->New()<ObjectBox>;
+			each(i : order) {
+				if(<>dropped[i]) {
+					box := boxes->Get(order[i]);
+					kept->AddBack(box);
+					for(j := i + 1; j < count; j += 1;) {
+						if(<>dropped[j]) {
+							later := boxes->Get(order[j]);
+							if(@agnostic | later->GetClassId() = box->GetClassId()) {
+								if(Overlap(box, later) > @iou) {
+									dropped[j] := true;
+								};
+							};
+						};
+					};
+				};
+			};
+
+			result := ObjectBox->New[kept->Size()];
+			each(k : result) {
+				result[k] := kept->Get(k);
+			};
+			return result;
+		}
+
+		# intersection over union
+		function : private : Overlap(a : ObjectBox, b : ObjectBox) ~ Float {
+			left := a->GetX() > b->GetX() ? a->GetX() : b->GetX();
+			top := a->GetY() > b->GetY() ? a->GetY() : b->GetY();
+			a_right := a->GetX() + a->GetWidth();
+			b_right := b->GetX() + b->GetWidth();
+			a_bottom := a->GetY() + a->GetHeight();
+			b_bottom := b->GetY() + b->GetHeight();
+			right := a_right < b_right ? a_right : b_right;
+			bottom := a_bottom < b_bottom ? a_bottom : b_bottom;
+			width := right - left;
+			height := bottom - top;
+			if(width <= 0.0 | height <= 0.0) {
+				return 0.0;
+			};
+			shared := width * height;
+			union := a->GetWidth() * a->GetHeight() + b->GetWidth() * b->GetHeight() - shared;
+			if(union <= 0.0) {
+				return 0.0;
+			};
+			return shared / union;
+		}
+
+		# a merge sort of the indexes, higher score first, equal scores in their order
+		function : private : Sort(order : Int[], scores : Float[], spare : Int[], start : Int, end : Int) ~ Nil {
+			if(end - start < 2) {
+				return;
+			};
+			middle := start + (end - start) / 2;
+			Sort(order, scores, spare, start, middle);
+			Sort(order, scores, spare, middle, end);
+			left := start;
+			right := middle;
+			for(i := start; i < end; i += 1;) {
+				take_left := right >= end;
+				if(left < middle & right < end) {
+					take_left := scores[order[left]] >= scores[order[right]];
+				};
+				if(left >= middle) {
+					take_left := false;
+				};
+				if(take_left) {
+					spare[i] := order[left];
+					left += 1;
+				}
+				else {
+					spare[i] := order[right];
+					right += 1;
+				};
+			};
+			for(i := start; i < end; i += 1;) {
+				order[i] := spare[i];
+			};
+		}
+	}
+
+	#~
+	Finds objects in a picture, with a model in a folder. It reads the folder as
+	ImageClassifier does, and needs to know in addition how the graph's outputs are read: the
+	description's "decoder" ("yolo-v8", for Ultralytics exports of YOLOv8 and later), or a
+	DetectionDecoder of the program's own. An Ultralytics export needs a description:
+
+```
+{
+  "task": "object-detection",
+  "model": "yolo11n.onnx",
+  "labels": "yolo_labels.txt",
+  "decoder": "yolo-v8",
+  "image": { "size": [640, 640], "resize": "letterbox", "pad": 114,
+             "color": "rgb", "scale": 0.00392156862745098 }
+}
+```
+
+	Of two boxes of one class that overlap by more than "iou" (0.45) of their union, the one
+	with the lower score is dropped; "class_agnostic": true drops them across classes too.
+
+```
+detector := ObjectDetector->New(folder);
+if(<>detector->IsOpen()) {
+  detector->GetError()->ErrorLine();
+  return;
+};
+leaving { detector->Close(); };
+
+boxes := detector->Detect(System.IO.Filesystem.FileReader->ReadBinaryFile("street.jpg"), 0.5);
+if(boxes <> Nil) {
+  each(box in boxes) {
+    box->ToString()->PrintLine();
+  };
+};
+```
+	~#
+	class ObjectDetector {
+		@detector : Detecting;
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it.
+		@param folder the model folder
+		~#
+		New(folder : String) {
+			@detector := Detecting->New();
+			@detector->Open(folder, Nil, Nil, Nil);
+		}
+
+		#~
+		Opens the model of a folder with settings, as ImageClassifier takes them.
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			@detector := Detecting->New();
+			@detector->Open(folder, config, Nil, Nil);
+		}
+
+		#~
+		Opens the model of a folder whose outputs a decoder of the program's own reads.
+		@param folder the model folder
+		@param decoder reads the graph's outputs
+		~#
+		New(folder : String, decoder : DetectionDecoder) {
+			@detector := Detecting->New();
+			@detector->Open(folder, Nil, decoder, Nil);
+		}
+
+		#~
+		Opens the model of a folder with settings and a decoder of the program's own.
+		@param folder the model folder
+		@param config the settings
+		@param decoder reads the graph's outputs
+		~#
+		New(folder : String, config : Map<String, String>, decoder : DetectionDecoder) {
+			@detector := Detecting->New();
+			@detector->Open(folder, config, decoder, Nil);
+		}
+
+		#~
+		@return true when the model opened
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @detector->IsOpen();
+		}
+
+		#~
+		@return why the model did not open, or why the last call returned Nil; else Nil
+		~#
+		method : public : GetError() ~ String {
+			return @detector->GetError();
+		}
+
+		#~
+		@return the labels, a box's class id being an index into them; Nil when the folder names
+		none, and the boxes are LABEL_0, LABEL_1, ...
+		~#
+		method : public : GetLabels() ~ String[] {
+			return @detector->GetLabels();
+		}
+
+		#~
+		Closes the model.
+		~#
+		method : public : Close() ~ Nil {
+			@detector->Close();
+		}
+
+		#~
+		The objects in an image.
+		@param image the bytes of an image file
+		@param threshold the least score of a box, from 0 to 1
+		@return the boxes, best first, in the image's pixels and within its edges; empty when
+		nothing is found; Nil on failure (see GetError)
+		~#
+		method : public : Detect(image : Byte[], threshold : Float) ~ ObjectBox[] {
+			return @detector->Detect(image, threshold);
+		}
+	}
+
+	#~
+	Finds faces in a picture and their five landmarks, with a model in a folder. InsightFace's
+	SCRFD detectors (det_10g.onnx of buffalo_l, for one) ship no configuration, so the folder
+	needs a description, below.
+
+	Of two boxes that overlap by more than "iou" (0.4) of their union, the one with the lower
+	score is dropped. InsightFace publishes buffalo_l's weights for non-commercial research.
+
+```
+{
+  "task": "face-detection",
+  "model": "det_10g.onnx",
+  "decoder": "scrfd",
+  "image": { "size": [640, 640], "resize": "letterbox", "pad": 114, "color": "rgb",
+             "scale": 1, "mean": [127.5, 127.5, 127.5], "std": [128, 128, 128] }
+}
+```
+	~#
+	class FaceDetector {
+		@detector : Detecting;
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it.
+		@param folder the model folder
+		~#
+		New(folder : String) {
+			@detector := Detecting->New();
+			@detector->Open(folder, Nil, Nil, "face");
+		}
+
+		#~
+		Opens the model of a folder with settings, as ImageClassifier takes them.
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			@detector := Detecting->New();
+			@detector->Open(folder, config, Nil, "face");
+		}
+
+		#~
+		Opens the model of a folder whose outputs a decoder of the program's own reads.
+		@param folder the model folder
+		@param decoder reads the graph's outputs; its boxes carry five landmarks
+		~#
+		New(folder : String, decoder : DetectionDecoder) {
+			@detector := Detecting->New();
+			@detector->Open(folder, Nil, decoder, "face");
+		}
+
+		#~
+		Opens the model of a folder with settings and a decoder of the program's own.
+		@param folder the model folder
+		@param config the settings
+		@param decoder reads the graph's outputs
+		~#
+		New(folder : String, config : Map<String, String>, decoder : DetectionDecoder) {
+			@detector := Detecting->New();
+			@detector->Open(folder, config, decoder, "face");
+		}
+
+		#~
+		@return true when the model opened
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @detector->IsOpen();
+		}
+
+		#~
+		@return why the model did not open, or why the last call returned Nil; else Nil
+		~#
+		method : public : GetError() ~ String {
+			return @detector->GetError();
+		}
+
+		#~
+		Closes the model.
+		~#
+		method : public : Close() ~ Nil {
+			@detector->Close();
+		}
+
+		#~
+		The faces in an image.
+		@param image the bytes of an image file
+		@param threshold the least score of a face, from 0 to 1
+		@return a box for each face, best first, with its landmarks; empty when there is none;
+		Nil on failure (see GetError)
+		~#
+		method : public : Detect(image : Byte[], threshold : Float) ~ ObjectBox[] {
+			return @detector->Detect(image, threshold);
+		}
+	}
+
+	#~
+	A face as a list of numbers that is near another picture's of the same person, with a model
+	in a folder (ArcFace, as w600k_r50.onnx of InsightFace's buffalo_l). The face FaceDetector
+	found is first turned and scaled so that its five landmarks lie where the model was
+	trained to see them. The folder needs a description:
+
+```
+{
+  "task": "face-embedding",
+  "model": "w600k_r50.onnx",
+  "align": "arcface",
+  "image": { "color": "rgb", "scale": 1, "mean": [127.5, 127.5, 127.5],
+             "std": [127.5, 127.5, 127.5] }
+}
+```
+
+	"align" is "arcface", InsightFace's five points for a 112x112 input, or those of another
+	model as ten numbers. "normalize": false keeps the numbers as the model gives them rather
+	than scaled to length 1. Embed takes one face; EmbedAll takes all of a picture's, and
+	reads the image once for them.
+
+```
+faces := FaceDetector->New(detector_folder);
+embedder := FaceEmbedder->New(embedder_folder);
+if(faces->IsOpen() & embedder->IsOpen()) {
+  first := faces->Detect(image_bytes, 0.5);
+  second := faces->Detect(other_bytes, 0.5);
+  if(first <> Nil & second <> Nil) {
+    if(first->Size() > 0 & second->Size() > 0) {
+      a := embedder->Embed(image_bytes, first[0]);
+      b := embedder->Embed(other_bytes, second[0]);
+      if(a <> Nil & b <> Nil) {
+        FaceEmbedder->Similarity(a, b)->PrintLine();   # with ArcFace, above 0.35: one person
+      };
+    };
+  };
+};
+faces->Close();
+embedder->Close();
+```
+	~#
+	class FaceEmbedder {
+		@model : VisionModel;
+		@points : Float[];
+		@width : Int;
+		@height : Int;
+		@output : String;
+		@normalize : Bool;
+		@open : Bool;
+		@error : String;
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it.
+		@param folder the model folder
+		~#
+		New(folder : String) {
+			Open(folder, Nil);
+		}
+
+		#~
+		Opens the model of a folder with settings, as ImageClassifier takes them.
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Open(folder, config);
+		}
+
+		method : private : Open(folder : String, config : Map<String, String>) ~ Nil {
+			@model := VisionModel->New();
+			if(<>@model->Read(folder, config, "face-embedding", ["align", "output", "normalize"])) {
+				@error := @model->GetError();
+				return;
+			};
+			description := @model->GetDescription();
+			name := @model->GetDescriptionName();
+			align := ImageSettings->Member(description, "align");
+			if(align = Nil) {
+				@error := "nothing says where the model sees a face's landmarks: \"align\" of objeck_model.json, \"arcface\" or ten numbers";
+				return;
+			};
+			arcface := false;
+			word := ImageSettings->Text(description, "align");
+			if(word <> Nil) {
+				arcface := word->Equals("arcface");
+			};
+			if(arcface) {
+				@points := [38.2946, 51.6963, 73.5318, 51.5014, 56.0252, 71.7366, 41.5493, 92.3655,
+					70.7299, 92.2041];
+			}
+			else {
+				@points := ImageSettings->Numbers(description, "align", 10);
+				if(@points = Nil) {
+					@error := "{$name}: \"align\" is not \"arcface\" or ten numbers";
+					return;
+				};
+			};
+			spread := false;
+			for(i := 2; i + 1 < @points->Size(); i += 2;) {
+				spread := spread | (@points[i] - @points[0])->Abs() > 0.001 | (@points[i + 1] - @points[1])->Abs() > 0.001;
+			};
+			if(<>spread) {
+				@error := "{$name}: \"align\"'s ten numbers are one point, which aligns nothing";
+				return;
+			};
+			if(ImageSettings->BadSwitch(description, "normalize")) {
+				@error := "{$name}: \"normalize\" is not true or false";
+				return;
+			};
+			@normalize := ImageSettings->Flag(description, "normalize", true);
+
+			if(<>@model->Open(config, false)) {
+				@error := @model->GetError();
+				return;
+			};
+			@width := @model->GetInputWidth();
+			@height := @model->GetInputHeight();
+			if(arcface & (@width <> 112 | @height <> 112)) {
+				@error := "\"arcface\" is the points of a 112x112 input, and the model takes {$@width}x{$@height}: give its ten numbers as \"align\"";
+				@model->Close();
+				return;
+			};
+			@output := @model->PickOutput(["embedding", "embeddings"]);
+			if(@output = Nil) {
+				@error := @model->GetError();
+				@model->Close();
+				return;
+			};
+			@open := true;
+		}
+
+		#~
+		@return true when the model opened
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @open;
+		}
+
+		#~
+		@return why the model did not open, or why the last call returned Nil; else Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Closes the model.
+		~#
+		method : public : Close() ~ Nil {
+			if(@model <> Nil) {
+				@model->Close();
+			};
+			@open := false;
+		}
+
+		#~
+		The embedding of one face of an image.
+		@param image the bytes of the image file the face was found in
+		@param face the face, with its five landmarks, as FaceDetector gives it
+		@return the numbers; Nil on failure (see GetError)
+		~#
+		method : public : Embed(image : Byte[], face : ObjectBox) ~ Float[] {
+			@error := Nil;
+			rows := Rows(image, [face]);
+			if(rows = Nil) {
+				return Nil;
+			};
+			return rows->Get(0)->Get();
+		}
+
+		#~
+		The embeddings of several faces of one image. The image is read once for all of them,
+		so this is faster than a call of Embed for each.
+		@param image the bytes of the image file the faces were found in
+		@param faces the faces, with their five landmarks, as FaceDetector gives them
+		@return the numbers of each face, in the faces' order; empty for no faces; Nil on
+		failure (see GetError)
+		~#
+		method : public : EmbedAll(image : Byte[], faces : ObjectBox[]) ~ Vector<FloatArrayRef> {
+			@error := Nil;
+			if(faces = Nil) {
+				@error := "no faces";
+				return Nil;
+			};
+			return Rows(image, faces);
+		}
+
+		method : private : Rows(image : Byte[], faces : ObjectBox[]) ~ Vector<FloatArrayRef> {
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			rows := Vector->New()<FloatArrayRef>;
+			if(faces->Size() = 0) {
+				return rows;
+			};
+			# where the model sees the landmarks, then where each face has them
+			alignment := Float->New[10 * (faces->Size() + 1)];
+			for(i := 0; i < 10; i += 1;) {
+				alignment[i] := @points[i];
+			};
+			each(f : faces) {
+				face := faces[f];
+				if(face = Nil) {
+					@error := "no face";
+					return Nil;
+				};
+				marks := face->GetLandmarks();
+				if(marks = Nil) {
+					@error := "the face has no landmarks";
+					return Nil;
+				};
+				if(marks->Size() <> 10) {
+					@error := "the face has no five landmarks";
+					return Nil;
+				};
+				for(i := 0; i < 10; i += 1;) {
+					alignment[10 * (f + 1) + i] := marks[i];
+				};
+			};
+
+			outputs := @model->RunFaces(image, alignment, [@output]);
+			if(outputs = Nil) {
+				@error := @model->GetError();
+				return Nil;
+			};
+			output := outputs->Get(0);
+			shape := output->GetShape();
+			numbers := output->GetFloats();
+			numbers := numbers ?? output->AsFloats();
+			held := numbers <> Nil & shape->Size() > 0;
+			if(held) {
+				# one row for each face, as Row asks of one image
+				wide := 0;
+				for(i := 1; i < shape->Size(); i += 1;) {
+					if(shape[i] > 1) {
+						wide += 1;
+					};
+				};
+				held := shape[0] = faces->Size() & wide <= 1 & numbers->Size() > 0 & numbers->Size() % faces->Size() = 0;
+			};
+			if(<>held) {
+				got := output->ToString();
+				@error := "the graph gives {$got}, not one row of numbers for each face";
+				return Nil;
+			};
+			length := numbers->Size() / faces->Size();
+			each(f : faces) {
+				row := Float->New[length];
+				for(i := 0; i < length; i += 1;) {
+					row[i] := numbers[f * length + i];
+				};
+				if(<>Vectors->Finite(row)) {
+					@error := "the model gave numbers that are not finite";
+					return Nil;
+				};
+				if(@normalize) {
+					Vectors->Normalize(row);
+				};
+				rows->AddBack(FloatArrayRef->New(row));
+			};
+			return rows;
+		}
+
+		#~
+		How alike two faces' embeddings are: the cosine of the angle between them.
+		@param a an embedding
+		@param b another of the same model
+		@return from -1 to 1, higher for more alike; 0 when the two cannot be compared
+		~#
+		function : Similarity(a : Float[], b : Float[]) ~ Float {
+			return Vectors->Cosine(a, b);
+		}
+	}
+}

@@ -1,0 +1,32 @@
+{
+ "task": "image-classification",
+ "model": "means.onnx",
+ "labels": [
+  "red",
+  "green",
+  "blue",
+  "first",
+  "last"
+ ],
+ "activation": "none",
+ "image": {
+  "color": "bgr",
+  "scale": 0.5,
+  "size": [
+   4,
+   4
+  ],
+  "resize": "stretch",
+  "filter": "nearest",
+  "mean": [
+   1,
+   2,
+   3
+  ],
+  "std": [
+   2,
+   4,
+   8
+  ]
+ }
+}

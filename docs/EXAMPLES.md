@@ -342,24 +342,34 @@ text->PrintLine();
 
 ### Face Detection (ONNX + OpenCV)
 ```ruby
-use API.OpenCV, API.Onnx, System.IO.Filesystem;
+use API.OpenCV, API.LocalModels, Collection, System.IO.Filesystem;
 
-# The OpenCV bundle has no cascade classifier: detect faces with the ONNX
-# FaceSession (compile with -lib models,opencv,cipher,json,onnx, or -lib @vision) and draw the boxes with OpenCV
-bytes   := FileReader->ReadBinaryFile("group.jpg");
-session := FaceSession->New("det_10g.onnx");
-faces   := session->Detect(bytes, 0.5);
-count   := faces->GetSize();
-"Faces: {$count}"->PrintLine();
-
-image := Image->Load(bytes);
-green := Scalar->New(0.0, 255.0, 0.0);
-detections := faces->GetDetections();
-each(face in detections) {
-    image := image->DrawRectangle(face->GetBounds(), green, 2);
+# The OpenCV bundle has no cascade classifier: detect faces with an ONNX model (compile with
+# -lib @local_models) and draw the boxes with OpenCV. det.json says what the model takes:
+# docs/libraries/face_recognition.md
+config := Map->New()<String, String>;
+config->Insert("description", "det.json");
+detector := FaceDetector->New("buffalo_l", config);
+if(<>detector->IsOpen()) {
+    detector->GetError()->ErrorLine();
+    return;
 };
-image->Save("faces.jpg");
-session->Close();
+
+bytes := FileReader->ReadBinaryFile("group.jpg");
+faces := detector->Detect(bytes, 0.5);
+if(faces <> Nil) {
+    "Faces: {$(faces->Size())}"->PrintLine();
+
+    image := Image->Load("group.jpg");
+    green := Scalar->New(0.0, 255.0, 0.0);
+    each(face in faces) {
+        area := Rect->New(face->GetX()->As(Int), face->GetY()->As(Int),
+            face->GetWidth()->As(Int), face->GetHeight()->As(Int));
+        image := image->DrawRectangle(area, green, 2);
+    };
+    image->Save("faces.jpg");
+};
+detector->Close();
 ```
 
 ### OpenCV Image Processing

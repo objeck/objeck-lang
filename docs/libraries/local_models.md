@@ -1,14 +1,14 @@
 # Local models and model management
 
-**In plain words:** run trained models on your own computer, chat with them or have them continue a text, turn text into the tokens and chat prompts they expect, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
+**In plain words:** run trained models on your own computer, chat with them or have them continue a text, name what is in a picture and find objects and faces in it, turn text into the tokens and chat prompts they expect, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
 
-Four things live here. `TextGenerator` runs a text model from its folder. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. A model folder's own tokenizer and chat template are run as the model was trained with them. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
+Five things live here. `TextGenerator` runs a text model from its folder. The vision classes classify pictures and find objects and faces. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. A model folder's own tokenizer and chat template are run as the model was trained with them. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
 
 | | |
 |---|---|
 | `use` | `API.LocalModels` |
 | Compile with | `-lib @local_models` |
-| Needs | network access to fetch a model the first time; ONNX Runtime to run one (not for tokenizers or chat templates) |
+| Needs | network access to fetch a model the first time; ONNX Runtime to run one (not for tokenizers or chat templates); OpenCV for pictures |
 
 `@local_models` names `local_models` and everything it links: `gen_collect`, `models`, `onnx`, `opencv`, `cipher`, `json`, `net`, `nlp` and `ai_hub`.
 
@@ -155,6 +155,246 @@ if(classifier->IsOpen()) {
 `BertEmbedder` gives one vector per text. The [AI guide](../AI.md#bert-tokens-and-sentence-embeddings) covers both.
 
 Both classes were in the library `nlp_onnx`, under `System.NLP.Onnx`, before 2026.12.1. In such a program change `use System.NLP.Onnx;` to `use API.LocalModels;` and compile with `-lib @local_models`.
+
+## Pictures: classification, detection and faces
+
+Each class opens a model folder, reads from it what the model takes and takes the bytes of an image file (JPEG, PNG and the others OpenCV reads).
+
+| Class | Gives | Models it was checked with |
+|---|---|---|
+| `ImageClassifier` | the likeliest labels of a picture | ResNet-34 (ONNX Model Zoo), ResNet-50, DeiT-tiny, MobileViT-small |
+| `ImageEmbedder` | a picture as numbers, near those of pictures like it | DINOv2-small |
+| `ObjectDetector` | boxes around objects, with labels and scores | YOLO11n (Ultralytics export) |
+| `FaceDetector` | boxes around faces, with five landmarks | SCRFD `det_10g` (InsightFace `buffalo_l`) |
+| `FaceEmbedder` | a face as numbers, near those of the same person | ArcFace `w600k_r50` (InsightFace `buffalo_l`) |
+
+```ruby
+use API.LocalModels, System.IO.Filesystem;
+
+bytes := FileReader->ReadBinaryFile("street.jpg");
+
+classifier := ImageClassifier->New("models/resnet-50");
+if(classifier->IsOpen()) {
+  each(hit in classifier->Classify(bytes, 5)) {
+    hit->ToString()->PrintLine();       # label and score
+  };
+}
+else {
+  classifier->GetError()->ErrorLine();
+};
+classifier->Close();
+
+detector := ObjectDetector->New("models/yolo11n");
+if(detector->IsOpen()) {
+  boxes := detector->Detect(bytes, 0.5);
+  if(boxes <> Nil) {                    # Nil on failure, empty when nothing is found
+    each(box in boxes) {
+      box->ToString()->PrintLine();     # label, score and [x, y, width, height]
+    };
+  };
+};
+detector->Close();
+```
+
+Two faces of one person or two:
+
+```ruby
+faces := FaceDetector->New("models/buffalo_l", det);    # det and rec name the descriptions, below
+embedder := FaceEmbedder->New("models/buffalo_l", rec);
+if(faces->IsOpen() & embedder->IsOpen()) {
+  first := faces->Detect(a, 0.5);
+  second := faces->Detect(b, 0.5);
+  if(first <> Nil & second <> Nil) {
+    if(first->Size() > 0 & second->Size() > 0) {
+      x := embedder->Embed(a, first[0]);
+      y := embedder->Embed(b, second[0]);
+      if(x <> Nil & y <> Nil) {
+        FaceEmbedder->Similarity(x, y)->PrintLine();    # with ArcFace, above 0.35: one person
+      };
+    };
+  };
+};
+faces->Close();
+embedder->Close();
+```
+
+`det` is a `Map<String, String>` with `det->Insert("description", "det.json")`, and `rec` likewise: one folder that holds two models names its two descriptions that way.
+
+For several faces of one picture, `EmbedAll` takes the faces `Detect` gave and reads the image once. It returns a `Vector<FloatArrayRef>`, a row for each face in the faces' order:
+
+```ruby
+found := faces->Detect(a, 0.5);
+rows := embedder->EmbedAll(a, found);
+if(rows <> Nil) {
+  each(i : rows) {
+    numbers := rows->Get(i)->Get();    # the face found[i]
+  };
+};
+```
+
+### What is read from the folder
+
+| What | From |
+|---|---|
+| the graph | the `model` setting, else the description's `model`, else `model.onnx`, else `onnx/model.onnx` |
+| how an image becomes the input | `preprocessor_config.json`; the description's `image` overrides it, field by field |
+| the labels | the description's `labels`, else `config.json`'s `id2label`, else `LABEL_0`, `LABEL_1`, ... |
+| how a classifier's numbers become scores | the description's `activation`, else softmax, or a sigmoid where `config.json`'s `problem_type` says multi-label or the model gives one score |
+
+A folder a Hugging Face export wrote (`config.json`, `preprocessor_config.json`, `onnx/model.onnx`) needs nothing more for classification. Its resizing is done with Pillow's filters, so the model gets the pixels it would get from `transformers`' Pillow image processors with Pillow 13 (earlier Pillow releases differ by at most one level, on some tall pictures). The processors read are ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2 and MobileViT; for another, describe the input. A description that says how to `resize` stands in for a processor that is not read (another type, `do_pad`, a `longest_edge`), never for one with a value that is wrong. `image_mean` and `image_std` are each three numbers, or one for all three channels.
+
+Any other setting passed with `model` and `description` is a session option, such as `ep` for the execution provider (`cpu`, `dml`, `cuda`, ...). With none, a model that does not open on the default provider is opened on the CPU.
+
+### A model description
+
+A model that ships no configuration needs one: `objeck_model.json` in the folder, or a file the `description` setting names, relative to the folder. **A fact that nothing gives is an error that names it**, never a default borrowed from another model. Unknown settings are refused, so a misspelt one is not ignored.
+
+```json
+{
+  "task": "object-detection",
+  "model": "yolo11n.onnx",
+  "labels": "labels.txt",
+  "decoder": "yolo-v8",
+  "image": { "size": [640, 640], "resize": "letterbox", "pad": 114,
+             "color": "rgb", "scale": 0.00392156862745098 }
+}
+```
+
+| Setting | For | Meaning |
+|---|---|---|
+| `task` | all | `image-classification`, `image-embedding`, `object-detection`, `face-detection` or `face-embedding`; a class refuses another task's file |
+| `model` | all | the graph, a file of the folder |
+| `labels` | classifier, object detector | a list of names, or a file with one on each line |
+| `activation` | classifier | `softmax`, `sigmoid` or `none` |
+| `output` | classifier, embedders | the graph's output to read |
+| `pooling` | image embedder | for an output with a row per patch: `cls` or `mean`; a graph with several outputs then needs `output` |
+| `normalize` | embedders | `false` keeps the numbers as the model gives them |
+| `decoder` | detectors | `yolo-v8` or `scrfd` |
+| `iou` | detectors | the overlap above which the weaker of two boxes is dropped (0.45; faces 0.4) |
+| `class_agnostic` | object detector | `true` drops overlapping boxes across classes too |
+| `align` | face embedder | `arcface`, or the ten numbers of where the model expects the five landmarks |
+| `image` | all | how an image becomes the input, below |
+
+A switch (`normalize`, `class_agnostic`, and the `do_...` ones of `preprocessor_config.json`) is `true` or `false`: written any other way, as `"false"` or 0, it is an error and not its default. `null` is an error too in `objeck_model.json`; in `preprocessor_config.json` it means the processor's default, as it does to `transformers`.
+
+The `yolo-v8` decoder reads `[1, 4 + classes, candidates]` or the two turned round. The labels say which way; without them it is the way whose class scores are all from 0 to 1, and a head that reads both ways is refused: name its `labels`. The labels may name only the first of the model's classes, the rest being `LABEL_` and their numbers. The boxes of an end-to-end or NMS export, `[1, boxes, 6]`, are refused: export the model without NMS. The class scores are probabilities, as an Ultralytics export gives them; a graph that gives logits is refused, and is read with a `DetectionDecoder` of your own or exported again with its sigmoid. The `scrfd` decoder needs an input whose width and height are multiples of 32.
+
+| `image` setting | Meaning |
+|---|---|
+| `size` | `[width, height]`; without it, the graph's own. With `shortest-edge` or `none` the input is the `crop`, and a `size` that is not the `crop` is refused |
+| `resize` | `stretch`, `letterbox` (keep the shape, fill the rest), `shortest-edge` (with `shortest_edge`) or `none`, where the picture is taken at its own size (a graph of one size refuses another). With `shortest-edge` and a graph that fixes a side, a picture whose side comes out another size is refused; a graph that fixes both opens only when `shortest_edge` is the lesser of the two |
+| `crop` | `[width, height]` cut from the middle |
+| `pad` | the gray a letterbox is filled with, required for one |
+| `filter` | `opencv-linear` (the default), or Pillow's `nearest`, `bilinear`, `bicubic`, `box`, `hamming`, `lanczos` |
+| `color` | `rgb` or `bgr`, required |
+| `scale`, `mean`, `std` | the input is (pixel * `scale` - `mean`) / `std`; `scale` is required |
+| `layout` | `nchw` or `nhwc`, where the graph's shape does not say |
+
+A picture is read as 8 bits a channel. A PNG of 16 bits is converted as Pillow's `convert("RGB")` converts it, which is what a `transformers` pipeline feeds a model: a gray one is clipped at 255, one with color or alpha keeps the high byte. Any other file deeper than 8 bits (a 16-bit TIFF or PGM, say) is refused; save it as 8 bits, scaled the way your data means.
+
+The descriptions for the InsightFace models:
+
+```json
+{ "task": "face-detection", "model": "det_10g.onnx", "decoder": "scrfd",
+  "image": { "size": [640, 640], "resize": "letterbox", "pad": 114, "color": "rgb",
+             "scale": 1, "mean": [127.5, 127.5, 127.5], "std": [128, 128, 128] } }
+```
+
+```json
+{ "task": "face-embedding", "model": "w600k_r50.onnx", "align": "arcface",
+  "image": { "color": "rgb", "scale": 1, "mean": [127.5, 127.5, 127.5],
+             "std": [127.5, 127.5, 127.5] } }
+```
+
+InsightFace publishes these weights for non-commercial research.
+
+### A decoder of your own
+
+For a detector whose outputs are neither YOLOv8's nor SCRFD's, implement `DetectionDecoder` and pass it to `ObjectDetector->New(folder, decoder)`. `Decode` gets the graph's outputs and returns boxes in the pixels of the model's input; the detector maps them onto the picture, drops overlapping ones and names them.
+
+```ruby
+use API.LocalModels, API.Models, Collection;
+
+# outputs [1, n, 6]: left, top, right, bottom, score, class
+class BoxDecoder implements DetectionDecoder {
+  New() {}
+
+  method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int,
+      threshold : Float) ~ ObjectBox[] {
+    values := outputs->Get(0)->GetFloats();
+    found := Vector->New()<ObjectBox>;
+    for(i := 0; i + 6 <= values->Size(); i += 6;) {
+      score := values[i + 4];
+      if(score >= threshold) {
+        found->AddBack(ObjectBox->New(values[i + 5]->As(Int), score, values[i], values[i + 1],
+          values[i + 2] - values[i], values[i + 3] - values[i + 1]));
+      };
+    };
+
+    boxes := ObjectBox->New[found->Size()];
+    each(i : boxes) {
+      boxes[i] := found->Get(i);
+    };
+    return boxes;
+  }
+
+  method : public : GetError() ~ String {
+    return Nil;
+  }
+}
+```
+
+A graph of your own that is not a detector can be fed with `ImagePreprocessor`, which makes the input tensor from an image's bytes, and run with `API.Onnx.Session`.
+
+### With `Query.Structured`
+
+`ModelDetector`, of the library `query_vision_local`, is a `Query.Structured.Vision.Detector` over an `ObjectDetector`, so the [image tables](../guides/query.md) can be filled by any detector in a model folder. Compile with `-lib @local_models,misc,regex,csv,xml,query,query_vision,query_vision_local`:
+
+```ruby
+use Query.Structured, Query.Structured.Vision;
+
+detector := ModelDetector->New("models/yolo11n", 0.5);
+if(<>detector->IsOpen()) {
+  detector->GetError()->ErrorLine();
+  return;
+};
+source := VisionSource->New("camera_dumps", detector);
+catalog := Catalog->New();
+catalog->Load(source);
+catalog->Query("select label, count(*) as n from detections group by label")->ToCsv()->PrintLine();
+detector->Close();
+```
+
+For settings or a decoder of your own, open the `ObjectDetector` yourself and pass it: `ModelDetector->New(ObjectDetector->New(folder, config), 0.5)`. Boxes are rounded to whole pixels, and one narrower than a pixel is one pixel. The table's `width` and `height` are the picture's as shown, its EXIF orientation applied, which is what the boxes are in. `YoloDetector`, of `query_vision`, is built on the deprecated `YoloSession`.
+
+### Moving from the `API.Onnx` classes
+
+`ResNetSession`, `YoloSession` and `FaceSession`, with their result classes, are deprecated. They still work in 2026.12.1 and are removed in the release after.
+
+| Before | Now |
+|---|---|
+| `ResNetSession->Inference(bytes, 224, 224, labels)` | `ImageClassifier->Classify(bytes)` |
+| `YoloSession->Inference(bytes, 640, 640, 0.5, labels)` | `ObjectDetector->Detect(bytes, 0.5)` |
+| `FaceSession->Detect(bytes, 0.5)` | `FaceDetector->Detect(bytes, 0.5)` |
+| `FaceSession->Recognize(bytes, 0.5)` | `FaceDetector->Detect`, then `FaceEmbedder->EmbedAll(bytes, faces)` |
+| `FaceSession->Compare(a, b)` | `FaceEmbedder->Similarity(a, b)` |
+
+Boxes are now `Float` pixels held to the picture, not whole pixels that can reach past it.
+
+`YoloSession` takes each class's score for a probability, as a standard Ultralytics export gives it, and applies nothing to it. A model that gives logits needs `ObjectDetector` with a `DetectionDecoder` of your own, or an export with its sigmoid: the built-in `yolo-v8` decoder refuses numbers outside 0 to 1. Neither reads the boxes of an end-to-end or NMS export, `[1, boxes, 6]`: both refuse them.
+
+`ObjectDetector` can give other boxes than `YoloSession` for the same picture and model:
+
+- It suppresses overlapping boxes of one class at a time, as Ultralytics does, where `YoloSession` suppresses across classes (`class_agnostic` in the description does the same).
+- It suppresses before a box is cut to the picture, where `YoloSession` cuts and rounds first, so two boxes that lie mostly outside the picture can both be kept.
+- Its letterbox rounds a resized side as Python does and pads by whole pixels, and boxes are mapped back by the size actually made, as Ultralytics does. `YoloSession` can differ by a pixel of the model's input.
+
+Four differences for faces:
+
+- `FaceSession` maps a face back from the letterbox half an input pixel off where the padding is odd. `FaceDetector` uses the pixel the picture was pasted at, so boxes, landmarks and, through them, embeddings differ a little (cosine 0.987 or more against the old ones in the sample pictures).
+- The number of faces can differ where two overlap by about the threshold: `FaceSession` measures the overlap on boxes cut to whole pixels, `FaceDetector` on the boxes as they are. Of two 10 by 10 faces 4.8 pixels apart, at 10.1 and 14.9, the first sees an overlap of 0.43 and drops the weaker one, the second 0.35 and keeps both.
+- `FaceDetector` rounds a resized side as Python does, a half to the even number: a 1280x721 picture is resized to 640x360, where `FaceSession` makes 640x361. The model sees slightly other pixels, so scores and landmarks can differ a little.
+- `FaceDetector` cuts a box to the picture, as `ObjectDetector` does. `FaceSession` moves a box's left or top edge to 0 and keeps its size, so at the frame's edge its box reaches further: a face from 90 to 120 across a picture of 100 is 10 wide here and 30 there. Landmarks are not moved by either.
 
 ## Tokenizers
 
@@ -375,6 +615,10 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 | `TextGenerator`, `TextOptions` | chat with a text model or have it continue a text |
 | `TextReply`, `TextStream` | what it wrote, at once or a piece at a time |
 | `TextClassifier`, `Prediction` | classify text with a fine-tuned BERT-family model |
+| `ImageClassifier`, `ImageEmbedder` | name what is in a picture; a picture as numbers |
+| `ObjectDetector`, `ObjectBox`, `DetectionDecoder` | find objects in a picture |
+| `FaceDetector`, `FaceEmbedder` | find faces and compare people |
+| `ImagePreprocessor`, `ImageInput` | make an image a graph's input tensor |
 | `BertEmbedder` | turn text into vectors |
 | `TextTokenizer` | a model folder's tokenizer: `Encode`, `Decode` |
 | `ChatTemplate`, `ChatPrompt` | write a conversation in a model's own format |
@@ -384,4 +628,4 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 - [Model downloads (`HubClient`)](ai_hub.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference](https://www.objeck.org/api/latest/)
-- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs), [`query_vision_local.obs`](../../core/compiler/lib_src/query_vision_local.obs)

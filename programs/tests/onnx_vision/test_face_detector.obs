@@ -1,0 +1,97 @@
+#~~
+# Integration check for API.LocalModels' FaceDetector on a real SCRFD model: the folder and
+# its description, the letterbox, the model's nine outputs, the decoding and the overlap
+# rule. The decoding is also tested on a tiny graph by the regression suite; what only this
+# covers is that a real model's outputs are still what the decoder expects.
+#
+#   obc -src test_face_detector.obs -lib @local_models
+#   obr test_face_detector.obe <folder with det_10g.onnx> <description.json> <image> [min_faces]
+#
+# The description is programs/frameworks/opencv_onnx/data/face_detect.json. The picture's faces
+# are upright.
+# Exit: 0 = at least min_faces found, each with its five landmarks where a face has them: in
+# the box (a tenth of it to spare), one eye left of the other and one mouth corner left of the
+# other, the eyes above the nose and the nose above the mouth. 1 = failure.
+~~#
+
+use API.LocalModels, API.OpenCV, Collection, System.IO.Filesystem;
+
+class TestFaceDetector {
+	function : Fail(why : String) ~ Nil {
+		"FAIL: {$why}"->PrintLine();
+		Runtime->Exit(1);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 3) {
+			"usage: test_face_detector <model folder> <description.json> <image> [min_faces]"->PrintLine();
+			Runtime->Exit(1);
+		};
+		min_faces := 1;
+		if(args->Size() > 3) {
+			min_faces := args[3]->ToInt();
+		};
+
+		bytes := FileReader->ReadBinaryFile(args[2]);
+		if(bytes = Nil) {
+			"FAIL: cannot read {$args[2]}"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		config := Map->New()<String, String>;
+		config->Insert("description", args[1]);
+		detector := FaceDetector->New(args[0], config);
+		if(<>detector->IsOpen()) {
+			reason := detector->GetError();
+			"FAIL: {$reason}"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		faces := detector->Detect(bytes, 0.5);
+		if(faces = Nil) {
+			reason := detector->GetError();
+			"FAIL: {$reason}"->PrintLine();
+			Runtime->Exit(1);
+		};
+		detector->Close();
+
+		found := faces->Size();
+		if(found < min_faces) {
+			"FAIL: found {$found} face(s), expected at least {$min_faces}"->PrintLine();
+			Runtime->Exit(1);
+		};
+
+		each(i : faces) {
+			info := faces[i]->ToString();
+			"  [{$i}] {$info}"->PrintLine();
+			marks := faces[i]->GetLandmarks();
+			if(marks = Nil) {
+				Fail("a face with no landmarks");
+			};
+			if(marks->Size() <> 10) {
+				Fail("a face without five landmarks");
+			};
+
+			box := faces[i];
+			spare_x := box->GetWidth() * 0.1;
+			spare_y := box->GetHeight() * 0.1;
+			for(k := 0; k < 10; k += 2;) {
+				x := marks[k];
+				y := marks[k + 1];
+				if(<>(x >= box->GetX() - spare_x & x <= box->GetX() + box->GetWidth() + spare_x &
+						y >= box->GetY() - spare_y & y <= box->GetY() + box->GetHeight() + spare_y)) {
+					Fail("a landmark outside its face");
+				};
+			};
+			# the eyes, the nose, the mouth's corners, as x, y
+			if(<>(marks[0] < marks[2] & marks[6] < marks[8])) {
+				Fail("left is not left of right");
+			};
+			if(<>(marks[1] < marks[5] & marks[3] < marks[5] & marks[5] < marks[7] & marks[5] < marks[9])) {
+				Fail("the eyes are not above the nose, or the nose not above the mouth");
+			};
+		};
+
+		"PASS: found {$found} face(s), expected at least {$min_faces}"->PrintLine();
+	}
+}

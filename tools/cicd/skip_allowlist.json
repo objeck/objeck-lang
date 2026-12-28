@@ -271,6 +271,50 @@
    "reason": "libobjk_onnx is not deployed"
   },
   {
+   "test": "local_models_vision_image",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_opencv or libobjk_onnx is not deployed"
+  },
+  {
+   "test": "local_models_vision_tasks",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_opencv or libobjk_onnx is not deployed"
+  },
+  {
+   "test": "onnx_deprecated_sessions",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_opencv or libobjk_onnx is not deployed"
+  },
+  {
+   "test": "query_vision_local",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_opencv or libobjk_onnx is not deployed"
+  },
+  {
    "test": "odbc_prepared_reuse",
    "class": "skip_allowed",
    "platforms": [

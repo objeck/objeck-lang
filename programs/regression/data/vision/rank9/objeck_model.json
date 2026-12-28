@@ -1,0 +1,19 @@
+{
+ "task": "object-detection",
+ "model": "model.onnx",
+ "labels": [
+  "square",
+  "other"
+ ],
+ "decoder": "yolo-v8",
+ "image": {
+  "color": "rgb",
+  "scale": 0.00392156862745098,
+  "size": [
+   32,
+   32
+  ],
+  "resize": "letterbox",
+  "pad": 114
+ }
+}

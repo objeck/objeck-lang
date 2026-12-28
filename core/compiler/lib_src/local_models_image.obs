@@ -1,0 +1,1212 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# What turns an image file into a model's input: ImagePreprocessor and ImageInput, and
+# the reading of preprocessor_config.json and of a model description's "image" block
+~~#
+
+use Collection;
+use API.OpenCV;
+use Data.JSON;
+
+# The bundle's description is in local_models_store.obs
+bundle API.LocalModels {
+	#~
+	An image as a model takes it: the tensor's numbers and shape, and how a point of it maps
+	back to the image it came from.
+	~#
+	class ImageInput {
+		@data : Float[];
+		@shape : Int[];
+		@width : Int;
+		@height : Int;
+		@image_width : Int;
+		@image_height : Int;
+		# what was done to the picture: the size it was resized to, and where that starts in
+		# the input (what padding added before it, less what a crop cut off)
+		@resized_width : Int;
+		@resized_height : Int;
+		@offset_x : Int;
+		@offset_y : Int;
+
+		#~
+		@hidden
+		~#
+		New(data : Float[], shape : Int[], width : Int, height : Int, image_width : Int, image_height : Int,
+				resized_width : Int, resized_height : Int, offset_x : Int, offset_y : Int) {
+			@data := data;
+			@shape := shape;
+			@width := width;
+			@height := height;
+			@image_width := image_width;
+			@image_height := image_height;
+			@resized_width := resized_width;
+			@resized_height := resized_height;
+			@offset_x := offset_x;
+			@offset_y := offset_y;
+		}
+
+		#~
+		@return the tensor's numbers, row-major
+		~#
+		method : public : GetData() ~ Float[] {
+			return @data;
+		}
+
+		#~
+		@return the tensor's shape: [1, 3, height, width], or [1, height, width, 3]
+		~#
+		method : public : GetShape() ~ Int[] {
+			return @shape;
+		}
+
+		#~
+		@return the width of the model's input, in pixels
+		~#
+		method : public : GetWidth() ~ Int {
+			return @width;
+		}
+
+		#~
+		@return the height of the model's input, in pixels
+		~#
+		method : public : GetHeight() ~ Int {
+			return @height;
+		}
+
+		#~
+		@return the width of the image the input was made from
+		~#
+		method : public : GetImageWidth() ~ Int {
+			return @image_width;
+		}
+
+		#~
+		@return the height of the image the input was made from
+		~#
+		method : public : GetImageHeight() ~ Int {
+			return @image_height;
+		}
+
+		#~
+		Where a point of the model's input lies in the image: (x - offset) * image width /
+		resized width, where the resized size is what the image was actually resized to, in
+		whole pixels, and the offset what padding added before it, less what a crop cut off.
+		It is not held to the image's edges: a point of a letterbox's padding lies outside.
+		@param x across, in the input's pixels
+		@return across, in the image's pixels
+		~#
+		method : public : ToImageX(x : Float) ~ Float {
+			return Back(x, @offset_x, @resized_width, @image_width);
+		}
+
+		#~
+		@param y down, in the input's pixels
+		@return down, in the image's pixels
+		~#
+		method : public : ToImageY(y : Float) ~ Float {
+			return Back(y, @offset_y, @resized_height, @image_height);
+		}
+
+		# The one mapping of the input back to the picture, along one axis. It goes by the
+		# sizes the preprocessing produced, in whole pixels, never by the ratio it aimed at.
+		function : Back(at : Float, offset : Int, resized : Int, picture : Int) ~ Float {
+			return (at - offset->ToFloat()) * picture->ToFloat() / resized->ToFloat();
+		}
+	}
+
+	#~
+	How an image becomes a model's input: resized, perhaps cropped, its channels ordered and
+	each pixel scaled, (pixel * scale - mean) / std.
+
+	The task classes build one from the model's folder, so a program needs this only to feed
+	a graph of its own through API.Onnx.Session. A new one does not resize, gives the
+	channels red, green, blue, one after another (NCHW), and the pixels as they are.
+
+```
+input := ImagePreprocessor->New()->SetLetterbox(640, 640, 114)->SetNormalization(1.0 / 255.0,
+  [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])->Prepare(bytes);
+if(input <> Nil) {
+  tensors := Vector->New()<Tensor>;
+  tensors->AddBack(Tensor->New("images", input->GetShape(), input->GetData()));
+};
+```
+	~#
+	class ImagePreprocessor {
+		# how the image is resized
+		@stretch : Bool;
+		@letterbox : Bool;
+		@shortest_edge : Int;
+		@width : Int;
+		@height : Int;
+		@pad : Int;
+		@crop_width : Int;
+		@crop_height : Int;
+		# Pillow's filter, or -1 for OpenCV's bilinear
+		@filter : Int;
+		@rgb : Bool;
+		@planar : Bool;
+		@scale : Float;
+		@mean : Float[];
+		@std : Float[];
+		@error : String;
+
+		New() {
+			@filter := -1;
+			@rgb := true;
+			@planar := true;
+			@scale := 1.0;
+			@mean := [0.0, 0.0, 0.0];
+			@std := [1.0, 1.0, 1.0];
+		}
+
+		#~
+		Resizes to a size, whatever the image's shape.
+		@param width the input's width
+		@param height the input's height
+		@return self
+		~#
+		method : public : SetStretch(width : Int, height : Int) ~ ImagePreprocessor {
+			@stretch := true;
+			@letterbox := false;
+			@shortest_edge := 0;
+			@width := width;
+			@height := height;
+			return @self;
+		}
+
+		#~
+		Resizes to fit a size keeping the image's shape, and fills the rest, half on each
+		side, with a gray.
+		@param width the input's width
+		@param height the input's height
+		@param pad the gray, 0 to 255
+		@return self
+		~#
+		method : public : SetLetterbox(width : Int, height : Int, pad : Int) ~ ImagePreprocessor {
+			@stretch := false;
+			@letterbox := true;
+			@shortest_edge := 0;
+			@width := width;
+			@height := height;
+			@pad := pad;
+			return @self;
+		}
+
+		#~
+		Resizes so that the image's shorter side has a length, keeping its shape. The longer
+		side is cut down to whole pixels, as Python's image processors do.
+		@param edge the shorter side's length
+		@return self
+		~#
+		method : public : SetShortestEdge(edge : Int) ~ ImagePreprocessor {
+			@stretch := false;
+			@letterbox := false;
+			@shortest_edge := edge;
+			return @self;
+		}
+
+		#~
+		Cuts the middle out of the resized image. A side shorter than the crop is filled with
+		black on both sides.
+		@param width the crop's width
+		@param height the crop's height
+		@return self
+		~#
+		method : public : SetCenterCrop(width : Int, height : Int) ~ ImagePreprocessor {
+			@crop_width := width;
+			@crop_height := height;
+			return @self;
+		}
+
+		#~
+		Resizes with one of Pillow's filters, giving Python's pixels. Without it the resize is
+		OpenCV's bilinear.
+		@param filter the filter
+		@return self
+		~#
+		method : public : SetFilter(filter : ResampleFilter) ~ ImagePreprocessor {
+			@filter := filter->As(Int);
+			return @self;
+		}
+
+		#~
+		Sets the order of the channels.
+		@param rgb true for red, green, blue; false for blue, green, red
+		@return self
+		~#
+		method : public : SetRgb(rgb : Bool) ~ ImagePreprocessor {
+			@rgb := rgb;
+			return @self;
+		}
+
+		#~
+		Sets the tensor's layout.
+		@param planar true for [1, 3, height, width], false for [1, height, width, 3]
+		@return self
+		~#
+		method : public : SetPlanar(planar : Bool) ~ ImagePreprocessor {
+			@planar := planar;
+			return @self;
+		}
+
+		#~
+		Sets what is done to each pixel: (pixel * scale - mean) / std.
+		@param scale what a pixel, 0 to 255, is multiplied by
+		@param mean subtracted, one for each channel in the output's order
+		@param std divided by, one for each channel, none of them 0
+		@return self
+		~#
+		method : public : SetNormalization(scale : Float, mean : Float[], std : Float[]) ~ ImagePreprocessor {
+			@scale := scale;
+			@mean := mean;
+			@std := std;
+			return @self;
+		}
+
+		#~
+		@return why the last Prepare returned Nil, or Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Makes a model's input of an image.
+		@param image the bytes of an image file
+		@return the input; Nil on failure (see GetError)
+		~#
+		method : public : Prepare(image : Byte[]) ~ ImageInput {
+			@error := Nil;
+			problem := Problem();
+			if(problem <> Nil) {
+				@error := problem;
+				return Nil;
+			};
+			placed := Placed();
+			if(image = Nil) {
+				@error := Reason(placed);
+				return Nil;
+			};
+			if(image->Size() = 0) {
+				@error := Reason(placed);
+				return Nil;
+			};
+			# decoded, resized and made a tensor in one native call. What it leaves unsaid (a
+			# call it refused) is no fault of the picture's
+			placed[0] := 7.0;
+			data := Image->InputFrom(image, Settings(0, 0, 0, 0), Factors(), placed);
+			if(data = Nil) {
+				@error := Reason(placed);
+				return Nil;
+			};
+			return Input(data, placed);
+		}
+
+		#~
+		@hidden
+		~#
+		# the image's pixels, 8-bit BGR, or Nil
+		function : Decode(image : Byte[]) ~ Image {
+			if(image = Nil) {
+				return Nil;
+			};
+			if(image->Size() = 0) {
+				return Nil;
+			};
+			return Image->LoadColor(image);
+		}
+
+		#~
+		@hidden
+		~#
+		# an input of pixels already read
+		method : public : Prepare(decoded : Image) ~ ImageInput {
+			@error := Nil;
+			problem := Problem();
+			if(problem <> Nil) {
+				@error := problem;
+				return Nil;
+			};
+			placed := Placed();
+			placed[0] := 7.0;
+			data := decoded->InputOf(Settings(0, 0, 0, 0), Factors(), placed);
+			if(data = Nil) {
+				@error := Reason(placed);
+				return Nil;
+			};
+			return Input(data, placed);
+		}
+
+		#~
+		@hidden
+		~#
+		# what the native code writes: why not (ImageStatus), then the input's width and height,
+		# the image's, the resized image's, and where that starts in the input
+		function : public : Placed() ~ Float[] {
+			placed := Float->New[9];
+			placed[0] := 1.0;
+			return placed;
+		}
+
+		#~
+		@hidden
+		~#
+		# the settings as the native code reads them (ImagePlan). 'only' is the one input size
+		# the model takes, 0 for any; 'align' an aligned face's size
+		method : public : Settings(only_width : Int, only_height : Int, align_width : Int, align_height : Int) ~ Int[] {
+			mode := 0;
+			if(@stretch) {
+				mode := 1;
+			}
+			else if(@letterbox) {
+				mode := 2;
+			}
+			else if(@shortest_edge > 0) {
+				mode := 3;
+			};
+			settings := Int->New[14];
+			settings[0] := mode;
+			settings[1] := @width;
+			settings[2] := @height;
+			settings[3] := @shortest_edge;
+			settings[4] := @crop_width;
+			settings[5] := @crop_height;
+			settings[6] := @pad;
+			settings[7] := @filter;
+			settings[8] := @rgb ? 1 : 0;
+			settings[9] := @planar ? 1 : 0;
+			settings[10] := only_width;
+			settings[11] := only_height;
+			settings[12] := align_width;
+			settings[13] := align_height;
+			return settings;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Factors() ~ Float[] {
+			return [@scale, @mean[0], @mean[1], @mean[2], @std[0], @std[1], @std[2]];
+		}
+
+		#~
+		@hidden
+		~#
+		# the input of its numbers and of what the native code said of them
+		method : public : Input(data : Float[], placed : Float[]) ~ ImageInput {
+			width := placed[1]->As(Int);
+			height := placed[2]->As(Int);
+			shape := @planar ? [1, 3, height, width] : [1, height, width, 3];
+			return ImageInput->New(data, shape, width, height, placed[3]->As(Int), placed[4]->As(Int),
+				placed[5]->As(Int), placed[6]->As(Int), placed[7]->As(Int), placed[8]->As(Int));
+		}
+
+		#~
+		@hidden
+		~#
+		# why the native code made no input
+		method : public : Reason(placed : Float[]) ~ String {
+			status := placed[0]->As(Int);
+			width := placed[1]->As(Int);
+			height := placed[2]->As(Int);
+			image_width := placed[3]->As(Int);
+			image_height := placed[4]->As(Int);
+			select(status) {
+				label 1: {
+					return "the bytes are not an image that can be read (deeper than 8 bits, only a PNG of 16 is)";
+				}
+				label 2: {
+					return "an image of {$image_width}x{$image_height} would be resized to {$width}x{$height}, which is too large";
+				}
+				label 3: {
+					return "the image could not be resized";
+				}
+				label 4: {
+					return "the image could not be padded";
+				}
+				label 5: {
+					return "the image could not be cropped";
+				}
+				label 6: {
+					return "the input would be {$width}x{$height}, more than the 16777216 pixels one can have: give a \"resize\" or a \"crop\"";
+				}
+				label 9: {
+					return "the face's landmarks do not define an alignment";
+				}
+				label 10: {
+					return "the model run failed; ONNX Runtime's reason is on standard error";
+				}
+				other: {
+					return "the image could not be made a tensor";
+				}
+			};
+			return "the image could not be made a tensor";
+		}
+
+		#~
+		@hidden
+		~#
+		# Nil when the settings can be used, else what is wrong with them
+		method : public : Problem() ~ String {
+			if((@stretch | @letterbox) & <>Fits(@width, @height)) {
+				return "the input's size {$@width}x{$@height} is out of range";
+			};
+			if(@letterbox & (@pad < 0 | @pad > 255)) {
+				return "the padding's gray is {$@pad}, which is not from 0 to 255";
+			};
+			if(@shortest_edge < 0 | @shortest_edge > 32768) {
+				return "the shortest edge {$@shortest_edge} is out of range";
+			};
+			if((@crop_width <> 0 | @crop_height <> 0) & <>Fits(@crop_width, @crop_height)) {
+				return "the crop's size {$@crop_width}x{$@crop_height} is out of range";
+			};
+			if(@mean = Nil | @std = Nil) {
+				return "mean and std need three numbers each";
+			};
+			if(@mean->Size() <> 3 | @std->Size() <> 3) {
+				return "mean and std need three numbers each";
+			};
+			# the tensor is made in FP32, where a number too small is 0 and one too large infinite.
+			# Said as what is in range, so that what is not a number is refused too
+			if(<>(@scale->Abs() <= 3.4e38)) {
+				return "scale must be a finite number that FP32 holds";
+			};
+			each(i : @mean) {
+				if(<>(@mean[i]->Abs() <= 3.4e38)) {
+					return "mean's numbers must be ones that FP32 holds";
+				};
+			};
+			each(i : @std) {
+				magnitude := @std[i]->Abs();
+				if(<>(magnitude >= 1.17549435e-38 & magnitude <= 3.4e38)) {
+					return "std must not be 0, nor a number too small or too large for FP32";
+				};
+			};
+			# and each number may fit while a pixel made with them does not: pixels run from 0 to
+			# 255, so the two ends say
+			largest := @scale * 255.0;
+			each(i : @mean) {
+				low := 0.0 - @mean[i];
+				high := largest - @mean[i];
+				if(<>(largest->Abs() <= 3.4e38 & high->Abs() <= 3.4e38 & (low / @std[i])->Abs() <= 3.4e38 &
+						(high / @std[i])->Abs() <= 3.4e38)) {
+					return "scale, mean and std make pixels that FP32 does not hold";
+				};
+			};
+			return Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		# the largest magnitude a pixel can come to: pixels run from 0 to 255, so the two ends
+		# say. For settings Problem accepts
+		method : public : Largest() ~ Float {
+			largest := 0.0;
+			each(i : @mean) {
+				low := ((0.0 - @mean[i]) / @std[i])->Abs();
+				high := ((@scale * 255.0 - @mean[i]) / @std[i])->Abs();
+				largest := low > largest ? low : largest;
+				largest := high > largest ? high : largest;
+			};
+			return largest;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether the size is one an input or an image can have
+		function : public : Fits(width : Int, height : Int) ~ Bool {
+			return width > 0 & height > 0 & width <= 32768 & height <= 32768 & width * height <= 16777216;
+		}
+
+		#~
+		@hidden
+		~#
+		# the size the input has whatever the image is, width then height; Nil when it
+		# depends on the image
+		method : public : FixedSize() ~ Int[] {
+			if(@crop_width > 0) {
+				return [@crop_width, @crop_height];
+			};
+			if(@stretch | @letterbox) {
+				return [@width, @height];
+			};
+			return Nil;
+		}
+
+		#~
+		@hidden
+		~#
+		# the shortest edge's size, 0 when there is none
+		method : public : GetShortestEdge() ~ Int {
+			return @shortest_edge;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether the input has the image's own size
+		method : public : KeepsSize() ~ Bool {
+			return <>@stretch & <>@letterbox & @shortest_edge = 0 & @crop_width = 0;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : IsPlanar() ~ Bool {
+			return @planar;
+		}
+
+		#~
+		@hidden
+		~#
+		# whether pixels reach the model as they are, 0 to 255
+		method : public : IsRawPixels() ~ Bool {
+			return @scale = 1.0 & @mean[0] = 0.0 & @mean[1] = 0.0 & @mean[2] = 0.0 &
+				@std[0] = 1.0 & @std[1] = 1.0 & @std[2] = 1.0;
+		}
+	}
+
+	# The settings of an input, gathered from preprocessor_config.json and then from a model
+	# description's "image" block, which overrides it field by field. Shared by the task
+	# classes; not API.
+	class : private : ImageSettings {
+		# "", "stretch", "letterbox", "shortest-edge" or "none"
+		@resize : String;
+		@width : Int;
+		@height : Int;
+		# whether the description gave the size, not the processor
+		@size_described : Bool;
+		@shortest_edge : Int;
+		@crop_width : Int;
+		@crop_height : Int;
+		@pad : Int;
+		@filter : Int;
+		@has_filter : Bool;
+		# 0 not said, 1 rgb, 2 bgr
+		@color : Int;
+		@scale : Float;
+		@has_scale : Bool;
+		@mean : Float[];
+		@std : Float[];
+		# 0 not said, 1 nchw, 2 nhwc
+		@layout : Int;
+		# whether a preprocessor_config.json was read: its models take [batch, 3, height, width]
+		@from_processor : Bool;
+		@unread : Bool;
+		@error : String;
+
+		New() {
+			@pad := -1;
+			@filter := -1;
+		}
+
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		method : public : GetWidth() ~ Int {
+			return @width;
+		}
+
+		method : public : GetHeight() ~ Int {
+			return @height;
+		}
+
+		method : public : GetLayout() ~ Int {
+			return @layout;
+		}
+
+		method : public : IsFromProcessor() ~ Bool {
+			return @from_processor;
+		}
+
+		method : private : Fail(reason : String) ~ Bool {
+			@error := reason;
+			return false;
+		}
+
+		# a processor that asks for what is not read, as against one with a value that is wrong
+		method : private : Unread(reason : String) ~ Bool {
+			@unread := true;
+			return Fail(reason);
+		}
+
+		method : public : IsUnread() ~ Bool {
+			return @unread;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# preprocessor_config.json: each image_processor_type gives the keys its own meaning
+		# ------------------------------------------------------------------------------------
+		method : public : ReadProcessorConfig(config : JsonElement) ~ Bool {
+			type := Text(config, "image_processor_type");
+			type := type ?? Text(config, "feature_extractor_type");
+			if(type = Nil) {
+				return Unread("preprocessor_config.json has no image_processor_type");
+			};
+			name := type;
+			if(type->EndsWith("Fast")) {
+				name := type->SubString(0, type->Size() - 4);
+			};
+			if(name->EndsWith("FeatureExtractor")) {
+				name := name->SubString(0, name->Size() - 16);
+				name += "ImageProcessor";
+			};
+
+			vit := name->Equals("ViTImageProcessor") | name->Equals("SiglipImageProcessor");
+			deit := name->Equals("DeiTImageProcessor");
+			beit := name->Equals("BeitImageProcessor");
+			clip := name->Equals("CLIPImageProcessor") | name->Equals("BitImageProcessor");
+			convnext := name->Equals("ConvNextImageProcessor");
+			mobilenet := name->Equals("MobileNetV1ImageProcessor") | name->Equals("MobileNetV2ImageProcessor");
+			mobilevit := name->Equals("MobileViTImageProcessor");
+			if(<>(vit | deit | beit | clip | convnext | mobilenet | mobilevit)) {
+				return Unread("preprocessor_config.json's image_processor_type '{$type}' is not one that is read (ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT): describe the input in objeck_model.json's \"image\"");
+			};
+			switches := ["do_pad", "do_flip_channel_order", "do_resize", "do_center_crop", "do_rescale", "do_normalize"];
+			unclear := BadFlag(config, switches);
+			if(unclear <> Nil) {
+				return Fail("preprocessor_config.json's {$unclear} is not true or false");
+			};
+			if(Flag(config, "do_pad", false)) {
+				return Unread("preprocessor_config.json asks for padding (do_pad), which is not read for '{$type}'");
+			};
+
+			# colors: every one of these gives red, green, blue but MobileViT, which turns them round
+			@color := 1;
+			if(mobilevit) {
+				flip := Flag(config, "do_flip_channel_order", true);
+				@color := flip ? 2 : 1;
+			};
+
+			if(Flag(config, "do_resize", true)) {
+				size := Member(config, "size");
+				if(size = Nil) {
+					return Fail("preprocessor_config.json has no size");
+				};
+				# without one, or with null, the processor's own: bicubic, but bilinear for ViT and
+				# MobileNet
+				filter := name->Equals("ViTImageProcessor") | mobilenet ? 2 : 3;
+				if(Member(config, "resample") <> Nil) {
+					filter := Whole(config, "resample");
+				};
+				if(filter < 0 | filter > 5) {
+					return Fail("preprocessor_config.json's resample is not one of Pillow's filters, 0 to 5");
+				};
+				@filter := filter;
+				@has_filter := true;
+
+				if(convnext) {
+					edge := IsNumber(size) ? Digits(size) : Whole(size, "shortest_edge");
+					if(edge < 1) {
+						return Fail("preprocessor_config.json's size has no shortest_edge");
+					};
+					if(edge < 384) {
+						# resized larger and then cropped, by crop_pct (the processor's 224/256 without one)
+						share := 224.0 / 256.0;
+						if(Member(config, "crop_pct") <> Nil) {
+							share := Number(config, "crop_pct");
+						};
+						if(<>(share > 0.0 & share <= 1.0)) {
+							return Fail("preprocessor_config.json's crop_pct is not a share of the image");
+						};
+						@resize := "shortest-edge";
+						@shortest_edge := (edge->ToFloat() / share)->As(Int);
+						@crop_width := edge;
+						@crop_height := edge;
+					}
+					else {
+						@resize := "stretch";
+						@width := edge;
+						@height := edge;
+					};
+				}
+				else if(IsNumber(size)) {
+					edge := Digits(size);
+					if(edge < 1) {
+						return Fail("preprocessor_config.json's size is not a whole number above 0");
+					};
+					if(clip | mobilenet | mobilevit) {
+						@resize := "shortest-edge";
+						@shortest_edge := edge;
+					}
+					else {
+						@resize := "stretch";
+						@width := edge;
+						@height := edge;
+					};
+				}
+				else if(Member(size, "shortest_edge") <> Nil) {
+					if(Member(size, "longest_edge") <> Nil) {
+						return Unread("preprocessor_config.json's size has a longest_edge, which is not read");
+					};
+					@shortest_edge := Whole(size, "shortest_edge");
+					if(@shortest_edge < 1) {
+						return Fail("preprocessor_config.json's shortest_edge is not a whole number above 0");
+					};
+					@resize := "shortest-edge";
+				}
+				else {
+					@width := Whole(size, "width");
+					@height := Whole(size, "height");
+					if(@width < 1 | @height < 1) {
+						return Fail("preprocessor_config.json's size has no width and height, and no shortest_edge");
+					};
+					@resize := "stretch";
+				};
+			}
+			else {
+				@resize := "none";
+			};
+
+			if(<>convnext) {
+				crop := Flag(config, "do_center_crop", deit | clip | mobilenet | mobilevit);
+				if(crop) {
+					size := Member(config, "crop_size");
+					if(size = Nil) {
+						return Fail("preprocessor_config.json crops (do_center_crop) and has no crop_size");
+					};
+					if(IsNumber(size)) {
+						@crop_width := Digits(size);
+						@crop_height := @crop_width;
+					}
+					else {
+						@crop_width := Whole(size, "width");
+						@crop_height := Whole(size, "height");
+					};
+					if(@crop_width < 1 | @crop_height < 1) {
+						return Fail("preprocessor_config.json's crop_size has no width and height");
+					};
+				};
+			};
+
+			@scale := 1.0;
+			@has_scale := true;
+			if(Flag(config, "do_rescale", true)) {
+				@scale := 1.0 / 255.0;
+				if(Member(config, "rescale_factor") <> Nil) {
+					@scale := Number(config, "rescale_factor");
+					if(<>(@scale > 0.0)) {
+						return Fail("preprocessor_config.json's rescale_factor is not a number above 0");
+					};
+				};
+			};
+			if(<>mobilevit & Flag(config, "do_normalize", true)) {
+				@mean := Channels(config, "image_mean");
+				@std := Channels(config, "image_std");
+				if(@mean = Nil | @std = Nil) {
+					return Fail("preprocessor_config.json normalizes (do_normalize) and has no image_mean and image_std, each a number or three");
+				};
+			};
+			@from_processor := true;
+			return true;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# a model description's "image" block
+		# ------------------------------------------------------------------------------------
+		method : public : ReadDescription(image : JsonElement, file : String) ~ Bool {
+			if(image->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Fail("{$file}: \"image\" is not an object");
+			};
+			known := ["size", "resize", "shortest_edge", "crop", "pad", "filter", "color", "scale", "mean", "std", "layout"];
+			names := image->GetNames();
+			each(name in names) {
+				if(<>Contains(known, name)) {
+					return Fail("{$file}: \"image\" has no setting \"{$name}\"");
+				};
+			};
+
+			if(Member(image, "size") <> Nil) {
+				size := Pair(image, "size");
+				if(size = Nil) {
+					return Fail("{$file}: \"image\"'s \"size\" is not [width, height]");
+				};
+				@width := size[0];
+				@height := size[1];
+				@size_described := true;
+			};
+
+			resize := Member(image, "resize");
+			if(resize <> Nil) {
+				word := Text(image, "resize");
+				word := word ?? "?";
+				if(<>Contains(["stretch", "letterbox", "shortest-edge", "none"], word)) {
+					return Fail("{$file}: \"resize\" is not \"stretch\", \"letterbox\", \"shortest-edge\" or \"none\"");
+				};
+				@resize := word;
+			};
+
+			if(Member(image, "shortest_edge") <> Nil) {
+				@shortest_edge := Whole(image, "shortest_edge");
+				if(@shortest_edge < 1) {
+					return Fail("{$file}: \"shortest_edge\" is not a whole number above 0");
+				};
+			};
+			if(Member(image, "crop") <> Nil) {
+				crop := Pair(image, "crop");
+				if(crop = Nil) {
+					return Fail("{$file}: \"crop\" is not [width, height]");
+				};
+				@crop_width := crop[0];
+				@crop_height := crop[1];
+			};
+			if(Member(image, "pad") <> Nil) {
+				@pad := Whole(image, "pad");
+				if(@pad < 0 | @pad > 255) {
+					return Fail("{$file}: \"pad\" is not a gray from 0 to 255");
+				};
+			};
+
+			if(Member(image, "filter") <> Nil) {
+				filters := ["nearest", "lanczos", "bilinear", "bicubic", "box", "hamming", "opencv-linear"];
+				word := Text(image, "filter");
+				@filter := -2;
+				each(i : filters) {
+					if(word <> Nil) {
+						if(filters[i]->Equals(word)) {
+							@filter := i;
+						};
+					};
+				};
+				if(@filter = -2) {
+					return Fail("{$file}: \"filter\" is not \"opencv-linear\", or one of Pillow's: \"nearest\", \"lanczos\", \"bilinear\", \"bicubic\", \"box\", \"hamming\"");
+				};
+				@filter := @filter = 6 ? -1 : @filter;
+				@has_filter := true;
+			};
+
+			if(Member(image, "color") <> Nil) {
+				word := Text(image, "color");
+				word := word ?? "?";
+				if(word->Equals("rgb")) {
+					@color := 1;
+				}
+				else if(word->Equals("bgr")) {
+					@color := 2;
+				}
+				else {
+					return Fail("{$file}: \"color\" is not \"rgb\" or \"bgr\"");
+				};
+			};
+			if(Member(image, "scale") <> Nil) {
+				@scale := Number(image, "scale");
+				@has_scale := true;
+				if(<>(@scale > 0.0 & @scale <= 1.0e308)) {
+					return Fail("{$file}: \"scale\" is not a number above 0");
+				};
+			};
+			if(Member(image, "mean") <> Nil) {
+				@mean := Three(image, "mean");
+				if(@mean = Nil) {
+					return Fail("{$file}: \"mean\" is not three numbers");
+				};
+			};
+			if(Member(image, "std") <> Nil) {
+				@std := Three(image, "std");
+				if(@std = Nil) {
+					return Fail("{$file}: \"std\" is not three numbers");
+				};
+			};
+			if(Member(image, "layout") <> Nil) {
+				word := Text(image, "layout");
+				word := word ?? "?";
+				if(word->Equals("nchw")) {
+					@layout := 1;
+				}
+				else if(word->Equals("nhwc")) {
+					@layout := 2;
+				}
+				else {
+					return Fail("{$file}: \"layout\" is not \"nchw\" or \"nhwc\"");
+				};
+			};
+			return true;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# the preprocessor the settings make. graph_width and graph_height are what the graph
+		# fixes, 0 where it leaves them open. With 'resized' false the pixels already have the
+		# input's size, as an aligned face has
+		# ------------------------------------------------------------------------------------
+		method : public : Build(graph_width : Int, graph_height : Int, planar : Bool, resized : Bool) ~ ImagePreprocessor {
+			if(@color = 0) {
+				Fail("nothing says the order of the input's colors: \"color\" of objeck_model.json's \"image\", \"rgb\" or \"bgr\"");
+				return Nil;
+			};
+			if(<>@has_scale) {
+				Fail("nothing says how a pixel is scaled: \"scale\" of objeck_model.json's \"image\" (1 for none, 0.00392156862745098 for 0 to 1)");
+				return Nil;
+			};
+			preprocessor := ImagePreprocessor->New()->SetRgb(@color = 1)->SetPlanar(planar);
+			mean := @mean;
+			mean := mean ?? [0.0, 0.0, 0.0];
+			std := @std;
+			std := std ?? [1.0, 1.0, 1.0];
+			preprocessor->SetNormalization(@scale, mean, std);
+			if(@filter >= 0) {
+				preprocessor->SetFilter(Filter(@filter));
+			};
+
+			width := @width > 0 ? @width : graph_width;
+			height := @height > 0 ? @height : graph_height;
+			if(<>resized) {
+				if(@resize <> Nil | @crop_width > 0 | @shortest_edge > 0) {
+					Fail("an aligned face already has the input's size: objeck_model.json's \"image\" has no \"resize\", \"crop\" or \"shortest_edge\" here");
+					return Nil;
+				};
+				if(width < 1 | height < 1) {
+					Fail("nothing says the size of the model's input: \"size\" of objeck_model.json's \"image\"");
+					return Nil;
+				};
+				preprocessor->SetStretch(width, height);
+			}
+			else {
+				resize := @resize;
+				if(resize = Nil) {
+					Fail("nothing says how an image is resized: \"resize\" of objeck_model.json's \"image\", or preprocessor_config.json");
+					return Nil;
+				};
+				if(resize->Equals("stretch") | resize->Equals("letterbox")) {
+					if(width < 1 | height < 1) {
+						Fail("nothing says the size of the model's input: \"size\" of objeck_model.json's \"image\"");
+						return Nil;
+					};
+					if(resize->Equals("stretch")) {
+						preprocessor->SetStretch(width, height);
+					}
+					else {
+						if(@pad < 0) {
+							Fail("a letterbox needs the gray it is filled with: \"pad\" of objeck_model.json's \"image\"");
+							return Nil;
+						};
+						preprocessor->SetLetterbox(width, height, @pad);
+					};
+				}
+				else if(resize->Equals("shortest-edge")) {
+					if(@shortest_edge < 1) {
+						Fail("\"resize\" is \"shortest-edge\" and nothing says its \"shortest_edge\"");
+						return Nil;
+					};
+					preprocessor->SetShortestEdge(@shortest_edge);
+				};
+				# the description's "size" is the input's size: resized by its shortest edge, or not
+				# at all, the input is the crop, which "size" does not set
+				if(@size_described & (resize->Equals("shortest-edge") | resize->Equals("none"))) {
+					if(@crop_width <> @width | @crop_height <> @height) {
+						Fail("objeck_model.json's \"image\" has a \"size\" that would set nothing: with \"resize\" \"{$resize}\" the input's size is the \"crop\", so give that");
+						return Nil;
+					};
+				};
+				if(@crop_width > 0 | @crop_height > 0) {
+					preprocessor->SetCenterCrop(@crop_width, @crop_height);
+				};
+			};
+
+			problem := preprocessor->Problem();
+			if(problem <> Nil) {
+				Fail(problem);
+				return Nil;
+			};
+			return preprocessor;
+		}
+
+		function : private : Filter(number : Int) ~ ResampleFilter {
+			filters := [ResampleFilter->NEAREST, ResampleFilter->LANCZOS, ResampleFilter->BILINEAR,
+				ResampleFilter->BICUBIC, ResampleFilter->BOX, ResampleFilter->HAMMING];
+			return filters[number];
+		}
+
+		# ------------------------------------------------------------------------------------
+		# JSON
+		# ------------------------------------------------------------------------------------
+		function : public : Contains(words : String[], word : String) ~ Bool {
+			each(i : words) {
+				if(words[i]->Equals(word)) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# a member of an object; Nil when it is absent or null
+		function : public : Member(element : JsonElement, name : String) ~ JsonElement {
+			if(element = Nil) {
+				return Nil;
+			};
+			if(element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return Nil;
+			};
+			value := element->Get(name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() = JsonElement->JsonType->NULL) {
+				return Nil;
+			};
+			return value;
+		}
+
+		function : public : Text(element : JsonElement, name : String) ~ String {
+			value := Member(element, name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() <> JsonElement->JsonType->STRING) {
+				return Nil;
+			};
+			return value->GetString();
+		}
+
+		function : public : IsNumber(value : JsonElement) ~ Bool {
+			return value->GetType() = JsonElement->JsonType->NUMBER;
+		}
+
+		# a number written as digits, from 0 to 999999999, or -1
+		function : public : Digits(value : JsonElement) ~ Int {
+			if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+				return -1;
+			};
+			text := value->GetString();
+			if(text = Nil) {
+				return -1;
+			};
+			if(text->Size() = 0 | text->Size() > 9) {
+				return -1;
+			};
+			each(i : text) {
+				c := text->Get(i);
+				if(c < '0' | c > '9') {
+					return -1;
+				};
+			};
+			return text->ToInt();
+		}
+
+		# a whole number member, or -1 when it is absent or another thing
+		function : public : Whole(element : JsonElement, name : String) ~ Int {
+			value := Member(element, name);
+			if(value = Nil) {
+				return -1;
+			};
+			return Digits(value);
+		}
+
+		# a number member; -1 when it is absent or another thing
+		function : public : Number(element : JsonElement, name : String) ~ Float {
+			value := Member(element, name);
+			if(value = Nil) {
+				return -1.0;
+			};
+			if(value->GetType() <> JsonElement->JsonType->NUMBER) {
+				return -1.0;
+			};
+			return value->GetFloat();
+		}
+
+		# the first of those members of a processor that is there and is neither true nor false,
+		# or Nil. A switch written as "false" or 0 must not be read as its default
+		function : public : BadFlag(element : JsonElement, names : String[]) ~ String {
+			each(i : names) {
+				value := Member(element, names[i]);
+				if(value <> Nil) {
+					if(value->GetType() <> JsonElement->JsonType->TRUE & value->GetType() <> JsonElement->JsonType->FALSE) {
+						return names[i];
+					};
+				};
+			};
+			return Nil;
+		}
+
+		function : public : Flag(element : JsonElement, name : String, otherwise : Bool) ~ Bool {
+			value := Member(element, name);
+			if(value = Nil) {
+				return otherwise;
+			};
+			if(value->GetType() = JsonElement->JsonType->TRUE) {
+				return true;
+			};
+			if(value->GetType() = JsonElement->JsonType->FALSE) {
+				return false;
+			};
+			return otherwise;
+		}
+
+		# a list of exactly that many numbers, or Nil
+		function : public : Numbers(element : JsonElement, name : String, count : Int) ~ Float[] {
+			value := Member(element, name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() <> JsonElement->JsonType->ARRAY) {
+				return Nil;
+			};
+			if(value->Size() <> count) {
+				return Nil;
+			};
+			numbers := Float->New[count];
+			for(i := 0; i < count; i += 1;) {
+				item := value->Get(i);
+				if(item->GetType() <> JsonElement->JsonType->NUMBER) {
+					return Nil;
+				};
+				numbers[i] := item->GetFloat();
+			};
+			return numbers;
+		}
+
+		# a processor's mean or deviation: three numbers, or one for all three channels
+		function : Channels(element : JsonElement, name : String) ~ Float[] {
+			value := Member(element, name);
+			if(value <> Nil) {
+				if(value->GetType() = JsonElement->JsonType->NUMBER) {
+					one := value->GetFloat();
+					return [one, one, one];
+				};
+			};
+			return Three(element, name);
+		}
+
+		# whether a description's switch is written as something else than true or false. null
+		# is such a thing there, while in a processor it is the default (Member)
+		function : public : BadSwitch(element : JsonElement, name : String) ~ Bool {
+			if(element = Nil) {
+				return false;
+			};
+			if(element->GetType() <> JsonElement->JsonType->OBJECT) {
+				return false;
+			};
+			value := element->Get(name);
+			if(value = Nil) {
+				return false;
+			};
+			return value->GetType() <> JsonElement->JsonType->TRUE & value->GetType() <> JsonElement->JsonType->FALSE;
+		}
+
+		function : Three(element : JsonElement, name : String) ~ Float[] {
+			return Numbers(element, name, 3);
+		}
+
+		# [width, height] as whole numbers above 0, or Nil
+		function : Pair(element : JsonElement, name : String) ~ Int[] {
+			value := Member(element, name);
+			if(value = Nil) {
+				return Nil;
+			};
+			if(value->GetType() <> JsonElement->JsonType->ARRAY) {
+				return Nil;
+			};
+			if(value->Size() <> 2) {
+				return Nil;
+			};
+			width := Digits(value->Get(0));
+			height := Digits(value->Get(1));
+			if(width < 1 | height < 1) {
+				return Nil;
+			};
+			return [width, height];
+		}
+	}
+}

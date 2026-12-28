@@ -51,6 +51,7 @@ rm -f *.obe
 	$LIB_SRC/query_ml.obs \
 	$LIB_SRC/query_odbc.obs \
 	$LIB_SRC/query_vision.obs \
+	$LIB_SRC/query_vision_local.obs \
 	$LIB_SRC/sdl2.obs \
 	$LIB_SRC/sdl_game.obs \
 	$LIB_SRC/sdl_gl.obs \
@@ -107,7 +108,7 @@ rm -f *.obe
 	$LIB_SRC/local_models_unicode.obs \
 	$LIB_SRC/local_models_template.obs \
 	$LIB_SRC/local_models_template_run.obs \
-	$LIB_SRC/local_models_text.obs \
+	$LIB_SRC/local_models_text.obs $LIB_SRC/local_models_image.obs $LIB_SRC/local_models_vision.obs \
 	$LIB_SRC/ml_clip.obs \
 	$LIB_SRC/ai_hub.obs \
 	$LIB_SRC/openai.obs \

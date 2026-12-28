@@ -1,0 +1,10 @@
+{
+ "image_processor_type": "ViTImageProcessor",
+ "size": 4,
+ "resample": 2,
+ "image_mean": [
+  0.5,
+  0.5,
+  0.5
+ ]
+}

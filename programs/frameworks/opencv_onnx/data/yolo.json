@@ -1,0 +1,6 @@
+{
+  "task": "object-detection",
+  "labels": "yolo_labels.txt",
+  "decoder": "yolo-v8",
+  "image": { "resize": "letterbox", "pad": 114, "color": "rgb", "scale": 0.00392156862745098 }
+}

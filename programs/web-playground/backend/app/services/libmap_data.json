@@ -135,7 +135,7 @@
   "local_models": {
    "deps": ["gen_collect", "models", "opencv", "cipher", "json", "onnx", "net", "nlp", "ai_hub"],
    "bundles": {
-    "API.LocalModels": ["BertEmbedder", "CachedModel", "ChatPrompt", "ChatTemplate", "ModelCache", "ModelStore", "Prediction", "TextClassifier", "TextGenerator", "TextOptions", "TextReply", "TextStream", "TextTokenizer", "TokenizerStream"]
+    "API.LocalModels": ["BertEmbedder", "CachedModel", "ChatPrompt", "ChatTemplate", "DetectionDecoder", "FaceDetector", "FaceEmbedder", "ImageClassifier", "ImageEmbedder", "ImageInput", "ImagePreprocessor", "ModelCache", "ModelStore", "ObjectBox", "ObjectDetector", "Prediction", "TextClassifier", "TextGenerator", "TextOptions", "TextReply", "TextStream", "TextTokenizer", "TokenizerStream"]
    }
   },
   "math": {
@@ -292,7 +292,7 @@
   "opencv": {
    "deps": ["cipher", "json"],
    "bundles": {
-    "API.OpenCV": ["ColorConversionCodes", "ContourApproximationModes", "Font", "Image", "ImageBatch", "InterpolationFlags", "LineType", "MorphShapes", "MorphTypes", "Point", "Rect", "RetrievalModes", "Scalar", "Size", "ThresholdTypes", "VideoCapture", "VideoWriter"]
+    "API.OpenCV": ["ColorConversionCodes", "ContourApproximationModes", "Font", "Image", "ImageBatch", "InterpolationFlags", "LineType", "MorphShapes", "MorphTypes", "Point", "Rect", "ResampleFilter", "RetrievalModes", "Scalar", "Size", "ThresholdTypes", "VideoCapture", "VideoWriter"]
    }
   },
   "plot": {
@@ -335,6 +335,12 @@
    "deps": ["gen_collect", "models", "opencv", "onnx", "cipher", "json", "net", "regex", "csv", "xml", "misc", "query"],
    "bundles": {
     "Query.Structured.Vision": ["Detection", "Detector", "ImageHeader", "VisionSource", "YoloDetector"]
+   }
+  },
+  "query_vision_local": {
+   "deps": ["gen_collect", "models", "opencv", "onnx", "cipher", "json", "net", "regex", "csv", "xml", "misc", "query", "query_vision", "nlp", "ai_hub", "local_models"],
+   "bundles": {
+    "Query.Structured.Vision": ["ModelDetector"]
    }
   },
   "rag": {

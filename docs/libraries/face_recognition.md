@@ -6,17 +6,35 @@ Find the faces in a photograph and tell whether two photographs show the same pe
 
 | | |
 |---|---|
-| `use` | `API.Onnx`, `API.OpenCV` |
-| Compile with | `-lib models,opencv,cipher,json,onnx` |
-| Needs | the two models below, and your photographs |
+| `use` | `API.LocalModels` |
+| Compile with | `-lib @local_models` |
+| Needs | the two models below with their descriptions, and your photographs |
 
 ## Get the models
 
-The detector and recogniser are part of InsightFace's `buffalo_l` download (about 190 MB). InsightFace sets the terms under which its models may be used, so read them before relying on this.
+The detector and recogniser are part of InsightFace's `buffalo_l` download (about 190 MB). InsightFace publishes these weights for non-commercial research, so read its terms before relying on them.
 
 ```bash
 curl -L -o buffalo_l.zip https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip
-unzip buffalo_l.zip det_10g.onnx w600k_r50.onnx
+unzip buffalo_l.zip det_10g.onnx w600k_r50.onnx -d buffalo_l
+```
+
+The models ship no configuration, so each needs a [model description](local_models.md#a-model-description) that says what it takes. Put these two in the same folder:
+
+`det.json`
+
+```json
+{ "task": "face-detection", "model": "det_10g.onnx", "decoder": "scrfd",
+  "image": { "size": [640, 640], "resize": "letterbox", "pad": 114, "color": "rgb",
+             "scale": 1, "mean": [127.5, 127.5, 127.5], "std": [128, 128, 128] } }
+```
+
+`rec.json`
+
+```json
+{ "task": "face-embedding", "model": "w600k_r50.onnx", "align": "arcface",
+  "image": { "color": "rgb", "scale": 1, "mean": [127.5, 127.5, 127.5],
+             "std": [127.5, 127.5, 127.5] } }
 ```
 
 ## Example
@@ -24,106 +42,116 @@ unzip buffalo_l.zip det_10g.onnx w600k_r50.onnx
 Compare two photographs. The program is [`face_recognition.obs`](../../programs/examples/libraries/face_recognition.obs):
 
 ```ruby
-use API.Onnx, API.OpenCV;
+use API.LocalModels, Collection, System.IO.Filesystem;
 
 class FaceExample {
   function : Main(args : String[]) ~ Nil {
-    if(args->Size() <> 4) {
-      "usage: obr face_recognition.obe <detector.onnx> <recognizer.onnx> <image> <image>"->PrintLine();
+    if(args->Size() <> 3) {
+      "usage: obr face_recognition.obe <model folder> <image> <image>"->PrintLine();
       return;
     };
 
     # one model finds faces, the other describes a face as numbers
-    session := FaceSession->New(args[0], args[1]);
-    if(<>session->IsOpen() | <>session->IsRecognizerOpen()) {
-      "could not load the models"->ErrorLine();
+    detector := FaceDetector->New(args[0], Described("det.json"));
+    embedder := FaceEmbedder->New(args[0], Described("rec.json"));
+    if(<>detector->IsOpen() | <>embedder->IsOpen()) {
+      reason := detector->GetError();
+      reason := reason ?? embedder->GetError();
+      reason->ErrorLine();
       return;
     };
-    leaving { session->Close(); };
+    leaving { detector->Close(); embedder->Close(); };
 
     # reduce each photograph to the numbers for its first face
-    first := Embedding(session, args[2]);
-    second := Embedding(session, args[3]);
+    first := Embedding(detector, embedder, args[1]);
+    second := Embedding(detector, embedder, args[2]);
     if(first = Nil | second = Nil) {
       return;
     };
 
     # cosine similarity: the closer to 1, the more alike; 0.35 is the
     # threshold the repository's demo uses, so tune it for your pictures
-    similarity := FaceSession->Compare(first, second);
+    similarity := FaceEmbedder->Similarity(first, second);
     "similarity: {$similarity:.3}"->PrintLine();
     "same person: {$(similarity > 0.35)}"->PrintLine();
   }
 
+  function : Described(name : String) ~ Map<String, String> {
+    config := Map->New()<String, String>;
+    config->Insert("description", name);
+    return config;
+  }
+
   # the embedding of the first face found in a picture
-  function : Embedding(session : FaceSession, path : String) ~ Float[] {
-    image := Image->Load(path);
-    if(image = Nil | image->IsEmpty()) {
+  function : Embedding(detector : FaceDetector, embedder : FaceEmbedder, path : String) ~ Float[] {
+    bytes := FileReader->ReadBinaryFile(path);
+    if(bytes = Nil) {
       "could not read {$path}"->ErrorLine();
       return Nil;
     };
 
-    # the session takes encoded image bytes, not the decoded picture;
     # 0.5 is how sure the detector must be that something is a face
-    result := session->Recognize(image->Convert(Image->Format->JPEG), 0.5);
-    if(result = Nil | result->GetSize() = 0) {
+    faces := detector->Detect(bytes, 0.5);
+    if(faces = Nil) {
+      detector->GetError()->ErrorLine();
+      return Nil;
+    };
+    if(faces->Size() = 0) {
       "no face in {$path}"->ErrorLine();
       return Nil;
     };
 
-    faces := result->GetResults();
-    return faces[0]->GetEmbedding();
+    return embedder->Embed(bytes, faces[0]);
   }
 }
 ```
 
 ```text
-$ obc -src face_recognition.obs -lib models,opencv,cipher,json,onnx
-$ obr face_recognition.obe det_10g.onnx w600k_r50.onnx first.jpg second.jpg
+$ obc -src face_recognition.obs -lib @local_models
+$ obr face_recognition.obe buffalo_l first.jpg second.jpg
 ```
 
-It compiles with this release. Running it needs the models and two photographs, so no output is shown; it prints a similarity score and `true` or `false`.
+It prints a similarity score and `true` or `false`.
 
 How it works:
 
-- `FaceSession` is opened with both models. `IsOpen` covers the detector and `IsRecognizerOpen` the recogniser.
-- `Recognize` returns each face with its embedding, a list of numbers that is alike for the same person.
-- `Compare` gives the cosine similarity of two embeddings. The 0.35 cut is a starting point, not a rule: check it against pictures whose answer you know before trusting it.
+- `FaceDetector->Detect` returns a box for each face, best first, with five landmarks: the eyes, the nose and the corners of the mouth.
+- `FaceEmbedder->Embed` turns and scales the face so that its landmarks lie where ArcFace was trained to see them, and returns a list of numbers that is alike for the same person.
+- `Similarity` gives the cosine similarity of two embeddings. The 0.35 cut is a starting point, not a rule: check it against pictures whose answer you know before trusting it.
 
 ## Find faces and draw boxes
 
 With the detector alone you can locate faces without identifying anyone:
 
 ```ruby
-use API.Onnx, API.OpenCV;
+use API.LocalModels, API.OpenCV, Collection, System.IO.Filesystem;
 
 class Faces {
   function : Main(args : String[]) ~ Nil {
-    # the detector alone is enough to find faces
-    session := FaceSession->New("det_10g.onnx");
-    if(<>session->IsOpen()) {
-      "could not load the detector"->ErrorLine();
+    config := Map->New()<String, String>;
+    config->Insert("description", "det.json");
+    detector := FaceDetector->New("buffalo_l", config);
+    if(<>detector->IsOpen()) {
+      detector->GetError()->ErrorLine();
       return;
     };
-    leaving { session->Close(); };
+    leaving { detector->Close(); };
 
-    photo := Image->Load("group.jpg");
-    if(photo = Nil | photo->IsEmpty()) {
-      "could not read group.jpg"->ErrorLine();
+    bytes := FileReader->ReadBinaryFile("group.jpg");
+    faces := detector->Detect(bytes, 0.5);
+    if(faces = Nil) {
+      detector->GetError()->ErrorLine();
       return;
     };
-    result := session->Detect(photo->Convert(Image->Format->JPEG), 0.5);
-    if(result = Nil) {
-      "detection failed"->ErrorLine();
-      return;
-    };
-    "{$(result->GetSize())} face(s)"->PrintLine();
+    "{$(faces->Size())} face(s)"->PrintLine();
 
     # draw a green box round each face and save the picture
-    faces := result->GetDetections();
+    photo := Image->Load("group.jpg");
     green := Scalar->New(0.0, 255.0, 0.0);
-    each(i : faces) {
-      photo := photo->DrawRectangle(faces[i]->GetBounds(), green, 2);
+    each(face in faces) {
+      area := Rect->New(face->GetX()->As(Int), face->GetY()->As(Int), face->GetWidth()->As(Int),
+        face->GetHeight()->As(Int));
+      photo := photo->DrawRectangle(area, green, 2);
     };
     photo->Save("faces.jpg");
   }
@@ -131,25 +159,24 @@ class Faces {
 ```
 
 ```text
-$ obc -src faces.obs -lib models,opencv,cipher,json,onnx
+$ obc -src faces.obs -lib @local_models
 ```
 
-Put `det_10g.onnx` and a `group.jpg` in the folder before `obr faces.obe`; the result is written to `faces.jpg`.
+Put a `group.jpg` beside the `buffalo_l` folder before `obr faces.obe`; the result is written to `faces.jpg`.
 
 ## Main classes
 
 | Class | What you do with it |
 |---|---|
-| `FaceSession` | `Detect` faces; `Recognize` them; `Compare` two embeddings; `Close` |
-| `FaceDetectionResult` | `GetSize`, `GetDetections` |
-| `FaceDetection` | `GetBounds`, `GetScore`, `GetLandmarks` |
-| `FaceRecognitionResult` | `GetSize`, `GetResults` |
-| `FaceResult` | `GetDetection`, `GetEmbedding` |
+| `FaceDetector` | `Detect` faces; `Close` |
+| `ObjectBox` | a face found: `GetX`, `GetY`, `GetWidth`, `GetHeight`, `GetScore`, `GetLandmarks` |
+| `FaceEmbedder` | `Embed` one face; `Similarity` of two embeddings; `Close` |
+
+`FaceSession` of `API.Onnx` did this before 2026.12.1. It still works, is deprecated and is removed in the release after; [what replaces each call](local_models.md#moving-from-the-apionnx-classes).
 
 ## More
 
-- [Models and where to get them](../MODELS.md#onnx-models), and [the other ONNX sessions](onnx.md)
+- [Models and where to get them](../MODELS.md#onnx-models), and [the other vision classes](local_models.md#pictures-classification-detection-and-faces)
 - Longer programs: [`face_example.obs`](../../programs/frameworks/opencv_onnx/face_example.obs), [`demo_face.obs`](../../programs/frameworks/opencv_onnx/demo_face.obs)
 - Measuring how often it is wrong: [face verification with `System.ML.Verification`](../AI.md#face-verification-far-frr-eer-and-clip-embeddings-systemmlverification-systemmlclip)
-- [API reference: `FaceSession`](https://www.objeck.org/api/latest/api.onnx-facesession.html)
-- Source: [`onnx.obs`](../../core/compiler/lib_src/onnx.obs)
+- Source: [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs)
