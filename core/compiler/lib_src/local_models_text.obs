@@ -573,6 +573,11 @@ if(stream <> Nil) {
 				return;
 			};
 			Accept(@decoder->Add(id));
+			if(<>@done & @marked <> Nil) {
+				if(@tokenizer->IsSpecial(id)) {
+					Reach();
+				};
+			};
 			# the last token the limit allows ends the reply now, not when the next one is asked for
 			if(<>@done & @ids->Size() >= @limit) {
 				Finish("length", Nil);
@@ -647,6 +652,23 @@ if(stream <> Nil) {
 			};
 			@places->AddBack(@tokenizer->Decode(before, true)->Size());
 			@tokens->AddBack(@tokenizer->GetToken(id));
+		}
+
+		# a special token ends the run of byte tokens the decoder may hold a character of: a stop string
+		# that reaches the token ends the reply at it, not at the text that comes after
+		method : Reach() ~ Nil {
+			rest := @decoder->Peek();
+			if(rest->Size() = 0) {
+				return;
+			};
+			held := @pending;
+			@pending := String->New(held);
+			@pending->Append(rest);
+			there := Marked() >= 0;
+			@pending := held;
+			if(there) {
+				Accept(rest);
+			};
 		}
 
 		# looks for the stop strings with a special token in them in the text with those tokens where
@@ -1641,6 +1663,10 @@ reply->GetText()->PrintLine();
 			if(sample <> Nil) {
 				if(sample->GetType() = JsonElement->JsonType->TRUE) {
 					drawn := true;
+					# under this the likeliest token is taken, and top_p and top_k do nothing
+					if(temperature >= 0.0 & temperature < 0.000001) {
+						@error := "{$file}: temperature {$temperature} is too small to draw at with do_sample: give 0.000001 or more, or set do_sample false";
+					};
 					options->SetTemperature(temperature);
 					options->SetTopP(top_p);
 					# one that is not named is 50, the default of transformers and of ONNX Runtime GenAI

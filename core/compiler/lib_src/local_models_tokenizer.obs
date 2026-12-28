@@ -1605,6 +1605,16 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			return added;
 		}
 
+		#~
+		@hidden
+		~#
+		# what Finish would add, leaving the stream as it is
+		method : public : Peek() ~ String {
+			part := @tokenizer->DecodePart(@window, @first, @after, true);
+			stable := part->GetStable();
+			return stable <= @given ? "" : part->GetText()->SubString(@given, stable - @given);
+		}
+
 		method : Take(part : TokenizerPart) ~ String {
 			stable := part->GetStable();
 			if(stable <= @given) {

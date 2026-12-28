@@ -699,6 +699,16 @@ class LocalModelsAiModel {
 		Report("the settings say it", model->GetSettings()->Has("\"top_k\":50"));
 		model->Close();
 
+		# a temperature no draw is made at, with do_sample: the likeliest token would be taken without saying
+		Write(file, "{\"do_sample\": true, \"eos_token_id\": [258], \"temperature\": 0.0000005, \"top_k\": 10}");
+		Refused(folder, "generation_config.json: temperature");
+		Write(file, "{\"do_sample\": true, \"eos_token_id\": [258], \"temperature\": 0}");
+		Refused(folder, "generation_config.json: temperature");
+		Write(file, "{\"do_sample\": false, \"eos_token_id\": [258], \"temperature\": 0}");
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Report("one that does not sample opens at 0", model->IsOpen());
+		model->Close();
+
 		File->Delete(file);
 		genai := "{$folder}/genai_config.json";
 		Write(genai, "{\"model\": {\"eos_token_id\": 258}, \"search\": {\"do_sample\": true}}");
@@ -744,38 +754,61 @@ class LocalModelsAiModel {
 	# b and the end token, <|im_end|>
 	function : SpecialStops() ~ Nil {
 		model := Open();
-		Stops(model, "K", ["<|endoftext|>"], "a", "<|endoftext|>");
-		Stops(model, "K", ["a<|endoftext|>"], "", "a<|endoftext|>");
-		Stops(model, "K", ["<|endoftext|>b"], "a", "<|endoftext|>b");
-		Stops(model, "K", ["b", "<|endoftext|>"], "a", "<|endoftext|>");
-		Stops(model, "K", ["<|endoftext|>c"], "ab", Nil);
-		Stops(model, "K", ["b<|im_end|>"], "a", "b<|im_end|>");
-		Stops(model, "H", ["!<|im_end|>"], "ello, world", "!<|im_end|>");
-		Stops(model, "H", ["<|endoftext|>", "o, "], "ell", "o, ");
+		Stops(model, "K", ["<|endoftext|>"], "a", "<|endoftext|>", 2);
+		Stops(model, "K", ["a<|endoftext|>"], "", "a<|endoftext|>", 2);
+		Stops(model, "K", ["<|endoftext|>b"], "a", "<|endoftext|>b", 3);
+		Stops(model, "K", ["b", "<|endoftext|>"], "a", "<|endoftext|>", 2);
+		Stops(model, "K", ["<|endoftext|>c"], "ab", Nil, 4);
+		Stops(model, "K", ["b<|im_end|>"], "a", "b<|im_end|>", 4);
+		Stops(model, "H", ["!<|im_end|>"], "ello, world", "!<|im_end|>", 13);
+		Stops(model, "H", ["<|endoftext|>", "o, "], "ell", "o, ", 6);
 		# one that spells no special token is looked for in the text, as before
-		Stops(model, "K", ["ab"], "", "ab");
-		Stops(model, "K", ["endoftext"], "ab", Nil);
+		Stops(model, "K", ["ab"], "", "ab", 3);
+		Stops(model, "K", ["endoftext"], "ab", Nil, 4);
 		model->Close();
+
+		# a tokenizer whose byte tokens are decoded in runs holds the last one until the run ends, which
+		# a special token does: here "K" writes <0x41>, <|endoftext|>, b
+		folder := Scratch("local_models_test_ai_bytes", Files());
+		file := "{$folder}/tokenizer.json";
+		tokenizer := System.IO.Filesystem.FileReader->ReadFile(file);
+		tokenizer := tokenizer->ReplaceAll("\"a\":97", "\"<0x41>\":97");
+		tokenizer := tokenizer->ReplaceAll(
+			"\"decoder\":{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":false,\"use_regex\":false}",
+			"\"decoder\":{\"type\":\"Sequence\",\"decoders\":[{\"type\":\"ByteFallback\"},{\"type\":\"Fuse\"}]}");
+		Write(file, tokenizer);
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		Answers("the byte tokens' decoder", model->Generate(Text("K")), "Ab");
+		Stops(model, "K", ["<|endoftext|>"], "A", "<|endoftext|>", 2);
+		Stops(model, "K", ["A<|endoftext|>"], "", "A<|endoftext|>", 2);
+		Stops(model, "K", ["<|endoftext|>b"], "A", "<|endoftext|>b", 3);
+		Stops(model, "K", ["<|endoftext|>c"], "Ab", Nil, 4);
+		model->Close();
+		Discard(folder);
 	}
 
 	# whole and streamed: the text, and the stop string that ended it, or Nil when none did
-	function : Stops(model : LocalTextModel, prompt : String, stop : String[], text : String, found : String) ~ Nil {
+	function : Stops(model : LocalTextModel, prompt : String, stop : String[], text : String, found : String,
+			tokens : Int) ~ Nil {
 		request := Text(prompt);
 		request->GetOptions()->SetStop(stop);
 		name := "{$prompt} stops at {$(stop[0])}";
 		reply := model->Generate(request);
 		Answers(name, reply, text);
+		Report("{$name}: {$(reply->GetOutputTokens())} tokens of {$tokens}", reply->GetOutputTokens() = tokens);
 		if(found = Nil) {
 			Report("{$name}: ends of itself", reply->GetRawStopReason()->Equals("stop_token"));
 		}
 		else {
 			Report("{$name}: by the stop string", reply->GetRawStopReason()->Equals("stop_string"));
 			raw := reply->GetRaw();
+			which : String;
 			if(raw <> Nil) {
 				if(raw->Has("stop_string")) {
-					Same("{$name}: which", raw->Get("stop_string")->GetString(), found);
+					which := raw->Get("stop_string")->GetString();
 				};
 			};
+			Same("{$name}: which", which, found);
 		};
 		stream := model->Stream(request);
 		Same("{$name}: streamed", Read(stream, IntRef->New(0)), text);
