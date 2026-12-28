@@ -800,6 +800,8 @@ class LocalModelsAiModel {
 		Stops(model, "K", ["a<|endoftext|>"], "", "a<|endoftext|>", 2);
 		Stops(model, "K", ["<|endoftext|>b"], "a", "<|endoftext|>b", 3);
 		Stops(model, "K", ["b", "<|endoftext|>"], "a", "<|endoftext|>", 2);
+		Stops(model, "K", ["<|endoftext|>b", "b"], "a", "<|endoftext|>b", 3);
+		Stops(model, "K", ["b", "<|endoftext|>b"], "a", "<|endoftext|>b", 3);
 		Stops(model, "K", ["<|endoftext|>c"], "ab", Nil, 4);
 		Stops(model, "K", ["b<|im_end|>"], "a", "b<|im_end|>", 4);
 		Stops(model, "H", ["!<|im_end|>"], "ello, world", "!<|im_end|>", 13);
@@ -923,6 +925,15 @@ class LocalModelsAiModel {
 			error := replayed->GetError();
 			Report("{$(spellings[i])}: the log replays: {$error}", replayed->IsOk());
 			Report("{$(spellings[i])}: with the recorded text", replayed->IsOk() & replayed->GetText()->Equals(recorded));
+			model->Close();
+		};
+		# and the graph's name
+		if(File->Exists("{$folder}/MODEL.ONNX")) {
+			model := LocalTextModel->New(folder, Cpu("MODEL.ONNX"));
+			model->SetLog(AiLog->Load(path));
+			replayed := model->Generate("go");
+			error := replayed->GetError();
+			Report("MODEL.ONNX: the log replays: {$error}", replayed->IsOk() & replayed->GetText()->Equals(recorded));
 			model->Close();
 		};
 		File->Delete(path);
@@ -1145,8 +1156,10 @@ class LocalModelsAiModel {
 		stream->Close();
 		reply := stream->GetReply();
 		Report("closed after it, the reply is whole", reply->IsOk() & reply->GetStopReason()->Equals("length"));
-		log->Save(path);
-		model->SetLog(AiLog->Load(path));
+		Report("its log is saved", log->Save(path));
+		saved := AiLog->Load(path);
+		Report("and loaded", saved <> Nil);
+		model->SetLog(saved);
 		Answers("and the log has it so", model->Generate(request), "e");
 		model->SetLog(Nil);
 		File->Delete(path);
@@ -1663,6 +1676,18 @@ class LocalModelsAiModel {
 		parted := model->Generate(request)->GetRequestBody();
 		model->SetLog(AiLog->New());
 		Same("in their order", parted, model->Generate(plain)->GetRequestBody());
+
+		# parts added to a message that has a text are what is sent, as a provider is sent them
+		added := AiRequest->New("draft");
+		added->GetOptions()->SetMaxTokens(5);
+		message := added->GetConversation()->GetEntries()->Get(0);
+		message->AddPart(AiPart->Text("h"));
+		message->AddPart(AiPart->Text("i"));
+		reply := model->Generate(added);
+		Answers("parts added to a message", reply, want);
+		Same("are sent in place of its text", reply->GetRequestBody(), model->Generate(plain)->GetRequestBody());
+		message->AddPart(AiPart->Image("image/png", [1, 2, 3]->As(Byte[])));
+		Fails("an image added to a message", model->Generate(added), AiStatus->Kind->UNSUPPORTED, "image");
 		model->SetLog(Nil);
 
 		recorder := Open();
@@ -2015,7 +2040,7 @@ class LocalModelsAiModel {
 		model := LocalTextModel->New(copy, Cpu("MODEL.ONNX"));
 		if(model->IsOpen()) {
 			hashes := JsonParser->TextToElement(model->GetSettings())->Get("identity")->Get("sha256");
-			Report("a graph asked for in capitals is part of the identity", hashes->Has("MODEL.ONNX"));
+			Report("a graph asked for in capitals is part of the identity, by its own name", hashes->Has("model.onnx"));
 			model->Close();
 			Changed("a graph asked for in capitals", copy, "MODEL.ONNX", "model.onnx", Nil,
 				System.IO.Filesystem.FileReader->ReadBinaryFile("data/decoder/half.onnx"));

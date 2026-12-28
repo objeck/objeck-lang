@@ -611,7 +611,8 @@ if(stream <> Nil) {
 			@kept := 0;
 			if(@marked <> Nil) {
 				position := Marked();
-				if(position >= 0 & (at < 0 | position < at)) {
+				# at the same place in the text, the one with the special token began first
+				if(position >= 0 & (at < 0 | position <= at)) {
 					at := position;
 					found := @reached;
 				};

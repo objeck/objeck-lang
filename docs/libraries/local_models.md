@@ -409,7 +409,7 @@ A setting that would not be applied stops the open: ONNX Runtime's cpu provider 
 | It takes | |
 |---|---|
 | options | `max_tokens`, `temperature`, `top_p`, `top_k` (at most that many candidates: of equal scores at the cut, the lower token ids), `seed`, `stop`, and the repetition penalty as `Set("repetition_penalty", value)` |
-| conversations | a system prompt, user and assistant turns, text parts |
+| conversations | a system prompt, user and assistant turns, text parts (a message with parts is sent as its parts, not as its `GetText()`) |
 | completions | `AiRequest->Completion(text)`, which needs no chat template; with `SetRaw(true)`, without the start token the tokenizer puts in front of a text |
 | replies | whole and streamed, with the same text, stop reason and token counts |
 

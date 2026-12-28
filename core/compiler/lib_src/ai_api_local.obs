@@ -427,9 +427,6 @@ reply->GetText()->PrintLine();
 			chat : ChatPrompt;
 			if(<>request->IsCompletion()) {
 				chat := Prompt(request->GetConversation());
-				if(chat = Nil) {
-					return AiReply->Failed(AiStatus->Kind->CONFIG, "a message's text parts say something else than its text: nothing was generated");
-				};
 			};
 
 			# the options a lenient request leaves out, which only this model knows to do nothing
@@ -622,7 +619,7 @@ reply->GetText()->PrintLine();
 			return Nil;
 		}
 
-		# the conversation as the chat template is given it; Nil when a message has two texts
+		# the conversation as the chat template is given it
 		method : private : Prompt(conversation : AiConversation) ~ ChatPrompt {
 			chat := ChatPrompt->New();
 			# set and empty is a turn too, as a provider is sent it: else a template may put its own there
@@ -634,19 +631,16 @@ reply->GetText()->PrintLine();
 			each(i : entries) {
 				entry := entries->Get(i);
 				text := entry->GetText();
-				joined := String->New();
-				parts := entry->GetParts();
-				each(j : parts) {
-					part := parts->Get(j);
-					if(part->GetKind() = AiPart->Kind->TEXT & part->GetText() <> Nil) {
-						joined->Append(part->GetText());
+				# a message with parts is sent as its parts, as a provider is sent it
+				if(entry->HasParts()) {
+					text := String->New();
+					parts := entry->GetParts();
+					each(j : parts) {
+						part := parts->Get(j);
+						if(part->GetKind() = AiPart->Kind->TEXT & part->GetText() <> Nil) {
+							text->Append(part->GetText());
+						};
 					};
-				};
-				if(joined->Size() > 0 & <>joined->Equals(text)) {
-					if(text->Size() > 0) {
-						return Nil;
-					};
-					text := joined;
 				};
 				chat->AddMessage(entry->GetRole(), text);
 			};
@@ -1048,6 +1042,9 @@ reply->GetText()->PrintLine();
 			slash := graph->FindLast('/');
 			@graph_folder := Full(slash < 0 ? "./" : graph->SubString(slash + 1));
 			@graph_file := slash < 0 ? graph : graph->SubString(slash + 1, graph->Size() - slash - 1);
+			# as its folder lists it: it is named in the identity
+			stored := Stored("{$@graph_folder}{$@graph_file}");
+			@graph_file := stored->SubString(@graph_folder->Size(), stored->Size() - @graph_folder->Size());
 			# names inside the folder are as they are there, others as they are from the graph's folder:
 			# the identity holds no path of this machine
 			@prefix := "";
