@@ -80,6 +80,34 @@ interface). `rag_adapters` is the one library consumer of `BertEmbedder`.
 
 ## 2. The new library
 
+### The abstractions
+
+Task classes, not model classes. Each reads its settings from the model folder; text classes share the tokenizer
+and chat templates, vision classes share one image preprocessor and take a decoder of your own for a new output
+layout. (The diagram shows the 2026.12.1 design; some of it is still landing.)
+
+```mermaid
+flowchart TD
+    subgraph textTasks["Text"]
+        generator["TextGenerator: text and pictures"]
+        classifier["TextClassifier"]
+        bert["BertEmbedder"]
+    end
+    subgraph visionTasks["Vision"]
+        images["ImageClassifier, ImageEmbedder"]
+        objects["ObjectDetector, FaceDetector, FaceEmbedder"]
+        shapes["ImageSegmenter, PoseEstimator"]
+    end
+    textTasks --> tokenizer["TextTokenizer, ChatTemplate"]
+    visionTasks --> prep["ImagePreprocessor: resize, and map coordinates back"]
+    objects --> decoders["DetectionDecoder"]
+    shapes --> more["SegmentationDecoder, PoseDecoder, KeypointDecoder"]
+    tokenizer --> runtime["ONNX Runtime, with settings from the model folder"]
+    prep --> runtime
+    decoders --> runtime
+    more --> runtime
+```
+
 ### Layout
 
 | | |

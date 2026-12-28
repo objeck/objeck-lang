@@ -108,6 +108,33 @@ only through `HttpsClient`, which sends nothing for `http://`
 
 ## 3. Target API
 
+### The abstractions
+
+One interface for chat, one for embeddings. Every provider and the local adapter implement the same one, so
+agents and the call log work with any of them. (The diagram shows the 2026.12.1 design; some of it is still
+landing.)
+
+```mermaid
+flowchart TD
+    program["Your program"] --> model
+    agent["Agent: tools and steps"] --> model
+    log["AiLog: record and replay"] --> model
+    model["AiModel: one request and reply shape"]
+    anthropic["AnthropicModel"] -- implements --> model
+    openai["OpenAIModel, OpenAIChatModel"] -- implements --> model
+    gemini["GeminiModel, GeminiInteractionModel"] -- implements --> model
+    ollama["OllamaModel"] -- implements --> model
+    local["LocalTextModel, in ai_api_local"] -- implements --> model
+    anthropic --> rest
+    openai --> rest
+    gemini --> rest
+    ollama --> rest
+    rest["AiRest: shared HTTP, errors and key redaction"]
+    local --> generator["TextGenerator, see the local models design"]
+    embedder["AiEmbedder"]
+    embedders["OpenAI, Gemini and Ollama embedders"] -- implement --> embedder
+```
+
 ### Shape
 
 ```
