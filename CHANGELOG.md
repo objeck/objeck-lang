@@ -837,8 +837,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   Test: `onnx_deprecated_sessions`.
 - **A folder of images gave a turned photo's size as stored**: `VisionSource` and `ImageHeader` read the
   width and height from the header and not the EXIF orientation, while a detector's boxes are in the pixels
-  as shown, so a box could lie outside the size in its own row. Width and height of a JPEG or PNG are now
-  those of the picture as shown. Tests: `query_source_vision`, `query_vision_local`.
+  as shown, so a box could lie outside the size in its own row. Width and height of a JPEG, PNG or WebP are
+  now those of the picture as shown. Tests: `query_source_vision`, `query_vision_local`.
+- **A turned WebP reached a model sideways**: OpenCV passes over a WebP's EXIF orientation. It is now
+  applied by the vision classes of `API.LocalModels`, the `API.Onnx` sessions that take an image file and
+  `API.OpenCV`'s `Image->LoadColor`, so boxes are of the picture as shown. Tests:
+  `local_models_vision_image`, `onnx_deprecated_sessions`, `query_vision_local`.
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing
   arrives while a model thinks. It was 300 seconds over `https` and 30 over plain `http`, where a local model
   that loads and then thinks timed out. A deadline given to the model (an agent's `MaxWallMs`) shortens the

@@ -59,6 +59,7 @@ class QueryVisionLocal {
 		Detects();
 		Source();
 		Turned();
+		TurnedWebP();
 		Narrow();
 		Fallback();
 
@@ -209,6 +210,32 @@ class QueryVisionLocal {
 		};
 		Report("the box is where the rectangle shows", near);
 		Report("and inside the size the row gives", x + wide <= width & y + high <= height);
+	}
+
+	# the same as a WebP, lossless, whose EXIF OpenCV does not read itself
+	function : TurnedWebP() ~ Nil {
+		root := "query_vision_local_webp_tmp";
+		Directory->Create(root);
+		Write("{$root}/turned.webp", FileReader->ReadBinaryFile("data/vision/pictures/turned.webp"));
+		detector := Model("yolo.json", 0.75);
+		tables := VisionSource->New(root, detector)->Read();
+		detector->Close();
+		File->Delete("{$root}/turned.webp");
+		Directory->Delete(root);
+		Report("the turned WebP is read", tables <> Nil);
+		if(tables = Nil) {
+			return;
+		};
+
+		images := tables[0];
+		found := tables[1];
+		Report("one row and one box of it", images->Size() = 1 & found->Size() = 1);
+		if(images->Size() <> 1 | found->Size() <> 1) {
+			return;
+		};
+		Report("its size as shown", Cell(images, "width") = 64 & Cell(images, "height") = 48);
+		Report("its box where the rectangle shows", Cell(found, "x") = 12 & Cell(found, "y") = 8 &
+			Cell(found, "width") = 28 & Cell(found, "height") = 24);
 	}
 
 	# the first row's number

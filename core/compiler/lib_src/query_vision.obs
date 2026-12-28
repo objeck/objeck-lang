@@ -269,9 +269,9 @@ detector->Close();
 
 	#~
 	An image's format and size, read from the first bytes of its file without decoding it: PNG,
-	JPEG, BMP, GIF and WebP. The size is the picture's as it is shown: where a JPEG's or a
-	PNG's EXIF orientation turns it a quarter round, width and height are the turned ones, as
-	the pixels a detector decodes are
+	JPEG, BMP, GIF and WebP. The size is the picture's as it is shown: where a JPEG's, a
+	PNG's or a WebP's EXIF orientation turns it a quarter round, width and height are the
+	turned ones, as the pixels a detector decodes are
 	~#
 	class ImageHeader {
 		@format : String;
@@ -517,7 +517,7 @@ detector->Close();
 					if(At(bytes, 23) <> 0x9D | At(bytes, 24) <> 0x01 | At(bytes, 25) <> 0x2A) {
 						return Nil;
 					};
-					return ImageHeader->New("webp", Little16(bytes, 26) and 0x3FFF, Little16(bytes, 28) and 0x3FFF, 3);
+					return Shown("webp", Little16(bytes, 26) and 0x3FFF, Little16(bytes, 28) and 0x3FFF, 3, WebPOrientation(bytes));
 				}
 				else if(kind = 'L') {
 					# lossless: a signature byte, then 14-bit sizes less one and an alpha bit
@@ -528,16 +528,36 @@ detector->Close();
 					width := (bits and 0x3FFF) + 1;
 					height := ((bits >> 14) and 0x3FFF) + 1;
 					channels := ((bits >> 28) and 1) = 1 ? 4 : 3;
-					return ImageHeader->New("webp", width, height, channels);
+					return Shown("webp", width, height, channels, WebPOrientation(bytes));
 				}
 				else if(kind = 'X') {
 					# extended: flags (bit 4 is alpha), then 24-bit canvas sizes less one
 					channels := (At(bytes, 20) and 0x10) <> 0 ? 4 : 3;
-					return ImageHeader->New("webp", Little24(bytes, 24) + 1, Little24(bytes, 27) + 1, channels);
+					return Shown("webp", Little24(bytes, 24) + 1, Little24(bytes, 27) + 1, channels, WebPOrientation(bytes));
 				};
 			};
 
 			return Nil;
+		}
+
+		# the orientation an EXIF chunk holds; 1 without one
+		function : WebPOrientation(bytes : Byte[]) ~ Int {
+			# chunks of a name, a length and the data, padded to an even length
+			at := 12;
+			while(at + 8 <= bytes->Size()) {
+				length := Little32(bytes, at + 4);
+				if(At(bytes, at) = 'E' & At(bytes, at + 1) = 'X' & At(bytes, at + 2) = 'I' & At(bytes, at + 3) = 'F') {
+					start := at + 8;
+					# (begun by some writers as a JPEG's segment is)
+					if(At(bytes, start) = 'E' & At(bytes, start + 1) = 'x' & At(bytes, start + 2) = 'i' &
+							At(bytes, start + 3) = 'f' & At(bytes, start + 4) = 0 & At(bytes, start + 5) = 0) {
+						start += 6;
+					};
+					return Orientation(bytes, start, at + 8 + length);
+				};
+				at += 8 + length + (length and 1);
+			};
+			return 1;
 		}
 
 		function : At(bytes : Byte[], i : Int) ~ Int {

@@ -367,6 +367,10 @@ class QuerySourceVision {
 			turned->Add(plain[i]);
 		};
 		Check("a PNG with an eXIf orientation is as shown", Sized(turned->Get(), 30, 40));
+
+		Check("a WebP with an EXIF orientation is as shown", Sized(WebP(Tiff(6, false), false), 30, 40));
+		Check("its EXIF begun as a JPEG's is", Sized(WebP(Tiff(8, true), true), 30, 40));
+		Check("a WebP turned half round keeps its size", Sized(WebP(Tiff(3, false), false), 40, 30));
 	}
 
 	function : Sized(image : Byte[], width : Int, height : Int) ~ Bool {
@@ -391,6 +395,18 @@ class QuerySourceVision {
 			tiff->Le16(42)->Le32(8)->Le16(1)->Le16(0x0112)->Le16(3)->Le32(1)->Le16(orientation)->Le16(0)->Le32(0);
 		};
 		return tiff->Get();
+	}
+
+	# an extended WebP's headers for a 40x30 canvas, then its EXIF
+	function : WebP(tiff : Byte[], prefixed : Bool) ~ Byte[] {
+		exif := Bytes->New();
+		if(prefixed) {
+			exif->Text("Exif")->Add(0)->Add(0);
+		};
+		block := exif->All(tiff)->Get();
+		webp := Bytes->New()->Text("RIFF")->Le32(4 + 18 + 8 + block->Size())->Text("WEBP");
+		webp->Text("VP8X")->Le32(10)->Le32(0x08)->Add(39)->Add(0)->Add(0)->Add(29)->Add(0)->Add(0);
+		return webp->Text("EXIF")->Le32(block->Size())->All(block)->Get();
 	}
 
 	# a 640x480 JPEG header with an APP1 segment before its frame

@@ -37,6 +37,7 @@
 #include <onnxruntime_cxx_api.h>
 
 #include "scrfd_decode.h"
+#include "../../opencv/image_input.h"
 #include "session_registry.h"
 
 // ONNX Runtime's global state -- its thread pools, its logging manager, and on
@@ -920,7 +921,7 @@ static void yolo_image_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
@@ -1201,7 +1202,7 @@ static void resnet_image_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
@@ -1328,7 +1329,7 @@ static void deeplab_image_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
@@ -1531,7 +1532,7 @@ static void openpose_image_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)input_size, CV_8U, (void*)input_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) {
          std::wcerr << L"Failed to read image!" << std::endl;
          return;
@@ -1909,6 +1910,38 @@ static SLMModelInfo discover_slm_model(Ort::Session* session) {
    return info;
 }
 
+// Keeps the present keys and values (outputs 1 + 2i and 2 + 2i) for the next step. What is copied,
+// and fed back, is sized by the inputs' type and sizes: an output of others would be read past,
+// or cut short
+static void save_present_kv(std::vector<Ort::Value>& outputs, const SLMModelInfo& info,
+   std::vector<std::vector<std::vector<uint8_t>>>& cache, int64_t& seq_len)
+{
+   const size_t elem_size = info.kv_type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 ? 2 : 4;
+   for(int i = 0; i < info.num_layers; ++i) {
+      const size_t key_idx = 1 + (size_t)i * 2;
+      const size_t val_idx = 2 + (size_t)i * 2;
+
+      const auto key_shape = outputs[key_idx].GetTensorTypeAndShapeInfo().GetShape();
+      const size_t expected = key_shape.size() == 4 && key_shape[2] > 0 ?
+         (size_t)info.num_kv_heads * (size_t)key_shape[2] * (size_t)info.head_dim : 0;
+      for(const size_t at : { key_idx, val_idx }) {
+         const auto present = outputs[at].GetTensorTypeAndShapeInfo();
+         if(!expected || present.GetElementType() != info.kv_type || present.GetElementCount() != expected ||
+            (info.kv_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
+             info.kv_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16)) {
+            throw output_refused("the model's present keys and values are not of the past ones' type and sizes");
+         }
+      }
+      seq_len = key_shape[2];
+
+      const size_t n_bytes = expected * elem_size;
+      cache[i][0].resize(n_bytes);
+      cache[i][1].resize(n_bytes);
+      std::memcpy(cache[i][0].data(), outputs[key_idx].GetTensorRawData(), n_bytes);
+      std::memcpy(cache[i][1].data(), outputs[val_idx].GetTensorRawData(), n_bytes);
+   }
+}
+
 // sample_token lives in phi3_sampling.h -- a dependency-free header so its
 // numeric logic can be unit tested without ONNX Runtime or a model.
 #include "phi3_sampling.h"
@@ -2188,31 +2221,7 @@ static void phi3_text_inf(VMContext& context) {
 
          // Save present KV cache for next step
          if(use_kv_cache) {
-            for(int i = 0; i < model_info.num_layers; ++i) {
-               size_t key_idx = 1 + (size_t)i * 2;
-               size_t val_idx = 2 + (size_t)i * 2;
-
-               auto key_shape = outputs[key_idx].GetTensorTypeAndShapeInfo().GetShape();
-               // what is copied, and fed back, is sized by the inputs' type and sizes: an
-               // output of others would be read past, or cut short
-               const size_t expected = key_shape.size() == 4 && key_shape[2] > 0 ?
-                  (size_t)model_info.num_kv_heads * (size_t)key_shape[2] * (size_t)model_info.head_dim : 0;
-               for(const size_t at : { key_idx, val_idx }) {
-                  const auto present = outputs[at].GetTensorTypeAndShapeInfo();
-                  if(!expected || present.GetElementType() != model_info.kv_type || present.GetElementCount() != expected ||
-                     (model_info.kv_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
-                      model_info.kv_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16)) {
-                     throw output_refused("the model's present keys and values are not of the past ones' type and sizes");
-                  }
-               }
-               kv_seq_len = key_shape[2];
-
-               size_t n_bytes = (size_t)model_info.num_kv_heads * kv_seq_len * model_info.head_dim * kv_elem_size;
-               kv_cache[i][0].resize(n_bytes);
-               kv_cache[i][1].resize(n_bytes);
-               std::memcpy(kv_cache[i][0].data(), outputs[key_idx].GetTensorRawData(), n_bytes);
-               std::memcpy(kv_cache[i][1].data(), outputs[val_idx].GetTensorRawData(), n_bytes);
-            }
+            save_present_kv(outputs, model_info, kv_cache, kv_seq_len);
          }
       }
 
@@ -2294,7 +2303,7 @@ static bool phi3v_preprocess_image(
    int& num_img_tokens)
 {
    // Decode image
-   cv::Mat img = cv::imdecode(cv::Mat(jpeg_bytes), cv::IMREAD_COLOR);
+   cv::Mat img = image_imdecode(cv::Mat(jpeg_bytes), cv::IMREAD_COLOR);
    if(img.empty()) return false;
    cv::cvtColor(img, img, cv::COLOR_BGR2RGB);
 
@@ -2722,19 +2731,7 @@ static void phi3_vision_inf(VMContext& context) {
 
          // Save KV cache from prefill
          if(use_kv_cache) {
-            for(int i = 0; i < decoder_info.num_layers; ++i) {
-               size_t key_idx = 1 + (size_t)i * 2;
-               size_t val_idx = 2 + (size_t)i * 2;
-
-               auto key_shape = dec_outputs[key_idx].GetTensorTypeAndShapeInfo().GetShape();
-               kv_seq_len = key_shape[2];
-
-               size_t n_bytes = (size_t)decoder_info.num_kv_heads * kv_seq_len * decoder_info.head_dim * kv_elem_size;
-               kv_cache[i][0].resize(n_bytes);
-               kv_cache[i][1].resize(n_bytes);
-               std::memcpy(kv_cache[i][0].data(), dec_outputs[key_idx].GetTensorRawData(), n_bytes);
-               std::memcpy(kv_cache[i][1].data(), dec_outputs[val_idx].GetTensorRawData(), n_bytes);
-            }
+            save_present_kv(dec_outputs, decoder_info, kv_cache, kv_seq_len);
          }
 
          bool is_eos = false;
@@ -2884,22 +2881,7 @@ static void phi3_vision_inf(VMContext& context) {
 
          // Save KV cache
          if(use_kv_cache) {
-            for(int i = 0; i < decoder_info.num_layers; ++i) {
-               size_t key_idx = 1 + (size_t)i * 2;
-               size_t val_idx = 2 + (size_t)i * 2;
-
-               auto key_info = dec_outputs[key_idx].GetTensorTypeAndShapeInfo();
-               auto key_shape = key_info.GetShape();
-               if(key_shape.size() >= 4) {
-                  kv_seq_len = key_shape[2];
-               }
-
-               size_t n_bytes = (size_t)decoder_info.num_kv_heads * kv_seq_len * decoder_info.head_dim * kv_elem_size;
-               kv_cache[i][0].resize(n_bytes);
-               kv_cache[i][1].resize(n_bytes);
-               std::memcpy(kv_cache[i][0].data(), dec_outputs[key_idx].GetTensorRawData(), n_bytes);
-               std::memcpy(kv_cache[i][1].data(), dec_outputs[val_idx].GetTensorRawData(), n_bytes);
-            }
+            save_present_kv(dec_outputs, decoder_info, kv_cache, kv_seq_len);
          }
 
          bool is_eos = false;
@@ -3173,7 +3155,7 @@ static void face_detect_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)img_sz, CV_8U, (void*)img_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) { std::wcerr << L"face_detect: failed to decode image" << std::endl; return; }
 
       PreprocInfo pp;
@@ -3218,7 +3200,7 @@ static void face_recognize_inf(VMContext& context) {
 
    try {
       cv::Mat buf(1, (int)img_sz, CV_8U, (void*)img_bytes);
-      cv::Mat img = cv::imdecode(buf, cv::IMREAD_COLOR);
+      cv::Mat img = image_imdecode(buf, cv::IMREAD_COLOR);
       if(img.empty()) { std::wcerr << L"face_recognize: failed to decode image" << std::endl; return; }
 
       PreprocInfo pp;

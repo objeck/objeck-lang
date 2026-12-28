@@ -466,6 +466,84 @@ static cv::Mat image_narrow_png(const cv::Mat& deep, bool gray) {
    return image;
 }
 
+// EXIF's orientation, 1 to 8, of a WebP file; 1 when the bytes are not a WebP or say none
+static int image_webp_orientation(const unsigned char* bytes, size_t size) {
+   if(size < 12 || std::memcmp(bytes, "RIFF", 4) || std::memcmp(bytes + 8, "WEBP", 4)) {
+      return 1;
+   }
+   const auto little32 = [](const unsigned char* at) {
+      return (size_t)at[0] | ((size_t)at[1] << 8) | ((size_t)at[2] << 16) | ((size_t)at[3] << 24);
+   };
+
+   // chunks of a name, a length and the data, padded to an even length
+   for(size_t at = 12; at + 8 <= size;) {
+      size_t length = little32(bytes + at + 4);
+      if(std::memcmp(bytes + at, "EXIF", 4)) {
+         at += 8 + length + (length & 1);
+         continue;
+      }
+      const unsigned char* tiff = bytes + at + 8;
+      length = std::min(length, size - at - 8);
+      // (begun by some writers as a JPEG's segment is)
+      if(length >= 6 && !std::memcmp(tiff, "Exif\0\0", 6)) {
+         tiff += 6;
+         length -= 6;
+      }
+      if(length < 8 || (tiff[0] != tiff[1]) || (tiff[0] != 'M' && tiff[0] != 'I')) {
+         return 1;
+      }
+      const bool big = tiff[0] == 'M';
+      const auto number16 = [big](const unsigned char* at) {
+         return big ? (at[0] << 8) | at[1] : at[0] | (at[1] << 8);
+      };
+      const size_t directory = big ? ((size_t)number16(tiff + 4) << 16) | (size_t)number16(tiff + 6) : little32(tiff + 4);
+      if(directory < 8 || directory > length - 2) {
+         return 1;
+      }
+      const int count = number16(tiff + directory);
+      for(int i = 0; i < count; ++i) {
+         const size_t entry = directory + 2 + (size_t)i * 12;
+         if(entry + 12 > length) {
+            return 1;
+         }
+         if(number16(tiff + entry) == 0x0112) {
+            const int value = number16(tiff + entry + 8);
+            return value >= 1 && value <= 8 ? value : 1;
+         }
+      }
+      return 1;
+   }
+   return 1;
+}
+
+// cv::imdecode with the EXIF orientation applied to a WebP too, which OpenCV does not do for
+// every build. 'flags' are those of a decode that applies the orientation of other files
+static cv::Mat image_imdecode(const cv::Mat& encoded, int flags) {
+   const int orientation = image_webp_orientation(encoded.ptr<unsigned char>(), encoded.total());
+   if(orientation == 1) {
+      return cv::imdecode(encoded, flags);
+   }
+
+   // (told to leave it, so that a build that reads a WebP's EXIF does not turn it twice)
+   cv::Mat image = cv::imdecode(encoded, flags | cv::IMREAD_IGNORE_ORIENTATION);
+   if(!image.empty()) {
+      // 5 to 8 swap the sides; then 2 and 6 mirror across, 4 and 8 down, 3 and 7 both
+      if(orientation >= 5) {
+         cv::transpose(image, image);
+      }
+      if(orientation == 2 || orientation == 6) {
+         cv::flip(image, image, 1);
+      }
+      else if(orientation == 4 || orientation == 8) {
+         cv::flip(image, image, 0);
+      }
+      else if(orientation == 3 || orientation == 7) {
+         cv::flip(image, image, -1);
+      }
+   }
+   return image;
+}
+
 // An image file's pixels as 8-bit BGR, the EXIF orientation applied; empty when the bytes
 // are not an image. Deeper than 8 bits, only a PNG of 16 is read: what Pillow makes of
 // other deep files differs from OpenCV's by format, so they are refused
@@ -477,7 +555,7 @@ static cv::Mat image_decode(const unsigned char* bytes, size_t size) {
       // a header over the caller's bytes, which imdecode only reads
       const cv::Mat encoded(1, (int)size, CV_8U, (void*)bytes);
       // ANYDEPTH: an 8-bit file decodes as without it, a deeper one keeps its depth
-      cv::Mat image = cv::imdecode(encoded, cv::IMREAD_COLOR | cv::IMREAD_ANYDEPTH);
+      cv::Mat image = image_imdecode(encoded, cv::IMREAD_COLOR | cv::IMREAD_ANYDEPTH);
       if(!image.empty() && image.type() == CV_8UC3) {
          return image;
       }

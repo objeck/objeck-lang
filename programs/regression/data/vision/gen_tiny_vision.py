@@ -30,7 +30,7 @@ import zlib
 import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
-from PIL import Image
+from PIL import Image, ImageOps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -459,6 +459,19 @@ def old_generator():
     # a present key that is not of the past's type, or not of its shape
     graph("session_slm_present", TensorProto.FLOAT, TensorProto.FLOAT16)
     graph("session_slm_heads", TensorProto.FLOAT, TensorProto.FLOAT, heads=2)
+    # a present value shorter than its key: the past's length, not the past's and the new ids'
+    model = onnx.load(path("session_slm.onnx"))
+    for old in model.graph.node:
+        if old.output[0] == "present.0.value":
+            old.input[0] = "short_shape"
+    model.graph.node.append(node("Concat", ["batch_heads", "old", "width"], "short_shape", axis=0))
+    nodes = list(model.graph.node)
+    nodes.insert(len(nodes) - 2, nodes.pop())
+    del model.graph.node[:]
+    model.graph.node.extend(nodes)
+    model.graph.output[2].type.tensor_type.shape.dim[2].dim_param = "past"
+    onnx.checker.check_model(model)
+    onnx.save(model, path("session_slm_value.onnx"))
 
 
 def old_vision():
@@ -764,6 +777,16 @@ def pictures():
     exif[0x0112] = 6
     Image.fromarray(scene).transpose(Image.Transpose.ROTATE_90).save(
         path("pictures", "turned.jpg"), quality=100, subsampling=0, exif=exif)
+    # the same as a WebP, whose EXIF OpenCV passes over
+    Image.fromarray(scene).transpose(Image.Transpose.ROTATE_90).save(
+        path("pictures", "turned.webp"), lossless=True, exif=exif)
+    # a WebP stored 3x2 with each orientation, and as Pillow shows it
+    stored = Image.fromarray((np.arange(18) * 14).reshape(2, 3, 3).astype(np.uint8))
+    for orientation in range(1, 9):
+        exif[0x0112] = orientation
+        stored.save(path("pictures", "webp_o%d.webp" % orientation), lossless=True, exif=exif)
+        with Image.open(path("pictures", "webp_o%d.webp" % orientation)) as written:
+            png("webp_o%d.png" % orientation, np.asarray(ImageOps.exif_transpose(written).convert("RGB")))
 
     png("red.png", np.tile(np.array([250, 20, 10], dtype=np.uint8), (8, 8, 1)))
     png("gray.png", np.tile((np.arange(16, dtype=np.uint8) * 16).reshape(4, 4), (1, 1)))

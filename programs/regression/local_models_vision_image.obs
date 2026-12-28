@@ -117,6 +117,19 @@ class LocalModelsVisionImage {
 		return image->ToTensor(rgb, planar, 1.0, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
 	}
 
+	# a WebP's EXIF orientation is applied, as Pillow's exif_transpose does it
+	function : Oriented() ~ Nil {
+		for(i := 1; i <= 8; i += 1;) {
+			webp := Image->LoadColor(FileReader->ReadBinaryFile("data/vision/pictures/webp_o{$i}.webp"));
+			want := Image->LoadColor(Bytes("webp_o{$i}"));
+			Report("WebP orientation {$i} is read", webp <> Nil & want <> Nil);
+			if(webp <> Nil & want <> Nil) {
+				Report("its size", webp->Columns() = want->Columns() & webp->Rows() = want->Rows());
+				Near("its pixels", Raw(webp, true, true), Raw(want, true, true), 0.0);
+			};
+		};
+	}
+
 	# 16 bits a channel: what Pillow's convert("RGB") makes of a PNG (gen_tiny_vision.py), and
 	# nothing else deeper than 8 bits is read
 	function : Deep() ~ Nil {
@@ -431,6 +444,7 @@ class LocalModelsVisionImage {
 			Report("the colors stay", rgba[0] = 200.0 & rgba[1] = 100.0 & rgba[2] = 50.0);
 		};
 		Deep();
+		Oriented();
 		sixteen := Raw(Image->LoadColor(Bytes("sixteen")), true, false);
 		Report("16 bits become 8", sixteen <> Nil & sixteen->Size() = 48);
 		if(sixteen <> Nil) {

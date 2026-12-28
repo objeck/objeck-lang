@@ -311,6 +311,26 @@ class OnnxDeprecatedSessions {
 		session->Close();
 	}
 
+	# two pictures that show the same give the same box
+	function : Alike(model : String, first : Byte[], second : Byte[]) ~ Nil {
+		session := YoloSession->New("data/vision/{$model}.onnx", Cpu());
+		one := session->Inference(first, 32, 32, 0.25, ["square", "other"]);
+		second_one := session->Inference(second, 32, 32, 0.25, ["square", "other"]);
+		session->Close();
+		Report("{$model} answers for both", one <> Nil & second_one <> Nil);
+		if(one <> Nil & second_one <> Nil) {
+			a := one->GetClassifications();
+			b := second_one->GetClassifications();
+			Report("one box each", a->Size() = 1 & b->Size() = 1);
+			if(a->Size() = 1 & b->Size() = 1) {
+				x := a[0]->GetBounds();
+				y := b[0]->GetBounds();
+				Report("the same box", x->GetX() = y->GetX() & x->GetY() = y->GetY() &
+					x->GetWidth() = y->GetWidth() & x->GetHeight() = y->GetHeight());
+			};
+		};
+	}
+
 	function : Main(args : String[]) ~ Nil {
 		if(<>LibrariesPresent()) {
 			"SKIP: no libobjk_opencv or libobjk_onnx deployed"->PrintLine();
@@ -355,6 +375,10 @@ class OnnxDeprecatedSessions {
 		Found("session_yolo_v5_named", picture, ["square", "other"], 0.4, "square");
 		# with no names in the model, a head of 5 + the labels has objectness
 		Found("session_yolo_v5", picture, ["square"], 0.4, "square");
+
+		# a WebP stored a quarter turn round, its EXIF saying so, is read as it is shown
+		Alike("session_yolo", FileReader->ReadBinaryFile("data/vision/pictures/scene.png"),
+			FileReader->ReadBinaryFile("data/vision/pictures/turned.webp"));
 
 		Faces("session_face", "session_arc", picture);
 		Faces("session_face_fp16", "session_arc_fp16", picture);
@@ -413,6 +437,7 @@ class OnnxDeprecatedSessions {
 		Generated("session_slm_int", false);
 		Generated("session_slm_present", false);
 		Generated("session_slm_heads", false);
+		Generated("session_slm_value", false);
 
 		"Passed: {$@passed}, Failed: {$@failed}"->PrintLine();
 		if(@failed > 0) {
