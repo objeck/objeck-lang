@@ -70,7 +70,7 @@ See [optimization_pipeline.md](optimization_pipeline.md) for what each `-opt` le
 ### Library groups
 
 An entry in `--library` that begins with `@` is a **group**, expanded from
-`lib/configobjk.ini` beside the installed `.obl` files. `-lib @web` is shorthand for the
+`lib/configobjk.ini` beside the installed `.obl` files. `-lib "@web"` is shorthand for the
 eight libraries that group lists.
 
 | Group | Expands to | For |
@@ -88,8 +88,11 @@ eight libraries that group lists.
 | `@game` | `sdl2`, `sdl_game`, `sdl_gl`, `json`, `gen_collect` | SDL2, the 2D game and 3D OpenGL frameworks |
 | `@telemetry` | `telemetry`, `json`, `gen_collect` | `System.Telemetry` timing, latency sketches, samplers, profiles and the contention helper |
 
-Groups and explicit names mix in any order, for either `--target`: `-lib @ai,json` and
-`-lib json,@ai` are the same. Listing a library twice is harmless.
+Groups and explicit names mix in any order, for either `--target`: `-lib "@ai,json"` and
+`-lib "json,@ai"` are the same. Listing a library twice is harmless.
+
+Quote a list that names a group. PowerShell reads a bare `@web` as splatting, so the name never reaches `obc`,
+and `ml,@web` is a parse error; cmd and bash accept the quoted form too.
 
 **Adding your own.** A section in `configobjk.ini` named `[@yourname]` is a group. It must
 be *closed under dependencies* — the linker loads exactly what the group lists and does not

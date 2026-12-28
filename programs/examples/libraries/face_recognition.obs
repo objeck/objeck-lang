@@ -1,5 +1,5 @@
 #~
-# compile: obc -src face_recognition.obs -lib @local_models
+# compile: obc -src face_recognition.obs -lib "@local_models"
 # run:     obr face_recognition.obe models/buffalo_l first.jpg second.jpg
 # needs:   a folder with InsightFace's det_10g.onnx and w600k_r50.onnx (see
 #          docs/MODELS.md), their two descriptions det.json and rec.json (written

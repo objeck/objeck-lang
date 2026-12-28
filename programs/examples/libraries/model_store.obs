@@ -1,5 +1,5 @@
 #~
-# compile: obc -src model_store.obs -lib @local_models
+# compile: obc -src model_store.obs -lib "@local_models"
 # run:     obr model_store.obe                          lock the first time, else fetch; list the cache
 #          obr model_store.obe update                   move to the repository's newest commit
 #          obr model_store.obe remove [repository] [commit]

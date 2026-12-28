@@ -11,7 +11,7 @@
 # Usage: obr demo_phi3v_colors <model folder> <image file>
 #   obr demo_phi3v_colors data/models/phi3v/directml-int4-rtn-block-32 data/media/dog.jpg
 #
-# Build: obc -src demo_phi3v_colors.obs -lib @local_models
+# Build: obc -src demo_phi3v_colors.obs -lib "@local_models"
 # Guide: https://github.com/objeck/objeck-lang/blob/master/docs/MODELS.md#onnx-models
 ~#
 use API.LocalModels, System.IO.Filesystem;

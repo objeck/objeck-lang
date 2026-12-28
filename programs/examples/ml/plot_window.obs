@@ -9,7 +9,7 @@ stay sharp at any zoom.
 The PNG needs no window and no display (it draws on a software surface), so it also works over
 SSH and in a script: `obr plot_window.obe --png-only`.
 
-  compile: obc -src plot_window.obs -lib @plot,gen_collect
+  compile: obc -src plot_window.obs -lib "@plot,gen_collect"
   run:     obr plot_window.obe             (window, then writes window.png when closed)
            obr plot_window.obe --png-only  (no window)
 ~#

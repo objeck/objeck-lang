@@ -236,10 +236,10 @@ add `-lib nlp`, and one in `nlp.obl` would make every NLP program add ONNX Runti
 library is the precedent `query_vision.obl` set for the same reason. A program using it links:
 
 ```
-obc -src lab.obs -lib @local_models
+obc -src lab.obs -lib "@local_models"
 ```
 
-or `-lib @vision`, whose group now includes it.
+or `-lib "@vision"`, whose group now includes it.
 
 **As built (stage 2).**
 
@@ -254,7 +254,7 @@ or `-lib @vision`, whose group now includes it.
   would on a laptop without a DirectX 12 GPU — and no options were given, the embedder opens
   it on the CPU instead and `IsCpuFallback()` says so. Options that name a provider are
   honoured exactly.
-- **Found on the way: `-lib @vision` had been broken since `onnx.obl` began linking
+- **Found on the way: `-lib "@vision"` had been broken since `onnx.obl` began linking
   `models.obl`.** The group did not list `models.obl`, and the linker resolves every class a
   linked library names, so every compile using the alias failed ("Unable to resolve external
   library class: 'API.Models.TensorSpec'"), whatever the program used. The group now lists

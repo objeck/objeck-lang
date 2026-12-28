@@ -6,7 +6,7 @@
 #     --include "directml/directml-int4-awq-block-128/*" \
 #     --local-dir data/models/phi3
 #
-# Compile: obc -src demo_phi3_list.obs -lib @local_models
+# Compile: obc -src demo_phi3_list.obs -lib "@local_models"
 # Usage:   obr demo_phi3_list data/models/phi3/directml/directml-int4-awq-block-128
 # Guide:   https://github.com/objeck/objeck-lang/blob/master/docs/MODELS.md#onnx-models
 ~#

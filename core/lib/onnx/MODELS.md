@@ -60,7 +60,7 @@ This document lists the ONNX models used by the Objeck ONNX library (`-lib model
     --local-dir phi3v
   ```
 - **Precision**: INT4 RTN block-32 (vision + decoder weights), FP16 (embedding + KV cache)
-- **Used by**: `API.LocalModels.TextGenerator` with `ChatPrompt->AddImage` (`-lib @local_models`). Microsoft's
+- **Used by**: `API.LocalModels.TextGenerator` with `ChatPrompt->AddImage` (`-lib "@local_models"`). Microsoft's
   `onnx-cpu` export works too, on the CPU provider only.
 
 ## SmolVLM (a small vision-language model)
@@ -96,7 +96,7 @@ unzip buffalo_l.zip det_10g.onnx w600k_r50.onnx -d data/models/
 
 ## Text Encoders (BERT family)
 
-Used by `API.LocalModels.BertEmbedder` (`-lib @local_models`) for
+Used by `API.LocalModels.BertEmbedder` (`-lib "@local_models"`) for
 sentence embeddings; the encoder is frozen and a classifier is trained on its output
 (`docs/ML_BERT_DESIGN.md`). Any BERT-family export with this signature works:
 

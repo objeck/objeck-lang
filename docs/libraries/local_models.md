@@ -7,7 +7,7 @@ Five things live here. `TextGenerator` runs a text model from its folder. The vi
 | | |
 |---|---|
 | `use` | `API.LocalModels` |
-| Compile with | `-lib @local_models` |
+| Compile with | `-lib "@local_models"` |
 | Needs | network access to fetch a model the first time; ONNX Runtime to run one (not for tokenizers or chat templates); OpenCV for pictures |
 
 `@local_models` names `local_models` and everything it links: `gen_collect`, `models`, `onnx`, `opencv`, `cipher`, `json`, `net`, `nlp` and `ai_hub`.
@@ -50,7 +50,7 @@ class Models {
 ```
 
 ```text
-$ obc -src model_store.obs -lib @local_models
+$ obc -src model_store.obs -lib "@local_models"
 $ obr model_store.obe
 ```
 
@@ -154,7 +154,7 @@ if(classifier->IsOpen()) {
 
 `BertEmbedder` gives one vector per text. The [AI guide](../AI.md#bert-tokens-and-sentence-embeddings) covers both.
 
-Both classes were in the library `nlp_onnx`, under `System.NLP.Onnx`, before 2026.12.1. In such a program change `use System.NLP.Onnx;` to `use API.LocalModels;` and compile with `-lib @local_models`.
+Both classes were in the library `nlp_onnx`, under `System.NLP.Onnx`, before 2026.12.1. In such a program change `use System.NLP.Onnx;` to `use API.LocalModels;` and compile with `-lib "@local_models"`.
 
 ## Pictures: classification, detection and faces
 
@@ -348,7 +348,7 @@ A graph of your own that is not a detector can be fed with `ImagePreprocessor`, 
 
 ### With `Query.Structured`
 
-`ModelDetector`, of the library `query_vision_local`, is a `Query.Structured.Vision.Detector` over an `ObjectDetector`, so the [image tables](../guides/query.md) can be filled by any detector in a model folder. Compile with `-lib @local_models,misc,regex,csv,xml,query,query_vision,query_vision_local`:
+`ModelDetector`, of the library `query_vision_local`, is a `Query.Structured.Vision.Detector` over an `ObjectDetector`, so the [image tables](../guides/query.md) can be filled by any detector in a model folder. Compile with `-lib "@local_models,misc,regex,csv,xml,query,query_vision,query_vision_local"`:
 
 ```ruby
 use Query.Structured, Query.Structured.Vision;
@@ -796,7 +796,7 @@ class Ask {
 ```
 
 ```text
-$ obc -src ask.obs -lib @local_models
+$ obc -src ask.obs -lib "@local_models"
 $ obr ask.obe models/qwen2.5-0.5b-instruct
 ```
 
@@ -925,7 +925,7 @@ class Look {
 ```
 
 ```text
-$ obc -src look.obs -lib @local_models
+$ obc -src look.obs -lib "@local_models"
 $ obr look.obe models/phi3v street.jpg
 ```
 

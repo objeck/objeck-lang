@@ -159,8 +159,8 @@ Located in `programs/frameworks/opencv_onnx/`:
 | `demo_yolo.obs` | Object detection with bounding boxes |
 | `demo_resnet.obs` | ImageNet classification |
 | `demo_openpose.obs` | Human pose keypoints (`API.LocalModels.PoseEstimator`) |
-| `demo_phi3_*.obs` | Text generation examples (compile with `-lib @local_models`) |
-| `demo_phi3v_*.obs` | Vision + language examples (compile with `-lib @local_models`) |
+| `demo_phi3_*.obs` | Text generation examples (compile with `-lib "@local_models"`) |
+| `demo_phi3v_*.obs` | Vision + language examples (compile with `-lib "@local_models"`) |
 | `demo_face.obs` | Face detection + recognition accuracy test |
 
 Compile any demo:

@@ -7,7 +7,7 @@ Programs that run vision and language models on your own machine with OpenCV and
 ## Run one
 
 ```text
-obc -src demo_resnet.obs -lib @local_models
+obc -src demo_resnet.obs -lib "@local_models"
 obr demo_resnet.obe data/media/dog.jpg data
 ```
 

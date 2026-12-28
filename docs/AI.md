@@ -463,7 +463,7 @@ Booleans and nulls (for example `done`) are protocol state that the strict membe
 
 ## Anthropic (Claude)
 
-Claude is `AnthropicModel` in `API.AI` (library `ai_api`, compile with `-lib @ai_api`). It takes the same requests and gives the same replies as the other models, described in [Requests and replies](#requests-and-replies-apiai). What is Claude's own (streaming as the text is written, thinking, hosted tools, cache counts, the API version and how to move from the `anthropic` library, which is gone) is on the [library page](libraries/ai_api.md#claude).
+Claude is `AnthropicModel` in `API.AI` (library `ai_api`, compile with `-lib "@ai_api"`). It takes the same requests and gives the same replies as the other models, described in [Requests and replies](#requests-and-replies-apiai). What is Claude's own (streaming as the text is written, thinking, hosted tools, cache counts, the API version and how to move from the `anthropic` library, which is gone) is on the [library page](libraries/ai_api.md#claude).
 
 ### Chat and system prompts
 
@@ -671,7 +671,7 @@ Run open-source models locally. No API key, no data leaves your machine.
 
 **Prerequisites:** [Install Ollama](https://ollama.com) and pull a model: `ollama pull llama3.2`
 
-A model on an Ollama server is `OllamaModel` in `API.AI` (compile with `-lib @ai_api`). It takes the same requests and gives the same replies as the other models, described in [Requests and replies](#requests-and-replies-apiai). Looking after the server (listing, pulling and creating models, speech, Ollama Cloud's search and account) is `API.Ollama` (library `ollama`). Both are on the [library page](libraries/ollama.md), with how to move from the classes `API.Ollama` had for asking a model, which are gone.
+A model on an Ollama server is `OllamaModel` in `API.AI` (compile with `-lib "@ai_api"`). It takes the same requests and gives the same replies as the other models, described in [Requests and replies](#requests-and-replies-apiai). Looking after the server (listing, pulling and creating models, speech, Ollama Cloud's search and account) is `API.Ollama` (library `ollama`). Both are on the [library page](libraries/ollama.md), with how to move from the classes `API.Ollama` had for asking a model, which are gone.
 
 ```ruby
 use API.AI;
@@ -759,7 +759,7 @@ if(<>session->IsOpen()) {
 
 ### Pictures: classification, detection and faces
 
-[`API.LocalModels`](libraries/local_models.md#pictures-classification-detection-and-faces) (`-lib @local_models`) opens a model folder, prepares the picture as the folder says and reads the answer. A folder from a Hugging Face export needs nothing more for classification; another model gets a short [description](libraries/local_models.md#a-model-description).
+[`API.LocalModels`](libraries/local_models.md#pictures-classification-detection-and-faces) (`-lib "@local_models"`) opens a model folder, prepares the picture as the folder says and reads the answer. A folder from a Hugging Face export needs nothing more for classification; another model gets a short [description](libraries/local_models.md#a-model-description).
 
 ```ruby
 use API.LocalModels, Collection, System.IO.Filesystem;
@@ -815,7 +815,7 @@ removed in the release after ([what replaces each call](libraries/local_models.m
 ### Phi-3 / Phi-3 Vision
 
 Run Microsoft's Phi-3 SLM locally for text or vision tasks. Text goes through
-[`TextGenerator`](libraries/local_models.md#text-generation) (`-lib @local_models`), which also runs other
+[`TextGenerator`](libraries/local_models.md#text-generation) (`-lib "@local_models"`), which also runs other
 decoders such as Qwen2.5:
 
 ```ruby
@@ -1974,7 +1974,7 @@ The toy embedder matches shared words, not meaning, so it demonstrates the plumb
 - **Prompt and answer.** `RagPromptBuilder` asks the model to answer only from the numbered sources and cite them as `[n]`. `RagAnswer` has `IsOk()`, `GetText()`, `GetSources()`, `GetPrompt()`, `GetReply()` (the model's reply) and `GetCitations()`, which reads the `[n]` markers out of the text. With nothing retrieved the model is not called and the answer is the no-answer text.
 - **The pipeline.** `AddText(source, text)` (adding a source again replaces its chunks), `Retrieve(question)`, `Answer(question)`, `SetTopK`, `SetMinScore`, `SetChunker`, `SetPromptBuilder`.
 
-**Plugging in models.** An embedder is any `AiEmbedder` (`OllamaEmbedder`, `OpenAIEmbedder`, `GeminiEmbedder`, or your own) and the model is any `AiModel`, so keys, addresses (`SetEndpoint`), retries and `AiLog` record and replay are theirs. Questions and chunks must be embedded by the same model. With a local Ollama server (compile with `-lib rag,ml_vector,@ai_api`):
+**Plugging in models.** An embedder is any `AiEmbedder` (`OllamaEmbedder`, `OpenAIEmbedder`, `GeminiEmbedder`, or your own) and the model is any `AiModel`, so keys, addresses (`SetEndpoint`), retries and `AiLog` record and replay are theirs. Questions and chunks must be embedded by the same model. With a local Ollama server (compile with `-lib "rag,ml_vector,@ai_api"`):
 
 ```ruby
 use System.ML.Rag;
@@ -2002,7 +2002,7 @@ class Real {
 
 With no Ollama server this prints `embedder: no response from the Ollama server at http://localhost:11434` and ends.
 
-**Models that run in the program (Experimental: API may change).** `RagBertEmbedder->New(bert, name)` and `RagClipImageEmbedder->New(clip, name)` (the "text" is an image path, so a search is by example image) are `AiEmbedder`s over a `BertEmbedder` and a `ClipEncoder`; compile with `-lib @rag`. The name is what a recording keeps for the model, and for CLIP a recording holds a digest of each image file, so a changed picture does not get another's vector.
+**Models that run in the program (Experimental: API may change).** `RagBertEmbedder->New(bert, name)` and `RagClipImageEmbedder->New(clip, name)` (the "text" is an image path, so a search is by example image) are `AiEmbedder`s over a `BertEmbedder` and a `ClipEncoder`; compile with `-lib "@rag"`. The name is what a recording keeps for the model, and for CLIP a recording holds a digest of each image file, so a changed picture does not get another's vector.
 
 **Limits.**
 
@@ -2278,7 +2278,7 @@ The syntax is a convenience over a library. `ProbModel->New(name, \(ProbTrace) ~
 
 ## Inference telemetry (System.Telemetry)
 
-`System.Telemetry` is the measurement base for resource-aware inference: it times a call, keeps latency statistics per (model, device, batch, tag) in bounded memory, samples the resources around the call, estimates energy from sampled power, saves the result as a profile and answers `Predict` from it. It is pure Objeck, in its own library with no dependency on `onnx`: wrap your own session calls with it. Compile with `-lib telemetry,gen_collect,json` or `-lib @telemetry`. Every latency is in **milliseconds**, a `Float`.
+`System.Telemetry` is the measurement base for resource-aware inference: it times a call, keeps latency statistics per (model, device, batch, tag) in bounded memory, samples the resources around the call, estimates energy from sampled power, saves the result as a profile and answers `Predict` from it. It is pure Objeck, in its own library with no dependency on `onnx`: wrap your own session calls with it. Compile with `-lib telemetry,gen_collect,json` or `-lib "@telemetry"`. Every latency is in **milliseconds**, a `Float`.
 
 ```ruby
 use System.Telemetry;
@@ -2339,7 +2339,7 @@ n=8 p50=4.000000
 
 ## LLM utilities (API.LlmUtil)
 
-Helpers for the work around a chat model, in Objeck with no network code and no key: **prompt templates** and a message builder, **token estimation** with a context window that keeps a conversation inside a budget, **JSON Schema validation** that reports every problem with a JSON pointer, and **structured calls** that ask any `AiModel` for JSON matching a schema and retry with the validation errors until the reply is right. The structured calls are `API.AI`'s (compile with `-lib @ai_api`); the rest is `llm_util` alone (`-lib llm_util,regex,json,gen_collect`).
+Helpers for the work around a chat model, in Objeck with no network code and no key: **prompt templates** and a message builder, **token estimation** with a context window that keeps a conversation inside a budget, **JSON Schema validation** that reports every problem with a JSON pointer, and **structured calls** that ask any `AiModel` for JSON matching a schema and retry with the validation errors until the reply is right. The structured calls are `API.AI`'s (compile with `-lib "@ai_api"`); the rest is `llm_util` alone (`-lib llm_util,regex,json,gen_collect`).
 
 ```ruby
 use API.LlmUtil;
@@ -2576,7 +2576,7 @@ edges->Save("edges.jpg");
 use API.OpenCV, API.LocalModels, Collection, System.IO.Filesystem;
 
 # Face detection: the OpenCV bundle has no cascade classifier, so detect faces with an
-# ONNX model (compile with -lib @local_models) and draw the boxes with OpenCV
+# ONNX model (compile with -lib "@local_models") and draw the boxes with OpenCV
 config := Map->New()<String, String>;
 config->Insert("description", "det.json");       # docs/libraries/face_recognition.md
 detector := FaceDetector->New("buffalo_l", config);
@@ -2730,7 +2730,7 @@ an exported BERT through ONNX Runtime and pools its output into one vector per t
 mean over the real tokens, or the model's pooler. The encoder is frozen: train a classifier on
 the embeddings. Design and limits: [docs/ML_BERT_DESIGN.md](ML_BERT_DESIGN.md).
 
-**Compile:** `obc -src your.obs -lib @local_models` (or `-lib @vision`)
+**Compile:** `obc -src your.obs -lib "@local_models"` (or `-lib "@vision"`)
 
 ```ruby
 use System.NLP;
@@ -2830,7 +2830,7 @@ only what is locked and refuses a file that differs, and `Update` is the only ca
 a commit. `ModelCache` lists, verifies and removes what is cached. Format, rules and offline
 use: [local models](libraries/local_models.md).
 
-**Compile:** `obc -src your.obs -lib @local_models`
+**Compile:** `obc -src your.obs -lib "@local_models"`
 
 ```ruby
 use API.LocalModels;
@@ -2844,7 +2844,7 @@ if(folder = Nil) {
 
 ### Topic modeling and BSON (System.NLP.Topics)
 
-LDA topic modeling for text, with the steps of a Gensim workflow: decode a MongoDB `.bson` dump, tokenize, drop stopwords, build a dictionary and filter infrequent tokens, train, read the topics, measure their quality and draw them. It is one library, `nlp_topics.obl` (`-lib nlp_topics,json,plot,gen_collect`, or `-lib @ai`; it needs `json` for the BSON documents and `plot` for the picture). It was written for the topic-modeling lab of "Extracting Cyber Threat Intelligence from X Using AI" (book chapter 11), but nothing in it is specific to that data.
+LDA topic modeling for text, with the steps of a Gensim workflow: decode a MongoDB `.bson` dump, tokenize, drop stopwords, build a dictionary and filter infrequent tokens, train, read the topics, measure their quality and draw them. It is one library, `nlp_topics.obl` (`-lib nlp_topics,json,plot,gen_collect`, or `-lib "@ai"`; it needs `json` for the BSON documents and `plot` for the picture). It was written for the topic-modeling lab of "Extracting Cyber Threat Intelligence from X Using AI" (book chapter 11), but nothing in it is specific to that data.
 
 ```ruby
 use System.NLP.Topics;
@@ -3109,7 +3109,7 @@ if(preds = Nil) {
 
 ### Lab support (System.ML.Lab)
 
-The plumbing around a parameter sweep, in `ml_lab.obl` (`-lib ml,ml_lab,csv,json` or `-lib @ai`): a deterministic stratified hold-out split, class-ratio resampling of the training set against a fixed test set, a wall-clock stopwatch, a sweep runner that collects accuracy, precision, recall, F1, FPR, false negatives and fit time per value (mean and standard deviation over seeds), a result table that renders as text, Markdown, CSV and JSON, and standalone SVG charts. Bad input raises `LabError` with a message naming the problem. Design: [ML_LAB_SUPPORT_DESIGN.md](ML_LAB_SUPPORT_DESIGN.md).
+The plumbing around a parameter sweep, in `ml_lab.obl` (`-lib ml,ml_lab,csv,json` or `-lib "@ai"`): a deterministic stratified hold-out split, class-ratio resampling of the training set against a fixed test set, a wall-clock stopwatch, a sweep runner that collects accuracy, precision, recall, F1, FPR, false negatives and fit time per value (mean and standard deviation over seeds), a result table that renders as text, Markdown, CSV and JSON, and standalone SVG charts. Bad input raises `LabError` with a message naming the problem. Design: [ML_LAB_SUPPORT_DESIGN.md](ML_LAB_SUPPORT_DESIGN.md).
 
 ```ruby
 use System.ML, System.ML.Lab;
@@ -3171,7 +3171,7 @@ A cell, a deviation or a chart point that is NaN or infinite is a missing value,
 
 ### Local vector search (System.ML.VectorSearch)
 
-A local index for retrieval over your own documents, with no hosted vector store: keep an embedding per document under a string id and ask for the closest ones to a query vector. It is `ml_vector.obl` (`-lib ml_vector,gen_collect` or `-lib @ai`) and needs nothing from `System.ML`. The vectors can come from anywhere that gives a `Float[]`: `BertEmbedder` (see [BERT tokens and sentence embeddings](#bert-tokens-and-sentence-embeddings)), the OpenAI, Gemini and Ollama embedding calls, or a file.
+A local index for retrieval over your own documents, with no hosted vector store: keep an embedding per document under a string id and ask for the closest ones to a query vector. It is `ml_vector.obl` (`-lib ml_vector,gen_collect` or `-lib "@ai"`) and needs nothing from `System.ML`. The vectors can come from anywhere that gives a `Float[]`: `BertEmbedder` (see [BERT tokens and sentence embeddings](#bert-tokens-and-sentence-embeddings)), the OpenAI, Gemini and Ollama embedding calls, or a file.
 
 ```ruby
 use System.ML.VectorSearch;
@@ -3212,7 +3212,7 @@ A complete run (a small corpus, embedded either with a BERT model or, with nothi
 
 ### Replicates and reports (System.ML.Report)
 
-`ml_report.obl` (`-lib @ai`, or `ml_report,ml_lab,ml,stats,plot,csv,json,gen_collect`) turns a study into a hand-in: a single document with numbered sections, results tables, figures, code and notes, that opens in a browser and prints to PDF. It is pure Objeck, so it runs in the web playground. No call ends the program on bad input: a call that cannot do its job returns `false` (or `Nil`) and `GetError()` says why, `""` when there is nothing to report. Output is deterministic (nothing reads a clock), so a test can compare exact strings.
+`ml_report.obl` (`-lib "@ai"`, or `ml_report,ml_lab,ml,stats,plot,csv,json,gen_collect`) turns a study into a hand-in: a single document with numbered sections, results tables, figures, code and notes, that opens in a browser and prints to PDF. It is pure Objeck, so it runs in the web playground. No call ends the program on bad input: a call that cannot do its job returns `false` (or `Nil`) and `GetError()` says why, `""` when there is nothing to report. Output is deterministic (nothing reads a clock), so a test can compare exact strings.
 
 `Replicates` collects the value of each metric per seed and per setting (group). A statistic leaves out a value that is not finite (NaN, an infinity, or the marker given to `SetMissing`, for the `-1.0` that `Metrics->AucRoc` returns) and `GetMissing` counts them; a statistic that needs more values than there are is NaN, so one seed has a mean and an undefined standard deviation.
 
@@ -3330,7 +3330,7 @@ Example: [`programs/examples/ml/clip_face_verification.obs`](../programs/example
 
 ### Convolutional networks (System.ML.Cnn)
 
-Convolutional networks for image classification, on the CPU (and, optionally, on an NVIDIA GPU: see [the CUDA backend](#the-optional-cuda-backend) below): `Conv`, `MaxPool`, `ReLU`, `Flatten`, `Dense` and `Dropout` layers with forward and backward passes, the Adam and SGD optimizers, binary cross-entropy on logits, an image dataset with a seeded train / validation / test split and on-the-fly augmentation, and a training loop that records loss, accuracy and wall time for every epoch. The layers are native (`libobjk_ml`, plain C++ and Eigen, nothing platform-specific: no intrinsics, no OpenMP) and the library is `ml_cnn.obl`: `obc -lib ml_cnn,ml,ml_lab,opencv,csv,json,cipher,gen_collect` or `-lib @cnn,gen_collect`. It reads image files through `opencv`, scores with `System.ML.Metrics` and writes its history as a `System.ML.Lab.ResultTable`.
+Convolutional networks for image classification, on the CPU (and, optionally, on an NVIDIA GPU: see [the CUDA backend](#the-optional-cuda-backend) below): `Conv`, `MaxPool`, `ReLU`, `Flatten`, `Dense` and `Dropout` layers with forward and backward passes, the Adam and SGD optimizers, binary cross-entropy on logits, an image dataset with a seeded train / validation / test split and on-the-fly augmentation, and a training loop that records loss, accuracy and wall time for every epoch. The layers are native (`libobjk_ml`, plain C++ and Eigen, nothing platform-specific: no intrinsics, no OpenMP) and the library is `ml_cnn.obl`: `obc -lib ml_cnn,ml,ml_lab,opencv,csv,json,cipher,gen_collect` or `-lib "@cnn,gen_collect"`. It reads image files through `opencv`, scores with `System.ML.Metrics` and writes its history as a `System.ML.Lab.ResultTable`.
 
 ```ruby
 use System.ML.Cnn;
@@ -3658,7 +3658,7 @@ A whole workflow (decompose, test, compare four models by walk-forward evaluatio
 
 ### Statistics (System.Stats)
 
-Classical statistics for the analysis that comes before (or instead of) a model: descriptive statistics, t-tests with confidence intervals and effect sizes, Pearson correlation with a p-value, and an ordinary least squares fit with the full `statsmodels`-style summary. It is `stats.obl` (`-lib stats,gen_collect` or `-lib @ai`) and needs nothing from `System.ML`. No call ends the program on bad input: a `Float` function returns NaN, and a result object comes back with `IsValid()` false and `GetError()` saying why (Nil, a single value, zero variance, mismatched lengths, NaN or infinity, a confidence level outside (0, 1), a rank-deficient design).
+Classical statistics for the analysis that comes before (or instead of) a model: descriptive statistics, t-tests with confidence intervals and effect sizes, Pearson correlation with a p-value, and an ordinary least squares fit with the full `statsmodels`-style summary. It is `stats.obl` (`-lib stats,gen_collect` or `-lib "@ai"`) and needs nothing from `System.ML`. No call ends the program on bad input: a `Float` function returns NaN, and a result object comes back with `IsValid()` false and `GetError()` saying why (Nil, a single value, zero variance, mismatched lengths, NaN or infinity, a confidence level outside (0, 1), a rank-deficient design).
 
 | Class | What it does |
 |---|---|
@@ -3705,7 +3705,7 @@ A short program with a test, a correlation and a fitted line is [`programs/examp
 
 ### Plotting (System.Plot)
 
-A matplotlib-shaped plotting library (scatter, histogram, line, bars, heatmap, confusion matrix, box plot, ROC and precision-recall curves, annotations, subplots) that writes standalone SVG 1.1: no display, no native library, no script, no font file. It is `plot.obl` (`-lib plot,gen_collect` or `-lib @ai`) and needs nothing from `System.ML`, so a figure can come from any `Float[]`. A `Figure` holds one or more `Axes`; `fig->Save("a.svg")` writes the file and `fig->ToSvg()` returns the text. Every coordinate is written with one decimal and nothing depends on the clock, a locale or a font, so the same data gives the same bytes on every platform and a chart can be compared against a golden file in a test. `System.ML.Lab.Chart` (the line and bar writer behind `ResultTable->ToChart`) is unchanged and still the one-call API for experiment tables; `System.Plot` is the general one. Design: [`docs/PLOT_DESIGN.md`](PLOT_DESIGN.md).
+A matplotlib-shaped plotting library (scatter, histogram, line, bars, heatmap, confusion matrix, box plot, ROC and precision-recall curves, annotations, subplots) that writes standalone SVG 1.1: no display, no native library, no script, no font file. It is `plot.obl` (`-lib plot,gen_collect` or `-lib "@ai"`) and needs nothing from `System.ML`, so a figure can come from any `Float[]`. A `Figure` holds one or more `Axes`; `fig->Save("a.svg")` writes the file and `fig->ToSvg()` returns the text. Every coordinate is written with one decimal and nothing depends on the clock, a locale or a font, so the same data gives the same bytes on every platform and a chart can be compared against a golden file in a test. `System.ML.Lab.Chart` (the line and bar writer behind `ResultTable->ToChart`) is unchanged and still the one-call API for experiment tables; `System.Plot` is the general one. Design: [`docs/PLOT_DESIGN.md`](PLOT_DESIGN.md).
 
 ```ruby
 use System.Plot;
@@ -3771,7 +3771,7 @@ A heatmap owns its axes and a box plot cannot share axes with other plots; both 
 
 #### In a window, or as a PNG (System.Plot.SDL)
 
-`plot_sdl.obl` draws the same `PlotScene` with SDL2 (`-lib @plot,gen_collect`, which is `plot`, `plot_sdl` and `sdl2`). It is separate from `plot.obl` so that SVG-only programs, the web playground and headless CI never need SDL.
+`plot_sdl.obl` draws the same `PlotScene` with SDL2 (`-lib "@plot,gen_collect"`, which is `plot`, `plot_sdl` and `sdl2`). It is separate from `plot.obl` so that SVG-only programs, the web playground and headless CI never need SDL.
 
 ```ruby
 use System.Plot;
@@ -3892,7 +3892,7 @@ values := mdp->GetValues();
 `-lib` accepts `@`-prefixed aliases that expand to groups of libraries, defined in `lib/configobjk.ini` next to the installed `.obl` files:
 
 ```
-obc -src program.obs -lib @ai -dest program.obe
+obc -src program.obs -lib "@ai" -dest program.obe
 ```
 
 | Alias | Expands to | Use for |
@@ -3910,7 +3910,7 @@ obc -src program.obs -lib @ai -dest program.obe
 | `@cnn` | `ml_cnn`, `ml`, `ml_lab`, `opencv`, `csv`, `json`, `cipher` | `System.ML.Cnn` convolutional networks, image loading and history tables |
 | `@game` | `sdl2`, `sdl_game`, `sdl_gl`, `json`, `gen_collect` | SDL games, 2D and OpenGL |
 
-Aliases and explicit names mix in any order, for either `--target` (`-lib @ai,json` and `-lib json,@ai` are the same). Groups are user-editable: add a section to `configobjk.ini` and reference it as `@yourname`.
+Aliases and explicit names mix in any order, for either `--target` (`-lib "@ai,json"` and `-lib "json,@ai"` are the same). Groups are user-editable: add a section to `configobjk.ini` and reference it as `@yourname`.
 
 A group must be **closed under dependencies** — the linker loads exactly what the group lists and does not chase a member's own dependencies, so a group that omits one fails on every use, even from a program that never touches it.
 

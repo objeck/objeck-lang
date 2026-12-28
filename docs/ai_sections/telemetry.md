@@ -2,7 +2,7 @@
 
 `System.Telemetry` is the measurement base for resource-aware inference: it times a call, keeps latency statistics per (model, device, batch) in bounded memory, samples the resources around the call, estimates energy from sampled power, saves the result as a profile and answers `Predict` from it. It is pure Objeck, in its own library `telemetry.obl`, and has no dependency on `onnx.obl`: a program (or a later change) wraps its own session calls with it.
 
-Compile with `-lib telemetry,gen_collect,json`, or `-lib @telemetry`. Every latency is in **milliseconds**, as a `Float`.
+Compile with `-lib telemetry,gen_collect,json`, or `-lib "@telemetry"`. Every latency is in **milliseconds**, as a `Float`.
 
 ### The clock
 

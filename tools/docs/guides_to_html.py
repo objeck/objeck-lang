@@ -71,6 +71,10 @@ DOCS = {
         'One page that shows how the compiler, file formats, VM, JIT, collector, libraries and tools fit together.'),
     'docs/architecture.md': ('doc_architecture.html', 'How it works', 'AR',
         'The compiler, file formats, VM, JIT, garbage collector, libraries and CI, with diagrams.'),
+    'docs/CLASS_MAP.md': ('doc_class_map.html', 'How it works', 'CM',
+        'Class diagrams of the AI, agent, local model and web libraries, each class with its source file.'),
+    'docs/NATIVE_BOUNDARY.md': ('doc_native_boundary.html', 'How it works', 'NB',
+        'Which part of each library is Objeck and which is C++, the files on the way and who owns the data.'),
     'docs/SECURITY_MODEL.md': ('doc_security.html', 'How it works', 'SM',
         'The VM trust model: an .obe is native code, what the loader checks and what it cannot.'),
     'docs/performance.md': ('doc_performance.html', 'How it works', 'PF',
@@ -189,6 +193,18 @@ def fix_link(url, srcdir):
     real = os.path.join(ROOT, rel.replace("/", os.sep))
     kind = "tree" if (path.endswith("/") or os.path.isdir(real)) else "blob"
     return "%s/%s/master/%s%s" % (GH, kind, rel.rstrip("/"), frag)
+
+
+MERMAID_LINK = re.compile(r'href "%s/blob/master/([^"#]+)(#[^"]*)?"' % re.escape(GH))
+
+
+def mermaid_links(body):
+    """A diagram's `click` links are full GitHub URLs, which work anywhere. One that names a file with a
+    page here goes to that page instead. Relative links are not rewritten inside a diagram."""
+    def one(m):
+        page = PAGE_OF.get(m.group(1))
+        return 'href "%s%s"' % (page, m.group(2) or "") if page else m.group(0)
+    return MERMAID_LINK.sub(one, body)
 
 
 def fix_image(url, srcdir):
@@ -341,7 +357,7 @@ def render(md_text, srcdir, doc=False):
             body = html.escape("\n".join(buf), quote=False)
             if lang == "mermaid":
                 has_mermaid = True
-                out.append('<pre class="mermaid">%s</pre>' % body)
+                out.append('<pre class="mermaid">%s</pre>' % mermaid_links(body))
             elif lang in CMD_LANGS:
                 out.append('<pre class="cmd">%s</pre>' % body)
             elif lang == "" and doc:
@@ -733,6 +749,14 @@ MERMAID = ('  <script type="module">\n'
            "    var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;\n"
            "    mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'neutral', securityLevel: 'loose' });\n"
            "    await mermaid.run({ querySelector: 'pre.mermaid', suppressErrors: true });\n"
+           # A wide diagram scrolls in its box rather than shrinking its text below 70%.
+           "    document.querySelectorAll('pre.mermaid svg').forEach(function (s) {\n"
+           "      var w = s.viewBox.baseVal && s.viewBox.baseVal.width;\n"
+           "      if (w) s.style.minWidth = Math.round(w * 0.7) + 'px';\n"
+           "    });\n"
+           # Diagrams above a linked heading grow as they render, so go to the heading again.
+           "    var at = location.hash && document.getElementById(location.hash.slice(1));\n"
+           "    if (at) at.scrollIntoView();\n"
            "  </script>\n")
 
 _TITLES = {}

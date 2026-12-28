@@ -7,7 +7,7 @@ Get dependable data out of a language model: fill prompt templates, check a repl
 | | |
 |---|---|
 | `use` | `API.LlmUtil`; `API.AI` for `StructuredCall` and the models |
-| Compile with | `-lib @ai_api`; `-lib llm_util,json,regex,gen_collect` when no model is called |
+| Compile with | `-lib "@ai_api"`; `-lib llm_util,json,regex,gen_collect` when no model is called |
 | Needs | nothing; a model only if you call one |
 
 ## Example
@@ -49,7 +49,7 @@ class Extract {
 ```
 
 ```text
-$ obc -src llm_util.obs -lib @ai_api
+$ obc -src llm_util.obs -lib "@ai_api"
 $ obr llm_util.obe
 Extract the person from: Ada Lovelace was 36 when she wrote it.
 ok: true, attempts: 2
@@ -131,7 +131,7 @@ class AskLocal {
 ```
 
 ```text
-$ obc -src model.obs -lib @ai_api
+$ obc -src model.obs -lib "@ai_api"
 $ obr model.obe
 no answer (TRANSPORT): the model call failed: no response from the Ollama server at http://localhost:11434
 ```

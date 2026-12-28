@@ -7,7 +7,7 @@ Find the faces in a photograph and tell whether two photographs show the same pe
 | | |
 |---|---|
 | `use` | `API.LocalModels` |
-| Compile with | `-lib @local_models` |
+| Compile with | `-lib "@local_models"` |
 | Needs | the two models below with their descriptions, and your photographs |
 
 ## Get the models
@@ -107,7 +107,7 @@ class FaceExample {
 ```
 
 ```text
-$ obc -src face_recognition.obs -lib @local_models
+$ obc -src face_recognition.obs -lib "@local_models"
 $ obr face_recognition.obe buffalo_l first.jpg second.jpg
 ```
 
@@ -159,7 +159,7 @@ class Faces {
 ```
 
 ```text
-$ obc -src faces.obs -lib @local_models
+$ obc -src faces.obs -lib "@local_models"
 ```
 
 Put a `group.jpg` beside the `buffalo_l` folder before `obr faces.obe`; the result is written to `faces.jpg`.

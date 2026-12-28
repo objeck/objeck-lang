@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | `use` | `API.AI` |
-| Compile with | `-lib @ai_api`, which is `ai_api,llm_util,regex,json,net,cipher,misc` |
+| Compile with | `-lib "@ai_api"`, which is `ai_api,llm_util,regex,json,net,cipher,misc` |
 | Needs | nothing for the examples; a key or a local server for real models ([below](#what-works-with-which-model)) |
 
 ## Example
@@ -130,7 +130,7 @@ class AskClaude {
 
 | Was (`API.Anthropic`) | Write now (`API.AI`) |
 |---|---|
-| `-lib anthropic,net,json,cipher,misc` | `-lib @ai_api` |
+| `-lib anthropic,net,json,cipher,misc` | `-lib "@ai_api"` |
 | `Chat->New(model, key)` | `AiChat->New(AnthropicModel->New(model, key))` |
 | `chat->SetSystem`, `SetMaxTokens` | `chat->SetSystem`; `AnthropicModel->SetMaxTokens` |
 | `chat->Send(message)`, `SendReply(message, tools)` | `chat->Send(message)`, which returns an `AiReply`; offer tools with `chat->AddTool` |
@@ -429,7 +429,7 @@ class Typed {
 ```
 
 ```text
-$ obc -src typed.obs -lib @ai_api
+$ obc -src typed.obs -lib "@ai_api"
 $ obr typed.obe
 {"city":"Paris"}
 the reply does not fit the schema: /city: the required property 'city' is missing

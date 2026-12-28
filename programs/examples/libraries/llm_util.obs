@@ -1,5 +1,5 @@
 #~
-# compile: obc -src llm_util.obs -lib @ai_api
+# compile: obc -src llm_util.obs -lib "@ai_api"
 # run:     obr llm_util.obe
 # needs:   nothing; the model is a stand-in with canned replies
 ~#

@@ -7,7 +7,7 @@ Ask questions and generate text with no API key, no server and nothing leaving y
 | | |
 |---|---|
 | `use` | `API.LocalModels` |
-| Compile with | `-lib @local_models` |
+| Compile with | `-lib "@local_models"` |
 | Needs | a Phi-3 Mini ONNX model folder, about 2 GB |
 
 ## Get the model
@@ -64,7 +64,7 @@ class Phi3Example {
 ```
 
 ```text
-$ obc -src phi3.obs -lib @local_models
+$ obc -src phi3.obs -lib "@local_models"
 $ obr phi3.obe data/models/phi3/directml/directml-int4-awq-block-128 "What is 17 times 23?"
 17 times 23 equals 391.
 Therefore, 17 times 23 is 391.
@@ -118,7 +118,7 @@ class Questions {
 ```
 
 ```text
-$ obc -src chat.obs -lib @local_models
+$ obc -src chat.obs -lib "@local_models"
 $ obr chat.obe data/models/phi3/directml/directml-int4-awq-block-128
 Q: Name three primary colours. Answer in one line.
 A: Red, blue, and yellow.

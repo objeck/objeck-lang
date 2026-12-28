@@ -1,5 +1,5 @@
 # Finds the people in a picture and where their joints are, with a YOLO pose model.
-# Compile with: obc -src demo_openpose.obs -lib @local_models
+# Compile with: obc -src demo_openpose.obs -lib "@local_models"
 # <data folder>/models/yolov8n-pose.onnx is the model; its description, pose.json, is beside
 # that folder. (The name is from the program this replaced, which ran OpenPose.)
 

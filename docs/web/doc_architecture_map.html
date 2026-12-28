@@ -25,6 +25,12 @@
     var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     mermaid.initialize({ startOnLoad: false, theme: dark ? 'dark' : 'neutral', securityLevel: 'loose' });
     await mermaid.run({ querySelector: 'pre.mermaid', suppressErrors: true });
+    document.querySelectorAll('pre.mermaid svg').forEach(function (s) {
+      var w = s.viewBox.baseVal && s.viewBox.baseVal.width;
+      if (w) s.style.minWidth = Math.round(w * 0.7) + 'px';
+    });
+    var at = location.hash && document.getElementById(location.hash.slice(1));
+    if (at) at.scrollIntoView();
   </script>
  </head>
  <body>
@@ -54,7 +60,7 @@
   <div class="layout has-side has-toc">
    <nav class="sidebar" aria-label="Documentation sections">
     <p class="nav-title">Documentation</p><ul><li><a href="docs.html">All documentation</a></li></ul>
-    <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html" aria-current="page">Architecture map</a></li><li><a href="doc_architecture.html">Objeck Language Architecture</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
+    <p class="nav-title">How it works</p><ul><li><a href="doc_architecture_map.html" aria-current="page">Architecture map</a></li><li><a href="doc_architecture.html">Objeck Language Architecture</a></li><li><a href="doc_class_map.html">Class maps: finding your way through the libraries</a></li><li><a href="doc_native_boundary.html">Objeck and native code: where each library's work happens</a></li><li><a href="doc_security.html">The Objeck VM trust model</a></li><li><a href="doc_performance.html">Objeck Performance</a></li></ul>
     <p class="nav-title">Language and libraries</p><ul><li><a href="doc_features.html">Objeck Language Features</a></li><li><a href="doc_mcp.html">MCP walkthrough: declare, serve, consume, hand to an agent</a></li><li><a href="doc_ai.html">Objeck AI &amp; ML Developer Guide</a></li><li><a href="doc_collections.html">Choosing a collection</a></li><li><a href="doc_errors.html">Error reporting in the libraries: what exists, and one rule to adopt</a></li><li><a href="doc_examples.html">Objeck Code Examples</a></li><li><a href="doc_models.html">AI Models for Objeck</a></li></ul>
     <p class="nav-title">Design notes</p><ul><li><a href="doc_gc_roots.html">GC roots: a precise root model for the interpreter and both JITs</a></li><li><a href="doc_incremental.html">Incremental Analysis for the Language Server — Design</a></li><li><a href="doc_query_design.html">Query.Structured: a columnar, indexed in-memory query engine — Design</a></li><li><a href="doc_ai_foundation.html">AI Foundation — Design (BERT is the first consumer)</a></li><li><a href="doc_ml_bert.html">BERT embeddings and a trainable head — Design</a></li><li><a href="doc_ml_lab.html">System.ML.Lab: experiment support for a cybersecurity-ML lab</a></li><li><a href="doc_named_arguments.html">Named Arguments — Design</a></li><li><a href="doc_method_generics.html">Method-Level Generics — Design</a></li><li><a href="doc_reference_parameters.html">Reference Parameters — Design</a></li><li><a href="doc_recovered_errors.html">Reading a Recovered Error — Design</a></li><li><a href="doc_jagged_arrays.html">Jagged Arrays — Design</a></li></ul>
     <p class="nav-title">Reference</p><ul><li><a href="doc_otab_format.html">The .otab table file format, versions 1 and 2</a></li><li><a href="doc_cli_options.html">Objeck CLI Options</a></li><li><a href="doc_native_interface.html">Writing native libraries for Objeck</a></li><li><a href="doc_dependencies.html">Third-party dependencies: where each platform gets them, and how to check versions</a></li></ul>
@@ -68,7 +74,7 @@
     <p class="doc-meta"><a href="docs.html">All documentation</a><a href="https://github.com/objeck/objeck-lang/blob/master/docs/ARCHITECTURE_MAP.md" target="_blank" rel="noopener">View docs/ARCHITECTURE_MAP.md on GitHub</a></p>
     <p class="page-lead">The one-page entry point to how Objeck is put together: what each part is for, where it lives, what goes in and out, what must not be done to it, and which document goes deeper. Where this page and the code disagree, the code wins.</p>
 
-    <p>This page is the map. <a href="doc_architecture.html">architecture.md</a> is the long illustrated tour of the same ground, and every other page in <code>docs/</code> is listed in <a href="https://github.com/objeck/objeck-lang/blob/master/docs/README.md" target="_blank" rel="noopener">README.md</a>.</p>
+    <p>This page is the map. <a href="doc_architecture.html">architecture.md</a> is the long illustrated tour of the same ground, <a href="doc_class_map.html">Class maps</a> draws the library classes, <a href="doc_native_boundary.html">Objeck and native code</a> follows each call into C++, and every other page in <code>docs/</code> is listed in <a href="https://github.com/objeck/objeck-lang/blob/master/docs/README.md" target="_blank" rel="noopener">README.md</a>.</p>
     <h2 id="the-whole-system">The whole system</h2>
 <pre class="mermaid">flowchart LR
     SRC[".obs source"] --&gt; OBC["obc&lt;br/&gt;compiler"]
@@ -205,6 +211,7 @@
     <p><strong>Rules.</strong> The trap table is append-only (see Compiler). A trap that reads <code>frame-&gt;mem</code> cannot be compiled: it is on the JIT's rejection list (<code>HasFrameDependentTrap</code> in <code>jit_common.h</code>).</p>
     <h3 id="native-libraries-and-the-versioned-abi">Native libraries and the versioned ABI</h3>
     <p><code>DllProxy-&gt;New("libobjk_x")</code> loads <code>&lt;lib dir&gt;/native/libobjk_x.dll|.so|.dylib</code> (<code>StackInterpreter::SharedLibraryLoad</code>); <code>CallFunction</code> finds an exported function by name and passes a <code>VMContext</code> (<code>core/vm/lib_api.h</code>) with the argument array. There is no signature checking: the name is the only link. <code>VMContext</code> only grows at the end. Since 2026.10.3 it carries <code>abi_version</code> and <code>struct_size</code>; a library must read fields appended after them through <code>APITools_HasField</code>.</p>
+    <p>Networking, TLS, HTTP/2, HTTP/3 and compression are <strong>not</strong> native libraries: they are traps built into <code>obr</code>. <a href="doc_native_boundary.html">NATIVE_BOUNDARY.md</a> draws both routes, library by library.</p>
     <p><strong>Rules.</strong> Never insert or reorder a <code>VMContext</code> field. A native library must not let an exception escape or call <code>exit()</code>. Everything a native library allocates lives in the old generation. A native library that stores an object it <em>received</em> (an argument, or a callback's result) into one it allocated must run the write barrier; <code>tools/cicd/check_native_write_barrier.py</code> scans for it.</p>
     <p><strong>Deeper.</strong> <a href="doc_native_interface.html">native_interface.md</a> is the whole contract.</p>
     <h3 id="jit">JIT</h3>
@@ -236,6 +243,21 @@
      <li>Report failure the way the library you are editing does, until <a href="doc_errors.html">ERROR_CONVENTIONS.md</a> (a proposal) is adopted.</li>
     </ul>
     <p><strong>Deeper.</strong> <a href="https://github.com/objeck/objeck-lang/blob/master/core/lib/README.md" target="_blank" rel="noopener">core/lib/README.md</a>; <a href="doc_collections.html">COLLECTIONS_GUIDE.md</a>; <a href="doc_ai.html">AI.md</a>, <a href="doc_models.html">MODELS.md</a>, <a href="doc_query_design.html">QUERY_DESIGN.md</a>, <a href="https://github.com/objeck/objeck-lang/blob/master/docs/opengl.md" target="_blank" rel="noopener">opengl.md</a>.</p>
+    <h3 id="ai-and-local-model-layers">AI and local model layers</h3>
+    <table class="ref-table">
+     <thead>
+      <tr><th>Layer</th><th>Source</th><th>Library</th><th>Reaches the model by</th></tr>
+     </thead>
+     <tbody>
+      <tr><td data-label="Layer">Provider API: requests, replies, streaming, logs</td><td data-label="Source"><code>lib_src/ai_api.obs</code></td><td data-label="Library"><code>ai_api</code></td><td data-label="Reaches the model by">HTTP (<code>net</code>)</td></tr>
+      <tr><td data-label="Layer">Agents and tools</td><td data-label="Source"><code>lib_src/agent.obs</code>, <code>mcp_agent.obs</code></td><td data-label="Library"><code>agent</code>, <code>mcp_agent</code></td><td data-label="Reaches the model by">the provider API</td></tr>
+      <tr><td data-label="Layer">Retrieval</td><td data-label="Source"><code>lib_src/rag.obs</code>, <code>rag_adapters.obs</code></td><td data-label="Library"><code>rag</code>, <code>rag_adapters</code></td><td data-label="Reaches the model by">the provider API and local models</td></tr>
+      <tr><td data-label="Layer">Local models: text, embeddings, vision</td><td data-label="Source"><code>lib_src/local_models_*.obs</code></td><td data-label="Library"><code>local_models</code></td><td data-label="Reaches the model by"><code>onnx</code>, then <code>libobjk_onnx</code></td></tr>
+      <tr><td data-label="Layer">ONNX sessions and tensors</td><td data-label="Source"><code>lib_src/onnx.obs</code>, <code>models.obs</code></td><td data-label="Library"><code>onnx</code>, <code>models</code></td><td data-label="Reaches the model by"><code>libobjk_onnx</code></td></tr>
+      <tr><td data-label="Layer">Model downloads and cache</td><td data-label="Source"><code>lib_src/ai_hub.obs</code></td><td data-label="Library"><code>ai_hub</code></td><td data-label="Reaches the model by">HTTP (<code>net</code>)</td></tr>
+     </tbody>
+    </table>
+    <p>The dependency order is the one in <code>build_libs.sh</code>. The classes are drawn in <a href="doc_class_map.html">CLASS_MAP.md</a>. Speech is designed and not built (<a href="https://github.com/objeck/objeck-lang/blob/master/docs/DESIGN_SPEECH.md" target="_blank" rel="noopener">DESIGN_SPEECH.md</a>).</p>
     <h2 id="tools">Tools</h2>
     <table class="ref-table">
      <thead>
