@@ -10,8 +10,14 @@ so each graph's answer says what it was fed:
     seg_last.onnx   the same, the scores last ([1, 4, 4, 3])
     seg_nhwc.onnx   the same for an input laid out [1, height, width, 3]
     seg_half.onnx   the same in FLOAT16, its output named "out" beside an "aux" one
+    seg_narrow.onnx an input [1, 3, 5, 3] laid out channels last, and two classes: its height
+                    is 3, so a shape alone does not say which number counts the colors
+    seg_ids.onnx    the strongest color of each cell already chosen, [1, 4, 4] whole numbers: a
+                    layout only a decoder of the program's own reads
     pose.onnx       a YOLOv8-pose output whose first person is the white rectangle of the
                     picture, the three points its top left corner, bottom right and middle
+    pose_edge.onnx  the same with two people at the picture's left edge, who are one box once
+                    cut to it, and a third wholly outside it
     heat.onnx       three heatmaps: how red, green and blue each 4x4 cell of the input is
     bad_*.onnx      graphs the task classes refuse
 
@@ -78,6 +84,11 @@ def segmentation_graphs():
                       node("Identity", ["grid"], "aux")],
          [image], [value_info("out", ["batch", 3, 4, 4], TensorProto.FLOAT16),
                    value_info("aux", ["batch", 3, 4, 4])])
+    save("seg_ids", [pool("pixel_values", "grid"), node("ArgMax", ["grid"], "classes", axis=1, keepdims=0)],
+         [image], [value_info("classes", ["batch", 4, 4], TensorProto.INT64)])
+    save("seg_narrow", [node("Gather", ["pixel_values", "two"], "logits", axis=3)],
+         [value_info("pixel_values", [1, 3, 5, 3])], [value_info("logits", [1, 3, 5, 2])],
+         [("two", ints(0, 1))])
     save("bad_seg_names", [pool("pixel_values", "a"), node("Identity", ["a"], "b")], [image],
          [value_info("a", ["batch", 3, 4, 4]), value_info("b", ["batch", 3, 4, 4])])
     save("bad_seg_one", [pool("pixel_values", "grid"),
@@ -89,7 +100,7 @@ def segmentation_graphs():
          [image], [value_info("logits", ["batch", 3, 4, 4])], [("nan", floats(float("nan")))])
 
 
-def pose(name, transposed=False, logits=False, bad_points=False):
+def pose(name, transposed=False, logits=False, bad_points=False, edge=False):
     """candidates as rows: cx, cy, w, h, the person's score, then x, y, score of 3 points"""
     size = 32
     nodes, constants = rectangle(size)
@@ -116,6 +127,13 @@ def pose(name, transposed=False, logits=False, bad_points=False):
                -5, 24, 0.5, 40, 40, 1.7 if bad_points else 0.4, 4, 24, 0.3]
     # one below any threshold the tests use
     rest[1] = [16, 16, 4, 4, 0.05, 1, 1, 0.1, 2, 2, 0.1, 3, 3, 0.1]
+    if edge:
+        # x from -30 to 20 and from 0 to 20: the two overlap by 0.4, below the 0.45 that
+        # drops one, though cut to the picture they are the same box
+        rest[0] = [-5, 25, 50, 6, 0.6, 2, 24, 0.5, 4, 24, 0.4, 6, 24, 0.3]
+        rest[1] = [10, 25, 20, 6, 0.55, 2, 24, 0.5, 4, 24, 0.4, 6, 24, 0.3]
+        # nothing of this one is on the picture
+        rest[2] = [-15, 25, 10, 6, 0.7, 2, 24, 0.5, 4, 24, 0.4, 6, 24, 0.3]
     constants += [("half", floats(0.5).reshape(1, 1)), ("one", floats(1).reshape(1, 1)),
                   ("nine", floats(0.9).reshape(1, 1)), ("eight", floats(0.8).reshape(1, 1)),
                   ("tenth", floats(0.1).reshape(1, 1)), ("rest", rest), ("zero_axis", ints(0))]
@@ -148,6 +166,13 @@ def pictures():
         blobs[..., channel] = np.round(spot).astype(np.uint8)
     png("blobs.png", blobs)
 
+    # the same picture as a camera held sideways stores it: turned, with the EXIF orientation
+    # (6) that says to turn it back
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.fromarray(np.rot90(blobs).copy()).save(os.path.join(HERE, "pictures", "blobs_sideways.jpg"), "JPEG",
+                                                 quality=100, subsampling=0, exif=exif)
+
 
 # ---------------------------------------------------------------------------- descriptions
 def model_folder(name, graph):
@@ -164,6 +189,10 @@ def descriptions():
     write_json("seg_last.json", dict(seg, model="seg_last.onnx"))
     write_json("seg_nhwc.json", dict(seg, model="seg_nhwc.onnx", image=dict(stretched, layout="nhwc")))
     write_json("seg_half.json", dict(seg, model="seg_half.onnx"))
+    write_json("seg_ids.json", dict(seg, model="seg_ids.onnx"))
+    write_json("seg_named.json", dict(seg, decoder="class-scores"))
+    write_json("seg_narrow.json", {"task": "image-segmentation", "model": "seg_narrow.onnx",
+                                   "image": dict(stretched, size=[5, 3], layout="nhwc")})
     write_json("seg_letterbox.json", dict(seg, image=dict(stretched, resize="letterbox", pad=0)))
     write_json("seg_crop.json", dict(seg, image={"resize": "shortest-edge", "shortest_edge": 16,
                                                  "crop": [16, 16], "filter": "nearest", "color": "rgb",
@@ -196,6 +225,7 @@ def descriptions():
     write_json("pose_named.json", dict(found, labels=["person"]))
     write_json("pose_transposed.json", dict(found, model="pose_transposed.onnx"))
     write_json("pose_loose.json", dict(found, iou=0.99))
+    write_json("pose_edge.json", dict(found, model="pose_edge.onnx"))
     write_json("pose_bad_logits.json", dict(found, model="bad_pose_logits.onnx"))
     write_json("pose_bad_points.json", dict(found, model="bad_pose_points.onnx"))
     write_json("pose_bad_count.json", dict(found, keypoints=points + ["a", "b"]))
@@ -213,6 +243,8 @@ def descriptions():
             "image": {"size": [48, 64], "resize": "stretch", "color": "rgb", "scale": 0.00392156862745098}}
     write_json("heat.json", heat)
     write_json("heat_bad_count.json", dict(heat, keypoints=["a", "b"]))
+    write_json("heat_linear.json", dict(heat, image=dict(heat["image"], filter="bilinear")))
+    write_json("heat_bad_filter.json", dict(heat, image=dict(heat["image"], filter="nearest")))
     write_json("heat_bad_crop.json", dict(heat, image={"resize": "shortest-edge", "shortest_edge": 96,
                                                        "crop": [48, 64], "color": "rgb",
                                                        "scale": 0.00392156862745098}))
@@ -305,6 +337,7 @@ def main():
     pose("pose_transposed", transposed=True)
     pose("bad_pose_logits", logits=True)
     pose("bad_pose_points", bad_points=True)
+    pose("pose_edge", edge=True)
     heatmap_graphs()
     descriptions()
     class_maps()

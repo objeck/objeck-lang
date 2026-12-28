@@ -31,7 +31,7 @@ import sys
 import numpy as np
 import onnxruntime
 import torch
-from PIL import Image
+from PIL import Image, ImageOps
 
 
 def session(folder, name="onnx/model.onnx"):
@@ -44,6 +44,12 @@ def run(model, tensor):
 
 def stem(path):
     return os.path.splitext(os.path.basename(path))[0]
+
+
+def upright(picture):
+    """The picture as it is meant to be seen, turned as its EXIF orientation says: what the
+    library decodes, and what cv2.imread gives."""
+    return ImageOps.exif_transpose(Image.open(picture)).convert("RGB")
 
 
 def write_map(path, classes):
@@ -64,7 +70,7 @@ def huggingface_maps(kind, folder, out, pictures, stretched=False):
     processor = getattr(transformers, kinds[kind]).from_pretrained(folder)
     model = session(folder)
     for picture in pictures:
-        image = Image.open(picture).convert("RGB")
+        image = upright(picture)
         made = processor(images=image, return_tensors="np")["pixel_values"]
         outputs = Outputs()
         outputs.logits = torch.from_numpy(run(model, np.asarray(made, dtype=np.float32)))
@@ -99,7 +105,7 @@ def torchvision_maps(folder, out, pictures):
     mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
     std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
     for picture in pictures:
-        image = Image.open(picture).convert("RGB")
+        image = upright(picture)
         width, height = image.size
         if width <= height:
             size = (520, int(520 * height / width))
@@ -148,7 +154,7 @@ def vit_poses(folder, out, boxes_file, pictures):
     wanted = [line.split() for line in open(boxes_file) if line.strip()]
     with open(os.path.join(out, "vitpose.txt"), "w", newline="\n") as lines:
         for picture in pictures:
-            image = Image.open(picture).convert("RGB")
+            image = upright(picture)
             for row in wanted:
                 if row[0] != stem(picture):
                     continue

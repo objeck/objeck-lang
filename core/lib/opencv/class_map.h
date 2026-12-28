@@ -49,13 +49,14 @@ static ClassMapAxis class_map_axis(int length, int cells, double step, double st
       if(!(from > 0.0f)) {
          from = 0.0f;
       }
-      if(from > (float)(cells - 1)) {
-         from = (float)(cells - 1);
+      if(from > (float)cells) {
+         from = (float)cells;
       }
-      const int low = (int)from;
+      // (held to the last cell as a whole number: past 2^24 a float rounds cells - 1 up)
+      const int low = std::min((int)from, cells - 1);
       axis.low[i] = low;
       axis.high[i] = std::min(low + 1, cells - 1);
-      axis.weight[i] = from - low;
+      axis.weight[i] = std::min(std::max(from - (float)low, 0.0f), 1.0f);
    }
    return axis;
 }
@@ -158,7 +159,8 @@ static bool class_map_paint(const cv::Mat& picture, const std::vector<int>& ids,
    return true;
 }
 
-// The outer outlines of one class of a map, each simplified to within 'epsilon' pixels, as
+// The outlines of one class of a map, one around each area of it (an area inside a hole of
+// another too, the holes themselves not), each simplified to within 'epsilon' pixels, as
 // numbers: how many outlines, then for each how many points and their x and y
 static bool class_map_outlines(const std::vector<int>& ids, int width, int height, int id, double epsilon,
                                std::vector<int>& result) {
@@ -176,10 +178,17 @@ static bool class_map_outlines(const std::vector<int>& ids, int width, int heigh
    }
 
    std::vector<std::vector<cv::Point>> contours;
-   cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+   std::vector<cv::Vec4i> tree;
+   // two levels: the outer edges of areas, however deep they lie, and below each its holes
+   cv::findContours(mask, contours, tree, cv::RETR_CCOMP, cv::CHAIN_APPROX_SIMPLE);
 
    result.assign(1, 0);
-   for(const auto& contour : contours) {
+   for(size_t i = 0; i < contours.size(); ++i) {
+      // (a contour with a parent is a hole's edge)
+      if(tree[i][3] >= 0) {
+         continue;
+      }
+      const std::vector<cv::Point>& contour = contours[i];
       std::vector<cv::Point> outline;
       if(contour.size() >= 3) {
          cv::approxPolyDP(contour, outline, epsilon, true);

@@ -2022,8 +2022,9 @@ batch->Close();
 		}
 
 		#~
-		The outer outlines of one class of a class map, each simplified to within 'epsilon'
-		pixels. Outlines of fewer than three points are left out.
+		The outlines of one class of a class map: the outer edge of each of its areas, one that
+		lies inside a hole of another too (the holes have no outline of their own), each
+		simplified to within 'epsilon' pixels. Outlines of fewer than three points are left out.
 		@param classes the class of each pixel, row after row
 		@param width the map's width
 		@param height the map's height

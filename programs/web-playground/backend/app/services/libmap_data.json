@@ -135,7 +135,7 @@
   "local_models": {
    "deps": ["gen_collect", "models", "opencv", "cipher", "json", "onnx", "net", "nlp", "ai_hub"],
    "bundles": {
-    "API.LocalModels": ["BertEmbedder", "CachedModel", "ChatPrompt", "ChatTemplate", "DetectionDecoder", "FaceDetector", "FaceEmbedder", "ImageClassifier", "ImageEmbedder", "ImageInput", "ImagePreprocessor", "ImageSegmenter", "Keypoint", "ModelCache", "ModelStore", "ObjectBox", "ObjectDetector", "Pose", "PoseEstimator", "Prediction", "SegmentRegion", "SegmentationMask", "TextClassifier", "TextGenerator", "TextOptions", "TextReply", "TextStream", "TextTokenizer", "TokenizerStream"]
+    "API.LocalModels": ["BertEmbedder", "CachedModel", "ChatPrompt", "ChatTemplate", "ClassScores", "DetectionDecoder", "FaceDetector", "FaceEmbedder", "ImageClassifier", "ImageEmbedder", "ImageInput", "ImagePreprocessor", "ImageSegmenter", "Keypoint", "KeypointDecoder", "ModelCache", "ModelStore", "ObjectBox", "ObjectDetector", "Pose", "PoseDecoder", "PoseEstimator", "Prediction", "SegmentRegion", "SegmentationDecoder", "SegmentationMask", "TextClassifier", "TextGenerator", "TextOptions", "TextReply", "TextStream", "TextTokenizer", "TokenizerStream"]
    }
   },
   "math": {

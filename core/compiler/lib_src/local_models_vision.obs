@@ -470,6 +470,11 @@ class OneBox implements DetectionDecoder {
 			return @input_height;
 		}
 
+		# whether the input is [1, 3, height, width], else [1, height, width, 3] (once opened)
+		method : public : IsPlanar() ~ Bool {
+			return @preprocessor->IsPlanar();
+		}
+
 		method : public : GetDescription() ~ JsonElement {
 			return @description;
 		}

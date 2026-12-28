@@ -11,6 +11,11 @@
 # "people" runs a model that finds people; "boxes" runs one that reads a person, in the boxes
 # the reference used.
 #
+# Exits 0 only when the answers agree: at most 1 pixel in 100,000 of a picture in another
+# class (a near tie that one execution provider's arithmetic takes the other way), every
+# person the reference has and no other, every point of each, within 1 pixel and 0.01 of
+# its score. Anything that could not be compared fails.
+#
 # Compile with: obc -src segment_pose_parity -lib cipher,collect,xml,json,@local_models
 # Set OBJECK_PARITY_EP to pick the execution provider (default "cpu").
 ~#
@@ -25,24 +30,33 @@ class SegmentPoseParity {
 	function : Main(args : String[]) ~ Nil {
 		if(args->Size() < 4) {
 			"usage: segment_pose_parity segment|people|boxes <model folder> <reference> <pictures...>"->PrintLine();
-			return;
+			Runtime->Exit(1);
 		};
 		pictures := String->New[args->Size() - 3];
 		each(i : pictures) {
 			pictures[i] := args[i + 3];
 		};
 
+		same := false;
 		if(args[0]->Equals("segment")) {
-			Segment(args[1], args[2], pictures);
+			same := Segment(args[1], args[2], pictures);
 		}
 		else if(args[0]->Equals("people")) {
-			Pose(args[1], args[2], pictures, true);
+			same := Pose(args[1], args[2], pictures, true);
 		}
 		else if(args[0]->Equals("boxes")) {
-			Pose(args[1], args[2], pictures, false);
+			same := Pose(args[1], args[2], pictures, false);
 		}
 		else {
 			"unknown task"->PrintLine();
+		};
+
+		if(same) {
+			"PASS"->PrintLine();
+		}
+		else {
+			"FAIL"->PrintLine();
+			Runtime->Exit(1);
 		};
 	}
 
@@ -67,11 +81,12 @@ class SegmentPoseParity {
 		return dot > 0 ? name->SubString(dot) : name;
 	}
 
-	function : Segment(folder : String, reference : String, pictures : String[]) ~ Nil {
+	# whether every picture's classes are the reference's
+	function : Segment(folder : String, reference : String, pictures : String[]) ~ Bool {
 		segmenter := ImageSegmenter->New(folder, Config());
 		if(<>segmenter->IsOpen()) {
 			segmenter->GetError()->PrintLine();
-			return;
+			return false;
 		};
 		leaving {
 			segmenter->Close();
@@ -79,6 +94,7 @@ class SegmentPoseParity {
 
 		all := 0;
 		differ := 0;
+		failed := 0;
 		each(picture in pictures) {
 			name := Stem(picture);
 			bytes := FileReader->ReadBinaryFile(picture);
@@ -86,23 +102,27 @@ class SegmentPoseParity {
 			timer->Start();
 			mask := segmenter->Segment(bytes);
 			timer->End();
+			text := FileReader->ReadFile("{$reference}/{$name}.map");
 			if(mask = Nil) {
 				error := segmenter->GetError();
 				"{$name}: {$error}"->PrintLine();
+				failed += 1;
+			}
+			else if(text = Nil) {
+				"{$name}: there is no reference"->PrintLine();
+				failed += 1;
 			}
 			else {
-				lines := FileReader->ReadFile("{$reference}/{$name}.map")->Split("\n");
+				lines := text->Split("\n");
 				width := mask->GetWidth();
 				height := mask->GetHeight();
 				wrong := 0;
 				unseen := 0;
-				for(y := 0; y < height; y += 1;) {
+				usable := lines->Size() > height & lines[0]->Trim()->Equals("{$width} {$height}");
+				for(y := 0; usable & y < height; y += 1;) {
 					row := lines[y + 1]->Trim()->Split(" ");
-					if(row->Size() <> width) {
-						"{$name}: the reference is of another size"->PrintLine();
-						return;
-					};
-					for(x := 0; x < width; x += 1;) {
+					usable := row->Size() = width;
+					for(x := 0; usable & x < width; x += 1;) {
 						got := mask->GetClassId(x, y);
 						if(got <> row[x]->ToInt()) {
 							wrong += 1;
@@ -112,56 +132,75 @@ class SegmentPoseParity {
 						};
 					};
 				};
-				pixels := width * height;
-				all += pixels;
-				differ += wrong;
 
-				summary := "";
-				regions := mask->GetRegions();
-				each(r : regions) {
-					if(r < 4) {
-						kind := regions[r]->GetLabel();
-						share := (regions[r]->GetShare() * 1000.0)->Round()->As(Int);
-						summary += " {$kind}={$share}";
+				if(<>usable) {
+					"{$name}: the reference is not of a {$width}x{$height} mask"->PrintLine();
+					failed += 1;
+				}
+				else {
+					pixels := width * height;
+					all += pixels;
+					differ += wrong;
+					if(wrong * 100000 > pixels) {
+						failed += 1;
 					};
-				};
-				time := timer->GetElapsedTime();
-				"{$name} {$width}x{$height}: {$wrong} of {$pixels} pixels differ, {$unseen} unseen, {$time}s;{$summary} (per mille)"->PrintLine();
 
-				painted := mask->Paint(bytes, 0.5);
-				if(painted <> Nil) {
-					FileWriter->WriteFile("{$reference}/{$name}.painted.png",
-						painted->Convert(Image->Format->PNG));
+					summary := "";
+					regions := mask->GetRegions();
+					each(r : regions) {
+						if(r < 4) {
+							kind := regions[r]->GetLabel();
+							share := (regions[r]->GetShare() * 1000.0)->Round()->As(Int);
+							summary += " {$kind}={$share}";
+						};
+					};
+					time := timer->GetElapsedTime();
+					"{$name} {$width}x{$height}: {$wrong} of {$pixels} pixels differ, {$unseen} unseen, {$time}s;{$summary} (per mille)"->PrintLine();
+
+					painted := mask->Paint(bytes, 0.5);
+					if(painted <> Nil) {
+						FileWriter->WriteFile("{$reference}/{$name}.painted.png",
+							painted->Convert(Image->Format->PNG));
+					};
 				};
 			};
 		};
-		"total: {$differ} of {$all} pixels differ"->PrintLine();
+		"total: {$differ} of {$all} pixels differ, {$failed} pictures failed"->PrintLine();
+		return failed = 0 & all > 0;
 	}
 
-	function : Pose(folder : String, reference : String, pictures : String[], finds : Bool) ~ Nil {
+	# whether every picture's people and points are the reference's
+	function : Pose(folder : String, reference : String, pictures : String[], finds : Bool) ~ Bool {
 		estimator := PoseEstimator->New(folder, Config());
 		if(<>estimator->IsOpen()) {
 			estimator->GetError()->PrintLine();
-			return;
+			return false;
 		};
 		leaving {
 			estimator->Close();
 		};
 
-		lines := FileReader->ReadFile(reference)->Split("\n");
+		text := FileReader->ReadFile(reference);
+		if(text = Nil) {
+			"there is no reference {$reference}"->PrintLine();
+			return false;
+		};
+		lines := text->Split("\n");
 		most_place := 0.0;
 		most_score := 0.0;
 		compared := 0;
-		missing := 0;
+		wanted := 0;
+		failed := 0;
 		each(picture in pictures) {
 			name := Stem(picture);
-			wanted := Vector->New()<CompareVector<String>>;
 			rows := Vector->New()<String>;
 			each(line in lines) {
 				if(line->StartsWith("{$name} ")) {
 					rows->AddBack(line->Trim());
 				};
 			};
+			count := rows->Size();
+			wanted += count;
 			bytes := FileReader->ReadBinaryFile(picture);
 
 			poses : API.LocalModels.Pose[];
@@ -171,46 +210,64 @@ class SegmentPoseParity {
 				poses := estimator->Estimate(bytes, 0.25);
 			}
 			else {
-				poses := API.LocalModels.Pose->New[rows->Size()];
+				poses := API.LocalModels.Pose->New[count];
 				each(i : poses) {
 					parts := rows->Get(i)->Split(" ");
 					box := ObjectBox->New(0, 1.0, parts[1]->ToFloat(), parts[2]->ToFloat(), parts[3]->ToFloat(),
 						parts[4]->ToFloat());
 					poses[i] := estimator->Estimate(bytes, box);
+					if(poses[i] = Nil) {
+						error := estimator->GetError();
+						"{$name}, box {$i}: {$error}"->PrintLine();
+					};
 				};
 			};
 			timer->End();
 			if(poses = Nil) {
 				error := estimator->GetError();
 				"{$name}: {$error}"->PrintLine();
+				failed += 1;
 			}
 			else {
 				found := poses->Size();
-				count := rows->Size();
-				if(found <> count) {
+				good := found = count;
+				if(<>good) {
 					"{$name}: {$found} people, the reference has {$count}"->PrintLine();
-					missing += 1;
 				};
 				place := 0.0;
 				score := 0.0;
 				for(i := 0; i < count & i < found; i += 1;) {
 					parts := rows->Get(i)->Split(" ");
 					pose := poses[i];
-					if(pose <> Nil) {
-						box := pose->GetBox();
-						place := Larger(place, box->GetX() - parts[1]->ToFloat());
-						place := Larger(place, box->GetY() - parts[2]->ToFloat());
-						place := Larger(place, box->GetWidth() - parts[3]->ToFloat());
-						place := Larger(place, box->GetHeight() - parts[4]->ToFloat());
-						score := Larger(score, pose->GetScore() - parts[5]->ToFloat());
+					if(pose = Nil) {
+						good := false;
+					}
+					else {
 						points := pose->GetKeypoints();
-						each(k : points) {
-							place := Larger(place, points[k]->GetX() - parts[6 + k * 3]->ToFloat());
-							place := Larger(place, points[k]->GetY() - parts[7 + k * 3]->ToFloat());
-							score := Larger(score, points[k]->GetScore() - parts[8 + k * 3]->ToFloat());
+						if(parts->Size() <> 6 + points->Size() * 3) {
+							got := points->Size();
+							want := (parts->Size() - 6) / 3;
+							"{$name}, person {$i}: {$got} points, the reference has {$want}"->PrintLine();
+							good := false;
+						}
+						else {
+							box := pose->GetBox();
+							place := Larger(place, box->GetX() - parts[1]->ToFloat());
+							place := Larger(place, box->GetY() - parts[2]->ToFloat());
+							place := Larger(place, box->GetWidth() - parts[3]->ToFloat());
+							place := Larger(place, box->GetHeight() - parts[4]->ToFloat());
+							score := Larger(score, pose->GetScore() - parts[5]->ToFloat());
+							each(k : points) {
+								place := Larger(place, points[k]->GetX() - parts[6 + k * 3]->ToFloat());
+								place := Larger(place, points[k]->GetY() - parts[7 + k * 3]->ToFloat());
+								score := Larger(score, points[k]->GetScore() - parts[8 + k * 3]->ToFloat());
+							};
+							compared += 1;
 						};
-						compared += 1;
 					};
+				};
+				if(<>(good & place <= 1.0 & score <= 0.01)) {
+					failed += 1;
 				};
 				time := timer->GetElapsedTime();
 				"{$name}: {$found} people, largest difference {$place} pixels, {$score} score, {$time}s"->PrintLine();
@@ -218,7 +275,8 @@ class SegmentPoseParity {
 				most_score := Larger(most_score, score);
 			};
 		};
-		"total: {$compared} people compared, {$missing} pictures with another count; largest difference {$most_place} pixels, {$most_score} score"->PrintLine();
+		"total: {$compared} of {$wanted} people compared, {$failed} pictures failed; largest difference {$most_place} pixels, {$most_score} score"->PrintLine();
+		return failed = 0 & compared = wanted & compared > 0;
 	}
 
 	function : Larger(most : Float, difference : Float) ~ Float {

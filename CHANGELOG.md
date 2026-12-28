@@ -709,8 +709,12 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `ImageSegmenter` gives a `SegmentationMask`, the class of every pixel at the picture's own size, with each
   class's share, outlines and color overlay; a pixel a centre crop never showed the model has the class -1.
   `PoseEstimator` gives each person's `Keypoint`s, from a model that finds people itself (YOLOv8-pose and
-  later) or from a heatmap model such as ViTPose, given each person's box. A Hugging Face export of
-  SegFormer, DeepLabV3 with MobileViT or ViTPose needs no description; other models take a short one.
+  later) or from a heatmap model such as ViTPose, given each person's box. A graph with another output
+  layout is read by a decoder of the program's own, as for a detector: `SegmentationDecoder` (which gives a
+  `ClassScores`), `PoseDecoder` or `KeypointDecoder`, the interfaces the built-in decoders are behind. A
+  Hugging Face export of SegFormer,
+  DeepLabV3 with MobileViT or ViTPose needs no description; other models take a short one. A JPEG's EXIF
+  orientation is applied, and boxes and points are in the upright picture (`Pose->GetImageWidth`).
   `API.OpenCV` gains `ClassMap`, and `Image` gains `SampleRegion` and `PaintClasses`. They replace
   `DeepLabSession`, `OpenPoseSession` and their result classes of `API.Onnx`, which are **deprecated**:
   they work in this release and are removed in the next. The `demo0`, `demo_one` and `demo_openpose`

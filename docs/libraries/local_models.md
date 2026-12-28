@@ -414,7 +414,7 @@ if(mask <> Nil) {
 segmenter->Close();
 ```
 
-`SegmentationMask` has the class of each pixel at the picture's own size (`GetClasses`, row after row), the labels, the classes found with their pixel counts, each class's outlines (`GetOutlines`) and the picture painted with them (`Paint`). The model's scores are interpolated to where each pixel falls (bilinear, as `torch` does it), then the highest wins.
+`SegmentationMask` has the class of each pixel at the picture's own size (`GetClasses`, row after row), the labels, the classes found with their pixel counts, the outlines of each class's areas (`GetOutlines`; holes have none) and the picture painted with them (`Paint`). The model's scores are interpolated to where each pixel falls (bilinear, as `torch` does it), then the highest wins.
 
 **A pixel the model did not see has the class -1.** A processor that cuts the middle out of the picture, as MobileViT's does, leaves a border the model was never shown: about a third of a 16:9 picture. `transformers` stretches the scores of the middle over the whole picture instead, which puts them in the wrong places. To show the model the whole picture, say how in `objeck_model.json`; it then sees it squeezed:
 
@@ -463,6 +463,75 @@ estimator->Close();
 
 A `Pose` has the person's box, a score and its `Keypoint`s (name, `Float` pixels, score); `GetSkeleton` gives the pairs of points a drawing joins. A point that is hidden or out of the picture scores low, and where it is put then means little. A box of `Nil` is the whole picture, for a picture of one person.
 
+**Boxes and points are in the upright picture.** A JPEG's EXIF orientation is applied when it is read, as for the other vision classes, so a photo from a camera held sideways has its width and height the other way round from the pixels the file stores. `Pose->GetImageWidth` and `GetImageHeight` (and `SegmentationMask->GetWidth` and `GetHeight`) give that frame. A box from `ObjectDetector` is already in it; a box from a tool that read the stored pixels must be turned the same way before `Estimate`.
+
+### A decoder of your own
+
+A graph whose outputs have another layout is read by a decoder of the program's own, as for a detector. The built-in decoders sit behind the same interfaces.
+
+| Interface | `Decode` returns | Built in | Given to |
+|---|---|---|---|
+| `SegmentationDecoder` | `ClassScores`: a score for each class at each place of a grid over the input | `class-scores` | `ImageSegmenter->New(folder, decoder)` |
+| `PoseDecoder` | the people it found, each a `Pose` of a box and `Keypoint`s | `yolo-v8-pose` | `PoseEstimator->New(folder, decoder)` |
+| `KeypointDecoder` | one person's `Keypoint`s, for a model that is given each person's box | `heatmap` | `PoseEstimator->New(folder, decoder)` |
+
+A decoder answers in the pixels of the model's input, and the library does the rest: it maps the answer onto the picture, picks each pixel's class or drops overlapping people, cuts to the picture and names what was found. `Decode` gets every output of the graph, in the graph's order, or the one the description's `output` names. With a decoder of your own the description's `decoder` is not read, and `keypoints` are optional. A model that reads one person still needs `box_padding`, unless the folder is a ViTPose export.
+
+For a graph that already says the class of each place, `[1, height, width]`:
+
+```ruby
+use API.LocalModels, API.Models, Collection;
+
+class ClassIdDecoder implements SegmentationDecoder {
+  @classes : Int;
+
+  New(classes : Int) {
+    @classes := classes;
+  }
+
+  method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int) ~ ClassScores {
+    output := outputs->Get(0);
+    shape := output->GetShape();
+    ids := output->AsFloats();
+    cells := shape[1] * shape[2];
+    scores := Float->New[@classes * cells];
+    for(i := 0; i < cells; i += 1;) {
+      id := ids[i]->As(Int);
+      if(id >= 0 & id < @classes) {
+        scores[id * cells + i] := 1.0;
+      };
+    };
+    return ClassScores->New(scores, @classes, shape[1], shape[2], true);
+  }
+
+  method : public : GetError() ~ String {
+    return Nil;
+  }
+}
+```
+
+For a model that reads one person and gives `[1, points, 3]`, x and y from 0 to 1 across its input, then a score:
+
+```ruby
+class FractionsDecoder implements KeypointDecoder {
+  New() {}
+
+  method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int) ~ Keypoint[] {
+    values := outputs->Get(0)->AsFloats();
+    points := Keypoint->New[values->Size() / 3];
+    each(k : points) {
+      points[k] := Keypoint->New(values[k * 3] * (input_width - 1)->ToFloat(),
+        values[k * 3 + 1] * (input_height - 1)->ToFloat(), values[k * 3 + 2]);
+    };
+    return points;
+  }
+
+  method : public : GetError() ~ String {
+    return Nil;
+  }
+}
+```
+
 ### Their folders and descriptions
 
 A Hugging Face export of SegFormer, MobileViT or ViTPose needs no description: `preprocessor_config.json` says how the input is made, and `config.json` names the classes or the points (`id2label`) and the skeleton (`edges`). The settings of `objeck_model.json` are those above (`task` is `image-segmentation` or `pose-estimation`, with `model` and `image`), and:
@@ -471,13 +540,13 @@ A Hugging Face export of SegFormer, MobileViT or ViTPose needs no description: `
 |---|---|---|
 | `labels` | segmenter, `yolo-v8-pose` | the classes' names, or a file with one on each line; without them `config.json`'s (segmenter), else `LABEL_0`, ... |
 | `output` | both | the graph's output to read, for a graph with several |
-| `decoder` | pose | `yolo-v8-pose` or `heatmap`; a ViTPose export needs none |
+| `decoder` | both | `class-scores` for a segmenter, which needs none; `yolo-v8-pose` or `heatmap` for a pose model, and a ViTPose export needs none |
 | `keypoints` | pose | the points' names, a list; else `config.json`'s `id2label`. A `yolo-v8-pose` model needs them |
 | `skeleton` | pose | pairs of point numbers, `[[0, 1], ...]`; else `config.json`'s `edges` |
 | `iou` | `yolo-v8-pose` | the overlap above which the weaker of two people is dropped (0.45) |
 | `box_padding` | `heatmap` | how much wider and higher than the person's box the model looks; 1.25 for ViTPose and MMPose models, and required unless the folder is a ViTPose export |
 
-An Ultralytics pose model (`yolo export model=yolo11n-pose.pt format=onnx`) is described as [`pose.json`](../../programs/frameworks/opencv_onnx/data/pose.json) does, and torchvision's FCN from the ONNX Model Zoo as [`segmentation.json`](../../programs/frameworks/opencv_onnx/data/segmentation.json). A description's resize is OpenCV's unless it names a `filter`: a model trained with Pillow's (torchvision's transforms) needs `"filter": "bilinear"` to be given the same pixels. Ultralytics' models are AGPL-3.0, and SegFormer's published weights are for non-commercial research; check a model's licence before using it.
+An Ultralytics pose model (`yolo export model=yolo11n-pose.pt format=onnx`) is described as [`pose.json`](../../programs/frameworks/opencv_onnx/data/pose.json) does, and torchvision's FCN from the ONNX Model Zoo as [`segmentation.json`](../../programs/frameworks/opencv_onnx/data/segmentation.json). A description's resize is OpenCV's unless it names a `filter`: a model trained with Pillow's (torchvision's transforms) needs `"filter": "bilinear"` to be given the same pixels. A `heatmap` model's person box is always sampled bilinearly, as these models' processors do it: `filter` can only be `bilinear` there. Ultralytics' models are AGPL-3.0, and SegFormer's published weights are for non-commercial research; check a model's licence before using it.
 
 Not read: instance segmentation (YOLO-seg, Mask R-CNN), a mask of one class (a graph with one number at each place), and OpenPose's part affinity fields, which group points into several people.
 
@@ -703,8 +772,8 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 | `ImageClassifier`, `ImageEmbedder` | name what is in a picture; a picture as numbers |
 | `ObjectDetector`, `ObjectBox`, `DetectionDecoder` | find objects in a picture |
 | `FaceDetector`, `FaceEmbedder` | find faces and compare people |
-| `ImageSegmenter`, `SegmentationMask`, `SegmentRegion` | say what each pixel of a picture is part of |
-| `PoseEstimator`, `Pose`, `Keypoint` | find the joints of a body |
+| `ImageSegmenter`, `SegmentationMask`, `SegmentRegion`, `SegmentationDecoder`, `ClassScores` | say what each pixel of a picture is part of |
+| `PoseEstimator`, `Pose`, `Keypoint`, `PoseDecoder`, `KeypointDecoder` | find the joints of a body |
 | `ImagePreprocessor`, `ImageInput` | make an image a graph's input tensor |
 | `BertEmbedder` | turn text into vectors |
 | `TextTokenizer` | a model folder's tokenizer: `Encode`, `Decode` |
