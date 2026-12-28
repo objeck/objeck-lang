@@ -726,6 +726,17 @@ reply->GetText()->PrintLine();
 				@folder->Append('/');
 			};
 
+			# a map built by a program can hold a key with nothing under it
+			if(config <> Nil) {
+				keys := config->GetKeys()<String>;
+				each(key in keys) {
+					if(<>key->Equals("model") & config->Find(key) = Nil) {
+						@error := "the setting '{$key}' has no value";
+						return;
+					};
+				};
+			};
+
 			# the files of the folder that describe the model; each may be absent, none may be bad
 			names := ["config.json", "generation_config.json", "genai_config.json"];
 			files := JsonElement->New[3];
@@ -993,6 +1004,18 @@ reply->GetText()->PrintLine();
 		@return the stream, to be closed; Nil on failure (see GetError)
 		~#
 		method : public : StreamCompletion(prompt : String, options : TextOptions) ~ TextStream {
+			return StreamCompletion(prompt, options, true);
+		}
+
+		#~
+		Continues a text, choosing whether the tokens the tokenizer puts around a text (a start token,
+		for many models) are added.
+		@param prompt the text
+		@param options how to write the reply; Nil for the model's defaults
+		@param special_tokens false to give the model the tokens of the text and no others
+		@return the stream, to be closed; Nil on failure (see GetError)
+		~#
+		method : public : StreamCompletion(prompt : String, options : TextOptions, special_tokens : Bool) ~ TextStream {
 			@error := Nil;
 			if(<>@open) {
 				@error := "the model is not open";
@@ -1002,7 +1025,7 @@ reply->GetText()->PrintLine();
 				@error := "no prompt";
 				return Nil;
 			};
-			ids := @tokenizer->Encode(prompt);
+			ids := @tokenizer->Encode(prompt, special_tokens);
 			if(ids = Nil) {
 				@error := @tokenizer->GetError();
 				return Nil;

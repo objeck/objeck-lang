@@ -980,16 +980,18 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 		}
 
 		# The files an ONNX graph keeps tensors in: the value of each "location" entry of its
-		# external data, as written. Such an entry is a pair of strings in the graph's bytes, the
-		# key "location" (bytes 0A 08, the word) and then its value (byte 12, a length, the path);
-		# the pair is looked for wherever it stands, so tensors of subgraphs and functions are
-		# found too, and a word in a comment (a doc string that says README.md) is none. Nil when
-		# the graph cannot be read, or holds a path of over 4096 bytes
+		# external data, as written, and each value once, however many tensors are in the file (a
+		# caller reads and hashes what it is given, and weights run to gigabytes). Such an entry is a
+		# pair of strings in the graph's bytes, the key "location" (bytes 0A 08, the word) and then its
+		# value (byte 12, a length, the path); the pair is looked for wherever it stands, so tensors of
+		# subgraphs and functions are found too, and a word in a comment (a doc string that says
+		# README.md) is none. Nil when the graph cannot be read, or holds a path of over 4096 bytes
 		#~
 		@hidden
 		~#
-		function : Locations(graph : String) ~ Vector<String> {
+		function : public : Locations(graph : String) ~ Vector<String> {
 			found := Vector->New()<String>;
+			listed := Map->New()<String, String>;
 			key := [0x0A, 0x08, 0x6C, 0x6F, 0x63, 0x61, 0x74, 0x69, 0x6F, 0x6E, 0x12];
 			longest := 4096;
 			most := key->Size() + 5 + longest;
@@ -1046,7 +1048,11 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 									failed := true;
 								}
 								else if(whole & length > 0 & at + length <= total) {
-									found->AddBack(String->New(buffer, at, length));
+									place := String->New(buffer, at, length);
+									if(<>listed->Has(place)) {
+										listed->Insert(place, place);
+										found->AddBack(place);
+									};
 									step := at + length - i;
 								};
 							};
@@ -1074,7 +1080,7 @@ folder := store->Add("chat", "microsoft/Phi-3-mini-4k-instruct-onnx", "main", "c
 		#~
 		@hidden
 		~#
-		function : Beside(below : String, place : String) ~ String {
+		function : public : Beside(below : String, place : String) ~ String {
 			path := place->ReplaceAll("\\", "/");
 			if(path->StartsWith("/") | path->Find(':') > -1) {
 				return Nil;

@@ -1351,7 +1351,7 @@
 					"descriptions": ["**Gets the provider name**\n\n```method : public : GetName() ~ String```\n\n\n\nreturn: String"]
 				},
 				"GetSettings": {
-					"descriptions": ["**Says what a request is made with besides the conversation and the tools. \"identity\" says which model it is: the SHA-256 of every file in the graph's folder and below it, where a graph keeps its weights under whatever names, and of the files that describe the model; for a snapshot that API.LocalModels fetched into its cache, its repository and commit too. Other graphs, readmes, licenses, logs and hidden files are left out. The files are read the first time this is asked, which is when a call is recorded or replayed: keep nothing that changes in the model folder.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
+					"descriptions": ["**Says what a request is made with besides the conversation and the tools. \"identity\" says which model it is: the SHA-256 of the graph, of the files the graph names as holding its weights, and of the files that describe the model; for a snapshot that API.LocalModels fetched into its cache, its repository and commit too. Which files those are is settled when the model opens. They are read the first time this is asked, which is when a call is recorded or replayed; if one has changed since the model opened, the identity says so and the recorded or replayed call fails.**\n\n```method : public : GetSettings() ~ String```\n\n\n\nreturn: String"]
 				},
 				"IsOpen": {
 					"descriptions": ["**Says whether the model opened and has not been closed**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
@@ -4105,7 +4105,7 @@
 					"descriptions": ["**Answers a conversation a piece at a time. Chat gives the same text.**\n\n```method : public : Stream(chat:ChatPrompt, options:TextOptions) ~ TextStream```\n\n\n\nchat: ChatPrompt\n\noptions: TextOptions\n\nreturn: TextStream"]
 				},
 				"StreamCompletion": {
-					"descriptions": ["**Continues a text a piece at a time. Complete gives the same text.**\n\n```method : public : StreamCompletion(prompt:String, options:TextOptions) ~ TextStream```\n\n\n\nprompt: String\n\noptions: TextOptions\n\nreturn: TextStream"]
+					"descriptions": ["**Continues a text a piece at a time. Complete gives the same text.**\n\n```method : public : StreamCompletion(prompt:String, options:TextOptions) ~ TextStream```\n\n\n\nprompt: String\n\noptions: TextOptions\n\nreturn: TextStream", "**Continues a text, choosing whether the tokens the tokenizer puts around a text (a start token, for many models) are added.**\n\n```method : public : StreamCompletion(prompt:String, options:TextOptions, special_tokens:Bool) ~ TextStream```\n\n\n\nprompt: String\n\noptions: TextOptions\n\nspecial_tokens: Bool\n\nreturn: TextStream"]
 				}
 			}
 		},

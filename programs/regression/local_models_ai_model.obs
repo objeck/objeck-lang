@@ -128,6 +128,8 @@ class LocalModelsAiModel {
 		Refusals(model);
 		Templates();
 		History();
+		Words();
+		Raw();
 		Greedy(model);
 		Unopened();
 		Broken(model);
@@ -137,11 +139,14 @@ class LocalModelsAiModel {
 		Conversations(model);
 		Deadline(model);
 		LateStep();
+		LockWait();
 		Agents(model);
 		Threads(model);
 		Recording();
 		Identity();
 		Replays();
+		Moved();
+		Configured();
 		model->Close();
 
 		"{$@passed} passed, {$@failed} failed"->PrintLine();
@@ -285,6 +290,7 @@ class LocalModelsAiModel {
 		# StructuredCall puts its schema in the system prompt
 		asked := StructuredCall->New(model, JsonParser->TextToElement("{\"type\": \"integer\"}"))->Ask("H");
 		Report("a structured call does not lose its schema", <>asked->IsOk());
+		Says("it is refused for the system prompt", asked->GetError(), "does not write the system prompt");
 
 		Answers("with nothing to drop it answers", model->Generate("H"), "ello, world!");
 
@@ -378,6 +384,92 @@ class LocalModelsAiModel {
 			"{% for m in messages %}{% if m.content %}{{ m.content }}\n{% endif %}{% endfor %}",
 			Turns(Nil, "H", "", "go on"));
 		model->Close();
+	}
+
+	# what a template does to the words themselves, and what it decides by them
+	function : Words() ~ Nil {
+		model := Open();
+		Loses(model, "a turn skipped for what it says, whose words come again",
+			"{% for m in messages %}{% if not (loop.first and m.content == 'H') %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns(Nil, "H", "I will", "H"), "a user message");
+		Loses(model, "an answer cut short",
+			"{% for m in messages %}{% if m.role == 'assistant' %}{{ m.content[:2] }}{% else %}{{ m.content }}{% endif %}\n{% endfor %}",
+			Turns(Nil, "H", "I will", "go on"), "an assistant message");
+		Loses(model, "words put in capitals", "{% for m in messages %}H {{ m.content | upper }}\n{% endfor %}",
+			Turns(Nil, "hello", "I will", "go on"), "a user message");
+
+		# written whole, in ways templates do
+		Keeps(model, "as JSON writes them", "H {% for m in messages %}{{ m.content | tojson }}\n{% endfor %}",
+			Turns(Nil, "first line\nsecond \"quoted\" \\ line", "a\tb", "go on"));
+		Keeps(model, "the system prompt put into the first user turn",
+			"H {% for m in messages %}{% if m.role == 'user' and loop.index0 == 1 %}{{ messages[0].content + '\n\n' + m.content }}\n{% elif m.role != 'system' %}{{ m.content }}\n{% endif %}{% endfor %}",
+			Turns("Be brief.", "go", "I will", "go on"));
+		Keeps(model, "a turn written twice", "H {% for m in messages %}{{ m.content }} ({{ m.content }})\n{% endfor %}",
+			Turns(Nil, "go", "I will", "go on"));
+		Keeps(model, "reasoning left out, and the new lines around the answer",
+			"H {% for m in messages %}{% if m.role == 'assistant' %}{{ m.content.split('</think>')[-1].lstrip('\n') }}{% else %}{{ m.content }}{% endif %}\n{% endfor %}",
+			Turns(Nil, "go", "<think>\nhm\n</think>\n\nfine\n", "go on"));
+		model->Close();
+	}
+
+	# a raw completion is the tokens of the text and no others
+	function : Raw() ~ Nil {
+		folder := Scratch("local_models_test_ai_raw", Files());
+		tokenizer := System.IO.Filesystem.FileReader->ReadFile("{$folder}/tokenizer.json");
+		start := "{\"SpecialToken\": {\"id\": \"<|endoftext|>\", \"type_id\": 0}}";
+		text := "{\"Sequence\": {\"id\": \"A\", \"type_id\": 0}}";
+		processor := "\"post_processor\": {\"type\": \"TemplateProcessing\", \"single\": [{$start}, {$text}], \"pair\": [{$start}, {$text}], \"special_tokens\": {\"<|endoftext|>\": {\"id\": \"<|endoftext|>\", \"ids\": [256], \"tokens\": [\"<|endoftext|>\"]}}}";
+		Write("{$folder}/tokenizer.json", tokenizer->Clone()->ReplaceAll("\"post_processor\":null", processor));
+		model := LocalTextModel->New(folder, Cpu(Nil));
+		if(<>model->IsOpen()) {
+			error := model->GetError();
+			Report("the model with a start token opens: {$error}", false);
+			return;
+		};
+		reply := model->Generate(Text("H"));
+		Report("a completion has the tokenizer's start token", reply->IsOk() & reply->GetInputTokens() = 2);
+		request := Text("H");
+		request->SetRaw(true);
+		reply := model->Generate(request);
+		Report("a raw one has the text alone", reply->IsOk() & reply->GetInputTokens() = 1);
+		Report("a text that brings its own has one", model->Generate(AiRequest->Completion("<|endoftext|>H")
+			->SetRaw(true))->GetInputTokens() = 2);
+		model->Close();
+		Discard(folder);
+	}
+
+	# a call whose deadline passes while it waits for another's token runs nothing
+	function : LockWait() ~ Nil {
+		config := Cpu("slow.onnx");
+		config->Insert("intra_op_threads", "1");
+		slow := LocalTextModel->New("data/decoder", config);
+		if(<>slow->IsOpen()) {
+			Report("the slow decoder opens again", false);
+			return;
+		};
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(1);
+		slow->Generate(request);
+		started := Millis();
+		slow->Generate(request);
+		step := Millis() - started;
+
+		slow->SetDeadlineMs(step / 2);
+		stream := slow->Stream(request);
+		slow->SetDeadlineMs(0);
+		holder := Once->New(slow, request);
+		holder->Execute(Nil);
+		System.Concurrency.Thread->Sleep(step / 4);
+		started := Millis();
+		has := stream->HasNext();
+		waited := Millis() - started;
+		holder->Join();
+		Report("it has nothing", <>has);
+		Fails("it is past its deadline", stream->GetReply(), AiStatus->Kind->TIMEOUT, "deadline");
+		most := step * 5 / 4;
+		Report("and it did not run a step of its own (waited {$waited} ms of a {$step} ms step)", waited < most);
+		stream->Close();
+		slow->Close();
 	}
 
 	# at temperature 0, wherever it comes from, top_p and top_k change nothing
@@ -753,6 +845,7 @@ class LocalModelsAiModel {
 		later := chat->Send("again")->GetText();
 		stream := model->Stream(Text("H"));
 		streamed := Read(stream, IntRef->New(0));
+		live := stream->GetReply();
 		stream->Close();
 		Report("the log is saved", log->Save(path));
 		model->Close();
@@ -771,6 +864,14 @@ class LocalModelsAiModel {
 		Answers("and the next", chat->Send("again"), later);
 		stream := again->Stream(Text("H"));
 		Same("a stream, replayed", Read(stream, IntRef->New(0)), streamed);
+		replayed := stream->GetReply();
+		Report("its reply is a success too", replayed->IsOk() & live->IsOk());
+		if(replayed->IsOk() & live->IsOk()) {
+			Same("with the text", replayed->GetText(), streamed);
+			Same("the stop reason", replayed->GetStopReason(), live->GetStopReason());
+			Report("and the usage", replayed->GetInputTokens() = live->GetInputTokens() &
+				replayed->GetOutputTokens() = live->GetOutputTokens() & live->GetOutputTokens() > 0);
+		};
 		stream->Close();
 		File->Delete(path);
 	}
@@ -819,18 +920,20 @@ class LocalModelsAiModel {
 		Write("{$copy}/README.md", "about");
 		File->Copy("data/decoder/half.onnx", "{$copy}/half.onnx");
 		Same("a readme and another graph are not part of it", Named(copy), same);
-		# weights a graph may name anything
 		Write("{$copy}/weights.bin", "one");
-		weighed := Named(copy);
-		Report("a file beside the graph is part of it", <>weighed->Equals(same));
-		Write("{$copy}/weights.bin", "two");
-		Report("and so is what it holds", <>Named(copy)->Equals(weighed));
-		Directory->Create("{$copy}/data");
-		Write("{$copy}/data/more.bin", "one");
-		deeper := Named(copy);
-		Write("{$copy}/data/more.bin", "two");
-		Report("in a folder below too", <>Named(copy)->Equals(deeper));
+		Same("nor is a file that the graph does not name", Named(copy), same);
 		Discard(copy);
+
+		# weights in a file of their own, in a hidden folder
+		outside := External("local_models_test_ai_weights");
+		config := Cpu("external.onnx");
+		named := Settings(outside, config)->Get("identity")->Get("sha256");
+		Report("the weights a graph names are part of it", named->Has(".weights/external.bin") & named->Has("external.onnx"));
+		# the graph names the file once for each tensor in it (three here, 390 in Phi-3's): each
+		# time it is listed it is hashed, and weights run to gigabytes
+		places := ModelStore->Locations("{$outside}/external.onnx");
+		Report("a file of weights is listed once", places->Size() = 1);
+		Discard(outside);
 
 		# a snapshot of the cache with a manifest is named by its repository and commit, and its files
 		root := "local_models_test_ai_hub_{$(Runtime->GetProcessId())}";
@@ -850,6 +953,15 @@ class LocalModelsAiModel {
 	function : Files() ~ String[] {
 		return ["model.onnx", "tokenizer.json", "tokenizer_config.json", "config.json", "generation_config.json",
 			"chat_template.jinja"];
+	}
+
+	# a folder whose graph keeps its weights in .weights/external.bin
+	function : External(name : String) ~ String {
+		folder := Scratch(name, Files());
+		File->Copy("data/decoder/external.onnx", "{$folder}/external.onnx");
+		Directory->Create("{$folder}/.weights");
+		File->Copy("data/decoder/external.bin", "{$folder}/.weights/external.bin");
+		return folder;
 	}
 
 	function : Write(path : String, text : String) ~ Nil {
@@ -873,22 +985,27 @@ class LocalModelsAiModel {
 	}
 
 	# a reply recorded from the folder, then asked of it again after 'name' was written in it
-	function : Changed(what : String, folder : String, name : String, text : String) ~ Nil {
+	function : Changed(what : String, folder : String, graph : String, name : String, text : String, bytes : Byte[]) ~ Nil {
 		path := "local_models_test_ai_changed_{$(Runtime->GetProcessId())}.jsonl";
-		model := LocalTextModel->New(folder, Cpu(Nil));
+		model := LocalTextModel->New(folder, Cpu(graph));
 		log := AiLog->New();
 		model->SetLog(log);
 		Answers("{$what}: recorded", model->Generate(Text("H")), "ello, world!");
 		model->Close();
 		log->Save(path);
 
-		again := LocalTextModel->New(folder, Cpu(Nil));
+		again := LocalTextModel->New(folder, Cpu(graph));
 		again->SetLog(AiLog->Load(path));
 		Answers("{$what}: unchanged, it replays", again->Generate(Text("H")), "ello, world!");
 		again->Close();
 
-		Write("{$folder}/{$name}", text);
-		changed := LocalTextModel->New(folder, Cpu(Nil));
+		if(bytes <> Nil) {
+			System.IO.Filesystem.FileWriter->WriteFile("{$folder}/{$name}", bytes);
+		}
+		else {
+			Write("{$folder}/{$name}", text);
+		};
+		changed := LocalTextModel->New(folder, Cpu(graph));
 		changed->SetLog(AiLog->Load(path));
 		Fails("{$what}: changed, it does not", changed->Generate(Text("H")), AiStatus->Kind->CONFIG, "differ");
 		changed->Close();
@@ -897,16 +1014,116 @@ class LocalModelsAiModel {
 
 	# a log is not replayed by a model whose files are not the recorded ones
 	function : Replays() ~ Nil {
-		copy := Scratch("local_models_test_ai_replay", Files());
-		Write("{$copy}/weights.bin", "one");
-		Changed("weights under a name of their own", copy, "weights.bin", "two");
+		copy := External("local_models_test_ai_replay");
+		# the same numbers but for one byte, so the file is as long as it was
+		weights := System.IO.Filesystem.FileReader->ReadBinaryFile("{$copy}/.weights/external.bin");
+		weights[0] := weights[0] + 1;
+		Changed("weights the graph names, in a hidden folder", copy, "external.onnx", ".weights/external.bin",
+			Nil, weights);
 		Discard(copy);
 
 		root := "local_models_test_ai_cache_{$(Runtime->GetProcessId())}";
 		snapshot := Snapshot(root);
-		Changed("a file of a cached snapshot", snapshot, "config.json",
-			"{\"max_position_embeddings\": 48, \"num_attention_heads\": 2, \"hidden_size\": 8}");
+		Changed("a file of a cached snapshot", snapshot, Nil, "config.json",
+			"{\"max_position_embeddings\": 48, \"num_attention_heads\": 2, \"hidden_size\": 8}", Nil);
 		Directory->Delete(root);
+	}
+
+	# the model in memory is the one that is named, wherever the program goes and whatever is done to
+	# its files after it opened
+	function : Moved() ~ Nil {
+		# a folder given by a relative path, and another of that name where the program goes next
+		home := Directory->GetWorking();
+		here := "local_models_test_ai_here_{$(Runtime->GetProcessId())}";
+		there := "local_models_test_ai_there_{$(Runtime->GetProcessId())}";
+		both := [here, there];
+		files := Files();
+		each(i : both) {
+			Directory->CreatePath("{$(both[i])}/m");
+			each(j : files) {
+				File->Copy("data/decoder/{$(files[j])}", "{$(both[i])}/m/{$(files[j])}");
+			};
+		};
+		Write("{$there}/m/config.json", "{\"max_position_embeddings\": 48, \"num_attention_heads\": 2, \"hidden_size\": 8}");
+		expected := Named("{$here}/m");
+
+		Directory->SetWorking(here);
+		model := LocalTextModel->New("m", Cpu(Nil));
+		Directory->SetWorking(home);
+		Directory->SetWorking(there);
+		identity := JsonParser->TextToElement(model->GetSettings())->Get("identity");
+		Directory->SetWorking(home);
+		Same("the folder it opened, not the one of that name now", identity = Nil ? "none" : identity->ToString(), expected);
+		model->Close();
+		each(i : both) {
+			Directory->Delete(both[i]);
+		};
+
+		# a file written over between the opening and the first recorded call
+		copy := Scratch("local_models_test_ai_late", Files());
+		model := LocalTextModel->New(copy, Cpu(Nil));
+		Write("{$copy}/config.json", "{\"max_position_embeddings\": 48, \"num_attention_heads\": 2, \"hidden_size\": 8}");
+		model->SetLog(AiLog->New());
+		Fails("a changed folder is not recorded", model->Generate(Text("H")), AiStatus->Kind->CONFIG, "changed since");
+		model->SetLog(Nil);
+		Answers("without a log the model still answers", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+		Discard(copy);
+
+		# Windows opens a graph whatever the case of the letters it is asked for with
+		copy := Scratch("local_models_test_ai_case", Files());
+		model := LocalTextModel->New(copy, Cpu("MODEL.ONNX"));
+		if(model->IsOpen()) {
+			hashes := JsonParser->TextToElement(model->GetSettings())->Get("identity")->Get("sha256");
+			Report("a graph asked for in capitals is part of the identity", hashes->Has("MODEL.ONNX"));
+			model->Close();
+			Changed("a graph asked for in capitals", copy, "MODEL.ONNX", "model.onnx", Nil,
+				System.IO.Filesystem.FileReader->ReadBinaryFile("data/decoder/half.onnx"));
+		}
+		else {
+			model->Close();
+			"this system tells MODEL.ONNX from model.onnx"->PrintLine();
+		};
+		Discard(copy);
+	}
+
+	# a setting of the session, an endpoint, and a setting with no value
+	function : Configured() ~ Nil {
+		path := "local_models_test_ai_config_{$(Runtime->GetProcessId())}.jsonl";
+		one := Cpu(Nil);
+		one->Insert("session_config.session.disable_prepacking", "1");
+		model := LocalTextModel->New("data/decoder", one);
+		log := AiLog->New();
+		model->SetLog(log);
+		Answers("recorded with a session setting", model->Generate(Text("H")), "ello, world!");
+		model->Close();
+		log->Save(path);
+
+		again := LocalTextModel->New("data/decoder", one);
+		again->SetLog(AiLog->Load(path));
+		Answers("replayed with it", again->Generate(Text("H")), "ello, world!");
+		again->SetEndpoint(AiEndpoint->Anthropic());
+		again->SetLog(AiLog->Load(path));
+		Fails("not with an endpoint, which a live call refuses", again->Generate(Text("H")), AiStatus->Kind->CONFIG, "differ");
+		again->Close();
+
+		two := Cpu(Nil);
+		two->Insert("session_config.session.disable_prepacking", "0");
+		second := LocalTextModel->New("data/decoder", two);
+		second->SetLog(AiLog->Load(path));
+		Fails("not with the setting at another value", second->Generate(Text("H")), AiStatus->Kind->CONFIG, "differ");
+		second->Close();
+		File->Delete(path);
+
+		names := ["ep", "intra_op_threads"];
+		each(i : names) {
+			config := Map->New()<String, String>;
+			config->Insert(names[i], Nil);
+			broken := LocalTextModel->New("data/decoder", config);
+			Report("{$(names[i])} with no value does not open", <>broken->IsOpen());
+			Says("and says so", broken->GetError(), "'{$(names[i])}' has no value");
+			broken->Close();
+		};
 	}
 
 	function : Scratch(name : String, files : String[]) ~ String {
@@ -964,5 +1181,20 @@ class Worker from Thread {
 				};
 			};
 		};
+	}
+}
+
+class Once from Thread {
+	@model : LocalTextModel;
+	@request : AiRequest;
+
+	New(model : LocalTextModel, request : AiRequest) {
+		Parent();
+		@model := model;
+		@request := request;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		@model->Generate(@request);
 	}
 }

@@ -129,9 +129,10 @@ goes on. Remove an entry in the change that fixes it.
 | Another provider's tool calls replayed to Gemini 3 or later carry no `thoughtSignature`, which the API asks for | The request is refused | Keep a conversation with tool calls on one provider |
 | A key that is percent-encoded and also split between two stream pieces is struck from the finished reply but not from the pieces as they are handed out | The encoded key can be read from the pieces | Read the finished reply where a server might echo the key |
 | A Gemini reply with `"content": null` is accepted whole and refused when streamed | The two calls differ for the same answer | None needed; no such reply has been seen |
-| `LocalTextModel` reads the model's files for its identity at the first recorded or replayed call, not when it opens | Files replaced between the two are named, though the model in memory is the old one | Do not change a model folder while it is open |
-| That identity reads every file in the graph's folder and below, other than graphs, readmes, licenses, logs and hidden files | A folder that also holds other weights (safetensors, another variant's data) is slow to record the first time, and a change to them refuses a replay | Keep only the model's own files in its folder |
-| `LocalTextModel` checks that a chat template writes each earlier answer, not all of its words | A template that cuts an earlier answer short is not caught | None needed for the usual templates |
+| `LocalTextModel` notes its files' sizes and times when it opens and hashes them at the first recorded or replayed call | A file rewritten between the two with the same size and time (to the second) is named as the model in memory | Do not change a model folder while it is open |
+| Finding the weight files a graph names reads the whole graph, which for one that holds its weights (786 MB) took 5 s, and 69 s with `--jit=off` | The first recorded or replayed call is slow | None needed; it is done once for a model |
+| A `LocalTextModel` log records the session's settings as given, thread counts and any paths among them | It replays strictly only with the same values | `AiLog->SetCheckSettings(false)` |
+| `LocalTextModel` refuses a chat template that changes a turn's words other than as `tojson` or a `</think>` cut does, or that writes other text around a turn depending on what it says | A conversation fails that the template would render with `TextGenerator` | Send a completion, or set a template that writes the words as they are |
 
 ## Text generation (`API.LocalModels`, `API.Onnx`)
 

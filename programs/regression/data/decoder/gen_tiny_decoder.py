@@ -36,11 +36,16 @@ more, as a real model's is often larger than its tokenizer's.
 slow.onnx is model.onnx with work added to every step, so that a step takes long enough for a
 deadline to pass while it runs.
 
+external.onnx is model.onnx with its larger tensors in a file of their own, which the graph names
+as .weights/external.bin. That file is kept here as external.bin, for a test to put in place.
+
     python gen_tiny_decoder.py      # needs the onnx package (and numpy)
 """
 
 import json
 import os
+import shutil
+import tempfile
 
 import numpy as np
 import onnx
@@ -358,6 +363,14 @@ def main():
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))
         print(name, os.path.getsize(os.path.join(HERE, name + ".onnx")), "bytes")
+
+    # written elsewhere, since onnx appends to a file of weights that is already there
+    with tempfile.TemporaryDirectory() as folder:
+        os.mkdir(os.path.join(folder, ".weights"))
+        onnx.save_model(graph(), os.path.join(folder, "external.onnx"), save_as_external_data=True,
+                        all_tensors_to_one_file=True, location=".weights/external.bin", size_threshold=1024)
+        shutil.copyfile(os.path.join(folder, "external.onnx"), os.path.join(HERE, "external.onnx"))
+        shutil.copyfile(os.path.join(folder, ".weights", "external.bin"), os.path.join(HERE, "external.bin"))
 
 
 if __name__ == "__main__":
