@@ -198,6 +198,17 @@ def two_inputs():
          [value_info("heatmaps", ["batch", 3, 16, 12])])
 
 
+def narrow_scores():
+    """two classes on a grid of two cells, a tie in the first and FP16's next number above it in
+    the second: in FP16 what is interpolated between them rounds to the tie up to half way"""
+    image = value_info("pixel_values", ["batch", 3, 16, 16])
+    for name, kind, number in (("seg_fp16", np.float16, TensorProto.FLOAT16),
+                               ("seg_fp32_tie", np.float32, TensorProto.FLOAT)):
+        scores = numpy_helper.from_array(np.array([[[[1, 1]], [[1, 1.0009765625]]]], dtype=kind), "scores")
+        save(name, [node("Constant", [], "logits", value=scores)], [image],
+             [helper.make_tensor_value_info("logits", number, [1, 2, 1, 2])])
+
+
 def fallbacks():
     """graphs DirectML cannot build and the CPU can, for the CPU retry"""
     for name, side in (("seg", 16), ("pose", 32)):
@@ -211,6 +222,9 @@ def pictures():
     quadrants[:12, 16:] = (20, 220, 20)
     quadrants[12:, 16:] = (20, 20, 220)
     png("quadrants.png", quadrants)
+    # all white and 226 wide: a box whose region ends on its last column, where 47 steps of a 48
+    # wide input add up to a hair more than 225
+    png("edge.png", np.full((240, 226, 3), 255, dtype=np.uint8))
 
     # 5 wide and 36 high: letterboxed to 16x16 it is resized to 2 pixels wide, where the
     # ratio aimed at says 2.22; and the same lying down
@@ -253,6 +267,8 @@ def descriptions():
     write_json("seg_half.json", dict(seg, model="seg_half.onnx"))
     write_json("seg_ids.json", dict(seg, model="seg_ids.onnx"))
     write_json("seg_named.json", dict(seg, decoder="class-scores"))
+    for name in ("seg_fp16", "seg_fp32_tie"):
+        write_json(name + ".json", dict(seg, model=name + ".onnx", labels=["low", "high"]))
     write_json("seg_narrow.json", {"task": "image-segmentation", "model": "seg_narrow.onnx",
                                    "image": dict(stretched, size=[5, 3], layout="nhwc")})
     write_json("seg_letterbox.json", dict(seg, image=dict(stretched, resize="letterbox", pad=0)))
@@ -352,6 +368,10 @@ def descriptions():
     write_json(os.path.join("vitpose_plus", "config.json"), names)
     write_json(os.path.join("vitpose_plus", "preprocessor_config.json"), vitpose)
     model_folder("vitpose_plus", "heat_plus")
+    for name, asked in (("vitpose_no_affine", False), ("vitpose_affine_word", "false")):
+        write_json(os.path.join(name, "config.json"), names)
+        write_json(os.path.join(name, "preprocessor_config.json"), dict(vitpose, do_affine_transform=asked))
+        model_folder(name, "heat")
     write_json(os.path.join("vitpose_pil", "config.json"), names)
     write_json(os.path.join("vitpose_pil", "preprocessor_config.json"),
                dict(vitpose, image_processor_type="VitPoseImageProcessorPil"))
@@ -442,6 +462,7 @@ def main():
     fixed_poses()
     heatmap_graphs()
     two_inputs()
+    narrow_scores()
     fallbacks()
     descriptions()
     class_maps()

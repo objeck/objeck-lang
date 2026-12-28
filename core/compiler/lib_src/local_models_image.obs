@@ -699,13 +699,17 @@ if(input <> Nil) {
 			if(<>(vit | deit | beit | clip | convnext | mobilenet | mobilevit | segformer | vitpose)) {
 				return Unread("preprocessor_config.json's image_processor_type '{$type}' is not one that is read (ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT, Segformer, VitPose): describe the input in objeck_model.json's \"image\"");
 			};
-			switches := ["do_pad", "do_flip_channel_order", "do_resize", "do_center_crop", "do_rescale", "do_normalize"];
+			switches := ["do_pad", "do_flip_channel_order", "do_resize", "do_center_crop", "do_rescale", "do_normalize",
+				"do_affine_transform"];
 			unclear := BadFlag(config, switches);
 			if(unclear <> Nil) {
 				return Fail("preprocessor_config.json's {$unclear} is not true or false");
 			};
 			if(Flag(config, "do_pad", false)) {
 				return Unread("preprocessor_config.json asks for padding (do_pad), which is not read for '{$type}'");
+			};
+			if(vitpose & <>Flag(config, "do_affine_transform", true)) {
+				return Fail("preprocessor_config.json's do_affine_transform is false: a person's box is always sampled into the model's input, so a folder that asks for none of that is not read");
 			};
 
 			# colors: every one of these gives red, green, blue but MobileViT, which turns them round

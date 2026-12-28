@@ -257,6 +257,7 @@ if(painted <> Nil) {
 		@rows : Int;
 		@columns : Int;
 		@planar : Bool;
+		@half : Bool;
 
 		#~
 		@param scores classes x rows x columns numbers
@@ -307,6 +308,21 @@ if(painted <> Nil) {
 		~#
 		method : public : IsPlanar() ~ Bool {
 			return @planar;
+		}
+
+		#~
+		@hidden
+		~#
+		# the scores are an FP16 graph's, which are compared as FP16 once interpolated
+		method : public : SetHalf() ~ Nil {
+			@half := true;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : IsHalf() ~ Bool {
+			return @half;
 		}
 	}
 
@@ -430,7 +446,11 @@ class ClassIdDecoder implements SegmentationDecoder {
 				@error := "the graph's output {$got} does not hold what its shape says";
 				return Nil;
 			};
-			return ClassScores->New(values, classes, rows, columns, planar);
+			scores := ClassScores->New(values, classes, rows, columns, planar);
+			if(output->GetDatatype()->Equals("FP16")) {
+				scores->SetHalf();
+			};
+			return scores;
 		}
 	}
 
@@ -653,7 +673,7 @@ if(mask <> Nil) {
 			grid := input[0]->ToGrid(columns, rows);
 
 			found := ClassMap->ArgMax(values, classes, rows, columns, planar, width, height, grid[0], grid[1],
-				grid[2], grid[3]);
+				grid[2], grid[3], scores->IsHalf());
 			if(found = Nil) {
 				@error := "the model gave scores that are not numbers, or the image is too large";
 				return Nil;

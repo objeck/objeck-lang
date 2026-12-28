@@ -381,15 +381,20 @@ static bool sample_region(const cv::Mat& source, cv::Mat& result, double left, d
    result.create(height, width, CV_8UC3);
    const double most_x = source.cols - 1;
    const double most_y = source.rows - 1;
+   // a place the last digit of a sum puts outside the pixels is on the edge one
+   const double slack = 1e-6;
    for(int v = 0; v < height; ++v) {
       uint8_t* to = result.ptr<uint8_t>(v);
-      const double y = top + v * step_y;
+      double y = top + v * step_y;
+      const bool row_inside = y >= -slack && y <= most_y + slack;
+      y = std::min(std::max(y, 0.0), most_y);
       for(int u = 0; u < width; ++u) {
-         const double x = left + u * step_x;
-         if(!(x >= 0.0 && x <= most_x && y >= 0.0 && y <= most_y)) {
+         double x = left + u * step_x;
+         if(!(row_inside && x >= -slack && x <= most_x + slack)) {
             to[u * 3] = to[u * 3 + 1] = to[u * 3 + 2] = 0;
             continue;
          }
+         x = std::min(std::max(x, 0.0), most_x);
          const int x0 = (int)x;
          const int y0 = (int)y;
          const int x1 = std::min(x0 + 1, source.cols - 1);

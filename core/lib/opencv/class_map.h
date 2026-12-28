@@ -14,6 +14,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 // the most classes a map has, and the most numbers a grid of scores holds
@@ -64,9 +65,25 @@ static ClassMapAxis class_map_axis(int length, int cells, double step, double st
    return axis;
 }
 
+// The number FP16 holds that is nearest, a tie going to the even one, of a float no larger
+// than FP16 goes
+static inline float class_map_half(float value) {
+   uint32_t bits;
+   std::memcpy(&bits, &value, sizeof(bits));
+   // under 2^-14 FP16's numbers are 2^-24 apart
+   if((bits & 0x7fffffffu) < 0x38800000u) {
+      return std::nearbyint(value * 16777216.0f) / 16777216.0f;
+   }
+   bits = (bits + 0x0fffu + ((bits >> 13) & 1u)) & ~0x1fffu;
+   std::memcpy(&value, &bits, sizeof(value));
+   return value;
+}
+
 // The class of each pixel, for scores held as 'Score': row by row, class by class. The first
-// class is taken as it comes, so that scores as low as a number goes still give a class
-template <typename Score>
+// class is taken as it comes, so that scores as low as a number goes still give a class. With
+// 'Half' an interpolated score is rounded to FP16 before it is compared, as torch gives the
+// scores of an FP16 model
+template <typename Score, bool Half>
 static void class_map_pick(const double* scores, size_t count, int classes, size_t cells, int columns, bool planar,
                            int width, int height, const ClassMapAxis& across, const ClassMapAxis& down,
                            std::vector<int>& ids) {
@@ -99,8 +116,14 @@ static void class_map_pick(const double* scores, size_t count, int classes, size
             const int left = lefts[x];
             const int right = rights[x];
             const Score share = shares[x];
-            return low_share * ((1.0f - share) * upper[left] + share * upper[right]) +
+            const Score value = low_share * ((1.0f - share) * upper[left] + share * upper[right]) +
                high_share * ((1.0f - share) * lower[left] + share * lower[right]);
+            if constexpr(Half) {
+               return class_map_half(value);
+            }
+            else {
+               return value;
+            }
          };
 
          if(c == 0) {
@@ -129,10 +152,10 @@ static void class_map_pick(const double* scores, size_t count, int classes, size
 // holds classes x rows x columns numbers, one class after another when 'planar', else one
 // cell after another. The centre of pixel x lies start_x + (x + 0.5) * step_x cells from
 // the grid's left edge, and likewise down. False for sizes that do not fit or a score that
-// is not a finite number
+// is not a finite number. 'half' says the scores are FP16's
 static bool class_map_argmax(const double* scores, size_t count, long long classes, long long rows, long long columns,
                              bool planar, int width, int height, double step_x, double start_x, double step_y,
-                             double start_y, std::vector<int>& ids) {
+                             double start_y, bool half, std::vector<int>& ids) {
    if(!scores || classes < 1 || classes > CLASS_MAP_MOST_CLASSES || rows < 1 || columns < 1 || width < 1 ||
       height < 1 || rows > CLASS_MAP_MOST_SCORES || columns > CLASS_MAP_MOST_SCORES / rows ||
       classes > CLASS_MAP_MOST_SCORES / (rows * columns) || (size_t)(classes * rows * columns) != count ||
@@ -156,11 +179,17 @@ static bool class_map_argmax(const double* scores, size_t count, long long class
    const ClassMapAxis across = class_map_axis(width, (int)columns, step_x, start_x);
    const ClassMapAxis down = class_map_axis(height, (int)rows, step_y, start_y);
    const size_t cells = (size_t)(rows * columns);
-   if(narrow) {
-      class_map_pick<float>(scores, count, (int)classes, cells, (int)columns, planar, width, height, across, down, ids);
+   if(narrow && half) {
+      class_map_pick<float, true>(scores, count, (int)classes, cells, (int)columns, planar, width, height, across, down,
+                                  ids);
+   }
+   else if(narrow) {
+      class_map_pick<float, false>(scores, count, (int)classes, cells, (int)columns, planar, width, height, across, down,
+                                   ids);
    }
    else {
-      class_map_pick<double>(scores, count, (int)classes, cells, (int)columns, planar, width, height, across, down, ids);
+      class_map_pick<double, false>(scores, count, (int)classes, cells, (int)columns, planar, width, height, across, down,
+                                    ids);
    }
    return true;
 }

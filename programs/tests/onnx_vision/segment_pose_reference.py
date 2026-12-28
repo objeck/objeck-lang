@@ -40,6 +40,9 @@ def session(folder, name="onnx/model.onnx"):
 
 
 def run(model, tensor):
+    # an FP16 export takes FP16, as the library gives it
+    if model.get_inputs()[0].type == "tensor(float16)":
+        tensor = tensor.astype(np.float16)
     return model.run(None, {model.get_inputs()[0].name: tensor})[0]
 
 
@@ -88,7 +91,9 @@ def huggingface_maps(kind, folder, out, pictures, stretched=False):
             parts = [(width, resized[0], crop["width"]), (height, resized[1], crop["height"])]
             sizes, offsets = [], []
             for original, size, kept in parts:
-                offset = int((size - kept) / 2)
+                # (below zero where the crop is the larger, and the picture is padded into it,
+                # as transformers' center_crop places it)
+                offset = (size - kept) // 2
                 if (kept * original) % size or (offset * original) % size:
                     raise SystemExit("%s: the crop does not fall on whole pixels" % picture)
                 sizes.append(kept * original // size)
@@ -97,7 +102,9 @@ def huggingface_maps(kind, folder, out, pictures, stretched=False):
             target = (sizes[1], sizes[0])
         found = processor.post_process_semantic_segmentation(outputs, target_sizes=[target])[0].numpy()
         classes = np.full((height, width), -1, dtype=np.int64)
-        classes[top:top + found.shape[0], left:left + found.shape[1]] = found
+        # what was scored of the padding around a picture smaller than the crop is left out
+        kept = found[max(-top, 0):, max(-left, 0):][:height - max(top, 0), :width - max(left, 0)]
+        classes[max(top, 0):max(top, 0) + kept.shape[0], max(left, 0):max(left, 0) + kept.shape[1]] = kept
         write_map(os.path.join(out, "%s.map" % stem(picture)), classes)
 
 

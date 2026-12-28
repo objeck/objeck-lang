@@ -1994,7 +1994,18 @@ batch->Close();
 		~#
 		function : ArgMax(scores : Float[], classes : Int, rows : Int, columns : Int, planar : Bool, width : Int,
 				height : Int, step_x : Float, start_x : Float, step_y : Float, start_y : Float) ~ Int[] {
-			array_args := Base->New[12];
+			return ArgMax(scores, classes, rows, columns, planar, width, height, step_x, start_x, step_y, start_y,
+				false);
+		}
+
+		#~
+		@hidden
+		~#
+		# the same for the scores of an FP16 model ('half'): a score interpolated between cells is
+		# rounded to FP16 before it is compared, as torch gives them
+		function : ArgMax(scores : Float[], classes : Int, rows : Int, columns : Int, planar : Bool, width : Int,
+				height : Int, step_x : Float, start_x : Float, step_y : Float, start_y : Float, half : Bool) ~ Int[] {
+			array_args := Base->New[13];
 			array_args[0] := IntArrayRef->New();
 			array_args[1] := FloatArrayRef->New(scores);
 			array_args[2] := IntRef->New(classes);
@@ -2007,6 +2018,7 @@ batch->Close();
 			array_args[9] := FloatRef->New(start_x);
 			array_args[10] := FloatRef->New(step_y);
 			array_args[11] := FloatRef->New(start_y);
+			array_args[12] := IntRef->New(half ? 1 : 0);
 
 			if(@fn_opencv_class_map = Nil) { @fn_opencv_class_map := "opencv_class_map"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_opencv_class_map, array_args);

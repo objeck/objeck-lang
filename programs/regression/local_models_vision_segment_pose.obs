@@ -161,6 +161,28 @@ class ColumnsPoseDecoder implements PoseDecoder {
 
 # a program's own reader of the heatmap graph: the best cell of the first map, then the first
 # and last pixels of the input, which lie on the corners of the region the model looked at
+# what the model was shown of the middle row: the first and the last column of the heatmap
+class RowDecoder implements KeypointDecoder {
+	New() {
+	}
+
+	method : public : Decode(outputs : Vector<Tensor>, input_width : Int, input_height : Int) ~ Keypoint[] {
+		values := outputs->Get(0)->AsFloats();
+		shape := outputs->Get(0)->GetShape();
+		columns := shape[3];
+		row := shape[2] / 2 * columns;
+		points := Keypoint->New[3];
+		points[0] := Keypoint->New(0.0, 0.0, values[row]);
+		points[1] := Keypoint->New(0.0, 0.0, values[row + columns - 1]);
+		points[2] := Keypoint->New(0.0, 0.0, 0.0);
+		return points;
+	}
+
+	method : public : GetError() ~ String {
+		return Nil;
+	}
+}
+
 class CornersDecoder implements KeypointDecoder {
 	@how : String;
 
@@ -330,6 +352,7 @@ class LocalModelsVisionSegmentPose {
 	function : Segmentation() ~ Nil {
 		mask := Mask("seg.json", "quadrants");
 		SameMap("stretch: the quadrants", mask, "map_quadrants");
+		Narrow();
 		SameMap("stretch: noise, wide", Mask("seg.json", "wide"), "map_wide");
 		SameMap("stretch: noise, tall", Mask("seg.json", "tall"), "map_tall");
 		SameMap("scores last", Mask("seg_last.json", "wide"), "map_wide");
@@ -849,6 +872,31 @@ class LocalModelsVisionSegmentPose {
 		Report("nor the next time", past->Estimate(bytes, Nil->As(ObjectBox)) = Nil);
 		past->Close();
 
+		# the region's last column is the picture's, not black for the last digit of a sum
+		row := PoseEstimator->New("data/vision/segment_pose", Cpu("heat_no_codec.json"), RowDecoder->New());
+		edge := row->Estimate(Bytes("edge"), ObjectBox->New(0, 1.0, 23.0, 0.0, 179.0, 240.0));
+		if(edge <> Nil) {
+			points := edge->GetKeypoints();
+			first := points[0]->GetScore();
+			last := points[1]->GetScore();
+			Near("the region's first column is the picture's", first, 1.0, 0.0001);
+			Near("and its last", last, 1.0, 0.0001);
+		}
+		else {
+			Report("a box that ends on the last column", false);
+		};
+		row->Close();
+
+		# a processor that says not to sample the box would be ignored: it is refused
+		refused := ["vitpose_no_affine", "vitpose_affine_word"];
+		each(i : refused) {
+			folder := refused[i];
+			none := PoseEstimator->New("data/vision/segment_pose/{$folder}", Cpu(Nil));
+			Report("{$folder} does not open", <>none->IsOpen());
+			Says("{$folder}: why", none->GetError(), "do_affine_transform");
+			none->Close();
+		};
+
 		# ViTPose++ picks an expert with a second input, which nothing gives it
 		plus := PoseEstimator->New("data/vision/segment_pose/vitpose_plus", Cpu(Nil));
 		Report("a ViTPose++ export does not open", <>plus->IsOpen());
@@ -908,6 +956,26 @@ class LocalModelsVisionSegmentPose {
 			Report("missing joints", false);
 		};
 		estimator->Close();
+	}
+
+	# Scores are compared as the reference compares them: resized in their own type. In FP16 the
+	# two classes stay equal half way across the grid, and the earlier one wins
+	function : Narrow() ~ Nil {
+		names := ["seg_fp16", "seg_fp32_tie"];
+		turns := [16, 8];
+		each(i : names) {
+			name := names[i];
+			mask := Mask("{$name}.json", "quadrants");
+			if(mask <> Nil) {
+				turn := turns[i];
+				Report("{$name}: class 0 up to where the scores differ", mask->GetClassId(0, 5) = 0 &
+					mask->GetClassId(turn - 1, 5) = 0);
+				Report("{$name}: class 1 from there", mask->GetClassId(turn, 5) = 1 & mask->GetClassId(31, 5) = 1);
+			}
+			else {
+				Report(name, false);
+			};
+		};
 	}
 
 	function : OwnSegmenter(description : String, decoder : SegmentationDecoder) ~ ImageSegmenter {
