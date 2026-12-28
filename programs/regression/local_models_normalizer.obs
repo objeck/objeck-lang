@@ -116,6 +116,9 @@ class Test {
 		Kept("$5 New Zealand dollars. $5 Million Dollars! $5 hundred dollars");
 		Kept("a $5 million-dollar deal, $5 million dollar-denominated bonds, $5 US-dollar notes");
 		Kept("a $5 Dollar General card, $5 dollars/day");
+		# nor is the currency's code said a second time
+		Kept("Pay $50 USD by Friday: $5 million USD, $2 CAD, £3 GBP, €9 EUR and ¥500 JPY.");
+		Reads("$50 GBP", "fifty dollars GBP");
 		Reads("($5.5 billion), €1 thousand!", "(five point five billion dollars), one thousand euros!");
 		Reads("\"$3.\"", "\"three dollars.\"");
 	}
@@ -261,6 +264,8 @@ class Test {
 		# a currency word on the next line is not the amount's
 		Reads("$5 million\ndollars", "five million dollars\ndollars");
 		Reads("$5 US\ndollars", "five dollars US\ndollars");
+		# "early" at the end of a line says nothing about the next one
+		Kept("Submit early\n30s timeout applies. In the\n30s it was. In\nthe 30s it was.");
 		# the "I" of a new line says nothing about "am"
 		Reads("Meet at 5 am\nI will open the office", "Meet at five a.m.\nI will open the office");
 		# nor a unit, a scale word, a time zone or a year

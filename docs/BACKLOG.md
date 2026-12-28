@@ -140,6 +140,7 @@ goes on. Remove an entry in the change that fixes it.
 | The test of a 257-character literal `Replace` in a BPE tokenizer only checks that it opens | The test would pass if encoding skipped the replacement; encoding 257 `a`s with `b` in the vocabulary and checking the id would show it (`programs/regression/local_models_unigram.obs`) | None |
 | An amount after "a" or "an" keeps the singular only before a listed noun | "a $5 government contract" reads "a five dollars government contract", and so does an amount with cents | Write the amount in words |
 | A currency word further from the amount is still said twice | "$5 more dollars" reads "five dollars more dollars": only capitalized words, `hundred`, `grand`, `mil`, `mn` and `bn` are looked past | Write the symbol or the word, not both |
+| A Unigram tokenizer with a `Digits` pre-tokenizer is refused; Hugging Face accepts it | A model that splits `a12` into `a`, `1`, `2` before segmentation does not open. Only Metaspace is read for Unigram; Phonon uses no `Digits` step | None |
 | The long-input tests check one size, a time limit and a count of ids | A change that makes time quadratic, or gives wrong ids in the right number, can pass | None needed |
 
 ## Generic cast check tests

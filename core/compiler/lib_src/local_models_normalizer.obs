@@ -368,7 +368,7 @@ bundle API.LocalModels {
 		# whether the words before the chunk at i say that it is a decade: "early 90s", "in her
 		# 30s", and with all four digits "the 1990s"
 		method : CalledDecade(i : Int, size : Int) ~ Bool {
-			if(i < 1) {
+			if(i < 1 | <>SameLine(i)) {
 				return false;
 			};
 			before := Bare(i - 1)->ToLower();
@@ -378,7 +378,7 @@ bundle API.LocalModels {
 			if(size = 5 & before->Equals("the")) {
 				return true;
 			};
-			if(i < 2) {
+			if(i < 2 | <>SameLine(i - 1)) {
 				return false;
 			};
 			if(<>Bare(i - 2)->ToLower()->Equals("in")) {
@@ -795,28 +795,33 @@ bundle API.LocalModels {
 			many : String;
 			cent : String;
 			cents : String;
+			codes : String[];
 			symbol := core->Get(sign)->As(Int);
 			if(symbol = '$') {
 				one := "dollar";
 				many := "dollars";
 				cent := "cent";
 				cents := "cents";
+				codes := ["USD", "CAD", "AUD", "NZD", "HKD", "SGD"];
 			}
 			else if(symbol = 0xA3) {
 				one := "pound";
 				many := "pounds";
 				cent := "penny";
 				cents := "pence";
+				codes := ["GBP"];
 			}
 			else if(symbol = 0x20AC) {
 				one := "euro";
 				many := "euros";
 				cent := "cent";
 				cents := "cents";
+				codes := ["EUR"];
 			}
 			else if(symbol = 0xA5) {
 				one := "yen";
 				many := "yen";
+				codes := ["JPY", "CNY"];
 			}
 			else {
 				return 0;
@@ -909,6 +914,10 @@ bundle API.LocalModels {
 					end -= 1;
 				};
 				head := Part(next, 0, end);
+				# "$50 USD": the code is the currency's name too, so the amount stays as written
+				if(IsOneOf(head, codes)) {
+					return 0;
+				};
 				if(IsOneOf(head->ToLower(), names)) {
 					# "$5 Dollar General": a capitalized word that starts a name is not the currency
 					if(end = next->Size() & head->Size() > 0 & IsUpper(head->Get(0)) & j + 1 < @words->Size() &

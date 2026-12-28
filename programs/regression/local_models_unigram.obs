@@ -29,6 +29,7 @@ class Test {
 		Patterns();
 		Refusals();
 		Pieces();
+		Scores();
 		EmptiedText();
 		FusedMetaspace();
 		NoUnknown();
@@ -287,6 +288,17 @@ class Test {
 		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"byte_fallback\":true,\"vocab\":[[\"<unk>\",0],[\"a\",-1],[\"<0x78>\",0],[\"<0x79>\",0]]}}");
 		Gives(tokenizer, "a run of unknown characters as its bytes", "axyxa", "1 2 3 2 1");
 		Gives(tokenizer, "a byte with no token: the whole run is unknown", "axza", "1 0 1");
+	}
+
+	# the scores are written with a point whatever the process's locale says a decimal point is.
+	# Where it is a comma (de_DE on Linux and macOS), String->ToFloat() stops at the point, and
+	# these scores cut to whole numbers rank the other way round
+	function : Scores() ~ Nil {
+		# expected ids are what tokenizers 0.22.2 and 0.23.3 give
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"a\",-0.9],[\"aa\",-1.5],[\"c\",-5e-1],[\"cc\",-9.5E-1]]}}");
+		Gives(tokenizer, "a fraction in a score", "aa", "2");
+		Gives(tokenizer, "a fraction with an exponent", "cc", "4");
+		Gives(tokenizer, "both", "aacc", "2 4");
 	}
 
 	# a normalizer that erases a text, then puts something in front of it: tokenizers gives

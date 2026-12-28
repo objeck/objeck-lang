@@ -218,12 +218,12 @@ normalizer->Normalize("Dr. Smith paid $5.50 on 3/4/2026.")->PrintLine();
 
 It reads something only where the writing shows what it is, and otherwise leaves it as written:
 
-- `30s` is a decade only as `'30s`, `early 30s`, `in her 30s` or `in the 30s`; `1990s` also after `the`. A bare `30s` may be thirty seconds.
+- `30s` is a decade only as `'30s`, `early 30s`, `in her 30s` or `in the 30s`; `1990s` also after `the`. The words and the number must be on one line. A bare `30s` may be thirty seconds.
 - `3:10` may be a time, a score or a ratio, whatever word stands before it. It is read as a time when `am` or `pm` follows on the same line, when `UTC` or `GMT` follows, or when the hour is written `09`. `am` before `I` on the same line is the verb. **Known limit:** a duration written that way is read as a time too, so `Duration: 09:00 (mm:ss)` becomes `Duration: nine o'clock (mm:ss)`; write `9:00`, or turn the normaliser off.
 - `12 500` may be one number: digits in groups of three with a space between are all left.
 - After `March`, `April`, `May`, `June`, `August`, `Jan` or `Mar`, which are words or names too, a number is a day only as `May 5th`, `May 5, 2026`, `on May 5` or `Jan. 5`.
 - A currency takes the singular (`a $5 bill`, `a $5 million contract`: five dollar, five million dollar) only between `a` or `an` and a noun from a short list, such as `bill`, `contract`, `deal`, `fee`, `fine`, `note` or `ticket`, for a whole or scaled amount. Elsewhere it stays plural.
-- A currency word written after the amount on the same line is said once: `$5 million dollars` is five million dollars. The other currency's word stays beside it (`$5 million euros`: five million dollars euros). Where the word follows a qualifier or is part of a compound (`$5 million US dollars`, `$5 million-dollar`), the amount is left as written.
+- A currency word written after the amount on the same line is said once: `$5 million dollars` is five million dollars. The other currency's word stays beside it (`$5 million euros`: five million dollars euros). Where the word follows a qualifier or is part of a compound (`$5 million US dollars`, `$5 million-dollar`), or the currency's code follows (`$50 USD`, `£3 GBP`), the amount is left as written.
 - `No.` is `number` only inside a sentence, `Dr.` is left after a street's name (`Elm Dr.`), and `Sr.` and `Jr.` are left.
 
 Some readings are still choices, and can be wrong for your text:

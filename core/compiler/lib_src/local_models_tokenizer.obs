@@ -1389,6 +1389,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			@tokens := String->New[AddedTop(root, count)];
 			@scores := Float->New[count];
 			@pieces := TokenizerTrie->New();
+			point := DecimalPoint();
 			least := 0.0;
 			for(i := 0; i < count; i += 1;) {
 				entry := vocab->Get(i);
@@ -1406,7 +1407,11 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				if(@ids->Find(piece) <> Nil) {
 					return Fail("tokenizer.json's vocabulary has the token '{$piece}' twice");
 				};
-				@scores[i] := score->GetString()->ToFloat();
+				number := score->GetString();
+				if(point <> '.') {
+					number := number->ReplaceAll('.', point);
+				};
+				@scores[i] := number->ToFloat();
 				if(i = 0 | @scores[i] < least) {
 					least := @scores[i];
 				};
@@ -1425,6 +1430,20 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			@unk_id := unk;
 			@unk_score := least - 10.0;
 			return true;
+		}
+
+		# what String->ToFloat takes for a decimal point. It reads by the process's locale,
+		# which obr takes from the environment on Linux and macOS, while a number in
+		# tokenizer.json is always written with '.': under de_DE, "-1.5" read as it stands is -1.
+		# The C libraries' locales use '.', ',' or the Arabic separator U+066B
+		function : private : DecimalPoint() ~ Char {
+			if("0.5"->ToFloat() = 0.5) {
+				return '.';
+			};
+			if("0,5"->ToFloat() = 0.5) {
+				return ',';
+			};
+			return 0x066B->As(Char);
 		}
 
 		method : LoadMerges(model : JsonElement) ~ Bool {
