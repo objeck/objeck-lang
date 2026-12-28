@@ -236,14 +236,45 @@ class KvBufferDirectML {
 		Report("nor when the decoder is asked for by name", <>text->IsOpen());
 		text->Close();
 
-		# Another graph of the folder is not given the buffer unasked, and on DirectML not a
-		# cache that grows either: it opens when the program says how many tokens.
+		# The named decoder under another case of its file name is the named decoder (Windows)
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		config->Insert("model", "MODEL.ONNX");
+		text := TextGenerator->New(@folder, config);
+		error := text->GetError();
+		Report("the named decoder as MODEL.ONNX opens: {$error}", text->IsOpen());
+		if(text->IsOpen()) {
+			reply := text->Complete("See", Nil);
+			Report("and writes in place, every expected token", reply <> Nil & reply->GetOutputTokens() = 61 &
+				SameIds(reply->GetTokenIds(), see_grown, 61));
+		};
+		text->Close();
+		config->Insert("kv_share_buffer", "0");
+		text := TextGenerator->New(@folder, config);
+		Report("and is refused a kv_share_buffer of 0 like it", <>text->IsOpen());
+		Says("for the same reason", text->GetError(), "wrong tokens");
+		text->Close();
+
+		# The folder's word is about the decoder it names. Another graph is run as in any
+		# folder: one with no KV cache opens and writes its text.
+		config := Map->New()<String, String>;
+		config->Insert("ep", "dml");
+		config->Insert("model", File->GetFullName("{$@folder}/../decoder/no_cache.onnx"));
+		text := TextGenerator->New(@folder, config);
+		error := text->GetError();
+		Report("a graph with no KV cache, not the named decoder, opens: {$error}", text->IsOpen());
+		if(text->IsOpen()) {
+			reply := text->Complete("H", Nil);
+			Report("and writes its text", reply <> Nil & reply->GetText()->Equals("ello, world!"));
+		};
+		text->Close();
+		# one of fixed shapes is refused as in any folder, and opens when told how many tokens
 		config := Map->New()<String, String>;
 		config->Insert("ep", "dml");
 		config->Insert("model", "fixed.onnx");
 		text := TextGenerator->New(@folder, config);
-		Report("another graph of the folder does not open unasked", <>text->IsOpen());
-		Says("for the same reason", text->GetError(), "wrong tokens");
+		Report("another graph of the folder is not given the buffer unasked", <>text->IsOpen());
+		Says("and says what any folder would", text->GetError(), "fixed length");
 		text->Close();
 		config->Insert("kv_share_buffer", "24");
 		text := TextGenerator->New(@folder, config);

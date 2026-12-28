@@ -217,10 +217,11 @@ that grows.
   cache that grows would write wrong tokens. On the CPU 0 gives that cache,
   which is right there. The folder's word describes the decoder
   `genai_config.json` names; a graph chosen with the `model` option that is not
-  that file is not given `kv_share_buffer` (on the CPU it runs with the cache
-  that grows) but keeps `kv_share_required`, so on DirectML it is refused until
-  the program sets `kv_share_buffer` itself. Loud, where the other choice is
-  wrong text.
+  that file gets neither setting and is run as in any folder (a graph with no
+  KV cache, for one, has to open on DirectML). The named decoder is recognised
+  by its full path, on Windows without regard to case. What that leaves open is
+  in `docs/BACKLOG.md`: an alternate that is itself built for the buffer needs
+  `kv_share_buffer` from the program.
 - *CPU.* The shapes stay open. The buffer starts at the prompt and 16 tokens and
   doubles, the rows held being copied; the mask is as long as the sequence.
 - *Bounds.* Before every run the generator checks that the tokens the cache will

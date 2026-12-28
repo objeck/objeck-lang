@@ -1025,6 +1025,13 @@ class LocalModelsTextGenerator {
 			Report("the named decoder as '{$forms[i]}' writes in place: {$error}", generator->IsOpen());
 			generator->Close();
 		};
+		# on Windows a file name's case does not matter, so neither does it here
+		if(Runtime->GetPlatform()->Has("Windows")) {
+			generator := TextGenerator->New(folder, Cpu("FIXED.ONNX"));
+			error := generator->GetError();
+			Report("the named decoder as 'FIXED.ONNX' writes in place: {$error}", generator->IsOpen());
+			generator->Close();
+		};
 		# a setting is found whatever its letters' case, as the session reads it: this 0 is the
 		# caller's, and the folder's own number is not put beside it
 		spellings := ["KV_SHARE_BUFFER", "Kv_Share_Buffer", "kv_share_BUFFER", "KV_share_buffer", "kv_Share_buffer",

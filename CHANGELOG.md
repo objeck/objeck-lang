@@ -806,8 +806,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   cache that grows is right on the CPU only; the session setting `kv_share_required` carries the folder's
   word), and on DirectML a graph that still has an open length, the attention mask's included, with the
   `free_dimension.<name>` setting that fixes it. The folder's word is about the decoder it names: another
-  graph chosen with the `model` option is not given the buffer unasked (on DirectML it then does not
-  open until `kv_share_buffer` is set); the `model` option may spell that decoder's path any way. Setting
+  graph chosen with the `model` option is run as in any folder; the `model` option may spell the named decoder's path any way (on Windows in
+  any case). Setting
   names are read without regard to case throughout, and a session option under two spellings is refused.
   Tests: `local_models_text_generator` (a tiny attention decoder, on the CPU),
   `core/lib/onnx/eq/test/test_kv_buffer.cpp` (guard bytes, shapes and masks, no ONNX Runtime),

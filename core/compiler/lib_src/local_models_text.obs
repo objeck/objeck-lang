@@ -715,24 +715,28 @@ reply->GetText()->PrintLine();
 			# onnxruntime-genai runs it) says so in its folder, and the session is told below:
 			# with a cache that grows DirectML writes text that is wrong without saying so.
 			# The folder's word is about the decoder it names: another graph of the folder,
-			# chosen with the "model" option or found first, is not given the buffer unasked.
-			# On DirectML it is not given a cache that grows either (share_required).
+			# chosen with the "model" option or found first, is run as in any folder.
 			share_buffer := false;
 			shared := Member(Member(genai, "search"), "past_present_share_buffer");
 			if(shared <> Nil) {
 				share_buffer := shared->GetType() = JsonElement->JsonType->TRUE;
 			};
-			share_required := share_buffer;
 			named := Text(genai_decoder, "filename");
 			if(named <> Nil) {
-				# the same file, however the "model" option spells its path
+				# the same file, however the "model" option spells its path; on Windows a file
+				# name's case does not tell two files apart
 				full := File->GetFullName(graph);
-				share_buffer := share_buffer & (graph->Equals("{$@folder}{$named}") |
-					(full <> Nil & full->Equals(File->GetFullName("{$@folder}{$named}"))));
+				decoder := File->GetFullName("{$@folder}{$named}");
+				if(full <> Nil & decoder <> Nil & Runtime->GetPlatform()->Has("Windows")) {
+					full := full->ToLower();
+					decoder := decoder->ToLower();
+				};
+				share_buffer := share_buffer & (graph->Equals("{$@folder}{$named}") | (full <> Nil & full->Equals(decoder)));
 			}
 			else if(config <> Nil & config->Has("model")) {
 				share_buffer := false;
 			};
+			share_required := share_buffer;
 
 			@tokenizer := TextTokenizer->New(@folder);
 			if(<>@tokenizer->IsOpen()) {
