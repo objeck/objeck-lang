@@ -130,6 +130,10 @@ class LocalModelsAiModel {
 		History();
 		Words();
 		Raw();
+		Spaces();
+		Unapplied();
+		Limit();
+		Numbers();
 		Greedy(model);
 		Unopened();
 		Broken(model);
@@ -401,6 +405,9 @@ class LocalModelsAiModel {
 		# written whole, in ways templates do
 		Keeps(model, "as JSON writes them", "H {% for m in messages %}{{ m.content | tojson }}\n{% endfor %}",
 			Turns(Nil, "first line\nsecond \"quoted\" \\ line", "a\tb", "go on"));
+		Keeps(model, "as JSON writes them, the letters escaped",
+			"H {% for m in messages %}{{ m.content | tojson(ensure_ascii=true) }}\n{% endfor %}",
+			Turns(Nil, "caf{$(Coded(233))}\n{$(Coded(28450))}", "a\tb", "go on"));
 		Keeps(model, "the system prompt put into the first user turn",
 			"H {% for m in messages %}{% if m.role == 'user' and loop.index0 == 1 %}{{ messages[0].content + '\n\n' + m.content }}\n{% elif m.role != 'system' %}{{ m.content }}\n{% endif %}{% endfor %}",
 			Turns("Be brief.", "go", "I will", "go on"));
@@ -438,6 +445,86 @@ class LocalModelsAiModel {
 		Discard(folder);
 	}
 
+	function : Coded(code : Int) ~ String {
+		text := String->New();
+		text->Append(code->As(Char));
+		return text;
+	}
+
+	# white space that is not ASCII is a message's own: written as it is, or trimmed by the template
+	function : Spaces() ~ Nil {
+		# an ideographic space and a non-breaking one, on text that JSON would write with escapes
+		text := "{$(Coded(12288))}a\n\"b\"{$(Coded(160))}";
+		model := Open();
+		# one turn: the decoder's context is 64 tokens
+		turns := AiRequest->New(text);
+		turns->GetOptions()->SetMaxTokens(2);
+		Keeps(model, "spaces of other scripts, written as they are", Template(), turns);
+		Keeps(model, "trimmed by the filter", "{% for m in messages %}{{ m.content | trim }}\n{% endfor %}", turns);
+		Keeps(model, "stripped by the method", "{% for m in messages %}{{ m.content.strip() }}\n{% endfor %}", turns);
+		model->Close();
+	}
+
+	# the cpu takes no provider options: asked for, they stop the open, and a log claims nothing
+	function : Unapplied() ~ Nil {
+		spellings := ["cpu", "CPUExecutionProvider"];
+		each(i : spellings) {
+			config := Map->New()<String, String>;
+			config->Insert("ep", spellings[i]);
+			config->Insert("device_id", "1");
+			model := LocalTextModel->New("data/decoder", config);
+			Report("{$(spellings[i])} with an option of a provider does not open", <>model->IsOpen());
+			Says("and names it", model->GetError(), "device_id");
+			Report("and has no context", model->GetContextLength() = 0);
+			Fails("nor answers", model->Generate(Text("H")), AiStatus->Kind->CONFIG, "device_id");
+			model->Close();
+		};
+		config := Cpu(Nil);
+		config->Insert("Intra_Op_Threads", "1");
+		config->Insert("graph_optimization", "basic");
+		config->Insert("execution_mode", "sequential");
+		config->Insert("inter_op_threads", "1");
+		config->Insert("mem_pattern", "0");
+		config->Insert("cpu_mem_arena", "0");
+		model := LocalTextModel->New("data/decoder", config);
+		Report("the session's own settings are taken", model->IsOpen());
+		model->Close();
+	}
+
+	# the stream that has given its last token is done: nothing after it can be too late
+	function : Limit() ~ Nil {
+		model := Open();
+		request := Text("H");
+		request->GetOptions()->SetMaxTokens(1);
+		model->SetDeadlineMs(3000);
+		stream := model->Stream(request);
+		model->SetDeadlineMs(0);
+		Report("the one token comes", stream->HasNext());
+		Same("its text", stream->Next()->GetText(), "e");
+		System.Concurrency.Thread->Sleep(3100);
+		Report("and no more", <>stream->HasNext());
+		reply := stream->GetReply();
+		Report("a reply read slowly past its deadline is whole", reply->IsOk() & reply->GetStopReason()->Equals("length"));
+		stream->Close();
+		model->Close();
+	}
+
+	# a graph whose scores are not numbers but for the stop token
+	function : Numbers() ~ Nil {
+		model := LocalTextModel->New("data/decoder", Cpu("part_nan.onnx"));
+		if(<>model->IsOpen()) {
+			error := model->GetError();
+			Report("the graph with some scores opens: {$error}", false);
+			return;
+		};
+		Answers("elsewhere it is the decoder", model->Generate(Text("H")), "ello, world!");
+		Fails("some scores not numbers", model->Generate(Text("N")), AiStatus->Kind->PROTOCOL, "not a number");
+		request := Text("N");
+		request->GetOptions()->SetTemperature(1.0);
+		Fails("nor drawn from", model->Generate(request), AiStatus->Kind->PROTOCOL, "not a number");
+		model->Close();
+	}
+
 	# a call whose deadline passes while it waits for another's token runs nothing
 	function : LockWait() ~ Nil {
 		config := Cpu("slow.onnx");
@@ -455,6 +542,7 @@ class LocalModelsAiModel {
 		step := Millis() - started;
 
 		slow->SetDeadlineMs(step / 2);
+		asked := Millis();
 		stream := slow->Stream(request);
 		slow->SetDeadlineMs(0);
 		holder := Once->New(slow, request);
@@ -466,6 +554,9 @@ class LocalModelsAiModel {
 		holder->Join();
 		Report("it has nothing", <>has);
 		Fails("it is past its deadline", stream->GetReply(), AiStatus->Kind->TIMEOUT, "deadline");
+		# else the reader came too late to have waited, and the check below says nothing
+		Report("it asked before its deadline", started - asked < step / 2);
+		Report("and waited for the other call's token ({$waited} ms of a {$step} ms step)", waited >= step / 2);
 		most := step * 5 / 4;
 		Report("and it did not run a step of its own (waited {$waited} ms of a {$step} ms step)", waited < most);
 		stream->Close();
@@ -474,6 +565,13 @@ class LocalModelsAiModel {
 
 	# at temperature 0, wherever it comes from, top_p and top_k change nothing
 	function : Greedy(model : LocalTextModel) ~ Nil {
+		# the sampler takes the likeliest token under 0.000001, so top_p and top_k do nothing there
+		tiny := Text("R");
+		tiny->GetOptions()->SetTemperature(0.0000001)->SetTopK(5);
+		Fails("top_k at next to no temperature", model->Generate(tiny), AiStatus->Kind->UNSUPPORTED, "top_k");
+		tiny := Text("R");
+		tiny->GetOptions()->SetTemperature(0.0000001)->SetTopP(0.5);
+		Fails("top_p at next to no temperature", model->Generate(tiny), AiStatus->Kind->UNSUPPORTED, "top_p");
 		request := Text("H");
 		request->GetOptions()->SetTemperature(0.0)->SetTopP(0.5);
 		Fails("top_p with temperature 0 asked for", model->Generate(request), AiStatus->Kind->UNSUPPORTED, "top_p");
@@ -1054,6 +1152,29 @@ class LocalModelsAiModel {
 		identity := JsonParser->TextToElement(model->GetSettings())->Get("identity");
 		Directory->SetWorking(home);
 		Same("the folder it opened, not the one of that name now", identity = Nil ? "none" : identity->ToString(), expected);
+		model->Close();
+		each(i : both) {
+			Directory->Delete(both[i]);
+		};
+
+		# a template given later has the special tokens of the folder that was opened
+		each(i : both) {
+			Directory->CreatePath("{$(both[i])}/m");
+			each(j : files) {
+				File->Copy("data/decoder/{$(files[j])}", "{$(both[i])}/m/{$(files[j])}");
+			};
+		};
+		Write("{$here}/m/tokenizer_config.json", "{\"eos_token\": \"<|im_end|>\", \"bos_token\": \"H\"}");
+		Write("{$there}/m/tokenizer_config.json", "{\"eos_token\": \"<|im_end|>\", \"bos_token\": \"U\"}");
+		Directory->SetWorking(here);
+		model := LocalTextModel->New("m", Cpu(Nil));
+		Directory->SetWorking(home);
+		Directory->SetWorking(there);
+		taken := model->SetChatTemplate("{{ bos_token }}{{ messages[0].content }}");
+		Directory->SetWorking(home);
+		Report("the template is taken from elsewhere", taken);
+		# the script of the folder's start token, at the third position: the prompt is "Hgo"
+		Answers("with the tokens of the folder it opened", model->Generate("go"), "lo, world!");
 		model->Close();
 		each(i : both) {
 			Directory->Delete(both[i]);

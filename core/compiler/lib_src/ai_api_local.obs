@@ -28,8 +28,8 @@ bundle API.AI {
 
 	What it does not: tools, tool calls or tool results in the conversation (a model folder does not
 	say how a call is to be read back), schemas (AiReply->GetJson and StructuredCall still check the
-	answer), media parts, top_p and top_k at a temperature of 0 (where the likeliest token is always
-	taken; top_k 1 and top_p 1 say the same and are accepted), and every other option. Such a call
+	answer), media parts, top_p and top_k at a temperature of 0 or under 0.000001 (where the likeliest
+	token is always taken; top_k 1 and top_p 1 say the same and are accepted), and every other option. Such a call
 	fails with kind UNSUPPORTED and the model is not run; SetLenient(true) leaves out options only.
 
 	Every turn's words reach the model, or the call fails. The chat template is run twice, on the
@@ -73,6 +73,7 @@ reply->GetText()->PrintLine();
 		@name : String;
 		@provider : String;          # the execution provider asked for, else the default the model opened with
 		@session : JsonElement;      # the other settings of the session, or Nil
+		@refused : String;           # why the model was not opened, for settings that would not have been applied
 		@lock : ThreadMutex;
 		@closed : Bool;
 		@defaults : TextOptions;      # the folder's, and its graph: kept so that a closed model still says which it was
@@ -106,7 +107,8 @@ reply->GetText()->PrintLine();
 
 		#~
 		Opens the model of a folder with TextGenerator's settings: "model" names the graph, relative to
-		the folder; every other entry is a session option, such as "ep" for the execution provider.
+		the folder; every other entry is a session option, such as "ep" for the execution provider. An
+		option of a provider's with the cpu, which takes none, stops the open.
 		@param folder the model folder
 		@param config the settings
 		~#
@@ -143,7 +145,42 @@ reply->GetText()->PrintLine();
 					@session->Insert(name, settings->Find(name));
 				};
 			};
-			if(config = Nil) {
+			if(@provider <> Nil) {
+				if(@provider->Size() = 0) {
+					@provider := Nil;
+				};
+			};
+			fallback := OnnxRuntime->GetDefaultProvider();
+			# a provider's option is one the session has no use for itself; the cpu takes none, and says
+			# so only on stderr
+			option : String;
+			each(name in names) {
+				if(option = Nil & <>OfSession(name)) {
+					option := name;
+				};
+			};
+			if(option <> Nil & Short(@provider ?? fallback)->Equals("cpu")) {
+				@refused := "the cpu execution provider takes no options, so the setting '{$option}' would be ignored: take it out of the settings";
+				@generator := TextGenerator->New("");
+				return;
+			};
+
+			# A CoreML build that is not asked for CoreML runs on the cpu when CoreML cannot open a
+			# graph, without the session's settings and without saying which ran. So each is asked for
+			# by name, and the second keeps the settings
+			named := false;
+			if(config <> Nil) {
+				named := config->Has("ep");
+			};
+			if(@provider = Nil & fallback->Equals("coreml") & <>named) {
+				@provider := "coreml";
+				@generator := Opened(folder, config, @provider);
+				if(<>@generator->IsOpen() & option = Nil) {
+					@provider := "cpu";
+					@generator := Opened(folder, config, @provider);
+				};
+			}
+			else if(config = Nil) {
 				@generator := TextGenerator->New(folder);
 			}
 			else {
@@ -153,10 +190,43 @@ reply->GetText()->PrintLine();
 			if(@defaults <> Nil) {
 				# a log says which provider ran, also when none was named
 				if(@provider = Nil) {
-					@provider := OnnxRuntime->GetDefaultProvider();
+					@provider := fallback;
 				};
 				Settle();
 			};
+		}
+
+		method : private : Opened(folder : String, config : Map<String, String>, ep : String) ~ TextGenerator {
+			settings := Map->New()<String, String>;
+			if(config <> Nil) {
+				keys := config->GetKeys()<String>;
+				each(key in keys) {
+					settings->Insert(key, config->Find(key));
+				};
+			};
+			settings->Insert("ep", ep);
+			return TextGenerator->New(folder, settings);
+		}
+
+		# a setting of the session, whichever provider runs it, as the ONNX library tells them apart
+		function : private : OfSession(name : String) ~ Bool {
+			if(name->StartsWith("session_config.")) {
+				return true;
+			};
+			folded := name->ToLower();
+			return folded->Equals("intra_op_threads") | folded->Equals("inter_op_threads") |
+				folded->Equals("graph_optimization") | folded->Equals("execution_mode") |
+				folded->Equals("mem_pattern") | folded->Equals("cpu_mem_arena");
+		}
+
+		# "CPUExecutionProvider" is "cpu"
+		function : private : Short(ep : String) ~ String {
+			name := ep->ToLower()->Trim();
+			suffix := "executionprovider";
+			if(name->Size() > suffix->Size() & name->EndsWith(suffix)) {
+				return name->SubString(0, name->Size() - suffix->Size());
+			};
+			return name;
 		}
 
 		#~
@@ -172,6 +242,9 @@ reply->GetText()->PrintLine();
 		@return the reason, or Nil
 		~#
 		method : public : GetError() ~ String {
+			if(@refused <> Nil) {
+				return @refused;
+			};
 			return @generator->IsOpen() ? Nil : @generator->GetError();
 		}
 
@@ -306,7 +379,7 @@ reply->GetText()->PrintLine();
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "{$@stale}, so a log cannot say which model answered: open the model again, or take the log off");
 			};
 			if(<>@generator->IsOpen()) {
-				why := @generator->GetError();
+				why := GetError();
 				return AiReply->Failed(AiStatus->Kind->CONFIG, "the local model did not open: {$why}");
 			};
 			unsendable := Unsendable(request);
@@ -408,7 +481,7 @@ reply->GetText()->PrintLine();
 
 				# at temperature 0, wherever it comes from, the likeliest token is always taken: top_p and
 				# top_k would do nothing, so they are not taken. top_k 1, and top_p 0 or 1, ask for the same
-				greedy := options->GetTemperature() = 0.0;
+				greedy := options->GetTemperature() < 0.000001;
 				idle := Vector->New()<String>;
 				value := given->Get("top_p");
 				if(value <> Nil) {
@@ -441,7 +514,7 @@ reply->GetText()->PrintLine();
 						if(idle->Size() > 1) {
 							list := "{$list}, {$(idle->Get(1))}";
 						};
-						return AiReply->Failed(AiStatus->Kind->UNSUPPORTED, "the local model does not support {$list} at a temperature of 0, where the likeliest token is always taken (set a temperature above 0 to draw): nothing was generated (AiOptions->SetLenient(true) leaves options out)");
+						return AiReply->Failed(AiStatus->Kind->UNSUPPORTED, "the local model does not support {$list} at a temperature of 0 (or under 0.000001, which counts as 0), where the likeliest token is always taken (set a temperature above 0 to draw): nothing was generated (AiOptions->SetLenient(true) leaves options out)");
 					};
 				};
 				value := given->Get("seed");
@@ -680,17 +753,22 @@ reply->GetText()->PrintLine();
 				};
 			};
 
-			json := ChatTemplate->New("{{ messages[0].content | tojson }}");
+			# tojson as it is, and with every letter beyond ASCII escaped
+			json := [ChatTemplate->New("{{ messages[0].content | tojson }}"),
+				ChatTemplate->New("{{ messages[0].content | tojson(ensure_ascii=true) }}")];
 			each(i : texts) {
 				both := [texts->Get(i), texts->Get(i)->Trim()];
-				forms->AddBack(both[1]);
 				each(j : both) {
+					# as it is too: white space of other scripts is the message's own, and Space knows ASCII's
+					forms->AddBack(both[j]);
 					one := ChatPrompt->New();
 					one->AddMessage("user", both[j]);
-					written := json->Render(one, false);
-					if(written <> Nil) {
-						if(written->Size() >= 2) {
-							forms->AddBack(Part(written, 1, written->Size() - 1));
+					each(k : json) {
+						written := json[k]->Render(one, false);
+						if(written <> Nil) {
+							if(written->Size() >= 2) {
+								forms->AddBack(Part(written, 1, written->Size() - 1));
+							};
 						};
 					};
 				};

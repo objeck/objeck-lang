@@ -1357,7 +1357,7 @@
 					"descriptions": ["**Says whether the model opened and has not been closed**\n\n```method : public : IsOpen() ~ Bool```\n\n\n\nreturn: Bool"]
 				},
 				"New": {
-					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it; a model that did not open fails every call with why.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with TextGenerator's settings: \"model\" names the graph, relative to the folder; every other entry is a session option, such as \"ep\" for the execution provider.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
+					"descriptions": ["**Opens the model of a folder. Test IsOpen before using it; a model that did not open fails every call with why.**\n\n```New(folder:String)```\n\n\n\nfolder: String", "**Opens the model of a folder with TextGenerator's settings: \"model\" names the graph, relative to the folder; every other entry is a session option, such as \"ep\" for the execution provider. An option of a provider's with the cpu, which takes none, stops the open.**\n\n```New(folder:String, config:Map&lt;String,String&gt;)```\n\n\n\nfolder: String\n\nconfig: Map&lt;String,String&gt;"]
 				},
 				"SetChatTemplate": {
 					"descriptions": ["**Uses a chat template of the caller's in place of the folder's, see TextGenerator->SetChatTemplate**\n\n```method : public : SetChatTemplate(source:String) ~ Bool```\n\n\n\nsource: String\n\nreturn: Bool"]

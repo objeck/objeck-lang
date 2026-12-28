@@ -164,6 +164,11 @@ class AiModelReal {
 			written += reply->GetOutputTokens();
 			if(<>whole->IsOk() | pieces < 1 | <>streamed->Equals(reply->GetText()) | <>whole->GetText()->Equals(reply->GetText())) {
 				differs->Append(" stream");
+			}
+			else if(<>whole->GetStopReason()->Equals(reply->GetStopReason()) |
+					<>whole->GetRawStopReason()->Equals(reply->GetRawStopReason()) |
+					whole->GetInputTokens() <> reply->GetInputTokens() | whole->GetOutputTokens() <> reply->GetOutputTokens()) {
+				differs->Append(" stream-end");
 			};
 
 			if(differs->Size() > 0) {

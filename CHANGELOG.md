@@ -785,7 +785,8 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `StructuredCall`, `AiLog` record and replay, and `API.Agent`; nothing is sent anywhere. It takes
   `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, the repetition penalty, system and chat turns,
   completions and streaming. Tools, schemas, media and other options fail as `UNSUPPORTED` without running the
-  model, as do `top_p` and `top_k` at a temperature of 0, and a conversation whose words the model's chat
+  model, as do `top_p` and `top_k` at a temperature of 0, a cpu session asked for a provider's option (the model
+  does not open), and a conversation whose words the model's chat
   template does not write whole and unchanged. A log identifies the model by the SHA-256 of its graph, weight
   and configuration files, and a cached one by its repository and commit too. Compile with `-lib @ai_api_local`.
   `TextGenerator` gains `StreamCompletion`, `RenderChat`, `HasChatTemplate` and `GetGraphPath`, and

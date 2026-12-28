@@ -36,6 +36,8 @@ more, as a real model's is often larger than its tokenizer's.
 slow.onnx is model.onnx with work added to every step, so that a step takes long enough for a
 deadline to pass while it runs.
 
+part_nan.onnx is model.onnx but for the N row, where the end token has a score and nothing else does.
+
 external.onnx is model.onnx with its larger tensors in a file of their own, which the graph names
 as .weights/external.bin. That file is kept here as external.bin, for a test to put in place.
 
@@ -100,7 +102,7 @@ def constant(name, value, kind=np.int64):
 
 def graph(positions=True, branch=False, half=False, cache=True, open_shape=False, extra_input=None,
           drop_present=False, logits_name="logits", fixed_past=False, short_present=False, last_only=False,
-          long_logits=False, batch=1, present_rank=4, slow=False):
+          long_logits=False, batch=1, present_rank=4, slow=False, part_nan=False):
     rows, second, of_token = script()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     names = [f"{layer}.{part}" for layer in range(LAYERS) for part in ("key", "value")] if cache else []
@@ -234,7 +236,15 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
     node("Mul", ["behind_hot", "nine"], "behind_logits")
     node("Add", ["token_logits", "behind_logits"], "scored")
     node("Equal", ["token", "nan_mode"], "is_nan")
-    node("Where", ["is_nan", "nan", "scored"], "row_logits")
+    if part_nan:
+        # the stop token keeps its score, so there is a number to take among the ones that are not
+        node("Equal", ["all_ids", "end"], "is_end")
+        node("Not", ["is_end"], "not_end")
+        node("And", ["is_nan", "not_end"], "nan_here")
+        values.append(constant("end", END))
+        node("Where", ["nan_here", "nan", "scored"], "row_logits")
+    else:
+        node("Where", ["is_nan", "nan", "scored"], "row_logits")
 
     if last_only:
         node("Unsqueeze", ["row_logits", "axes02"], "columns")
@@ -359,6 +369,7 @@ def main():
         "bad_batch": {"batch": 2},
         "bad_present_rank": {"present_rank": 3},
         "slow": {"slow": True},
+        "part_nan": {"part_nan": True},
     }
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))

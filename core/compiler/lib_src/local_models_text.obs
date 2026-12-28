@@ -525,6 +525,10 @@ if(stream <> Nil) {
 				return;
 			};
 			Accept(@decoder->Add(id));
+			# the last token the limit allows ends the reply now, not when the next one is asked for
+			if(<>@done & @ids->Size() >= @limit) {
+				Finish("length", Nil);
+			};
 		}
 
 		# ends the stream without a reply
@@ -680,6 +684,7 @@ reply->GetText()->PrintLine();
 	~#
 	class TextGenerator {
 		@folder : String;
+		@home : String;             # the same, in full
 		@error : String;
 		@open : Bool;
 		@session : Session;
@@ -724,6 +729,12 @@ reply->GetText()->PrintLine();
 			@folder := folder->Clone();
 			if(<>@folder->EndsWith('/') & <>@folder->EndsWith('\\')) {
 				@folder->Append('/');
+			};
+			# the folder in full, for what is read from it later: the program may change its current one
+			full := File->GetFullName(@folder);
+			@home := full ?? @folder;
+			if(<>@home->EndsWith('/') & <>@home->EndsWith('\\')) {
+				@home->Append('/');
 			};
 
 			# a map built by a program can hold a key with nothing under it
@@ -969,7 +980,7 @@ reply->GetText()->PrintLine();
 				@error := template->GetError();
 				return false;
 			};
-			if(<>template->LoadSpecialTokens(@folder)) {
+			if(<>template->LoadSpecialTokens(@home)) {
 				@error := "the folder's special tokens cannot be read";
 				return false;
 			};

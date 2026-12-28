@@ -336,6 +336,11 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
    if(token < 0) {
       return "the model gave no logit that is a number";
    }
+   // a graph or provider that has gone wrong: the token chosen among the scores that are left
+   // means nothing, and a stop token would end an empty reply as if it were finished
+   if(std::any_of(logits.begin(), logits.end(), [](float logit) { return std::isnan(logit); })) {
+      return "the model gave a logit that is not a number";
+   }
    generator.tokens.push_back(token);
    return std::string();
 }
