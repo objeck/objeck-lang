@@ -74,9 +74,9 @@ class Test {
 		Reads("1,984 pears", "one thousand nine hundred eighty-four pears");
 		Reads("the 1990s, the '90s, in the 80s, early 2000s", "the nineteen nineties, the nineties, in the eighties, early two thousands");
 
-		Reads("-5 +2 (-5) 3.14 .5 -0.5", "minus five plus two (minus five) three point one four point five minus zero point five");
+		Reads("-5 +2 (-5) 3.14 .5, -0.5", "minus five plus two (minus five) three point one four point five, minus zero point five");
 		Reads("1,234.50", "one thousand two hundred thirty-four point five zero");
-		Reads("50% -3.5% .5%", "fifty percent minus three point five percent point five percent");
+		Reads("50%, -3.5% .5%", "fifty percent, minus three point five percent point five percent");
 		Reads("1st 2nd 3rd 4th 11th 12th 13th", "first second third fourth eleventh twelfth thirteenth");
 		Reads("21st 20th 100th 101st 1,000th 5th.", "twenty-first twentieth one hundredth one hundred first one thousandth fifth.");
 		Reads("a 5-year-old, the 3rd-party", "a five-year-old, the third-party");
@@ -243,8 +243,20 @@ class Test {
 
 	function : Units() ~ Nil {
 		Reads("5km 5 km 1 kg 1.5 lbs", "five kilometers five kilometers one kilogram one point five pounds");
+		# a dash after an amount or a number is a range's, not a minus sign
+		Kept("Tickets cost $5 -$10 each.");
+		Kept("$5 -10, $5 \u2212$10, €5 -€10, $5.50 -$6");
+		Kept("5 -10, 5.5 -6, 1990 -2000, 5% -10%, +5% -3%, 5 km -10 km, 5km -10km, 9 am -5 pm, 9:00 -17:00");
+		Kept("$5 million -$10 million, 5 million US dollars -10, $5 USD -$10, 5 % -10");
+		Kept("5 million Canadian dollars -10, 5 Hong Kong dollars -10, $5 per head -$10 per head");
+		Kept("five dollars -$10, Twenty-five -$30, five hundred -$600");
+		Kept("$5 each -$10 each, $5 a night -$10 a night, 5 miles -10 miles, 5 days -10 days");
+		Kept("**$5** -$10, $5 **-$10**, 5\n-10, 5 a.m. -10 p.m.");
+		# after a word, a clause's end or a bracket it is the sign
+		Reads("From -10 to -5, down -3. Then -$2", "From minus ten to minus five, down minus three. Then minus two dollars");
+		Reads("Q3: -5%, $5, -$10 (-$5) 7. -8", "Q3: minus five percent, five dollars, minus ten dollars (minus five dollars) seven. minus eight");
 		Reads("100 mph, 60km/h, 16GB and 3.2 GHz.", "one hundred miles per hour, sixty kilometers per hour, sixteen gigabytes and three point two gigahertz.");
-		Reads("20°C -5 °F", "twenty degrees Celsius minus five degrees Fahrenheit");
+		Reads("20°C, -5 °F", "twenty degrees Celsius, minus five degrees Fahrenheit");
 		Reads("1 hr, 2 hrs, 10ms", "one hour, two hours, ten milliseconds");
 		# units that mean several things are left
 		Reads("5 m 3 in 5 s", "five m three in five s");
@@ -265,6 +277,13 @@ class Test {
 		# no name after it
 		Kept("Elm Dr. The end. Say No. Ask the Dr.");
 		Kept("St. Ives, Main St.");
+		# a street, or what cannot be told from one
+		Reads("123 Martin Luther King Jr. Dr. NW", "one hundred twenty-three Martin Luther King Jr. Dr. NW");
+		Kept("King Jr. Dr. Atlanta, Davis Sr. Dr. Then, Kennedy Jr Dr NW");
+		Kept("Oak Dr. NW. Oak Dr. SW, Oak Dr. N.E. Oak Dr. S.W, Oak Dr. N, Oak Dr. E. Then");
+		Kept("Oak Dr. Apt B. Oak Dr. Suite C. Oak Dr. Unit D. Oak Dr. #B. Oak Dr. North");
+		Kept("John F. Kennedy Dr. Boston, St. James Dr. Atlanta");
+		Reads("Dr. N. Patel and Dr. West met. Dr. E. Lee left.", "Doctor N. Patel and Doctor West met. Doctor E. Lee left.");
 	}
 
 	function : Addresses() ~ Nil {
@@ -451,6 +470,9 @@ class Test {
 		# "am" before "I" is the verb
 		Reads("Which of the 5 am I supposed to pick?", "Which of the five am I supposed to pick?");
 		Reads("WHICH 5 AM I?", "WHICH five AM I?");
+		Reads("Which of the 5 am **I** supposed to pick?", "Which of the five am **I** supposed to pick?");
+		Reads("the 5 am _I_ chose, the 5 am *I* chose, the 5 am `I` chose, the 5 am ~~I~~ chose",
+			"the five am _I_ chose, the five am *I* chose, the five am `I` chose, the five am ~~I~~ chose");
 		Kept("Is it 3:10 am I right?");
 		Reads("At 5 am I woke up.", "At five am I woke up.");
 		Reads("at 5 am we left, 5am I left, 5 a.m. I left, 5 pm I left",

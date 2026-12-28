@@ -24,7 +24,8 @@ bundle API.LocalModels {
 	- Decades, where the writing says it is one: "'90s", "early 90s", "in the 90s", "in her
 	  30s", "the 1990s". A bare "30s" may be thirty seconds and is left as written.
 	- Negative and signed numbers, decimals and percent: "-3.5%" is "minus three point five
-	  percent".
+	  percent". After an amount or a number in the same clause the dash may be a range's
+	  ("$5 -$10"), so both are left.
 	- Ordinals whose ending agrees: "1st", "22nd", "113th".
 	- Money with $, £ and €: "$1.01", "£3", "$5.5 billion", "$10k", "$2.5M". The scale word may
 	  be "thousand", "million", "billion" or "trillion" in any capitals. An amount is read
@@ -241,6 +242,21 @@ bundle API.LocalModels {
 				};
 				return used;
 			};
+
+			# "$5 -$10 each": a range and not a minus sign, so neither end of it is read
+			if(Signed(i)) {
+				if(Follows(i) >= 0) {
+					return 0;
+				};
+			};
+			for(n := i + 1; n < @words->Size() & n <= i + 5; n += 1;) {
+				if(Signed(n)) {
+					if(Follows(n) = i) {
+						return 0;
+					};
+				};
+			};
+
 			# "$ 5 million": a number read on its own would leave the symbol behind it
 			if(i > 0 & IsDigit(core->Get(0)) & LoneSymbol(i - 1) & SameParagraph(i)) {
 				return 0;
@@ -1166,6 +1182,101 @@ bundle API.LocalModels {
 			return 0;
 		}
 
+		# whether the chunk at i begins with a minus sign before a number: "-10", "-$.5", but
+		# not "(-10)"
+		method : private : Signed(i : Int) ~ Bool {
+			word := @words->Get(i);
+			size := word->Size();
+			start := 0;
+			while(start < size & IsMarkdown(word->Get(start))) {
+				start += 1;
+			};
+			if(start + 1 >= size) {
+				return false;
+			};
+			c := word->Get(start)->As(Int);
+			if(c <> '-' & c <> 0x2212) {
+				return false;
+			};
+			next := word->Get(start + 1);
+			return IsDigit(next) | next = '.' | IsSymbol(next);
+		}
+
+		# the chunk with the amount or number that the chunk at n comes after, in the same
+		# clause, with only words that go with it between: "$5 each -$10", "5 million US
+		# dollars -10". A dash there may join a range. -1 when there is none
+		method : private : Follows(n : Int) ~ Int {
+			Load();
+			currency := false;
+			k := n - 1;
+			while(k >= 0 & k >= n - 5) {
+				if(<>SameParagraph(k + 1)) {
+					return -1;
+				};
+				word := @words->Get(k);
+				size := word->Size();
+				stop := size;
+				while(stop > 0 & (IsClosing(word->Get(stop - 1)) | IsMarkdown(word->Get(stop - 1)))) {
+					stop -= 1;
+				};
+				after := Part(word, stop, size);
+				head := Stripped(word);
+				# in digits or in words: "five", "Twenty-five"
+				lower := head->ToLower();
+				dash := lower->Find('-');
+				if(dash > 0) {
+					lower := Part(lower, 0, dash);
+				};
+				number := IsOneOf(lower, @ones) | IsOneOf(lower, @tens);
+				each(j : head) {
+					number := number | IsDigit(head->Get(j));
+				};
+				counting := <>number & Counts(head);
+				# a clause ends here; the period of "min." does not end one
+				if(<>IsOpenEnd(after) & <>(counting & after->Equals("."))) {
+					return -1;
+				};
+				if(number) {
+					return k;
+				};
+				# "US dollars", "Hong Kong dollars"
+				if(<>counting & currency & head->Size() > 0) {
+					counting := IsUpper(head->Get(0));
+				};
+				if(<>counting) {
+					# "$5 a night", "$10 per head"
+					if(k < 1) {
+						return -1;
+					};
+					before := Stripped(@words->Get(k - 1))->ToLower();
+					if(<>(before->Equals("a") | before->Equals("an") | before->Equals("per"))) {
+						return -1;
+					};
+					k -= 1;
+				};
+				currency := currency | IsCurrency(head);
+				k -= 1;
+			};
+			return -1;
+		}
+
+		# a word that goes with an amount or a number: its scale, currency or unit
+		method : private : Counts(word : String) ~ Bool {
+			words := ["each", "apiece", "percent", "%", "degrees", "miles", "meters", "metres", "feet",
+				"inches", "years", "months", "weeks", "days", "hours", "minutes", "seconds", "points", "bps",
+				"o'clock"];
+			lower := word->ToLower();
+			if(IsOneOf(lower, words) | HasScale(lower) | IsCurrency(word)) {
+				return true;
+			};
+			if(word->Size() = 1) {
+				if(IsSymbol(word->Get(0))) {
+					return true;
+				};
+			};
+			return Unit(word, false) <> Nil | Meridiem(word) <> Nil | Month(word) <> Nil;
+		}
+
 		# what the chunk at i is, if it is an amount or a number: whether it has a currency's
 		# symbol, whether a scale is written onto it ("$10m", "10M+", "$10-million"), whether a
 		# dash stands before it and whether one stands after it. Nil for any other chunk
@@ -1643,7 +1754,7 @@ bundle API.LocalModels {
 				half := Meridiem(Part(next, 0, end));
 				# "which of the 5 am I": the verb
 				if((next->Equals("am") | next->Equals("AM")) & i + 2 < @words->Size()) {
-					if(SameLine(i + 2) & Bare(i + 2)->Equals("I")) {
+					if(SameLine(i + 2) & Stripped(@words->Get(i + 2))->Equals("I")) {
 						half := Nil;
 					};
 				};
@@ -2122,11 +2233,8 @@ bundle API.LocalModels {
 				return 1;
 			};
 
-			# "Elm Dr." is a street: a capitalized word inside a sentence comes before it
-			if(core->Equals("Dr") & InSentence(i)) {
-				if(IsUpper(@words->Get(i - 1)->Get(0)) & InSentence(i - 1)) {
-					return 0;
-				};
+			if(core->Equals("Dr") & Street(i)) {
+				return 0;
 			};
 
 			# "Sr." and "Jr." follow a name, so the capital after them says nothing
@@ -2144,6 +2252,61 @@ bundle API.LocalModels {
 				};
 			};
 			return 0;
+		}
+
+		# whether the "Dr." at i is a street's, or cannot be told from one: "Elm Dr.", "King
+		# Jr. Dr. NW"
+		method : private : Street(i : Int) ~ Bool {
+			if(i < 1) {
+				return false;
+			};
+			before := @words->Get(i - 1);
+			name := Stripped(before);
+			# "Jr." and "Sr." end a name, so they end a street's too
+			if(name->Equals("Jr") | name->Equals("Sr")) {
+				return true;
+			};
+			if(<>InSentence(i) | <>IsUpper(before->Get(0))) {
+				return false;
+			};
+			# a capitalized word inside a sentence comes before it
+			if(InSentence(i - 1)) {
+				return true;
+			};
+			# "St. James Dr.", "F. Kennedy Dr."
+			if(i >= 2) {
+				first := @words->Get(i - 2);
+				size := first->Size();
+				if(first->Get(size - 1) = '.') {
+					short := Part(first, 0, size - 1);
+					if(short->Equals("St") | short->Equals("Mt") | short->Equals("Ft") |
+							(size = 2 & IsUpper(first->Get(0)))) {
+						return true;
+					};
+				};
+			};
+			if(i + 1 >= @words->Size() | <>SameLine(i + 1)) {
+				return false;
+			};
+
+			# "Oak Dr. NW", "Oak Dr. Apt 4"
+			next := @words->Get(i + 1);
+			head := Stripped(next);
+			places := ["NE", "NW", "SE", "SW", "N.E", "N.W", "S.E", "S.W", "North", "South", "East", "West",
+				"Apt", "Apartment", "Suite", "Ste", "Unit", "Bldg", "Floor"];
+			if(IsOneOf(head, places) | head->StartsWith("#")) {
+				return true;
+			};
+			letters := ["N", "S", "E", "W"];
+			if(<>IsOneOf(head, letters)) {
+				return false;
+			};
+			# "Dr. N. Patel" is an initial
+			if(next->EndsWith(".") & i + 2 < @words->Size() & SameLine(i + 2)) {
+				last := @words->Get(i + 2);
+				return <>IsUpper(last->Get(0)) | IsStarter(last);
+			};
+			return true;
 		}
 
 		# whether nothing but quotes and brackets that close is here
