@@ -152,6 +152,7 @@ class OpenAiHttpTest {
 		ShortKeys();
 		Echoed();
 		RawChoice();
+		Unstruck();
 
 		if(@failures > 0) {
 			"FAILED: {$@failures} check(s)"->PrintLine();
@@ -199,7 +200,7 @@ class OpenAiHttpTest {
 		model->GetOptions()->SetToolChoice("raw_query");
 		Push(Response(said));
 		reply := model->Generate("hi");
-		Chose("a raw custom tool by name, whole", reply, ["tool_choice/type", "tool_choice/name"], "true custom raw_query");
+		Chose("a raw custom tool by name, whole", reply, ["tool_choice/type", "tool_choice/name", "tools/0/name", "tools/1/name"], "true custom raw_query raw_query raw_weather");
 		PushEvents(Event("response.completed", "'response':" + Response(said)));
 		reply := Read(model->Stream("hi"));
 		Chose("and streamed", reply, ["tool_choice/type", "tool_choice/name"], "true custom raw_query");
@@ -217,7 +218,7 @@ class OpenAiHttpTest {
 		chat->GetOptions()->SetToolChoice("raw_query");
 		Push(done);
 		reply := chat->Generate("hi");
-		Chose("Chat: a raw custom tool by name", reply, ["tool_choice/type", "tool_choice/custom/name"], "true custom raw_query");
+		Chose("Chat: a raw custom tool by name", reply, ["tool_choice/type", "tool_choice/custom/name", "tools/0/custom/name", "tools/1/function/name"], "true custom raw_query raw_query raw_weather");
 		PushEvents("data: {'id':'c','choices':[{'index':0,'delta':{'content':'ok'},'finish_reason':'stop'}]}\n\ndata: [DONE]\n\n");
 		chat->GetOptions()->SetToolChoice("raw_weather");
 		reply := Read(chat->Stream("hi"));
@@ -242,7 +243,53 @@ class OpenAiHttpTest {
 		request := AiRequest->New("hi");
 		request->AddTool(Weather());
 		Fails("Chat: a raw tool the typed tools displace", chat->Generate(request), AiStatus->Kind->CONFIG, "not one of");
+		# and a request's raw ones take the place of its typed ones: the choice is judged by what goes out
+		lookup := JsonParser->TextToElement(Q("[{'type':'function','function':{'name':'lookup','parameters':{'type':'object'}}}]"));
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		request->GetOptions()->Set("tools", lookup);
+		request->GetOptions()->SetToolChoice("get_weather");
+		Fails("Chat: a typed tool the request's raw list displaces", Chat()->Generate(request), AiStatus->Kind->CONFIG, "not one of");
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		request->GetOptions()->Set("tools", JsonParser->TextToElement("[]"));
+		request->GetOptions()->SetToolChoice(AiOptions->ToolChoice->REQUIRED);
+		Fails("Chat: required, and an empty raw list over typed tools", Chat()->Generate(request), AiStatus->Kind->CONFIG, "offers no tool");
 		Says("nothing went out", "{$Mock->Count()}", "{$sent}");
+
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		request->GetOptions()->Set("tools", lookup);
+		request->GetOptions()->SetToolChoice("lookup");
+		Push(done);
+		reply := Chat()->Generate(request);
+		Chose("Chat: the request's raw list is what goes out", reply, ["tool_choice/function/name", "tools/0/function/name", "tools/1"], "true lookup lookup <none>");
+		# the model's raw list gives way to typed tools, which can be asked for
+		chat := Chat();
+		chat->GetOptions()->Set("tools", nested);
+		chat->GetOptions()->SetToolChoice("get_weather");
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		Push(done);
+		reply := chat->Generate(request);
+		Chose("Chat: a typed tool over the model's raw list", reply, ["tool_choice/function/name", "tools/0/function/name", "tools/1"], "true get_weather get_weather <none>");
+		# the Responses API takes both lists
+		request := AiRequest->New("hi");
+		request->AddTool(Weather());
+		request->GetOptions()->Set("tools", flat);
+		request->GetOptions()->SetToolChoice("get_weather");
+		Push(Response(said));
+		reply := Responses()->Generate(request);
+		Chose("both lists go out", reply, ["tool_choice/name", "tools/0/name", "tools/1/name", "tools/2/name"], "true get_weather get_weather raw_query raw_weather");
+	}
+
+	# a header that sounds like a credential and is none: its value is an ordinary word of the answer
+	function : Unstruck() ~ Nil {
+		model := Responses();
+		model->SetEndpoint(Endpoint()->AddHeader("Idempotency-Key", "order-1042")->AddHeader("X-Session-Token", "session-7788"));
+		Push(Response("[" + Message("Order order-1042 shipped, session-7788") + "]"));
+		reply := model->Generate("Where is order-1042?");
+		Says("an idempotency key is not struck, a session token is", reply->GetText(), "Order order-1042 shipped, [redacted]");
 	}
 
 	# whether the call worked, and what its tool_choice said at each path

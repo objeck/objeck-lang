@@ -4252,7 +4252,7 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 		taken out of what the server answers (from the words of an answer only when it is 8 characters or more,
 		not counting a scheme such as Bearer), it is sent over http only to this machine unless
 		OBJECK_TLS_INSECURE_ALLOW_API_KEYS is 1, and it is left out of a model's settings and so of a
-		recording. Over https, at an address that is not the provider's own, it also stands for the key when
+		recording. An Idempotency-Key is not struck from what the server answers. Over https, at an address that is not the provider's own, it also stands for the key when
 		there is none, as a gateway that takes its own credential needs; at the provider's own address only
 		Authorization, x-api-key, x-goog-api-key or api-key does, and only one of those stops a key being read
 		from the environment or a key file. A header named as one the model would send (Authorization, x-api-key,
@@ -4298,7 +4298,9 @@ model->SetEndpoint(AiEndpoint->New("http://localhost:8080/v1"));
 			# held before stays a secret: a request that went out with it may still be on its way
 			secrets := @secrets;
 			for(i := 0; i + 1 < @headers->Size(); i += 2;) {
-				if(IsCredentialName(@headers->Get(i))) {
+				# "key" in Idempotency-Key is not a credential's: its value is an ordinary word, and stays in the reply
+				lower := @headers->Get(i)->Trim()->ToLower();
+				if(IsCredentialName(lower) & <>lower->Equals("idempotency-key") & <>lower->Equals("x-idempotency-key")) {
 					whole := @headers->Get(i + 1)->Trim();
 					if(whole->Size() > 0) {
 						secrets := Held(secrets, whole);
@@ -4523,7 +4525,7 @@ class Echo from AiModel {
 		@chunk : Int;                # characters of text in one piece of a stream, 0 for all
 		@always_thinks : Bool;       # the API takes the thinking option and has no way to have none
 		@hand_choice : Bool;         # tool_choice can name or require a tool written in the raw "tools" option
-		@typed_first : Bool;         # the request's typed tools take the place of the model's raw ones
+		@typed_first : Bool;         # one list of tools goes out: a request's own raw list, else its typed tools, else the model's raw
 
 		#~
 		Constructor, for a model that takes no option, part or hosted tool
@@ -4696,6 +4698,14 @@ class Echo from AiModel {
 		#~
 		@hidden
 		~#
+		# whether the request's typed tools go out: where one list does, a request's own raw list takes their place
+		method : public : Typed(options : AiOptions) ~ Bool {
+			return <>(@typed_first & options <> Nil & options->IsOwn("set:tools"));
+		}
+
+		#~
+		@hidden
+		~#
 		# the tools written by hand in the raw "tools" option that go out, for a model whose tool_choice can
 		# name or require one; else Nil
 		method : public : ByHand(request : AiRequest, options : AiOptions) ~ JsonElement {
@@ -4758,14 +4768,14 @@ class Echo from AiModel {
 				if(name <> Nil) {
 					offered := HandTool(ByHand(request, options), name) <> Nil;
 					each(i : tools) {
-						offered := offered | AiJs->Same(tools->Get(i)->GetName(), name);
+						offered := offered | (Typed(options) & AiJs->Same(tools->Get(i)->GetName(), name));
 					};
 					if(<>offered) {
 						return "tool_choice names '{$name}', which is not one of the request's tools";
 					};
 				}
 				else if(AiJs->Same(AiJs->Text(choice, "mode"), "required")) {
-					if(tools->Size() = 0 & request->GetHostedTools()->Size() = 0 & ByHand(request, options) = Nil) {
+					if((tools->Size() = 0 | <>Typed(options)) & request->GetHostedTools()->Size() = 0 & ByHand(request, options) = Nil) {
 						return "tool_choice requires a tool call, and the request offers no tool";
 					};
 				};
@@ -8180,7 +8190,7 @@ model := ScriptedModel->New(script);
 								answer := Web.HTTP.WebCommon->Without(answer, sent->Get(i));
 							};
 						};
-						busy := (status = 429 | status = 503) & <>Web.HTTP.WebCommon->IsBillingError(answer);
+						busy := <>cut & (status = 429 | status = 503) & <>Web.HTTP.WebCommon->IsBillingError(answer);
 						pause := busy ? Pause(stream->GetHeader("retry-after"), delay, stream->GetHeader("date")) : -1;
 						if(limit_ms > 0 & pause >= 0) {
 							if(AiJs->Now() - started + pause >= limit_ms) {
@@ -9472,7 +9482,7 @@ model := ScriptedModel->New(script);
 		#~
 		Says whether the program gave the endpoint a header that carries the provider's authentication:
 		Authorization, x-api-key, x-goog-api-key or api-key, in any case. A header that only sounds like a
-		credential (Idempotency-Key, X-Session-Token) is masked and kept from a redirect, and authenticates nothing.
+		credential (X-Session-Token) is masked and kept from a redirect, and authenticates nothing.
 		@param endpoint the endpoint
 		@return true when it has one
 		~#
@@ -12503,16 +12513,17 @@ while(stream->HasNext()) {
 				body->Insert("response_format", format);
 			};
 
-			if(tools->Size() > 0) {
+			typed := tools->Size() > 0 & Typed(options);
+			if(typed) {
 				tools_json := AiJs->Array();
 				each(i : tools) {
 					tools_json->Add(Tool(tools->Get(i)));
 				};
 				body->Insert("tools", tools_json);
 			};
-			# tools written by hand go out with the model's raw options below, and can be asked for too
+			# tools written by hand go out with the raw options below, and can be asked for too
 			by_hand := ByHand(request, options);
-			if(tools->Size() > 0 | by_hand <> Nil) {
+			if(typed | by_hand <> Nil) {
 				choice := options->Get("tool_choice");
 				if(choice <> Nil) {
 					name := AiJs->Text(choice, "tool");
@@ -12539,7 +12550,7 @@ while(stream->HasNext()) {
 			said := Vector->New()<String>;
 			said->AddBack("model");
 			said->AddBack("messages");
-			if(tools->Size() > 0) {
+			if(typed) {
 				said->AddBack("tools");
 			};
 			if(request->HasStore()) {

@@ -2040,16 +2040,17 @@ class OpenAIFeaturesTest {
 		System.Concurrency.Thread->Sleep(3000);
 
 		# an error's body that does not come is a timeout with no overall limit too
-		slow := Endpoint()->SetTimeoutMs(300)->SetRetries(0);
+		# and is not asked again, whatever retries the endpoint allows, as a whole call is not
+		slow := Endpoint()->SetTimeoutMs(300);
 		got := StoredResponse->Retrieve(slow, "resp_slow_error");
 		Check("a service call reports a stalled error body as a timeout", got->GetKind() = AiStatus->Kind->TIMEOUT &
-			got->GetHttpStatus() = 503, "{$got->GetHttpStatus()} {$got->GetError()}");
+			got->GetHttpStatus() = 503 & got->GetAttempts() = 1, "{$got->GetAttempts()} {$got->GetError()}");
 		System.Concurrency.Thread->Sleep(3000);
 		model := Model("m-slow-error");
-		model->SetEndpoint(Endpoint()->SetTimeoutMs(300)->SetRetries(0));
+		model->SetEndpoint(Endpoint()->SetTimeoutMs(300));
 		streamed := Drain(model->Stream(AiRequest->New("hi")));
-		Check("and so does a stream", streamed->GetKind() = AiStatus->Kind->TIMEOUT & streamed->GetHttpStatus() = 503,
-			"{$streamed->GetHttpStatus()} {$streamed->GetError()}");
+		Check("and so does a stream", streamed->GetKind() = AiStatus->Kind->TIMEOUT & streamed->GetHttpStatus() = 503 &
+			streamed->GetAttempts() = 1, "{$streamed->GetAttempts()} {$streamed->GetError()}");
 		System.Concurrency.Thread->Sleep(3000);
 		whole := model->Generate("hi");
 		Check("and a whole call", whole->GetKind() = AiStatus->Kind->TIMEOUT, "{$whole->GetHttpStatus()} {$whole->GetError()}");
