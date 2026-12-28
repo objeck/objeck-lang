@@ -318,7 +318,9 @@ class Weather {
   @param units units of the temperature
   @param days how many days, 1 to 7
   ~#
-  function : Forecast(city : String, units : Units, days : Int := 3) ~ String { ... }
+  function : Forecast(city : String, units : Units, days : Int := 3) ~ String {
+    return "{$city}: sunny for {$days} days";
+  }
 
   function : Main(args : String[]) ~ Nil {
     server := McpService->New("weather", "1.0");
