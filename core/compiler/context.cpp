@@ -5417,6 +5417,51 @@ void ContextAnalyzer::CheckParameterCast(Type* cast_type, Type* from_type, Expre
 }
 
 /****************************
+ * A value cast to a type parameter of this class, '@v->As(T)' in a
+ * Box<T : Animal>: the parameter reads as its bound, so the cast was one to
+ * Animal and, of an Animal, no instruction at all. A Box<Dog> made with a Cat
+ * handed the Cat out as a Dog, and a field of Dog was then read past the
+ * Cat's end. The cast to the bound is written whatever the value's type, and
+ * the emitter names the parameter beside it: the object is then held to the
+ * type argument of the instance the method runs on
+ * (IntermediateEmitter::CastTypeTerm, MemoryManager::ValidObjectCast). A
+ * conversion that follows ('n : Named := v->As(T)') may name its own class in
+ * place of the bound, and the value is then used as that. A function and a
+ * lambda run on no instance of the class and a method's own type parameter is
+ * not known while the program runs: neither is checked
+ * (docs/DESIGN_GENERIC_CAST_CHECK.md).
+ ****************************/
+void ContextAnalyzer::CheckCastToParameter(Type* cast_type, Expression* expression)
+{
+  if(!cast_type || cast_type->GetType() != CLASS_TYPE || cast_type->GetDimension() != 0 || !current_class || !current_method ||
+     current_method->IsStatic() || current_method->IsLambda() || !expression->GetCastType() ||
+     !cast_type->GetMethodGeneric().empty() || !IsScalar(expression, false)) {
+    return;
+  }
+
+  const std::wstring parameter = TypeParameterName(cast_type);
+  if(parameter.empty() || current_method->HasGenericName(parameter) || current_class->GenericIndex(parameter) < 0) {
+    return;
+  }
+
+  // the cast to the bound, where the value's type needed none
+  if(!expression->GetToClass() && !expression->GetToLibraryClass()) {
+    Type* bound = cast_type;
+    Class* declared = current_class->GetGenericClass(parameter);
+    if(declared && declared->HasGenericInterface()) {
+      bound = declared->GetGenericInterface();
+    }
+    if(Class* bound_class = SearchProgramClasses(bound->GetName())) {
+      bound_class->SetCalled(true);
+      expression->SetToClass(bound_class);
+    }
+    else if(LibraryClass* bound_lib_class = SearchLibraryClasses(bound->GetName(), program->GetLibUses(current_class->GetFileName()))) {
+      expression->SetToLibraryClass(bound_lib_class);
+    }
+  }
+}
+
+/****************************
  * Analyzes an 'Otherwise()'
  * intrinsic method call
  ****************************/
@@ -14114,6 +14159,8 @@ void ContextAnalyzer::AnalyzeCast(Expression* expression, const int depth)
     }
     // (a value of one of this class's type parameters: checked at run time)
     CheckParameterCast(cast_type, root_type, expression);
+    // (and a value cast to one: checked against the instance's type argument)
+    CheckCastToParameter(cast_type, expression);
   }
   // 'TypeOf(..)' check
   else if(expression->GetTypeOf()) {

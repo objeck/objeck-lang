@@ -8778,6 +8778,22 @@ std::wstring IntermediateEmitter::TypeTerm(const std::wstring &class_name, const
 std::wstring IntermediateEmitter::CastTypeTerm(Expression* expression, const std::wstring &class_name)
 {
   Type* type = expression->GetToType();
+  // A cast written to a type parameter of the method's class, 'v->As(T)': the class
+  // cast to is the parameter's bound, and '$0' beside it says which type argument of
+  // the instance the object is held to (ContextAnalyzer::CheckCastToParameter).
+  // The parameter is known by the cast that was written, which reads as the bound and
+  // keeps the parameter's name; a conversion of what a chain returns names another
+  // class, or is left out (EmitClassCast).
+  Type* written = expression->GetCastType();
+  if(written && written->GetType() == frontend::CLASS_TYPE && written->GetDimension() == 0 && !written->HasGenerics() &&
+     written->GetMethodGeneric().empty() && written->GetName() == class_name && current_class && current_method &&
+     !current_method->IsStatic() && !current_method->IsLambda()) {
+    const std::wstring &parameter = written->GetClassGeneric().empty() ? written->GetName() : written->GetClassGeneric();
+    const int index = current_method->HasGenericName(parameter) ? -1 : current_class->GenericIndex(parameter);
+    if(index > -1) {
+      return L'$' + std::to_wstring(index);
+    }
+  }
   if(!type || type->GetType() != frontend::CLASS_TYPE || type->GetDimension() > 0 || !type->HasGenerics() || type->IsAsserted()) {
     return L"";
   }

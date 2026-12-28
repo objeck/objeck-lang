@@ -1330,6 +1330,7 @@ std::vector<std::wstring> alt_error_method_names;
   void AnalyzeTryIntrinsic(MethodCall* method_call, Expression* expression, const int depth);
   void AnalyzeLinkCast(MethodCall* method_call, const int depth);
   void CheckParameterCast(Type* cast_type, Type* from_type, Expression* expression);
+  void CheckCastToParameter(Type* cast_type, Expression* expression);
   bool IsWrittenParameterCast(Type* left, Type* right, Expression* expression);
   void AnalyzeOtherwiseIntrinsic(MethodCall* method_call, Expression* expression, const int depth);
   void AnalyzeStaticArray(StaticArray* array, const int depth);

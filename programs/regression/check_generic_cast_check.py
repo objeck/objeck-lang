@@ -30,11 +30,21 @@ cast recovered from. This holds what a program cannot see of itself
      written as not known ('o.?'), as is a class's own type parameter in a
      function, where there is no instance to read it from.
 
+     A cast to a type parameter of the method's class, '@v->As(T)' in a
+     'Box<T : Animal>', names the parameter beside the bound ('o.$0' with Animal's
+     id): the object is held to the type argument of the instance the method runs
+     on, in the program's class and in the library's.
+
   4. Both halves are load-bearing. With the type taken off the one NEW_OBJ_INST
      that makes the Crate<Dog> (the instance is then given none), and again with
      it taken off the one cast, the refused cast passes: so the refusals above
      are the instance's type compared with the cast's, and a build that stopped
-     giving instances their types, or stopped reading them, fails this test.
+     giving instances their types, or stopped reading them, fails this test. The
+     same for the cast to a type parameter: with 'o.$0' taken off it, the Cat a
+     Box<Dog> was made with comes out as a Dog.
+
+  5. The loader refuses a cast to a type parameter the method's class does not
+     have, and one in a function, where there is no instance to read it from.
 """
 
 import os
@@ -57,6 +67,17 @@ bundle CastLib {
     # the class's own type parameter, read from the instance the method runs on
     method : public : Twin() ~ Base { made : Base := Crate->New(@v)<T>; return made; }
     method : public : IsMine(b : Base) ~ Bool { return b->TypeOf(Crate<T>); }
+  }
+
+  class Pet { New() {} }
+  class Hound from Pet { New() { Parent(); } }
+  class Tabby from Pet { New() { Parent(); } }
+
+  # a cast to the class's own type parameter, in the library's code
+  class Kennel<T : Pet> {
+    @v : Pet;
+    New(v : Pet) { @v := v; }
+    method : public : Get() ~ T { return @v->As(T); }
   }
 
   class Mover {
@@ -83,6 +104,19 @@ use CastLib;
 class Animal { New() {} }
 class Dog from Animal { New() { Parent(); } }
 class Cat from Animal { New() { Parent(); } }
+
+# what the Box is made with is an Animal, whatever its type argument
+class Box<T : Animal> {
+  @v : Animal;
+  New(v : Animal) { @v := v; }
+  method : public : Get() ~ T { return @v->As(T); }
+}
+
+class Two<A : Animal, B : Animal> {
+  @v : Animal;
+  New(v : Animal) { @v := v; }
+  method : public : Second() ~ B { return @v->As(B); }
+}
 
 class Probe {
   function : MakeDogs(dog : Dog) ~ Base { made : Base := Crate->New(dog)<Dog>; return made; }
@@ -119,6 +153,19 @@ class Probe {
     Say("of-bound", IsDogs(OfBound(Dog->New())) & IsCats(OfBound(Dog->New())));
     Say("of-written", IsDogs(OfWritten(Dog->New())) & IsCats(OfWritten(Dog->New())));
 
+    # a cast to a type parameter: the program's class, then the library's
+    Say("box-dog-is-dog", Box->New(Dog->New())<Dog>->Get() <> Nil);
+    Say("box-cat-refused", recover?->BoxGet(Box->New(Cat->New())<Dog>) = Nil & Runtime->GetError()->Equals(
+      "Invalid object cast: 'Cat' to 'Dog'"));
+    Runtime->ClearError();
+    Say("two-cat-refused", recover?->TwoSecond(Two->New(Cat->New())<Cat, Dog>) = Nil & Runtime->GetError()->Equals(
+      "Invalid object cast: 'Cat' to 'Dog'"));
+    Runtime->ClearError();
+    Say("kennel-hound-is-hound", Kennel->New(Hound->New())<Hound>->Get() <> Nil);
+    Say("kennel-tabby-refused", recover?->KennelGet(Kennel->New(Tabby->New())<Hound>) = Nil & Runtime->GetError()->Equals(
+      "Invalid object cast: 'CastLib.Tabby' to 'CastLib.Hound'"));
+    Runtime->ClearError();
+
     cats := AsCats(dogs);
     if(cats <> Nil) {
       "CAST PASSED"->PrintLine();
@@ -129,6 +176,9 @@ class Probe {
 class Recover {
   New() {}
   method : public : LibCast(b : Base) ~ Base { ints : Base := Mover->AsInts(b); return ints; }
+  method : public : BoxGet(box : Box<Dog>) ~ Dog { return box->Get(); }
+  method : public : TwoSecond(two : Two<Cat, Dog>) ~ Dog { return two->Second(); }
+  method : public : KennelGet(kennel : Kennel<Hound>) ~ Hound { return kennel->Get(); }
 }
 """
 
@@ -148,18 +198,27 @@ EXPECTED = [
     "lib-sees-dogs-as-strings=false",
     "of-bound=true",
     "of-written=true",
+    "box-dog-is-dog=true",
+    "box-cat-refused=true",
+    "two-cat-refused=true",
+    "kennel-hound-is-hound=true",
+    "kennel-tabby-refused=true",
 ]
 REFUSAL = ">>> Invalid object cast: 'CastLib.Crate<Dog>' to 'CastLib.Crate<Cat>' <<<"
 
-# method of Probe, instruction, the type it names ('' for none)
+# class, method, instruction, the type it names ('' for none)
 WRITTEN = [
-    (":MakeDogs:", "NEW_OBJ_INST", "o.CastLib.Crate<o.Dog,>"),
-    (":IsDogs:", "OBJ_TYPE_OF", "o.CastLib.Crate<o.Dog,>"),
-    (":IsCats:", "OBJ_TYPE_OF", "o.CastLib.Crate<o.Cat,>"),
-    (":AsCats:", "OBJ_INST_CAST", "o.CastLib.Crate<o.Cat,>"),
+    ("Probe", ":MakeDogs:", "NEW_OBJ_INST", "o.CastLib.Crate<o.Dog,>"),
+    ("Probe", ":IsDogs:", "OBJ_TYPE_OF", "o.CastLib.Crate<o.Dog,>"),
+    ("Probe", ":IsCats:", "OBJ_TYPE_OF", "o.CastLib.Crate<o.Cat,>"),
+    ("Probe", ":AsCats:", "OBJ_INST_CAST", "o.CastLib.Crate<o.Cat,>"),
     # a method's own type parameter is not its bound
-    (":OfBound:", "NEW_OBJ_INST", "o.CastLib.Crate<o.?,>"),
-    (":OfWritten:", "NEW_OBJ_INST", "o.CastLib.Crate<o.%U,>"),
+    ("Probe", ":OfBound:", "NEW_OBJ_INST", "o.CastLib.Crate<o.?,>"),
+    ("Probe", ":OfWritten:", "NEW_OBJ_INST", "o.CastLib.Crate<o.%U,>"),
+    # a cast to a type parameter of the method's class names the parameter
+    ("Box", ":Get:", "OBJ_INST_CAST", "o.$0"),
+    ("Two", ":Second:", "OBJ_INST_CAST", "o.$1"),
+    ("CastLib.Kennel", ":Get:", "OBJ_INST_CAST", "o.$0"),
 ]
 
 
@@ -238,20 +297,20 @@ def main():
                 image = zlib.decompress(handle.read()[4:])
             classes = obe_image.parse(image)[1]
             names = [text for _, text in obe_image.types_of(image)[1]]
-            probe = next(c for c in classes if c["name"] == "Probe")
             where = {}
-            for method, opcode, expected in WRITTEN:
+            for owner, method, opcode, expected in WRITTEN:
+                probe = next(c for c in classes if c["name"] == owner)
                 start = next(m[1] for m in probe["methods"] if method in m[0])
                 found = [c for c in obe_image.method_code(image, start, probe["debug"])[1] if c[0] == obe_image.OP[opcode]]
                 term = struct.unpack_from("<i", image, found[0][2] + 4)[0] if len(found) == 1 else -1
                 said = names[term - 1] if 0 < term <= len(names) else ("" if term == 0 else "?? %d instruction(s)" % len(found))
-                check("-opt %s: %s in Probe%s names '%s'" % (opt, opcode, method.rstrip(":"), expected), said == expected,
+                check("-opt %s: %s in %s%s names '%s'" % (opt, opcode, owner, method.rstrip(":"), expected), said == expected,
                       "it names %r" % said)
-                where[(method, opcode)] = found[0][2] + 4 if len(found) == 1 else -1
+                where[(owner, method, opcode)] = found[0][2] + 4 if len(found) == 1 else -1
 
             # 4: without the instance's type, and without the cast's, the cast passes
-            for what, key in (("the instance is given no type", (":MakeDogs:", "NEW_OBJ_INST")),
-                              ("the cast names no type", (":AsCats:", "OBJ_INST_CAST"))):
+            for what, key in (("the instance is given no type", ("Probe", ":MakeDogs:", "NEW_OBJ_INST")),
+                              ("the cast names no type", ("Probe", ":AsCats:", "OBJ_INST_CAST"))):
                 at = where[key]
                 if at < 0:
                     check("-opt %s: %s: the instruction was found" % (opt, what), False)
@@ -267,6 +326,45 @@ def main():
                     check("-opt %s, %s: when %s the cast passes" % (opt, mode, what),
                           code == 0 and "CAST PASSED" in out and "Invalid object cast" not in err,
                           "exit=%d out=%r err=%r" % (code, out[-200:], err[-200:]))
+
+            # 4, for the cast to a type parameter: without 'o.$0' it is a cast to the
+            # bound, and the Cat comes out of the Box<Dog>
+            at = where[("Box", ":Get:", "OBJ_INST_CAST")]
+            if at < 0:
+                check("-opt %s: the cast to a type parameter was found" % opt, False)
+            else:
+                changed = image[:at] + struct.pack("<i", 0) + image[at + 4:]
+                path = os.path.join(work, "changed.obe")
+                with open(path, "wb") as handle:
+                    handle.write(struct.pack("<I", len(changed)) + zlib.compress(changed, 9))
+                for mode, flags, extra in MODES:
+                    mode_env = dict(env)
+                    mode_env.update(extra)
+                    code, out, err = run([obr] + flags + [path], mode_env, work)
+                    check("-opt %s, %s: when the cast names no type parameter the Cat passes as a Dog" % (opt, mode),
+                          "box-cat-refused=false" in out and "box-dog-is-dog=true" in out and "two-cat-refused=true" in out,
+                          "exit=%d out=%r err=%r" % (code, out[-300:], err[-200:]))
+
+            # 5: what the loader refuses
+            second = names.index("o.$1") + 1 if "o.$1" in names else -1
+            first = names.index("o.$0") + 1 if "o.$0" in names else -1
+            for what, key, term, message in (
+                    ("a type parameter the class does not have", ("Box", ":Get:", "OBJ_INST_CAST"), second,
+                     "a type parameter named that the method's class does not have"),
+                    ("a type parameter in a function", ("Probe", ":AsCats:", "OBJ_INST_CAST"), first,
+                     "a type parameter of the class named where there is no instance")):
+                at = where[key]
+                if at < 0 or term < 1:
+                    check("-opt %s: %s: the instruction and the type were found" % (opt, what), False)
+                    continue
+                changed = image[:at] + struct.pack("<i", term) + image[at + 4:]
+                path = os.path.join(work, "refused.obe")
+                with open(path, "wb") as handle:
+                    handle.write(struct.pack("<I", len(changed)) + zlib.compress(changed, 9))
+                code, out, err = run([obr, path], env, work)
+                check("-opt %s: a cast to %s is refused at load" % (opt, what),
+                      code != 0 and "Invalid bytecode" in err + out and message in err + out and "lib-strings" not in out,
+                      "exit=%d out=%r err=%r" % (code, out[-200:], err[-300:]))
 
     print("\n%d failure(s)" % len(failures))
     return 1 if failures else 0

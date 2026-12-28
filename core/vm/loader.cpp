@@ -734,8 +734,28 @@ void Loader::ResolveTypeTerms(StackClass** classes, const int num_classes)
       continue;
     }
 
-    // the type is of the class the instruction names: 'o.Cell<...>' beside Cell's id
     const std::wstring& text = declared_types[term - 1];
+    // 'o.$0' beside a cast, 'v->As(T)' in a method of a Box<T : Animal>: the class the
+    // instruction names is the parameter's bound, and the object is held to the type
+    // argument of the instance the method runs on (MemoryManager::ValidObjectCast)
+    if(instr->GetType() == OBJ_INST_CAST && text.size() > 3 && !text.compare(0, 3, L"o.$")) {
+      const int parameter = table.ParseTemplate(text);
+      if(table.IsMalformed(parameter) || !table.IsOpen(parameter)) {
+        VerifyFailed(nullptr, mthd, ip, L"type arguments that are not well formed");
+      }
+      if(mthd->IsFunction() || mthd->IsLambda()) {
+        VerifyFailed(nullptr, mthd, ip, L"a type parameter of the class named where there is no instance");
+      }
+      if(table.MaxParameter(parameter) >= (int)mthd->GetClass()->GetTypeVariance().size()) {
+        VerifyFailed(nullptr, mthd, ip, L"a type parameter named that the method's class does not have");
+      }
+      if(mthd->GetClass()->GetTypesSlot() > -1) {
+        instr->SetOperand2(parameter + 1);
+      }
+      continue;
+    }
+
+    // the type is of the class the instruction names: 'o.Cell<...>' beside Cell's id
     StackClass* named = program->GetClass(instr->GetOperand());
     if(!named) {
       VerifyFailed(nullptr, mthd, ip, L"type arguments for an unknown class");

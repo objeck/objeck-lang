@@ -642,6 +642,18 @@ IntermediateBlock* ItermediateOptimizer::InlineSettersGetters(IntermediateBlock*
       if((status == 0 || status == 3) && ReceiverIsTypeParameter(instr)) {
         status = -1;
       }
+      // A cast to a type parameter, 'value->As(T)', is no instruction, so a
+      // getter 'Get() ~ T { return @v->As(T); }' over an '@v : Animal' has the
+      // three instructions of a plain getter and a setter '@v := v->As(T)' the
+      // five of a plain setter. Put in place of its call, the getter hands the
+      // caller the field as declared, an Animal where the call returned its
+      // Dog, and the setter stores the argument as passed: the verifier refused
+      // both ("a value stored to a local declared of another type"). The same
+      // refusal as the method inliner's (CanInlineMethod); the call stays a
+      // call, for a class's type parameter and for a method's own.
+      if(status >= 0 && mthd_called->HasParameterCast()) {
+        status = -1;
+      }
       // The inlined instructions must belong to the call's statement, not the
       // callee's: DeadStoreEdit finds the start of a dead assignment by walking
       // back over instructions of the same statement. A foreign statement
@@ -918,7 +930,9 @@ bool ItermediateOptimizer::CanInlineMethod(IntermediateMethod* mthd_called, [[ma
     case instructions::NEW_OBJ_INST:
     case instructions::OBJ_INST_CAST:
     case instructions::OBJ_TYPE_OF:
-      if(mthd_called_instr->GetOperand6().find(L"o.$") != std::wstring::npos) {
+      // (and 'v->As(T)', a cast to the parameter itself: '$0')
+      if(mthd_called_instr->GetOperand6().find(L"o.$") != std::wstring::npos ||
+         (!mthd_called_instr->GetOperand6().empty() && mthd_called_instr->GetOperand6()[0] == L'$')) {
         return false;
       }
       break;

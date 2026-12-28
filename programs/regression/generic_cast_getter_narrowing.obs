@@ -1,0 +1,49 @@
+#~
+What the loader's rule is for: a plain getter put in place of its call does
+not let a value through as another class.
+
+generic_cast_getter_inline.obs holds that a getter which casts to a type
+parameter stays a call. This is the other side. 'Raw()' returns the field as
+declared, an Animal, and is still put in place of its call at -opt s1 and
+above. Storing its result to a Dog is a narrowing, which is checked when it
+runs: the Box<Dog> here was given a Cat, and the program must end with
+
+    >>> Invalid object cast: 'Cat' to 'Dog' <<<
+
+and not go on to call Dog's method on a Cat. An optimizer that dropped the
+check with the call, or a loader that stopped comparing a stored value with
+the local's declaration, would let it through.
+~#
+# EXPECT_RUNTIME_ERROR
+
+class Animal {
+  New() {}
+  method : public : virtual : Name() ~ String;
+}
+
+class Dog from Animal {
+  New() { Parent(); }
+  method : public : Name() ~ String { return "dog"; }
+  method : public : Bark() ~ String { return "woof"; }
+}
+
+class Cat from Animal {
+  New() { Parent(); }
+  method : public : Name() ~ String { return "cat"; }
+}
+
+class Box<T : Animal> {
+  @v : Animal;
+  New(v : Animal) { @v := v; }
+  method : public : Raw() ~ Animal { return @v; }
+}
+
+class Test {
+  function : Main(args : String[]) ~ Nil {
+    b := Box->New(Cat->New())<Dog>;
+    d : Dog := b->Raw();
+    d->Bark()->PrintLine();
+    # reached only if the narrowing let the Cat through: status 0 fails the test
+    "the narrowing was not refused: a Cat was used as a Dog"->PrintLine();
+  }
+}
