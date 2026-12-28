@@ -151,6 +151,7 @@ goes on. Remove an entry in the change that fixes it.
 | `ai_model_real.obs` compares a streamed reply's text, usage and stop reason, not how many pieces it came in | A stream that held the whole reply back would pass it | The decoder tests in `local_models_ai_model.obs` require several pieces |
 | `search.random_seed` of `genai_config.json` is neither applied nor refused | Each call without a seed of its own draws with a new one | Set the seed on the call or the model |
 | `ep` `coreml` in a build of `libobjk_onnx` without CoreML, beside an ONNX Runtime that offers it, opens the session without CoreML | It runs on the cpu, and `GetSettings` and a log name `coreml` | Use a CoreML build, or name `cpu` |
+| `LocalTextModel` takes a `</think>` that starts a line of an earlier answer for the end of its reasoning, also when the answer only quotes it there | A template that cuts reasoning leaves out what came before it, and the call is not refused | Keep a quoted tag off the start of a line |
 | `LocalTextModel` refuses a chat template that changes a turn's words other than as `tojson` or a `</think>` cut does, or that writes other text around a turn depending on what it says | A conversation fails that the template would render with `TextGenerator` | Send a completion, or set a template that writes the words as they are |
 
 ## Text generation (`API.LocalModels`, `API.Onnx`)

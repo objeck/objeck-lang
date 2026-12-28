@@ -150,6 +150,8 @@ class LocalModelsAiModel {
 		FolderGaps();
 		FolderControls();
 		FolderTopK();
+		EmptySystem();
+		SettingsKept();
 		Covered();
 		Closed();
 		Reread();
@@ -397,6 +399,14 @@ class LocalModelsAiModel {
 		Keeps(model, "reasoning left out of an earlier answer",
 			"{% for m in messages %}{% if m.role == 'assistant' %}{{ m.content.split('</think>')[-1] | trim }}{% else %}{{ m.content | trim }}{% endif %}\n{% endfor %}",
 			Turns(Nil, "  H  ", "<think>hm</think> fine", "go on"));
+		# a closing tag that an answer only speaks of is not the end of its reasoning
+		cutting := "{% for m in messages %}{% if m.role == 'assistant' %}{{ m.content.split('</think>')[-1] | trim }}{% else %}{{ m.content }}{% endif %}\n{% endfor %}";
+		Loses(model, "an answer cut at a tag it quotes", "H {$cutting}",
+			Turns(Nil, "go", "Use </think> to close it.", "go on"), "an assistant message");
+		Loses(model, "and after its reasoning", "H {$cutting}",
+			Turns(Nil, "go", "<think>hm</think> Use </think> to close it.", "go on"), "an assistant message");
+		Keeps(model, "reasoning that was not opened, its end on a line of its own", "H {$cutting}",
+			Turns(Nil, "go", "hm\n</think>\n\nfine", "go on"));
 		Keeps(model, "an empty answer, which is nothing to write",
 			"{% for m in messages %}{% if m.content %}{{ m.content }}\n{% endif %}{% endfor %}",
 			Turns(Nil, "H", "", "go on"));
@@ -712,6 +722,55 @@ class LocalModelsAiModel {
 		got := generator->GetDefaultOptions()->GetTopK();
 		Report("{$name} ({$got})", got = top_k);
 		generator->Close();
+	}
+
+	# a system prompt that is set and empty is a turn of its own, as providers are sent it: a template
+	# does not put its own in its place
+	function : EmptySystem() ~ Nil {
+		model := Open();
+		model->SetLog(AiLog->New());
+		Report("a template with a system prompt of its own", model->SetChatTemplate(
+			"{% if messages[0].role != 'system' %}H own words\n{% endif %}{% for m in messages %}H {{ m.role }}: {{ m.content }}\n{% endfor %}"));
+		request := AiRequest->New("go");
+		request->GetOptions()->SetMaxTokens(2);
+		Same("an unset one is left out", Prompted(model->Generate(request)), "H own words\nH user: go\n");
+		request->GetConversation()->SetSystem("");
+		Same("an empty one is a turn", Prompted(model->Generate(request)), "H system: \nH user: go\n");
+		model->Close();
+	}
+
+	# what the model was opened with is what it says, whatever the program does to its strings after
+	function : SettingsKept() ~ Nil {
+		threads := "1"->Clone();
+		config := Cpu(Nil);
+		config->Insert("intra_op_threads", threads);
+		model := LocalTextModel->New("data/decoder", config);
+		threads->Append("6");
+		settings := model->GetSettings();
+		Report("the settings keep what the open used", settings->Has("\"intra_op_threads\":\"1\""));
+		model->Close();
+
+		# a draw of the folder's own top_k
+		folder := Scratch("local_models_test_ai_draws", Files());
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": [258], \"do_sample\": true, \"temperature\": 100}");
+		generator := TextGenerator->New(folder, Cpu(Nil));
+		own := Drawn(generator, -1);
+		Same("a folder that names no top_k draws from 50", own, Drawn(generator, 50));
+		Report("and not from all", <>own->Equals(Drawn(generator, 0)));
+		generator->Close();
+		Discard(folder);
+	}
+
+	function : Drawn(generator : TextGenerator, top_k : Int) ~ String {
+		options := generator->GetDefaultOptions()->SetSeed(1)->SetMaxTokens(30);
+		if(top_k >= 0) {
+			options->SetTopK(top_k);
+		};
+		reply := generator->Complete("L", options);
+		if(reply = Nil) {
+			return "no reply";
+		};
+		return reply->GetText();
 	}
 
 	# a setting that would change the reply and is not applied fails the open, one that says nothing

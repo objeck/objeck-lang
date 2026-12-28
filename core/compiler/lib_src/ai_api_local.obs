@@ -145,7 +145,8 @@ reply->GetText()->PrintLine();
 				# from a Map, so that they are written in one order
 				@session := JsonElement->New(JsonElement->JsonType->OBJECT);
 				each(name in names) {
-					@session->Insert(name, settings->Find(name));
+					# copied: the program may go on to change its own string
+					@session->Insert(name, settings->Find(name)->Clone());
 				};
 			};
 			if(@provider <> Nil) {
@@ -624,8 +625,9 @@ reply->GetText()->PrintLine();
 		# the conversation as the chat template is given it; Nil when a message has two texts
 		method : private : Prompt(conversation : AiConversation) ~ ChatPrompt {
 			chat := ChatPrompt->New();
+			# set and empty is a turn too, as a provider is sent it: else a template may put its own there
 			system := conversation->GetSystem();
-			if(<>Blank(system)) {
+			if(system <> Nil) {
 				chat->AddSystem(system);
 			};
 			entries := conversation->GetEntries();
@@ -779,12 +781,21 @@ reply->GetText()->PrintLine();
 			texts->AddBack(content);
 			if(role->Equals("assistant")) {
 				end := -1;
+				tags := 0;
+				own_line := false;
 				at := content->Find("</think>");
 				while(at >= 0) {
+					own_line := at = 0;
+					if(at > 0) {
+						own_line := content->Get(at - 1) = '\n';
+					};
+					tags += 1;
 					end := at + 8;
 					at := content->Find(end, "</think>");
 				};
-				if(end >= 0) {
+				# a tag an answer only speaks of ends no reasoning: it has to start its line, or be the only
+				# one of an answer that opens with <think>
+				if(end >= 0 & (own_line | (tags = 1 & content->Trim()->StartsWith("<think>")))) {
 					texts->AddBack(Part(content, end, content->Size()));
 				};
 			};
