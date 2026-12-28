@@ -227,6 +227,10 @@ class LocalModelsVisionTasks {
 		Report("a broken picture", classifier->Classify(Bytes("broken")) = Nil);
 		Says("is said", classifier->GetError(), "not an image");
 		Report("no bytes", classifier->Classify(Nil) = Nil);
+		# what a missing or empty file reads as is not a matter of the picture's depth
+		Says("and said as that", classifier->GetError(), "no image bytes");
+		Report("an empty array", classifier->Classify(Byte->New[0]) = Nil);
+		Says("said as that too", classifier->GetError(), "no image bytes");
 		Report("the next call clears the error", classifier->Classify(red) <> Nil & classifier->GetError() = Nil);
 		classifier->Close();
 		Report("closed", <>classifier->IsOpen() & classifier->Classify(red) = Nil);

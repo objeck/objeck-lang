@@ -326,6 +326,18 @@ goes on. Remove an entry in the change that fixes it.
 | The DirectML attention checks are skipped when the probe graph does not open, on a machine that has DirectML too | A test that would pass over a session-opening regression | None needed |
 | The Phi-3 Vision pixel reference follows the same crop and padding rules as the library, written again | A shared mistake in them would pass | None needed |
 
+## Local models: wrong input
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| Phi-3 Vision on the CPU runs a whole prompt in one pass, so memory grows fast with its length: 7.5 GB at 2,000 words, 12 GB at 4,000, over 80 GB at 20,000. The context it allows is 87,381 tokens. The KV cache alone is about 0.8 MB a token; feeding the prompt in pieces (`token_generator.h`) would bound the rest | The machine swaps, or the run fails after a long wait | Keep prompts short, or lower `max_position_embeddings` in the folder's `config.json` |
+| A model folder given as the path of a file says "does not exist" | Misleading message | Give the folder |
+| `ObjectDetector`, `FaceDetector` and `FaceEmbedder` on an empty or wrong folder report a missing `decoder` or `align` setting, not a missing `objeck_model.json` | Misleading message | Check the folder |
+| A session that ONNX Runtime does not open says only "the reason was written to the error stream" in `GetError` | The reason is not in the program's error text | Read the error stream |
+| An unknown or misspelled session option key, such as `EP`, is ignored | The default provider runs | Spell `ep` as documented |
+| A `TextGenerator` folder whose graph is `onnx/model_q4.onnx` is not found without the `model` setting | A refused open that says so | Pass `model` |
+| Opening local model sessions without `Close()` keeps them until the program ends (about 100 MB and 46 threads for a small classifier) | Memory and threads grow in a loop | Call `Close()` |
+
 ## MP3 writer
 
 | Issue | What a user sees | Workaround |

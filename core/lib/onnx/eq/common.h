@@ -502,8 +502,9 @@ static void openpose_preprocess(const cv::Mat& img, int W, int H, std::vector<fl
    const float sy = (float)H / (float)img.rows;
    lb_scale = std::min(sx, sy);
 
-   const int new_w = (int)std::round(img.cols * lb_scale);
-   const int new_h = (int)std::round(img.rows * lb_scale);
+   // (a picture as thin as 1 x 3000 keeps a pixel of its short side: cv::resize throws for 0)
+   const int new_w = std::max(1, (int)std::round(img.cols * lb_scale));
+   const int new_h = std::max(1, (int)std::round(img.rows * lb_scale));
 
    cv::Mat resized;
    cv::resize(img, resized, cv::Size(new_w, new_h), 0, 0, cv::INTER_LINEAR);
@@ -575,8 +576,9 @@ static inline cv::Mat letterbox(const cv::Mat& img, int resize_height, int resiz
    info.in_h = resize_height;
 
    const float r = std::min((float)resize_width / img.cols, (float)resize_height / img.rows);
-   const int new_w = (int)std::round(img.cols * r);
-   const int new_h = (int)std::round(img.rows * r);
+   // (a picture as thin as 1 x 3000 keeps a pixel of its short side: cv::resize throws for 0)
+   const int new_w = std::max(1, (int)std::round(img.cols * r));
+   const int new_h = std::max(1, (int)std::round(img.rows * r));
    info.scale = r;
    info.pad_x = (resize_width - new_w) * 0.5f;
    info.pad_y = (resize_height - new_h) * 0.5f;
@@ -894,6 +896,16 @@ static bool yolo_suppressed(const float* values, int64_t rows) {
    return true;
 }
 
+// Whether an input of the size the caller asks for is one to make: at most 2^24 pixels, as
+// API.LocalModels takes. Past it the tensor is gigabytes, and the call does not come back
+static bool legacy_input_size(int width, int height) {
+   if((int64_t)width * height <= 16777216) {
+      return true;
+   }
+   std::wcerr << L"ONNX: an input of " << width << L" x " << height << L" is more than the 16777216 pixels one can have" << std::endl;
+   return false;
+}
+
 static void yolo_image_inf(VMContext& context) {
    auto start = std::chrono::high_resolution_clock::now();
 
@@ -916,6 +928,9 @@ static void yolo_image_inf(VMContext& context) {
 
    // Validate parameters
    if(!session || !input_bytes || !labels_objs || conf_threshold < 0.0 || resize_height < 1 || resize_width < 1 || labels_size < 1) {
+      return;
+   }
+   if(!legacy_input_size(resize_width, resize_height)) {
       return;
    }
 
@@ -1176,6 +1191,9 @@ static void yolo_image_inf(VMContext& context) {
    catch(const Ort::Exception& e) {
       std::wcerr << L"ONNX Runtime Error: " << e.what() << std::endl;
    }
+   catch(const std::exception& e) {
+      std::wcerr << L"ONNX Runtime Error: " << e.what() << std::endl;
+   }
 }
 
 // Process Resnet image using ONNX model
@@ -1197,6 +1215,9 @@ static void resnet_image_inf(VMContext& context) {
 
    // Validate parameters
    if(!session || !input_bytes || !labels_objs || resize_height < 1 || resize_width < 1 || labels_size < 1) {
+      return;
+   }
+   if(!legacy_input_size(resize_width, resize_height)) {
       return;
    }
 
@@ -1306,6 +1327,9 @@ static void resnet_image_inf(VMContext& context) {
       std::wcerr << L"=> ONNX ResNet inference and processing time: " << duration_ms << L" ms" << std::endl;
    }
    catch(const Ort::Exception& e) {
+      std::wcerr << L"ONNX Runtime Error: " << e.what() << std::endl;
+   }
+   catch(const std::exception& e) {
       std::wcerr << L"ONNX Runtime Error: " << e.what() << std::endl;
    }
 }
@@ -1507,6 +1531,9 @@ static void deeplab_image_inf(VMContext& context) {
       std::wcerr << L"=> ONNX Deeplab inference completed in " << duration << L" ms." << std::endl;
    }
    catch(const Ort::Exception& e) {
+      std::wcerr << L"ONNX Runtime Error: " << e.what() << std::endl;
+   }
+   catch(const std::exception& e) {
       std::wcerr << L"ONNX Runtime Error: " << e.what() << std::endl;
    }
 }
@@ -1799,6 +1826,9 @@ static void openpose_image_inf(VMContext& context) {
    catch(const Ort::Exception& e) {
       std::wcerr << L"ONNX Runtime Error: " << e.what() << std::endl;
    }
+   catch(const std::exception& e) {
+      std::wcerr << L"ONNX Runtime Error: " << e.what() << std::endl;
+   }
 }
 
 //
@@ -2053,7 +2083,7 @@ static void phi3_text_inf(VMContext& context) {
       Ort::MemoryInfo mem_info = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
 
       std::vector<int64_t> generated_tokens;
-      generated_tokens.reserve(max_new_tokens);
+      generated_tokens.reserve((size_t)std::min(max_new_tokens, 4096));
 
       // Build input name list (stable across all steps)
       std::vector<std::string> in_name_strs;
@@ -2248,6 +2278,9 @@ static void phi3_text_inf(VMContext& context) {
                  << duration_ms << L" ms (" << format_rate(tps) << L" tok/s)" << std::endl;
    }
    catch(const Ort::Exception& e) {
+      std::wcerr << L"ONNX Runtime Error: " << e.what() << std::endl;
+   }
+   catch(const std::exception& e) {
       std::wcerr << L"ONNX Runtime Error: " << e.what() << std::endl;
    }
 }
@@ -2681,7 +2714,7 @@ static void phi3_vision_inf(VMContext& context) {
 
       // Step 8: First decoder pass (prefill) with fused embeddings
       std::vector<int64_t> generated_tokens;
-      generated_tokens.reserve(max_new_tokens);
+      generated_tokens.reserve((size_t)std::min(max_new_tokens, 4096));
 
       int64_t total_seq = seq_len;
 
@@ -2915,6 +2948,9 @@ static void phi3_vision_inf(VMContext& context) {
                  << duration_ms << L" ms (" << format_rate(tps) << L" tok/s)" << std::endl;
    }
    catch(const Ort::Exception& e) {
+      std::wcerr << L"ONNX Runtime Error (vision): " << e.what() << std::endl;
+   }
+   catch(const std::exception& e) {
       std::wcerr << L"ONNX Runtime Error (vision): " << e.what() << std::endl;
    }
 }
@@ -3181,6 +3217,9 @@ static void face_detect_inf(VMContext& context) {
    catch(const Ort::Exception& e) {
       std::wcerr << L"ONNX face_detect error: " << BytesToUnicode(e.what()) << std::endl;
    }
+   catch(const std::exception& e) {
+      std::wcerr << L"ONNX face_detect error: " << e.what() << std::endl;
+   }
 }
 
 // context: [0]=result FaceResult[], [1]=det_session, [2]=rec_session, [3]=image bytes, [4]=conf_threshold
@@ -3245,6 +3284,9 @@ static void face_recognize_inf(VMContext& context) {
    }
    catch(const Ort::Exception& e) {
       std::wcerr << L"ONNX face_recognize error: " << BytesToUnicode(e.what()) << std::endl;
+   }
+   catch(const std::exception& e) {
+      std::wcerr << L"ONNX face_recognize error: " << e.what() << std::endl;
    }
 }
 

@@ -1074,6 +1074,13 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   first bound's. And `Same<T>(a : T, b : T)` no longer takes an `A : Dog` and a `B : Dog` as one `T`, so a
   `Same(Animal, Animal)` beside it is called; with no such overload the error is now "Type parameter 'T' is
   bound to both 'A' and 'B'". No call that compiled before chooses another method.
+- **More calls that ended the program in the OpenCV and deprecated ONNX libraries answer with a failure.**
+  `Image->Save` with a name that has no extension OpenCV writes, and drawing, filtering, resizing and warping
+  calls with a setting OpenCV refuses, now give `false` or `Nil` and write OpenCV's reason to the error stream.
+  `YoloSession`, `ResNetSession` and the other deprecated sessions do the same for no bytes, a picture OpenCV
+  cannot take and an input of more than 16777216 pixels; `YoloSession` and `OpenPoseSession` take a picture
+  one pixel wide or high.
+- **`Image->Load(path)` and `Image->Save(path)` find a file whose name is not ASCII** on Windows.
 - **`API.OpenCV`'s `Image->Load(bytes)` ended the program** on bytes that are no picture, on no bytes or `Nil`,
   and on a header claiming more pixels than OpenCV takes, and `Image->Load(path)` on a file with such a header.
   Both now return `Nil`.

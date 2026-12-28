@@ -624,8 +624,23 @@ static void image_turn(cv::Mat& image, int orientation) {
 }
 
 // cv::imdecode with the EXIF orientation applied to a WebP too, which OpenCV does not do for
-// every build. 'flags' are those of a decode that applies the orientation of other files
+// every build. 'flags' are those of a decode that applies the orientation of other files.
+// Empty, and never an exception, for no bytes and for more pixels than OpenCV takes: it
+// throws for both, and an exception that leaves a native call ends the program
+static cv::Mat image_imdecode_applied(const cv::Mat& encoded, int flags);
 static cv::Mat image_imdecode(const cv::Mat& encoded, int flags) {
+   if(encoded.empty()) {
+      return cv::Mat();
+   }
+   try {
+      return image_imdecode_applied(encoded, flags);
+   }
+   catch(const std::exception&) {
+      return cv::Mat();
+   }
+}
+
+static cv::Mat image_imdecode_applied(const cv::Mat& encoded, int flags) {
    const int orientation = image_webp_orientation(encoded.ptr<unsigned char>(), encoded.total());
    if(orientation == 1) {
       return cv::imdecode(encoded, flags);
