@@ -1,0 +1,2860 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# English text normalization for speech: numbers, money, dates, times, units,
+# abbreviations, email addresses and web addresses written out as the words they are read
+# as, before a voice model's tokenizer sees them.
+~~#
+
+use Collection;
+
+bundle API.LocalModels {
+	#~
+	Writes English text out as it is read aloud, for a voice model: "$5.50" becomes
+	"five dollars and fifty cents".
+
+	It is conservative. A word is rewritten only when the whole of it is one of the forms
+	below, apart from the quotes, brackets and punctuation around it. Everything else, the
+	spaces and line breaks included, comes through exactly as it was. It works on ASCII
+	digits and American English.
+
+	- Whole numbers, with or without commas in threes, to 999 trillion: "1,250" is "one
+	  thousand two hundred fifty". A number with a leading zero is read digit by digit.
+	- Years: four digits without a comma from 1100 to 1999 and from 2010 to 2099 are read in
+	  pairs ("1984" is "nineteen eighty-four"), also where they are a count; "1,984" is not.
+	- Decades, where the writing says it is one: "'90s", "early 90s", "in the 90s", "in her
+	  30s", "the 1990s". A bare "30s" may be thirty seconds and is left as written.
+	- Negative and signed numbers, decimals and percent: "-3.5%" is "minus three point five
+	  percent". Where a number stands before it in the sentence the dash may be a range's
+	  ("$5 -$10"), so the sentence's numbers are left.
+	- Ordinals whose ending agrees: "1st", "22nd", "113th".
+	- Money with $, £ and €: "$1.01", "£3", "$5.5 billion", "$10k", "$2.5M". The scale word may
+	  be "thousand", "million", "billion" or "trillion" in any capitals. An amount is read
+	  with its scale and currency or not at all: with any other scale ("$5 billion-plus", "$5
+	  mln", "$5 million" with a dash and more stuck to it) or with another currency's word or
+	  code it is left as written. So is "¥", which may be yen or yuan.
+	- A sentence with money, a scale somewhere and a number without one of its own ("$5 to
+	  $10 million", "$5, 10, and 20 million", "In 2024 they raised $5 million") keeps all its
+	  numbers as written; a percentage cannot take a scale, and does not count.
+	- In a sentence that names money anywhere (a currency's sign, code or word), a number
+	  with three digits after one point, after one to three that do not begin with 0, is left
+	  ("€1.250", "1.250 US dollars"): the point may be a thousands point.
+	- In a sentence that names another currency than the US dollar ("MXN", "pesos",
+	  "Canadian dollars", "HK$"), "$" amounts are left, as they may be that currency's. A sentence ends at a blank line, or at ".", "!" or "?" before a
+	  capital.
+	- Times, with the hour 0 to 23: "10:05 pm" and "7am"; and H:MM on its own only when the hour
+	  is written "09" or "UTC" or "GMT" follows. Otherwise it may be a score or a ratio, also
+	  after "at", and is left as written. "am" or "pm" is read with a number only on the same
+	  line, and "am" before "I" is the verb.
+	- Dates: "2026-12-28", "12/28/2026", "January 5, 2026", "Jan. 5th", "5 January 2026".
+	  A slash date is month first unless its first number cannot be a month; SetDayFirst
+	  reverses that. A capitalized month followed by a number from 1 to 31 is read as a
+	  date only if the number is written "5th", or a year, punctuation or the end of the text
+	  follows it: in "October 12 people" it counts the people. "March", "April", "May",
+	  "June", "August", "Jan" and "Mar" also need "5th", a year or "on" before them. A month
+	  and its day, and a title and its name, are read together only on one line. A numeric
+	  date that does not exist is left as written.
+	- Units after a number, attached or after a space on the same line (as "million" after
+	  a price must be): km, cm, kg, mg, lb, lbs, oz,
+	  mph, kph, km/h, KB, MB, Hz, kHz, MHz, GHz, ms, hr, hrs, kW, MW, kWh, ml, mL, °C, °F.
+	- Abbreviations: "e.g.", "i.e.", "etc.", "vs.", "approx.", and "Dr.", "Mr.", "Mrs.", "Prof." before a capitalized name ("Dr." is left after
+	  a capitalized word or a number, which may be a street's name).
+	- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com,
+	  .org, .net, .edu, .gov, .io, .dev or .ai), spoken with "dot", "at" and "slash".
+
+	Left as written, among others: ranges and scores ("5-10", "3:1", "3:10"), digits in groups
+	of three with a space between ("12 500"), "Sr.", "Jr.", fractions and dates
+	without a year ("1/2", "3/4"), versions and IP addresses ("2.0.1"), phone numbers, "St.",
+	"m", "in", "s", "min", "sec", "mm", "ft", "GB" and "TB" after a number, Roman numerals, and numbers joined to letters ("A4",
+	"COVID-19").
+
+	One object can be used by several threads at once.
+	~#
+	class TextNormalizer {
+		@enabled : Bool;
+		@day_first : Bool;
+
+		# the chunks of the text being normalized and the white space before each
+		@words : Vector<String>;
+		@gaps : Vector<String>;
+		@tail : String;
+		# amounts before this chunk are on a list already found to end without another currency
+		@unranged : Int;
+		# the chunks of sentences whose numbers are all left as written
+		@held : Bool[];
+		# the chunks of sentences that name a currency other than the US dollar
+		@abroad : Bool[];
+		# the numbers that read two ways, in sentences that name money
+		@unclear : Bool[];
+
+		# the words of numbers, units and months, built when first needed
+		@ones : String[];
+		@tens : String[];
+		@symbols : String[];
+		@singular : String[];
+		@plural : String[];
+		@months : String[];
+		@short : String[];
+		@short_months : Int[];
+
+		#~
+		A normalizer that is on, and reads a slash date month first.
+		~#
+		New() {
+			@enabled := true;
+		}
+
+		#~
+		Turns normalization on or off. Off, Normalize returns its text unchanged.
+		@param enabled false to turn it off
+		@return this object
+		~#
+		method : public : SetEnabled(enabled : Bool) ~ TextNormalizer {
+			@enabled := enabled;
+			return @self;
+		}
+
+		#~
+		Whether normalization is on.
+		@return true by default
+		~#
+		method : public : IsEnabled() ~ Bool {
+			return @enabled;
+		}
+
+		#~
+		Reads a slash date such as 3/4/2026 day first (3 April) instead of month first
+		(March 4).
+		@param day_first true for day first
+		@return this object
+		~#
+		method : public : SetDayFirst(day_first : Bool) ~ TextNormalizer {
+			@day_first := day_first;
+			return @self;
+		}
+
+		#~
+		Writes numbers, money, dates and the like out as words.
+		@param text English text
+		@return the text as it is read; the same text when off; Nil for Nil
+		~#
+		method : public : Normalize(text : String) ~ String {
+			if(text = Nil | <>@enabled) {
+				return text;
+			};
+			# a call works on a normalizer of its own, so that threads can share this one
+			call := TextNormalizer->New();
+			call->SetDayFirst(@day_first);
+			return call->Rewrite(text);
+		}
+
+		method : private : Rewrite(text : String) ~ String {
+			Cut(text);
+			Hold();
+
+			out := String->New();
+			count := @words->Size();
+			i := 0;
+			while(i < count) {
+				out->Append(@gaps->Get(i));
+				used := Read(i, out);
+				if(used = 0) {
+					out->Append(@words->Get(i));
+					used := 1;
+				};
+				i += used;
+			};
+			out->Append(@tail);
+			return out;
+		}
+
+		method : private : Load() ~ Nil {
+			if(@short_months = Nil) {
+				@ones := ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+					"ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+					"eighteen", "nineteen"];
+				@tens := ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+				# not "min" (minimum), "sec" (section), "mm" (millions), "GB" (Great Britain),
+				# "TB" (tuberculosis) or "ft" (featuring)
+				@symbols := ["km", "cm", "kg", "mg", "lb", "lbs", "oz", "mph", "kph", "km/h",
+					"KB", "MB", "Hz", "kHz", "MHz", "GHz", "ms", "hr", "hrs",
+					"kW", "MW", "kWh", "ml", "mL", "°C", "°F"];
+				@singular := ["kilometer", "centimeter", "kilogram", "milligram", "pound", "pound",
+					"ounce", "mile per hour", "kilometer per hour", "kilometer per hour",
+					"kilobyte", "megabyte", "hertz", "kilohertz", "megahertz",
+					"gigahertz", "millisecond", "hour", "hour", "kilowatt", "megawatt",
+					"kilowatt hour", "milliliter", "milliliter", "degree Celsius", "degree Fahrenheit"];
+				@plural := ["kilometers", "centimeters", "kilograms", "milligrams", "pounds",
+					"pounds", "ounces", "miles per hour", "kilometers per hour",
+					"kilometers per hour", "kilobytes", "megabytes", "hertz",
+					"kilohertz", "megahertz", "gigahertz", "milliseconds", "hours",
+					"hours", "kilowatts", "megawatts", "kilowatt hours", "milliliters", "milliliters",
+					"degrees Celsius", "degrees Fahrenheit"];
+				@months := ["January", "February", "March", "April", "May", "June", "July", "August",
+					"September", "October", "November", "December"];
+				@short := ["Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Sept", "Oct", "Nov", "Dec"];
+				@short_months := [0, 1, 2, 3, 5, 6, 7, 8, 8, 9, 10, 11];
+			};
+		}
+
+		# the text as chunks and the white space between them
+		method : Cut(text : String) ~ Nil {
+			@words := Vector->New()<String>;
+			@gaps := Vector->New()<String>;
+			gap := String->New();
+			word := String->New();
+			size := text->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i);
+				if(TextUnicode->IsWhiteSpace(c->As(Int))) {
+					if(word->Size() > 0) {
+						@words->AddBack(word);
+						@gaps->AddBack(gap);
+						word := String->New();
+						gap := String->New();
+					};
+					gap->Append(c);
+				}
+				else {
+					word->Append(c);
+				};
+			};
+			if(word->Size() > 0) {
+				@words->AddBack(word);
+				@gaps->AddBack(gap);
+				gap := String->New();
+			};
+			@tail := gap;
+		}
+
+		# rewrites the chunk at i, and those after it that belong with it, onto 'out'; how
+		# many chunks that was, 0 when the chunk is left as it is
+		method : Read(i : Int, out : String) ~ Int {
+			word := @words->Get(i);
+			size := word->Size();
+			start := 0;
+			while(start < size & IsOpening(word->Get(start))) {
+				start += 1;
+			};
+			stop := size;
+			while(stop > start & IsClosing(word->Get(stop - 1))) {
+				stop -= 1;
+			};
+			if(stop <= start) {
+				return 0;
+			};
+			lead := Part(word, 0, start);
+			core := Part(word, start, stop);
+			trail := Part(word, stop, size);
+
+			if(OfPhone(i) | InGroups(i)) {
+				return 0;
+			};
+			if(@held[i]) {
+				if(Numeric(i)) {
+					return 0;
+				};
+			};
+			if(@abroad[i] & word->Has('$')) {
+				return 0;
+			};
+			# where the sentence names money, "1.250" may be twelve hundred and fifty of it
+			if(@unclear[i]) {
+				return 0;
+			};
+
+			used := Ranged(i);
+			if(used > 0) {
+				for(j := i; j < i + used; j += 1;) {
+					if(j > i) {
+						out->Append(@gaps->Get(j));
+					};
+					out->Append(@words->Get(j));
+				};
+				return used;
+			};
+
+			# "$ 5 million": a number read on its own would leave the symbol behind it
+			if(i > 0 & IsDigit(core->Get(0)) & LoneSymbol(i - 1) & SameParagraph(i)) {
+				return 0;
+			};
+
+			# an abbreviation keeps the period that is part of it
+			used := Abbreviation(i, lead, core, trail, out);
+			if(used > 0) {
+				return used;
+			};
+			used := Date(i, lead, core, trail, out);
+			if(used > 0) {
+				return used;
+			};
+
+			# '90s; a quoted '30s' is not one
+			if(lead->Size() > 0 & lead->Get(lead->Size() - 1) = '\'' & core->Size() = 3 & <>trail->StartsWith("'")) {
+				decade := Decade(core);
+				if(decade <> Nil) {
+					out->Append(Part(lead, 0, lead->Size() - 1));
+					out->Append(decade);
+					out->Append(trail);
+					return 1;
+				};
+			};
+
+			# "30s" is also thirty seconds
+			decade := Decade(core);
+			if(decade <> Nil) {
+				if(<>CalledDecade(i, core->Size())) {
+					return 0;
+				};
+				out->Append(lead);
+				out->Append(decade);
+				out->Append(trail);
+				return 1;
+			};
+
+			used := Time(i, lead, core, trail, out);
+			if(used > 0) {
+				return used;
+			};
+			used := Money(i, lead, core, trail, out);
+			if(used > 0) {
+				return used;
+			};
+			used := Measure(i, lead, core, trail, out);
+			if(used > 0) {
+				return used;
+			};
+
+			said := Single(core);
+			if(said = Nil) {
+				return 0;
+			};
+			out->Append(lead);
+			out->Append(said);
+			out->Append(trail);
+			return 1;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# sentences
+		# ------------------------------------------------------------------------------------
+		# Whether a number can be read on its own is not guessed from the words around it. A
+		# sentence keeps all its numbers as written when it has money, a scale somewhere and a
+		# number without one, which may share it ("$5, 10, and 20 million"), or a dash on a
+		# number after another number, which may be a range's ("$5 -$10")
+		method : private : Hold() ~ Nil {
+			count := @words->Size();
+			if(count = 0) {
+				return;
+			};
+			Load();
+			@held := Bool->New[count];
+			@abroad := Bool->New[count];
+			@unclear := Bool->New[count];
+			first := 0;
+			for(i := 0; i < count; i += 1;) {
+				if(Ends(i)) {
+					if(Shares(first, i) | Dashed(first, i)) {
+						for(j := first; j <= i; j += 1;) {
+							@held[j] := true;
+						};
+					};
+					if(Abroad(first, i)) {
+						for(j := first; j <= i; j += 1;) {
+							@abroad[j] := true;
+						};
+					};
+					KeepSums(first, i);
+					first := i + 1;
+				};
+			};
+		}
+
+		# whether a sentence ends with the chunk at i: at a blank line, or at a ".", "!" or "?"
+		# before a capital, but for the period of an abbreviation. Where it is in doubt the
+		# sentence goes on
+		method : private : Ends(i : Int) ~ Bool {
+			if(i + 1 >= @words->Size()) {
+				return true;
+			};
+			if(<>SameParagraph(i + 1)) {
+				return true;
+			};
+			word := @words->Get(i);
+			stop := word->Size();
+			ended := false;
+			while(stop > 0) {
+				c := word->Get(stop - 1);
+				if(c = '.' | c = '!' | c = '?' | c->As(Int) = 0x2026) {
+					ended := true;
+				}
+				else if(<>(IsClosing(c) | IsMarkdown(c))) {
+					break;
+				};
+				stop -= 1;
+			};
+			if(<>ended) {
+				return false;
+			};
+			next := Stripped(@words->Get(i + 1));
+			if(next->Size() = 0) {
+				return false;
+			};
+			if(<>IsUpper(next->Get(0))) {
+				return false;
+			};
+
+			head := Stripped(word);
+			each(j : head) {
+				if(IsDigit(head->Get(j))) {
+					return true;
+				};
+			};
+			# "F.", "U.S.", "p.m."
+			if(head->Size() < 2 | head->Find('.') >= 0) {
+				return false;
+			};
+			abbreviations := ["Dr", "Mr", "Mrs", "Ms", "Prof", "Jr", "Sr", "St", "Mt", "Ft", "No", "vs",
+				"approx", "etc", "est", "min", "max", "Inc", "Ltd", "Co", "Corp", "Gen", "Sen", "Rep", "Gov",
+				"Jan", "Feb", "Mar", "Apr", "Jun", "Jul", "Aug", "Sep", "Sept", "Oct", "Nov", "Dec"];
+			return <>IsOneOf(head, abbreviations);
+		}
+
+		# whether the chunks from first to last have money, a scale, and a number without one
+		method : private : Shares(first : Int, last : Int) ~ Bool {
+			money := false;
+			for(i := first; i <= last & <>money; i += 1;) {
+				if(Numeric(i)) {
+					money := IsMoney(i);
+				};
+			};
+			if(<>money) {
+				return false;
+			};
+
+			scaled := false;
+			bare := false;
+			for(i := first; i <= last & <>(scaled & bare); i += 1;) {
+				if(Numeric(i)) {
+					if(IsPercent(i)) {
+						# it cannot take a scale, so it shares none
+					}
+					else if(Carries(i)) {
+						scaled := true;
+					}
+					else {
+						bare := true;
+					};
+				}
+				else if(<>scaled) {
+					scaled := NamesScale(i);
+				};
+			};
+			return scaled & bare;
+		}
+
+		# whether a number from first to last, in digits or in words, comes before one that
+		# has a dash written onto it
+		method : private : Dashed(first : Int, last : Int) ~ Bool {
+			number := false;
+			for(i := first; i <= last; i += 1;) {
+				if(Signed(i)) {
+					if(number) {
+						return true;
+					};
+				}
+				else if(<>number) {
+					number := Numeric(i);
+					if(<>number) {
+						word := Stripped(@words->Get(i))->ToLower();
+						dash := word->Find('-');
+						if(dash > 0) {
+							word := Part(word, 0, dash);
+						};
+						number := IsOneOf(word, @ones) | IsOneOf(word, @tens);
+					};
+				};
+			};
+			return false;
+		}
+
+		# whether the chunks from first to last have a "$" and name another currency than the
+		# US dollar, in any punctuation: "(MXN):", "HK$", "Canadian dollars", "in pesos". The
+		# "$" may then be that currency's
+		method : private : Abroad(first : Int, last : Int) ~ Bool {
+			dollar := false;
+			for(i := first; i <= last & <>dollar; i += 1;) {
+				dollar := @words->Get(i)->Has('$');
+			};
+			if(<>dollar) {
+				return false;
+			};
+
+			# each run of letters, and the one before it
+			previous := "";
+			for(i := first; i <= last; i += 1;) {
+				word := @words->Get(i);
+				size := word->Size();
+				start := 0;
+				for(at := 0; at <= size; at += 1;) {
+					split := at = size;
+					if(<>split) {
+						c := word->Get(at);
+						split := <>(IsUpper(c) | IsLower(c));
+					};
+					if(split) {
+						if(at > start) {
+							run := Part(word, start, at);
+							# "C$5", "HK$", but not "US$" or "U.S.$"
+							if(at < size) {
+								if(word->Get(at) = '$' & <>run->Equals("US") & <>run->Equals("USD") &
+										<>(previous->Equals("U") & run->Equals("S"))) {
+									return true;
+								};
+							};
+							if(Elsewhere(run, previous)) {
+								return true;
+							};
+							previous := run;
+						};
+						start := at + 1;
+					};
+				};
+			};
+			return false;
+		}
+
+		# whether a word, after the one before it, names a currency other than the US dollar
+		function : private : Elsewhere(word : String, before : String) ~ Bool {
+			lower := word->ToLower();
+			if(IsCode(word)) {
+				return <>lower->Equals("usd");
+			};
+			if(lower->Equals("dollar") | lower->Equals("dollars")) {
+				others := ["canadian", "australian", "aussie", "zealand", "kong", "singapore", "singaporean",
+					"taiwan", "taiwanese", "jamaican", "bermuda", "bermudian", "bahamian", "barbadian",
+					"belize", "brunei", "cayman", "caribbean", "fijian", "guyanese", "liberian", "namibian",
+					"surinamese", "tobago", "zimbabwean", "hk", "nz", "au", "ca", "nt"];
+				return IsOneOf(before->ToLower(), others);
+			};
+			currencies := ["pound", "pounds", "sterling", "pence", "euro", "euros", "yen", "yuan", "renminbi",
+				"peso", "pesos", "franc", "francs", "rupee", "rupees", "rouble", "roubles", "ruble", "rubles",
+				"krona", "kronor", "krone", "kroner", "koruna", "forint", "reais", "rand", "shekel",
+				"shekels", "dirham", "dirhams", "dinar", "dinars", "riyal", "riyals", "ringgit", "rupiah",
+				"naira", "shilling", "shillings", "baht", "lira", "zloty"];
+			return IsOneOf(lower, currencies);
+		}
+
+		# whether a number reads two ways: "1.250" is one and a quarter in English and twelve
+		# hundred and fifty in much of Europe. Three digits after one point, after one to
+		# three that do not begin with 0; "0.125", "1234.567" and "1,234.567" are English only
+		function : private : EitherWay(number : String) ~ Bool {
+			point := number->Find('.');
+			if(point < 1 | point > 3 | number->Size() <> point + 4) {
+				return false;
+			};
+			if(number->Get(0) = '0') {
+				return false;
+			};
+			each(i : number) {
+				if(i <> point) {
+					if(<>IsDigit(number->Get(i))) {
+						return false;
+					};
+				};
+			};
+			return true;
+		}
+
+		# marks the numbers from first to last that read two ways, where the sentence names
+		# money anywhere: "1.250 US dollars", "the price in euros is 1.250"
+		method : private : KeepSums(first : Int, last : Int) ~ Nil {
+			money := false;
+			looked := false;
+			for(i := first; i <= last; i += 1;) {
+				if(Unclear(@words->Get(i))) {
+					# looked for only where it matters
+					if(<>looked) {
+						looked := true;
+						for(j := first; j <= last & <>money; j += 1;) {
+							money := NamesMoney(@words->Get(j));
+						};
+					};
+					@unclear[i] := money;
+				};
+			};
+		}
+
+		# whether a number in a chunk reads two ways, whatever is written onto it
+		function : private : Unclear(word : String) ~ Bool {
+			size := word->Size();
+			start := 0;
+			for(at := 0; at <= size; at += 1;) {
+				split := at = size;
+				if(<>split) {
+					c := word->Get(at);
+					split := <>(IsDigit(c) | c = '.' | c = ',');
+				};
+				if(split) {
+					# without the periods and commas around it
+					begin := start;
+					stop := at;
+					while(begin < stop & <>IsDigit(word->Get(begin))) {
+						begin += 1;
+					};
+					while(stop > begin & <>IsDigit(word->Get(stop - 1))) {
+						stop -= 1;
+					};
+					if(EitherWay(Part(word, begin, stop))) {
+						return true;
+					};
+					start := at + 1;
+				};
+			};
+			return false;
+		}
+
+		# whether a chunk names money: a currency's sign, code or word, alone or with what is
+		# written onto it: "US$1.250", "(MXN):", "US-dollar"
+		function : private : NamesMoney(word : String) ~ Bool {
+			# "zł" and "Kč" have a letter that ends the runs below
+			if(word->Has("z\u0142") | word->Has("K\u010D")) {
+				return true;
+			};
+			others := ["bucks", "quid", "Rs", "kr"];
+			size := word->Size();
+			start := 0;
+			for(at := 0; at <= size; at += 1;) {
+				split := at = size;
+				if(<>split) {
+					c := word->Get(at);
+					if(IsCurrencySign(c)) {
+						return true;
+					};
+					split := <>(IsUpper(c) | IsLower(c));
+				};
+				if(split) {
+					if(at > start) {
+						run := Part(word, start, at);
+						if(IsCurrency(run) | Elsewhere(run, "") | IsOneOf(run, others)) {
+							return true;
+						};
+					};
+					start := at + 1;
+				};
+			};
+			return false;
+		}
+
+		# "$", the signs beside it in Latin-1, Unicode's block of currency signs and the
+		# signs other blocks hold
+		function : private : IsCurrencySign(c : Char) ~ Bool {
+			cp := c->As(Int);
+			return cp = '$' | (cp >= 0xA2 & cp <= 0xA5) | (cp >= 0x20A0 & cp <= 0x20CF) | cp = 0x058F |
+				cp = 0x060B | cp = 0x09F2 | cp = 0x09F3 | cp = 0x09FB | cp = 0x0AF1 | cp = 0x0BF9 |
+				cp = 0x0E3F | cp = 0x17DB | cp = 0xA838 | cp = 0xFDFC | cp = 0xFE69 | cp = 0xFF04 |
+				cp = 0xFFE0 | cp = 0xFFE1 | cp = 0xFFE5 | cp = 0xFFE6;
+		}
+
+		# whether the chunk at i holds a number in digits: "$5", "(212)", "US$5", "5km", and
+		# not "A4", "Q3" or "COVID-19", where a letter comes first
+		method : private : Numeric(i : Int) ~ Bool {
+			word := @words->Get(i);
+			each(j : word) {
+				c := word->Get(j);
+				if(IsDigit(c)) {
+					return true;
+				};
+				if(IsUpper(c) | IsLower(c)) {
+					break;
+				};
+			};
+			if(Symbol(i) = 0) {
+				return false;
+			};
+			each(j : word) {
+				if(IsDigit(word->Get(j))) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# whether the number at i is written with "%", on it or after a space: "12%", "12 %"
+		method : private : IsPercent(i : Int) ~ Bool {
+			if(IsMoney(i)) {
+				return false;
+			};
+			if(Stripped(@words->Get(i))->EndsWith("%")) {
+				return true;
+			};
+			if(i + 1 >= @words->Size() | <>SameLine(i + 1)) {
+				return false;
+			};
+			return Stripped(@words->Get(i + 1))->Equals("%");
+		}
+
+		# whether the number at i is a sum of money, by its symbol
+		method : private : IsMoney(i : Int) ~ Bool {
+			if(Symbol(i) <> 0) {
+				return true;
+			};
+			return i > 0 & LoneSymbol(i - 1) & SameParagraph(i);
+		}
+
+		# whether the number at i has a scale of its own, written onto it or after it:
+		# "$10M", "$5 million". "km" and the other units are not scales, except of money
+		method : private : Carries(i : Int) ~ Bool {
+			money := IsMoney(i);
+			word := @words->Get(i);
+			size := word->Size();
+			start := 0;
+			while(start < size & <>IsDigit(word->Get(start))) {
+				start += 1;
+			};
+			opened := start;
+			for(at := start; at <= size; at += 1;) {
+				split := at = size;
+				if(<>split) {
+					c := word->Get(at);
+					split := <>(IsUpper(c) | IsLower(c));
+				};
+				if(split & at > opened) {
+					segment := Part(word, opened, at);
+					lower := segment->ToLower();
+					if(IsScaleWord(lower) | IsScaleShort(lower)) {
+						if(money | Unit(segment, false) = Nil) {
+							return true;
+						};
+					};
+				};
+				if(split) {
+					opened := at + 1;
+				};
+			};
+
+			if(ScaleAhead(i) = 0) {
+				return false;
+			};
+			if(money) {
+				return true;
+			};
+			return Unit(Stripped(@words->Get(i + 1)), false) = Nil;
+		}
+
+		# whether the chunk at i, which holds no number, names a scale: "million",
+		# "billion-plus", "bn". An abbreviation that is a word or a title too counts only
+		# right after a number
+		method : private : NamesScale(i : Int) ~ Bool {
+			word := Stripped(@words->Get(i))->ToLower();
+			abbreviations := ["bn", "mn", "mln", "mio", "trn", "tn", "mm", "bil", "mil", "mrd"];
+			if(IsOneOf(word, abbreviations)) {
+				return true;
+			};
+			size := word->Size();
+			start := 0;
+			for(at := 0; at <= size; at += 1;) {
+				split := at = size;
+				if(<>split) {
+					split := <>IsLower(word->Get(at));
+				};
+				if(split) {
+					if(IsScaleWord(Part(word, start, at))) {
+						return true;
+					};
+					start := at + 1;
+				};
+			};
+			return false;
+		}
+
+		# whether the chunk at i is the area code of a phone number, "212" or "(212)" before
+		# "555-0123", or the "1" or "+1" in front of it
+		method : OfPhone(i : Int) ~ Bool {
+			count := @words->Size();
+			word := Bare(i);
+			if((word->Equals("1") | word->Equals("+1")) & i + 1 < count) {
+				i += 1;
+				word := Bare(i);
+			};
+			if(word->Size() <> 3 | <>AllDigits(word) | i + 1 >= count) {
+				return false;
+			};
+			line := Bare(i + 1);
+			if(line->Size() <> 8 | line->Get(3) <> '-') {
+				return false;
+			};
+			return AllDigits(Part(line, 0, 3)) & AllDigits(Part(line, 4, 8));
+		}
+
+		# whether the chunk at i and one beside it may be one number written in groups, "12 500"
+		method : InGroups(i : Int) ~ Bool {
+			if(i > 0) {
+				if(Joined(i)) {
+					return true;
+				};
+			};
+			return i + 1 < @words->Size() & Joined(i + 1);
+		}
+
+		# whether the chunk before i ends in one to three digits and the chunk at i begins with
+		# three, one space between them
+		method : Joined(i : Int) ~ Bool {
+			if(i >= @words->Size()) {
+				return false;
+			};
+			gap := @gaps->Get(i);
+			if(gap->Size() <> 1) {
+				return false;
+			};
+			space := gap->Get(0)->As(Int);
+			if(space <> 0x20 & space <> 0xA0 & space <> 0x202F & space <> 0x2009 & space <> 0x2007) {
+				return false;
+			};
+
+			second := @words->Get(i);
+			size := second->Size();
+			digits := 0;
+			while(digits < size & IsDigit(second->Get(digits))) {
+				digits += 1;
+			};
+			if(digits <> 3) {
+				return false;
+			};
+
+			# the first group may have a bracket, a sign or a currency mark before it
+			first := @words->Get(i - 1);
+			size := first->Size();
+			start := 0;
+			while(start < size) {
+				c := first->Get(start)->As(Int);
+				if(<>IsOpening(first->Get(start)) & c <> '+' & c <> '-' & c <> 0x2212 & c <> '$' &
+						c <> 0xA3 & c <> 0x20AC & c <> 0xA5) {
+					break;
+				};
+				start += 1;
+			};
+			group := Part(first, start, size);
+			return group->Size() <= 3 & AllDigits(group);
+		}
+
+		# the chunk at i without the marks around it
+		method : Bare(i : Int) ~ String {
+			word := @words->Get(i);
+			size := word->Size();
+			start := 0;
+			while(start < size & IsOpening(word->Get(start))) {
+				start += 1;
+			};
+			stop := size;
+			while(stop > start & IsClosing(word->Get(stop - 1))) {
+				stop -= 1;
+			};
+			return Part(word, start, stop);
+		}
+
+		# whether the words before the chunk at i say that it is a decade: "early 90s", "in her
+		# 30s", and with all four digits "the 1990s"
+		method : CalledDecade(i : Int, size : Int) ~ Bool {
+			if(i < 1 | <>SameLine(i)) {
+				return false;
+			};
+			before := Bare(i - 1)->ToLower();
+			if(before->Equals("early") | before->Equals("mid") | before->Equals("late")) {
+				return true;
+			};
+			if(size = 5 & before->Equals("the")) {
+				return true;
+			};
+			if(i < 2 | <>SameLine(i - 1)) {
+				return false;
+			};
+			if(<>Bare(i - 2)->ToLower()->Equals("in")) {
+				return false;
+			};
+			owners := ["the", "his", "her", "their", "my", "your", "our"];
+			each(j : owners) {
+				if(before->Equals(owners[j])) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# what one word on its own is read as, or Nil
+		method : Single(core : String) ~ String {
+			said := Email(core);
+			if(said <> Nil) {
+				return said;
+			};
+			said := Web(core);
+			if(said <> Nil) {
+				return said;
+			};
+			said := Ordinal(core);
+			if(said <> Nil) {
+				return said;
+			};
+			said := Percent(core);
+			if(said <> Nil) {
+				return said;
+			};
+			said := Compound(core);
+			if(said <> Nil) {
+				return said;
+			};
+			return Number(core, true);
+		}
+
+		# ------------------------------------------------------------------------------------
+		# numbers
+		# ------------------------------------------------------------------------------------
+		# digits, with commas only between groups of three; the digits alone, or Nil
+		function : private : Grouped(text : String) ~ String {
+			size := text->Size();
+			if(size = 0) {
+				return Nil;
+			};
+			digits := String->New();
+			group := 0;
+			commas := 0;
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i);
+				if(IsDigit(c)) {
+					digits->Append(c);
+					group += 1;
+				}
+				else if(c = ',') {
+					if(group = 0 | group > 3 | (commas > 0 & group <> 3)) {
+						return Nil;
+					};
+					commas += 1;
+					group := 0;
+				}
+				else {
+					return Nil;
+				};
+			};
+			if(commas > 0) {
+				if(group <> 3 | digits->Get(0) = '0') {
+					return Nil;
+				};
+			};
+			return digits;
+		}
+
+		function : private : AllDigits(text : String) ~ Bool {
+			size := text->Size();
+			for(i := 0; i < size; i += 1;) {
+				if(<>IsDigit(text->Get(i))) {
+					return false;
+				};
+			};
+			return size > 0;
+		}
+
+		# the value of up to 15 digits
+		function : private : Value(digits : String) ~ Int {
+			value := 0;
+			size := digits->Size();
+			for(i := 0; i < size; i += 1;) {
+				value := value * 10 + (digits->Get(i) - '0')->As(Int);
+			};
+			return value;
+		}
+
+		method : private : Small(value : Int) ~ String {
+			if(value < 20) {
+				Load();
+				return String->New(@ones[value]);
+			};
+			Load();
+			said := String->New(@tens[value / 10 - 2]);
+			if(value % 10 <> 0) {
+				said->Append('-');
+				said->Append(@ones[value % 10]);
+			};
+			return said;
+		}
+
+		# 0 to 999
+		method : private : Hundreds(value : Int) ~ String {
+			if(value < 100) {
+				return Small(value);
+			};
+			said := Small(value / 100);
+			said->Append(" hundred");
+			if(value % 100 <> 0) {
+				said->Append(' ');
+				said->Append(Small(value % 100));
+			};
+			return said;
+		}
+
+		# 0 to 999,999,999,999,999
+		method : private : Cardinal(value : Int) ~ String {
+			if(value < 1000) {
+				return Hundreds(value);
+			};
+			names := ["trillion", "billion", "million", "thousand"];
+			said := String->New();
+			scale := 1000000000000;
+			each(i : names) {
+				part := value / scale;
+				if(part > 0) {
+					if(said->Size() > 0) {
+						said->Append(' ');
+					};
+					said->Append(Hundreds(part));
+					said->Append(' ');
+					said->Append(names[i]);
+					value := value % scale;
+				};
+				scale := scale / 1000;
+			};
+			if(value > 0) {
+				said->Append(' ');
+				said->Append(Hundreds(value));
+			};
+			return said;
+		}
+
+		# each digit on its own
+		method : private : Spelled(digits : String) ~ String {
+			said := String->New();
+			size := digits->Size();
+			for(i := 0; i < size; i += 1;) {
+				if(i > 0) {
+					said->Append(' ');
+				};
+				said->Append(Small((digits->Get(i) - '0')->As(Int)));
+			};
+			return said;
+		}
+
+		# 1100 to 2099 as two pairs: nineteen eighty-four, nineteen oh five, nineteen hundred
+		method : private : Year(value : Int) ~ String {
+			said := Small(value / 100);
+			rest := value % 100;
+			if(rest = 0) {
+				said->Append(" hundred");
+			}
+			else {
+				said->Append(rest < 10 ? " oh " : " ");
+				said->Append(Small(rest));
+			};
+			return said;
+		}
+
+		# a year as it is read in a date
+		method : private : DateYear(value : Int) ~ String {
+			if(value >= 2000 & value < 2010) {
+				return Cardinal(value);
+			};
+			return Year(value);
+		}
+
+		# a whole number or a decimal with no sign, or Nil. 'years' lets four digits be a year
+		method : Unsigned(text : String, years : Bool) ~ String {
+			point := text->Find('.');
+			if(point < 0) {
+				digits := Grouped(text);
+				if(digits = Nil | digits->Size() > 15) {
+					return Nil;
+				};
+				if(digits->Size() > 1 & digits->Get(0) = '0') {
+					return Spelled(digits);
+				};
+				value := Value(digits);
+				if(years & digits->Size() = 4 & text->Size() = 4) {
+					if((value >= 1100 & value < 2000) | (value >= 2010 & value < 2100)) {
+						return Year(value);
+					};
+				};
+				return Cardinal(value);
+			};
+
+			fraction := Part(text, point + 1, text->Size());
+			if(<>AllDigits(fraction) | fraction->Size() > 30) {
+				return Nil;
+			};
+			said := String->New();
+			if(point > 0) {
+				whole := Unsigned(Part(text, 0, point), false);
+				if(whole = Nil) {
+					return Nil;
+				};
+				said->Append(whole);
+				said->Append(' ');
+			};
+			said->Append("point ");
+			said->Append(Spelled(fraction));
+			return said;
+		}
+
+		# a number that may have a sign, or Nil
+		method : Number(text : String, years : Bool) ~ String {
+			size := text->Size();
+			if(size = 0) {
+				return Nil;
+			};
+			c := text->Get(0);
+			if(c = '-' | c = '+' | c->As(Int) = 0x2212) {
+				said := Unsigned(Part(text, 1, size), false);
+				if(said = Nil) {
+					return Nil;
+				};
+				signed := String->New(c = '+' ? "plus " : "minus ");
+				signed->Append(said);
+				return signed;
+			};
+			return Unsigned(text, years);
+		}
+
+		method : Percent(core : String) ~ String {
+			size := core->Size();
+			if(size < 2 | core->Get(size - 1) <> '%') {
+				return Nil;
+			};
+			said := Number(Part(core, 0, size - 1), false);
+			if(said <> Nil) {
+				said->Append(" percent");
+			};
+			return said;
+		}
+
+		# "5-year-old": the number read, the words after it kept
+		method : Compound(core : String) ~ String {
+			dash := core->Find('-');
+			if(dash < 1) {
+				return Nil;
+			};
+			size := core->Size();
+			for(i := dash; i < size; i += 1;) {
+				c := core->Get(i);
+				if(c = '-') {
+					if(i + 1 >= size) {
+						return Nil;
+					};
+					if(<>IsLower(core->Get(i + 1))) {
+						return Nil;
+					};
+				}
+				else if(<>IsLower(c)) {
+					return Nil;
+				};
+			};
+			head := Part(core, 0, dash);
+			said := Ordinal(head);
+			if(said = Nil) {
+				said := Unsigned(head, false);
+			};
+			if(said <> Nil) {
+				said->Append(Part(core, dash, size));
+			};
+			return said;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# ordinals and decades
+		# ------------------------------------------------------------------------------------
+		method : private : OrdinalWords(value : Int) ~ String {
+			said := Cardinal(value);
+			# the last word becomes the ordinal one
+			from_end := said->Size() - 1;
+			while(from_end >= 0) {
+				c := said->Get(from_end);
+				if(c = ' ' | c = '-') {
+					break;
+				};
+				from_end -= 1;
+			};
+			head := Part(said, 0, from_end + 1);
+			last := Part(said, from_end + 1, said->Size());
+
+			plain := ["one", "two", "three", "five", "eight", "nine", "twelve"];
+			ordinal := ["first", "second", "third", "fifth", "eighth", "ninth", "twelfth"];
+			each(i : plain) {
+				if(last->Equals(plain[i])) {
+					head->Append(ordinal[i]);
+					return head;
+				};
+			};
+			if(last->Get(last->Size() - 1) = 'y') {
+				head->Append(Part(last, 0, last->Size() - 1));
+				head->Append("ieth");
+				return head;
+			};
+			head->Append(last);
+			head->Append("th");
+			return head;
+		}
+
+		method : Ordinal(core : String) ~ String {
+			size := core->Size();
+			if(size < 3) {
+				return Nil;
+			};
+			ending := Part(core, size - 2, size);
+			digits := Grouped(Part(core, 0, size - 2));
+			if(digits = Nil | digits->Size() > 15 | digits->Get(0) = '0') {
+				return Nil;
+			};
+			value := Value(digits);
+			if(<>ending->Equals(Ending(value))) {
+				return Nil;
+			};
+			return OrdinalWords(value);
+		}
+
+		function : private : Ending(value : Int) ~ String {
+			if(value % 100 >= 11 & value % 100 <= 13) {
+				return "th";
+			};
+			select(value % 10) {
+				label 1 {
+					return "st";
+				}
+				label 2 {
+					return "nd";
+				}
+				label 3 {
+					return "rd";
+				}
+			};
+			return "th";
+		}
+
+		# "1990s", "90s"
+		method : Decade(core : String) ~ String {
+			size := core->Size();
+			if((size <> 3 & size <> 5) | core->Get(size - 1) <> 's') {
+				return Nil;
+			};
+			digits := Part(core, 0, size - 1);
+			if(<>AllDigits(digits) | digits->Get(digits->Size() - 1) <> '0') {
+				return Nil;
+			};
+			value := Value(digits);
+			said : String;
+			if(size = 3) {
+				if(value < 20) {
+					return Nil;
+				};
+				said := Small(value);
+			}
+			else {
+				if(value < 1100 | value >= 2100) {
+					return Nil;
+				};
+				if(value = 2000) {
+					said := String->New("two thousand");
+				}
+				else {
+					said := Year(value);
+				};
+			};
+			# twenty: twenties; hundred: hundreds; ten: tens
+			length := said->Size();
+			if(said->Get(length - 1) = 'y') {
+				said := Part(said, 0, length - 1);
+				said->Append("ies");
+			}
+			else {
+				said->Append('s');
+			};
+			return said;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# money
+		# ------------------------------------------------------------------------------------
+		method : Money(i : Int, lead : String, core : String, trail : String, out : String) ~ Int {
+			size := core->Size();
+			sign := 0;
+			if(size > 1 & (core->Get(0) = '-' | core->Get(0)->As(Int) = 0x2212)) {
+				sign := 1;
+			};
+			if(size < sign + 2) {
+				return 0;
+			};
+
+			one : String;
+			many : String;
+			cent : String;
+			cents : String;
+			symbol := core->Get(sign)->As(Int);
+			if(symbol = '$') {
+				one := "dollar";
+				many := "dollars";
+				cent := "cent";
+				cents := "cents";
+			}
+			else if(symbol = 0xA3) {
+				one := "pound";
+				many := "pounds";
+				cent := "penny";
+				cents := "pence";
+			}
+			else if(symbol = 0x20AC) {
+				one := "euro";
+				many := "euros";
+				cent := "cent";
+				cents := "cents";
+			}
+			else {
+				# 0xA5 too: the sign is the yen's and the yuan's
+				return 0;
+			};
+
+			# "USD $50": the code has said the currency already
+			if(i > 0 & SameParagraph(i)) {
+				before := Stripped(@words->Get(i - 1));
+				if(IsCode(before) & @words->Get(i - 1)->EndsWith(before)) {
+					return 0;
+				};
+			};
+
+			amount := Part(core, sign + 1, size);
+			scale : String;
+			used := 1;
+			# "$10k", "$2.5M", "$3bn"
+			length := amount->Size();
+			if(length > 2 & amount->EndsWith("bn")) {
+				scale := "billion";
+				amount := Part(amount, 0, length - 2);
+			}
+			else if(length > 1) {
+				last := amount->Get(length - 1);
+				if(last = 'k' | last = 'K') {
+					scale := "thousand";
+				}
+				else if(last = 'M') {
+					scale := "million";
+				}
+				else if(last = 'B') {
+					scale := "billion";
+				};
+				if(scale <> Nil) {
+					amount := Part(amount, 0, length - 1);
+				};
+			};
+			if(EitherWay(amount)) {
+				return 0;
+			};
+
+			# "$5 million": the scale is said before the currency, so one that cannot be said
+			# there leaves the amount as written
+			after := trail;
+			ahead := ScaleAhead(i);
+			if(ahead = 2 | (ahead = 1 & scale <> Nil)) {
+				return 0;
+			};
+			if(ahead = 1) {
+				next := @words->Get(i + 1);
+				scale := Stripped(next);
+				after := Part(next, scale->Size(), next->Size());
+				used := 2;
+			};
+
+			# "a $5 bill", "a $5 million contract": the amount says what kind, so it keeps the singular
+			counted := many;
+			if(sign = 0 & lead->Size() = 0 & after->Size() = 0 & Priced(i, i + used)) {
+				counted := one;
+			};
+
+			point := amount->Find('.');
+			whole := point < 0 ? amount : Part(amount, 0, point);
+			# "$.99"
+			if(point = 0) {
+				whole := "0";
+			};
+			fraction : String;
+			if(point >= 0) {
+				fraction := Part(amount, point + 1, amount->Size());
+				if(<>AllDigits(fraction)) {
+					return 0;
+				};
+			};
+			digits := Grouped(whole);
+			if(digits = Nil | digits->Size() > 15) {
+				return 0;
+			};
+			if(digits->Size() > 1 & digits->Get(0) = '0') {
+				return 0;
+			};
+			value := Value(digits);
+			hundredths := 0;
+			if(scale = Nil & fraction <> Nil & fraction->Size() = 2 & cent <> Nil) {
+				hundredths := Value(fraction);
+			};
+
+			# "$5 million dollars": the currency is written after the amount as well
+			written : String;
+			rest : String;
+			j := i + used;
+			if(IsOpenEnd(after) & j < @words->Size() & SameParagraph(j)) {
+				names := [one, many];
+				if(hundredths > 0) {
+					names := [one, many, cent, cents];
+				};
+				next := @words->Get(j);
+				head := Stripped(next);
+				tail := next->Size() - head->Size();
+				if(after->Size() = 0 & SameLine(j) & next->StartsWith(head) & IsAllClosing(Part(next, head->Size(), next->Size())) &
+						IsOneOf(head->ToLower(), names)) {
+					# "$5 Dollar General": a capitalized word that starts a name is not the currency
+					if(tail = 0 & head->Size() > 0 & IsUpper(head->Get(0)) & j + 1 < @words->Size() &
+							SameLine(j + 1) & IsUpper(@words->Get(j + 1)->Get(0))) {
+						return 0;
+					};
+					written := head;
+					rest := Part(next, head->Size(), next->Size());
+				}
+				# another currency's word or code, this one's out of its place, "US dollars"
+				else if(IsCurrency(head) | Restated(j)) {
+					return 0;
+				};
+			};
+
+			# the currency's words after the number: ours, or else the one written
+			first := value = 1 ? one : counted;
+			space := " ";
+			if(written <> Nil) {
+				first := written;
+				counted := written;
+				space := @gaps->Get(j);
+			};
+
+			said := String->New();
+			if(scale <> Nil) {
+				number := Unsigned(amount, false);
+				if(number = Nil) {
+					return 0;
+				};
+				said->Append(number);
+				said->Append(used = 2 ? @gaps->Get(i + 1) : " ");
+				said->Append(scale);
+				said->Append(space);
+				said->Append(counted);
+			}
+			else if(fraction = Nil) {
+				said->Append(Cardinal(value));
+				said->Append(space);
+				said->Append(first);
+			}
+			else if(fraction->Size() = 2 & cent <> Nil) {
+				if(value > 0 | hundredths = 0) {
+					said->Append(Cardinal(value));
+					# with cents to follow, a written word is already said
+					said->Append(hundredths = 0 ? space : " ");
+					said->Append(hundredths = 0 ? first : (value = 1 ? one : many));
+					if(hundredths > 0) {
+						said->Append(" and ");
+					};
+				};
+				if(hundredths > 0) {
+					said->Append(Cardinal(hundredths));
+					said->Append(' ');
+					said->Append(hundredths = 1 ? cent : cents);
+				};
+			}
+			else {
+				number := Unsigned(amount, false);
+				if(number = Nil) {
+					return 0;
+				};
+				said->Append(number);
+				said->Append(space);
+				said->Append(written <> Nil ? written : many);
+			};
+			if(written <> Nil) {
+				used += 1;
+				after := rest;
+			};
+
+			out->Append(lead);
+			if(sign = 1) {
+				out->Append("minus ");
+			};
+			out->Append(said);
+			out->Append(after);
+			return used;
+		}
+
+		# whether a currency's word comes after all, as in "US dollars", "Hong Kong dollars",
+		# "more dollars" or "million-dollar": no more than three such words on from the chunk at
+		# i, with nothing between that ends a phrase
+		method : private : Restated(i : Int) ~ Bool {
+			qualifiers := ["hundred", "grand", "mil", "mn", "bn", "more", "extra", "additional", "new",
+				"odd", "or", "so"];
+			for(k := i; k < i + 4 & k < @words->Size(); k += 1;) {
+				if(<>SameParagraph(k)) {
+					return false;
+				};
+				word := @words->Get(k);
+				head := Stripped(word);
+
+				# any part of "US-dollar", "dollar-denominated", "dollars/day" or "USD+VAT"
+				start := 0;
+				for(n := 0; n <= head->Size(); n += 1;) {
+					split := n = head->Size();
+					if(<>split) {
+						c := head->Get(n);
+						split := <>(IsUpper(c) | IsLower(c));
+					};
+					if(split) {
+						if(IsCurrency(Part(head, start, n))) {
+							return true;
+						};
+						start := n + 1;
+					};
+				};
+
+				# only a qualifier may stand between: "US", "U.S.", "Hong Kong", "more"
+				size := word->Size();
+				end := size;
+				while(end > 0 & IsClosing(word->Get(end - 1))) {
+					end -= 1;
+				};
+				dotted := end = size - 1 & word->Get(end) = '.' & head->Find('.') >= 0;
+				if(end < size & <>dotted) {
+					return false;
+				};
+				if(head->Size() = 0) {
+					return false;
+				};
+				if(<>(IsUpper(head->Get(0)) | IsOneOf(head, qualifiers))) {
+					return false;
+				};
+			};
+			return false;
+		}
+
+		function : private : IsOneOf(word : String, names : String[]) ~ Bool {
+			each(i : names) {
+				if(word->Equals(names[i])) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# whether "a" or "an" stands before the amount at i and what it is the price of at
+		# next: a closed list of nouns, because any other word may be a verb or the start
+		# of something else
+		method : private : Priced(i : Int, next : Int) ~ Bool {
+			if(i < 1 | next >= @words->Size()) {
+				return false;
+			};
+			if(<>SameLine(i) | <>SameLine(next)) {
+				return false;
+			};
+
+			article := Bare(i - 1);
+			if(<>@words->Get(i - 1)->EndsWith(article)) {
+				return false;
+			};
+			# a capital "A" inside a sentence is a letter: "plan A"
+			if(<>(article->Equals("a") | article->Equals("an") | article->Equals("An") |
+					(article->Equals("A") & <>InSentence(i - 1)))) {
+				return false;
+			};
+
+			noun := Bare(next);
+			if(<>@words->Get(next)->StartsWith(noun)) {
+				return false;
+			};
+			nouns := ["bet", "bill", "bond", "bonus", "budget", "charge", "check", "contract", "coupon",
+				"credit", "deal", "deductible", "deposit", "discount", "donation", "fee", "fine", "fund",
+				"grant", "increase", "investment", "lawsuit", "loan", "note", "payment", "penalty", "price",
+				"prize", "project", "purchase", "refund", "reward", "settlement", "surcharge", "tax",
+				"ticket", "tip", "voucher", "wager"];
+			each(j : nouns) {
+				if(noun->Equals(nouns[j])) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# "$5 to $10 pesos", "$5, $10 or $20 USD": the currency written after the last amount
+		# is said of those before it too, so reading one without it would name the wrong one.
+		# How many chunks from i such a range covers, to be left as written, or 0: the amounts
+		# are joined by words such as "to", "up to", "and" or "or", or by a dash, a list's
+		# commas before them
+		method : private : Ranged(i : Int) ~ Int {
+			if(i < @unranged) {
+				return 0;
+			};
+			parts := Amount(i);
+			# the first has a currency's symbol and no scale of its own
+			if(parts = Nil | <>parts[0] | parts[1] | ScaleAhead(i) <> 0) {
+				return 0;
+			};
+
+			size := @words->Size();
+			k := i;
+			while(true) {
+				@unranged := k + 1;
+				# a period, a semicolon or a bracket after an amount ends what it is part of
+				word := @words->Get(k);
+				last := word->Get(word->Size() - 1);
+				comma := last = ',';
+				if(<>comma & IsClosing(last)) {
+					return 0;
+				};
+				linked := parts[3];
+				n := k + 1;
+				joined := false;
+				while(n < size & n < k + 6 & SameParagraph(n) & IsJoining(@words->Get(n))) {
+					joined := joined | IsJoiner(@words->Get(n));
+					n += 1;
+				};
+				if(n >= size | <>SameParagraph(n)) {
+					return 0;
+				};
+				parts := Amount(n);
+				if(parts = Nil) {
+					return 0;
+				};
+				joined := joined | linked | parts[2];
+				# after a comma alone, only another sum of money belongs to the list
+				if(<>(joined | (comma & parts[0]))) {
+					return 0;
+				};
+				# the last amount is joined by more than a comma: "$5, $10 or $20 USD" is a
+				# range, "$5, $10 USD was lost" is not
+				if(parts[0] & Foreign(n)) {
+					if(<>joined) {
+						return 0;
+					};
+					return n + 1 - i;
+				};
+				k := n;
+			};
+			return 0;
+		}
+
+		# whether the chunk at i begins with a minus sign before a number: "-10", "-$.5", but
+		# not "(-10)"
+		method : private : Signed(i : Int) ~ Bool {
+			word := @words->Get(i);
+			size := word->Size();
+			start := 0;
+			while(start < size & IsMarkdown(word->Get(start))) {
+				start += 1;
+			};
+			if(start + 1 >= size) {
+				return false;
+			};
+			c := word->Get(start)->As(Int);
+			if(c <> '-' & c <> 0x2212) {
+				return false;
+			};
+			next := word->Get(start + 1);
+			return IsDigit(next) | next = '.' | IsSymbol(next);
+		}
+
+		# the currency's symbol in the amount at i, 0 when it has none
+		method : private : Symbol(i : Int) ~ Int {
+			word := @words->Get(i);
+			each(j : word) {
+				if(IsSymbol(word->Get(j))) {
+					return word->Get(j)->As(Int);
+				};
+			};
+			return 0;
+		}
+
+		# what the chunk at i is, if it is an amount or a number: whether it has a currency's
+		# symbol, whether a scale is written onto it ("$10m", "10M+", "$10-million"), whether a
+		# dash stands before it and whether one stands after it. Nil for any other chunk
+		method : private : Amount(i : Int) ~ Bool[] {
+			word := @words->Get(i);
+			size := word->Size();
+			start := 0;
+			while(start < size & IsOpening(word->Get(start))) {
+				start += 1;
+			};
+			stop := size;
+			while(stop > start & IsClosing(word->Get(stop - 1))) {
+				stop -= 1;
+			};
+
+			parts := Bool->New[4];
+			while(start < stop & IsDash(word->Get(start))) {
+				parts[2] := true;
+				start += 1;
+			};
+			# "US$5", "C$5"
+			letters := start;
+			while(letters < stop & IsUpper(word->Get(letters))) {
+				letters += 1;
+			};
+			if(letters > start & letters < stop) {
+				if(word->Get(letters) = '$') {
+					start := letters;
+				};
+			};
+			if(start < stop) {
+				if(IsSymbol(word->Get(start))) {
+					parts[0] := true;
+					start += 1;
+				};
+			};
+			if(<>parts[0] & i > 0) {
+				parts[0] := LoneSymbol(i - 1) & SameParagraph(i);
+			};
+			digits := start;
+			while(start < stop & (IsDigit(word->Get(start)) | word->Get(start) = ',' | word->Get(start) = '.')) {
+				start += 1;
+			};
+			if(start = digits) {
+				return Nil;
+			};
+			if(start < stop) {
+				first := word->Get(start);
+				compound := IsDash(first) | first = '+' | first = '/';
+				opened := start;
+				for(at := start; at <= stop; at += 1;) {
+					split := at = stop;
+					if(<>split) {
+						c := word->Get(at);
+						split := <>(IsUpper(c) | IsLower(c));
+					};
+					if(split) {
+						segment := Part(word, opened, at)->ToLower();
+						if(IsScaleWord(segment) | IsScaleShort(segment)) {
+							parts[1] := true;
+						};
+						opened := at + 1;
+					};
+				};
+				# "10km", "10th"
+				if(<>(compound | parts[1])) {
+					return Nil;
+				};
+				parts[3] := IsDash(word->Get(stop - 1));
+			};
+			return parts;
+		}
+
+		# what stands after the amount at i by way of a scale: 0 nothing, 1 the next chunk, a
+		# scale word that can be said before the currency, 2 one that cannot. It is looked for
+		# over a line break too, and in brackets and quotes, as the amount is then left
+		method : private : ScaleAhead(i : Int) ~ Int {
+			word := @words->Get(i);
+			size := word->Size();
+			stop := size;
+			while(stop > 0 & (IsClosing(word->Get(stop - 1)) | IsMarkdown(word->Get(stop - 1)))) {
+				stop -= 1;
+			};
+			after := Part(word, stop, size);
+			count := @words->Size();
+			k := i + 1;
+			# punctuation that ends a clause ends what the amount is part of
+			if(<>IsOpenEnd(after) | k >= count | <>SameParagraph(k)) {
+				return 0;
+			};
+
+			next := @words->Get(k);
+			head := Stripped(next);
+			lower := head->ToLower();
+			# "and a half million", "or so million", "more million"
+			starters := ["and", "or", "odd", "plus", "more", "extra", "additional", "another"];
+			if(IsOneOf(lower, starters)) {
+				qualifiers := ["and", "or", "a", "an", "so", "one", "three", "half", "quarter", "quarters",
+					"odd", "plus", "more", "extra", "additional", "another"];
+				for(n := k; n < count & n < k + 5 & SameParagraph(n); n += 1;) {
+					part := Stripped(@words->Get(n))->ToLower();
+					if(HasScale(part)) {
+						return 2;
+					};
+					if(<>IsOneOf(part, qualifiers) | part->Size() <> @words->Get(n)->Size()) {
+						return 0;
+					};
+				};
+				return 0;
+			};
+			if(<>HasScale(lower)) {
+				return 0;
+			};
+
+			spoken := after->Size() = 0 & SameLine(k) & next->StartsWith(head) & IsAllClosing(Part(next, head->Size(), next->Size())) &
+				(lower->Equals("thousand") | lower->Equals("million") | lower->Equals("billion") | lower->Equals("trillion"));
+			# "thousand million" is two
+			if(spoken & head->Size() = next->Size() & k + 1 < count & SameParagraph(k + 1)) {
+				spoken := <>HasScale(Stripped(@words->Get(k + 1))->ToLower());
+			};
+			return spoken ? 1 : 2;
+		}
+
+		# whether a word in small letters is a scale or starts with one: "millions",
+		# "billion-plus", "million/year", "mln". Whatever is stuck to it, "million" before a
+		# dash of any kind, is still a scale, so what it follows cannot be read on its own
+		function : private : HasScale(word : String) ~ Bool {
+			size := word->Size();
+			# "-million", "/m"
+			start := 0;
+			while(start < size & <>IsLower(word->Get(start)) & <>IsDigit(word->Get(start))) {
+				start += 1;
+			};
+			stop := start;
+			while(stop < size & IsLower(word->Get(stop))) {
+				stop += 1;
+			};
+			if(stop = start) {
+				return false;
+			};
+			letters := Part(word, start, stop);
+			if(IsScaleWord(letters)) {
+				return true;
+			};
+			if(<>IsScaleShort(letters)) {
+				return false;
+			};
+
+			# "t-shirt", "m&a", "b2b" and "bio-based" only begin like one; "mln-plus" is one
+			if(stop = size | (letters->Size() > 1 & <>letters->Equals("bio") & <>letters->Equals("bi"))) {
+				return true;
+			};
+			c := word->Get(stop);
+			if(IsDigit(c)) {
+				return false;
+			};
+			cp := c->As(Int);
+			joins := cp = '-' | cp = 0x2010 | cp = 0x2011 | cp = '&' | cp = '\'' | cp = 0x2019 | cp = '.';
+			if(joins & stop + 1 < size & IsLower(word->Get(stop + 1))) {
+				# "m-plus", "k-a-year", "m-odd"
+				rest := Part(word, stop + 1, size);
+				return rest->StartsWith("plus") | rest->StartsWith("odd") | rest->StartsWith("a-");
+			};
+			return true;
+		}
+
+		# a scale written out
+		function : private : IsScaleWord(word : String) ~ Bool {
+			scales := ["hundred", "hundreds", "thousand", "thousands", "grand", "grands", "lakh", "lakhs",
+				"crore", "crores", "milliard", "milliards", "mille"];
+			return IsOneOf(word, scales) | word->EndsWith("illion") | word->EndsWith("illions");
+		}
+
+		# a scale cut short: the known ones, and whatever else is two to four of their letters
+		# and begins as one does, "mln", "trn", "mlrd"
+		function : private : IsScaleShort(word : String) ~ Bool {
+			known := ["k", "m", "b", "t", "g", "gs", "mi", "mio", "mil", "mils", "mill", "bi", "bil", "bils", "bio",
+				"tril", "trill", "lac", "lacs", "thou", "thsd", "tsd"];
+			if(IsOneOf(word, known)) {
+				return true;
+			};
+			size := word->Size();
+			if(size < 2 | size > 4) {
+				return false;
+			};
+			first := word->Get(0);
+			if(<>(first = 'k' | first = 'm' | first = 'b' | first = 't' | word->StartsWith("cr"))) {
+				return false;
+			};
+			letters := "kmbtnrldc";
+			each(i : size) {
+				if(<>letters->Has(word->Get(i))) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		function : private : IsCode(word : String) ~ Bool {
+			codes := ["usd", "gbp", "eur", "jpy", "cny", "cad", "aud", "nzd", "hkd", "chf", "mxn", "inr"];
+			# these are words too in small letters
+			capitals := ["SGD", "BRL", "SEK", "NOK", "DKK", "ZAR", "KRW", "RUB", "TRY", "PLN", "THB", "ILS",
+				"AED", "SAR", "ARS", "CLP", "COP", "PHP", "IDR", "MYR", "TWD", "VND", "CZK", "HUF", "RON",
+				"BGN", "ISK", "UAH", "KZT", "NGN", "KES", "GHS", "EGP", "PKR", "BDT", "LKR", "QAR", "KWD",
+				"BHD", "OMR", "JOD", "UYU", "BOB", "PYG", "CRC", "GTQ", "DOP", "VES", "MAD", "DZD", "TND",
+				"XOF", "XAF"];
+			return IsOneOf(word->ToLower(), codes) | IsOneOf(word, capitals);
+		}
+
+		# a currency's word or code, whatever the currency
+		function : private : IsCurrency(word : String) ~ Bool {
+			words := ["dollar", "dollars", "pound", "pounds", "euro", "euros", "cent", "cents", "penny", "pence",
+				"yen", "yuan", "renminbi", "peso", "pesos", "franc", "francs", "rupee", "rupees", "rouble",
+				"roubles", "ruble", "rubles", "krona", "kronor", "krone", "kroner", "reais", "rand", "shekel",
+				"shekels", "dirham", "dirhams", "ringgit", "baht", "lira", "zloty"];
+			return IsOneOf(word->ToLower(), words) | IsCode(word);
+		}
+
+		# whether the range's last amount, at i, is followed by a currency that its symbol does
+		# not say: "$10 pesos", "$10 Mexican pesos", "$10 USD"
+		method : private : Foreign(i : Int) ~ Bool {
+			j := i + 1;
+			if(j >= @words->Size() | <>SameParagraph(j)) {
+				return false;
+			};
+			word := @words->Get(i);
+			if(<>IsOpenEnd(Part(word, Stripped(word)->Size(), word->Size())) & word->EndsWith(",")) {
+				return false;
+			};
+			last := word->Get(word->Size() - 1);
+			if(last = '.' | last = ',' | last = ';' | last = ':' | last = '!' | last = '?') {
+				return false;
+			};
+
+			own : String[];
+			if(word->Has('$')) {
+				own := ["dollar", "dollars"];
+			}
+			else if(word->Has(0xA3->As(Char))) {
+				own := ["pound", "pounds"];
+			}
+			else if(word->Has(0x20AC->As(Char))) {
+				own := ["euro", "euros"];
+			}
+			else {
+				own := String->New[0];
+			};
+			head := Stripped(@words->Get(j));
+			if(IsOneOf(head->ToLower(), own)) {
+				return false;
+			};
+			return IsCurrency(head) | Restated(j);
+		}
+
+		# "to", "and", "or", "through", "versus" or a dash, standing on its own
+		function : private : IsJoiner(word : String) ~ Bool {
+			lower := word->ToLower();
+			joiners := ["to", "and", "&", "or", "/", "and/or", "through", "thru", "vs", "vs.", "versus"];
+			if(IsOneOf(lower, joiners)) {
+				return true;
+			};
+			each(i : word->Size()) {
+				if(<>IsDash(word->Get(i))) {
+					return false;
+				};
+			};
+			return word->Size() > 0;
+		}
+
+		# a joiner, or a word that may stand beside one: "up to", "to as much as"
+		function : private : IsJoining(word : String) ~ Bool {
+			if(IsJoiner(word)) {
+				return true;
+			};
+			beside := ["up", "as", "much", "about", "around", "nearly", "roughly", "almost", "over", "even",
+				"possibly", "perhaps", "maybe", "approximately", "approx."];
+			return IsOneOf(word->ToLower(), beside);
+		}
+
+		# every character Unicode calls a dash, the minus signs and the soft hyphen
+		function : private : IsDash(c : Char) ~ Bool {
+			cp := c->As(Int);
+			if(cp = '-' | (cp >= 0x2010 & cp <= 0x2015)) {
+				return true;
+			};
+			others := [0x00AD, 0x058A, 0x05BE, 0x1400, 0x1806, 0x2043, 0x2053, 0x207B, 0x208B, 0x2212,
+				0x2E17, 0x2E1A, 0x2E3A, 0x2E3B, 0x2E40, 0x2E5D, 0x301C, 0x3030, 0x30A0, 0xFE31, 0xFE32,
+				0xFE58, 0xFE63, 0xFF0D];
+			each(i : others) {
+				if(cp = others[i]) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		function : private : IsSymbol(c : Char) ~ Bool {
+			cp := c->As(Int);
+			return cp = '$' | cp = 0xA3 | cp = 0x20AC | cp = 0xA5;
+		}
+
+		# "$", "US$" or "£" with a space before its number
+		method : private : LoneSymbol(i : Int) ~ Bool {
+			word := @words->Get(i);
+			size := word->Size();
+			if(<>IsSymbol(word->Get(size - 1))) {
+				return false;
+			};
+			each(j : size) {
+				if(IsDigit(word->Get(j))) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		function : private : IsMarkdown(c : Char) ~ Bool {
+			return c = '*' | c = '_' | c = '~' | c = '`';
+		}
+
+		# a word without the punctuation and the markdown around it
+		function : private : Stripped(word : String) ~ String {
+			size := word->Size();
+			start := 0;
+			while(start < size & (IsOpening(word->Get(start)) | IsMarkdown(word->Get(start)))) {
+				start += 1;
+			};
+			stop := size;
+			while(stop > start & (IsClosing(word->Get(stop - 1)) | IsMarkdown(word->Get(stop - 1)))) {
+				stop -= 1;
+			};
+			return Part(word, start, stop);
+		}
+
+		# nothing in what closes a chunk that ends a clause: brackets and quotes only
+		function : private : IsOpenEnd(after : String) ~ Bool {
+			each(i : after->Size()) {
+				c := after->Get(i)->As(Int);
+				if(c = '.' | c = ',' | c = ';' | c = ':' | c = '!' | c = '?' | c = 0x2026) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		function : private : IsAllClosing(after : String) ~ Bool {
+			each(i : after->Size()) {
+				if(<>IsClosing(after->Get(i))) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# units
+		# ------------------------------------------------------------------------------------
+		# the words of a unit's abbreviation: singular, or plural, or Nil
+		method : private : Unit(symbol : String, single : Bool) ~ String {
+			Load();
+			each(i : @symbols) {
+				if(symbol->Equals(@symbols[i])) {
+					return String->New(single ? @singular[i] : @plural[i]);
+				};
+			};
+			return Nil;
+		}
+
+		# "5km", "5 km"
+		method : Measure(i : Int, lead : String, core : String, trail : String, out : String) ~ Int {
+			size := core->Size();
+			# the number is the digits, commas and points at the start, a sign before them
+			stop := 0;
+			if(size > 0 & (core->Get(0) = '-' | core->Get(0) = '+' | core->Get(0)->As(Int) = 0x2212)) {
+				stop := 1;
+			};
+			while(stop < size & (IsDigit(core->Get(stop)) | core->Get(stop) = ',' | core->Get(stop) = '.')) {
+				stop += 1;
+			};
+			if(stop = 0) {
+				return 0;
+			};
+			number := Part(core, 0, stop);
+			said := Number(number, false);
+			if(said = Nil) {
+				return 0;
+			};
+			single := number->Equals("1") | number->Equals("-1");
+
+			used := 1;
+			after := trail;
+			unit : String;
+			if(stop < size) {
+				unit := Unit(Part(core, stop, size), single);
+			}
+			else if(trail->Size() = 0 & i + 1 < @words->Size() & SameLine(i + 1)) {
+				next := @words->Get(i + 1);
+				end := next->Size();
+				while(end > 0 & IsClosing(next->Get(end - 1))) {
+					end -= 1;
+				};
+				unit := Unit(Part(next, 0, end), single);
+				after := Part(next, end, next->Size());
+				used := 2;
+			};
+			if(unit = Nil) {
+				return 0;
+			};
+
+			out->Append(lead);
+			out->Append(said);
+			out->Append(used = 2 ? @gaps->Get(i + 1) : " ");
+			out->Append(unit);
+			out->Append(after);
+			return used;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# times
+		# ------------------------------------------------------------------------------------
+		# "a.m." or "p.m." for any way of writing am and pm, or Nil
+		function : private : Meridiem(word : String) ~ String {
+			if(word->Equals("am") | word->Equals("AM") | word->Equals("a.m") | word->Equals("A.M")) {
+				return "a.m.";
+			};
+			if(word->Equals("pm") | word->Equals("PM") | word->Equals("p.m") | word->Equals("P.M")) {
+				return "p.m.";
+			};
+			return Nil;
+		}
+
+		method : Time(i : Int, lead : String, core : String, trail : String, out : String) ~ Int {
+			size := core->Size();
+			stop := 0;
+			while(stop < size & stop < 2 & IsDigit(core->Get(stop))) {
+				stop += 1;
+			};
+			if(stop = 0) {
+				return 0;
+			};
+			hour := Value(Part(core, 0, stop));
+
+			minutes := -1;
+			if(stop + 2 < size & core->Get(stop) = ':' & IsDigit(core->Get(stop + 1)) & IsDigit(core->Get(stop + 2))) {
+				minutes := Value(Part(core, stop + 1, stop + 3));
+				stop += 3;
+				if(minutes > 59) {
+					return 0;
+				};
+			};
+			if(hour > 23) {
+				return 0;
+			};
+
+			# am or pm, attached or the next word
+			half : String;
+			used := 1;
+			after := trail;
+			if(stop < size) {
+				half := Meridiem(Part(core, stop, size));
+				if(half = Nil) {
+					return 0;
+				};
+				# the period of "a.m." was taken for the sentence's
+				if(core->Get(size - 2) = '.' & after->Size() > 0 & after->Get(0) = '.') {
+					after := Part(after, 1, after->Size());
+					if(after->Size() = 0 & EndsSentence(i + 1)) {
+						after := ".";
+					};
+				};
+			}
+			else if(trail->Size() = 0 & i + 1 < @words->Size() & SameLine(i + 1)) {
+				next := @words->Get(i + 1);
+				end := next->Size();
+				while(end > 0 & IsClosing(next->Get(end - 1))) {
+					end -= 1;
+				};
+				half := Meridiem(Part(next, 0, end));
+				# "which of the 5 am I": the verb
+				if((next->Equals("am") | next->Equals("AM")) & i + 2 < @words->Size()) {
+					if(SameLine(i + 2) & Stripped(@words->Get(i + 2))->Equals("I")) {
+						half := Nil;
+					};
+				};
+				if(half <> Nil) {
+					used := 2;
+					after := Part(next, end, next->Size());
+					if(next->Get(end - 1) <> 'm' & next->Get(end - 1) <> 'M' & after->Size() > 0 & after->Get(0) = '.') {
+						after := Part(after, 1, after->Size());
+						if(after->Size() = 0 & EndsSentence(i + 2)) {
+							after := ".";
+						};
+					};
+				};
+			};
+
+			# a bare number is not a time, and "0am" or "17pm" is not one either
+			if(minutes < 0 & half = Nil) {
+				return 0;
+			};
+			if(half <> Nil & (hour < 1 | hour > 12)) {
+				return 0;
+			};
+			# on its own H:MM may be a score or a ratio, whatever stands before it
+			if(half = Nil & <>LeadingZero(core) & <>Zoned(i, trail)) {
+				return 0;
+			};
+
+			said := Small(hour);
+			if(minutes = 0) {
+				if(half = Nil) {
+					said->Append(hour >= 1 & hour <= 12 ? " o'clock" : " hundred");
+				};
+			}
+			else if(minutes > 0) {
+				said->Append(minutes < 10 ? " oh " : " ");
+				said->Append(Small(minutes));
+			};
+			out->Append(lead);
+			out->Append(said);
+			if(half <> Nil) {
+				out->Append(used = 2 ? @gaps->Get(i + 1) : " ");
+				out->Append(half);
+				# "a.m." ends in the period that was taken off the word
+				if(after->Size() > 0 & after->Get(0) = '.') {
+					after := Part(after, 1, after->Size());
+				};
+			};
+			out->Append(after);
+			return used;
+		}
+
+		# whether no line break comes before the chunk at i
+		method : SameLine(i : Int) ~ Bool {
+			gap := @gaps->Get(i);
+			size := gap->Size();
+			for(j := 0; j < size; j += 1;) {
+				c := gap->Get(j)->As(Int);
+				if((c >= 0x0A & c <= 0x0D) | c = 0x85 | c = 0x2028 | c = 0x2029) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# whether at most one line break stands before the chunk at i: a blank line ends what
+		# an amount is part of
+		method : private : SameParagraph(i : Int) ~ Bool {
+			gap := @gaps->Get(i);
+			size := gap->Size();
+			breaks := 0;
+			for(j := 0; j < size; j += 1;) {
+				c := gap->Get(j)->As(Int);
+				if(c = 0x2029) {
+					return false;
+				};
+				if(c = 0x0A | c = 0x85 | c = 0x2028) {
+					breaks += 1;
+				}
+				else if(c = 0x0D) {
+					if(j + 1 >= size) {
+						breaks += 1;
+					}
+					else if(gap->Get(j + 1) <> '\n') {
+						breaks += 1;
+					};
+				};
+			};
+			return breaks < 2;
+		}
+
+		# "09:30": an hour of two digits, the first a zero
+		function : private : LeadingZero(word : String) ~ Bool {
+			return word->Size() > 2 & word->Get(0) = '0' & IsDigit(word->Get(1)) & word->Get(2) = ':';
+		}
+
+		# "14:05 UTC"
+		method : Zoned(i : Int, trail : String) ~ Bool {
+			if(trail->Size() > 0 | i + 1 >= @words->Size()) {
+				return false;
+			};
+			if(<>SameLine(i + 1)) {
+				return false;
+			};
+			zone := Split(i + 1)[0];
+			return zone->Equals("UTC") | zone->Equals("GMT");
+		}
+
+		# whether the chunk at i begins a sentence: it is past the end or capitalized
+		method : EndsSentence(i : Int) ~ Bool {
+			if(i >= @words->Size()) {
+				return true;
+			};
+			word := @words->Get(i);
+			return IsUpper(word->Get(0));
+		}
+
+		# ------------------------------------------------------------------------------------
+		# dates
+		# ------------------------------------------------------------------------------------
+		# the full name of a month written in full or short, or Nil; capitalized only
+		method : private : Month(word : String) ~ String {
+			# every month is at least three characters and begins with a capital
+			if(word->Size() < 3) {
+				return Nil;
+			};
+			if(<>IsUpper(word->Get(0))) {
+				return Nil;
+			};
+			Load();
+			each(i : @months) {
+				if(word->Equals(@months[i])) {
+					return @months[i];
+				};
+			};
+			each(i : @short) {
+				if(word->StartsWith(@short[i])) {
+					rest := word->Size() - @short[i]->Size();
+					if(rest = 0 | (rest = 1 & word->Get(word->Size() - 1) = '.')) {
+						return @months[@short_months[i]];
+					};
+				};
+			};
+			return Nil;
+		}
+
+		# a month's name that is an English word or a person's name too
+		function : private : AlsoAWord(word : String) ~ Bool {
+			names := ["March", "April", "May", "June", "August", "Jan", "Mar"];
+			each(i : names) {
+				if(word->Equals(names[i])) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		method : private : MonthName(month : Int) ~ String {
+			Load();
+			return @months[month - 1];
+		}
+
+		# how many days the month has; 29 for a February whose year is not given
+		function : private : Days(month : Int, year : Int) ~ Int {
+			days := [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+			if(month = 2 & year > 0) {
+				leap := (year % 4 = 0 & year % 100 <> 0) | year % 400 = 0;
+				return leap ? 29 : 28;
+			};
+			return days[month - 1];
+		}
+
+		# a day of a month, "5" or "5th", or -1
+		function : private : Day(word : String) ~ Int {
+			size := word->Size();
+			digits := 0;
+			while(digits < size & IsDigit(word->Get(digits))) {
+				digits += 1;
+			};
+			if(digits < 1 | digits > 2) {
+				return -1;
+			};
+			day := Value(Part(word, 0, digits));
+			if(day < 1 | day > 31) {
+				return -1;
+			};
+			if(digits < size) {
+				if(<>Part(word, digits, size)->Equals(Ending(day))) {
+					return -1;
+				};
+			};
+			return day;
+		}
+
+		# a year from 1000 to 2999 in four digits, or -1
+		function : private : FourDigits(word : String) ~ Int {
+			if(word->Size() <> 4 | <>AllDigits(word)) {
+				return -1;
+			};
+			year := Value(word);
+			return year >= 1000 & year < 3000 ? year : -1;
+		}
+
+		# the chunk at i with its closing punctuation apart: the word, then the rest
+		method : Split(i : Int) ~ String[] {
+			word := @words->Get(i);
+			end := word->Size();
+			while(end > 0 & IsClosing(word->Get(end - 1))) {
+				end -= 1;
+			};
+			return [Part(word, 0, end), Part(word, end, word->Size())];
+		}
+
+		method : Date(i : Int, lead : String, core : String, trail : String, out : String) ~ Int {
+			used := NumericDate(lead, core, trail, out);
+			if(used > 0) {
+				return used;
+			};
+			count := @words->Size();
+
+			# "January 5", "Jan. 5th, 2026", "January 2026"
+			# "Jan." keeps the period that is part of it
+			month := Month(core);
+			after_month := trail;
+			if(trail->Size() > 0 & trail->Get(0) = '.') {
+				dotted := String->New(core);
+				dotted->Append('.');
+				short := Month(dotted);
+				if(short <> Nil) {
+					month := short;
+					after_month := Part(trail, 1, trail->Size());
+				};
+			};
+			# a number on the next line is not the month's day
+			if(month <> Nil & after_month->Size() = 0 & i + 1 < count & SameLine(i + 1) & <>InGroups(i + 1)) {
+				next := Split(i + 1);
+				word := next[0];
+				day := Day(word);
+				if(day > 0) {
+					year := -1;
+					tail := next[1];
+					used := 2;
+					# "5, 2026" or "5 2026"
+					# a year on the next line belongs to the date only after a comma
+					if(i + 2 < count & (tail->Equals(",") | (tail->Size() = 0 & SameLine(i + 2)))) {
+						third := Split(i + 2);
+						year := FourDigits(third[0]);
+						if(year > 0) {
+							used := 3;
+							tail := third[1];
+						};
+					};
+					if(day > Days(MonthNumber(month), year)) {
+						return 0;
+					};
+					# "In October 12 people joined": a bare number that a word follows may be
+					# counting it
+					if(year < 0 & tail->Size() = 0 & i + 2 < count & IsDigit(word->Get(word->Size() - 1))) {
+						return 0;
+					};
+					# "May 5 people": without "Jan.", "5th", a year or "on", not surely a date
+					if(year < 0 & trail->Size() = 0 & IsDigit(word->Get(word->Size() - 1)) & AlsoAWord(core)) {
+						if(i = 0) {
+							return 0;
+						};
+						if(<>Bare(i - 1)->ToLower()->Equals("on")) {
+							return 0;
+						};
+					};
+					out->Append(lead);
+					out->Append(month);
+					out->Append(@gaps->Get(i + 1));
+					out->Append(OrdinalWords(day));
+					if(year > 0) {
+						out->Append(next[1]);
+						out->Append(@gaps->Get(i + 2));
+						out->Append(DateYear(year));
+					};
+					out->Append(tail);
+					return used;
+				};
+				year := FourDigits(word);
+				if(year > 0) {
+					out->Append(lead);
+					out->Append(month);
+					out->Append(@gaps->Get(i + 1));
+					out->Append(DateYear(year));
+					out->Append(next[1]);
+					return 2;
+				};
+				return 0;
+			};
+
+			# "5 January 2026", "5th of January"
+			day := Day(core);
+			if(day > 0 & trail->Size() = 0 & i + 1 < count & SameLine(i + 1)) {
+				at := i + 1;
+				next := Split(at);
+				word := next[0];
+				of := word->Equals("of") & next[1]->Size() = 0 & i + 2 < count;
+				if(of) {
+					if(<>SameLine(i + 2)) {
+						return 0;
+					};
+					# only "5th of January": "5 of May's flights" is a count
+					if(IsDigit(core->Get(core->Size() - 1))) {
+						return 0;
+					};
+					at += 1;
+					next := Split(at);
+					word := next[0];
+				};
+				month := Month(word);
+				if(next[1]->StartsWith(".")) {
+					dotted := String->New(word);
+					dotted->Append('.');
+					short := Month(dotted);
+					if(short <> Nil) {
+						month := short;
+						# the period may have ended the sentence as well
+						rest := Part(next[1], 1, next[1]->Size());
+						if(rest->Size() > 0 | <>EndsSentence(at + 1) | (at + 1 < count & FourDigits(Split(at + 1)[0]) > 0)) {
+							next[1] := rest;
+						};
+					};
+				};
+				if(month = Nil) {
+					return 0;
+				};
+				tail := next[1];
+				year := -1;
+				if(at + 1 < count & (tail->Equals(",") | (tail->Size() = 0 & SameLine(at + 1)))) {
+					third := Split(at + 1);
+					year := FourDigits(third[0]);
+					if(year > 0) {
+						tail := third[1];
+					};
+				};
+				# "I saw 5 March banners" is not a date: without a year or an ordinal ending, leave it
+				if(year < 0 & <>of & IsDigit(core->Get(core->Size() - 1))) {
+					return 0;
+				};
+				if(day > Days(MonthNumber(month), year)) {
+					return 0;
+				};
+				out->Append(lead);
+				out->Append(OrdinalWords(day));
+				out->Append(@gaps->Get(i + 1));
+				if(of) {
+					out->Append("of");
+					out->Append(@gaps->Get(i + 2));
+				};
+				out->Append(month);
+				used := at - i + 1;
+				if(year > 0) {
+					out->Append(next[1]);
+					out->Append(@gaps->Get(at + 1));
+					out->Append(DateYear(year));
+					used += 1;
+				};
+				out->Append(tail);
+				return used;
+			};
+			return 0;
+		}
+
+		method : private : MonthNumber(name : String) ~ Int {
+			for(m := 1; m <= 12; m += 1;) {
+				if(name->Equals(MonthName(m))) {
+					return m;
+				};
+			};
+			return 0;
+		}
+
+		# "2026-12-28" and "12/28/2026"
+		method : NumericDate(lead : String, core : String, trail : String, out : String) ~ Int {
+			size := core->Size();
+			separator := '-';
+			if(core->Find('/') >= 0) {
+				separator := '/';
+			};
+			first := core->Find(separator);
+			if(first < 1 | first + 1 >= size) {
+				return 0;
+			};
+			rest := Part(core, first + 1, size);
+			second := rest->Find(separator);
+			if(second < 1 | second + 1 >= rest->Size()) {
+				return 0;
+			};
+			a := Part(core, 0, first);
+			b := Part(rest, 0, second);
+			c := Part(rest, second + 1, rest->Size());
+			if(<>AllDigits(a) | <>AllDigits(b) | <>AllDigits(c) | b->Size() > 2) {
+				return 0;
+			};
+
+			month := 0;
+			day := 0;
+			year := 0;
+			if(separator = '-') {
+				if(a->Size() <> 4 | b->Size() <> 2 | c->Size() <> 2) {
+					return 0;
+				};
+				year := Value(a);
+				month := Value(b);
+				day := Value(c);
+			}
+			else {
+				if(a->Size() > 2 | c->Size() <> 4) {
+					return 0;
+				};
+				year := Value(c);
+				x := Value(a);
+				y := Value(b);
+				# the other order only when the preferred one cannot be
+				day_first := @day_first;
+				if(day_first & y > 12) {
+					day_first := false;
+				}
+				else if(<>day_first & x > 12) {
+					day_first := true;
+				};
+				month := day_first ? y : x;
+				day := day_first ? x : y;
+			};
+			if(year < 1000 | year > 2999 | month < 1 | month > 12) {
+				return 0;
+			};
+			if(day < 1 | day > Days(month, year)) {
+				return 0;
+			};
+
+			out->Append(lead);
+			out->Append(MonthName(month));
+			out->Append(' ');
+			out->Append(OrdinalWords(day));
+			out->Append(", ");
+			out->Append(DateYear(year));
+			out->Append(trail);
+			return 1;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# abbreviations
+		# ------------------------------------------------------------------------------------
+		method : Abbreviation(i : Int, lead : String, core : String, trail : String, out : String) ~ Int {
+			if(trail->Size() = 0 | trail->Get(0) <> '.') {
+				return 0;
+			};
+			rest := Part(trail, 1, trail->Size());
+			count := @words->Size();
+
+			plain := ["e.g", "E.g", "i.e", "I.e", "etc", "vs", "approx"];
+			said := ["for example", "For example", "that is", "That is", "et cetera", "versus", "approximately"];
+			each(k : plain) {
+				if(core->Equals(plain[k])) {
+					out->Append(lead);
+					out->Append(said[k]);
+					# "etc." may end the sentence too, inside a quote or a bracket as well
+					if(core->Equals("etc") & OnlyWraps(rest) & EndsSentence(i + 1)) {
+						out->Append('.');
+					};
+					out->Append(rest);
+					return 1;
+				};
+			};
+
+			if(rest->Size() > 0 | i + 1 >= count) {
+				return 0;
+			};
+			# the number or name must be on the same line
+			if(<>SameLine(i + 1)) {
+				return 0;
+			};
+			next := @words->Get(i + 1);
+			if(core->Equals("Dr") & <>Titled(i)) {
+				return 0;
+			};
+
+			# "Sr." and "Jr." follow a name, so the capital after them says nothing
+			titles := ["Dr", "Mr", "Mrs", "Prof"];
+			names := ["Doctor", "Mister", "Missus", "Professor"];
+			each(k : titles) {
+				if(core->Equals(titles[k])) {
+					# a name follows a title, not the start of another sentence
+					if(next->Size() < 2 | <>IsUpper(next->Get(0)) | IsStarter(next)) {
+						return 0;
+					};
+					out->Append(lead);
+					out->Append(names[k]);
+					return 1;
+				};
+			};
+			return 0;
+		}
+
+		# whether the "Dr." at i cannot be a street's: nothing that could be a street's name
+		# stands before it, which is a capitalized word or a number on its line with no
+		# punctuation after it
+		method : private : Titled(i : Int) ~ Bool {
+			if(i < 1 | <>SameLine(i)) {
+				return true;
+			};
+			before := @words->Get(i - 1);
+			last := before->Get(before->Size() - 1);
+			if(last = ',' | last = ';' | last = ':' | last = '!' | last = '?') {
+				return true;
+			};
+			head := Stripped(before);
+			if(head->Size() = 0) {
+				return true;
+			};
+			return IsLower(head->Get(0));
+		}
+
+		# whether nothing but quotes and brackets that close is here
+		function : private : OnlyWraps(text : String) ~ Bool {
+			size := text->Size();
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i)->As(Int);
+				if(c <> '"' & c <> '\'' & c <> ')' & c <> ']' & c <> '}' & c <> 0x201D & c <> 0x2019 & c <> 0xBB) {
+					return false;
+				};
+			};
+			return true;
+		}
+
+		# whether a sentence is under way at the chunk at i
+		method : InSentence(i : Int) ~ Bool {
+			if(i < 1) {
+				return false;
+			};
+			before := @words->Get(i - 1);
+			c := before->Get(before->Size() - 1);
+			return c <> '.' & c <> '!' & c <> '?' & c <> ':';
+		}
+
+		function : private : IsStarter(word : String) ~ Bool {
+			starters := ["The", "An", "It", "He", "She", "They", "We", "You", "This", "That", "There",
+				"In", "On", "At", "And", "But", "So", "If", "Then"];
+			each(i : starters) {
+				if(word->Equals(starters[i])) {
+					return true;
+				};
+			};
+			return false;
+		}
+
+		# ------------------------------------------------------------------------------------
+		# addresses
+		# ------------------------------------------------------------------------------------
+		# an address written out: the names kept, each mark and digit spoken; Nil when it has
+		# a character that has no name here
+		method : private : Spoken(text : String) ~ String {
+			said := String->New();
+			size := text->Size();
+			word := false;
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i);
+				if(IsLower(c) | IsUpper(c)) {
+					if(<>word & said->Size() > 0) {
+						said->Append(' ');
+					};
+					said->Append(c);
+					word := true;
+				}
+				else {
+					name : String;
+					if(IsDigit(c)) {
+						name := Small((c - '0')->As(Int));
+					}
+					else {
+						name := Mark(c);
+					};
+					if(name = Nil) {
+						return Nil;
+					};
+					if(said->Size() > 0) {
+						said->Append(' ');
+					};
+					said->Append(name);
+					word := false;
+				};
+			};
+			return said;
+		}
+
+		function : private : Mark(c : Char) ~ String {
+			marks := ['.', '@', '/', ':', '-', '_', '+', '?', '=', '&', '#', '%', '~'];
+			names := ["dot", "at", "slash", "colon", "dash", "underscore", "plus", "question mark",
+				"equals", "and", "hash", "percent", "tilde"];
+			each(i : marks) {
+				if(c = marks[i]) {
+					return names[i];
+				};
+			};
+			return Nil;
+		}
+
+		# letters, digits and dashes in two or more parts, the last of letters
+		function : private : IsDomain(text : String) ~ Bool {
+			size := text->Size();
+			dots := 0;
+			part := 0;
+			letters := true;
+			for(i := 0; i < size; i += 1;) {
+				c := text->Get(i);
+				if(c = '.') {
+					if(part = 0) {
+						return false;
+					};
+					dots += 1;
+					part := 0;
+					letters := true;
+				}
+				else {
+					if(<>IsLower(c) & <>IsUpper(c)) {
+						if(<>IsDigit(c) & c <> '-') {
+							return false;
+						};
+						letters := false;
+					};
+					part += 1;
+				};
+			};
+			return dots > 0 & part > 1 & letters;
+		}
+
+		method : Email(core : String) ~ String {
+			at := core->Find('@');
+			size := core->Size();
+			if(at < 1 | at + 1 >= size) {
+				return Nil;
+			};
+			for(i := 0; i < at; i += 1;) {
+				c := core->Get(i);
+				if(<>IsLower(c) & <>IsUpper(c) & <>IsDigit(c) & c <> '.' & c <> '_' & c <> '-' & c <> '+') {
+					return Nil;
+				};
+			};
+			if(<>IsDomain(Part(core, at + 1, size))) {
+				return Nil;
+			};
+			return Spoken(core);
+		}
+
+		method : Web(core : String) ~ String {
+			marked := core->StartsWith("http://") | core->StartsWith("https://") | core->StartsWith("ftp://");
+			if(marked) {
+				slashes := core->Find('/');
+				if(slashes + 2 >= core->Size()) {
+					return Nil;
+				};
+				return Spoken(core);
+			};
+
+			# the host is up to the first slash
+			slash := core->Find('/');
+			host := slash < 0 ? core : Part(core, 0, slash);
+			if(<>IsDomain(host)) {
+				return Nil;
+			};
+			if(<>host->StartsWith("www.")) {
+				endings := [".com", ".org", ".net", ".edu", ".gov", ".io", ".dev", ".ai"];
+				known := false;
+				each(i : endings) {
+					if(host->EndsWith(endings[i])) {
+						known := true;
+					};
+				};
+				if(<>known) {
+					return Nil;
+				};
+			};
+			return Spoken(core);
+		}
+
+		# ------------------------------------------------------------------------------------
+		# characters
+		# ------------------------------------------------------------------------------------
+		function : private : IsDigit(c : Char) ~ Bool {
+			return c >= '0' & c <= '9';
+		}
+
+		function : private : IsLower(c : Char) ~ Bool {
+			return c >= 'a' & c <= 'z';
+		}
+
+		function : private : IsUpper(c : Char) ~ Bool {
+			return c >= 'A' & c <= 'Z';
+		}
+
+		# what a word may be wrapped in
+		function : private : IsOpening(c : Char) ~ Bool {
+			cp := c->As(Int);
+			return cp = '(' | cp = '[' | cp = '{' | cp = '"' | cp = '\'' | cp = 0x201C | cp = 0x2018 | cp = 0xAB;
+		}
+
+		function : private : IsClosing(c : Char) ~ Bool {
+			cp := c->As(Int);
+			return cp = '.' | cp = ',' | cp = ';' | cp = ':' | cp = '!' | cp = '?' | cp = ')' | cp = ']' |
+				cp = '}' | cp = '"' | cp = '\'' | cp = 0x201D | cp = 0x2019 | cp = 0xBB | cp = 0x2026;
+		}
+
+		# characters start to finish of a string
+		function : private : Part(text : String, start : Int, finish : Int) ~ String {
+			return TextUnicode->Part(text, start, finish);
+		}
+	}
+}

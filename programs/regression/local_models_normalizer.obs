@@ -1,0 +1,751 @@
+#~
+# TextNormalizer: English numbers, money, dates, times, units, abbreviations and addresses
+# written out as they are read, and everything else left exactly as it was.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use Collection;
+use System.Concurrency;
+
+class Test {
+	@ok : static : Bool;
+	@normalizer : static : TextNormalizer;
+
+	function : Main(args : String[]) ~ Nil {
+		@ok := true;
+		@normalizer := TextNormalizer->New();
+
+		Numbers();
+		Money();
+		Times();
+		Dates();
+		Units();
+		Abbreviations();
+		Addresses();
+		Untouched();
+		Switches();
+		Lines();
+		Clocks();
+		Decades();
+		Groups();
+		WeakSigns();
+		Doubts();
+		Shared();
+		Ranges();
+		Dangling();
+		Reviews();
+		Sentences();
+
+		if(<>@ok) {
+			Runtime->Exit(1);
+		};
+		"OK"->PrintLine();
+	}
+
+	function : Reads(text : String, want : String) ~ Nil {
+		got := @normalizer->Normalize(text);
+		passed := got <> Nil;
+		if(passed) {
+			passed := got->Equals(want);
+		};
+		if(<>passed) {
+			"FAIL: '{$text}' read as '{$got}', not '{$want}'"->PrintLine();
+			@ok := false;
+		};
+	}
+
+	function : Kept(text : String) ~ Nil {
+		Reads(text, text);
+	}
+
+	function : Numbers() ~ Nil {
+		Reads("0 7 13 20 21 99", "zero seven thirteen twenty twenty-one ninety-nine");
+		Reads("100, 101, 110, 999", "one hundred, one hundred one, one hundred ten, nine hundred ninety-nine");
+		Reads("1000 1,001 20,000", "one thousand one thousand one twenty thousand");
+		Reads("1,000,000 and 2,000,000,005", "one million and two billion five");
+		Reads("999999999999999",
+			"nine hundred ninety-nine trillion nine hundred ninety-nine billion nine hundred ninety-nine million nine hundred ninety-nine thousand nine hundred ninety-nine");
+		Reads("Call 007 or 00.", "Call zero zero seven or zero zero.");
+
+		# four digits without a comma: a year from 1100 to 1999 and 2010 to 2099
+		Reads("in 1984, 1905 and 1900", "in nineteen eighty-four, nineteen oh five and nineteen hundred");
+		Reads("2000 2007 2009 2010 2026", "two thousand two thousand seven two thousand nine twenty ten twenty twenty-six");
+		Reads("1099 1100 2099 2100", "one thousand ninety-nine eleven hundred twenty ninety-nine two thousand one hundred");
+		Reads("1,984 pears", "one thousand nine hundred eighty-four pears");
+		Reads("the 1990s, the '90s, in the 80s, early 2000s", "the nineteen nineties, the nineties, in the eighties, early two thousands");
+
+		Reads("-5", "minus five");
+		Reads("+2 (-5) 3.14 .5", "plus two (minus five) three point one four point five");
+		Reads("-0.5", "minus zero point five");
+		Reads("1,234.50", "one thousand two hundred thirty-four point five zero");
+		Reads("-3.5% .5%, 50%", "minus three point five percent point five percent, fifty percent");
+		Reads("1st 2nd 3rd 4th 11th 12th 13th", "first second third fourth eleventh twelfth thirteenth");
+		Reads("21st 20th 100th 101st 1,000th 5th.", "twenty-first twentieth one hundredth one hundred first one thousandth fifth.");
+		Reads("a 5-year-old, the 3rd-party", "a five-year-old, the third-party");
+	}
+
+	# "$5 to $10 million": the scale is said of both ends, so a reading of each on its own
+	# would make the lower one five dollars
+	function : Ranges() ~ Nil {
+		Kept("The project will cost $5 to $10 million.");
+		Kept("$5-$10 million, $5 - $10 million, $5\u2013$10 million, $5 \u2014 $10 million");
+		Kept("between $5 and $10 million, £5 or £10 billion, €5 & €10 thousand");
+		Kept("$5 to 10 million. From $1.5 to $2bn. $5 to $10m, or $5 To $10 Million.");
+		Kept("$5, $10 or $20 million; $5, $10, and $20 million");
+		Kept("$5- $10 million and $5 -$10 million");
+		Kept("($5 to $10 million US dollars) in $5 to $10 million-dollar deals, $5 to $10 grand");
+		# both ends complete, or no scale at all: read
+		Reads("$5 to $10", "five dollars to ten dollars");
+		Reads("$5 million to $10 million", "five million dollars to ten million dollars");
+		Kept("$5 to $10, $5 million to $10 million");
+		Reads("$5k to $10 million", "five thousand dollars to ten million dollars");
+		# not joined to it
+		Kept("$5, €10 million; $5; $10 million");
+		Reads("$5, $10, $20 each", "five dollars, ten dollars, twenty dollars each");
+		# a list that says its scale once, with commas alone
+		Kept("Funding scenarios: $5, $10, $20 million.");
+		Kept("$5, $10 million was lost");
+		Kept("$5, $10, $20, $50 billion; £5, £10, £20m; US$5, US$10 mln");
+		Kept("$1.50, $2,500, $3 million and €5, $10, $20 million");
+		Kept("$5, $10 million, $20 million");
+		Kept("$5, $10 million to $20 million");
+		Kept("$5, $10M \u2013 $20M");
+		Reads("It costs $5. And $10 million was lost.", "It costs five dollars. And ten million dollars was lost.");
+		Kept("He paid $5 and spent $10 million");
+		Kept("$5 a share, or $10 million");
+		Kept("$5; or $10 million");
+		Reads("$5 and 10 minutes", "five dollars and ten minutes");
+		# a percent sign or a unit is said after the second number, as it is written
+		Reads("5 to 10%, 5% to 10%", "five to ten percent, five percent to ten percent");
+		Reads("5 to 10 km, 5 or 10 kg, 5 to 10 million", "five to ten kilometers, five or ten kilograms, five to ten million");
+	}
+
+	# the sentences the reviews of this class were about, in the order of the reviews
+	function : Reviews() ~ Nil {
+		Reads("I counted 5\nam I right?", "I counted five\nam I right?");
+		Kept("The final score was 3:10.");
+		Reads("Which of the 5 am I supposed to pick?", "Which of the five am I supposed to pick?");
+		Kept("Call (212) 555-0123");
+		Reads("April\n5 people attended.", "April\nfive people attended.");
+		Reads("Only $.99 today", "Only ninety-nine cents today");
+		Kept("Wait 30s before retrying.");
+		Kept("Mix the concentrate at 1:10.");
+		Kept("Total: 12\u202F500 units.");
+		# a known limit, in the class's documentation
+		Reads("Duration: 09:00 (mm:ss).", "Duration: nine o'clock (mm:ss).");
+		Kept("Dressing: $5\nthousand island dressing");
+		Reads("She said, \"Bring pens, paper, etc.\" Then she left.",
+			"She said, \"Bring pens, paper, et cetera.\" Then she left.");
+		Kept("A $5 million contract, a $5 bill");
+		Reads("Delivery takes 5 - 10 days.", "Delivery takes five - ten days.");
+		Reads("Meet at 5 am\nI will open the office", "Meet at five a.m.\nI will open the office");
+		Kept("Submit early\n30s timeout applies.");
+		Kept("Pay $50 USD by Friday.");
+		Kept("The project will cost $5 to $10 million.");
+		# the plural before a noun is a matter of grammar, not of meaning
+		Reads("The $5 fee is waived.", "The five dollars fee is waived.");
+		Reads("It's a 5 min drive.", "It's a five min drive.");
+		Reads("We Raised $5 Million", "We Raised five Million dollars");
+		Kept("A $5 billion-plus deal");
+		Kept("The Shanghai office charges ¥500");
+		Reads("The reading was +1 kg.", "The reading was plus one kilograms.");
+		Kept("$5 million\u2013$10 million");
+		Kept("$20 mln");
+		Kept("Tickets cost $5 -$10 each.");
+		Reads("123 Martin Luther King Jr. Dr. NW", "one hundred twenty-three Martin Luther King Jr. Dr. NW");
+		Reads("Which of the 5 am **I** supposed to pick?", "Which of the five am **I** supposed to pick?");
+		Kept("Funding scenarios: $5, $10, $20 million.");
+		Reads("She said, \u201CNo. 5 is too many.\u201D", "She said, \u201CNo. five is too many.\u201D");
+		Reads("January 5,\n2400", "January fifth,\ntwenty-four hundred");
+		Kept("Funding scenarios: $5, 10, and 20 million.");
+		Kept("Total (MXN): $500.00.");
+		Reads("Select No. 5 minutes later, you\u2019ll get a confirmation.",
+			"Select No. five minutes later, you\u2019ll get a confirmation.");
+		Reads("> No. 5 rooms are still available.", "> No. five rooms are still available.");
+		# which currency's cents is not said: in docs/BACKLOG.md
+		Reads("US fee: $0.50, EU fee: \u20AC0.50.", "US fee: fifty cents, EU fee: fifty cents.");
+	}
+
+	# a sentence whose numbers may share a scale, or whose dash may be a range's, keeps them
+	# all; "No." and "Dr." are read only where nothing else could be meant
+	function : Sentences() ~ Nil {
+		Kept("$5, 10, and 20 million");
+		Kept("$5 now and, much later, another 10 million");
+		Kept("Prices start at $5 and the fund holds millions.");
+		Reads("It cost $5 approx. 10 million in all.", "It cost $5 approximately 10 million in all.");
+		Kept("In 2024 they raised $5 million.");
+		# a percentage cannot take a scale, so it holds nothing back
+		Reads("Revenue rose 12% to $5.2 billion, up from $4.8 billion.",
+			"Revenue rose twelve percent to five point two billion dollars, up from four point eight billion dollars.");
+		Reads("$5 million (12%), **5%** and 3.5%.", "five million dollars (twelve percent), **5%** and three point five percent.");
+		Reads("5-10% of $5 million", "5-10% of five million dollars");
+		Reads("-3% on $2 billion", "minus three percent on two billion dollars");
+		Reads("$5 million at 5 % interest", "five million dollars at five % interest");
+		# what stands beside it still does
+		Kept("$5 rose 12% to $10 million.");
+		Kept("In 2024 it rose 12% to $5 million.");
+		Reads("$5 million for one and $10 million for the other.", "five million dollars for one and ten million dollars for the other.");
+		Reads("It costs $5. The fund holds $10 million.", "It costs five dollars. The fund holds ten million dollars.");
+		Reads("It costs $5!\n\n10 million saw it", "It costs five dollars!\n\nten million saw it");
+		# another currency anywhere in the sentence: "$" may be its own
+		Kept("Total [CAD]: $5, and $6 in MXN-denominated notes.");
+		Kept("All prices in pesos! $5 and $10.");
+		Kept("The fee, $5, is payable in Canadian dollars.");
+		Kept("Hong Kong dollar rates start at $5, (in AUD) $10.");
+		Kept("C$5 or $4, HK$5 or $4, A$ 5 or $4.");
+		Kept("EUR/USD: $1.08, and a yen-based $5 fee.");
+		Kept("Sterling and $ 5 won't mix.");
+		# US dollars are what "$" is read as; other symbols and sentences are not touched
+		Reads("Total (USD): $500.00.", "Total (USD): five hundred dollars.");
+		Reads("The U.S. dollar rose by $5 and 2 cents.", "The U.S. dollar rose by five dollars and two cents.");
+		Reads("Pay \u00A35 or \u20AC6, not 10 pesos.", "Pay five pounds or six euros, not ten pesos.");
+		Reads("Prices are in MXN. The fee is $5.", "Prices are in MXN. The fee is five dollars.");
+		Reads("Tickets are $5, $10 and $20.", "Tickets are five dollars, ten dollars and twenty dollars.");
+		Reads("It is 5 km to the shop.", "It is five kilometers to the shop.");
+
+		Kept("It is 20 below, about -28 °C.");
+		Kept("The S&P 500 -2% today.");
+		Reads("From -10 to -5. Then it fell -3%.", "From minus ten to minus five. Then it fell minus three percent.");
+
+		# "No." is left wherever it stands: it may be the answer
+		Reads("Gate No. 7 and door No. 8", "Gate No. seven and door No. eight");
+		Reads("(No. 5) - No. 5 **No.** 5", "(No. five) - No. five **No.** five");
+		Reads("Yes, No. 5. **Gate** No. 5", "Yes, No. five. **Gate** No. five");
+
+		Reads("I saw Dr. Smith. Thank you, Dr. Jones.", "I saw Doctor Smith. Thank you, Doctor Jones.");
+		Reads("Dr. Smith left.\nDr. Jones stayed.", "Doctor Smith left.\nDoctor Jones stayed.");
+		Reads("Ask Dr. Jones. Elm Dr. Springfield. 5th Dr. Atlanta", "Ask Dr. Jones. Elm Dr. Springfield. fifth Dr. Atlanta");
+	}
+
+	# an amount is read with its scale and its currency, or not at all
+	function : Dangling() ~ Nil {
+		# a scale word in any capitals is said before the currency
+		Reads("We Raised $5 Million", "We Raised five Million dollars");
+		Reads("$5 MILLION, $2 Billion, $3 Thousand and £4 TRILLION.",
+			"five MILLION dollars, two Billion dollars, three Thousand dollars and four TRILLION pounds.");
+		Reads("$5 Million Series A", "five Million dollars Series A");
+		# a scale that cannot be said so
+		Kept("A $5 billion-plus deal, a $5 Million-Dollar home, $5 million+ in $5 million/year");
+		Kept("$5 millions, $5 Billions, $5 hundred, $5 grand, $5 Grand prize");
+		Kept("$5 bn, $5 mn, $5 mil, $5 m, $5 M, $5 k, $5 lakh, $5 crore, $5 gazillion");
+		Kept("$5 thousand million, $5k million, $5M Million, $5 million billion");
+		Kept("$5 and a half million, $5 or so million, $5 odd billion, $5 plus million");
+		Kept("($5) million, \"$5\" million, $5 (million), $5 \"million\", $5 *million*, $5 **billion**");
+		Kept("$5Bn and $5BN is left, as are $5m, $5MM and $5mil");
+		# the number after a symbol that stands alone
+		Kept("$ 5 million, US$ 5, £ 3 billion and € 7");
+		# not a scale
+		Kept("$5 a million tokens, $5 per million, $5 for a thousand");
+		Reads("$5. Million-dollar views", "five dollars. Million-dollar views");
+		Kept("$5, millions more");
+
+		# a yen or yuan sign
+		Kept("The Shanghai office charges ¥500, ¥5 million and -¥3 or ¥500 yuan");
+
+		# another currency's word or code, wherever the rule can tell that it is the amount's
+		Kept("$5 MXN, $5 usd, $5 Usd, £3 EUR, $5 (USD), $5 (dollars), ($5) dollars");
+		Kept("$5 more dollars, $5 extra dollars, $5 Mexican pesos, $5 Swiss francs, $5 yuan");
+		Kept("$5 in euros, $5 a dollar");
+
+		# the code before the amount, a scale after "more", a hyphen on the scale
+		Kept("USD $50 million, CAD $5, GBP £3 and usd $2");
+		Kept("$5 more million, $5 extra billion, $5 another million, $5 -million");
+		Reads("US $5 million", "US five million dollars");
+		Kept("$5 more than a million, $5 or so.");
+		# every dash, and whatever else is stuck to the scale or the currency
+		Kept("$5 million\u2013$10 million, $5 million\u2014$10 million, $5 million\u2012$10, $5 million\u2015$10");
+		Kept("$5 million\u2011plus, $5 million\uFF0D10, $5 million\u2014a record, $5 million=10, $5 million^2");
+		Kept("$5 USD\u2013denominated, $5 USD+VAT, $5 dollars\u2014or more, $5 US\u2010dollar");
+		Kept("$5\u2012$10 million, $5 \u2015 $10 million, $5 \u2011 $10 million, $5 to $10\u2013plus million");
+		# every abbreviation that reads as a scale, known or not
+		Kept("$20 mln, $5 mio, $5 mm, $5 tn, $5 trn, $5 k, $5 cr, $5 lakh, $5 crore, $5 bln, $5 mrd, $5 mlrd");
+		Kept("$5 bil, $5 tril, $5 trln, $5 kk, $5 tsd, $5 thou, $5 lac, $5 G, $5 Mio., $5 MM, $5 Mln");
+		Kept("$5 quintillion, $5 bazillion, $5 milliard, $5 m\u2013$10 m, $5 m/year, $5 M+, $5 mln-plus");
+		Kept("$5 m-plus, $5 m-a-year, $5 k-odd, $5 bn-plus, $5 mi, $5 bi");
+		Kept("$5 to $10 mln, $5 to $10mln, $5 to $10cr, $5 and a half mln");
+		# a word that only begins like one
+		Reads("$5 T-shirt, $5 K-pop card, $5 B2B fee, $5 TV", "five dollars T-shirt, five dollars K-pop card, five dollars B2B fee, five dollars TV");
+		Reads("$5 DVD by $5 M&A at $5 bio-based", "five dollars DVD by five dollars M&A at five dollars bio-based");
+		Reads("$5 bi-weekly fee", "five dollars bi-weekly fee");
+		# the ways into a range
+		Kept("$5 up to $10 million, $5 and up to $10 million, $5 to as much as $10 million");
+		# the abbreviation is read, the amounts are not
+		Reads("$5 through $10 million, $5 vs. $10 million, $5 / $10 million",
+			"$5 through $10 million, $5 versus $10 million, $5 / $10 million");
+		Kept("$5 to about $10 million, $5 and/or $10 billion");
+		Kept("US$5 to US$10 million, C$5 to $10 million, $5 to US$10 million");
+		Kept("$5 to $10M+, $5 to $10-plus million, $5 to $10-million, $5 to $10million");
+		Kept("$5-10 to $20 million, $2 to $5-10 million, $5 to $10MM, $5 to $10 and a half million");
+		Kept("$5 to $10 millions, $5 to $10 MXN, $5 to $10 pesos, $5 to $10 USD");
+		Reads("$5 up to $10, $5 about $10", "five dollars up to ten dollars, five dollars about ten dollars");
+		Kept("$5 about $10 million");
+	}
+
+	function : Money() ~ Nil {
+		Reads("$5 $1 $0 $5.00", "five dollars one dollar zero dollars five dollars");
+		Reads("$1.01 $0.99 $0.01 $2.50", "one dollar and one cent ninety-nine cents one cent two dollars and fifty cents");
+		Reads("$5.5 $5.55555", "five point five dollars five point five five five five five dollars");
+		# three digits after one point are thousands in much of Europe
+		Kept("The German invoice total is \u20AC1.250 (German number format).");
+		Kept("$5.555, \u20AC1.250, \u20AC1.250,50, $2.500, \u00A312.345 and \u20AC999.999.");
+		Kept("-\u20AC1.250");
+		Kept("\u20AC1.250 million");
+		Kept("$1.250bn and \u20AC1.250k");
+		Kept("\u20AC1.250 to \u20AC2.500, \u20AC1.250.000, \u20AC12,50.");
+		Kept("The total was 1.250 \u20AC in all.");
+		Kept("EUR 1.250 is due, as is (USD): 1.250 and \u00A3 1.250.");
+		Kept("They owe 1.250 euros.");
+		Kept("It is -2.500 dollars.");
+		Kept("A 3.500 million pounds deal.");
+		Kept("Cost: 4.125 Mio. \u20AC.");
+		# these can only be English
+		Reads("$0.125 or $.125", "zero point one two five dollars or point one two five dollars");
+		Reads("$1,234.567, $1234.567", "one thousand two hundred thirty-four point five six seven dollars, one thousand two hundred thirty-four point five six seven dollars");
+		Reads("$1,250 and $1.25", "one thousand two hundred fifty dollars and one dollar and twenty-five cents");
+		# a number that is no sum of money is read as before
+		Reads("It ran 1.250 seconds.", "It ran one point two five zero seconds.");
+		# money anywhere in the sentence, however it is named, keeps such a number
+		Kept("The invoice is for 1.250 US dollars.");
+		Kept("Fees of 1.250 Canadian dollars, 2.500 U.S. dollars and 3.500 Hong Kong dollars.");
+		Kept("The price in euros is 1.250. Send 1.250 bucks. Total (MXN) due: 1.250.");
+		Kept("\u20B91.250, 1.250 \u20A9, Rs. 1.250, kr 1.250 and 1.250 cents.");
+		Kept("The price is 1.250, payable in US-dollar notes.");
+		Kept("It costs 1.250 z\u0142, or 2.500 K\u010D.");
+		Reads("He paid $5 for 1.250 kg at 3.125%, (1.250km) away.",
+			"He paid five dollars for 1.250 kg at 3.125%, (1.250km) away.");
+		Reads("$5 buys 1.25 kg or 0.125 more", "five dollars buys one point two five kilograms or zero point one two five more");
+		Reads("We pay in euros. It ran 1.250 seconds.", "We pay in euros. It ran one point two five zero seconds.");
+		Reads("$1,234.56", "one thousand two hundred thirty-four dollars and fifty-six cents");
+		Reads("-$5", "minus five dollars");
+		Reads("£3.50 £1.01 €10 ¥500", "three pounds and fifty pence one pound and one penny ten euros ¥500");
+		Reads("$10k $2.5M $3bn $5B", "ten thousand dollars two point five million dollars three billion dollars five billion dollars");
+		Reads("It cost $5 million.", "It cost five million dollars.");
+		# "a" or "an", an amount and what it is the price of
+		Reads("A $5 million contract.", "A five million dollar contract.");
+		Reads("A $5 bill.", "A five dollar bill.");
+		Reads("(an $8 fee), a £5 note, a €20 deposit!", "(an eight dollar fee), a five pound note, a twenty euro deposit!");
+		Reads("and a $2.5M deal", "and a two point five million dollar deal");
+		# anything less clear keeps the plural
+		Reads("a $5 buys lunch, a $5 to him, the $5 bill, $5 fee",
+			"a five dollars buys lunch, a five dollars to him, the five dollars bill, five dollars fee");
+		Reads("a $5, bill me. Plan A $5 fee", "a five dollars, bill me. Plan A five dollars fee");
+		Reads("a $5\nbill and a\n$5 fee", "a five dollars\nbill and a\nfive dollars fee");
+		Reads("a $5.50 fee", "a five dollars and fifty cents fee");
+		# the currency written after the amount too is said once, as written
+		Reads("$5 million dollars.", "five million dollars.");
+		Reads("$1 dollar and $5 dollars.", "one dollar and five dollars.");
+		Reads("£5 million pounds sterling, €2bn euros!", "five million pounds sterling, two billion euros!");
+		Kept("¥500 yen");
+		Reads("($5 Dollars)", "(five Dollars)");
+		Reads("a €5 euro note", "a five euro note");
+		Reads("a $5 dollar bill", "a five dollar bill");
+		Reads("a $5 million dollar contract", "a five million dollar contract");
+		Reads("$.50 cents, $5.50 dollars.", "fifty cents, five dollars and fifty cents.");
+		# "pence" is not the dollar's
+		Reads("£0.99 pence, $.50 cents.", "ninety-nine pence, $.50 cents.");
+		Reads("$5.00 dollars", "five dollars");
+		# another currency's word is not the same word: the amount is not read
+		Kept("$5 million euros, $5 cents, $5 pesos, £3 yen");
+		# punctuation between them: two different things
+		Reads("$5, dollars rose. $5 Monday. Dollars fell.", "five dollars, dollars rose. five dollars Monday. Dollars fell.");
+		# the word belongs to the amount but is not right after it: all of it stays
+		Kept("$5 million US dollars, $5 U.S. dollars and $5 Hong Kong dollars");
+		Kept("$5 New Zealand dollars. $5 hundred dollars");
+		Reads("$5 Million Dollars!", "five Million Dollars!");
+		Kept("a $5 million-dollar deal, $5 million dollar-denominated bonds, $5 US-dollar notes");
+		Kept("a $5 Dollar General card, $5 dollars/day");
+		# nor is the currency's code said a second time
+		Kept("Pay $50 USD by Friday: $5 million USD, $2 CAD, £3 GBP, €9 EUR and ¥500 JPY.");
+		Kept("$50 GBP");
+		Reads("($5.5 billion), €1 thousand!", "(five point five billion dollars), one thousand euros!");
+		Reads("\"$3.\"", "\"three dollars.\"");
+	}
+
+	function : Times() ~ Nil {
+		Reads("At 09:00 or 00:00, by 09:05", "At nine o'clock or zero hundred, by nine oh five");
+		Reads("7am 12 p.m. 7:05PM 10:05 pm", "seven a.m. twelve p.m. seven oh five p.m. ten oh five p.m.");
+		Reads("9:00 a.m. and 9 AM", "nine a.m. and nine a.m.");
+		Reads("At 10 a.m. We left at 5pm.", "At ten a.m. We left at five p.m.");
+		Reads("(at 8:15 p.m.)", "(at eight fifteen p.m.)");
+	}
+
+	function : Dates() ~ Nil {
+		Reads("2026-12-28", "December twenty-eighth, twenty twenty-six");
+		Reads("12/28/2026.", "December twenty-eighth, twenty twenty-six.");
+		# ambiguous: month first, unless the first number cannot be a month
+		Reads("3/4/2026", "March fourth, twenty twenty-six");
+		Reads("28/12/2026", "December twenty-eighth, twenty twenty-six");
+		Reads("2024-02-29 and 1/1/2000", "February twenty-ninth, twenty twenty-four and January first, two thousand");
+		Reads("January 5, 2026 and Feb 3 2025", "January fifth, twenty twenty-six and February third twenty twenty-five");
+		Reads("Jan. 5th, Sep. 30.", "January fifth, September thirtieth.");
+		Reads("March 2026", "March twenty twenty-six");
+		Reads("5 January 2026", "fifth January twenty twenty-six");
+		Reads("the 5th of January, 4 July 1776", "the fifth of January, fourth July seventeen seventy-six");
+
+		# dates that do not exist are not read as dates
+		Kept("2026-02-30 2/29/2025 13/13/2026 2026-13-01 0/1/2026");
+		# the month is not capitalized, or there is no sign that it is a date
+		Reads("we march 5 miles", "we march five miles");
+		Reads("I saw 5 March banners.", "I saw five March banners.");
+		Reads("April 31", "April thirty-one");
+
+		# "October 12" is a date only when the number cannot be counting what follows
+		Reads("In October 12 people joined the team.", "In October twelve people joined the team.");
+		Reads("In July 20 km of road were repaved.", "In July twenty kilometers of road were repaved.");
+		Reads("On May 5 people left, on October 12 we met",
+			"On May five people left, on October twelve we met");
+		Reads("Jan. 5 people; October 12 (Monday)", "Jan. five people; October twelve (Monday)");
+		Reads("Due October 12\npeople said", "Due October twelve\npeople said");
+		Reads("October 12, we met. (October 12) On May 5.",
+			"October twelfth, we met. (October twelfth) On May fifth.");
+		Reads("October 12th people, October 12, 2026 people, July 20 2026 km",
+			"October twelfth people, October twelfth, twenty twenty-six people, July twentieth twenty twenty-six km");
+		Reads("Due October 12", "Due October twelfth");
+	}
+
+	function : Units() ~ Nil {
+		Reads("5km 5 km 1 kg 1.5 lbs", "five kilometers five kilometers one kilogram one point five pounds");
+		# a dash after an amount or a number is a range's, not a minus sign
+		Kept("Tickets cost $5 -$10 each.");
+		Kept("$5 -10, $5 \u2212$10, €5 -€10, $5.50 -$6");
+		Kept("5 -10, 5.5 -6, 1990 -2000, 5% -10%, +5% -3%, 5 km -10 km, 5km -10km, 9 am -5 pm, 9:00 -17:00");
+		Kept("$5 million -$10 million, 5 million US dollars -10, $5 USD -$10, 5 % -10");
+		Kept("5 million Canadian dollars -10, 5 Hong Kong dollars -10, $5 per head -$10 per head");
+		Kept("five dollars -$10, Twenty-five -$30, five hundred -$600");
+		Kept("$5 each -$10 each, $5 a night -$10 a night, 5 miles -10 miles, 5 days -10 days");
+		Kept("**$5** -$10, $5 **-$10**, 5\n-10, 5 a.m. -10 p.m.");
+		# after a word, a clause's end or a bracket it is the sign
+		Reads("From -10 to -5, down -3. Then -$2", "From minus ten to minus five, down minus three. Then minus two dollars");
+		Reads("Q3: -5%", "Q3: minus five percent");
+		Reads("It was -$10 (-$5), then $5", "It was minus ten dollars (minus five dollars), then five dollars");
+		Kept("$5, -$10 and 7. -8");
+		Reads("100 mph, 60km/h, 16MB and 3.2 GHz.", "one hundred miles per hour, sixty kilometers per hour, sixteen megabytes and three point two gigahertz.");
+		Reads("20°C", "twenty degrees Celsius");
+		Reads("-5 °F", "minus five degrees Fahrenheit");
+		Reads("1 hr, 2 hrs, 10ms", "one hour, two hours, ten milliseconds");
+		# units that mean several things are left
+		Reads("5 m 3 in 5 s", "five m three in five s");
+		Kept("5m 3in");
+		# minimum, section, millions, Great Britain, tuberculosis, featuring
+		Reads("Track 2 ft. Rihanna", "Track two ft. Rihanna");
+		Kept("6ft");
+		Reads("Order quantity: 5 min, 50 max.", "Order quantity: five min, fifty max.");
+		Reads("Title 42 sec 1983", "Title forty-two sec nineteen eighty-three");
+		Reads("We sold 5 mm shares in 2012 GB shops; 2022 TB deaths fell.",
+			"We sold five mm shares in twenty twelve GB shops; twenty twenty-two TB deaths fell.");
+		Kept("5min 5sec 5mm 16GB 2TB");
+	}
+
+	function : Abbreviations() ~ Nil {
+		Reads("Dr. Smith met Mr. Jones and Mrs. Brown.", "Doctor Smith met Mister Jones and Missus Brown.");
+		Reads("e.g. apples, i.e. fruit", "for example apples, that is fruit");
+		Reads("Apples, pears, etc. Then vs. them.", "Apples, pears, et cetera. Then versus them.");
+		Reads("and so on, etc.", "and so on, et cetera.");
+		# the sentence's period inside a quote or a bracket stays
+		Reads("She said, \"Bring pens, paper, etc.\" Then she left.",
+			"She said, \"Bring pens, paper, et cetera.\" Then she left.");
+		Reads("(pens, etc.) Then", "(pens, et cetera.) Then");
+		Reads("\"etc.\", he said, \"etc.\" and more", "\"et cetera\", he said, \"et cetera\" and more");
+		Reads("approx. 5 at No. 7", "approximately five at No. seven");
+		# no name after it
+		Kept("Elm Dr. The end. Say No. Ask the Dr.");
+		Kept("St. Ives, Main St.");
+		# a street, or what cannot be told from one
+		Reads("123 Martin Luther King Jr. Dr. NW", "one hundred twenty-three Martin Luther King Jr. Dr. NW");
+		Kept("King Jr. Dr. Atlanta, Davis Sr. Dr. Then, Kennedy Jr Dr NW");
+		Kept("Oak Dr. NW. Oak Dr. SW, Oak Dr. N.E. Oak Dr. S.W, Oak Dr. N, Oak Dr. E. Then");
+		Kept("Oak Dr. Apt B. Oak Dr. Suite C. Oak Dr. Unit D. Oak Dr. #B. Oak Dr. North");
+		Kept("John F. Kennedy Dr. Boston, St. James Dr. Atlanta");
+		Reads("Dr. N. Patel and Dr. West met. Dr. E. Lee left.", "Doctor N. Patel and Doctor West met. Doctor E. Lee left.");
+	}
+
+	function : Addresses() ~ Nil {
+		Reads("Mail john.doe99@example.co.uk, now.", "Mail john dot doe nine nine at example dot co dot uk, now.");
+		Reads("See http://example.com/a_b?x=1&y=2.",
+			"See http colon slash slash example dot com slash a underscore b question mark x equals one and y equals two.");
+		Reads("www.objeck.org and example.io/docs/", "www dot objeck dot org and example dot io slash docs slash");
+		Kept("file.obs index.html a@b @x x@ foo@bar http:// www. .com http://a.com/é");
+	}
+
+	function : Untouched() ~ Nil {
+		Kept("");
+		Kept("   \t\n  ");
+		Kept("Hello, world! It's fine... (really) \"yes\" 'no' — see?");
+		# ranges, scores, fractions, versions, codes and numbers joined to letters
+		Kept("5-10 3:1 1/2 3/4 24/7 555-1234 1.2.3 192.168.0.1 2.0.1");
+		Kept("A4 COVID-19 v2.0.1 4K 3D x2 #5 1:02:03 1:99 24:00 17pm 13:00pm");
+		Kept("1,00 12,3456 1,0000 ,5 2st 1th 1000s 2,000s 1234567890123456 $ . .. $. $05 $1,00 5$ US$5 $5-$10");
+		Kept("٤٢ ５ Ⅻ ½ ² 12abc abc12 1e5 0x1F --5 5.x");
+		# punctuation after a number is punctuation
+		Reads("5.. 5?!", "five.. five?!");
+
+		# spaces and line breaks stay as they were
+		Reads("  5 \t dogs\r\n\r\n 2 cats  ", "  five \t dogs\r\n\r\n two cats  ");
+	}
+
+	function : Switches() ~ Nil {
+		text := "Dr. Who paid $5 on 3/4/2026.";
+		off := TextNormalizer->New()->SetEnabled(false);
+		got := off->Normalize(text);
+		Same("off, the text is as given", got, text);
+		if(off->IsEnabled() | <>TextNormalizer->New()->IsEnabled()) {
+			"FAIL: IsEnabled"->PrintLine();
+			@ok := false;
+		};
+		Same("on again", off->SetEnabled(true)->Normalize("5"), "five");
+
+		day := TextNormalizer->New()->SetDayFirst(true);
+		Same("day first", day->Normalize("3/4/2026"), "April third, twenty twenty-six");
+		Same("day first, when it can be", day->Normalize("12/28/2026"), "December twenty-eighth, twenty twenty-six");
+
+		nothing : String := Nil;
+		if(@normalizer->Normalize(nothing) <> Nil) {
+			"FAIL: Nil"->PrintLine();
+			@ok := false;
+		};
+
+		# long input takes time that grows with its length
+		long := String->New();
+		for(i := 0; i < 50000; i += 1;) {
+			long->Append("5 km ");
+		};
+		word := String->New();
+		for(i := 0; i < 100000; i += 1;) {
+			word->Append('1');
+		};
+		timer := System.Time.Timer->New(true);
+		said := @normalizer->Normalize(long);
+		same := @normalizer->Normalize(word);
+		timer->End();
+		seconds := timer->GetElapsedTime();
+		if(said = Nil | same = Nil | seconds > 60.0) {
+			"FAIL: long input took {$seconds} seconds"->PrintLine();
+			@ok := false;
+		}
+		else if(<>said->Equals(Repeated("five kilometers ", 50000)) | <>same->Equals(word)) {
+			size := said->Size();
+			"FAIL: long input, {$size} characters"->PrintLine();
+			@ok := false;
+		};
+
+		# a long list that no scale ends is looked along once, not once from each amount
+		list := Repeated("$5, ", 20000);
+		timer := System.Time.Timer->New(true);
+		said := @normalizer->Normalize(list);
+		timer->End();
+		seconds := timer->GetElapsedTime();
+		if(said = Nil | seconds > 10.0) {
+			"FAIL: a long list of amounts took {$seconds} seconds"->PrintLine();
+			@ok := false;
+		}
+		else if(<>said->Equals(Repeated("five dollars, ", 20000))) {
+			"FAIL: a long list of amounts"->PrintLine();
+			@ok := false;
+		};
+	}
+
+	function : Repeated(unit : String, count : Int) ~ String {
+		text := String->New();
+		for(i := 0; i < count; i += 1;) {
+			text->Append(unit);
+		};
+		return text;
+	}
+
+	# a word on the next line is not part of a time, and no line break or space is lost
+	function : Lines() ~ Nil {
+		Reads("I counted 5\nam I right?", "I counted five\nam I right?");
+		Reads("at 09:00\npm was", "at nine o'clock\npm was");
+		Reads("I counted 5\r\nam I", "I counted five\r\nam I");
+		# a currency word on the next line is not the amount's
+		Kept("$5 million\ndollars");
+		Kept("$5 US\ndollars");
+		# nor is an amount whose scale or range goes on over the line
+		Kept("$5\nto $10 million");
+		Kept("$5 to\n$10 million");
+		# "early" at the end of a line says nothing about the next one
+		Kept("Submit early\n30s timeout applies. In the\n30s it was. In\nthe 30s it was.");
+		# the "I" of a new line says nothing about "am"
+		Reads("Meet at 5 am\nI will open the office", "Meet at five a.m.\nI will open the office");
+		# nor a unit, a scale word, a time zone or a year
+		Reads("Weigh 5\nkg now", "Weigh five\nkg now");
+		Kept("Dressing: $5\nthousand island dressing");
+		Kept("It cost $5\r\nmillion. It cost $5 to\r\n$10 million.");
+		# a blank line ends what the amount is part of
+		Reads("It cost $5\n\nMillions came.", "It cost five dollars\n\nMillions came.");
+		Reads("It cost $5\r\n\r\nDollars fell.", "It cost five dollars\r\n\r\nDollars fell.");
+		Kept("Run at 3:10\nUTC");
+		Reads("May 5\n2026 budget", "May five\ntwenty twenty-six budget");
+		Reads("I saw 5 March\n2026 banners", "I saw five March\ntwenty twenty-six banners");
+		Reads("5  km at 9 \t am.", "five  kilometers at nine \t a.m.");
+		Reads("$2   billion", "two   billion dollars");
+		# on its own 2400 is "two thousand four hundred"
+		Reads("January 5,\n2400", "January fifth,\ntwenty-four hundred");
+	}
+
+	# H:MM is a time when am or pm follows, when UTC or GMT follows, or when the hour is
+	# written with a leading zero; the words around it are no sign, as a ratio or a score
+	# stands after the same ones
+	function : Clocks() ~ Nil {
+		Kept("The final score was 3:10.");
+		Kept("Mix the concentrate at 1:10.");
+		Kept("They lead 21:19 in the third; 9:00 13:30 10:05");
+		Kept("Meet at 3:10, by 4:15, until 17:45, before 5:20.");
+		Kept("from 1:10 to 1:20, between 9:00 and 10:30, a ratio of 16:10");
+		Reads("09:30 and 00:15", "nine thirty and zero fifteen");
+		Reads("3:10pm, 3:10 a.m.", "three ten p.m., three ten a.m.");
+		Reads("It is 14:05 UTC, 3:10 GMT.", "It is fourteen oh five UTC, three ten GMT.");
+	}
+
+	# a decade is read with a sign that it is one; "30s" is also thirty seconds
+	function : Decades() ~ Nil {
+		Kept("Wait 30s before retrying.");
+		Kept("A 60s timeout, the 90s timer, every 1800s, 2000s later, '30s'.");
+		Reads("in the 90s, in her 30s, the late '60s, mid 80s",
+			"in the nineties, in her thirties, the late sixties, mid eighties");
+		Reads("the 1800s and early 1990s", "the eighteen hundreds and early nineteen nineties");
+	}
+
+	# digits in groups of three with a space between may be one number, and are left
+	function : Groups() ~ Nil {
+		# an ordinary, a no-break, a narrow no-break, a thin and a figure space
+		each(space in [32, 160, 8239, 8201, 8199]) {
+			between := String->New();
+			between->Append(space->As(Char));
+			Kept("Total: 12{$between}500 units.");
+			Kept("1{$between}234{$between}567,5 km, $12{$between}500, -5{$between}000");
+		};
+		Kept("January 5 200 people");
+		# apart from one another they are numbers of their own
+		Reads("12, 500 and 12\t500", "twelve, five hundred and twelve\tfive hundred");
+		Reads("12\n500", "twelve\nfive hundred");
+		Reads("in 2024 100 came", "in twenty twenty-four one hundred came");
+	}
+
+	# a month that is also a word or a name, "No." and "Dr." need more than a number or a
+	# capital after them
+	function : WeakSigns() ~ Nil {
+		Reads("May 5 people come in?", "May five people come in?");
+		Reads("March 3 miles. Give Jan 5 dollars.", "March three miles. Give Jan five dollars.");
+		Reads("Ask June 2 questions, Mar 3 others", "Ask June two questions, Mar three others");
+		Reads("on May 5, May 5th, May 5, 2026, Jan. 5",
+			"on May fifth, May fifth, May fifth, twenty twenty-six, January fifth");
+		Reads("October 3", "October third");
+
+		Reads("Are you in? No. 5 of us are.", "Are you in? No. five of us are.");
+		Reads("Gate No. 7", "Gate No. seven");
+		# a quote starts what is said, and a sentence may end inside one
+		Reads("She said, \u201CNo. 5 is too many.\u201D", "She said, \u201CNo. five is too many.\u201D");
+		Reads("She said, \"No. 5 is too many.\" He said, 'No. 5' and \u2018No. 5\u2019 too",
+			"She said, \"No. five is too many.\" He said, 'No. five' and \u2018No. five\u2019 too");
+		Reads("Il dit, \u00ABNo. 5\u00BB, puis \u00AB No. 5 \u00BB, then (\"No. 5\")",
+			"Il dit, \u00ABNo. five\u00BB, puis \u00AB No. five \u00BB, then (\"No. five\")");
+		Reads("He asked, \"Are you in?\" No. 5 of us are. (Sure.) No. 5 of us.",
+			"He asked, \"Are you in?\" No. five of us are. (Sure.) No. five of us.");
+		Reads("Gate \"A\" No. 7", "Gate \"A\" No. seven");
+
+		Reads("at 123 Elm Dr. John lives", "at one hundred twenty-three Elm Dr. John lives");
+		Reads("Thank you, Dr. Smith. Ask Dr. Jones.", "Thank you, Doctor Smith. Ask Dr. Jones.");
+		Kept("Sam Smith Jr. Alice left. Ann Lee Sr. Bob too.");
+	}
+
+	# what reads two ways is left as it is
+	function : Doubts() ~ Nil {
+		# "am" before "I" is the verb
+		Reads("Which of the 5 am I supposed to pick?", "Which of the five am I supposed to pick?");
+		Reads("WHICH 5 AM I?", "WHICH five AM I?");
+		Reads("Which of the 5 am **I** supposed to pick?", "Which of the five am **I** supposed to pick?");
+		Reads("the 5 am _I_ chose, the 5 am *I* chose, the 5 am `I` chose, the 5 am ~~I~~ chose",
+			"the five am _I_ chose, the five am *I* chose, the five am `I` chose, the five am ~~I~~ chose");
+		Kept("Is it 3:10 am I right?");
+		Reads("At 5 am I woke up.", "At five am I woke up.");
+		Reads("at 5 am we left, 5am I left, 5 a.m. I left, 5 pm I left",
+			"at five a.m. we left, five a.m. I left, five a.m. I left, five p.m. I left");
+
+		# the parts of a phone number
+		Kept("Call (212) 555-0123.");
+		Kept("212 555-0123, +1 (212) 555-0123 or 1 800 555-0199");
+		Reads("(212) people and 555 more", "(two hundred twelve) people and five hundred fifty-five more");
+
+		# a month, a title or "No." does not reach across a line break
+		Reads("April\n5 people attended.", "April\nfive people attended.");
+		Reads("We march in March\r\n2 tickets remain", "We march in March\r\ntwo tickets remain");
+		Reads("We had 5\nJanuary 2026 reports", "We had five\nJanuary twenty twenty-six reports");
+		Reads("Say No.\n5 left", "Say No.\nfive left");
+		Kept("Elm Dr.\nSmith left");
+
+		# a price with no digit before the point
+		Reads("Only $.99 today.", "Only ninety-nine cents today.");
+		Reads("-$.05 or $.5.", "minus five cents or point five dollars.");
+		Kept("$. $.x $..5");
+	}
+
+	# one normalizer used by several threads at once
+	function : Shared() ~ Nil {
+		normalizer := TextNormalizer->New();
+		callers := Vector->New()<Caller>;
+		callers->AddBack(Caller->New(normalizer, Repeated("5 km ", 400), Repeated("five kilometers ", 400), 100));
+		callers->AddBack(Caller->New(normalizer, "9", "nine", 5000));
+		callers->AddBack(Caller->New(normalizer, Repeated("$2 on March 3, 2026. ", 100),
+			Repeated("two dollars on March third, twenty twenty-six. ", 100), 100));
+		callers->AddBack(Caller->New(normalizer, "a\nb", "a\nb", 5000));
+		each(caller in callers) {
+			caller->Execute(Nil);
+		};
+		each(caller in callers) {
+			caller->Join();
+		};
+		each(caller in callers) {
+			wrong := caller->GetWrong();
+			if(wrong > 0) {
+				"FAIL: a shared normalizer gave {$wrong} wrong texts"->PrintLine();
+				@ok := false;
+			};
+		};
+	}
+
+	function : Same(what : String, got : String, want : String) ~ Nil {
+		passed := got <> Nil;
+		if(passed) {
+			passed := got->Equals(want);
+		};
+		if(<>passed) {
+			"FAIL: {$what}: '{$got}', not '{$want}'"->PrintLine();
+			@ok := false;
+		};
+	}
+}
+
+class Caller from Thread {
+	@normalizer : TextNormalizer;
+	@text : String;
+	@want : String;
+	@count : Int;
+	@wrong : Int;
+
+	New(normalizer : TextNormalizer, text : String, want : String, count : Int) {
+		Parent("caller");
+		@normalizer := normalizer;
+		@text := text;
+		@want := want;
+		@count := count;
+	}
+
+	method : public : Run(param : System.Base) ~ Nil {
+		for(i := 0; i < @count; i += 1;) {
+			got := @normalizer->Normalize(@text);
+			if(got = Nil) {
+				@wrong += 1;
+			}
+			else if(<>got->Equals(@want)) {
+				@wrong += 1;
+			};
+		};
+	}
+
+	method : public : GetWrong() ~ Int {
+		return @wrong;
+	}
+}

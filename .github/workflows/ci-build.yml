@@ -2029,6 +2029,8 @@ jobs:
           ../../../compiler/lib_src/local_models_bert.obs \
           ../../../compiler/lib_src/local_models_store.obs \
           ../../../compiler/lib_src/local_models_tokenizer.obs \
+          ../../../compiler/lib_src/local_models_pattern.obs \
+          ../../../compiler/lib_src/local_models_normalizer.obs \
           ../../../compiler/lib_src/local_models_unicode.obs \
           ../../../compiler/lib_src/local_models_template.obs \
           ../../../compiler/lib_src/local_models_template_run.obs \

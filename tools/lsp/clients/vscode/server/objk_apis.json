@@ -4508,6 +4508,26 @@
 				}
 			}
 		},
+		"API.LocalModels.TextNormalizer": {
+			"description": "Writes English text out as it is read aloud, for a voice model: \"$5.50\" becomes \"five dollars and fifty cents\".\n\nIt is conservative. A word is rewritten only when the whole of it is one of the forms below, apart from the quotes, brackets and punctuation around it. Everything else, the spaces and line breaks included, comes through exactly as it was. It works on ASCII digits and American English.\n\n- Whole numbers, with or without commas in threes, to 999 trillion: \"1,250\" is \"one thousand two hundred fifty\". A number with a leading zero is read digit by digit.\n- Years: four digits without a comma from 1100 to 1999 and from 2010 to 2099 are read in pairs (\"1984\" is \"nineteen eighty-four\"), also where they are a count; \"1,984\" is not.\n- Decades, where the writing says it is one: \"'90s\", \"early 90s\", \"in the 90s\", \"in her 30s\", \"the 1990s\". A bare \"30s\" may be thirty seconds and is left as written.\n- Negative and signed numbers, decimals and percent: \"-3.5%\" is \"minus three point five percent\". Where a number stands before it in the sentence the dash may be a range's (\"$5 -$10\"), so the sentence's numbers are left.\n- Ordinals whose ending agrees: \"1st\", \"22nd\", \"113th\".\n- Money with $, \u00a3 and \u20ac: \"$1.01\", \"\u00a33\", \"$5.5 billion\", \"$10k\", \"$2.5M\". The scale word may be \"thousand\", \"million\", \"billion\" or \"trillion\" in any capitals. An amount is read with its scale and currency or not at all: with any other scale (\"$5 billion-plus\", \"$5 mln\", \"$5 million\" with a dash and more stuck to it) or with another currency's word or code it is left as written. So is \"\u00a5\", which may be yen or yuan.\n- A sentence with money, a scale somewhere and a number without one of its own (\"$5 to $10 million\", \"$5, 10, and 20 million\", \"In 2024 they raised $5 million\") keeps all its numbers as written; a percentage cannot take a scale, and does not count.\n- In a sentence that names money anywhere (a currency's sign, code or word), a number with three digits after one point, after one to three that do not begin with 0, is left (\"\u20ac1.250\", \"1.250 US dollars\"): the point may be a thousands point.\n- In a sentence that names another currency than the US dollar (\"MXN\", \"pesos\", \"Canadian dollars\", \"HK$\"), \"$\" amounts are left, as they may be that currency's. A sentence ends at a blank line, or at \".\", \"!\" or \"?\" before a capital.\n- Times, with the hour 0 to 23: \"10:05 pm\" and \"7am\"; and H:MM on its own only when the hour is written \"09\" or \"UTC\" or \"GMT\" follows. Otherwise it may be a score or a ratio, also after \"at\", and is left as written. \"am\" or \"pm\" is read with a number only on the same line, and \"am\" before \"I\" is the verb.\n- Dates: \"2026-12-28\", \"12/28/2026\", \"January 5, 2026\", \"Jan. 5th\", \"5 January 2026\". A slash date is month first unless its first number cannot be a month; SetDayFirst reverses that. A capitalized month followed by a number from 1 to 31 is read as a date only if the number is written \"5th\", or a year, punctuation or the end of the text follows it: in \"October 12 people\" it counts the people. \"March\", \"April\", \"May\", \"June\", \"August\", \"Jan\" and \"Mar\" also need \"5th\", a year or \"on\" before them. A month and its day, and a title and its name, are read together only on one line. A numeric date that does not exist is left as written.\n- Units after a number, attached or after a space on the same line (as \"million\" after a price must be): km, cm, kg, mg, lb, lbs, oz, mph, kph, km/h, KB, MB, Hz, kHz, MHz, GHz, ms, hr, hrs, kW, MW, kWh, ml, mL, \u00b0C, \u00b0F.\n- Abbreviations: \"e.g.\", \"i.e.\", \"etc.\", \"vs.\", \"approx.\", and \"Dr.\", \"Mr.\", \"Mrs.\", \"Prof.\" before a capitalized name (\"Dr.\" is left after a capitalized word or a number, which may be a street's name).\n- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com, .org, .net, .edu, .gov, .io, .dev or .ai), spoken with \"dot\", \"at\" and \"slash\".\n\nLeft as written, among others: ranges and scores (\"5-10\", \"3:1\", \"3:10\"), digits in groups of three with a space between (\"12 500\"), \"Sr.\", \"Jr.\", fractions and dates without a year (\"1/2\", \"3/4\"), versions and IP addresses (\"2.0.1\"), phone numbers, \"St.\", \"m\", \"in\", \"s\", \"min\", \"sec\", \"mm\", \"ft\", \"GB\" and \"TB\" after a number, Roman numerals, and numbers joined to letters (\"A4\", \"COVID-19\").\n\nOne object can be used by several threads at once.",
+			"functions": {
+				"IsEnabled": {
+					"descriptions": ["**Whether normalization is on.**\n\n```method : public : IsEnabled() ~ Bool```\n\n\n\nreturn: Bool"]
+				},
+				"New": {
+					"descriptions": ["**A normalizer that is on, and reads a slash date month first.**\n\n```New()```\n\n"]
+				},
+				"Normalize": {
+					"descriptions": ["**Writes numbers, money, dates and the like out as words.**\n\n```method : public : Normalize(text:String) ~ String```\n\n\n\ntext: String\n\nreturn: String"]
+				},
+				"SetDayFirst": {
+					"descriptions": ["**Reads a slash date such as 3/4/2026 day first (3 April) instead of month first (March 4).**\n\n```method : public : SetDayFirst(day_first:Bool) ~ TextNormalizer```\n\n\n\nday_first: Bool\n\nreturn: TextNormalizer"]
+				},
+				"SetEnabled": {
+					"descriptions": ["**Turns normalization on or off. Off, Normalize returns its text unchanged.**\n\n```method : public : SetEnabled(enabled:Bool) ~ TextNormalizer```\n\n\n\nenabled: Bool\n\nreturn: TextNormalizer"]
+				}
+			}
+		},
 		"API.LocalModels.TextOptions": {
 			"description": "How a TextGenerator writes a reply. A new one is greedy with no limit but the context: temperature 0, no top-k, no top-p, no repetition penalty, no stop strings. TextGenerator's GetDefaultOptions gives what the model's folder asks for.\n\nA temperature of 0 is greedy: the likeliest token, and top-k and top-p do nothing. The repetition penalty applies either way. A value no model takes is kept and fails the call that uses it, naming it.",
 			"functions": {
@@ -4614,7 +4634,7 @@
 			}
 		},
 		"API.LocalModels.TextTokenizer": {
-			"description": "The tokenizer of a text model, opened from its folder: text to token ids and back.\n\nIt reads tokenizer.json, the file Hugging Face's tokenizers library writes, and gives the same ids that library gives. tokenizer_config.json, when the folder has it, names the beginning and end tokens (GetBosId, GetEndId).\n\nWhat it runs, matched exactly; anything else is refused by name:\n\n- the model: BPE, with byte fallback and the unknown token;\n- byte-level tokenizers: the split of Qwen or Llama 3, or digits one at a time, then ByteLevel (Qwen, Llama 3, SmolLM, SmolVLM);\n- metaspace tokenizers: the Prepend and Replace normalizers (Phi-3), and NFC;\n- added tokens, with their lstrip, rstrip and normalized rules; templates that put a token around the text; the ByteLevel, Replace, ByteFallback, Fuse and Strip decoders.\n\nWordPiece and Unigram tokenizers are not run here; System.NLP has WordPiece.\n\nA special token's own text in the input is read as that token, as Hugging Face reads it.\n\nA tokenizer keeps a cache of the pieces it has merged, so one object is not to be used by two threads at once.",
+			"description": "The tokenizer of a text model, opened from its folder: text to token ids and back.\n\nIt reads tokenizer.json, the file Hugging Face's tokenizers library writes, and gives the same ids that library gives. tokenizer_config.json, when the folder has it, names the beginning and end tokens (GetBosId, GetEndId).\n\nWhat it runs, matched exactly; anything else is refused by name:\n\n- the model: BPE or Unigram, with byte fallback and the unknown token;\n- byte-level tokenizers: the split of Qwen or Llama 3, or digits one at a time, then ByteLevel (Qwen, Llama 3, SmolLM, SmolVLM);\n- metaspace tokenizers: the Prepend and Replace normalizers (Phi-3), and NFC;\n- added tokens, with their lstrip, rstrip and normalized rules; templates that put a token around the text; the ByteLevel, Replace, ByteFallback, Fuse and Strip decoders;\n- Unigram tokenizers also: the Strip normalizer, Replace with a regular expression, and the Metaspace pre-tokenizer and decoder (prepend_scheme always or never).\n\nA regular expression may use characters, escapes of punctuation, \\n \\r \\t \\s \\S, the properties Cc, N and Alphabetic, classes without negation, (?:...), |, + (greedy), ^, $ and lookarounds of one character. Matching never backtracks: its time grows with the length of the text. Anything else is refused by name when the tokenizer loads.\n\nWordPiece tokenizers are not run here; System.NLP has WordPiece.\n\nA special token's own text in the input is read as that token, as Hugging Face reads it.\n\nA tokenizer keeps a cache of the pieces it has merged, so one object is not to be used by two threads at once.",
 			"functions": {
 				"Decode": {
 					"descriptions": ["**Turns ids back into text, special tokens left out. An id the tokenizer does not have is left out too; bytes that are not UTF-8 become U+FFFD.**\n\n```method : public : Decode(ids:Int[]) ~ String```\n\n\n\nids: Int[]\n\nreturn: String", "**Turns ids back into text.**\n\n```method : public : Decode(ids:Int[], skip_special_tokens:Bool) ~ String```\n\n\n\nids: Int[]\n\nskip_special_tokens: Bool\n\nreturn: String"]
@@ -31331,6 +31351,12 @@
 			}
 		],
 		"TextGenerator": [
+			{
+				"bundle": "API.LocalModels",
+				"file": "local_models.obl"
+			}
+		],
+		"TextNormalizer": [
 			{
 				"bundle": "API.LocalModels",
 				"file": "local_models.obl"

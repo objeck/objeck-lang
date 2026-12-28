@@ -167,6 +167,47 @@ goes on. Remove an entry in the change that fixes it.
 | A segmentation output whose second and last dimensions both equal the number of labels is read the way the input is laid out (`ClassScoresDecoder`), which is wrong for a graph that takes channels first and gives them last | A plausible mask with scores from the wrong axes; no known export does this | A `SegmentationDecoder` of the program's own, which says the layout |
 | A mask costs the picture's pixels times the model's classes, on one thread | With 150 classes, seconds for a phone photo (2 to 4 at 12 megapixels on a 7950X3D) | Segment a resized copy of the picture |
 
+## Tokenizers and the text normaliser (`API.LocalModels`)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| The limits on `Replace` steps cover Unigram tokenizers only (and how far a text grows, only their clean-up, not a decoder) | A `tokenizer.json` written to do it can exhaust memory or take very long | Use model folders from a source you trust |
+| The pattern comparison in `local_models_unigram` compares decoded text, not ids | A wrong id that decodes to the same text (U+FFFD) would pass | None needed |
+| A phone number written in spaced groups other than `(212) 555-0123` (`+44 20 7946 0958`) is read by `TextNormalizer` as numbers | Digits spoken as counts | Write it with dashes, or turn the normaliser off |
+| A `TokenizerStream` fed a very long run of byte tokens keeps them all and reads them again at every one | A stream of such ids takes time that grows with the square of their number | Use `Decode` |
+| A clean-up pattern with thousands of alternatives checks each of them at every character | A `tokenizer.json` written to do it is very slow on long text | Use model folders from a source you trust |
+| The streaming tests in `local_models_unigram` join every piece | A stream that held all its text until `Finish` would pass | None needed |
+| `TextNormalizer` reads any `H:MM` with a leading zero as a time, a duration too | `Duration: 09:00 (mm:ss).` is read "Duration: nine o'clock (mm:ss)." | Write `9:00`, or turn the normaliser off |
+| A Metaspace step with `"add_prefix_space": false` and no `prepend_scheme` is refused, as `tokenizers` 0.22.2 and 0.23.3 refuse it | The tokenizer does not open | Add `"prepend_scheme": "never"` |
+| A range written with spaces around the dash is rewritten end by end | "Delivery takes 5 - 10 days." reads "five - ten days"; `5-10` passes through | Write the range in words, or without the spaces |
+| A Unigram model that omits `unk_id` is refused; Hugging Face opens it | `"vocab": [["a", 0]]` with no `unk_id` encodes `a` as `[0]` there; this loader requires an explicit `null` | Add `"unk_id": null` to `tokenizer.json` |
+| A decoder `Replace` with a regular expression is refused; Hugging Face accepts it | A tokenizer whose decoder has such a step (`a+` to `x`) does not open. Phonon uses regular expressions only in its normaliser | None |
+| The test of a 257-character literal `Replace` in a BPE tokenizer only checks that it opens | The test would pass if encoding skipped the replacement; encoding 257 `a`s with `b` in the vocabulary and checking the id would show it (`programs/regression/local_models_unigram.obs`) | None |
+| An amount after "a" or "an" keeps the singular only before a listed noun | "a $5 government contract" reads "a five dollars government contract", and so does an amount with cents | Write the amount in words |
+| A currency word or a scale further from the amount is not seen | "$5 fresh dollars" reads "five dollars fresh dollars": only capitalized words and a few others, such as `more` and `US`, are looked past | Write the symbol or the word, not both |
+| "+1" takes the plural | "The reading was +1 kg." reads "plus one kilograms"; the value and unit are right | None |
+| A very wide `Sequence` of `Prepend` steps is accepted | A tokenizer with 20,000 one-character `Prepend` steps copies about 200 million characters to encode `a`: each step copies the whole text, and only the depth of a sequence is bounded | Do not load such a file |
+| A Metaspace with `"prepend_scheme": "first"` is refused; Hugging Face accepts it | A tokenizer that marks only the first split does not open. Phonon does not use it | None |
+| A Unigram tokenizer with a `Digits` pre-tokenizer is refused; Hugging Face accepts it | A model that splits `a12` into `a`, `1`, `2` before segmentation does not open. Only Metaspace is read for Unigram; Phonon uses no `Digits` step | None |
+| After "the", an amount keeps the plural | "The $5 fee is waived." reads "The five dollars fee is waived."; the amount is right, the grammar is not | Write the amount in words |
+| A measure before a noun keeps the plural | "a 5 min drive" reads "a five minutes drive", and "a 10 kg bag" likewise | Write the measure in words |
+| A long literal pattern is slow on text that nearly matches it | `a` followed by 4,095 `b`s on a million `a`s is about four billion matcher steps: the time grows with the length of the text times that of the pattern | Do not load such a file |
+| The comma-locale path is tested only where the test runs under such a locale | `Scores()` in `programs/regression/local_models_unigram.obs` would pass without the conversion on a dot-decimal runner | Run it under `LC_ALL=de_DE.UTF-8` |
+| The shared-normalizer test does not show that its threads overlap | The workers are not started together, so it could pass with them run one after another | None |
+| A contrived pre-tokenizer multiplies its pieces without limit | A `Sequence` of 40 `Metaspace` steps that alternate two replacement characters, each adding its prefix and splitting, makes over 100 million pieces from one letter. Nesting depth is bounded, the number of pieces is not | Do not load such a file |
+| Cents of two currencies sound alike | "US fee: $0.50, EU fee: €0.50." reads "fifty cents" for both: the number is right, the currency is not said | Write the currency's name |
+| A very wide `Sequence` of regular-expression `Replace` steps is accepted and slow | 10,000 steps that map `a` to `a` read a 100,000 character input about a billion positions in all; each step is within the pattern and growth limits | Do not load such a file |
+| Streaming loses a character a contrived decoder chain keeps | With `ByteLevel` then `Metaspace` whose replacement is U+FFFD and `prepend_scheme: always`, `Decode` of the tokens `Ã` and `©` gives `é`; a `TokenizerStream` gives nothing: the window closes on the provisional U+FFFD that Metaspace removes | Use `Decode` |
+| `TextNormalizer` sees a foreign currency only in the amount's own sentence | "Prices are in MXN. The fee is $5." reads "five dollars" | Name the currency in the amount's sentence, or turn the normaliser off |
+| `TextNormalizer` drops punctuation that ends a quoted web address | `Open "https://example.com/wiki/Help!"` says the path without its `!`: the mark is taken for the sentence's | Write the address without quotes and marks |
+| A BPE ByteLevel decoder maps a piece that mixes byte-alphabet and other characters one character at a time; `tokenizers` 0.22.2 and 0.23.3 keep the whole piece, as the Unigram path now does. Left so BPE decodes as before | Trained vocabularies hold only the byte alphabet; only a hand-made piece or added token can differ | Apply the Unigram rule to BPE, with a test against `tokenizers` |
+| `TextNormalizer` reads counts in a compact month list as days | "In October 12, in November 15, and in December 20 people enrolled." reads "twelfth" and "fifteenth": a comma after the number is enough to make it a date | Ask for a year or an ordinal where the month follows "in" |
+| `TextNormalizer` misses a standalone "I" joined to a dash, and reads `pm` meaning picometres as a time | "the 5 am I—first or last?" reads "a.m."; "a 5 pm resolution" reads "five p.m." | Write the words out, or turn the normaliser off |
+| A tokenizer file whose normaliser `Prepend` is very long makes added-token matching quadratic | Encoding is very slow with a hand-made file; no published tokenizer does this | Use a published tokenizer file |
+| A `Replace` pattern of hundreds of assertions recurses once for each | 300 `^` before an `a` pass the pattern's limits, and encoding then exceeds `--call-depth=256` | Bound assertions in a row, or run them in a loop |
+| `TextNormalizer` knows a fixed set of currency signs, codes and words | An amount beside a sign or word outside it, such as one in Cyrillic or Arabic letters, is read as a decimal where it has three digits after one point | Add the ones that English text carries |
+| The long-input tests check one size, a time limit and a count of ids | A change that makes time quadratic, or gives wrong ids in the right number, can pass | None needed |
+
 ## Generic cast check tests
 
 | Issue | Effect | Workaround |

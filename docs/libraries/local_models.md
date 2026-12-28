@@ -586,13 +586,71 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 | `GetVocabularySize`, `GetId(token)`, `GetToken(id)` | the vocabulary |
 | `GetBosId`, `GetEndId`, `IsSpecial(id)` | the beginning, end and special tokens |
 
-It runs BPE with byte fallback: the byte-level tokenizers of Qwen, Llama 3, SmolLM and SmolVLM, and the metaspace tokenizer of Phi-3. A tokenizer that needs anything else (WordPiece, Unigram, an unknown normalizer or decoder) is refused by name; `System.NLP` has WordPiece.
+It runs two kinds of tokenizer: BPE with byte fallback (the byte-level tokenizers of Qwen, Llama 3, SmolLM and SmolVLM, and the metaspace tokenizer of Phi-3) and Unigram with Metaspace, as the Phonon 31M speech model uses. A tokenizer that needs anything else (WordPiece, an unknown normalizer or decoder) is refused by name; `System.NLP` has WordPiece.
+
+A Unigram tokenizer's clean-up rules may hold regular expressions. They are run by a small matcher of their own, in time that grows with the length of the text, and it accepts only this: literal characters, escaped punctuation, `\n` `\r` `\t`, `\s` `\S`, `\p{Cc}` `\p{N}` `\p{Alphabetic}`, character classes (not negated), `(?:...)`, `|`, a greedy `+`, `^` and `$` (line ends, as in the `tokenizers` library), and lookarounds of one character. Anything else refuses the tokenizer by name.
+
+A Unigram tokenizer has two limits. A vocabulary token or a literal `Replace` pattern longer than 256 characters refuses the tokenizer. `Replace` steps may make a text at most 16 times as long, plus 1,024 characters; past that `Encode` returns `Nil` and `GetError` says why. A model with `"unk_id": null` encodes what its tokens cover, and `Encode` fails the same way on a text that needs an unknown token.
 
 - **A special token written in the input is read as that token**, as Hugging Face reads it. Do not paste untrusted text into a prompt and expect its `<|im_end|>` to stay text.
 - **One thread per object.** A tokenizer caches the pieces it has merged.
 - **Load it once.** A large `tokenizer.json` takes a few seconds.
 - **No padding or truncation.** The `padding` and `truncation` settings saved in `tokenizer.json` are ignored: `Encode` gives every id of the text and adds no pad tokens. `transformers` ignores them too unless a call asks for them; the `tokenizers` library on its own applies them.
 - **It follows `tokenizer.json`.** Some `transformers` tokenizer classes rebuild a tokenizer instead of reading that file, and can differ from it: transformers 5.23 does for SmolLM2, where digits are split differently.
+
+## Text normaliser
+
+`TextNormalizer` writes English text the way it is read aloud. It is meant to run before speech synthesis, and can be used alone.
+
+```ruby
+normalizer := TextNormalizer->New();
+normalizer->Normalize("Dr. Smith paid $5.50 on 3/4/2026.")->PrintLine();
+# Doctor Smith paid five dollars and fifty cents on March fourth, twenty twenty-six.
+```
+
+| Written | Read |
+|---|---|
+| `1,250`, `-5`, `3.14`, `50%` | one thousand two hundred fifty; minus five; three point one four; fifty percent |
+| `21st`, `1984`, `the 1990s` | twenty-first; nineteen eighty-four; the nineteen nineties |
+| `09:30`, `7pm` | nine thirty; seven p.m. |
+| `2026-12-28`, `Jan. 5, 2026` | December twenty-eighth, twenty twenty-six; January fifth, twenty twenty-six |
+| `$1.01`, `£3.50`, `$5 million` | one dollar and one cent; three pounds and fifty pence; five million dollars |
+| `5km`, `100 mph`, `16 kg` | five kilometers; one hundred miles per hour; sixteen kilograms |
+| `e.g.`, `etc.`, `Mr. Jones` | for example; et cetera; Mister Jones |
+| `a.b@example.org` | a dot b at example dot org |
+
+| Call | What it does |
+|---|---|
+| `Normalize(text)` | the text as it is read; line breaks and the spaces between words are kept, `Nil` gives `Nil` |
+| `SetEnabled(false)` | returns the text as given; it is on by default |
+| `SetDayFirst(true)` | reads `3/4/2026` as April third; month first by default |
+
+It reads something only where the writing shows what it is, and otherwise leaves it as written:
+
+- `30s` is a decade only as `'30s`, `early 30s`, `in her 30s` or `in the 30s`; `1990s` also after `the`. The words and the number must be on one line. A bare `30s` may be thirty seconds.
+- `3:10` may be a time, a score or a ratio, whatever word stands before it. It is read as a time when `am` or `pm` follows on the same line, when `UTC` or `GMT` follows, or when the hour is written `09`. `am` before `I` on the same line is the verb. **Known limit:** a duration written that way is read as a time too, so `Duration: 09:00 (mm:ss)` becomes `Duration: nine o'clock (mm:ss)`; write `9:00`, or turn the normaliser off.
+- `12 500` may be one number: digits in groups of three with a space between are all left.
+- After `March`, `April`, `May`, `June`, `August`, `Jan` or `Mar`, which are words or names too, a number is a day only as `May 5th`, `May 5, 2026`, `on May 5` or `Jan. 5`.
+- A currency takes the singular (`a $5 bill`, `a $5 million contract`: five dollar, five million dollar) only between `a` or `an` and a noun from a short list, such as `bill`, `contract`, `deal`, `fee`, `fine`, `note` or `ticket`, for a whole or scaled amount. Elsewhere it stays plural.
+- Money is read for `$`, `£` and `€` with its scale and its currency, or not at all. `thousand`, `million`, `billion` and `trillion` are read in any capitals (`$5 Million`: five Million dollars); with any other scale or abbreviation of one (`$5 billion-plus`, `$5 grand`, `$5 bn`, `$20 mln`, `$5 and a half million`), or with anything but closing punctuation stuck to the scale or the currency (`$5 million–$10 million`, `$5 million—a record`) the amount is left as written, also where the scale is in brackets, in quotes or on the next line. `¥` is always left: it is yen or yuan.
+- **A sentence with a shared scale keeps all its numbers.** If a sentence has money (`$`, `£`, `€`, `¥`), a scale or its abbreviation anywhere, and also a number without a scale of its own, none of its numbers is rewritten: `$5 to $10 million`, `$5, 10, and 20 million`, `He paid $5 and spent $10 million`, and also `In 2024 they raised $5 million`, where nothing is shared. A number written with `%` cannot take a scale and does not count: `Revenue rose 12% to $5.2 billion` is read. A sentence with no scale (`$5, $10 and $20`), or where every number has its own (`$5 million to $10 million`), is read. A sentence ends at a blank line, or at `.`, `!` or `?` before a capital, abbreviations apart; a single line break does not end one.
+- `$5 to $10 USD` names the currency once, so that range is left too.
+- **A sentence with money keeps its ambiguous numbers.** A number with three digits after one point, after one to three that do not begin with 0, is left as written if the sentence names money anywhere, by a sign, a code or a word (`€1.250`, `$2.500 million`, `1.250 US dollars`, `The price in euros is 1.250`, and also `$5 for 1.250 kg`): in much of Europe the point separates thousands. `$0.125`, `$1,234.567` and `$1234.567` can only be English and are read, and so is `$1,250`. In a sentence without money the number is an English decimal (`1.250 kg` is one point two five zero kilograms); money named only in another sentence is not seen.
+- **A sentence that names another currency keeps its `$` amounts.** `$` is read as the US dollar, so if a sentence has a currency code or word other than the US dollar's anywhere (`Total (MXN): $500.00`, `all in pesos`, `Canadian dollars`, `C$5`, `HK$`), no `$` amount in it is rewritten; this includes an exchange rate or a comparison (`$5 in euros`), and `pound` meaning a weight. `£` and `€` amounts and other numbers are read. A currency named in another sentence is not seen: write `(MXN)` in the same sentence as the amount, or turn the normaliser off.
+- A currency word written after the amount on the same line is said once: `$5 million dollars` is five million dollars. The amount is left as written beside another currency's word or code (`$5 million euros`, `$5 MXN`), a code (`$50 USD`, `USD $50`), or its own word behind a qualifier or in a compound (`$5 million US dollars`, `$5 million-dollar`).
+- A dash written onto a number is a minus sign only where no number stands before it in the sentence. Otherwise it may be a range's (`$5 -$10`, `5 km -10 km`), and the sentence keeps all its numbers, also where the dash was a sign (`In 2024 growth was -1.5%`). `(-5)` is read either way.
+- `No.` is left as written everywhere: it may be the answer. `Dr.` is `Doctor` only where no street's name can stand before it: at the start of a line, after a word in small letters, or after punctuation such as a comma. After a capitalized word or a number it is left (`Elm Dr.`, and also `Ask Dr. Jones`). `Sr.` and `Jr.` are left.
+
+Some readings are still choices, and can be wrong for your text:
+
+- A date written with slashes is month first (US) unless that is impossible.
+- A four-digit number without a comma, from 1100 to 1999 or from 2010 to 2099, is read as a year.
+- A month and a number (`October 12`) are a date only where the number cannot be counting what follows: it is written `12th`, or a year, punctuation or the end of the text follows. So in `October 12 people` and `July 20 km` the number stays a count, and so it does in `on October 12 we met`, `October 12 (Monday)` and at the end of a line. `March`, `April`, `May`, `June`, `August`, `Jan` and `Mar` also need `12th`, a year or `on` before them. A four-digit number after the day is taken for a year, so `October 12 2000 people` is still read as a date.
+- A number is read together with the next word (a unit, `million`, `am`, `UTC`, a month) only on one line, as are a title and its name. A year on the next line belongs to a date only after a comma. A scale or a currency on the next line is not read with an amount; it makes the amount stay as written.
+
+What it does not handle is left exactly as written: fractions, ratios, ranges and scores (`1/2`, `3:1`, `5-10`), version and phone numbers, numbers joined to letters (`A4`, `4K`), times with seconds, units that could mean several things (`m`, `in`, `s`, `min` for minimum, `sec` for section, `mm` for millions, `ft` for featuring, `GB` for Great Britain, `TB` for tuberculosis), `St.`, other currencies, numbers of sixteen digits or more, and every language but English. A voice says those as its model sees fit.
+
+One `TextNormalizer` can be used by several threads at once.
 
 ## Chat templates
 
@@ -878,6 +936,7 @@ The session settings (`ep`, `intra_op_threads` and the rest) apply to all three 
 | `ImagePreprocessor`, `ImageInput` | make an image a graph's input tensor |
 | `BertEmbedder` | turn text into vectors |
 | `TextTokenizer` | a model folder's tokenizer: `Encode`, `Decode` |
+| `TextNormalizer` | write English numbers, dates, money and the like as they are read |
 | `ChatTemplate`, `ChatPrompt` | write a conversation in a model's own format |
 
 ## More
