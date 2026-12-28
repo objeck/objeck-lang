@@ -70,7 +70,6 @@ class LibraryMethodCallSelection {
   std::vector<int> parm_matches;
   std::vector<int> parm_details;
   std::vector<int> parm_closeness;
-  std::vector<int> parm_bound_closeness;
   bool is_beaten = false;
   bool is_inaccessible = false;
   bool is_unbound = false;
@@ -92,16 +91,6 @@ class LibraryMethodCallSelection {
 
   std::vector<int> GetParameterCloseness() {
     return parm_closeness;
-  }
-
-  // the same, with an argument of a type parameter measured from its bounds
-  // (ContextAnalyzer::BoundCloseness, SelectByBounds)
-  void AddBoundCloseness(int c) {
-    parm_bound_closeness.push_back(c);
-  }
-
-  std::vector<int> GetBoundCloseness() {
-    return parm_bound_closeness;
   }
 
   void SetBeaten() {
@@ -452,69 +441,6 @@ template<typename S> int SelectSpecificMatch(const std::vector<S*> &matches, int
 }
 
 /****************************
- * For a call that more than one method takes and none is chosen for, which
- * was refused: the one left when an argument of a type parameter, 'v : T' with
- * 'T : Dog', is measured from its bounds (ContextAnalyzer::BoundCloseness)
- * and the methods another then beats are taken out, as RemoveBeatenMatches
- * has it; -1 where more than one is left, or no argument is such a one.
- *
- * A type parameter's value is nearer to no class than to another by its own
- * type, so 'Pick(Mammal)' and 'Pick(Animal)' were as far from it as each
- * other, and the call was refused.
- ****************************/
-template<typename S> int SelectByBounds(const std::vector<S*> &matches)
-{
-  std::vector<size_t> valid;
-  bool measured = false;
-  for(size_t i = 0; i < matches.size(); ++i) {
-    if(!matches[i]->IsValid()) {
-      continue;
-    }
-    const std::vector<int> closeness = matches[i]->GetParameterCloseness();
-    const std::vector<int> by_bounds = matches[i]->GetBoundCloseness();
-    if(by_bounds.empty() || by_bounds.size() != closeness.size()) {
-      return -1;
-    }
-    measured = measured || by_bounds != closeness;
-    valid.push_back(i);
-  }
-
-  if(!measured || valid.size() < 2) {
-    return -1;
-  }
-
-  for(size_t i = 0; i < valid.size(); ++i) {
-    const std::vector<int> by_bounds = matches[valid[i]]->GetBoundCloseness();
-    bool beats_all = true;
-    for(size_t j = 0; beats_all && j < valid.size(); ++j) {
-      if(i == j) {
-        continue;
-      }
-      const std::vector<int> other = matches[valid[j]]->GetBoundCloseness();
-      if(other.size() != by_bounds.size()) {
-        return -1;
-      }
-      bool as_near = true;
-      bool nearer = false;
-      for(size_t k = 0; as_near && k < by_bounds.size(); ++k) {
-        if(by_bounds[k] > other[k]) {
-          as_near = false;
-        }
-        else if(by_bounds[k] < other[k]) {
-          nearer = true;
-        }
-      }
-      beats_all = as_near && nearer;
-    }
-    if(beats_all) {
-      return (int)valid[i];
-    }
-  }
-
-  return -1;
-}
-
-/****************************
  * Among the methods that fit the most of a call's first arguments exactly
  * ('count' of them), the one to call: the only one, or the one that fits
  * every argument at least as well as each of the others and one better
@@ -553,100 +479,8 @@ template<typename S> int SelectAmongLeading(const std::vector<S*> &matches, int 
     return leading_at[0];
   }
 
-  // (an argument of a type parameter is not measured from its bounds here,
-  // as it is for a call that was refused, SelectByBounds: the 'Pick(Int,
-  // Animal)' declared before a 'Pick(Int, Mammal)' was called for a 'T : Pup',
-  // and the call would go to the other without a word)
   const int chosen = SelectClosestMatch(leading);
   return chosen < 0 ? -1 : leading_at[chosen];
-}
-
-/****************************
- * Where boxing leaves no method the best ('Pick(Animal, IntRef)' and
- * 'Pick(Mammal, IntRef)' for a 'T : Dog' and a 1) and every method boxes
- * and converts its arguments alike, an argument of a type parameter is
- * measured from its bounds as it is without a boxed one. Returns the
- * method's index, or -1.
- ****************************/
-template<typename S> int SelectBoxedByBounds(const std::vector<S*> &valid)
-{
-  // (a method that another fits better by boxing is not among them: beside
-  // the two above, a 'Pick(Animal, FloatRef)', which also converts the 1,
-  // kept them from being measured)
-  std::vector<S*> best;
-  std::vector<size_t> best_at;
-  for(size_t i = 0; i < valid.size(); ++i) {
-    const std::vector<int> ranks = valid[i]->GetParameterMatches();
-    bool beaten = false;
-    for(size_t j = 0; !beaten && j < valid.size(); ++j) {
-      const std::vector<int> other_ranks = valid[j]->GetParameterMatches();
-      if(i == j || other_ranks.size() != ranks.size()) {
-        continue;
-      }
-      bool as_good = true;
-      bool better = false;
-      for(size_t k = 0; as_good && k < ranks.size(); ++k) {
-        if(other_ranks[k] > ranks[k]) {
-          as_good = false;
-        }
-        else if(other_ranks[k] < ranks[k]) {
-          better = true;
-        }
-      }
-      beaten = as_good && better;
-    }
-    if(!beaten) {
-      best.push_back(valid[i]);
-      best_at.push_back(i);
-    }
-  }
-
-  if(best.size() < 2) {
-    return -1;
-  }
-  for(size_t i = 1; i < best.size(); ++i) {
-    if(best[i]->GetParameterMatches() != best[0]->GetParameterMatches()) {
-      return -1;
-    }
-  }
-
-  // (nor one that another is written closer to the arguments than, as
-  // SelectSpecificMatch has it: a 'Pick<U>(Mammal, IntRef, U)' beside the
-  // 'Pick(Mammal, IntRef, String)' is as near by the bounds, and kept it from
-  // being chosen before a 'Pick(Animal, IntRef, String)')
-  std::vector<S*> closest;
-  std::vector<size_t> closest_at;
-  for(size_t i = 0; i < best.size(); ++i) {
-    const std::vector<int> details = best[i]->GetParameterDetails();
-    bool beaten = false;
-    for(size_t j = 0; !beaten && j < best.size(); ++j) {
-      const std::vector<int> other_details = best[j]->GetParameterDetails();
-      if(i == j || other_details.size() != details.size()) {
-        continue;
-      }
-      bool as_close = true;
-      bool closer = false;
-      for(size_t k = 0; as_close && k < details.size(); ++k) {
-        if(other_details[k] > details[k]) {
-          as_close = false;
-        }
-        else if(other_details[k] < details[k]) {
-          closer = true;
-        }
-      }
-      beaten = as_close && closer;
-    }
-    if(!beaten) {
-      closest.push_back(best[i]);
-      closest_at.push_back(best_at[i]);
-    }
-  }
-  if(closest.size() < 2) {
-    return -1;
-  }
-
-  const int chosen = SelectByBounds(closest);
-  return chosen < 0 ? -1 : (int)closest_at[chosen];
 }
 
 class LibraryMethodCallSelector {
@@ -741,7 +575,6 @@ class MethodCallSelection {
   std::vector<int> parm_matches;
   std::vector<int> parm_details;
   std::vector<int> parm_closeness;
-  std::vector<int> parm_bound_closeness;
   bool is_beaten = false;
   bool is_inaccessible = false;
   bool is_unbound = false;
@@ -757,13 +590,12 @@ class MethodCallSelection {
   // classes' methods so that the nearest of them all is chosen, and where it
   // is the one, the call goes to the library class (ResolveMethodCall).
   MethodCallSelection(std::vector<Expression*> &b, const std::vector<int> &ranks, const std::vector<int> &details,
-                      const std::vector<int> &closeness, const std::vector<int> &bound_closeness) {
+                      const std::vector<int> &closeness) {
     method = nullptr;
     boxed_params = b;
     parm_matches = ranks;
     parm_details = details;
     parm_closeness = closeness;
-    parm_bound_closeness = bound_closeness;
   }
 
   bool IsLibraryParents() {
@@ -781,16 +613,6 @@ class MethodCallSelection {
 
   std::vector<int> GetParameterCloseness() {
     return parm_closeness;
-  }
-
-  // the same, with an argument of a type parameter measured from its bounds
-  // (ContextAnalyzer::BoundCloseness, SelectByBounds)
-  void AddBoundCloseness(int c) {
-    parm_bound_closeness.push_back(c);
-  }
-
-  std::vector<int> GetBoundCloseness() {
-    return parm_bound_closeness;
   }
 
   void SetBeaten() {
@@ -866,7 +688,6 @@ class MethodCallSelector {
   bool is_ambiguous;
   bool is_tied = false;
   bool is_leading_tied = false;
-  bool bounds_across = false;
 
  public:
   MethodCallSelector(MethodCall* c, std::vector<MethodCallSelection*> &m) {
@@ -909,13 +730,6 @@ class MethodCallSelector {
   // exactly, of which the first declared was called (SelectAmongLeading)
   bool IsLeadingTied() {
     return is_tied && is_leading_tied;
-  }
-
-  // The methods are those of a type parameter's bounds (SelectBoundClass),
-  // not of one class and its parents: the bounds of an argument choose among
-  // them, where a call that ties is refused by the caller.
-  void RankByBoundsAcross() {
-    bounds_across = true;
   }
 
   std::vector<std::wstring> GetValidMethodNames() {
@@ -1382,8 +1196,6 @@ std::vector<std::wstring> alt_error_method_names;
   // how closely a parameter that fits a call's argument is the argument's own type
   int ParameterDetail(Type* declared, Type* resolved, Expression* argument, int rank, const int depth);
   int ParameterCloseness(Type* resolved, Expression* argument, Expression* passed, int rank, const int depth);
-  int ClassSteps(const std::wstring &from_name, const std::wstring &to_name);
-  int BoundCloseness(Type* resolved, Expression* argument, Expression* passed, int rank, int closeness, const int depth);
 
   // class query by name
   bool GetProgramOrLibraryClass(const std::wstring &cls_name, Class*& klass, LibraryClass* &lib_klass);
@@ -1623,7 +1435,6 @@ std::vector<std::wstring> alt_error_method_names;
     std::vector<int> ranks;
     std::vector<int> details;
     std::vector<int> closeness;
-    std::vector<int> bound_closeness;
   };
   std::vector<ProbeCandidate> probe_candidates;
   // the methods a call on a value of a type parameter with several bounds may

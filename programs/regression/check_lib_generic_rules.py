@@ -36240,41 +36240,31 @@ class Qb3102<T : PTh2 & PTh3 & PTh1> { @v : T; New(v : T) { @v := v; } method : 
      r'''    (Qb3103->Run(PTl->New(), Pup->New("p")) + " " + Qb3103->RunR(PTl->New(), Pup->New("p")))->PrintLine();''',
      'animal_mammal_2 animal_mammal_2', False),
     # An argument of a type parameter is as far from one class as from
-    # another by its own type, so 'Pick(Mammal)' and 'Pick(Animal)' were not
-    # ranked for a 'T : Pup' and the call was refused. Where no method is
-    # chosen it is measured from its bounds: a step to the bound, and on from
-    # there.
-    ('r32_bound_ranks_function',
-     r'''class Qr3201 { function : Run<T : Pup>(v : T) ~ String { return PZo->Pick(v); }
-  function : RunD<T : Dog>(v : T) ~ String { return PZo->Pick(v); }
-  function : RunB<T>(v : T) ~ String { return PZo->Pick(v); } }''',
-     r'''    (Qr3201->Run(Pup->New("p")) + " " + Qr3201->RunD(Dog->New("d")) + " " + Qr3201->RunB(Dog->New("d")))->PrintLine();''',
-     'mammal animal base', False),
-    ('r32_bound_ranks_class_parameter',
-     r'''class Qr3202<T : Pup> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return PZo->Pick(@v) + " " + PZm->New()->Pick(@v); } }''',
-     r'''    Qr3202->New(Pup->New("p"))<Pup>->Run()->PrintLine();''',
-     'mammal mammal', False),
-    ('r32_bound_ranks_own_overloads',
-     r'''class Qr3203 { function : Pick(a : Mammal) ~ String { return "own_mammal"; } function : Pick(a : Animal) ~ String { return "own_animal"; }
-  function : Run<T : Pup>(v : T) ~ String { return Pick(v); } }
-class Qr3204<T : Pup> { @v : T; New(v : T) { @v := v; }
+    # another by its own type, so 'Pick(Mammal)' and 'Pick(Animal)' are not
+    # ranked for a 'T : Pup' and the call is refused (the 'r41_' cases below).
+    # What chose a method without that still does: the only one that takes the
+    # value, the type parameter itself, the first bound's own class, a cast.
+    ('r32_type_parameter_argument_one_fits',
+     r'''class Qr3201 { function : RunB<T>(v : T) ~ String { return PZo->Pick(v); }
+  function : Run<T : Pup>(v : T) ~ String { return PZo->Num(v, 1.5) + " " + PZw->Pick(v, 1.5); }
+  function : RunR<T : Aged & Cat>(v : T) ~ String { return PZo->Side(v); } }''',
+     r'''    (Qr3201->RunB(Dog->New("d")) + " " + Qr3201->Run(Pup->New("p")) + " " + Qr3201->RunR(PZa->New("a")))->PrintLine();''',
+     'base animal_float animal_float aged', False),
+    ('r32_type_parameter_argument_own_parameter',
+     r'''class Qr3204<T : Pup> { @v : T; New(v : T) { @v := v; }
   method : public : Pick(a : Mammal) ~ String { return "mammal"; } method : public : Pick(a : Animal) ~ String { return "animal"; } method : public : Pick(a : T) ~ String { return "t"; }
   method : public : Run() ~ String { return Pick(@v) + " " + Pick(@v->As(Mammal)) + " " + Pick(@v->As(Animal)); } }''',
-     r'''    (Qr3203->Run(Pup->New("p")) + " " + Qr3204->New(Pup->New("p"))<Pup>->Run())->PrintLine();''',
-     'own_mammal t mammal animal', False),
-    ('r32_bound_ranks_other_argument',
-     r'''class Qr3205 { function : Run<T : Pup>(v : T) ~ String { return PZo->Num(v, 1) + " " + PZo->Num(v, 1.5); } }''',
-     r'''    Qr3205->Run(Pup->New("p"))->PrintLine();''',
-     'mammal_int animal_float', False),
-    # (the nearest of its bounds: an interface that is a bound is a step
-    # away, the parent of a bound's class two)
-    ('r32_bound_ranks_second_bound',
-     r'''class Qr3206 { function : Run<T : Cat & Aged>(v : T) ~ String { return PZo->Side(v); }
-  function : RunR<T : Aged & Cat>(v : T) ~ String { return PZo->Side(v); } }''',
-     r'''    (Qr3206->Run(PZa->New("a")) + " " + Qr3206->RunR(PZa->New("a")))->PrintLine();''',
-     'aged aged', False),
+     r'''    Qr3204->New(Pup->New("p"))<Pup>->Run()->PrintLine();''',
+     't mammal animal', False),
+    # (a function value of the same name is what such a call falls to: with
+    # the overloads ranked by the bound, 'Pick(Mammal)' was called instead)
+    ('r41_type_parameter_argument_local_function_value',
+     r'''class Qr4121 { function : Pick(x : Animal) ~ Int { return 1; } function : Pick(x : Mammal) ~ Int { return 2; }
+  function : Run<T : Pup>(x : T) ~ Int { Pick := \(Pup) ~ Int : (p) => 3; return Pick(x); } }''',
+     r'''    Qr4121->Run(Pup->New("p"))->PrintLine();''',
+     '3', False),
     # (a cast still chooses, and what was chosen before is chosen as before)
-    ('r32_bound_ranks_cast',
+    ('r32_type_parameter_argument_cast',
      r'''class Qr3209 { function : Run<T : Pup>(v : T) ~ String { return PZo->Pick(v->As(Animal)) + " " + PZo->Two(v->As(Mammal), v->As(Animal)) + " " + PZo->Two(v->As(Animal), v); } }''',
      r'''    Qr3209->Run(Pup->New("p"))->PrintLine();''',
      'animal mammal_animal animal_mammal', False),
@@ -36360,14 +36350,6 @@ class Qr3602 { function : Run<T : Named & Aged>(box : Qr3601<T>) ~ Int { return 
   method : public : In(p : Pup) ~ String { return Items()[0]->Pick(p->As(Mammal), p->As(Animal)) + " " + Items()[0]->Pick(p->As(Animal), p); } }''',
      r'''    Qr3603->New(PTi->New())<PTi>->In(Pup->New("p"))->PrintLine();''',
      'mammal_animal animal_mammal', False),
-    # (a boxed argument beside it: no method was the best by boxing, and the
-    # call was "ambiguous" before the bounds were asked)
-    ('r32_bound_ranks_boxed_argument',
-     r'''class Qr3221 { function : Run<T : Pup>(v : T) ~ String { return PZt->Pick(v, 1) + " " + PZt->Pick(v, IntRef->New(1)) + " " + PZt->New()->Take(v, 1); } }
-class Qr3222<T : Pup> { @v : T; New(v : T) { @v := v; } function : Own(a : Animal, r : IntRef) ~ String { return "own_animal"; } function : Own(a : Mammal, r : IntRef) ~ String { return "own_mammal"; }
-  method : public : Run() ~ String { return PZt->Pick(@v, 1) + " " + Own(@v, 2); } }''',
-     r'''    (Qr3221->Run(Pup->New("p")) + " " + Qr3222->New(Pup->New("p"))<Pup>->Run())->PrintLine();''',
-     'mammal mammal mammal mammal own_mammal', False),
     # (a parameter that is a function naming the type parameter)
     ('r35_lambda_function_parameter',
      r'''class Qr3521<T : Mammal> { @v : T; New(v : T) { @v := v; }
@@ -36391,12 +36373,6 @@ class Qr3222<T : Pup> { @v : T; New(v : T) { @v := v; } function : Own(a : Anima
   method : public : Items() ~ T[] { return @items; } method : public : In(p : Pup) ~ String { return Items()[0]->Pick(p, p); } }''',
      r'''    Qr3613->New(PTi->New())<PTi>->In(Pup->New("p"))->PrintLine();''',
      'mammal_animal', False),
-    # (a method that fits worse by boxing, 'Pick(Animal, FloatRef)' for the
-    # 1, is not one of those measured: beside the two it kept them tied)
-    ('r32_bound_ranks_boxed_worse_overload',
-     r'''class Qr3241 { function : Run<T : Pup>(v : T) ~ String { return PZw->Pick(v, 1) + " " + PZw->Pick(v, 1.5); } }''',
-     r'''    Qr3241->Run(Pup->New("p"))->PrintLine();''',
-     'mammal animal_float', False),
     # (arguments written by name are the first bound's where it has the
     # method, in whatever order: compared in the order written they did not
     # fit it, and the call went to the second bound, which refuses names)
@@ -36427,12 +36403,6 @@ class Qr3222<T : Pup> { @v : T; New(v : T) { @v := v; } function : Own(a : Anima
     (k->Same(p) + " " + k->Near(p) + " " + k->Up(p) + " " + k->Far(p->As(Animal), p) + " " + k->Far(p->As(Mammal), p->As(Animal)) + " " + k->In(p)
       + " " + q->Same(p) + " " + q->Near(p) + " " + q->Up(p) + " " + q->Far(p->As(Animal), p) + " " + q->Far(p->As(Mammal), p->As(Animal)) + " " + q->In(p))->PrintLine();''',
      'child_same child_near parent_up child parent child parent own_same own_near parent_up own parent own parent own_same parent_up', False),
-    # Base is farther from a type parameter than any class of its bounds: by
-    # a bound that is an interface it was a step away.
-    ('r39_bound_ranks_base_last',
-     r'''class Qr3901 { function : Run<T : Pup & Named>(x : T) ~ String { return PYo->Any(x) + " " + PZo->Pick(x) + " " + Own(x); } function : Own(x : Base) ~ String { return "own_base"; } function : Own(x : Animal) ~ String { return "own_animal"; } }''',
-     r'''    Qr3901->Run(Pup->New("p"))->PrintLine();''',
-     'animal mammal own_animal', False),
     # A method of the first bound that has a type parameter of its own does
     # not take a value its bound refuses: the second bound's is the one.
     ('r39_indexed_result_generic_first_bound',
@@ -36440,13 +36410,6 @@ class Qr3222<T : Pup> { @v : T; New(v : T) { @v := v; } function : Own(a : Anima
   function : Run<T : PYf & PYs>(xs : T[]) ~ String { return Items(xs)[0]->Pick("x") + " " + Items(xs)[0]->Pick(PZa->New("a")); } }''',
      r'''    a := PYh->New[1]; a[0] := PYh->New(); Qr3911->Run(a)->PrintLine();''',
      'string aged17', False),
-    # (a method with a type parameter where another is written with the
-    # argument's class is not measured beside it)
-    ('r39_bound_ranks_boxed_generic_overload',
-     r'''class Qr3921 { function : Run<T : Pup>(x : T) ~ String { return PYo->Box(x, 1, "x") + " " + Own(x, 2, "y"); }
-  function : Own(x : Mammal, n : IntRef, s : String) ~ String { return "own_mammal"; } function : Own<U>(x : Mammal, n : IntRef, s : U) ~ String { return "own_generic"; } function : Own(x : Animal, n : IntRef, s : String) ~ String { return "own_animal"; } }''',
-     r'''    Qr3921->Run(Pup->New("p"))->PrintLine();''',
-     'mammal own_mammal', False),
     # (an enum's item written out: its call's arguments come after it, as
     # they do for a variable of the enum. 'Qr39Tone->LOW->Pow(3)' was 3^2.)
     ('r39_enum_item_receiver_arguments',
@@ -36470,6 +36433,14 @@ class Qr3222<T : Pup> { @v : T; New(v : T) { @v := v; } function : Own(a : Anima
   method : public : Run(xs : T[]) ~ String { return Items(xs)[0]->Pick(7)->ToString() + " " + Items(xs)[0]->Pick("s")->ToString(); } }''',
      r'''    Qr4001->New()<PYw>->Run([PYw->New()])->PrintLine();''',
      '2 1', False),
+    # (an element of an array is such a primitive: its type keeps the
+    # array's dimension, and it was taken for an array)
+    ('r41_indexed_result_unbounded_generic_element_argument',
+     r'''class Qr4131<T : PYu & PYv> { New() {} method : public : Items(xs : T[]) ~ T[] { return xs; }
+  method : public : Run(xs : T[]) ~ String { numbers := [7, 8]; n := 1;
+    return Items(xs)[0]->Pick(numbers[0])->ToString() + " " + Items(xs)[0]->Pick(numbers[n])->ToString() + " " + Items(xs)[0]->Pick("s")->ToString(); } }''',
+     r'''    Qr4131->New()<PYw>->Run([PYw->New()])->PrintLine();''',
+     '2 2 1', False),
     # (the overload every argument fits at least as well, declared first: it
     # was the one called, and is)
     ('r40_leading_exact_winner_declared_first',
@@ -52635,14 +52606,14 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      r'''"x"->PrintLine();''',
      TIE,
      TIE),
-    # An argument of a type parameter, measured from its bounds, still leaves
-    # two methods that take the call and neither nearer.
-    ('r32_bound_ranks_tie_refused',
+    # An argument of a type parameter, for two methods that take the call
+    # and neither nearer.
+    ('r32_type_parameter_argument_tie_refused',
      r'''class Qr3211 { function : Run<T : Pup>(v : T) ~ String { return PZo->Two(v, v); } }''',
      r'''"x"->PrintLine();''',
      "Undefined function/method call: 'Two(..)'",
      "Undefined function/method call: 'Two(..)'"),
-    ('r32_bound_ranks_own_tie_refused',
+    ('r32_type_parameter_argument_own_tie_refused',
      r'''class Qr3212 { function : Two(a : Mammal, b : Animal) ~ String { return "mammal_animal"; } function : Two(a : Animal, b : Mammal) ~ String { return "animal_mammal"; }
   function : Run<T : Pup>(v : T) ~ String { return Two(v, v); } }''',
      r'''"x"->PrintLine();''',
@@ -52650,14 +52621,14 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      "Undefined function/method call: 'Two(..)'"),
     # (a bound that is an interface is as near as the parent of the other
     # bound's class)
-    ('r32_bound_ranks_bounds_tie_refused',
+    ('r32_type_parameter_argument_bounds_tie_refused',
      r'''class Qr3213 { function : Side(a : Mammal) ~ String { return "mammal"; } function : Side(a : Named) ~ String { return "named"; }
   function : Run<T : Pup>(v : T) ~ String { return Side(v); } }''',
      r'''"x"->PrintLine();''',
      "Undefined function/method call: 'Side(..)'",
      "Undefined function/method call: 'Side(..)'"),
     # (no bound of the parameter is the class)
-    ('r32_bound_ranks_none_fits_refused',
+    ('r32_type_parameter_argument_none_fits_refused',
      r'''class Qr3214 { function : Side(a : Mammal) ~ String { return "mammal"; } function : Side(a : Cat) ~ String { return "cat"; }
   function : Run<T : Dog>(v : T) ~ String { return Side(v); } }''',
      r'''"x"->PrintLine();''',
@@ -52757,8 +52728,8 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      r'''"x"->PrintLine();''',
      "Undefined function/method call: 'Age(..)'",
      "Undefined function/method call: 'Age(..)'"),
-    # (boxing and the bounds together leave none the best)
-    ('r32_bound_ranks_boxed_tie_refused',
+    # (a boxed argument beside it: none is the best)
+    ('r32_type_parameter_argument_boxed_tie_refused',
      r'''class Qr3231 { function : Run<T : Pup>(v : T) ~ String { return PZt->Far(v, 1, v); } }''',
      r'''"x"->PrintLine();''',
      "Ambiguous function/method call: 'Far(..)' boxes or unboxes an argument to fit",
@@ -52774,8 +52745,8 @@ class Qb3020 { function : Run<T : Qb3018 & Qb3019>(v : T) ~ String { return v->H
      r'''"x"->PrintLine();''',
      "Undefined function/method call: 'f(..)'",
      "Undefined function/method call: 'f(..)'"),
-    # (the two that fit best by boxing still tie by their bounds)
-    ('r32_bound_ranks_boxed_worse_overload_tie_refused',
+    # (the two that fit best by boxing tie)
+    ('r32_type_parameter_argument_boxed_worse_overload_tie_refused',
      r'''class Qr3251 { function : Run<T : Pup>(v : T) ~ String { return PZw->Far(v, 1, v); } }''',
      r'''"x"->PrintLine();''',
      "Ambiguous function/method call: 'Far(..)' boxes or unboxes an argument to fit",
@@ -54355,7 +54326,7 @@ class OQg1908 from OQc1908 { New() { Parent(); }
      "Ambiguous function/method call: 'Far(..)': more than one method takes these arguments, and none is closer to them than the rest"),
     # (the bounds do not choose among the methods of a class and its parent's:
     # the search goes on to the parent, and what it finds there is refused)
-    ('r32_bound_ranks_parent_refused',
+    ('r32_type_parameter_argument_parent_refused',
      r'''class Qr3207 from PZm { New() { Parent(); } method : public : Pick(a : Base) ~ String { return "child_base"; } }
 class Qr3208 { function : Run<T : Pup>(v : T) ~ String { return Qr3207->New()->Pick(v); } function : RunC<T : Cat>(v : T) ~ String { return Qr3207->New()->Pick(v); } }''',
      r'''    (Qr3208->Run(Pup->New("p")) + " " + Qr3208->RunC(Cat->New("c")))->PrintLine();''',
@@ -54395,6 +54366,89 @@ class Qr3208 { function : Run<T : Pup>(v : T) ~ String { return Qr3207->New()->P
      r'''p := Pup->New("p"); PYx->Sel(1, p, p)->PrintLine();''',
      "Ambiguous function/method call: 'Sel(..)': more than one method takes these arguments, and none is closer to them than the rest",
      "Ambiguous function/method call: 'Sel(..)': more than one method takes these arguments, and none is closer to them than the rest"),
+    # An argument of a type parameter does not choose among overloads by its
+    # bounds: 'Pick(Mammal)' and 'Pick(Animal)' take a 'T : Pup' alike. (They
+    # were ranked by the bound for a time, and calls that compiled went to
+    # another method: a parent's to a child's, the first declared to another,
+    # a function value of the same name to an overload. A cast chooses.)
+    ('r41_type_parameter_argument_function_refused',
+     r'''class Qr4101 { function : Run<T : Pup>(v : T) ~ String { return PZo->Pick(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_other_bound_refused',
+     r'''class Qr4102 { function : Run<T : Dog>(v : T) ~ String { return PZo->Pick(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_class_parameter_refused',
+     r'''class Qr4103<T : Pup> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return PZo->Pick(@v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_class_parameter_method_refused',
+     r'''class Qr4104<T : Pup> { @v : T; New(v : T) { @v := v; } method : public : Run() ~ String { return PZm->New()->Pick(@v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_own_overloads_refused',
+     r'''class Qr4105 { function : Pick(a : Mammal) ~ String { return "own_mammal"; } function : Pick(a : Animal) ~ String { return "own_animal"; }
+  function : Run<T : Pup>(v : T) ~ String { return Pick(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_other_argument_refused',
+     r'''class Qr4106 { function : Run<T : Pup>(v : T) ~ String { return PZo->Num(v, 1); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Num(..)'",
+     "Undefined function/method call: 'Num(..)'"),
+    ('r41_type_parameter_argument_second_bound_refused',
+     r'''class Qr4107 { function : Run<T : Cat & Aged>(v : T) ~ String { return PZo->Side(v); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Side(..)'",
+     "Undefined function/method call: 'Side(..)'"),
+    ('r41_type_parameter_argument_boxed_argument_refused',
+     r'''class Qr4108 { function : Run<T : Pup>(v : T) ~ String { return PZt->Pick(v, 1); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Pick(..)' boxes or unboxes an argument to fit"),
+    ('r41_type_parameter_argument_boxed_object_refused',
+     r'''class Qr4109 { function : Run<T : Pup>(v : T) ~ String { return PZt->Pick(v, IntRef->New(1)); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Pick(..)'",
+     "Undefined function/method call: 'Pick(..)'"),
+    ('r41_type_parameter_argument_boxed_method_refused',
+     r'''class Qr4110 { function : Run<T : Pup>(v : T) ~ String { return PZt->New()->Take(v, 1); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Take(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Take(..)' boxes or unboxes an argument to fit"),
+    ('r41_type_parameter_argument_boxed_own_refused',
+     r'''class Qr4111<T : Pup> { @v : T; New(v : T) { @v := v; } function : Own(a : Animal, r : IntRef) ~ String { return "own_animal"; } function : Own(a : Mammal, r : IntRef) ~ String { return "own_mammal"; }
+  method : public : Run() ~ String { return Own(@v, 2); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Own(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Own(..)' boxes or unboxes an argument to fit"),
+    ('r41_type_parameter_argument_boxed_worse_overload_refused',
+     r'''class Qr4112 { function : Run<T : Pup>(v : T) ~ String { return PZw->Pick(v, 1); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Pick(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Pick(..)' boxes or unboxes an argument to fit"),
+    ('r41_type_parameter_argument_base_overload_refused',
+     r'''class Qr4113 { function : Run<T : Pup & Named>(x : T) ~ String { return PYo->Any(x); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Any(..)'",
+     "Undefined function/method call: 'Any(..)'"),
+    ('r41_type_parameter_argument_own_base_overload_refused',
+     r'''class Qr4114 { function : Own(x : Base) ~ String { return "own_base"; } function : Own(x : Animal) ~ String { return "own_animal"; }
+  function : Run<T : Pup & Named>(x : T) ~ String { return Own(x); } }''',
+     r'''"x"->PrintLine();''',
+     "Undefined function/method call: 'Own(..)'",
+     "Undefined function/method call: 'Own(..)'"),
+    ('r41_type_parameter_argument_boxed_generic_overload_refused',
+     r'''class Qr4115 { function : Run<T : Pup>(x : T) ~ String { return PYo->Box(x, 1, "x"); } }''',
+     r'''"x"->PrintLine();''',
+     "Ambiguous function/method call: 'Box(..)' boxes or unboxes an argument to fit",
+     "Ambiguous function/method call: 'Box(..)' boxes or unboxes an argument to fit"),
 ]
 
 PASS = "PASS: generic types keep their rules, from source and from a library (%d valid cases at four optimization levels in three modes, %d refusals)" % (len(VALID), len(REFUSED))

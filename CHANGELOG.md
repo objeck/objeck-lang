@@ -807,13 +807,16 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `kind->ToString()`, `kind->PrintLine()`), and on a field of such a type, compiled and was refused when
   the program was loaded ("Invalid bytecode: ... a return with 1 words on the operand stack"): the value
   was pushed twice. An enum declared in the program was not affected.
-- **Compiler: five calls on type parameters that were refused compile.** In a class `G<T : Dog>`,
+- **Compiler: a function passed to a call in a guarded chain reaches it.** `h?->First()->Apply(f)`,
+  `(a ?? b)->Apply(f)` and `(t ? a : b)->Apply(f)`, with a function value, a function reference or a lambda
+  for `f`, compiled and were refused when the program was loaded ("Invalid bytecode"): a function value is
+  two words, and the receiver on the stack was moved under one of them. A chain that starts at a variable
+  with no `?->` was right and is unchanged.
+- **Compiler: four calls on type parameters that were refused compile.** In a class `G<T : Dog>`,
   `b->As(T)->Bark()` is a call of the bound's method, and a lambda may name `T` in its type
   (`\(T) ~ T : (x) => x`, `\() ~ T : () => @v`, `\((T) ~ T) ~ T : (g) => g(@v)`). `box->Items()[0]->Age()`
   finds `Age` in another bound of `T` where the first has none; a call the first bound takes is still the
-  first bound's. With an argument of type `T : Pup`, `Pick(Mammal)` is chosen before `Pick(Animal)`, also
-  beside a boxed argument (`Pick(v, 1)` for an `IntRef`): where no method is chosen otherwise, an argument
-  of a type parameter is measured from its bounds. And `Same<T>(a : T, b : T)` no longer takes an `A : Dog` and a `B : Dog` as one `T`, so a
+  first bound's. And `Same<T>(a : T, b : T)` no longer takes an `A : Dog` and a `B : Dog` as one `T`, so a
   `Same(Animal, Animal)` beside it is called; with no such overload the error is now "Type parameter 'T' is
   bound to both 'A' and 'B'". No call that compiled before chooses another method.
 - **A model call that is not streamed waits 10 minutes for its answer** (library `ai_api`), since nothing

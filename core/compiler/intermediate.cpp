@@ -4311,14 +4311,7 @@ void IntermediateEmitter::EmitExpression(Expression* expression)
       // a link whose receiver is parameter 0 gets its arguments from
       // EmitMethodCall, after the receiver (see ReceiverIsFirstParameter)
       if(!ReceiverIsFirstParameter(method_call)) {
-        const size_t count = method_call->GetCallingParameters()->GetExpressions().size();
-        EmitNamedArgumentTemps(method_call);
-        for(size_t i = 0; i < count; ++i) {
-          EmitCallArgument(method_call, i);
-          if(swap_under_receiver) {
-            imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, SWAP_INT));
-          }
-        }
+        EmitArgumentsUnderReceiver(method_call, expression, swap_under_receiver);
       }
       new_char_str_count = 0;
 
@@ -5386,14 +5379,7 @@ void IntermediateEmitter::EmitTryIntrinsic(MethodCall* method_call, Expression* 
       const bool is_instance_call = (method_call->GetMethod() && !method_call->GetMethod()->IsStatic()) ||
         (method_call->GetLibraryMethod() && !method_call->GetLibraryMethod()->IsStatic());
       new_char_str_count = 0;
-      const size_t count = method_call->GetCallingParameters()->GetExpressions().size();
-      EmitNamedArgumentTemps(method_call);
-      for(size_t i = 0; i < count; ++i) {
-        EmitCallArgument(method_call, i);
-        if(is_instance_call && !is_str_array) {
-          imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, SWAP_INT));
-        }
-      }
+      EmitArgumentsUnderReceiver(method_call, expression, is_instance_call && !is_str_array);
       new_char_str_count = 0;
       DeferConditionalOperand(outer_post_statements, region_mark);
       arguments_emitted = true;
@@ -5616,14 +5602,7 @@ void IntermediateEmitter::EmitOtherwiseIntrinsic(MethodCall* method_call, Expres
       const bool is_instance_call = (tail_call->GetMethod() && !tail_call->GetMethod()->IsStatic()) ||
         (tail_call->GetLibraryMethod() && !tail_call->GetLibraryMethod()->IsStatic());
       new_char_str_count = 0;
-      const size_t count = tail_call->GetCallingParameters()->GetExpressions().size();
-      EmitNamedArgumentTemps(tail_call);
-      for(size_t i = 0; i < count; ++i) {
-        EmitCallArgument(tail_call, i);
-        if(is_instance_call && !is_str_array) {
-          imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, SWAP_INT));
-        }
-      }
+      EmitArgumentsUnderReceiver(tail_call, expression, is_instance_call && !is_str_array);
       new_char_str_count = 0;
     }
 
@@ -7894,6 +7873,48 @@ void IntermediateEmitter::EmitCallArgument(MethodCall* method_call, const size_t
 /****************************
  * Translates a method call
  ****************************/
+/****************************
+ * Emits the arguments of a call whose receiver is on the stack already (a
+ * link of a guarded chain, or one after a literal, a conditional or a '??'),
+ * and leaves the receiver above them, where an instance method takes its
+ * instance from ('under_receiver'; a static function's receiver is its first
+ * parameter and stays below).
+ *
+ * Each argument is swapped under the receiver. A function value is two words
+ * and a swap moves one, so 'h?->First()->Apply(f)' called Apply on a word of
+ * f: with such an argument the receiver waits in a local of its own instead.
+ ****************************/
+void IntermediateEmitter::EmitArgumentsUnderReceiver(MethodCall* method_call, Expression* expression, bool under_receiver)
+{
+  const std::vector<Expression*> arguments = method_call->GetCallingParameters()->GetExpressions();
+  bool two_words = false;
+  for(size_t i = 0; under_receiver && i < arguments.size(); ++i) {
+    frontend::Type* type = arguments[i]->GetCastType() ? arguments[i]->GetCastType() : arguments[i]->GetEvalType();
+    if(type && type->GetType() == frontend::FUNC_TYPE && type->GetDimension() == 0) {
+      two_words = true;
+    }
+  }
+
+  // (a local for each such call: an argument may hold another)
+  long receiver = -1;
+  if(two_words) {
+    receiver = NewHiddenLocal(OBJ_PARM, L"#receiver#", L"System.Base");
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, STOR_INT_VAR, receiver, LOCL));
+  }
+
+  EmitNamedArgumentTemps(method_call);
+  for(size_t i = 0; i < arguments.size(); ++i) {
+    EmitCallArgument(method_call, i);
+    if(under_receiver && !two_words) {
+      imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, SWAP_INT));
+    }
+  }
+
+  if(two_words) {
+    imm_block->AddInstruction(IntermediateFactory::Instance()->MakeInstruction(current_statement, expression, cur_line_num, LOAD_INT_VAR, receiver, LOCL));
+  }
+}
+
 /****************************
  * Emits the subscript applied to a call's RESULT, as in 'GetItems()[0]'.
  *

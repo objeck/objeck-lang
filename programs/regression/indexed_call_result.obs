@@ -23,6 +23,16 @@ class Item {
 	method : public : Before(that : Item) ~ String { return @name + "<" + that->GetName(); }
 	method : public : Tones() ~ Tone[] { return IndexedCallResult->GetTones(); }
 	method : public : Twice(n : Int) ~ Item { return Item->New(@name + n->ToString()); }
+	method : public : Self() ~ Item { return @self; }
+	method : public : Apply(f : (Int) ~ Int) ~ Int { return f(4) + @name->Size(); }
+	method : public : Apply2(a : Int, f : (Int) ~ Int, b : Float) ~ Int { return f(a) + @name->Size() + b->As(Int); }
+	method : public : Apply3(f : (Int) ~ Int, g : (Int) ~ Int) ~ Int { return g(f(1)) + @name->Size(); }
+	method : public : Apply4(f : (Int) ~ Int, s : String, g : (Int) ~ Int, c : Char, x : Float, h : Holder) ~ Int {
+		return g(f(s->Size())) + c->As(Int) + x->As(Int) + h->GetItems()[0]->Apply(f) + @name->Size();
+	}
+	method : public : Apply5(f : (Int) ~ Int) ~ Item { return Item->New(@name + f(1)->ToString()); }
+	method : public : Apply6(that : Item, f : (Int) ~ Int) ~ Int { return that->Apply(f) + @name->Size(); }
+	method : public : ApplyFloat(f : (Int) ~ Int, x : Float) ~ Float { return f(4)->As(Float) + x; }
 }
 
 interface Shown { method : virtual : public : Show(n : Int) ~ String; }
@@ -170,6 +180,55 @@ class IndexedCallResult {
 		Check("?? object element, argument", (none ?? h)->GetItems()[1]->Join("-", 7), "second-7");
 		CheckInt("?? enum element Pow()", (none ?? h)->GetTones()[0]->Pow(3), 8);
 
+		# An argument that is a function value, which is two words: the receiver
+		# on the stack was swapped under one of them, and the call was made on
+		# the other. Refused when the program was loaded.
+		inc := \(Int) ~ Int : (n) => n + 1;
+		tenfold := \(Int) ~ Int : (n) => n * 10;
+		CheckInt("object element, function argument", h->GetItems()[0]->Apply(inc), 10);
+		fn_guarded := h?->GetItems()[0]->Apply(inc);
+		CheckInt("?-> object element, function argument", fn_guarded, 10);
+		fn_guarded := h?->GetItems()[1]->Apply2(3, inc, 2.5);
+		CheckInt("?-> object element, a function between an Int and a Float", fn_guarded, 12);
+		fn_guarded := h?->GetItems()[1]->Apply3(inc, tenfold);
+		CheckInt("?-> object element, two functions", fn_guarded, 26);
+		fn_guarded := h?->GetItems()[0]->Apply4(inc, "ab", tenfold, 'c', 2.5, h);
+		CheckInt("?-> object element, functions among a String, Char, Float and object", fn_guarded, 146);
+		fn_guarded := h?->GetItems()[0]->Apply(IndexedCallResult->Increment(Int) ~ Int);
+		CheckInt("?-> object element, a function reference", fn_guarded, 10);
+		fn_guarded := h?->GetItems()[0]->Apply(\(Int) ~ Int : (n) => n + 2);
+		CheckInt("?-> object element, a lambda", fn_guarded, 11);
+		fn_guarded := h?->GetItems()[0]->Apply(MakeTriple());
+		CheckInt("?-> object element, a returned function", fn_guarded, 17);
+		fn_guarded := h?->GetItems()[0]->Apply(none = Nil ? tenfold : inc);
+		CheckInt("?-> object element, a function chosen by a conditional", fn_guarded, 45);
+		fn_guarded := h?->GetItems()[0]->Apply2(h?->GetItems()[1]->Apply(tenfold), inc, 1.5);
+		CheckInt("?-> object element, a guarded call with a function as an argument", fn_guarded, 53);
+		fn_guarded := h?->GetItems()[0]->Apply6(h?->GetItems()[1], inc);
+		CheckInt("?-> object element, a guarded element and a function", fn_guarded, 16);
+		fn_guarded := h?->GetItems()[0]->Apply(\(Int) ~ Int : (n) => h?->GetItems()[1]->Apply(tenfold) + n);
+		CheckInt("?-> object element, a lambda that makes such a call", fn_guarded, 55);
+		fn_guarded := h?->GetItems()[0]->Apply5(inc)->Apply(tenfold);
+		CheckInt("?-> object element, function argument, chain goes on", fn_guarded, 46);
+		fn_guarded := h?->GetItems()[0]->Twice(3)->Apply(inc);
+		CheckInt("?-> call after an element's call, function argument", fn_guarded, 11);
+		fn_guarded := h?->GetItems()[0]->Self()?->Self()->Apply3(MakeTriple(), inc);
+		CheckInt("?-> twice, two functions", fn_guarded, 9);
+		fn_float := h?->GetItems()[0]->ApplyFloat(inc, 2.5);
+		Check("?-> object element, function argument, Float result", fn_float->ToString(), 7.5->ToString());
+		fn_default := none?->GetItems()[0]->Apply(inc) ?? -7;
+		CheckInt("?-> Nil receiver, function argument", fn_default, -7);
+		fn_default := h?->GetItems()[5]->Apply(inc) ?? -8;
+		CheckInt("?-> element out of bounds, function argument", fn_default, -8);
+		fn_index := 0;
+		fn_guarded := h?->GetItems()[fn_index++]->Apply2(fn_index++, inc, 0.0);
+		CheckInt("?-> object element, function argument, postfix updates", fn_guarded * 10 + fn_index, 62);
+		CheckInt("?? object element, two functions", (none ?? h)->GetItems()[1]->Apply3(inc, tenfold), 26);
+		CheckInt("conditional receiver, function argument", (none = Nil ? h->GetItems()[1] : h->GetItems()[0])->Apply(inc), 11);
+		CheckInt("conditional receiver, two functions", (none = Nil ? h->GetItems()[1] : h->GetItems()[0])->Apply3(inc, tenfold), 26);
+		fn_plain := h?->GetItems()[0]->Self()->Apply(inc);
+		CheckInt("?-> call result, function argument", fn_plain, 10);
+
 		# usable as an ordinary operand
         CheckInt("element in arithmetic", GetInts()[0] + GetInts()[1], 30);
 
@@ -210,6 +269,8 @@ class IndexedCallResult {
 	function : GetChars() ~ Char[] { return ['a', 'b']; }
 
 	function : MakeIntsFn() ~ () ~ Int[] { return \() ~ Int[] : () => [10, 20]; }
+	function : MakeTriple() ~ (Int) ~ Int { return \(Int) ~ Int : (n) => n * 3; }
+	function : Increment(n : Int) ~ Int { return n + 1; }
 
 	function : MakeShown() ~ Shown[] {
 		shown := Shown->New[1];

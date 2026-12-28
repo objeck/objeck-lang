@@ -7756,7 +7756,8 @@ bool ContextAnalyzer::BoundTakesCall(Class* klass, LibraryClass* lib_klass, Meth
         // unbounded 'Pick<U>(x : U)' of the first bound counted as taking a
         // 7, and the second bound's 'Pick(Int)' was not looked at)
         const bool bare = !param->GetMethodGeneric().empty() && param->GetType() == CLASS_TYPE && param->GetDimension() == 0;
-        if(bare && IsScalar(arguments[j]) && argument->GetDimension() == 0) {
+        // (an element, 'numbers[0]', whose type keeps the array's dimension, is one)
+        if(bare && IsScalar(arguments[j])) {
           switch(argument->GetType()) {
           case BOOLEAN_TYPE:
           case BYTE_TYPE:
@@ -7969,7 +7970,7 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
             continue;
           }
           matches.push_back(new MethodCallSelection(expr_params, probe_candidates[j].ranks, probe_candidates[j].details,
-                                                    probe_candidates[j].closeness, probe_candidates[j].bound_closeness));
+                                                    probe_candidates[j].closeness));
           match_bounds.push_back(i);
           match_names.push_back(probe_candidates[j].name);
           match_methods.push_back(std::make_pair(probe_candidates[j].method, probe_candidates[j].lib_method));
@@ -7988,9 +7989,6 @@ void ContextAnalyzer::ChooseBoundClass(Type* type, MethodCall* method_call, Clas
       // bound chooses among those.
       const std::vector<MethodCallSelection*> listed = matches;
       MethodCallSelector selector(method_call, matches);
-      // (the methods of the bounds, which are not one class's: a tie among
-      // them is refused below, so the bounds of an argument may choose)
-      selector.RankByBoundsAcross();
       selector.GetSelection();
       calling_params->SetExpressions(expr_params);
       MethodCallSelection* chosen = selector.GetChosen();
@@ -9240,110 +9238,6 @@ int ContextAnalyzer::ParameterCloseness(Type* resolved, Expression* argument, Ex
   }
 
   return rank == 0 ? 0 : PARAMETER_CONVERTED;
-}
-
-/****************************
- * The number of classes up from a class to another: 0 the class itself, 1
- * its parent or an interface of its own, and so on; 1000 for System.Base,
- * past them all; -1 where the one is not the other. As ParameterCloseness
- * counts them.
- ****************************/
-int ContextAnalyzer::ClassSteps(const std::wstring &from_name, const std::wstring &to_name)
-{
-  Type* from = TypeFactory::Instance()->MakeType(CLASS_TYPE, from_name);
-  Class* klass = nullptr; LibraryClass* lib_klass = nullptr;
-  if(!ResolveClassEnumType(from) || !GetProgramOrLibraryClass(from, klass, lib_klass)) {
-    return -1;
-  }
-
-  // (Base is the farthest of all, however it is reached: an interface's
-  // parent is Base, so by a bound that is an interface it was two steps away,
-  // and 'Pick(Base)' was chosen before 'Pick(Animal)' for a 'T : Pup & Tagged')
-  if(to_name == L"System.Base") {
-    return (klass ? klass->GetName() : lib_klass->GetName()) == to_name ? 0 : 1000;
-  }
-
-  for(int steps = 0; steps < 256 && (klass || lib_klass); ++steps) {
-    if((klass ? klass->GetName() : lib_klass->GetName()) == to_name) {
-      return steps;
-    }
-
-    // an interface of this class is one step from it
-    const std::vector<std::wstring> interface_names = klass ? klass->GetInterfaceNames() : lib_klass->GetInterfaceNames();
-    for(size_t i = 0; i < interface_names.size(); ++i) {
-      Class* inf_klass = SearchProgramClasses(interface_names[i]);
-      LibraryClass* inf_lib_klass = inf_klass ? nullptr : SearchLibraryClasses(interface_names[i], program->GetLibUses());
-      if((inf_klass && inf_klass->GetName() == to_name) || (inf_lib_klass && inf_lib_klass->GetName() == to_name)) {
-        return steps + 1;
-      }
-    }
-
-    if(klass) {
-      if(klass->GetParent()) {
-        klass = klass->GetParent();
-      }
-      else {
-        lib_klass = klass->GetLibraryParent();
-        klass = nullptr;
-      }
-    }
-    else {
-      lib_klass = SearchLibraryClasses(lib_klass->GetParentName(), program->GetLibUses());
-    }
-  }
-
-  return -1;
-}
-
-/****************************
- * How near a parameter is to its argument (ParameterCloseness), with an
- * argument of a type parameter of the method or class being analyzed
- * measured from its bounds: a 'T : Dog' is a step from Dog, two from Dog's
- * parent, and as near to a class as the nearest of its bounds is ('T : Dog &
- * Aged'). It is 'closeness' for every other argument, and for a parameter
- * that is the type parameter itself or its first bound's class, which the
- * argument is taken as without a conversion. Used only to choose among
- * methods a call would otherwise be refused for (SelectByBounds): what was
- * chosen before is chosen as before.
- ****************************/
-int ContextAnalyzer::BoundCloseness(Type* resolved, Expression* argument, Expression* passed, int rank, int closeness, const int depth)
-{
-  if(closeness != PARAMETER_CONVERTED || rank != 1 || passed != argument || !resolved || !current_class) {
-    return closeness;
-  }
-
-  Type* argument_type = GetExpressionType(argument, depth + 1);
-  if(!argument_type || resolved->GetType() != CLASS_TYPE || argument_type->GetType() != CLASS_TYPE ||
-     resolved->GetDimension() != 0 || argument_type->GetDimension() != 0 || !IsScalar(argument) || resolved->HasMethodGeneric() ||
-     !TypeParameterName(resolved, true).empty() || TypeParameterName(argument_type, true).empty()) {
-    return closeness;
-  }
-
-  Type* to = TypeFactory::Instance()->MakeType(CLASS_TYPE, resolved->GetName());
-  if(!ResolveClassEnumType(to)) {
-    return closeness;
-  }
-
-  // the bound the value reads as (a parameter with none reads as itself, and
-  // is no class), then the others
-  std::vector<std::wstring> bound_names;
-  if(argument_type->GetName() != TypeParameterName(argument_type, true)) {
-    bound_names.push_back(argument_type->GetName());
-  }
-  const std::vector<Type*> others = OtherBounds(argument_type);
-  for(size_t i = 0; i < others.size(); ++i) {
-    bound_names.push_back(others[i]->GetName());
-  }
-
-  int nearest = -1;
-  for(size_t i = 0; i < bound_names.size(); ++i) {
-    const int steps = ClassSteps(bound_names[i], to->GetName());
-    if(steps > -1 && (nearest < 0 || steps < nearest)) {
-      nearest = steps;
-    }
-  }
-
-  return nearest < 0 ? closeness : nearest + 1;
 }
 
 /****************************
@@ -11586,9 +11480,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
         const int compare = box_ranks[j] ? box_ranks[j] : MatchCallingParameter(boxed_resolved_params[j], method_type, klass, nullptr, depth);
         match->AddParameterMatch(compare);
         match->AddParameterDetail(ParameterDetail(method_parms[j + offset]->GetEntry()->GetType(), method_type, boxed_resolved_params[j], compare, depth));
-        const int closeness = ParameterCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, depth);
-        match->AddParameterCloseness(closeness);
-        match->AddBoundCloseness(BoundCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, closeness, depth));
+        match->AddParameterCloseness(ParameterCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, depth));
       }
       if(!open_error.empty()) {
         match->SetUnbound();
@@ -11653,7 +11545,6 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
         candidate.ranks = matches[i]->GetParameterMatches();
         candidate.details = matches[i]->GetParameterDetails();
         candidate.closeness = matches[i]->GetParameterCloseness();
-        candidate.bound_closeness = matches[i]->GetBoundCloseness();
         probe_candidates.push_back(candidate);
       }
     }
@@ -11757,7 +11648,7 @@ Method* ContextAnalyzer::ResolveMethodCall(Class* klass, MethodCall* method_call
           continue;
         }
         matches.push_back(new MethodCallSelection(expr_params, probe_candidates[i].ranks, probe_candidates[i].details,
-                                                  probe_candidates[i].closeness, probe_candidates[i].bound_closeness));
+                                                  probe_candidates[i].closeness));
         parent_candidates.push_back(probe_candidates[i]);
       }
       probe_candidates.clear();
@@ -12466,9 +12357,7 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
         const int compare = box_ranks[j] ? box_ranks[j] : MatchCallingParameter(boxed_resolved_params[j], method_type, nullptr, klass, depth);
         match->AddParameterMatch(compare);
         match->AddParameterDetail(ParameterDetail(method_parms[j + offset], method_type, boxed_resolved_params[j], compare, depth));
-        const int closeness = ParameterCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, depth);
-        match->AddParameterCloseness(closeness);
-        match->AddBoundCloseness(BoundCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, closeness, depth));
+        match->AddParameterCloseness(ParameterCloseness(method_type, expr_params[j], boxed_resolved_params[j], compare, depth));
       }
       if(!open_error.empty()) {
         match->SetUnbound();
@@ -12519,7 +12408,6 @@ LibraryMethod* ContextAnalyzer::ResolveMethodCall(LibraryClass* klass, MethodCal
         candidate.ranks = matches[i]->GetParameterMatches();
         candidate.details = matches[i]->GetParameterDetails();
         candidate.closeness = matches[i]->GetParameterCloseness();
-        candidate.bound_closeness = matches[i]->GetBoundCloseness();
         probe_candidates.push_back(candidate);
       }
     }
@@ -22233,13 +22121,6 @@ LibraryMethod* LibraryMethodCallSelector::GetSelection()
   // at least as well as it fits any other, or none
   int boxed_index = SelectBoxedMatch(valid_matches);
   if(boxed_index == -2) {
-    // (only here, where the call was refused)
-    boxed_index = SelectBoxedByBounds(valid_matches);
-    if(boxed_index < 0) {
-      boxed_index = -2;
-    }
-  }
-  if(boxed_index == -2) {
     is_ambiguous = true;
     return nullptr;
   }
@@ -22294,35 +22175,6 @@ LibraryMethod* LibraryMethodCallSelector::GetSelection()
     // 'Pick(Int, Mammal, Animal)' is declared first, for a 1 and two Pups.)
     match_index = SelectClosestMatch(matches);
   }
-  // An argument of a type parameter, by its bounds: 'Pick(Mammal)' before
-  // 'Pick(Animal)' for a 'T : Dog'. Only here, where the call was refused: not
-  // among methods the first declared was called of (SelectAmongLeading), nor
-  // among those of more than one class, where the search went on to the
-  // parent and its 'Pick(Animal)' was called, not the child's 'Pick(Mammal)'.
-  // Both are refused as the ties they were found to be.
-  bool by_bounds = match_index == -1 && !leading_tied;
-  {
-    const void* declared_in = nullptr;
-    bool any_declared = false;
-    for(size_t i = 0; by_bounds && i < matches.size(); ++i) {
-      if(!matches[i]->IsValid()) {
-        continue;
-      }
-      const void* in_class = matches[i]->GetLibraryMethod() ? matches[i]->GetLibraryMethod()->GetLibraryClass() : nullptr;
-      if(!in_class || (any_declared && in_class != declared_in)) {
-        by_bounds = false;
-      }
-      declared_in = in_class;
-      any_declared = true;
-    }
-  }
-  if(by_bounds) {
-    const int bound_index = SelectByBounds(matches);
-    if(bound_index > -1) {
-      method_call->GetCallingParameters()->SetExpressions(matches[bound_index]->GetCallingParameters());
-      return matches[bound_index]->GetLibraryMethod();
-    }
-  }
   if(match_index == -1) {
     // (more than one takes the call, and none is the one to choose)
     is_tied = true;
@@ -22350,13 +22202,6 @@ Method* MethodCallSelector::GetSelection()
   // an argument is boxed or unboxed to fit: the method every argument fits
   // at least as well as it fits any other, or none
   int boxed_index = SelectBoxedMatch(valid_matches);
-  if(boxed_index == -2) {
-    // (only here, where the call was refused)
-    boxed_index = SelectBoxedByBounds(valid_matches);
-    if(boxed_index < 0) {
-      boxed_index = -2;
-    }
-  }
   if(boxed_index == -2) {
     is_ambiguous = true;
     return nullptr;
@@ -22412,36 +22257,6 @@ Method* MethodCallSelector::GetSelection()
     // not being the method that was called, 'Pick(Int, Animal, Pup)' where
     // 'Pick(Int, Mammal, Animal)' is declared first, for a 1 and two Pups.)
     match_index = SelectClosestMatch(matches);
-  }
-  // An argument of a type parameter, by its bounds: 'Pick(Mammal)' before
-  // 'Pick(Animal)' for a 'T : Dog'. Only here, where the call was refused: not
-  // among methods the first declared was called of (SelectAmongLeading), nor
-  // among those of more than one class, where the search went on to the
-  // parent and its 'Pick(Animal)' was called, not the child's 'Pick(Mammal)'.
-  // Both are refused as the ties they were found to be.
-  bool by_bounds = match_index == -1 && !leading_tied;
-  {
-    const void* declared_in = nullptr;
-    bool any_declared = false;
-    for(size_t i = 0; by_bounds && !bounds_across && i < matches.size(); ++i) {
-      if(!matches[i]->IsValid()) {
-        continue;
-      }
-      const void* in_class = matches[i]->GetMethod() ? matches[i]->GetMethod()->GetClass() : nullptr;
-      if(!in_class || (any_declared && in_class != declared_in)) {
-        by_bounds = false;
-      }
-      declared_in = in_class;
-      any_declared = true;
-    }
-  }
-  if(by_bounds) {
-    const int bound_index = SelectByBounds(matches);
-    if(bound_index > -1) {
-      chosen = matches[bound_index];
-      method_call->GetCallingParameters()->SetExpressions(matches[bound_index]->GetCallingParameters());
-      return matches[bound_index]->GetMethod();
-    }
   }
   if(match_index == -1) {
     // (more than one takes the call, and none is the one to choose)
