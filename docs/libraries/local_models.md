@@ -203,7 +203,7 @@ normalizer->Normalize("Dr. Smith paid $5.50 on 3/4/2026.")->PrintLine();
 |---|---|
 | `1,250`, `-5`, `3.14`, `50%` | one thousand two hundred fifty; minus five; three point one four; fifty percent |
 | `21st`, `1984`, `the 1990s` | twenty-first; nineteen eighty-four; the nineteen nineties |
-| `at 13:30`, `7pm` | at thirteen thirty; seven p.m. |
+| `09:30`, `7pm` | nine thirty; seven p.m. |
 | `2026-12-28`, `Jan. 5, 2026` | December twenty-eighth, twenty twenty-six; January fifth, twenty twenty-six |
 | `$1.01`, `£3.50`, `$5 million` | one dollar and one cent; three pounds and fifty pence; five million dollars |
 | `5km`, `100 mph`, `16GB` | five kilometers; one hundred miles per hour; sixteen gigabytes |
@@ -216,12 +216,19 @@ normalizer->Normalize("Dr. Smith paid $5.50 on 3/4/2026.")->PrintLine();
 | `SetEnabled(false)` | returns the text as given; it is on by default |
 | `SetDayFirst(true)` | reads `3/4/2026` as April third; month first by default |
 
-Some readings are choices, and can be wrong for your text:
+It reads something only where the writing shows what it is, and otherwise leaves it as written:
+
+- `30s` is a decade only as `'30s`, `early 30s`, `in her 30s` or `in the 30s`; `1990s` also after `the`. A bare `30s` may be thirty seconds.
+- `3:10` may be a time, a score or a ratio, whatever word stands before it. It is read as a time when `am` or `pm` follows on the same line, when `UTC` or `GMT` follows, or when the hour is written `09`. `am` before `I` is the verb.
+- `12 500` may be one number: digits in groups of three with a space between are all left.
+- After `March`, `April`, `May`, `June`, `August`, `Jan` or `Mar`, which are words or names too, a number is a day only as `May 5th`, `May 5, 2026`, `on May 5` or `Jan. 5`.
+- `No.` is `number` only inside a sentence, `Dr.` is left after a street's name (`Elm Dr.`), and `Sr.` and `Jr.` are left.
+
+Some readings are still choices, and can be wrong for your text:
 
 - A date written with slashes is month first (US) unless that is impossible.
-- `3:10` can be a time or a score. It is read as a time when the hour is written `09`, when `am` or `pm` follows on the same line, when `at`, `by`, `until`, `till`, `before`, `after`, `around`, `since`, `from` or `between` comes before it, when `UTC` or `GMT` follows, or as the second of `from 9:00 to 17:00` (also `and`, `or`). Otherwise it is left as written. `am` before `I` is the verb, not a.m.
 - A four-digit number without a comma, from 1100 to 1999 or from 2010 to 2099, is read as a year.
-- A capitalized month followed by a number from 1 to 31 is read as a date, so `May 5 people` becomes `May fifth people` and `April 31` becomes `April thirty-one`. The two must be on one line, as must a title and its name, and `No.` and its number.
+- Another capitalized month followed by a number from 1 to 31 is read as a date, so `October 3 miles` becomes `October third miles`. The two must be on one line, as must a title and its name, and `No.` and its number.
 
 What it does not handle is left exactly as written: fractions, ratios, ranges and scores (`1/2`, `3:1`, `5-10`), version and phone numbers, numbers joined to letters (`A4`, `4K`), times with seconds, units that could mean several things (`m`, `in`, `s`), `St.`, other currencies, numbers of sixteen digits or more, and every language but English. A voice says those as its model sees fit.
 

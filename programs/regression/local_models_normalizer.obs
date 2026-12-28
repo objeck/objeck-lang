@@ -28,6 +28,9 @@ class Test {
 		Switches();
 		Lines();
 		Clocks();
+		Decades();
+		Groups();
+		WeakSigns();
 		Doubts();
 		Shared();
 
@@ -55,7 +58,7 @@ class Test {
 
 	function : Numbers() ~ Nil {
 		Reads("0 7 13 20 21 99", "zero seven thirteen twenty twenty-one ninety-nine");
-		Reads("100 101 110 999", "one hundred one hundred one one hundred ten nine hundred ninety-nine");
+		Reads("100, 101, 110, 999", "one hundred, one hundred one, one hundred ten, nine hundred ninety-nine");
 		Reads("1000 1,001 20,000", "one thousand one thousand one twenty thousand");
 		Reads("1,000,000 and 2,000,000,005", "one million and two billion five");
 		Reads("999999999999999",
@@ -67,7 +70,7 @@ class Test {
 		Reads("2000 2007 2009 2010 2026", "two thousand two thousand seven two thousand nine twenty ten twenty twenty-six");
 		Reads("1099 1100 2099 2100", "one thousand ninety-nine eleven hundred twenty ninety-nine two thousand one hundred");
 		Reads("1,984 pears", "one thousand nine hundred eighty-four pears");
-		Reads("the 1990s, the '90s, 80s and 2000s", "the nineteen nineties, the nineties, eighties and two thousands");
+		Reads("the 1990s, the '90s, in the 80s, early 2000s", "the nineteen nineties, the nineties, in the eighties, early two thousands");
 
 		Reads("-5 +2 (-5) 3.14 .5 -0.5", "minus five plus two (minus five) three point one four point five minus zero point five");
 		Reads("1,234.50", "one thousand two hundred thirty-four point five zero");
@@ -91,8 +94,7 @@ class Test {
 	}
 
 	function : Times() ~ Nil {
-		Reads("At 9:00, at 13:30 and by 10:05", "At nine o'clock, at thirteen thirty and by ten oh five");
-		Reads("at 0:00 or 23:59", "at zero hundred or twenty-three fifty-nine");
+		Reads("At 09:00 or 00:00, by 09:05", "At nine o'clock or zero hundred, by nine oh five");
 		Reads("7am 12 p.m. 7:05PM 10:05 pm", "seven a.m. twelve p.m. seven oh five p.m. ten oh five p.m.");
 		Reads("9:00 a.m. and 9 AM", "nine a.m. and nine a.m.");
 		Reads("At 10 a.m. We left at 5pm.", "At ten a.m. We left at five p.m.");
@@ -222,7 +224,7 @@ class Test {
 	# a word on the next line is not part of a time, and no line break or space is lost
 	function : Lines() ~ Nil {
 		Reads("I counted 5\nam I right?", "I counted five\nam I right?");
-		Reads("at 9:00\npm was", "at nine o'clock\npm was");
+		Reads("at 09:00\npm was", "at nine o'clock\npm was");
 		Reads("I counted 5\r\nam I", "I counted five\r\nam I");
 		Reads("Weigh 5\nkg now", "Weigh five\nkilograms now");
 		Reads("It cost $5\nmillion.", "It cost five\nmillion dollars.");
@@ -230,25 +232,61 @@ class Test {
 		Reads("January 5,\n2026", "January fifth,\ntwenty twenty-six");
 	}
 
-	# H:MM is a time when the hour is written with a leading zero, when am or pm follows, or
-	# when the words around it say so; on its own it may be a score, and is left
+	# H:MM is a time when am or pm follows, when UTC or GMT follows, or when the hour is
+	# written with a leading zero; the words around it are no sign, as a ratio or a score
+	# stands after the same ones
 	function : Clocks() ~ Nil {
 		Kept("The final score was 3:10.");
+		Kept("Mix the concentrate at 1:10.");
 		Kept("They lead 21:19 in the third; 9:00 13:30 10:05");
-		Kept("Look at. 3:10");
-		Kept("a ratio of 16:10");
-		Reads("The score at 9 was 3:10.", "The score at nine was 3:10.");
-		Reads("Meet at 3:10.", "Meet at three ten.");
-		Reads("(Until 17:45)", "(Until seventeen forty-five)");
-		Reads("Since 3:10, before 4:15, after 5:20, around 6:25",
-			"Since three ten, before four fifteen, after five twenty, around six twenty-five");
-		Reads("from 9:00 to 17:00", "from nine o'clock to seventeen hundred");
-		Reads("between 9:00 and 10:30", "between nine o'clock and ten thirty");
+		Kept("Meet at 3:10, by 4:15, until 17:45, before 5:20.");
+		Kept("from 1:10 to 1:20, between 9:00 and 10:30, a ratio of 16:10");
 		Reads("09:30 and 00:15", "nine thirty and zero fifteen");
 		Reads("3:10pm, 3:10 a.m.", "three ten p.m., three ten a.m.");
-		Reads("It is 14:05 UTC.", "It is fourteen oh five UTC.");
-		# one link from a time, no further
-		Reads("at 1:00 and 2:00 and 3:00", "at one o'clock and two o'clock and 3:00");
+		Reads("It is 14:05 UTC, 3:10 GMT.", "It is fourteen oh five UTC, three ten GMT.");
+	}
+
+	# a decade is read with a sign that it is one; "30s" is also thirty seconds
+	function : Decades() ~ Nil {
+		Kept("Wait 30s before retrying.");
+		Kept("A 60s timeout, the 90s timer, every 1800s, 2000s later, '30s'.");
+		Reads("in the 90s, in her 30s, the late '60s, mid 80s",
+			"in the nineties, in her thirties, the late sixties, mid eighties");
+		Reads("the 1800s and early 1990s", "the eighteen hundreds and early nineteen nineties");
+	}
+
+	# digits in groups of three with a space between may be one number, and are left
+	function : Groups() ~ Nil {
+		# an ordinary, a no-break, a narrow no-break, a thin and a figure space
+		each(space in [32, 160, 8239, 8201, 8199]) {
+			between := String->New();
+			between->Append(space->As(Char));
+			Kept("Total: 12{$between}500 units.");
+			Kept("1{$between}234{$between}567,5 km, $12{$between}500, -5{$between}000");
+		};
+		Kept("January 5 200 people");
+		# apart from one another they are numbers of their own
+		Reads("12, 500 and 12\t500", "twelve, five hundred and twelve\tfive hundred");
+		Reads("12\n500", "twelve\nfive hundred");
+		Reads("in 2024 100 came", "in twenty twenty-four one hundred came");
+	}
+
+	# a month that is also a word or a name, "No." and "Dr." need more than a number or a
+	# capital after them
+	function : WeakSigns() ~ Nil {
+		Reads("May 5 people come in?", "May five people come in?");
+		Reads("March 3 miles. Give Jan 5 dollars.", "March three miles. Give Jan five dollars.");
+		Reads("Ask June 2 questions, Mar 3 others", "Ask June two questions, Mar three others");
+		Reads("on May 5, May 5th, May 5, 2026, Jan. 5",
+			"on May fifth, May fifth, May fifth, twenty twenty-six, January fifth");
+		Reads("October 3", "October third");
+
+		Reads("Are you in? No. 5 of us are.", "Are you in? No. five of us are.");
+		Reads("Gate No. 7", "Gate number seven");
+
+		Reads("at 123 Elm Dr. John lives", "at one hundred twenty-three Elm Dr. John lives");
+		Reads("Thank you, Dr. Smith. Ask Dr. Jones.", "Thank you, Doctor Smith. Ask Doctor Jones.");
+		Kept("Sam Smith Jr. Alice left. Ann Lee Sr. Bob too.");
 	}
 
 	# what reads two ways is left as it is

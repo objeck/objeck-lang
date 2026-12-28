@@ -21,30 +21,32 @@ bundle API.LocalModels {
 	  thousand two hundred fifty". A number with a leading zero is read digit by digit.
 	- Years: four digits without a comma from 1100 to 1999 and from 2010 to 2099 are read in
 	  pairs ("1984" is "nineteen eighty-four"), also where they are a count; "1,984" is not.
-	  Decades: "1990s", "90s", "'90s".
+	- Decades, where the writing says it is one: "'90s", "early 90s", "in the 90s", "in her
+	  30s", "the 1990s". A bare "30s" may be thirty seconds and is left as written.
 	- Negative and signed numbers, decimals and percent: "-3.5%" is "minus three point five
 	  percent".
 	- Ordinals whose ending agrees: "1st", "22nd", "113th".
 	- Money with $, £, € and ¥: "$1.01", "£3", "$5.5 billion", "$10k", "$2.5M".
 	- Times, with the hour 0 to 23: "10:05 pm" and "7am"; and H:MM on its own only when the hour
-	  is written "09", when "at", "by", "until", "till", "before", "after", "around", "since",
-	  "from" or "between" comes before it, when "UTC" or "GMT" follows, or as the second of "from
-	  9:00 to 17:00" (also "and", "or"). Otherwise it may be a score and is left as written. "am"
-	  or "pm" is read with a number only on the same line, and "am" before "I" is the verb.
+	  is written "09" or "UTC" or "GMT" follows. Otherwise it may be a score or a ratio, also
+	  after "at", and is left as written. "am" or "pm" is read with a number only on the same
+	  line, and "am" before "I" is the verb.
 	- Dates: "2026-12-28", "12/28/2026", "January 5, 2026", "Jan. 5th", "5 January 2026".
 	  A slash date is month first unless its first number cannot be a month; SetDayFirst
 	  reverses that. A capitalized month followed by a number from 1 to 31 is read as a
-	  date. A month and its day, a title and its name, and "No." and its number are read together
-	  only on one line. A numeric date that does not exist is left as written.
+	  date, but for "March", "April", "May", "June", "August", "Jan" and "Mar", which need "5th",
+	  a year or "on" before them. A month and its day, a title and its name, and "No." and its
+	  number are read together only on one line. A numeric date that does not exist is left as written.
 	- Units after a number, attached or after a space: km, cm, mm, kg, mg, lb, lbs, oz, ft,
 	  mph, kph, km/h, KB, MB, GB, TB, Hz, kHz, MHz, GHz, ms, sec, min, hr, hrs, kW, MW, kWh,
 	  ml, mL, °C, °F.
-	- Abbreviations: "e.g.", "i.e.", "etc.", "vs.", "approx.", "No. 5", and "Dr.", "Mr.",
-	  "Mrs.", "Prof.", "Sr.", "Jr." before a capitalized name.
+	- Abbreviations: "e.g.", "i.e.", "etc.", "vs.", "approx.", "No. 5" inside a sentence, and
+	  "Dr.", "Mr.", "Mrs.", "Prof." before a capitalized name ("Elm Dr." is left).
 	- Email addresses and web addresses (http, https, ftp, www, or a name ending in .com,
 	  .org, .net, .edu, .gov, .io, .dev or .ai), spoken with "dot", "at" and "slash".
 
-	Left as written, among others: ranges and scores ("5-10", "3:1", "3:10"), fractions and dates
+	Left as written, among others: ranges and scores ("5-10", "3:1", "3:10"), digits in groups
+	of three with a space between ("12 500"), "Sr.", "Jr.", fractions and dates
 	without a year ("1/2", "3/4"), versions and IP addresses ("2.0.1"), phone numbers, "St.",
 	"m", "in" and "s" after a number, Roman numerals, and numbers joined to letters ("A4",
 	"COVID-19").
@@ -217,7 +219,7 @@ bundle API.LocalModels {
 			core := Part(word, start, stop);
 			trail := Part(word, stop, size);
 
-			if(OfPhone(i)) {
+			if(OfPhone(i) | InGroups(i)) {
 				return 0;
 			};
 
@@ -231,8 +233,8 @@ bundle API.LocalModels {
 				return used;
 			};
 
-			# '90s
-			if(lead->Size() > 0 & lead->Get(lead->Size() - 1) = '\'' & core->Size() = 3) {
+			# '90s; a quoted '30s' is not one
+			if(lead->Size() > 0 & lead->Get(lead->Size() - 1) = '\'' & core->Size() = 3 & <>trail->StartsWith("'")) {
 				decade := Decade(core);
 				if(decade <> Nil) {
 					out->Append(Part(lead, 0, lead->Size() - 1));
@@ -240,6 +242,18 @@ bundle API.LocalModels {
 					out->Append(trail);
 					return 1;
 				};
+			};
+
+			# "30s" is also thirty seconds
+			decade := Decade(core);
+			if(decade <> Nil) {
+				if(<>CalledDecade(i, core->Size())) {
+					return 0;
+				};
+				out->Append(lead);
+				out->Append(decade);
+				out->Append(trail);
+				return 1;
 			};
 
 			used := Time(i, lead, core, trail, out);
@@ -284,6 +298,57 @@ bundle API.LocalModels {
 			return AllDigits(Part(line, 0, 3)) & AllDigits(Part(line, 4, 8));
 		}
 
+		# whether the chunk at i and one beside it may be one number written in groups, "12 500"
+		method : InGroups(i : Int) ~ Bool {
+			if(i > 0) {
+				if(Joined(i)) {
+					return true;
+				};
+			};
+			return i + 1 < @words->Size() & Joined(i + 1);
+		}
+
+		# whether the chunk before i ends in one to three digits and the chunk at i begins with
+		# three, one space between them
+		method : Joined(i : Int) ~ Bool {
+			if(i >= @words->Size()) {
+				return false;
+			};
+			gap := @gaps->Get(i);
+			if(gap->Size() <> 1) {
+				return false;
+			};
+			space := gap->Get(0)->As(Int);
+			if(space <> 0x20 & space <> 0xA0 & space <> 0x202F & space <> 0x2009 & space <> 0x2007) {
+				return false;
+			};
+
+			second := @words->Get(i);
+			size := second->Size();
+			digits := 0;
+			while(digits < size & IsDigit(second->Get(digits))) {
+				digits += 1;
+			};
+			if(digits <> 3) {
+				return false;
+			};
+
+			# the first group may have a bracket, a sign or a currency mark before it
+			first := @words->Get(i - 1);
+			size := first->Size();
+			start := 0;
+			while(start < size) {
+				c := first->Get(start)->As(Int);
+				if(<>IsOpening(first->Get(start)) & c <> '+' & c <> '-' & c <> 0x2212 & c <> '$' &
+						c <> 0xA3 & c <> 0x20AC & c <> 0xA5) {
+					break;
+				};
+				start += 1;
+			};
+			group := Part(first, start, size);
+			return group->Size() <= 3 & AllDigits(group);
+		}
+
 		# the chunk at i without the marks around it
 		method : Bare(i : Int) ~ String {
 			word := @words->Get(i);
@@ -299,6 +364,34 @@ bundle API.LocalModels {
 			return Part(word, start, stop);
 		}
 
+		# whether the words before the chunk at i say that it is a decade: "early 90s", "in her
+		# 30s", and with all four digits "the 1990s"
+		method : CalledDecade(i : Int, size : Int) ~ Bool {
+			if(i < 1) {
+				return false;
+			};
+			before := Bare(i - 1)->ToLower();
+			if(before->Equals("early") | before->Equals("mid") | before->Equals("late")) {
+				return true;
+			};
+			if(size = 5 & before->Equals("the")) {
+				return true;
+			};
+			if(i < 2) {
+				return false;
+			};
+			if(<>Bare(i - 2)->ToLower()->Equals("in")) {
+				return false;
+			};
+			owners := ["the", "his", "her", "their", "my", "your", "our"];
+			each(j : owners) {
+				if(before->Equals(owners[j])) {
+					return true;
+				};
+			};
+			return false;
+		}
+
 		# what one word on its own is read as, or Nil
 		method : Single(core : String) ~ String {
 			said := Email(core);
@@ -310,10 +403,6 @@ bundle API.LocalModels {
 				return said;
 			};
 			said := Ordinal(core);
-			if(said <> Nil) {
-				return said;
-			};
-			said := Decade(core);
 			if(said <> Nil) {
 				return said;
 			};
@@ -995,8 +1084,8 @@ bundle API.LocalModels {
 			if(half <> Nil & (hour < 1 | hour > 12)) {
 				return 0;
 			};
-			# on its own H:MM may be a score
-			if(half = Nil & <>LeadingZero(core) & <>Introduced(i) & <>Zoned(i, trail)) {
+			# on its own H:MM may be a score or a ratio, whatever stands before it
+			if(half = Nil & <>LeadingZero(core) & <>Zoned(i, trail)) {
 				return 0;
 			};
 
@@ -1040,74 +1129,6 @@ bundle API.LocalModels {
 		# "09:30": an hour of two digits, the first a zero
 		function : private : LeadingZero(word : String) ~ Bool {
 			return word->Size() > 2 & word->Get(0) = '0' & IsDigit(word->Get(1)) & word->Get(2) = ':';
-		}
-
-		# whether the words before the chunk at i say that it is a time: "at 3:10", and the
-		# second of "from 3:10 to 4:20"
-		method : Introduced(i : Int) ~ Bool {
-			if(i < 1) {
-				return false;
-			};
-			if(Leads(@words->Get(i - 1))) {
-				return true;
-			};
-			if(i < 2) {
-				return false;
-			};
-			link := @words->Get(i - 1);
-			if(<>link->Equals("to") & <>link->Equals("and") & <>link->Equals("or")) {
-				return false;
-			};
-
-			# the time before the link: its opening marks and a comma set aside
-			word := @words->Get(i - 2);
-			size := word->Size();
-			start := 0;
-			while(start < size & IsOpening(word->Get(start))) {
-				start += 1;
-			};
-			stop := size;
-			if(stop > start & word->Get(stop - 1) = ',') {
-				stop -= 1;
-			};
-			word := Part(word, start, stop);
-
-			colon := word->Find(':');
-			if(colon < 1 | colon > 2 | colon + 3 > word->Size()) {
-				return false;
-			};
-			if(<>AllDigits(Part(word, 0, colon)) | <>AllDigits(Part(word, colon + 1, colon + 3))) {
-				return false;
-			};
-			rest := Part(word, colon + 3, word->Size());
-			if(rest->Size() > 0) {
-				return Meridiem(rest) <> Nil;
-			};
-			if(LeadingZero(word)) {
-				return true;
-			};
-			return i > 2 & Leads(@words->Get(i - 3));
-		}
-
-		# a word that a time follows
-		function : private : Leads(word : String) ~ Bool {
-			size := word->Size();
-			start := 0;
-			while(start < size & IsOpening(word->Get(start))) {
-				start += 1;
-			};
-			stop := size;
-			if(stop > start & word->Get(stop - 1) = ':') {
-				stop -= 1;
-			};
-			lower := Part(word, start, stop)->ToLower();
-			leads := ["at", "by", "until", "till", "before", "after", "around", "since", "from", "between"];
-			each(i : leads) {
-				if(lower->Equals(leads[i])) {
-					return true;
-				};
-			};
-			return false;
 		}
 
 		# "14:05 UTC"
@@ -1155,6 +1176,17 @@ bundle API.LocalModels {
 				};
 			};
 			return Nil;
+		}
+
+		# a month's name that is an English word or a person's name too
+		function : private : AlsoAWord(word : String) ~ Bool {
+			names := ["March", "April", "May", "June", "August", "Jan", "Mar"];
+			each(i : names) {
+				if(word->Equals(names[i])) {
+					return true;
+				};
+			};
+			return false;
 		}
 
 		method : private : MonthName(month : Int) ~ String {
@@ -1234,7 +1266,7 @@ bundle API.LocalModels {
 				};
 			};
 			# a number on the next line is not the month's day
-			if(month <> Nil & after_month->Size() = 0 & i + 1 < count & SameLine(i + 1)) {
+			if(month <> Nil & after_month->Size() = 0 & i + 1 < count & SameLine(i + 1) & <>InGroups(i + 1)) {
 				next := Split(i + 1);
 				word := next[0];
 				day := Day(word);
@@ -1253,6 +1285,15 @@ bundle API.LocalModels {
 					};
 					if(day > Days(MonthNumber(month), year)) {
 						return 0;
+					};
+					# "May 5 people": without "Jan.", "5th", a year or "on", not surely a date
+					if(year < 0 & trail->Size() = 0 & IsDigit(word->Get(word->Size() - 1)) & AlsoAWord(core)) {
+						if(i = 0) {
+							return 0;
+						};
+						if(<>Bare(i - 1)->ToLower()->Equals("on")) {
+							return 0;
+						};
 					};
 					out->Append(lead);
 					out->Append(month);
@@ -1462,14 +1503,23 @@ bundle API.LocalModels {
 				return 0;
 			};
 			next := @words->Get(i + 1);
-			if(core->Equals("No") & IsDigit(next->Get(0))) {
+			# "No." alone may be an answer: it is "number" only inside a sentence
+			if(core->Equals("No") & IsDigit(next->Get(0)) & InSentence(i)) {
 				out->Append(lead);
 				out->Append("number");
 				return 1;
 			};
 
-			titles := ["Dr", "Mr", "Mrs", "Prof", "Sr", "Jr"];
-			names := ["Doctor", "Mister", "Missus", "Professor", "Senior", "Junior"];
+			# "Elm Dr." is a street: a capitalized word inside a sentence comes before it
+			if(core->Equals("Dr") & InSentence(i)) {
+				if(IsUpper(@words->Get(i - 1)->Get(0)) & InSentence(i - 1)) {
+					return 0;
+				};
+			};
+
+			# "Sr." and "Jr." follow a name, so the capital after them says nothing
+			titles := ["Dr", "Mr", "Mrs", "Prof"];
+			names := ["Doctor", "Mister", "Missus", "Professor"];
 			each(k : titles) {
 				if(core->Equals(titles[k])) {
 					# a name follows a title, not the start of another sentence
@@ -1482,6 +1532,16 @@ bundle API.LocalModels {
 				};
 			};
 			return 0;
+		}
+
+		# whether a sentence is under way at the chunk at i
+		method : InSentence(i : Int) ~ Bool {
+			if(i < 1) {
+				return false;
+			};
+			before := @words->Get(i - 1);
+			c := before->Get(before->Size() - 1);
+			return c <> '.' & c <> '!' & c <> '?' & c <> ':';
 		}
 
 		function : private : IsStarter(word : String) ~ Bool {
