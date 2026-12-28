@@ -157,6 +157,13 @@ Unigram model, the Metaspace pre-tokenizer and the pattern subset the model's cl
 and other languages are refused. Precision is fp32; quantized graphs are listed only after a test on each
 platform.
 
+**Known limit:** the graphs come from a download. The native code checks what they declare and what they
+return (sizes, values that are not numbers, an end of speech that never comes), caps a sentence at 4096 frames,
+and refuses a KV cache that could pass 512 MB or has more than 64 heads of 1024 values. It cannot bound what a
+graph does inside one run: a graph with the right signature can still use a great deal of memory or time inside
+ONNX Runtime, and a run has no deadline. That is the trust any local model is loaded with; `docs/BACKLOG.md`
+lists it.
+
 | Stage | Work |
 |---|---|
 | V0 | Download the export; confirm file names, tensors, voices and both graphs on each platform's runtime |

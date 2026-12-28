@@ -301,6 +301,7 @@ int main(int argc, char** argv) {
       std::vector<float> audio;
       speech.audio = &audio;
       CHECK(voice.speak(five, 1, 0, speech).empty() && audio.size() == 28, "a sentence is spoken with a fade");
+      CHECK(speech.pcm.size() == 56 && speech.frames == 7, "and it is all there: 28 samples of PCM");
       if(audio.size() == 28 && speech.pcm.size() == 56) {
          CHECK(pcm_at(speech.pcm, 0) == 0, "the first sample is silent");
          CHECK(std::abs(pcm_at(speech.pcm, 1) - voice_pcm16(audio[1] * 0.5f)) <= 1, "the second is at half");
@@ -332,6 +333,22 @@ int main(int argc, char** argv) {
       CHECK(voice.speak({ 5000 }, 1, INT64_MAX, longest).empty() && longest.frames == VOICE_MOST_FRAMES && longest.capped,
             "an absurd limit is held to the most frames there may be");
       CHECK(longest.pcm.size() == (size_t)VOICE_MOST_FRAMES * 4 * 2, "and the audio is that long, no longer");
+   }
+
+   // ---- a result that is used again holds one sentence, never two ----
+   {
+      Voice voice("flow.onnx", "decoder.onnx");
+      VoiceSpeech speech;
+      CHECK(voice.speak(five, 1, 0, speech).empty() && speech.runs == 4 && speech.frames == 7, "a first sentence: 4 runs");
+      CHECK(voice.speak(five, 1, 0, speech).empty() && speech.runs == 4 && speech.frames == 7, "the second, in the same result: 4 runs, not 8");
+      CHECK(voice.speak({ 900 }, 1, 9, speech).empty() && speech.capped && speech.stop_at.empty(), "a capped sentence says so");
+      CHECK(voice.speak(five, 1, 0, speech).empty() && !speech.capped && speech.stop_at.size() == 1, "and the next one does not");
+      CHECK(!voice.speak({}, 1, 0, speech).empty(), "a refused text fails");
+      CHECK(speech.pcm.empty() && speech.frames == 0 && speech.runs == 0 && speech.stop_at.empty() && !speech.capped,
+            "and leaves nothing of the sentence before it");
+      CHECK(voice.speak(five, 1, 0, speech).empty() && speech.frames == 7, "a sentence is spoken");
+      CHECK(!voice.speak({ 251 }, 1, 0, speech).empty() && speech.pcm.empty() && speech.frames == 0,
+            "a sentence that fails in the graph leaves nothing either");
    }
 
    // ---- what the model says that is not a number ----
@@ -417,6 +434,11 @@ int main(int argc, char** argv) {
    refused_on_read("flow_bad_no_state.onnx", "decoder.onnx", "no 'past_key_values.audio_latents' input");
    refused_on_read("flow_bad_batch.onnx", "decoder.onnx", "'input_ids' has no batch of one");
    refused_on_read("flow_bad_frames_type.onnx", "decoder.onnx", "'audio_latents' is not FP32");
+   refused_on_read("flow_bad_zero_text.onnx", "decoder.onnx", "'input_ids' has a fixed length");
+   refused_on_read("flow_bad_zero_batch.onnx", "decoder.onnx", "'input_ids' has no batch of one");
+   refused_on_read("flow_bad_wide_cache.onnx", "decoder.onnx", "head size of its KV cache 'past_key_values.0.key'");
+   refused_on_read("flow_bad_many_heads.onnx", "decoder.onnx", "head count of its KV cache 'past_key_values.0.key'");
+   refused_on_read("flow_bad_big_cache.onnx", "decoder.onnx", "KV cache could grow to");
    // the two graphs the wrong way round
    refused_on_read("decoder.onnx", "flow.onnx", "wants the input 'audio_latents'");
 

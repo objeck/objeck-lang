@@ -38,11 +38,32 @@
 static constexpr int64_t VOICE_MOST_FRAMES = 4096;          // 5.5 minutes at 12.5 frames a second
 static constexpr int64_t VOICE_MOST_TEXT = 2048;            // tokens of one sentence
 static constexpr int64_t VOICE_MOST_VOICE_FRAMES = 2048;    // frames of a voice prompt
-static constexpr int64_t VOICE_MOST_VOICE_SIZE = 4096;      // values of one voice frame
-static constexpr int64_t VOICE_MOST_LATENT = 1024;          // values of one audio frame
-static constexpr int64_t VOICE_MOST_BLOCK = 256;            // frames the graph makes in a run
+static constexpr int64_t VOICE_MOST_VOICE_SIZE = 2048;      // values of one voice frame
+static constexpr int64_t VOICE_MOST_LATENT = 256;           // values of one audio frame
+static constexpr int64_t VOICE_MOST_BLOCK = 64;             // frames the graph makes in a run
 static constexpr int64_t VOICE_MOST_FRAME_SAMPLES = 48000;  // samples the decoder may give for a frame
 static constexpr int64_t VOICE_MOST_FADE = 48000 * 10;      // samples of a fade
+
+// The KV cache is the one thing that grows with every run. The export this was written
+// for has 12 tensors of 8 heads of 64 values; these leave room for a model several times
+// its size and no more, so that a graph cannot name a cache of gigabytes.
+static constexpr int64_t VOICE_MOST_CACHES = 128;           // KV cache tensors
+static constexpr int64_t VOICE_MOST_HEADS = 64;             // heads of one of them
+static constexpr int64_t VOICE_MOST_HEAD_SIZE = 1024;       // values of one head
+static constexpr int64_t VOICE_MOST_CACHE_BYTES = 512LL * 1024 * 1024;   // all of them, at the longest sentence
+
+// The bytes every KV cache tensor takes together once a sentence is as long as it may
+// get: 'values' is the sum, over the tensors, of heads times head size, and 'block' the
+// frames a run makes. -1 for sizes that cannot be right. ONNX Runtime holds the cache
+// it was fed and the one it gives back at the same moment, so the peak is twice this.
+static inline int64_t voice_cache_bytes(int64_t values, int64_t block) {
+   const int64_t most_values = VOICE_MOST_CACHES * VOICE_MOST_HEADS * VOICE_MOST_HEAD_SIZE;
+   if(values < 0 || values > most_values || block < 0 || block > VOICE_MOST_BLOCK) {
+      return -1;
+   }
+   const int64_t positions = VOICE_MOST_VOICE_FRAMES + VOICE_MOST_TEXT + VOICE_MOST_FRAMES + block;
+   return values * positions * (int64_t)sizeof(float);
+}
 
 // ---------------------------------------------------------------------------------
 // The noise

@@ -191,6 +191,20 @@ int main() {
       CHECK(check_voice_settings(settings) != nullptr, "a negative frame count is refused");
    }
 
+   // ---- the cache's size ----
+   {
+      // the real export: 12 tensors of 8 heads of 64 values, 8 frames a run
+      const int64_t real = voice_cache_bytes(12 * 8 * 64, 8);
+      CHECK(real == (int64_t)12 * 8 * 64 * 4 * (VOICE_MOST_VOICE_FRAMES + VOICE_MOST_TEXT + VOICE_MOST_FRAMES + 8),
+            "the cache at its longest: every value of every position");
+      CHECK(real > 0 && real <= VOICE_MOST_CACHE_BYTES, "the real model's cache is allowed");
+      CHECK(voice_cache_bytes(16 * 64 * 1024, 8) > VOICE_MOST_CACHE_BYTES, "sixteen of the widest tensors are not");
+      CHECK(voice_cache_bytes(0, 8) == 0, "no cache is no memory");
+      CHECK(voice_cache_bytes(-1, 8) == -1 && voice_cache_bytes(8, -1) == -1, "a negative size is refused");
+      CHECK(voice_cache_bytes(INT64_MAX, 8) == -1 && voice_cache_bytes(INT64_MAX / 2, INT64_MAX) == -1,
+            "an absurd size is refused, not wrapped");
+   }
+
    // ---- the cap ----
    {
       // ceil((tokens / 3 + 2) * 12.5), the numbers the reference loop printed

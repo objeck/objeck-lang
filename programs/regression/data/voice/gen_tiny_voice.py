@@ -105,11 +105,11 @@ class Builder:
 def flow(name, mask=True, positions=True, whole=True, extra_input=None, noise_type=TensorProto.FLOAT, drop_noise=False,
          open_block=False, drop_end=False, drop_present=False, batch=1, short_frames=False, long_cache=False,
          end_size=BLOCK, short_state=False, drop_state=False, open_voice=False, cache_type=TensorProto.FLOAT,
-         frames_type=TensorProto.FLOAT):
+         frames_type=TensorProto.FLOAT, text_size="text", heads=HEADS, head_size=SIZE, layers=LAYERS):
     b = Builder()
-    caches = [f"{layer}.{part}" for layer in range(LAYERS) for part in ("key", "value")]
+    caches = [f"{layer}.{part}" for layer in range(layers) for part in ("key", "value")]
 
-    inputs = [helper.make_tensor_value_info("input_ids", TensorProto.INT64, [batch, "text"]),
+    inputs = [helper.make_tensor_value_info("input_ids", TensorProto.INT64, [batch, text_size]),
               helper.make_tensor_value_info("audio_prompt_latents", TensorProto.FLOAT,
                                             [1, "voice", "size" if open_voice else VOICE_SIZE])]
     if mask:
@@ -121,12 +121,12 @@ def flow(name, mask=True, positions=True, whole=True, extra_input=None, noise_ty
     if not drop_noise:
         inputs.append(helper.make_tensor_value_info("noise", noise_type, [1, "block" if open_block else BLOCK, LATENT]))
     for cache in caches:
-        inputs.append(helper.make_tensor_value_info(f"past_key_values.{cache}", cache_type, [1, HEADS, "past", SIZE]))
+        inputs.append(helper.make_tensor_value_info(f"past_key_values.{cache}", cache_type, [1, heads, "past", head_size]))
     if extra_input:
         inputs.append(helper.make_tensor_value_info(extra_input, TensorProto.INT64, [1]))
 
     ids = "input_ids"
-    if batch != 1:
+    if batch > 1:
         ids = b.node("Slice", ["input_ids", b.const([0]), b.const([1]), b.const([0])])
     state = "past_key_values.audio_latents"
     if drop_state:
@@ -145,9 +145,9 @@ def flow(name, mask=True, positions=True, whole=True, extra_input=None, noise_ty
 
     # the cache: every position, once, and 100 more for each tensor after the first
     span = b.node("Range", [past, total, b.const(1)])
-    entries = b.node("Expand", [b.node("Reshape", [b.to_float(span), b.const([1, 1, -1, 1])]), b.const([1, HEADS, 1, SIZE])])
+    entries = b.node("Expand", [b.node("Reshape", [b.to_float(span), b.const([1, 1, -1, 1])]), b.const([1, heads, 1, head_size])])
     held = b.node("Mul", [b.node("Mul", [past_float, b.node("Sub", [past_float, b.const(1, np.float32)])]),
-                          b.const(HEADS * SIZE / 2, np.float32)])
+                          b.const(heads * head_size / 2, np.float32)])
     wrongs = []
     present = {}
     for index, cache in enumerate(caches):
@@ -159,7 +159,7 @@ def flow(name, mask=True, positions=True, whole=True, extra_input=None, noise_ty
             added = b.node("Cast", [added], to=cache_type)
         parts = [fed, added, added] if long_cache and index == 1 else [fed, added]
         present[cache] = b.node("Concat", parts, f"present.{cache}", axis=2)
-        expected = b.node("Add", [held, b.node("Mul", [past_float, b.const(100 * index * HEADS * SIZE, np.float32)])])
+        expected = b.node("Add", [held, b.node("Mul", [past_float, b.const(100 * index * heads * head_size, np.float32)])])
         wrongs.append(b.wrong(b.total(fed_float), expected))
         wrongs.append(b.wrong(b.length(fed_float, 2), past))
 
@@ -226,7 +226,7 @@ def flow(name, mask=True, positions=True, whole=True, extra_input=None, noise_ty
     for cache in caches:
         if drop_present and cache == caches[-1]:
             continue
-        outputs.append(helper.make_tensor_value_info(f"present.{cache}", cache_type, [1, HEADS, "total_out", SIZE]))
+        outputs.append(helper.make_tensor_value_info(f"present.{cache}", cache_type, [1, heads, "total_out", head_size]))
     b.save(name, inputs, outputs)
 
 
@@ -301,6 +301,13 @@ def main():
     flow("flow_bad_no_state.onnx", drop_state=True)
     flow("flow_bad_batch.onnx", batch=2)
     flow("flow_bad_frames_type.onnx", frames_type=TensorProto.DOUBLE)
+    # a size of 0 is a fixed size, and nothing can be fed to it
+    flow("flow_bad_zero_text.onnx", text_size=0)
+    flow("flow_bad_zero_batch.onnx", batch=0)
+    # caches no speech model needs: one tensor too wide, and many that are each allowed
+    flow("flow_bad_wide_cache.onnx", head_size=2048)
+    flow("flow_bad_many_heads.onnx", heads=128)
+    flow("flow_bad_big_cache.onnx", heads=64, head_size=1024, layers=8)
     # these declare what is expected and give something else when run
     flow("flow_bad_short_frames.onnx", short_frames=True)
     flow("flow_bad_long_cache.onnx", long_cache=True)

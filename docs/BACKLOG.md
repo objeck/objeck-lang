@@ -122,6 +122,15 @@ goes on. Remove an entry in the change that fixes it.
 | `AnthropicModel->ParseStream` takes more comment lines after `message_stop` than a live stream does | A recorded body that a live call would refuse is read | None needed |
 | A decoder that none of the supported tokenizer families has (a longer `Replace` or a `ByteFallback` after `Fuse`, a step after a `Strip` of the end) is not decoded piece by piece | A stream gives the whole text at its end | Use `Chat` or `Complete` |
 
+## Local speech output (`API.Onnx` voice generator)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| What a graph does inside one run is not bounded. `voice_generator.h` checks what the two graphs declare and what they return, and holds its own memory to the frame cap and the cache limits (`voice_rules.h`), but a graph with the right signature can still allocate a huge tensor or loop for a long time inside ONNX Runtime before anything comes back. A run has no deadline: nothing in this library sets ONNX Runtime's terminate flag yet. The other local-model classes have the same limit | A graph from an untrusted source can exhaust memory or hang on its first sentence | Load speech models from a source you trust, as with any model |
+| A seed gives the same noise bit for bit only under the default floating-point mode. A thread set to flush subnormal values to zero gets zeros where another gets tiny values, at a temperature near `1e-80` | Nothing at a temperature a speech model uses | Leave the floating-point mode alone, or use a usual temperature |
+| A seed gives the same audio only on the same ONNX Runtime version and thread count: the noise is the same everywhere, the runtime's arithmetic is not (1 step of 16-bit PCM between thread counts, up to 32 between 1.22.1 and 1.32.0) | Audio that is equal to the ear and not to the byte | Compare with a tolerance |
+| The Linux runtime shipped (ONNX Runtime 1.19.0) does not run Phonon's graphs; 1.22 or later does | The flow graph is refused when it is loaded | None until the runtime is updated |
+
 ## Generic cast check tests
 
 | Issue | Effect | Workaround |

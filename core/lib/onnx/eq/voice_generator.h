@@ -103,7 +103,6 @@ struct VoiceSpeech {
 
 static constexpr const char* VOICE_FRAME_STATE = "past_key_values.audio_latents";
 static constexpr const char* VOICE_FRAME_STATE_OUT = "present.audio_latents";
-static constexpr size_t VOICE_MOST_CACHES = 1024;
 
 // a tensor's type and shape; false when the value is not a tensor
 static bool voice_signature(Ort::TypeInfo& info, ONNXTensorElementDataType& type, std::vector<int64_t>& shape) {
@@ -124,8 +123,14 @@ static std::string voice_not_fp32(const std::string& name, ONNXTensorElementData
    return "'" + name + "' is not FP32";
 }
 
+// A dimension the graph leaves open is -1. One it fixes at 0 is not open: nothing can
+// be fed to it, and a graph that declares one would fail at its first sentence.
+static bool voice_open(int64_t dimension) {
+   return dimension < 0;
+}
+
 static bool voice_one_batch(const std::vector<int64_t>& shape) {
-   return !shape.empty() && (shape[0] < 1 || shape[0] == 1);
+   return !shape.empty() && (voice_open(shape[0]) || shape[0] == 1);
 }
 
 // Reads what the flow graph wants and gives. An empty result, or why it cannot be run.
@@ -161,7 +166,7 @@ static std::string read_voice_flow(VoiceGeneratorState& generator) {
          if(shape.size() != 2) {
             return "the flow graph's input '" + name + "' does not have the shape [batch, sequence]";
          }
-         if(shape[1] > 0) {
+         if(!voice_open(shape[1])) {
             return "the flow graph's input '" + name + "' has a fixed length, which is not supported";
          }
          if(name == "input_ids") {
@@ -178,7 +183,7 @@ static std::string read_voice_flow(VoiceGeneratorState& generator) {
          if(type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
             return "the flow graph's input " + voice_not_fp32(name, type);
          }
-         if(shape.size() != 3 || shape[1] > 0) {
+         if(shape.size() != 3 || !voice_open(shape[1])) {
             return "the flow graph's input '" + name + "' does not have the shape [batch, voice frames, size]";
          }
          if(shape[2] < 1 || shape[2] > VOICE_MOST_VOICE_SIZE) {
@@ -208,7 +213,7 @@ static std::string read_voice_flow(VoiceGeneratorState& generator) {
          if(type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
             return "the flow graph's input " + voice_not_fp32(name, type);
          }
-         if(shape.size() != 3 || shape[1] > 0 || shape[2] < 1) {
+         if(shape.size() != 3 || !voice_open(shape[1]) || shape[2] < 1) {
             return "the flow graph's input '" + name + "' does not have the shape [batch, frames, latent]";
          }
          state_latent = shape[2];
@@ -221,16 +226,16 @@ static std::string read_voice_flow(VoiceGeneratorState& generator) {
          if(shape.size() != 4) {
             return "the flow graph's KV cache '" + name + "' does not have the shape [batch, heads, past, size]";
          }
-         if(shape[2] > 0) {
+         if(!voice_open(shape[2])) {
             return "the flow graph's KV cache '" + name + "' has a fixed length, which is not supported";
          }
-         if(shape[1] < 1 || shape[1] > 1024) {
+         if(shape[1] < 1 || shape[1] > VOICE_MOST_HEADS) {
             return "the flow graph does not say the head count of its KV cache '" + name + "', or it is out of range";
          }
-         if(shape[3] < 1 || shape[3] > 65536) {
+         if(shape[3] < 1 || shape[3] > VOICE_MOST_HEAD_SIZE) {
             return "the flow graph does not say the head size of its KV cache '" + name + "', or it is out of range";
          }
-         if(generator.caches.size() >= VOICE_MOST_CACHES) {
+         if(generator.caches.size() >= (size_t)VOICE_MOST_CACHES) {
             return "the flow graph has too many KV cache inputs";
          }
          VoiceCache cache;
@@ -256,6 +261,17 @@ static std::string read_voice_flow(VoiceGeneratorState& generator) {
    if(!has_state) {
       return std::string("the flow graph has no '") + VOICE_FRAME_STATE + "' input for the frames it has made";
    }
+   // every cache tensor is within its own limits; together, at the longest sentence there
+   // may be, they have to be too
+   int64_t cache_values = 0;
+   for(const VoiceCache& cache : generator.caches) {
+      cache_values += cache.heads * cache.size;
+   }
+   const int64_t cache_bytes = voice_cache_bytes(cache_values, generator.block);
+   if(cache_bytes < 0 || cache_bytes > VOICE_MOST_CACHE_BYTES) {
+      return "the flow graph's KV cache could grow to " + std::to_string(cache_bytes / (1024 * 1024)) +
+         " MB, more than the " + std::to_string(VOICE_MOST_CACHE_BYTES / (1024 * 1024)) + " MB a speech model is given";
+   }
    if(state_latent != generator.latent) {
       return std::string("the flow graph's '") + VOICE_FRAME_STATE + "' and 'noise' disagree on the size of an audio frame";
    }
@@ -277,7 +293,7 @@ static std::string read_voice_flow(VoiceGeneratorState& generator) {
          if(!is_tensor || type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
             return "the flow graph's output " + voice_not_fp32(name, is_tensor ? type : ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED);
          }
-         if(!shape.empty() && (shape.size() != 3 || (shape[2] > 0 && shape[2] != generator.latent))) {
+         if(!shape.empty() && (shape.size() != 3 || (!voice_open(shape[2]) && shape[2] != generator.latent))) {
             return "the flow graph's output '" + name + "' does not have the shape [batch, frames, " +
                std::to_string(generator.latent) + "]";
          }
@@ -293,7 +309,7 @@ static std::string read_voice_flow(VoiceGeneratorState& generator) {
          if(!is_tensor || type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
             return "the flow graph's output " + voice_not_fp32(name, is_tensor ? type : ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED);
          }
-         if(!shape.empty() && (shape.size() != 2 || (shape[1] > 0 && shape[1] != generator.block))) {
+         if(!shape.empty() && (shape.size() != 2 || (!voice_open(shape[1]) && shape[1] != generator.block))) {
             return "the flow graph's output 'eos_logits' does not have the shape [batch, " +
                std::to_string(generator.block) + "]";
          }
@@ -355,10 +371,10 @@ static std::string read_voice_decoder(VoiceGeneratorState& generator) {
          if(type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
             return "the decoder's input " + voice_not_fp32(name, type);
          }
-         if(shape.size() != 3 || shape[1] > 0) {
+         if(shape.size() != 3 || !voice_open(shape[1])) {
             return "the decoder's input 'audio_latents' does not have the shape [batch, frames, latent]";
          }
-         if(shape[2] > 0 && shape[2] != generator.latent) {
+         if(!voice_open(shape[2]) && shape[2] != generator.latent) {
             return "the decoder takes audio frames of " + std::to_string(shape[2]) + " values and the flow graph makes them of " +
                std::to_string(generator.latent);
          }
@@ -457,6 +473,16 @@ static bool voice_is_shape(const Ort::Value& value, const std::vector<int64_t>& 
 // nothing of the VM's, so the calling thread can be parked.
 static std::string speak_sentence(VoiceGeneratorState& generator, const std::vector<int64_t>& text, int64_t frames_after,
                                   int64_t max_frames, VoiceSpeech& speech) {
+   // The result holds this sentence alone, also when it fails: one used before keeps
+   // nothing, but for where the tests asked for the frames and the samples.
+   {
+      VoiceSpeech fresh;
+      fresh.latents = speech.latents;
+      fresh.audio = speech.audio;
+      speech = std::move(fresh);
+   }
+   int64_t runs = 0;
+
    const VoiceSettings& settings = generator.settings;
    if(generator.voice_frames < 1 || generator.voice.size() != (size_t)(generator.voice_frames * generator.voice_size)) {
       return "no voice is set";
@@ -562,7 +588,7 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
 
       std::vector<Ort::Value> outputs = generator.flow->Run(Ort::RunOptions{ nullptr }, in_names.data(), inputs.data(),
                                                             inputs.size(), out_names.data(), out_names.size());
-      ++speech.runs;
+      ++runs;
       if(outputs.size() != out_names.size()) {
          return "the flow graph did not give its outputs";
       }
@@ -699,6 +725,7 @@ static std::string speak_sentence(VoiceGeneratorState& generator, const std::vec
    speech.pcm.clear();
    voice_append_pcm16(audio.data(), audio.size(), speech.pcm);
    speech.frames = spoken;
+   speech.runs = runs;
    speech.capped = stop.capped;
    speech.stop_at.clear();
    if(stop.stop_frame >= 0) {
@@ -802,7 +829,20 @@ static void voice_new(VMContext& context) {
             const int64_t block = generator->block;
             const int64_t latent = generator->latent;
             const int64_t voice_size = generator->voice_size;
-            const size_t handle = APITools_OpenHandle(VOICE_KIND, generator.release(), release_voice_generator);
+            // The generator stays owned here until the handle is made. Making one can
+            // throw (the table grows by allocating); the two sessions are then given back
+            // and the generator is deleted, where passing generator.release() lost all three.
+            // With no handle to give (0), APITools_OpenHandle has already released it.
+            size_t handle = 0;
+            try {
+               handle = APITools_OpenHandle(VOICE_KIND, generator.get(), release_voice_generator);
+            }
+            catch(...) {
+               registry_release(flow);
+               registry_release(decoder);
+               throw;
+            }
+            generator.release();
             APITools_SetIntValue(context, 0, handle);
             APITools_SetIntValue(context, 13, (size_t)seed);
             APITools_SetIntValue(context, 14, (size_t)block);
