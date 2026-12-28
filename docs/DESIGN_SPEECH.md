@@ -167,6 +167,12 @@ platform.
 | V5 | `AiSynthesizer` adapter and log |
 | V6 | Parity with a Python loop over the same graphs, documentation, platforms |
 
+V1 and V4 are built, and tested on Windows x64. `TextTokenizer` gives the same ids and decoded text as
+Hugging Face `tokenizers` 0.22.2 and 0.23.3 for Phonon 31M's `tokenizer.json` over about 235,000 generated
+texts; 1.0.1 agrees on the texts of 3,000 characters or less and gives up on some longer ones. The pattern
+subset is in `local_models_pattern.obs`, the normaliser is `TextNormalizer` in
+`local_models_normalizer.obs`. Nothing calls the normaliser yet: V3 or V5 wires it in.
+
 ## To check early
 
 Whether `TextTokenizer` accepts Whisper's `tokenizer.json`; whether a second source file in `ai_api` can use its

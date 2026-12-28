@@ -129,6 +129,8 @@ set -o pipefail
   "$SRC/local_models_bert.obs" \
   "$SRC/local_models_store.obs" \
   "$SRC/local_models_tokenizer.obs" \
+  "$SRC/local_models_pattern.obs" \
+  "$SRC/local_models_normalizer.obs" \
   "$SRC/local_models_unicode.obs" \
   "$SRC/local_models_template.obs" \
   "$SRC/local_models_template_run.obs" \

@@ -705,12 +705,20 @@ Some calls in the AI libraries were removed or behave differently, to match the 
 
 - **A model folder's own tokenizer and chat template** (`API.LocalModels`, library `local_models`).
   `TextTokenizer` reads `tokenizer.json` and gives the ids Hugging Face's `tokenizers` gives, for the BPE
-  tokenizers of Phi-3, Qwen, Llama 3, SmolLM and SmolVLM; any other kind is refused by name. `ChatTemplate`
+  tokenizers of Phi-3, Qwen, Llama 3, SmolLM and SmolVLM and the Unigram tokenizer of Phonon 31M; any other
+  kind is refused by name. `ChatTemplate`
   runs a model's Jinja chat template as written, in an interpreter of its own, and gives the text
   `apply_chat_template` of `transformers` gives, with `ChatPrompt` to build the conversation. A template is
   downloaded input: the interpreter reads no file, address or environment variable, limits steps, loops,
   nesting and the size of what it builds, and refuses what it cannot run. Neither needs ONNX Runtime. Guide:
-  docs/libraries/local_models.md; tests `local_models_tokenizer` and `local_models_chat_template`.
+  docs/libraries/local_models.md; tests `local_models_tokenizer`, `local_models_unigram` and
+  `local_models_chat_template`.
+
+- **English text normaliser** (`API.LocalModels`, library `local_models`). `TextNormalizer` writes numbers,
+  ordinals, years, times, dates, money, percentages, units, common abbreviations, email addresses and web
+  addresses the way they are read, for speech output. It is on by default, `SetEnabled(false)` turns it off,
+  and what it does not handle is left as written. Guide: docs/libraries/local_models.md; test
+  `local_models_normalizer`.
 
 - **Model management: a lock file and the model cache** (`API.LocalModels`, library `local_models`).
   `ModelStore` writes a lock file of each model's repository, commit, files, sizes and SHA-256, one variant

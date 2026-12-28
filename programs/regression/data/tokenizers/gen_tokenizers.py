@@ -4,11 +4,15 @@
 
 Needs tokenizers. Each folder's tokenizer.json is a BPE tokenizer trained here, on the text
 below only, so nothing in it is another model's; it has the normalizer, word splitting,
-post-processor and decoder of one family of published models. cases.json holds what
-tokenizers itself makes of each text.
+post-processor and decoder of one family of published models. The unigram folders hold
+Unigram tokenizers whose pieces and scores are counted here from the same text, one with the
+kinds of clean-up steps a speech model's has. cases.json holds what tokenizers itself makes
+of each text, and patterns.json what its Replace normalizer makes of texts with regular
+expressions of the kinds TextTokenizer runs.
 """
 
 import json
+import math
 import os
 import random
 
@@ -134,6 +138,129 @@ def make_metaspace():
     return data, {"eos_token": "</s>", "bos_token": "<s>"}
 
 
+def pieces():
+    """A Unigram vocabulary counted from the corpus: many pieces share a score, so that the
+    order equal paths are taken in shows."""
+    counts = {}
+    for word in CORPUS.split():
+        word = "\u2581" + word
+        for start in range(len(word)):
+            for end in range(start + 1, min(len(word), start + 6) + 1):
+                counts[word[start:end]] = counts.get(word[start:end], 0) + 1
+    kept = sorted(counts, key=lambda piece: (-counts[piece], piece))[:420]
+    total = sum(counts[piece] for piece in kept)
+    vocabulary = [["<unk>", 0.0], ["<s>", 0.0], ["</s>", 0.0]] + [["<0x%02X>" % b, 0.0] for b in range(256)]
+    # a character of the corpus is always a piece; a few are left out, to be unknown
+    for piece in sorted(set(kept) | set("\u2581abcdefghijklmnopqrstuvwxyz.,'?!") | {"\u2581\u2581", "..", "\u2581.", "ab"}):
+        if piece not in ("q", "z"):
+            score = -round(math.log(total / counts.get(piece, 1)), 1) - 0.5 * len(piece)
+            vocabulary.append([piece, score])
+    return vocabulary
+
+
+def clean_up():
+    """Steps of each kind a speech model's normalizer has."""
+    def regex(pattern, content):
+        return normalizers.Replace(Regex(pattern), content)
+    steps = [
+        regex("[\u00ab\u00bb\u201c\u201d]", '"'), regex("[\u2018\u2019`]", "'"),
+        normalizers.Replace("\u2082", "2"),
+        regex("[\u2013*\\[\\]{}\u2022\U0001F600-\U0001F64F\ufe0f\\p{Cc}\\s]+", " "),
+        normalizers.Replace("\u2026", "."),
+        regex("(?<!\\S):|:(?!\\S)|[;()]", ", "),
+        regex("(?:\\s|[!*,\\-./:;<=>?\\[\\\\\\]^_|~]|(?<![0-9])\\$)+(?=[.,])", ""),
+        regex("\\s+", " "), normalizers.Strip(), regex('"+$', ""), regex("(?<=[.!?,;])'$", ""), normalizers.Strip(),
+    ]
+    steps += [regex("^" + small, large) for small, large in [("a", "A"), ("t", "T"), ("w", "W"), ("\u00e9", "\u00c9")]]
+    steps += [regex("(?<=[\\p{Alphabetic}\\p{N}])$", "."), normalizers.Prepend("\u2581")]
+    return normalizers.Sequence(steps)
+
+
+def make_unigram(plain):
+    """plain: no normalizer, no byte fallback, and no delimiter put in front or split on."""
+    vocabulary = pieces()
+    tokenizer = Tokenizer(models.Unigram([tuple(piece) for piece in vocabulary], unk_id=0, byte_fallback=not plain))
+    if not plain:
+        tokenizer.normalizer = clean_up()
+    tokenizer.pre_tokenizer = pre_tokenizers.Metaspace(prepend_scheme="never" if plain else "always", split=not plain)
+    parts = [decoders.Metaspace(prepend_scheme="never" if plain else "always")]
+    tokenizer.decoder = decoders.Sequence(parts + [decoders.ByteFallback(), decoders.Fuse()])
+    data = json.loads(tokenizer.to_str())
+    for content, token_id in [("<unk>", 0), ("<s>", 1), ("</s>", 2)]:
+        data["added_tokens"].append(added(token_id, content))
+    for content, options in [("<|end|>", {"rstrip": True}), ("<|pad|>", {"lstrip": True}), ("<tool>", {"special": False})]:
+        data["added_tokens"].append(added(len(vocabulary) + len(data["added_tokens"]) - 3, content, **options))
+    data["post_processor"] = None if plain else {
+        "type": "TemplateProcessing",
+        "single": [{"SpecialToken": {"id": "<s>", "type_id": 0}}, {"Sequence": {"id": "A", "type_id": 0}}],
+        "pair": [{"Sequence": {"id": "A", "type_id": 0}}, {"Sequence": {"id": "B", "type_id": 1}}],
+        "special_tokens": {"<s>": {"id": "<s>", "ids": [1], "tokens": ["<s>"]}}}
+    return data, {"eos_token": "</s>", "bos_token": "<s>"}
+
+
+# what the clean-up steps are for, checked with the unigram folders only
+SPEECH_TEXTS = [
+    '"', "'", "...", ". . .", "\u2026", "wait!.", "a :b : c: d", "(yes); no", "$.", "5$.", "5 $ .", "a $.", "- - -,",
+    'he said "no."', "she said 'yes.'", "it\u2019s \u201chere\u201d", "H\u2082O", "x[1] {2} *3*", "\U0001F600 hi \U0001F600",
+    "\u00e9t\u00e9", "Already done.", "\u216b", "e\u0345", "\x00\x01 a \x7f", "<s>a", "a<s>", "<0x41> ab", "qz qqzz",
+    "!" * 300, ". " * 200 + "a", "a" * 300, "- " * 100 + "x",
+]
+
+PATTERNS = [
+    "a+", "[a-c]+", "\\s+", "\\S+", "\\p{Cc}", "\\p{N}+", "\\p{Alphabetic}+", "^a", "a$", "^", "$", "^$", "(?=a)",
+    "(?!a)", "(?<=a)", "(?<!a)", "(?<=a)$", "(?<!\\S):|:(?!\\S)|[;()]", "(?:ab)+", "(?:a|ab)b", "(?:ab|a)b",
+    "(?:a|b)+b", "(?:[a-b]+,)+a", "a+(?=,)", "(?:\\s|[.,]|(?<![0-9])\\$)+(?=[.,])", "(?:\\s|$)(?:^)|x+",
+    "(?:a+)+b", "(?:a|a)+\\$", "$a", "a^", "[\\p{N}\\-]+$", "\\n+^a",
+]
+
+
+def pattern_cases():
+    """Random patterns of the supported kinds, besides the ones above, over short texts."""
+    rng = random.Random(20261228)
+    alphabet = ["a", "a", "b", "b", "1", ".", ",", " ", " ", "\n", "\t", ";", ":", "$", "-", "]", "\u00e9", "\u0345",
+                "\u216b", "\x07", "\x85", "\xa0", "\U0001F600", "x"]
+    literals = ["a", "b", "1", "\\.", ",", " ", "\\n", "\\$", "\\-", "\\]", "\\[", "\\\\", "\\^", "\u00e9", "x"]
+    classes = ["\\s", "\\S", "\\p{Cc}", "\\p{N}", "\\p{Alphabetic}"]
+
+    def one():
+        k = rng.random()
+        if k < 0.45:
+            return rng.choice(literals)
+        if k < 0.75:
+            return "[" + "".join(rng.choice(literals + classes + ["a-c", "0-9", "\U0001F600-\U0001F606"])
+                                 for _ in range(rng.randint(1, 4))) + "]"
+        return rng.choice(classes)
+
+    def atom(depth):
+        k = rng.random()
+        if k < 0.08:
+            return rng.choice(["^", "$"]), True
+        if k < 0.18:
+            return rng.choice(["(?=", "(?!", "(?<=", "(?<!"]) + one() + ")", True
+        if k < 0.35 and depth < 2:
+            branches = [sequence(depth + 1) for _ in range(rng.randint(1, 3))]
+            text, empty = "(?:" + "|".join(b[0] for b in branches) + ")", any(b[1] for b in branches)
+        else:
+            text, empty = one(), False
+        if not empty and rng.random() < 0.3:
+            text += "+"
+        return text, empty
+
+    def sequence(depth):
+        items = [atom(depth) for _ in range(rng.randint(1, 3))]
+        return "".join(i[0] for i in items), all(i[1] for i in items)
+
+    patterns = PATTERNS + ["|".join(sequence(0)[0] for _ in range(rng.choice([1, 1, 2, 3]))) for _ in range(170)]
+    cases = []
+    for pattern in patterns:
+        content = rng.choice(["_", "", "<>"])
+        normalizer = normalizers.Replace(Regex(pattern), content)
+        texts = ["", "aaab", "a, b.\n", "ab\n\nab"]
+        texts += ["".join(rng.choice(alphabet) for _ in range(rng.randint(1, 14))) for _ in range(10)]
+        cases.append([pattern, content, [[text, normalizer.normalize_str(text)] for text in texts]])
+    return cases
+
+
 def random_texts(rng, count, specials):
     words = ["the", "quick", "Hello", "17", "23", "1234567", "don't", "'RE", " ", "  ", "\n", "\t", ".", ",", "!", "?", "(", ")",
              "caf\u00e9", "e\u0301", "\u4e16", "\U0001F600", "\u0301", "\u00a0", "\u2028", "_", "\x00", "<", ">", "|",
@@ -151,7 +278,8 @@ def random_texts(rng, count, specials):
 
 def main():
     cases = {}
-    for name, make in [("qwen", make_qwen), ("llama", make_llama), ("smol", make_smol), ("metaspace", make_metaspace)]:
+    for name, make in [("qwen", make_qwen), ("llama", make_llama), ("smol", make_smol), ("metaspace", make_metaspace),
+                       ("unigram", lambda: make_unigram(False)), ("unigram_plain", lambda: make_unigram(True))]:
         data, config = make()
         folder = os.path.join(HERE, name)
         os.makedirs(folder, exist_ok=True)
@@ -166,7 +294,8 @@ def main():
         specials = [token["content"] for token in data["added_tokens"] if not token["content"].startswith("<0x")]
         size = tokenizer.get_vocab_size()
         records = []
-        for sample in TEXTS + random_texts(rng, 120, specials):
+        extra = SPEECH_TEXTS if name.startswith("unigram") else []
+        for sample in TEXTS + extra + random_texts(rng, 120, specials):
             ids = tokenizer.encode(sample, add_special_tokens=False).ids
             mixed = list(ids)
             for _ in range(rng.randint(0, 3)):
@@ -176,6 +305,11 @@ def main():
                             tokenizer.decode(mixed, skip_special_tokens=False)])
         cases[name] = {"size": size, "cases": records}
         print(name, size, "tokens")
+
+    patterns = pattern_cases()
+    with open(os.path.join(HERE, "patterns.json"), "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(patterns, handle, ensure_ascii=True, separators=(",", ":"))
+        handle.write("\n")
 
     cases["made_by"] = f"gen_tokenizers.py with tokenizers {tokenizers.__version__}"
     with open(os.path.join(HERE, "cases.json"), "w", encoding="utf-8", newline="\n") as handle:

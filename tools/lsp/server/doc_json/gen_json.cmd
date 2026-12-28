@@ -113,6 +113,8 @@ if %ERRORLEVEL% NEQ 0 (
 	%LIB_SRC%\local_models_bert.obs ^
 	%LIB_SRC%\local_models_store.obs ^
 	%LIB_SRC%\local_models_tokenizer.obs ^
+	%LIB_SRC%\local_models_pattern.obs ^
+	%LIB_SRC%\local_models_normalizer.obs ^
 	%LIB_SRC%\local_models_unicode.obs ^
 	%LIB_SRC%\local_models_template.obs ^
 	%LIB_SRC%\local_models_template_run.obs ^

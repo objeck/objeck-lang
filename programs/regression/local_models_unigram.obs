@@ -1,0 +1,328 @@
+#~
+# TextTokenizer: Unigram tokenizers and the regular expressions of their clean-up steps.
+#
+# EXTRA_LIBS: @local_models
+#
+# data/tokenizers/patterns.json, made by gen_tokenizers.py, holds what Hugging Face's
+# tokenizers makes of texts with each of many patterns of the kinds that are run. Then the
+# patterns and files that are refused by name, and long text, which must take time that grows
+# with its length whatever the pattern. The unigram folders' recorded ids are checked by
+# local_models_tokenizer.
+#
+# The fixtures are found relative to the working directory, which every runner sets to
+# this directory.
+~#
+
+use API.LocalModels;
+use Data.JSON;
+use System.IO.Filesystem;
+
+class Test {
+	@ok : static : Bool;
+	@folder : static : String;
+
+	function : Main(args : String[]) ~ Nil {
+		@ok := true;
+		@folder := "local_models_test_uni_{$Runtime->GetProcessId()}";
+		Directory->Create(@folder);
+
+		Patterns();
+		Refusals();
+		Pieces();
+		LongText();
+
+		File->Delete("{$@folder}/tokenizer.json");
+		Directory->Delete(@folder);
+		if(<>@ok) {
+			Runtime->Exit(1);
+		};
+		"OK"->PrintLine();
+	}
+
+	function : Check(what : String, passed : Bool) ~ Nil {
+		if(<>passed) {
+			"FAIL: {$what}"->PrintLine();
+			@ok := false;
+		};
+	}
+
+	# --- against tokenizers ---
+
+	function : Patterns() ~ Nil {
+		text := JsonParser->FileToText("data/tokenizers/patterns.json");
+		if(text = Nil) {
+			Check("data/tokenizers/patterns.json did not load; run from programs/regression", false);
+			return;
+		};
+		parser := JsonParser->New(text);
+		if(<>parser->Parse()) {
+			Check("patterns.json did not parse", false);
+			return;
+		};
+
+		root := parser->GetRoot();
+		count := root->Size();
+		bad := 0;
+		compared := 0;
+		for(i := 0; i < count; i += 1;) {
+			one := root->Get(i);
+			pattern := one->Get(0)->GetString();
+			content := one->Get(1)->GetString();
+			tokenizer := Cleaner(Replace(pattern, content));
+			if(<>tokenizer->IsOpen()) {
+				error := tokenizer->GetError();
+				Check("pattern {$i} was refused: {$error}", false);
+			}
+			else {
+				cases := one->Get(2);
+				for(j := 0; j < cases->Size(); j += 1;) {
+					source := cases->Get(j)->Get(0)->GetString();
+					want := cases->Get(j)->Get(1)->GetString();
+					got := tokenizer->Decode(tokenizer->Encode(source));
+					compared += 1;
+					if(got = Nil) {
+						bad += 1;
+					}
+					else if(<>got->Equals(want)) {
+						bad += 1;
+						if(bad <= 5) {
+							"--- pattern {$pattern} on '{$source}': '{$got}', not '{$want}'"->PrintLine();
+						};
+					};
+				};
+			};
+		};
+		Check("patterns: {$bad} of {$compared} texts differ from tokenizers", bad = 0 & compared > 2000);
+	}
+
+	function : Replace(pattern : String, content : String) ~ String {
+		quoted := Quote(pattern);
+		replacement := Quote(content);
+		return "{\"type\":\"Replace\",\"pattern\":{\"Regex\":{$quoted}},\"content\":{$replacement}}";
+	}
+
+	function : Quote(text : String) ~ String {
+		out := String->New("\"");
+		each(i : text) {
+			c := text->Get(i);
+			if(c = '"' | c = '\\') {
+				out->Append('\\');
+				out->Append(c);
+			}
+			else if(c->As(Int) < 32) {
+				out->Append("\\u00");
+				digits := "0123456789abcdef";
+				out->Append(digits->Get(c->As(Int) / 16));
+				out->Append(digits->Get(c->As(Int) % 16));
+			}
+			else {
+				out->Append(c);
+			};
+		};
+		out->Append('"');
+		return out;
+	}
+
+	# a vocabulary of <unk> and the 256 byte tokens: with the decoder, a text comes back as the
+	# normalizer left it
+	function : Bytes() ~ String {
+		vocab := String->New("[[\"<unk>\",0]");
+		digits := "0123456789ABCDEF";
+		for(b := 0; b < 256; b += 1;) {
+			vocab->Append(",[\"<0x");
+			vocab->Append(digits->Get(b / 16));
+			vocab->Append(digits->Get(b % 16));
+			vocab->Append(">\",0]");
+		};
+		vocab->Append(']');
+		return "{\"type\":\"Unigram\",\"unk_id\":0,\"byte_fallback\":true,\"vocab\":{$vocab}}";
+	}
+
+	function : Cleaner(normalizer : String) ~ TextTokenizer {
+		model := Bytes();
+		decoder := "{\"type\":\"Sequence\",\"decoders\":[{\"type\":\"ByteFallback\"},{\"type\":\"Fuse\"}]}";
+		return Open("{\"normalizer\":{$normalizer},\"decoder\":{$decoder},\"model\":{$model}}");
+	}
+
+	function : Open(json : String) ~ TextTokenizer {
+		writer := FileWriter->New("{$@folder}/tokenizer.json");
+		writer->WriteString(json);
+		writer->Close();
+		return TextTokenizer->New(@folder);
+	}
+
+	# --- what is refused ---
+
+	function : Refused(what : String, tokenizer : TextTokenizer, reason : String) ~ Nil {
+		error := tokenizer->GetError();
+		passed := <>tokenizer->IsOpen() & error <> Nil;
+		if(passed) {
+			passed := error->Has(reason) & tokenizer->Encode("a") = Nil;
+		};
+		if(<>passed & error <> Nil) {
+			error->PrintLine();
+		};
+		Check("refused: {$what}", passed);
+	}
+
+	function : Pattern(pattern : String, reason : String) ~ Nil {
+		Refused("the pattern {$pattern}", Cleaner(Replace(pattern, "_")), reason);
+	}
+
+	function : Refusals() ~ Nil {
+		Pattern("a*", "quantifier '*'");
+		Pattern("a?", "quantifier '?'");
+		Pattern("a{2}", "'{'");
+		Pattern("a}", "'}'");
+		Pattern("a]", "']'");
+		Pattern(".", "'.'");
+		Pattern("(a)", "capturing group");
+		Pattern("(?i:a)", "a group of a kind");
+		Pattern("(?<n>a)", "a group of a kind");
+		Pattern("(?>a)", "a group of a kind");
+		Pattern("[^a]", "negated class");
+		Pattern("[a[b]]", "class inside a class");
+		Pattern("[a&&b]", "intersection");
+		Pattern("[]a]", "empty class");
+		Pattern("[z-a]", "backwards");
+		Pattern("[\\s-z]", "range that starts");
+		Pattern("[a-\\s]", "range that ends");
+		Pattern("(?<=ab)c", "lookaround of more than one");
+		Pattern("(?=a|b)", "lookaround of more than one");
+		Pattern("(?!a+)", "lookaround of more than one");
+		Pattern("a++", "lazy or possessive");
+		Pattern("a+?", "lazy or possessive");
+		Pattern("+a", "after nothing");
+		Pattern("^+", "match nothing");
+		Pattern("(?:^)+", "match nothing");
+		Pattern("(?:(?=a)|b)+", "match nothing");
+		Pattern("a|", "empty alternative");
+		Pattern("|a", "empty alternative");
+		Pattern("(?:)", "empty alternative");
+		Pattern("(?:a", "not closed");
+		Pattern("a)", "opens nothing");
+		Pattern("[a", "not closed");
+		Pattern("a\\", "ends in");
+		Pattern("\\d", "the escape \\d");
+		Pattern("\\w", "the escape \\w");
+		Pattern("\\b", "the escape \\b");
+		Pattern("\\1", "the escape \\1");
+		Pattern("\\p{L}", "the property \\p{L}");
+		Pattern("\\P{N}", "the escape \\P");
+		deep := String->New();
+		for(i := 0; i < 40; i += 1;) {
+			deep->Append("(?:");
+		};
+		deep->Append('a');
+		for(i := 0; i < 40; i += 1;) {
+			deep->Append(')');
+		};
+		Pattern(deep, "nested more than 16");
+		long := String->New();
+		for(i := 0; i < 5000; i += 1;) {
+			long->Append('a');
+		};
+		Pattern(long, "longer than 4096");
+
+		model := Bytes();
+		Refused("no vocabulary list", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{}}}"), "vocabulary list");
+		Refused("an empty vocabulary", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[]}}"), "empty");
+		Refused("no unk_id", Open("{\"model\":{\"type\":\"Unigram\",\"vocab\":[[\"a\",0]]}}"), "unk_id");
+		Refused("an unk_id past the end", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":1,\"vocab\":[[\"a\",0]]}}"), "unk_id");
+		Refused("an entry that is not a pair", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"a\"]]}}"), "score");
+		Refused("a score that is text", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"a\",\"0\"]]}}"), "score");
+		Refused("a token twice", Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"a\",0],[\"a\",1]]}}"), "twice");
+		Refused("a pre-tokenizer not run",
+			Open("{\"pre_tokenizer\":{\"type\":\"WhitespaceSplit\"},\"model\":{$model}}"), "WhitespaceSplit");
+		Refused("Metaspace with prepend_scheme first",
+			Open("{\"pre_tokenizer\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"prepend_scheme\":\"first\"},\"model\":{$model}}"), "Metaspace");
+		Refused("the old add_prefix_space",
+			Open("{\"pre_tokenizer\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"add_prefix_space\":true},\"model\":{$model}}"), "Metaspace");
+		Refused("a delimiter of two characters",
+			Open("{\"decoder\":{\"type\":\"Metaspace\",\"replacement\":\"ab\"},\"model\":{$model}}"), "Metaspace");
+		Refused("a normalizer not run", Open("{\"normalizer\":{\"type\":\"Precompiled\"},\"model\":{$model}}"), "Precompiled");
+
+		# what is run for Unigram only stays refused for BPE
+		bpe := "{\"type\":\"BPE\",\"vocab\":{\"a\":0},\"merges\":[]}";
+		replace := Replace("a+", "b");
+		Refused("BPE with a regular expression", Open("{\"normalizer\":{$replace},\"model\":{$bpe}}"), "Replace");
+		Refused("BPE with a Strip normalizer",
+			Open("{\"normalizer\":{\"type\":\"Strip\",\"strip_left\":true,\"strip_right\":true},\"model\":{$bpe}}"), "Strip");
+		Refused("BPE with Metaspace",
+			Open("{\"pre_tokenizer\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"prepend_scheme\":\"always\"},\"model\":{$bpe}}"), "Metaspace");
+		Refused("BPE with the Metaspace decoder",
+			Open("{\"decoder\":{\"type\":\"Metaspace\",\"replacement\":\"▁\",\"prepend_scheme\":\"always\"},\"model\":{$bpe}}"), "Metaspace");
+	}
+
+	# --- the best pieces ---
+
+	function : Gives(tokenizer : TextTokenizer, what : String, text : String, want : String) ~ Nil {
+		ids := tokenizer->Encode(text);
+		got := String->New();
+		if(ids <> Nil) {
+			each(i : ids) {
+				if(i > 0) {
+					got->Append(' ');
+				};
+				got->Append(ids[i]);
+			};
+		};
+		Check("{$what}: {$got}, not {$want}", ids <> Nil & got->Equals(want));
+	}
+
+	function : Pieces() ~ Nil {
+		# expected ids are what tokenizers 0.22.2 and 0.23.3 give
+		vocab := "[[\"<unk>\",0],[\"a\",-2],[\"b\",-2],[\"ab\",-4],[\"ba\",-3],[\"c\",-9]]";
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":{$vocab}}}");
+		Gives(tokenizer, "of equal paths, the one that starts earlier", "ab", "3");
+		Gives(tokenizer, "the best total", "aba", "1 4");
+		Gives(tokenizer, "unknown characters are one unknown piece", "axyzb", "1 0 2");
+		Gives(tokenizer, "only unknown characters", "xyz", "0");
+		Gives(tokenizer, "nothing", "", "");
+
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"byte_fallback\":true,\"vocab\":[[\"<unk>\",0],[\"a\",-1],[\"<0x78>\",0],[\"<0x79>\",0]]}}");
+		Gives(tokenizer, "a run of unknown characters as its bytes", "axyxa", "1 2 3 2 1");
+		Gives(tokenizer, "a byte with no token: the whole run is unknown", "axza", "1 0 1");
+	}
+
+	# --- time grows with the length ---
+
+	function : Quick(what : String, tokenizer : TextTokenizer, text : String, size : Int) ~ Nil {
+		timer := System.Time.Timer->New(true);
+		ids := tokenizer->Encode(text);
+		timer->End();
+		seconds := timer->GetElapsedTime();
+		got := ids = Nil ? -1 : ids->Size();
+		Check("{$what}: {$got} ids in {$seconds} seconds", got = size & seconds < 60.0);
+	}
+
+	function : Repeated(unit : String, count : Int) ~ String {
+		text := String->New();
+		for(i := 0; i < count; i += 1;) {
+			text->Append(unit);
+		};
+		return text;
+	}
+
+	function : LongText() ~ Nil {
+		# a greedy run whose lookahead never holds: a backtracking engine takes the square of
+		# the length here (10^10 steps), tokenizers 1.0.1 gives up
+		tokenizer := Cleaner(Replace("(?:\\s|[!\\-])+(?=[.,])", ""));
+		text := Repeated("!", 200000);
+		text->Append('x');
+		Quick("a run that no lookahead ends", tokenizer, text, 200001);
+
+		tokenizer := Cleaner(Replace("(?:a+)+b", "_"));
+		text := Repeated("a", 100000);
+		Quick("nested repeats with no match", tokenizer, text, 100000);
+
+		tokenizer := Cleaner(Replace("(?:a|a)+$", "_"));
+		text := Repeated("a", 100000);
+		Quick("overlapping alternatives", tokenizer, text, 1);
+
+		# one long word of one unknown character each
+		tokenizer := Open("{\"model\":{\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[[\"<unk>\",0],[\"a\",-1],[\"aa\",-1.5]]}}");
+		text := Repeated("a", 200000);
+		Quick("a long word of pieces", tokenizer, text, 100000);
+	}
+}

@@ -1,0 +1,218 @@
+#~
+# TextNormalizer: English numbers, money, dates, times, units, abbreviations and addresses
+# written out as they are read, and everything else left exactly as it was.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+
+class Test {
+	@ok : static : Bool;
+	@normalizer : static : TextNormalizer;
+
+	function : Main(args : String[]) ~ Nil {
+		@ok := true;
+		@normalizer := TextNormalizer->New();
+
+		Numbers();
+		Money();
+		Times();
+		Dates();
+		Units();
+		Abbreviations();
+		Addresses();
+		Untouched();
+		Switches();
+
+		if(<>@ok) {
+			Runtime->Exit(1);
+		};
+		"OK"->PrintLine();
+	}
+
+	function : Reads(text : String, want : String) ~ Nil {
+		got := @normalizer->Normalize(text);
+		passed := got <> Nil;
+		if(passed) {
+			passed := got->Equals(want);
+		};
+		if(<>passed) {
+			"FAIL: '{$text}' read as '{$got}', not '{$want}'"->PrintLine();
+			@ok := false;
+		};
+	}
+
+	function : Kept(text : String) ~ Nil {
+		Reads(text, text);
+	}
+
+	function : Numbers() ~ Nil {
+		Reads("0 7 13 20 21 99", "zero seven thirteen twenty twenty-one ninety-nine");
+		Reads("100 101 110 999", "one hundred one hundred one one hundred ten nine hundred ninety-nine");
+		Reads("1000 1,001 20,000", "one thousand one thousand one twenty thousand");
+		Reads("1,000,000 and 2,000,000,005", "one million and two billion five");
+		Reads("999999999999999",
+			"nine hundred ninety-nine trillion nine hundred ninety-nine billion nine hundred ninety-nine million nine hundred ninety-nine thousand nine hundred ninety-nine");
+		Reads("Call 007 or 00.", "Call zero zero seven or zero zero.");
+
+		# four digits without a comma: a year from 1100 to 1999 and 2010 to 2099
+		Reads("in 1984, 1905 and 1900", "in nineteen eighty-four, nineteen oh five and nineteen hundred");
+		Reads("2000 2007 2009 2010 2026", "two thousand two thousand seven two thousand nine twenty ten twenty twenty-six");
+		Reads("1099 1100 2099 2100", "one thousand ninety-nine eleven hundred twenty ninety-nine two thousand one hundred");
+		Reads("1,984 pears", "one thousand nine hundred eighty-four pears");
+		Reads("the 1990s, the '90s, 80s and 2000s", "the nineteen nineties, the nineties, eighties and two thousands");
+
+		Reads("-5 +2 (-5) 3.14 .5 -0.5", "minus five plus two (minus five) three point one four point five minus zero point five");
+		Reads("1,234.50", "one thousand two hundred thirty-four point five zero");
+		Reads("50% -3.5% .5%", "fifty percent minus three point five percent point five percent");
+		Reads("1st 2nd 3rd 4th 11th 12th 13th", "first second third fourth eleventh twelfth thirteenth");
+		Reads("21st 20th 100th 101st 1,000th 5th.", "twenty-first twentieth one hundredth one hundred first one thousandth fifth.");
+		Reads("a 5-year-old, the 3rd-party", "a five-year-old, the third-party");
+	}
+
+	function : Money() ~ Nil {
+		Reads("$5 $1 $0 $5.00", "five dollars one dollar zero dollars five dollars");
+		Reads("$1.01 $0.99 $0.01 $2.50", "one dollar and one cent ninety-nine cents one cent two dollars and fifty cents");
+		Reads("$5.5 $5.555", "five point five dollars five point five five five dollars");
+		Reads("$1,234.56", "one thousand two hundred thirty-four dollars and fifty-six cents");
+		Reads("-$5", "minus five dollars");
+		Reads("£3.50 £1.01 €10 ¥500", "three pounds and fifty pence one pound and one penny ten euros five hundred yen");
+		Reads("$10k $2.5M $3bn $5B", "ten thousand dollars two point five million dollars three billion dollars five billion dollars");
+		Reads("It cost $5 million.", "It cost five million dollars.");
+		Reads("($5.5 billion), €1 thousand!", "(five point five billion dollars), one thousand euros!");
+		Reads("\"$3.\"", "\"three dollars.\"");
+	}
+
+	function : Times() ~ Nil {
+		Reads("9:00 13:30 10:05", "nine o'clock thirteen thirty ten oh five");
+		Reads("0:00 23:59", "zero hundred twenty-three fifty-nine");
+		Reads("7am 12 p.m. 7:05PM 10:05 pm", "seven a.m. twelve p.m. seven oh five p.m. ten oh five p.m.");
+		Reads("9:00 a.m. and 9 AM", "nine a.m. and nine a.m.");
+		Reads("At 10 a.m. We left at 5pm.", "At ten a.m. We left at five p.m.");
+		Reads("(at 8:15 p.m.)", "(at eight fifteen p.m.)");
+	}
+
+	function : Dates() ~ Nil {
+		Reads("2026-12-28", "December twenty-eighth, twenty twenty-six");
+		Reads("12/28/2026.", "December twenty-eighth, twenty twenty-six.");
+		# ambiguous: month first, unless the first number cannot be a month
+		Reads("3/4/2026", "March fourth, twenty twenty-six");
+		Reads("28/12/2026", "December twenty-eighth, twenty twenty-six");
+		Reads("2024-02-29 and 1/1/2000", "February twenty-ninth, twenty twenty-four and January first, two thousand");
+		Reads("January 5, 2026 and Feb 3 2025", "January fifth, twenty twenty-six and February third twenty twenty-five");
+		Reads("Jan. 5th, Sep. 30.", "January fifth, September thirtieth.");
+		Reads("March 2026", "March twenty twenty-six");
+		Reads("5 January 2026", "fifth January twenty twenty-six");
+		Reads("the 5th of January, 4 July 1776", "the fifth of January, fourth July seventeen seventy-six");
+
+		# dates that do not exist are not read as dates
+		Kept("2026-02-30 2/29/2025 13/13/2026 2026-13-01 0/1/2026");
+		# the month is not capitalized, or there is no sign that it is a date
+		Reads("we march 5 miles", "we march five miles");
+		Reads("I saw 5 March banners.", "I saw five March banners.");
+		Reads("April 31", "April thirty-one");
+	}
+
+	function : Units() ~ Nil {
+		Reads("5km 5 km 1 kg 1.5 lbs", "five kilometers five kilometers one kilogram one point five pounds");
+		Reads("100 mph, 60km/h, 16GB and 3.2 GHz.", "one hundred miles per hour, sixty kilometers per hour, sixteen gigabytes and three point two gigahertz.");
+		Reads("20°C -5 °F", "twenty degrees Celsius minus five degrees Fahrenheit");
+		Reads("1 hr, 2 hrs, 10ms", "one hour, two hours, ten milliseconds");
+		# units that mean several things are left
+		Reads("5 m 3 in 5 s", "five m three in five s");
+		Kept("5m 3in");
+	}
+
+	function : Abbreviations() ~ Nil {
+		Reads("Dr. Smith met Mr. Jones and Mrs. Brown.", "Doctor Smith met Mister Jones and Missus Brown.");
+		Reads("e.g. apples, i.e. fruit", "for example apples, that is fruit");
+		Reads("Apples, pears, etc. Then vs. them.", "Apples, pears, et cetera. Then versus them.");
+		Reads("and so on, etc.", "and so on, et cetera.");
+		Reads("approx. 5 at No. 7", "approximately five at number seven");
+		# no name after it
+		Kept("Elm Dr. The end. Say No. Ask the Dr.");
+		Kept("St. Ives, Main St.");
+	}
+
+	function : Addresses() ~ Nil {
+		Reads("Mail john.doe99@example.co.uk, now.", "Mail john dot doe nine nine at example dot co dot uk, now.");
+		Reads("See http://example.com/a_b?x=1&y=2.",
+			"See http colon slash slash example dot com slash a underscore b question mark x equals one and y equals two.");
+		Reads("www.objeck.org and example.io/docs/", "www dot objeck dot org and example dot io slash docs slash");
+		Kept("file.obs index.html a@b @x x@ foo@bar http:// www. .com http://a.com/é");
+	}
+
+	function : Untouched() ~ Nil {
+		Kept("");
+		Kept("   \t\n  ");
+		Kept("Hello, world! It's fine... (really) \"yes\" 'no' — see?");
+		# ranges, scores, fractions, versions, codes and numbers joined to letters
+		Kept("5-10 3:1 1/2 3/4 24/7 555-1234 1.2.3 192.168.0.1 2.0.1");
+		Kept("A4 COVID-19 v2.0.1 4K 3D x2 #5 1:02:03 1:99 24:00 17pm 13:00pm");
+		Kept("1,00 12,3456 1,0000 ,5 2st 1th 1000s 2,000s 1234567890123456 $ . .. $. $05 $1,00 5$ US$5 $5-$10");
+		Kept("٤٢ ５ Ⅻ ½ ² 12abc abc12 1e5 0x1F --5 5.x");
+		# punctuation after a number is punctuation
+		Reads("5.. 5?!", "five.. five?!");
+
+		# spaces and line breaks stay as they were
+		Reads("  5 \t dogs\r\n\r\n 2 cats  ", "  five \t dogs\r\n\r\n two cats  ");
+	}
+
+	function : Switches() ~ Nil {
+		text := "Dr. Who paid $5 on 3/4/2026.";
+		off := TextNormalizer->New()->SetEnabled(false);
+		got := off->Normalize(text);
+		Same("off, the text is as given", got, text);
+		if(off->IsEnabled() | <>TextNormalizer->New()->IsEnabled()) {
+			"FAIL: IsEnabled"->PrintLine();
+			@ok := false;
+		};
+		Same("on again", off->SetEnabled(true)->Normalize("5"), "five");
+
+		day := TextNormalizer->New()->SetDayFirst(true);
+		Same("day first", day->Normalize("3/4/2026"), "April third, twenty twenty-six");
+		Same("day first, when it can be", day->Normalize("12/28/2026"), "December twenty-eighth, twenty twenty-six");
+
+		nothing : String := Nil;
+		if(@normalizer->Normalize(nothing) <> Nil) {
+			"FAIL: Nil"->PrintLine();
+			@ok := false;
+		};
+
+		# long input takes time that grows with its length
+		long := String->New();
+		for(i := 0; i < 50000; i += 1;) {
+			long->Append("5 km ");
+		};
+		word := String->New();
+		for(i := 0; i < 100000; i += 1;) {
+			word->Append('1');
+		};
+		timer := System.Time.Timer->New(true);
+		said := @normalizer->Normalize(long);
+		same := @normalizer->Normalize(word);
+		timer->End();
+		seconds := timer->GetElapsedTime();
+		if(said = Nil | same = Nil | seconds > 60.0) {
+			"FAIL: long input took {$seconds} seconds"->PrintLine();
+			@ok := false;
+		}
+		else if(said->Size() <> 50000 * 16 | <>same->Equals(word)) {
+			size := said->Size();
+			"FAIL: long input, {$size} characters"->PrintLine();
+			@ok := false;
+		};
+	}
+
+	function : Same(what : String, got : String, want : String) ~ Nil {
+		passed := got <> Nil;
+		if(passed) {
+			passed := got->Equals(want);
+		};
+		if(<>passed) {
+			"FAIL: {$what}: '{$got}', not '{$want}'"->PrintLine();
+			@ok := false;
+		};
+	}
+}

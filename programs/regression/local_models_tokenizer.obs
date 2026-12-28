@@ -3,9 +3,10 @@
 #
 # EXTRA_LIBS: @local_models
 #
-# data/tokenizers holds four small tokenizers made by gen_tokenizers.py, one for each family
-# TextTokenizer reads (Qwen, Llama 3, SmolLM, and SentencePiece-style as Phi-3), trained on
-# the generator's own text, and cases.json: what tokenizers itself makes of each sample.
+# data/tokenizers holds small tokenizers made by gen_tokenizers.py, one for each family
+# TextTokenizer reads (Qwen, Llama 3, SmolLM, SentencePiece-style as Phi-3, and two Unigram
+# ones), made from the generator's own text, and cases.json: what tokenizers itself makes of
+# each sample.
 # Ids, ids with the post-processor's special tokens, and decoded text must be the same.
 #
 # Then what a downloaded tokenizer.json must not do: a broken, unsupported or hostile one is
@@ -62,7 +63,7 @@ class Test {
 		};
 		root := parser->GetRoot();
 
-		names := ["qwen", "llama", "smol", "metaspace"];
+		names := ["qwen", "llama", "smol", "metaspace", "unigram", "unigram_plain"];
 		each(n : names) {
 			name := names[n];
 			entry := root->Get(name);
@@ -289,9 +290,9 @@ class Test {
 		Check("{$what}: {$bad} of {$rounds} streams differ from Decode", bad = 0);
 	}
 
-	# the four folders' tokenizers: tokens that hold bytes, spaces and special tokens often
+	# the folders' tokenizers: tokens that hold bytes, spaces and special tokens often
 	function : StreamedFolders() ~ Nil {
-		names := ["qwen", "llama", "smol", "metaspace"];
+		names := ["qwen", "llama", "smol", "metaspace", "unigram", "unigram_plain"];
 		each(n : names) {
 			name := names[n];
 			tokenizer := TextTokenizer->New("data/tokenizers/{$name}");
@@ -465,7 +466,7 @@ class Test {
 		Refused("an empty file", "", "tokenizer.json");
 		Refused("a list", "[1, 2]", "tokenizer.json");
 		Refused("no model", "{}", "model");
-		Refused("a Unigram model", Model("\"type\":\"Unigram\",\"vocab\":[]"), "Unigram");
+		Refused("an empty Unigram vocabulary", Model("\"type\":\"Unigram\",\"unk_id\":0,\"vocab\":[]"), "empty");
 		Refused("a WordPiece model", Model("\"type\":\"WordPiece\",\"vocab\":{}"), "WordPiece");
 		Refused("dropout", Model("\"type\":\"BPE\",\"dropout\":0.5,\"vocab\":{\"a\":0},\"merges\":[]"), "dropout");
 		Refused("no vocabulary", Model("\"type\":\"BPE\",\"merges\":[]"), "vocab");

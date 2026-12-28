@@ -177,13 +177,50 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 | `GetVocabularySize`, `GetId(token)`, `GetToken(id)` | the vocabulary |
 | `GetBosId`, `GetEndId`, `IsSpecial(id)` | the beginning, end and special tokens |
 
-It runs BPE with byte fallback: the byte-level tokenizers of Qwen, Llama 3, SmolLM and SmolVLM, and the metaspace tokenizer of Phi-3. A tokenizer that needs anything else (WordPiece, Unigram, an unknown normalizer or decoder) is refused by name; `System.NLP` has WordPiece.
+It runs two kinds of tokenizer: BPE with byte fallback (the byte-level tokenizers of Qwen, Llama 3, SmolLM and SmolVLM, and the metaspace tokenizer of Phi-3) and Unigram with Metaspace, as the Phonon 31M speech model uses. A tokenizer that needs anything else (WordPiece, an unknown normalizer or decoder) is refused by name; `System.NLP` has WordPiece.
+
+A Unigram tokenizer's clean-up rules may hold regular expressions. They are run by a small matcher of their own, in time that grows with the length of the text, and it accepts only this: literal characters, escaped punctuation, `\n` `\r` `\t`, `\s` `\S`, `\p{Cc}` `\p{N}` `\p{Alphabetic}`, character classes (not negated), `(?:...)`, `|`, a greedy `+`, `^` and `$` (line ends, as in the `tokenizers` library), and lookarounds of one character. Anything else refuses the tokenizer by name.
 
 - **A special token written in the input is read as that token**, as Hugging Face reads it. Do not paste untrusted text into a prompt and expect its `<|im_end|>` to stay text.
 - **One thread per object.** A tokenizer caches the pieces it has merged.
 - **Load it once.** A large `tokenizer.json` takes a few seconds.
 - **No padding or truncation.** The `padding` and `truncation` settings saved in `tokenizer.json` are ignored: `Encode` gives every id of the text and adds no pad tokens. `transformers` ignores them too unless a call asks for them; the `tokenizers` library on its own applies them.
 - **It follows `tokenizer.json`.** Some `transformers` tokenizer classes rebuild a tokenizer instead of reading that file, and can differ from it: transformers 5.23 does for SmolLM2, where digits are split differently.
+
+## Text normaliser
+
+`TextNormalizer` writes English text the way it is read aloud. It is meant to run before speech synthesis, and can be used alone.
+
+```ruby
+normalizer := TextNormalizer->New();
+normalizer->Normalize("Dr. Smith paid $5.50 on 3/4/2026.")->PrintLine();
+# Doctor Smith paid five dollars and fifty cents on March fourth, twenty twenty-six.
+```
+
+| Written | Read |
+|---|---|
+| `1,250`, `-5`, `3.14`, `50%` | one thousand two hundred fifty; minus five; three point one four; fifty percent |
+| `21st`, `1984`, `the 1990s` | twenty-first; nineteen eighty-four; the nineteen nineties |
+| `13:30`, `7pm` | thirteen thirty; seven p.m. |
+| `2026-12-28`, `Jan. 5, 2026` | December twenty-eighth, twenty twenty-six; January fifth, twenty twenty-six |
+| `$1.01`, `£3.50`, `$5 million` | one dollar and one cent; three pounds and fifty pence; five million dollars |
+| `5km`, `100 mph`, `16GB` | five kilometers; one hundred miles per hour; sixteen gigabytes |
+| `e.g.`, `etc.`, `Mr. Jones` | for example; et cetera; Mister Jones |
+| `a.b@example.org` | a dot b at example dot org |
+
+| Call | What it does |
+|---|---|
+| `Normalize(text)` | the text as it is read; spaces and line breaks are kept, `Nil` gives `Nil` |
+| `SetEnabled(false)` | returns the text as given; it is on by default |
+| `SetDayFirst(true)` | reads `3/4/2026` as April third; month first by default |
+
+Some readings are choices, and can be wrong for your text:
+
+- A date written with slashes is month first (US) unless that is impossible.
+- A four-digit number without a comma, from 1100 to 1999 or from 2010 to 2099, is read as a year.
+- A capitalized month followed by a number from 1 to 31 is read as a date, so `May 5 people` becomes `May fifth people` and `April 31` becomes `April thirty-one`.
+
+What it does not handle is left exactly as written: fractions, ratios, ranges and scores (`1/2`, `3:1`, `5-10`), version and phone numbers, numbers joined to letters (`A4`, `4K`), times with seconds, units that could mean several things (`m`, `in`, `s`), `St.`, other currencies, numbers of sixteen digits or more, and every language but English. A voice says those as its model sees fit.
 
 ## Chat templates
 
@@ -377,6 +414,7 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 | `TextClassifier`, `Prediction` | classify text with a fine-tuned BERT-family model |
 | `BertEmbedder` | turn text into vectors |
 | `TextTokenizer` | a model folder's tokenizer: `Encode`, `Decode` |
+| `TextNormalizer` | write English numbers, dates, money and the like as they are read |
 | `ChatTemplate`, `ChatPrompt` | write a conversation in a model's own format |
 
 ## More

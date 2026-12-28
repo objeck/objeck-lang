@@ -225,8 +225,10 @@ both come from tables made by `tools/local_models/gen_unicode_tables.py`, with
 `tokenizers` itself as the reference, not from a regex approximation. Python's
 `unicodedata` was not used: the classes `tokenizers` splits on are newer than
 it, and the NFC data older. Unigram
-SentencePiece and WordPiece are refused here. A rendered template is encoded
-without adding a BOS, because the template writes it.
+with Metaspace was added for speech (docs/DESIGN_SPEECH.md, "Local speech
+output"); SentencePiece's `Precompiled` normalizer and WordPiece are still
+refused here. A rendered template is encoded without adding a BOS, because the
+template writes it.
 
 ### Chat templates
 
