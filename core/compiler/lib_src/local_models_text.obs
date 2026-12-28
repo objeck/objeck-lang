@@ -783,19 +783,11 @@ reply->GetText()->PrintLine();
 				return;
 			};
 
-			# A graph made for a KV cache written in place (GroupQueryAttention, as
-			# onnxruntime-genai runs it) is given a cache that grows instead. The CPU takes
-			# that; DirectML fails, or writes text that is wrong without saying so. A text
-			# model is refused there. A vision-language model opens: the native generator
-			# runs the whole sequence for every token where the cache would be wrong.
+			# A GroupQueryAttention graph, as onnxruntime-genai runs it, writes its KV cache in
+			# place where the folder says past_present_share_buffer; here the cache grows. The
+			# CPU takes that. DirectML writes wrong text with it, so the native generator runs
+			# the whole sequence for every token there
 			@kv_cache := true;
-			shared := Member(Member(genai, "search"), "past_present_share_buffer");
-			if(shared <> Nil & <>has_vision) {
-				if(shared->GetType() = JsonElement->JsonType->TRUE & OnDirectML(config)) {
-					@error := "'{$@folder}' is built for a KV buffer written in place (genai_config.json's past_present_share_buffer), which is not supported on DirectML: open it with the \"ep\" setting \"cpu\"";
-					return;
-				};
-			};
 			if(has_vision & config <> Nil) {
 				asked := config->Find("kv_cache");
 				if(asked <> Nil) {
@@ -864,17 +856,14 @@ reply->GetText()->PrintLine();
 			};
 
 			# the KV cache's dimensions, for a graph that leaves them open
-			if(text_config <> Nil) {
-				model_config := text_config;
-			};
-			heads := Whole(model_config, "config.json", "num_attention_heads");
-			@kv_heads := Whole(model_config, "config.json", "num_key_value_heads");
+			heads := Fact(model_config, text_config, "num_attention_heads");
+			@kv_heads := Fact(model_config, text_config, "num_key_value_heads");
 			if(@kv_heads < 0) {
 				@kv_heads := heads;
 			};
-			@head_size := Whole(model_config, "config.json", "head_dim");
+			@head_size := Fact(model_config, text_config, "head_dim");
 			if(@head_size < 0) {
-				hidden := Whole(model_config, "config.json", "hidden_size");
+				hidden := Fact(model_config, text_config, "hidden_size");
 				if(hidden > 0 & heads > 0) {
 					@head_size := hidden / heads;
 				};
@@ -1305,27 +1294,6 @@ reply->GetText()->PrintLine();
 			return Nil;
 		}
 
-		# whether the session would run on DirectML: the "ep" setting, else the library's default
-		function : private : OnDirectML(config : Map<String, String>) ~ Bool {
-			provider : String;
-			if(config <> Nil) {
-				keys := config->GetKeys()<String>;
-				each(key in keys) {
-					if(key->ToLower()->Equals("ep")) {
-						provider := config->Find(key);
-					};
-				};
-			};
-			if(provider = Nil) {
-				provider := OnnxRuntime->GetDefaultProvider();
-			};
-			if(provider = Nil) {
-				return false;
-			};
-			provider := provider->ToLower();
-			return provider->Has("dml") | provider->Has("directml");
-		}
-
 		function : private : IsRooted(path : String) ~ Bool {
 			return path->StartsWith('/') | path->StartsWith('\\') | path->Has(':');
 		}
@@ -1401,6 +1369,15 @@ reply->GetText()->PrintLine();
 				};
 			};
 			return text->ToInt();
+		}
+
+		# a fact of the decoder's from config.json, else from its text_config; or -1
+		method : Fact(model_config : JsonElement, text_config : JsonElement, name : String) ~ Int {
+			number := Whole(model_config, "config.json", name);
+			if(number < 0 & @error = Nil) {
+				number := Whole(text_config, "config.json", name);
+			};
+			return number;
 		}
 
 		# a whole number, or -1 when the member is absent; a member of another kind is an error

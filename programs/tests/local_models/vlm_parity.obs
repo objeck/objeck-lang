@@ -112,17 +112,7 @@ class VlmParity {
 			};
 
 			# the same as a stream
-			stream := generator->Stream(chat, options);
-			streamed := String->New();
-			if(stream <> Nil) {
-				while(stream->HasNext()) {
-					streamed->Append(stream->Next());
-				};
-				stream->Close();
-			};
-			if(<>streamed->Equals(reply->GetText())) {
-				differs->Append(" stream");
-			};
+			Streamed(generator, chat, options, reply, differs);
 
 			text := reply->GetText();
 			output := reply->GetOutputTokens();
@@ -136,6 +126,44 @@ class VlmParity {
 		"differences: {$bad}"->PrintLine();
 		if(bad > 0) {
 			Runtime->Exit(1);
+		};
+	}
+
+	# A stream of the same chat: its pieces are the reply's text, and it ends as a reply does,
+	# with the same ids and no error. The text alone is all there before the last step
+	function : Streamed(generator : TextGenerator, chat : ChatPrompt, options : TextOptions, reply : TextReply,
+			differs : String) ~ Nil {
+		stream := generator->Stream(chat, options);
+		if(stream = Nil) {
+			differs->Append(" stream (none: {$generator->GetError()})");
+			return;
+		};
+		streamed := String->New();
+		while(stream->HasNext()) {
+			streamed->Append(stream->Next());
+		};
+		last := stream->GetReply();
+		error := stream->GetError();
+		stream->Close();
+
+		if(error <> Nil) {
+			differs->Append(" stream (failed: {$error})");
+		}
+		else if(last = Nil) {
+			differs->Append(" stream (ended without a reply)");
+		}
+		else {
+			ids := reply->GetTokenIds();
+			got := last->GetTokenIds();
+			same := ids->Size() = got->Size();
+			if(same) {
+				each(i : ids) {
+					same := same & ids[i] = got[i];
+				};
+			};
+			if(<>same | <>streamed->Equals(reply->GetText()) | <>last->GetText()->Equals(reply->GetText())) {
+				differs->Append(" stream");
+			};
 		};
 	}
 

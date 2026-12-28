@@ -557,14 +557,14 @@ bundle API.LocalModels {
 					return Nil;
 				};
 			};
-			# The template writes one image_token for each picture, and they do not say whose
-			# they are: the pictures are put in them in the conversation's order
-			if(<>KeepsOrder(chat, template)) {
-				@error := "the chat template writes the messages in another order than the conversation's, so a picture could reach the wrong turn";
-				return Nil;
-			};
 			text := Rendered(chat, template);
 			if(text = Nil) {
+				return Nil;
+			};
+			# The template writes one image_token for each picture, and they do not say whose
+			# they are: the pictures are put in them in the conversation's order
+			if(<>WritesInPlace(chat, template)) {
+				@error := "the chat template does not write each message's pictures and text together in the conversation's order, so a picture could reach the wrong turn";
 				return Nil;
 			};
 
@@ -599,15 +599,22 @@ bundle API.LocalModels {
 			return text;
 		}
 
-		# Whether the messages with pictures are written in the conversation's order: renders
-		# the chat with a character of its own before each one's text and looks for them
-		method : KeepsOrder(chat : ChatPrompt, template : ChatTemplate) ~ Bool {
+		# Whether the template writes each message's pictures at that message. Its image_token
+		# does not say whose it is, so this renders the chat with a character of its own before
+		# the text of each message with pictures and a number of pictures of its own in each
+		# (1, 2, 3...), and counts the tokens between one character and the next. All the
+		# characters must be there, in order: what cannot be seen is not taken on trust
+		method : WritesInPlace(chat : ChatPrompt, template : ChatTemplate) ~ Bool {
 			marked := ChatPrompt->New();
 			marks := Vector->New()<String>;
 			for(i := 0; i < chat->Size(); i += 1;) {
 				content := chat->GetContent(i);
-				count := chat->GetImageCount(i);
-				if(count > 0 & marks->Size() < 6000) {
+				has_pictures := chat->GetImageCount(i) > 0;
+				if(has_pictures) {
+					# more messages than this hold more pictures than any context does
+					if(marks->Size() = 512) {
+						return false;
+					};
 					mark := String->New();
 					# a private use character: no filter changes it
 					mark->Append((0xE000 + marks->Size())->As(Char));
@@ -615,28 +622,54 @@ bundle API.LocalModels {
 					content := "{$mark}{$content}";
 				};
 				marked->AddMessage(chat->GetRole(i), content);
-				for(j := 0; j < count; j += 1;) {
-					marked->AddImage(chat->GetImage(i, j));
+				if(has_pictures) {
+					for(j := 0; j < marks->Size(); j += 1;) {
+						marked->AddImage(chat->GetImage(i, 0));
+					};
 				};
 			};
+			# the pictures of one message can only be its own
 			if(marks->Size() < 2) {
 				return true;
 			};
-			text := template->Render(marked, true);
-			if(text = Nil) {
-				return true;    # the render of the chat itself says why
+			rest := template->Render(marked, true);
+			if(rest = Nil) {
+				return false;
 			};
-			last := -1;
+
+			between := IntVector->New();
 			each(k : marks) {
-				at := text->Find(marks->Get(k));
-				if(at >= 0) {
-					if(at < last) {
-						return false;
-					};
-					last := at;
+				at := rest->Find(marks->Get(k));
+				if(at < 0) {
+					return false;
 				};
+				between->AddBack(Marks(rest->SubString(0, at)));
+				rest := rest->SubString(at + 1, rest->Size() - at - 1);
 			};
-			return true;
+			between->AddBack(Marks(rest));
+
+			# all before their message's text, or all after it
+			before := between->Get(marks->Size()) = 0;
+			after := between->Get(0) = 0;
+			for(k := 0; k < marks->Size(); k += 1;) {
+				before := before & (between->Get(k) = k + 1);
+				after := after & (between->Get(k + 1) = k + 1);
+			};
+			return before | after;
+		}
+
+		# how many image_token a text holds
+		method : Marks(text : String) ~ Int {
+			count := 0;
+			rest := text;
+			at := rest->Find(@image_token);
+			while(at >= 0) {
+				count += 1;
+				start := at + @image_token->Size();
+				rest := rest->SubString(start, rest->Size() - start);
+				at := rest->Find(@image_token);
+			};
+			return count;
 		}
 
 		method : Layout(picture : Picture, out : String) ~ Nil {
@@ -1016,6 +1049,10 @@ bundle API.LocalModels {
 				return Fail("preprocessor_config.json: image_mean and image_std are three numbers each, image_std's above 0");
 			};
 
+			if(<>Holds(folder, crops + 1, tile)) {
+				return false;
+			};
+
 			pad := ImageSettings->Whole(genai_model, "pad_token_id");
 			@processor := Phi3VProcessor->New(tile, crops, side, mean, std, pad < 0 ? 0 : pad);
 			return true;
@@ -1081,9 +1118,33 @@ bundle API.LocalModels {
 				};
 			};
 
-			@processor := Idefics3Processor->New(longest, tile, filter, ImageSettings->Flag(preprocessor, "do_image_splitting", true),
-				ImageSettings->Flag(preprocessor, "do_resize", true), scale, mean, std, features, image_id, image_token);
+			split := ImageSettings->Flag(preprocessor, "do_image_splitting", true);
+			resize := ImageSettings->Flag(preprocessor, "do_resize", true);
+			# the most tiles of a side a picture can have, and the whole picture besides
+			side := 6;
+			if(resize) {
+				edge := longest < 4096 ? longest : 4096;
+				side := (edge + tile - 1) / tile;
+				side := side < 6 ? side : 6;
+			};
+			if(<>Holds(folder, split ? side * side + 1 : 1, tile)) {
+				return false;
+			};
+
+			@processor := Idefics3Processor->New(longest, tile, filter, split, resize, scale, mean, std, features,
+				image_id, image_token);
 			return true;
+		}
+
+		# Whether one picture's tensor is of a size to make: 'views' tiles of 'tile' pixels a
+		# side, in three colours. The limit is 2^26 numbers, 512 MB of them; the publishers'
+		# folders need a fifth of that at most. An allocation that fails ends the program
+		method : Holds(folder : String, views : Int, tile : Int) ~ Bool {
+			numbers := views * 3 * tile * tile;
+			if(numbers <= 67108864) {
+				return true;
+			};
+			return Fail("'{$folder}' asks for {$views} tiles of {$tile} pixels for one picture, more than this holds (67108864 numbers)");
 		}
 
 		function : private : Divides(std : Float[]) ~ Bool {

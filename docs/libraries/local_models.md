@@ -591,8 +591,7 @@ A model can have token ids its tokenizer has no text for. A reply that writes on
 A fact that is needed and missing, or a file that is damaged, fails the open with the reason. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. A folder with a vision graph [takes pictures](#pictures-in-a-conversation).
 
 - **On the CPU with a DirectML build (the Windows release),** set `intra_op_threads` to the number of physical cores, as `config->Insert("intra_op_threads", "16")`. The default uses every logical processor, which was three times slower on a 16-core machine with Phi-3 Mini.
-- **DirectML and in-place KV buffers.** A folder whose `genai_config.json` says `past_present_share_buffer`, as Microsoft's Phi-3 ONNX folders do, is refused on DirectML: the generator does not write its KV cache in place, and without that those graphs fail or write wrong text there. Open them with `ep` set to `cpu`.
-- **DirectML and GroupQueryAttention.** With ONNX Runtime 1.22.1, a graph that uses the `GroupQueryAttention` operator gives wrong output on DirectML, without an error, when its KV cache grows. Such a graph is run there without the cache: the whole sequence for each token, so a long reply slows down as it grows. `IsKvCacheUsed()` is false. Set `ep` to `cpu` to keep the cache.
+- **DirectML and GroupQueryAttention.** With ONNX Runtime 1.22.1, a graph that uses the `GroupQueryAttention` operator, as Microsoft's Phi-3 ONNX folders do, gives wrong output on DirectML, without an error, when its KV cache grows. (Those folders say `past_present_share_buffer`, a cache written in place, which the generator does not do.) Such a graph is run there without the cache: the whole sequence for each token, so a long reply slows down as it grows. `IsKvCacheUsed()` is false. Set `ep` to `cpu` to keep the cache.
 - **One thread per generator.** Its tokenizer caches what it has merged.
 - **One reply or many.** Each call has its own KV cache, freed when the reply is done or the stream is closed.
 - **It replaces `Phi3Session`,** `Phi3Result` and `Phi3Tokenizer` of `API.Onnx`, which still work in 2026.12.1 and are removed in the release after.
@@ -644,7 +643,9 @@ $ obr look.obe models/phi3v street.jpg
 - The pictures are prepared and run one at a time, so memory does not grow with the pixels of every picture at once.
 - A picture given to a text-only model is an error.
 - Each call runs the vision graph again for every picture in the conversation.
-- With pictures in two or more messages, an `idefics3` chat template that writes the messages in another order than the conversation's is refused: its picture marks do not say whose they are.
+- With pictures in two or more messages, an `idefics3` chat template has to write each message's text, with that message's pictures beside it, in the conversation's order: its picture marks do not say whose they are. A template that reorders the messages, gathers the pictures in one place or leaves out an earlier message's text is refused.
+- A folder that would need more than 2^26 numbers (512 MB) for one picture's tensor, by its `crop_size` and `num_crops` or its tile size, is refused when it is opened.
+- An embedding graph that takes `image_features` itself has to put each row at its own image position. This is checked at the start of every reply, and a graph that does otherwise is refused.
 
 ### The folders that work
 

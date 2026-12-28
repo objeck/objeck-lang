@@ -437,6 +437,17 @@ class LocalModelsVlm {
 		Broken("a deviation of zero", "preprocessor_config.json",
 			"{\"crop_size\": 4, \"image_std\": [0, 1, 1]}", "image_std");
 		Broken("a processor file that is not JSON", "processor_config.json", "[1", "not a JSON object");
+		# one picture's tensor of these would be 1.6 GB of numbers, and a failed allocation ends
+		# the program
+		Broken("tiles too many to hold", "preprocessor_config.json", "{\"crop_size\": 1024, \"num_crops\": 64}",
+			"more than");
+		large := Idefics3Copy("vlm_large", "onnx/decoder_model_merged.onnx");
+		settings := FileReader->ReadFile("{$large}/preprocessor_config.json");
+		settings := settings->ReplaceAll("\"longest_edge\": 4", "\"longest_edge\": 4096");
+		settings := settings->ReplaceAll("\"longest_edge\": 8", "\"longest_edge\": 16384");
+		Write("{$large}/preprocessor_config.json", settings);
+		NotOpened("tiles too large to hold", large, Cpu(), "more than");
+		Remove(large);
 	}
 
 	# a copy of the phi3v folder with one file changed
@@ -553,6 +564,30 @@ class LocalModelsVlm {
 		if(generator <> Nil) {
 			Refused("pictures over turns written in another order", generator, History(), "order");
 			Report("one picture's turn is in order", generator->Chat(OnePicture("wide"), Nil) <> Nil);
+			generator->Close();
+		};
+		# Each of these writes the pictures of one message where another's belong. The first
+		# writes the latest question and only the pictures of earlier turns, so their text
+		# cannot show the order; the second writes every picture, latest first, then the text
+		latest_first := "{% for message in messages | reverse %}<|im_start|>{% set latest = loop.first %}{% if message.content is string %}{% if latest %}{{ message.content }}{% endif %}{% else %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% elif latest %}{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}";
+		hoisted := "{% for message in messages | reverse %}{% if message.content is not string %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% endif %}{% endfor %}{% endif %}{% endfor %}{% for message in messages %}<|im_start|>{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'text' %}{{ part.text }}{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}";
+		templates := [latest_first, hoisted];
+		names := ["a template that leaves out an earlier turn's text", "a template that collects the pictures"];
+		each(i : templates) {
+			Write("{$folder}/chat_template.jinja", templates[i]);
+			generator := Open(folder, Cpu());
+			if(generator <> Nil) {
+				Refused(names[i], generator, History(), "order");
+				Report("{$names[i]}: one picture's turn needs no order", generator->Chat(OnePicture("wide"), Nil) <> Nil);
+				generator->Close();
+			};
+		};
+		# the pictures of a turn after its text are as good as before it
+		Write("{$folder}/chat_template.jinja",
+			"{% for message in messages %}<|im_start|>{% if message.content is string %}{{ message.content }}{% else %}{% for part in message.content %}{% if part.type == 'text' %}{{ part.text }}{% endif %}{% endfor %}{% for part in message.content %}{% if part.type == 'image' %}<image>{% endif %}{% endfor %}{% endif %}<|im_end|>{% endfor %}{% if add_generation_prompt %}<|go|>{% endif %}");
+		generator := Open(folder, Cpu());
+		if(generator <> Nil) {
+			Report("a template that writes pictures after the text is accepted", generator->Chat(History(), Nil) <> Nil);
 			generator->Close();
 		};
 		# one that changes the text it writes keeps the order
@@ -815,6 +850,49 @@ class LocalModelsVlm {
 		Report("so is one of them alone", <>takers->Start(marked, [features], positions));
 		takers->Close();
 		takes->Close();
+
+		# Where the rows end up is not enough: each has to end at its own position. A graph
+		# that reverses them is refused, also one that changes them on the way; one that only
+		# changes them is not
+		each(i : positions) {
+			positions[i] := i + 1;
+		};
+		graphs := ["embed_swapped", "embed_scaled_swapped", "embed_scaled"];
+		each(i : graphs) {
+			variant := Session->New("data/vlm/phi3v/{$graphs[i]}.onnx", Cpu());
+			placed := TokenGenerator->New(decoder, variant, 1, 4, 0.0, 0, 1.0, 1.0, true);
+			started := placed->Start(marked, [features], positions);
+			if(i < 2) {
+				Report("{$graphs[i]}: rows in one another's places are refused", <>started);
+				Says("{$graphs[i]}: the reason", placed->GetError(), "order");
+			}
+			else {
+				Report("{$graphs[i]}: rows changed where they are put are taken", started);
+			};
+			placed->Close();
+			variant->Close();
+		};
+		# a conversation with no picture gives a graph that takes the features none, in rows as
+		# wide as its own
+		bare := Open("data/vlm/phi3v", Cpu());
+		joining := Open("data/vlm/phi3v", Cpu("description", "concat.json"));
+		if(bare <> Nil & joining <> Nil) {
+			alone_reply : TextReply := bare->Complete("aaa", Nil);
+			joined_reply : TextReply := joining->Complete("aaa", Nil);
+			error := joining->GetError();
+			Report("no pictures, through a graph that joins them on: {$error}", joined_reply <> Nil);
+			if(alone_reply <> Nil & joined_reply <> Nil) {
+				Same("and its reply", Ids(joined_reply), Ids(alone_reply));
+			};
+			Replies("and with a picture", joining, OnePicture("wide"), "phi3v", "wide");
+			bare->Close();
+			joining->Close();
+		};
+		swapped := Open("data/vlm/phi3v", Cpu("description", "swapped.json"));
+		if(swapped <> Nil) {
+			Refused("pictures through a graph that swaps their rows", swapped, OnePicture("wide"), "order");
+			swapped->Close();
+		};
 
 		features->Close();
 		Report("closed features have no rows", <>features->IsOpen() & features->GetRows() = 0);

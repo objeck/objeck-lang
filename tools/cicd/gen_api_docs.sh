@@ -134,7 +134,8 @@ set -o pipefail
   "$SRC/local_models_template_run.obs" \
   "$SRC/local_models_text.obs" \
   "$SRC/local_models_image.obs" \
-  "$SRC/local_models_vision.obs $SRC/local_models_vlm.obs" \
+  "$SRC/local_models_vision.obs" \
+  "$SRC/local_models_vlm.obs" \
   "$SRC/ml_clip.obs" \
   "$SRC/ai_hub.obs" \
   "$SRC/lame.obs" \

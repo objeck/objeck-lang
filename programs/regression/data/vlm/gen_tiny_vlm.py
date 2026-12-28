@@ -87,9 +87,13 @@ def info(name, kind, shape):
     return helper.make_tensor_value_info(name, kind, shape)
 
 
-def embedding(path, half=False, width=WIDTH, features=False, extra_input=None):
+def embedding(path, half=False, width=WIDTH, features=False, extra_input=None, reverse=False, scale=None,
+              concat=False):
     """input_ids -> inputs_embeds: a token's row is [id, 0, 0, 0]. With 'features' the graph
-    takes image_features too and puts them over the rows of the <|image|> tokens itself."""
+    takes image_features too and puts them over the rows of the <|image|> tokens itself --
+    with 'reverse' last row first, which is wrong, and with 'scale' each row times that. With
+    'concat' it joins the features to the token rows first, so they have to be as wide, though
+    the graph does not say how wide."""
     g = Graph()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     table = np.zeros((VOCABULARY, width), np.float32)
@@ -100,12 +104,34 @@ def embedding(path, half=False, width=WIDTH, features=False, extra_input=None):
     if extra_input:
         inputs.append(info(extra_input, TensorProto.INT64, [1]))
     if features:
-        inputs.append(info("image_features", TensorProto.FLOAT, ["m", width]))
+        inputs.append(info("image_features", TensorProto.FLOAT, ["m", "w" if concat else width]))
         g.constant("pad", PAD)
         g.node("Equal", ["input_ids", "pad"], "is_pad")
         g.node("NonZero", ["is_pad"], "where")
         g.node("Transpose", ["where"], "indices", perm=[1, 0])
-        g.node("ScatterND", ["rows", "indices", "image_features"], "placed")
+        given = "image_features"
+        base = "rows"
+        if concat:
+            g.constant("batch_axis", [0])
+            g.constant("start", [0])
+            g.constant("length_axis", [1])
+            g.node("Unsqueeze", [given, "batch_axis"], "as_batch")
+            g.node("Concat", ["rows", "as_batch"], "joined", axis=1)
+            g.node("Shape", ["input_ids"], "ids_shape")
+            g.node("Gather", ["ids_shape", "length_axis"], "tokens", axis=0)
+            g.node("Slice", ["joined", "start", "tokens", "length_axis"], "own")
+            base = "own"
+        if reverse:
+            g.constant("last", [-1])
+            g.constant("before_first", [-(2 ** 62)])
+            g.constant("first_axis", [0])
+            g.node("Slice", [given, "last", "before_first", "first_axis", "last"], "reversed")
+            given = "reversed"
+        if scale is not None:
+            g.constant("scale", scale, np.float32)
+            g.node("Mul", [given, "scale"], "scaled")
+            given = "scaled"
+        g.node("ScatterND", [base, "indices", given], "placed")
         g.node("Cast", ["placed"], "inputs_embeds", to=element)
     else:
         g.node("Cast", ["rows"], "inputs_embeds", to=element)
@@ -669,6 +695,10 @@ def phi_folder():
                 "vision_narrow": lambda p: phi_vision(p, width=3),
                 "vision_nudged": lambda p: phi_vision(p, nudge=0.001), "embed_half": lambda p: embedding(p, half=True),
                 "embed_takes": lambda p: embedding(p, features=True), "embed_wide": lambda p: embedding(p, width=5),
+                "embed_swapped": lambda p: embedding(p, features=True, reverse=True),
+                "embed_concat": lambda p: embedding(p, features=True, concat=True),
+                "embed_scaled": lambda p: embedding(p, features=True, scale=2.0),
+                "embed_scaled_swapped": lambda p: embedding(p, features=True, reverse=True, scale=2.0),
                 "embed_extra": lambda p: embedding(p, extra_input="other"),
                 "decoder_half": lambda p: decoder(p, half=True), "decoder_nocache": lambda p: decoder(p, cache=False),
                 "decoder_gqa": lambda p: decoder(p, gqa="graph"),
@@ -686,6 +716,8 @@ def phi_folder():
     description("half_decoder", decode="decoder_half")
     description("half_all", vision="vision_half", embed="embed_half", decode="decoder_half")
     description("takes", embed="embed_takes")
+    description("swapped", embed="embed_swapped")
+    description("concat", embed="embed_concat")
     description("no_cache", decode="decoder_nocache")
     description("nudged", vision="vision_nudged", embed="embed_half", decode="decoder_half")
     description("gqa", decode="decoder_gqa")

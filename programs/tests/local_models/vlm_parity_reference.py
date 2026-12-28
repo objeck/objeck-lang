@@ -2,20 +2,27 @@
 written here over ONNX Runtime, for vlm_parity.obs to check TextGenerator against.
 
     python -I -X utf8 vlm_parity_reference.py <model folder> <picture folder> <out.json>
-        [--tokens 32] [--cases 0,1,2]
+        [--tokens 32] [--cases 0,1,2] [--processor processing_phi3_v.py]
 
-Needs onnxruntime, numpy, Pillow, tokenizers and, for SmolVLM and other idefics3 folders,
-transformers (its own Idefics3 image processor, PIL backend). The folders understood are the
-two the check was written on:
+Needs onnxruntime, numpy, Pillow, tokenizers, transformers and jinja2. The folders
+understood are the two the check was written on:
 
   an idefics3 folder (onnx/vision_encoder.onnx, onnx/embed_tokens.onnx,
   onnx/decoder_model_merged.onnx, preprocessor_config.json), such as SmolVLM-256M-Instruct;
   an onnxruntime-genai Phi-3 Vision folder (genai_config.json). Its image transform is
   written here from microsoft/Phi-3-vision-128k-instruct's image_processing_phi3_v.py.
 
-Prompts are written out by the two models' chat templates as formulas here, and tokens
-come from the tokenizers package. Only the ONNX files are the same as TextGenerator's. The
-graphs run on the CPU provider.
+A prompt's ids come from the publisher's own code, not from a formula written here. The
+folder's chat template is rendered by transformers. For idefics3, transformers' own
+Idefics3Processor writes each picture's marks and tokenizes. For Phi-3 Vision, --processor
+names processing_phi3_v.py of microsoft/Phi-3-vision-128k-instruct, and its method that
+splits the text at the picture marks and fills in their places is run (that method only,
+with numpy where it uses torch). One thing differs there, on purpose: that file tokenizes
+each piece of text with the tokenizer's special tokens, so it puts <s> at the start and
+after every picture, while onnxruntime-genai, which these ONNX files are exported for, adds
+none. TextGenerator follows onnxruntime-genai, so the pieces are tokenized without them.
+
+Only the ONNX files are the same as TextGenerator's. The graphs run on the CPU provider.
 
 A picture is turned as its EXIF orientation says before anything else, as TextGenerator
 reads it (and as a person sees it). The publishers' processors leave that to the caller.
@@ -25,6 +32,7 @@ graph's inputs go to <out.json>.<case>.<picture>.<input>.bin beside it, 8 bytes 
 """
 
 import argparse
+import ast
 import json
 import math
 import os
@@ -91,13 +99,22 @@ def decode(embed, decoder, rows, past, stops, limit):
 
 
 class Idefics3:
-    def __init__(self, folder):
+    def __init__(self, folder, source):
+        from transformers import AutoTokenizer
         from transformers.models.idefics3.image_processing_pil_idefics3 import Idefics3ImageProcessorPil
+        from transformers.models.idefics3.processing_idefics3 import Idefics3Processor
         self.processor = Idefics3ImageProcessorPil.from_pretrained(folder, local_files_only=True)
+        with open(os.path.join(folder, "processor_config.json"), encoding="utf-8") as handle:
+            length = json.load(handle)["image_seq_len"]
+        template = os.path.join(folder, "chat_template.json")
+        template = template if os.path.exists(template) else os.path.join(folder, "tokenizer_config.json")
+        with open(template, encoding="utf-8") as handle:
+            template = json.load(handle)["chat_template"]
+        self.publisher = Idefics3Processor(
+            image_processor=self.processor, tokenizer=AutoTokenizer.from_pretrained(folder, local_files_only=True),
+            image_seq_len=length, chat_template=template)
         with open(os.path.join(folder, "config.json"), encoding="utf-8") as handle:
             config = json.load(handle)
-        with open(os.path.join(folder, "processor_config.json"), encoding="utf-8") as handle:
-            self.run = "<image>" * json.load(handle)["image_seq_len"]
         self.image_id = config["image_token_id"]
         text = config["text_config"]
         self.heads, self.size = text["num_key_value_heads"], text["head_dim"]
@@ -114,26 +131,19 @@ class Idefics3:
         rows, columns = out["rows"][0][0], out["cols"][0][0]
         self.inputs.append({"pixel_values": pixels, "pixel_attention_mask": mask})
         features = self.vision.run(None, self.inputs[-1])[0]
-        whole = "<fake_token_around_image><global-img>" + self.run + "<fake_token_around_image>"
-        layout = ""
-        for r in range(rows):
-            for c in range(columns):
-                layout += f"<fake_token_around_image><row_{r + 1}_col_{c + 1}>" + self.run
-            layout += "\n"
-        layout += ("\n" if rows else "") + whole
-        return layout, features.reshape(-1, features.shape[-1])
+        return features.reshape(-1, features.shape[-1])
 
     def prompt(self, messages, pictures):
-        text, features = "<|im_start|>", []
+        turns, images, features = [], [], []
         self.inputs = []
         for role, content, names in messages:
-            text += role.capitalize() + (":" if names else ": ")
+            turns.append({"role": role, "content": [{"type": "image"} for _ in names] + [{"type": "text", "text": content}]})
             for name in names:
-                layout, rows = self.picture(open_picture(os.path.join(pictures, name)))
-                text += layout
-                features.append(rows)
-            text += content + "<end_of_utterance>\n"
-        ids = self.tokenizer.encode(text + "Assistant:", add_special_tokens=False).ids
+                images.append(open_picture(os.path.join(pictures, name)))
+                features.append(self.picture(images[-1]))
+        text = self.publisher.apply_chat_template(turns, add_generation_prompt=True, tokenize=False)
+        out = self.publisher(text=text, images=images or None, return_tensors="np")
+        ids = [int(token) for token in out["input_ids"][0]]
         embeds = self.embed.run(None, {"input_ids": np.array([ids], np.int64)})[0].copy()
         self.at = [i for i, token in enumerate(ids) if token == self.image_id]
         if features:
@@ -165,7 +175,12 @@ def cubic_weights(new, old, a=-0.75):
 class Phi3V:
     TILE, CROPS = 336, 16
 
-    def __init__(self, folder):
+    def __init__(self, folder, source):
+        from transformers import AutoTokenizer
+        if not source:
+            raise SystemExit("a Phi-3 Vision folder needs --processor processing_phi3_v.py")
+        self.publisher = AutoTokenizer.from_pretrained(folder, local_files_only=True, trust_remote_code=False)
+        self.fill = publisher_method(source, "_convert_images_texts_to_inputs")
         with open(os.path.join(folder, "genai_config.json"), encoding="utf-8") as handle:
             model = json.load(handle)["model"]
         self.heads = model["decoder"]["num_key_value_heads"]
@@ -217,27 +232,66 @@ class Phi3V:
         return features
 
     def prompt(self, messages, pictures):
-        text, features = "", []
+        turns, features = [], []
         self.inputs = []
         for role, content, names in messages:
             marks = ""
             for name in names:
                 features.append(self.picture(open_picture(os.path.join(pictures, name))))
                 marks += f"<|image_{len(features)}|>\n"
-            text += f"<|{role}|>\n{marks}{content}<|end|>\n"
-        text += "<|assistant|>\n"
-        ids, at = [], []
-        for index, chunk in enumerate(re.split(r"<\|image_\d+\|>", text)):
-            if index:
-                rows = features[index - 1]
-                at += range(len(ids), len(ids) + len(rows))
-                ids += [0] * len(rows)
-            ids += self.tokenizer.encode(chunk, add_special_tokens=False).ids
-        embeds = self.embed.run(None, {"input_ids": np.array([ids], np.int64)})[0].copy()
-        self.at = at
+            turns.append({"role": role, "content": marks + content})
+        text = self.publisher.apply_chat_template(turns, add_generation_prompt=True, tokenize=False)
+
+        class Pieces:
+            """the publisher's tokenizer without its special tokens, as onnxruntime-genai"""
+            def __init__(self, tokenizer):
+                self.tokenizer = tokenizer
+
+            def __call__(self, chunk, **ignored):
+                return self.tokenizer(chunk, add_special_tokens=False)
+
         if features:
-            embeds[0, at] = np.concatenate(features).astype(embeds.dtype)
+            owner = type("Processor", (), {"tokenizer": Pieces(self.publisher)})()
+            images = {"num_img_tokens": [len(rows) for rows in features], "pixel_values": features, "image_sizes": None}
+            filled = [int(token) for token in self.fill(owner, images, text)["input_ids"][0]]
+        else:
+            filled = self.publisher(text, add_special_tokens=False).input_ids
+        # the publisher's placeholders are below zero
+        self.at = [i for i, token in enumerate(filled) if token < 0]
+        ids = [max(token, 0) for token in filled]
+        embeds = self.embed.run(None, {"input_ids": np.array([ids], np.int64)})[0].copy()
+        if features:
+            embeds[0, self.at] = np.concatenate(features).astype(embeds.dtype)
         return ids, embeds
+
+
+def publisher_method(path, name):
+    """one method of the publisher's processor, compiled with numpy where it uses torch"""
+    with open(path, encoding="utf-8") as handle:
+        source = handle.read()
+    method = next(node for node in ast.walk(ast.parse(source))
+                  if isinstance(node, ast.FunctionDef) and node.name == name)
+
+    class Ids(np.ndarray):
+        def unsqueeze(self, at):
+            return np.expand_dims(self, at).view(Ids)
+
+        def to(self, kind):
+            return self.astype(kind)
+
+    class Torch:
+        long = np.int64
+
+        @staticmethod
+        def tensor(values, dtype):
+            return np.array(values, dtype).view(Ids)
+
+    space = {"torch": Torch, "re": re, "BatchFeature": lambda data: data, "List": list, "Optional": None}
+    method.returns = None
+    for argument in method.args.args:
+        argument.annotation = None
+    exec(compile(ast.Module(body=[method], type_ignores=[]), path, "exec"), space)
+    return space[name]
 
 
 def main():
@@ -247,10 +301,11 @@ def main():
     parser.add_argument("out")
     parser.add_argument("--tokens", type=int, default=32)
     parser.add_argument("--cases", default="")
+    parser.add_argument("--processor", default="")
     args = parser.parse_args()
 
     kind = Phi3V if os.path.exists(os.path.join(args.folder, "genai_config.json")) else Idefics3
-    model = kind(args.folder)
+    model = kind(args.folder, args.processor)
     past = empty_cache(model.decoder, model.heads, model.size)
     chosen = [CASES[int(i)] for i in args.cases.split(",")] if args.cases else CASES
 

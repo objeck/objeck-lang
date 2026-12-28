@@ -171,7 +171,10 @@ static std::string run_embedder(const EmbedderGraph& embedder, std::vector<int64
    int64_t features_shape[] = { 0, 0 };
    if(embedder.takes_features) {
       features_shape[0] = feature_rows;
-      features_shape[1] = feature_width > 0 ? feature_width : (embedder.feature_width > 0 ? embedder.feature_width : 1);
+      // with no features and a width the graph leaves open, the rows are as wide as its own:
+      // a graph that joins the features to the token rows takes no other
+      features_shape[1] = feature_width > 0 ? feature_width : (embedder.feature_width > 0 ? embedder.feature_width :
+         (embedder.output_width > 0 ? embedder.output_width : 1));
       const size_t numbers = (size_t)(features_shape[0] * features_shape[1]);
       block.resize(numbers * embedding_element_size(embedder.feature_type));
       if(numbers) {

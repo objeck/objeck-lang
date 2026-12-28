@@ -714,8 +714,7 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   `Phi3Result` and `Phi3Tokenizer`, which are **deprecated**: they work in this release and are removed in
   the next; the `phi3` examples use the new classes. Below it, `API.Onnx.TokenGenerator` runs a decoder one
   token at a time over an `API.Onnx.Session`, the KV cache kept in the native library. Not supported: an
-  encoder-decoder, and, on DirectML, a graph built for a KV buffer written in place
-  (`past_present_share_buffer`), which is refused with the reason. On DirectML a graph that uses
+  encoder-decoder. On DirectML a graph that uses
   `GroupQueryAttention` is run without its KV cache, because with one the provider gives wrong output and
   no error. Guide: docs/libraries/local_models.md; test `local_models_text_generator`.
 

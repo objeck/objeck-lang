@@ -480,6 +480,10 @@ static void make_generator(VMContext& context, Ort::Session* session, Ort::Sessi
          error = "the embedding graph gives rows " + std::to_string(generator->embedder.output_width) +
             " wide and the decoder takes " + std::to_string(generator->embeds_width);
       }
+      // where the embedding graph does not say how wide its rows are, the decoder does
+      if(embedder && !generator->embedder.output_width) {
+         generator->embedder.output_width = generator->embeds_width;
+      }
       if(error.empty()) {
          if(!registry_retain(session)) {
             error = "the session is closing";
@@ -490,7 +494,20 @@ static void make_generator(VMContext& context, Ort::Session* session, Ort::Sessi
          }
          else {
             const bool use_cache = !generator->past_names.empty() && keep_cache;
-            const size_t handle = APITools_OpenHandle(GENERATOR_KIND, generator.get(), release_token_generator);
+            size_t handle;
+            try {
+               // a refused handle releases the generator and both sessions itself
+               handle = APITools_OpenHandle(GENERATOR_KIND, generator.get(), release_token_generator);
+            }
+            catch(...) {
+               // no room for the table's next entries: nothing else will release them
+               generator.reset();   // the cache goes first: its memory is the session's
+               if(embedder) {
+                  registry_release(embedder);
+               }
+               registry_release(session);
+               throw;
+            }
             generator.release();   // after it, so a throw leaves it owned here
             APITools_SetIntValue(context, 0, handle);
             APITools_SetIntValue(context, 11, (size_t)seed);
@@ -587,15 +604,23 @@ static void generator_start(VMContext& context) {
    }
 }
 
-// A graph that takes the features chooses their places itself, by the ids it is given. It is
-// run again with other features: the rows that change are the places it chose, and they have
-// to be the positions asked for. An empty result, or why not.
-static std::string check_feature_places(const EmbedderGraph& embedder, std::vector<int64_t>& ids,
-                                        const std::vector<float>& features, int64_t feature_rows, int64_t feature_width,
-                                        const std::vector<int64_t>& positions, const std::vector<float>& rows, int64_t width) {
+// Whether the graph's output changes at the image positions of the features in 'group', and
+// nowhere else, when those features' numbers change. 'group' 0 is every feature; b is the
+// features whose index has bit b - 1. An empty result, or why it failed.
+static std::string check_feature_group(const EmbedderGraph& embedder, std::vector<int64_t>& ids,
+                                       const std::vector<float>& features, int64_t feature_rows, int64_t feature_width,
+                                       const std::vector<int64_t>& positions, const std::vector<float>& rows, int64_t width,
+                                       int group) {
+   const auto wanted_feature = [group](int64_t i) { return !group || ((i >> (group - 1)) & 1); };
+
    std::vector<float> other(features);
-   for(float& value : other) {
-      value = value > 0.0f ? -value - 1.0f : 1.0f - value;
+   for(int64_t i = 0; i < feature_rows; ++i) {
+      if(wanted_feature(i)) {
+         for(int64_t j = 0; j < feature_width; ++j) {
+            float& value = other[(size_t)(i * feature_width + j)];
+            value = value > 0.0f ? -value - 1.0f : 1.0f - value;
+         }
+      }
    }
    std::vector<float> second;
    int64_t second_width = 0;
@@ -608,13 +633,64 @@ static std::string check_feature_places(const EmbedderGraph& embedder, std::vect
    for(size_t at = 0; at < ids.size(); ++at) {
       const bool changed = second_width != width ||
          std::memcmp(rows.data() + at * (size_t)width, second.data() + at * (size_t)width, (size_t)width * sizeof(float)) != 0;
-      const bool wanted = next < positions.size() && positions[next] == (int64_t)at;
-      if(wanted) {
+      bool wanted = false;
+      if(next < positions.size() && positions[next] == (int64_t)at) {
+         wanted = wanted_feature((int64_t)next);
          ++next;
       }
       if(changed != wanted) {
+         if(group) {
+            return "the embedding graph does not put the image features at the image positions in the pictures' order: "
+               "position " + std::to_string(at) + " does not take the row the prompt has there";
+         }
          return "the embedding graph puts the image features at places of its own, its image token's, and they are not the "
             "image positions given: they differ at position " + std::to_string(at);
+      }
+   }
+   return std::string();
+}
+
+// Whether each image position holds its own feature row, number for number, as a graph that
+// only places the features leaves it
+static bool holds_features(const EmbedderGraph& embedder, const std::vector<float>& features, int64_t feature_width,
+                           const std::vector<int64_t>& positions, const std::vector<float>& rows, int64_t width) {
+   if(feature_width != width) {
+      return false;
+   }
+   const size_t numbers = (size_t)width;
+   std::vector<uint8_t> block(numbers * sizeof(float));
+   std::vector<float> expected(numbers);
+   for(size_t i = 0; i < positions.size(); ++i) {
+      // the row as it is after the types it goes through
+      floats_to(features.data() + i * numbers, embedder.feature_type, numbers, block.data());
+      floats_from(block.data(), embedder.feature_type, numbers, expected.data());
+      floats_to(expected.data(), embedder.output_type, numbers, block.data());
+      floats_from(block.data(), embedder.output_type, numbers, expected.data());
+      if(std::memcmp(rows.data() + (size_t)positions[i] * numbers, expected.data(), numbers * sizeof(float)) != 0) {
+         return false;
+      }
+   }
+   return true;
+}
+
+// A graph that takes the features places them itself, so where they went is checked: each
+// feature row has to end at its own image position. 'rows' is the graph's output for the
+// features. An empty result, or why it failed.
+static std::string check_feature_places(const EmbedderGraph& embedder, std::vector<int64_t>& ids,
+                                        const std::vector<float>& features, int64_t feature_rows, int64_t feature_width,
+                                        const std::vector<int64_t>& positions, const std::vector<float>& rows, int64_t width) {
+   const std::string error = check_feature_group(embedder, ids, features, feature_rows, feature_width, positions, rows,
+                                                 width, 0);
+   if(!error.empty() || holds_features(embedder, features, feature_width, positions, rows, width)) {
+      return error;
+   }
+   // the graph changes the rows on the way: a run for each bit of a row's index says whose
+   // row each position takes
+   for(int bit = 0; (feature_rows - 1) >> bit; ++bit) {
+      const std::string place = check_feature_group(embedder, ids, features, feature_rows, feature_width, positions, rows,
+                                                    width, bit + 1);
+      if(!place.empty()) {
+         return place;
       }
    }
    return std::string();
