@@ -343,7 +343,9 @@ if(stream <> Nil) {
 };
 ```
 
-The pieces joined are the text `Chat` gives. A character made of several tokens is given whole, and text that may be the start of a stop string is held until it is certain. `GetReply()` gives the `TextReply` once the stream has ended.
+The pieces joined are the text `Chat` gives. A character made of several tokens is given whole, and text that a later token could still change, or that may be the start of a stop string, is held until it is certain. `GetReply()` gives the `TextReply` once the stream has ended.
+
+A model can have token ids its tokenizer has no text for. A reply that writes one fails, naming the id.
 
 ### What is read from the folder
 
@@ -356,7 +358,7 @@ The pieces joined are the text `Chat` gives. A character made of several tokens 
 | stop tokens | `eos_token_id` of `generation_config.json` and `genai_config.json`, and the tokenizer's end token |
 | default options | `generation_config.json`, else the `search` part of `genai_config.json`, else greedy |
 
-A fact that is needed and missing, or a file that is damaged, fails the open with the reason. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids and other cache types. Images are not read yet.
+A fact that is needed and missing, or a file that is damaged, fails the open with the reason. The graph has the inputs `input_ids` and, where it declares them, `attention_mask`, `position_ids`, `use_cache_branch` and `past_key_values.*` (FP32 or FP16). Its `logits` may cover every position fed or only the last. Refused by name: a graph that wants another input, an encoder-decoder, three-dimensional position ids, a fixed batch other than 1 and other cache types. Images are not read yet.
 
 - **On the CPU with a DirectML build (the Windows release),** set `intra_op_threads` to the number of physical cores, as `config->Insert("intra_op_threads", "16")`. The default uses every logical processor, which was three times slower on a 16-core machine with Phi-3 Mini.
 - **DirectML and in-place KV buffers.** A folder whose `genai_config.json` says `past_present_share_buffer`, as Microsoft's Phi-3 ONNX folders do, is refused on DirectML: the generator does not write its KV cache in place, and without that those graphs fail or write wrong text there. Open them with `ep` set to `cpu`.

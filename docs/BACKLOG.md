@@ -111,6 +111,14 @@ goes on. Remove an entry in the change that fixes it.
 | The held-file Save test keeps the `.tmp` it expects and does not check that the reader opened | Test gap | |
 | A tool argument named `token` beside a number named `logprob` is taken for a log probability | The value is saved in the log as written | Name the argument otherwise |
 
+## Text generation (`API.LocalModels`, `API.Onnx`)
+
+| Issue | What a user sees | Workaround |
+|---|---|---|
+| `TokenGenerator->New` does not release the generator or its hold on the session if the handle table fails to allocate (`token_generator.h`) | Memory is kept until the program ends; only when it is out of memory | None needed |
+| `AnthropicModel->ParseStream` takes more comment lines after `message_stop` than a live stream does | A recorded body that a live call would refuse is read | None needed |
+| A decoder that none of the supported tokenizer families has (a longer `Replace` or a `ByteFallback` after `Fuse`, a step after a `Strip` of the end) is not decoded piece by piece | A stream gives the whole text at its end | Use `Chat` or `Complete` |
+
 ## Generic cast check tests
 
 | Issue | Effect | Workaround |

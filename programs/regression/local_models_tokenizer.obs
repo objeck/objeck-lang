@@ -31,6 +31,7 @@ class Test {
 		Recorded();
 		Surface();
 		Accepted();
+		Streams();
 		Refusals();
 
 		if(<>@ok) {
@@ -202,6 +203,16 @@ class Test {
 		tokenizer := Open("{\"model\":{$model}}");
 		Gives(tokenizer, "ignore_merges without ByteLevel: a whole word", "hello", "6");
 		Gives(tokenizer, "ignore_merges without ByteLevel: merged", "helloo", "4 5 3 3");
+
+		# an added token is not in the model's vocabulary, whatever id it has
+		added := "[{\"id\":2,\"content\":\"Ġhe\"}]";
+		model := "{\"type\":\"BPE\",\"ignore_merges\":true,\"vocab\":{\"h\":0,\"e\":1,\"Ġ\":3},\"merges\":[]}";
+		tokenizer := Open("{\"added_tokens\":{$added},\"pre_tokenizer\":{$byte_level},\"model\":{$model}}");
+		Gives(tokenizer, "ignore_merges: not an added token", " he", "3 0 1");
+		added := "[{\"id\":1,\"content\":\"Ġ\"}]";
+		model := "{\"type\":\"BPE\",\"vocab\":{\"a\":0,\"c\":2},\"merges\":[]}";
+		tokenizer := Open("{\"added_tokens\":{$added},\"pre_tokenizer\":{$byte_level},\"model\":{$model}}");
+		Gives(tokenizer, "a byte with no token in the vocabulary, though an added one spells it", "a c", "0 2");
 	}
 
 	# add_prefix_space: a space goes before any text that does not start with one, a tab or a
@@ -233,6 +244,153 @@ class Test {
 		Directory->Create(@folder);
 		IgnoreMerges();
 		PrefixSpace();
+		File->Delete("{$@folder}/tokenizer.json");
+		Directory->Delete(@folder);
+	}
+
+	# --- a text decoded a token at a time, as a streamed reply is ---
+
+	# whether the pieces of the ids, one id at a time, are what Decode gives for all of them
+	function : Streamed(tokenizer : TextTokenizer, ids : Int[], show : Bool) ~ Bool {
+		stream := TokenizerStream->New(tokenizer);
+		text := String->New();
+		each(i : ids) {
+			text->Append(stream->Add(ids[i]));
+		};
+		text->Append(stream->Finish());
+		want := tokenizer->Decode(ids);
+		passed := Equal(text, want);
+		if(<>passed & show) {
+			line := String->New();
+			each(i : ids) {
+				line->Append(ids[i]);
+				line->Append(' ');
+			};
+			"ids {$line}: streamed '{$text}', decoded '{$want}'"->PrintLine();
+		};
+		return passed;
+	}
+
+	# random runs of the pool's ids
+	function : Randomly(tokenizer : TextTokenizer, pool : Int[], rounds : Int, what : String) ~ Nil {
+		seed := 20261227;
+		bad := 0;
+		for(round := 0; round < rounds; round += 1;) {
+			seed := (seed * 1103515245 + 12345) and 0x7fffffff;
+			ids := Int->New[1 + (seed >> 8) % 14];
+			each(i : ids) {
+				seed := (seed * 1103515245 + 12345) and 0x7fffffff;
+				ids[i] := pool[(seed >> 8) % pool->Size()];
+			};
+			if(<>Streamed(tokenizer, ids, bad < 3)) {
+				bad += 1;
+			};
+		};
+		Check("{$what}: {$bad} of {$rounds} streams differ from Decode", bad = 0);
+	}
+
+	# the four folders' tokenizers: tokens that hold bytes, spaces and special tokens often
+	function : StreamedFolders() ~ Nil {
+		names := ["qwen", "llama", "smol", "metaspace"];
+		each(n : names) {
+			name := names[n];
+			tokenizer := TextTokenizer->New("data/tokenizers/{$name}");
+			size := tokenizer->GetVocabularySize();
+			pool := IntVector->New();
+			# bytes, the added tokens at the end and the special ones at the start, then any
+			for(i := 0; i < 300; i += 1;) {
+				pool->AddBack(i);
+			};
+			for(i := size - 20; i < size; i += 1;) {
+				pool->AddBack(i);
+			};
+			for(i := 300; i < size; i += 7;) {
+				pool->AddBack(i);
+			};
+			emoji : String := String->New();
+			emoji->Append(0x1F600->As(Char));
+			ids := tokenizer->Encode("a  b\n    c \"{$emoji}\" é 世", false);
+			each(j : 4) {
+				each(i : ids) {
+					pool->AddBack(ids[i]);
+				};
+			};
+			Randomly(tokenizer, pool->ToArray(), 1500, "{$name} streamed");
+		};
+	}
+
+	# a metaspace-style vocabulary: spaces, byte tokens whole and cut, and a special token
+	function : Pieces() ~ String {
+		vocab := "{\"▁\":0,\" \":1,\"a\":2,\"▁b\":3,\"c\":4,\"a \":5,\"▁▁▁▁\":6,\"<0x20>\":7,\"<0x41>\":8,\"<0xC3>\":9,\"<0xA9>\":10,\"<0xF0>\":11,\"<0x9F>\":12,\"<0x98>\":13,\"<0x80>\":14,\"b\":15,\"ab\":16,\"\\n\":17,\"_\":18}";
+		return "{\"type\":\"BPE\",\"vocab\":{$vocab},\"merges\":[]}";
+	}
+
+	function : Strips(start : Int, stop : Int) ~ String {
+		return "{\"type\":\"Strip\",\"content\":\" \",\"start\":{$start},\"stop\":{$stop}}";
+	}
+
+	function : StreamedDecoder(what : String, steps : String) ~ Nil {
+		model := Pieces();
+		added := "[{\"id\":19,\"content\":\"<s>\",\"special\":true}]";
+		decoder := steps->Size() = 0 ? "null" : "{\"type\":\"Sequence\",\"decoders\":[{$steps}]}";
+		tokenizer := Open("{\"added_tokens\":{$added},\"decoder\":{$decoder},\"model\":{$model}}");
+		if(tokenizer->IsOpen()) {
+			pool := Int->New[24];
+			each(i : pool) {
+				# the space and the letters more often than the rest
+				pool[i] := i < 20 ? i : i - 20;
+			};
+			Randomly(tokenizer, pool, 2000, what);
+		};
+	}
+
+	function : StreamedDecoders() ~ Nil {
+		replace := "{\"type\":\"Replace\",\"pattern\":{\"String\":\"▁\"},\"content\":\" \"}";
+		longer := "{\"type\":\"Replace\",\"pattern\":{\"String\":\"ab\"},\"content\":\"X\"}";
+		underscore := "{\"type\":\"Replace\",\"pattern\":{\"String\":\" \"},\"content\":\"_\"}";
+		bytes := "{\"type\":\"ByteFallback\"}";
+		fuse := "{\"type\":\"Fuse\"}";
+
+		phi := "{$replace},{$bytes},{$fuse}," + Strips(1, 0);
+		StreamedDecoder("Phi-3's decoder", phi);
+		StreamedDecoder("strip both ends of the fused text", "{$replace},{$bytes},{$fuse}," + Strips(1, 1));
+		StreamedDecoder("strip two", "{$replace},{$fuse}," + Strips(2, 2));
+		StreamedDecoder("strip the end", "{$fuse}," + Strips(0, 1));
+		StreamedDecoder("strip twice", "{$replace},{$fuse}," + Strips(1, 0) + "," + Strips(1, 3));
+		StreamedDecoder("strip each token", "{$replace},{$bytes}," + Strips(1, 1));
+		StreamedDecoder("strip each token, then fuse and strip", Strips(1, 0) + ",{$bytes},{$fuse}," + Strips(1, 1));
+		StreamedDecoder("a longer pattern on the fused text", "{$bytes},{$fuse},{$longer}," + Strips(1, 1));
+		StreamedDecoder("a pattern after the strip", "{$fuse}," + Strips(0, 1) + ",{$underscore}");
+		StreamedDecoder("byte fallback after the fuse", "{$fuse},{$bytes}");
+		StreamedDecoder("no decoder", "");
+
+		byte_level := "{\"type\":\"ByteLevel\",\"add_prefix_space\":false,\"trim_offsets\":false,\"use_regex\":false}";
+		vocab := "{\"Ġ\":0,\"a\":1,\"Ã\":2,\"©\":3,\"ð\":4,\"Ł\":5,\"ĺ\":6,\"Ģ\":7,\"Ġa\":8}";
+		model := "{\"type\":\"BPE\",\"vocab\":{$vocab},\"merges\":[]}";
+		steps := [byte_level, "{$byte_level}," + Strips(1, 1), "{$byte_level},{$fuse}," + Strips(2, 0)];
+		each(i : steps) {
+			chain := steps[i];
+			tokenizer := Open("{\"decoder\":{\"type\":\"Sequence\",\"decoders\":[{$chain}]},\"model\":{$model}}");
+			Randomly(tokenizer, [0, 0, 1, 2, 3, 4, 5, 6, 7, 8], 2000, "ByteLevel chain {$i}");
+		};
+
+		# the text comes as the tokens do, not all at the end
+		tokenizer := Open("{\"decoder\":{\"type\":\"Sequence\",\"decoders\":[{$phi}]},\"model\":" + Pieces() + "}");
+		stream := TokenizerStream->New(tokenizer);
+		Check("a piece for the first token", Equal(stream->Add(3), "b"));
+		Check("and for the next", Equal(stream->Add(2), "a"));
+		Check("a space is given when it comes", Equal(stream->Add(0), " "));
+		Check("a byte token waits", Equal(stream->Add(9), ""));
+		Check("for the rest of its run", Equal(stream->Add(10), ""));
+		Check("which the next token ends", Equal(stream->Add(4), "éc"));
+		Check("nothing is left", Equal(stream->Finish(), ""));
+		Check("'a ', 'b', ' ', 'c' streamed", Streamed(tokenizer, [5, 15, 1, 4], true));
+	}
+
+	function : Streams() ~ Nil {
+		StreamedFolders();
+		Directory->Create(@folder);
+		StreamedDecoders();
 		File->Delete("{$@folder}/tokenizer.json");
 		Directory->Delete(@folder);
 	}

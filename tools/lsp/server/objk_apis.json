@@ -38714,6 +38714,7 @@
 		"Copy": ["API.AI.AiRequest"],
 		"CopyInto": ["API.AI.AiRequest"],
 		"DebugText": ["API.OpenAI.EndPoint"],
+		"DecodePart": ["API.LocalModels.TextTokenizer"],
 		"DeletePath": ["API.Google.Gemini.EndPoint"],
 		"DeltaTable": ["API.AI.AnthropicModel"],
 		"Dispatch": ["API.Google.Gemini.Model"],

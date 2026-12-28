@@ -16,7 +16,8 @@
 //   use_cache_branch                   BOOL  [1], when declared: true once there is a cache
 //   past_key_values.<name>             FP32 or FP16 [1, heads, past, size], with a
 //                                      present.<name> output for each
-//   logits                             FP32 or FP16 [1, n, vocabulary], required
+//   logits                             FP32 or FP16 [1, n, vocabulary] or, for a graph that
+//                                      gives the last position only, [1, 1, vocabulary]; required
 //
 // Any other input is refused by name. A graph with no past_key_values inputs has the
 // whole sequence run again for each token.
@@ -113,6 +114,10 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
          if(shape.size() != 2) {
             return "the graph's input '" + name + "' does not have the shape [batch, sequence]";
          }
+         if(shape[0] > 0 && shape[0] != 1) {
+            return "the graph's input '" + name + "' has a fixed batch of " + std::to_string(shape[0]) +
+               "; one sequence is run at a time";
+         }
          if(name == "input_ids") {
             has_ids = true;
          }
@@ -191,6 +196,10 @@ static std::string read_generator_graph(TokenGeneratorState& generator, int64_t 
          if(name == generator.present_names[k]) {
             if(!tensor_signature(info, type, shape) || type != generator.past_types[k]) {
                return "the graph's output '" + name + "' does not have the type of its past input";
+            }
+            // an empty shape is a rank the graph does not say; what comes out is checked
+            if(!shape.empty() && shape.size() != 4) {
+               return "the graph's output '" + name + "' does not have the shape [batch, heads, past, size]";
             }
             present[k] = 1;
             break;
@@ -281,11 +290,12 @@ static std::string step_token_generator(TokenGeneratorState& generator, int64_t&
    auto info = outputs[0].GetTensorTypeAndShapeInfo();
    const std::vector<int64_t> shape = info.GetShape();
    const ONNXTensorElementDataType type = info.GetElementType();
-   if(shape.size() != 3 || shape[0] != 1 || shape[1] != fed || shape[2] < 1 || shape[2] > (int64_t)INT32_MAX) {
-      return "the graph's 'logits' came back with a shape that is not [1, sequence, vocabulary]";
+   if(shape.size() != 3 || shape[0] != 1 || (shape[1] != fed && shape[1] != 1) || shape[2] < 1 ||
+      shape[2] > (int64_t)INT32_MAX) {
+      return "the graph's 'logits' came back with a shape that is not [1, sequence, vocabulary] or [1, 1, vocabulary]";
    }
    const size_t vocabulary = (size_t)shape[2];
-   const size_t offset = (size_t)(fed - 1) * vocabulary;
+   const size_t offset = (size_t)(shape[1] - 1) * vocabulary;
    std::vector<float> logits(vocabulary);
    if(type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
       const float* data = outputs[0].GetTensorData<float>() + offset;

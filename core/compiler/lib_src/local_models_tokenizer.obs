@@ -65,8 +65,9 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 		@byte_level : Bool;
 		# a word that is in the model's vocabulary is that token, merged or not
 		@ignore_merges : Bool;
-		# one past the model vocabulary's ids; added tokens that are not in it come after
-		@model_ids : Int;
+		# the added tokens the model's vocabulary does not have: the model never splits a text
+		# into one of them
+		@added_only : Hash<String, IntRef>;
 
 		@normalizers : Vector<TokenizerStep>;
 		@splitters : Vector<TokenizerStep>;
@@ -119,6 +120,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			@prefix_ids := IntVector->New();
 			@suffix_ids := IntVector->New();
 			@cache := Hash->New()<String, TokenizerIds>;
+			@added_only := Hash->New()<String, IntRef>;
 			@unk_id := -1;
 		}
 
@@ -300,15 +302,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 
 			tokens := Vector->New()<TokenizerText>;
 			each(i : ids) {
-				id := ids[i];
-				if(id >= 0 & id < @tokens->Size()) {
-					if(<>skip_special_tokens | @special->Find(id) = Nil) {
-						token := @tokens[id];
-						if(token <> Nil) {
-							tokens->AddBack(TokenizerText->New(TextUnicode->Points(token)));
-						};
-					};
-				};
+				AddToken(tokens, ids[i], skip_special_tokens);
 			};
 
 			if(<>@has_decoder) {
@@ -318,6 +312,121 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				tokens := RunDecoder(step, tokens);
 			};
 			return Join(tokens, "");
+		}
+
+		#~
+		@hidden
+		~#
+		# The text of one part of a longer run of ids, for TokenizerStream. 'first' says the part
+		# begins the text, 'after' that tokens came before it, 'last' that none come after it.
+		# Says how much of the text no later token can change, and whether what follows the part
+		# can be decoded on its own.
+		method : public : DecodePart(ids : IntVector, first : Bool, after : Bool, last : Bool) ~ TokenizerPart {
+			tokens := Vector->New()<TokenizerText>;
+			each(i : ids) {
+				AddToken(tokens, ids->Get(i), true);
+			};
+			kept := tokens->Size() > 0;
+
+			if(<>@has_decoder) {
+				text := Join(tokens, " ");
+				if(after & kept) {
+					joined := String->New(" ");
+					joined->Append(text);
+					text := joined;
+				};
+				return TokenizerPart->New(text, text->Size(), true, kept);
+			};
+
+			fused := false;		# the tokens are one text from here on
+			pending := false;		# a run of byte tokens may have more to come
+			partial := false;		# a character's other bytes may be still to come
+			leading := false;		# characters may be stripped from the start of the text
+			unknown := false;		# a chain whose earlier text a later token may change
+			trailing := String->New();	# what may yet be stripped from the end of the text
+			each(step in @decoders) {
+				kind := step->GetKind();
+				if(fused & kind <> TokenizerStep->Kind->STRIP & kind <> TokenizerStep->Kind->FUSE & trailing->Size() > 0) {
+					unknown := true;
+				};
+
+				if(kind = TokenizerStep->Kind->STRIP & fused) {
+					# the whole text's ends are stripped, not the part's
+					start := first ? step->GetStart() : 0;
+					stop := last ? step->GetStop() : 0;
+					if(step->GetStart() > 0) {
+						leading := true;
+					};
+					if(step->GetStop() > 0) {
+						trailing->Append(step->GetContent()[0]->As(Char));
+					};
+					tokens := Strip(tokens, step->GetContent()[0], start, stop);
+				}
+				else {
+					if(kind = TokenizerStep->Kind->BYTE_FALLBACK) {
+						if(fused) {
+							unknown := true;
+						}
+						else if(<>last) {
+							# a run of bytes is read as one, so it waits for its end
+							while(tokens->Size() > 0) {
+								if(TextUnicode->ByteValue(tokens->Get(tokens->Size() - 1)->GetPoints()) < 0) {
+									break;
+								};
+								tokens->RemoveBack();
+								pending := true;
+							};
+						};
+					}
+					else if(kind = TokenizerStep->Kind->REPLACE) {
+						# a longer pattern can reach across the tokens of a fused text
+						if(fused & step->GetContent()->Size() > 1) {
+							unknown := true;
+						};
+					}
+					else if(kind = TokenizerStep->Kind->BYTE_LEVEL) {
+						partial := true;
+					};
+					tokens := RunDecoder(step, tokens);
+					if(kind = TokenizerStep->Kind->FUSE | kind = TokenizerStep->Kind->BYTE_LEVEL) {
+						fused := true;
+					};
+				};
+			};
+
+			text := Join(tokens, "");
+			size := text->Size();
+			if(last) {
+				return TokenizerPart->New(text, size, true, kept);
+			};
+			if(unknown) {
+				return TokenizerPart->New(text, 0, false, kept);
+			};
+
+			stable := size;
+			while(stable > 0) {
+				c := text->Get(stable - 1);
+				if((partial & c->As(Int) = 0xFFFD) | trailing->Has(c)) {
+					stable -= 1;
+				}
+				else {
+					break;
+				};
+			};
+			closed := stable = size & <>pending & (<>(first & leading) | size > 0);
+			return TokenizerPart->New(text, stable, closed, kept);
+		}
+
+		# the token of an id, when the tokenizer has one and it is not left out
+		method : AddToken(tokens : Vector<TokenizerText>, id : Int, skip_special_tokens : Bool) ~ Nil {
+			if(id >= 0 & id < @tokens->Size()) {
+				if(<>skip_special_tokens | @special->Find(id) = Nil) {
+					token := @tokens[id];
+					if(token <> Nil) {
+						tokens->AddBack(TokenizerText->New(TextUnicode->Points(token)));
+					};
+				};
+			};
 		}
 
 		# ------------------------------------------------------------------------------------
@@ -492,6 +601,18 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			};
 		}
 
+		# a token's id in the model's vocabulary, -1 when it is not there
+		method : ModelId(token : String) ~ Int {
+			id := @ids->Find(token);
+			if(id = Nil) {
+				return -1;
+			};
+			if(@added_only->Has(token)) {
+				return -1;
+			};
+			return id->Get();
+		}
+
 		# the word's own id in the model's vocabulary, -1 when it is not there
 		method : WholeWord(word : Int[]) ~ Int {
 			text : String;
@@ -506,11 +627,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			else {
 				text := TextUnicode->Text(word);
 			};
-			id := @ids->Find(text);
-			if(id = Nil) {
-				return -1;
-			};
-			return id->Get() < @model_ids ? id->Get() : -1;
+			return ModelId(text);
 		}
 
 		# the unknown token, one for a run of them when the model fuses them
@@ -550,9 +667,9 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 			each(i : word) {
 				character := String->New();
 				character->Append(word[i]->As(Char));
-				id := @ids->Find(character);
-				if(id <> Nil) {
-					symbols->AddBack(id->Get());
+				id := ModelId(character);
+				if(id >= 0) {
+					symbols->AddBack(id);
 					unknown := false;
 				}
 				else if(@byte_fallback) {
@@ -560,12 +677,12 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					found := IntVector->New();
 					all := true;
 					each(b : bytes) {
-						byte_id := @ids->Find(TextUnicode->ByteToken(bytes[b]));
-						if(byte_id = Nil) {
+						byte_id := ModelId(TextUnicode->ByteToken(bytes[b]));
+						if(byte_id < 0) {
 							all := false;
 						}
 						else {
-							found->AddBack(byte_id->Get());
+							found->AddBack(byte_id);
 						};
 					};
 					if(all) {
@@ -746,27 +863,39 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				}
 
 				label TokenizerStep->Kind->STRIP {
-					content := step->GetContent()[0];
-					each(token in tokens) {
-						points := token->GetPoints();
-						size := points->Size();
-						start := 0;
-						while(start < step->GetStart() & start < size & points[start] = content) {
-							start += 1;
-						};
-						stop := size;
-						count := 0;
-						while(count < step->GetStop() & stop > start & points[stop - 1] = content) {
-							stop -= 1;
-							count += 1;
-						};
-						out->AddBack(TokenizerText->New(TextUnicode->Slice(points, start, stop)));
-					};
+					return Strip(tokens, step->GetContent()[0], step->GetStart(), step->GetStop());
 				}
 
 				other {
 					return tokens;
 				}
+			};
+			return out;
+		}
+
+		# takes up to 'from_start' and 'from_end' of 'content' off the ends of each token
+		method : Strip(tokens : Vector<TokenizerText>, content : Int, from_start : Int, from_end : Int) ~ Vector<TokenizerText> {
+			out := Vector->New()<TokenizerText>;
+			each(token in tokens) {
+				points := token->GetPoints();
+				size := points->Size();
+				start := 0;
+				while(start < from_start & start < size) {
+					if(points[start] <> content) {
+						break;
+					};
+					start += 1;
+				};
+				stop := size;
+				count := 0;
+				while(count < from_end & stop > start) {
+					if(points[stop - 1] <> content) {
+						break;
+					};
+					stop -= 1;
+					count += 1;
+				};
+				out->AddBack(TokenizerText->New(TextUnicode->Slice(points, start, stop)));
 			};
 			return out;
 		}
@@ -966,7 +1095,6 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 					top := id + 1;
 				};
 			};
-			@model_ids := top;
 			added := Member(root, "added_tokens");
 			if(added <> Nil & added->GetType() = JsonElement->JsonType->ARRAY) {
 				for(i := 0; i < added->Size(); i += 1;) {
@@ -1333,6 +1461,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				known := @ids->Find(content);
 				if(known = Nil) {
 					@ids->Insert(content, IntRef->New(id));
+					@added_only->Insert(content, IntRef->New(id));
 				}
 				else if(known->Get() <> id) {
 					return Fail("tokenizer.json's added token '{$content}' has two ids");
@@ -1379,8 +1508,7 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 				@byte_points[b] := cp;
 				character := String->New();
 				character->Append(cp->As(Char));
-				id := @ids->Find(character);
-				@byte_ids[b] := id = Nil ? -1 : id->Get();
+				@byte_ids[b] := ModelId(character);
 			};
 		}
 
@@ -1412,6 +1540,84 @@ tokenizer->Decode(ids)->PrintLine();   # Hello world
 	}
 
 	# one step of a normalizer, pre-tokenizer or decoder
+	#~
+	@hidden
+	~#
+	# Decodes ids one at a time, for a reply that is streamed: each piece is text that no later
+	# token changes, and the pieces together are what Decode gives for all the ids.
+	class TokenizerStream {
+		@tokenizer : TextTokenizer;
+		# the ids of the part not yet finished, and how much of its text was given
+		@window : IntVector;
+		@given : Int;
+		@first : Bool;
+		@after : Bool;
+
+		New(tokenizer : TextTokenizer) {
+			@tokenizer := tokenizer;
+			@window := IntVector->New();
+			@first := true;
+		}
+
+		#~
+		@hidden
+		~#
+		method : public : Add(id : Int) ~ String {
+			@window->AddBack(id);
+			part := @tokenizer->DecodePart(@window, @first, @after, false);
+			added := Take(part);
+			if(part->IsClosed()) {
+				@window := IntVector->New();
+				@given := 0;
+				@first := false;
+				if(part->HasTokens()) {
+					@after := true;
+				};
+			};
+			return added;
+		}
+
+		#~
+		@hidden
+		~#
+		# the rest of the text, when no more ids come
+		method : public : Finish() ~ String {
+			added := Take(@tokenizer->DecodePart(@window, @first, @after, true));
+			@window := IntVector->New();
+			@given := 0;
+			return added;
+		}
+
+		method : Take(part : TokenizerPart) ~ String {
+			stable := part->GetStable();
+			if(stable <= @given) {
+				return "";
+			};
+			added := part->GetText()->SubString(@given, stable - @given);
+			@given := stable;
+			return added;
+		}
+	}
+
+	class : private : TokenizerPart {
+		@text : String;
+		@stable : Int;
+		@closed : Bool;
+		@tokens : Bool;
+
+		New(text : String, stable : Int, closed : Bool, tokens : Bool) {
+			@text := text;
+			@stable := stable;
+			@closed := closed;
+			@tokens := tokens;
+		}
+
+		method : public : GetText() ~ String { return @text; }
+		method : public : GetStable() ~ Int { return @stable; }
+		method : public : IsClosed() ~ Bool { return @closed; }
+		method : public : HasTokens() ~ Bool { return @tokens; }
+	}
+
 	class : private : TokenizerStep {
 		enum Kind {
 			NFC,

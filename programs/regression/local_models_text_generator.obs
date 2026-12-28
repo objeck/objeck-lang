@@ -99,6 +99,7 @@ class LocalModelsTextGenerator {
 		Chats(generator);
 		StopStrings(generator);
 		Streaming(generator);
+		Unknown(generator);
 		Sampling(generator);
 		Options(generator);
 		Lifetime();
@@ -176,7 +177,7 @@ class LocalModelsTextGenerator {
 	}
 
 	function : Graphs() ~ Nil {
-		names := ["model", "no_positions", "branch", "half", "no_cache", "open_shape"];
+		names := ["model", "no_positions", "branch", "half", "no_cache", "open_shape", "last_only"];
 		each(i : names) {
 			name := names[i];
 			generator := TextGenerator->New("data/decoder", Cpu("{$name}.onnx"));
@@ -357,6 +358,34 @@ class LocalModelsTextGenerator {
 		generator->SetChatTemplate("{% for m in messages %}{{ m.content }}{% endfor %}");
 	}
 
+	# ids the model has and the tokenizer does not fail the reply; a special token is left out
+	function : Unknown(generator : TextGenerator) ~ Nil {
+		reply := generator->Complete("X", Nil);
+		Report("an id with no token fails the call", reply = Nil);
+		Says("naming it", generator->GetError(), "token id 259");
+		stream := generator->Stream(ChatOf(generator, "X"), Nil);
+		Report("and a stream", stream <> Nil & <>stream->HasNext() & stream->GetReply() = Nil);
+		Says("which says why", stream->GetError(), "which the tokenizer does not have");
+		stream->Close();
+		generator->SetChatTemplate("{% for m in messages %}{{ m.content }}{% endfor %}");
+
+		reply := generator->Complete("K", Nil);
+		if(reply = Nil) {
+			error := generator->GetError();
+			Report("a special token mid-reply: {$error}", false);
+			return;
+		};
+		Same("a special token mid-reply is not text", reply->GetText(), "ab");
+		Report("but is one of the ids", reply->GetOutputTokens() = 4);
+	}
+
+	function : ChatOf(generator : TextGenerator, text : String) ~ ChatPrompt {
+		generator->SetChatTemplate("{{ messages[0].content }}");
+		chat := ChatPrompt->New();
+		chat->AddUser(text);
+		return chat;
+	}
+
 	function : Draw(generator : TextGenerator, options : TextOptions) ~ String {
 		reply := generator->Complete("R", options);
 		if(reply = Nil) {
@@ -499,8 +528,8 @@ class LocalModelsTextGenerator {
 		Says("saying why", generator->GetError(), "not started");
 		Report("a negative id is refused", <>generator->Start([72, -1]));
 		Says("naming it", generator->GetError(), "-1");
-		Report("an id past the vocabulary is refused", <>generator->Start([259]));
-		Says("naming that too", generator->GetError(), "259");
+		Report("an id past the vocabulary is refused", <>generator->Start([260]));
+		Says("naming that too", generator->GetError(), "260");
 		Report("no ids are refused", <>generator->Start(Int->New[0]));
 		Report("Nil ids are refused", <>generator->Start(Nil));
 		Report("Start takes a prompt", generator->Start([72]));
@@ -538,12 +567,15 @@ class LocalModelsTextGenerator {
 		NotOpened("data/decoder", "tokenizer.json", "did not open", "a graph that is no graph");
 		NotOpened("data/decoder", "nothing.onnx", "is not there", "a graph that is not there");
 
+		NotOpened("data/decoder", "bad_batch.onnx", "fixed batch of 2", "a graph of two sequences at once");
+		NotOpened("data/decoder", "bad_present_rank.onnx", "present.", "a cache that comes out with three dimensions");
+
 		# wrong outputs, found when the graph runs
 		generator := TextGenerator->New("data/decoder", Cpu("bad_short_present.onnx"));
 		Report("a cache that does not grow is found", generator->Complete("H", Nil) = Nil);
 		Says("saying which", generator->GetError(), "does not hold the cache");
 		generator->Close();
-		generator := TextGenerator->New("data/decoder", Cpu("bad_short_logits.onnx"));
+		generator := TextGenerator->New("data/decoder", Cpu("bad_long_logits.onnx"));
 		Report("logits of the wrong shape are found", generator->Complete("Ha", Nil) = Nil);
 		Says("saying which", generator->GetError(), "logits");
 		generator->Close();
@@ -602,6 +634,18 @@ class LocalModelsTextGenerator {
 		NotOpened(folder, Nil, "top_p", "a default no model takes");
 		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, \"repetition_penalty\": \"x\"}");
 		NotOpened(folder, Nil, "repetition_penalty is not a number", "a default that is no number");
+
+		# a sampling setting of another JSON type is said at open, not dropped
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, \"do_sample\": \"true\"}");
+		NotOpened(folder, Nil, "do_sample is not true or false", "a do_sample that is text");
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, \"do_sample\": 1}");
+		NotOpened(folder, Nil, "do_sample is not true or false", "a do_sample that is a number");
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, \"temperature\": \"0.5\"}");
+		NotOpened(folder, Nil, "temperature is not a number", "a temperature that is text");
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, \"top_p\": [1]}");
+		NotOpened(folder, Nil, "top_p is not a number", "a top_p that is a list");
+		Write("{$folder}/generation_config.json", "{\"eos_token_id\": 258, \"top_k\": \"5\"}");
+		NotOpened(folder, Nil, "top_k is not a whole number", "a top_k that is text");
 
 		# genai_config.json: the context, the stop tokens and the defaults when nothing else
 		File->Delete("{$folder}/generation_config.json");

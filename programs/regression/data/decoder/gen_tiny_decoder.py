@@ -6,8 +6,9 @@ needs is a decoder's SIGNATURE -- input_ids, attention_mask, position_ids, a KV 
 and out, logits -- with a next token that can be worked out by hand and that is wrong when
 the generator feeds the graph wrongly.
 
-The KV cache holds each token's id. The FIRST cached id picks a row of a script, and the
-next token is read from that row at the position of the last token:
+Each tensor of the KV cache holds each token's id, plus 300 for each tensor before it, so
+that one fed back in the wrong place shows. The FIRST cached id picks a row of a script, and
+the next token is read from that row at the position of the last token:
 
     first byte   the next tokens
     H            the bytes of "ello, world!", then the end token
@@ -18,14 +19,19 @@ next token is read from that row at the position of the last token:
     <|im_start|> changed entry gives another digit
     L            'z' for ever
     N            logits that are not numbers
+    X            id 259, which the model has and the tokenizer does not
+    K            'a', <|endoftext|>, 'b', then the end token
     other        the end token
 
 The position is the last position_id where the graph has that input, else the length of the
-attention mask; it must agree with the length of the cache, and use_cache_branch with
-whether a cache came in. When either does not, the model says '!'.
+attention mask. The model says '!' when any of these is wrong: a position_id, the mask (ones,
+one for each token, as long as the cache), the length of the cache, use_cache_branch, or what
+a cache tensor holds. Only the last position's logits say the next token; the positions before
+it say '!', as a real decoder's say something else.
 
 The tokenizer is byte-level with no merges: a byte's id is the byte, then <|endoftext|>
-256, <|im_start|> 257 and <|im_end|> 258, the end token.
+256, <|im_start|> 257 and <|im_end|> 258, the end token. The model's vocabulary has one id
+more, as a real model's is often larger than its tokenizer's.
 
     python gen_tiny_decoder.py      # needs the onnx package (and numpy)
 """
@@ -40,7 +46,9 @@ from onnx import TensorProto, helper, numpy_helper
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 SPECIALS = ["<|endoftext|>", "<|im_start|>", "<|im_end|>"]
-VOCABULARY = 256 + len(SPECIALS)
+UNKNOWN = 256 + len(SPECIALS)
+VOCABULARY = UNKNOWN + 1
+APART = 300
 END = 258
 HEADS = 2
 SIZE = 4
@@ -60,14 +68,16 @@ def script():
         data = list(value.encode("utf-8"))
         return data + [END] * (CONTEXT - len(data))
 
+    special = [ord("a"), 256, ord("b")] + [END] * (CONTEXT - 3)
     rows = [end_row, text("ello, world!"), text("e\u0301 \u4e16\U0001F600 ok"), [ord("a")] * CONTEXT,
-            [ord("x")] * CONTEXT, [SUM] * CONTEXT, [ord("z")] * CONTEXT, [NOT_A_NUMBER] * CONTEXT]
+            [ord("x")] * CONTEXT, [SUM] * CONTEXT, [ord("z")] * CONTEXT, [NOT_A_NUMBER] * CONTEXT,
+            [UNKNOWN] * CONTEXT, special]
     second = [[-1] * CONTEXT for _ in rows]
     second[3] = [ord("b")] * CONTEXT
     second[4] = [ord("y")] * CONTEXT
 
     of_token = [0] * VOCABULARY
-    for letter, row in [("H", 1), ("U", 2), ("P", 3), ("R", 4), ("S", 5), ("L", 6), ("N", 7)]:
+    for letter, row in [("H", 1), ("U", 2), ("P", 3), ("R", 4), ("S", 5), ("L", 6), ("N", 7), ("X", 8), ("K", 9)]:
         of_token[ord(letter)] = row
     of_token[257] = 5
     return np.array(rows, np.int64), np.array(second, np.int64), np.array(of_token, np.int64)
@@ -78,14 +88,15 @@ def constant(name, value, kind=np.int64):
 
 
 def graph(positions=True, branch=False, half=False, cache=True, open_shape=False, extra_input=None,
-          drop_present=False, logits_name="logits", fixed_past=False, short_present=False, short_logits=False):
+          drop_present=False, logits_name="logits", fixed_past=False, short_present=False, last_only=False,
+          long_logits=False, batch=1, present_rank=4):
     rows, second, of_token = script()
     element = TensorProto.FLOAT16 if half else TensorProto.FLOAT
     names = [f"{layer}.{part}" for layer in range(LAYERS) for part in ("key", "value")] if cache else []
     heads = "heads" if open_shape else HEADS
     size = "size" if open_shape else SIZE
 
-    inputs = [helper.make_tensor_value_info("input_ids", TensorProto.INT64, [1, "n"]),
+    inputs = [helper.make_tensor_value_info("input_ids", TensorProto.INT64, [batch, "n"]),
               helper.make_tensor_value_info("attention_mask", TensorProto.INT64, [1, "total"])]
     if positions:
         inputs.append(helper.make_tensor_value_info("position_ids", TensorProto.INT64, [1, "n"]))
@@ -111,14 +122,23 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
               constant("of_token", of_token), constant("vocabulary", VOCABULARY), constant("vocabulary1", [VOCABULARY]),
               constant("ten", 10, np.float32), constant("nine", 9, np.float32), constant("digits", 10),
               constant("digit0", ord("0")), constant("sum_mode", SUM), constant("nan_mode", NOT_A_NUMBER),
-              constant("nan", float("nan"), np.float32), constant("wrong", WRONG), constant("none", -1)]
+              constant("nan", float("nan"), np.float32), constant("wrong", WRONG), constant("none", -1),
+              constant("axes02", [0, 2]), constant("two", 2), constant("one_float", 0.5, np.float32)]
 
-    node("Cast", ["input_ids"], "ids_float", to=element)
+    row_ids = "input_ids"
+    if batch != 1:
+        # the first row only, so that the runtime takes the graph
+        row_ids = node("Slice", ["input_ids", "zero1", "one1", "zero1"], "first_row")
+    node("Cast", [row_ids], "ids_float", to=element)
     node("Unsqueeze", ["ids_float", "axes13"], "new_entries")
     node("Expand", ["new_entries", "expand"], "new_cache")
     if cache:
-        for name in names:
-            node("Concat", [f"past_key_values.{name}", "new_cache"], f"all.{name}", axis=2)
+        kind = np.float16 if half else np.float32
+        for index, name in enumerate(names):
+            values.append(constant(f"offset.{index}", APART * index, kind))
+            values.append(constant(f"offset_float.{index}", APART * index, np.float32))
+            node("Add", ["new_cache", f"offset.{index}"], f"new.{name}")
+            node("Concat", [f"past_key_values.{name}", f"new.{name}"], f"all.{name}", axis=2)
         held = f"all.{names[0]}"
     else:
         held = "new_cache"
@@ -135,19 +155,48 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
         node("ReduceSum", ["attention_mask"], "mask_length", keepdims=0)
         node("Sub", ["mask_length", "one"], "position")
 
-    # what must agree with the position: the cache's length, and the branch flag
+    # what must agree with the position: the cache's length, the mask and the branch flag
     node("Shape", [held], "held_shape")
-    node("Gather", ["held_shape", "two1"], "held_length", axis=0)
+    node("Gather", ["held_shape", "two"], "held_length", axis=0)
     node("Add", ["position", "one"], "expected_length")
-    node("Equal", ["held_length", "expected_length"], "length_right1")
-    right = "length_right1"
+    node("Equal", ["held_length", "expected_length"], "length_right")
+    node("Shape", [row_ids], "ids_shape")
+    node("Gather", ["ids_shape", "one"], "fed", axis=0)
+    node("Shape", ["attention_mask"], "mask_shape")
+    node("Gather", ["mask_shape", "one"], "mask_tokens", axis=0)
+    node("Equal", ["mask_tokens", "held_length"], "mask_long")
+    node("ReduceMin", ["attention_mask"], "mask_least", keepdims=0)
+    node("Equal", ["mask_least", "one"], "mask_ones")
+    node("ReduceMax", ["attention_mask"], "mask_most", keepdims=0)
+    node("Equal", ["mask_most", "one"], "mask_no_more")
+    checks = ["length_right", "mask_long", "mask_ones", "mask_no_more"]
+    if positions:
+        # each new token's position follows the cache's
+        node("Sub", ["held_length", "fed"], "past_tokens")
+        node("Range", ["past_tokens", "held_length", "one"], "expected_positions")
+        node("Equal", ["position_ids", "expected_positions"], "positions_each")
+        node("Cast", ["positions_each"], "positions_int", to=TensorProto.INT64)
+        node("ReduceMin", ["positions_int"], "positions_least", keepdims=0)
+        node("Equal", ["positions_least", "one"], "positions_right")
+        checks.append("positions_right")
+    # each tensor of the cache is the first with its own offset
+    for index, name in enumerate(names[1:], 1):
+        node("Cast", [f"all.{name}"], f"float.{name}", to=TensorProto.FLOAT)
+        node("Sub", [f"float.{name}", f"offset_float.{index}"], f"plain.{name}")
+        node("Sub", [f"plain.{name}", "held_float"], f"differs.{name}")
+        node("Abs", [f"differs.{name}"], f"distance.{name}")
+        node("ReduceMax", [f"distance.{name}"], f"most.{name}", keepdims=0)
+        node("Less", [f"most.{name}", "one_float"], f"same.{name}")
+        checks.append(f"same.{name}")
     if branch:
         node("Shape", [f"past_key_values.{names[0]}"], "past_shape")
-        node("Gather", ["past_shape", "two1"], "past_length", axis=0)
-        node("Greater", ["past_length", "zero1"], "has_past")
+        node("Gather", ["past_shape", "two"], "past_length", axis=0)
+        node("Greater", ["past_length", "zero"], "has_past")
         node("Equal", ["use_cache_branch", "has_past"], "branch_right")
-        node("And", [right, "branch_right"], "both_right")
-        right = "both_right"
+        checks.append("branch_right")
+    right = checks[0]
+    for index, check in enumerate(checks[1:]):
+        right = node("And", [right, check], f"right.{index}")
 
     node("Min", ["position", "last"], "index")
     node("Gather", ["rows", "row"], "row_values", axis=0)
@@ -176,23 +225,44 @@ def graph(positions=True, branch=False, half=False, cache=True, open_shape=False
     node("Equal", ["token", "nan_mode"], "is_nan")
     node("Where", ["is_nan", "nan", "scored"], "row_logits")
 
-    node("Unsqueeze", ["row_logits", "axis0"], "logits_2")
-    node("Unsqueeze", ["logits_2", "axis0"], "logits_3")
-    node("Shape", ["input_ids"], "ids_shape")
-    node("Gather", ["ids_shape", "one1"], "fed", axis=0)
-    node("Concat", ["one1", "one1" if short_logits else "fed", "vocabulary1"], "logits_shape", axis=0)
-    node("Expand", ["logits_3", "logits_shape"], "logits_float")
+    if last_only:
+        node("Unsqueeze", ["row_logits", "axes02"], "columns")
+        node("Reshape", ["columns", "last_shape"], "logits_float")
+        values.append(constant("last_shape", [1, 1, VOCABULARY]))
+    else:
+        # the last position says the token; every one before it says '!'
+        node("Sub", ["fed", "one"], "last_fed")
+        node("Range", ["zero", "fed", "one"], "fed_positions")
+        node("Equal", ["fed_positions", "last_fed"], "is_last")
+        node("Unsqueeze", ["is_last", "axes02"], "is_last3")
+        node("Equal", ["all_ids", "wrong"], "is_wrong")
+        node("Cast", ["is_wrong"], "wrong_hot", to=TensorProto.FLOAT)
+        node("Mul", ["wrong_hot", "ten"], "wrong_logits")
+        node("Where", ["is_last3", "row_logits", "wrong_logits"], "by_position")
+        if long_logits:
+            node("Add", ["fed", "one"], "one_more")
+            node("Unsqueeze", ["one_more", "axis0"], "one_more1")
+            node("Concat", ["one1", "one_more1", "vocabulary1"], "long_shape", axis=0)
+            node("ReduceMax", ["by_position"], "flat", axes=[1], keepdims=1)
+            node("Expand", ["flat", "long_shape"], "logits_float")
+        else:
+            node("Identity", ["by_position"], "logits_float")
     node("Cast", ["logits_float"], logits_name, to=element)
 
     outputs = [helper.make_tensor_value_info(logits_name, element, [1, "n", VOCABULARY])]
     for index, name in enumerate(names):
         if drop_present and index == len(names) - 1:
             continue
+        shape = [1, heads, "total", size]
         if short_present:
             node("Identity", ["new_cache"], f"present.{name}")
+        elif present_rank == 3:
+            values.append(constant(f"flat.{name}", [0, 0, -1]))
+            node("Reshape", [f"all.{name}", f"flat.{name}"], f"present.{name}")
+            shape = [1, heads, "flat"]
         else:
             node("Identity", [f"all.{name}"], f"present.{name}")
-        outputs.append(helper.make_tensor_value_info(f"present.{name}", element, [1, heads, "total", size]))
+        outputs.append(helper.make_tensor_value_info(f"present.{name}", element, shape))
 
     used = {name for item in nodes for name in item.input}
     values = [value for value in values if value.name in used]
@@ -255,7 +325,10 @@ def main():
         "bad_no_logits": {"logits_name": "scores"},
         "bad_fixed_past": {"fixed_past": True},
         "bad_short_present": {"short_present": True},
-        "bad_short_logits": {"short_logits": True},
+        "last_only": {"last_only": True},
+        "bad_long_logits": {"long_logits": True},
+        "bad_batch": {"batch": 2},
+        "bad_present_rank": {"present_rank": 3},
     }
     for name, settings in variants.items():
         onnx.save(graph(**settings), os.path.join(HERE, name + ".onnx"))

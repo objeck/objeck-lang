@@ -377,9 +377,7 @@ if(stream <> Nil) {
 		@stop : String[];
 
 		@ids : IntVector;
-		# the ids decoded together: the last piece's, for context, and those not yet given
-		@window : IntVector;
-		@read : Int;
+		@decoder : TokenizerStream;
 		@pending : String;
 		@text : String;
 		@piece : String;
@@ -401,7 +399,7 @@ if(stream <> Nil) {
 			@stop_ids := stop_ids;
 			@stop := stop;
 			@ids := IntVector->New();
-			@window := IntVector->New();
+			@decoder := TokenizerStream->New(tokenizer);
 			@pending := String->New();
 			@text := String->New();
 		}
@@ -470,8 +468,7 @@ if(stream <> Nil) {
 			if(id < 0) {
 				@error := @generator->GetError();
 				@error := @error = Nil ? "the model gave no token" : @error;
-				@done := true;
-				@generator->Close();
+				Abandon();
 				return;
 			};
 			@ids->AddBack(id);
@@ -483,43 +480,19 @@ if(stream <> Nil) {
 				};
 			};
 
-			@window->AddBack(id);
-			Accept(Decoded(false));
+			# the model can have more ids than its tokenizer, for which there is no text
+			if(@tokenizer->GetToken(id) = Nil) {
+				@error := "the model wrote the token id {$id}, which the tokenizer does not have";
+				Abandon();
+				return;
+			};
+			Accept(@decoder->Add(id));
 		}
 
-		# The text the newest tokens add. The tokens of the last piece are decoded with them, as
-		# a decoder can write a token otherwise at the start of a text than inside it; and a
-		# text ending in U+FFFD may be a character whose other bytes are still to come.
-		method : Decoded(last : Bool) ~ String {
-			size := @window->Size();
-			before_ids := Int->New[@read];
-			all_ids := Int->New[size];
-			for(i := 0; i < size; i += 1;) {
-				all_ids[i] := @window->Get(i);
-				if(i < @read) {
-					before_ids[i] := all_ids[i];
-				};
-			};
-			before := @tokenizer->Decode(before_ids);
-			all := @tokenizer->Decode(all_ids);
-			if(before = Nil | all = Nil) {
-				return "";
-			};
-			if(all->Size() <= before->Size()) {
-				return "";
-			};
-			if(<>last & all->EndsWith(0xFFFD->As(Char))) {
-				return "";
-			};
-
-			added := all->SubString(before->Size(), all->Size() - before->Size());
-			next := IntVector->New();
-			for(j := @read; j < size; j += 1;) {
-				next->AddBack(@window->Get(j));
-			};
-			@window := next;
-			@read := next->Size();
-			return added;
+		# ends the stream without a reply
+		method : Abandon() ~ Nil {
+			@done := true;
+			@generator->Close();
 		}
 
 		# takes text the model wrote: ends the reply at a stop string, and holds back what may be
@@ -604,7 +577,7 @@ if(stream <> Nil) {
 
 		# the model is done: what was held back is text too, unless a stop string turns up in it
 		method : Finish(reason : String, found : String) ~ Nil {
-			Accept(Decoded(true));
+			Accept(@decoder->Finish());
 			if(@done) {
 				return;
 			};
@@ -1304,15 +1277,21 @@ reply->GetText()->PrintLine();
 				options->SetMaxTokens(max_new);
 			};
 
+			# the draws' settings are read, and their types checked, also when nothing is drawn
+			temperature := Real(element, file, "temperature", 1.0);
+			top_p := Real(element, file, "top_p", 1.0);
+			top_k := Whole(element, file, "top_k");
 			sample := Member(element, "do_sample");
 			if(sample <> Nil) {
 				if(sample->GetType() = JsonElement->JsonType->TRUE) {
-					options->SetTemperature(Real(element, file, "temperature", 1.0));
-					options->SetTopP(Real(element, file, "top_p", 1.0));
-					top_k := Whole(element, file, "top_k");
+					options->SetTemperature(temperature);
+					options->SetTopP(top_p);
 					if(top_k > 0) {
 						options->SetTopK(top_k);
 					};
+				}
+				else if(sample->GetType() <> JsonElement->JsonType->FALSE) {
+					@error := "{$file}: do_sample is not true or false";
 				};
 			};
 
