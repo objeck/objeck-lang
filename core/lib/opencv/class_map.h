@@ -1,0 +1,240 @@
+/***************************************************************************
+ * The pixel work of segmentation and pose models: the class of each pixel from a
+ * grid of scores, the colors and outlines of a class map, and the sampling of a
+ * region of a picture as a model's input.
+ *
+ * Free of the VM. Included by opencv.cpp after opencv.h.
+ *
+ * Copyright (c) 2026, Randy Hollines
+ ***************************************************************************/
+
+#ifndef __CLASS_MAP_H__
+#define __CLASS_MAP_H__
+
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+// the most classes a map has, and the most numbers a grid of scores holds
+static const long long CLASS_MAP_MOST_CLASSES = 1LL << 16;
+static const long long CLASS_MAP_MOST_SCORES = 1LL << 28;
+
+// Where a pixel of the picture falls on the grid of scores, along one axis. Bilinear
+// interpolation with the cells' centres at half numbers, as torch's interpolate does it
+// (align_corners=False)
+struct ClassMapAxis {
+   std::vector<int> low;
+   std::vector<int> high;
+   std::vector<float> weight;    // of the high cell
+   std::vector<char> inside;     // whether the pixel's centre is on the grid at all
+};
+
+static ClassMapAxis class_map_axis(int length, int cells, double step, double start) {
+   ClassMapAxis axis;
+   axis.low.resize(length);
+   axis.high.resize(length);
+   axis.weight.resize(length);
+   axis.inside.resize(length);
+
+   const float scale = (float)step;
+   const float shift = (float)start;
+   for(int i = 0; i < length; ++i) {
+      // the centre of the pixel, in cells from the grid's edge
+      const float at = scale * (i + 0.5f) + shift;
+      axis.inside[i] = at >= -1e-3f && at <= cells + 1e-3f;
+
+      float from = at - 0.5f;
+      if(!(from > 0.0f)) {
+         from = 0.0f;
+      }
+      if(from > (float)(cells - 1)) {
+         from = (float)(cells - 1);
+      }
+      const int low = (int)from;
+      axis.low[i] = low;
+      axis.high[i] = std::min(low + 1, cells - 1);
+      axis.weight[i] = from - low;
+   }
+   return axis;
+}
+
+// For each pixel of a width x height picture the class that scores highest where the pixel
+// falls on the grid, the earlier of two equals, or -1 where it falls outside it. 'scores'
+// holds classes x rows x columns numbers, one class after another when 'planar', else one
+// cell after another. The centre of pixel x lies start_x + (x + 0.5) * step_x cells from
+// the grid's left edge, and likewise down. False for sizes that do not fit or a score that
+// is not a finite number
+static bool class_map_argmax(const double* scores, size_t count, long long classes, long long rows, long long columns,
+                             bool planar, int width, int height, double step_x, double start_x, double step_y,
+                             double start_y, std::vector<int>& ids) {
+   if(!scores || classes < 1 || classes > CLASS_MAP_MOST_CLASSES || rows < 1 || columns < 1 || width < 1 ||
+      height < 1 || rows > CLASS_MAP_MOST_SCORES || columns > CLASS_MAP_MOST_SCORES / rows ||
+      classes > CLASS_MAP_MOST_SCORES / (rows * columns) || (size_t)(classes * rows * columns) != count ||
+      !std::isfinite(step_x) || !std::isfinite(start_x) || !std::isfinite(step_y) || !std::isfinite(start_y)) {
+      return false;
+   }
+
+   const size_t cells = (size_t)(rows * columns);
+   std::vector<float> planes(count);
+   for(size_t c = 0; c < (size_t)classes; ++c) {
+      for(size_t i = 0; i < cells; ++i) {
+         const double value = planar ? scores[c * cells + i] : scores[i * classes + c];
+         if(!std::isfinite(value)) {
+            return false;
+         }
+         planes[c * cells + i] = (float)value;
+      }
+   }
+
+   const ClassMapAxis across = class_map_axis(width, (int)columns, step_x, start_x);
+   const ClassMapAxis down = class_map_axis(height, (int)rows, step_y, start_y);
+
+   ids.assign((size_t)width * height, -1);
+   std::vector<float> best(width);
+   for(int y = 0; y < height; ++y) {
+      if(!down.inside[y]) {
+         continue;
+      }
+      int* row = &ids[(size_t)y * width];
+      std::fill(best.begin(), best.end(), -FLT_MAX);
+      const float low_share = 1.0f - down.weight[y];
+      const float high_share = down.weight[y];
+      for(int c = 0; c < (int)classes; ++c) {
+         const float* plane = &planes[(size_t)c * cells];
+         const float* upper = plane + (size_t)down.low[y] * columns;
+         const float* lower = plane + (size_t)down.high[y] * columns;
+         for(int x = 0; x < width; ++x) {
+            const int left = across.low[x];
+            const int right = across.high[x];
+            const float share = across.weight[x];
+            const float value = low_share * ((1.0f - share) * upper[left] + share * upper[right]) +
+               high_share * ((1.0f - share) * lower[left] + share * lower[right]);
+            if(across.inside[x] && value > best[x]) {
+               best[x] = value;
+               row[x] = c;
+            }
+         }
+      }
+   }
+   return true;
+}
+
+// The color of a class, the one the PASCAL VOC palette gives it: class 0 is black, and
+// neighbouring classes are far apart
+static cv::Vec3b class_map_color(int id) {
+   int red = 0, green = 0, blue = 0;
+   for(int bit = 7, value = id; bit >= 0 && value > 0; --bit, value >>= 3) {
+      red |= (value & 1) << bit;
+      green |= ((value >> 1) & 1) << bit;
+      blue |= ((value >> 2) & 1) << bit;
+   }
+   return cv::Vec3b((uint8_t)blue, (uint8_t)green, (uint8_t)red);
+}
+
+// Each pixel of a BGR picture mixed with the color of its class, 'opacity' of the color to
+// 1 - 'opacity' of the picture. A pixel of no class (below 0) keeps its own
+static bool class_map_paint(const cv::Mat& picture, const std::vector<int>& ids, double opacity, cv::Mat& result) {
+   if(picture.empty() || picture.type() != CV_8UC3 || ids.size() != (size_t)picture.rows * picture.cols ||
+      !(opacity >= 0.0 && opacity <= 1.0)) {
+      return false;
+   }
+
+   result = picture.clone();
+   size_t at = 0;
+   for(int y = 0; y < result.rows; ++y) {
+      cv::Vec3b* row = result.ptr<cv::Vec3b>(y);
+      for(int x = 0; x < result.cols; ++x, ++at) {
+         if(ids[at] < 0) {
+            continue;
+         }
+         const cv::Vec3b color = class_map_color(ids[at]);
+         for(int c = 0; c < 3; ++c) {
+            row[x][c] = (uint8_t)(row[x][c] * (1.0 - opacity) + color[c] * opacity + 0.5);
+         }
+      }
+   }
+   return true;
+}
+
+// The outer outlines of one class of a map, each simplified to within 'epsilon' pixels, as
+// numbers: how many outlines, then for each how many points and their x and y
+static bool class_map_outlines(const std::vector<int>& ids, int width, int height, int id, double epsilon,
+                               std::vector<int>& result) {
+   if(width < 1 || height < 1 || ids.size() != (size_t)width * height || !(epsilon >= 0.0)) {
+      return false;
+   }
+
+   cv::Mat mask(height, width, CV_8U);
+   size_t at = 0;
+   for(int y = 0; y < height; ++y) {
+      uint8_t* row = mask.ptr<uint8_t>(y);
+      for(int x = 0; x < width; ++x, ++at) {
+         row[x] = ids[at] == id ? 255 : 0;
+      }
+   }
+
+   std::vector<std::vector<cv::Point>> contours;
+   cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+
+   result.assign(1, 0);
+   for(const auto& contour : contours) {
+      std::vector<cv::Point> outline;
+      if(contour.size() >= 3) {
+         cv::approxPolyDP(contour, outline, epsilon, true);
+      }
+      if(outline.size() >= 3) {
+         ++result[0];
+         result.push_back((int)outline.size());
+         for(const auto& point : outline) {
+            result.push_back(point.x);
+            result.push_back(point.y);
+         }
+      }
+   }
+   return true;
+}
+
+// A region of an 8-bit BGR picture sampled into width x height pixels: pixel (u, v) is the
+// picture at (left + u * step_x, top + v * step_y), bilinear and rounded to a whole level,
+// and black where that lies outside the picture's pixels. This is what scipy's
+// affine_transform does with order 1, which Hugging Face's top-down pose processor uses
+static bool sample_region(const cv::Mat& source, cv::Mat& result, double left, double top, double step_x,
+                          double step_y, int width, int height) {
+   if(source.empty() || source.type() != CV_8UC3 || width < 1 || height < 1 || !std::isfinite(left) ||
+      !std::isfinite(top) || !std::isfinite(step_x) || !std::isfinite(step_y)) {
+      return false;
+   }
+
+   result.create(height, width, CV_8UC3);
+   const double most_x = source.cols - 1;
+   const double most_y = source.rows - 1;
+   for(int v = 0; v < height; ++v) {
+      uint8_t* to = result.ptr<uint8_t>(v);
+      const double y = top + v * step_y;
+      for(int u = 0; u < width; ++u) {
+         const double x = left + u * step_x;
+         if(!(x >= 0.0 && x <= most_x && y >= 0.0 && y <= most_y)) {
+            to[u * 3] = to[u * 3 + 1] = to[u * 3 + 2] = 0;
+            continue;
+         }
+         const int x0 = (int)x;
+         const int y0 = (int)y;
+         const int x1 = std::min(x0 + 1, source.cols - 1);
+         const int y1 = std::min(y0 + 1, source.rows - 1);
+         const double wx = x - x0;
+         const double wy = y - y0;
+         const uint8_t* upper = source.ptr<uint8_t>(y0);
+         const uint8_t* lower = source.ptr<uint8_t>(y1);
+         for(int c = 0; c < 3; ++c) {
+            const double value = (1.0 - wy) * ((1.0 - wx) * upper[x0 * 3 + c] + wx * upper[x1 * 3 + c]) +
+               wy * ((1.0 - wx) * lower[x0 * 3 + c] + wx * lower[x1 * 3 + c]);
+            to[u * 3 + c] = (uint8_t)std::min(255.0, value + 0.5);
+         }
+      }
+   }
+   return true;
+}
+
+#endif

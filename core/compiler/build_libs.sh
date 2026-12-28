@@ -95,7 +95,7 @@ $OBC -src lib_src/ai_hub.obs -lib gen_collect,cipher,json,net -tar lib -opt s3 -
 # Models that run on this machine (BERT-family embeddings and classification) and model
 # management (lock file, cache). A library of its own, after nlp, onnx and ai_hub, so none
 # of them has to link another
-$OBC -src lib_src/local_models_bert.obs,lib_src/local_models_store.obs,lib_src/local_models_tokenizer.obs,lib_src/local_models_unicode.obs,lib_src/local_models_template.obs,lib_src/local_models_template_run.obs,lib_src/local_models_text.obs,lib_src/local_models_image.obs,lib_src/local_models_vision.obs -lib gen_collect,models,opencv,cipher,json,onnx,net,nlp,ai_hub -tar lib -opt s3 -dest ../lib/local_models.obl
+$OBC -src lib_src/local_models_bert.obs,lib_src/local_models_store.obs,lib_src/local_models_tokenizer.obs,lib_src/local_models_unicode.obs,lib_src/local_models_template.obs,lib_src/local_models_template_run.obs,lib_src/local_models_text.obs,lib_src/local_models_image.obs,lib_src/local_models_vision.obs,lib_src/local_models_segment_pose.obs -lib gen_collect,models,opencv,cipher,json,onnx,net,nlp,ai_hub -tar lib -opt s3 -dest ../lib/local_models.obl
 # Retrieval-augmented generation: chunker, retrieval index, grounded prompts and a pipeline over an AiEmbedder and an AiModel. After ai_api
 $OBC -src lib_src/rag.obs -lib gen_collect,ml_vector,ai_api,llm_util,regex,net,json,cipher,misc -tar lib -opt s3 -dest ../lib/rag.obl
 # Adapters that make AiEmbedders of the models that run on this machine, BERT and CLIP. After every library it links

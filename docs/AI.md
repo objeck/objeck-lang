@@ -942,7 +942,7 @@ vision->Close();
 
 ### Any Model (generic run)
 
-`DeepLabSession`, `OpenPoseSession` and `Phi3VisionSession` each handle one model family, and
+`Phi3VisionSession` handles one model family, and
 `API.LocalModels` handles pictures, faces and text by the model folder. For anything they do not
 cover -- a model with several inputs, a text or audio model, or a model whose
 output you want to decode yourself -- `Session` runs any ONNX graph. Ask it what
@@ -4020,8 +4020,8 @@ See [cli_options.md](cli_options.md#library-groups) for the same table alongside
 | Object detection | `ObjectDetector` | `local_models` | None |
 | Local SLM | `TextGenerator` | `local_models` | None |
 | Image classification | `ImageClassifier` | `local_models` | None |
-| Pose estimation | `OpenPoseSession` | `onnx` | None |
-| Segmentation | `DeepLabSession` | `onnx` | None |
+| Pose estimation | `PoseEstimator` | `local_models` | None |
+| Segmentation | `ImageSegmenter` | `local_models` | None |
 | Any ONNX model | `Session`, `Tensor` | `models`, `onnx` | None |
 | Model served over HTTP | `Client`, `Tensor` | `models`, `inference` | None |
 | Either, behind one interface | `Engine`, `OnnxEngine`, `HttpEngine` | `models` + one backend | None |

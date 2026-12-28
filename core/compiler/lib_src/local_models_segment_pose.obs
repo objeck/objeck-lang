@@ -1,0 +1,1424 @@
+#~~
+# Copyright (c) 2026 Randy Hollines
+# Segmentation and pose estimation with a model that runs on this machine, each opened from a
+# model folder. The folder is read as for the other vision classes: local_models_vision.obs
+# and local_models_image.obs
+~~#
+
+use Collection;
+use API.Models;
+use API.Onnx;
+use API.OpenCV;
+use Data.JSON;
+
+# The bundle's description is in local_models_store.obs
+bundle API.LocalModels {
+	#~
+	One class found in a picture, and how much of the picture it covers.
+	~#
+	class SegmentRegion {
+		@class_id : Int;
+		@label : String;
+		@pixels : Int;
+		@share : Float;
+
+		#~
+		@hidden
+		~#
+		New(class_id : Int, name : String, pixels : Int, share : Float) {
+			@class_id := class_id;
+			@label := name;
+			@pixels := pixels;
+			@share := share;
+		}
+
+		#~
+		@return the class's index
+		~#
+		method : public : GetClassId() ~ Int {
+			return @class_id;
+		}
+
+		#~
+		@return the class's name
+		~#
+		method : public : GetLabel() ~ String {
+			return @label;
+		}
+
+		#~
+		@return how many pixels of the picture are of this class
+		~#
+		method : public : GetPixels() ~ Int {
+			return @pixels;
+		}
+
+		#~
+		@return the share of the whole picture, from 0 to 1
+		~#
+		method : public : GetShare() ~ Float {
+			return @share;
+		}
+
+		#~
+		@return the label and share, e.g. "sky 0.42"
+		~#
+		method : public : ToString() ~ String {
+			return "{$@label} {$@share}";
+		}
+	}
+
+	#~
+	The class of every pixel of a picture, as ImageSegmenter finds it. A pixel the model did
+	not see, such as one a centre crop left out, has the class -1.
+	~#
+	class SegmentationMask {
+		@width : Int;
+		@height : Int;
+		@classes : Int[];
+		@labels : String[];
+
+		#~
+		@hidden
+		~#
+		New(width : Int, height : Int, classes : Int[], labels : String[]) {
+			@width := width;
+			@height := height;
+			@classes := classes;
+			@labels := labels;
+		}
+
+		#~
+		@return the picture's width, in pixels
+		~#
+		method : public : GetWidth() ~ Int {
+			return @width;
+		}
+
+		#~
+		@return the picture's height, in pixels
+		~#
+		method : public : GetHeight() ~ Int {
+			return @height;
+		}
+
+		#~
+		@return the class of each pixel, row after row: width x height numbers, -1 for a pixel the
+		model did not see
+		~#
+		method : public : GetClasses() ~ Int[] {
+			return @classes;
+		}
+
+		#~
+		The class of one pixel.
+		@param x across, from 0
+		@param y down, from 0
+		@return the class; -1 for a pixel the model did not see, and for one outside the picture
+		~#
+		method : public : GetClassId(x : Int, y : Int) ~ Int {
+			if(x < 0 | y < 0 | x >= @width | y >= @height) {
+				return -1;
+			};
+			return @classes[y * @width + x];
+		}
+
+		#~
+		@return the labels, a class being an index into them
+		~#
+		method : public : GetLabels() ~ String[] {
+			return @labels;
+		}
+
+		#~
+		@param class_id a class
+		@return its name; Nil for a number that is no class
+		~#
+		method : public : GetLabel(class_id : Int) ~ String {
+			if(class_id < 0 | class_id >= @labels->Size()) {
+				return Nil;
+			};
+			return @labels[class_id];
+		}
+
+		#~
+		@return the classes the picture has, the one that covers most first
+		~#
+		method : public : GetRegions() ~ SegmentRegion[] {
+			counts := Int->New[@labels->Size()];
+			Count(@classes, counts);
+
+			found := 0;
+			each(i : counts) {
+				if(counts[i] > 0) {
+					found += 1;
+				};
+			};
+
+			regions := SegmentRegion->New[found];
+			pixels := @width * @height;
+			each(r : regions) {
+				best := -1;
+				most := 0;
+				each(i : counts) {
+					if(counts[i] > most) {
+						best := i;
+						most := counts[i];
+					};
+				};
+				counts[best] := 0;
+				regions[r] := SegmentRegion->New(best, @labels[best], most, most->ToFloat() / pixels->ToFloat());
+			};
+			return regions;
+		}
+
+		function : native : Count(classes : Int[], counts : Int[]) ~ Nil {
+			size := counts->Size();
+			each(i : classes) {
+				class_id := classes[i];
+				if(class_id >= 0 & class_id < size) {
+					counts[class_id] += 1;
+				};
+			};
+		}
+
+		#~
+		The outlines of the areas of one class, in the picture's pixels, each simplified to
+		within 2 pixels. A hole in an area has no outline of its own.
+		@param class_id the class
+		@return each outline as x then y for each of its points; an empty list for a class the
+		picture does not have; Nil on failure
+		~#
+		method : public : GetOutlines(class_id : Int) ~ Vector<IntArrayRef> {
+			if(class_id < 0 | class_id >= @labels->Size()) {
+				return Vector->New()<IntArrayRef>;
+			};
+
+			numbers := ClassMap->Outlines(@classes, @width, @height, class_id, 2.0);
+			if(numbers = Nil) {
+				return Nil;
+			};
+
+			outlines := Vector->New()<IntArrayRef>;
+			at := 1;
+			for(i := 0; i < numbers[0]; i += 1;) {
+				points := Int->New[numbers[at] * 2];
+				at += 1;
+				each(j : points) {
+					points[j] := numbers[at];
+					at += 1;
+				};
+				outlines->AddBack(IntArrayRef->New(points));
+			};
+			return outlines;
+		}
+
+		#~
+		The picture with the color of each pixel's class over it. The colors are those of the
+		PASCAL VOC palette: class 0 is black and neighbouring classes are far apart. A pixel the
+		model did not see keeps its color.
+		@param image the bytes of the image file the mask was made from
+		@param opacity how much of the class's color, from 0 (none) to 1 (the colors alone)
+		@return the painted picture, which Show and Convert take; Nil when the bytes are not an
+		image of the mask's size
+
+```
+painted := mask->Paint(bytes, 0.45);
+if(painted <> Nil) {
+  out := painted->Convert(API.OpenCV.Image->Format->PNG);
+};
+```
+		~#
+		method : public : Paint(image : Byte[], opacity : Float) ~ API.OpenCV.Image {
+			pixels := ImagePreprocessor->Decode(image);
+			if(pixels = Nil) {
+				return Nil;
+			};
+			if(pixels->Columns() <> @width | pixels->Rows() <> @height) {
+				return Nil;
+			};
+			return pixels->PaintClasses(@classes, opacity);
+		}
+	}
+
+	#~
+	Says for every pixel of a picture what it is part of (semantic segmentation), with a model
+	in a folder. It reads the folder as ImageClassifier does: a folder a Hugging Face export
+	wrote (SegFormer, DeepLabV3 with MobileViT) needs nothing more. A model with no such files
+	needs a description, objeck_model.json:
+
+```
+{
+  "task": "image-segmentation",
+  "model": "fcn-resnet50-12.onnx",
+  "labels": "voc_labels.txt",
+  "image": { "resize": "shortest-edge", "shortest_edge": 520, "color": "rgb",
+             "scale": 0.00392156862745098, "mean": [0.485, 0.456, 0.406],
+             "std": [0.229, 0.224, 0.225] }
+}
+```
+
+	The graph's output is a score for each class at each place, [1, classes, height, width], or
+	[1, height, width, classes] for a graph that takes its image that way round. The scores may
+	be on a coarser grid than the input: they are interpolated between (bilinear) where each of
+	the picture's pixels falls, and the highest wins. "output" names the output of a graph with
+	several (without it: the only one, else logits or out).
+
+```
+segmenter := ImageSegmenter->New(folder);
+if(<>segmenter->IsOpen()) {
+  segmenter->GetError()->ErrorLine();
+  return;
+};
+leaving { segmenter->Close(); };
+
+mask := segmenter->Segment(System.IO.Filesystem.FileReader->ReadBinaryFile("street.jpg"));
+if(mask <> Nil) {
+  each(region in mask->GetRegions()) {
+    region->ToString()->PrintLine();
+  };
+};
+```
+	~#
+	class ImageSegmenter {
+		@model : VisionModel;
+		@labels : String[];
+		@output : String;
+		@open : Bool;
+		@error : String;
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it.
+		@param folder the model folder
+		~#
+		New(folder : String) {
+			Open(folder, Nil);
+		}
+
+		#~
+		Opens the model of a folder with settings, as ImageClassifier takes them.
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Open(folder, config);
+		}
+
+		method : private : Open(folder : String, config : Map<String, String>) ~ Nil {
+			@model := VisionModel->New();
+			if(<>@model->Read(folder, config, "image-segmentation", ["labels", "output"])) {
+				@error := @model->GetError();
+				return;
+			};
+			names := Vector->New()<String>;
+			if(<>@model->Labels(names)) {
+				@error := @model->GetError();
+				return;
+			};
+			if(<>@model->Open(config, true)) {
+				@error := @model->GetError();
+				return;
+			};
+			@output := @model->PickOutput(["logits", "out"]);
+			if(@output = Nil) {
+				@error := @model->GetError();
+				@model->Close();
+				return;
+			};
+			if(names->Size() > 0) {
+				@labels := String->New[names->Size()];
+				each(i : @labels) {
+					@labels[i] := names->Get(i);
+				};
+			};
+			@open := true;
+		}
+
+		#~
+		@return true when the model opened
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @open;
+		}
+
+		#~
+		@return why the model did not open, or why the last call returned Nil; else Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		@return the labels, a class being an index into them; Nil when the folder names none
+		(until the first Segment, which makes up LABEL_0, LABEL_1, ...)
+		~#
+		method : public : GetLabels() ~ String[] {
+			return @labels;
+		}
+
+		#~
+		Closes the model.
+		~#
+		method : public : Close() ~ Nil {
+			if(@model <> Nil) {
+				@model->Close();
+			};
+			@open := false;
+		}
+
+		#~
+		The class of every pixel of an image.
+		@param image the bytes of an image file
+		@return the mask, the size of the image; Nil on failure (see GetError)
+		~#
+		method : public : Segment(image : Byte[]) ~ SegmentationMask {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+
+			input := ImageInput->New[1];
+			outputs := @model->Run(image, [@output], input);
+			if(outputs = Nil) {
+				@error := @model->GetError();
+				return Nil;
+			};
+
+			output := outputs->Get(0);
+			shape := output->GetShape();
+			got := output->ToString();
+			usable := false;
+			if(shape->Size() = 4) {
+				usable := shape[0] = 1 & shape[1] > 0 & shape[2] > 0 & shape[3] > 0;
+			};
+			if(<>usable) {
+				@error := "a segmentation graph gives a score for each class at each place, [1, classes, height, width], and this one gives {$got}";
+				return Nil;
+			};
+
+			# which way round: the labels say, else it is the input's way
+			input_shape := input[0]->GetShape();
+			planar := input_shape[1] = 3;
+			if(@labels <> Nil) {
+				named := @labels->Size();
+				if(shape[1] = named & (planar | shape[3] <> named)) {
+					planar := true;
+				}
+				else if(shape[3] = named) {
+					planar := false;
+				}
+				else {
+					@error := "the folder names {$named} labels and neither way round of {$got} has as many classes";
+					return Nil;
+				};
+			};
+			classes := planar ? shape[1] : shape[3];
+			rows := planar ? shape[2] : shape[1];
+			columns := planar ? shape[3] : shape[2];
+			if(classes < 2) {
+				@error := "the graph gives {$got}, one number at each place: a mask of one class, which is not read";
+				return Nil;
+			};
+
+			values := output->GetFloats();
+			values := values ?? output->AsFloats();
+			if(values = Nil) {
+				@error := "the graph's output {$got} holds no numbers";
+				return Nil;
+			};
+			if(values->Size() <> classes * rows * columns) {
+				@error := "the graph's output {$got} does not hold what its shape says";
+				return Nil;
+			};
+
+			# where a pixel of the image lies on the grid: through the input it was made into
+			width := input[0]->GetImageWidth();
+			height := input[0]->GetImageHeight();
+			scale_x := 1.0 / (input[0]->ToImageX(1.0) - input[0]->ToImageX(0.0));
+			scale_y := 1.0 / (input[0]->ToImageY(1.0) - input[0]->ToImageY(0.0));
+			offset_x := 0.0 - input[0]->ToImageX(0.0) * scale_x;
+			offset_y := 0.0 - input[0]->ToImageY(0.0) * scale_y;
+			across := columns->ToFloat() / input[0]->GetWidth()->ToFloat();
+			down := rows->ToFloat() / input[0]->GetHeight()->ToFloat();
+
+			found := ClassMap->ArgMax(values, classes, rows, columns, planar, width, height, scale_x * across,
+				offset_x * across, scale_y * down, offset_y * down);
+			if(found = Nil) {
+				@error := "the model gave scores that are not numbers, or the image is too large";
+				return Nil;
+			};
+
+			labels := @labels;
+			if(labels = Nil) {
+				labels := String->New[classes];
+				each(i : labels) {
+					labels[i] := "LABEL_{$i}";
+				};
+				@labels := labels;
+			};
+			if(labels->Size() <> classes) {
+				named := labels->Size();
+				@error := "the model gave {$classes} classes and the folder names {$named} labels";
+				return Nil;
+			};
+			return SegmentationMask->New(width, height, found, labels);
+		}
+	}
+
+	#~
+	One point of a body, such as a nose or a left knee: where it is in the picture and how sure
+	the model is of it.
+	~#
+	class Keypoint {
+		@name : String;
+		@x : Float;
+		@y : Float;
+		@score : Float;
+
+		#~
+		@hidden
+		~#
+		New(name : String, x : Float, y : Float, score : Float) {
+			@name := name;
+			@x := x;
+			@y := y;
+			@score := score;
+		}
+
+		#~
+		@return the point's name
+		~#
+		method : public : GetName() ~ String {
+			return @name;
+		}
+
+		#~
+		@return across, in the picture's pixels
+		~#
+		method : public : GetX() ~ Float {
+			return @x;
+		}
+
+		#~
+		@return down, in the picture's pixels
+		~#
+		method : public : GetY() ~ Float {
+			return @y;
+		}
+
+		#~
+		How sure the model is, from about 0 to 1. A point that is hidden or out of the picture
+		scores low, and where it is put then means little.
+		@return the score
+		~#
+		method : public : GetScore() ~ Float {
+			return @score;
+		}
+
+		#~
+		@return the name, score and place, e.g. "nose 0.98 [123, 45]"
+		~#
+		method : public : ToString() ~ String {
+			x := @x->Round()->As(Int);
+			y := @y->Round()->As(Int);
+			return "{$@name} {$@score} [{$x}, {$y}]";
+		}
+	}
+
+	#~
+	One person's pose: the box around the person and the points of the body.
+	~#
+	class Pose {
+		@box : ObjectBox;
+		@score : Float;
+		@keypoints : Keypoint[];
+
+		#~
+		@hidden
+		~#
+		New(box : ObjectBox, score : Float, keypoints : Keypoint[]) {
+			@box := box;
+			@score := score;
+			@keypoints := keypoints;
+		}
+
+		#~
+		@return the box around the person: the one the model found, or the one it was given
+		~#
+		method : public : GetBox() ~ ObjectBox {
+			return @box;
+		}
+
+		#~
+		@return how sure the model is, from 0 to 1: of the person it found, or for a box it was
+		given the mean of its points' scores
+		~#
+		method : public : GetScore() ~ Float {
+			return @score;
+		}
+
+		#~
+		@return the points, in the model's order
+		~#
+		method : public : GetKeypoints() ~ Keypoint[] {
+			return @keypoints;
+		}
+
+		#~
+		@param name a point's name
+		@return the point; Nil when the model has none of that name
+		~#
+		method : public : GetKeypoint(name : String) ~ Keypoint {
+			if(name <> Nil) {
+				each(i : @keypoints) {
+					if(@keypoints[i]->GetName()->Equals(name)) {
+						return @keypoints[i];
+					};
+				};
+			};
+			return Nil;
+		}
+
+		#~
+		@return the box and every point, a line each
+		~#
+		method : public : ToString() ~ String {
+			text := @box->ToString();
+			each(i : @keypoints) {
+				point := @keypoints[i]->ToString();
+				text += "\n  {$point}";
+			};
+			return text;
+		}
+	}
+
+	#~
+	Finds where the joints of a body are (pose estimation), with a model in a folder. There are
+	two kinds of model, and FindsPeople says which one a folder holds.
+
+	| kind | "decoder" | call |
+	|---|---|---|
+	| finds every person and their points in one pass (Ultralytics YOLOv8-pose and later) | "yolo-v8-pose" | Estimate(image, threshold) |
+	| reads the points of one person, in a box it is given (ViTPose, and other heatmap models) | "heatmap" | Estimate(image, box) |
+
+	A Hugging Face export of ViTPose needs nothing more: its preprocessor_config.json says it is
+	one, and config.json names the points (id2label) and the lines between them (edges). Any
+	other model needs a description, objeck_model.json:
+
+```
+{
+  "task": "pose-estimation",
+  "model": "yolo11n-pose.onnx",
+  "decoder": "yolo-v8-pose",
+  "labels": ["person"],
+  "keypoints": ["nose", "left_eye", "right_eye", "left_ear", "right_ear", "left_shoulder",
+    "right_shoulder", "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_hip",
+    "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle"],
+  "image": { "size": [640, 640], "resize": "letterbox", "pad": 114, "color": "rgb",
+             "scale": 0.00392156862745098 }
+}
+```
+
+	A "heatmap" description also needs "box_padding", how much wider and higher than the
+	person's box the model looks (1.25 for ViTPose and MMPose models). Its graph gives a map
+	for each point, [1, points, height, width]; the best place of each is refined as ViTPose's
+	processor does (DARK, with an 11 by 11 blur).
+
+	A model that finds people itself:
+
+```
+estimator := PoseEstimator->New("models/yolo11n-pose");
+poses := estimator->Estimate(bytes, 0.5);
+if(poses <> Nil) {
+  each(pose in poses) {
+    pose->ToString()->PrintLine();
+  };
+};
+estimator->Close();
+```
+
+	A model that is given each person, with the boxes of an ObjectDetector:
+
+```
+detector := ObjectDetector->New("models/yolo11n");
+estimator := PoseEstimator->New("models/vitpose-base-simple");
+boxes := detector->Detect(bytes, 0.5);
+if(boxes <> Nil) {
+  each(box in boxes) {
+    if(box->GetLabel()->Equals("person")) {
+      pose := estimator->Estimate(bytes, box);
+      if(pose <> Nil) {
+        pose->ToString()->PrintLine();
+      };
+    };
+  };
+};
+detector->Close();
+estimator->Close();
+```
+	~#
+	class PoseEstimator {
+		@model : VisionModel;
+		@output : String;
+		# 1 finds people itself (yolo-v8-pose), 2 reads one person from heatmaps
+		@kind : Int;
+		@names : String[];
+		@skeleton : Int[];
+		# the box classes' names of a model that finds people
+		@labels : String[];
+		@iou : Float;
+		@padding : Float;
+		@open : Bool;
+		@error : String;
+
+		#~
+		Opens the model of a folder. Test IsOpen before using it.
+		@param folder the model folder
+		~#
+		New(folder : String) {
+			Open(folder, Nil);
+		}
+
+		#~
+		Opens the model of a folder with settings, as ImageClassifier takes them.
+		@param folder the model folder
+		@param config the settings
+		~#
+		New(folder : String, config : Map<String, String>) {
+			Open(folder, config);
+		}
+
+		method : private : Open(folder : String, config : Map<String, String>) ~ Nil {
+			@model := VisionModel->New();
+			if(<>@model->Read(folder, config, "pose-estimation",
+					["decoder", "labels", "keypoints", "skeleton", "iou", "box_padding", "output"])) {
+				@error := @model->GetError();
+				return;
+			};
+			# (one at a time: the first reason is the one kept)
+			if(<>Kind(folder)) {
+				return;
+			};
+			if(<>Names()) {
+				return;
+			};
+			if(<>Skeleton()) {
+				return;
+			};
+
+			description := @model->GetDescription();
+			file := @model->GetDescriptionName();
+			if(@kind = 1) {
+				if(ImageSettings->Member(description, "box_padding") <> Nil) {
+					@error := "{$file}: \"box_padding\" is for a \"heatmap\" model";
+					return;
+				};
+				if(@names = Nil) {
+					@error := "nothing names the model's points: \"keypoints\" of objeck_model.json, or config.json's id2label";
+					return;
+				};
+				if(ImageSettings->Member(description, "labels") <> Nil) {
+					labels := Vector->New()<String>;
+					if(<>@model->Labels(labels)) {
+						@error := @model->GetError();
+						return;
+					};
+					@labels := String->New[labels->Size()];
+					each(i : @labels) {
+						@labels[i] := labels->Get(i);
+					};
+				};
+				@iou := 0.45;
+				if(ImageSettings->Member(description, "iou") <> Nil) {
+					@iou := ImageSettings->Number(description, "iou");
+					if(<>(@iou >= 0.0 & @iou <= 1.0)) {
+						@error := "{$file}: \"iou\" is not a number from 0 to 1";
+						return;
+					};
+				};
+			}
+			else {
+				if(ImageSettings->Member(description, "iou") <> Nil | ImageSettings->Member(description, "labels") <> Nil) {
+					@error := "{$file}: \"iou\" and \"labels\" are for a \"yolo-v8-pose\" model";
+					return;
+				};
+				if(ImageSettings->Member(description, "box_padding") <> Nil) {
+					@padding := ImageSettings->Number(description, "box_padding");
+					if(<>(@padding > 0.0 & @padding <= 10.0)) {
+						@error := "{$file}: \"box_padding\" is not a number above 0";
+						return;
+					};
+				};
+				if(@padding <= 0.0) {
+					@error := "nothing says how far around a person's box the model looks: \"box_padding\" of objeck_model.json (1.25 for ViTPose and MMPose models)";
+					return;
+				};
+			};
+
+			if(<>@model->Open(config, true)) {
+				@error := @model->GetError();
+				return;
+			};
+			if(@kind = 2 & (@model->GetInputWidth() < 2 | @model->GetInputHeight() < 2)) {
+				@error := "nothing says the size of the model's input, which a person's box is sampled into: \"resize\": \"stretch\" and \"size\" of objeck_model.json's \"image\"";
+				@model->Close();
+				return;
+			};
+			usual := @kind = 1 ? ["output0"] : ["heatmaps"];
+			@output := @model->PickOutput(usual);
+			if(@output = Nil) {
+				@error := @model->GetError();
+				@model->Close();
+				return;
+			};
+			@open := true;
+		}
+
+		# how the outputs are read: the description's "decoder", else what the folder's image
+		# processor says it is
+		method : private : Kind(folder : String) ~ Bool {
+			files := ModelFolder->New(folder);
+			processor := files->ReadJson("preprocessor_config.json");
+			type := ImageSettings->Text(processor, "image_processor_type");
+			vitpose := false;
+			if(type <> Nil) {
+				vitpose := type->StartsWith("VitPoseImageProcessor");
+			};
+			if(vitpose) {
+				# the factor its processor widens a person's box by
+				@padding := 1.25;
+			};
+
+			description := @model->GetDescription();
+			if(ImageSettings->Member(description, "decoder") = Nil) {
+				if(vitpose) {
+					@kind := 2;
+					return true;
+				};
+				@error := "nothing says how the graph's outputs are read: \"decoder\" of objeck_model.json, \"yolo-v8-pose\" or \"heatmap\"";
+				return false;
+			};
+
+			word := ImageSettings->Text(description, "decoder");
+			word := word ?? "?";
+			if(word->Equals("yolo-v8-pose")) {
+				@kind := 1;
+			}
+			else if(word->Equals("heatmap")) {
+				@kind := 2;
+			}
+			else {
+				@error := "the decoder '{$word}' is not one pose-estimation has (yolo-v8-pose or heatmap)";
+				return false;
+			};
+			return true;
+		}
+
+		# the points' names: the description's "keypoints", else config.json's id2label
+		method : private : Names() ~ Bool {
+			file := @model->GetDescriptionName();
+			said := ImageSettings->Member(@model->GetDescription(), "keypoints");
+			if(said <> Nil) {
+				count := said->GetType() = JsonElement->JsonType->ARRAY ? said->Size() : 0;
+				if(count < 1) {
+					@error := "{$file}: \"keypoints\" is not a list of names";
+					return false;
+				};
+				@names := String->New[count];
+				for(i := 0; i < count; i += 1;) {
+					item := said->Get(i);
+					if(item->GetType() <> JsonElement->JsonType->STRING) {
+						@error := "{$file}: \"keypoints\" has an item that is not a string";
+						return false;
+					};
+					@names[i] := item->GetString();
+				};
+				return true;
+			};
+
+			id2label := ImageSettings->Member(@model->GetModelConfig(), "id2label");
+			if(id2label = Nil) {
+				return true;
+			};
+			count := id2label->GetType() = JsonElement->JsonType->OBJECT ? id2label->GetNames()->Size() : 0;
+			if(count < 1) {
+				@error := "config.json: id2label is not an object of names";
+				return false;
+			};
+			@names := String->New[count];
+			for(i := 0; i < count; i += 1;) {
+				name := ImageSettings->Text(id2label, "{$i}");
+				if(name = Nil) {
+					@error := "config.json: id2label has no name for {$i} of its {$count} labels";
+					return false;
+				};
+				@names[i] := name;
+			};
+			return true;
+		}
+
+		# the lines between points: the description's "skeleton", else config.json's edges
+		method : private : Skeleton() ~ Bool {
+			file := @model->GetDescriptionName();
+			edges := ImageSettings->Member(@model->GetDescription(), "skeleton");
+			source := "{$file}: \"skeleton\"";
+			if(edges = Nil) {
+				edges := ImageSettings->Member(@model->GetModelConfig(), "edges");
+				source := "config.json: edges";
+			};
+			if(edges = Nil) {
+				return true;
+			};
+
+			wrong := "{$source} is not a list of pairs of point numbers";
+			if(edges->GetType() <> JsonElement->JsonType->ARRAY) {
+				@error := wrong;
+				return false;
+			};
+			count := edges->Size();
+			@skeleton := Int->New[count * 2];
+			for(i := 0; i < count; i += 1;) {
+				pair := edges->Get(i);
+				if(pair->GetType() <> JsonElement->JsonType->ARRAY) {
+					@error := wrong;
+					return false;
+				};
+				if(pair->Size() <> 2) {
+					@error := wrong;
+					return false;
+				};
+				for(j := 0; j < 2; j += 1;) {
+					point := ImageSettings->Digits(pair->Get(j));
+					within := point >= 0;
+					if(within & @names <> Nil) {
+						within := point < @names->Size();
+					};
+					if(<>within) {
+						@error := wrong;
+						return false;
+					};
+					@skeleton[i * 2 + j] := point;
+				};
+			};
+			return true;
+		}
+
+		#~
+		@return true when the model opened
+		~#
+		method : public : IsOpen() ~ Bool {
+			return @open;
+		}
+
+		#~
+		@return why the model did not open, or why the last call returned Nil; else Nil
+		~#
+		method : public : GetError() ~ String {
+			return @error;
+		}
+
+		#~
+		Which call the model takes.
+		@return true for a model that finds people itself, Estimate(image, threshold); false for
+		one that reads the person in a box, Estimate(image, box)
+		~#
+		method : public : FindsPeople() ~ Bool {
+			return @kind = 1;
+		}
+
+		#~
+		@return the points' names, in the order of Pose->GetKeypoints; Nil when the folder names
+		none (until the first Estimate, which makes up KEYPOINT_0, KEYPOINT_1, ...)
+		~#
+		method : public : GetKeypointNames() ~ String[] {
+			return @names;
+		}
+
+		#~
+		The lines a drawing of a body joins its points with.
+		@return pairs of point numbers, two for each line; Nil when the folder gives none
+		~#
+		method : public : GetSkeleton() ~ Int[] {
+			return @skeleton;
+		}
+
+		#~
+		Closes the model.
+		~#
+		method : public : Close() ~ Nil {
+			if(@model <> Nil) {
+				@model->Close();
+			};
+			@open := false;
+		}
+
+		#~
+		Every person in a picture, with a model that finds them itself (see FindsPeople).
+		@param image the bytes of an image file
+		@param threshold the least score of a person, from 0 to 1
+		@return the poses, best first, in the image's pixels; empty when nobody is found; Nil on
+		failure (see GetError)
+		~#
+		method : public : Estimate(image : Byte[], threshold : Float) ~ Pose[] {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			if(@kind <> 1) {
+				@error := "this model reads one person: give Estimate the person's box, such as one ObjectDetector found";
+				return Nil;
+			};
+			if(<>(threshold >= 0.0 & threshold <= 1.0)) {
+				@error := "the threshold must be from 0 to 1, not {$threshold}";
+				return Nil;
+			};
+
+			input := ImageInput->New[1];
+			outputs := @model->Run(image, [@output], input);
+			if(outputs = Nil) {
+				@error := @model->GetError();
+				return Nil;
+			};
+			return People(outputs->Get(0), input[0], threshold);
+		}
+
+		# reads [1, 4 + classes + 3 x points, candidates], or the two last turned round
+		method : private : People(output : Tensor, input : ImageInput, threshold : Float) ~ Pose[] {
+			shape := output->GetShape();
+			got := output->ToString();
+			usable := false;
+			if(shape->Size() = 3) {
+				usable := shape[0] = 1;
+			};
+			if(<>usable) {
+				@error := "the yolo-v8-pose decoder reads [1, 4 + classes + 3 x points, candidates], and the graph gives {$got}";
+				return Nil;
+			};
+
+			# which of the two dimensions holds a candidate's numbers: the labels say; else the one
+			# large enough, and of two the smaller
+			points := @names->Size();
+			first := shape[1];
+			second := shape[2];
+			named := 0;
+			if(@labels <> Nil) {
+				named := @labels->Size();
+			};
+			least := 5 + points * 3;
+			across := second < first;
+			if(first < least | second < least) {
+				across := first < least;
+			};
+			if(named > 0) {
+				want := 4 + named + points * 3;
+				if(first <> want & second <> want) {
+					@error := "{$named} classes and {$points} points make {$want} numbers a candidate, and neither dimension of {$got} is that";
+					return Nil;
+				};
+				across := first <> want;
+			};
+			numbers := across ? second : first;
+			candidates := across ? first : second;
+			classes := numbers - 4 - points * 3;
+			if(classes < 1 | candidates < 1) {
+				@error := "the yolo-v8-pose decoder reads a box, a score for each class and x, y and score for each of {$points} points, and the graph gives {$got}";
+				return Nil;
+			};
+
+			values := output->GetFloats();
+			values := values ?? output->AsFloats();
+			if(values = Nil) {
+				@error := "the graph's output {$got} holds no numbers";
+				return Nil;
+			};
+			if(values->Size() <> numbers * candidates) {
+				@error := "the graph's output {$got} does not hold what its shape says";
+				return Nil;
+			};
+
+			scores := Float->New[candidates];
+			ids := Int->New[candidates];
+			if(<>Best(values, numbers, candidates, classes, across, scores, ids)) {
+				@error := "the yolo-v8-pose decoder expects probabilities, and the graph gives numbers outside 0 to 1: export the model with its sigmoid, as Ultralytics does";
+				return Nil;
+			};
+
+			wide := input->GetImageWidth()->ToFloat();
+			high := input->GetImageHeight()->ToFloat();
+			boxes := Vector->New()<ObjectBox>;
+			chosen := Vector->New()<IntRef>;
+			for(i := 0; i < candidates; i += 1;) {
+				if(scores[i] >= threshold) {
+					cx := values[At(0, i, numbers, candidates, across)];
+					cy := values[At(1, i, numbers, candidates, across)];
+					width := values[At(2, i, numbers, candidates, across)];
+					height := values[At(3, i, numbers, candidates, across)];
+					left := Clip(input->ToImageX(cx - width * 0.5), wide);
+					top := Clip(input->ToImageY(cy - height * 0.5), high);
+					right := Clip(input->ToImageX(cx + width * 0.5), wide);
+					bottom := Clip(input->ToImageY(cy + height * 0.5), high);
+					if(right > left & bottom > top) {
+						box := ObjectBox->New(ids[i], scores[i], left, top, right - left, bottom - top);
+						name := "LABEL_{$ids[i]}";
+						if(ids[i] < named) {
+							name := @labels[ids[i]];
+						};
+						boxes->AddBack(box->Name(name));
+						chosen->AddBack(IntRef->New(i));
+					};
+				};
+			};
+
+			# best first, each dropping the later ones of its class that overlap it too much
+			count := boxes->Size();
+			dropped := Bool->New[count];
+			poses := Vector->New()<Pose>;
+			done := false;
+			while(<>done) {
+				next := -1;
+				for(i := 0; i < count; i += 1;) {
+					if(<>dropped[i]) {
+						if(next < 0) {
+							next := i;
+						}
+						else if(boxes->Get(i)->GetScore() > boxes->Get(next)->GetScore()) {
+							next := i;
+						};
+					};
+				};
+
+				if(next < 0) {
+					done := true;
+				}
+				else {
+					dropped[next] := true;
+					box := boxes->Get(next);
+					for(i := 0; i < count; i += 1;) {
+						if(<>dropped[i]) {
+							rival := boxes->Get(i);
+							if(rival->GetClassId() = box->GetClassId()) {
+								if(Overlap(box, rival) > @iou) {
+									dropped[i] := true;
+								};
+							};
+						};
+					};
+
+					candidate := chosen->Get(next)->Get();
+					keypoints := Keypoint->New[points];
+					for(k := 0; k < points; k += 1;) {
+						at := 4 + classes + k * 3;
+						score := values[At(at + 2, candidate, numbers, candidates, across)];
+						if(<>(score >= -0.000001 & score <= 1.000001)) {
+							@error := "the yolo-v8-pose decoder expects each point's probability, and the graph gives numbers outside 0 to 1";
+							return Nil;
+						};
+						x := Clip(input->ToImageX(values[At(at, candidate, numbers, candidates, across)]), wide);
+						y := Clip(input->ToImageY(values[At(at + 1, candidate, numbers, candidates, across)]), high);
+						keypoints[k] := Keypoint->New(@names[k], x, y, score);
+					};
+					poses->AddBack(Pose->New(box, box->GetScore(), keypoints));
+				};
+			};
+
+			result := Pose->New[poses->Size()];
+			each(i : result) {
+				result[i] := poses->Get(i);
+			};
+			return result;
+		}
+
+		# where number 'row' of a candidate lies
+		function : private : At(row : Int, candidate : Int, numbers : Int, candidates : Int, across : Bool) ~ Int {
+			return across ? candidate * numbers + row : row * candidates + candidate;
+		}
+
+		# each candidate's likeliest class; false when a score is not a probability
+		function : native : Best(values : Float[], numbers : Int, candidates : Int, classes : Int, across : Bool,
+				scores : Float[], ids : Int[]) ~ Bool {
+			for(i := 0; i < candidates; i += 1;) {
+				best := 0;
+				top := -1.0;
+				for(c := 0; c < classes; c += 1;) {
+					at := across ? i * numbers + 4 + c : (4 + c) * candidates + i;
+					value := values[at];
+					if(<>(value >= -0.000001 & value <= 1.000001)) {
+						return false;
+					};
+					if(value > top) {
+						top := value;
+						best := c;
+					};
+				};
+				scores[i] := top;
+				ids[i] := best;
+			};
+			return true;
+		}
+
+		function : private : Clip(value : Float, most : Float) ~ Float {
+			# (a value that is not a number fails every test, and stays at 0)
+			if(<>(value > 0.0)) {
+				return 0.0;
+			};
+			return value > most ? most : value;
+		}
+
+		# intersection over union
+		function : private : Overlap(a : ObjectBox, b : ObjectBox) ~ Float {
+			left := a->GetX() > b->GetX() ? a->GetX() : b->GetX();
+			top := a->GetY() > b->GetY() ? a->GetY() : b->GetY();
+			a_right := a->GetX() + a->GetWidth();
+			b_right := b->GetX() + b->GetWidth();
+			a_bottom := a->GetY() + a->GetHeight();
+			b_bottom := b->GetY() + b->GetHeight();
+			right := a_right < b_right ? a_right : b_right;
+			bottom := a_bottom < b_bottom ? a_bottom : b_bottom;
+			width := right - left;
+			height := bottom - top;
+			if(width <= 0.0 | height <= 0.0) {
+				return 0.0;
+			};
+			shared := width * height;
+			union := a->GetWidth() * a->GetHeight() + b->GetWidth() * b->GetHeight() - shared;
+			if(union <= 0.0) {
+				return 0.0;
+			};
+			return shared / union;
+		}
+
+		#~
+		The pose of the person in a box, with a model that reads one person (see FindsPeople).
+		The box is widened to the shape of the model's input and by the model's padding, and that
+		part of the picture is what the model sees.
+		@param image the bytes of an image file
+		@param box the person's box, as ObjectDetector gives it; Nil for the whole picture, when
+		it shows one person
+		@return the pose, in the image's pixels; a point may lie a little outside the picture; Nil
+		on failure (see GetError)
+		~#
+		method : public : Estimate(image : Byte[], box : ObjectBox) ~ Pose {
+			@error := Nil;
+			if(<>@open) {
+				@error := "the model is not open";
+				return Nil;
+			};
+			if(@kind <> 2) {
+				@error := "this model finds people itself: Estimate(image, threshold)";
+				return Nil;
+			};
+
+			pixels := ImagePreprocessor->Decode(image);
+			if(pixels = Nil) {
+				@error := "the bytes are not an image that can be read";
+				return Nil;
+			};
+			if(box = Nil) {
+				box := ObjectBox->New(0, 1.0, 0.0, 0.0, pixels->Columns()->ToFloat(), pixels->Rows()->ToFloat());
+				box->Name("person");
+			};
+
+			width := box->GetWidth();
+			height := box->GetHeight();
+			center_x := box->GetX() + width * 0.5;
+			center_y := box->GetY() + height * 0.5;
+			if(<>(width > 0.0 & height > 0.0 & width <= 1.0e7 & height <= 1.0e7 &
+					center_x->Abs() <= 1.0e7 & center_y->Abs() <= 1.0e7)) {
+				@error := "the box has no area, or lies far outside any picture";
+				return Nil;
+			};
+
+			# the box, in the shape of the input, widened, and sampled into the input's pixels
+			input_width := @model->GetInputWidth();
+			input_height := @model->GetInputHeight();
+			aspect := input_width->ToFloat() / input_height->ToFloat();
+			if(width > aspect * height) {
+				height := width / aspect;
+			}
+			else if(width < aspect * height) {
+				width := height * aspect;
+			};
+			width *= @padding;
+			height *= @padding;
+			left := center_x - width * 0.5;
+			top := center_y - height * 0.5;
+			region := pixels->SampleRegion(left, top, width / (input_width - 1)->ToFloat(),
+				height / (input_height - 1)->ToFloat(), input_width, input_height);
+			if(region = Nil) {
+				@error := "the person's box could not be sampled from the picture";
+				return Nil;
+			};
+
+			input := ImageInput->New[1];
+			outputs := @model->RunPixels(region, [@output], input);
+			if(outputs = Nil) {
+				@error := @model->GetError();
+				return Nil;
+			};
+			# the sampled box is the input: a resize or a crop on top of it would move the points
+			if(<>(input[0]->ToImageX(0.0) = 0.0 & input[0]->ToImageY(0.0) = 0.0 & input[0]->ToImageX(1.0) = 1.0 &
+					input[0]->ToImageY(1.0) = 1.0)) {
+				@error := "a \"heatmap\" model's input is the person's box, sampled into it: objeck_model.json's \"image\" takes \"resize\": \"stretch\" and no \"crop\"";
+				return Nil;
+			};
+			output := outputs->Get(0);
+			shape := output->GetShape();
+			got := output->ToString();
+			usable := false;
+			if(shape->Size() = 4) {
+				usable := shape[0] = 1 & shape[1] > 0 & shape[2] > 1 & shape[3] > 1;
+			};
+			if(<>usable) {
+				@error := "the heatmap decoder reads a map for each point, [1, points, height, width], and the graph gives {$got}";
+				return Nil;
+			};
+			points := shape[1];
+			rows := shape[2];
+			columns := shape[3];
+			names := @names;
+			if(names <> Nil) {
+				if(names->Size() <> points) {
+					count := names->Size();
+					@error := "the folder names {$count} points and the model gave {$got}";
+					return Nil;
+				};
+			};
+
+			values := output->GetFloats();
+			values := values ?? output->AsFloats();
+			if(values = Nil) {
+				@error := "the graph's output {$got} holds no numbers";
+				return Nil;
+			};
+			if(values->Size() <> points * rows * columns) {
+				@error := "the graph's output {$got} does not hold what its shape says";
+				return Nil;
+			};
+
+			if(names = Nil) {
+				names := String->New[points];
+				each(i : names) {
+					names[i] := "KEYPOINT_{$i}";
+				};
+				@names := names;
+			};
+
+			kernel := BlurKernel();
+			found := Float->New[3];
+			keypoints := Keypoint->New[points];
+			sum := 0.0;
+			for(k := 0; k < points; k += 1;) {
+				if(<>Peak(values, k * rows * columns, rows, columns, kernel, found)) {
+					@error := "the model gave heatmaps that are not numbers";
+					return Nil;
+				};
+				x := found[0] * (width / (columns - 1)->ToFloat()) + left;
+				y := found[1] * (height / (rows - 1)->ToFloat()) + top;
+				keypoints[k] := Keypoint->New(names[k], x, y, found[2]);
+				sum += found[2];
+			};
+			return Pose->New(box, sum / points->ToFloat(), keypoints);
+		}
+
+		# an 11 wide Gaussian of sigma 0.8, as scipy's gaussian_filter makes it
+		function : private : BlurKernel() ~ Float[] {
+			kernel := Float->New[11];
+			sum := 0.0;
+			each(i : kernel) {
+				x := (i - 5)->ToFloat() / 0.8;
+				kernel[i] := (-0.5 * x * x)->Exp();
+				sum += kernel[i];
+			};
+			each(i : kernel) {
+				kernel[i] := kernel[i] / sum;
+			};
+			return kernel;
+		}
+
+		# one value of a heatmap blurred, the map mirrored past its edges ("reflect")
+		function : native : Blurred(map : Float[], offset : Int, rows : Int, columns : Int, kernel : Float[],
+				x : Int, y : Int) ~ Float {
+			total := 0.0;
+			for(i := 0; i < 11; i += 1;) {
+				row := (y + i - 5) % (rows * 2);
+				if(row < 0) {
+					row += rows * 2;
+				};
+				if(row >= rows) {
+					row := rows * 2 - 1 - row;
+				};
+				line := 0.0;
+				for(j := 0; j < 11; j += 1;) {
+					column := (x + j - 5) % (columns * 2);
+					if(column < 0) {
+						column += columns * 2;
+					};
+					if(column >= columns) {
+						column := columns * 2 - 1 - column;
+					};
+					line += kernel[j] * map[offset + row * columns + column];
+				};
+				total += kernel[i] * line;
+			};
+			return total;
+		}
+
+		# the highest place of one heatmap, moved by the shape of the blurred map's logarithm
+		# around it (DARK, as ViTPose's processor does it): x, y and the score into 'found'.
+		# False when the map holds what is not a number
+		function : private : Peak(map : Float[], offset : Int, rows : Int, columns : Int, kernel : Float[],
+				found : Float[]) ~ Bool {
+			best := 0;
+			cells := rows * columns;
+			for(i := 0; i < cells; i += 1;) {
+				value := map[offset + i];
+				if(<>(value >= -1.0e308 & value <= 1.0e308)) {
+					return false;
+				};
+				if(value > map[offset + best]) {
+					best := i;
+				};
+			};
+			x := best % columns;
+			y := best / columns;
+			found[0] := x->ToFloat();
+			found[1] := y->ToFloat();
+			found[2] := map[offset + best];
+			if(<>(found[2] > 0.0)) {
+				return true;
+			};
+
+			# the peak and its eight neighbours, blurred, the edge's value past the edge
+			near := Float->New[9];
+			for(dy := 0; dy < 3; dy += 1;) {
+				for(dx := 0; dx < 3; dx += 1;) {
+					column := x + dx - 1;
+					column := column < 0 ? 0 : column;
+					column := column >= columns ? columns - 1 : column;
+					row := y + dy - 1;
+					row := row < 0 ? 0 : row;
+					row := row >= rows ? rows - 1 : row;
+					value := Blurred(map, offset, rows, columns, kernel, column, row);
+					value := value < 0.001 ? 0.001 : value;
+					value := value > 50.0 ? 50.0 : value;
+					near[dy * 3 + dx] := value->Log();
+				};
+			};
+
+			slope_x := 0.5 * (near[5] - near[3]);
+			slope_y := 0.5 * (near[7] - near[1]);
+			# (the machine epsilon of a float, which keeps a flat map's matrix invertible)
+			curve_x := near[5] - 2.0 * near[4] + near[3] + 0.00000011920928955078125;
+			curve_y := near[7] - 2.0 * near[4] + near[1] + 0.00000011920928955078125;
+			twist := 0.5 * (near[8] - near[5] - near[7] + near[4] + near[4] - near[3] - near[1] + near[0]);
+			determinant := curve_x * curve_y - twist * twist;
+			if(determinant->Abs() > 1.0e-12) {
+				found[0] -= (curve_y * slope_x - twist * slope_y) / determinant;
+				found[1] -= (curve_x * slope_y - twist * slope_x) / determinant;
+			};
+			return true;
+		}
+	}
+}

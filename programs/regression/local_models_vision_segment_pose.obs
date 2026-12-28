@@ -1,0 +1,570 @@
+# SKIP_ALLOWED: libobjk_opencv or libobjk_onnx is not deployed
+#~
+# API.LocalModels' ImageSegmenter and PoseEstimator on tiny graphs whose answer says what
+# they were fed (data/vision/segment_pose, made by gen_tiny_segment_pose.py beside it), and
+# what each refuses.
+#
+# The reference numbers are torch's interpolation and Hugging Face's SegFormer and ViTPose
+# processors on the same graphs, so a mask or a point that agrees says that the resize, the
+# way back to the picture and the decoding all do.
+#
+# Every session is on the CPU provider: a CI machine has no display adapter for DirectML.
+#
+# EXTRA_LIBS: @local_models
+~#
+
+use API.LocalModels;
+use API.OpenCV;
+use Collection;
+use System.IO.Filesystem;
+
+class LocalModelsVisionSegmentPose {
+	@failed : static : Int;
+	@passed : static : Int;
+
+	function : Report(name : String, cond : Bool) ~ Nil {
+		if(cond) {
+			@passed += 1;
+		}
+		else {
+			"FAIL: {$name}"->PrintLine();
+			@failed += 1;
+		};
+	}
+
+	function : Says(name : String, got : String, part : String) ~ Nil {
+		found := false;
+		if(got <> Nil) {
+			found := got->Has(part);
+		};
+		if(<>found) {
+			"got '{$got}', wanted a reason with '{$part}'"->PrintLine();
+		};
+		Report(name, found);
+	}
+
+	function : Near(name : String, got : Float, want : Float, within : Float) ~ Nil {
+		near := (got - want)->Abs() < within;
+		if(<>near) {
+			"{$name}: got {$got}, wanted {$want}"->PrintLine();
+		};
+		Report(name, near);
+	}
+
+	function : LibrariesPresent() ~ Bool {
+		dir := Runtime->GetProperty("lib_dir");
+		if(dir = Nil) {
+			return false;
+		};
+		onnx := "{$dir}native/libobjk_onnx";
+		opencv := "{$dir}native/libobjk_opencv";
+		return (File->Exists("{$onnx}.dll") | File->Exists("{$onnx}.so") | File->Exists("{$onnx}.dylib")) &
+			(File->Exists("{$opencv}.dll") | File->Exists("{$opencv}.so") | File->Exists("{$opencv}.dylib"));
+	}
+
+	function : Bytes(name : String) ~ Byte[] {
+		return FileReader->ReadBinaryFile("data/vision/pictures/{$name}.png");
+	}
+
+	function : Cpu(description : String) ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		config->Insert("ep", "cpu");
+		if(description <> Nil) {
+			config->Insert("description", description);
+		};
+		return config;
+	}
+
+	function : Segmenter(description : String) ~ ImageSegmenter {
+		segmenter := ImageSegmenter->New("data/vision/segment_pose", Cpu(description));
+		if(<>segmenter->IsOpen()) {
+			error := segmenter->GetError();
+			"{$description}: {$error}"->PrintLine();
+		};
+		return segmenter;
+	}
+
+	function : Mask(description : String, picture : String) ~ SegmentationMask {
+		segmenter := Segmenter(description);
+		leaving {
+			segmenter->Close();
+		};
+		mask := segmenter->Segment(Bytes(picture));
+		if(mask = Nil) {
+			error := segmenter->GetError();
+			"{$description}: {$error}"->PrintLine();
+		};
+		return mask;
+	}
+
+	# every pixel against a reference file, a row of digits a line
+	function : SameMap(name : String, mask : SegmentationMask, file : String) ~ Nil {
+		if(mask = Nil) {
+			Report(name, false);
+			return;
+		};
+		lines := FileReader->ReadFile("data/vision/segment_pose/{$file}.txt")->Split("\n");
+		wrong := 0;
+		height := 0;
+		each(line in lines) {
+			row := line->Trim();
+			if(row->Size() > 0) {
+				each(x : row) {
+					if(mask->GetClassId(x, height) <> row->Get(x) - '0') {
+						wrong += 1;
+					};
+				};
+				if(row->Size() <> mask->GetWidth()) {
+					wrong += 1;
+				};
+				height += 1;
+			};
+		};
+		if(wrong > 0 | height <> mask->GetHeight()) {
+			"{$name}: {$wrong} pixels of {$height} rows differ"->PrintLine();
+		};
+		Report(name, wrong = 0 & height = mask->GetHeight());
+	}
+
+	function : Refused(description : String, part : String) ~ Nil {
+		segmenter := ImageSegmenter->New("data/vision/segment_pose", Cpu(description));
+		Report("{$description} does not open", <>segmenter->IsOpen());
+		Says("{$description}: why", segmenter->GetError(), part);
+		segmenter->Close();
+	}
+
+	function : RefusedCall(description : String, part : String) ~ Nil {
+		segmenter := Segmenter(description);
+		Report("{$description} gives nothing", segmenter->Segment(Bytes("quadrants")) = Nil);
+		Says("{$description}: why", segmenter->GetError(), part);
+		segmenter->Close();
+	}
+
+	function : Segmentation() ~ Nil {
+		mask := Mask("seg.json", "quadrants");
+		SameMap("stretch: the quadrants", mask, "map_quadrants");
+		SameMap("stretch: noise, wide", Mask("seg.json", "wide"), "map_wide");
+		SameMap("stretch: noise, tall", Mask("seg.json", "tall"), "map_tall");
+		SameMap("scores last", Mask("seg_last.json", "wide"), "map_wide");
+		SameMap("input and scores last", Mask("seg_nhwc.json", "wide"), "map_wide");
+		# (not on noise, where a half float's rounding decides a near tie the other way)
+		SameMap("half floats, the output named out", Mask("seg_half.json", "quadrants"), "map_quadrants");
+		SameMap("the output the description names", Mask("seg_aux.json", "tall"), "map_tall");
+
+		if(mask <> Nil) {
+			Report("size", mask->GetWidth() = 32 & mask->GetHeight() = 24);
+			Report("classes", mask->GetClasses()->Size() = 768);
+			Report("outside the picture", mask->GetClassId(-1, 0) = -1 & mask->GetClassId(32, 0) = -1 &
+				mask->GetClassId(0, 24) = -1);
+			Report("labels", mask->GetLabels()->Size() = 3 & mask->GetLabel(1)->Equals("green") &
+				mask->GetLabel(3) = Nil & mask->GetLabel(-1) = Nil);
+
+			regions := mask->GetRegions();
+			Report("regions", regions->Size() = 3);
+			if(regions->Size() = 3) {
+				Report("the largest first", regions[0]->GetClassId() = 0 & regions[0]->GetPixels() = 388 &
+					regions[0]->GetLabel()->Equals("red"));
+				Near("its share", regions[0]->GetShare(), 388.0 / 768.0, 0.000001);
+				Report("equals in class order", regions[1]->GetClassId() = 1 & regions[2]->GetClassId() = 2 &
+					regions[1]->GetPixels() = 190 & regions[2]->GetPixels() = 190);
+			};
+
+			outlines := mask->GetOutlines(0);
+			if(outlines <> Nil) {
+				Report("one outline", outlines->Size() = 1);
+				if(outlines->Size() = 1) {
+					points := outlines->Get(0)->Get();
+					right := 0;
+					bottom := 0;
+					least := 100;
+					for(i := 0; i < points->Size(); i += 2;) {
+						if(points[i] > right) { right := points[i]; };
+						if(points[i] < least) { least := points[i]; };
+						if(points[i + 1] > bottom) { bottom := points[i + 1]; };
+					};
+					Report("where it is", least = 0 & bottom = 23 & right >= 15 & right <= 18);
+				};
+			}
+			else {
+				Report("outlines", false);
+			};
+			Report("no outline of a class it has not", mask->GetOutlines(7)->Size() = 0 &
+				mask->GetOutlines(-1)->Size() = 0);
+
+			painted := mask->Paint(Bytes("quadrants"), 1.0);
+			Report("painted", painted <> Nil);
+			if(painted <> Nil) {
+				pixels := painted->Bytes();
+				Report("class 0 is black", Pixel(pixels, 32, 0, 0, 0, 0, 0));
+				Report("class 1 is dark red", Pixel(pixels, 32, 31, 0, 0, 0, 128));
+				Report("class 2 is dark green", Pixel(pixels, 32, 31, 23, 0, 128, 0));
+			};
+			untouched := mask->Paint(Bytes("quadrants"), 0.0);
+			Report("no opacity leaves the picture", untouched <> Nil &
+				Pixel(untouched->Bytes(), 32, 0, 0, 20, 20, 220));
+			half := mask->Paint(Bytes("quadrants"), 0.5);
+			Report("half of each", half <> Nil & Pixel(half->Bytes(), 32, 0, 0, 10, 10, 110));
+			Report("another size is not painted", mask->Paint(Bytes("wide"), 0.5) = Nil);
+			Report("an opacity past 1", mask->Paint(Bytes("quadrants"), 1.5) = Nil);
+		};
+
+		# the padding of a letterbox is no part of the picture
+		boxed := Mask("seg_letterbox.json", "quadrants");
+		if(boxed <> Nil) {
+			Report("letterbox: every pixel has a class", Count(boxed, -1) = 0);
+			Report("letterbox: the quadrants", boxed->GetClassId(2, 2) = 0 & boxed->GetClassId(2, 21) = 0 &
+				boxed->GetClassId(29, 2) = 1 & boxed->GetClassId(29, 21) = 2);
+		}
+		else {
+			Report("letterbox", false);
+		};
+
+		# what a centre crop left out has no class
+		cropped := Mask("seg_crop.json", "quadrants");
+		if(cropped <> Nil) {
+			Report("crop: outside has no class", cropped->GetClassId(0, 12) = -1 & cropped->GetClassId(2, 12) = -1 &
+				cropped->GetClassId(27, 12) = -1 & cropped->GetClassId(31, 12) = -1);
+			Report("crop: inside has one", cropped->GetClassId(3, 0) = 0 & cropped->GetClassId(26, 0) = 1 &
+				cropped->GetClassId(26, 23) = 2);
+			Report("crop: eight columns", Count(cropped, -1) = 8 * 24);
+			shares := 0.0;
+			each(region in cropped->GetRegions()) {
+				shares += region->GetShare();
+			};
+			Near("crop: the shares are of the whole picture", shares, 24.0 / 32.0, 0.000001);
+		}
+		else {
+			Report("crop", false);
+		};
+
+		# a folder as a SegFormer export is
+		segmenter := ImageSegmenter->New("data/vision/segment_pose/segformer", Cpu(Nil));
+		Report("a SegFormer folder opens", segmenter->IsOpen());
+		if(segmenter->IsOpen()) {
+			Report("its labels", segmenter->GetLabels()->Size() = 3 & segmenter->GetLabels()[2]->Equals("blue"));
+			SameMap("SegFormer's processor, wide", segmenter->Segment(Bytes("wide")), "segformer_wide");
+			SameMap("SegFormer's processor, tall", segmenter->Segment(Bytes("tall")), "segformer_tall");
+			Report("a broken picture", segmenter->Segment(Bytes("broken")) = Nil);
+			Says("a broken picture: why", segmenter->GetError(), "not an image");
+			Report("no bytes", segmenter->Segment(Nil) = Nil);
+			Report("the next call is fine", segmenter->Segment(Bytes("wide")) <> Nil & segmenter->GetError() = Nil);
+		}
+		else {
+			error := segmenter->GetError();
+			error->PrintLine();
+		};
+		segmenter->Close();
+		Report("closed", <>segmenter->IsOpen() & segmenter->Segment(Bytes("wide")) = Nil);
+		Says("closed: why", segmenter->GetError(), "not open");
+
+		unnamed := Segmenter("seg_unnamed.json");
+		Report("no names before a picture", unnamed->GetLabels() = Nil);
+		made := unnamed->Segment(Bytes("quadrants"));
+		Report("names made up", made <> Nil & made->GetLabel(2)->Equals("LABEL_2") &
+			unnamed->GetLabels()->Size() = 3);
+		unnamed->Close();
+
+		# (the labels say which way round the scores are)
+		RefusedCall("bad_seg_one.json", "one class");
+		RefusedCall("bad_seg_flat.json", "[1, classes, height, width]");
+		RefusedCall("bad_seg_nan.json", "not numbers");
+		RefusedCall("bad_seg_labels.json", "5 labels");
+		Refused("bad_seg_names.json", "output");
+		Refused("bad_seg_output.json", "\"output\"");
+		Refused("bad_seg_key.json", "decoder");
+		Refused("pose.json", "pose-estimation");
+		Refused("missing.json", "not there");
+		none := ImageSegmenter->New("data/vision/segment_pose/nothing_here");
+		Report("no folder", <>none->IsOpen() & none->GetError() <> Nil);
+		Report("no folder: no call", none->Segment(Bytes("wide")) = Nil);
+		none->Close();
+	}
+
+	function : Count(mask : SegmentationMask, class_id : Int) ~ Int {
+		count := 0;
+		classes := mask->GetClasses();
+		each(i : classes) {
+			if(classes[i] = class_id) {
+				count += 1;
+			};
+		};
+		return count;
+	}
+
+	function : Pixel(pixels : Byte[], width : Int, x : Int, y : Int, b : Int, g : Int, r : Int) ~ Bool {
+		at := (y * width + x) * 3;
+		return (pixels[at]->As(Int) and 0xff) = b & (pixels[at + 1]->As(Int) and 0xff) = g &
+			(pixels[at + 2]->As(Int) and 0xff) = r;
+	}
+
+	function : Estimator(description : String) ~ PoseEstimator {
+		estimator := PoseEstimator->New("data/vision/segment_pose", Cpu(description));
+		if(<>estimator->IsOpen()) {
+			error := estimator->GetError();
+			"{$description}: {$error}"->PrintLine();
+		};
+		return estimator;
+	}
+
+	function : NoEstimator(description : String, part : String) ~ Nil {
+		estimator := PoseEstimator->New("data/vision/segment_pose", Cpu(description));
+		Report("{$description} does not open", <>estimator->IsOpen());
+		Says("{$description}: why", estimator->GetError(), part);
+		estimator->Close();
+	}
+
+	function : Point(name : String, point : Keypoint, what : String, score : Float, x : Float, y : Float) ~ Nil {
+		if(point = Nil) {
+			Report(name, false);
+			return;
+		};
+		same := point->GetName()->Equals(what) & (point->GetScore() - score)->Abs() < 0.0001 &
+			(point->GetX() - x)->Abs() < 0.01 & (point->GetY() - y)->Abs() < 0.01;
+		if(<>same) {
+			got := point->ToString();
+			px := point->GetX();
+			py := point->GetY();
+			"{$name}: got {$got} ({$px}, {$py})"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : Person(name : String, pose : Pose, score : Float, x : Float, y : Float, width : Float,
+			height : Float) ~ Nil {
+		box := pose->GetBox();
+		same := (pose->GetScore() - score)->Abs() < 0.0001 & (box->GetX() - x)->Abs() < 0.01 &
+			(box->GetY() - y)->Abs() < 0.01 & (box->GetWidth() - width)->Abs() < 0.01 &
+			(box->GetHeight() - height)->Abs() < 0.01;
+		if(<>same) {
+			got := pose->ToString();
+			"{$name}: got {$got}"->PrintLine();
+		};
+		Report(name, same);
+	}
+
+	function : OnePass() ~ Nil {
+		estimator := Estimator("pose.json");
+		Report("finds people", estimator->FindsPeople());
+		names := estimator->GetKeypointNames();
+		Report("point names", names <> Nil & names->Size() = 3 & names[2]->Equals("middle"));
+		skeleton := estimator->GetSkeleton();
+		Report("skeleton", skeleton <> Nil & skeleton->Size() = 4 & skeleton[1] = 2 & skeleton[2] = 2 &
+			skeleton[3] = 1);
+
+		poses := estimator->Estimate(Bytes("scene"), 0.5);
+		if(poses <> Nil) {
+			Report("two people", poses->Size() = 2);
+			if(poses->Size() = 2) {
+				Person("the first is the rectangle", poses[0], 0.9, 12.0, 8.0, 28.0, 24.0);
+				Report("its label", poses[0]->GetBox()->GetLabel()->Equals("LABEL_0"));
+				points := poses[0]->GetKeypoints();
+				Report("three points", points->Size() = 3);
+				Point("top left", points[0], "top_left", 0.9, 12.0, 8.0);
+				Point("bottom right", points[1], "bottom_right", 0.8, 40.0, 32.0);
+				Point("middle", poses[0]->GetKeypoint("middle"), "middle", 0.1, 26.0, 20.0);
+				Report("no such point", poses[0]->GetKeypoint("tail") = Nil & poses[0]->GetKeypoint(Nil) = Nil);
+				Person("the second is cut to the picture", poses[1], 0.6, 0.0, 32.0, 16.0, 16.0);
+				Point("cut at the left", poses[1]->GetKeypoints()[0], "top_left", 0.5, 0.0, 40.0);
+				Point("cut at the far corner", poses[1]->GetKeypoints()[1], "bottom_right", 0.4, 64.0, 48.0);
+			};
+		}
+		else {
+			error := estimator->GetError();
+			error->PrintLine();
+			Report("poses", false);
+		};
+		nobody := estimator->Estimate(Bytes("scene"), 0.95);
+		Report("nobody above the threshold", nobody <> Nil & nobody->Size() = 0);
+		Report("a threshold past 1", estimator->Estimate(Bytes("scene"), 1.5) = Nil);
+		Says("a threshold past 1: why", estimator->GetError(), "from 0 to 1");
+		Report("a broken picture", estimator->Estimate(Bytes("broken"), 0.5) = Nil);
+		Says("a broken picture: why", estimator->GetError(), "not an image");
+		Report("a box, to a model that finds people", estimator->Estimate(Bytes("scene"),
+			ObjectBox->New(0, 1.0, 0.0, 0.0, 10.0, 10.0)) = Nil);
+		Says("why", estimator->GetError(), "finds people itself");
+		estimator->Close();
+		Report("closed", <>estimator->IsOpen() & estimator->Estimate(Bytes("scene"), 0.5) = Nil);
+
+		named := Estimator("pose_named.json");
+		found := named->Estimate(Bytes("scene"), 0.5);
+		Report("the box's label", found <> Nil & found->Size() = 2 & found[0]->GetBox()->GetLabel()->Equals("person"));
+		named->Close();
+
+		across := Estimator("pose_transposed.json");
+		found := across->Estimate(Bytes("scene"), 0.5);
+		Report("candidates as rows", found <> Nil & found->Size() = 2);
+		if(found <> Nil & found->Size() = 2) {
+			Point("as rows", found[0]->GetKeypoints()[1], "bottom_right", 0.8, 40.0, 32.0);
+		};
+		across->Close();
+
+		loose := Estimator("pose_loose.json");
+		found := loose->Estimate(Bytes("scene"), 0.5);
+		Report("the description's iou", found <> Nil & found->Size() = 3);
+		loose->Close();
+
+		each(description in ["pose_bad_logits.json", "pose_bad_points.json", "pose_bad_count.json",
+				"pose_bad_classes.json"]) {
+			bad := Estimator(description);
+			Report("{$description} gives nothing", bad->Estimate(Bytes("scene"), 0.5) = Nil);
+			part := "probabilit";
+			if(description->Equals("pose_bad_count.json")) {
+				part := "points";
+			}
+			else if(description->Equals("pose_bad_classes.json")) {
+				part := "2 classes";
+			};
+			Says("{$description}: why", bad->GetError(), part);
+			bad->Close();
+		};
+
+		NoEstimator("pose_bad_decoder.json", "openpose");
+		NoEstimator("pose_no_decoder.json", "\"decoder\"");
+		NoEstimator("pose_no_names.json", "names the model's points");
+		NoEstimator("pose_bad_names.json", "keypoints");
+		NoEstimator("pose_bad_skeleton.json", "skeleton");
+		NoEstimator("pose_bad_iou.json", "iou");
+		NoEstimator("pose_bad_padding.json", "box_padding");
+		NoEstimator("seg.json", "image-segmentation");
+	}
+
+	# the points against ViTPose's processor on the same graph
+	function : SamePose(name : String, pose : Pose, file : String) ~ Nil {
+		if(pose = Nil) {
+			Report(name, false);
+			return;
+		};
+		points := pose->GetKeypoints();
+		lines := FileReader->ReadFile("data/vision/segment_pose/{$file}.txt")->Split("\n");
+		found := 0;
+		sum := 0.0;
+		each(line in lines) {
+			parts := line->Trim()->Split(" ");
+			if(parts->Size() = 4) {
+				k := parts[0]->ToInt();
+				score := parts[3]->ToFloat();
+				Point("{$name}, point {$k}", points[k], points[k]->GetName(), score, parts[1]->ToFloat(),
+					parts[2]->ToFloat());
+				sum += score;
+				found += 1;
+			};
+		};
+		Report("{$name}: every point", found = 3 & points->Size() = 3);
+		Near("{$name}: the score is the mean", pose->GetScore(), sum / 3.0, 0.0001);
+	}
+
+	function : Heatmaps() ~ Nil {
+		estimator := Estimator("heat.json");
+		Report("reads one person", <>estimator->FindsPeople());
+		Report("no skeleton", estimator->GetSkeleton() = Nil);
+		bytes := Bytes("blobs");
+		SamePose("the whole picture", estimator->Estimate(bytes, Nil->As(ObjectBox)), "pose_whole");
+		whole := ObjectBox->New(0, 1.0, 0.0, 0.0, 80.0, 96.0);
+		SamePose("a box of the whole picture", estimator->Estimate(bytes, whole), "pose_whole");
+		inside := ObjectBox->New(0, 1.0, 10.5, 8.0, 55.0, 80.0);
+		pose := estimator->Estimate(bytes, inside);
+		SamePose("a box inside", pose, "pose_inside");
+		Report("its box is the one given", pose <> Nil & pose->GetBox() = inside);
+		SamePose("a box that reaches outside", estimator->Estimate(bytes,
+			ObjectBox->New(0, 1.0, -12.0, 30.0, 70.0, 90.0)), "pose_over");
+
+		Report("a box of no width", estimator->Estimate(bytes, ObjectBox->New(0, 1.0, 5.0, 5.0, 0.0, 10.0)) = Nil);
+		Says("why", estimator->GetError(), "no area");
+		Report("a box turned inside out", estimator->Estimate(bytes,
+			ObjectBox->New(0, 1.0, 5.0, 5.0, 10.0, -10.0)) = Nil);
+		Report("a box far away", estimator->Estimate(bytes,
+			ObjectBox->New(0, 1.0, 1.0e9, 5.0, 10.0, 10.0)) = Nil);
+		Report("a threshold, to a model of one person", estimator->Estimate(bytes, 0.5) = Nil);
+		Says("why", estimator->GetError(), "person's box");
+		Report("a broken picture", estimator->Estimate(Bytes("broken"), Nil->As(ObjectBox)) = Nil);
+		Says("a broken picture: why", estimator->GetError(), "not an image");
+		estimator->Close();
+
+		# a folder as a ViTPose export is: no description
+		vitpose := PoseEstimator->New("data/vision/segment_pose/vitpose", Cpu(Nil));
+		Report("a ViTPose folder opens", vitpose->IsOpen());
+		if(vitpose->IsOpen()) {
+			names := vitpose->GetKeypointNames();
+			skeleton := vitpose->GetSkeleton();
+			Report("its names and edges", names->Size() = 3 & names[0]->Equals("red") & skeleton->Size() = 4 &
+				skeleton[3] = 2);
+			SamePose("as its processor does it", vitpose->Estimate(bytes, inside), "pose_inside");
+		}
+		else {
+			error := vitpose->GetError();
+			error->PrintLine();
+		};
+		vitpose->Close();
+
+		unnamed := Estimator("heat_unnamed.json");
+		Report("no names before a picture", unnamed->GetKeypointNames() = Nil);
+		made := unnamed->Estimate(bytes, Nil->As(ObjectBox));
+		Report("names made up", made <> Nil & made->GetKeypoints()[2]->GetName()->Equals("KEYPOINT_2"));
+		unnamed->Close();
+
+		each(description in ["heat_bad_count.json", "heat_bad_flat.json", "heat_bad_nan.json",
+				"heat_bad_crop.json"]) {
+			bad := Estimator(description);
+			Report("{$description} gives nothing", bad->Estimate(bytes, Nil->As(ObjectBox)) = Nil);
+			part := "not numbers";
+			if(description->Equals("heat_bad_count.json")) {
+				part := "2 points";
+			}
+			else if(description->Equals("heat_bad_flat.json")) {
+				part := "[1, points, height, width]";
+			}
+			else if(description->Equals("heat_bad_crop.json")) {
+				part := "sampled into it";
+			};
+			Says("{$description}: why", bad->GetError(), part);
+			bad->Close();
+		};
+		NoEstimator("heat_no_padding.json", "box_padding");
+		NoEstimator("heat_zero_padding.json", "box_padding");
+		NoEstimator("heat_bad_iou.json", "iou");
+	}
+
+	# the pixel operations on their own, with what they refuse
+	function : Operations() ~ Nil {
+		scores := [1.0, 0.0, 0.0, 1.0];
+		classes := ClassMap->ArgMax(scores, 2, 1, 2, true, 4, 1, 0.5, 0.0, 1.0, 0.0);
+		Report("argmax", classes <> Nil & classes->Size() = 4 & classes[0] = 0 & classes[1] = 0 & classes[2] = 1 &
+			classes[3] = 1);
+		Report("too few scores", ClassMap->ArgMax(scores, 3, 1, 2, true, 4, 1, 0.5, 0.0, 1.0, 0.0) = Nil);
+		Report("no classes", ClassMap->ArgMax(scores, 0, 1, 2, true, 4, 1, 0.5, 0.0, 1.0, 0.0) = Nil);
+		Report("sizes that overflow", ClassMap->ArgMax(scores, 1 << 40, 1 << 40, 1 << 40, true, 4, 1, 0.5, 0.0,
+			1.0, 0.0) = Nil);
+		Report("a picture of no width", ClassMap->ArgMax(scores, 2, 1, 2, true, 0, 1, 0.5, 0.0, 1.0, 0.0) = Nil);
+		Report("no scores", ClassMap->ArgMax(Nil, 2, 1, 2, true, 4, 1, 0.5, 0.0, 1.0, 0.0) = Nil);
+		Report("outlines of too few classes", ClassMap->Outlines([1, 1, 1], 2, 2, 1, 1.0) = Nil);
+		Report("outlines of no classes", ClassMap->Outlines(Nil, 2, 2, 1, 1.0) = Nil);
+
+		image := Image->LoadColor(Bytes("quadrants"));
+		region := image->SampleRegion(0.0, 0.0, 1.0, 1.0, 32, 24);
+		Report("the region that is the picture", region <> Nil & region->Columns() = 32 & region->Rows() = 24 &
+			Pixel(region->Bytes(), 32, 31, 23, 220, 20, 20));
+		outside := image->SampleRegion(-10.0, -10.0, 1.0, 1.0, 8, 8);
+		Report("outside is black", outside <> Nil & Pixel(outside->Bytes(), 8, 3, 3, 0, 0, 0));
+		Report("a region of no size", image->SampleRegion(0.0, 0.0, 1.0, 1.0, 0, 8) = Nil);
+		Report("a region past the limit", image->SampleRegion(0.0, 0.0, 1.0, 1.0, 100000, 100000) = Nil);
+		Report("classes that are not one a pixel", image->PaintClasses([1, 2, 3], 0.5) = Nil);
+		Report("no classes to paint", image->PaintClasses(Nil, 0.5) = Nil);
+	}
+
+	function : Main(args : String[]) ~ Nil {
+		if(<>LibrariesPresent()) {
+			"SKIP: libobjk_opencv or libobjk_onnx is not deployed"->PrintLine();
+			return;
+		};
+
+		Segmentation();
+		OnePass();
+		Heatmaps();
+		Operations();
+
+		"passed={$@passed}, failed={$@failed}"->PrintLine();
+		if(@failed > 0 | @passed = 0) {
+			Runtime->Exit(1);
+		};
+	}
+}

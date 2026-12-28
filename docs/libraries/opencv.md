@@ -192,7 +192,8 @@ To show pictures on screen instead of saving them, call `image->Show("title")`.
 
 | Class | What you do with it |
 |---|---|
-| `Image` | `Load` and `Save`; `Resize`, `Crop`, `Flip`, `CvtColor`, `GaussianBlur`, `Threshold`, `Canny`, `FindContours`; `DrawRectangle`, `DrawCircle`, `DrawText`; `Show`. For a model's input: `LoadColor` (three 8-bit channels whatever the file holds), `Resample` (Pillow's filters), `Pad`, `ToTensor`, `AlignPoints` |
+| `Image` | `Load` and `Save`; `Resize`, `Crop`, `Flip`, `CvtColor`, `GaussianBlur`, `Threshold`, `Canny`, `FindContours`; `DrawRectangle`, `DrawCircle`, `DrawText`; `Show`. For a model's input: `LoadColor` (three 8-bit channels whatever the file holds), `Resample` (Pillow's filters), `Pad`, `ToTensor`, `AlignPoints`, `SampleRegion`. For its output: `PaintClasses` |
+| `ClassMap` | from a segmentation model's scores to a class for each pixel (`ArgMax`), and each class's outlines (`Outlines`) |
 | `VideoCapture` | `Read` frames from a file or a camera; `IsOpen`, `Release` |
 | `VideoWriter` | `Write` frames to a video file; `FourCC` picks the codec |
 | `Point`, `Rect`, `Size`, `Scalar` | positions, areas and colours passed to the calls above |

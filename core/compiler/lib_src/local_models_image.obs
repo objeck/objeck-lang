@@ -592,8 +592,10 @@ if(input <> Nil) {
 			convnext := name->Equals("ConvNextImageProcessor");
 			mobilenet := name->Equals("MobileNetV1ImageProcessor") | name->Equals("MobileNetV2ImageProcessor");
 			mobilevit := name->Equals("MobileViTImageProcessor");
-			if(<>(vit | deit | beit | clip | convnext | mobilenet | mobilevit)) {
-				return Fail("preprocessor_config.json's image_processor_type '{$type}' is not one that is read (ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT): describe the input in objeck_model.json's \"image\"");
+			segformer := name->Equals("SegformerImageProcessor");
+			vitpose := name->Equals("VitPoseImageProcessor");
+			if(<>(vit | deit | beit | clip | convnext | mobilenet | mobilevit | segformer | vitpose)) {
+				return Fail("preprocessor_config.json's image_processor_type '{$type}' is not one that is read (ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT, Segformer, VitPose): describe the input in objeck_model.json's \"image\"");
 			};
 			if(Flag(config, "do_pad", false)) {
 				return Fail("preprocessor_config.json asks for padding (do_pad), which is not read for '{$type}'");
@@ -612,6 +614,10 @@ if(input <> Nil) {
 					return Fail("preprocessor_config.json has no size");
 				};
 				filter := Whole(config, "resample");
+				# a top-down pose processor samples the person's box itself and names no filter
+				if(vitpose & Member(config, "resample") = Nil) {
+					filter := 2;
+				};
 				if(filter < 0 | filter > 5) {
 					return Fail("preprocessor_config.json's resample is not one of Pillow's filters, 0 to 5");
 				};

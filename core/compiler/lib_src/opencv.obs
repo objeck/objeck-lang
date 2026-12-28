@@ -361,6 +361,8 @@ if(cap->Open("video.mp4")) {
 		@fn_opencv_pad_image : static : String;
 		@fn_opencv_image_tensor : static : String;
 		@fn_opencv_align_points : static : String;
+		@fn_opencv_sample_region : static : String;
+		@fn_opencv_paint_class_map : static : String;
 		@fn_opencv_median_blur : static : String;
 		@fn_opencv_morphology_ex : static : String;
 		@fn_opencv_normalize : static : String;
@@ -600,6 +602,56 @@ image := Image->LoadColor(bytes);
 
 			if(@fn_opencv_align_points = Nil) { @fn_opencv_align_points := "opencv_align_points"; };
 			Proxy->GetDllProxy()->CallFunction(@fn_opencv_align_points, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		Samples a region of an 8-bit BGR image into an image of another size. Pixel (u, v) of the
+		result is this image at (left + u * step_x, top + v * step_y), bilinear, and black where
+		that lies outside. A model that reads one person at a time is fed this way.
+		@param left where the result's first column lies in this image
+		@param top where its first row lies
+		@param step_x how far apart its columns lie
+		@param step_y how far apart its rows lie
+		@param width the result's width
+		@param height the result's height
+		@return the region; Nil for another kind of image or a size out of range
+		~#
+		method : public : SampleRegion(left : Float, top : Float, step_x : Float, step_y : Float, width : Int,
+				height : Int) ~ API.OpenCV.Image {
+			array_args := Base->New[8];
+			array_args[0] := Nil;
+			array_args[1] := @self;
+			array_args[2] := FloatRef->New(left);
+			array_args[3] := FloatRef->New(top);
+			array_args[4] := FloatRef->New(step_x);
+			array_args[5] := FloatRef->New(step_y);
+			array_args[6] := IntRef->New(width);
+			array_args[7] := IntRef->New(height);
+
+			if(@fn_opencv_sample_region = Nil) { @fn_opencv_sample_region := "opencv_sample_region"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_sample_region, array_args);
+
+			return array_args[0]->As(API.OpenCV.Image);
+		}
+
+		#~
+		Mixes the color of each pixel's class into an 8-bit BGR image. The colors are those of
+		the PASCAL VOC palette: class 0 is black and neighbouring classes are far apart.
+		@param classes the class of each pixel, row after row; a pixel below 0 keeps its own color
+		@param opacity how much of the class's color, from 0 to 1
+		@return the painted image; Nil when the classes are not one for each pixel
+		~#
+		method : public : PaintClasses(classes : Int[], opacity : Float) ~ API.OpenCV.Image {
+			array_args := Base->New[4];
+			array_args[0] := Nil;
+			array_args[1] := @self;
+			array_args[2] := IntArrayRef->New(classes);
+			array_args[3] := FloatRef->New(opacity);
+
+			if(@fn_opencv_paint_class_map = Nil) { @fn_opencv_paint_class_map := "opencv_paint_class_map"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_paint_class_map, array_args);
 
 			return array_args[0]->As(API.OpenCV.Image);
 		}
@@ -1920,5 +1972,79 @@ batch->Close();
 	consts ContourApproximationModes {
 		CHAIN_APPROX_NONE := 1,
 		CHAIN_APPROX_SIMPLE := 2
+	}
+
+	#~
+	Class maps, as a segmentation model's scores become them: one class for each pixel.
+	~#
+	class ClassMap {
+		@fn_opencv_class_map : static : String;
+		@fn_opencv_class_outlines : static : String;
+
+		#~
+		The class of each pixel of a picture, from a grid of scores the picture falls on: where a
+		pixel's centre lies on the grid the scores are interpolated (bilinear, as torch's
+		interpolate does it with align_corners=False), and the highest class wins.
+		@param scores classes x rows x columns numbers
+		@param classes the number of classes
+		@param rows the grid's rows
+		@param columns the grid's columns
+		@param planar true for one class after another, false for one cell after another
+		@param width the picture's width
+		@param height the picture's height
+		@param step_x grid cells for each pixel across
+		@param start_x where on the grid, in cells, the picture's left edge lies
+		@param step_y grid cells for each pixel down
+		@param start_y where the picture's top edge lies
+		@return width x height classes, row after row, -1 for a pixel off the grid; Nil when the
+		scores are not that many finite numbers
+		~#
+		function : ArgMax(scores : Float[], classes : Int, rows : Int, columns : Int, planar : Bool, width : Int,
+				height : Int, step_x : Float, start_x : Float, step_y : Float, start_y : Float) ~ Int[] {
+			array_args := Base->New[12];
+			array_args[0] := IntArrayRef->New();
+			array_args[1] := FloatArrayRef->New(scores);
+			array_args[2] := IntRef->New(classes);
+			array_args[3] := IntRef->New(rows);
+			array_args[4] := IntRef->New(columns);
+			array_args[5] := IntRef->New(planar ? 1 : 0);
+			array_args[6] := IntRef->New(width);
+			array_args[7] := IntRef->New(height);
+			array_args[8] := FloatRef->New(step_x);
+			array_args[9] := FloatRef->New(start_x);
+			array_args[10] := FloatRef->New(step_y);
+			array_args[11] := FloatRef->New(start_y);
+
+			if(@fn_opencv_class_map = Nil) { @fn_opencv_class_map := "opencv_class_map"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_class_map, array_args);
+
+			return array_args[0]->As(IntArrayRef)->Get();
+		}
+
+		#~
+		The outer outlines of one class of a class map, each simplified to within 'epsilon'
+		pixels. Outlines of fewer than three points are left out.
+		@param classes the class of each pixel, row after row
+		@param width the map's width
+		@param height the map's height
+		@param class_id the class
+		@param epsilon how far the outline may be from the class's edge
+		@return how many outlines there are, then for each its number of points and their x and y;
+		Nil on failure
+		~#
+		function : Outlines(classes : Int[], width : Int, height : Int, class_id : Int, epsilon : Float) ~ Int[] {
+			array_args := Base->New[6];
+			array_args[0] := IntArrayRef->New();
+			array_args[1] := IntArrayRef->New(classes);
+			array_args[2] := IntRef->New(width);
+			array_args[3] := IntRef->New(height);
+			array_args[4] := IntRef->New(class_id);
+			array_args[5] := FloatRef->New(epsilon);
+
+			if(@fn_opencv_class_outlines = Nil) { @fn_opencv_class_outlines := "opencv_class_outlines"; };
+			Proxy->GetDllProxy()->CallFunction(@fn_opencv_class_outlines, array_args);
+
+			return array_args[0]->As(IntArrayRef)->Get();
+		}
 	}
 }

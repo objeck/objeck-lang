@@ -1,4 +1,9 @@
-use API.Onnx, API.OpenCV, System.IO.Filesystem, Collection;
+# Finds the people in a picture and where their joints are, with a YOLO pose model.
+# Compile with: obc -src demo_openpose.obs -lib @local_models
+# <data folder>/models/yolov8n-pose.onnx is the model; its description, pose.json, is beside
+# that folder. (The name is from the program this replaced, which ran OpenPose.)
+
+use API.LocalModels, API.OpenCV, System.IO.Filesystem, Collection;
 
 class Demo {
 	function : Main(args : String[]) ~ Nil {
@@ -13,58 +18,43 @@ class Demo {
 			data_dir->Pop();
 		};
 
-		model := data_dir + "/models/openpose.onnx";
-		labels_path := data_dir + "/models/openpose_labels.txt";
-
-		# load image
+		bytes := FileReader->ReadBinaryFile(image_path);
 		image := Image->Load(image_path);
-		if(image = Nil | image->IsEmpty()) {
+		if(bytes = Nil | image = Nil) {
 			">>> Unable to load image: {$image_path} <<<"->PrintLine();
 			return;
 		};
 
-		# load labels
-		label_names := LoadLabels(labels_path)->ToArray()->As(String[]);
+		config := Map->New()<String, String>;
+		config->Insert("description", "../pose.json");
+		estimator := PoseEstimator->New(data_dir + "/models", config);
+		if(<>estimator->IsOpen()) {
+			estimator->GetError()->ErrorLine();
+			return;
+		};
+		leaving { estimator->Close(); };
 
-		# run inference
-		session := OpenPoseSession->New(model);
-		result := session->Inference(image->Convert(Image->Format->JPEG), label_names);
-		session->Close();
-
-		if(result = Nil) {
-			">>> Inference failed <<<"->PrintLine();
+		poses := estimator->Estimate(bytes, 0.5);
+		if(poses = Nil) {
+			estimator->GetError()->ErrorLine();
 			return;
 		};
 
-		# print keypoints
-		"--- Keypoints ---"->PrintLine();
-		classifications := result->GetClassifications();
-		each(kp in classifications) {
-			if(kp->GetConfidence() > 0) {
-				kp->ToString()->PrintLine();
+		"--- People: {$poses->Size()} ---"->PrintLine();
+		each(pose in poses) {
+			pose->ToString()->PrintLine();
+
+			box := pose->GetBox();
+			image := image->DrawRectangle(Rect->New(box->GetX()->As(Int), box->GetY()->As(Int),
+				box->GetWidth()->As(Int), box->GetHeight()->As(Int)), Scalar->New(0, 255, 0), 2);
+			each(point in pose->GetKeypoints()) {
+				if(point->GetScore() >= 0.5) {
+					image := image->DrawCircle(Point->New(point->GetX()->As(Int), point->GetY()->As(Int)), 4,
+						Scalar->New(0, 255, 255), 2);
+				};
 			};
 		};
 
-		# show pose overlay
-		overlay := result->GetMaskedImage();
-		if(overlay <> Nil & <>overlay->IsEmpty()) {
-			overlay->Show("OpenPose", 0.5, 0);
-		}
-		else {
-			">>> No overlay image available <<<"->PrintLine();
-		};
-	}
-
-	function : LoadLabels(label_path : String) ~ Vector<String> {
-		label_names := Vector->New()<String>;
-
-		file_in := FileReader->New(label_path);
-		while(<>file_in->IsEoF()) {
-			line := file_in->ReadLine();
-			label_names->AddBack(line);
-		};
-		file_in->Close();
-
-		return label_names;
+		image->Show("Pose", 0.75, 0);
 	}
 }

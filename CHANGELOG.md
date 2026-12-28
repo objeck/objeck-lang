@@ -705,6 +705,18 @@ Some calls in the AI libraries were removed or behave differently, to match the 
   odd. Guide: docs/libraries/local_models.md; tests `local_models_vision_image` and
   `local_models_vision_tasks`.
 
+- **Segmentation and pose with a model folder** (`API.LocalModels`, library `local_models`).
+  `ImageSegmenter` gives a `SegmentationMask`, the class of every pixel at the picture's own size, with each
+  class's share, outlines and color overlay; a pixel a centre crop never showed the model has the class -1.
+  `PoseEstimator` gives each person's `Keypoint`s, from a model that finds people itself (YOLOv8-pose and
+  later) or from a heatmap model such as ViTPose, given each person's box. A Hugging Face export of
+  SegFormer, DeepLabV3 with MobileViT or ViTPose needs no description; other models take a short one.
+  `API.OpenCV` gains `ClassMap`, and `Image` gains `SampleRegion` and `PaintClasses`. They replace
+  `DeepLabSession`, `OpenPoseSession` and their result classes of `API.Onnx`, which are **deprecated**:
+  they work in this release and are removed in the next. The `demo0`, `demo_one` and `demo_openpose`
+  programs use the new classes, with a YOLOv8 pose model and FCN-ResNet50 in place of the OpenPose and
+  DeepLab files. Guide: docs/libraries/local_models.md; test `local_models_vision_segment_pose`.
+
 - **Text generation with a model folder** (`API.LocalModels`, library `local_models`). `TextGenerator`
   chats with (`Chat`, `Stream`) or continues a text with (`Complete`) a decoder in ONNX form, such as
   Phi-3 Mini or Qwen2.5, reading the tokenizer, chat template, context length, stop tokens and sampling

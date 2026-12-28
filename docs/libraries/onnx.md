@@ -131,14 +131,14 @@ The names are `cpu`, `cuda`, `dml`, `qnn`, `vitisai` and `coreml`. See [choosing
 
 ## Use a ready-made vision or language session
 
-For pictures, faces and text there is no need to build tensors: [`API.LocalModels`](local_models.md) opens a model folder, prepares the input as the folder says and reads the answer, with `ImageClassifier`, `ImageEmbedder`, `ObjectDetector`, `FaceDetector`, `FaceEmbedder` and `TextGenerator`. The session classes below are tied to one family of models each.
+For pictures, faces and text there is no need to build tensors: [`API.LocalModels`](local_models.md) opens a model folder, prepares the input as the folder says and reads the answer, with `ImageClassifier`, `ImageEmbedder`, `ObjectDetector`, `FaceDetector`, `FaceEmbedder`, `ImageSegmenter`, `PoseEstimator` and `TextGenerator`. The session classes below are tied to one family of models each.
 
 | Class | Model | What you get |
 |---|---|---|
 | `YoloSession` | YOLO v8 and later | deprecated: use [`ObjectDetector`](local_models.md#pictures-classification-detection-and-faces) |
 | `ResNetSession` | ResNet | deprecated: use [`ImageClassifier`](local_models.md#pictures-classification-detection-and-faces) |
-| `DeepLabSession` | DeepLabV3 | a label for every pixel |
-| `OpenPoseSession` | OpenPose | where the joints of a body are |
+| `DeepLabSession` | DeepLabV3 | deprecated: use [`ImageSegmenter`](local_models.md#pictures-segmentation-and-pose) |
+| `OpenPoseSession` | OpenPose | deprecated: use [`PoseEstimator`](local_models.md#pictures-segmentation-and-pose) |
 | `FaceSession` | SCRFD and ArcFace | deprecated: use [`FaceDetector` and `FaceEmbedder`](face_recognition.md) |
 | `TokenGenerator` | any text decoder with a KV cache | token ids, one at a time; `TextGenerator` of [`local_models`](local_models.md#text-generation) does the text |
 | `Phi3Session` | Phi-3 Mini | deprecated: use [`TextGenerator`](phi3.md) |

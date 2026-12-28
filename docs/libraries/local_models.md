@@ -1,8 +1,8 @@
 # Local models and model management
 
-**In plain words:** run trained models on your own computer, chat with them or have them continue a text, name what is in a picture and find objects and faces in it, turn text into the tokens and chat prompts they expect, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
+**In plain words:** run trained models on your own computer, chat with them or have them continue a text, name what is in a picture, find objects, faces and poses in it and say what each pixel is part of, turn text into the tokens and chat prompts they expect, and write down exactly which model files your project uses, so that every machine gets the same ones. New to Objeck? [Start here](../GETTING_STARTED.md).
 
-Five things live here. `TextGenerator` runs a text model from its folder. The vision classes classify pictures and find objects and faces. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. A model folder's own tokenizer and chat template are run as the model was trained with them. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
+Five things live here. `TextGenerator` runs a text model from its folder. The vision classes classify and segment pictures and find objects, faces and poses. The task classes turn a BERT-family ONNX model into text embeddings or a text classifier. A model folder's own tokenizer and chat template are run as the model was trained with them. Model management pins a project's models in a lock file and lists, verifies and removes what the model cache holds.
 
 | | |
 |---|---|
@@ -229,7 +229,7 @@ embedder->Close();
 | the labels | the description's `labels`, else `config.json`'s `id2label`, else `LABEL_0`, `LABEL_1`, ... |
 | how a classifier's numbers become scores | the description's `activation`, else `config.json`'s `problem_type` (softmax, or sigmoid for multi-label and one label) |
 
-A folder a Hugging Face export wrote (`config.json`, `preprocessor_config.json`, `onnx/model.onnx`) needs nothing more for classification. Its resizing is done with Pillow's filters, so the model gets the pixels it would get from `transformers`' Pillow image processors with Pillow 13 (earlier Pillow releases differ by at most one level, on some tall pictures). The processors read are ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2 and MobileViT; for another, describe the input.
+A folder a Hugging Face export wrote (`config.json`, `preprocessor_config.json`, `onnx/model.onnx`) needs nothing more for classification. Its resizing is done with Pillow's filters, so the model gets the pixels it would get from `transformers`' Pillow image processors with Pillow 13 (earlier Pillow releases differ by at most one level, on some tall pictures). The processors read are ViT, DeiT, Beit, Siglip, CLIP, Bit, ConvNext, MobileNetV1, MobileNetV2, MobileViT, SegFormer and ViTPose; for another, describe the input.
 
 Any other setting passed with `model` and `description` is a session option, such as `ep` for the execution provider (`cpu`, `dml`, `cuda`, ...). With none, a model that does not open on the default provider is opened on the CPU.
 
@@ -371,7 +371,7 @@ class ModelDetector implements Detector {
 
 ### Moving from the `API.Onnx` classes
 
-`ResNetSession`, `YoloSession` and `FaceSession`, with their result classes, are deprecated. They still work in 2026.12.1 and are removed in the release after.
+`ResNetSession`, `YoloSession`, `FaceSession`, `DeepLabSession` and `OpenPoseSession`, with their result classes, are deprecated. They still work in 2026.12.1 and are removed in the release after.
 
 | Before | Now |
 |---|---|
@@ -380,11 +380,106 @@ class ModelDetector implements Detector {
 | `FaceSession->Detect(bytes, 0.5)` | `FaceDetector->Detect(bytes, 0.5)` |
 | `FaceSession->Recognize(bytes, 0.5)` | `FaceDetector->Detect`, then `FaceEmbedder->Embed(bytes, face)` for each face |
 | `FaceSession->Compare(a, b)` | `FaceEmbedder->Similarity(a, b)` |
+| `DeepLabSession->Inference(bytes, labels)` | [`ImageSegmenter->Segment(bytes)`](#pictures-segmentation-and-pose) |
+| `OpenPoseSession->Inference(bytes, labels)` | [`PoseEstimator->Estimate`](#pictures-segmentation-and-pose) |
 
 Boxes are now `Float` pixels held to the picture, not whole pixels that can reach past it. Two differences in the numbers:
 
 - `YoloSession` applies a sigmoid to class scores that an Ultralytics export has already turned into probabilities, so every score it gives is 0.5 or more and a threshold below that drops nothing. `ObjectDetector` uses the model's probabilities, as Ultralytics does.
 - `FaceSession` maps a face back from the letterbox half an input pixel off where the padding is odd. `FaceDetector` uses the pixel the picture was pasted at, so boxes, landmarks and, through them, embeddings differ a little (cosine 0.987 or more against the old ones in the sample pictures).
+
+## Pictures: segmentation and pose
+
+| Class | Gives | Models it was checked with |
+|---|---|---|
+| `ImageSegmenter` | what every pixel of a picture is part of | SegFormer-B0 (ADE20K), DeepLabV3 with MobileViT-small, FCN-ResNet50 (ONNX Model Zoo) |
+| `PoseEstimator` | where the joints of each person are | YOLOv8n-pose, ViTPose-base |
+
+They open a model folder as the classes above do, and take the bytes of an image file.
+
+```ruby
+use API.LocalModels, System.IO.Filesystem;
+
+bytes := FileReader->ReadBinaryFile("street.jpg");
+
+segmenter := ImageSegmenter->New("models/segformer-b0");
+mask := segmenter->Segment(bytes);              # Nil on failure: GetError says why
+if(mask <> Nil) {
+  each(region in mask->GetRegions()) {
+    region->ToString()->PrintLine();            # label and share of the picture
+  };
+  mask->GetClassId(10, 20)->PrintLine();        # the class of one pixel
+  painted := mask->Paint(bytes, 0.5);           # an API.OpenCV.Image
+};
+segmenter->Close();
+```
+
+`SegmentationMask` has the class of each pixel at the picture's own size (`GetClasses`, row after row), the labels, the classes found with their pixel counts, each class's outlines (`GetOutlines`) and the picture painted with them (`Paint`). The model's scores are interpolated to where each pixel falls (bilinear, as `torch` does it), then the highest wins.
+
+**A pixel the model did not see has the class -1.** A processor that cuts the middle out of the picture, as MobileViT's does, leaves a border the model was never shown: about a third of a 16:9 picture. `transformers` stretches the scores of the middle over the whole picture instead, which puts them in the wrong places. To show the model the whole picture, say how in `objeck_model.json`; it then sees it squeezed:
+
+```json
+{ "image": { "resize": "stretch", "size": [512, 512] } }
+```
+
+### Poses
+
+A pose model is one of two kinds. `FindsPeople` says which a folder holds.
+
+| Kind | `decoder` | Call |
+|---|---|---|
+| finds every person and their points in one pass (Ultralytics YOLOv8-pose and later) | `yolo-v8-pose` | `Estimate(image, threshold)` |
+| reads the points of one person, in a box it is given (ViTPose and other heatmap models) | `heatmap` | `Estimate(image, box)` |
+
+```ruby
+# people and their points at once
+estimator := PoseEstimator->New("models/yolov8n-pose");
+poses := estimator->Estimate(bytes, 0.5);
+if(poses <> Nil) {
+  each(pose in poses) {
+    pose->GetBox()->ToString()->PrintLine();
+    pose->GetKeypoint("nose")->ToString()->PrintLine();
+  };
+};
+estimator->Close();
+
+# or the people from a detector, and each one's points
+detector := ObjectDetector->New("models/yolo11n");
+estimator := PoseEstimator->New("models/vitpose-base-simple");
+boxes := detector->Detect(bytes, 0.5);
+if(boxes <> Nil) {
+  each(box in boxes) {
+    if(box->GetLabel()->Equals("person")) {
+      pose := estimator->Estimate(bytes, box);
+      if(pose <> Nil) {
+        pose->ToString()->PrintLine();
+      };
+    };
+  };
+};
+detector->Close();
+estimator->Close();
+```
+
+A `Pose` has the person's box, a score and its `Keypoint`s (name, `Float` pixels, score); `GetSkeleton` gives the pairs of points a drawing joins. A point that is hidden or out of the picture scores low, and where it is put then means little. A box of `Nil` is the whole picture, for a picture of one person.
+
+### Their folders and descriptions
+
+A Hugging Face export of SegFormer, MobileViT or ViTPose needs no description: `preprocessor_config.json` says how the input is made, and `config.json` names the classes or the points (`id2label`) and the skeleton (`edges`). The settings of `objeck_model.json` are those above (`task` is `image-segmentation` or `pose-estimation`, with `model` and `image`), and:
+
+| Setting | For | Meaning |
+|---|---|---|
+| `labels` | segmenter, `yolo-v8-pose` | the classes' names, or a file with one on each line; without them `config.json`'s (segmenter), else `LABEL_0`, ... |
+| `output` | both | the graph's output to read, for a graph with several |
+| `decoder` | pose | `yolo-v8-pose` or `heatmap`; a ViTPose export needs none |
+| `keypoints` | pose | the points' names, a list; else `config.json`'s `id2label`. A `yolo-v8-pose` model needs them |
+| `skeleton` | pose | pairs of point numbers, `[[0, 1], ...]`; else `config.json`'s `edges` |
+| `iou` | `yolo-v8-pose` | the overlap above which the weaker of two people is dropped (0.45) |
+| `box_padding` | `heatmap` | how much wider and higher than the person's box the model looks; 1.25 for ViTPose and MMPose models, and required unless the folder is a ViTPose export |
+
+An Ultralytics pose model (`yolo export model=yolo11n-pose.pt format=onnx`) is described as [`pose.json`](../../programs/frameworks/opencv_onnx/data/pose.json) does, and torchvision's FCN from the ONNX Model Zoo as [`segmentation.json`](../../programs/frameworks/opencv_onnx/data/segmentation.json). A description's resize is OpenCV's unless it names a `filter`: a model trained with Pillow's (torchvision's transforms) needs `"filter": "bilinear"` to be given the same pixels. Ultralytics' models are AGPL-3.0, and SegFormer's published weights are for non-commercial research; check a model's licence before using it.
+
+Not read: instance segmentation (YOLO-seg, Mask R-CNN), a mask of one class (a graph with one number at each place), and OpenPose's part affinity fields, which group points into several people.
 
 ## Tokenizers
 
@@ -608,6 +703,8 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 | `ImageClassifier`, `ImageEmbedder` | name what is in a picture; a picture as numbers |
 | `ObjectDetector`, `ObjectBox`, `DetectionDecoder` | find objects in a picture |
 | `FaceDetector`, `FaceEmbedder` | find faces and compare people |
+| `ImageSegmenter`, `SegmentationMask`, `SegmentRegion` | say what each pixel of a picture is part of |
+| `PoseEstimator`, `Pose`, `Keypoint` | find the joints of a body |
 | `ImagePreprocessor`, `ImageInput` | make an image a graph's input tensor |
 | `BertEmbedder` | turn text into vectors |
 | `TextTokenizer` | a model folder's tokenizer: `Encode`, `Decode` |
@@ -618,4 +715,4 @@ A fact that is needed and missing, or a file that is damaged, fails the open wit
 - [Model downloads (`HubClient`)](ai_hub.md)
 - [Which models the bindings expect](../MODELS.md)
 - [API reference](https://www.objeck.org/api/latest/)
-- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs)
+- Source: [`local_models_store.obs`](../../core/compiler/lib_src/local_models_store.obs), [`local_models_bert.obs`](../../core/compiler/lib_src/local_models_bert.obs), [`local_models_tokenizer.obs`](../../core/compiler/lib_src/local_models_tokenizer.obs), [`local_models_template.obs`](../../core/compiler/lib_src/local_models_template.obs), [`local_models_template_run.obs`](../../core/compiler/lib_src/local_models_template_run.obs), [`local_models_text.obs`](../../core/compiler/lib_src/local_models_text.obs), [`local_models_image.obs`](../../core/compiler/lib_src/local_models_image.obs), [`local_models_vision.obs`](../../core/compiler/lib_src/local_models_vision.obs), [`local_models_segment_pose.obs`](../../core/compiler/lib_src/local_models_segment_pose.obs)

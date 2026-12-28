@@ -67,8 +67,8 @@ ONNX models run fully on-device, on the accelerator the platform's build was com
 | `Phi3VisionSession` | Multimodal image+text | Phi-3 Vision 128K INT4 | [Hugging Face](https://huggingface.co/microsoft/Phi-3-vision-128k-instruct-onnx-directml) |
 | [`ObjectDetector`](libraries/local_models.md#pictures-classification-detection-and-faces) | Object detection | YOLOv11n | [Ultralytics](https://docs.ultralytics.com/models/yolo11/) |
 | [`ImageClassifier`](libraries/local_models.md#pictures-classification-detection-and-faces) | Image classification | ResNet-34, or a Hugging Face export (ResNet-50, ViT, DeiT, MobileViT) | [ONNX Model Zoo](https://github.com/onnx/models/tree/main/validated/vision/classification/resnet) |
-| `DeepLabSession` | Semantic segmentation | DeepLabV3 | [ONNX Model Zoo](https://github.com/onnx/models/tree/main/validated/vision/object_detection_segmentation) |
-| `OpenPoseSession` | Human pose estimation | OpenPose | [CMU OpenPose](https://github.com/CMU-Perceptual-Computing-Lab/openpose) |
+| [`ImageSegmenter`](libraries/local_models.md#pictures-segmentation-and-pose) | Semantic segmentation | FCN-ResNet50, or a Hugging Face export (SegFormer, DeepLabV3 with MobileViT) | [ONNX Model Zoo](https://github.com/onnx/models/tree/main/validated/vision/object_detection_segmentation) |
+| [`PoseEstimator`](libraries/local_models.md#pictures-segmentation-and-pose) | Human pose estimation | YOLOv8n-pose or later, ViTPose | [Ultralytics](https://docs.ultralytics.com/tasks/pose/), [ViTPose](https://huggingface.co/usyd-community/vitpose-base-simple) |
 | [`FaceDetector`, `FaceEmbedder`](libraries/face_recognition.md) | Face detection + recognition | SCRFD + ArcFace R50 | [InsightFace buffalo_l](https://github.com/deepinsight/insightface/releases/tag/v0.7) |
 
 ### Hugging Face models by name
@@ -136,8 +136,8 @@ data/models/
   w600k_r50.onnx           # face recognizer (ArcFace R50)
   yolov11.onnx
   resnet34.onnx
-  deeplabv3.onnx
-  openpose.onnx
+  fcn-resnet50-12.onnx
+  yolov8n-pose.onnx
   phi3/
     directml/directml-int4-awq-block-128/
       model.onnx

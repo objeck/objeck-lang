@@ -282,6 +282,17 @@
    "reason": "libobjk_opencv or libobjk_onnx is not deployed"
   },
   {
+   "test": "local_models_vision_segment_pose",
+   "class": "skip_allowed",
+   "platforms": [
+    "*"
+   ],
+   "modes": [
+    "*"
+   ],
+   "reason": "libobjk_opencv or libobjk_onnx is not deployed"
+  },
+  {
    "test": "local_models_vision_tasks",
    "class": "skip_allowed",
    "platforms": [

@@ -817,6 +817,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' ImageSegmenter, which reads the input size, preprocessing and
+	labels from the model folder. This class is removed in the release after 2026.12.1.
+
 	DeepLab inference session for semantic segmentation.
 	Auto-detects model input dimensions and supports both NCHW and NHWC layouts.
 	Returns per-class coverage percentages and polygon boundaries.
@@ -973,6 +976,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' SegmentationMask, what ImageSegmenter returns. This class is
+	removed with DeepLabSession, in the release after 2026.12.1.
+
 	DeepLab segmentation results containing masked/overlay images and per-class classifications
 	~#
 	class DeepLabResult {
@@ -1076,6 +1082,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' SegmentRegion and SegmentationMask. This class is removed
+	with DeepLabSession, in the release after 2026.12.1.
+
 	DeepLab classification result for a single segmented class with coverage and polygons
 	~#
 	class DeepLabClassification {
@@ -1161,6 +1170,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' PoseEstimator, which reads how a model's outputs are decoded
+	from the model folder. This class is removed in the release after 2026.12.1.
+
 	OpenPose inference session for human pose estimation (17-keypoint COCO skeleton).
 	Uses letterbox preprocessing with inverse keypoint mapping for accurate coordinates.
 	Supports 18/19/25/26/57-channel output configurations.
@@ -1326,6 +1338,9 @@ session->Close();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' Pose, what PoseEstimator returns. This class is removed with
+	OpenPoseSession, in the release after 2026.12.1.
+
 	OpenPose results containing a visualization image, normalized bounding box, and keypoint classifications
 	~#
 	class OpenPoseResult {
@@ -2388,6 +2403,9 @@ text->PrintLine();
 	}
 
 	#~
+	Deprecated: use API.LocalModels' Keypoint. This class is removed with OpenPoseSession, in the
+	release after 2026.12.1.
+
 	OpenPose keypoint result with normalized coordinates and confidence.
 	Undetected keypoints have normalized coordinates of -1.
 	~#

@@ -1,0 +1,228 @@
+#~
+# API.LocalModels' ImageSegmenter and PoseEstimator on real models, against what
+# segment_pose_reference.py (beside this file) recorded from the reference code.
+#
+#   segment_pose_parity segment <model folder> <reference folder> <pictures...>
+#   segment_pose_parity people  <model folder> <yolo-pose.txt> <pictures...>
+#   segment_pose_parity boxes   <model folder> <vitpose.txt> <pictures...>
+#
+# "segment" compares the class of every pixel with <reference folder>/<picture>.map, and
+# leaves the picture painted with its classes in <reference folder>/<picture>.painted.png.
+# "people" runs a model that finds people; "boxes" runs one that reads a person, in the boxes
+# the reference used.
+#
+# Compile with: obc -src segment_pose_parity -lib cipher,collect,xml,json,@local_models
+# Set OBJECK_PARITY_EP to pick the execution provider (default "cpu").
+~#
+
+use API.LocalModels;
+use API.OpenCV;
+use Collection;
+use System.IO.Filesystem;
+use System.Time;
+
+class SegmentPoseParity {
+	function : Main(args : String[]) ~ Nil {
+		if(args->Size() < 4) {
+			"usage: segment_pose_parity segment|people|boxes <model folder> <reference> <pictures...>"->PrintLine();
+			return;
+		};
+		pictures := String->New[args->Size() - 3];
+		each(i : pictures) {
+			pictures[i] := args[i + 3];
+		};
+
+		if(args[0]->Equals("segment")) {
+			Segment(args[1], args[2], pictures);
+		}
+		else if(args[0]->Equals("people")) {
+			Pose(args[1], args[2], pictures, true);
+		}
+		else if(args[0]->Equals("boxes")) {
+			Pose(args[1], args[2], pictures, false);
+		}
+		else {
+			"unknown task"->PrintLine();
+		};
+	}
+
+	function : Config() ~ Map<String, String> {
+		config := Map->New()<String, String>;
+		# (a variable that is not set can read as empty, which would leave the build's default)
+		ep := System.Runtime->GetEnvironmentVariable("OBJECK_PARITY_EP");
+		ep := ep ?? "";
+		if(ep->Size() = 0) {
+			ep := "cpu";
+		};
+		"execution provider: {$ep}"->PrintLine();
+		config->Insert("ep", ep);
+		return config;
+	}
+
+	# a path's file name, without its extension
+	function : Stem(path : String) ~ String {
+		parts := path->ReplaceAll("\\", "/")->Split("/");
+		name := parts[parts->Size() - 1];
+		dot := name->FindLast('.');
+		return dot > 0 ? name->SubString(dot) : name;
+	}
+
+	function : Segment(folder : String, reference : String, pictures : String[]) ~ Nil {
+		segmenter := ImageSegmenter->New(folder, Config());
+		if(<>segmenter->IsOpen()) {
+			segmenter->GetError()->PrintLine();
+			return;
+		};
+		leaving {
+			segmenter->Close();
+		};
+
+		all := 0;
+		differ := 0;
+		each(picture in pictures) {
+			name := Stem(picture);
+			bytes := FileReader->ReadBinaryFile(picture);
+			timer := Timer->New();
+			timer->Start();
+			mask := segmenter->Segment(bytes);
+			timer->End();
+			if(mask = Nil) {
+				error := segmenter->GetError();
+				"{$name}: {$error}"->PrintLine();
+			}
+			else {
+				lines := FileReader->ReadFile("{$reference}/{$name}.map")->Split("\n");
+				width := mask->GetWidth();
+				height := mask->GetHeight();
+				wrong := 0;
+				unseen := 0;
+				for(y := 0; y < height; y += 1;) {
+					row := lines[y + 1]->Trim()->Split(" ");
+					if(row->Size() <> width) {
+						"{$name}: the reference is of another size"->PrintLine();
+						return;
+					};
+					for(x := 0; x < width; x += 1;) {
+						got := mask->GetClassId(x, y);
+						if(got <> row[x]->ToInt()) {
+							wrong += 1;
+						};
+						if(got < 0) {
+							unseen += 1;
+						};
+					};
+				};
+				pixels := width * height;
+				all += pixels;
+				differ += wrong;
+
+				summary := "";
+				regions := mask->GetRegions();
+				each(r : regions) {
+					if(r < 4) {
+						kind := regions[r]->GetLabel();
+						share := (regions[r]->GetShare() * 1000.0)->Round()->As(Int);
+						summary += " {$kind}={$share}";
+					};
+				};
+				time := timer->GetElapsedTime();
+				"{$name} {$width}x{$height}: {$wrong} of {$pixels} pixels differ, {$unseen} unseen, {$time}s;{$summary} (per mille)"->PrintLine();
+
+				painted := mask->Paint(bytes, 0.5);
+				if(painted <> Nil) {
+					FileWriter->WriteFile("{$reference}/{$name}.painted.png",
+						painted->Convert(Image->Format->PNG));
+				};
+			};
+		};
+		"total: {$differ} of {$all} pixels differ"->PrintLine();
+	}
+
+	function : Pose(folder : String, reference : String, pictures : String[], finds : Bool) ~ Nil {
+		estimator := PoseEstimator->New(folder, Config());
+		if(<>estimator->IsOpen()) {
+			estimator->GetError()->PrintLine();
+			return;
+		};
+		leaving {
+			estimator->Close();
+		};
+
+		lines := FileReader->ReadFile(reference)->Split("\n");
+		most_place := 0.0;
+		most_score := 0.0;
+		compared := 0;
+		missing := 0;
+		each(picture in pictures) {
+			name := Stem(picture);
+			wanted := Vector->New()<CompareVector<String>>;
+			rows := Vector->New()<String>;
+			each(line in lines) {
+				if(line->StartsWith("{$name} ")) {
+					rows->AddBack(line->Trim());
+				};
+			};
+			bytes := FileReader->ReadBinaryFile(picture);
+
+			poses : API.LocalModels.Pose[];
+			timer := Timer->New();
+			timer->Start();
+			if(finds) {
+				poses := estimator->Estimate(bytes, 0.25);
+			}
+			else {
+				poses := API.LocalModels.Pose->New[rows->Size()];
+				each(i : poses) {
+					parts := rows->Get(i)->Split(" ");
+					box := ObjectBox->New(0, 1.0, parts[1]->ToFloat(), parts[2]->ToFloat(), parts[3]->ToFloat(),
+						parts[4]->ToFloat());
+					poses[i] := estimator->Estimate(bytes, box);
+				};
+			};
+			timer->End();
+			if(poses = Nil) {
+				error := estimator->GetError();
+				"{$name}: {$error}"->PrintLine();
+			}
+			else {
+				found := poses->Size();
+				count := rows->Size();
+				if(found <> count) {
+					"{$name}: {$found} people, the reference has {$count}"->PrintLine();
+					missing += 1;
+				};
+				place := 0.0;
+				score := 0.0;
+				for(i := 0; i < count & i < found; i += 1;) {
+					parts := rows->Get(i)->Split(" ");
+					pose := poses[i];
+					if(pose <> Nil) {
+						box := pose->GetBox();
+						place := Larger(place, box->GetX() - parts[1]->ToFloat());
+						place := Larger(place, box->GetY() - parts[2]->ToFloat());
+						place := Larger(place, box->GetWidth() - parts[3]->ToFloat());
+						place := Larger(place, box->GetHeight() - parts[4]->ToFloat());
+						score := Larger(score, pose->GetScore() - parts[5]->ToFloat());
+						points := pose->GetKeypoints();
+						each(k : points) {
+							place := Larger(place, points[k]->GetX() - parts[6 + k * 3]->ToFloat());
+							place := Larger(place, points[k]->GetY() - parts[7 + k * 3]->ToFloat());
+							score := Larger(score, points[k]->GetScore() - parts[8 + k * 3]->ToFloat());
+						};
+						compared += 1;
+					};
+				};
+				time := timer->GetElapsedTime();
+				"{$name}: {$found} people, largest difference {$place} pixels, {$score} score, {$time}s"->PrintLine();
+				most_place := Larger(most_place, place);
+				most_score := Larger(most_score, score);
+			};
+		};
+		"total: {$compared} people compared, {$missing} pictures with another count; largest difference {$most_place} pixels, {$most_score} score"->PrintLine();
+	}
+
+	function : Larger(most : Float, difference : Float) ~ Float {
+		size := difference->Abs();
+		return size > most ? size : most;
+	}
+}

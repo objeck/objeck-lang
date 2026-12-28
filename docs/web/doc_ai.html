@@ -746,7 +746,7 @@ vision<span class="t-op">-&gt;</span>Close();
 </code></pre>
     <hr class="section-end">
     <h3 id="any-model-generic-run">Any Model (generic run)</h3>
-    <p><code>DeepLabSession</code>, <code>OpenPoseSession</code> and <code>Phi3VisionSession</code> each handle one model family, and <code>API.LocalModels</code> handles pictures, faces and text by the model folder. For anything they do not cover -- a model with several inputs, a text or audio model, or a model whose output you want to decode yourself -- <code>Session</code> runs any ONNX graph. Ask it what the model wants, build the tensors, run it:</p>
+    <p><code>Phi3VisionSession</code> handles one model family, and <code>API.LocalModels</code> handles pictures, faces and text by the model folder. For anything they do not cover -- a model with several inputs, a text or audio model, or a model whose output you want to decode yourself -- <code>Session</code> runs any ONNX graph. Ask it what the model wants, build the tensors, run it:</p>
 <pre class="line-numbers"><code class="language-objeck"><span class="t-kw">use</span> <span class="t-cls">API</span>.Onnx, <span class="t-cls">API</span>.Models, Collection;
 
 session <span class="t-op">:=</span> <span class="t-cls">Session</span><span class="t-op">-&gt;</span><span class="t-kw">New</span>(<span class="t-str">"model.onnx"</span>);
@@ -3111,8 +3111,8 @@ values <span class="t-op">:=</span> mdp<span class="t-op">-&gt;</span>GetValues(
       <tr><td data-label="Capability">Object detection</td><td data-label="Class"><code>ObjectDetector</code></td><td data-label="Library"><code>local_models</code></td><td data-label="Key">None</td></tr>
       <tr><td data-label="Capability">Local SLM</td><td data-label="Class"><code>TextGenerator</code></td><td data-label="Library"><code>local_models</code></td><td data-label="Key">None</td></tr>
       <tr><td data-label="Capability">Image classification</td><td data-label="Class"><code>ImageClassifier</code></td><td data-label="Library"><code>local_models</code></td><td data-label="Key">None</td></tr>
-      <tr><td data-label="Capability">Pose estimation</td><td data-label="Class"><code>OpenPoseSession</code></td><td data-label="Library"><code>onnx</code></td><td data-label="Key">None</td></tr>
-      <tr><td data-label="Capability">Segmentation</td><td data-label="Class"><code>DeepLabSession</code></td><td data-label="Library"><code>onnx</code></td><td data-label="Key">None</td></tr>
+      <tr><td data-label="Capability">Pose estimation</td><td data-label="Class"><code>PoseEstimator</code></td><td data-label="Library"><code>local_models</code></td><td data-label="Key">None</td></tr>
+      <tr><td data-label="Capability">Segmentation</td><td data-label="Class"><code>ImageSegmenter</code></td><td data-label="Library"><code>local_models</code></td><td data-label="Key">None</td></tr>
       <tr><td data-label="Capability">Any ONNX model</td><td data-label="Class"><code>Session</code>, <code>Tensor</code></td><td data-label="Library"><code>models</code>, <code>onnx</code></td><td data-label="Key">None</td></tr>
       <tr><td data-label="Capability">Model served over HTTP</td><td data-label="Class"><code>Client</code>, <code>Tensor</code></td><td data-label="Library"><code>models</code>, <code>inference</code></td><td data-label="Key">None</td></tr>
       <tr><td data-label="Capability">Either, behind one interface</td><td data-label="Class"><code>Engine</code>, <code>OnnxEngine</code>, <code>HttpEngine</code></td><td data-label="Library"><code>models</code> + one backend</td><td data-label="Key">None</td></tr>
